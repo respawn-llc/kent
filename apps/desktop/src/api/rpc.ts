@@ -134,7 +134,11 @@ class RpcWebSocketTransport implements RpcTransport {
   async attachSession(target: SessionAttachmentTarget): Promise<SessionAttachmentResult> {
     return this.#withDedicatedSessionSocket(target, undefined, async (_socket, _requestOptions, attempt) => {
       if (attempt.kind === "attached") {
-        return { kind: "attached", attachment: attempt.attachment };
+        return {
+          kind: "attached",
+          attachment: attempt.attachment,
+          projectID: attempt.projectID,
+        };
       }
       if (
         classifyResultFailure(ConnectionService.method.attachSession.output, attempt.failure).kind ===

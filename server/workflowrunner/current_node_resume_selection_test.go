@@ -157,7 +157,7 @@ func TestResumeAfterWorkflowEditRecoversDeletedAgentAndProjectsNewThinkingInput(
 		ScriptedCancellation(), ScriptedCancellation(),
 	)
 	f.cfg.Settings.CompactionMode = config.CompactionModeNone
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
+	f.cfg.Settings.CompactionMode = config.CompactionModeNone
 	f.changeConfig(t, f.cfg)
 	var err error
 	f.store, err = workflowstore.New(f.metadata, workflowstore.WithRoleResolver(workflowconfig.Catalog{App: f.cfg}))

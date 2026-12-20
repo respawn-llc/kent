@@ -46,11 +46,6 @@ type AgentResourceLifecycle interface {
 	ResourceDraining(context.Context, AgentResourceDescriptor) error
 }
 
-type AgentResourceStepLifecycle interface {
-	StepBegan(context.Context, AgentResourceDescriptor, runtime.StepLifecycleSnapshot) error
-	StepEnded(context.Context, AgentResourceDescriptor, runtime.StepLifecycleSnapshot) error
-}
-
 type resourceObservation struct {
 	resource *agentResource
 	once     sync.Once
@@ -250,7 +245,7 @@ func (r *agentResource) releaseCallback() error {
 }
 
 func (r *agentResource) publishReady(ctx context.Context) error {
-	if r.authority.options.resourceLifecycle == nil {
+	if r.authority.options.ResourceLifecycle == nil {
 		return nil
 	}
 	r.mu.Lock()
@@ -266,7 +261,7 @@ func (r *agentResource) publishReady(ctx context.Context) error {
 	descriptor := r.descriptorLocked()
 	engine := r.engine
 	r.mu.Unlock()
-	if err := r.authority.options.resourceLifecycle.ResourceReady(ctx, descriptor, engine, func() (io.Closer, error) {
+	if err := r.authority.options.ResourceLifecycle.ResourceReady(ctx, descriptor, engine, func() (io.Closer, error) {
 		return r.observe()
 	}); err != nil {
 		return err
@@ -290,7 +285,7 @@ func (r *agentResource) closeResource(ctx context.Context) error {
 	r.state = AgentResourceDraining
 	r.cancel()
 	r.signalLocked()
-	notifyDraining := r.lifecycleReady && !r.lifecycleDraining && r.authority.options.resourceLifecycle != nil
+	notifyDraining := r.lifecycleReady && !r.lifecycleDraining && r.authority.options.ResourceLifecycle != nil
 	if notifyDraining {
 		r.lifecycleDraining = true
 	}
@@ -303,7 +298,7 @@ func (r *agentResource) closeResource(ctx context.Context) error {
 	}
 	var lifecycleErr error
 	if notifyDraining {
-		lifecycleErr = r.authority.options.resourceLifecycle.ResourceDraining(ctx, descriptor)
+		lifecycleErr = r.authority.options.ResourceLifecycle.ResourceDraining(ctx, descriptor)
 	}
 	r.mu.Lock()
 	for r.pins != 0 || r.callbacks != 0 || r.steps != 0 || r.current != nil {
@@ -331,37 +326,29 @@ func (r *agentResource) closeResource(ctx context.Context) error {
 	return errors.Join(lifecycleErr, interruptErr, closeEngine())
 }
 
-func (r *agentResource) StepBegan(ctx context.Context, snapshot runtime.StepLifecycleSnapshot) error {
+func (r *agentResource) onStepLifecycle(sessionID string, snapshot runtime.RunSnapshot) error {
+	running := snapshot.Status == runtime.RunStatusRunning
 	r.mu.Lock()
-	if r.rejectsNewStepLocked() {
-		r.mu.Unlock()
-		return errors.Join(
-			runtime.ErrEngineClosed,
-			serverapi.ErrRuntimeUnavailable,
-			fmt.Errorf("agent resource %s generation %d is retiring", r.ref.SessionID(), r.ref.Generation()),
-		)
-	}
-	if r.steps != 0 {
-		r.mu.Unlock()
-		panic(fmt.Sprintf("agent resource %s generation %d admitted overlapping engine steps", r.ref.SessionID(), r.ref.Generation()))
-	}
-	r.steps++
-	r.idleDeadline = nil
-	if r.current != nil {
-		r.current.admission = executionAccepted
-	}
-	r.signalLocked()
-	descriptor := r.descriptorLocked()
-	r.mu.Unlock()
-	if r.authority.options.stepLifecycle == nil {
-		return nil
-	}
-	return r.authority.options.stepLifecycle.StepBegan(ctx, descriptor, snapshot)
-}
-
-func (r *agentResource) StepEnded(ctx context.Context, snapshot runtime.StepLifecycleSnapshot) error {
-	r.mu.Lock()
-	if r.steps == 0 {
+	if running {
+		if r.rejectsNewStepLocked() {
+			r.mu.Unlock()
+			return errors.Join(
+				runtime.ErrEngineClosed,
+				serverapi.ErrRuntimeUnavailable,
+				fmt.Errorf("agent resource %s generation %d is retiring", r.ref.SessionID(), r.ref.Generation()),
+			)
+		}
+		if r.steps != 0 {
+			r.mu.Unlock()
+			panic(fmt.Sprintf("agent resource %s generation %d admitted overlapping engine steps", r.ref.SessionID(), r.ref.Generation()))
+		}
+		r.steps++
+		r.idleDeadline = nil
+		if r.current != nil {
+			r.current.admission = executionAccepted
+		}
+		r.signalLocked()
+	} else if r.steps == 0 {
 		rejected := r.rejectsNewStepLocked()
 		r.mu.Unlock()
 		if rejected {
@@ -369,11 +356,13 @@ func (r *agentResource) StepEnded(ctx context.Context, snapshot runtime.StepLife
 		}
 		panic(fmt.Sprintf("agent resource %s generation %d engine step underflow", r.ref.SessionID(), r.ref.Generation()))
 	}
-	descriptor := r.descriptorLocked()
 	r.mu.Unlock()
 	var publishErr error
-	if r.authority.options.stepLifecycle != nil {
-		publishErr = r.authority.options.stepLifecycle.StepEnded(ctx, descriptor, snapshot)
+	if publish := r.authority.options.StepLifecycle; publish != nil {
+		publishErr = publish(sessionID, snapshot)
+	}
+	if running {
+		return publishErr
 	}
 	pending, pendingErr := r.engine.PendingWorkSnapshot()
 	r.mu.Lock()

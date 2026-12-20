@@ -116,7 +116,7 @@ func TestDisabledThinkingReviewerSelection(t *testing.T) {
 			Model: "gpt-6-luna", ModelCapabilities: session.LockedModelCapabilities{SupportsReasoningEffort: true},
 		},
 	})
-	if _, err := runReviewerSuggestionsTestActiveStep(t.Context(), engine, "disabled-reviewer", client); err != nil {
+	if _, err := runReviewerSuggestionsInActiveTestRun(t, t.Context(), engine, client); err != nil {
 		t.Fatal(err)
 	}
 	if len(client.calls) != 1 || client.calls[0].ReasoningEffort != "none" {

@@ -450,11 +450,12 @@ func (r *RuntimeRegistry) publishRuntimeEvent(entry *authorityRuntimeEntry, evt 
 		return r.publishCurrentRuntimeActivity(entry.ref.SessionID().String())
 	}
 	if !transcriptEventRequiresVisibleSubscriber(evt) || entry.sessionFeed.HasSubscribers() {
-		identities, err := r.metadata.SessionIdentities(context.Background(), runtimeview.TranscriptReferencedSessions(runtime.TranscriptCommittedRowFactsFromEvent(evt)))
+		projection := runtimeview.PrepareTranscriptEvent(evt)
+		identities, err := r.metadata.SessionIdentities(context.Background(), projection.ReferencedSessions())
 		if err != nil {
 			return err
 		}
-		messages, err := runtimeview.TranscriptMessagesFromRuntimeEventChecked(evt, identities)
+		messages, err := projection.Messages(identities)
 		if err != nil {
 			contractErr := entry.sessionFeed.CloseContractViolation(fmt.Errorf("project runtime transcript event: %w", err))
 			return contractErr

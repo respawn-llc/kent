@@ -75,7 +75,7 @@ func (s *Service) LiveSteer(ctx context.Context, req *runtimepb.LiveSteerRequest
 	}
 	defer retainLiveTargetFailure(prepared.Identity, &err)
 	err = s.withLiveExecutionRuntime(ctx, prepared.Identity.ID, func(callbackCtx context.Context, engine *runtime.Engine) error {
-		item, _, accepted, submitErr := s.SubmitLiveSteer(callbackCtx, req.QueueItemId, prepared, engine, nil, nil)
+		item, _, accepted, submitErr := s.SubmitLiveSteer(callbackCtx, req.QueueItemId, prepared, engine, nil)
 		err = submitErr
 		if errors.Is(err, runtime.ErrNoActiveLiveRun) {
 			return serverapi.ErrRuntimeNoActiveRun
@@ -141,19 +141,19 @@ func (s *Service) PrepareSessionSteer(ctx context.Context, identity runtimeids.S
 }
 
 // SubmitLiveSteer records the accepted representation once for both live control
-// and Run continuation. A nil observer leaves live control acknowledgement-only.
-func (s *Service) SubmitLiveSteer(ctx context.Context, queueItemID string, prepared PreparedLiveSteer, engine *runtime.Engine, observerCtx context.Context, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, *runtime.LiveRunWaitHandle, bool, error) {
+// and Run continuation. The returned handle belongs to the accepting execution.
+func (s *Service) SubmitLiveSteer(ctx context.Context, queueItemID string, prepared PreparedLiveSteer, engine *runtime.Engine, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, *runtime.LiveRunWaitHandle, bool, error) {
 	var item runtime.QueuedUserMessage
 	var handle *runtime.LiveRunWaitHandle
 	var accepted bool
 	var err error
 	if prepared.AgentSteer != nil {
-		item, handle, accepted, err = engine.QueueAgentSteerForActiveRunWithObservation(ctx, queueItemID, *prepared.AgentSteer, observerCtx, accept)
+		item, handle, accepted, err = engine.QueueAgentSteerForActiveRun(ctx, queueItemID, *prepared.AgentSteer, accept)
 	} else {
-		item, handle, accepted, err = engine.QueueUserMessageForActiveRunWithObservation(ctx, queueItemID, prepared.Text, observerCtx, accept)
+		item, handle, accepted, err = engine.QueueUserMessageForActiveRun(ctx, queueItemID, prepared.Text, accept)
 	}
 	if accepted {
-		if _, historyErr := s.recordPromptHistory(ctx, prepared.Identity.ID.String(), prepared.HistoryText()); historyErr != nil {
+		if historyErr := s.recordPromptHistory(ctx, prepared.Identity.ID.String(), prepared.HistoryText()); historyErr != nil {
 			engine.ReportPromptHistoryPersistError(historyErr.Error())
 		}
 	}
@@ -186,9 +186,9 @@ func (s *Service) LiveStop(ctx context.Context, req *runtimepb.LiveStopRequest) 
 func (s *Service) captureLiveRun(ctx context.Context, id runtimeids.SessionID) (*runtime.LiveRunWaitHandle, *string, error) {
 	var handle *runtime.LiveRunWaitHandle
 	var name *string
-	err := s.withLiveExecutionRuntime(ctx, id, func(callbackCtx context.Context, engine *runtime.Engine) error {
+	err := s.withLiveExecutionRuntime(ctx, id, func(_ context.Context, engine *runtime.Engine) error {
 		var err error
-		handle, err = engine.CaptureActiveRunResult(callbackCtx)
+		handle, err = engine.CaptureActiveRunResult()
 		if err == nil {
 			name = engine.SessionName()
 		}
@@ -211,7 +211,7 @@ func (s *Service) LiveWait(ctx context.Context, req *runtimepb.LiveWaitRequest) 
 	if err != nil {
 		return resp, err
 	}
-	result, err := waitHandle.Wait()
+	result, err := waitHandle.Wait(ctx)
 	if errors.Is(err, runtime.ErrLiveRunNoFinalAnswer) {
 		return resp, serverapi.ErrRuntimeNoFinalAnswer
 	}
@@ -290,8 +290,6 @@ func (s *Service) LiveWatch(ctx context.Context, req *promptpb.LiveWatchRequest)
 			response.ShortId = protoapi.SessionShortIDToProto(identity.ShortID)
 		}
 	}()
-	watchCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	sub, err := s.attention.SubscribeSessionAttentionNotifications(ctx, &attentionpb.SubscribeRequest{
 		SessionId: id.String(),
 	})
@@ -299,7 +297,7 @@ func (s *Service) LiveWatch(ctx context.Context, req *promptpb.LiveWatchRequest)
 		return nil, err
 	}
 	defer func() { _ = sub.Close() }()
-	handle, name, captureErr := s.captureLiveRun(watchCtx, id)
+	handle, name, captureErr := s.captureLiveRun(ctx, id)
 	if errors.Is(captureErr, serverapi.ErrRuntimeNoActiveRun) {
 		question, err := s.pendingWatchQuestion(identity)
 		if err != nil {
@@ -313,61 +311,36 @@ func (s *Service) LiveWatch(ctx context.Context, req *promptpb.LiveWatchRequest)
 	if captureErr != nil {
 		return nil, captureErr
 	}
-	return s.observeCapturedLiveRun(watchCtx, cancel, identity, name, handle, sub)
+	return s.observeCapturedLiveRun(ctx, identity, name, handle, sub)
 }
 
-// ObserveLiveRun observes a run already captured by its owner. cancel must
-// cancel the context used to capture handle, so a pending prompt can release
-// the observer's terminal waiter without affecting the execution itself.
+// ObserveLiveRun observes a run already captured by its owner.
 func (s *Service) ObserveLiveRun(
 	ctx context.Context,
-	cancel context.CancelFunc,
 	id runtimeids.SessionID,
 	handle *runtime.LiveRunWaitHandle,
 ) (*promptpb.LiveWatchSuccess, error) {
 	identity, err := s.metadata.SessionIdentity(ctx, id)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
-	return s.observeCapturedLiveRun(ctx, cancel, identity, nil, handle, nil)
+	return s.observeCapturedLiveRun(ctx, identity, nil, handle, nil)
 }
 
 func (s *Service) observeCapturedLiveRun(
 	ctx context.Context,
-	cancel context.CancelFunc,
 	identity runtimeids.SessionIdentity,
 	name *string,
 	handle *runtime.LiveRunWaitHandle,
 	sub serverapi.SessionAttentionNotificationSubscription,
 ) (*promptpb.LiveWatchSuccess, error) {
 	id := identity.ID
-	if cancel == nil {
-		return nil, errors.New("live run observation cancel function is required")
-	}
 	if handle == nil {
-		cancel()
 		return nil, errors.New("live run observation handle is required")
 	}
-	type terminal struct {
-		result runtime.LiveRunResult
-		err    error
-	}
-	terminalCh := make(chan terminal, 1)
-	questionCh := make(chan *serverapi.ObservationQuestion, 1)
-	attentionErrCh := make(chan error, 1)
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		result, err := handle.Wait()
-		terminalCh <- terminal{result, err}
-	}()
 	ownsSubscription := sub == nil
 	if ownsSubscription {
 		if s.attention == nil {
-			cancel()
-			wg.Wait()
 			return nil, errors.New("attention notification service is required")
 		}
 		var err error
@@ -375,11 +348,13 @@ func (s *Service) observeCapturedLiveRun(
 			SessionId: id.String(),
 		})
 		if err != nil {
-			cancel()
-			wg.Wait()
 			return nil, err
 		}
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	questionCh := make(chan *serverapi.ObservationQuestion, 1)
+	attentionErrCh := make(chan error, 1)
+	var wg sync.WaitGroup
 	defer func() {
 		cancel()
 		if ownsSubscription {
@@ -415,19 +390,23 @@ func (s *Service) observeCapturedLiveRun(
 	} else if question != nil {
 		return liveWatchQuestionResult(id, question)
 	}
+	terminal := func() (*promptpb.LiveWatchSuccess, error) {
+		result, err := handle.Wait(ctx)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return liveWatchResult(id, name, result, err)
+	}
 	select {
 	case question := <-questionCh:
 		return liveWatchQuestionResult(id, question)
-	case terminal := <-terminalCh:
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return liveWatchResult(id, name, terminal.result, terminal.err)
+	case <-handle.Done():
+		return terminal()
 	case err := <-attentionErrCh:
 		if ctx.Err() == nil {
 			select {
-			case terminal := <-terminalCh:
-				return liveWatchResult(id, name, terminal.result, terminal.err)
+			case <-handle.Done():
+				return terminal()
 			default:
 			}
 		}
@@ -459,80 +438,31 @@ func liveWatchAttentionStreamError(err error) error {
 	return serverapi.NormalizeStreamError(err)
 }
 
-type liveRunTerminal struct {
-	result        runtime.LiveRunResult
-	err           error
-	noFinal       bool
-	noFinalReason runtime.LiveRunNoFinalAnswerReason
-	status        runtime.RunStatus
-	reason        *string
-	diagnostic    *string
-}
-
-func classifyLiveRun(result runtime.LiveRunResult, err error) liveRunTerminal {
-	terminal := liveRunTerminal{
-		result: result,
-		err:    err,
-		status: result.Status,
-	}
-	if errors.Is(err, runtime.ErrLiveRunNoFinalAnswer) {
-		terminal.noFinal = true
-		terminal.noFinalReason = result.NoFinalReason
-		return terminal
-	}
-	if terminal.err == nil {
-		terminal.err = result.Error
-	}
-	if terminal.err != nil {
-		if terminal.status == runtime.RunStatusInterrupted {
-			reason := strings.TrimSpace(string(terminal.status))
-			terminal.reason = &reason
-			diagnosticErr := result.Error
-			if diagnosticErr == nil {
-				diagnosticErr = terminal.err
-			}
-			diagnostic := strings.TrimSpace(diagnosticErr.Error())
-			if diagnostic != "" && diagnostic != reason {
-				terminal.diagnostic = &diagnostic
-			}
-			return terminal
-		}
-		reason := strings.TrimSpace(terminal.err.Error())
-		if reason == "" {
-			reason = strings.TrimSpace(string(result.Status))
-		}
-		if reason == "" {
-			reason = "execution error"
-		}
-		terminal.reason = &reason
-	}
-	if result.Error != nil && (terminal.reason == nil || result.Error.Error() != *terminal.reason) {
-		value := result.Error.Error()
-		terminal.diagnostic = &value
-	}
-	return terminal
-}
-
 func liveWatchResult(id runtimeids.SessionID, name *string, result runtime.LiveRunResult, err error) (*promptpb.LiveWatchSuccess, error) {
-	terminal := classifyLiveRun(result, err)
-	if terminal.noFinal {
-		reason := strings.TrimSpace(string(terminal.noFinalReason))
-		if reason == "" {
-			reason = string(runtime.LiveRunNoFinalAnswerReasonUnknown)
-		}
+	if errors.Is(err, runtime.ErrLiveRunNoFinalAnswer) {
 		return &promptpb.LiveWatchSuccess{SessionId: id.String(), Outcome: &promptpb.LiveWatchOutcome{
-			Outcome: &promptpb.LiveWatchOutcome_NoFinalResult{NoFinalResult: &promptpb.LiveWatchFailure{Reason: reason}},
+			Outcome: &promptpb.LiveWatchOutcome_NoFinalResult{NoFinalResult: &promptpb.LiveWatchFailure{Reason: string(result.NoFinalReason)}},
 		}}, nil
 	}
-	if terminal.err != nil {
-		reason := "execution error"
-		if terminal.reason != nil {
-			reason = *terminal.reason
+	if err != nil {
+		failure := &promptpb.LiveWatchFailure{Reason: strings.TrimSpace(err.Error())}
+		if result.Status == runtime.RunStatusInterrupted || failure.Reason == "" {
+			failure.Reason = string(result.Status)
 		}
-		failure := &promptpb.LiveWatchFailure{Reason: reason, Diagnostic: terminal.diagnostic}
-		outcome := &promptpb.LiveWatchOutcome{Outcome: &promptpb.LiveWatchOutcome_ExecutionError{ExecutionError: failure}}
-		if terminal.status == runtime.RunStatusInterrupted {
+		if result.Error != nil {
+			detail := result.Error.Error()
+			if result.Status == runtime.RunStatusInterrupted {
+				detail = strings.TrimSpace(detail)
+			}
+			if detail != "" && detail != failure.Reason {
+				failure.Diagnostic = &detail
+			}
+		}
+		outcome := &promptpb.LiveWatchOutcome{}
+		if result.Status == runtime.RunStatusInterrupted {
 			outcome.Outcome = &promptpb.LiveWatchOutcome_Interrupted{Interrupted: failure}
+		} else {
+			outcome.Outcome = &promptpb.LiveWatchOutcome_ExecutionError{ExecutionError: failure}
 		}
 		return &promptpb.LiveWatchSuccess{SessionId: id.String(), Outcome: outcome}, nil
 	}

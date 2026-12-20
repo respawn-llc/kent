@@ -225,7 +225,7 @@ func TestHumanRebindPreservesExecutionAndQueuedInputAfterCallerDisconnects(t *te
 	err = fixture.authority.RunCurrentTurn(ctx, descriptor,
 		func(commit func() (bool, error)) (bool, error) { return commit() },
 		func(ctx context.Context, current *runtime.Engine, accept runtime.CommandAcceptance) error {
-			_, accepted, err := current.QueueUserMessageForActiveRunWithAcceptance(ctx, runtimeids.NewQueueItemID().String(), queuedInput, accept)
+			_, _, accepted, err := current.QueueUserMessageForActiveRun(ctx, runtimeids.NewQueueItemID().String(), queuedInput, accept)
 			if err == nil && !accepted {
 				return errors.New("queued input was rejected")
 			}

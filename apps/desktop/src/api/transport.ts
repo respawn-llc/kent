@@ -50,14 +50,12 @@ export type ProjectAttachment = Readonly<{
 }>;
 
 export type SessionAttachment = Readonly<{
-  projectID: string;
-  workspaceID: string;
-  workspaceRoot: string;
   sessionID: string;
 }>;
 export type SessionAttachmentTarget = Readonly<{ sessionID: string }>;
 export type SessionAttachmentResult =
-  Readonly<{ kind: "attached"; attachment: SessionAttachment }> | Readonly<{ kind: "unavailable" }>;
+  | Readonly<{ kind: "attached"; attachment: SessionAttachment; projectID: string }>
+  | Readonly<{ kind: "unavailable" }>;
 
 export type AttachedProjectDescriptorCall<Method extends DescMethod> = Readonly<{
   projectID: string;

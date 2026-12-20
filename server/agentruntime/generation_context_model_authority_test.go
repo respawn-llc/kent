@@ -22,7 +22,7 @@ func TestCompactionPreparationFailureKeepsModelContract(t *testing.T) {
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol", CompactionMode: "native",
 	})
-	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal, steeringMessageEventNone, true,
 		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}},
 	)); err != nil {

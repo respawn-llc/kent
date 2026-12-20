@@ -517,10 +517,6 @@ message SubscribeRequest {
 }
 
 message SettingsSnapshot {
-  optional string session_name = 1 [
-    (buf.validate.field).string.(kent.api.shared.nonblank) = true,
-    (buf.validate.field).string.(kent.api.shared.trimmed) = true
-  ];
   Settings settings = 2 [(buf.validate.field).required = true];
   SessionFacts session = 3 [(buf.validate.field).required = true];
 }

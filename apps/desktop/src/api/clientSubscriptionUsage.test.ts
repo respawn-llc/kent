@@ -2,17 +2,22 @@ import { expect, test } from "bun:test";
 import { create } from "@app/server-api-contract";
 import {
   AuthService,
-  AuthMethod,
   SubscriptionWindowBucket,
   SubscriptionQuotaSource,
   SubscriptionFailureClassification,
   SubscriptionFactsSchema,
   type SubscriptionFacts,
+  type StatusFacts,
 } from "@app/server-api-contract/gen/kent/api/auth/auth_pb";
 import { FakeRpcTransport, unexpectedProjectOverflow } from "@/test-support/api";
 import { ApiClient } from "./client";
 
-function client(method: AuthMethod, partialFailure?: string, subscription?: SubscriptionFacts) {
+function client(
+  method: NonNullable<StatusFacts["methodFacts"]["case"]>,
+  partialFailure?: string,
+  subscription?: SubscriptionFacts,
+  identityCase: NonNullable<StatusFacts["connectionIdentity"]["case"]> = "connectionId",
+) {
   return new ApiClient(
     new FakeRpcTransport([
       {
@@ -25,13 +30,12 @@ function client(method: AuthMethod, partialFailure?: string, subscription?: Subs
                 resolution: {
                   case: "known",
                   value: {
-                    method,
-                    connectionId: "connection",
+                    connectionIdentity: { case: identityCase, value: "connection" },
                     provider: { kind: 1, identifier: "openai" },
                     methodFacts:
-                      method === AuthMethod.API_KEY
+                      method === "apiKey"
                         ? { case: "apiKey", value: { environmentVariable: "KEY" } }
-                        : method === AuthMethod.NONE
+                        : method === "noAuth"
                           ? { case: "noAuth", value: {} }
                           : { case: "oauth", value: {} },
                   },
@@ -39,7 +43,7 @@ function client(method: AuthMethod, partialFailure?: string, subscription?: Subs
                 ...(partialFailure === undefined ? {} : { partialFailure: { cause: partialFailure } }),
               },
               subscription:
-                partialFailure !== undefined || method !== AuthMethod.OAUTH
+                partialFailure !== undefined || method !== "oauth"
                   ? { applicable: false }
                   : (subscription ?? {
                       applicable: true,
@@ -57,8 +61,19 @@ function client(method: AuthMethod, partialFailure?: string, subscription?: Subs
   );
 }
 
+test.each(["connectionId", "sessionConnectionId"] as const)(
+  "reads a resolved Session's Connection from the %s identity",
+  async (identityCase) => {
+    const api = client("oauth", undefined, undefined, identityCase);
+    expect(await api.getSubscriptionBinding(crypto.randomUUID())).toEqual({
+      connectionID: "connection",
+      supported: true,
+    });
+  },
+);
+
 test("optional plan and reset remain absent at the descriptor boundary", async () => {
-  expect(await client(AuthMethod.OAUTH).getSubscriptionUsage("connection")).toMatchObject({
+  expect(await client("oauth").getSubscriptionUsage("connection")).toMatchObject({
     plan: null,
     windows: [{ resetAt: null, limitName: null, meteredFeature: null, contributions: null }],
   });
@@ -71,9 +86,7 @@ test("provider-confirmed unsupported quota is omitted", async () => {
     failure: { cause: "unsupported" },
     failureClassification: SubscriptionFailureClassification.UNAVAILABLE_FOR_SIGN_IN_METHOD,
   });
-  expect(
-    await client(AuthMethod.OAUTH, undefined, subscription).getSubscriptionUsage("connection"),
-  ).toBeNull();
+  expect(await client("oauth", undefined, subscription).getSubscriptionUsage("connection")).toBeNull();
 });
 
 test("unresolvable Session bindings are omitted", async () => {
@@ -112,7 +125,7 @@ test("supplied plan, reset and zero Grok contributions remain structured", async
       },
     ],
   });
-  expect(await client(AuthMethod.OAUTH, undefined, subscription).getSubscriptionUsage("connection")).toEqual({
+  expect(await client("oauth", undefined, subscription).getSubscriptionUsage("connection")).toEqual({
     plan: "SuperGrok",
     source: "grok",
     windows: [
@@ -130,18 +143,16 @@ test("supplied plan, reset and zero Grok contributions remain structured", async
 });
 
 test("unsupported credential failures are omitted while signed-out subscriptions remain inspectable", async () => {
-  expect(await client(AuthMethod.API_KEY, "Missing key").getSubscriptionUsage("connection")).toBeNull();
-  expect(await client(AuthMethod.NONE).getSubscriptionUsage("connection")).toBeNull();
+  expect(await client("apiKey", "Missing key").getSubscriptionUsage("connection")).toBeNull();
+  expect(await client("noAuth").getSubscriptionUsage("connection")).toBeNull();
   expect(
-    await client(AuthMethod.API_KEY, "Missing key").getSubscriptionBinding(
-      "9a033091-f67a-4e1d-9a6a-05caec0c03b0",
-    ),
+    await client("apiKey", "Missing key").getSubscriptionBinding("9a033091-f67a-4e1d-9a6a-05caec0c03b0"),
   ).toEqual({ connectionID: "connection", supported: false });
-  expect(client(AuthMethod.OAUTH, "Signed out").getSubscriptionUsage("connection")).rejects.toMatchObject({
+  expect(client("oauth", "Signed out").getSubscriptionUsage("connection")).rejects.toMatchObject({
     kind: "auth",
   });
   expect(
-    client(AuthMethod.OAUTH, "Signed out").getSubscriptionBinding("9a033091-f67a-4e1d-9a6a-05caec0c03b0"),
+    client("oauth", "Signed out").getSubscriptionBinding("9a033091-f67a-4e1d-9a6a-05caec0c03b0"),
   ).rejects.toMatchObject({
     kind: "auth",
     binding: { connectionID: "connection", supported: true },

@@ -806,7 +806,6 @@ function pageResponse(group: TaskGroup, offset: number): TaskListPage {
         columnKeys: null,
         status: {
           kind: group === "done" ? "done" : group === "backlog" ? "backlog" : "active",
-          nativeState: group,
           nodeIDs: [],
           attentionTypes: [],
         },

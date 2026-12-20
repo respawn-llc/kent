@@ -15,6 +15,7 @@ import (
 	"core/shared/config"
 	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/runtimeids"
 )
 
 func taskWaitSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
@@ -138,20 +139,30 @@ func writeTaskObservation(stdout io.Writer, stderr io.Writer, response *taskpb.O
 			fmt.Fprintf(stdout, "Task %s entered Done status\n", response.TaskShortId)
 		case *taskpb.ObserveOutcome_Question:
 			detail := selected.Question
-			displayID := optionalSessionDisplayID(detail.SessionId, detail.ShortId)
 			question, err := protoapi.ObservationQuestionFromProto(detail.Question)
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
 			}
+			var identity runtimeids.SessionIdentity
+			switch {
+			case question.Ask != nil:
+				identity = runtimeids.SessionIdentity{ID: question.Ask.SessionID, ShortID: question.Ask.ShortID}
+			case question.Approval != nil:
+				identity = runtimeids.SessionIdentity{ID: question.Approval.SessionID, ShortID: question.Approval.ShortID}
+			default:
+				fmt.Fprintln(stderr, "question outcome has no question payload")
+				return 1
+			}
+			displayID := identity.String()
 			hintArgs := []string{"--task", response.TaskShortId}
-			if questionCount > 1 && displayID != nil {
-				hintArgs = []string{"--session", *displayID}
+			if questionCount > 1 {
+				hintArgs = []string{"--session", displayID}
 			}
 			if strings.TrimSpace(projectRef) != "" && projectRef != "." && questionCount == 1 {
 				hintArgs = append(hintArgs, "--project", projectRef)
 			}
-			writeTaskOutcomeDiscriminator(stdout, displayID, detail.ScriptPath, detail.NodeKey)
+			writeTaskOutcomeDiscriminator(stdout, &displayID, detail.ScriptPath, detail.NodeKey)
 			writeObservedQuestion(stdout, question, observationQuestionHint(hintArgs, question))
 		case *taskpb.ObserveOutcome_ExecutionError:
 			if err := writeTaskObservationFailure(stdout, selected.ExecutionError); err != nil {

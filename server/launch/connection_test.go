@@ -281,7 +281,7 @@ func TestAllocatedMemberCapabilitiesPreserveAuthoredModelAndPrompt(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		target := prepared.PromptFacingTarget()
+		target := prepared.Target
 		if target == nil || target.Settings.Model != "operator-model" || !reflect.DeepEqual(target.Settings.SystemPromptFile, prompt) {
 			t.Fatalf("authored model/prompt changed: %+v", target)
 		}
@@ -448,7 +448,7 @@ func TestPreparedAgentReplacementStaysInsideConfiguredSelection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			target := prepared.PromptFacingTarget()
+			target := prepared.Target
 			selected, err := rotation.SelectReplacement(t.Context(), target.Settings, target.ConnectionScope, map[config.ConnectionID]struct{}{"a": {}})
 			if err != nil || selected != "b" {
 				t.Fatalf("role fallback = %s, %v", selected, err)

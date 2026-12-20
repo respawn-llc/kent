@@ -335,7 +335,7 @@ function projectAttachmentFromResult(
 }
 
 export type SessionAttachmentAttempt =
-  | Readonly<{ kind: "attached"; attachment: SessionAttachment }>
+  | Readonly<{ kind: "attached"; attachment: SessionAttachment; projectID: string }>
   | Readonly<{ kind: "failed"; error: Error; failure: AttachSessionError }>;
 
 export async function requestSessionAttachment(
@@ -375,12 +375,8 @@ export async function requestSessionAttachment(
       }
       return {
         kind: "attached",
-        attachment: {
-          projectID: attachment.projectId,
-          workspaceID: attachment.workspaceId,
-          workspaceRoot: attachment.workspaceRoot,
-          sessionID: attachment.sessionId,
-        },
+        projectID: attachment.projectId,
+        attachment: { sessionID: attachment.sessionId },
       };
     }
   }

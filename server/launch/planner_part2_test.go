@@ -10,7 +10,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
-	"core/shared/toolspec"
 	"errors"
 	"os"
 	"path/filepath"
@@ -24,16 +23,9 @@ func TestApplyRunPromptOverridesCLIModelOverridePreservesExplicitThreshold(t *te
 		"model = \"gpt-6-sol\"",
 		"context_compaction_threshold_tokens = 221000",
 	)
-	store := createTestSession(t, workspace)
-	plan := sessionPlanWithSnapshot(SessionPlan{
-		ActiveSettings:      loaded.Settings,
-		EnabledTools:        []toolspec.ID{toolspec.ToolExecCommand},
-		ConfiguredModelName: loaded.Settings.Model,
-		WorkspaceRoot:       workspace,
-		Source:              loaded.Source,
-	}, store)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{Model: "gpt-6-luna"})
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{Model: "gpt-6-luna"})
 	if updated.ActiveSettings.Model != "gpt-6-luna" {
 		t.Fatalf("model = %q, want gpt-6-luna", updated.ActiveSettings.Model)
 	}
@@ -45,20 +37,32 @@ func TestApplyRunPromptOverridesCLIModelOverridePreservesExplicitThreshold(t *te
 	}
 }
 
-func TestApplyRunPromptOverridesRejectsDerivedContextWindowBelowMinimum(t *testing.T) {
+func TestPrepareRunPromptOverridesRejectsModelOverrideThatInvalidatesCompactionLead(t *testing.T) {
 	workspace := t.TempDir()
-	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	applier := func(settings *config.Settings, explicitSources map[string]config.Origin, originalModel string, allowModelOverride bool) error {
-		settings.ModelContextWindow = 39_999
-		settings.ContextCompactionThresholdTokens = 38_000
-		settings.PreSubmitCompactionLeadTokens = textutil.Value(1_000)
-		return nil
+	loaded := loadLaunchConfig(t, workspace,
+		"model = \"gpt-6-sol\"",
+		"[subagents.worker]",
+		"model = \"gpt-5.6-terra\"",
+		"pre_submit_compaction_lead_tokens = 140000",
+	)
+	preparation := RunPromptPreparationContext{Mode: ModeInteractive}
+	overrides := serverapi.RunPromptOverrides{AgentRole: textutil.Value("worker")}
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, overrides, preparation)
+	if err != nil {
+		t.Fatalf("prepare role without model override: %v", err)
+	}
+	if prepared.Target == nil || prepared.Target.Settings.ModelContextWindow != 372_000 {
+		t.Fatalf("expected worker target with a 372000-token context window, got %+v", prepared.Target)
 	}
 
-	_, _, err := applyRunPromptOverridesWithBudgetApplier(plan, serverapi.RunPromptOverrides{Model: "local-model"}, RunPromptOverrideOptions{}, applier)
-	if err == nil {
-		t.Fatal("expected derived context window below minimum to fail")
+	overrides.Model = "gpt-6-luna"
+	_, err = PrepareRunPromptOverridesWithContext(t.Context(), loaded, overrides, preparation)
+	var validation *config.ConfigurationValidationError
+	if !errors.As(err, &validation) {
+		t.Fatalf("expected configuration validation failure after shrinking the context window, got %v", err)
+	}
+	if origin, ok := validation.Origins["pre_submit_compaction_lead_tokens"]; !ok || !origin.Configured() {
+		t.Fatalf("expected validation to identify the configured compaction lead, got %v", err)
 	}
 }
 

@@ -25,19 +25,14 @@ type currentNodeAutomaticTaskQueue struct {
 }
 
 type currentNodeAutomaticQueue struct {
-	first     *currentNodeAutomaticQueueEntry
-	last      *currentNodeAutomaticQueueEntry
 	lanes     currentNodeAutomaticQueueLanes
 	tasks     map[workflow.TaskID]*currentNodeAutomaticTaskQueue
 	nextOrder uint64
-	size      int
 }
 
 type currentNodeAutomaticQueueEntry struct {
-	start      currentNodeQueuedStart
+	*currentNodeAdmission
 	order      uint64
-	globalPrev *currentNodeAutomaticQueueEntry
-	globalNext *currentNodeAutomaticQueueEntry
 	policyPrev *currentNodeAutomaticQueueEntry
 	policyNext *currentNodeAutomaticQueueEntry
 	taskPrev   *currentNodeAutomaticQueueEntry
@@ -59,22 +54,17 @@ func (lanes *currentNodeAutomaticQueueLanes) lane(policy currentNodeAdmissionPol
 	return &lanes[currentNodeAutomaticQueueLaneForPolicy(policy)]
 }
 
-func (q *currentNodeAutomaticQueue) append(start currentNodeQueuedStart) {
+func (q *currentNodeAutomaticQueue) append(admission *currentNodeAdmission) {
+	start := admission.start
 	q.nextOrder++
 	if q.nextOrder == 0 {
 		panic("automatic queue order overflow")
 	}
 	entry := &currentNodeAutomaticQueueEntry{
-		start:      start,
-		order:      q.nextOrder,
-		globalPrev: q.last,
+		currentNodeAdmission: admission,
+		order:                q.nextOrder,
 	}
-	if q.last == nil {
-		q.first = entry
-	} else {
-		q.last.globalNext = entry
-	}
-	q.last = entry
+	admission.automaticEntry = entry
 
 	if q.tasks == nil {
 		q.tasks = make(map[workflow.TaskID]*currentNodeAutomaticTaskQueue)
@@ -100,21 +90,9 @@ func (q *currentNodeAutomaticQueue) append(start currentNodeQueuedStart) {
 		taskLane.last.taskNext = entry
 	}
 	taskLane.last = entry
-	q.size++
 }
 
-func (q *currentNodeAutomaticQueue) remove(entry *currentNodeAutomaticQueueEntry) currentNodeQueuedStart {
-	if entry.globalPrev == nil {
-		q.first = entry.globalNext
-	} else {
-		entry.globalPrev.globalNext = entry.globalNext
-	}
-	if entry.globalNext == nil {
-		q.last = entry.globalPrev
-	} else {
-		entry.globalNext.globalPrev = entry.globalPrev
-	}
-
+func (q *currentNodeAutomaticQueue) remove(entry *currentNodeAutomaticQueueEntry) *currentNodeAdmission {
 	taskQueue := q.tasks[entry.start.reference.TaskID]
 	if taskQueue == nil {
 		panic("automatic queue task index lost an entry")
@@ -145,64 +123,40 @@ func (q *currentNodeAutomaticQueue) remove(entry *currentNodeAutomaticQueueEntry
 		taskQueue.lanes[currentNodeAutomaticScriptLane].first == nil {
 		delete(q.tasks, entry.start.reference.TaskID)
 	}
-	q.size--
-	return entry.start
+	entry.automaticEntry = nil
+	return entry.currentNodeAdmission
 }
 
-func (q *currentNodeAutomaticQueue) removeTask(taskID workflow.TaskID) []currentNodeQueuedStart {
-	if q.tasks[taskID] == nil {
-		return nil
+func (q *currentNodeAutomaticQueue) taskHead(taskID workflow.TaskID) *currentNodeAutomaticQueueEntry {
+	if task := q.tasks[taskID]; task != nil {
+		return firstEligibleAutomaticEntry(task.lanes, true)
 	}
-	var starts []currentNodeQueuedStart
-	for entry := q.first; entry != nil; {
-		next := entry.globalNext
-		if entry.start.reference.TaskID == taskID {
-			starts = append(starts, q.remove(entry))
-		}
-		entry = next
-	}
-	return starts
+	return nil
 }
 
 func (q *currentNodeAutomaticQueue) clear() {
-	q.first = nil
-	q.last = nil
-	q.lanes = currentNodeAutomaticQueueLanes{}
-	q.tasks = nil
-	q.nextOrder = 0
-	q.size = 0
+	*q = currentNodeAutomaticQueue{}
 }
 
-func (q *currentNodeAutomaticQueue) len() int {
-	return q.size
-}
-
-func (q *currentNodeAutomaticQueue) selectEntry(lastTask *workflow.TaskID, agentAvailable bool) (*currentNodeAutomaticQueueEntry, bool) {
+func (q *currentNodeAutomaticQueue) selectEntry(lastTask *workflow.TaskID, agentAvailable bool) *currentNodeAutomaticQueueEntry {
 	if lastTask != nil {
 		if taskQueue := q.tasks[*lastTask]; taskQueue != nil {
-			script := taskQueue.lanes.lane(currentNodeAdmissionAutomaticScript).first
-			candidate := script
-			if agentAvailable {
-				agent := taskQueue.lanes.lane(currentNodeAdmissionAutomaticAgent).first
-				if agent != nil && (candidate == nil || agent.order < candidate.order) {
-					candidate = agent
-				}
-			}
+			candidate := firstEligibleAutomaticEntry(taskQueue.lanes, agentAvailable)
 			if candidate != nil {
-				return candidate, true
+				return candidate
 			}
 		}
 	}
-	script := q.lanes.lane(currentNodeAdmissionAutomaticScript).first
-	if !agentAvailable {
-		return script, script != nil
+	return firstEligibleAutomaticEntry(q.lanes, agentAvailable)
+}
+
+func firstEligibleAutomaticEntry(lanes currentNodeAutomaticQueueLanes, agentAvailable bool) *currentNodeAutomaticQueueEntry {
+	script := lanes[currentNodeAutomaticScriptLane].first
+	if agentAvailable {
+		agent := lanes[currentNodeAutomaticAgentLane].first
+		if agent != nil && (script == nil || agent.order < script.order) {
+			return agent
+		}
 	}
-	agent := q.lanes.lane(currentNodeAdmissionAutomaticAgent).first
-	if agent == nil {
-		return script, script != nil
-	}
-	if script == nil || agent.order < script.order {
-		return agent, true
-	}
-	return script, true
+	return script
 }

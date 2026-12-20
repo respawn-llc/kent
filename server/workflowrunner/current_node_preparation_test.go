@@ -64,12 +64,12 @@ func TestCompactAndContinueChildSessionsAllocateFreshConnections(t *testing.T) {
 		ScriptedFinalAnswer(`{"commentary":"branch b"}`),
 	)
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.starter.cfg.Settings.Connections["other"] = f.starter.cfg.Settings.Connections["test"]
-	f.starter.cfg.Settings.ConnectionOrder = []config.ConnectionID{"other", "test"}
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.cfg.Settings.Connections["other"] = f.cfg.Settings.Connections["test"]
+	f.cfg.Settings.ConnectionOrder = []config.ConnectionID{"other", "test"}
 	selection := config.ConnectionSelection{"test", "other"}
-	f.starter.cfg.Settings.Connection = &selection
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.Connection = &selection
+	f.changeConfig(t, f.cfg)
 	workflowID, _ := createCurrentNodeFanoutWorkflow(t, f.store, true, workflow.ContextModeCompactAndContinueSession)
 	task := f.createTask(t, workflowID)
 	f.startTask(t, task)
@@ -116,8 +116,8 @@ func TestApprovalCloneStartupWaitsForSourcePostTurnCompaction(t *testing.T) {
 		release: make(chan struct{}),
 	}
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	release := sync.OnceFunc(func() { close(client.release) })
 	t.Cleanup(release)
 	workflowID, _ := createCurrentNodeFanoutWorkflow(t, f.store, true, workflow.ContextModeCompactAndContinueSession)

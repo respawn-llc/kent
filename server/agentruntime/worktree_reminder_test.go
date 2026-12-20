@@ -329,7 +329,7 @@ func TestRunStepLoopCountsPendingWorktreeReminderBeforeAutoCompaction(t *testing
 		AutoCompactTokenLimit: 10_000,
 		CompactionMode:        "native",
 	})
-	if err := steerTestActiveStep(eng, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
 		t.Fatalf("append seed: %v", err)
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(9_999), WindowTokens: 20_000, ContextUsage: &llm.ContextUsage{Tokens: 9_999, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -522,7 +522,7 @@ func TestResumePreparesCompactedWorktreeContextOnce(t *testing.T) {
 			engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
 				Model: "gpt-6-sol", CompactionMode: mode,
 			})
-			if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(
+			if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
 				steeringPriorityNormal, steeringMessageEventNone, true,
 				[]llm.Message{{Role: llm.RoleUser, Content: new("seed")}},
 			)); err != nil {

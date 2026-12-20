@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"path/filepath"
 	"testing"
 
 	"core/server/workflow"
@@ -16,17 +17,13 @@ func TestApplyRunPromptOverridesAppliesWorkflowThinkingAfterRoleResolution(t *te
 		Settings:    config.Settings{Model: "workflow-reviewer"},
 		Sources:     map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}},
 	}
-	plan := newLoadedConfigPlan(t, workspace, loaded)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	role := "reviewer"
 	thinking, err := workflow.NewThinkingValue("max")
 	if err != nil {
 		t.Fatalf("NewThinkingValue: %v", err)
 	}
-	planner, err := testPlannerForPlan(plan)
-	if err != nil {
-		t.Fatalf("testPlannerForPlan: %v", err)
-	}
-	store := testStoreForPlanForOverride(plan)
+	planner := Planner{ContainerDir: filepath.Dir(store.Dir())}
 	updated, _, err := planner.ApplyRunPromptOverridesWithStore(
 		plan,
 		store,
@@ -48,12 +45,8 @@ func TestApplyRunPromptOverridesAppliesWorkflowThinkingAfterRoleResolution(t *te
 func TestApplyRunPromptOverridesClearsWorkflowThinking(t *testing.T) {
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	planner, err := testPlannerForPlan(plan)
-	if err != nil {
-		t.Fatalf("testPlannerForPlan: %v", err)
-	}
-	store := testStoreForPlanForOverride(plan)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
+	planner := Planner{ContainerDir: filepath.Dir(store.Dir())}
 	updated, _, err := planner.ApplyRunPromptOverridesWithStore(
 		plan,
 		store,
@@ -71,12 +64,8 @@ func TestApplyRunPromptOverridesClearsWorkflowThinking(t *testing.T) {
 
 func TestPreparedOverridesApplyWorkflowThinkingWithoutWritingRetainedSession(t *testing.T) {
 	loaded := loadLaunchConfig(t, t.TempDir())
-	plan := newLoadedConfigPlan(t, loaded.WorkspaceRoot, loaded)
-	planner, err := testPlannerForPlan(plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := testStoreForPlanForOverride(plan)
+	plan, store := newLoadedConfigPlan(t, loaded.WorkspaceRoot, loaded)
+	planner := Planner{ContainerDir: filepath.Dir(store.Dir())}
 	before := store.Meta()
 	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, serverapi.RunPromptOverrides{}, RunPromptPreparationContext{
 		Mode: ModeHeadless, SkipProviderReadinessValidation: true,

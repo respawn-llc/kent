@@ -13,6 +13,7 @@ import (
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/metadata"
 	"core/server/operation"
@@ -83,7 +84,7 @@ func userMessageSeqAt(t *testing.T, store *session.Store, n int) int64 {
 
 func newTestSessionLifecycleService(t *testing.T, root string, owner *metadata.Store) *SessionLifecycleService {
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               root,
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
 		ProjectWorkspaceContextReader: owner,
 		StoreOptions:                  owner.AuthoritativeSessionStoreOptions(),
 	})
@@ -771,7 +772,8 @@ func TestServiceForkAndCloneLeaveSourceBindingUnchanged(t *testing.T) {
 		t.Fatalf("initial allocation = %s, %v", allocated, err)
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot, StoreOptions: metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 		ConnectionRotation: rotation,
 	})
 	t.Cleanup(func() {
@@ -940,8 +942,8 @@ func TestServiceResolveTransitionForkRollbackActivatesChildInPreservedWorktree(t
 	}
 
 	runtimeAuthority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot,
-		StoreOptions:    metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
 		if err := runtimeAuthority.Close(context.Background()); err != nil {

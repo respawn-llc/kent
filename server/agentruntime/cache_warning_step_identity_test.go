@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"reflect"
 	"testing"
 
@@ -22,14 +23,17 @@ func TestCacheWarningStepIdentitySurvivesLiveSnapshotAndReopen(t *testing.T) {
 		},
 	}
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), cfg)
-	stepID := runtimeTestStepID("cache-step")
-	if err := steerTestActiveStep(engine, stepID, steerCacheWarningIntent(
-		transcript.CacheWarning{
-			Scope: transcript.CacheWarningScopeConversation, Reason: transcript.CacheWarningReasonReuseDropped,
-		},
-		transcript.EntryVisibilityOngoing,
-		true,
-	)); err != nil {
+	var stepID string
+	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, activeStepID string) error {
+		stepID = activeStepID
+		return engine.steer(stepID, steerCacheWarningIntent(
+			transcript.CacheWarning{
+				Scope: transcript.CacheWarningScopeConversation, Reason: transcript.CacheWarningReasonReuseDropped,
+			},
+			transcript.EntryVisibilityOngoing,
+			true,
+		))
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if len(events) != 1 {

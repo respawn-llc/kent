@@ -46,8 +46,7 @@ func TestSkippedQuestionCandidatePublishesFinishedBeforeEarlierQuestionAnswer(t 
 				finished <- string(*event.FinishedQuestionCandidate)
 			}
 		}})
-	stepID := runtimeTestStepID("skipped-question")
-	restore := setTestActiveStep(engine, stepID)
+	stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restore()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -110,8 +109,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 				}
 			},
 		})
-	stepID := runtimeTestStepID("batch-step")
-	restore := setTestActiveStep(engine, stepID)
+	stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restore()
 	calls := make([]llm.ToolCall, 5)
 	for index := range calls {
@@ -268,8 +266,7 @@ func TestOrdinaryCompletionRecordsActivityBeforeSiblingQuestionAnswer(t *testing
 		tools.HandlerRegistration{ID: toolspec.ToolAskQuestion, Handler: tools.NewAskQuestionTool(broker, func() bool { return true })},
 		tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}},
 	), Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion, toolspec.ToolExecCommand}})
-	stepID := runtimeTestStepID("activity before human answer")
-	restore := setTestActiveStep(engine, stepID)
+	stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restore()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

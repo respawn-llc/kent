@@ -37,8 +37,7 @@ func TestCompactionSoonReminderStaysSingleShotAfterReEnablingAutoCompactionAbove
 	if !changed || enabled {
 		t.Fatalf("expected auto compaction toggle off, changed=%v enabled=%v", changed, enabled)
 	}
-	stepOffID := runtimeTestStepID("step-off")
-	if err := runTestActiveStep(eng, stepOffID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepOffID string) error {
 		return newCompactionReminderCoordinator(eng).maybeAppend(context.Background(), stepOffID)
 	}); err != nil {
 		t.Fatalf("reminder while disabled: %v", err)
@@ -56,14 +55,12 @@ func TestCompactionSoonReminderStaysSingleShotAfterReEnablingAutoCompactionAbove
 	if !changed || !enabled {
 		t.Fatalf("expected auto compaction toggle on, changed=%v enabled=%v", changed, enabled)
 	}
-	stepOnID := runtimeTestStepID("step-on")
-	if err := runTestActiveStep(eng, stepOnID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepOnID string) error {
 		return newCompactionReminderCoordinator(eng).maybeAppend(context.Background(), stepOnID)
 	}); err != nil {
 		t.Fatalf("reminder after re-enable: %v", err)
 	}
-	duplicateStepID := runtimeTestStepID("step-on-duplicate")
-	if err := runTestActiveStep(eng, duplicateStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, duplicateStepID string) error {
 		return newCompactionReminderCoordinator(eng).maybeAppend(context.Background(), duplicateStepID)
 	}); err != nil {
 		t.Fatalf("duplicate reminder check: %v", err)
@@ -81,15 +78,13 @@ func TestCompactionSoonReminderStaysSingleShotAfterReEnablingAutoCompactionAbove
 	}
 
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(800), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 800, MeasurementPoint: llm.ContextMeasurementInput}})
-	resetStepID := runtimeTestStepID("step-reset")
-	if err := runTestActiveStep(eng, resetStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, resetStepID string) error {
 		return newCompactionReminderCoordinator(eng).maybeAppend(context.Background(), resetStepID)
 	}); err != nil {
 		t.Fatalf("reset reminder state: %v", err)
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(860), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 860, MeasurementPoint: llm.ContextMeasurementInput}})
-	reissueStepID := runtimeTestStepID("step-reissue")
-	if err := runTestActiveStep(eng, reissueStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, reissueStepID string) error {
 		return newCompactionReminderCoordinator(eng).maybeAppend(context.Background(), reissueStepID)
 	}); err != nil {
 		t.Fatalf("reissue reminder: %v", err)
@@ -120,7 +115,7 @@ func TestReopenedSessionRestoresCompactionSoonReminderIssuedState(t *testing.T) 
 	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
-	if err := steerTestActiveStep(eng, "step-1", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionSoonReminder), Content: textutil.Value(prompts.RenderCompactionSoonReminderPrompt(false, eng.estimatedToolCallsUntilForcedHandoff()))}})); err != nil {
+	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionSoonReminder), Content: textutil.Value(prompts.RenderCompactionSoonReminderPrompt(false, eng.estimatedToolCallsUntilForcedHandoff()))}})); err != nil {
 		t.Fatalf("append reminder: %v", err)
 	}
 
@@ -186,8 +181,7 @@ func TestForkedSessionBeforeReminderDoesNotCopyReminderIssuedState(t *testing.T)
 	if forked.compactionRuntimeState().SoonReminderIssued() {
 		t.Fatal("expected forked session before reminder to start with cleared reminder-issued state")
 	}
-	forkStepID := runtimeTestStepID("step-fork")
-	if err := runTestActiveStep(forked, forkStepID, func() error {
+	if err := withActiveTestRun(t, forked, ActiveKindUserTurn, func(_ context.Context, forkStepID string) error {
 		return newCompactionReminderCoordinator(forked).maybeAppend(context.Background(), forkStepID)
 	}); err != nil {
 		t.Fatalf("reminder after fork: %v", err)
@@ -337,8 +331,8 @@ func TestRunStepLoopSkipsCompactionSoonReminderWhenImmediateAutoCompactionRuns(t
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(9_990), WindowTokens: 20_000, ContextUsage: &llm.ContextUsage{Tokens: 9_990, MeasurementPoint: llm.ContextMeasurementInput}})
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	msg, err := eng.runStepLoop(context.Background(), runtimeTestStepID("step-1"))
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	msg, err := eng.runStepLoop(context.Background(), activeStepID)
 	restoreStep()
 	if err != nil {
 		t.Fatalf("runStepLoop: %v", err)
@@ -391,8 +385,8 @@ func TestRunStepLoopInjectsCompactionSoonReminderBeforeFinalAnswerRequest(t *tes
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(used), WindowTokens: window, ContextUsage: &llm.ContextUsage{Tokens: used, MeasurementPoint: llm.ContextMeasurementInput}})
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	msg, err := eng.runStepLoop(context.Background(), runtimeTestStepID("step-1"))
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	msg, err := eng.runStepLoop(context.Background(), activeStepID)
 	restoreStep()
 	if err != nil {
 		t.Fatalf("runStepLoop: %v", err)

@@ -285,7 +285,7 @@ func (c *transcriptSubscriptionContract) validateLiveMessage(message *transcript
 		delete(c.nativeToolCalls, id)
 		return c.trackToolTerminal(id, fmt.Sprintf("tool_abort at seq=%d", message.Sequence))
 	case *transcriptpb.Event_StepState:
-		if payload.StepState.Lifecycle == transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED {
+		if payload.StepState.Status != transcriptpb.RunStatus_RUN_STATUS_RUNNING {
 			for id, row := range c.nativeToolCalls {
 				if row.GetToolCall().StepId == payload.StepState.StepId {
 					delete(c.nativeToolCalls, id)

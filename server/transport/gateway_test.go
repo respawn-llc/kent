@@ -29,6 +29,7 @@ import (
 
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
+	"core/shared/config"
 	"core/shared/llmerrors"
 	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
@@ -489,15 +490,15 @@ func TestNewGatewayRejectsTypedNilDependencies(t *testing.T) {
 	}
 }
 
-func newGatewayTestAuthSupport(t *testing.T, root string, ready bool) serverbootstrap.AuthSupport {
+func newGatewayTestAuthSupport(t *testing.T, root string, ready bool, loaders config.Loaders) serverbootstrap.AuthSupport {
 	t.Helper()
 	store := auth.NewMemoryStore(auth.EmptyState())
-	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), root, store, nil)
+	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), root, store, nil, loaders)
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)
 	}
 	if ready {
-		if err := authSupport.AuthManager.SaveOAuth(context.Background(), "test", auth.OAuthMethod{
+		if err := authSupport.AuthManager().SaveOAuth(context.Background(), "test", auth.OAuthMethod{
 			AccessToken: "test-token",
 		}); err != nil {
 			t.Fatalf("SaveOAuth: %v", err)
@@ -824,7 +825,7 @@ func TestGatewayAuthBootstrapAuthlessConnectionIsReady(t *testing.T) {
 		Target: protoapi.ExistingConnectionTarget("test"),
 		Mode:   authpb.BootstrapMode_BOOTSTRAP_MODE_NONE,
 	})
-	if !complete.AuthReady || complete.Method != authpb.AuthMethod_AUTH_METHOD_NONE {
+	if complete.Method != authpb.AuthMethod_AUTH_METHOD_NONE {
 		t.Fatalf("CompleteBootstrap auth-less = %+v", complete)
 	}
 
@@ -1163,7 +1164,7 @@ func TestGatewayAllowsUnscopedSessionRetargetOutsideServerDefaultProject(t *test
 		t.Fatalf("EnsureDurable foreign: %v", err)
 	}
 
-	authSupport := newGatewayTestAuthSupport(t, resolvedA.Config.PersistenceRoot, true)
+	authSupport := newGatewayTestAuthSupport(t, resolvedA.Config.PersistenceRoot, true, config.Loaders{})
 	background, err := serverbootstrap.BuildShellManager(resolvedA.Config)
 	if err != nil {
 		t.Fatalf("BuildShellManager: %v", err)

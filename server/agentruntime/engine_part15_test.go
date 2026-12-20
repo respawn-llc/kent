@@ -161,8 +161,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		t.TempDir(),
 		t.TempDir(),
 	))
-	stepID := runtimeTestStepID("step-1")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 	if err := eng.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
 		t.Fatalf("append seed message: %v", err)
@@ -325,7 +324,7 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 		BackgroundShellManager: manager,
 		GlobalConfigDir:        globalConfigDir,
 	})
-	if err := steerTestActiveStep(eng, "running-shell-input", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal,
 		steeringMessageEventNone,
 		true,
@@ -335,8 +334,7 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 	}
 
 	compactionDone := make(chan error, 1)
-	stepID := runtimeTestStepID("running-shell-compaction")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	go func() {
 		_, _, compactErr := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, false)
 		compactionDone <- compactErr
@@ -520,7 +518,7 @@ func TestCompactionReplacementOmitsRunningShellReminderWhenNoOwnedShellsRemain(t
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 	})
-	if err := steerTestActiveStep(eng, "no-owned-shells-input", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal,
 		steeringMessageEventNone,
 		true,
@@ -603,7 +601,7 @@ func TestCompactionRunningShellReminderNormalizesAndLimitsCommandPreview(t *test
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 	})
-	if err := steerTestActiveStep(eng, "shell-preview-input", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal,
 		steeringMessageEventNone,
 		true,

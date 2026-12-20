@@ -34,7 +34,7 @@ type SessionSettingsPublisher interface {
 }
 
 type PromptHistoryStore interface {
-	RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error)
+	RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) error
 }
 
 type PromptCommandResolver interface {
@@ -370,13 +370,12 @@ func (s *Service) RemovePendingWork(ctx context.Context, req *runtimepb.RemovePe
 }
 
 func (s *Service) RecordPromptHistory(ctx context.Context, req *promptpb.RecordHistoryRequest) error {
-	_, err := s.recordPromptHistory(ctx, req.SessionId, req.Text)
-	return err
+	return s.recordPromptHistory(ctx, req.SessionId, req.Text)
 }
 
-func (s *Service) recordPromptHistory(ctx context.Context, sessionID string, text string) (metadata.PromptHistoryRecord, error) {
+func (s *Service) recordPromptHistory(ctx context.Context, sessionID string, text string) error {
 	if s == nil || s.promptStore == nil {
-		return metadata.PromptHistoryRecord{}, nil
+		return nil
 	}
 	return s.promptStore.RecordPromptHistoryEntry(ctx, metadata.PromptHistoryEntry{
 		SessionID: strings.TrimSpace(sessionID),

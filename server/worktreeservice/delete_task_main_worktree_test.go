@@ -11,6 +11,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
+	"core/server/authservice"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/operation"
@@ -164,7 +165,7 @@ func newStructuredTaskDeletionEnv(t *testing.T) *serviceTestEnv {
 	sess := createServiceTestSession(t, store, cfg, binding)
 	runtimeRegistry := registry.NewRuntimeRegistry(store)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               cfg.PersistenceRoot,
+		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
 	})

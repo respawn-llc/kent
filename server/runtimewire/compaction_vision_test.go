@@ -36,7 +36,6 @@ func TestCompactionEnablesAstraImageHandlerInExistingRuntime(t *testing.T) {
 		[]toolspec.ID{toolspec.ToolViewImage}, nil, nil, nil,
 		requiredRuntimeWireTestOptions(RuntimeWiringOptions{
 			FilesystemContext: runtimeWireFilesystemContext(t, root), Client: client,
-			GlobalConfigDir: t.TempDir(),
 		}))
 
 	if err != nil {

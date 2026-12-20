@@ -166,7 +166,6 @@ func (b *questionBatch) notification() *clientui.AttentionNotification {
 			Kind: clientui.AttentionNotificationKindQuestion,
 			UUID: b.StepID,
 		},
-		Kind:       clientui.AttentionNotificationKindQuestion,
 		OccurredAt: b.OccurredAt,
 		Revision:   b.revision,
 		Question:   b.questionState(),
@@ -187,7 +186,7 @@ func (t *QuestionBatchTracker) resolveIfComplete(batch *questionBatch) error {
 		Kind: clientui.AttentionNotificationKindQuestion,
 		UUID: batch.StepID,
 	}
-	if err := t.broker.PublishResolved(batch.Route, id, clientui.AttentionNotificationKindQuestion, time.Now().UTC()); err != nil {
+	if err := t.broker.PublishResolved(batch.Route, id, time.Now().UTC()); err != nil {
 		return err
 	}
 	batch.resolved = true

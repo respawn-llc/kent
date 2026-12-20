@@ -59,7 +59,7 @@ func TestConsumptionFollowsServingConnection(t *testing.T) {
 		requiredRuntimeWireTestOptions(RuntimeWiringOptions{
 			Context:           t.Context(),
 			FilesystemContext: runtimeWireFilesystemContext(t, root), ClientFactory: factory,
-			RecordUsage: rotation.RecordUsage,
+			ConnectionRotation: rotation,
 		}))
 	if err != nil {
 		t.Fatal(err)

@@ -63,6 +63,7 @@ func connectionMaterializer(
 	store *session.Store,
 	active config.Settings,
 	opts RuntimeWiringOptions,
+	loadWorkspace config.WorkspaceLoader,
 	newClient func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error),
 ) runtime.ConnectionResolver {
 	replacementOptions := opts
@@ -78,7 +79,7 @@ func connectionMaterializer(
 			if request.Failed == nil || *request.Failed != request.Current {
 				return nil, nil
 			}
-			app, err := opts.ConfigLoaders.LoadWorkspace(opts.FilesystemContext.Access.WorkingDirectory.LexicalPath, opts.MainWorkspaceRoot, config.LoadOptions{ConfigRoot: opts.GlobalConfigDir})
+			app, err := loadWorkspace(opts.FilesystemContext.Access.WorkingDirectory.LexicalPath, opts.MainWorkspaceRoot, config.LoadOptions{})
 			if err != nil {
 				return nil, err
 			}

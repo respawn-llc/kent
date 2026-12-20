@@ -100,7 +100,7 @@ func TestBackgroundExitStatusRoundTrips(t *testing.T) {
 				},
 			}
 			for _, event := range events {
-				messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+				messages, err := PrepareTranscriptEvent(event).Messages(nil)
 				if err != nil {
 					t.Fatal(err)
 				}

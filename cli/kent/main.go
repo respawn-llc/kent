@@ -48,7 +48,6 @@ const (
 	runProgressModeStderr runProgressMode = "stderr"
 )
 
-var runInteractiveApp = app.Run
 var runPromptApp = app.RunPrompt
 var runLiveSteerApp = app.RunLiveSteer
 var runLiveStopApp = app.RunLiveStop
@@ -177,7 +176,7 @@ func rootCommand(args []string, stdin io.Reader, stdout io.Writer, stderr io.Wri
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := runInteractiveApp(ctx, opts); err != nil {
+	if err := app.Run(ctx, opts); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return 130
 		}

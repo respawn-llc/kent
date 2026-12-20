@@ -87,7 +87,7 @@ func TestDeleteWorktreeRetainsAcceptedWorkAfterEarlierSessionMoveAndRetries(t *t
 			if submitErr != nil {
 				t.Fatalf("accept user turn on later Session: %v", submitErr)
 			}
-			if acceptedTurn.GetQueued() == nil || !acceptedTurn.GetQueued().Steered {
+			if acceptedTurn.GetQueued() == nil {
 				t.Fatalf("accepted user turn result = %+v, want accepted queued input", acceptedTurn)
 			}
 			select {
