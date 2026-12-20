@@ -79,12 +79,6 @@ func ApplyReviewer[R interface {
 	return Intent[R, T]{binding[R, P, T]{value, R.ApplyReviewer}}
 }
 
-func StreamingError[R interface {
-	StreamingError(context.Context, P) (T, error)
-}, P, T any](value P) Intent[R, T] {
-	return Intent[R, T]{binding[R, P, T]{value, R.StreamingError}}
-}
-
 func Thinking[R interface {
 	Thinking(context.Context, P) (T, error)
 }, P, T any](value P) Intent[R, T] {

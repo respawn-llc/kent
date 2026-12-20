@@ -110,10 +110,6 @@ type metaContext[R interface{ MetaContext(Context) error }] struct{ context Cont
 func (i metaContext[R]) dispatch(r R) error { return r.MetaContext(i.context) }
 
 func MetaContext[R interface{ MetaContext(Context) error }](context Context) Intent[R] {
-	return Intent[R]{op: metaContext[R]{context: context}, priority: normal}
-}
-
-func RuntimeContext[R interface{ MetaContext(Context) error }](context Context) Intent[R] {
 	return Intent[R]{op: metaContext[R]{context: context}, priority: runtimeContext}
 }
 

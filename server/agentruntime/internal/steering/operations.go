@@ -3,6 +3,7 @@ package steering
 import (
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/tools"
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/transcriptmodel"
@@ -16,16 +17,16 @@ func PreparedModelInput[R interface{ PreparedModelInput(T) error }, T any](input
 	return Intent[R]{op: preparedModelInput[R, T]{input}, priority: user}
 }
 
-type goalNoticeAndStatus[R interface{ GoalNoticeAndStatus(llm.Message, U) error }, U any] struct {
-	message llm.Message
-	update  U
+type goalNoticeAndStatus[R interface{ GoalNoticeAndStatus(K, U) error }, K, U any] struct {
+	kind   K
+	update U
 }
 
-func (i goalNoticeAndStatus[R, U]) dispatch(r R) error {
-	return r.GoalNoticeAndStatus(i.message, i.update)
+func (i goalNoticeAndStatus[R, K, U]) dispatch(r R) error {
+	return r.GoalNoticeAndStatus(i.kind, i.update)
 }
-func GoalNoticeAndStatus[R interface{ GoalNoticeAndStatus(llm.Message, U) error }, U any](message llm.Message, update U) Intent[R] {
-	return Intent[R]{op: goalNoticeAndStatus[R, U]{message, update}, priority: runtimeContext}
+func GoalNoticeAndStatus[R interface{ GoalNoticeAndStatus(K, U) error }, K, U any](kind K, update U) Intent[R] {
+	return Intent[R]{op: goalNoticeAndStatus[R, K, U]{kind, update}, priority: runtimeContext}
 }
 
 type reviewerFeedback[R interface{ ReviewerFeedback([]string) error }] struct{ suggestions []string }
@@ -50,21 +51,22 @@ func HistoryReplacement[R interface{ HistoryReplacement(H) error }, H any](paylo
 }
 
 type resultGroupReport[R interface {
-	ResultGroupReport(C, runtimeids.ToolCallID, U, O) error
+	ResultGroupReport(C, runtimeids.ToolCallID, U, O, *tools.AskQuestionBatchMetadata) error
 }, C, U, O any] struct {
 	collector C
 	callID    runtimeids.ToolCallID
 	unit      U
 	outcome   O
+	batch     *tools.AskQuestionBatchMetadata
 }
 
 func (i resultGroupReport[R, C, U, O]) dispatch(r R) error {
-	return r.ResultGroupReport(i.collector, i.callID, i.unit, i.outcome)
+	return r.ResultGroupReport(i.collector, i.callID, i.unit, i.outcome, i.batch)
 }
 func ResultGroupReport[R interface {
-	ResultGroupReport(C, runtimeids.ToolCallID, U, O) error
-}, C, U, O any](collector C, callID runtimeids.ToolCallID, unit U, outcome O) Intent[R] {
-	return Intent[R]{op: resultGroupReport[R, C, U, O]{collector, callID, unit, outcome}, priority: normal}
+	ResultGroupReport(C, runtimeids.ToolCallID, U, O, *tools.AskQuestionBatchMetadata) error
+}, C, U, O any](collector C, callID runtimeids.ToolCallID, unit U, outcome O, batch *tools.AskQuestionBatchMetadata) Intent[R] {
+	return Intent[R]{op: resultGroupReport[R, C, U, O]{collector, callID, unit, outcome, batch}, priority: normal}
 }
 
 type resultGroupOperationalFailure[R interface{ ResultGroupOperationalFailure(C, error) error }, C any] struct {

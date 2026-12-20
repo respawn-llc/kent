@@ -3,6 +3,7 @@ package runtime
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
@@ -107,10 +108,13 @@ func contextPayload(message llm.Message) steering.Context {
 	}
 }
 
-func contextIntents(messages []llm.Message, build func(steering.Context) steeringIntent) []steeringIntent {
+func contextIntents(messages []llm.Message, warnings []string) []steeringIntent {
 	intents := make([]steeringIntent, 0, len(messages))
 	for _, message := range messages {
-		intents = append(intents, build(contextPayload(message)))
+		intents = append(intents, steering.MetaContext[*outputReducer](contextPayload(message)))
+	}
+	if warning := strings.TrimSpace(strings.Join(warnings, "\n")); warning != "" {
+		intents = append(intents, steering.SkillWarning[*outputReducer](warning))
 	}
 	return intents
 }

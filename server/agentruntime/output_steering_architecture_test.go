@@ -4,7 +4,10 @@ import (
 	"errors"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
+	"core/server/llm"
 	"core/server/sessionstore"
+	"core/shared/textutil"
 )
 
 func TestContextCommitsBeforeFailedToolReportWithoutAcknowledgingBatch(t *testing.T) {
@@ -12,22 +15,35 @@ func TestContextCommitsBeforeFailedToolReportWithoutAcknowledgingBatch(t *testin
 	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer release()
 	collector := testResultGroupCollector(t, "call")
-	message, err := goalNoticeMessage(GoalNoticeClear, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	message := llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeSkills), Content: textutil.Value("skills")}
 	before := engine.CommittedTranscriptEntryCount()
 	cause := errors.New("result unavailable")
 	receipt, err := engine.steerWithCommitReceipt(step,
 		steerResultGroupOperationalFailureIntent(collector, cause),
-		steerGoalNoticeAndStatusIntent(message, GoalStatusUpdate{Cleared: true}),
+		steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{Cleared: true}),
+		steering.MetaContext[*outputReducer](contextPayload(message)),
 		steerReviewerErrorIntent("unreachable"),
 	)
 	if !errors.Is(err, cause) || receipt.Committed {
 		t.Fatalf("failed batch receipt=%+v err=%v", receipt, err)
 	}
-	if count := engine.CommittedTranscriptEntryCount(); count != before+1 {
-		t.Fatalf("committed %d entries, want only the goal notice", count-before)
+	if count := engine.CommittedTranscriptEntryCount(); count != before+2 {
+		t.Fatalf("committed %d entries, want the goal notice and meta context", count-before)
+	}
+}
+
+func TestRejectedMetaContextStopsBatchBeforeSkillWarning(t *testing.T) {
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer release()
+	result := metaContextBuildResult{
+		Skills:        []llm.Message{{Role: llm.RoleDeveloper}},
+		SkillWarnings: []string{"invalid skill"},
+	}
+	before := engine.CommittedTranscriptEntryCount()
+	receipt, err := engine.steerMetaContextBuildResult(step, result)
+	if err == nil || receipt.Committed || engine.CommittedTranscriptEntryCount() != before {
+		t.Fatalf("rejected context: receipt=%+v err=%v appended=%d", receipt, err, engine.CommittedTranscriptEntryCount()-before)
 	}
 }
 

@@ -313,15 +313,7 @@ func (e *Engine) enqueueGoalNotice(
 	kind GoalNoticeKind,
 	update GoalStatusUpdate,
 ) (bool, error) {
-	var goal *session.GoalState
-	if !update.Cleared {
-		goal = &update.State
-	}
-	message, err := goalNoticeMessage(kind, goal)
-	if err != nil {
-		return false, err
-	}
-	_, accepted := queue(e, eiq.GoalNotice[runtimeReducer](goalNotice{kind, update, message}))
+	_, accepted := queue(e, eiq.GoalNotice[runtimeReducer](goalNotice{kind, update}))
 	if !accepted {
 		return false, ErrEngineClosed
 	}
@@ -329,23 +321,25 @@ func (e *Engine) enqueueGoalNotice(
 }
 
 type goalNotice struct {
-	kind    GoalNoticeKind
-	update  GoalStatusUpdate
-	message llm.Message
+	kind   GoalNoticeKind
+	update GoalStatusUpdate
 }
 
 func (r runtimeReducer) GoalNotice(ctx context.Context, n goalNotice) (struct{}, error) {
 	e := r.engine
-	kind, update, message := n.kind, n.update, n.message
+	kind, update := n.kind, n.update
 	if kind == GoalNoticeSet {
 		e.outputMutationMu.Lock()
 		e.captureSessionNamingRaw(update.State.Objective)
 		e.outputMutationMu.Unlock()
 	}
-	message = normalizeMessageForTranscript(message, e.transcriptWorkingDir())
 	var err error
 	if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh && kind == GoalNoticeSet && !e.workflowPromptActive() {
 		err = e.initializeFreshMetaContext(ctx, func(result metaContextBuildResult) (session.CommitReceipt, error) {
+			message, err := goalNoticeMessage(kind, &update.State)
+			if err != nil {
+				return session.CommitReceipt{}, err
+			}
 			result.ActiveGoalContinuation = []llm.Message{message}
 			result.sessionMode = metaContextSessionModeGoal
 			receipt, contextErr := e.steerSessionMetaContextBuildResult(result)
@@ -355,7 +349,7 @@ func (r runtimeReducer) GoalNotice(ctx context.Context, n goalNotice) (struct{},
 			return receipt, errors.Join(contextErr, e.steerOrdered(sessionSteeringProvenance(), steering.GoalStatusUpdated[*outputReducer](update)))
 		})
 	} else {
-		err = e.steerOrdered(sessionSteeringProvenance(), steerGoalNoticeAndStatusIntent(message, update))
+		err = e.steerOrdered(sessionSteeringProvenance(), steering.GoalNoticeAndStatus[*outputReducer](kind, update))
 	}
 	if err != nil {
 		e.surfaceRunErrorRaw(err)
@@ -521,9 +515,6 @@ func (e *Engine) surfaceRunError(err error) {
 		func(intent steeringIntent) error {
 			return e.steerRuntime(intent)
 		},
-		func(message string) {
-			e.SetStreamingError(message)
-		},
 	)
 }
 
@@ -532,11 +523,6 @@ func (e *Engine) surfaceRunErrorForStep(stepID string, err error) {
 		err,
 		func(intent steeringIntent) error {
 			return e.steer(stepID, intent)
-		},
-		func(message string) {
-			if provenance, err := exactSteeringProvenance(stepID); err == nil {
-				_ = e.applyStreamingError(provenance, &message)
-			}
 		},
 	)
 }
@@ -547,16 +533,12 @@ func (e *Engine) surfaceRunErrorRaw(err error) {
 		func(intent steeringIntent) error {
 			return e.steerOrdered(sessionSteeringProvenance(), intent)
 		},
-		func(message string) {
-			_ = e.applyStreamingError(sessionSteeringProvenance(), &message)
-		},
 	)
 }
 
 func (e *Engine) surfaceRunErrorWith(
 	err error,
 	steer func(steeringIntent) error,
-	setStreamingError func(string),
 ) {
 	if _, fatal := resultGroupFatalFromError(err); fatal {
 		return
@@ -577,7 +559,7 @@ func (e *Engine) surfaceRunErrorWith(
 		}
 		_ = steer(steering.OperatorFeedback[*outputReducer]("Failed to persist run error: "+appendErr.Error(), nil))
 	}
-	setStreamingError(message)
+	_ = steer(steering.StreamingErrorUpdated[*outputReducer](&message))
 }
 
 func runtimeAbortFeedbackMessage(fatal *resultGroupFatal) string {

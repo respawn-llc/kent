@@ -261,7 +261,7 @@ func (e *Engine) AppendCommittedEntryWithCondensedText(ctx context.Context, role
 }
 
 func (e *Engine) SetStreamingError(text string) {
-	_, _ = await(context.Background(), e, eiq.StreamingError[runtimeReducer](&text))
+	_ = e.steerRuntime(steering.StreamingErrorUpdated[*outputReducer](&text))
 }
 
 func (e *Engine) ReportPromptHistoryPersistError(reason string) {
@@ -276,23 +276,7 @@ func (e *Engine) ReportPromptHistoryPersistError(reason string) {
 }
 
 func (e *Engine) ClearStreamingError() {
-	_, _ = await(context.Background(), e, eiq.StreamingError[runtimeReducer](nil))
-}
-
-func (r runtimeReducer) StreamingError(_ context.Context, text *string) (struct{}, error) {
-	return struct{}{}, r.engine.applyStreamingError(sessionSteeringProvenance(), text)
-}
-
-func (e *Engine) applyStreamingError(provenance steeringProvenance, text *string) error {
-	e.outputMutationMu.Lock()
-	defer e.outputMutationMu.Unlock()
-	state := e.transcriptRuntimeState()
-	if text == nil {
-		state.ClearStreamingError()
-	} else {
-		state.SetStreamingError(*text)
-	}
-	return e.steerOrderedRaw(provenance, steering.StreamingErrorUpdated[*outputReducer]())
+	_ = e.steerRuntime(steering.StreamingErrorUpdated[*outputReducer](nil))
 }
 
 func (e *Engine) SetThinkingLevel(ctx context.Context, level string) error {

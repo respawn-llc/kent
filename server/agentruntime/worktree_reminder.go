@@ -47,7 +47,7 @@ func (e *Engine) materializePendingWorktreeReminder(stepID string) error {
 	if err != nil {
 		return err
 	}
-	_, err = e.steerNewMetaContext(stepID, messages, activeItems)
+	_, err = e.steerNewMetaContext(stepID, messages, activeItems, nil)
 	return err
 }
 
@@ -79,7 +79,7 @@ func (e *Engine) steerWorktreeTransitionRaw(previous *session.WorktreeReminderSt
 	}
 	messages, err := e.worktreeSwitchMessages(current)
 	if err == nil {
-		err = e.steerOrdered(sessionSteeringProvenance(), contextIntents(messages, steering.RuntimeContext[*outputReducer])...)
+		err = e.steerOrdered(sessionSteeringProvenance(), contextIntents(messages, nil)...)
 	}
 	if err != nil {
 		return &worktreeTransitionDeliveryError{err}

@@ -222,7 +222,7 @@ func TestRuntimeSteeringRejectsClosedEngineWithoutQueueing(t *testing.T) {
 	engine.closed.Store(true)
 
 	err := engine.steerRuntime(
-		steering.StreamingErrorUpdated[*outputReducer](),
+		steering.StreamingErrorUpdated[*outputReducer](nil),
 	)
 	if !errors.Is(err, ErrEngineClosed) {
 		t.Fatalf("closed Runtime steering error = %v, want ErrEngineClosed", err)

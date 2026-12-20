@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"core/prompts"
-	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -143,10 +142,10 @@ func (e *Engine) steerMetaContextIfChangedWithReceipt(stepID string, messages []
 	if len(messages) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().SnapshotItems())
+	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().SnapshotItems(), nil)
 }
 
-func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems []llm.ResponseItem) (session.CommitReceipt, error) {
+func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems []llm.ResponseItem, warnings []string) (session.CommitReceipt, error) {
 	pending := make([]llm.Message, 0, len(messages))
 	for _, message := range messages {
 		if latestActiveMetaContextMatches(activeItems, message) {
@@ -154,10 +153,11 @@ func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, acti
 		}
 		pending = append(pending, message)
 	}
-	if len(pending) == 0 {
+	intents := contextIntents(pending, warnings)
+	if len(intents) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	return e.steerWithCommitReceipt(stepID, contextIntents(pending, steering.MetaContext[*outputReducer])...)
+	return e.steerWithCommitReceipt(stepID, intents...)
 }
 
 func latestActiveMetaContextMatches(items []llm.ResponseItem, desired llm.Message) bool {
@@ -429,7 +429,7 @@ func (e *Engine) steerRuntimeBaseMetaContext(
 	if err != nil {
 		return err
 	}
-	return e.steerRuntime(metaContextSteeringIntents(metaResult)...)
+	return e.steerRuntime(contextIntents(metaResult.Projection().Messages(), metaResult.SkillWarnings)...)
 }
 
 func (e *Engine) steerDormantBaseMetaContext(
@@ -462,49 +462,14 @@ func (e *Engine) steerMetaContextBuildResult(stepID string, metaResult metaConte
 	if e == nil || e.closed.Load() {
 		return session.CommitReceipt{}, ErrEngineClosed
 	}
-	if warning := metaContextWarning(metaResult); warning != nil {
-		if err := e.steer(stepID, *warning); err != nil {
-			return session.CommitReceipt{}, err
-		}
-	}
-	return e.steerMetaContextIfChangedWithReceipt(
-		stepID,
-		metaResult.Projection().Messages(),
-	)
+	return e.steerNewMetaContext(stepID, metaResult.Projection().Messages(), e.transcriptRuntimeState().SnapshotItems(), metaResult.SkillWarnings)
 }
 
 func (e *Engine) steerSessionMetaContextBuildResult(metaResult metaContextBuildResult) (session.CommitReceipt, error) {
 	if e == nil || e.closed.Load() {
 		return session.CommitReceipt{}, ErrEngineClosed
 	}
-	provenance := sessionSteeringProvenance()
-	messages := metaResult.Projection().Messages()
-	if warning := metaContextWarning(metaResult); warning != nil {
-		receipt, err := e.steerWithCommitReceiptRaw(provenance, *warning)
-		if len(messages) == 0 {
-			return receipt, err
-		}
-		if err != nil {
-			return session.CommitReceipt{}, err
-		}
-	}
-	return e.steerWithCommitReceiptRaw(provenance, contextIntents(messages, steering.MetaContext[*outputReducer])...)
-}
-
-func metaContextSteeringIntents(metaResult metaContextBuildResult) []steeringIntent {
-	intents := contextIntents(metaResult.Projection().Messages(), steering.MetaContext[*outputReducer])
-	if warning := metaContextWarning(metaResult); warning != nil {
-		return append([]steeringIntent{*warning}, intents...)
-	}
-	return intents
-}
-
-func metaContextWarning(metaResult metaContextBuildResult) *steeringIntent {
-	if warning := strings.TrimSpace(strings.Join(metaResult.SkillWarnings, "\n")); warning != "" {
-		intent := steering.SkillWarning[*outputReducer](warning)
-		return &intent
-	}
-	return nil
+	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), contextIntents(metaResult.Projection().Messages(), metaResult.SkillWarnings)...)
 }
 
 // steerHeadlessModeTransitionIfNeeded reconciles the launch mode with the

@@ -242,14 +242,12 @@ func (out *outputReducer) PreparedModelInput(input steeringPreparedModelInput) e
 	return err
 }
 
-func steerGoalNoticeAndStatusIntent(message llm.Message, update GoalStatusUpdate) steeringIntent {
-
-	return steering.GoalNoticeAndStatus[*outputReducer](message, update)
-}
-
-func (out *outputReducer) GoalNoticeAndStatus(message llm.Message, update GoalStatusUpdate) error {
-	out.activity = workflowPostCompletionDurableActivity
-	err := out.record(out.appendMessageRaw(out.stepID(), message, steeringMessageEventDefault, nil, nil))
+func (out *outputReducer) GoalNoticeAndStatus(kind GoalNoticeKind, update GoalStatusUpdate) error {
+	var goal *session.GoalState
+	if !update.Cleared {
+		goal = &update.State
+	}
+	err := out.PersistedGoalNotice(kind, goal)
 	if !out.receipt.Committed {
 		return err
 	}
@@ -340,10 +338,15 @@ func (out *outputReducer) HistoryReplacement(payload historyReplacementPayload) 
 
 func steerResultGroupReportIntent(collector *resultGroupCollector, callID runtimeids.ToolCallID, unit resultGroupUnit, outcome **resultGroupReportOutcome) steeringIntent {
 	unit = cloneResultGroupUnit(unit)
-	return steering.ResultGroupReport[*outputReducer](collector, callID, unit, outcome)
+	return steering.ResultGroupReport[*outputReducer](collector, callID, unit, outcome, nil)
 }
 
-func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, callID runtimeids.ToolCallID, unit resultGroupUnit, outcome **resultGroupReportOutcome) error {
+func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, callID runtimeids.ToolCallID, unit resultGroupUnit, outcome **resultGroupReportOutcome, batch *tools.AskQuestionBatchMetadata) error {
+	if batch != nil {
+		if err := out.emitStepEvent(Event{Kind: EventQuestionCandidateFinished, FinishedQuestionCandidate: &callID}); err != nil {
+			return err
+		}
+	}
 	if collector == nil || outcome == nil {
 		return errors.New("result group report requires collector and outcome destination")
 	}

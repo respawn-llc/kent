@@ -321,7 +321,7 @@ func TestWorkflowAssignmentApplicationPreservesPostCompletionBoundary(t *testing
 	if err != nil {
 		t.Fatalf("build workflow assignment: %v", err)
 	}
-	receipt, err := engine.steerRuntimeWithCommitReceipt(steering.RuntimeContext[*outputReducer](contextPayload(message)))
+	receipt, err := engine.steerRuntimeWithCommitReceipt(steering.MetaContext[*outputReducer](contextPayload(message)))
 	if err != nil || !receipt.Committed {
 		t.Fatalf("workflow assignment application: %+v error=%v", receipt, err)
 	}
@@ -643,11 +643,7 @@ func TestWorkflowPostCompletionBoundarySurvivesLocalDiagnosticUntilGoalNotice(t 
 	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("local diagnostic steering consumed the post-completion boundary")
 	}
-	message, err := goalNoticeMessage(GoalNoticeClear, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	receipt, err := engine.steerRuntimeWithCommitReceipt(steerGoalNoticeAndStatusIntent(message, GoalStatusUpdate{Cleared: true}))
+	receipt, err := engine.steerRuntimeWithCommitReceipt(steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{Cleared: true}))
 	if err != nil || !receipt.Committed || engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatalf("goal notice should consume the boundary: receipt=%+v err=%v", receipt, err)
 	}

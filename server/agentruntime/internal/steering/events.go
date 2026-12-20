@@ -4,7 +4,6 @@ import (
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/config"
-	"core/shared/runtimeids"
 )
 
 type toolStarted[R interface {
@@ -26,17 +25,6 @@ type providerToolStreaming[R interface{ ProviderToolStreaming(llm.ToolCall) erro
 func (i providerToolStreaming[R]) dispatch(r R) error { return r.ProviderToolStreaming(i.call) }
 func ProviderToolStreaming[R interface{ ProviderToolStreaming(llm.ToolCall) error }](call llm.ToolCall) Intent[R] {
 	return Intent[R]{op: providerToolStreaming[R]{call}, priority: runtimeEvent}
-}
-
-type questionCandidateFinished[R interface {
-	QuestionCandidateFinished(runtimeids.ToolCallID) error
-}] struct{ id runtimeids.ToolCallID }
-
-func (i questionCandidateFinished[R]) dispatch(r R) error { return r.QuestionCandidateFinished(i.id) }
-func QuestionCandidateFinished[R interface {
-	QuestionCandidateFinished(runtimeids.ToolCallID) error
-}](id runtimeids.ToolCallID) Intent[R] {
-	return Intent[R]{op: questionCandidateFinished[R]{id}, priority: runtimeEvent}
 }
 
 type goalStatusUpdated[R interface{ GoalStatusUpdated(T) error }, T any] struct{ update T }
@@ -110,11 +98,18 @@ func PromptHistoryPersistFailed[R interface{ PromptHistoryPersistFailed(string) 
 	return Intent[R]{op: promptHistoryPersistFailed[R]{reason}, priority: runtimeEvent}
 }
 
-type streamingErrorUpdated[R interface{ StreamingErrorUpdated() error }] struct{}
+type streamingErrorUpdated[R interface{ StreamingErrorUpdated(*string) error }] struct{ text *string }
 
-func (i streamingErrorUpdated[R]) dispatch(r R) error { return r.StreamingErrorUpdated() }
-func StreamingErrorUpdated[R interface{ StreamingErrorUpdated() error }]() Intent[R] {
-	return Intent[R]{op: streamingErrorUpdated[R]{}, priority: runtimeEvent}
+func (i streamingErrorUpdated[R]) dispatch(r R) error { return r.StreamingErrorUpdated(i.text) }
+func StreamingErrorUpdated[R interface{ StreamingErrorUpdated(*string) error }](text *string) Intent[R] {
+	return Intent[R]{op: streamingErrorUpdated[R]{text}, priority: runtimeEvent}
+}
+
+type liveRunFinished[R interface{ LiveRunFinished(T) error }, T any] struct{ result T }
+
+func (i liveRunFinished[R, T]) dispatch(r R) error { return r.LiveRunFinished(i.result) }
+func LiveRunFinished[R interface{ LiveRunFinished(T) error }, T any](result T) Intent[R] {
+	return Intent[R]{op: liveRunFinished[R, T]{result}, priority: runtimeEvent}
 }
 
 type providerTurnStateInvalid[R interface{ ProviderTurnStateInvalid() error }] struct{}

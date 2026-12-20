@@ -121,17 +121,14 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 				return
 			}
 			var outcome *resultGroupReportOutcome
-			report := steerResultGroupReportIntent(
+			report := steering.ResultGroupReport[*outputReducer](
 				collector,
 				tc.ID,
 				resultGroupUnit{result: res},
 				&outcome,
+				askBatch,
 			)
-			var commands []steeringIntent
-			if askBatch != nil {
-				commands = append(commands, steering.QuestionCandidateFinished[*outputReducer](tc.ID))
-			}
-			if err := e.steer(stepID, append(commands, report)...); err != nil {
+			if err := e.steer(stepID, report); err != nil {
 				if fatal := collector.fatalSnapshot(); fatal != nil {
 					cancelExecution()
 					callErrs[idx] = fatal

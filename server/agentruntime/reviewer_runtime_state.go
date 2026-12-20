@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
@@ -150,14 +151,10 @@ func (e *Engine) startReviewerActivity(stepID string) (bool, error) {
 	}
 	e.outputMutationMu.Lock()
 	defer e.outputMutationMu.Unlock()
-	return e.startReviewerActivityRaw(stepID)
-}
-
-func (e *Engine) startReviewerActivityRaw(stepID string) (bool, error) {
 	if !e.reviewerRuntimeState().Start(stepID) {
 		return false, nil
 	}
-	if err := e.emitRaw(Event{Kind: EventRuntimeActivityChanged}); err != nil {
+	if err := e.steerOrderedRaw(sessionSteeringProvenance(), steering.RuntimeActivityChanged[*outputReducer]()); err != nil {
 		e.reviewerRuntimeState().Clear(stepID)
 		return false, err
 	}
@@ -188,14 +185,10 @@ func (e *Engine) completeReviewerActivity(stepID string) error {
 	}
 	e.outputMutationMu.Lock()
 	defer e.outputMutationMu.Unlock()
-	return e.completeReviewerActivityRaw(stepID)
-}
-
-func (e *Engine) completeReviewerActivityRaw(stepID string) error {
 	if !e.reviewerRuntimeState().Clear(stepID) {
 		return nil
 	}
-	return e.emitRaw(Event{Kind: EventRuntimeActivityChanged})
+	return e.steerOrderedRaw(sessionSteeringProvenance(), steering.RuntimeActivityChanged[*outputReducer]())
 }
 
 func (s *reviewerRuntimeState) Client() *observedModelClient {

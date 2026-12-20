@@ -6,7 +6,6 @@ import (
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/config"
-	"core/shared/runtimeids"
 )
 
 func (out *outputReducer) emitStepEvent(event Event) error {
@@ -44,10 +43,6 @@ func (out *outputReducer) publishToolStart(call llm.ToolCall, event Event) error
 	return out.emitRaw(event)
 }
 
-func (out *outputReducer) QuestionCandidateFinished(id runtimeids.ToolCallID) error {
-	return out.emitStepEvent(Event{Kind: EventQuestionCandidateFinished, FinishedQuestionCandidate: &id})
-}
-
 func (out *outputReducer) GoalStatusUpdated(update GoalStatusUpdate) error {
 	return out.emitRaw(Event{Kind: EventGoalStatusUpdated, StepID: out.stepID(), GoalStatus: &update})
 }
@@ -61,7 +56,7 @@ func (out *outputReducer) RunStateChanged(state RunState) error {
 }
 
 func (out *outputReducer) RuntimeActivityChanged() error {
-	return out.emitStepEvent(Event{Kind: EventRuntimeActivityChanged})
+	return out.emitRaw(Event{Kind: EventRuntimeActivityChanged, StepID: out.stepID()})
 }
 
 func (out *outputReducer) BackgroundUpdated(event BackgroundShellEvent) error {
@@ -84,8 +79,17 @@ func (out *outputReducer) PromptHistoryPersistFailed(reason string) error {
 	return out.emitRaw(Event{Kind: EventPromptHistoryPersistFailed, StepID: out.stepID(), Error: reason})
 }
 
-func (out *outputReducer) StreamingErrorUpdated() error {
+func (out *outputReducer) StreamingErrorUpdated(text *string) error {
+	if text == nil {
+		out.transcriptRuntimeState().ClearStreamingError()
+	} else {
+		out.transcriptRuntimeState().SetStreamingError(*text)
+	}
 	return out.emitRaw(Event{Kind: EventStreamingErrorUpdated, StepID: out.stepID()})
+}
+
+func (out *outputReducer) LiveRunFinished(result LiveRunResult) error {
+	return out.emitStepEvent(Event{Kind: EventLiveRunFinished, LiveRunResult: &result})
 }
 
 func (out *outputReducer) ProviderTurnStateInvalid() error {

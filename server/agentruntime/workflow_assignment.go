@@ -165,7 +165,7 @@ func (e *Engine) steerWorkflowAssignmentSelection(
 }
 
 func (e *Engine) steerWorkflowAssignmentMessage(message llm.Message) (session.CommitReceipt, error) {
-	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.RuntimeContext[*outputReducer](contextPayload(message)))
+	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.MetaContext[*outputReducer](contextPayload(message)))
 }
 
 func (e *Engine) steerPreparedWorkflowMessage(message llm.Message) (session.CommitReceipt, error) {
@@ -198,7 +198,7 @@ func (r runtimeReducer) RestoreAssignment(ctx context.Context, snapshot Workflow
 			return session.CommitReceipt{}, err
 		}
 	}
-	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.RuntimeContext[*outputReducer](contextPayload(snapshot.restorationMessage())))
+	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.MetaContext[*outputReducer](contextPayload(snapshot.restorationMessage())))
 }
 
 func CapturePersistedWorkflowAssignment(
@@ -386,6 +386,6 @@ func completePersistedWorkflowAssignment(
 	engine *Engine,
 	message llm.Message,
 ) WorkflowAssignmentSteer {
-	receipt, err := engine.steerDormantWithCommitReceipt(steering.RuntimeContext[*outputReducer](contextPayload(message)))
+	receipt, err := engine.steerDormantWithCommitReceipt(steering.MetaContext[*outputReducer](contextPayload(message)))
 	return CompletedWorkflowAssignmentSteer(receipt, err)
 }
