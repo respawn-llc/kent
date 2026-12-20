@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"core/server/llm"
+	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/clientui"
 	"core/shared/runtimeids"
@@ -69,9 +70,9 @@ func testPostTurnQueueDeliversOneItemPerTurn(t *testing.T, retryQueuedRequest bo
 		}
 	}
 	waitCall(1)
-	first, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput("first queued"))
+	first, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("first queued"), nil)
 	pendingWorkTestNoError(t, err)
-	second, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput("second queued"))
+	second, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("second queued"), nil)
 	pendingWorkTestNoError(t, err)
 	steerOne, err := engine.Steer(t.Context(), "first steer", nil)
 	pendingWorkTestNoError(t, err)
@@ -154,9 +155,9 @@ func TestStopRestoresSteerAndPostTurnQueueWithoutContinuation(t *testing.T) {
 		done <- err
 	}()
 	pendingWorkTestWait(t, client.started, "held provider")
-	steer, err := engine.SteerInput(t.Context(), QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "expanded steer", CanonicalPresentation: "/review steer"}, nil)
+	steer, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneSteer, QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "expanded steer", CanonicalPresentation: "/review steer"}, nil)
 	pendingWorkTestNoError(t, err)
-	queued, err := engine.QueueUserInput(t.Context(), QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "expanded queue", CanonicalPresentation: "/review queue"})
+	queued, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "expanded queue", CanonicalPresentation: "/review queue"}, nil)
 	pendingWorkTestNoError(t, err)
 	stopped, err := engine.TryInterruptActiveRun()
 	pendingWorkTestNoError(t, err)
@@ -213,7 +214,7 @@ func TestPostTurnQueueStartsAfterActiveTurnCompletes(t *testing.T) {
 		err  error
 	}, 1)
 	go func() {
-		queued, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput("queued input"))
+		queued, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("queued input"), nil)
 		queuedDone <- struct {
 			item QueuedUserMessage
 			err  error
@@ -262,7 +263,7 @@ func TestPostTurnQueueStartsImmediatelyWhenRuntimeIsIdle(t *testing.T) {
 	}}}
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 
-	queued, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput("queued input"))
+	queued, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("queued input"), nil)
 	if err != nil {
 		t.Fatalf("QueueUserMessage: %v", err)
 	}
@@ -303,7 +304,7 @@ func TestPostTurnQueueDoesNotHoldCompletedLiveRun(t *testing.T) {
 			pendingWorkTestNoError(t, err)
 			var queued QueuedUserMessage
 			if test.autoStart {
-				queued, err = engine.QueueUserInput(t.Context(), plainQueuedUserInput("later"))
+				queued, err = engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("later"), nil)
 			} else {
 				queued, err = engine.QueueUserMessage(t.Context(), "later")
 			}
@@ -350,7 +351,7 @@ func TestQueuedUserMessageCallerCancellationStopsWaitAndPreventsLaterAcceptance(
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := engine.QueueUserInputWithAcceptance(caller, plainQueuedUserInput("canceled input"), accept)
+		_, err := engine.AdmitUserInput(caller, runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("canceled input"), accept)
 		done <- err
 	}()
 	pendingWorkTestWait(t, accepting, "Queue acceptance")
@@ -390,7 +391,7 @@ func TestDiscardDuringWorktreeBoundarySkipsQueuedProviderRequest(t *testing.T) {
 			return nil
 		},
 	})
-	input, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput("discard before provider"))
+	input, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("discard before provider"), nil)
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestWait(t, started, "model Step admission")
 	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "pwd"}, runtimeinput.PendingWorkLaneQueue, nil)
@@ -442,7 +443,7 @@ func TestDiscardedShellCannotStartModelWorkUnderShellStep(t *testing.T) {
 	pendingWorkTestWait(t, started, "Shell Step admission")
 	_, err = engine.RemovePendingWork(t.Context(), id)
 	pendingWorkTestNoError(t, err)
-	_, err = engine.QueueUserInput(t.Context(), plainQueuedUserInput("next turn"))
+	_, err = engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("next turn"), nil)
 	pendingWorkTestNoError(t, err)
 	unblock()
 	waitEngineLifecycleTasks(t, engine)
@@ -471,17 +472,124 @@ func TestQueueAdmittedDuringFailedStepCleanupStartsNextTurn(t *testing.T) {
 			return nil
 		},
 	})
-	queued, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput("discarded"))
+	queued, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("discarded"), nil)
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestWait(t, failed, "failed Step publication")
 	_, err = engine.RemovePendingWork(t.Context(), mustQueueItemID(queued.ID))
 	pendingWorkTestNoError(t, err)
-	_, err = engine.QueueUserInput(t.Context(), plainQueuedUserInput("next turn"))
+	_, err = engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("next turn"), nil)
 	pendingWorkTestNoError(t, err)
 	unblock()
 	waitEngineLifecycleTasks(t, engine)
 	if fakeClientCallCount(client) != 1 || engine.HasQueuedUserWork() {
 		t.Fatal("input accepted during failed Step publication lost its worker")
+	}
+}
+
+func TestCanceledInputDoesNotBecomeFirstPromptPreview(t *testing.T) {
+	store := mustCreateFileTestSessionAt(t, t.TempDir())
+	client := &fakeClient{responses: []llm.Response{finalTextResponse("reply")}}
+	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneSteer, plainQueuedUserInput("first"), func(commit func() (bool, error)) (bool, error) {
+		stop()
+		return commit()
+	})
+	if !errors.Is(err, context.Canceled) || engine.HasQueuedUserWork() {
+		t.Fatalf("canceled input: %v, queued=%t", err, engine.HasQueuedUserWork())
+	}
+	_, err = engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("second"), nil)
+	pendingWorkTestNoError(t, err)
+	waitEngineLifecycleTasks(t, engine)
+	if got := mustOpenFileTestSession(t, store.Dir()).Meta().FirstPromptPreview; got != "second" {
+		t.Fatalf("first prompt preview = %q, want %q", got, "second")
+	}
+}
+
+func TestFirstPromptRemainsAcceptedWhenCanceledAfterPreviewCommit(t *testing.T) {
+	observer := newCallbackPersistenceObserver(runtimeTestSessionPersistence)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(observer))
+	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	observer.Arm(cancel)
+	item, err := engine.QueueUserMessage(ctx, "first")
+	pendingWorkTestNoError(t, err)
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("cancellation did not race the first prompt write")
+	}
+	if !pendingWorkTestContains(pendingWorkTestSnapshot(t, engine), mustQueueItemID(item.ID)) {
+		t.Fatal("accepted input is missing from Pending Work")
+	}
+	if got := mustOpenFileTestSession(t, store.Dir()).Meta().FirstPromptPreview; got != "first" {
+		t.Fatalf("first prompt preview = %q, want %q", got, "first")
+	}
+}
+
+func TestStopRestoresFirstPromptAcceptedDuringPreviewCommit(t *testing.T) {
+	observer := newCallbackPersistenceObserver(runtimeTestSessionPersistence)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(observer))
+	restored := make(chan InterruptedHumanInput, 1)
+	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
+		Model: "gpt-6-sol",
+		OnEvent: func(event Event) {
+			if event.HumanInputInterrupted != nil {
+				for _, item := range event.HumanInputInterrupted.Items {
+					restored <- item
+				}
+			}
+		},
+	})
+	shellStarted := make(chan struct{})
+	shellDone := make(chan error, 1)
+	go func() {
+		shellDone <- engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{ActiveKind: ActiveKindUserShell, EmitRunState: true}, func(ctx context.Context, _ string) error {
+			close(shellStarted)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+	pendingWorkTestWait(t, shellStarted, "Shell Step")
+	run, err := engine.CaptureActiveRunResult()
+	pendingWorkTestNoError(t, err)
+
+	persisted, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	observer.Arm(func() {
+		close(persisted)
+		<-release
+	})
+	id := runtimeids.NewQueueItemID()
+	submitted := make(chan error, 1)
+	go func() {
+		_, _, _, err := engine.QueueUserMessageForActiveRun(t.Context(), id.String(), "first", nil)
+		submitted <- err
+	}()
+	pendingWorkTestWait(t, persisted, "committed first-prompt preview")
+	stopped := make(chan error, 1)
+	go func() {
+		_, err := engine.TryInterruptActiveRun()
+		stopped <- err
+	}()
+	pendingWorkTestWait(t, run.Done(), "interrupted Live Run")
+	unblock()
+	pendingWorkTestNoError(t, <-submitted)
+	pendingWorkTestNoError(t, <-stopped)
+	if err := <-shellDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted Shell: %v", err)
+	}
+	select {
+	case got := <-restored:
+		if got.QueueItemID != id.String() {
+			t.Fatalf("restored input = %s, want %s", got.QueueItemID, id)
+		}
+	default:
+		t.Fatal("Stop did not restore the accepted input")
+	}
+	if engine.HasQueuedUserWork() {
+		t.Fatal("interrupted input is still pending")
 	}
 }
 
@@ -496,7 +604,7 @@ func TestStopDuringQueuePublicationCannotRemoveLaterInput(t *testing.T) {
 	pendingWorkTestWait(t, client.started, "held provider")
 	input := plainQueuedUserInput("initial input")
 	id := mustQueueItemID(input.ID)
-	_, err := engine.QueueUserInputWithAcceptance(t.Context(), input, func(commit func() (bool, error)) (bool, error) {
+	_, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, input, func(commit func() (bool, error)) (bool, error) {
 		accepted, err := commit()
 		if !accepted || err != nil {
 			t.Fatalf("queue acceptance = %v, %v", accepted, err)
@@ -512,7 +620,7 @@ func TestStopDuringQueuePublicationCannotRemoveLaterInput(t *testing.T) {
 		}
 		input.ExecutionText = "later input"
 		input.CanonicalPresentation = input.ExecutionText
-		_, err = engine.QueueUserInput(t.Context(), input)
+		_, err = engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, input, nil)
 		pendingWorkTestNoError(t, err)
 		return true, nil
 	})
@@ -574,7 +682,7 @@ func TestConcurrentQueueRemovalDoesNotKeepLaterSendRunning(t *testing.T) {
 			holdNextAcceptance <- struct{}{}
 			admitted := make(chan error, 1)
 			go func() {
-				_, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput("queued"))
+				_, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("queued"), nil)
 				admitted <- err
 			}()
 			var queuedID string

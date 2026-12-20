@@ -7,6 +7,7 @@ import (
 
 	"core/shared/apicontract"
 	"core/shared/protoapi"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	sessionretargetpb "core/shared/protoapi/gen/kent/api/session_retarget"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/serverapi"
@@ -20,38 +21,17 @@ func worktreeMethod(service, method protoreflect.Name) protoreflect.MethodDescri
 	return bootstrapMethod(worktreepb.File_kent_api_worktree_worktree_proto, service, method)
 }
 
-func callWorktreeBinary[
-	Request proto.Message,
-	Success any,
-	Failure comparableProtoMessage,
-	Result generatedUnaryResult[Success, Failure],
-](
-	c *Remote,
-	ctx context.Context,
-	service, method protoreflect.Name,
-	request Request,
-	result Result,
-	decodeFailure func(Failure) error,
-	classifyValidation ...func(error) error,
-) (Success, error) {
-	return callGeneratedBinary(c, ctx, worktreeMethod(service, method), request, result, decodeFailure, classifyValidation...)
-}
-
 func (c *Remote) GetWorktreeStatus(ctx context.Context, request *worktreepb.StatusRequest) (*worktreepb.StatusSuccess, error) {
-	return callWorktreeBinary(c, ctx, "StatusService", "Get", request, &worktreepb.StatusResult{}, worktreeError[*worktreepb.StatusError])
+	return callDetailedBinary(c, ctx, worktreeMethod("StatusService", "Get"), request, &worktreepb.StatusResult{}, worktreeError)
 }
 
 func (c *Remote) ListWorktrees(ctx context.Context, request *worktreepb.ListRequest) (*worktreepb.ListSuccess, error) {
-	success, err := callWorktreeBinary(c, ctx, "ListService", "List", request, &worktreepb.ListResult{}, worktreeError[*worktreepb.ListError])
-	if err != nil {
-		return nil, err
-	}
-	return success, nil
+	return callDetailedBinary(c, ctx, worktreeMethod("ListService", "List"), request, &worktreepb.ListResult{}, worktreeError)
 }
 
 func (c *Remote) ListWorkspaceWorktrees(ctx context.Context, request *worktreepb.WorkspaceListRequest) (*worktreepb.WorkspaceListSuccess, error) {
-	success, err := callWorktreeBinary(c, ctx, "ListService", "ListWorkspace", request, &worktreepb.WorkspaceListResult{},
-		worktreeError[*worktreepb.WorkspaceListError])
+	success, err := callDetailedBinary(c, ctx, worktreeMethod("ListService", "ListWorkspace"), request, &worktreepb.WorkspaceListResult{},
+		worktreeError)
 	if err != nil {
 		return nil, err
 	}
@@ -66,26 +46,22 @@ func (c *Remote) ListWorkspaceWorktrees(ctx context.Context, request *worktreepb
 }
 
 func (c *Remote) ResolveWorktreeSelector(ctx context.Context, request *worktreepb.SelectorResolveRequest) (*worktreepb.SelectorResolveSuccess, error) {
-	success, err := callWorktreeBinary(c, ctx, "SelectorService", "Resolve", request, &worktreepb.SelectorResolveResult{},
-		worktreeError[*worktreepb.SelectorResolveError])
-	if err != nil {
-		return nil, err
-	}
-	return success, nil
+	return callDetailedBinary(c, ctx, worktreeMethod("SelectorService", "Resolve"), request, &worktreepb.SelectorResolveResult{},
+		worktreeError)
 }
 
 func (c *Remote) PreviewWorktreeDelete(ctx context.Context, request *worktreepb.DeletePreviewRequest) (*worktreepb.DeletePreviewSuccess, error) {
-	return callWorktreeBinary(c, ctx, "DeletePreviewService", "Get", request, &worktreepb.DeletePreviewResult{},
-		worktreeError[*worktreepb.DeletePreviewError])
+	return callDetailedBinary(c, ctx, worktreeMethod("DeletePreviewService", "Get"), request, &worktreepb.DeletePreviewResult{},
+		worktreeError)
 }
 
 func (c *Remote) ResolveWorktreeCreateTarget(ctx context.Context, request *worktreepb.CreateTargetResolveRequest) (*worktreepb.CreateTargetResolveSuccess, error) {
-	return callWorktreeBinary(c, ctx, "CreateTargetService", "Resolve", request, &worktreepb.CreateTargetResolveResult{}, worktreeError[*worktreepb.CreateTargetResolveError])
+	return callDetailedBinary(c, ctx, worktreeMethod("CreateTargetService", "Resolve"), request, &worktreepb.CreateTargetResolveResult{}, worktreeError)
 }
 
 func (c *Remote) CreateWorktree(ctx context.Context, request *worktreepb.CreateRequest) (*worktreepb.CreateSuccess, error) {
-	success, err := callWorktreeBinary(c, ctx, "CreateService", "Create", request, &worktreepb.CreateResult{},
-		worktreeError[*worktreepb.CreateError],
+	success, err := callDetailedBinary(c, ctx, worktreeMethod("CreateService", "Create"), request, &worktreepb.CreateResult{},
+		worktreeError,
 		protoapi.ClassifyWorktreeCreateValidation)
 	if err != nil {
 		return nil, err
@@ -99,7 +75,7 @@ func (c *Remote) CreateWorktree(ctx context.Context, request *worktreepb.CreateR
 }
 
 func (c *Remote) EnterWorktree(ctx context.Context, request *worktreepb.EnterRequest) (*worktreepb.ScheduledAcknowledgement, error) {
-	success, err := callWorktreeBinary(c, ctx, "TransitionService", "Enter", request, &worktreepb.EnterResult{}, worktreeError[*worktreepb.EnterError])
+	success, err := callDetailedBinary(c, ctx, worktreeMethod("TransitionService", "Enter"), request, &worktreepb.EnterResult{}, worktreeError)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +83,7 @@ func (c *Remote) EnterWorktree(ctx context.Context, request *worktreepb.EnterReq
 }
 
 func (c *Remote) LeaveWorktree(ctx context.Context, request *worktreepb.LeaveRequest) (*worktreepb.ScheduledAcknowledgement, error) {
-	success, err := callWorktreeBinary(c, ctx, "TransitionService", "Leave", request, &worktreepb.LeaveResult{}, worktreeError[*worktreepb.LeaveError])
+	success, err := callDetailedBinary(c, ctx, worktreeMethod("TransitionService", "Leave"), request, &worktreepb.LeaveResult{}, worktreeError)
 	if err != nil {
 		return nil, err
 	}
@@ -115,8 +91,8 @@ func (c *Remote) LeaveWorktree(ctx context.Context, request *worktreepb.LeaveReq
 }
 
 func (c *Remote) DeleteWorktree(ctx context.Context, request *worktreepb.DeleteRequest) (*worktreepb.DeleteSuccess, error) {
-	return callWorktreeBinary(c, ctx, "TransitionService", "Delete", request, &worktreepb.DeleteResult{},
-		worktreeError[*worktreepb.DeleteError])
+	return callDetailedBinary(c, ctx, worktreeMethod("TransitionService", "Delete"), request, &worktreepb.DeleteResult{},
+		worktreeError)
 }
 
 func (c *Remote) SubscribeWorktreeSetup(
@@ -142,77 +118,39 @@ func validateWorktreeAcknowledgement(
 	return success, nil
 }
 
-type worktreeFailure interface {
-	comparableProtoMessage
-	GetCode() string
-}
-
-func worktreeError[Failure worktreeFailure](failure Failure) error {
-	switch failure.GetCode() {
-	case "session_retarget":
-		if typed, ok := any(failure).(interface {
-			GetSessionRetarget() *sessionretargetpb.SessionRetargetWorkspaceError
-		}); ok && typed.GetSessionRetarget() != nil {
-			return protoapi.SessionRetargetErrorFromProto(typed.GetSessionRetarget())
+func worktreeError(code string, detail proto.Message) error {
+	switch details := detail.(type) {
+	case *sessionretargetpb.SessionRetargetWorkspaceError:
+		return protoapi.SessionRetargetErrorFromProto(details)
+	case *worktreepb.DeletePartialDetails:
+		cause := errors.New(details.Diagnostic)
+		if details.Blocked != nil {
+			cause = errors.Join(cause, &worktreecontract.BlockedError{Details: details.Blocked})
 		}
-	case "delete_partial":
-		if typed, ok := any(failure).(interface {
-			GetDeletePartial() *worktreepb.DeletePartialDetails
-		}); ok && typed.GetDeletePartial() != nil {
-			details := typed.GetDeletePartial()
-			cause := errors.New(details.Diagnostic)
-			if details.Blocked != nil {
-				cause = errors.Join(cause, &worktreecontract.BlockedError{Details: details.Blocked})
-			}
-			return &worktreecontract.DeletePartialError{
-				RetargetedSessions: details.RetargetedSessions, Cause: cause,
-			}
+		return &worktreecontract.DeletePartialError{
+			RetargetedSessions: details.RetargetedSessions, Cause: cause,
 		}
-	case "project_not_found":
+	case *projectpb.ProjectNotFoundDetails:
 		return serverapi.ErrProjectNotFound
-	case "workspace_not_registered":
+	case *projectpb.WorkspaceNotRegisteredDetails:
 		return serverapi.ErrWorkspaceNotRegistered
-	case "selector_error":
-		if typed, ok := any(failure).(interface {
-			GetSelectorError() *worktreepb.SelectorErrorDetails
-		}); ok && typed.GetSelectorError() != nil {
-			return &worktreecontract.SelectorError{Details: typed.GetSelectorError()}
-		}
-	case "worktree_blocked":
-		if typed, ok := any(failure).(interface {
-			GetWorktreeBlocked() *worktreepb.BlockedDetails
-		}); ok && typed.GetWorktreeBlocked() != nil {
-			return &worktreecontract.BlockedError{Details: typed.GetWorktreeBlocked()}
-		}
-	case "pending_work_capacity":
-		if typed, ok := any(failure).(interface {
-			GetPendingWorkCapacity() *worktreepb.PendingWorkCapacityDetails
-		}); ok && typed.GetPendingWorkCapacity() != nil {
-			return &serverapi.PendingWorkCapacityError{}
-		}
-	case "delete_precondition":
-		if typed, ok := any(failure).(interface {
-			GetDeletePrecondition() *worktreepb.DeletePreconditionDetails
-		}); ok && typed.GetDeletePrecondition() != nil {
-			return &worktreecontract.DeletePreconditionError{Details: typed.GetDeletePrecondition()}
-		}
-	case "create_failed":
-		if typed, ok := any(failure).(interface {
-			GetCreateFailed() *worktreepb.CreateFailureDetails
-		}); ok && typed.GetCreateFailed() != nil {
-			details := typed.GetCreateFailed()
-			owner := map[worktreepb.CreateErrorOwner]worktreecontract.CreateErrorOwner{
-				worktreepb.CreateErrorOwner_WORKTREE_CREATE_ERROR_OWNER_BASE_REF: worktreecontract.CreateErrorOwnerBaseRef,
-				worktreepb.CreateErrorOwner_WORKTREE_CREATE_ERROR_OWNER_FORM:     worktreecontract.CreateErrorOwnerForm,
-			}[details.Owner]
-			return &worktreecontract.CreateError{Owner: owner, Diagnostic: details.Diagnostic}
-		}
-	case "setup_retained":
-		if typed, ok := any(failure).(interface {
-			GetSetupRetained() *worktreepb.SetupRetainedDetails
-		}); ok && typed.GetSetupRetained() != nil {
-			return &worktreecontract.SetupRetainedError{Details: typed.GetSetupRetained()}
-		}
+	case *worktreepb.SelectorErrorDetails:
+		return &worktreecontract.SelectorError{Details: details}
+	case *worktreepb.BlockedDetails:
+		return &worktreecontract.BlockedError{Details: details}
+	case *worktreepb.PendingWorkCapacityDetails:
+		return &serverapi.PendingWorkCapacityError{}
+	case *worktreepb.DeletePreconditionDetails:
+		return &worktreecontract.DeletePreconditionError{Details: details}
+	case *worktreepb.CreateFailureDetails:
+		owner := map[worktreepb.CreateErrorOwner]worktreecontract.CreateErrorOwner{
+			worktreepb.CreateErrorOwner_WORKTREE_CREATE_ERROR_OWNER_BASE_REF: worktreecontract.CreateErrorOwnerBaseRef,
+			worktreepb.CreateErrorOwner_WORKTREE_CREATE_ERROR_OWNER_FORM:     worktreecontract.CreateErrorOwnerForm,
+		}[details.Owner]
+		return &worktreecontract.CreateError{Owner: owner, Diagnostic: details.Diagnostic}
+	case *worktreepb.SetupRetainedDetails:
+		return &worktreecontract.SetupRetainedError{Details: details}
+	default:
+		return generatedOperationFailure(code)
 	}
-	return generatedOperationFailure(failure.GetCode())
 }

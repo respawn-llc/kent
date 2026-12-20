@@ -5,11 +5,65 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/server/agentruntime"
 	"core/server/llm"
+	"core/shared/runtimeids"
 )
+
+func TestReplacementLetsAdmittedMaintenanceFinish(t *testing.T) {
+	duringReplacement(t, func(ctx context.Context, a *Authority, id runtimeids.SessionID) error {
+		block, err := a.BlockSessionStarts(ctx, []runtimeids.SessionID{id})
+		if err == nil {
+			block.Release()
+		}
+		return err
+	})
+}
+
+func TestIdleStopDuringReplacementReleasesTheSelectedGeneration(t *testing.T) {
+	duringReplacement(t, func(ctx context.Context, a *Authority, id runtimeids.SessionID) error {
+		interrupted, err := a.InterruptSession(ctx, id)
+		if interrupted {
+			return errors.New("Stop targeted the successor")
+		}
+		return err
+	})
+}
+
+func duringReplacement(t *testing.T, operation func(context.Context, *Authority, runtimeids.SessionID) error) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newSessionRuntimeFixture(t)
+		authority := fixture.authority
+		id := lifecycleSessionID(t, fixture)
+		plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+		ref := openLifecycleRuntime(t, authority, id, &plan)
+		descriptor := mustOpenSessionDescriptor(t, id)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		started := make(chan error, 1)
+		err := authority.WithRuntime(ctx, ref, func(context.Context, *runtime.Engine) error {
+			go func() {
+				handle, err := authority.StartAgentExecution(ctx, AgentExecutionRequest{
+					Descriptor: descriptor, Resource: ReplaceAgentResource{}, Runtime: &plan,
+					Runner: func(context.Context, ExecutionScope, AgentRuntimeBridge) error { return nil },
+				})
+				if err == nil {
+					err = handle.Wait(ctx)
+				}
+				started <- err
+			}()
+			synctest.Wait()
+			return operation(ctx, authority, id)
+		})
+		if startErr := <-started; startErr != nil || err != nil {
+			t.Fatalf("replacement = %v, operation = %v", startErr, err)
+		}
+	})
+}
 
 type interruptReplacementLLMClient struct {
 	entered chan context.Context

@@ -14,7 +14,6 @@ import (
 	"core/server/workflow"
 	"core/server/workflowstore"
 	"core/server/worktreeservice"
-	"core/shared/serverapi"
 )
 
 func prepareMissingWorktreeCompletion(t *testing.T, f *currentNodeRunnerFixture, task workflowstore.TaskRecord, emulator *testsetup.GitEmulator) (workflowstore.ExecutionTargetCandidate, *worktree.Service) {
@@ -35,28 +34,21 @@ func prepareMissingWorktreeCompletion(t *testing.T, f *currentNodeRunnerFixture,
 	})
 	f.executionTargets = service
 	t.Cleanup(func() { _ = service.Close() })
-	revision, err := git.ResolveHEAD(context.Background(), f.workspace)
+	snapshot, err := service.ResolveExecutionTarget(context.Background(), f.workspace, workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeHead})
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := service.MaterializeInitialTaskWorktree(context.Background(), worktree.InitialTaskWorktreeMaterializationRequest{
-		TaskID: task.ID, ResolvedTarget: revision,
+	created, err := service.PrepareTaskExecutionRoot(context.Background(), worktree.TaskExecutionRootPreparationRequest{
+		TaskID: task.ID, Snapshot: snapshot,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	candidate := workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{
-			Mode: workflow.ExecutionTargetModeHead, RequestedRef: &revision.RequestedRef,
-			ResolvedRef: revision.CanonicalRef, CommitOID: &revision.CommitOID,
-			Provenance: workflowstore.ExecutionTargetProvenanceResolved,
-		},
+		Snapshot: snapshot,
 		Root: workflowstore.ExecutionRoot{
 			SourceWorkspaceID: f.workspaceID, SourceWorkspaceRoot: f.workspace,
-			Managed: &workflowstore.ManagedExecutionRoot{
-				WorktreeID: created.Worktree.GetRegistered().GetKent().GetWorktreeId(),
-				Root:       created.Worktree.GetRegistered().GetGit().GetCanonicalRoot(),
-			},
+			Managed: created.ManagedRoot(),
 		},
 	}
 	return candidate, service
@@ -66,15 +58,7 @@ func (f *currentNodeRunnerFixture) RestoreExecutionTarget(ctx context.Context, r
 	if f.executionTargets == nil {
 		return errors.New("managed fixture target was not prepared")
 	}
-	_, err := f.executionTargets.RestoreLockedTaskWorktree(ctx, worktree.LockedTaskWorktreeRestoreRequest{
-		TaskID: req.TaskID, BranchName: req.InitialBranchAssertion,
-		SetupOperationID: req.SetupOperationID,
-	})
-	var locked *worktree.LockedTaskWorktreeError
-	if errors.As(err, &locked) {
-		return &serverapi.WorkflowLockedExecutionTargetError{Cause: serverapi.WorkflowLockedExecutionTargetCause(locked.Cause)}
-	}
-	return err
+	return f.executionTargets.RestoreExecutionTarget(ctx, req)
 }
 
 func startManagedCompletionTask(t *testing.T, f *currentNodeRunnerFixture, task workflowstore.TaskRecord, candidate workflowstore.ExecutionTargetCandidate) workflow.CurrentNodeReference {

@@ -27,40 +27,32 @@ type TaskStatusObservation struct {
 }
 
 type TaskStatusProjectionResult struct {
-	Task                         sqlitegen.TaskRecord
-	Definition                   definitionSnapshot
-	Status                       *taskpb.TaskStatus
-	Done                         bool
-	CurrentNodes                 []workflow.CurrentNode
-	LiveExecutions               []sessionruntime.TaskExecution
-	PendingTransitionApprovalIDs []string
-	Actions                      *taskpb.TaskActions
-	AttentionCount               int
+	Task           sqlitegen.TaskRecord
+	Definition     definitionSnapshot
+	Status         *taskpb.TaskStatus
+	CurrentNodes   []workflow.CurrentNode
+	LiveExecutions []sessionruntime.TaskExecution
+	Actions        *taskpb.TaskActions
+	AttentionCount int
 }
 
 type TaskStatusProjection struct {
 	workflowStore   *workflowstore.Store
-	projector       *TaskProjector
 	liveObservation TaskStatusLiveObservationSource
 }
 
 func NewTaskStatusProjection(
 	workflowStore *workflowstore.Store,
-	projector *TaskProjector,
 	liveObservation TaskStatusLiveObservationSource,
 ) (*TaskStatusProjection, error) {
 	if workflowStore == nil {
 		return nil, errors.New("workflow store is required")
-	}
-	if projector == nil {
-		return nil, errors.New("task projector is required")
 	}
 	if liveObservation == nil {
 		return nil, errors.New("workflow task live observation source is required")
 	}
 	return &TaskStatusProjection{
 		workflowStore:   workflowStore,
-		projector:       projector,
 		liveObservation: liveObservation,
 	}, nil
 }
@@ -81,13 +73,6 @@ func (p *TaskStatusProjection) Observe(taskIDs []workflow.TaskID) (TaskStatusObs
 		Live:               observation,
 		LiveTaskStatesJSON: liveTaskStatesJSON,
 	}, nil
-}
-
-func (p *TaskStatusProjection) DecodeStatus(input TaskStatusInput) (workflowTaskStatusFact, error) {
-	if p == nil || p.projector == nil {
-		return workflowTaskStatusFact{}, errors.New("task status projection is required")
-	}
-	return p.projector.DecodeStatus(input)
 }
 
 type taskStatusLiveState struct {
@@ -154,7 +139,7 @@ func (p *TaskStatusProjection) Project(
 		return nil, err
 	}
 	ids := encodedTaskIDs.values
-	statuses, err := p.projectedStatuses(ctx, queries, encodedTaskIDs, observation.LiveTaskStatesJSON)
+	statuses, err := projectedStatuses(ctx, queries, encodedTaskIDs, observation.LiveTaskStatesJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -166,75 +151,38 @@ func (p *TaskStatusProjection) Project(
 	if err != nil {
 		return nil, err
 	}
-	workflowIDs := make([]runtimeids.WorkflowID, 0, len(ids))
-	workflowIDSet := make(map[runtimeids.WorkflowID]struct{}, len(ids))
-	for _, taskID := range ids {
-		task, exists := tasksByID[taskID]
-		if !exists {
-			return nil, fmt.Errorf("workflow task query omitted task %q", taskID)
-		}
-		workflowID := runtimeids.WorkflowID(task.WorkflowID)
-		if _, exists := workflowIDSet[workflowID]; !exists {
-			workflowIDSet[workflowID] = struct{}{}
-			workflowIDs = append(workflowIDs, workflowID)
-		}
-	}
-	definitions, err := p.definitions(ctx, queries, workflowIDs)
-	if err != nil {
-		return nil, err
-	}
-	pendingApprovalsByTask, err := pendingApprovalsByTask(ctx, queries, encodedTaskIDs)
+	approvalCounts, err := pendingApprovalCounts(ctx, queries, encodedTaskIDs)
 	if err != nil {
 		return nil, err
 	}
 	results := make(map[workflow.TaskID]TaskStatusProjectionResult, len(ids))
+	definitions := make(map[runtimeids.WorkflowID]definitionSnapshot)
 	for _, taskID := range ids {
 		task := tasksByID[taskID]
-		definition, exists := definitions[runtimeids.WorkflowID(task.WorkflowID)]
+		definition, exists := definitions[task.WorkflowID]
 		if !exists {
-			return nil, fmt.Errorf("workflow definition query omitted workflow %q", task.WorkflowID)
+			definition, err = p.definition(ctx, queries, task.WorkflowID)
+			if err != nil {
+				return nil, err
+			}
+			definitions[task.WorkflowID] = definition
 		}
-		status, exists := statuses[taskID]
-		if !exists {
-			return nil, fmt.Errorf("workflow task status projection omitted task %q", taskID)
-		}
+		status := statuses[taskID]
 		currentNodes, exists := currentNodesByTask[taskID]
 		if !exists {
 			return nil, fmt.Errorf("workflow current node projection omitted task %q", taskID)
 		}
 		quiescent := observation.Live.Quiescence[taskID]
 		liveExecutions := append([]sessionruntime.TaskExecution(nil), observation.Live.Executions[taskID].Executions...)
-		concurrencyQueued := append(
-			[]workflow.CurrentNodeReference(nil),
-			observation.Live.ConcurrencyQueued[taskID]...,
-		)
-		pendingApprovals := pendingApprovalsByTask[taskID]
-		pendingApprovalIDs := make([]string, 0, len(pendingApprovals))
-		for _, approval := range pendingApprovals {
-			if strings.TrimSpace(approval.ID) == "" {
-				return nil, fmt.Errorf("workflow Task %q has a blank pending Transition Approval ID", taskID)
-			}
-			pendingApprovalIDs = append(pendingApprovalIDs, approval.ID)
-		}
-		sort.Strings(pendingApprovalIDs)
-		facts := p.projector.ProjectTaskFacts(TaskFactsInput{
-			Status:            status,
-			CurrentNodes:      currentNodes,
-			LiveExecutions:    liveExecutions,
-			ConcurrencyQueued: concurrencyQueued,
-			Definition:        definition,
-			CanDelete:         quiescent,
-		})
 		results[taskID] = TaskStatusProjectionResult{
-			Task:                         task,
-			Definition:                   definition,
-			Status:                       facts.Status,
-			Done:                         facts.Done,
-			CurrentNodes:                 append([]workflow.CurrentNode(nil), currentNodes...),
-			LiveExecutions:               liveExecutions,
-			PendingTransitionApprovalIDs: pendingApprovalIDs,
-			Actions:                      facts.Actions,
-			AttentionCount:               taskStatusAttentionCount(currentNodes, liveExecutions, len(pendingApprovalIDs)),
+			Task:           task,
+			Definition:     definition,
+			Status:         status,
+			CurrentNodes:   append([]workflow.CurrentNode(nil), currentNodes...),
+			LiveExecutions: liveExecutions,
+			Actions: taskActions(!definition.executionValidation.HasBlockingErrors(), status,
+				currentNodes, liveExecutions, observation.Live.ConcurrencyQueued[taskID], quiescent),
+			AttentionCount: taskStatusAttentionCount(currentNodes, liveExecutions, approvalCounts[taskID]),
 		}
 	}
 	return results, nil
@@ -265,7 +213,7 @@ func tasksByTask(
 	if err != nil {
 		return nil, err
 	}
-	requested := taskIDSet(encodedTaskIDs.values)
+	requested := encodedTaskIDs.requested
 	tasks := make(map[workflow.TaskID]sqlitegen.TaskRecord, len(encodedTaskIDs.values))
 	for _, row := range rows {
 		taskID := workflow.TaskID(row.ID)
@@ -285,16 +233,16 @@ func tasksByTask(
 	return tasks, nil
 }
 
-func (p *TaskStatusProjection) projectedStatuses(
+func projectedStatuses(
 	ctx context.Context,
 	queries *sqlitegen.Queries,
 	taskIDs taskIDsEncoding,
 	liveTaskStatesJSON string,
-) (map[workflow.TaskID]workflowTaskStatusFact, error) {
+) (map[workflow.TaskID]*taskpb.TaskStatus, error) {
 	if len(taskIDs.values) == 0 {
-		return map[workflow.TaskID]workflowTaskStatusFact{}, nil
+		return map[workflow.TaskID]*taskpb.TaskStatus{}, nil
 	}
-	requested := taskIDSet(taskIDs.values)
+	requested := taskIDs.requested
 	rows, err := queries.ListWorkflowTaskStatusProjectionByTasks(ctx, sqlitegen.ListWorkflowTaskStatusProjectionByTasksParams{
 		TaskIdsJson:        taskIDs.json,
 		LiveTaskStatesJson: liveTaskStatesJSON,
@@ -302,7 +250,7 @@ func (p *TaskStatusProjection) projectedStatuses(
 	if err != nil {
 		return nil, err
 	}
-	statuses := make(map[workflow.TaskID]workflowTaskStatusFact, len(taskIDs.values))
+	statuses := make(map[workflow.TaskID]*taskpb.TaskStatus, len(taskIDs.values))
 	for _, row := range rows {
 		taskID := workflow.TaskID(row.TaskID)
 		if _, ok := requested[taskID]; !ok {
@@ -311,12 +259,11 @@ func (p *TaskStatusProjection) projectedStatuses(
 		if _, duplicate := statuses[taskID]; duplicate {
 			return nil, fmt.Errorf("workflow task status projection returned duplicate task %q", taskID)
 		}
-		status, err := p.projector.DecodeStatus(TaskStatusInput{
+		status, err := decodeStatus(taskStatusInput{
 			TaskID:             row.TaskID,
 			Kind:               row.Kind,
 			NodeIDsJSON:        row.NodeIdsJson,
 			AttentionTypesJSON: row.AttentionTypesJson,
-			Done:               row.IsDone != 0,
 		})
 		if err != nil {
 			return nil, err
@@ -331,50 +278,28 @@ func (p *TaskStatusProjection) projectedStatuses(
 	return statuses, nil
 }
 
-func pendingApprovalsByTask(
+func pendingApprovalCounts(
 	ctx context.Context,
 	queries *sqlitegen.Queries,
 	encodedTaskIDs taskIDsEncoding,
-) (map[workflow.TaskID][]sqlitegen.TaskPendingApproval, error) {
+) (map[workflow.TaskID]int, error) {
 	rows, err := queries.ListTaskPendingApprovalsByTasks(ctx, encodedTaskIDs.json)
 	if err != nil {
 		return nil, err
 	}
-	requested := taskIDSet(encodedTaskIDs.values)
-	approvals := make(map[workflow.TaskID][]sqlitegen.TaskPendingApproval, len(encodedTaskIDs.values))
-	for _, taskID := range encodedTaskIDs.values {
-		approvals[taskID] = nil
-	}
+	requested := encodedTaskIDs.requested
+	approvals := make(map[workflow.TaskID]int, len(encodedTaskIDs.values))
 	for _, row := range rows {
 		taskID := workflow.TaskID(row.SourceTaskID)
 		if _, ok := requested[taskID]; !ok {
 			return nil, fmt.Errorf("workflow pending approval query returned unrequested task %q", taskID)
 		}
-		approvals[taskID] = append(approvals[taskID], row)
+		if strings.TrimSpace(row.ID) == "" {
+			return nil, fmt.Errorf("workflow Task %q has a blank pending Transition Approval ID", taskID)
+		}
+		approvals[taskID]++
 	}
 	return approvals, nil
-}
-
-func (p *TaskStatusProjection) definitions(
-	ctx context.Context,
-	queries *sqlitegen.Queries,
-	workflowIDs []runtimeids.WorkflowID,
-) (map[runtimeids.WorkflowID]definitionSnapshot, error) {
-	definitions := make(map[runtimeids.WorkflowID]definitionSnapshot, len(workflowIDs))
-	for _, workflowID := range workflowIDs {
-		if workflowID.IsZero() {
-			return nil, errors.New("workflow id is required")
-		}
-		if _, exists := definitions[workflowID]; exists {
-			continue
-		}
-		definition, err := p.definition(ctx, queries, workflowID)
-		if err != nil {
-			return nil, err
-		}
-		definitions[workflowID] = definition
-	}
-	return definitions, nil
 }
 
 func (p *TaskStatusProjection) definition(
@@ -382,32 +307,25 @@ func (p *TaskStatusProjection) definition(
 	queries *sqlitegen.Queries,
 	workflowID runtimeids.WorkflowID,
 ) (definitionSnapshot, error) {
+	if workflowID.IsZero() {
+		return definitionSnapshot{}, errors.New("workflow id is required")
+	}
 	domain, record, err := workflowstore.GetDefinitionWithQueries(ctx, queries, workflowID)
 	if err != nil {
 		return definitionSnapshot{}, err
 	}
-	api, nodeKinds, err := ProjectDefinition(domain, record, p.workflowStore.TargetAgentCatalog())
-	if err != nil {
-		return definitionSnapshot{}, err
-	}
-	return definitionSnapshot{
-		domain:              domain,
-		api:                 api,
-		nodeKinds:           nodeKinds,
-		executionValidation: definitionExecutionValidation(domain, p.workflowStore.TargetAgentCatalog()),
-	}, nil
+	return projectDefinitionSnapshot(domain, record, p.workflowStore.TargetAgentCatalog())
 }
 
 type taskIDsEncoding struct {
-	values []workflow.TaskID
-	json   string
+	values    []workflow.TaskID
+	requested map[workflow.TaskID]struct{}
+	json      string
 }
 
 func encodeTaskIDs(
 	taskIDs []workflow.TaskID,
 ) (taskIDsEncoding, error) {
-	ids := make([]string, 0, len(taskIDs))
-	values := make([]workflow.TaskID, 0, len(taskIDs))
 	seen := make(map[workflow.TaskID]struct{}, len(taskIDs))
 	for _, taskID := range taskIDs {
 		if strings.TrimSpace(string(taskID)) == "" {
@@ -417,20 +335,13 @@ func encodeTaskIDs(
 			return taskIDsEncoding{}, fmt.Errorf("workflow task id %q is duplicated", taskID)
 		}
 		seen[taskID] = struct{}{}
-		values = append(values, taskID)
-		ids = append(ids, string(taskID))
 	}
-	raw, err := json.Marshal(ids)
+	if taskIDs == nil {
+		taskIDs = []workflow.TaskID{}
+	}
+	raw, err := json.Marshal(taskIDs)
 	if err != nil {
 		return taskIDsEncoding{}, fmt.Errorf("encode workflow task ids: %w", err)
 	}
-	return taskIDsEncoding{values: values, json: string(raw)}, nil
-}
-
-func taskIDSet(taskIDs []workflow.TaskID) map[workflow.TaskID]struct{} {
-	set := make(map[workflow.TaskID]struct{}, len(taskIDs))
-	for _, taskID := range taskIDs {
-		set[taskID] = struct{}{}
-	}
-	return set
+	return taskIDsEncoding{values: taskIDs, requested: seen, json: string(raw)}, nil
 }

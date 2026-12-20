@@ -21,6 +21,7 @@ import (
 	"core/server/workflowruntime"
 	"core/shared/config"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -1457,7 +1458,7 @@ func TestWorkflowTerminalCompletionFailsQueuedSteeringAtRunRelease(t *testing.T)
 	}
 	queueDone := make(chan queuedResult, 1)
 	go func() {
-		item, err := eng.QueueUserInput(t.Context(), plainQueuedUserInput("do not submit after run release"))
+		item, err := eng.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("do not submit after run release"), nil)
 		queueDone <- queuedResult{item: item, err: err}
 	}()
 	queuedSubmission := <-queueDone

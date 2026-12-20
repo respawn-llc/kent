@@ -71,15 +71,14 @@ func (s *Service) retargetDeleteSessionPage(ctx context.Context, workspace metad
 		}
 		ids = append(ids, id)
 	}
-	block, err := s.acquireSessionStartAdmission(ctx, ids, sessionStartAdmissionTry)
+	block, err := s.authority.TryBlockSessionStarts(ctx, ids)
 	if err != nil {
 		if errors.Is(err, sessionruntime.ErrSessionStartAdmissionBusy) {
 			return 0, errors.Join(worktreecontract.ErrWorktreeBlocked, err)
 		}
 		return 0, err
 	}
-	defer releaseSessionStarts(block)
-	ctx = authorizeSessionMaintenance(ctx, block)
+	defer block.Release()
 	var retargeted uint64
 	for _, target := range sessions {
 		previous, err := s.metadata.ResolveSessionExecutionTarget(ctx, target.SessionID)
@@ -140,12 +139,12 @@ func (s *Service) switchSessionTargetWithSync(
 	}
 	if stepAuthority == nil {
 		sessionIDs := []runtimeids.SessionID{runtimeids.SessionIDFromProto(workspaceCtx.sessionID)}
-		release, err := s.acquireSessionStartAdmission(ctx, sessionIDs, sessionStartAdmissionWait)
+		release, err := s.authority.BlockSessionStarts(ctx, sessionIDs)
 		if err != nil {
 			return &worktreepb.SessionExecutionTarget{}, worktreeUnappliedTechnical(err)
 		}
-		defer releaseSessionStarts(release)
-		ctx = authorizeSessionMaintenance(ctx, release)
+		defer release.Release()
+		ctx = release.AuthorizeMaintenance(ctx)
 	}
 	nextWorktreeID := strings.TrimSpace(next.record.ID)
 	nextBaseRoot := strings.TrimSpace(next.record.CanonicalRoot)

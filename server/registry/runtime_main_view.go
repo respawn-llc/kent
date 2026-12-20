@@ -37,10 +37,7 @@ func (r *RuntimeRegistry) publishRuntimeMainViewLocked(entry *authorityRuntimeEn
 	if err != nil {
 		return err
 	}
-	entry.mu.Lock()
-	ready := entry.lifecycle == authorityRuntimeEntryReady
-	entry.mu.Unlock()
-	if !ready {
+	if entry.phase.Load() >= authorityRuntimeEntryDraining {
 		return nil
 	}
 	view = cloneRuntimeMainView(view)

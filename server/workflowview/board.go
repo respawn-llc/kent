@@ -136,7 +136,7 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 	if _, ok := workflowNodesByID(definition.api)[nodeID]; !ok {
 		return nil, errors.New("node_id is invalid for workflow")
 	}
-	rows, err := b.queries.ListBoardNodeTasks(ctx, sqlitegen.ListBoardNodeTasksParams{
+	taskIDStrings, err := b.queries.ListBoardNodeTasks(ctx, sqlitegen.ListBoardNodeTasksParams{
 		ProjectID:            projectID,
 		WorkflowID:           workflowID,
 		NodeID:               nodeIDBlob,
@@ -153,15 +153,14 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 	if err != nil {
 		return nil, err
 	}
-	dependencyProgressByTaskID, err := boardDependencyProgressByTaskID(rows)
+	hasExtra := len(taskIDStrings) > pageSize
+	if hasExtra {
+		taskIDStrings = taskIDStrings[:pageSize]
+	}
+	dependencyProgressByTaskID, err := taskDependencyProgress(ctx, b.queries, taskIDStrings)
 	if err != nil {
 		return nil, err
 	}
-	hasExtra := len(rows) > pageSize
-	if hasExtra {
-		rows = rows[:pageSize]
-	}
-	taskIDStrings := taskIDs(rows)
 	projectTaskIDs := workflowTaskIDs(taskIDStrings)
 	observation, err := b.projection.Observe(projectTaskIDs)
 	if err != nil {
@@ -176,9 +175,8 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 		return nil, err
 	}
 	labelIDsByTask := taskLabelIDsByTask(labelsByTask)
-	cards := make([]*taskpb.BoardTaskCard, 0, len(rows))
-	for _, row := range rows {
-		taskID := row.ID
+	cards := make([]*taskpb.BoardTaskCard, 0, len(taskIDStrings))
+	for _, taskID := range taskIDStrings {
 		projected, exists := projectedByTaskID[workflow.TaskID(taskID)]
 		if !exists {
 			return nil, fmt.Errorf("task status projection omitted Task %q", taskID)
@@ -187,7 +185,7 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 		if err != nil {
 			return nil, err
 		}
-		card, _ := b.card(
+		card := boardCard(
 			projected,
 			labelIDsByTask[taskID],
 			source,
@@ -212,7 +210,7 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 	}, nil
 }
 
-func (b *Board) card(projected TaskStatusProjectionResult, labelIDs []string, sourceWorkspace *taskpb.TaskSourceWorkspace, dependencyProgress *taskpb.DependencyProgress) (*taskpb.BoardTaskCard, bool) {
+func boardCard(projected TaskStatusProjectionResult, labelIDs []string, sourceWorkspace *taskpb.TaskSourceWorkspace, dependencyProgress *taskpb.DependencyProgress) *taskpb.BoardTaskCard {
 	task := projected.Task
 	return &taskpb.BoardTaskCard{
 		TaskId:             task.ID,
@@ -228,61 +226,7 @@ func (b *Board) card(projected TaskStatusProjectionResult, labelIDs []string, so
 		DependencyProgress: dependencyProgress,
 		PrUrl:              metadata.OptionalString(task.PrUrl),
 		UpdatedAt:          timestamppb.New(time.UnixMilli(task.UpdatedAtUnixMs)),
-	}, projected.Done
-}
-
-type taskDependencyProgressRow struct {
-	taskID         string
-	satisfiedCount int64
-	totalCount     int64
-}
-
-func projectTaskDependencyProgress(rows []taskDependencyProgressRow) (map[string]*taskpb.DependencyProgress, error) {
-	progress := make(map[string]*taskpb.DependencyProgress)
-	for _, row := range rows {
-		if row.totalCount < 1 || row.satisfiedCount < 0 || row.satisfiedCount > row.totalCount {
-			return nil, fmt.Errorf("task %q dependency aggregate is invalid: satisfied=%d total=%d", row.taskID, row.satisfiedCount, row.totalCount)
-		}
-		satisfied, err := protoapi.Int32(int(row.satisfiedCount), "satisfied_count")
-		if err != nil {
-			return nil, err
-		}
-		total, err := protoapi.Int32(int(row.totalCount), "total_count")
-		if err != nil {
-			return nil, err
-		}
-		progress[row.taskID] = &taskpb.DependencyProgress{
-			SatisfiedCount: satisfied,
-			TotalCount:     total,
-		}
 	}
-	return progress, nil
-}
-
-func boardDependencyProgressByTaskID(rows []sqlitegen.ListBoardNodeTasksRow) (map[string]*taskpb.DependencyProgress, error) {
-	progressRows := make([]taskDependencyProgressRow, 0, len(rows))
-	for _, row := range rows {
-		if row.DependencySatisfiedCount.Valid != row.DependencyTotalCount.Valid {
-			return nil, fmt.Errorf("board task %q dependency aggregate has inconsistent absence", row.ID)
-		}
-		if !row.DependencyTotalCount.Valid {
-			continue
-		}
-		progressRows = append(progressRows, taskDependencyProgressRow{
-			taskID:         row.ID,
-			satisfiedCount: row.DependencySatisfiedCount.Int64,
-			totalCount:     row.DependencyTotalCount.Int64,
-		})
-	}
-	return projectTaskDependencyProgress(progressRows)
-}
-
-func taskIDs(rows []sqlitegen.ListBoardNodeTasksRow) []string {
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-	}
-	return ids
 }
 
 func workflowTaskIDs(taskIDs []string) []workflow.TaskID {

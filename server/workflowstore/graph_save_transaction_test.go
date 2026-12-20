@@ -45,7 +45,8 @@ func TestWorkflowGraphSaveTransactionConstraints(t *testing.T) {
 
 			// Inject failures at actual graph-save writes without adding production hooks.
 			if _, err := f.store.db.ExecContext(f.ctx, `CREATE TEMP TRIGGER graph_save_constraint
-				AFTER UPDATE OF version ON workflows BEGIN `+test.triggerBody+` END`); err != nil {
+				AFTER UPDATE OF display_name ON workflow_nodes WHEN NEW.display_name = 'Edited Agent'
+				BEGIN `+test.triggerBody+` END`); err != nil {
 				t.Fatal(err)
 			}
 			if test.repair {

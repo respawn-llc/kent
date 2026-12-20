@@ -24,25 +24,25 @@ func registerBootstrapGatewayBinaryBindings(bindings map[string]gatewayBinaryBin
 	capabilityService := capabilitypb.File_kent_api_capability_capability_proto.Services().ByName("CapabilityService")
 	return errors.Join(
 		registerBootstrapUnary(bindings, serverService, "GetReadiness", gatewayBinaryPreCoreOrdinary,
-			func() *emptypb.Empty { return &emptypb.Empty{} }, invokeBinaryServerReadiness, binaryServerReadinessFailure),
+			invokeBinaryServerReadiness, binaryServerReadinessFailure),
 		registerBootstrapUnary(bindings, serverService, "GetUpdateStatus", gatewayBinaryPreCoreOrdinary,
-			func() *emptypb.Empty { return &emptypb.Empty{} }, invokeBinaryUpdateStatus, binaryUpdateStatusFailure),
+			invokeBinaryUpdateStatus, binaryUpdateStatusFailure),
 		registerBootstrapUnary(bindings, authService, "GetConnections", gatewayBinaryPreCoreOrdinary,
-			func() *authpb.GetConnectionsRequest { return &authpb.GetConnectionsRequest{} }, invokeBinaryGetConnections, binaryAuthFailure),
+			invokeBinaryGetConnections, binaryAuthFailure),
 		registerBootstrapUnary(bindings, authService, "ConfigureConnection", gatewayBinaryPreCoreOrdinary,
-			func() *authpb.ConfigureConnectionRequest { return &authpb.ConfigureConnectionRequest{} }, invokeBinaryConfigureConnection, binaryAuthFailure),
+			invokeBinaryConfigureConnection, binaryAuthFailure),
 		registerBootstrapUnary(bindings, authService, "GetBootstrapStatus", gatewayBinaryPreCoreOrdinary,
-			func() *authpb.GetBootstrapStatusRequest { return &authpb.GetBootstrapStatusRequest{} }, invokeBinaryAuthBootstrapStatus, binaryAuthFailure),
+			invokeBinaryAuthBootstrapStatus, binaryAuthFailure),
 		registerBootstrapUnary(bindings, authService, "StartBootstrap", gatewayBinaryPreCoreOrdinary,
-			func() *authpb.StartBootstrapRequest { return &authpb.StartBootstrapRequest{} }, invokeBinaryAuthStartBootstrap, binaryAuthFailure),
+			invokeBinaryAuthStartBootstrap, binaryAuthFailure),
 		registerBootstrapUnary(bindings, authService, "CompleteBootstrap", gatewayBinaryPreCoreOrdinary,
-			func() *authpb.CompleteBootstrapRequest { return &authpb.CompleteBootstrapRequest{} }, invokeBinaryAuthCompleteBootstrap, binaryAuthFailure),
+			invokeBinaryAuthCompleteBootstrap, binaryAuthFailure),
 		registerBootstrapUnary(bindings, authService, "GetStatus", gatewayBinaryPreCoreOrdinary,
-			func() *authpb.GetStatusRequest { return &authpb.GetStatusRequest{} }, invokeBinaryAuthStatus, binaryAuthReadinessFailure),
+			invokeBinaryAuthStatus, binaryAuthReadinessFailure),
 		registerBootstrapUnary(bindings, onboardingService, "Finalize", gatewayBinaryPreCoreOrdinary,
-			func() *onboardingpb.FinalizeRequest { return &onboardingpb.FinalizeRequest{} }, invokeBinaryOnboardingFinalize, binaryOnboardingFinalizeFailure),
+			invokeBinaryOnboardingFinalize, binaryOnboardingFinalizeFailure),
 		registerBootstrapUnary(bindings, capabilityService, "GetFacts", gatewayBinaryPreCoreOrdinary,
-			func() *capabilitypb.GetFactsRequest { return &capabilitypb.GetFactsRequest{} }, invokeBinaryCapabilityFacts, binaryCapabilityFactsFailure),
+			invokeBinaryCapabilityFacts, binaryCapabilityFactsFailure),
 	)
 }
 
@@ -55,19 +55,18 @@ func invokeBinaryConfigureConnection(g *Gateway, ctx context.Context, _ *connect
 }
 
 func registerBootstrapUnary[
-	Request proto.Message,
-	Success proto.Message,
+	Request gatewayRequest[Payload],
+	Success proto.Message, Payload any,
 ](
 	bindings map[string]gatewayBinaryBinding,
 	service protoreflect.ServiceDescriptor,
 	method protoreflect.Name,
 	policy gatewayBinaryExecutionPolicy,
-	newRequest func() Request,
 	invoke func(*Gateway, context.Context, *connectionState, Request) (Success, error),
 	failure func(error) proto.Message,
 ) error {
 	return registerGatewayBinaryUnary(
-		bindings, service, method, policy, newRequest, nil, invoke,
+		bindings, service, method, policy, nil, invoke,
 		func(_ *Gateway, _ *connectionState, _ Request, err error) proto.Message {
 			return failure(err)
 		},

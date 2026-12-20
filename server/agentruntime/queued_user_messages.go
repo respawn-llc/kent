@@ -78,22 +78,29 @@ type queuedUserMessageAssociation struct {
 	autoStart      bool
 }
 
-func (s *queuedUserMessageStore) QueueItem(item QueuedUserMessage, association queuedUserMessageAssociation) (QueuedUserMessage, error) {
+// The admission owner serializes inserts, so a checked identity stays available
+// while the owner persists the first prompt preview.
+func (s *queuedUserMessageStore) validateAdmission(item QueuedUserMessage) error {
 	if (item.Message == nil) == (item.Shell == nil) {
-		return QueuedUserMessage{}, errors.New("pending input requires exactly one message or Shell action")
+		return errors.New("pending input requires exactly one message or Shell action")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, pending := range s.items {
 		if pending.message.ID == item.ID {
-			return QueuedUserMessage{}, errDuplicateQueuedUserMessageID
+			return errDuplicateQueuedUserMessageID
 		}
 	}
+	return nil
+}
+
+func (s *queuedUserMessageStore) enqueue(item QueuedUserMessage, association queuedUserMessageAssociation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.items = append(s.items, queuedUserMessageEntry{queuedUserMessage: queuedUserMessage{
 		message:                      item,
 		queuedUserMessageAssociation: &association,
 	}})
-	return item, nil
 }
 
 func (m QueuedUserMessage) DisplayText() string {

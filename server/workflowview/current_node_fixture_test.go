@@ -156,10 +156,8 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 			t.Errorf("close fixture authority: %v", err)
 		}
 	})
-	projector := NewTaskProjector()
 	projection, err := NewTaskStatusProjection(
 		store,
-		projector,
 		quiescence,
 	)
 	if err != nil {
@@ -169,7 +167,7 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	if err != nil {
 		t.Fatalf("NewTaskDependencyCounter: %v", err)
 	}
-	dependencies, err := NewTaskDependencies(metadataStore, projection, dependencyCounter)
+	dependencies, err := NewTaskDependencies(projection, dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}

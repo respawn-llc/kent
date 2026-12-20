@@ -149,12 +149,9 @@ func (e *execution) finish(runErr error, stopErr error) {
 				e.resource.logger.Logf("runtime.execution.exit scope_id=%s ok", e.scope.ID())
 			}
 		}
-		closeErr = e.resource.releasePin()
+		e.resource.releasePin()
 		if abort {
-			closeErr = errors.Join(
-				closeErr,
-				authority.retireRuntimeAbortResource(context.Background(), e.resource),
-			)
+			closeErr = authority.retireExactResource(context.Background(), e.resource, runtime.QueuedUserMessageFailureClosing)
 		}
 	}
 	finalErr := executionErr
@@ -225,6 +222,10 @@ func (e *execution) beginWorkflowFinalization() error {
 	return nil
 }
 
+func (e *execution) hasScheduledModelWork() bool {
+	return e.resource.engine.HasScheduledQueuedUserWork() || e.resource.engine.GoalLoopRunning()
+}
+
 func (e *execution) awaitModelWorkAndLockAdmission() (release func(), workErr error) {
 	if e.resource == nil {
 		return nil, nil
@@ -233,7 +234,7 @@ func (e *execution) awaitModelWorkAndLockAdmission() (release func(), workErr er
 	// this execution may start more model work as the prior worker ends.
 	e.resource.turnMu.Lock()
 	engine := e.resource.engine
-	for engine.HasScheduledQueuedUserWork() || engine.GoalLoopRunning() {
+	for e.hasScheduledModelWork() {
 		waitCtx := e.ctx
 		if context.Cause(e.ctx) != nil {
 			// Scheduled model work uses the runtime lifecycle, so stop its

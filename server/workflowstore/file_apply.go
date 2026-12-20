@@ -52,13 +52,16 @@ func (f FileApplyRequest) revisionOutcome(source metadata.WorkflowSourceResoluti
 }
 
 func (s *Store) ApplyWorkflowFile(ctx context.Context, f FileApplyRequest) (FileApplyResult, error) {
-	g, err := s.RunWorkflowGraphSaveOperation(ctx, f.Definition.ID, func(ctx context.Context) (WorkflowGraphSaveResult, error) {
-		req, plan, first, err := s.prepareFileApply(ctx, f)
-		if err != nil {
-			return WorkflowGraphSaveResult{}, err
-		}
-		return s.publishFile(ctx, req, plan, f, first)
-	})
+	lease, err := s.graphSaves.Acquire(ctx, f.Definition.ID)
+	if err != nil {
+		return FileApplyResult{}, err
+	}
+	defer lease.Release()
+	req, plan, first, err := s.prepareFileApply(ctx, f)
+	var g WorkflowGraphSaveResult
+	if err == nil {
+		g, err = s.publishFile(ctx, req, plan, f, first)
+	}
 	var disposition revisionDisposition
 	var conflict metadata.WorkflowSourceConflict
 	switch {
@@ -75,7 +78,7 @@ func (s *Store) ApplyWorkflowFile(ctx context.Context, f FileApplyRequest) (File
 	}
 }
 
-func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest) (req WorkflowGraphSaveRequest, plan WorkflowGraphSavePlan, publication filePublication, err error) {
+func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest) (req WorkflowGraphSaveRequest, plan workflowGraphSavePlan, publication filePublication, err error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return
@@ -117,7 +120,7 @@ func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest) (req W
 	}
 	def, moves, err := resolveFileGraph(d, before, f.SavedEdit.PairsFor(f.Hash))
 	if err != nil {
-		plan = WorkflowGraphSavePlan{WorkflowID: d.ID, Version: record.Version, Record: record}
+		plan.Version, plan.Record = record.Version, record
 		var invalid WorkflowValidationError
 		if errors.As(err, &invalid) {
 			plan.rejectCandidate(invalid.Diagnostics)
@@ -165,7 +168,7 @@ type filePublication struct {
 	references  *fileReferences
 }
 
-func (s *Store) publishFile(ctx context.Context, req WorkflowGraphSaveRequest, plan WorkflowGraphSavePlan, file FileApplyRequest, p filePublication) (WorkflowGraphSaveResult, error) {
+func (s *Store) publishFile(ctx context.Context, req WorkflowGraphSaveRequest, plan workflowGraphSavePlan, file FileApplyRequest, p filePublication) (WorkflowGraphSaveResult, error) {
 	workflowID := req.WorkflowID
 	if len(plan.Blockers) > 0 {
 		return plan.workflowGraphSaveResult(false), nil

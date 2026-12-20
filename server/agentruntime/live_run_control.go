@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
 	"core/server/llm"
+	"core/server/sessionstore"
 	"core/shared/invariant"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
@@ -285,7 +287,7 @@ func (e *Engine) queueMessageForActiveRun(ctx context.Context, id string, messag
 		if err := context.Cause(ctx); err != nil {
 			return false, err
 		}
-		queuedItem, queueErr := e.acceptPendingMessage(item, runtimeinput.PendingWorkLaneSteer, namingTask, true, group)
+		queuedItem, queueErr := e.acceptPendingMessage(ctx, item, runtimeinput.PendingWorkLaneSteer, namingTask, true, group)
 		if queueErr != nil {
 			return false, queueErr
 		}
@@ -476,30 +478,54 @@ func (c *liveRunCoordinator) beginAdmission() (*liveRunGroup, error) {
 	return c.current, nil
 }
 
-func (e *Engine) enqueueForCurrentRun(item QueuedUserMessage, association queuedUserMessageAssociation) (QueuedUserMessage, error) {
+// A committed first-prompt preview is itself acceptance. A Stop that wins
+// before queue publication restores that accepted input through the ordinary
+// interrupted-input event. Keep persistence outside the Live Run lock.
+func (e *Engine) enqueueForCurrentRun(ctx context.Context, item QueuedUserMessage, association queuedUserMessageAssociation) (interrupted bool, err error) {
 	c := e.liveRun
+	c.mu.Lock()
+	startedWith := c.current
+	err = c.checkAdmissionLocked(ctx, association.run)
+	c.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	if err := c.queue.validateAdmission(item); err != nil {
+		return false, err
+	}
+	var receipt session.CommitReceipt
 	if item.Message != nil && item.Message.Role == llm.RoleUser && item.Message.Content != nil {
-		// Reject a stopped join before preparing its preview. Persistence can
-		// block, so Stop and activity reads must be free to proceed during it.
-		if association.run != nil {
-			c.mu.Lock()
-			current := c.current
-			c.mu.Unlock()
-			if association.run != current {
-				return QueuedUserMessage{}, context.Canceled
+		receipt, err = e.store.CaptureInitialPromptPreview(*item.Message.Content)
+		if err != nil {
+			if !receipt.Committed {
+				return false, err
 			}
-		}
-		if err := e.store.CaptureInitialPromptPreview(*item.Message.Content); err != nil {
-			return QueuedUserMessage{}, err
+			slog.Error("first prompt preview committed with a persistence error", "session_id", e.SessionID(), "error", err)
 		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if association.run != nil && association.run != c.current {
-		return QueuedUserMessage{}, context.Canceled
+	err = c.checkAdmissionLocked(ctx, association.run)
+	if !receipt.Committed && err != nil {
+		return false, err
+	}
+	if receipt.Committed && (association.run != nil && association.run != c.current ||
+		startedWith != nil && (startedWith.step.Status == RunStatusInterrupted || startedWith.step.Status == RunStatusFailed)) {
+		return true, nil
 	}
 	association.run = c.current
-	return c.queue.QueueItem(item, association)
+	c.queue.enqueue(item, association)
+	return false, nil
+}
+
+func (c *liveRunCoordinator) checkAdmissionLocked(ctx context.Context, group *liveRunGroup) error {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	if group != nil && group != c.current {
+		return context.Canceled
+	}
+	return nil
 }
 
 func (c *liveRunCoordinator) bindClaim(claim *queuedUserMessageClaim) {

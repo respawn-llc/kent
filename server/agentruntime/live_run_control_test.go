@@ -190,7 +190,7 @@ func TestSteerInputRetriesAfterLiveRunStepBecomesReady(t *testing.T) {
 	}
 
 	input := plainQueuedUserInput("follow-up")
-	_, err := engine.SteerInput(t.Context(), input, func(func() (bool, error)) (bool, error) {
+	_, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneSteer, input, func(func() (bool, error)) (bool, error) {
 		return false, nil
 	})
 	var unavailable *LiveRunAdmissionUnavailable
@@ -198,7 +198,7 @@ func TestSteerInputRetriesAfterLiveRunStepBecomesReady(t *testing.T) {
 		t.Fatalf("acceptance without a commit returned %v; want a non-retryable error", err)
 	}
 
-	_, err = engine.SteerInput(t.Context(), input, func(commit func() (bool, error)) (bool, error) {
+	_, err = engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneSteer, input, func(commit func() (bool, error)) (bool, error) {
 		return commit()
 	})
 	if !errors.As(err, &unavailable) {
@@ -224,7 +224,7 @@ func TestSteerInputRetriesAfterLiveRunStepBecomesReady(t *testing.T) {
 		t.Fatal("Live Run did not reach provider execution")
 	}
 
-	queued, err := engine.SteerInput(t.Context(), input, func(commit func() (bool, error)) (bool, error) {
+	queued, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneSteer, input, func(commit func() (bool, error)) (bool, error) {
 		return commit()
 	})
 	if err != nil {
