@@ -563,7 +563,8 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 		return false, nil
 	}
 	if root.Info == nil {
-		return filesystemRootLexicallyContains(root.RealPath, real), nil
+		relative, err := filepath.Rel(root.RealPath, real)
+		return err == nil && relativePathIsWithinRoot(relative), nil
 	}
 	relative, relErr := filepath.Rel(root.RealPath, real)
 	if relErr == nil && relativePathIsWithinRoot(relative) {

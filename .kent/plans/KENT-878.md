@@ -35,6 +35,7 @@
 - On Linux, recognize `~/.cache` and an absolute `XDG_CACHE_HOME` that does not resolve to the server user's home, an ancestor of home, or `/`. A separate cache directory outside home is allowed.
 - Commit focused automated coverage of the shared approval rules and reuse the existing native-tool integration coverage. Do not build a separate integration suite for the cache allowance.
 - A redirected cache root may qualify only when it resolves to a proper directory that is not a filesystem volume root and does not contain the server user's home directory. On Windows, a redirected `~/.cache` must not resolve to LocalAppData or a directory containing it; a destination under LocalAppData qualifies only within `pip\Cache` or `D3DSCache`. With LocalAppData unavailable, `~/.cache` remains eligible only at its conventional location.
+- Ordinary Workspace and Execution Target containment keeps `filepath.Rel` component semantics when filesystem metadata is unavailable; exact-spelling containment remains specific to cache roots.
 - Use Go's standard path-resolution behavior. If it leaves a cache root or target ancestry unresolved, that path receives no cache auto-approval and follows ordinary approval or the tool's existing resolution error. Do not add a junction resolver.
 - Have separate QA exercise all three native tools using disposable caches and Workspaces. Use `edit` on a fixture at `~/.cache/busy-task-flow/<task>/kent/<run>/live-verification.md`, create a file with `patch`, and open a fixture with `view_image`. Verify no outside-Workspace approval for those operations or an alias into a recognized cache. Verify ordinary approval for a neighboring non-cache path and a link out of a cache. Verify that an edit to a sibling managed Worktree inside a cache is denied without an approval prompt.
 - Record runtime evidence for macOS, Linux, and Windows, including platform-specific cache paths. Use Go's standard path-resolution behavior on Windows. Cross-compilation does not count as runtime evidence. Do not touch real user caches.
@@ -101,10 +102,15 @@
    - [x] Make the ENOTDIR cache exception and normal cache allowance share one cache decision; reuse the exact lexical helper for missing roots.
    - [x] Run focused tests, server lint, Go build, and diff checks.
    - [x] Commit the correction round.
-13. [ ] Use actual filesystem identity for the server-home redirect boundary.
+13. [x] Use actual filesystem identity for the server-home redirect boundary.
    - [x] Reuse cache-specific containment for redirected cache roots while preserving ordinary Workspace containment behavior.
    - [x] Run focused tests, server lint, Go build, and diff checks.
    - [x] Commit the correction round.
+
+14. [x] Preserve ordinary containment when filesystem metadata is unavailable.
+   - [x] Cover metadata-free attached Workspace membership with the existing Windows case-alias behavior; compile the Windows test, with runtime execution assigned to separate QA.
+   - [x] Restore `filepath.Rel` component containment for ordinary roots while retaining exact cache-root matching.
+   - [x] Run focused tools/runtimewire tests, the full server suite, server lint, native Go build, Windows test-binary cross-compile, and diff checks.
 
 ## Testing
 
