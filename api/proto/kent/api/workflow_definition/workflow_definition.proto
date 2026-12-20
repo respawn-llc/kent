@@ -593,6 +593,22 @@ message GraphDraftTransitionGroup {
   string description = 5 [(buf.validate.field).string.max_len = 1000];
 }
 
+message GraphDraftContextSource {
+  ContextSourceKind kind = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  optional string node_key = 2 [(buf.validate.field).string.min_len = 1];
+
+  option (buf.validate.message).cel = {
+    id: "kent.workflow_definition.graph_draft_context_source"
+    message: "selected_node requires node_key and other context sources forbid it"
+    expression:
+      "(this.kind == 2 && has(this.node_key)) || "
+      "(this.kind != 2 && !has(this.node_key))"
+  };
+}
+
 message GraphDraftEdge {
   string id = 1;
   string transition_group_id = 2;
@@ -611,7 +627,7 @@ message GraphDraftEdge {
     defined_only: true
     not_in: [0]
   }];
-  ContextSource context_source = 9 [(buf.validate.field).required = true];
+  GraphDraftContextSource context_source = 9 [(buf.validate.field).required = true];
   string prompt_template = 10;
   repeated Parameter parameters = 11 [(buf.validate.field).repeated.max_items = 200];
 

@@ -56,7 +56,7 @@ func TestWorkflowBinaryDraftValidationReportsMissingIdentities(t *testing.T) {
 		AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED,
 		ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED,
 		ContextMode:       pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION,
-		ContextSource:     &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+		ContextSource:     &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 	}}
 	response, err = remote.ValidateWorkflowGraphDraft(t.Context(), &pb.GraphValidateDraftRequest{
 		WorkflowId: created.Workflow.Id, Graph: graph,

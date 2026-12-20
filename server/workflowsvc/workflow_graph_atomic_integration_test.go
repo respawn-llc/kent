@@ -333,7 +333,7 @@ func workflowGraphAtomicEdge(id, groupID, key, targetID, prompt string) *pb.Grap
 	return &pb.GraphDraftEdge{
 		Id: id, TransitionGroupId: groupID, Key: key, TargetNodeId: targetID,
 		AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED,
-		ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+		ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 		PromptTemplate: prompt,
 	}
 }

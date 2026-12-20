@@ -762,7 +762,7 @@ func workflowEdgeUpdateSubcommand(args []string, stdout io.Writer, stderr io.Wri
 		}
 		ordinaryParameters = &values
 	}
-	var parsedContextSource *pb.ContextSource
+	var parsedContextSource *pb.GraphDraftContextSource
 	if strings.TrimSpace(*contextSource) != "" {
 		value, err := parseWorkflowContextSourceSelector(*contextSource)
 		if err != nil {
@@ -1241,24 +1241,24 @@ func workflowNodeKeyOrID(nodeKeyByID map[string]string, nodeID string) string {
 	return strings.TrimSpace(nodeID)
 }
 
-func parseWorkflowContextSourceSelector(raw string) (*pb.ContextSource, error) {
+func parseWorkflowContextSourceSelector(raw string) (*pb.GraphDraftContextSource, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "immediate_source" {
-		return &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}, nil
+		return &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}, nil
 	}
 	if trimmed == "previous_target" || trimmed == "previous_target_or_new" {
 		kind, err := protoapi.WorkflowContextSourceKind.Encode(trimmed)
 		if err != nil {
 			return nil, err
 		}
-		return &pb.ContextSource{Kind: kind}, nil
+		return &pb.GraphDraftContextSource{Kind: kind}, nil
 	}
 	prefix := "node:"
 	if strings.HasPrefix(trimmed, prefix) {
 		nodeKey := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
-		return &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_SELECTED_NODE, NodeKey: proto.String(nodeKey)}, nil
+		return &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_SELECTED_NODE, NodeKey: proto.String(nodeKey)}, nil
 	}
-	return &pb.ContextSource{}, fmt.Errorf("context source selector must be immediate_source, previous_target, previous_target_or_new, or node:<node-key>")
+	return &pb.GraphDraftContextSource{}, fmt.Errorf("context source selector must be immediate_source, previous_target, previous_target_or_new, or node:<node-key>")
 }
 
 // repeatedStringFlag collects a flag that may be supplied multiple times.

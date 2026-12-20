@@ -146,14 +146,14 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 		AssigneeSelection: workflowpb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED,
 		ThinkingSelection: workflowpb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED,
 		ContextMode:       workflowpb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, PromptTemplate: "Work",
-		ContextSource: &workflowpb.ContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+		ContextSource: &workflowpb.GraphDraftContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 	})
 	graph.Edges = append(graph.Edges, &workflowpb.GraphDraftEdge{
 		Id: uuid.NewString(), TransitionGroupId: groupID, Key: "done", TargetNodeId: terminalID,
 		AssigneeSelection: workflowpb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED,
 		ThinkingSelection: workflowpb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED,
 		ContextMode:       workflowpb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION,
-		ContextSource:     &workflowpb.ContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+		ContextSource:     &workflowpb.GraphDraftContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 	})
 	saved, err := service.SaveWorkflowGraph(t.Context(), &workflowpb.GraphSaveRequest{
 		WorkflowId: created.Workflow.Id, ExpectedVersion: definition.Definition.Workflow.Version, Graph: graph,

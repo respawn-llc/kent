@@ -51,55 +51,27 @@ export function workflowGraphDraftPayload(graph: WorkflowGraphDraft) {
       displayName: group.name,
       description: group.description,
     })),
-    edges: graph.edges.map((edge) => {
-      const contextSourceNodeKey =
-        edge.contextSource.kind === "selected_node"
-          ? trimWorkflowKey(edge.contextSource.nodeKey)
-          : edge.contextSource.nodeKey;
-      return {
-        id: edge.id,
-        transitionGroupId: edge.transitionGroupID,
-        key: edge.key,
-        targetNodeId: edge.targetNodeID,
-        assigneeSelection: workflowAssigneeSelection.encode(edge.assigneeSelection),
-        thinkingSelection: workflowThinkingSelection.encode(edge.thinkingSelection),
-        requiresApproval: edge.requiresApproval,
-        contextMode: workflowContextMode.encode(edge.contextMode),
-        contextSource: {
-          kind: workflowContextSourceKind.encode(edge.contextSource.kind),
-          nodeKey: contextSourceNodeKey === "" ? undefined : contextSourceNodeKey,
-        },
-        promptTemplate: edge.promptTemplate,
-        parameters: edge.parameters.map((parameter) => ({
-          key: parameter.key,
-          description: parameter.description,
-          purpose: workflowParameterPurpose.encode(parameter.purpose),
-        })),
-      };
-    }),
+    edges: graph.edges.map((edge) => ({
+      id: edge.id,
+      transitionGroupId: edge.transitionGroupID,
+      key: edge.key,
+      targetNodeId: edge.targetNodeID,
+      assigneeSelection: workflowAssigneeSelection.encode(edge.assigneeSelection),
+      thinkingSelection: workflowThinkingSelection.encode(edge.thinkingSelection),
+      requiresApproval: edge.requiresApproval,
+      contextMode: workflowContextMode.encode(edge.contextMode),
+      contextSource: {
+        kind: workflowContextSourceKind.encode(edge.contextSource.kind),
+        nodeKey: edge.contextSource.nodeKey === "" ? undefined : edge.contextSource.nodeKey,
+      },
+      promptTemplate: edge.promptTemplate,
+      parameters: edge.parameters.map((parameter) => ({
+        key: parameter.key,
+        description: parameter.description,
+        purpose: workflowParameterPurpose.encode(parameter.purpose),
+      })),
+    })),
   });
-}
-
-// Match Go's strings.TrimSpace boundaries; JavaScript trim omits U+0085.
-const workflowKeyWhitespace = new Set([
-  0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0020, 0x0085, 0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003,
-  0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
-]);
-
-function trimWorkflowKey(value: string): string {
-  let start = 0;
-  let end = value.length;
-  while (start < end && isWorkflowKeyWhitespace(value.codePointAt(start) ?? -1)) {
-    start += 1;
-  }
-  while (end > start && isWorkflowKeyWhitespace(value.codePointAt(end - 1) ?? -1)) {
-    end -= 1;
-  }
-  return value.slice(start, end);
-}
-
-function isWorkflowKeyWhitespace(codePoint: number): boolean {
-  return workflowKeyWhitespace.has(codePoint);
 }
 
 export function workflowGraphMetadataPayload(metadata: WorkflowGraphMetadata | undefined) {

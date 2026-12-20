@@ -372,7 +372,7 @@ func TestWorkflowGraphMutationPreviewsAndSavesCompleteDraft(t *testing.T) {
 					TransitionID: "added", NewTransitionGroupID: "group-added",
 					Edge: &pb.GraphDraftEdge{
 						Id: "edge-added", Key: "added", AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED,
-						ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+						ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 					},
 				})(graph)
 				return graph, struct{}{}, err
@@ -780,7 +780,7 @@ func TestWorkflowEdgeSelectionAndPureMutationValidation(t *testing.T) {
 		TransitionID:         "next",
 		NewTransitionGroupID: "group-id",
 		Edge: &pb.GraphDraftEdge{
-			Id: "edge-id", Key: "branch", AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+			Id: "edge-id", Key: "branch", AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 		},
 	})
 	updated, result, err := mutate(graph)

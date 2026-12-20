@@ -10,7 +10,7 @@ import { workflowGraphDraftPayload } from "./clientWorkflowGraph";
 import { workflowGraphDraft } from "./clientWorkflowGraph.testFixtures";
 
 describe("Workflow graph draft payload", () => {
-  it("trims selected Node references like the server while preserving padded declarations", () => {
+  it("accepts padded selected Node references in draft and save-preview requests", () => {
     for (const whitespace of [" ", "\u0085"]) {
       const paddedKey = `${whitespace}agent${whitespace}`;
       const draft: WorkflowGraphDraft = {
@@ -46,10 +46,6 @@ describe("Workflow graph draft payload", () => {
         graph,
       });
 
-      expect(graph.nodes.find((node) => node.id === "10000000-0000-4000-8000-000000000099")?.key).toBe(
-        paddedKey,
-      );
-      expect(graph.edges[0]?.contextSource?.nodeKey).toBe("agent");
       expect(() => validate(WorkflowGraphService.method.validateDraft.input, request)).not.toThrow();
       expect(() => validate(GraphSavePreviewRequestSchema, previewRequest)).not.toThrow();
     }
