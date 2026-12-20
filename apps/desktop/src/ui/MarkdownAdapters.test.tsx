@@ -129,7 +129,11 @@ describe("Markdown adapters", () => {
 
   it.each([
     [StaticMarkdown, "/Users/engineer/My Project/源.ts", { path: "/Users/engineer/My Project/源.ts" }],
-    [StreamingMarkdown, "/Users/engineer/My%20Project/%E6%BA%90.ts", { path: "/Users/engineer/My Project/源.ts" }],
+    [
+      StreamingMarkdown,
+      "/Users/engineer/My%20Project/%E6%BA%90.ts",
+      { path: "/Users/engineer/My Project/源.ts" },
+    ],
     [
       StaticMarkdown,
       "file:///Users/engineer/My%20Project/%E6%BA%90.ts",
