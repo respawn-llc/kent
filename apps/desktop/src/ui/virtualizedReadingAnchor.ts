@@ -10,6 +10,7 @@ type ReadingAnchorResolver<T> = (current: readonly T[]) => ReadingAnchor | null;
 export type ReadingAnchorSelection<T> = Readonly<{
   revision: object;
   following: boolean;
+  isReadable: (item: T) => boolean;
   capture: (visible: readonly VisibleReadingItem<T>[]) => ReadingAnchorResolver<T> | null;
   onScrollIntent: () => void;
 }>;
@@ -23,11 +24,15 @@ export function useReadingAnchor<T>(
   const [origin, setOrigin] = useState<ReadingAnchorResolver<T> | null>(null);
   const committed = useRef({ revision: selection?.revision, request });
   const following = selection?.following === true;
+  const readable = selection === undefined ? items : items.filter(selection.isReadable);
+  const emptyProjection = selection !== undefined && readable.length === 0;
 
   const update = () => {
     const previous = committed.current;
     committed.current = { revision: selection?.revision, request };
-    if (following || (request !== previous.request && request?.kind === "jump")) {
+    const jumped = request !== previous.request && request?.kind === "jump";
+    if (jumped) visible.current = null;
+    if (following || jumped) {
       if (origin === null) return false;
       setOrigin(null);
       return true;
@@ -39,16 +44,20 @@ export function useReadingAnchor<T>(
     setOrigin(() => next);
     return true;
   };
-  const anchor = following ? null : (origin?.(items) ?? null);
+  const anchor = following ? null : (origin?.(readable) ?? null);
   return {
     anchor,
     top: anchor?.top,
     enabled: selection !== undefined,
+    emptyProjection,
     update,
     capture: (next: readonly VisibleReadingItem<T>[]) => {
-      if (next.length > 0) visible.current = selection?.capture(next) ?? null;
+      if (selection === undefined) return;
+      const readable = next.filter(({ item }) => selection.isReadable(item));
+      if (readable.length > 0) visible.current = selection.capture(readable);
     },
     cancel: () => {
+      if (emptyProjection) visible.current = null;
       setOrigin(null);
       selection?.onScrollIntent();
     },

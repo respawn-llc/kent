@@ -255,7 +255,7 @@ function VirtualizedInfiniteListContent<TItem>({
     cancelScrollRequest,
     publishFittingEnd,
     options: endOptions,
-  } = useVirtualizedEndAnchoring(endAnchoring);
+  } = useVirtualizedEndAnchoring(endAnchoring, reading.emptyProjection);
   const flowLayout = endAnchoring !== undefined && !horizontal;
   const virtualizer = useVirtualizer({
     count,

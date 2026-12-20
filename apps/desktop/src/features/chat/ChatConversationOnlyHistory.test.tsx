@@ -5,6 +5,8 @@ import type { ChatTranscriptPage } from "@/api";
 import { appI18n } from "@/i18n";
 import {
   assistant,
+  assistantDelta,
+  assistantRows,
   boundedPage,
   choose,
   entry,
@@ -34,10 +36,11 @@ import {
   tool,
   transcriptRowHeight,
   userRow,
+  visibleAssistantRow,
   type PageRead,
   type User,
 } from "@/test-support/chat-destination";
-import { deferred, hydration, transcriptPage } from "@/test-support/chat-runtime";
+import { deferred, hydration, runtimeUpdate, transcriptPage } from "@/test-support/chat-runtime";
 import { row } from "@/test-support/transcript-window";
 import { installChatStorageFixture } from "./chatStorageFixture";
 
@@ -351,6 +354,106 @@ it.each(["successor and predecessor", "predecessor", "no message"] as const)(
     await setCompact(user, false);
     expect(await history().findByText(path)).toBeVisible();
     await expandTool(user, path, added);
+  },
+);
+
+it.each(["reading the middle", "following the tail"] as const)(
+  "restores the same part of a tool-only history after showing an empty conversation while %s",
+  async (position) => {
+    reduceMotion();
+    const commands = Array.from({ length: 40 }, (_, index) => {
+      const sequence = index + 1;
+      return {
+        summary: `Inspect shard ${String(sequence)}`,
+        output: `Shard ${String(sequence)} checked`,
+        sequence,
+      };
+    });
+    const entries = commands.map(({ sequence, summary, output }) => tool(sequence, summary, output));
+    const { hydrate } = mountPagedHistory(boundedPage(null, null, entries), 200);
+    await hydrate({ RuntimeReadModelUpdate: runtimeUpdate(2, 1, "registered_idle").payload });
+    const list = screen.getByRole("list");
+    const user = userEvent.setup({ delay: null });
+    await waitFor(() => {
+      expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
+    });
+    expect(list.scrollTop).toBeGreaterThan(0);
+
+    const anchor = commands[position === "reading the middle" ? 10 : 39];
+    if (anchor === undefined) throw new Error("Missing shard history fixture.");
+    if (position === "reading the middle") {
+      scroll(list, 10 * rowHeight, "older");
+      await settleLayout();
+      expect(list.scrollTop).toBeLessThan(list.scrollHeight - list.clientHeight);
+    }
+    expectOnScreen(list, anchor.summary);
+    const before = rowTop(list, anchor.summary);
+    const offset = list.scrollTop;
+
+    await setCompact(user, true);
+    await settleLayout();
+    for (const { summary } of commands) expect(history().queryByText(summary)).not.toBeInTheDocument();
+
+    await setCompact(user, false);
+    await settleLayout();
+    expect(list.scrollTop).toBe(offset);
+    expect(rowTop(list, anchor.summary)).toBe(before);
+    await expandTool(user, anchor.summary, anchor.output);
+  },
+);
+
+it.each(["streaming", "committed"] as const)(
+  "brings the next %s final answer into view when the commands filling the viewport are hidden",
+  async (state) => {
+    reduceMotion();
+    const request = "Check all shards before publishing";
+    const answer = "All shards passed validation";
+    const source = { Phase: "final_answer", StreamID: "shard-validation-answer" } as const;
+    const commands = Array.from({ length: 12 }, (_, index) =>
+      tool(index + 2, `Read shard ${String(index + 1)}`, "Fixture: shard checked"),
+    );
+    const entries = [userRow(1, request), ...commands];
+    const requestHeight = 700;
+    const measureHeight = (element: HTMLElement) => {
+      if (element.getAttribute("role") !== "listitem") return undefined;
+      return within(element).queryByText(request) === null ? rowHeight : requestHeight;
+    };
+    measureOffsets(measureHeight);
+    const { hydrate, send } = mountedChat(
+      state === "streaming" ? entries : [...entries, assistant(14, answer)],
+      undefined,
+      { height: 200, measureObservedHeight: measureHeight },
+    );
+    const runtime = hydration().RuntimeReadModelUpdate;
+    const step = runtime.Activity.ActiveStep;
+    if (step === null) throw new Error("Expected an active shard validation turn.");
+    // Both variants use the same viewport and runtime activity.
+    await hydrate();
+    if (state === "streaming") await send(assistantDelta(2, step.StepID, source, answer));
+    const list = screen.getByRole("list");
+    await visibleAssistantRow(answer);
+    await settleLayout();
+    expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
+
+    scroll(list, requestHeight + 2 * rowHeight, "older");
+    await settleLayout();
+    const visibleCommand = "Read shard 4";
+    expectOnScreen(list, visibleCommand);
+    expectAboveScreen(list, request);
+    const next = await visibleAssistantRow(answer);
+    expect(rowTop(list, next)).toBeGreaterThanOrEqual(list.clientHeight);
+
+    await setCompact(userEvent.setup({ delay: null }), true);
+    await settleLayout();
+    expect(history().queryByText(visibleCommand)).not.toBeInTheDocument();
+    const projectedAnswer = await visibleAssistantRow(answer);
+    expectOnScreen(list, projectedAnswer);
+    if (state === "streaming") {
+      await send(assistantDelta(3, step.StepID, source, "."));
+      await settleLayout();
+      expect(assistantRows(answer)).toHaveLength(0);
+      expectOnScreen(list, await visibleAssistantRow(`${answer}.`));
+    }
   },
 );
 

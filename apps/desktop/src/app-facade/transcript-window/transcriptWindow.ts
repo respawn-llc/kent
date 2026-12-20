@@ -276,9 +276,9 @@ export class TranscriptWindow {
       };
       return;
     }
-    const { gaps, ...window } = exteriorReadTopology(this.state, {
+    const { gaps, deferredDetails, ...window } = exteriorReadTopology(this.state, {
       page,
-      direction,
+      request: pending.request,
       retained,
       resident,
       hasContent,
@@ -294,7 +294,7 @@ export class TranscriptWindow {
       ? trimOutsideViewport(window.segments, trimEdge, history)
       : window.segments;
     this.state = install(
-      { ...this.state, trimEdge, gaps },
+      { ...this.state, trimEdge, gaps, deferredDetails },
       {
         segments: trimmed,
         frontier: rebasedFrontier(window.frontier, window.segments, trimmed),
@@ -376,7 +376,9 @@ export class TranscriptWindow {
         segment.entries.some((row) => messageInDirection(row, selection, reading.origin, direction)),
       ) ||
       (frontier.newer === null &&
-        pool.some((row) => messageInDirection(row, selection, reading.origin, direction)));
+        (pool.some((row) => messageInDirection(row, selection, reading.origin, direction)) ||
+          (direction === "newer" &&
+            this.snapshot.items.some((item) => item.state === "live" && item.kind === "assistant"))));
     for (const direction of ["newer", "older"] as const) {
       if (message(direction)) {
         this.state = { ...this.state, reading: null };

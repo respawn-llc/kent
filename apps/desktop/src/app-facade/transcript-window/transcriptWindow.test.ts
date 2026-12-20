@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { ChatTranscriptPage, ChatTranscriptPayloadByKind } from "@/api";
 import { hydration, page, row, sequences, visit } from "@/test-support/transcript-window";
 
-import { TranscriptWindow } from "./index";
+import { TranscriptWindow, type TranscriptPageRequest } from "./index";
 
 function open(window: TranscriptWindow, tail: ChatTranscriptPage): void {
   expect(window.dispatch({ kind: "opening-success", permit: window.openingPermit, page: tail }).kind).toBe(
@@ -162,6 +162,106 @@ describe("bounded transcript window", () => {
     expect(sequences(window)).toEqual([20, 30]);
     expect(window.snapshot.older.cursor).toBe(200);
   });
+
+  it.each(["scrolls away", "waits in place"] as const)(
+    "keeps a selected error reachable when the reader %s during a search for the next message",
+    (reader) => {
+      const command = (sequence: number): ChatTranscriptPage["entries"][number] => ({
+        ...row(sequence),
+        Kind: "tool_call",
+        User: null,
+        ToolCall: { StepID: "import", ToolCallID: `inventory-${String(sequence)}`, ToolName: "read_file" },
+      });
+      const error = {
+        ...row(30),
+        Kind: "notice",
+        User: null,
+        Notice: {
+          Reason: "runtime_diagnostic",
+          Severity: "error",
+          MessageType: null,
+          Diagnostic: { Code: "fixture", Detail: "Invalid inventory manifest" },
+        },
+      } as const;
+      const firstCommand = command(11);
+      const nextCommand = command(20);
+      const next = row(40);
+      const messages = Array.from({ length: 9 }, (_, index) => row(index + 1));
+      const previous = row(10);
+      const oldest = page([...messages, previous, firstCommand], null, 100);
+      const commands = page([nextCommand, command(21), command(22)], 100, 200);
+      const errorPage = page([error], 200, 300);
+      const tail = page([next, row(41), row(42)], 300);
+      const pages = [oldest, commands, errorPage, tail];
+
+      const window = new TranscriptWindow({
+        conversationOnly: true,
+        details: new Set(["errors", "tools"]),
+      });
+      const deliver = (request: TranscriptPageRequest, page: ChatTranscriptPage) => {
+        expect(window.dispatch({ kind: "page-success", request, page }).kind).toBe("accepted");
+      };
+      const viewport = (...rows: ChatTranscriptPage["entries"]): TranscriptPageRequest | undefined => {
+        const { effects } = window.dispatch({
+          kind: "history-viewport",
+          rows,
+          edges: { older: false, newer: false },
+        });
+        for (const effect of effects) {
+          if (effect.kind === "page-request") return effect.request;
+        }
+        return undefined;
+      };
+      const adjacentPage = ({ direction, cursor }: TranscriptPageRequest) => {
+        const side = direction === "newer" ? "olderCursor" : "newerCursor";
+        const adjacent = pages.find((candidate) => candidate[side] === cursor);
+        if (adjacent === undefined)
+          throw new Error(`Unknown inventory history read: ${direction}(${String(cursor)})`);
+        return adjacent;
+      };
+
+      open(window, tail);
+      deliver(visit(window, "older"), errorPage);
+      expect(sequences(window)).toContain(30);
+      deliver(visit(window, "older"), commands);
+      viewport(nextCommand);
+      deliver(visit(window, "older"), oldest);
+      viewport(firstCommand, nextCommand);
+      expect(sequences(window)).toContain(11);
+      expect(sequences(window)).toContain(20);
+
+      window.dispatch({
+        kind: "selection",
+        selection: { conversationOnly: true, details: new Set(["errors"]) },
+      });
+      // Serve intervening pages but hold the next message's page while the reader can still move.
+      let pending: TranscriptPageRequest | undefined;
+      for (let remaining = pages.length; remaining > 0; remaining--) {
+        const request = viewport();
+        if (request === undefined) break;
+        const adjacent = adjacentPage(request);
+        if (adjacent === tail) {
+          pending = request;
+          break;
+        }
+        deliver(request, adjacent);
+      }
+      if (pending === undefined) throw new Error("Expected the next messages to be loading.");
+      if (reader === "scrolls away") {
+        window.dispatch({ kind: "history-scroll" });
+        viewport(row(5), row(6));
+      }
+      deliver(pending, tail);
+
+      // Move from the earlier message to the newly loaded one and serve adjacent reads.
+      for (let remaining = pages.length; remaining > 0; remaining--) {
+        const request = viewport(previous, next);
+        if (request === undefined) break;
+        deliver(request, adjacentPage(request));
+      }
+      expect(sequences(window).filter((sequence) => sequence >= 10 && sequence <= 40)).toEqual([10, 30, 40]);
+    },
+  );
 
   it("keeps the visible page when the reader reverses while an adjacent page is loading", () => {
     const window = new TranscriptWindow();

@@ -165,7 +165,7 @@ export function TranscriptWindowView({
         isFetchingPreviousPage={readingPage}
         items={items}
         onViewportItems={observeViewport}
-        readingAnchorSelection={readingSelection(snapshot?.selection, atTail && !newerAvailable, emitInput)}
+        readingAnchorSelection={readingSelection(snapshot, atTail && !newerAvailable, emitInput)}
         pinnedItemKeys={pinnedItemKeys}
         loadMoreKey={newerPage.key}
         nextBoundary={nextBoundary}
@@ -244,15 +244,21 @@ function isTranscriptRow(item: ViewItem) {
 }
 
 function readingSelection(
-  selection: TranscriptWindowSnapshot["selection"],
+  snapshot: TranscriptWindowSnapshot | null,
   following: boolean,
   onInput: (input: TranscriptWindowViewInput) => void,
 ) {
+  const selection = snapshot?.selection;
   return selection === undefined
     ? undefined
     : {
         revision: selection,
         following,
+        isReadable: (item: ViewItem) =>
+          item.kind !== "status" &&
+          item.kind !== "failure" &&
+          item.kind !== "history-gap" &&
+          !isParkedAssistant(item, snapshot),
         capture: captureReadingAnchor,
         onScrollIntent: () => {
           onInput({ kind: "history-scroll" });
@@ -261,18 +267,12 @@ function readingSelection(
 }
 
 function captureReadingAnchor(visible: readonly VisibleReadingItem<ViewItem>[]) {
-  const captured = visible.flatMap(({ item, top }) =>
-    item.kind === "status" || item.kind === "failure" || item.kind === "history-gap"
-      ? []
-      : [
-          {
-            key: presentationKey(item),
-            memberKeys: item.kind === "reasoning_group" ? item.members.map((member) => member.key) : [],
-            message: isMessage(item),
-            top,
-          },
-        ],
-  );
+  const captured = visible.map(({ item, top }) => ({
+    key: presentationKey(item),
+    memberKeys: item.kind === "reasoning_group" ? item.members.map((member) => member.key) : [],
+    message: isMessage(item),
+    top,
+  }));
   if (captured.length === 0) return null;
   const locator = visible.flatMap(({ item }) => visibleCommittedRows(item))[0]?.Locator;
   return (current: readonly ViewItem[]) => resolveReadingAnchor(captured, locator, current);
@@ -304,9 +304,11 @@ function resolveReadingAnchor(
   if (locator === undefined) return null;
   let predecessor: ViewItem | undefined;
   for (const item of current) {
-    if (!isMessage(item) || !("row" in item)) continue;
-    const order = compareTranscriptLocators(item.row.Locator, locator);
-    if (order >= 0) return { key: presentationKey(item), top: 0 };
+    if (!isMessage(item)) continue;
+    // The projected live messages follow the committed portion of the window.
+    if (!("row" in item) || compareTranscriptLocators(item.row.Locator, locator) >= 0) {
+      return { key: presentationKey(item), top: 0 };
+    }
     predecessor = item;
   }
   return predecessor === undefined ? null : { key: presentationKey(predecessor), top: 0 };
@@ -337,13 +339,16 @@ function useArrivals(
   return entering;
 }
 
+function isParkedAssistant(item: ViewItem, snapshot: TranscriptWindowSnapshot | null) {
+  return item.kind === "assistant" && item.state === "live" && snapshot?.showsLive === false;
+}
+
 function itemWrapperProps(item: ViewItem, snapshot: TranscriptWindowSnapshot | null) {
   return {
     // display:none would restart character animations when returning to live output.
-    style:
-      item.kind === "assistant" && item.state === "live" && snapshot?.showsLive === false
-        ? { height: 0, overflow: "hidden", padding: 0, visibility: "hidden" as const }
-        : undefined,
+    style: isParkedAssistant(item, snapshot)
+      ? { height: 0, overflow: "hidden", padding: 0, visibility: "hidden" as const }
+      : undefined,
     className:
       item.kind === "tool" || item.kind === "tool_call" || item.kind === "notice"
         ? "transcript-window-disclosure-row"

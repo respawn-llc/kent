@@ -41,6 +41,7 @@ export type State = Readonly<{
   selection: TranscriptSelection;
   segments: ResidentSegments;
   frontier: Frontier;
+  deferredDetails: Frontier;
   gaps: readonly Gap[];
   reading: ReadingPosition | null;
   trimEdge: TranscriptDirection;
@@ -405,13 +406,13 @@ export function exteriorReadTopology(
   state: State,
   {
     page,
-    direction,
+    request: { direction, cursor: readCursor },
     retained,
     resident,
     hasContent,
   }: Readonly<{
     page: Segment;
-    direction: TranscriptDirection;
+    request: TranscriptPageRequest;
     retained: ResidentSegments;
     resident: Segment | null;
     hasContent: boolean;
@@ -419,16 +420,26 @@ export function exteriorReadTopology(
 ) {
   const segments = resident === null ? retained : extendHistory(retained, resident, direction);
   const cursor = direction === "older" ? page.olderCursor : page.newerCursor;
-  const seeking = state.reading?.seek === "message";
-  const skippedVisibleDetails = seeking && retained.length === 0 && resident === null && hasContent;
+  const skippedVisibleDetails = resident === null && hasContent;
+  const hasDeferredDetails = state.deferredDetails[direction] === readCursor;
+  const keepDeferredCursor = resident === null && (hasContent || hasDeferredDetails);
+  const frontier =
+    skippedVisibleDetails && retained.length === 0
+      ? { older: cursor, newer: cursor }
+      : { ...rebasedFrontier(state.frontier, state.segments, retained), [direction]: cursor };
   return {
     segments,
-    // Reread details passed during a position search from neighboring pages.
-    // With no resident pages to form a gap, retain the cursor for the reverse read.
-    frontier: skippedVisibleDetails
-      ? { older: cursor, newer: cursor }
-      : { ...rebasedFrontier(state.frontier, state.segments, retained), [direction]: cursor },
-    gaps: seeking ? rebuildGaps(segments, state.gaps) : state.gaps,
+    frontier,
+    // The scan's next cursor may bridge selected details even after the reader
+    // moves. Keep that obligation at the edge until there are two resident neighbors.
+    deferredDetails: {
+      ...state.deferredDetails,
+      [direction]: keepDeferredCursor ? cursor : null,
+    },
+    gaps:
+      resident === null || !hasDeferredDetails
+        ? state.gaps
+        : [...state.gaps, ...visibleGaps(direction === "older" ? segments.slice(0, 2) : segments.slice(-2))],
   };
 }
 
@@ -531,6 +542,7 @@ export function install(
       ...state,
       segments,
       frontier,
+      deferredDetails: operation === "replace" ? closed : state.deferredDetails,
       gaps,
       reading: operation === "replace" ? null : state.reading,
       viewport: operation === "replace" ? null : state.viewport,
@@ -559,6 +571,7 @@ export function emptyState(opening: "loading" | "disposed", selection?: Transcri
     selection: selection ?? detailedTranscript,
     segments: [],
     frontier: closed,
+    deferredDetails: closed,
     gaps: [],
     reading: null,
     trimEdge: "older",
