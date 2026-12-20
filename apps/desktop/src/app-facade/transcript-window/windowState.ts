@@ -626,26 +626,26 @@ type HistoryViewport = Pick<State, "viewport" | "selection"> &
     protectThinkingStatus?: boolean;
   }>;
 
+function tailVisible({ viewport, protectThinkingStatus }: HistoryViewport): boolean {
+  return (
+    viewport?.liveRowsVisible === true ||
+    (protectThinkingStatus === true && viewport?.thinkingStatusVisible === true)
+  );
+}
+
 function outsideViewport(
   candidate: Segment | undefined,
   edge: TranscriptDirection,
-  { viewport, selection, live, protectThinkingStatus }: HistoryViewport,
+  history: HistoryViewport,
 ): boolean {
-  if (
-    candidate?.hasMoreBelow === false &&
-    (viewport?.liveRowsVisible === true ||
-      (protectThinkingStatus && viewport?.thinkingStatusVisible === true))
-  ) {
-    return false;
-  }
+  if (candidate?.hasMoreBelow === false && tailVisible(history)) return false;
+  const { viewport, selection, live } = history;
   const boundary = segmentEdge(candidate, selection, edge === "older" ? "newer" : "older", live);
   if (boundary === undefined) return true;
   if (viewport === null) return false;
-  return (
-    viewport.rows.length > 0 &&
-    viewport.rows.every((row) =>
-      edge === "older" ? compareRows(row, boundary) > 0 : compareRows(row, boundary) < 0,
-    )
+  if (viewport.rows.length === 0) return viewport.liveRowsVisible === true && edge === "older";
+  return viewport.rows.every((row) =>
+    edge === "older" ? compareRows(row, boundary) > 0 : compareRows(row, boundary) < 0,
   );
 }
 

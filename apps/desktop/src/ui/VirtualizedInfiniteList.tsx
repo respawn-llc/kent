@@ -240,7 +240,7 @@ function VirtualizedInfiniteListContent<TItem>({
   });
   const { count, itemStartIndex } = layout;
   const scrollRequest = endAnchoring?.scrollRequest;
-  const reading = useReadingAnchor(readingAnchorSelection, items, scrollRequest);
+  const reading = useReadingAnchor(readingAnchorSelection, items, scrollRequest, getItemKey);
   const anchorIndex = readingAnchorIndex(reading.anchor, items, itemStartIndex, getItemKey);
   const pinnedIndexes = usePinnedIndexes({
     anchorIndex,

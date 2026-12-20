@@ -343,7 +343,8 @@ export class TranscriptWindow {
     if (pending !== null) return { kind: "obsolete", effects: [] };
     const reading = this.continueReading();
     if (reading !== null) return reading;
-    if (viewport.rows.length === 0) return { kind: "obsolete", effects: [] };
+    if (viewport.rows.length === 0 && viewport.liveRowsVisible !== true)
+      return { kind: "obsolete", effects: [] };
     const retained = this.trimResident(segments, trimEdge);
     if (retained !== segments) {
       this.state = install(this.state, {
