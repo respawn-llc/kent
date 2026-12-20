@@ -22,6 +22,7 @@ import {
   createNativeAttentionActivation,
 } from "./AttentionViewModel";
 import { NativeAttentionPicker } from "./NativeAttentionWindow";
+import { useOpenAttentionSession } from "./chatNotifications";
 
 export function AttentionController() {
   const { notifications } = useAppServices().nativeBridge;
@@ -72,7 +73,7 @@ function OwnedAttentionController() {
 function MainNativeAttention() {
   const services = useAppServices();
   const roots = useOwnedSidebarRoots();
-  const openSessionChat = useStableCallback(useAppNavigation().openSessionChat);
+  const openSessionChat = useOpenAttentionSession(useAppNavigation().openSessionChat);
   const activation = useMemo(
     () => createNativeAttentionActivation({ services, roots, openSessionChat }),
     [services, roots, openSessionChat],

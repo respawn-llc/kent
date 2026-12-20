@@ -32,6 +32,7 @@ import {
 import { RouteTransitionFrame } from "./RouteTransitionFrame";
 import { useWindowChromeTitle } from "@/app-facade";
 import { MainWindowNavigation } from "./MainWindowNavigation";
+import { ChatNotificationScope, useChatNotificationIntent } from "./chatNotifications";
 
 const LazyWorkflowEditorRoute = lazy(async () => {
   const module = await import("@/features/workflow-editor");
@@ -72,10 +73,12 @@ export function RootRoute() {
   const application = (
     <StartupGate startup={startup} frame={WindowChromeFrame}>
       <SpeechRecoveryProvider>
-        <AppChrome>
-          <RoutePersistence />
-          <RouteTransitionFrame />
-        </AppChrome>
+        <ChatNotificationScope>
+          <AppChrome>
+            <RoutePersistence />
+            <RouteTransitionFrame />
+          </AppChrome>
+        </ChatNotificationScope>
       </SpeechRecoveryProvider>
     </StartupGate>
   );
@@ -262,19 +265,24 @@ function ChatRouteOpening({
   sessionID,
   initialAgentRole,
 }: Readonly<{ projectID: string; sessionID: string | null; initialAgentRole?: string | undefined }>) {
+  const bookmark = useChatHistoryBookmark(projectID, sessionID);
   return (
-    <SidebarRootOwner>
-      <ChatRouteContent projectID={projectID} sessionID={sessionID} initialAgentRole={initialAgentRole} />
+    <SidebarRootOwner key={bookmark.generation}>
+      <ChatRouteContent projectID={projectID} bookmark={bookmark} initialAgentRole={initialAgentRole} />
     </SidebarRootOwner>
   );
 }
 
 function ChatRouteContent({
   projectID,
-  sessionID,
+  bookmark,
   initialAgentRole,
-}: Readonly<{ projectID: string; sessionID: string | null; initialAgentRole?: string | undefined }>) {
-  const bookmark = useChatHistoryBookmark(projectID, sessionID);
+}: Readonly<{
+  projectID: string;
+  bookmark: ReturnType<typeof useChatHistoryBookmark>;
+  initialAgentRole?: string | undefined;
+}>) {
+  const notification = useChatNotificationIntent();
   const appNavigation = useAppNavigation();
   const { open } = useOwnedSidebarRoots();
   const navigation = {
@@ -295,6 +303,7 @@ function ChatRouteContent({
           : { kind: "session", projectID, sessionID: bookmark.sessionID }
       }
       navigation={navigation}
+      notification={notification}
       onSessionDelivered={bookmark.delivered}
       onPopOutCreated={appNavigation.back}
     />

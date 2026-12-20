@@ -33,7 +33,7 @@ export async function openNativeChat(
 ): Promise<NativeDialogOpenResult> {
   return bridge.dialogs.openWindow({
     ...chatWindowOptions,
-    label: `chat-${target.sessionID}`,
+    chatSessionID: target.sessionID,
     route: nativeChatRoutePath,
     params: { projectID: target.projectID, sessionID: target.sessionID },
     title: target.sessionID,

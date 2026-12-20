@@ -15,6 +15,7 @@ import { SidebarProvider } from "./sidebarProvider";
 import { sidebarDestinationPolicy } from "./sidebarDestinationPolicy";
 import { SidebarHost } from "./sidebar";
 import { WindowChromeFrame } from "./WindowChromeFrame";
+import { useChatNotificationIntent } from "./chatNotifications";
 import { NewSessionShortcuts } from "./NewSessionShortcuts";
 import { NativeAttentionPicker } from "./NativeAttentionWindow";
 
@@ -23,6 +24,7 @@ export function NativeChatRoute({
   sessionID,
 }: Readonly<{ projectID: string; sessionID: string }>) {
   const { nativeBridge } = useAppServices();
+  const notification = useChatNotificationIntent();
   const appNavigation = useAppNavigation();
   const mainPaneRef = useRef<HTMLDivElement>(null);
   const { push } = useStatusController();
@@ -76,6 +78,7 @@ export function NativeChatRoute({
           <ChatDestination
             opening={{ kind: "session", projectID, sessionID }}
             navigation={navigation}
+            notification={notification}
             openCreatedSession={openChildSession}
           />
         </SidebarRootOwner>

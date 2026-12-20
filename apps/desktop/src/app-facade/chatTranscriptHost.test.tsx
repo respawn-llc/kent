@@ -41,6 +41,28 @@ async function history() {
   return { owner, fixture, response, jump, onReady, onError };
 }
 
+it("jumps to the newest segment once the viewport leaves the loaded end", async () => {
+  const view = await history();
+  try {
+    view.jump();
+    expect(view.fixture.getTranscriptPage.mock.lastCall).toEqual([target]);
+    expect(view.onReady).not.toHaveBeenCalled();
+    await act(async () => {
+      view.response.resolve(page([row(901)], null));
+    });
+    await waitFor(() => {
+      expect(view.onReady).toHaveBeenCalledTimes(1);
+    });
+    expect(view.onError).not.toHaveBeenCalled();
+    expect(view.owner.snapshot.transcript.newer.cursor).toBeNull();
+    expect(view.owner.snapshot.transcript.items).toMatchObject([
+      { row: { locator: { eventSequence: 901n } } },
+    ]);
+  } finally {
+    view.owner.dispose();
+  }
+});
+
 it("fulfills a pending Jump from replacement hydration and ignores its delayed newest response", async () => {
   const view = await history();
   view.jump();

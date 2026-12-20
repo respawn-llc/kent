@@ -28,7 +28,16 @@ struct AttentionNotificationRecord {
 }
 
 trait AttentionNotificationCloser: Send + Sync {
+    fn retire_on_focus_change(&self) -> bool {
+        true
+    }
+
     fn close(&self) -> Result<(), String>;
+}
+
+pub(super) enum Dismissal {
+    Withdrawn,
+    FocusChanged,
 }
 
 #[tauri::command]
@@ -43,7 +52,7 @@ pub(super) async fn notify_manual_compaction(
     }
     let activation = AttentionNotificationActivation {
         id: format!("compaction:{}", chat.session_id),
-        target: attention::Target::SessionPrompt(chat),
+        target: attention::Target::latest(chat),
     };
     send(&app, activation, &title, Some(&body))
         .await
@@ -74,9 +83,11 @@ pub(super) async fn send<R: tauri::Runtime>(
         let active = state.active.clone();
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            if let Err(error) =
-                close_existing_attention_notification_record(&active, &activation.id)
-            {
+            if let Err(error) = close_existing_attention_notification_record(
+                &active,
+                &activation.id,
+                Dismissal::Withdrawn,
+            ) {
                 attention::log("Dismiss previous system attention", &error);
             }
             show_attention_notification(app, active, backend_id, activation, notice)
@@ -101,11 +112,12 @@ async fn send_if_granted(
 pub(super) async fn dismiss<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     id: &str,
+    reason: Dismissal,
 ) -> Result<(), String> {
     let active = app.state::<State>().active.clone();
     let id = id.to_owned();
     tauri::async_runtime::spawn_blocking(move || {
-        close_existing_attention_notification_record(&active, &id)
+        close_existing_attention_notification_record(&active, &id, reason)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -222,28 +234,38 @@ fn show_attention_notification<R: tauri::Runtime>(
     activation: AttentionNotificationActivation,
     notification: notify_rust::Notification,
 ) -> Result<(), String> {
-    let handle = notification
-        .show()
+    use futures_util::future::{AbortHandle, Abortable};
+
+    let handle = mac_usernotifications::Notification::from(&notification)
+        .send_blocking()
         .map_err(|error| format!("Send native attention notification failed: {error}"))?;
+    let (abort, registration) = AbortHandle::new_pair();
     insert_attention_notification_record(
         &active,
         activation.id.clone(),
         backend_id,
         Arc::new(MacAttentionNotificationCloser {
-            notification_id: attention_notification_backend_key(backend_id),
+            notification_id: handle.notification_id().to_owned(),
+            response_registration: handle.response_registration(),
+            abort,
         }),
     )?;
-    tauri::async_runtime::spawn_blocking(move || {
-        handle.wait_for_action(|action| {
-            let was_active = remove_attention_notification_record_without_closing(
-                &active,
-                &activation.id,
-                backend_id,
-            );
-            if action != "__closed" && was_active {
-                main_window::activate(&app, activation);
+    tauri::async_runtime::spawn(async move {
+        let Ok(response) = Abortable::new(handle.response(), registration).await else {
+            return;
+        };
+        if remove_attention_notification_record_without_closing(&active, &activation.id, backend_id)
+        {
+            match response {
+                Ok(response) if response.is_default_action() => {
+                    main_window::activate_system(&app, activation);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    attention::log("Await native attention notification", &error.to_string())
+                }
             }
-        });
+        }
     });
     Ok(())
 }
@@ -337,6 +359,7 @@ fn show_attention_notification<R: tauri::Runtime>(
     Err("Native attention notifications are unsupported on this platform.".to_string())
 }
 
+#[cfg(windows)]
 fn attention_notification_backend_key(backend_id: u32) -> String {
     format!("kent-attention-{backend_id}")
 }
@@ -354,8 +377,23 @@ fn insert_attention_notification_record(
     Ok(())
 }
 
-fn close_existing_attention_notification_record(active: &Registry, id: &str) -> Result<(), String> {
-    let record = active.lock().map_err(|err| err.to_string())?.remove(id);
+fn close_existing_attention_notification_record(
+    active: &Registry,
+    id: &str,
+    reason: Dismissal,
+) -> Result<(), String> {
+    let record = {
+        let mut active = active.lock().map_err(|err| err.to_string())?;
+        if matches!(reason, Dismissal::FocusChanged)
+            && active
+                .get(id)
+                .is_some_and(|record| !record.closer.retire_on_focus_change())
+        {
+            // A click already received by the delegate still needs this backend ID.
+            return Ok(());
+        }
+        active.remove(id)
+    };
     record.map_or(Ok(()), |record| record.closer.close())
 }
 
@@ -374,15 +412,7 @@ fn remove_attention_notification_record_without_closing(
     false
 }
 
-#[cfg(target_os = "macos")]
-fn configure_attention_notification_identity(
-    notification: &mut notify_rust::Notification,
-    backend_id: u32,
-) {
-    notification.id(attention_notification_backend_key(backend_id));
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(windows))]
 fn configure_attention_notification_identity(
     _notification: &mut notify_rust::Notification,
     _backend_id: u32,
@@ -400,21 +430,22 @@ fn configure_attention_notification_identity(
     notification.app_id(&attention_notification_backend_key(backend_id));
 }
 
-#[cfg(not(any(unix, windows)))]
-fn configure_attention_notification_identity(
-    _notification: &mut notify_rust::Notification,
-    _backend_id: u32,
-) {
-}
-
 #[cfg(target_os = "macos")]
 struct MacAttentionNotificationCloser {
     notification_id: String,
+    response_registration: mac_usernotifications::ResponseRegistration,
+    abort: futures_util::future::AbortHandle,
 }
 
 #[cfg(target_os = "macos")]
 impl AttentionNotificationCloser for MacAttentionNotificationCloser {
+    fn retire_on_focus_change(&self) -> bool {
+        self.response_registration.retire_unless_default_received()
+    }
+
     fn close(&self) -> Result<(), String> {
+        self.abort.abort();
+        mac_usernotifications::blocking::cancel_pending(&self.notification_id);
         mac_usernotifications::blocking::close_delivered(&self.notification_id);
         Ok(())
     }
@@ -479,6 +510,86 @@ mod tests {
         }
     }
 
+    struct ClickReceived;
+
+    impl AttentionNotificationCloser for ClickReceived {
+        fn retire_on_focus_change(&self) -> bool {
+            false
+        }
+
+        fn close(&self) -> Result<(), String> {
+            Err("close failed".into())
+        }
+    }
+
+    #[test]
+    fn focus_change_preserves_an_accepted_click_until_consumed_once() {
+        let state = State::default();
+        insert_attention_notification_record(
+            &state.active,
+            "clicked".into(),
+            1,
+            Arc::new(ClickReceived),
+        )
+        .unwrap();
+        close_existing_attention_notification_record(
+            &state.active,
+            "clicked",
+            Dismissal::FocusChanged,
+        )
+        .unwrap();
+        assert!(remove_attention_notification_record_without_closing(
+            &state.active,
+            "clicked",
+            1
+        ));
+        assert!(!remove_attention_notification_record_without_closing(
+            &state.active,
+            "clicked",
+            1
+        ));
+    }
+
+    #[test]
+    fn withdrawal_releases_only_its_own_record_even_if_close_fails() {
+        let state = State::default();
+        let other_closed = Arc::new(AtomicBool::new(false));
+        insert_attention_notification_record(
+            &state.active,
+            "failed".into(),
+            1,
+            Arc::new(ClickReceived),
+        )
+        .unwrap();
+        insert_attention_notification_record(
+            &state.active,
+            "other".into(),
+            2,
+            Arc::new(RecordingAttentionNotificationCloser {
+                closed: other_closed.clone(),
+            }),
+        )
+        .unwrap();
+
+        assert!(close_existing_attention_notification_record(
+            &state.active,
+            "failed",
+            Dismissal::Withdrawn,
+        )
+        .is_err());
+        assert!(!remove_attention_notification_record_without_closing(
+            &state.active,
+            "failed",
+            1
+        ));
+        assert!(remove_attention_notification_record_without_closing(
+            &state.active,
+            "other",
+            2
+        ));
+        assert!(!other_closed.load(Ordering::SeqCst));
+    }
+
     #[test]
     fn remove_attention_notification_closes_native_surface() {
         let state = State::default();
@@ -493,8 +604,12 @@ mod tests {
         )
         .expect("insert notification");
 
-        close_existing_attention_notification_record(&state.active, "test")
-            .expect("remove notification");
+        close_existing_attention_notification_record(
+            &state.active,
+            "test",
+            Dismissal::FocusChanged,
+        )
+        .expect("remove notification");
 
         assert!(closed.load(Ordering::SeqCst));
         assert!(state.active.lock().expect("active lock").is_empty());
@@ -539,7 +654,7 @@ mod tests {
         )
         .expect("insert first notification");
 
-        close_existing_attention_notification_record(&state.active, "test")
+        close_existing_attention_notification_record(&state.active, "test", Dismissal::Withdrawn)
             .expect("close previous");
 
         insert_attention_notification_record(
@@ -554,7 +669,7 @@ mod tests {
 
         assert!(first_closed.load(Ordering::SeqCst));
         assert!(!second_closed.load(Ordering::SeqCst));
-        close_existing_attention_notification_record(&state.active, "test")
+        close_existing_attention_notification_record(&state.active, "test", Dismissal::Withdrawn)
             .expect("remove replacement");
         assert!(second_closed.load(Ordering::SeqCst));
     }
@@ -573,7 +688,7 @@ mod tests {
             }),
         )
         .expect("insert first notification");
-        close_existing_attention_notification_record(&state.active, "test")
+        close_existing_attention_notification_record(&state.active, "test", Dismissal::Withdrawn)
             .expect("close previous");
         insert_attention_notification_record(
             &state.active,
@@ -593,10 +708,11 @@ mod tests {
 
         assert!(first_closed.load(Ordering::SeqCst));
         assert!(!second_closed.load(Ordering::SeqCst));
-        assert!(state
-            .active
-            .lock()
-            .expect("active lock")
-            .contains_key("test"));
+        assert!(remove_attention_notification_record_without_closing(
+            &state.active,
+            "test",
+            2
+        ));
+        assert!(!second_closed.load(Ordering::SeqCst));
     }
 }

@@ -33,7 +33,7 @@ export type TranscriptWindowViewProps = Readonly<{
   onInput: (input: TranscriptWindowViewInput) => void;
   onTailFollowingChange?: ((following: boolean) => void) | undefined;
   presentationUpdate?: ChatTranscriptPresentationUpdate | undefined;
-  scrollRequest?: symbol | null | undefined;
+  scrollRequest?: Readonly<{ kind: "jump" | "open" }> | null | undefined;
   bottomInset?: number | undefined;
   overlay?: ((following: boolean) => ReactNode) | undefined;
   tailFailure?: ReactElement | undefined;
@@ -302,7 +302,7 @@ function transcriptPagination(boundary: TranscriptWindowSnapshot["older"] | null
 type TranscriptEndInput = Readonly<{
   opening: TranscriptWindowSnapshot["opening"]["kind"] | "local";
   update: ChatTranscriptPresentationUpdate | undefined;
-  explicit: symbol | null | undefined;
+  explicit: TranscriptWindowViewProps["scrollRequest"];
   bottomInset: number;
   newerAvailable: boolean;
   localMessages: NonNullable<TranscriptWindowViewProps["localMessages"]>;
@@ -536,7 +536,7 @@ function transcriptEndRequestKind(
   update: ChatTranscriptPresentationUpdate["kind"] | undefined,
   following: Readonly<{ near: boolean; exact: boolean }>,
 ): NonNullable<VirtualizedEndAnchoring["scrollRequest"]>["kind"] | null {
-  if (current.explicit != null && previous.explicit !== current.explicit) return "jump";
+  if (current.explicit != null && previous.explicit !== current.explicit) return current.explicit.kind;
   if (previous.opening !== "ready" && current.opening === "ready") return "open";
   // New rows go before Thinking Status, so the virtualizer's last key is stable.
   if (following.exact && insertsTranscriptRows(update, current.transcriptRowArrived)) return "follow";

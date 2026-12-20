@@ -15,6 +15,8 @@ import {
   queryKeys,
   type AppServices,
   type AppNavigation,
+  type SessionChatTarget,
+  type SessionNotificationAction,
   type SidebarRootController,
   type StatusController,
   type DesktopSettings,
@@ -44,7 +46,7 @@ type PresentationInputs = Readonly<{
 type AttentionNavigation = Readonly<{
   services: AppServices;
   roots: SidebarRootController;
-  openSessionChat: AppNavigation["openSessionChat"];
+  openSessionChat(target: SessionChatTarget, action?: SessionNotificationAction): Promise<void>;
 }>;
 
 function openAttentionTarget(
@@ -64,7 +66,10 @@ function openAttentionTarget(
     );
     if (target.kind === "session_prompt") {
       yield* Effect.tryPromise(async () =>
-        openSessionChat({ projectID: target.projectID, sessionID: target.sessionID }),
+        openSessionChat(
+          { projectID: target.projectID, sessionID: target.sessionID },
+          "action" in target ? target.action : undefined,
+        ),
       );
     } else {
       const handle = roots.open({

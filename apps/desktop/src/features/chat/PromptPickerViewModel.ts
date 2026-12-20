@@ -77,14 +77,9 @@ export function createPromptPickerViewModel({
     (input, get) =>
       Effect.gen(function* () {
         const { observer } = get(requests);
-        if (interactionRestricted !== undefined && get(interactionRestricted) && input.action.kind !== "sync")
-          return;
-        if (
-          observer.getCurrentResult().isPending &&
-          input.action.kind !== "navigate" &&
-          input.action.kind !== "sync"
-        )
-          return;
+        const passive = input.action.kind === "sync" || input.action.kind === "focus_prompt";
+        if (interactionRestricted !== undefined && get(interactionRestricted) && !passive) return;
+        if (observer.getCurrentResult().isPending && input.action.kind !== "navigate" && !passive) return;
         const previous = get(state);
         const transition = transitionPicker(previous, get(runtime).pendingPrompts, input.action);
         get.set(state, transition.state);

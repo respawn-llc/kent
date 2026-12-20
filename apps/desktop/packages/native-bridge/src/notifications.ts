@@ -4,6 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { z } from "zod";
 import * as Stream from "effect/Stream";
 import { nativeObservation, type NativeOverflowReporter } from "./observation";
+import { appendTauriWarning } from "./logging";
 
 import { tauriPlatformSupportsNativeNotifications, type NativePlatform } from "./capabilities";
 
@@ -34,9 +35,15 @@ export type NativeNotificationTaskDetailTarget = Readonly<{
     | NativeNotificationInterruptedCurrentNodeFocus;
 }>;
 
-export type NativeNotificationTarget =
-  | NativeNotificationTaskDetailTarget
-  | Readonly<{ kind: "session_prompt"; projectID: string; sessionID: string }>;
+export type NativeNotificationTarget = NativeNotificationTaskDetailTarget | NativeNotificationSessionTarget;
+
+export type NativeNotificationSessionTarget = DisplayedChat &
+  Readonly<{
+    kind: "session_prompt";
+    action?: SessionNotificationAction | undefined;
+  }>;
+
+export type SessionNotificationAction = z.infer<typeof sessionNotificationActionSchema>;
 
 export type NativeNotification = Readonly<{
   id: string;
@@ -205,12 +212,23 @@ export function createTauriNativeNotifications({
     },
     activations: (reportOverflow) =>
       nativeObservation(async (handler) => {
-        const unlisten = await getCurrentWebviewWindow().listen<unknown>(tauriActivationEvent, (event) => {
+        const current = getCurrentWebviewWindow();
+        const unlisten = await current.listen<unknown>(tauriActivationEvent, (event) => {
           handler(nativeNotificationActivationSchema.parse(event.payload));
         });
+        const setReady = async (ready: boolean) =>
+          invoke("main_window_ready", { channel: "notification", ready });
         try {
-          await invoke("main_window_ready", { channel: "notification" });
-          return unlisten;
+          await setReady(true);
+          return () => {
+            void setReady(false)
+              .catch(async (error: unknown) =>
+                appendTauriWarning("Clearing native notification readiness failed.", error, {
+                  label: current.label,
+                }),
+              )
+              .finally(unlisten);
+          };
         } catch (error) {
           unlisten();
           throw error;
@@ -271,6 +289,11 @@ export function createTauriNativeNotifications({
 
 const nonEmptyID = z.string().min(1);
 
+const sessionNotificationActionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("latest") }),
+  z.object({ kind: z.literal("focus_prompt"), toolCallID: nonEmptyID }),
+]);
+
 const nativeNotificationActivationSchema = z.object({
   id: nonEmptyID,
   target: z.discriminatedUnion("kind", [
@@ -295,6 +318,7 @@ const nativeNotificationActivationSchema = z.object({
       kind: z.literal("session_prompt"),
       projectID: nonEmptyID,
       sessionID: nonEmptyID,
+      action: sessionNotificationActionSchema.optional(),
     }),
   ]),
 });

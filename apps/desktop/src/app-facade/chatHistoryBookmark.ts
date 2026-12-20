@@ -1,26 +1,50 @@
-import { useRouter } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useLocation, useRouter } from "@tanstack/react-router";
+import { useLayoutEffect, useRef, useState } from "react";
 import { displayedChatSessionID, sessionChatHistoryStateSchema } from "./sessionChatHistory";
 
 export function useChatHistoryBookmark(projectID: string, routeSessionID: string | null) {
   const { history } = useRouter();
-  const [opening] = useState(() => {
-    return {
-      href: history.location.href,
-      index: history.location.state.__TSR_index,
-      key: history.location.state.__TSR_key,
-      sessionID: displayedChatSessionID(history.location.state, projectID, routeSessionID),
-    };
+  const { state } = useLocation();
+  const { __TSR_index: index, __TSR_key: key } = state;
+  const effectiveSession = displayedChatSessionID(state, projectID, routeSessionID);
+  const [opening, setOpening] = useState({
+    index,
+    effectiveSession,
+    openingSession: effectiveSession,
+    generation: 0,
   });
-  const expected = useRef({ href: opening.href, index: opening.index, key: opening.key });
+  if (opening.index !== index || opening.effectiveSession !== effectiveSession) {
+    // In-place delivery replaces the bookmark and keeps the model that adopted
+    // the Session. Navigation to another position can open a different model.
+    const retargeted =
+      routeSessionID !== null && opening.index !== index && opening.effectiveSession !== effectiveSession;
+    setOpening({
+      index,
+      effectiveSession,
+      openingSession: retargeted ? effectiveSession : opening.openingSession,
+      generation: opening.generation + (retargeted ? 1 : 0),
+    });
+  }
+  const generation = opening.generation;
+  const expected = useRef<Readonly<{ location: typeof history.location; generation: number }> | null>(null);
+  useLayoutEffect(() => {
+    // The mounted chat can outlive a history entry when navigation targets the same Session.
+    const location = history.location;
+    if (location.state.__TSR_index === index && location.state.__TSR_key === key) {
+      expected.current = { location, generation };
+    }
+  }, [history, index, key, generation]);
   return {
-    sessionID: opening.sessionID,
+    generation,
+    sessionID: opening.openingSession,
     delivered: (sessionID: string) => {
       const location = history.location;
+      const entry = expected.current;
       if (
-        location.href !== expected.current.href ||
-        location.state.__TSR_index !== expected.current.index ||
-        location.state.__TSR_key !== expected.current.key
+        entry?.generation !== generation ||
+        location.href !== entry.location.href ||
+        location.state.__TSR_index !== entry.location.state.__TSR_index ||
+        location.state.__TSR_key !== entry.location.state.__TSR_key
       )
         return;
       const state = sessionChatHistoryStateSchema.parse(location.state);
@@ -30,7 +54,6 @@ export function useChatHistoryBookmark(projectID: string, routeSessionID: string
         {
           ...state,
           sessionChat: {
-            ...metadata,
             projectID,
             catalogOrigin: metadata?.catalogOrigin ?? null,
             deliveredSessionID: sessionID,
@@ -38,12 +61,7 @@ export function useChatHistoryBookmark(projectID: string, routeSessionID: string
         },
         { ignoreBlocker: true },
       );
-      const replaced = history.location;
-      expected.current = {
-        href: replaced.href,
-        index: replaced.state.__TSR_index,
-        key: replaced.state.__TSR_key,
-      };
+      expected.current = { location: history.location, generation };
     },
   };
 }

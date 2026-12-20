@@ -12,6 +12,8 @@ mod attention_contract {
 mod attention;
 mod attention_stream;
 mod clipboard;
+#[cfg(target_os = "macos")]
+mod macos_reopen;
 mod main_window;
 mod native_glass;
 mod os_notifications;
@@ -248,8 +250,10 @@ pub fn run() {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 attention::Owner::window_closed(window.app_handle(), window.label());
                 speech::close_window(window);
+                let state = window.state::<main_window::State>();
+                state.remove_notification_window(window.label());
                 if window.label() == "main" {
-                    window.state::<main_window::State>().closed();
+                    state.closed();
                 }
             } else if matches!(event, tauri::WindowEvent::Focused(true)) {
                 attention::Owner::window_focused(
@@ -262,6 +266,9 @@ pub fn run() {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 attention::Owner::window_closed(webview.app_handle(), webview.label());
                 speech::close_window(&webview.window());
+                webview
+                    .state::<main_window::State>()
+                    .loading(webview.label());
             }
         })
         .setup(|app| {
@@ -278,6 +285,7 @@ pub fn run() {
             settings::read_desktop_settings,
             settings::change_desktop_setting,
             main_window::dialog_window_defaults,
+            main_window::native_chat_window_label,
             settings::connect_desktop_server,
             main_window::open_main_window,
             main_window::complete_main_startup,
@@ -330,6 +338,10 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
+                if macos_reopen::is_notification_reopen() {
+                    // The notification response delivers the action to the addressed window.
+                    return;
+                }
                 if let Err(error) = main_window::activate_from_os(app, None) {
                     eprintln!("Reopen main window failed: {error}");
                 }

@@ -26,6 +26,7 @@ export { useProjectObservation, ProjectObservationFailure } from "./useProjectOb
 export * from "./formatters";
 export * from "./nativeHooks";
 export { nativeChatRoutePath, openNativeChat, openNativeNewChat } from "./nativeChat";
+export type { SessionNotificationAction } from "@app/native-bridge";
 export { useNativeChatOpening } from "./nativeChatOpening";
 export * from "./navigation";
 export * from "./navigationTransitions";

@@ -12,32 +12,278 @@ export function attentionSubscriptionRoute() {
   };
 }
 
-export function emitQuestionBatchRevision(transport: FakeRpcTransport, revision: number): void {
+export function emitAttentionPending(
+  transport: FakeRpcTransport,
+  notification: pb.AttentionNotification,
+  sequence = 1n,
+): void {
   transport.emitDescriptor(
     service.subscribe,
     service.event,
     create(pb.AttentionNotificationEventSchema, {
-      sequence: BigInt(revision),
+      sequence,
+      payload: { case: "pending", value: notification },
+    }),
+  );
+}
+
+export function emitAttentionResolved(
+  transport: FakeRpcTransport,
+  id: pb.AttentionNotificationID,
+  sequence = 1n,
+): void {
+  transport.emitDescriptor(
+    service.subscribe,
+    service.event,
+    create(pb.AttentionNotificationEventSchema, {
+      sequence,
       payload: {
-        case: "pending",
+        case: "resolved",
+        value: { id, occurredAt: { seconds: 1_789_578_000n, nanos: 0 } },
+      },
+    }),
+  );
+}
+
+export function emitSessionTurnEnd(
+  transport: FakeRpcTransport,
+  value: Readonly<{
+    projectID: string;
+    sessionID: string;
+    sessionName: string;
+    sequence?: bigint;
+    shortID?: bigint;
+    assistantContent?: string;
+  }>,
+): void {
+  transport.emitDescriptor(
+    service.subscribe,
+    service.event,
+    create(pb.AttentionNotificationEventSchema, {
+      sequence: value.sequence ?? 1n,
+      payload: {
+        case: "sessionTurnEnd",
         value: {
-          id: { kind: pb.AttentionNotificationKind.QUESTION, uuid: "batch-1" },
-          revision: BigInt(revision),
-          occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
-          target: {
-            target: {
-              case: "sessionPrompt",
-              value: { projectId: "project-1", sessionId: "11111111-1111-4111-8111-111111111111" },
-            },
-          },
-          state: {
-            case: "question",
-            value: {
-              displayCount: 1,
-            },
-          },
+          projectId: value.projectID,
+          sessionId: value.sessionID,
+          shortId: value.shortID ?? 1n,
+          sessionName: value.sessionName,
+          assistantContent: value.assistantContent ?? "Completed work",
+          completedAt: { seconds: 1_789_578_000n, nanos: 0 },
         },
       },
     }),
+  );
+}
+
+export function questionAttentionID(uuid: string): pb.AttentionNotificationID {
+  return create(pb.AttentionNotificationIDSchema, {
+    kind: pb.AttentionNotificationKind.QUESTION,
+    uuid,
+  });
+}
+
+export function sessionQuestionNotification(
+  value: Readonly<{
+    uuid: string;
+    projectID: string;
+    sessionID: string;
+    revision: bigint;
+  }>,
+): pb.AttentionNotification {
+  return questionNotification({
+    uuid: value.uuid,
+    target: sessionAttentionTarget(value.projectID, value.sessionID),
+    revision: value.revision,
+    askIDs: [value.uuid],
+    preview: "Preview",
+  });
+}
+
+export function workflowTaskQuestionNotification(
+  value: Readonly<{
+    uuid: string;
+    projectID: string;
+    workflowID: string;
+    taskID: string;
+    taskShortID: string;
+    taskTitle: string;
+    sessionID: string;
+    currentNodeID: string;
+    revision: bigint;
+    askIDs?: readonly string[];
+  }>,
+): pb.AttentionNotification {
+  const askIDs = value.askIDs ?? ["ask-1"];
+  return questionNotification({
+    uuid: value.uuid,
+    target: taskAttentionTarget(
+      value,
+      create(pb.AttentionNotificationTaskFocusSchema, {
+        focus: { case: "question", value: { askIds: [...askIDs] } },
+      }),
+    ),
+    revision: value.revision,
+    askIDs,
+    preview: "Preview",
+  });
+}
+
+export function sessionApprovalNotification(
+  value: Readonly<{
+    uuid: string;
+    projectID: string;
+    sessionID: string;
+    revision: bigint;
+  }>,
+): pb.AttentionNotification {
+  return create(pb.AttentionNotificationSchema, {
+    id: { kind: pb.AttentionNotificationKind.APPROVAL, uuid: value.uuid },
+    revision: value.revision,
+    occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
+    target: sessionAttentionTarget(value.projectID, value.sessionID),
+    state: {
+      case: "approval",
+      value: { accessTargets: [{ requestedPath: "/tmp/a", resolvedPath: "/tmp/a" }] },
+    },
+  });
+}
+
+export function workflowTaskApprovalNotification(
+  value: Readonly<{
+    uuid: string;
+    approvalID: string;
+    projectID: string;
+    workflowID: string;
+    taskID: string;
+    taskShortID: string;
+    taskTitle: string;
+    sessionID: string;
+    currentNodeID: string;
+    revision: bigint;
+  }>,
+): pb.AttentionNotification {
+  return create(pb.AttentionNotificationSchema, {
+    id: { kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL, uuid: value.uuid },
+    revision: value.revision,
+    occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
+    target: taskAttentionTarget(
+      value,
+      create(pb.AttentionNotificationTaskFocusSchema, {
+        focus: { case: "approval", value: { approvalId: value.approvalID } },
+      }),
+    ),
+    state: {
+      case: "workflowApproval",
+      value: {},
+    },
+  });
+}
+
+export function workflowTaskInterruptedNotification(
+  value: Readonly<{
+    uuid: string;
+    reason: string;
+    projectID: string;
+    workflowID: string;
+    taskID: string;
+    taskShortID: string;
+    taskTitle: string;
+    sessionID: string;
+    currentNodeID: string;
+    currentNodeBranchKey?: string;
+    revision: bigint;
+  }>,
+): pb.AttentionNotification {
+  return create(pb.AttentionNotificationSchema, {
+    id: { kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE, uuid: value.uuid },
+    revision: value.revision,
+    occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
+    target: taskAttentionTarget(
+      value,
+      create(pb.AttentionNotificationTaskFocusSchema, {
+        focus: { case: "interruptedCurrentNode", value: {} },
+      }),
+    ),
+    state: {
+      case: "interruptedCurrentNode",
+      value: { reason: value.reason },
+    },
+  });
+}
+
+function questionNotification(
+  value: Readonly<{
+    uuid: string;
+    target: pb.AttentionNotificationTarget;
+    revision: bigint;
+    askIDs: readonly string[];
+    preview?: string;
+  }>,
+): pb.AttentionNotification {
+  return create(pb.AttentionNotificationSchema, {
+    id: questionAttentionID(value.uuid),
+    revision: value.revision,
+    occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
+    target: value.target,
+    state: {
+      case: "question",
+      value: {
+        displayCount: value.askIDs.length,
+        ...(value.preview === undefined ? {} : { preview: value.preview }),
+      },
+    },
+  });
+}
+
+export function sessionAttentionTarget(projectID: string, sessionID: string): pb.AttentionNotificationTarget {
+  return create(pb.AttentionNotificationTargetSchema, {
+    target: { case: "sessionPrompt", value: { projectId: projectID, sessionId: sessionID } },
+  });
+}
+
+export function taskAttentionTarget(
+  value: Readonly<{
+    projectID: string;
+    workflowID: string;
+    taskID: string;
+    taskShortID: string;
+    taskTitle?: string;
+    sessionID?: string;
+    currentNodeID: string;
+    currentNodeBranchKey?: string;
+  }>,
+  focus: pb.AttentionNotificationTaskFocus,
+): pb.AttentionNotificationTarget {
+  return create(pb.AttentionNotificationTargetSchema, {
+    target: {
+      case: "workflowTask",
+      value: {
+        projectId: value.projectID,
+        workflowId: value.workflowID,
+        taskId: value.taskID,
+        taskShortId: value.taskShortID,
+        ...(value.taskTitle === undefined ? {} : { taskTitle: value.taskTitle }),
+        ...(value.sessionID === undefined ? {} : { sessionId: value.sessionID }),
+        currentNodeId: value.currentNodeID,
+        ...(value.currentNodeBranchKey === undefined
+          ? {}
+          : { currentNodeBranchKey: value.currentNodeBranchKey }),
+        focus,
+      },
+    },
+  });
+}
+
+export function emitQuestionBatchRevision(transport: FakeRpcTransport, revision: number): void {
+  emitAttentionPending(
+    transport,
+    questionNotification({
+      uuid: "batch-1",
+      revision: BigInt(revision),
+      target: sessionAttentionTarget("project-1", "11111111-1111-4111-8111-111111111111"),
+      askIDs: ["ask-1"],
+    }),
+    BigInt(revision),
   );
 }

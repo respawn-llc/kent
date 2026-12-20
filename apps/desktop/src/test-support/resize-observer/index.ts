@@ -71,7 +71,10 @@ export function installAnimatedHeightGeometry(initialHeight: number, scale = 1) 
   };
 }
 
-export function installVirtualizedScrollGeometry(viewportHeight: number): Readonly<{
+export function installVirtualizedScrollGeometry(
+  viewportHeight: number,
+  { settleSmoothScroll = false }: Readonly<{ settleSmoothScroll?: boolean }> = {},
+): Readonly<{
   resize(element: HTMLElement, height: number): void;
   restore(): void;
 }> {
@@ -117,8 +120,8 @@ export function installVirtualizedScrollGeometry(viewportHeight: number): Readon
     scrollTo: {
       configurable: true,
       value(this: HTMLElement, options: ScrollToOptions) {
-        // Smooth scrolling has not reached its destination in the opening frame.
-        if (options.behavior === "smooth") return;
+        // By default, smooth scrolling has not reached its destination in the opening frame.
+        if (options.behavior === "smooth" && !settleSmoothScroll) return;
         this.scrollTop = options.top ?? this.scrollTop;
         requestAnimationFrame(() => this.dispatchEvent(new Event("scroll")));
       },

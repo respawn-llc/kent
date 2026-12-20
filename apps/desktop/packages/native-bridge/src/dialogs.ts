@@ -3,9 +3,9 @@ import { LogicalPosition } from "@tauri-apps/api/dpi";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { NativeWindowGlassStatus } from "./windowGlass";
+import { appendTauriWarning } from "./logging";
 
 export type NativeDialogWindowOptions = Readonly<{
-  label: string;
   title: string;
   route: string;
   params: Readonly<Record<string, string>>;
@@ -14,7 +14,8 @@ export type NativeDialogWindowOptions = Readonly<{
   maximizable?: boolean;
   resizable?: boolean;
   chrome?: "app" | "dialog";
-}>;
+}> &
+  (Readonly<{ label: string }> | Readonly<{ chatSessionID: string }>);
 
 export type NativeDialogOpenResult = "created" | "reused";
 
@@ -22,7 +23,12 @@ export async function openNativeDialogWindow(
   options: NativeDialogWindowOptions,
 ): Promise<NativeDialogOpenResult> {
   const url = routeWithParams(options.route, options.params);
-  const label = options.label.startsWith("native-dialog-") ? options.label : `native-dialog-${options.label}`;
+  const label =
+    "chatSessionID" in options
+      ? await invoke<string>("native_chat_window_label", { sessionId: options.chatSessionID })
+      : options.label.startsWith("native-dialog-")
+        ? options.label
+        : `native-dialog-${options.label}`;
   const existing = await WebviewWindow.getByLabel(label);
   if (existing !== null) {
     await bringDialogToFront(existing);
@@ -115,21 +121,10 @@ async function applyNativeWindowGlass(label: string): Promise<NativeWindowGlassS
 
 async function appendDialogGlassWarning(label: string, error: unknown): Promise<void> {
   try {
-    await invoke("append_gui_log", {
-      entry: JSON.stringify({
-        context: { error: nativeErrorMessage(error), label },
-        level: "warn",
-        message: "Native dialog glass application failed.",
-        occurredAt: new Date().toISOString(),
-      }),
-    });
+    await appendTauriWarning("Native dialog glass application failed.", error, { label });
   } catch {
     return;
   }
-}
-
-function nativeErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 async function bringDialogToFront(window: WebviewWindow): Promise<void> {

@@ -1,0 +1,36 @@
+[package]
+name = "mac-usernotifications"
+version = "0.3.1"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+publish = false
+
+[features]
+default = ["blocking-wrappers"]
+blocking-wrappers = []
+
+[dependencies]
+objc2-foundation = { version = "0.3", features = ["NSEnumerator", "NSValue"] }
+objc2 = "0.6"
+objc2-user-notifications = { version = "0.3", features = [
+    "UNNotificationAction",
+    "UNNotificationAttachment",
+    "UNNotificationCategory",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSettings",
+    "UNNotificationTrigger",
+    "UNNotification",
+    "UNUserNotificationCenter",
+] }
+
+block2 = "0.6"
+thiserror = "2.0.18"
+futures-lite = "2.6.1"
+futures-channel = "0.3.32"
+log = "0.4.32"
+futures-timer = "3.0.4"
+objc2-core-foundation = { version = "0.3.2", features = ["CFRunLoop"] }

@@ -6,6 +6,7 @@ import { InvalidNativeDialogRoute } from "./InvalidNativeDialogRoute";
 import { taskDetailNativeDialogPath } from "./sidebarPopOut";
 import { nativeChatRoutePath, useAppNavigation } from "@/app-facade";
 import { NativeChatRoute } from "./NativeChatRoute";
+import { ChatNotificationScope, NativeChatNotificationReceiver } from "./chatNotifications";
 import { NewSessionShortcuts } from "./NewSessionShortcuts";
 
 const optionalSearchString = z.string().catch("");
@@ -34,7 +35,12 @@ export function createNativeDialogRoutes(rootRoute: RootRoute<Register>) {
   function ChatNativeRoute() {
     const { chat } = chatRoute.useSearch();
     if (chat.kind === "invalid") return <InvalidNativeDialogRoute />;
-    return <NativeChatRoute key={chat.sessionID} projectID={chat.projectID} sessionID={chat.sessionID} />;
+    return (
+      <ChatNotificationScope key={`${chat.projectID}:${chat.sessionID}`}>
+        <NativeChatNotificationReceiver sessionID={chat.sessionID} />
+        <NativeChatRoute projectID={chat.projectID} sessionID={chat.sessionID} />
+      </ChatNotificationScope>
+    );
   }
   const taskDetailWindowRoute = createRoute({
     getParentRoute: () => rootRoute,
