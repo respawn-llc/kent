@@ -331,12 +331,13 @@ export function gapReadAtViewport(state: State, viewport: NonNullable<State["vie
     const index = state.segments.findIndex((segment) => segment.newerCursor === gap.leftCursor);
     if (index < 0) continue;
     const left = readableSegmentEdge(state, index, "newer");
+    if (left === undefined || !viewport.rows.some((row) => compareRows(row, left) <= 0)) continue;
     const right = readableSegmentEdge(state, index + 1, "older");
-    if (left === undefined) continue;
-    if (!viewport.rows.some((row) => compareRows(row, left) <= 0)) continue;
     // A provisional row can intersect the viewport at the start of the live tail.
     const liveTailVisible =
-      viewport.liveRowsVisible === true && state.segments[index + 1]?.hasMoreBelow === false && showsLive(state);
+      viewport.liveRowsVisible === true &&
+      state.segments[index + 1]?.hasMoreBelow === false &&
+      showsLive(state);
     const reachesRight =
       liveTailVisible ||
       (right === undefined
