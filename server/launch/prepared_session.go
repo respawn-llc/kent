@@ -41,10 +41,7 @@ func (p Planner) PrepareSession(ctx context.Context, request SessionPreparationR
 	if !ok {
 		return PreparedSession{}, errors.New("Session preparation requires a create intent")
 	}
-	// Workflow preparation uses headless role selection with Workflow prompts.
-	creation, err := p.prepareCreation(ctx, origin, request.Request.Mode, request.SessionID, session.CreationRequest{
-		InitialChat: request.Request.InitialChat,
-	})
+	creation, err := p.prepareCreation(ctx, origin, request.Request.Mode, request.SessionID, request.Request.InitialChat)
 	if err != nil {
 		return PreparedSession{}, err
 	}
@@ -112,7 +109,7 @@ func (p Planner) resolveSessionPlanExecutionContext(ctx context.Context, session
 	return PreparedExecutionContext{ExecutionTarget: target, ProjectID: projectID, ManagedWorktreeRoots: roots}, err
 }
 
-func (p Planner) prepareCreation(ctx context.Context, origin serverapi.SessionCreateOrigin, mode Mode, id runtimeids.SessionID, request session.CreationRequest) (session.CreationPlan, error) {
+func (p Planner) prepareCreation(ctx context.Context, origin serverapi.SessionCreateOrigin, mode Mode, id runtimeids.SessionID, initialChat *session.ChatDraftState) (session.CreationPlan, error) {
 	if err := ctx.Err(); err != nil {
 		return session.CreationPlan{}, err
 	}
@@ -120,10 +117,11 @@ func (p Planner) prepareCreation(ctx context.Context, origin serverapi.SessionCr
 	if mode == ModeHeadless {
 		category = sessioncontract.SessionCategorySubagent
 	}
-	request.Target = session.CreationTarget{
+	target := session.CreationTarget{
 		SessionID: id, ContainerDir: p.ContainerDir, ContainerName: filepath.Base(p.ContainerDir),
 		WorkspaceRoot: p.Config.WorkspaceRoot, Category: category,
 	}
+	request := session.CreationRequest{Target: target, InitialChat: initialChat}
 	if origin.Kind() != serverapi.SessionCreateOriginIndependent {
 		sourceID, present := origin.SessionID()
 		if !present {

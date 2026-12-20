@@ -53,7 +53,7 @@ func (e *Engine) prepareMainPromptSnapshot(ctx context.Context, workspaceRoot st
 }
 
 func (e *Engine) mainPromptSnapshotFromConfig(workspaceRoot string, reloaded PromptFacingSnapshotConfig) (session.LockedMainPromptSnapshot, error) {
-	toolPreambles := reloaded.Settings.ToolPreambles && !e.workflowPromptActive() && !e.store.Meta().HeadlessActive
+	toolPreambles := e.toolPreamblesEnabled(reloaded.Settings.ToolPreambles)
 	prompt, err := e.buildSystemPromptSnapshotFromConfig(toolPreambles, workspaceRoot, systemPromptSnapshotOptions{
 		WorkspaceRoot:    workspaceRoot,
 		GlobalConfigDir:  e.cfg.GlobalConfigDir,
@@ -123,6 +123,14 @@ func (e *Engine) reconstructionSkillPolicy(ctx context.Context) (config.SkillPol
 		return config.SkillPolicy{}, err
 	}
 	return config.ResolveSkillPolicy(reloaded.Settings), nil
+}
+
+func (e *Engine) toolPreamblesEnabled(enabled bool) bool {
+	headless := e.cfg.HeadlessMode
+	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {
+		headless = e.store.Meta().HeadlessActive
+	}
+	return enabled && !headless && !e.workflowPromptActive()
 }
 
 func (e *Engine) lockedToolIDsFromConfigFallback() []toolspec.ID {

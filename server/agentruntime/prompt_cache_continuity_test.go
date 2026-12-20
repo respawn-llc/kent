@@ -68,13 +68,10 @@ func TestBuildReviewerRequest_ReopenPreservesPromptCachePrefix(t *testing.T) {
 	assertPromptCacheChunksEqual(t, originalReq, reloadedReq)
 }
 
-func TestPromptModeFrozenUntilCompaction(t *testing.T) {
+func TestFirstRunSelectsEmptySessionPromptModeUntilCompaction(t *testing.T) {
 	for _, initial := range []bool{false, true} {
 		t.Run(map[bool]string{true: "headless", false: "interactive"}[initial], func(t *testing.T) {
 			store := mustCreateFileTestSession(t)
-			if err := store.SetHeadlessActive(initial); err != nil {
-				t.Fatal(err)
-			}
 			open := func(headless bool, client *fakeClient) *Engine {
 				t.Helper()
 				return mustNewExecTestEngine(t, store, client, Config{
@@ -100,13 +97,12 @@ func TestPromptModeFrozenUntilCompaction(t *testing.T) {
 				assertModelCallCount(t, client, 1)
 				return client.calls[0]
 			}
-			first := run(!initial)
+			// Open the empty Session interactively before the first Run.
+			reopen(open(false, &fakeClient{}))
+			first := run(initial)
 			assertPromptMode(t, first, initial)
-			resumed := run(initial)
-			assertPromptCacheChunkPrefix(t, first, resumed)
-			assertPromptMode(t, resumed, initial)
 			second := run(!initial)
-			assertPromptCacheChunkPrefix(t, resumed, second)
+			assertPromptCacheChunkPrefix(t, first, second)
 			assertPromptMode(t, second, initial)
 			compactor := open(initial, &fakeClient{responses: []llm.Response{finalOutputItemResponse("summary")}})
 			scheduleManualCompactionAndWait(t, compactor)

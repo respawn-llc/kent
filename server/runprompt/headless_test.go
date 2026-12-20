@@ -1379,57 +1379,6 @@ func TestWorkflowCallerLaunchesDefaultAndCustomHeadlessSubagents(t *testing.T) {
 	}
 }
 
-func TestFirstHeadlessRunUsesSessionCreationMode(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		modelstub.WriteCompletedResponseStream(w, "done", 1, 1)
-	}))
-	defer server.Close()
-	for _, mode := range []launch.Mode{launch.ModeInteractive, launch.ModeHeadless} {
-		t.Run(string(mode), func(t *testing.T) {
-			root := t.TempDir()
-			workspace := t.TempDir()
-			testsetup.WriteProviderSettings(t, root, testsetup.WithResponsesProvider(config.Settings{
-				Model: "gpt-6-sol", ThinkingLevel: "medium", ToolPreambles: true,
-			}, server.URL))
-			cfg, err := config.Load(workspace, workspace, config.LoadOptions{ConfigRoot: root})
-			if err != nil {
-				t.Fatal(err)
-			}
-			persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
-			manager := auth.NewManager(auth.NewMemoryStore(auth.EmptyState()), nil)
-			service := newTestHeadlessSessionLaunch(t, cfg, filepath.Join(root, "projects", "project-a", "sessions"), manager, persistence)
-			created, err := service.PlanLaunchSession(t.Context(), sessionlaunch.PlanRequest{
-				Mode: mode, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			store, err := session.MaterializeSessionDescriptor(root, created.Plan.Descriptor, persistence.Options()...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			authority, observer := newObservedTestHeadlessRuntimeAuthority(t, root, store, nil, manager, nil, persistence.Options()...)
-			client := NewInProcessRunPromptClient(HeadlessBootstrap{
-				SessionLaunch: service, RuntimeAuthority: authority, LiveRunObserver: observer,
-			})
-			_, err = client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
-				Intent: serverapi.OpenExistingSessionLaunchIntent(created.Identity.ID), Prompt: "first",
-			}), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			record, err := persistence.ResolvePersistedSession(t.Context(), created.Identity.ID.String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			locked := record.Meta.Locked
-			if locked == nil || locked.ToolPreambles == nil || *locked.ToolPreambles != (mode == launch.ModeInteractive) {
-				t.Fatalf("first Run failed to lock %s response guidance", mode)
-			}
-		})
-	}
-}
-
 func TestInProcessRunPromptClientUsesSelectedSessionConnection(t *testing.T) {
 	root := t.TempDir()
 	workspace := t.TempDir()

@@ -141,7 +141,6 @@ func prepareCloneSource(childID, sourceID runtimeids.SessionID, source Persisted
 
 type CreationRequest struct {
 	Target         CreationTarget
-	Headless       bool
 	Source         CreationContextSource
 	SourceKind     SessionCreationSourceKind
 	ContextOptions ChildContextOptions
@@ -166,7 +165,6 @@ func PrepareCreation(request CreationRequest, options ...StoreOption) (CreationP
 	if err := InitializeCreationContext(store, request.Source, request.SourceKind, request.ContextOptions); err != nil {
 		return CreationPlan{}, err
 	}
-	store.meta.HeadlessActive = request.Headless
 	return CreationPlan{
 		snapshot: PersistedStoreSnapshot{
 			SessionDir:   store.Dir(),

@@ -32,7 +32,7 @@ func TestWorkflowPromptSnapshotOmitsOnlyBuiltInResponseChannels(t *testing.T) {
 		{name: "workflow", workflow: &workflowruntime.PromptContract{}, want: custom},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := &Engine{store: mustCreateFileTestSession(t), cfg: Config{GlobalConfigDir: root, WorkflowPrompt: tc.workflow}}
+			e := &Engine{cfg: Config{GlobalConfigDir: root, WorkflowPrompt: tc.workflow}}
 			snapshot, err := e.mainPromptSnapshotFromConfig(root, reloaded)
 			if err != nil {
 				t.Fatal(err)

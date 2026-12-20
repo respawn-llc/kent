@@ -668,7 +668,7 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 
 ## Headless Mode And Shared Control
 
-- At Session creation, Kent must select headless prompt mode for `kent run` and interactive prompt mode for a user launch. Only headless prompt mode includes the headless developer reminder.
+- Creating or opening an empty Session must leave prompt mode undecided. The first Run must select headless prompt mode for `kent run` and interactive prompt mode for a user launch. Only headless prompt mode includes the headless developer reminder.
 - The Session must keep that prompt mode across idle periods, continuations, and restarts. A different caller must never change the active system prompt or tools or append a mode transition. Each Run's own launch mode must govern runtime behavior, including turn-end attention.
 - Successful compaction must select the next generation's prompt mode from the last Run before compaction, even when a different caller prepares the next request. Opening the Session, requesting manual compaction, and steering an active Run must preserve the identity of the last Run. Workflow control and confirmed Agent replacement follow their own contracts.
 - Kent must enforce model-originated delegation limits at the server when a child is launched. The proposed child's absolute depth along the parent-agent Session chain must not exceed the caller's effective `max_subagent_depth`. Independent interactive and Workflow Node Sessions must start at depth `0`. Role changes must not reset depth or grant additional generations. With the default limit `2`, root to subagent to sub-subagent is permitted and the next launch must be rejected before creating a Session. Opening or continuing a Session is not a child launch.

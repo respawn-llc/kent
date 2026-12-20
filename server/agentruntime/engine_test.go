@@ -614,9 +614,6 @@ func TestLocksAtFirstDispatch(t *testing.T) {
 func TestHeadlessSessionLocksToolPreamblesOff(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
-	if err := store.SetHeadlessActive(true); err != nil {
-		t.Fatal(err)
-	}
 
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},

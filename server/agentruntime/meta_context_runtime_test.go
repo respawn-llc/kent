@@ -23,9 +23,6 @@ func TestFreshHeadlessRequestMatchesPostCompactionMetaOrder(t *testing.T) {
 	})
 
 	store, globalConfigDir := mustCreateBaseMetaContextTestSession(t)
-	if err := store.SetHeadlessActive(true); err != nil {
-		t.Fatal(err)
-	}
 	engine := mustNewExecTestEngine(
 		t,
 		store,
