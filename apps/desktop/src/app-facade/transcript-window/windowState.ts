@@ -55,6 +55,7 @@ export type State = Readonly<{
     request: TranscriptPageRequest;
     placement: Placement;
     previous: TranscriptBoundary;
+    followedLiveTail: boolean;
   }> | null;
   snapshot: TranscriptWindowSnapshot;
 }>;
@@ -582,14 +583,24 @@ export function emptyState(opening: "loading" | "disposed", selection?: Transcri
   };
 }
 
-type HistoryViewport = Pick<State, "viewport" | "selection"> & Readonly<{ live?: readonly CommittedRow[] }>;
+type HistoryViewport = Pick<State, "viewport" | "selection"> &
+  Readonly<{
+    live?: readonly CommittedRow[];
+    protectThinkingStatus?: boolean;
+  }>;
 
 function outsideViewport(
   candidate: Segment | undefined,
   edge: TranscriptDirection,
-  { viewport, selection, live }: HistoryViewport,
+  { viewport, selection, live, protectThinkingStatus }: HistoryViewport,
 ): boolean {
-  if (candidate?.hasMoreBelow === false && viewport?.liveRowsVisible === true) return false;
+  if (
+    candidate?.hasMoreBelow === false &&
+    (viewport?.liveRowsVisible === true ||
+      (protectThinkingStatus && viewport?.thinkingStatusVisible === true))
+  ) {
+    return false;
+  }
   const boundary = segmentEdge(candidate, selection, edge === "older" ? "newer" : "older", live);
   if (boundary === undefined) return true;
   if (viewport === null) return false;

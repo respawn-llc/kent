@@ -215,12 +215,13 @@ function useHistoryViewportObserver(
 ) {
   const observe = useStableCallback(
     (visible: readonly ViewItem[], edges: Readonly<Record<TranscriptDirection, boolean>>) => {
-      const liveRowsVisible =
-        snapshot?.showsLive && visible.some((item) => isLiveTailRow(item, snapshot.thinkingStatus !== null));
       onInput({
         kind: "history-viewport",
         rows: visible.flatMap((item) => visibleCommittedRows(item).map(({ Locator }) => ({ Locator }))),
-        ...(liveRowsVisible ? { liveRowsVisible: true } : {}),
+        ...(snapshot?.showsLive && visible.some(isLiveTailRow) ? { liveRowsVisible: true } : {}),
+        ...(snapshot?.thinkingStatus != null && visible.some((item) => item.kind === "status")
+          ? { thinkingStatusVisible: true }
+          : {}),
         edges,
       });
     },
@@ -228,9 +229,7 @@ function useHistoryViewportObserver(
   return snapshot?.selection !== undefined || snapshot?.canTrimHistory ? observe : undefined;
 }
 
-function isLiveTailRow(item: ViewItem, hasThinkingStatus: boolean): boolean {
-  // The progress row can be the only visible part of the tail before the first answer fragment.
-  if (item.kind === "status") return hasThinkingStatus;
+function isLiveTailRow(item: ViewItem): boolean {
   if (item.kind === "local-message") return true;
   if (item.kind === "reasoning_group") return item.members.some((member) => member.state === "live");
   return "state" in item && item.state === "live";

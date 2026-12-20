@@ -257,11 +257,14 @@ export class TranscriptWindow {
     const { segments, selection, viewport } = this.state;
     const { direction } = pending.request;
     const trimEdge = direction === "older" ? "newer" : "older";
+    const history = {
+      selection,
+      viewport,
+      live: visibleLiveRows(this.state),
+      protectThinkingStatus: pending.followedLiveTail,
+    };
     const resident = residentExteriorPage(this.state, page, direction, hasContent);
-    const retained =
-      resident === null
-        ? segments
-        : trimOutsideViewport(segments, trimEdge, { selection, viewport, live: visibleLiveRows(this.state) });
+    const retained = resident === null ? segments : trimOutsideViewport(segments, trimEdge, history);
     if (resident !== null && !exteriorCanGrow(this.state, retained, direction)) {
       this.state = {
         ...this.state,
@@ -280,10 +283,21 @@ export class TranscriptWindow {
       resident,
       hasContent,
     });
+    // A resize can expose progress while an older read is in flight. Settle the
+    // reading window before the incidental visibility can keep an empty tail.
+    const trimNewlyExposedTail =
+      direction === "older" &&
+      resident !== null &&
+      viewport?.thinkingStatusVisible === true &&
+      !pending.followedLiveTail;
+    const trimmed = trimNewlyExposedTail
+      ? trimOutsideViewport(window.segments, trimEdge, history)
+      : window.segments;
     this.state = install(
       { ...this.state, trimEdge, gaps },
       {
-        ...window,
+        segments: trimmed,
+        frontier: rebasedFrontier(window.frontier, window.segments, trimmed),
         operation: "insert",
         admitted: page.entries,
         stagingPresentation: page.hasMoreBelow ? "preserve-live" : "page-only",
@@ -379,7 +393,8 @@ export class TranscriptWindow {
 
   private trimResident(segments: ResidentSegments, edge: TranscriptDirection): ResidentSegments {
     const { selection, viewport } = this.state;
-    const history = { selection, viewport, live: visibleLiveRows(this.state) };
+    // The active tail can show only progress while its first answer is still pending.
+    const history = { selection, viewport, live: visibleLiveRows(this.state), protectThinkingStatus: true };
     const trimmed = trimOutsideViewport(segments, edge, history);
     return residentCount(trimmed, selection, history.live) <= residentPageLimit
       ? trimmed
@@ -446,7 +461,12 @@ export class TranscriptWindow {
       updateBoundary(
         {
           ...this.state,
-          pending: { request, placement, previous },
+          pending: {
+            request,
+            placement,
+            previous,
+            followedLiveTail: this.followingTail && this.state.frontier.newer === null,
+          },
         },
         direction,
         placement,
