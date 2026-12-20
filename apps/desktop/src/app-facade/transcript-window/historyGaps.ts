@@ -23,9 +23,21 @@ function sameGap(left: Gap, right: Gap): boolean {
   return left.leftCursor === right.leftCursor && left.rightCursor === right.rightCursor;
 }
 
-export function retainGaps(gaps: readonly Gap[], segments: ResidentSegments): readonly Gap[] {
+export function retainGaps(
+  gaps: readonly Gap[],
+  segments: ResidentSegments,
+  previousTailStart: number | null = null,
+): readonly Gap[] {
   const boundaries = visibleGaps(segments);
-  return gaps.filter((gap) => boundaries.some((boundary) => sameGap(boundary, gap)));
+  return gaps.flatMap((gap) => {
+    const boundary = boundaries.find(({ leftCursor }) => leftCursor === gap.leftCursor);
+    if (boundary === undefined) return [];
+    if (sameGap(boundary, gap)) return [gap];
+    if (gap.rightCursor !== previousTailStart) return [];
+    // Dropping the hidden former tail extends this gap. A newer read still
+    // starts from the same resident page; an older read loses its starting page.
+    return [{ ...boundary, read: gap.read?.direction === "newer" ? gap.read : null }];
+  });
 }
 
 export function rebuildGaps(

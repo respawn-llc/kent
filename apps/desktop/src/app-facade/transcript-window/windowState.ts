@@ -391,7 +391,11 @@ export function residentExteriorPage(
   if (!page.hasMoreBelow) return page;
   const { reading, selection, segments } = state;
   if (reading?.seek === "message") {
-    return page.entries.some((row) => messageInDirection(row, selection, reading.origin, direction))
+    // Keep useful pages available while seeking a message. Beyond the window's
+    // capacity, the scan can pass details and leave their cursors for ordinary paging.
+    return hasContent &&
+      (residentCount(segments, selection, visibleLiveRows(state)) < residentPageLimit ||
+        page.entries.some((row) => messageInDirection(row, selection, reading.origin, direction)))
       ? page
       : null;
   }
@@ -420,16 +424,19 @@ export function exteriorReadTopology(
 ) {
   const segments = resident === null ? retained : extendHistory(retained, resident, direction);
   const cursor = direction === "older" ? page.olderCursor : page.newerCursor;
-  const skippedVisibleDetails = resident === null && hasContent;
   const hasDeferredDetails = state.deferredDetails[direction] === readCursor;
   const keepDeferredCursor = resident === null && (hasContent || hasDeferredDetails);
-  const frontier =
-    skippedVisibleDetails && retained.length === 0
-      ? { older: cursor, newer: cursor }
-      : { ...rebasedFrontier(state.frontier, state.segments, retained), [direction]: cursor };
+  const continuation =
+    keepDeferredCursor && cursor === null
+      ? reopenScannedEdge(state, direction)
+      : { cursor, reading: state.reading };
   return {
     segments,
-    frontier,
+    frontier: {
+      ...rebasedFrontier(state.frontier, state.segments, retained),
+      [direction]: continuation.cursor,
+    },
+    reading: continuation.reading,
     // The scan's next cursor may bridge selected details even after the reader
     // moves. Keep that obligation at the edge until there are two resident neighbors.
     deferredDetails: {
@@ -440,6 +447,15 @@ export function exteriorReadTopology(
       resident === null || !hasDeferredDetails
         ? state.gaps
         : [...state.gaps, ...visibleGaps(direction === "older" ? segments.slice(0, 2) : segments.slice(-2))],
+  };
+}
+
+function reopenScannedEdge(state: State, direction: TranscriptDirection) {
+  // The resident edge still addresses the details passed by the finished scan.
+  const { reading } = state;
+  return {
+    cursor: originalFrontier(state.segments)[direction],
+    reading: reading?.seek === "message" ? { ...reading, seek: "paused" as const } : reading,
   };
 }
 
@@ -506,17 +522,37 @@ export function admitRows(state: State, rows: readonly CommittedRow[]): State {
   return project({ ...state, pool }, rows);
 }
 
-export function install(
+type Installation = Readonly<{
+  segments: ResidentSegments;
+  frontier?: Frontier;
+  operation: "replace" | "insert";
+  admitted: readonly CommittedRow[];
+  stagingPresentation: "preserve-live" | "page-only";
+  hydration?: Extract<TranscriptWindowInput, { hydration: Hydration }>["kind"];
+}>;
+
+function installedHistory(
   state: State,
-  installation: Readonly<{
-    segments: ResidentSegments;
-    frontier?: Frontier;
-    operation: "replace" | "insert";
-    admitted: readonly CommittedRow[];
-    stagingPresentation: "preserve-live" | "page-only";
-    preserveOpeningRead?: boolean;
-  }>,
-): State {
+  frontier: Frontier,
+  { operation, hydration, segments }: Installation,
+) {
+  const compactionAppend = operation === "insert" && hydration === "scratch-hydration";
+  const previousTail = compactionAppend ? state.segments.at(-1) : undefined;
+  const gaps =
+    operation === "insert"
+      ? retainGaps(
+          state.gaps,
+          segments,
+          previousTail?.hasMoreBelow === false ? previousTail.olderCursor : null,
+        )
+      : [];
+  const preserve = compactionAppend ? "gap" : hydration === "initial-hydration" ? "exterior" : null;
+  const pending =
+    state.pending?.placement.kind === preserve ? matchingAdmission(state.pending, frontier, gaps) : null;
+  return { gaps, pending };
+}
+
+export function install(state: State, installation: Installation): State {
   const {
     segments,
     frontier = originalFrontier(segments),
@@ -528,13 +564,12 @@ export function install(
     stagingPresentation === "page-only" && state.lifecycle?.kind === "stage"
       ? { ...state.lifecycle, presentation: "page-only" as const }
       : state.lifecycle;
-  const gaps = operation === "insert" ? retainGaps(state.gaps, segments) : [];
-  const pending = openingPageAdmission(state, frontier, installation.preserveOpeningRead === true);
+  const { gaps, pending } = installedHistory(state, frontier, installation);
   const boundary = (direction: TranscriptDirection) =>
     rebaseBoundary(
       state.snapshot[direction],
       frontier[direction],
-      pending?.request.direction === direction,
+      pending?.placement.kind === "exterior" && pending.request.direction === direction,
       operation === "insert",
     );
   return project(
@@ -557,13 +592,6 @@ export function install(
     },
     admitted,
   );
-}
-
-function openingPageAdmission(state: State, frontier: Frontier, preserve: boolean): State["pending"] {
-  const pending = state.pending;
-  if (!preserve || pending?.placement.kind !== "exterior") return null;
-  const { direction, cursor } = pending.request;
-  return frontier[direction] === cursor ? pending : null;
 }
 
 export function emptyState(opening: "loading" | "disposed", selection?: TranscriptSelection): State {

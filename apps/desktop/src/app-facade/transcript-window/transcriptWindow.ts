@@ -276,7 +276,7 @@ export class TranscriptWindow {
       };
       return;
     }
-    const { gaps, deferredDetails, ...window } = exteriorReadTopology(this.state, {
+    const { gaps, deferredDetails, reading, ...window } = exteriorReadTopology(this.state, {
       page,
       request: pending.request,
       retained,
@@ -294,7 +294,7 @@ export class TranscriptWindow {
       ? trimOutsideViewport(window.segments, trimEdge, history)
       : window.segments;
     this.state = install(
-      { ...this.state, trimEdge, gaps, deferredDetails },
+      { ...this.state, trimEdge, gaps, deferredDetails, reading },
       {
         segments: trimmed,
         frontier: rebasedFrontier(window.frontier, window.segments, trimmed),
@@ -537,7 +537,7 @@ export class TranscriptWindow {
       operation: appended === null ? "replace" : "insert",
       admitted: segment.entries,
       stagingPresentation: "preserve-live",
-      preserveOpeningRead: kind === "initial-hydration",
+      hydration: kind,
     });
     return {
       kind: "accepted",
@@ -608,10 +608,11 @@ export class TranscriptWindow {
   }
 
   private completeCompaction(checkpoint: number): TranscriptWindowResult {
-    const pending = this.state.pending;
+    const { pending } = this.state;
+    const keepAdmission = pending?.placement.kind === "gap";
     const liveWasVisible = showsLive(this.state);
     const state =
-      pending === null
+      pending === null || keepAdmission
         ? this.state
         : updateBoundary(this.state, pending.request.direction, pending.placement, pending.previous);
     const resident = state.segments;
@@ -630,7 +631,7 @@ export class TranscriptWindow {
       lifecycle: null,
       pool: [],
       provisional: [],
-      pending: null,
+      pending: keepAdmission ? pending : null,
       snapshot: { ...state.snapshot, historyGaps: gapBoundaries(state), activeAssistants: [] },
     };
     this.state = liveWasVisible ? project(completed) : completed;
