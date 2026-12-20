@@ -492,7 +492,7 @@ func (p *FileAccessPolicy) isWithinCacheRoot(resolvedPath string, cacheRoots []F
 	if len(cacheRoots) == 0 {
 		return false
 	}
-	resolved, err := nativeCachePathIsResolved(resolvedPath)
+	_, rootMatches, resolved, err := inspectNativeCachePath(resolvedPath, cacheRoots, true)
 	if err != nil {
 		slog.Warn("native file cache target path inspection failed", "path", resolvedPath, "error", err)
 		return false
@@ -500,12 +500,7 @@ func (p *FileAccessPolicy) isWithinCacheRoot(resolvedPath string, cacheRoots []F
 	if !resolved {
 		return false
 	}
-	for _, root := range cacheRoots {
-		inside, err := filesystemRootContains(root, resolvedPath)
-		if err != nil {
-			slog.Warn("native file cache boundary check failed", "path", resolvedPath, "cache_root", root.RealPath, "error", err)
-			continue
-		}
+	for _, inside := range rootMatches {
 		if inside {
 			return true
 		}

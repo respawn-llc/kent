@@ -37,7 +37,7 @@
 - A redirected cache root may qualify only when it resolves to a proper directory that is not a filesystem volume root and does not contain the server user's home directory. On Windows, a redirected `~/.cache` must not resolve to LocalAppData or a directory containing it; a destination under LocalAppData qualifies only within `pip\Cache` or `D3DSCache`. With LocalAppData unavailable, `~/.cache` remains eligible only at its conventional location.
 - Use Go's standard path-resolution behavior. If it leaves a cache root or target ancestry unresolved, that path receives no cache auto-approval and follows ordinary approval or the tool's existing resolution error. Do not add a junction resolver.
 - Have separate QA exercise all three native tools using disposable caches and Workspaces. Use `edit` on a fixture at `~/.cache/busy-task-flow/<task>/kent/<run>/live-verification.md`, create a file with `patch`, and open a fixture with `view_image`. Verify no outside-Workspace approval for those operations or an alias into a recognized cache. Verify ordinary approval for a neighboring non-cache path and a link out of a cache. Verify that an edit to a sibling managed Worktree inside a cache is denied without an approval prompt.
-- Record runtime evidence for macOS, Linux, and Windows, including platform-specific cache paths. Use Go's standard path-resolution behavior on Windows; junction-specific scenarios are outside this task. Cross-compilation does not count as runtime evidence. Do not touch real user caches.
+- Record runtime evidence for macOS, Linux, and Windows, including platform-specific cache paths. Use Go's standard path-resolution behavior on Windows. Cross-compilation does not count as runtime evidence. Do not touch real user caches.
 
 ## Architecture
 
@@ -62,18 +62,24 @@
    - [x] Use the existing Go path resolver for cache roots and native tool targets; remove the cache-only Windows junction resolver.
    - [x] Preserve first-write access beneath a missing conventional cache root and use one shared containment decision with filesystem identity and exact-case lexical checks.
    - [x] Keep Windows runtime verification assigned to separate QA; cross-compilation is recorded as build evidence only.
-6. [ ] Correct the next implementation-review findings within the approved Design.
+6. [x] Correct the next implementation-review findings within the approved Design.
    - [x] Ensure containment uses filesystem identity when roots exist and exact-case lexical containment when roots are missing; named Windows cache roots must not admit case-distinct siblings.
    - [x] Discover optional cache roots lazily, only after target validation, mutation denials, trusted-root checks, and temporary-path checks.
    - [x] Apply the approved cache redirect boundary and update the owning product specification.
    - [x] Run focused and full server tests, server lint, native Go build, Windows cross-build, documentation checks, and diff validation.
    - [x] Commit the completed correction round.
-7. [ ] Correct the latest review findings within the user's approved path-resolution behavior.
+7. [x] Correct the latest review findings within the user's approved path-resolution behavior.
    - [x] Withhold the cache allowance when default filesystem resolution leaves the cache root or target ancestry unresolved, and record that rule in Design, the owning spec, and separate QA steps.
    - [x] Recognize case-only path aliases when they identify the same Windows/macOS directory, while retaining approval for distinct case-sensitive siblings.
    - [x] Compute exact lexical containment once, with filesystem identity as the fallback for existing roots.
    - [x] Run focused and full server tests, server lint, docs checks, native Go build, Windows cross-build, and diff validation. One full-suite attempt hit a PTY evidence-cap failure during concurrent worktree testing; the isolated PTY case and subsequent full suite passed.
    - [x] Commit this correction round.
+8. [ ] Correct the newest implementation-review findings within the approved cache policy.
+   - [x] Allow cache-contained patch file-to-directory replacements while preserving ordinary approval for unresolved redirections.
+   - [x] Reuse one target ancestry inspection for cache-root matching and terminal metadata for root admission; avoid duplicate home-cache alias checks.
+   - [x] Admit resolved Cloud Files directories while continuing to reject unresolved mount points and redirects through any case-aliased path component.
+   - [x] Share the case-alias fixture setup and skip rule across its policy tests.
+   - [x] Align Design with the approved unresolved-junction behavior, run focused verification and the required Go build, and commit the correction round.
 
 ## Testing
 
