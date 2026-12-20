@@ -471,7 +471,19 @@ func TestFileAccessPolicyRejectsWindowsCacheRedirectContainingLocalAppData(t *te
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("LOCALAPPDATA", localAppData)
 
-	assertFileAccessPolicyRequestsApproval(t, target)
+	harness := newFileAccessPolicyHarnessForTest(
+		t,
+		FileAccessMutation,
+		nonTemporaryDirectoryForTest(t),
+		FileAccessApprovalDeny,
+	)
+	outcome := harness.authorize(target, filepath.Join(redirectRoot, "fixture.md"))
+	if outcome.Kind != FileAccessDeniedByUser {
+		t.Fatalf("authorize target resolving above LocalAppData = %+v", outcome)
+	}
+	if harness.approvalCalls != 1 {
+		t.Fatalf("approval calls = %d, want 1", harness.approvalCalls)
+	}
 }
 
 func TestFileAccessPolicyDoesNotFoldWindowsCacheChildNames(t *testing.T) {
