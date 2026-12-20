@@ -161,6 +161,15 @@ func TestApproveWorkflowTaskRejectsAmbiguousParallelApprovals(t *testing.T) {
 	if len(selection.Details.Candidates) != 2 {
 		t.Fatalf("ambiguous candidate keys = %+v, want both pending gates", selection.Details.Candidates)
 	}
+	candidateSources := map[string]bool{}
+	for _, candidate := range selection.Details.Candidates {
+		if candidate.SourceNodeKey != nil {
+			candidateSources[*candidate.SourceNodeKey] = true
+		}
+	}
+	if !candidateSources["a"] || !candidateSources["b"] {
+		t.Fatalf("ambiguous source Node keys = %v, want canonical a and b", candidateSources)
+	}
 
 	afterPending, err := service.store.ListPendingApprovals(ctx, workflow.TaskID(taskID))
 	if err != nil || len(afterPending) != len(beforePending) {
@@ -310,6 +319,12 @@ func configureParallelApprovalTargetsBeforeJoin(
 	t.Helper()
 	before := getWorkflowGraphAtomicDefinition(t, ctx, service, workflowID)
 	graph := protoapi.WorkflowGraphDraftFromDefinition(before)
+	for _, node := range graph.Nodes {
+		if node.Key == "a" {
+			node.Key = " a "
+			break
+		}
+	}
 	nodeAID := workflowServiceGraphEntityID("node-a-next-" + workflowID.String())
 	nodeBID := workflowServiceGraphEntityID("node-b-next-" + workflowID.String())
 	graph.Nodes = append(graph.Nodes,

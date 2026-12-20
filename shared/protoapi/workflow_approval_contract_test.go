@@ -94,7 +94,7 @@ func TestWorkflowApprovalTaskTargetValidatesWorkflowSelectors(t *testing.T) {
 }
 
 func TestWorkflowApprovalResponsesValidateWorkflowKeys(t *testing.T) {
-	invalidKey := proto.String("Plan Review")
+	invalidKey := proto.String(" plan ")
 	tests := []struct {
 		name    string
 		message proto.Message
@@ -201,20 +201,5 @@ func TestWorkflowApprovalResponsesAllowAbsentWorkflowKeys(t *testing.T) {
 		if err := protoapi.Validate(message); err != nil {
 			t.Fatalf("valid Approval response with absent keys was rejected: %v", err)
 		}
-	}
-}
-
-func TestWorkflowApprovalResponsesAllowWorkflowKeysWithSurroundingWhitespace(t *testing.T) {
-	message := &taskpb.ApprovalSnapshot{
-		SourceNodeDisplayName: "Plan",
-		SourceNodeKey:         proto.String(" plan "),
-		TransitionKey:         proto.String(" review "),
-		Targets: []*taskpb.ApprovalTarget{
-			{DisplayName: "Done", Key: proto.String("done ")},
-		},
-		ChoiceAvailability: taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_AVAILABLE,
-	}
-	if err := protoapi.Validate(message); err != nil {
-		t.Fatalf("valid Approval response with Workflow keys accepted by Workflow validation was rejected: %v", err)
 	}
 }

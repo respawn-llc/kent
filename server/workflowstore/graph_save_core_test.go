@@ -971,6 +971,60 @@ func TestWorkflowGraphSaveRoundTripsExecutionTargetPolicy(t *testing.T) {
 	}
 }
 
+func TestWorkflowGraphSaveTrimsNodeKeyBeforeStoringIt(t *testing.T) {
+	f := newGraphSaveFixture(t, createValidWorkflow)
+	var agentID workflow.NodeID
+	for _, node := range f.def.Nodes {
+		if node.Kind() == workflow.NodeKindAgent {
+			agentID = workflow.NodeIDOf(node)
+			break
+		}
+	}
+	if agentID == "" {
+		t.Fatal("fixture has no Agent Node")
+	}
+	req := f.request(f.record.Version, false, f.def)
+	workflowGraphSaveNodeRecord(t, req.Nodes, agentID).Key = " agent "
+
+	result := f.save(t, req)
+	if !result.Saved {
+		t.Fatalf("save with surrounding Node-key whitespace = %+v, want saved", result)
+	}
+	saved, _ := f.current(t)
+	if key := workflow.NodeKey(nodeByID(t, saved, agentID)); key != "agent" {
+		t.Fatalf("saved Node key = %q, want trimmed key %q", key, "agent")
+	}
+}
+
+func TestWorkflowGraphSaveRejectsNodeKeysThatCollideAfterTrimming(t *testing.T) {
+	f := newGraphSaveFixture(t, createValidWorkflow)
+	var agentID workflow.NodeID
+	for _, node := range f.def.Nodes {
+		if node.Kind() == workflow.NodeKindAgent {
+			agentID = workflow.NodeIDOf(node)
+			break
+		}
+	}
+	if agentID == "" {
+		t.Fatal("fixture has no Agent Node")
+	}
+	req := f.request(f.record.Version, false, f.def)
+	workflowGraphSaveNodeRecord(t, req.Nodes, agentID).Key = " done "
+
+	preview := f.preview(t, req)
+	if !hasWorkflowValidationCode(preview.ValidationErrors, workflow.CodeDuplicateNodeKey) {
+		t.Fatalf("graph save validation = %+v, want duplicate Node key after trimming", preview.ValidationErrors)
+	}
+	result := f.save(t, req)
+	if result.Saved {
+		t.Fatalf("save with colliding Node keys = %+v, want rejected", result)
+	}
+	saved, record := f.current(t)
+	if !reflect.DeepEqual(saved, f.def) || !reflect.DeepEqual(record, f.record) {
+		t.Fatal("rejected graph save changed the Workflow")
+	}
+}
+
 func hasWorkflowValidationCode(errors []workflow.ValidationError, want workflow.ValidationErrorCode) bool {
 	for _, err := range errors {
 		if err.Code == want {

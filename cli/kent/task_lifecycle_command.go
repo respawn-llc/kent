@@ -22,6 +22,7 @@ import (
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/workflowkey"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/proto"
@@ -756,11 +757,17 @@ func taskApproveSubcommand(args []string, stdout io.Writer, stderr io.Writer) in
 		fmt.Fprintln(stderr, "task approve requires <short-id-or-task-id>")
 		return 2
 	}
-	if flagExplicit(fs, "transition") && strings.TrimSpace(*transitionKey) == "" {
+	if flagExplicit(fs, "transition") {
+		*transitionKey = workflowkey.Canonical(*transitionKey)
+	}
+	if flagExplicit(fs, "from") {
+		*sourceNodeKey = workflowkey.Canonical(*sourceNodeKey)
+	}
+	if flagExplicit(fs, "transition") && *transitionKey == "" {
 		fmt.Fprintln(stderr, "--transition requires a non-blank Workflow Transition key")
 		return 2
 	}
-	if flagExplicit(fs, "from") && strings.TrimSpace(*sourceNodeKey) == "" {
+	if flagExplicit(fs, "from") && *sourceNodeKey == "" {
 		fmt.Fprintln(stderr, "--from requires a non-blank source Node key")
 		return 2
 	}

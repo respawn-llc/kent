@@ -597,6 +597,7 @@
 - When a locked original Execution Target is reusable, an explicit replacement must be rejected. Supplying only `--branch-name` must not bypass this restriction or rename the existing branch.
 - Task start, resume, approve, and move never prompt interactively.
 - `kent task approve <task>` must select the Task's sole pending Workflow Transition Approval when no selector is given. It must accept `--transition <transition-key>` and `--from <source-node-key>` separately or together. If the request does not match exactly one pending Approval, the command must fail without approving anything.
+- Before matching, Kent trims surrounding whitespace from values supplied to `--transition` and `--from`.
 - When the server reports that a Task is already resumed, `kent task resume` must report the no-op and exit successfully without retrying or changing work.
 - Selection-required output identifies the reason and concrete rerun flags.
 - Task start exposes the same typed outcome in JSON.
