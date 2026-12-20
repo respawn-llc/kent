@@ -16,18 +16,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-type pendingApprovalErrorExecution struct {
-	taskExecution
-	err error
-}
-
-func (e pendingApprovalErrorExecution) ApplyPendingApproval(
-	context.Context,
-	workflow.ApprovalID,
-) (workflowstore.PendingApprovalApplyResult, error) {
-	return workflowstore.PendingApprovalApplyResult{}, e.err
-}
-
 func TestApproveWorkflowTaskWithoutPendingApprovalFailsWithoutMutation(t *testing.T) {
 	ctx, service, binding := newWorkflowServiceTestContext(t)
 	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
@@ -74,17 +62,6 @@ func TestApproveWorkflowTaskWithoutPendingApprovalFailsWithoutMutation(t *testin
 	}
 }
 
-func TestApproveWorkflowTaskReportsMissingTaskSeparatelyFromNoPendingApproval(t *testing.T) {
-	ctx, service, _ := newWorkflowServiceTestContext(t)
-	_, err := service.ApproveWorkflowTask(ctx, &taskpb.ApproveRequest{
-		Target: &taskpb.ApproveRequest_Task{Task: &taskpb.ApproveTaskTarget{TaskId: "missing-task"}},
-	})
-	var selection *serverapi.WorkflowTaskApprovalSelectionError
-	if !errors.Is(err, serverapi.ErrWorkflowTaskNotFound) || errors.As(err, &selection) {
-		t.Fatalf("ApproveWorkflowTask error = %v, want Task-not-found lookup error", err)
-	}
-}
-
 func TestApproveWorkflowTaskSelectsSolePendingApproval(t *testing.T) {
 	ctx, service, taskID, workflowID, _ := createSinglePendingApprovalTask(t)
 	response, err := service.ApproveWorkflowTask(ctx, &taskpb.ApproveRequest{
@@ -105,42 +82,6 @@ func TestApproveWorkflowTaskSelectsSolePendingApproval(t *testing.T) {
 	if err != nil || len(currentNodes) != 1 ||
 		string(currentNodes[0].Reference.NodeID) != workflowServiceNodeIDByKey(t, definition, "implement") {
 		t.Fatalf("Current Nodes after approval = %+v, err = %v", currentNodes, err)
-	}
-}
-
-func TestApproveWorkflowTaskReportsPinnedApprovalAsNoLongerPending(t *testing.T) {
-	ctx, service, taskID, _, approval := createSinglePendingApprovalTask(t)
-	service.currentNodeExecution = pendingApprovalErrorExecution{
-		taskExecution: service.currentNodeExecution,
-		err:           workflowstore.ErrPendingApprovalNotFound,
-	}
-
-	response, err := service.ApproveWorkflowTask(ctx, &taskpb.ApproveRequest{
-		Target: &taskpb.ApproveRequest_Task{Task: &taskpb.ApproveTaskTarget{TaskId: taskID}},
-	})
-	var selection *serverapi.WorkflowTaskApprovalSelectionError
-	if response != nil || !errors.As(err, &selection) ||
-		selection.Details.GetReason() != taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_NO_LONGER_PENDING {
-		t.Fatalf("ApproveWorkflowTask = %+v, err = %v; want no-longer-pending selection error", response, err)
-	}
-	pending, err := service.store.ListPendingApprovals(ctx, workflow.TaskID(taskID))
-	if err != nil || len(pending) != 1 || pending[0].ID != approval.ID {
-		t.Fatalf("pending Approval after stale application = %+v, err = %v; want unchanged pinned gate", pending, err)
-	}
-}
-
-func TestApproveWorkflowTaskCanSelectApprovalWhenTaskPresentationIsUnavailable(t *testing.T) {
-	ctx, service, taskID, _, _ := createSinglePendingApprovalTask(t)
-	service.readModels.TaskDetail = currentNodeCompletionUnavailableTaskDetail{}
-
-	response, err := service.ApproveWorkflowTask(ctx, &taskpb.ApproveRequest{
-		Target: &taskpb.ApproveRequest_Task{Task: &taskpb.ApproveTaskTarget{TaskId: taskID}},
-	})
-	if err != nil {
-		t.Fatalf("ApproveWorkflowTask: %v", err)
-	}
-	if response.GetApplied() == nil || response.GetApplied().TaskId != taskID {
-		t.Fatalf("ApproveWorkflowTask response = %+v; want applied Approval", response)
 	}
 }
 

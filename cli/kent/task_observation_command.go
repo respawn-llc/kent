@@ -102,7 +102,7 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 			ApprovalPolicy: approvalPolicy,
 		})
 		if err != nil {
-			fmt.Fprintln(stderr, taskObservationErrorMessage(taskObservationOperation(mode), ctx, err))
+			fmt.Fprintln(stderr, err)
 			if errors.Is(err, context.Canceled) {
 				return 130
 			}
@@ -125,7 +125,10 @@ func taskObservationJSON(
 	if remote != nil {
 		closeFn = remote.Close
 	}
-	operation := taskObservationOperation(mode)
+	operation := observationOperationTaskWait
+	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
+		operation = observationOperationTaskWatch
+	}
 	if err != nil {
 		return emitObservationError(stdout, operation, nil, ctx, err, nil, closeFn)
 	}
@@ -139,8 +142,7 @@ func taskObservationJSON(
 		ApprovalPolicy: approvalPolicy,
 	})
 	if err != nil {
-		envelope, exitCode := projectTaskObservationError(operation, target, ctx, err)
-		return emitObservationJSONWithCleanup(stdout, envelope, exitCode, nil, closeFn)
+		return emitObservationError(stdout, operation, target, ctx, err, nil, closeFn)
 	}
 	if response.TaskId != detail.Summary.Id {
 		err := &client.InvalidResponseError{

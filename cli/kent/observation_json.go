@@ -159,45 +159,6 @@ func observationSessionErrorTarget(selector string, err error) observationJSONTa
 func observationTargetTask(id string) observationJSONTarget {
 	return observationJSONTaskTarget{TaskID: id}
 }
-func taskObservationOperation(mode taskpb.ObservationMode) observationOperation {
-	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
-		return observationOperationTaskWatch
-	}
-	return observationOperationTaskWait
-}
-func projectTaskObservationError(
-	operation observationOperation,
-	target observationJSONTarget,
-	caller context.Context,
-	err error,
-) (observationJSONEnvelope, int) {
-	envelope, exitCode := projectObservationError(operation, target, caller, err)
-	if envelope.Error != nil {
-		envelope.Error.Message = taskObservationFailureMessage(envelope.Error.Code)
-	}
-	return envelope, exitCode
-}
-func taskObservationErrorMessage(operation observationOperation, caller context.Context, err error) string {
-	envelope, _ := projectTaskObservationError(operation, nil, caller, err)
-	if envelope.Error == nil {
-		return "Task observation failed."
-	}
-	return envelope.Error.Message
-}
-func taskObservationFailureMessage(code string) string {
-	switch code {
-	case "target_not_found":
-		return "Workflow Task could not be found."
-	case "unavailable":
-		return "Task observation is unavailable."
-	case "timeout":
-		return "Task observation timed out."
-	case "interrupted":
-		return "Task observation was interrupted."
-	default:
-		return "Task observation failed."
-	}
-}
 func projectObservationQuestion(question serverapi.ObservationQuestion, answerSessionID string, nodeKey *string) (observationJSONOutcome, error) {
 	var id, text string
 	suggestions := make([]string, 0)
