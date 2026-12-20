@@ -5,8 +5,6 @@ import type { ChatTranscriptPage } from "@/api";
 import { appI18n } from "@/i18n";
 import {
   assistant,
-  assistantDelta,
-  assistantRows,
   boundedPage,
   choose,
   entry,
@@ -36,7 +34,6 @@ import {
   tool,
   transcriptRowHeight,
   userRow,
-  visibleAssistantRow,
   type PageRead,
   type User,
 } from "@/test-support/chat-destination";
@@ -399,61 +396,6 @@ it.each(["reading the middle", "following the tail"] as const)(
     expect(list.scrollTop).toBe(offset);
     expect(rowTop(list, anchor.summary)).toBe(before);
     await expandTool(user, anchor.summary, anchor.output);
-  },
-);
-
-it.each(["streaming", "committed"] as const)(
-  "brings the next %s final answer into view when the commands filling the viewport are hidden",
-  async (state) => {
-    reduceMotion();
-    const request = "Check all shards before publishing";
-    const answer = "All shards passed validation";
-    const source = { Phase: "final_answer", StreamID: "shard-validation-answer" } as const;
-    const commands = Array.from({ length: 12 }, (_, index) =>
-      tool(index + 2, `Read shard ${String(index + 1)}`, "Fixture: shard checked"),
-    );
-    const entries = [userRow(1, request), ...commands];
-    const requestHeight = 700;
-    const measureHeight = (element: HTMLElement) => {
-      if (element.getAttribute("role") !== "listitem") return undefined;
-      return within(element).queryByText(request) === null ? rowHeight : requestHeight;
-    };
-    measureOffsets(measureHeight);
-    const { hydrate, send } = mountedChat(
-      state === "streaming" ? entries : [...entries, assistant(14, answer)],
-      undefined,
-      { height: 200, measureObservedHeight: measureHeight },
-    );
-    const runtime = hydration().RuntimeReadModelUpdate;
-    const step = runtime.Activity.ActiveStep;
-    if (step === null) throw new Error("Expected an active shard validation turn.");
-    // Both variants use the same viewport and runtime activity.
-    await hydrate();
-    if (state === "streaming") await send(assistantDelta(2, step.StepID, source, answer));
-    const list = screen.getByRole("list");
-    await visibleAssistantRow(answer);
-    await settleLayout();
-    expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
-
-    scroll(list, requestHeight + 2 * rowHeight, "older");
-    await settleLayout();
-    const visibleCommand = "Read shard 4";
-    expectOnScreen(list, visibleCommand);
-    expectAboveScreen(list, request);
-    const next = await visibleAssistantRow(answer);
-    expect(rowTop(list, next)).toBeGreaterThanOrEqual(list.clientHeight);
-
-    await setCompact(userEvent.setup({ delay: null }), true);
-    await settleLayout();
-    expect(history().queryByText(visibleCommand)).not.toBeInTheDocument();
-    const projectedAnswer = await visibleAssistantRow(answer);
-    expectOnScreen(list, projectedAnswer);
-    if (state === "streaming") {
-      await send(assistantDelta(3, step.StepID, source, "."));
-      await settleLayout();
-      expect(assistantRows(answer)).toHaveLength(0);
-      expectOnScreen(list, await visibleAssistantRow(`${answer}.`));
-    }
   },
 );
 

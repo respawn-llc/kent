@@ -575,30 +575,77 @@ describe("bounded transcript window", () => {
     expect(sequences(window)).toEqual([10, 20, 30]);
   });
 
-  it("loads past three visible pages at the requested edge and trims after scrolling", () => {
-    const window = new TranscriptWindow();
-    open(window, page([row(50)], 500));
-    for (const sequence of [40, 30, 20, 10]) {
+  it.each(["saved messages", "only a streaming final answer"] as const)(
+    "loads past three visible pages and trims when the viewport moves to %s",
+    (visible) => {
+      const tail = page([row(50)], 500);
+      const earlier = [
+        page([row(40)], 400, 500),
+        page([row(30)], 300, 400),
+        page([row(20)], 200, 300),
+        page([row(10)], null, 200),
+      ];
+      const window = new TranscriptWindow(
+        visible === "only a streaming final answer"
+          ? { conversationOnly: true, details: new Set() }
+          : undefined,
+      );
+      const { deliver, viewport } = historyReads(window, earlier);
+      open(window, tail);
+      const allRows = [...tail.entries];
+      for (const neighboringPage of earlier) {
+        viewport(allRows, { older: true, newer: allRows.length <= 2 });
+        expect(deliver(visit(window, "older"), neighboringPage).kind).toBe("accepted");
+        allRows.unshift(...neighboringPage.entries);
+      }
+      const allSequences = [10, 20, 30, 40, 50];
+      expect(sequences(window)).toEqual(allSequences);
+
+      if (visible === "saved messages") {
+        viewport(allRows.slice(0, 3), { older: true, newer: false });
+        expect(sequences(window)).toEqual([10, 20, 30]);
+        expect(window.snapshot.newer.cursor).toBe(400);
+        return;
+      }
+
+      const answer = "Audit totals reconcile with the stock register";
+      expect(
+        window.dispatch({
+          kind: "live-fact",
+          fact: {
+            kind: "assistant_delta",
+            payload: { StepID: "audit-turn", StreamID: "audit-answer", Phase: "final_answer", Delta: answer },
+          },
+        }).kind,
+      ).toBe("accepted");
+      const streaming = { kind: "assistant", state: "live", value: { Phase: "final_answer", Text: answer } };
+      expect(window.snapshot.items.at(-1)).toMatchObject(streaming);
+      window.dispatch({ kind: "tail-following", following: false });
       window.dispatch({
         kind: "history-viewport",
-        rows: Array.from({ length: (50 - sequence) / 10 }, (_, index) => row(50 - index * 10)),
-        edges: { older: true, newer: sequence >= 30 },
+        rows: [],
+        liveRowsVisible: true,
+        // The viewport is inside the answer and has not reached either edge.
+        edges: { older: false, newer: false },
       });
-      window.dispatch({
-        kind: "page-success",
-        request: visit(window, "older"),
-        page: page([row(sequence)], sequence === 10 ? null : sequence * 10, (sequence + 10) * 10),
-      });
-    }
-    expect(sequences(window)).toEqual([10, 20, 30, 40, 50]);
-    window.dispatch({
-      kind: "history-viewport",
-      edges: { older: true, newer: false },
-      rows: [row(10), row(20), row(30)],
-    });
-    expect(sequences(window)).toEqual([10, 20, 30]);
-    expect(window.snapshot.newer.cursor).toBe(400);
-  });
+
+      const kept = sequences(window);
+      expect(kept.length).toBeLessThanOrEqual(3);
+      expect(kept).toEqual(allSequences.slice(allSequences.length - kept.length));
+      expect(kept.at(-1)).toBe(50);
+      const released = earlier[kept.length - 1];
+      if (released === undefined) throw new Error("Missing the adjacent earlier page.");
+      expect(window.snapshot.items.at(-1)).toMatchObject(streaming);
+
+      window.dispatch({ kind: "history-scroll" });
+      viewport(allRows.slice(allRows.length - kept.length), { older: true, newer: false });
+      const reread = visit(window, "older");
+      expect(reread).toMatchObject({ direction: "older", cursor: released.newerCursor });
+      expect(deliver(reread, released).kind).toBe("accepted");
+      expect(sequences(window)).toEqual(allSequences.slice(allSequences.length - kept.length - 1));
+      expect(window.snapshot.items.at(-1)).toMatchObject(streaming);
+    },
+  );
 
   it("opens one admitted tail once, retaining source rows and opaque edges", () => {
     const window = new TranscriptWindow();

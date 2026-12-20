@@ -8,10 +8,13 @@ import {
   assistantRows,
   boundedPage,
   closeOptions,
+  entry,
   expectOnScreen,
   expectOrder,
   history,
+  measureOffsets,
   menuTrigger,
+  mountedChat,
   mountPagedHistory,
   newerEdge,
   notice,
@@ -35,6 +38,103 @@ import { installChatStorageFixture } from "./chatStorageFixture";
 beforeEach(() => {
   onTestFinished(installChatStorageFixture());
 });
+
+it.each(["streaming", "committed", "still pending"] as const)(
+  "positions the reader after hiding the commands filling the viewport when the final answer is %s",
+  async (state) => {
+    reduceMotion();
+    const request = "Check all shards before publishing";
+    const answer = "All shards passed validation";
+    const source = { Phase: "final_answer", StreamID: "shard-validation-answer" } as const;
+    const commands = Array.from({ length: 12 }, (_, index) =>
+      tool(index + 2, `Read shard ${String(index + 1)}`, "Fixture: shard checked"),
+    );
+    const entries = [userRow(1, request), ...commands];
+    const requestHeight = 700;
+    const measureHeight = (element: HTMLElement) => {
+      if (element.getAttribute("role") !== "listitem") return undefined;
+      return within(element).queryByText(request) === null ? rowHeight : requestHeight;
+    };
+    measureOffsets(measureHeight);
+    const { hydrate, send } = mountedChat(
+      state === "committed" ? [...entries, assistant(14, answer)] : entries,
+      undefined,
+      { height: 200, measureObservedHeight: measureHeight },
+    );
+    const step = hydration().RuntimeReadModelUpdate.Activity.ActiveStep;
+    if (step === null) throw new Error("Expected an active shard validation turn.");
+    await hydrate();
+    if (state === "streaming") await send(assistantDelta(2, step.StepID, source, answer));
+    const list = screen.getByRole("list");
+    if (state !== "still pending") await visibleAssistantRow(answer);
+    await settleLayout();
+    expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
+
+    scroll(list, requestHeight + 2 * rowHeight, "older");
+    await settleLayout();
+    const visibleCommand = "Read shard 4";
+    expectOnScreen(list, visibleCommand);
+    expect(rowTop(list, request) + requestHeight).toBeLessThanOrEqual(0);
+    if (state === "still pending") {
+      expect(assistantRows(answer)).toHaveLength(0);
+    } else {
+      const next = await visibleAssistantRow(answer);
+      expect(rowTop(list, next)).toBeGreaterThanOrEqual(list.clientHeight);
+    }
+
+    await setCompact(userEvent.setup({ delay: null }), true);
+    await settleLayout();
+    expect(history().queryByText(visibleCommand)).not.toBeInTheDocument();
+    if (state === "still pending") {
+      expectOnScreen(list, request);
+      expect(list.scrollHeight - list.clientHeight - list.scrollTop).toBeGreaterThan(80);
+      const readPosition = () => {
+        const requestRow = entry(request);
+        return { top: requestRow === undefined ? null : rowTop(list, requestRow), scroll: list.scrollTop };
+      };
+      const before = readPosition();
+
+      await send(assistantDelta(2, step.StepID, source, answer));
+      await settleLayout();
+      const firstFragment = readPosition();
+
+      await send({
+        kind: "assistant_source_complete",
+        sequence: 3,
+        payload: { ...source, StepID: step.StepID, Text: answer, SourceState: "complete" },
+      });
+      await settleLayout();
+      const completion = readPosition();
+
+      await send({
+        kind: "committed_row",
+        sequence: 4,
+        payload: assistant(14, answer, source.Phase, source.StreamID),
+      });
+      await settleLayout();
+      const saved = readPosition();
+
+      await newerEdge(list);
+      const final = await visibleAssistantRow(answer);
+      expectOnScreen(list, final);
+      expect(within(final).getByRole("button", { name: appI18n.t("chatTranscript.copy") })).toBeVisible();
+      expect({ firstFragment, completion, saved }).toEqual({
+        firstFragment: before,
+        completion: before,
+        saved: before,
+      });
+      return;
+    }
+    const projectedAnswer = await visibleAssistantRow(answer);
+    expectOnScreen(list, projectedAnswer);
+    if (state === "streaming") {
+      await send(assistantDelta(3, step.StepID, source, "."));
+      await settleLayout();
+      expect(assistantRows(answer)).toHaveLength(0);
+      expectOnScreen(list, await visibleAssistantRow(`${answer}.`));
+    }
+  },
+);
 
 it.each(["already committed", "streaming", "waiting for the first fragment"] as const)(
   "keeps following the active turn while filling the viewport with older pages: %s",
