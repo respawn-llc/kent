@@ -19,7 +19,7 @@ func (e *Engine) SubmitExactApprovalCommentary(identity tools.ExecutionIdentity,
 	if err := e.validateExactApprovalCommentary(identity); err != nil {
 		return err
 	}
-	deferred, accepted := queue(e, eiq.ApprovalCommentary[runtimeReducer](approvalCommentary{identity, commentary}))
+	deferred, accepted := sendIntent(e, eiq.ApprovalCommentary[runtimeReducer](approvalCommentary{identity, commentary}))
 	if !accepted {
 		return ErrEngineClosed
 	}

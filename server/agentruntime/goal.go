@@ -313,7 +313,7 @@ func (e *Engine) enqueueGoalNotice(
 	kind GoalNoticeKind,
 	update GoalStatusUpdate,
 ) (bool, error) {
-	_, accepted := queue(e, eiq.GoalNotice[runtimeReducer](goalNotice{kind, update}))
+	_, accepted := sendIntent(e, eiq.GoalNotice[runtimeReducer](goalNotice{kind, update}))
 	if !accepted {
 		return false, ErrEngineClosed
 	}

@@ -10,7 +10,7 @@ var ErrEngineClosed = eiq.ErrClosed
 
 type runtimeReducer struct{ engine *Engine }
 
-func queue[T any](e *Engine, intent eiq.Intent[runtimeReducer, T]) (eiq.Deferred[T], bool) {
+func sendIntent[T any](e *Engine, intent eiq.Intent[runtimeReducer, T]) (eiq.Deferred[T], bool) {
 	var fifo *eiq.Queue[runtimeReducer]
 	if e != nil && !e.closed.Load() {
 		fifo = e.runtimeFIFO
@@ -19,7 +19,7 @@ func queue[T any](e *Engine, intent eiq.Intent[runtimeReducer, T]) (eiq.Deferred
 }
 
 func await[T any](ctx context.Context, e *Engine, intent eiq.Intent[runtimeReducer, T]) (T, error) {
-	result, _ := queue(e, intent)
+	result, _ := sendIntent(e, intent)
 	return result.Await(ctx)
 }
 

@@ -156,7 +156,7 @@ func (e *Engine) ApplyWorktreeTransitionTerminal(ctx context.Context, apply func
 		return err
 	}
 	req := worktreeTerminalRequest{make(chan context.Context), make(chan error)}
-	deferred, _ := queue(e, eiq.WorktreeTerminal[runtimeReducer](req))
+	deferred, _ := sendIntent(e, eiq.WorktreeTerminal[runtimeReducer](req))
 	select {
 	case operationCtx := <-req.started:
 		defer func() {
