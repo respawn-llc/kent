@@ -1379,13 +1379,9 @@ func TestStaleRuntimeReferenceCannotAffectReplacement(t *testing.T) {
 	}
 
 	var staleCallbackCalls int
-	staleErr := authority.WithRuntime(context.Background(), first, func(_ context.Context, engine *runtime.Engine) error {
+	staleErr := authority.WithRuntime(context.Background(), first, func(context.Context, *runtime.Engine) error {
 		staleCallbackCalls++
-		thinking, err := workflow.NewThinkingValue("max")
-		if err != nil {
-			return err
-		}
-		return engine.SetWorkflowThinkingValue(thinking)
+		return nil
 	})
 	if staleErr == nil {
 		t.Fatal("stale assignment callback unexpectedly succeeded")
