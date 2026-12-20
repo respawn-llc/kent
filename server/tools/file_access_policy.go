@@ -492,20 +492,12 @@ func (p *FileAccessPolicy) isWithinCacheRoot(resolvedPath string, cacheRoots []F
 	if len(cacheRoots) == 0 {
 		return false
 	}
-	_, rootMatches, resolved, err := inspectNativeCachePath(resolvedPath, cacheRoots, true)
+	_, inside, resolved, err := inspectFilesystemPath(resolvedPath, cacheRoots, true, true)
 	if err != nil {
 		slog.Warn("native file cache target path inspection failed", "path", resolvedPath, "error", err)
 		return false
 	}
-	if !resolved {
-		return false
-	}
-	for _, inside := range rootMatches {
-		if inside {
-			return true
-		}
-	}
-	return false
+	return resolved && inside
 }
 
 func fileAccessReason(reason FileAccessReason) *FileAccessReason {
@@ -562,41 +554,97 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	if root.RealPath == "" {
 		return false, nil
 	}
-	relative, relErr := filepath.Rel(root.RealPath, real)
-	lexicallyWithinRoot := relErr == nil && relativePathIsWithinRoot(relative) &&
-		filepath.Clean(filepath.Join(root.RealPath, relative)) == filepath.Clean(real)
-	if lexicallyWithinRoot {
-		return true, nil
+	_, inside, _, err := inspectFilesystemPath(real, []FilesystemRoot{root}, false, true)
+	return inside, err
+}
+
+func inspectFilesystemPath(path string, roots []FilesystemRoot, rejectUnresolved bool, allowFileAncestors bool) (os.FileInfo, bool, bool, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, false, false, fmt.Errorf("resolve absolute file access path %q: %w", path, err)
 	}
-	if root.Info == nil {
-		return false, nil
+	current := filepath.Clean(absolute)
+	inside := false
+	for _, root := range roots {
+		if filesystemRootLexicallyContains(root.RealPath, current) {
+			inside = true
+			break
+		}
+	}
+	if inside && !rejectUnresolved {
+		return nil, true, true, nil
+	}
+	if !rejectUnresolved && !inside {
+		hasIdentity := false
+		for _, root := range roots {
+			hasIdentity = hasIdentity || root.Info != nil
+		}
+		if !hasIdentity {
+			return nil, false, true, nil
+		}
 	}
 
-	current := real
+	var terminalInfo os.FileInfo
+	terminal := true
 	for {
-		info, statErr := os.Stat(current)
-		if statErr != nil {
-			if !errors.Is(statErr, os.ErrNotExist) && !errors.Is(statErr, syscall.ENOTDIR) {
-				return false, fmt.Errorf("stat candidate path %q: %w", current, statErr)
-			}
-			next := filepath.Dir(current)
-			if next == current {
-				return false, fmt.Errorf("stat candidate path %q: %w", real, statErr)
-			}
-			current = next
-			continue
+		var info os.FileInfo
+		if rejectUnresolved {
+			info, err = os.Lstat(current)
+		} else {
+			info, err = os.Stat(current)
 		}
-		if os.SameFile(info, root.Info) {
-			return true, nil
+		if err == nil {
+			if rejectUnresolved {
+				// Go reports unresolved Windows mount points as irregular non-directories.
+				// Non-surrogate Cloud Files directories retain ModeDir alongside ModeIrregular.
+				if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 && !info.IsDir() {
+					return nil, false, false, nil
+				}
+				if !terminal && !info.IsDir() && !allowFileAncestors {
+					return nil, false, false, nil
+				}
+			}
+			if terminal {
+				terminalInfo = info
+			}
+			if !inside {
+				for _, root := range roots {
+					if root.Info != nil && os.SameFile(info, root.Info) {
+						inside = true
+						break
+					}
+				}
+			}
+			if inside && !rejectUnresolved {
+				return terminalInfo, true, true, nil
+			}
+		} else if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, os.ErrNotExist) {
+			if rejectUnresolved && !allowFileAncestors && errors.Is(err, syscall.ENOTDIR) {
+				return nil, false, false, nil
+			}
+		} else {
+			operation := "stat"
+			if rejectUnresolved {
+				operation = "inspect"
+			}
+			return nil, false, false, fmt.Errorf("%s file access path component %q: %w", operation, current, err)
 		}
 		next := filepath.Dir(current)
 		if next == current {
-			break
+			return terminalInfo, inside, true, nil
 		}
 		current = next
+		terminal = false
 	}
+}
 
-	return false, nil
+func filesystemRootLexicallyContains(root string, candidate string) bool {
+	if root == "" {
+		return false
+	}
+	relative, err := filepath.Rel(root, candidate)
+	return err == nil && relativePathIsWithinRoot(relative) &&
+		filepath.Clean(filepath.Join(root, relative)) == filepath.Clean(candidate)
 }
 
 func relativePathIsWithinRoot(relative string) bool {

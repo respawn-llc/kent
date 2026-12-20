@@ -1,14 +1,11 @@
 package tools
 
 import (
-	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 
 	"core/shared/config"
 )
@@ -98,7 +95,7 @@ func resolveNativeCacheDirectory(path string) (FilesystemRoot, bool) {
 		slog.Warn("native file cache root unavailable", "path", path, "error", err)
 		return FilesystemRoot{}, false
 	}
-	info, _, resolved, err := inspectNativeCachePath(realPath, nil, false)
+	info, _, resolved, err := inspectFilesystemPath(realPath, nil, true, false)
 	if err != nil {
 		slog.Warn("native file cache root path inspection failed", "path", path, "resolved_path", realPath, "error", err)
 		return FilesystemRoot{}, false
@@ -115,54 +112,6 @@ func resolveNativeCacheDirectory(path string) (FilesystemRoot, bool) {
 		return FilesystemRoot{}, false
 	}
 	return FilesystemRoot{LexicalPath: path, RealPath: realPath, Info: info}, true
-}
-
-func inspectNativeCachePath(path string, roots []FilesystemRoot, allowFileAncestors bool) (os.FileInfo, []bool, bool, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("resolve absolute native cache path %q: %w", path, err)
-	}
-	current := filepath.Clean(absolute)
-	rootMatches := make([]bool, len(roots))
-	for index, root := range roots {
-		relative, relErr := filepath.Rel(root.RealPath, current)
-		rootMatches[index] = relErr == nil && relativePathIsWithinRoot(relative) &&
-			filepath.Clean(filepath.Join(root.RealPath, relative)) == current
-	}
-	var terminalInfo os.FileInfo
-	terminal := true
-	for {
-		info, err := os.Lstat(current)
-		if err == nil {
-			// Unresolved Windows mount points are irregular non-directories. Cloud Files directories retain ModeDir.
-			if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 && !info.IsDir() {
-				return nil, nil, false, nil
-			}
-			if !terminal && !info.IsDir() && !allowFileAncestors {
-				return nil, nil, false, nil
-			}
-			if terminal {
-				terminalInfo = info
-			}
-			for index, root := range roots {
-				if !rootMatches[index] && root.Info != nil && os.SameFile(info, root.Info) {
-					rootMatches[index] = true
-				}
-			}
-		} else if errors.Is(err, syscall.ENOTDIR) {
-			if !allowFileAncestors {
-				return nil, nil, false, nil
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, nil, false, fmt.Errorf("inspect native cache path component %q: %w", current, err)
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return terminalInfo, rootMatches, true, nil
-		}
-		current = parent
-		terminal = false
-	}
 }
 
 func nativeFileCacheHomeRoot(homeCache FilesystemRoot, exists bool) []FilesystemRoot {
@@ -203,7 +152,7 @@ func nativeCachePathsEqual(left string, right string, leftInfo os.FileInfo) bool
 	if !caseInsensitivePlatform || !strings.EqualFold(left, right) || leftInfo == nil {
 		return false
 	}
-	rightInfo, _, resolved, err := inspectNativeCachePath(right, nil, false)
+	rightInfo, _, resolved, err := inspectFilesystemPath(right, nil, true, false)
 	if err != nil || !resolved || rightInfo == nil {
 		return false
 	}

@@ -74,12 +74,17 @@
    - [x] Compute exact lexical containment once, with filesystem identity as the fallback for existing roots.
    - [x] Run focused and full server tests, server lint, docs checks, native Go build, Windows cross-build, and diff validation. One full-suite attempt hit a PTY evidence-cap failure during concurrent worktree testing; the isolated PTY case and subsequent full suite passed.
    - [x] Commit this correction round.
-8. [ ] Correct the newest implementation-review findings within the approved cache policy.
+8. [x] Correct the newest implementation-review findings within the approved cache policy.
    - [x] Allow cache-contained patch file-to-directory replacements while preserving ordinary approval for unresolved redirections.
    - [x] Reuse one target ancestry inspection for cache-root matching and terminal metadata for root admission; avoid duplicate home-cache alias checks.
    - [x] Admit resolved Cloud Files directories while continuing to reject unresolved mount points and redirects through any case-aliased path component.
    - [x] Share the case-alias fixture setup and skip rule across its policy tests.
    - [x] Align Design with the approved unresolved-junction behavior, run focused verification and the required Go build, and commit the correction round.
+9. [x] Correct the latest review findings without changing the approved behavior.
+   - [x] Use the shared containment implementation for cache and ordinary file-access paths, tracking only whether any cache root matches during one ancestry walk.
+   - [x] Adjust Windows QA expectations so unresolved junction operations receive no cache exemption and do not write absent approval; ordinary approval or the existing resolution error satisfies the check.
+   - [x] Run focused tests, server lint, Go build, and diff checks.
+   - [x] Commit the correction round.
 
 ## Testing
 
@@ -88,7 +93,7 @@ Manual verification for the separate QA agent. Use the isolated Kent QA harness 
 1. [ ] **All three native tools.** Seed `~/.cache/busy-task-flow/<task>/kent/<run>/live-verification.md` and a small image in the disposable cache. Change the Markdown with `edit`, create a new file inside an existing cache directory with `patch`, and open the image with `view_image`. The edit and creation reach disk and the image opens without an outside-Workspace prompt.
 2. [ ] **Platform roots.** Repeat a cache access on macOS under `~/Library/Caches`; on Linux under an absolute `XDG_CACHE_HOME` outside home; and on Windows under each approved LocalAppData child. Each succeeds without a prompt. On Linux, start a fresh isolated instance for each rejected XDG value (relative, home, an ancestor of home, and `/`) and access a non-cache fixture that the value would otherwise cover. On Windows, access an ordinary file in LocalAppData outside the approved children. Those controls still request approval.
 3. [ ] **Aliases and boundary controls.** Use an alias that leads into a cache, one inside a cache that resolves outside it, and a non-cache sibling directory whose name starts with the cache directory's name. Exercise an outside target reached with `..`. Use symlinks on macOS and Linux; Windows uses Go's standard path-resolution behavior. The alias into a cache needs no approval. The outside destinations and the sibling still request approval. Deny those requests so the fixtures are unchanged.
-   - On Windows, exercise an unresolved junction inside a recognized cache pointing to an untrusted directory; a `patch` creation through it must request ordinary approval before writing. Also make a named cache root an unresolved junction to an untrusted directory and verify direct access to its destination requires approval. If `view_image` reaches its existing resolution error, that error is acceptable.
+   - On Windows, exercise an unresolved junction inside a recognized cache pointing to an untrusted directory; confirm the operation receives no cache exemption and does not write without ordinary approval. If the tool's existing path resolution returns an error first, that also satisfies the check. Make a named cache root an unresolved junction to an untrusted directory and verify direct access to its destination receives no cache exemption; ordinary approval or the existing resolution error satisfies the check. Apply the same outcome rule to `view_image`.
    - Verify the approved Windows cache roots still work when their stored capitalization differs from `pip\Cache` or `~/.cache` on a case-insensitive filesystem. On a case-sensitive directory, distinct case variants must continue to request approval.
 4. [ ] **Managed Worktree edit denial.** Configure the isolated Worktree Base Dir under a recognized cache and set up a current and a sibling managed Worktree. Try to edit a fixture in the sibling from the current Worktree. Kent denies the edit without an outside-Workspace prompt and the fixture is unchanged.
 5. [ ] **Runtime evidence.** Record the host OS, scenarios executed, and observed outcomes from macOS, Linux, and Windows. The repository's `just test` wrapper rejects Windows hosts, so use the built Kent executable on a Windows runtime for this checklist without adding CI or test infrastructure. Report any unexecuted checks explicitly; do not substitute a cross-build or touch real user caches.
