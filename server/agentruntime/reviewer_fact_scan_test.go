@@ -230,7 +230,7 @@ func TestReviewerFactSteeringCommitFenceMatrix(t *testing.T) {
 		{
 			name: "feedback",
 			intent: func() steeringIntent {
-				return steerReviewerFeedbackIntent([]string{"feedback"}, transcript.EntryVisibilityOngoingCollapsed)
+				return steerReviewerFeedbackIntent([]string{"feedback"})
 			},
 			assert: func(t *testing.T, rows []TranscriptCommittedRowFact) {
 				if len(rows) != 1 || rows[0].ReviewerFeedback == nil {

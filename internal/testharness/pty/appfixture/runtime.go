@@ -13,7 +13,6 @@ import (
 
 	"core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/scriptedllm"
-	serverruntime "core/server/agentruntime"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/sessionstore"
@@ -137,7 +136,7 @@ func (r *Runtime) SeedSession(ctx context.Context, store *metadata.Store, worksp
 		return "", fmt.Errorf("materialize seed session event log: %w", err)
 	}
 	for idx, entry := range r.ScriptFile.SeedTranscript {
-		if err := appendSeedTranscriptEntry(sessionStore, eventLog, workspaceRoot, idx, entry); err != nil {
+		if err := appendSeedTranscriptEntry(eventLog, workspaceRoot, idx, entry); err != nil {
 			return "", err
 		}
 	}
@@ -307,7 +306,6 @@ func assistantDeltas(values []string) []llm.AssistantDelta {
 }
 
 func appendSeedTranscriptEntry(
-	store *session.Store,
 	log session.MaterializedEventLog,
 	workspaceRoot string,
 	idx int,
@@ -317,7 +315,7 @@ func appendSeedTranscriptEntry(
 	switch strings.TrimSpace(entry.Kind) {
 	case "", "message":
 		msg := seedMessage(entry)
-		receipt, err := serverruntime.SteerPersistedMessage(store, msg)
+		_, receipt, err := log.AppendRecord(&stepID, msg)
 		if err != nil {
 			return fmt.Errorf("append seed message %d: %w", idx, err)
 		}
@@ -333,7 +331,7 @@ func appendSeedTranscriptEntry(
 		if _, _, err := log.AppendRecord(&stepID, result); err != nil {
 			return fmt.Errorf("append seed tool completion %d: %w", idx, err)
 		}
-		receipt, err := serverruntime.SteerPersistedMessage(store, message)
+		_, receipt, err := log.AppendRecord(&stepID, message)
 		if err != nil {
 			return fmt.Errorf("append seed tool message %d: %w", idx, err)
 		}
@@ -346,14 +344,14 @@ func appendSeedTranscriptEntry(
 	return nil
 }
 
-func seedMessage(entry SeedTranscriptEntryFile) llm.Message {
-	role := llm.Role(strings.TrimSpace(entry.Role))
+func seedMessage(entry SeedTranscriptEntryFile) session.MessageRecord {
+	role := session.MessageRole(strings.TrimSpace(entry.Role))
 	if role == "" {
-		role = llm.RoleDeveloper
+		role = session.MessageRoleDeveloper
 	}
-	return llm.Message{
+	return session.MessageRecord{
 		Role:           role,
-		MessageType:    optionalLLMMessageType(entry.MessageType),
+		MessageType:    (*session.MessageType)(optionalTrimmedText(entry.MessageType)),
 		SourcePath:     optionalTrimmedText(entry.SourcePath),
 		Content:        optionalText(entry.Text),
 		CompactContent: optionalTrimmedText(entry.CondensedText),
@@ -397,16 +395,7 @@ func optionalTrimmedText(value string) *string {
 	return optionalText(strings.TrimSpace(value))
 }
 
-func optionalLLMMessageType(value string) *llm.MessageType {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return nil
-	}
-	messageType := llm.MessageType(value)
-	return &messageType
-}
-
-func seedToolResult(workspaceRoot string, entry SeedTranscriptEntryFile) (session.ToolCompletionRecord, llm.Message) {
+func seedToolResult(workspaceRoot string, entry SeedTranscriptEntryFile) (session.ToolCompletionRecord, session.MessageRecord) {
 	toolName := strings.TrimSpace(entry.ToolName)
 	if toolName == "" {
 		toolName = strings.TrimSpace(entry.Role)
@@ -441,21 +430,21 @@ func seedToolResult(workspaceRoot string, entry SeedTranscriptEntryFile) (sessio
 	if entry.ToolCustom {
 		completion.OutputKind = session.ToolOutputKindCustom
 	}
-	return completion, llm.Message{
-		Role:           llm.RoleTool,
+	return completion, session.MessageRecord{
+		Role:           session.MessageRoleTool,
 		Name:           optionalText(toolName),
-		ToolCallID:     (*runtimeids.ToolCallID)(optionalText(callID)),
+		ToolCallID:     optionalText(callID),
 		Content:        optionalText(string(output)),
 		MessageType:    seedToolMessageType(entry.ToolCustom),
 		CompactContent: optionalTrimmedText(entry.ToolCondensed),
 	}
 }
 
-func seedToolMessageType(custom bool) *llm.MessageType {
+func seedToolMessageType(custom bool) *session.MessageType {
 	if !custom {
 		return nil
 	}
-	return optionalLLMMessageType(string(llm.MessageTypeCustomToolCallOutput))
+	return textutil.Value(session.MessageTypeCustomToolCallOutput)
 }
 
 type Observation struct {

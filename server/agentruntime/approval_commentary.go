@@ -5,9 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"core/server/llm"
+	"core/server/agentruntime/internal/steering"
 	"core/server/tools"
-	"core/shared/textutil"
 )
 
 // SubmitExactApprovalCommentary commits one Allow commentary message to the
@@ -23,7 +22,7 @@ func (e *Engine) SubmitExactApprovalCommentary(identity tools.ExecutionIdentity,
 		if err := e.validateExactApprovalCommentary(identity); err != nil {
 			return struct{}{}, err
 		}
-		err := e.steer(identity.StepID, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value(commentary)}))
+		err := e.steer(identity.StepID, steering.Approval[*outputReducer](commentary))
 		return struct{}{}, err
 	})
 	if !accepted {

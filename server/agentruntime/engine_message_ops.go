@@ -176,60 +176,6 @@ func (e *Engine) providerItemsForToolCompletion(r tools.Result) []llm.ResponseIt
 	}})
 }
 
-func (e *Engine) steerPersistedDiagnosticEntry(stepID, diagnosticKey, role, text string) error {
-	return e.steerDiagnosticEntry(
-		diagnosticKey,
-		role,
-		text,
-		func(intent steeringIntent) error { return e.steer(stepID, intent) },
-	)
-}
-
-func (e *Engine) steerRuntimePersistedDiagnosticEntry(diagnosticKey, role, text string) error {
-	return e.steerDiagnosticEntry(
-		diagnosticKey,
-		role,
-		text,
-		func(intent steeringIntent) error { return e.steerRuntime(intent) },
-	)
-}
-
-func (e *Engine) steerDiagnosticEntry(
-	diagnosticKey string,
-	role string,
-	text string,
-	apply func(steeringIntent) error,
-) error {
-	diagnosticKey = strings.TrimSpace(diagnosticKey)
-	if diagnosticKey == "" {
-		return apply(steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityAuto,
-			Role:       role,
-			Text:       text,
-		}))
-	}
-	if !e.diagnosticDedupeStore().BeginLocal(diagnosticKey) {
-		return nil
-	}
-	entry := storedLocalEntry{
-		Visibility:    transcript.EntryVisibilityAuto,
-		Role:          role,
-		Text:          text,
-		DiagnosticKey: textutil.Value(diagnosticKey),
-	}
-	entry.Role = strings.TrimSpace(entry.Role)
-	entry.Text = strings.TrimSpace(entry.Text)
-	if entry.Role == "" || entry.Text == "" {
-		e.diagnosticDedupeStore().ClearLocal(diagnosticKey)
-		return nil
-	}
-	if err := apply(steerLocalEntryIntent(entry)); err != nil {
-		e.diagnosticDedupeStore().ClearLocal(diagnosticKey)
-		return err
-	}
-	return nil
-}
-
 func (e *Engine) appendPersistedLocalEntryRecordRaw(
 	stepID *string,
 	entry storedLocalEntry,

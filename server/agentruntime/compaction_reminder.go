@@ -2,8 +2,7 @@ package runtime
 
 import (
 	"core/prompts"
-	"core/server/llm"
-	"core/shared/textutil"
+	"core/server/agentruntime/internal/steering"
 	"core/shared/toolspec"
 )
 
@@ -19,11 +18,7 @@ func (e *Engine) maybeAppendCompactionReminder(stepID string) error {
 	if content == "" {
 		return nil
 	}
-	if err := e.steer(stepID, steerMessageIntent(llm.Message{
-		Role:        llm.RoleDeveloper,
-		MessageType: textutil.Value(llm.MessageTypeCompactionSoonReminder),
-		Content:     textutil.Value(content),
-	})); err != nil {
+	if err := e.steer(stepID, steering.CompactionReminder[*outputReducer](content)); err != nil {
 		return err
 	}
 	return e.persistCompactionSoonReminderIssued(true)

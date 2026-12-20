@@ -29,7 +29,7 @@ func TestAppendCommittedEntryEmitsRealtimeLocalEntryEvent(t *testing.T) {
 		Text:          "Supervisor suggested:\n1. Add verification notes.",
 		CondensedText: textutil.Value("Supervisor made 1 suggestion."),
 	}
-	if err := eng.steer(activeStepID, steerLocalEntryIntent(entry)); err != nil {
+	if err := seedStepLocal(eng, activeStepID, entry); err != nil {
 		t.Fatalf("append persisted local entry: %v", err)
 	}
 	if len(events) != 1 || events[0].Kind != EventLocalEntryAdded || events[0].LocalEntry == nil {
@@ -67,7 +67,7 @@ func TestAppendPersistedLocalEntryRejectsInvalidRecords(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	for _, entry := range tests {
-		if err := eng.steer(runtimeTestStepID("step-1"), steerLocalEntryIntent(entry)); err == nil {
+		if err := seedStepLocal(eng, runtimeTestStepID("step-1"), entry); err == nil {
 			t.Fatalf("invalid local entry persistence succeeded: %+v", entry)
 		}
 		if snapshot := eng.ChatSnapshot(); len(snapshot.Entries) != 0 {

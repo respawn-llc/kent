@@ -6,11 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"core/server/llm"
+	"core/server/agentruntime/internal/steering"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
-	"core/shared/textutil"
 )
 
 func TestPersistedMessageAppliesProjectionByCommitReceipt(t *testing.T) {
@@ -24,7 +23,7 @@ func TestPersistedMessageAppliesProjectionByCommitReceipt(t *testing.T) {
 		})
 		mustBlockTestEventLogAppends(t, store)
 
-		err := eng.steer(runtimeTestStepID("step-1"), steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("uncommitted")}))
+		err := eng.steer(runtimeTestStepID("step-1"), steering.Approval[*outputReducer]("uncommitted"))
 		if err == nil {
 			t.Fatal("persisted message did not surface the event-log append failure")
 		}
@@ -44,7 +43,7 @@ func TestPersistedMessageAppliesProjectionByCommitReceipt(t *testing.T) {
 		})
 		gate.FailAfterCommit(observerErr)
 
-		err := eng.steer(runtimeTestStepID("step-1"), steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("committed")}))
+		err := eng.steer(runtimeTestStepID("step-1"), steering.Approval[*outputReducer]("committed"))
 		if !errors.Is(err, observerErr) {
 			t.Fatalf("persisted message error = %v, want observer error", err)
 		}

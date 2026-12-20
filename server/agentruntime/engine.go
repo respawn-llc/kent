@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/chatcontext"
 	"core/server/llm"
 	"core/server/sessionstore"
@@ -786,11 +787,7 @@ func (e *Engine) Interrupt() error {
 }
 
 func (e *Engine) PersistInterruption() error {
-	return e.steerInterruption(steerMessageIntent(llm.Message{
-		Role:        llm.RoleDeveloper,
-		MessageType: textutil.Value(llm.MessageTypeInterruption),
-		Content:     textutil.Value(interruptMessage),
-	}))
+	return e.steerInterruption(steering.Interruption[*outputReducer]())
 }
 
 func (e *Engine) SubmitUserMessage(ctx context.Context, text string) (assistant llm.Message, err error) {
@@ -903,7 +900,7 @@ func (e *Engine) SubmitWorkflowTurn(ctx context.Context) (result WorkflowTurnRes
 }
 
 type userShellOutcome struct {
-	message *llm.Message
+	output *string
 }
 
 // The caller owns execution. This core neither acquires another execution nor
@@ -926,19 +923,11 @@ func (e *Engine) executeUserShell(ctx context.Context, stepID string, command ru
 	if err := json.Unmarshal(result.Output, &output); err != nil {
 		return outcome, errors.Join(execErr, fmt.Errorf("shell tool returned non-text output: %w", err))
 	}
-	outcome.message = &llm.Message{
-		Role: llm.RoleUser, MessageType: textutil.Value(llm.MessageTypeUserShellCommand),
-		Content:        textutil.Value(fmt.Sprintf("User ran a shell command:\n<command>%s</command>\n%s", command.Command, output)),
-		CompactContent: textutil.Value(command.Command),
-	}
+	outcome.output = &output
 	if !registered {
 		execErr = errors.Join(execErr, errUnknownTool)
 	}
 	return outcome, execErr
-}
-
-func (e *Engine) publishUserShellResult(stepID string, message llm.Message, source *runtimeids.QueueItemID) (session.CommitReceipt, error) {
-	return e.steerWithCommitReceipt(stepID, messageCommand(message, steeringMessageEventDefault, source))
 }
 
 func (e *Engine) runStepLoop(ctx context.Context, stepID string) (llm.Message, error) {
@@ -1242,12 +1231,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 				normalizeErr,
 			))
 		}
-		if err := e.steer(stepID, steerEventIntent(Event{
-			Kind:                       EventToolCallStarted,
-			StepID:                     exactStepIDPointer(stepID),
-			ToolCall:                   &normalized,
-			CommittedTranscriptChanged: true,
-		})); err != nil {
+		if err := e.steer(stepID, steering.ToolStarted[*outputReducer](normalized, nil)); err != nil {
 			return abortBeforeLocalExecution(
 				fmt.Errorf(
 					"persist hosted tool started (call_id=%s tool=%s): %w",

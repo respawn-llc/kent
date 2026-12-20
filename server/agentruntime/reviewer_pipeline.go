@@ -9,7 +9,6 @@ import (
 	"core/server/llm"
 	"core/shared/modelcontract"
 	"core/shared/runtimeids"
-	"core/shared/transcriptmodel"
 )
 
 func completeReviewerActivityError(e *Engine, stepID string) error {
@@ -244,13 +243,9 @@ func (e *Engine) applyReviewerProviderResult(
 		return nil
 	}
 
-	visibility := transcript.EntryVisibilityOngoingCollapsed
-	if e.cfg.Reviewer.VerboseOutput {
-		visibility = transcript.EntryVisibilityOngoing
-	}
 	if err := e.steerOrdered(
 		originProvenance,
-		steerReviewerFeedbackIntent(suggestions, visibility),
+		steerReviewerFeedbackIntent(suggestions),
 	); err != nil {
 		return fmt.Errorf("persist Reviewer feedback: %w", err)
 	}

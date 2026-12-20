@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sync"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	shelltool "core/server/tools/shell"
@@ -86,11 +87,11 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 			callErrs[i] = fatal
 			break
 		}
-		started := Event{Kind: EventToolCallStarted, StepID: exactStepIDPointer(stepID), ToolCall: &transcriptCall, CommittedTranscriptChanged: true}
+		var batch *tools.AskQuestionBatchMetadata
 		if i == 0 {
-			started.PreparedQuestionBatch = questionBatch
+			batch = questionBatch
 		}
-		if err := e.steer(stepID, steerEventIntent(started)); err != nil {
+		if err := e.steer(stepID, steering.ToolStarted[*outputReducer](transcriptCall, batch)); err != nil {
 			failure := fmt.Errorf(
 				"persist tool started (call_id=%s tool=%s): %w",
 				call.ID,
@@ -128,9 +129,7 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 			)
 			var commands []steeringIntent
 			if askBatch != nil {
-				id := tc.ID
-				event := Event{Kind: EventQuestionCandidateFinished, StepID: exactStepIDPointer(stepID), FinishedQuestionCandidate: &id}
-				commands = append(commands, steerEventIntent(event))
+				commands = append(commands, steering.QuestionCandidateFinished[*outputReducer](tc.ID))
 			}
 			if err := e.steer(stepID, append(commands, report)...); err != nil {
 				if fatal := collector.fatalSnapshot(); fatal != nil {

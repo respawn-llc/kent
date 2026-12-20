@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -169,7 +170,7 @@ func (e *Engine) steerWorkflowAssignmentSelection(
 }
 
 func (e *Engine) steerWorkflowAssignmentMessage(message llm.Message) (session.CommitReceipt, error) {
-	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steerMessageIntent(message))
+	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.RuntimeContext[*outputReducer](contextPayload(message)))
 }
 
 func (e *Engine) steerPreparedWorkflowMessage(message llm.Message) (session.CommitReceipt, error) {
@@ -186,7 +187,7 @@ func (e *Engine) steerWorkflowAssignmentSnapshot(snapshot WorkflowAssignmentSnap
 	if e == nil || e.closed.Load() {
 		return WorkflowAssignmentSteer{}, ErrEngineClosed
 	}
-	intent := steerMessageIntent(snapshot.restorationMessage())
+	intent := steering.RuntimeContext[*outputReducer](contextPayload(snapshot.restorationMessage()))
 	deferred := submitEngineRuntimeOperation(e, func(ctx context.Context) (session.CommitReceipt, error) {
 		switch snapshot.thinking.Kind() {
 		case workflow.ThinkingMutationSet:
@@ -388,6 +389,6 @@ func completePersistedWorkflowAssignment(
 	engine *Engine,
 	message llm.Message,
 ) WorkflowAssignmentSteer {
-	receipt, err := engine.steerDormantWithCommitReceipt(steerMessageIntent(message))
+	receipt, err := engine.steerDormantWithCommitReceipt(steering.RuntimeContext[*outputReducer](contextPayload(message)))
 	return CompletedWorkflowAssignmentSteer(receipt, err)
 }

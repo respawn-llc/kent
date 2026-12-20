@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -15,7 +16,6 @@ import (
 	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/textutil"
-	"core/shared/transcriptmodel"
 )
 
 // Request orchestration calls this coordinator when model-visible runtime
@@ -157,7 +157,7 @@ func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, acti
 	if len(pending) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	return e.steerWithCommitReceipt(stepID, steerMessagesIntent(pending)...)
+	return e.steerWithCommitReceipt(stepID, contextIntents(pending, steering.MetaContext[*outputReducer])...)
 }
 
 func latestActiveMetaContextMatches(items []llm.ResponseItem, desired llm.Message) bool {
@@ -463,7 +463,7 @@ func (e *Engine) steerMetaContextBuildResult(stepID string, metaResult metaConte
 		return session.CommitReceipt{}, ErrEngineClosed
 	}
 	if warning := metaContextWarning(metaResult); warning != nil {
-		if err := e.steer(stepID, warning); err != nil {
+		if err := e.steer(stepID, *warning); err != nil {
 			return session.CommitReceipt{}, err
 		}
 	}
@@ -480,7 +480,7 @@ func (e *Engine) steerSessionMetaContextBuildResult(metaResult metaContextBuildR
 	provenance := sessionSteeringProvenance()
 	messages := metaResult.Projection().Messages()
 	if warning := metaContextWarning(metaResult); warning != nil {
-		receipt, err := e.steerWithCommitReceiptRaw(provenance, warning)
+		receipt, err := e.steerWithCommitReceiptRaw(provenance, *warning)
 		if len(messages) == 0 {
 			return receipt, err
 		}
@@ -488,24 +488,21 @@ func (e *Engine) steerSessionMetaContextBuildResult(metaResult metaContextBuildR
 			return session.CommitReceipt{}, err
 		}
 	}
-	return e.steerWithCommitReceiptRaw(provenance, steerMessagesIntent(messages)...)
+	return e.steerWithCommitReceiptRaw(provenance, contextIntents(messages, steering.MetaContext[*outputReducer])...)
 }
 
 func metaContextSteeringIntents(metaResult metaContextBuildResult) []steeringIntent {
-	intents := steerMessagesIntent(metaResult.Projection().Messages())
+	intents := contextIntents(metaResult.Projection().Messages(), steering.MetaContext[*outputReducer])
 	if warning := metaContextWarning(metaResult); warning != nil {
-		return append([]steeringIntent{warning}, intents...)
+		return append([]steeringIntent{*warning}, intents...)
 	}
 	return intents
 }
 
-func metaContextWarning(metaResult metaContextBuildResult) steeringIntent {
+func metaContextWarning(metaResult metaContextBuildResult) *steeringIntent {
 	if warning := strings.TrimSpace(strings.Join(metaResult.SkillWarnings, "\n")); warning != "" {
-		return steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityOngoing,
-			Role:       string(transcript.EntryRoleWarning),
-			Text:       warning,
-		})
+		intent := steering.SkillWarning[*outputReducer](warning)
+		return &intent
 	}
 	return nil
 }

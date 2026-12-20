@@ -1,10 +1,35 @@
 package runtime
 
 import (
+	"errors"
 	"testing"
 
 	"core/server/sessionstore"
 )
+
+func TestContextCommitsBeforeFailedToolReportWithoutAcknowledgingBatch(t *testing.T) {
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer release()
+	collector := testResultGroupCollector(t, "call")
+	message, err := goalNoticeMessage(GoalNoticeClear, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := engine.CommittedTranscriptEntryCount()
+	cause := errors.New("result unavailable")
+	receipt, err := engine.steerWithCommitReceipt(step,
+		steerResultGroupOperationalFailureIntent(collector, cause),
+		steerGoalNoticeAndStatusIntent(message, GoalStatusUpdate{Cleared: true}),
+		steerReviewerErrorIntent("unreachable"),
+	)
+	if !errors.Is(err, cause) || receipt.Committed {
+		t.Fatalf("failed batch receipt=%+v err=%v", receipt, err)
+	}
+	if count := engine.CommittedTranscriptEntryCount(); count != before+1 {
+		t.Fatalf("committed %d entries, want only the goal notice", count-before)
+	}
+}
 
 func TestResultGroupFlushConsumesWorkflowPostCompletionBoundaryOnlyAfterCommit(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})

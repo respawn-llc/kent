@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/textutil"
@@ -58,7 +59,7 @@ func (b *defaultBackgroundNoticeScheduler) HandleBackgroundShellUpdate(evt Backg
 	queueNotice = queueNotice && evt.Type.IsTerminal()
 	var notice *queuedBackgroundNotice
 	if queueNotice {
-		notice = b.stageDeveloperNotice(backgroundShellDeveloperNotice(evt))
+		notice = b.appendDeveloperNotice(evt, false)
 	}
 	_, accepted := trySubmitEngineRuntimeOperation(b.engine, func(context.Context) (struct{}, error) {
 		if err := b.recordBackgroundShellUpdateRaw(evt); err != nil {
@@ -90,7 +91,7 @@ func (b *defaultBackgroundNoticeScheduler) recordBackgroundShellUpdateRaw(evt Ba
 }
 
 func backgroundShellUpdateIntents(evt BackgroundShellEvent) []steeringIntent {
-	intent := steerEventIntent(Event{Kind: EventBackgroundUpdated, Background: &evt})
+	intent := steering.BackgroundUpdated[*outputReducer](evt)
 	if evt.Type.IsTerminal() && evt.FinishedAt != nil {
 		return []steeringIntent{steerAgentActivityIntent(*evt.FinishedAt), intent}
 	}
@@ -101,14 +102,14 @@ func (b *defaultBackgroundNoticeScheduler) QueueBackgroundShellContinuation(evt 
 	if !evt.Type.IsTerminal() {
 		return
 	}
-	b.queueDeveloperNotice(backgroundShellDeveloperNotice(evt), true)
+	b.queueDeveloperNotice(evt, true)
 }
 
 func (b *defaultBackgroundNoticeScheduler) RunBackgroundShellContinuation(ctx context.Context, evt BackgroundShellEvent) error {
 	if !evt.Type.IsTerminal() {
 		return nil
 	}
-	b.queueDeveloperNotice(backgroundShellDeveloperNotice(evt), false)
+	b.queueDeveloperNotice(evt, false)
 	_, err := b.runQueuedNotices(ctx)
 	return err
 }
@@ -154,30 +155,19 @@ func formatBackgroundShellCompact(evt BackgroundShellEvent) string {
 	return text
 }
 
-func (b *defaultBackgroundNoticeScheduler) QueueDeveloperNotice(msg llm.Message) {
-	b.queueDeveloperNotice(msg, true)
-}
-
-func (b *defaultBackgroundNoticeScheduler) queueDeveloperNotice(msg llm.Message, schedule bool) {
-	notice := b.appendDeveloperNotice(msg, true)
-	if notice == nil || !schedule || b.engine.stepLifecycle.IsBusy() {
+func (b *defaultBackgroundNoticeScheduler) queueDeveloperNotice(evt BackgroundShellEvent, schedule bool) {
+	b.appendDeveloperNotice(evt, true)
+	if !schedule || b.engine.stepLifecycle.IsBusy() {
 		return
 	}
 	b.scheduleReadyNotice()
 }
 
-func (b *defaultBackgroundNoticeScheduler) stageDeveloperNotice(msg llm.Message) *queuedBackgroundNotice {
-	return b.appendDeveloperNotice(msg, false)
-}
-
-func (b *defaultBackgroundNoticeScheduler) appendDeveloperNotice(msg llm.Message, ready bool) *queuedBackgroundNotice {
-	if msg.Content == nil || strings.TrimSpace(*msg.Content) == "" {
-		return nil
-	}
-	sessionID, _ := textutil.OptionalTrimmed(msg.Name)
+func (b *defaultBackgroundNoticeScheduler) appendDeveloperNotice(evt BackgroundShellEvent, ready bool) *queuedBackgroundNotice {
+	evt.ExitCode = textutil.Pointer(evt.ExitCode)
 	notice := &queuedBackgroundNotice{
-		sessionID: sessionID,
-		intent:    steerMessageIntent(msg),
+		sessionID: strings.TrimSpace(evt.ID),
+		intent:    steering.BackgroundNotice[*outputReducer](evt),
 		ready:     ready,
 	}
 	b.mu.Lock()

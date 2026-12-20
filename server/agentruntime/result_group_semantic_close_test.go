@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/toolspec"
@@ -50,12 +51,7 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 	}
 	for _, call := range calls {
 		normalized := normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
-		if err := engine.steer(stepID, steerEventIntent(Event{
-			Kind:                       EventToolCallStarted,
-			StepID:                     exactStepIDPointer(stepID),
-			ToolCall:                   &normalized,
-			CommittedTranscriptChanged: true,
-		})); err != nil {
+		if err := engine.steer(stepID, steering.ToolStarted[*outputReducer](normalized, nil)); err != nil {
 			t.Fatalf("start tool %q: %v", call.ID, err)
 		}
 	}

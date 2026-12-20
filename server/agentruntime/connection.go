@@ -1,6 +1,9 @@
 package runtime
 
-import "core/shared/config"
+import (
+	"core/server/agentruntime/internal/steering"
+	"core/shared/config"
+)
 
 func (e *Engine) PrepareConnectionReplacement(replacement config.ConnectionReplacement) error {
 	return e.steerRuntime(steerConnectionReplacementIntent(replacement))
@@ -11,7 +14,5 @@ func (e *Engine) PublishConnectionReplacement() error {
 	if replacement == nil {
 		return nil
 	}
-	return e.steerRuntime(steerEventIntent(Event{
-		Kind: EventConnectionReplaced, ConnectionReplacement: replacement,
-	}))
+	return e.steerRuntime(steering.ConnectionReplaced[*outputReducer](*replacement))
 }

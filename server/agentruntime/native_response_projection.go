@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/runtimeids"
@@ -22,9 +23,7 @@ func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) e
 		if err != nil {
 			return err
 		}
-		if err := e.steer(stepID, steerEventIntent(Event{
-			Kind: EventToolCallStarted, StepID: exactStepIDPointer(stepID), ToolCall: &call,
-		})); err != nil {
+		if err := e.steer(stepID, steering.ProviderToolStreaming[*outputReducer](call)); err != nil {
 			return err
 		}
 	}

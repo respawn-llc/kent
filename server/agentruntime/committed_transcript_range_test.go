@@ -298,11 +298,10 @@ func TestHistoryReplacementPublishesPreservedUserMessageBeforeFollowingLocalEntr
 	); err != nil {
 		t.Fatalf("persist manual history replacement: %v", err)
 	}
-	if err := engine.steer(activeStepID, steerLocalEntryIntent(storedLocalEntry{
+	if err := seedStepLocal(engine, activeStepID, storedLocalEntry{
 		Role: string(transcript.EntryRoleSystem),
 		Text: "notice",
-	}),
-	); err != nil {
+	}); err != nil {
 		t.Fatalf("append following local entry: %v", err)
 	}
 

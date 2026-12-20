@@ -25,7 +25,7 @@ func TestResultGroupToolCompletionLocatorsMatchLiveDeliveryAndReopen(t *testing.
 		{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 		{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 	}
-	if err := engine.steer(activeStepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: calls})); err != nil {
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: calls}); err != nil {
 		t.Fatalf("append assistant tool calls: %v", err)
 	}
 	for _, call := range calls {
@@ -114,10 +114,7 @@ func TestQuestionAnswererSurvivesV1HydrationAndTranscriptPages(t *testing.T) {
 		Name:  string(toolspec.ToolAskQuestion),
 		Input: json.RawMessage(`{"question":"Choose","suggestions":["option"]}`),
 	}
-	if err := engine.steer(
-		activeStepID,
-		steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}),
-	); err != nil {
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}); err != nil {
 		t.Fatalf("append Question tool call: %v", err)
 	}
 	recordResultGroupTestCallStart(t, engine, activeStepID, call)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/llmerrors"
@@ -335,7 +336,7 @@ func (e *Engine) enqueueGoalNotice(
 				if !receipt.Committed {
 					return receipt, contextErr
 				}
-				return receipt, errors.Join(contextErr, e.steerOrdered(sessionSteeringProvenance(), steerGoalStatusUpdateIntent(update)))
+				return receipt, errors.Join(contextErr, e.steerOrdered(sessionSteeringProvenance(), steering.GoalStatusUpdated[*outputReducer](update)))
 			})
 		} else {
 			err = e.steerOrdered(sessionSteeringProvenance(), steerGoalNoticeAndStatusIntent(message, update))
@@ -365,11 +366,7 @@ func (e *Engine) cascadeCompleteActiveGoalOnWorkflowCompletion(stepID string) {
 		return
 	}
 	reportErr := func(err error) {
-		_ = e.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityAuto,
-			Role:       string(transcript.EntryRoleDeveloperErrorFeedback),
-			Text:       "Failed to auto-complete active goal on workflow completion: " + err.Error(),
-		}))
+		_ = e.steer(stepID, steering.OperatorFeedback[*outputReducer]("Failed to auto-complete active goal on workflow completion: "+err.Error(), nil))
 	}
 	availability, err := e.GoalAvailability()
 	if err != nil {
@@ -395,10 +392,6 @@ func goalStatusUpdateFromState(goal session.GoalState, availability *session.Goa
 
 func goalStatusClearUpdate(availability *session.GoalAvailability) GoalStatusUpdate {
 	return GoalStatusUpdate{Cleared: true}
-}
-
-func steerGoalStatusUpdateIntent(update GoalStatusUpdate) steeringIntent {
-	return steerEventIntent(Event{Kind: EventGoalStatusUpdated, GoalStatus: &update})
 }
 
 func (e *Engine) StartGoalLoop() error {
@@ -478,7 +471,7 @@ func (e *Engine) runGoalTurn(ctx context.Context, appendNudge bool) (assistant l
 		if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 			return err
 		}
-		nudge, active := e.goalContinuation().nudgeMessage()
+		goal, active := e.goalContinuation().activeGoal()
 		if !active {
 			if cause := context.Cause(stepCtx); cause != nil {
 				return cause
@@ -486,7 +479,7 @@ func (e *Engine) runGoalTurn(ctx context.Context, appendNudge bool) (assistant l
 			return errGoalLoopInactive
 		}
 		if appendNudge {
-			if err := e.steer(stepID, steerMessageIntent(nudge)); err != nil {
+			if err := e.steer(stepID, steering.GoalNudge[*outputReducer](goal)); err != nil {
 				return err
 			}
 		}
@@ -573,11 +566,7 @@ func (e *Engine) surfaceRunErrorWith(
 		if message == "" {
 			message = err.Error()
 		}
-		_ = steer(steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityAuto,
-			Role:       string(transcript.EntryRoleDeveloperErrorFeedback),
-			Text:       "Failed to persist run error: " + appendErr.Error(),
-		}))
+		_ = steer(steering.OperatorFeedback[*outputReducer]("Failed to persist run error: "+appendErr.Error(), nil))
 	}
 	setStreamingError(message)
 }
@@ -611,20 +600,13 @@ func runtimeErrorFeedback(err error) (string, steeringIntent) {
 		for _, cause := range unavailable.Causes {
 			notice.Diagnostics = append(notice.Diagnostics, cause.Error())
 		}
-		return err.Error(), steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityAuto, Role: string(transcript.EntryRoleDeveloperErrorFeedback),
-			ConnectionsUnavailable: notice,
-		})
+		return err.Error(), steering.ConnectionsUnavailable[*outputReducer](*notice)
 	}
 	message := strings.TrimSpace(llm.UserFacingError(err))
 	if message == "" {
 		message = err.Error()
 	}
-	return message, steerLocalEntryIntent(storedLocalEntry{
-		Visibility: transcript.EntryVisibilityAuto,
-		Role:       string(transcript.EntryRoleDeveloperErrorFeedback),
-		Text:       message,
-	})
+	return message, steering.OperatorFeedback[*outputReducer](message, nil)
 }
 
 func (e *Engine) shouldContinueGoalLoop(ctx context.Context) bool {

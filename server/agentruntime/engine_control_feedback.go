@@ -3,28 +3,23 @@ package runtime
 import (
 	"context"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/sessionstore"
 )
 
-func (e *Engine) appendCommittedEntryWithCommitReceipt(ctx context.Context, entry storedLocalEntry) (session.CommitReceipt, error) {
-	return awaitEngineRuntimeOperation(
+func (e *Engine) appendCommittedEntry(ctx context.Context, notice steering.Notice) error {
+	_, err := awaitEngineRuntimeOperation(
 		ctx,
 		e,
 		func(context.Context) (session.CommitReceipt, error) {
-			return e.appendCommittedEntryWithCommitReceiptRaw(entry)
+			receipt, err := e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.ControlNotice[*outputReducer](notice))
+			if receipt.Committed {
+				e.runtimeWriteAccepted()
+			}
+			return receipt, err
 		},
 	)
-}
-
-func (e *Engine) appendCommittedEntryWithCommitReceiptRaw(entry storedLocalEntry) (session.CommitReceipt, error) {
-	if entry.Role == "" || entry.Text == "" {
-		return session.CommitReceipt{}, nil
-	}
-	receipt, err := e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steerLocalEntryIntent(entry))
-	if receipt.Committed {
-		e.runtimeWriteAccepted()
-	}
-	return receipt, err
+	return err
 }
 
 func (e *Engine) runtimeWriteAccepted() {

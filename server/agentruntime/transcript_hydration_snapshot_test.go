@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -151,7 +152,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 	engine.compaction.SetCount(7)
 	if err := engine.steer(stepID,
 		steerCompactionActivityIntent(compactionModeManual, 8),
-		steerEventIntent(Event{Kind: EventCompactionStarted, StepID: exactStepIDPointer(stepID), Compaction: &CompactionStatus{Mode: "remote", Count: 8}}),
+		steering.CompactionStarted[*outputReducer](compactionModeManual, "openai"),
 	); err != nil {
 		t.Fatalf("steer active owner events: %v", err)
 	}
@@ -175,7 +176,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 
 	if err := engine.steer(stepID,
 		steerCompactionFinishedIntent(),
-		steerEventIntent(Event{Kind: EventCompactionCompleted, StepID: exactStepIDPointer(stepID)}),
+		steering.CompactionCompleted[*outputReducer](compactionModeManual, "local", "openai", 8),
 	); err != nil {
 		t.Fatalf("steer terminal owner events: %v", err)
 	}

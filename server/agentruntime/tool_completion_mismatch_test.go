@@ -213,11 +213,10 @@ func prepareMismatchedDeletionCompletion(t *testing.T, engine *Engine, stepID st
 		CustomInput: textutil.Value("*** Begin Patch\n*** Delete File: target.txt\n*** End Patch\n"),
 	}
 	normalized := normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
-	if err := engine.steer(stepID, steerSilentMessageIntent(llm.Message{
+	if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{
 		Role:      llm.RoleAssistant,
 		ToolCalls: []llm.ToolCall{normalized},
-	}),
-	); err != nil {
+	}); err != nil {
 		t.Fatalf("persist deletion call: %v", err)
 	}
 	recordResultGroupTestCallStart(t, engine, stepID, normalized)

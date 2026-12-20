@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -229,11 +230,11 @@ func (e *Engine) ContextUsage() ContextUsage {
 }
 
 func (e *Engine) AppendCommittedEntry(ctx context.Context, role, text string) error {
-	return e.AppendCommittedEntryWithCondensedText(ctx, role, text, "")
+	return e.AppendCommittedEntryWithVisibility(ctx, role, text, transcript.EntryVisibilityAuto)
 }
 
 func (e *Engine) AppendCommittedEntryWithVisibility(ctx context.Context, role, text string, visibility transcript.EntryVisibility) error {
-	return e.appendCommittedEntry(ctx, storedLocalEntry{
+	return e.appendCommittedEntry(ctx, steering.Notice{
 		Visibility: normalizeRuntimeEntryVisibility(visibility),
 		Role:       strings.TrimSpace(role),
 		Text:       strings.TrimSpace(text),
@@ -241,7 +242,7 @@ func (e *Engine) AppendCommittedEntryWithVisibility(ctx context.Context, role, t
 }
 
 func (e *Engine) AppendCommittedEntryWithNoticeID(ctx context.Context, role, text, noticeID string) error {
-	return e.appendCommittedEntry(ctx, storedLocalEntry{
+	return e.appendCommittedEntry(ctx, steering.Notice{
 		Visibility: transcript.EntryVisibilityAuto,
 		Role:       strings.TrimSpace(role),
 		Text:       strings.TrimSpace(text),
@@ -250,17 +251,12 @@ func (e *Engine) AppendCommittedEntryWithNoticeID(ctx context.Context, role, tex
 }
 
 func (e *Engine) AppendCommittedEntryWithCondensedText(ctx context.Context, role, text, condensedText string) error {
-	return e.appendCommittedEntry(ctx, storedLocalEntry{
+	return e.appendCommittedEntry(ctx, steering.Notice{
 		Visibility:    transcript.EntryVisibilityAuto,
 		Role:          strings.TrimSpace(role),
 		Text:          strings.TrimSpace(text),
 		CondensedText: textutil.OptionalTrimmedString(condensedText),
 	})
-}
-
-func (e *Engine) appendCommittedEntry(ctx context.Context, entry storedLocalEntry) error {
-	_, err := e.appendCommittedEntryWithCommitReceipt(ctx, entry)
-	return err
 }
 
 func (e *Engine) SetStreamingError(text string) {
@@ -277,7 +273,7 @@ func (e *Engine) ReportPromptHistoryPersistError(reason string) {
 	if reason == "" {
 		return
 	}
-	_ = e.steerRuntime(steerEventIntent(Event{Kind: EventPromptHistoryPersistFailed, Error: reason}))
+	_ = e.steerRuntime(steering.PromptHistoryPersistFailed[*outputReducer](reason))
 }
 
 func (e *Engine) ClearStreamingError() {
@@ -302,7 +298,7 @@ func (e *Engine) applyStreamingStateMutationRaw(mutate func(*transcriptRuntimeSt
 	e.outputMutationMu.Lock()
 	defer e.outputMutationMu.Unlock()
 	mutate(e.transcriptRuntimeState())
-	return e.steerOrderedRaw(sessionSteeringProvenance(), steerEventIntent(Event{Kind: EventStreamingErrorUpdated}))
+	return e.steerOrderedRaw(sessionSteeringProvenance(), steering.StreamingErrorUpdated[*outputReducer]())
 }
 
 func (e *Engine) applyStreamingStateMutationForStep(stepID string, mutate func(*transcriptRuntimeState)) error {
@@ -316,7 +312,7 @@ func (e *Engine) applyStreamingStateMutationForStep(stepID string, mutate func(*
 	e.outputMutationMu.Lock()
 	defer e.outputMutationMu.Unlock()
 	mutate(e.transcriptRuntimeState())
-	return e.steerOrderedRaw(provenance, steerEventIntent(Event{Kind: EventStreamingErrorUpdated}))
+	return e.steerOrderedRaw(provenance, steering.StreamingErrorUpdated[*outputReducer]())
 }
 
 func (e *Engine) SetThinkingLevel(ctx context.Context, level string) error {

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -145,9 +146,7 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	receipt, err := e.steerWithCommitReceipt(stepID, steerStepCommand(func(out *steeringOutput, stepID string) error {
-		return out.record(out.commitGenerationContextRaw(stepID, record))
-	}))
+	receipt, err := e.steerWithCommitReceipt(stepID, steering.GenerationContext[*outputReducer](record))
 	if receipt.Committed && !e.workflowPromptActive() && e.store.Meta().HeadlessActive != e.cfg.HeadlessMode {
 		err = errors.Join(err, e.store.SetHeadlessActive(e.cfg.HeadlessMode))
 	}
@@ -158,6 +157,14 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 		return receipt, errors.New("generation context was not committed")
 	}
 	return receipt, nil
+}
+
+func (out *outputReducer) GenerationContext(record session.GenerationContextRecord) error {
+	stepID, err := out.requireExactStepID()
+	if err != nil {
+		return err
+	}
+	return out.record(out.commitGenerationContextRaw(stepID, record))
 }
 
 func (e *Engine) commitGenerationContextRaw(stepID string, record session.GenerationContextRecord) (session.CommitReceipt, error) {
