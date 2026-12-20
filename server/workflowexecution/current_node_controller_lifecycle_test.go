@@ -640,21 +640,26 @@ func (s *pendingApprovalLookupBarrierStore) PendingApproval(
 	return approval, err
 }
 
-func TestCurrentNodeControllerReportsConcurrentResolvedApprovalAsNoLongerPending(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	queue := newControllerQueueFixture(t, 1)
+type pendingApprovalControllerLifecycleFixture struct {
+	target     workflow.CurrentNodeReference
+	approval   workflow.PendingApproval
+	controller *CurrentNodeController
+}
+
+func newPendingApprovalControllerLifecycleFixture(
+	t *testing.T,
+	ctx context.Context,
+	queue *controllerQueueFixture,
+	store currentNodeStore,
+	runnerStore *currentNodeControllerStore,
+) pendingApprovalControllerLifecycleFixture {
+	t.Helper()
 	target := queue.tasks[0].reference(t, 0)
-	store := &pendingApprovalLookupBarrierStore{
-		currentNodeControllerStore: queue.store(),
-		ready:                      make(chan struct{}, 2),
-		release:                    make(chan struct{}),
-	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
 	controller, err := NewCurrentNodeController(
 		store,
 		currentNodeTestPublicationRunner{
-			runner: &countingCurrentNodeRunner{}, authority: authority, store: store.currentNodeControllerStore,
+			runner: &countingCurrentNodeRunner{}, authority: authority, store: runnerStore,
 		},
 		authority,
 		queue.tasks[0].mutations,
@@ -663,11 +668,7 @@ func TestCurrentNodeControllerReportsConcurrentResolvedApprovalAsNoLongerPending
 	if err != nil {
 		t.Fatalf("NewCurrentNodeController: %v", err)
 	}
-	release := func() {
-		store.releaseOnce.Do(func() { close(store.release) })
-	}
 	t.Cleanup(func() {
-		release()
 		_ = controller.Close()
 		_ = authority.Close(context.Background())
 	})
@@ -686,11 +687,30 @@ func TestCurrentNodeControllerReportsConcurrentResolvedApprovalAsNoLongerPending
 	if err != nil || completed.PendingApproval == nil {
 		t.Fatalf("CommitCurrentNodeCompletion = %+v, err = %v; want pending Approval", completed, err)
 	}
+	return pendingApprovalControllerLifecycleFixture{
+		target: target, approval: *completed.PendingApproval, controller: controller,
+	}
+}
+
+func TestCurrentNodeControllerReportsConcurrentResolvedApprovalAsNoLongerPending(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	queue := newControllerQueueFixture(t, 1)
+	store := &pendingApprovalLookupBarrierStore{
+		currentNodeControllerStore: queue.store(),
+		ready:                      make(chan struct{}, 2),
+		release:                    make(chan struct{}),
+	}
+	fixture := newPendingApprovalControllerLifecycleFixture(t, ctx, queue, store, store.currentNodeControllerStore)
+	release := func() {
+		store.releaseOnce.Do(func() { close(store.release) })
+	}
+	t.Cleanup(release)
 
 	results := make(chan error, 2)
 	for range 2 {
 		go func() {
-			_, err := controller.ApplyPendingApproval(ctx, completed.PendingApproval.ID)
+			_, err := fixture.controller.ApplyPendingApproval(ctx, fixture.approval.ID)
 			results <- err
 		}()
 	}
@@ -749,52 +769,20 @@ func TestCurrentNodeControllerReportsApprovalGoneWhenTaskDeletesBeforeScopeLooku
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	queue := newControllerQueueFixture(t, 1)
-	target := queue.tasks[0].reference(t, 0)
 	store := &taskExecutionScopeBarrierStore{
 		currentNodeControllerStore: queue.store(),
 		entered:                    make(chan struct{}, 1),
 		release:                    make(chan struct{}),
 	}
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
-	controller, err := NewCurrentNodeController(
-		store,
-		currentNodeTestPublicationRunner{
-			runner: &countingCurrentNodeRunner{}, authority: authority, store: store.currentNodeControllerStore,
-		},
-		authority,
-		queue.tasks[0].mutations,
-		CurrentNodeControllerConfig{AgentConcurrency: 1},
-	)
-	if err != nil {
-		t.Fatalf("NewCurrentNodeController: %v", err)
-	}
+	fixture := newPendingApprovalControllerLifecycleFixture(t, ctx, queue, store, store.currentNodeControllerStore)
 	release := func() {
 		store.releaseOnce.Do(func() { close(store.release) })
 	}
-	t.Cleanup(func() {
-		release()
-		_ = controller.Close()
-		_ = authority.Close(context.Background())
-	})
-
-	source, err := queue.seed(ctx, controller, target.TaskID, true)
-	if err != nil {
-		t.Fatalf("seed gated Task: %v", err)
-	}
-	plan, err := queue.tasks[0].store.PlanCurrentNodeCompletion(ctx, workflowstore.CurrentNodeCompletionRequest{
-		Source: source, TransitionID: "split",
-	})
-	if err != nil {
-		t.Fatalf("PlanCurrentNodeCompletion: %v", err)
-	}
-	completed, err := queue.tasks[0].store.CommitCurrentNodeCompletion(ctx, plan, nil)
-	if err != nil || completed.PendingApproval == nil {
-		t.Fatalf("CommitCurrentNodeCompletion = %+v, err = %v; want pending Approval", completed, err)
-	}
+	t.Cleanup(release)
 
 	result := make(chan error, 1)
 	go func() {
-		_, err := controller.ApplyPendingApproval(ctx, completed.PendingApproval.ID)
+		_, err := fixture.controller.ApplyPendingApproval(ctx, fixture.approval.ID)
 		result <- err
 	}()
 	select {
@@ -803,7 +791,7 @@ func TestCurrentNodeControllerReportsApprovalGoneWhenTaskDeletesBeforeScopeLooku
 		t.Fatalf("approval did not reach execution-scope lookup: %v", context.Cause(ctx))
 	}
 
-	if _, err := queue.tasks[0].store.DeleteTask(ctx, target.TaskID); err != nil {
+	if _, err := queue.tasks[0].store.DeleteTask(ctx, fixture.target.TaskID); err != nil {
 		t.Fatalf("DeleteTask while approval is selected: %v", err)
 	}
 	release()
