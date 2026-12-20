@@ -60,7 +60,7 @@ func sanitizeReviewerSuggestions(in []string) []string {
 	return out
 }
 
-func buildReviewerRequestItemsWithBuilder(items []llm.ResponseItem, builder metaContextBuilder, headless bool) ([]llm.ResponseItem, error) {
+func buildReviewerRequestItemsWithBuilder(items []llm.ResponseItem, builder metaContextBuilder) ([]llm.ResponseItem, error) {
 	metaMessages, transcriptSource := splitMetaContextItems(items)
 	sessionMode, err := metaContextSessionModeForMessages(metaMessages)
 	if err != nil {
@@ -71,7 +71,6 @@ func buildReviewerRequestItemsWithBuilder(items []llm.ResponseItem, builder meta
 		SessionMode:               sessionMode,
 		IncludeAgents:             true,
 		IncludeEnvironment:        true,
-		IncludeHeadless:           headless,
 		PermissiveAgentsReadError: true,
 	})
 	if err != nil {
