@@ -96,6 +96,12 @@
    - [x] Run focused tests, server lint, Go build, and diff checks.
    - [x] Commit the correction round.
 
+12. [x] Use actual filesystem identity for the Windows LocalAppData redirect boundary.
+   - [x] Keep ordinary Workspace containment unchanged while resolving the LocalAppData relationship through cache-specific identity checks.
+   - [x] Make the ENOTDIR cache exception and normal cache allowance share one cache decision; reuse the exact lexical helper for missing roots.
+   - [x] Run focused tests, server lint, Go build, and diff checks.
+   - [ ] Commit the correction round.
+
 ## Testing
 
 Manual verification for the separate QA agent. Use the isolated Kent QA harness where supported and a disposable native runtime elsewhere. Use disposable home, cache, and Workspace fixtures. Keep cache and control paths outside the Execution Target Root, any learned Workspace, and OS temporary roots. Use a Session without prior outside-Workspace approval and keep `allow_non_cwd_edits=false`.

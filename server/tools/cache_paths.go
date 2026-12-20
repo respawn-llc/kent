@@ -226,6 +226,14 @@ func nativeCachePathsEqual(left string, right string, leftInfo os.FileInfo) bool
 	return os.SameFile(leftInfo, rightInfo)
 }
 
+func nativeCacheRootContains(root FilesystemRoot, candidate string) (bool, error) {
+	_, inside, resolved, err := inspectNativeCachePath(candidate, []FilesystemRoot{root}, false)
+	if err != nil {
+		return false, err
+	}
+	return inside && resolved, nil
+}
+
 func windowsNativeFileCacheRoots(homeCache FilesystemRoot, hasHomeCache bool, localAppData FilesystemRoot) []FilesystemRoot {
 	localRoots := make([]FilesystemRoot, 0, 2)
 	for _, relative := range []string{
@@ -248,12 +256,12 @@ func windowsNativeFileCacheRoots(homeCache FilesystemRoot, hasHomeCache bool, lo
 	if !hasHomeCache {
 		return roots
 	}
-	withinLocalAppData, err := filesystemRootContains(localAppData, homeCache.RealPath)
+	withinLocalAppData, err := nativeCacheRootContains(localAppData, homeCache.RealPath)
 	if err != nil {
 		slog.Warn("Windows home cache boundary check failed", "path", homeCache.LexicalPath, "error", err)
 		return roots
 	}
-	containsLocalAppData, err := filesystemRootContains(homeCache, localAppData.RealPath)
+	containsLocalAppData, err := nativeCacheRootContains(homeCache, localAppData.RealPath)
 	if err != nil {
 		slog.Warn("Windows home cache boundary check failed", "path", homeCache.LexicalPath, "error", err)
 		return roots

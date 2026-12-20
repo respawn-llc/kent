@@ -453,21 +453,22 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 
 func (c *FileAccessCall) authorizationReason(resolvedPath string) (*FileAccessReason, error) {
 	p := c.policy
-	insideWorkspace, err := p.isWithinTrustedRoot(resolvedPath)
-	if err != nil {
-		if errors.Is(err, syscall.ENOTDIR) && p.isWithinCacheRoot(resolvedPath, c.loadCacheRoots()) {
-			return fileAccessReason(FileAccessReasonCacheAllow), nil
-		}
-		return nil, fmt.Errorf("workspace boundary check: %w", err)
+	insideWorkspace, workspaceErr := p.isWithinTrustedRoot(resolvedPath)
+	if workspaceErr != nil && !errors.Is(workspaceErr, syscall.ENOTDIR) {
+		return nil, fmt.Errorf("workspace boundary check: %w", workspaceErr)
 	}
-	if insideWorkspace {
+	if workspaceErr == nil && insideWorkspace {
 		return fileAccessReason(FileAccessReasonTrustedRoot), nil
 	}
-	if IsPathInTemporaryDir(resolvedPath) {
+	if workspaceErr == nil && IsPathInTemporaryDir(resolvedPath) {
 		return fileAccessReason(FileAccessReasonTemporaryAllow), nil
 	}
-	if p.isWithinCacheRoot(resolvedPath, c.loadCacheRoots()) {
+	insideCache := p.isWithinCacheRoot(resolvedPath, c.loadCacheRoots())
+	if insideCache {
 		return fileAccessReason(FileAccessReasonCacheAllow), nil
+	}
+	if workspaceErr != nil {
+		return nil, fmt.Errorf("workspace boundary check: %w", workspaceErr)
 	}
 	if p.allowOutsideWorkspace {
 		return fileAccessReason(FileAccessReasonConfiguredAllow), nil
@@ -561,13 +562,10 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	if root.RealPath == "" {
 		return false, nil
 	}
-	relative, relErr := filepath.Rel(root.RealPath, real)
 	if root.Info == nil {
-		if relErr != nil || !relativePathIsWithinRoot(relative) {
-			return false, nil
-		}
-		return filepath.Clean(filepath.Join(root.RealPath, relative)) == filepath.Clean(real), nil
+		return filesystemRootLexicallyContains(root.RealPath, real), nil
 	}
+	relative, relErr := filepath.Rel(root.RealPath, real)
 	if relErr == nil && relativePathIsWithinRoot(relative) {
 		return true, nil
 	}
