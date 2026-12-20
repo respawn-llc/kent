@@ -8,6 +8,7 @@ Kent ships built-in multi-account with load balancing and sticky sessions. Suppo
 - ChatGPT
 - Any API-Key Responses-compatible
 - Grok Build
+- OpenCode Go and OpenCode Console
 - Local model servers
 - GLM Coding plan
 
@@ -17,7 +18,7 @@ Anthropic and Gemini subscriptions will not be supported as they forbid usage of
 - Use `/login` in TUI to add connections (sign in on Desktop is in development). Call it multiple time to populate account credentials.
 - Edit the `config.toml` to assign connection rotation and usage of connection by your Agent Roles.
 - You can specify a connection for Supervisor requests (rotation is not supported there as supervisor requests are bound to the Session)
-- Kent will try to preserve cache by reusing the same connection for a given session. Kent rotates on new sessions only, so the usage will likely not be perfectly even if part of your sessions are token-hungry.
+- Changing the default connection applies to new sessions. See [connection sets](#share-work-across-equivalent-connections) to change the connection in an existing session.
 
 ## API keys and background services
 
@@ -34,6 +35,39 @@ When using a custom persistence root, place `.env` in that root. For a remote se
 A background service reads this file independently of your terminal shell. A variable already present in the server's launch environment takes precedence, including an empty value. Restart the server after changing either source.
 
 The OpenAI and Grok API-key choices use their official endpoints. DeepSeek API key defaults to `https://api.deepseek.com`, and its endpoint can be changed. Choose Generic to supply a different Responses endpoint.
+
+## OpenCode Go and Console
+
+Select your workspace in OpenCode Console and [create a personal API key](https://opencode.ai/docs/console/harnesses/#get-an-api-key). Set `OPENCODE_API_KEY` to that key on the Kent server using the [API-key setup above](#api-keys-and-background-services).
+
+Run `/login` and pick **OpenCode Go** to use an active Go subscription or **OpenCode Console** to pay from the workspace balance independently of Go. Name the connection and enter `OPENCODE_API_KEY` as the environment variable. In `config.toml`, set `connection` to that name and `model` to the model ID.
+
+To configure both connections from the global `config.toml`, use:
+
+```toml
+connection = "opencode-go"
+model = "deepseek-v4.1-flash"
+
+[connections.opencode-go]
+protocol = "opencode-go"
+environment_variable = "OPENCODE_API_KEY"
+
+[connections.opencode-balance]
+protocol = "opencode-console"
+environment_variable = "OPENCODE_API_KEY"
+```
+
+For new sessions paid from the balance, set `connection = "opencode-balance"` and `model = "kimi-k3.1-pro"`. For other models, choose an ID from the [Go catalog](https://opencode.ai/inference/go/v1/models) or [Console catalog](https://opencode.ai/inference/v1/models) for your connection.
+
+If privacy settings restrict access to `deepseek-v4.1-flash`, ask a workspace owner or admin to select **Global** under **Settings → Privacy → Regions** in OpenCode Console.
+
+### Go limits and billing
+
+For **OpenCode Go**, check the percentage left and time until reset for the five-hour, weekly, and monthly limits in **Auth** under `/status`. In Desktop, open the context meter in chat or **Subscription usage** in navigation. Reopen the view to refresh the limits, or use the retry icon in Desktop if a lookup fails.
+
+To pay from the workspace balance after reaching a Go limit, turn on **Use balance** on the Go subscription page in OpenCode Console. To limit spending to the subscription, turn off **Use balance** and select only the Go connection. Including Console in a connection set can charge the balance from the first request of a new session.
+
+If OpenCode returns HTTP `402`, open [OpenCode Console Billing](https://opencode.ai/docs/console/billing/) to check the workspace balance, credit limit, or overdue invoices.
 
 ## OpenRouter
 
@@ -123,6 +157,8 @@ protocol = "chatgpt-codex"
 protocol = "chatgpt-codex"
 ```
 
-New sessions alternate between the defined members in their global declaration order, regardless of array order. The same member set shares one rotation across roles and workspaces.
+New sessions select the member with the lowest estimated usage over the past week. On resume, Kent uses the saved connection if it still exists. To use a different model or connection in an unlocked session, configure an agent role with that `model` and `connection`, then select it with `/agent`.
+
+To allow automatic switching after the provider confirms allowance or credit exhaustion, include compatible connections for the same model in the agent role's connection set. Set `connection_usage_fallback_seconds = 0` in the global `config.toml` to turn off automatic usage fallback.
 
 `reviewer.connection` is an exclusion - it only accepts one connection. When omitted, the supervisor uses the main session's connection.
