@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/server/llm"
@@ -85,6 +86,19 @@ func TestWorkflowCompatibleResponsesHTTPBlackBoxGatesUnphasedAnswer(t *testing.T
 	terminal := eng.WorkflowTerminalState()
 	if !terminal.Completed || terminal.Source != WorkflowCompletionSourceUnstructured {
 		t.Fatalf("terminal state = %+v, want unstructured completion", terminal)
+	}
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelWait()
+	for {
+		snapshot := stub.Snapshot()
+		if snapshot.ActiveRequests == 0 {
+			break
+		}
+		select {
+		case <-stub.Events():
+		case <-waitCtx.Done():
+			t.Fatalf("Responses stub still has active requests: %+v", stub.Snapshot())
+		}
 	}
 	if err := stub.Verify(); err != nil {
 		t.Fatalf("verify Responses stub: %v", err)
