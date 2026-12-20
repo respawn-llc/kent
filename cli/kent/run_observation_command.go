@@ -186,6 +186,18 @@ func emitLiveSelfTargetUsage(mode runOutputMode, command string, err error, clos
 		return 0, false
 	}
 	message := prompts.RenderLiveControlSelfTargetDeniedPrompt(command)
+	if mode == runOutputModeJSON {
+		return emitObservationJSONWithCleanup(
+			os.Stdout,
+			observationJSONEnvelope{
+				Status: "error",
+				Error:  &observationJSONError{Code: "usage", Message: message},
+			},
+			2,
+			nil,
+			closeFn,
+		), true
+	}
 	if closeFn != nil {
 		if closeErr := closeFn(); closeErr != nil {
 			message += "\n" + closeErr.Error()
