@@ -40,7 +40,7 @@ func TestCommittedLocalEntrySteeringSerializesPersistProjectEmitOrder(t *testing
 
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- eng.AppendCommittedEntry(t.Context(), "system", "first")
+		firstDone <- eng.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "first", NoticeID: "first"})
 	}()
 	select {
 	case <-firstEntered:
@@ -50,7 +50,7 @@ func TestCommittedLocalEntrySteeringSerializesPersistProjectEmitOrder(t *testing
 
 	secondDone := make(chan error, 1)
 	go func() {
-		secondDone <- eng.AppendCommittedEntry(t.Context(), "system", "second")
+		secondDone <- eng.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "second", NoticeID: "second"})
 	}()
 	select {
 	case err := <-secondDone:
@@ -127,7 +127,7 @@ func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) 
 
 	appendDone := make(chan error, 1)
 	go func() {
-		appendDone <- eng.AppendCommittedEntry(t.Context(), "system", "feedback")
+		appendDone <- eng.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "feedback", NoticeID: "notice"})
 	}()
 	select {
 	case err := <-appendDone:
@@ -268,7 +268,7 @@ func TestHistoryReplacementSerializesAgainstCommittedLocalEntryAppend(t *testing
 
 	appendDone := make(chan error, 1)
 	go func() {
-		appendDone <- eng.AppendCommittedEntry(t.Context(), "system", "feedback")
+		appendDone <- eng.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "feedback", NoticeID: "notice"})
 	}()
 	select {
 	case err := <-appendDone:

@@ -169,7 +169,7 @@ func TestBackCommandMissingParentPreservesEditableChildWithoutLookupOrTransition
 		t.Fatal("missing parent did not surface an operator-visible error")
 	}
 	m = updateUIModel(t, m, errorCmd())
-	if controls.appendCalls != 1 || controls.appendedText == "" {
+	if controls.appendCalls != 1 || controls.feedback.GetKind() != feedbackCommandInfo || controls.feedback.GetNoticeId() == "" || controls.feedback.GetText() == "" {
 		t.Fatal("missing parent did not publish its ordinary Session notice")
 	}
 	if m.finalAnswerOperation != nil {

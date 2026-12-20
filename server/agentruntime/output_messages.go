@@ -130,13 +130,21 @@ func (out *outputReducer) OperatorFeedback(text string, condensed *string) error
 	})
 }
 
-func (out *outputReducer) ControlNotice(notice steering.Notice) error {
-	if notice.Role == "" || notice.Text == "" {
-		return nil
+func (out *outputReducer) ClientFeedback(feedback OperatorFeedback) error {
+	var role transcript.EntryRole
+	switch feedback.Kind {
+	case FeedbackCommandInfo:
+		role = transcript.EntryRoleSystem
+	case FeedbackCommandError:
+		role = "error"
+	case FeedbackRuntimeError:
+		role = transcript.EntryRoleDeveloperErrorFeedback
+	default:
+		return fmt.Errorf("invalid operator feedback kind %d", feedback.Kind)
 	}
 	return out.local(storedLocalEntry{
-		Role: notice.Role, Text: notice.Text, Visibility: notice.Visibility,
-		CondensedText: notice.CondensedText, NoticeID: notice.NoticeID,
+		Role: string(role), Text: feedback.Text, Visibility: transcript.EntryVisibilityAuto,
+		NoticeID: &feedback.NoticeID,
 	})
 }
 

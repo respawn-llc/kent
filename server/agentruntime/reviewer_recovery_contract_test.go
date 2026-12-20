@@ -17,7 +17,7 @@ func TestReviewerSkippedWhenNoToolCalls(t *testing.T) {
 	}
 }
 
-func TestAppendCommittedEntryRecordDoesNotMutateChatOnAppendFailure(t *testing.T) {
+func TestLocalEntryDoesNotMutateChatOnAppendFailure(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{

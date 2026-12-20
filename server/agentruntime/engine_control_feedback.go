@@ -8,14 +8,28 @@ import (
 	"core/server/sessionstore"
 )
 
-func (e *Engine) appendCommittedEntry(ctx context.Context, notice steering.Notice) error {
-	_, err := await(ctx, e, eiq.AppendEntry[runtimeReducer](notice))
+type OperatorFeedbackKind uint8
+
+const (
+	FeedbackCommandInfo OperatorFeedbackKind = iota + 1
+	FeedbackCommandError
+	FeedbackRuntimeError
+)
+
+type OperatorFeedback struct {
+	Kind     OperatorFeedbackKind
+	Text     string
+	NoticeID string
+}
+
+func (e *Engine) ReportOperatorFeedback(ctx context.Context, feedback OperatorFeedback) error {
+	_, err := await(ctx, e, eiq.ClientFeedback[runtimeReducer](feedback))
 	return err
 }
 
-func (r runtimeReducer) AppendEntry(_ context.Context, notice steering.Notice) (session.CommitReceipt, error) {
+func (r runtimeReducer) ClientFeedback(_ context.Context, feedback OperatorFeedback) (session.CommitReceipt, error) {
 	e := r.engine
-	receipt, err := e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.ControlNotice[*outputReducer](notice))
+	receipt, err := e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.ClientFeedback[*outputReducer](feedback))
 	if receipt.Committed {
 		e.runtimeWriteAccepted()
 	}

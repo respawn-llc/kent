@@ -124,22 +124,14 @@ func OperatorFeedback[R interface{ OperatorFeedback(string, *string) error }](te
 	return Intent[R]{op: operatorFeedback[R]{text: text, condensed: condensed}, priority: normal}
 }
 
-type Notice struct {
-	Role          string
-	Text          string
-	Visibility    transcript.EntryVisibility
-	CondensedText *string
-	NoticeID      *string
+type clientFeedback[R interface{ ClientFeedback(T) error }, T any] struct{ feedback T }
+
+func (i clientFeedback[R, T]) dispatch(r R) error {
+	return r.ClientFeedback(i.feedback)
 }
 
-type controlNotice[R interface{ ControlNotice(Notice) error }] struct{ notice Notice }
-
-func (i controlNotice[R]) dispatch(r R) error {
-	return r.ControlNotice(i.notice)
-}
-
-func ControlNotice[R interface{ ControlNotice(Notice) error }](notice Notice) Intent[R] {
-	return Intent[R]{op: controlNotice[R]{notice: notice}, priority: normal}
+func ClientFeedback[R interface{ ClientFeedback(T) error }, T any](feedback T) Intent[R] {
+	return Intent[R]{op: clientFeedback[R, T]{feedback: feedback}, priority: normal}
 }
 
 type skillWarning[R interface{ SkillWarning(string) error }] struct{ text string }

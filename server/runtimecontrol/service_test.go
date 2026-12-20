@@ -40,6 +40,7 @@ import (
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+	"core/shared/transcriptmodel"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -69,6 +70,38 @@ func TestRejectedRuntimeCompactionPreservesIdleLifetime(t *testing.T) {
 	})
 }
 
+func TestOperatorFeedbackPreservesCategoryAndNoticeIdentity(t *testing.T) {
+	var entries []runtime.Event
+	store, _, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{
+		OnEvent: func(event runtime.Event) {
+			if event.Kind == runtime.EventLocalEntryAdded {
+				entries = append(entries, event)
+			}
+		},
+	})
+	for i, tc := range []struct {
+		kind transcriptpb.OperatorFeedbackKind
+		role string
+	}{
+		{transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO, string(transcript.EntryRoleSystem)},
+		{transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_ERROR, "error"},
+		{transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_RUNTIME_ERROR, string(transcript.EntryRoleDeveloperErrorFeedback)},
+	} {
+		req := &transcriptpb.ReportOperatorFeedbackRequest{
+			SessionId: store.Meta().SessionID, Kind: tc.kind, Text: "feedback", NoticeId: fmt.Sprintf("notice-%d", i),
+		}
+		if err := service.ReportOperatorFeedback(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != i+1 || entries[i].LocalEntry == nil {
+			t.Fatalf("feedback for %v: %+v", tc.kind, entries)
+		}
+		if entry := entries[i].LocalEntry; entry.Role != tc.role || entry.NoticeID != req.NoticeId || entry.Text != req.Text {
+			t.Fatalf("feedback for %v: %+v", tc.kind, entry)
+		}
+	}
+}
+
 func TestCommittedRuntimeWriteRefreshesIdleLifetime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store, _, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{})
@@ -77,8 +110,8 @@ func TestCommittedRuntimeWriteRefreshesIdleLifetime(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(2 * time.Minute)
-		if err := service.AppendCommittedEntry(t.Context(), &transcriptpb.AppendCommittedEntryRequest{
-			SessionId: sessionID.String(), Role: "system", Text: "accepted",
+		if err := service.ReportOperatorFeedback(t.Context(), &transcriptpb.ReportOperatorFeedbackRequest{
+			SessionId: sessionID.String(), Kind: transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO, Text: "accepted", NoticeId: "notice",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -2153,11 +2186,11 @@ func TestServiceCommittedGoalStartsLoopAfterCallerDisconnects(t *testing.T) {
 	}
 }
 
-func TestServiceAppendCommittedEntryCallerCancellationStopsOnlyWait(t *testing.T) {
-	synctest.Test(t, testServiceAppendCommittedEntryCallerCancellationStopsOnlyWait)
+func TestServiceReportOperatorFeedbackCallerCancellationStopsOnlyWait(t *testing.T) {
+	synctest.Test(t, testServiceReportOperatorFeedbackCallerCancellationStopsOnlyWait)
 }
 
-func testServiceAppendCommittedEntryCallerCancellationStopsOnlyWait(t *testing.T) {
+func testServiceReportOperatorFeedbackCallerCancellationStopsOnlyWait(t *testing.T) {
 	store, engine, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{})
 	stepStarted := make(chan struct{})
 	releaseStep := make(chan struct{})
@@ -2174,9 +2207,10 @@ func testServiceAppendCommittedEntryCallerCancellationStopsOnlyWait(t *testing.T
 	caller, cancel := context.WithCancel(t.Context())
 	appendDone := make(chan error, 1)
 	go func() {
-		appendDone <- service.AppendCommittedEntry(caller, &transcriptpb.AppendCommittedEntryRequest{
+		appendDone <- service.ReportOperatorFeedback(caller, &transcriptpb.ReportOperatorFeedbackRequest{
 			SessionId: store.Meta().SessionID,
-			Role:      "system",
+			Kind:      transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO,
+			NoticeId:  "notice",
 			Text:      "accepted after cancellation",
 		})
 	}()

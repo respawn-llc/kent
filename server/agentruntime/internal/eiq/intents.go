@@ -31,10 +31,10 @@ func PostJoin[R interface {
 	return Intent[R, T]{binding[R, P, T]{value, R.PostJoin}}
 }
 
-func AppendEntry[R interface {
-	AppendEntry(context.Context, P) (T, error)
+func ClientFeedback[R interface {
+	ClientFeedback(context.Context, P) (T, error)
 }, P, T any](value P) Intent[R, T] {
-	return Intent[R, T]{binding[R, P, T]{value, R.AppendEntry}}
+	return Intent[R, T]{binding[R, P, T]{value, R.ClientFeedback}}
 }
 
 func Steer[R interface {

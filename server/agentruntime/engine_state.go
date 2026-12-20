@@ -230,36 +230,6 @@ func (e *Engine) ContextUsage() ContextUsage {
 	}
 }
 
-func (e *Engine) AppendCommittedEntry(ctx context.Context, role, text string) error {
-	return e.AppendCommittedEntryWithVisibility(ctx, role, text, transcript.EntryVisibilityAuto)
-}
-
-func (e *Engine) AppendCommittedEntryWithVisibility(ctx context.Context, role, text string, visibility transcript.EntryVisibility) error {
-	return e.appendCommittedEntry(ctx, steering.Notice{
-		Visibility: normalizeRuntimeEntryVisibility(visibility),
-		Role:       strings.TrimSpace(role),
-		Text:       strings.TrimSpace(text),
-	})
-}
-
-func (e *Engine) AppendCommittedEntryWithNoticeID(ctx context.Context, role, text, noticeID string) error {
-	return e.appendCommittedEntry(ctx, steering.Notice{
-		Visibility: transcript.EntryVisibilityAuto,
-		Role:       strings.TrimSpace(role),
-		Text:       strings.TrimSpace(text),
-		NoticeID:   textutil.OptionalTrimmedString(noticeID),
-	})
-}
-
-func (e *Engine) AppendCommittedEntryWithCondensedText(ctx context.Context, role, text, condensedText string) error {
-	return e.appendCommittedEntry(ctx, steering.Notice{
-		Visibility:    transcript.EntryVisibilityAuto,
-		Role:          strings.TrimSpace(role),
-		Text:          strings.TrimSpace(text),
-		CondensedText: textutil.OptionalTrimmedString(condensedText),
-	})
-}
-
 func (e *Engine) SetStreamingError(text string) {
 	_ = e.steerRuntime(steering.StreamingErrorUpdated[*outputReducer](&text))
 }

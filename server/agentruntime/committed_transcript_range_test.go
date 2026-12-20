@@ -212,11 +212,8 @@ func TestReopenedCompactionAdvancesTranscriptOnLocalAppend(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	for _, role := range []string{
-		string(transcript.EntryRoleSystem),
-		string(transcript.EntryRoleSystem),
-	} {
-		if err := engine.AppendCommittedEntry(t.Context(), role, "notice"); err != nil {
+	for _, id := range []string{"first", "second"} {
+		if err := engine.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "notice", NoticeID: id}); err != nil {
 			t.Fatalf("append pre-compaction entry: %v", err)
 		}
 	}
@@ -255,7 +252,7 @@ func TestReopenedCompactionAdvancesTranscriptOnLocalAppend(t *testing.T) {
 	if got := reopened.CommittedTranscriptEntryCount(); got != 3 {
 		t.Fatalf("reopened committed entry count = %d", got)
 	}
-	if err := reopened.AppendCommittedEntry(t.Context(), string(transcript.EntryRoleSystem), "notice"); err != nil {
+	if err := reopened.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "notice", NoticeID: "third"}); err != nil {
 		t.Fatalf("append post-reopen entry: %v", err)
 	}
 	if len(events) != 1 {

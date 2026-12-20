@@ -108,7 +108,7 @@ func (c uiInputController) blockDisconnectedSubmission(restoreHidden bool, submi
 	}
 	m.activity = uiActivityError
 	m.layout().syncViewport()
-	return true, m.appendLocalEntryWithNoticeID(operatorErrorFeedbackRole, runtimeDisconnectedStatusMessage, "")
+	return true, m.reportOperatorFeedback(feedbackRuntimeError, runtimeDisconnectedStatusMessage)
 }
 
 func (c uiInputController) restoreSubmittedTextIntoInput(text string) {
@@ -171,7 +171,7 @@ func (c uiInputController) handleInjectedQueueCreateDone(msg injectedQueueCreate
 		m.nextSessionID = *msg.selectedSessionID
 		m.exitAction = UIActionFollowSelectedSession
 		if msg.diagnostic != nil {
-			return m, tea.Sequence(m.appendLocalEntryWithNoticeID("error", msg.diagnostic.Error(), ""), tea.Quit)
+			return m, tea.Sequence(m.reportOperatorFeedback(feedbackCommandError, msg.diagnostic.Error()), tea.Quit)
 		}
 		return m, tea.Quit
 	}

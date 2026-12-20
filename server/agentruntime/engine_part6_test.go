@@ -13,7 +13,7 @@ import (
 	"core/shared/transcriptmodel"
 )
 
-func TestAppendCommittedEntryEmitsRealtimeLocalEntryEvent(t *testing.T) {
+func TestReviewerSuggestionsEmitRealtimeLocalEntryEvent(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
@@ -83,7 +83,7 @@ func TestAppendPersistedLocalEntryRejectsInvalidRecords(t *testing.T) {
 	}
 }
 
-func TestAppendCommittedEntryWithCondensedTextSkipsBlankEntries(t *testing.T) {
+func TestUnknownOperatorFeedbackCannotPublishAChatEntry(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
@@ -91,9 +91,11 @@ func TestAppendCommittedEntryWithCondensedTextSkipsBlankEntries(t *testing.T) {
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
 
-	eng.AppendCommittedEntryWithCondensedText(t.Context(), "user", "   ", "ignored")
+	if err := eng.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: 255, Text: "invalid", NoticeID: "notice"}); err == nil {
+		t.Fatal("accepted unknown feedback kind")
+	}
 	if len(events) != 0 || len(eng.ChatSnapshot().Entries) != 0 {
-		t.Fatalf("blank local entry changed state: events=%+v snapshot=%+v", events, eng.ChatSnapshot())
+		t.Fatalf("invalid feedback changed state: events=%+v snapshot=%+v", events, eng.ChatSnapshot())
 	}
 }
 

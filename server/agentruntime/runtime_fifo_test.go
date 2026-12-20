@@ -677,7 +677,7 @@ func testEngineDefersOrdinaryRuntimeMutationUntilProtectedStepFinishes(t *testin
 
 	mutationDone := make(chan error, 1)
 	go func() {
-		mutationDone <- engine.AppendCommittedEntry(t.Context(), "system", "after boundary")
+		mutationDone <- engine.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "after boundary", NoticeID: "notice"})
 	}()
 	synctest.Wait()
 	select {
