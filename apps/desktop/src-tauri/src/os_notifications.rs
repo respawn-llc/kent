@@ -412,7 +412,7 @@ fn remove_attention_notification_record_without_closing(
     false
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(windows))]
 fn configure_attention_notification_identity(
     _notification: &mut notify_rust::Notification,
     _backend_id: u32,
@@ -428,13 +428,6 @@ fn configure_attention_notification_identity(
 ) {
     notification.id(backend_id);
     notification.app_id(&attention_notification_backend_key(backend_id));
-}
-
-#[cfg(not(any(all(unix, not(target_os = "macos")), windows)))]
-fn configure_attention_notification_identity(
-    _notification: &mut notify_rust::Notification,
-    _backend_id: u32,
-) {
 }
 
 #[cfg(target_os = "macos")]

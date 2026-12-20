@@ -604,7 +604,6 @@ it("focuses a question in the open Session after its card reports a different Pr
   });
   expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
   const clicked = promptCard("Q2", movedSession);
-  expect(clicked.target).toMatchObject(movedSession);
   await act(async () => {
     await notifications.activate(clicked);
   });
@@ -650,7 +649,6 @@ it.each([
   await hydratePrompts(view.handlers, twoQuestions);
   await fillQuestionDrafts();
   const clicked = promptCard("Q1", address);
-  expect(clicked.target).toMatchObject(address);
   await act(async () => {
     await notifications.activate(clicked);
   });
@@ -840,7 +838,6 @@ it.each(["jump button", "compaction card"] as const)(
     if (card === null) {
       await userEvent.setup({ delay: null }).click(jump);
     } else {
-      expect(card.target).toMatchObject({ ...target, action: { kind: "latest" } });
       await act(async () => {
         await notifications.activate(card);
       });

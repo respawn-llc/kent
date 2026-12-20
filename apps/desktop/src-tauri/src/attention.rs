@@ -719,44 +719,56 @@ mod tests {
     use super::*;
     use crate::attention_contract::kent::api::{
         attention::SessionTurnEnd,
-        workflow_task::{self as at, attention_notification_event::Payload},
+        workflow_task::{
+            self as at, attention_notification::State, attention_notification_event::Payload,
+            AttentionNotificationKind as Kind,
+        },
     };
     use tauri::Listener;
 
+    const SESSION: &str = "3cfd446e-3747-4073-a06c-17fe9e26f014";
+
+    fn prompt(
+        session: &str,
+        tool_call: &str,
+        kind: Kind,
+        state: State,
+    ) -> AttentionNotificationEvent {
+        let pending = at::AttentionNotification {
+            id: at::AttentionNotificationID {
+                kind: kind.into(),
+                uuid: tool_call.into(),
+                ..Default::default()
+            }
+            .into(),
+            revision: 1,
+            state: Some(state),
+            target: at::AttentionNotificationTarget {
+                target: at::SessionPromptAttentionTarget {
+                    session_id: session.into(),
+                    project_id: "project".into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        AttentionNotificationEvent {
+            sequence: 1,
+            payload: pending.into(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn only_macos_system_activations_address_the_session_prompt() {
-        use at::{attention_notification::State, AttentionNotificationKind as Kind};
         for (kind, state) in [
             (Kind::Question, State::Question(Default::default())),
             (Kind::Approval, State::Approval(Default::default())),
         ] {
-            let pending = at::AttentionNotification {
-                id: at::AttentionNotificationID {
-                    kind: kind.into(),
-                    uuid: "tool-call-1".into(),
-                    ..Default::default()
-                }
-                .into(),
-                revision: 1,
-                state: Some(state),
-                target: at::AttentionNotificationTarget {
-                    target: at::SessionPromptAttentionTarget {
-                        session_id: "3cfd446e-3747-4073-a06c-17fe9e26f014".into(),
-                        project_id: "project".into(),
-                        ..Default::default()
-                    }
-                    .into(),
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            };
-            let alert = Alert::from_event(AttentionNotificationEvent {
-                sequence: 1,
-                payload: pending.into(),
-                ..Default::default()
-            })
-            .unwrap();
+            let alert = Alert::from_event(prompt(SESSION, "tool-call-1", kind, state)).unwrap();
             let native = serde_json::to_value(alert.activation(&Surface::Native)).unwrap();
             let toast = serde_json::to_value(
                 alert.activation(&Surface::Toast("main".into(), "receiver".into())),
@@ -777,9 +789,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn automatic_only_suppresses_prompts_for_the_focused_picker() {
+        let window = Window {
+            label: "chat".into(),
+            focused: true,
+            receiver: Some("receiver".into()),
+            picker: Some(
+                serde_json::from_value(serde_json::json!({
+                    "projectID": "project", "sessionID": SESSION
+                }))
+                .unwrap(),
+            ),
+        };
+        let question = |session| {
+            Alert::from_event(prompt(
+                session,
+                "call",
+                Kind::Question,
+                State::Question(Default::default()),
+            ))
+            .unwrap()
+        };
+        let selected = |alert: &Alert, mode| {
+            select_surface(alert, &mode, std::slice::from_ref(&window), true).unwrap()
+        };
+        let matching = question(SESSION);
+        assert_eq!(
+            selected(&matching, Notifications::Automatic),
+            Surface::Suppressed
+        );
+        assert_eq!(
+            selected(
+                &question("8d82a12c-4289-40d0-be82-1b9b21771ee5"),
+                Notifications::Automatic
+            ),
+            Surface::Toast("chat".into(), "receiver".into())
+        );
+        assert_eq!(selected(&matching, Notifications::Native), Surface::Native);
+        assert_eq!(
+            selected(&matching, Notifications::InApp),
+            Surface::Toast("chat".into(), "receiver".into())
+        );
+    }
+
     #[derive(Debug, PartialEq)]
     enum DeliveryOutput {
-        Native,
+        Native(serde_json::Value),
         Toast(&'static str),
     }
 
@@ -790,7 +846,7 @@ mod tests {
 
     pub(super) async fn send_system<R: tauri::Runtime>(
         app: &AppHandle<R>,
-        _activation: AttentionNotificationActivation,
+        activation: AttentionNotificationActivation,
         _title: &str,
         _body: Option<&str>,
     ) -> Result<bool, String> {
@@ -798,7 +854,9 @@ mod tests {
             .0
             .lock()
             .unwrap()
-            .push(DeliveryOutput::Native);
+            .push(DeliveryOutput::Native(
+                serde_json::to_value(activation.target).unwrap(),
+            ));
         Ok(true)
     }
 
@@ -809,7 +867,7 @@ mod tests {
         let event = AttentionNotificationEvent {
             sequence: 1,
             payload: Some(Payload::SessionTurnEnd(Box::new(SessionTurnEnd {
-                session_id: "3cfd446e-3747-4073-a06c-17fe9e26f014".into(),
+                session_id: SESSION.into(),
                 project_id: "project".into(),
                 assistant_content: "Checks passed.".into(),
                 ..Default::default()
@@ -871,7 +929,7 @@ mod tests {
     async fn automatic_delivers_once_to_the_os_with_only_unfocused_popups() {
         assert_eq!(
             dispatch_turn(Notifications::Automatic, None).await,
-            [DeliveryOutput::Native]
+            [turn_notification()]
         );
     }
 
@@ -879,7 +937,17 @@ mod tests {
     async fn native_delivers_once_to_the_os_even_with_a_focused_popup() {
         assert_eq!(
             dispatch_turn(Notifications::Native, Some("chat-b")).await,
-            [DeliveryOutput::Native]
+            [turn_notification()]
         );
+    }
+
+    fn turn_notification() -> DeliveryOutput {
+        let mut target = serde_json::json!({
+            "kind": "session_prompt", "projectID": "project", "sessionID": SESSION
+        });
+        if cfg!(target_os = "macos") {
+            target["action"] = serde_json::json!({"kind": "latest"});
+        }
+        DeliveryOutput::Native(target)
     }
 }

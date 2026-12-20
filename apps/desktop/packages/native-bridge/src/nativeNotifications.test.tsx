@@ -132,6 +132,34 @@ function listenRequest(payload: unknown): ListenRequest | null {
 const attentionActivationEvent = "app://attention-notification-activated";
 
 describe("native notification activation host boundary", () => {
+  it.each(["plugin:event|listen", "main_window_ready"] as const)(
+    "fails the activation stream and releases any registered listener when %s fails",
+    async (failure) => {
+      const error = new Error("Host registration failed");
+      const unlistened: unknown[] = [];
+      const eventId = 42;
+      mockIPC((command, payload) => {
+        if (command === failure) throw error;
+        if (command === "plugin:event|listen") return eventId;
+        if (command === "plugin:event|unlisten") {
+          unlistened.push(payload);
+          return null;
+        }
+        throw new Error(`Unexpected command: ${command}`);
+      });
+      mockWindows("main");
+      const notifications = createTauriNativeNotifications({ platform: "macos" });
+      const collector = streamCollector(
+        notifications.activations(async () => undefined),
+        1,
+      );
+      expect(await rejection(collector.consumed)).toBe(error);
+      expect(unlistened).toEqual(
+        failure === "main_window_ready" ? [{ event: attentionActivationEvent, eventId }] : [],
+      );
+    },
+  );
+
   it("subscribes activations on the current WebviewWindow instead of the Any target", async () => {
     const listener = registrationSignal<ListenRequest>();
     mockIPC((command, payload) => {
