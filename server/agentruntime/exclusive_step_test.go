@@ -32,7 +32,7 @@ func TestBackgroundStepBoundaryDrainsAgentFIFOAndCompletesCompactionBookkeeping(
 		t.Context(),
 		exclusiveStepOptions{ActiveKind: ActiveKindBackground},
 		func(context.Context, string) error {
-			deferred, _ = queue(engine, eiq.AutoCompaction[runtimeReducer](false))
+			deferred, _ = sendIntent(engine, eiq.AutoCompaction[runtimeReducer](false))
 			select {
 			case <-deferred.Done():
 				return errors.New("background Agent Step did not pause the Runtime FIFO")

@@ -126,7 +126,7 @@ func (e *Engine) SteerWorkflowAssignmentResume(
 	if e == nil || e.closed.Load() {
 		return WorkflowAssignmentSteer{}, ErrEngineClosed
 	}
-	deferred, _ := queue(e, eiq.ResumeAssignment[runtimeReducer](assignment))
+	deferred, _ := sendIntent(e, eiq.ResumeAssignment[runtimeReducer](assignment))
 	return WorkflowAssignmentSteer{deferred: deferred}, nil
 }
 
@@ -183,7 +183,7 @@ func (e *Engine) steerWorkflowAssignmentSnapshot(snapshot WorkflowAssignmentSnap
 	if e == nil || e.closed.Load() {
 		return WorkflowAssignmentSteer{}, ErrEngineClosed
 	}
-	deferred, _ := queue(e, eiq.RestoreAssignment[runtimeReducer](snapshot))
+	deferred, _ := sendIntent(e, eiq.RestoreAssignment[runtimeReducer](snapshot))
 	return WorkflowAssignmentSteer{deferred: deferred}, nil
 }
 

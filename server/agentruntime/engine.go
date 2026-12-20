@@ -1285,7 +1285,7 @@ func (e *Engine) coordinateAcceptedResponsePostJoinForOwner(
 	if active == nil || active.StepID != stepID || active.ActiveKind != ActiveKindUserShell {
 		return e.coordinateAcceptedResponsePostJoin(stepID, prepared, collector, executeErr)
 	}
-	deferred, _ := queue(e, eiq.PostJoin[runtimeReducer](postJoin{stepID, prepared, collector, executeErr}))
+	deferred, _ := sendIntent(e, eiq.PostJoin[runtimeReducer](postJoin{stepID, prepared, collector, executeErr}))
 	if ctx == nil {
 		ctx = context.Background()
 	}

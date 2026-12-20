@@ -357,7 +357,7 @@ func testIndeterminateWorktreeRetiresBeforeQueuedTransition(t *testing.T) {
 	leave := runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave}
 	_, err := engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(), leave, func(ctx context.Context) error {
 		return engine.ApplyWorktreeTransitionTerminal(ctx, func(context.Context, *session.WorktreeReminderState) error {
-			deferred, _ := queue(engine, eiq.AutoCompaction[runtimeReducer](false))
+			deferred, _ := sendIntent(engine, eiq.AutoCompaction[runtimeReducer](false))
 			mutation <- deferred
 			return indeterminateTargetError{errors.New("target rollback failed")}
 		})
