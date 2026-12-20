@@ -13,7 +13,6 @@ import (
 	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
-	"core/server/workflow"
 	"core/shared/config"
 	"core/shared/rollbacktarget"
 	"core/shared/runtimeids"
@@ -298,30 +297,6 @@ func (r runtimeReducer) ChatSettings(_ context.Context, settings session.ChatSet
 	*e.cfg.AutoCompactionEnabled = settings.AutoCompaction
 	e.mu.Unlock()
 	return struct{}{}, nil
-}
-
-// SetWorkflowThinkingValue applies a workflow-owned thinking value through the
-// same ordered Runtime mutation owner as operator settings.
-func (e *Engine) SetWorkflowThinkingValue(value workflow.ThinkingValue) error {
-	if err := value.Validate(); err != nil {
-		return err
-	}
-	_, err := await(context.Background(), e, eiq.WorkflowThinking[runtimeReducer](&value))
-	return err
-}
-
-// ClearWorkflowThinkingValue removes a workflow-owned thinking override while
-// preserving the current prompt-cache lineage and contract generation.
-func (e *Engine) ClearWorkflowThinkingValue() error {
-	_, err := await(context.Background(), e, eiq.WorkflowThinking[runtimeReducer](nil))
-	return err
-}
-
-func (r runtimeReducer) WorkflowThinking(ctx context.Context, value *workflow.ThinkingValue) (struct{}, error) {
-	if value == nil {
-		return struct{}{}, r.engine.clearThinkingValue(ctx)
-	}
-	return struct{}{}, r.engine.setThinkingValue(string(*value))
 }
 
 func (e *Engine) clearThinkingValue(ctx context.Context) error {
