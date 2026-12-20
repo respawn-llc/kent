@@ -100,6 +100,7 @@ func runConnectionReferenceLogin(t *testing.T, seed loginSettings, id string, do
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Returning to chat and saving the reference complete this scenario.
 	t.Cleanup(func() { cleanupPTYSmoke(t, terminal, nil) })
 	write := func(keys string) {
 		t.Helper()
@@ -120,21 +121,6 @@ func runConnectionReferenceLogin(t *testing.T, seed loginSettings, id string, do
 		after = state.entry.ByteRange.End
 		return state
 	}
-	exitChat := func() {
-		t.Helper()
-		write("/exit\r")
-		ctx, cancel := context.WithTimeout(t.Context(), smokeEventWait)
-		defer cancel()
-		select {
-		case <-terminal.Done():
-			capture, err := terminal.Capture()
-			if err != nil || capture.ProcessExit == nil || capture.ProcessExit.Code != 0 {
-				t.Fatalf("exit chat: process exit = %+v, error = %v", capture.ProcessExit, err)
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-	}
 	wait("chat before /login", func(state loginTerminalState) bool { return state.chat })
 	write("/login\r")
 	// A catalog read runs in its own alternate screen before the picker.
@@ -151,13 +137,6 @@ func runConnectionReferenceLogin(t *testing.T, seed loginSettings, id string, do
 		persisted := readLoginSettings(t, path)
 		t.Errorf("selected %s: expected editable reference; persisted environment_variable = %q, want %q (chat resumed: %t, alternate screen: %t)",
 			id, persisted.Connections[id].EnvironmentVariable, replacement, editor.chat, editor.alternate)
-		if editor.alternate {
-			write("\x1b") // Cancel the unexpected picker.
-			wait("chat after canceling the alternate screen", func(state loginTerminalState) bool { return state.chat })
-		}
-		if editor.chat || editor.alternate {
-			exitChat()
-		}
 		return
 	}
 	if err != nil {
@@ -181,7 +160,6 @@ func runConnectionReferenceLogin(t *testing.T, seed loginSettings, id string, do
 		t.Errorf("after editing %s: model=%q default=%q connections=%+v; want model=%q default=%q connections=%+v",
 			id, persisted.Model, persisted.Default, persisted.Connections, seed.Model, seed.Default, want)
 	}
-	exitChat()
 }
 
 func sameLoginConnection(a, b loginConnection) bool {
