@@ -210,8 +210,9 @@ function selectedReadingPosition(state: State, selection: TranscriptSelection): 
   if (itRemainsVisible) return null;
   const origin = rows[0];
   if (origin === undefined) return null;
+  const live = visibleLiveRows(state);
   const page = state.segments.find((segment) =>
-    segment.entries.some((row) => compareRows(row, origin) === 0),
+    segmentRows(segment, live).some((row) => compareRows(row, origin) === 0),
   );
   return page === undefined
     ? null
@@ -332,12 +333,16 @@ export function gapReadAtViewport(state: State, viewport: NonNullable<State["vie
     const left = readableSegmentEdge(state, index, "newer");
     const right = readableSegmentEdge(state, index + 1, "older");
     if (left === undefined) continue;
-    const visible =
-      viewport.rows.some((row) => compareRows(row, left) <= 0) &&
+    if (!viewport.rows.some((row) => compareRows(row, left) <= 0)) continue;
+    // A provisional row can intersect the viewport at the start of the live tail.
+    const liveTailVisible =
+      viewport.liveRowsVisible === true && state.segments[index + 1]?.hasMoreBelow === false && showsLive(state);
+    const reachesRight =
+      liveTailVisible ||
       (right === undefined
         ? viewport.edges.newer && viewport.rows.some((row) => compareRows(row, left) === 0)
         : viewport.rows.some((row) => compareRows(row, right) >= 0));
-    if (visible) return gapRead(state, gap, viewport, right);
+    if (reachesRight) return gapRead(state, gap, viewport, right);
   }
   return null;
 }
