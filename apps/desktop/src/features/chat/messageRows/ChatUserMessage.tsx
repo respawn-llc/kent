@@ -17,7 +17,10 @@ export type ChatUserMessageItem = Extract<TranscriptRenderItem, { kind: "user" }
 export type ChatMessageEditControl = Readonly<{ onEdit(item: ChatUserMessageItem): void }>;
 
 export const ChatUserMessage = memo(function ChatUserMessage(
-  props: Readonly<{ previous?: boolean | undefined; next?: boolean | undefined }> &
+  props: Readonly<{
+    previous?: boolean | undefined;
+    next?: boolean | undefined;
+  }> &
     (
       | Readonly<{
           item: ChatUserMessageItem;

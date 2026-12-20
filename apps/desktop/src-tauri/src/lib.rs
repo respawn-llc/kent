@@ -229,6 +229,8 @@ pub fn run() {
         context
     };
     let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let builder = main_window::install_single_instance_plugin(builder);
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(speech_linux::init());
     builder
@@ -241,7 +243,7 @@ pub fn run() {
         .manage(os_notifications::State::default())
         .manage(attention::Owner::default())
         .manage(speech::SpeechState::default())
-        .manage(main_window::State::default())
+        .manage(main_window::State::initial())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 attention::Owner::window_closed(window.app_handle(), window.label());
@@ -269,7 +271,7 @@ pub fn run() {
             let launch = settings::DesktopLaunch::from_settings(&loaded);
             app.manage(owner);
             app.manage(launch);
-            main_window::create(app.handle()).map_err(std::io::Error::other)?;
+            main_window::open_initial(app.handle()).map_err(std::io::Error::other)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -323,13 +325,14 @@ pub fn run() {
                 app.state::<attention::Owner>().stop();
             }
             #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                main_window::open_mac_session_link(app, urls.clone());
+            }
+            #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) = main_window::open_main_window(app, None).await {
-                        eprintln!("Reopen main window failed: {error}");
-                    }
-                });
+                if let Err(error) = main_window::activate_from_os(app, None) {
+                    eprintln!("Reopen main window failed: {error}");
+                }
             }
         });
 }
@@ -412,7 +415,7 @@ fn validate_external_url(url: &str) -> Result<(), String> {
         .split_once(':')
         .ok_or_else(|| "External link URL is missing a scheme.".to_string())?;
     match scheme.to_ascii_lowercase().as_str() {
-        "http" | "https" | "mailto" => Ok(()),
+        "http" | "https" | "mailto" | "kent" => Ok(()),
         _ => Err("External link protocol is not allowed.".to_string()),
     }
 }
