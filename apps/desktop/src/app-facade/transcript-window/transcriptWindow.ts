@@ -16,12 +16,11 @@ import {
   admitRows,
   admitLiveFact,
   emptyState,
-  extendHistory,
   exterior,
   exteriorCanGrow,
+  exteriorReadTopology,
   gapBoundaries,
   gapReadAtViewport,
-  gapsAfterExteriorRead,
   install,
   messageInDirection,
   originalFrontier,
@@ -255,7 +254,7 @@ export class TranscriptWindow {
   }
 
   private completeExterior(page: Segment, pending: NonNullable<State["pending"]>, hasContent: boolean) {
-    const { segments, frontier, selection, viewport } = this.state;
+    const { segments, selection, viewport } = this.state;
     const { direction } = pending.request;
     const trimEdge = direction === "older" ? "newer" : "older";
     const resident = residentExteriorPage(this.state, page, direction, hasContent);
@@ -274,23 +273,17 @@ export class TranscriptWindow {
       };
       return;
     }
-    const next = resident === null ? retained : extendHistory(retained, resident, direction);
-    const nextCursor = direction === "older" ? page.olderCursor : page.newerCursor;
-    const rebased = rebasedFrontier(frontier, segments, retained);
-    // With no resident pages, a search can pass selected details without forming a gap.
-    // Keep the reverse read on the far side of those details so they remain reachable.
-    const skippedVisibleDetails =
-      segments.length === 0 && resident === null && hasContent && this.state.reading?.seek === "message";
-    const nextFrontier = {
-      ...rebased,
-      [trimEdge]: skippedVisibleDetails ? nextCursor : rebased[trimEdge],
-      [direction]: nextCursor,
-    };
+    const { gaps, ...window } = exteriorReadTopology(this.state, {
+      page,
+      direction,
+      retained,
+      resident,
+      hasContent,
+    });
     this.state = install(
-      { ...this.state, trimEdge, gaps: gapsAfterExteriorRead(this.state, next) },
+      { ...this.state, trimEdge, gaps },
       {
-        segments: next,
-        frontier: nextFrontier,
+        ...window,
         operation: "insert",
         admitted: page.entries,
         stagingPresentation: page.hasMoreBelow ? "preserve-live" : "page-only",

@@ -94,14 +94,16 @@ export function TranscriptWindowView({
   );
   const entering = useArrivals(items, presentationUpdate, localMessages);
   const observeViewport = useHistoryViewportObserver(snapshot, emitInput);
-  const edges = windowEdges(snapshot);
-  const { olderAvailable, newerAvailable, older, newer, opening, thinkingStatus } = edges;
+  const older = snapshot?.older ?? null;
+  const newer = snapshot?.newer ?? null;
+  const olderAvailable = older?.cursor != null;
+  const newerAvailable = newer?.cursor != null;
   const olderPage = transcriptPagination(older);
   const newerPage = transcriptPagination(newer);
   const following = atEnd && !newerAvailable;
   const nativeRequest = useTranscriptEndRequest(
     {
-      opening,
+      opening: snapshot?.opening.kind ?? "local",
       update: presentationUpdate,
       explicit: scrollRequest,
       selection: snapshot?.selection,
@@ -185,7 +187,7 @@ export function TranscriptWindowView({
                 item={item}
                 tailFailure={tailFailure}
                 slots={slots}
-                thinkingStatus={thinkingStatus}
+                thinkingStatus={snapshot?.thinkingStatus ?? null}
               />
             </AnimatedReveal>
           );
@@ -301,17 +303,6 @@ function resolveReadingAnchor(
     predecessor = item;
   }
   return predecessor === undefined ? null : { key: presentationKey(predecessor), top: 0 };
-}
-
-function windowEdges(snapshot: TranscriptWindowSnapshot | null) {
-  return {
-    olderAvailable: snapshot !== null && snapshot.older.cursor !== null,
-    newerAvailable: snapshot !== null && snapshot.newer.cursor !== null,
-    older: snapshot?.older ?? null,
-    newer: snapshot?.newer ?? null,
-    opening: snapshot?.opening.kind ?? "local",
-    thinkingStatus: snapshot?.thinkingStatus ?? null,
-  } as const;
 }
 
 function useArrivals(

@@ -400,10 +400,35 @@ export function residentExteriorPage(
     : null;
 }
 
-export function gapsAfterExteriorRead(state: State, segments: ResidentSegments): State["gaps"] {
-  // A position search can pass pages of included details while locating a message.
-  // The resulting window can reread those details using the original neighboring cursors.
-  return state.reading?.seek === "message" ? rebuildGaps(segments, state.gaps) : state.gaps;
+export function exteriorReadTopology(
+  state: State,
+  {
+    page,
+    direction,
+    retained,
+    resident,
+    hasContent,
+  }: Readonly<{
+    page: Segment;
+    direction: TranscriptDirection;
+    retained: ResidentSegments;
+    resident: Segment | null;
+    hasContent: boolean;
+  }>,
+) {
+  const segments = resident === null ? retained : extendHistory(retained, resident, direction);
+  const cursor = direction === "older" ? page.olderCursor : page.newerCursor;
+  const seeking = state.reading?.seek === "message";
+  const skippedVisibleDetails = seeking && retained.length === 0 && resident === null && hasContent;
+  return {
+    segments,
+    // Reread details passed during a position search from neighboring pages.
+    // With no resident pages to form a gap, retain the cursor for the reverse read.
+    frontier: skippedVisibleDetails
+      ? { older: cursor, newer: cursor }
+      : { ...rebasedFrontier(state.frontier, state.segments, retained), [direction]: cursor },
+    gaps: seeking ? rebuildGaps(segments, state.gaps) : state.gaps,
+  };
 }
 
 export function exteriorCanGrow(state: State, retained: ResidentSegments, direction: TranscriptDirection) {
@@ -597,11 +622,7 @@ export function trimOutsideViewport(
   return edge === "older" ? segments.slice(count) : segments.slice(0, -count);
 }
 
-export function extendHistory(
-  segments: ResidentSegments,
-  page: Segment,
-  direction: TranscriptDirection,
-): ResidentSegments {
+function extendHistory(segments: ResidentSegments, page: Segment, direction: TranscriptDirection) {
   return direction === "older" ? [page, ...segments] : [...segments, page];
 }
 
