@@ -27,7 +27,7 @@ func TestElevatedServiceOutputReachesInvokingProcess(t *testing.T) {
 			t.Fatalf("service output path = %q, want directory %q", file.Name(), want)
 		}
 	}
-	original := []string{"service", "install", "--persistence-root", `C:\Users\Nek\.kent`}
+	original := []string{"service", "install", "--persistence-root", `C:\Users\Engineer\.kent`}
 	args, stdout, stderr, err := openElevatedServiceOutput(output.commandArgs(original))
 	if err != nil {
 		t.Fatal(err)
