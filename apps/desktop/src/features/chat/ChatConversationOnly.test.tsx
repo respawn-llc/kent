@@ -8,6 +8,8 @@ import { approval, question } from "@/test-support/chat-prompts";
 import { deferred, hydration, runtimeUpdate, target } from "@/test-support/chat-runtime";
 import {
   assistant,
+  assistantDelta,
+  assistantRows,
   choose,
   chromeID,
   ChromeSurface,
@@ -28,6 +30,7 @@ import {
   tool,
   toolCall,
   userRow,
+  visibleAssistantRow,
   historicalQuestion,
   stepID,
   type Chat,
@@ -327,38 +330,6 @@ const finalAnswer = firstDelta + secondDelta;
 const liveCommentary = "Now summing the columns";
 const reportCommentary = { Phase: "commentary", StreamID: "report-comment" } as const;
 const reportFinal = { Phase: "final_answer", StreamID: "live-report-answer" } as const;
-
-function assistantDelta(
-  sequence: number,
-  activeStepID: string,
-  source: Readonly<{ Phase: "commentary" | "final_answer"; StreamID: string }>,
-  delta: string,
-) {
-  return {
-    kind: "assistant_delta",
-    sequence,
-    payload: { ...source, StepID: activeStepID, Delta: delta },
-  } as const;
-}
-
-function assistantRows(marker: string) {
-  // Live Markdown can split the message across character spans.
-  return history()
-    .queryAllByRole("listitem")
-    .filter((item) => item.textContent === marker);
-}
-
-async function visibleAssistantRow(marker: string) {
-  return waitFor(() => {
-    const rows = assistantRows(marker);
-    const [item] = rows;
-    if (item === undefined || rows.length !== 1) {
-      throw new Error(`Expected one row for "${marker}", found ${String(rows.length)}.`);
-    }
-    expect(item).toBeVisible();
-    return item;
-  });
-}
 
 it("reads complete message text from live Markdown rows in the detailed view", async () => {
   const { hydrate, send } = mountedChat([userRow(1, text.request)]);

@@ -17,6 +17,7 @@ import {
   measureOffsets,
   mountedChat,
   mountPagedHistory,
+  newerEdge,
   notice,
   olderEdge,
   reasoning,
@@ -432,11 +433,6 @@ function makeLongChat() {
     return screen.getByRole("list");
   }
   return { ...fixture, openCompact, deliver };
-}
-
-async function newerEdge(list: HTMLElement) {
-  scroll(list, list.scrollHeight - list.clientHeight, "newer");
-  await settleLayout();
 }
 
 async function moveToB(fixture: ReturnType<typeof makeLongChat>, list: HTMLElement) {

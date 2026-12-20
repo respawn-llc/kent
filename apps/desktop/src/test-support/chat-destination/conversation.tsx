@@ -56,6 +56,38 @@ function assistant(
   };
 }
 
+function assistantDelta(
+  sequence: number,
+  activeStepID: string,
+  source: Readonly<{ Phase: "commentary" | "final_answer"; StreamID: string }>,
+  delta: string,
+) {
+  return {
+    kind: "assistant_delta",
+    sequence,
+    payload: { ...source, StepID: activeStepID, Delta: delta },
+  } as const;
+}
+
+function assistantRows(marker: string) {
+  // Live Markdown can split the message across character spans.
+  return history()
+    .queryAllByRole("listitem")
+    .filter((item) => item.textContent === marker);
+}
+
+async function visibleAssistantRow(marker: string) {
+  return waitFor(() => {
+    const rows = assistantRows(marker);
+    const [item] = rows;
+    if (item === undefined || rows.length !== 1) {
+      throw new Error(`Expected one row for "${marker}", found ${String(rows.length)}.`);
+    }
+    expect(item).toBeVisible();
+    return item;
+  });
+}
+
 function tool(
   sequence: number,
   summary: string,
@@ -351,10 +383,10 @@ function scroll(list: HTMLElement, offset: number, direction: "older" | "newer")
 
 // Happy DOM supplies measurement sizes without laying out CSS. Apply the rendered
 // translations and the measurements of normal-flow siblings to read a row's position.
-function rowStart(list: HTMLElement, marker: string) {
-  const item = entry(marker);
+function rowStart(list: HTMLElement, marker: string | HTMLElement) {
+  const item = marker instanceof HTMLElement ? marker : entry(marker);
   if (!(item instanceof HTMLElement) || item.parentElement === null) {
-    throw new Error(`Cannot measure transcript row ${marker}.`);
+    throw new Error("Cannot measure the transcript row.");
   }
   const translateY = (element: HTMLElement) => new window.DOMMatrixReadOnly(element.style.transform).m42;
   const parent = item.parentElement;
@@ -369,7 +401,7 @@ function rowStart(list: HTMLElement, marker: string) {
   return translateY(parent) + (item.style.transform === "" ? precedingHeight : translateY(item));
 }
 
-function rowTop(list: HTMLElement, marker: string) {
+function rowTop(list: HTMLElement, marker: string | HTMLElement) {
   return rowStart(list, marker) - list.scrollTop;
 }
 
@@ -412,6 +444,8 @@ function focusedElement() {
 
 export {
   assistant,
+  assistantDelta,
+  assistantRows,
   choose,
   closeOptions,
   entry,
@@ -437,6 +471,7 @@ export {
   tool,
   toolCall,
   userRow,
+  visibleAssistantRow,
   historicalQuestion,
   stepID,
 };

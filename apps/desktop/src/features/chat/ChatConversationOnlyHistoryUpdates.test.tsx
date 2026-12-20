@@ -1,30 +1,238 @@
 import { beforeEach, expect, it, onTestFinished } from "bun:test";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { appI18n } from "@/i18n";
 import {
   assistant,
+  assistantDelta,
+  assistantRows,
   boundedPage,
   expectOnScreen,
   expectOrder,
   history,
   mountPagedHistory,
+  newerEdge,
   notice,
   olderEdge,
   reduceMotion,
   rowHeight,
+  rowStart,
   rowTop,
+  scroll,
   setCompact,
   setHistoryDetail,
   settleLayout,
   tool,
   userRow,
+  visibleAssistantRow,
 } from "@/test-support/chat-destination";
+import { hydration } from "@/test-support/chat-runtime";
+import { row } from "@/test-support/transcript-window";
 import { installChatStorageFixture } from "./chatStorageFixture";
 
 beforeEach(() => {
   onTestFinished(installChatStorageFixture());
 });
+
+it.each(["already committed", "streaming"] as const)(
+  "keeps the visible final answer and progress while filling the viewport with older pages: %s",
+  async (state) => {
+    reduceMotion();
+    const carryover = "Previous count repeated for compaction";
+    const answer = "The inventory count is complete";
+    const working = appI18n.t("chatTranscript.working");
+    const source = { Phase: "final_answer", StreamID: "live-inventory-answer" } as const;
+    const committed = assistant(41, answer, source.Phase, source.StreamID);
+    const repeated = notice(40, carryover, "info", "manual_compaction_carryover");
+    const fixture = mountPagedHistory(
+      boundedPage(300, null, state === "streaming" ? [repeated] : [repeated, committed]),
+      250,
+    );
+    await fixture.hydrate();
+    await setCompact(userEvent.setup({ delay: null }), true);
+    const list = screen.getByRole("list");
+    const activeStep = hydration().RuntimeReadModelUpdate.Activity.ActiveStep;
+    if (activeStep === null) throw new Error("Expected a running inventory turn.");
+    if (state === "streaming") await fixture.send(assistantDelta(2, activeStep.StepID, source, answer));
+    const copy = { name: appI18n.t("chatTranscript.copy") };
+    const visible = await visibleAssistantRow(answer);
+    if (state === "streaming") expect(within(visible).queryByRole("button", copy)).toBeNull();
+    expectOnScreen(list, visible);
+    expectOnScreen(list, working);
+    expect(history().queryByText(carryover)).not.toBeInTheDocument();
+
+    await fixture.deliverPage({ direction: "older", value: 300 }, boundedPage(200, 300, [row(30)]));
+    await fixture.deliverPage({ direction: "older", value: 200 }, boundedPage(100, 200, [row(20)]));
+    await fixture.deliverPage({ direction: "older", value: 100 }, boundedPage(null, 100, [row(10)]));
+    await fixture.stable();
+    expectOnScreen(list, "Message 10");
+    const answersBeforeCommit = assistantRows(answer);
+    const progressBeforeCommit = history().queryAllByText(working);
+    for (const item of answersBeforeCommit) {
+      expect(item).toBeVisible();
+      expectOnScreen(list, item);
+    }
+    if (progressBeforeCommit.length === 1) expectOnScreen(list, working);
+
+    if (state === "streaming") {
+      await fixture.send(
+        {
+          kind: "assistant_source_complete",
+          sequence: 3,
+          payload: { ...source, StepID: activeStep.StepID, Text: answer, SourceState: "complete" },
+        },
+        { kind: "committed_row", sequence: 4, payload: committed },
+      );
+      await settleLayout();
+    }
+
+    expect({
+      beforeCommit: { answer: answersBeforeCommit.length, progress: progressBeforeCommit.length },
+      afterCommit: assistantRows(answer).length,
+    }).toEqual({ beforeCommit: { answer: 1, progress: 1 }, afterCommit: 1 });
+    expect(within(await visibleAssistantRow(answer)).getByRole("button", copy)).toBeVisible();
+    expectOrder("Message 10", "Message 20", "Message 30", answer, working);
+    for (const marker of ["Message 10", "Message 20", "Message 30", answer, working]) {
+      expectOnScreen(list, marker);
+    }
+  },
+);
+
+it.each(["enabled", "disabled"] as const)(
+  "keeps Errors %s while finding the next message after hiding a tool-only view",
+  async (errors) => {
+    reduceMotion();
+    const user = userEvent.setup({ delay: null });
+    const first = "Start the ledger import";
+    const firstTool = "Read the first ledger";
+    const lastTool = "Read the second ledger";
+    const failure = "The import encountered an invalid ledger";
+    const next = "Use the corrected ledger";
+    const last = "Check the imported balances";
+    const tail = boundedPage(500, null, [userRow(60, last)]);
+    const nextPage = boundedPage(400, 500, [userRow(50, next)]);
+    const errorPage = boundedPage(300, 400, [notice(40, failure, "error")]);
+    const secondToolPage = boundedPage(200, 300, [tool(30, lastTool, "Fixture: second ledger")]);
+    const firstToolPage = boundedPage(100, 200, [
+      tool(17, "Inspect the import directory", "Fixture: ledger directory"),
+      tool(18, "List ledger files", "Fixture: ledger names"),
+      tool(19, "Read the manifest", "Fixture: import manifest"),
+      tool(20, firstTool, "Fixture: first ledger"),
+    ]);
+    const oldest = boundedPage(null, 100, [userRow(10, first)]);
+    const pages = [tail, nextPage, errorPage, secondToolPage, firstToolPage, oldest];
+    const fixture = mountPagedHistory(tail, 75);
+    await fixture.hydrate();
+    await setCompact(user, true);
+    await setHistoryDetail(user, "tools");
+    if (errors === "enabled") await setHistoryDetail(user, "errors");
+    const list = screen.getByRole("list");
+
+    await olderEdge(list);
+    await fixture.deliverPage({ direction: "older", value: 500 }, nextPage);
+    await olderEdge(list);
+    await fixture.deliverPage({ direction: "older", value: 400 }, errorPage);
+    await olderEdge(list);
+    await fixture.deliverPage({ direction: "older", value: 300 }, secondToolPage);
+    await olderEdge(list);
+    await fixture.deliverPage({ direction: "older", value: 200 }, firstToolPage);
+    scroll(list, rowStart(list, firstTool), "newer");
+    await fixture.stable();
+    expectOnScreen(list, firstTool);
+    expectOnScreen(list, lastTool);
+
+    await setHistoryDetail(user, "tools", false);
+    await fixture.deliverPage({ direction: "newer", value: 300 }, errorPage);
+    const nextRead = await fixture.take({ direction: "newer", value: 400 });
+    let browseRead = fixture.requests.length;
+    await act(async () => {
+      nextRead.resolve(nextPage);
+    });
+    await settleLayout();
+    expectOnScreen(list, next);
+    expect(history().queryByText(firstTool)).not.toBeInTheDocument();
+    expect(history().queryByText(lastTool)).not.toBeInTheDocument();
+
+    // Reading either edge can revisit the error through adjacent pages.
+    async function readAvailablePages() {
+      const limit = browseRead + pages.length;
+      while (browseRead < limit) {
+        const read = fixture.requests[browseRead];
+        if (read === undefined) break;
+        if (read === null) throw new Error("Expected an adjacent ledger page.");
+        const cursor = read.direction === "older" ? "newerCursor" : "olderCursor";
+        const page = pages.find((candidate) => candidate[cursor] === read.value);
+        if (page === undefined) throw new Error("Missing ledger page for the requested cursor.");
+        await fixture.deliverPage(read, page);
+        browseRead++;
+      }
+      await fixture.stable();
+    }
+    // Increase the viewport height so the adjacent messages can be read together.
+    act(() => {
+      fixture.geometry.resize(list, 250);
+    });
+    await newerEdge(list);
+    await readAvailablePages();
+    await olderEdge(list);
+    await readAvailablePages();
+    expectOrder(first, next, last);
+    expect(history().queryAllByText(failure)).toHaveLength(errors === "enabled" ? 1 : 0);
+    const markers = errors === "enabled" ? [first, failure, next, last] : [first, next, last];
+    expectOrder(...markers);
+    for (const marker of markers) expectOnScreen(list, marker);
+  },
+);
+
+it.each(["first visit", "return visit"] as const)(
+  "loads older messages exactly once while their page is pending on a %s to the edge",
+  async (visit) => {
+    reduceMotion();
+    const user = userEvent.setup({ delay: null });
+    const entries = (start: number) => Array.from({ length: 18 }, (_, index) => row(start + index + 1));
+    const tail = boundedPage(300, null, entries(400));
+    const preceding = boundedPage(200, 300, entries(300));
+    const older = boundedPage(100, 200, entries(200));
+    const fixture = mountPagedHistory(tail, 250);
+    await fixture.hydrate();
+    await setCompact(user, true);
+    const list = screen.getByRole("list");
+    await olderEdge(list);
+    await fixture.deliverPage({ direction: "older", value: 300 }, preceding);
+    await fixture.stable();
+    const read = { direction: "older", value: 200 } as const;
+    if (visit === "return visit") {
+      await olderEdge(list);
+      await fixture.deliverPage(read, older);
+      await fixture.stable();
+      await newerEdge(list);
+      await fixture.deliverPage({ direction: "newer", value: 300 }, tail);
+      await newerEdge(list);
+      await fixture.stable();
+      expectOnScreen(list, "Message 418");
+    }
+    const requestCount = fixture.requests.length;
+    await olderEdge(list);
+    expectOnScreen(list, "Message 301");
+    expect(history().queryByText("Message 218")).not.toBeInTheDocument();
+    const pending = await fixture.take(read);
+
+    scroll(list, rowStart(list, "Message 306"), "newer");
+    await settleLayout();
+    expectOnScreen(list, "Message 306");
+    await olderEdge(list);
+    expect(fixture.requests.slice(requestCount)).toEqual([read]);
+    await act(async () => {
+      pending.resolve(older);
+    });
+    await settleLayout();
+    scroll(list, rowStart(list, "Message 218"), "older");
+    await fixture.stable();
+    expectOnScreen(list, "Message 218");
+    expect(history().getAllByText("Message 218")).toHaveLength(1);
+    expectOrder("Message 218", "Message 301");
+  },
+);
 
 it.each(["stay selected", "are deselected"] as const)(
   "shows the selected error page when tools %s during an interior read",

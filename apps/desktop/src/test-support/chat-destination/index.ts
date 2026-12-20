@@ -10,6 +10,8 @@ export {
 } from "./fixture";
 export {
   assistant,
+  assistantDelta,
+  assistantRows,
   choose,
   closeOptions,
   entry,
@@ -37,6 +39,7 @@ export {
   tool,
   toolCall,
   userRow,
+  visibleAssistantRow,
   type Chat,
   type User,
 } from "./conversation";
@@ -45,6 +48,7 @@ export {
   boundedPage,
   expectOnScreen,
   mountPagedHistory,
+  newerEdge,
   olderEdge,
   rowHeight,
   setHistoryDetail,

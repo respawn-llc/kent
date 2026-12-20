@@ -93,7 +93,12 @@ export async function olderEdge(list: HTMLElement) {
   await settleLayout();
 }
 
-export function expectOnScreen(list: HTMLElement, marker: string) {
+export async function newerEdge(list: HTMLElement) {
+  scroll(list, Math.max(0, list.scrollHeight - list.clientHeight), "newer");
+  await settleLayout();
+}
+
+export function expectOnScreen(list: HTMLElement, marker: string | HTMLElement) {
   const top = rowTop(list, marker);
   expect(top).toBeGreaterThanOrEqual(0);
   expect(top).toBeLessThan(list.clientHeight);
