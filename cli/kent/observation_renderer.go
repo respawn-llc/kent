@@ -51,6 +51,33 @@ func writeObservedQuestion(w io.Writer, question serverapi.ObservationQuestion, 
 	}
 }
 
+func writeObservedQuestionForWatch(
+	w io.Writer,
+	question serverapi.ObservationQuestion,
+	targetArgs []string,
+	filtersEnabled bool,
+	persistenceRoot string,
+) {
+	if !filtersEnabled {
+		writeObservedQuestion(w, question, observationQuestionHint(targetArgs, question))
+		return
+	}
+	writeObservedQuestion(w, question, "")
+	if question.Ask != nil {
+		writePendingPromptReviewHint(w, question.Ask.SessionID.String(), persistenceRoot)
+	} else if question.Approval != nil {
+		writePendingPromptReviewHint(w, question.Approval.SessionID.String(), persistenceRoot)
+	}
+}
+
+func writePendingPromptReviewHint(w io.Writer, sessionID string, persistenceRoot string) {
+	command := commandString([]string{config.Command, "question", "--session", sessionID})
+	if persistenceRoot != "" {
+		command = config.PersistenceRootEnvName + "=" + commandString([]string{persistenceRoot}) + " " + command
+	}
+	fmt.Fprintf(w, "\nReview pending prompts with: %s\n", command)
+}
+
 func observationQuestionHint(targetArgs []string, question serverapi.ObservationQuestion) string {
 	args := append([]string{config.Command, "question", "answer"}, targetArgs...)
 	if question.Approval != nil || question.Ask != nil && len(question.Ask.Suggestions) > 0 {
@@ -59,7 +86,14 @@ func observationQuestionHint(targetArgs []string, question serverapi.Observation
 	return commandString(append(args, "--commentary", "<answer>"))
 }
 
-func writeRunWatchResponse(w io.Writer, stderr io.Writer, response *promptpb.LiveWatchSuccess, continueHint string) int {
+func writeRunWatchResponse(
+	w io.Writer,
+	stderr io.Writer,
+	response *promptpb.LiveWatchSuccess,
+	continueHint string,
+	filtersEnabled bool,
+	persistenceRoot string,
+) int {
 	if stderr == nil {
 		stderr = io.Discard
 	}
@@ -73,7 +107,10 @@ func writeRunWatchResponse(w io.Writer, stderr io.Writer, response *promptpb.Liv
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		writeObservedQuestion(w, question, observationQuestionHint([]string{"--session", identity.String()}, question))
+		writeObservedQuestionForWatch(
+			w, question, []string{"--session", identity.String()},
+			filtersEnabled, persistenceRoot,
+		)
 	case *promptpb.LiveWatchOutcome_FinalAnswer:
 		emitRunFinalText(w, nil, outcome.FinalAnswer.GetResult(), continueHint)
 	case *promptpb.LiveWatchOutcome_NoFinalResult:
