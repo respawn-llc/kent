@@ -422,7 +422,9 @@ export function exteriorReadTopology(
     hasContent: boolean;
   }>,
 ) {
-  const segments = resident === null ? retained : extendHistory(retained, resident, direction);
+  const segments =
+    resident === null ? retained : direction === "older" ? [resident, ...retained] : [...retained, resident];
+  const frontier = rebasedFrontier(state.frontier, state.segments, retained);
   const cursor = direction === "older" ? page.olderCursor : page.newerCursor;
   const hasDeferredDetails = state.deferredDetails[direction] === readCursor;
   const keepDeferredCursor = resident === null && (hasContent || hasDeferredDetails);
@@ -432,10 +434,7 @@ export function exteriorReadTopology(
       : { cursor, reading: state.reading };
   return {
     segments,
-    frontier: {
-      ...rebasedFrontier(state.frontier, state.segments, retained),
-      [direction]: continuation.cursor,
-    },
+    frontier: { ...frontier, [direction]: continuation.cursor },
     reading: continuation.reading,
     // The scan's next cursor may bridge selected details even after the reader
     // moves. Keep that obligation at the edge until there are two resident neighbors.
@@ -672,10 +671,6 @@ export function trimOutsideViewport(
   }
   if (count === 0) return segments;
   return edge === "older" ? segments.slice(count) : segments.slice(0, -count);
-}
-
-function extendHistory(segments: ResidentSegments, page: Segment, direction: TranscriptDirection) {
-  return direction === "older" ? [page, ...segments] : [...segments, page];
 }
 
 export function withCompactionTrim(state: State, pages: ResidentSegments | null, tail: Segment): State {
