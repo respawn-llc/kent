@@ -2638,6 +2638,7 @@ func TestValidateWorkflowGraphDraftNormalizesNodeKeysBeforeValidation(t *testing
 	graph := protoapi.WorkflowGraphDraftFromDefinition(current.Definition)
 	agentID := workflowServiceNodeIDByKey(t, current.Definition, "agent")
 	doneID := workflowServiceNodeIDByKey(t, current.Definition, "done")
+	doneEdgeID := ""
 	for _, node := range graph.Nodes {
 		switch node.Id {
 		case agentID:
@@ -2646,6 +2647,7 @@ func TestValidateWorkflowGraphDraftNormalizesNodeKeysBeforeValidation(t *testing
 	}
 	for _, edge := range graph.Edges {
 		if edge.TargetNodeId == doneID {
+			doneEdgeID = edge.Id
 			edge.ContextMode = pb.ContextMode_WORKFLOW_CONTEXT_MODE_CONTINUE_SESSION
 			edge.ContextSource = &pb.ContextSource{
 				Kind:    pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_SELECTED_NODE,
@@ -2674,6 +2676,37 @@ func TestValidateWorkflowGraphDraftNormalizesNodeKeysBeforeValidation(t *testing
 		t.Fatalf("draft validation = %+v, want padded Context Source to resolve to its normalized Node key", draftResult)
 	}
 
+	previewRequest := &pb.GraphSavePreviewRequest{
+		WorkflowId:      workflowID.String(),
+		ExpectedVersion: current.Definition.Workflow.Version,
+		Graph:           graph,
+	}
+	if err := protoapi.Validate(previewRequest); err != nil {
+		t.Fatalf("validate padded-key save preview request: %v", err)
+	}
+	preview, err := service.PreviewWorkflowGraphSave(ctx, previewRequest)
+	if err != nil || !preview.CanSave {
+		t.Fatalf("PreviewWorkflowGraphSave padded key = %+v, %v; want saveable", preview, err)
+	}
+	saveRequest := &pb.GraphSaveRequest{
+		WorkflowId:      workflowID.String(),
+		ExpectedVersion: current.Definition.Workflow.Version,
+		Graph:           graph,
+	}
+	if err := protoapi.Validate(saveRequest); err != nil {
+		t.Fatalf("validate padded-key save request: %v", err)
+	}
+	saved, err := service.SaveWorkflowGraph(ctx, saveRequest)
+	if err != nil || !saved.Saved || saved.Definition == nil {
+		t.Fatalf("SaveWorkflowGraph padded key = %+v, %v; want saved definition", saved, err)
+	}
+	if node := workflowServiceNodeByID(t, saved.Definition, agentID); node.Key != "agent" {
+		t.Fatalf("saved padded Node key = %q, want canonical key", node.Key)
+	}
+	if edge := workflowServiceEdgeByID(t, saved.Definition, doneEdgeID); edge.ContextSource.GetNodeKey() != "agent" {
+		t.Fatalf("saved selected Context Source = %q, want normalized Node key", edge.ContextSource.GetNodeKey())
+	}
+
 	duplicateGraph := proto.CloneOf(graph)
 	for _, node := range duplicateGraph.Nodes {
 		if node.Id == doneID {
@@ -2697,15 +2730,15 @@ func TestValidateWorkflowGraphDraftNormalizesNodeKeysBeforeValidation(t *testing
 		t.Fatalf("draft validation = %+v, want duplicate Node keys after trimming", duplicateResult)
 	}
 
-	previewRequest := &pb.GraphSavePreviewRequest{
+	duplicatePreviewRequest := &pb.GraphSavePreviewRequest{
 		WorkflowId:      workflowID.String(),
-		ExpectedVersion: current.Definition.Workflow.Version,
+		ExpectedVersion: saved.Definition.Workflow.Version,
 		Graph:           duplicateGraph,
 	}
-	if err := protoapi.Validate(previewRequest); err != nil {
-		t.Fatalf("validate preview request contract: %v", err)
+	if err := protoapi.Validate(duplicatePreviewRequest); err != nil {
+		t.Fatalf("validate duplicate preview request contract: %v", err)
 	}
-	preview, err := service.PreviewWorkflowGraphSave(ctx, previewRequest)
+	preview, err = service.PreviewWorkflowGraphSave(ctx, duplicatePreviewRequest)
 	if err != nil {
 		t.Fatalf("PreviewWorkflowGraphSave: %v", err)
 	}
