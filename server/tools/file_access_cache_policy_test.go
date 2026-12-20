@@ -97,6 +97,35 @@ func TestFileAccessPolicyAllowsNestedHomeCacheWithoutApproval(t *testing.T) {
 	}
 }
 
+func TestFileAccessPolicyAllowsHomeCacheCaseAlias(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("case-insensitive platform cache path")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	expectedRoot := filepath.Join(home, ".cache")
+	storedRoot := filepath.Join(home, ".Cache")
+	if err := os.MkdirAll(storedRoot, 0o755); err != nil {
+		t.Fatalf("create differently cased home cache: %v", err)
+	}
+	expectedInfo, err := os.Stat(expectedRoot)
+	if err != nil {
+		t.Skipf("filesystem distinguishes home cache path casing: %v", err)
+	}
+	storedInfo, err := os.Stat(storedRoot)
+	if err != nil {
+		t.Fatalf("stat stored home cache: %v", err)
+	}
+	if !os.SameFile(expectedInfo, storedInfo) {
+		t.Skip("case-variant paths identify distinct directories")
+	}
+	target := filepath.Join(storedRoot, "fixture.md")
+	if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write home cache fixture: %v", err)
+	}
+	assertFileAccessPolicyAllowsWithoutApproval(t, target)
+}
+
 func TestFileAccessPolicyAllowsCacheCreationTargetWithoutApproval(t *testing.T) {
 	home := nonTemporaryDirectoryForTest(t)
 	setUserHomeForFileAccessTest(t, home)
@@ -357,6 +386,71 @@ func TestFileAccessPolicyDoesNotFoldWindowsCacheChildNames(t *testing.T) {
 	}
 
 	assertFileAccessPolicyRequestsApproval(t, target)
+}
+
+func TestFileAccessPolicyAllowsWindowsCacheChildCaseAlias(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows cache paths")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	localAppData := nonTemporaryDirectoryForTest(t)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", localAppData)
+
+	expectedRoot := filepath.Join(localAppData, "pip", "Cache")
+	storedRoot := filepath.Join(localAppData, "pip", "cache")
+	if err := os.MkdirAll(storedRoot, 0o755); err != nil {
+		t.Fatalf("create differently cased cache root: %v", err)
+	}
+	expectedInfo, err := os.Stat(expectedRoot)
+	if err != nil {
+		t.Skipf("filesystem distinguishes cache path casing: %v", err)
+	}
+	storedInfo, err := os.Stat(storedRoot)
+	if err != nil {
+		t.Fatalf("stat stored cache root: %v", err)
+	}
+	if !os.SameFile(expectedInfo, storedInfo) {
+		t.Skip("case-variant paths identify distinct directories")
+	}
+	target := filepath.Join(storedRoot, "fixture.md")
+	if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write cache fixture: %v", err)
+	}
+
+	assertFileAccessPolicyAllowsWithoutApproval(t, target)
+}
+
+func TestFileAccessPolicyAllowsWindowsHomeCacheCaseAliasWithoutLocalAppData(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows home cache path")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", "")
+
+	expectedRoot := filepath.Join(home, ".cache")
+	storedRoot := filepath.Join(home, ".Cache")
+	if err := os.MkdirAll(storedRoot, 0o755); err != nil {
+		t.Fatalf("create differently cased home cache: %v", err)
+	}
+	expectedInfo, err := os.Stat(expectedRoot)
+	if err != nil {
+		t.Skipf("filesystem distinguishes home cache path casing: %v", err)
+	}
+	storedInfo, err := os.Stat(storedRoot)
+	if err != nil {
+		t.Fatalf("stat stored home cache: %v", err)
+	}
+	if !os.SameFile(expectedInfo, storedInfo) {
+		t.Skip("case-variant paths identify distinct directories")
+	}
+	target := filepath.Join(storedRoot, "fixture.md")
+	if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write home cache fixture: %v", err)
+	}
+
+	assertFileAccessPolicyAllowsWithoutApproval(t, target)
 }
 
 func TestFileAccessPolicyMissingLocalAppDataPreservesOrdinaryAccess(t *testing.T) {

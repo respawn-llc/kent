@@ -2,10 +2,13 @@ package tools
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"syscall"
 
 	"core/shared/config"
 )
@@ -92,6 +95,15 @@ func resolveNativeCacheDirectory(path string) (FilesystemRoot, bool) {
 		slog.Warn("native file cache root unavailable", "path", path, "error", err)
 		return FilesystemRoot{}, false
 	}
+	resolved, err := nativeCachePathIsResolved(realPath)
+	if err != nil {
+		slog.Warn("native file cache root path inspection failed", "path", path, "resolved_path", realPath, "error", err)
+		return FilesystemRoot{}, false
+	}
+	if !resolved {
+		slog.Warn("native file cache root contains a filesystem component Go did not resolve", "path", path, "resolved_path", realPath)
+		return FilesystemRoot{}, false
+	}
 	info, err := os.Stat(realPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return FilesystemRoot{LexicalPath: path, RealPath: realPath}, true
@@ -105,6 +117,37 @@ func resolveNativeCacheDirectory(path string) (FilesystemRoot, bool) {
 		return FilesystemRoot{}, false
 	}
 	return FilesystemRoot{LexicalPath: path, RealPath: realPath, Info: info}, true
+}
+
+func nativeCachePathIsResolved(path string) (bool, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return false, fmt.Errorf("resolve absolute native cache path %q: %w", path, err)
+	}
+	current := filepath.Clean(absolute)
+	target := true
+	for {
+		info, err := os.Lstat(current)
+		if err == nil {
+			// Go reports unresolved Windows mount points as ModeIrregular.
+			if info.Mode()&(os.ModeIrregular|os.ModeSymlink) != 0 {
+				return false, nil
+			}
+			if !target && !info.IsDir() {
+				return false, nil
+			}
+		} else if errors.Is(err, syscall.ENOTDIR) {
+			return false, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("inspect native cache path component %q: %w", current, err)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return true, nil
+		}
+		current = parent
+		target = false
+	}
 }
 
 func nativeFileCacheHomeRoot(homeCache FilesystemRoot, exists bool) []FilesystemRoot {
@@ -137,7 +180,21 @@ func nativeCacheRootAllowed(root FilesystemRoot, conventionalPath string, homeRo
 }
 
 func nativeCachePathsEqual(left string, right string) bool {
-	return filepath.Clean(left) == filepath.Clean(right)
+	left = filepath.Clean(left)
+	right = filepath.Clean(right)
+	if left == right {
+		return true
+	}
+	caseInsensitivePlatform := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+	if !caseInsensitivePlatform || !strings.EqualFold(left, right) {
+		return false
+	}
+	rightInfo, rightErr := os.Lstat(right)
+	if rightErr != nil || rightInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return false
+	}
+	leftInfo, leftErr := os.Stat(left)
+	return leftErr == nil && rightErr == nil && os.SameFile(leftInfo, rightInfo)
 }
 
 func windowsNativeFileCacheRoots(homeCache FilesystemRoot, hasHomeCache bool, localAppData FilesystemRoot) []FilesystemRoot {
@@ -151,7 +208,7 @@ func windowsNativeFileCacheRoots(homeCache FilesystemRoot, hasHomeCache bool, lo
 		if !exists {
 			continue
 		}
-		if filepath.Clean(root.RealPath) != filepath.Clean(path) {
+		if !nativeCachePathsEqual(root.RealPath, path) {
 			slog.Warn("Windows native file cache root resolves outside its designated directory", "path", path, "resolved_path", root.RealPath)
 			continue
 		}

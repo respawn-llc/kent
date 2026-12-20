@@ -489,6 +489,17 @@ func (c *FileAccessCall) authorizationReason(resolvedPath string) (*FileAccessRe
 }
 
 func (p *FileAccessPolicy) isWithinCacheRoot(resolvedPath string, cacheRoots []FilesystemRoot) bool {
+	if len(cacheRoots) == 0 {
+		return false
+	}
+	resolved, err := nativeCachePathIsResolved(resolvedPath)
+	if err != nil {
+		slog.Warn("native file cache target path inspection failed", "path", resolvedPath, "error", err)
+		return false
+	}
+	if !resolved {
+		return false
+	}
 	for _, root := range cacheRoots {
 		inside, err := filesystemRootContains(root, resolvedPath)
 		if err != nil {
@@ -556,17 +567,14 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	if root.RealPath == "" {
 		return false, nil
 	}
-	if root.Info == nil {
-		relative, err := filepath.Rel(root.RealPath, real)
-		if err != nil || !relativePathIsWithinRoot(relative) {
-			return false, nil
-		}
-		return filepath.Clean(filepath.Join(root.RealPath, relative)) == filepath.Clean(real), nil
-	}
 	relative, relErr := filepath.Rel(root.RealPath, real)
-	if relErr == nil && relativePathIsWithinRoot(relative) &&
-		filepath.Clean(filepath.Join(root.RealPath, relative)) == filepath.Clean(real) {
+	lexicallyWithinRoot := relErr == nil && relativePathIsWithinRoot(relative) &&
+		filepath.Clean(filepath.Join(root.RealPath, relative)) == filepath.Clean(real)
+	if lexicallyWithinRoot {
 		return true, nil
+	}
+	if root.Info == nil {
+		return false, nil
 	}
 
 	current := real
