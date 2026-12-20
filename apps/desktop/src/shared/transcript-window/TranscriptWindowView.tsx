@@ -100,7 +100,8 @@ export function TranscriptWindowView({
   );
   const entering = useArrivals(items, presentationUpdate, localMessages);
   const observeViewport = useHistoryViewportObserver(snapshot, emitInput);
-  const { olderAvailable, newerAvailable, older, newer, opening, thinkingStatus } = windowEdges(snapshot);
+  const { olderAvailable, newerAvailable, older, newer, opening, readingPage, thinkingStatus } =
+    windowEdges(snapshot);
   const olderPage = transcriptPagination(older);
   const newerPage = transcriptPagination(newer);
   const following = atEnd && !newerAvailable;
@@ -160,8 +161,8 @@ export function TranscriptWindowView({
         getItemWrapperProps={(item) => itemWrapperProps(item, snapshot)}
         hasNextPage={newerPage.available}
         hasPreviousPage={olderPage.available}
-        isFetchingNextPage={newerPage.fetching}
-        isFetchingPreviousPage={olderPage.fetching}
+        isFetchingNextPage={readingPage}
+        isFetchingPreviousPage={readingPage}
         items={items}
         onViewportItems={observeViewport}
         readingAnchorSelection={readingSelection(snapshot?.selection, atTail && !newerAvailable, emitInput)}
@@ -214,10 +215,12 @@ function useHistoryViewportObserver(
 ) {
   const observe = useStableCallback(
     (visible: readonly ViewItem[], edges: Readonly<Record<TranscriptDirection, boolean>>) => {
+      const liveRowsVisible =
+        snapshot?.showsLive && visible.some((item) => isLiveTailRow(item, snapshot.thinkingStatus !== null));
       onInput({
         kind: "history-viewport",
         rows: visible.flatMap((item) => visibleCommittedRows(item).map(({ Locator }) => ({ Locator }))),
-        ...(snapshot?.showsLive && visible.some(isLiveTailRow) ? { liveRowsVisible: true } : {}),
+        ...(liveRowsVisible ? { liveRowsVisible: true } : {}),
         edges,
       });
     },
@@ -225,7 +228,9 @@ function useHistoryViewportObserver(
   return snapshot?.selection !== undefined || snapshot?.canTrimHistory ? observe : undefined;
 }
 
-function isLiveTailRow(item: ViewItem): boolean {
+function isLiveTailRow(item: ViewItem, hasThinkingStatus: boolean): boolean {
+  // The progress row can be the only visible part of the tail before the first answer fragment.
+  if (item.kind === "status") return hasThinkingStatus;
   if (item.kind === "local-message") return true;
   if (item.kind === "reasoning_group") return item.members.some((member) => member.state === "live");
   return "state" in item && item.state === "live";

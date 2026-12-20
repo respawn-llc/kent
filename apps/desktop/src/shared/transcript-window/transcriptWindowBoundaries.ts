@@ -13,14 +13,24 @@ export function windowEdges(snapshot: TranscriptWindowSnapshot | null) {
     older: snapshot?.older ?? null,
     newer: snapshot?.newer ?? null,
     opening: snapshot?.opening.kind ?? "local",
+    readingPage: isReadingPage(snapshot),
     thinkingStatus: snapshot?.thinkingStatus ?? null,
   } as const;
+}
+
+function isReadingPage(snapshot: TranscriptWindowSnapshot | null): boolean {
+  // Both exterior edges share admission with any read between resident pages.
+  return (
+    snapshot !== null &&
+    (snapshot.older.kind === "loading" ||
+      snapshot.newer.kind === "loading" ||
+      snapshot.historyGaps?.some(({ boundary }) => boundary.kind === "loading") === true)
+  );
 }
 
 export function transcriptPagination(boundary: TranscriptWindowSnapshot["older"] | null) {
   return {
     available: boundary !== null && boundary.cursor !== null && boundary.kind !== "error",
-    fetching: boundary?.kind === "loading",
     key: boundary?.cursor?.toString(),
   };
 }
