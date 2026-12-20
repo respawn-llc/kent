@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"core/server/agentruntime/internal/eiq"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -780,7 +781,7 @@ func TestExclusiveStepLifecycleDiscardsStreamingMessageOnInterrupt(t *testing.T)
 	done := make(chan error, 1)
 	go func() {
 		done <- lifecycle.Run(context.Background(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn, EmitRunState: true}, func(stepCtx context.Context, stepID string) error {
-			_ = eng.steer(runtimeTestStepID(stepID), steerAssistantDeltaIntent(llm.AssistantDelta{Text: "partial streamed answer"}))
+			_ = eng.steer(runtimeTestStepID(stepID), steering.AssistantDelta[*outputReducer](llm.AssistantDelta{Text: "partial streamed answer"}))
 			close(started)
 			<-stepCtx.Done()
 			return stepCtx.Err()

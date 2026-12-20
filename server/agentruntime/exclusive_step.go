@@ -146,7 +146,7 @@ func (s *defaultExclusiveStepLifecycle) finishStep(stepID string, options exclus
 	if fatal, ok := resultGroupFatalFromError(err); ok {
 		return s.finishRuntimeAbort(stepID, options, fatal)
 	}
-	if clearReasoningErr := s.engine.steer(stepID, steerClearReasoningStateIntent()); clearReasoningErr != nil {
+	if clearReasoningErr := s.engine.steer(stepID, steering.ClearReasoningState[*outputReducer]()); clearReasoningErr != nil {
 		err = errors.Join(err, fmt.Errorf("clear reasoning state at agent step termination: %w", clearReasoningErr))
 	}
 	finishedAt := time.Now().UTC()

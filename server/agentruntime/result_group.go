@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -310,8 +311,7 @@ func (e *Engine) abortResultGroupForOperationalFailure(
 		return fatal
 	}
 	steerErr := e.steerRuntimeClose(
-		stepID,
-		steerResultGroupOperationalFailureIntent(collector, cause),
+		stepID, steering.ResultGroupOperationalFailure[*outputReducer](collector, cause),
 	)
 	fatal := collector.fatalSnapshot()
 	if fatal == nil {

@@ -359,11 +359,11 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, compactionFailure(compactionResult{}, err)
 	}
 
-	if err := e.steer(stepID, steerCompactionActivityIntent(mode, e.compaction.Count()+1)); err != nil {
+	if err := e.steer(stepID, steering.CompactionActivity[*outputReducer](mode, e.compaction.Count()+1)); err != nil {
 		return compactionResult{}, session.CommitReceipt{}, err
 	}
 	defer func() {
-		if err := e.steer(stepID, steerCompactionFinishedIntent()); err != nil {
+		if err := e.steer(stepID, steering.CompactionFinished[*outputReducer]()); err != nil {
 			e.surfaceRunError(fmt.Errorf("clear compaction activity: %w", err))
 		}
 	}()

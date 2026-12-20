@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -120,8 +121,7 @@ func reportAndFlushResult(engine *Engine, stepID string, collector *resultGroupC
 		unit.result.CallID,
 		unit,
 		&outcome,
-	),
-		steerResultGroupFlushIntent(collector),
+	), steering.ResultGroupFlush[*outputReducer](collector),
 	)
 }
 
@@ -324,8 +324,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 			Output: []byte(`{"second":true}`),
 		}},
 		&secondOutcome,
-	),
-		steerResultGroupFlushIntent(collector),
+	), steering.ResultGroupFlush[*outputReducer](collector),
 	); err != nil {
 		t.Fatalf("report later result: %v", err)
 	}
@@ -347,8 +346,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 			Output: []byte(`{"first":true}`),
 		}},
 		&firstOutcome,
-	),
-		steerResultGroupFlushIntent(collector),
+	), steering.ResultGroupFlush[*outputReducer](collector),
 	); err != nil {
 		t.Fatalf("report first result and flush prefix: %v", err)
 	}

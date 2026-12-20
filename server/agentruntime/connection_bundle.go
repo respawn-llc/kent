@@ -116,7 +116,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 	if err := e.steer(stepID, steering.ConnectionFallback[*outputReducer](notice)); err != nil {
 		return nil, err
 	}
-	if err := e.steer(stepID, steerConnectionReplacementIntent(notice), steering.ConnectionReplaced[*outputReducer](notice)); err != nil {
+	if err := e.steer(stepID, steering.ConnectionReplacement[*outputReducer](notice), steering.ConnectionReplaced[*outputReducer](notice)); err != nil {
 		return nil, err
 	}
 	return next, nil

@@ -18,11 +18,9 @@ func TestContextCommitsBeforeFailedToolReportWithoutAcknowledgingBatch(t *testin
 	message := llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeSkills), Content: textutil.Value("skills")}
 	before := engine.CommittedTranscriptEntryCount()
 	cause := errors.New("result unavailable")
-	receipt, err := engine.steerWithCommitReceipt(step,
-		steerResultGroupOperationalFailureIntent(collector, cause),
+	receipt, err := engine.steerWithCommitReceipt(step, steering.ResultGroupOperationalFailure[*outputReducer](collector, cause),
 		steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{Cleared: true}),
-		steering.MetaContext[*outputReducer](contextPayload(message)),
-		steerReviewerErrorIntent("unreachable"),
+		steering.MetaContext[*outputReducer](contextPayload(message)), steering.ReviewerError[*outputReducer]("unreachable"),
 	)
 	if !errors.Is(err, cause) || receipt.Committed {
 		t.Fatalf("failed batch receipt=%+v err=%v", receipt, err)
@@ -59,18 +57,14 @@ func TestResultGroupFlushConsumesWorkflowPostCompletionBoundaryOnlyAfterCommit(t
 	}
 	collector := testResultGroupCollector(t, "first", "second")
 	var secondOutcome *resultGroupReportOutcome
-	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "second", testResultGroupUnit("second"), &secondOutcome),
-		steerResultGroupFlushIntent(collector),
-	); err != nil {
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "second", testResultGroupUnit("second"), &secondOutcome), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
 		t.Fatalf("flush blocked later result: %v", err)
 	}
 	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("non-committing Result Group flush consumed the boundary")
 	}
 	var firstOutcome *resultGroupReportOutcome
-	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "first", testResultGroupUnit("first"), &firstOutcome),
-		steerResultGroupFlushIntent(collector),
-	); err != nil {
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "first", testResultGroupUnit("first"), &firstOutcome), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
 		t.Fatalf("flush committed Result Group: %v", err)
 	}
 	if engine.compaction.WorkflowPostCompletionBoundary() {

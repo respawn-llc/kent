@@ -6,7 +6,7 @@ import (
 )
 
 func (e *Engine) PrepareConnectionReplacement(replacement config.ConnectionReplacement) error {
-	return e.steerRuntime(steerConnectionReplacementIntent(replacement))
+	return e.steerRuntime(steering.ConnectionReplacement[*outputReducer](replacement))
 }
 
 func (e *Engine) PublishConnectionReplacement() error {

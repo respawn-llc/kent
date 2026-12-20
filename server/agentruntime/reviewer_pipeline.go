@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"core/server/agentruntime/internal/eiq"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/shared/modelcontract"
 	"core/shared/runtimeids"
@@ -259,8 +260,7 @@ func (e *Engine) applyReviewerProviderResult(
 	originProvenance := steeringProvenance{exactStep: &prepared.originStepID}
 	if result.err != nil {
 		return e.steerOrdered(
-			originProvenance,
-			steerReviewerErrorIntent(result.err.Error()),
+			originProvenance, steering.ReviewerError[*outputReducer](result.err.Error()),
 		)
 	}
 	suggestions := result.suggestions.Suggestions

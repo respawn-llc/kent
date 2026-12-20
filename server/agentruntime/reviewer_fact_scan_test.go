@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -241,7 +242,7 @@ func TestReviewerFactSteeringCommitFenceMatrix(t *testing.T) {
 		{
 			name: "error",
 			intent: func() steeringIntent {
-				return steerReviewerErrorIntent("raw failure")
+				return steering.ReviewerError[*outputReducer]("raw failure")
 			},
 			assert: func(t *testing.T, rows []TranscriptCommittedRowFact) {
 				if len(rows) != 1 || rows[0].ReviewerError == nil {

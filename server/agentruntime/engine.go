@@ -424,7 +424,7 @@ func (e *Engine) Close() error {
 	}
 	e.lifecycleWG.Wait()
 	e.runtimeFIFO.Close()
-	abortErr := e.steerLifecycleClose(steerLiveToolAbortIntent("canceled"))
+	abortErr := e.steerLifecycleClose(steering.LiveToolAbort[*outputReducer]("canceled"))
 	var main *observedModelClient
 	if connection := e.connectionSnapshot(); connection != nil {
 		main = connection.client
@@ -1375,8 +1375,7 @@ func (e *Engine) coordinateAcceptedResponsePostJoin(
 		}
 	}
 	closeErr := e.steerRuntimeClose(
-		stepID,
-		steerResultGroupCloseIntent(collector),
+		stepID, steering.ResultGroupClose[*outputReducer](collector),
 	)
 	if fatal := collector.fatalSnapshot(); fatal != nil {
 		return acceptedResponsePostJoinOutcome{}, fatal

@@ -200,8 +200,7 @@ func (t *defaultToolExecutor) resultGroupEffectBarrier(
 			cancel,
 			func() error {
 				return t.engine.steer(
-					stepID,
-					steerResultGroupFlushIntent(collector),
+					stepID, steering.ResultGroupFlush[*outputReducer](collector),
 				)
 			},
 		)

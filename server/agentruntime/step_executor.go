@@ -286,17 +286,17 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			llm.StreamCallbacks{
 				OnAssistantSourceComplete: func(source llm.AssistantSource) {
 					if streamSteerErr == nil {
-						streamSteerErr = e.steer(stepID, steerAssistantSourceCompleteIntent(source))
+						streamSteerErr = e.steer(stepID, steering.AssistantSourceComplete[*outputReducer](source))
 					}
 				},
 				OnAssistantDelta: func(delta llm.AssistantDelta) {
 					if streamSteerErr == nil {
-						streamSteerErr = e.steer(stepID, steerAssistantDeltaIntent(delta))
+						streamSteerErr = e.steer(stepID, steering.AssistantDelta[*outputReducer](delta))
 					}
 				},
 				OnReasoningSummaryDelta: func(delta llm.ReasoningSummaryDelta) {
 					if streamSteerErr == nil {
-						streamSteerErr = e.steer(stepID, steerReasoningDeltaIntent(delta))
+						streamSteerErr = e.steer(stepID, steering.ReasoningDelta[*outputReducer](delta))
 					}
 				},
 				OnOutputItem: func(item llm.ResponseItem) {

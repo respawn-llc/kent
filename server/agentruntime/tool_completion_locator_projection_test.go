@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/runtimeids"
@@ -43,7 +44,7 @@ func TestResultGroupToolCompletionLocatorsMatchLiveDeliveryAndReopen(t *testing.
 			t.Fatalf("report result %s: %v", result.CallID, err)
 		}
 	}
-	if err := engine.steer(activeStepID, steerResultGroupFlushIntent(collector)); err != nil {
+	if err := engine.steer(activeStepID, steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
 		t.Fatalf("flush tool results: %v", err)
 	}
 	liveLocators := make(map[string]transcript.CommittedRowLocator, len(results))

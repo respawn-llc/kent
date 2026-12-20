@@ -185,7 +185,7 @@ func (s *defaultStepExecutor) resetProvisionalReasoning(stepID string) error {
 	if len(traces) == 0 {
 		return nil
 	}
-	return s.engine.steer(stepID, steerResetReasoningStateIntent())
+	return s.engine.steer(stepID, steering.ResetReasoningState[*outputReducer]())
 }
 
 func (s *defaultStepExecutor) persistCompletedOnlyReasoning(stepID, text string) error {

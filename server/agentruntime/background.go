@@ -104,7 +104,7 @@ func (b *defaultBackgroundNoticeScheduler) recordBackgroundShellUpdateRaw(evt Ba
 func backgroundShellUpdateIntents(evt BackgroundShellEvent) []steeringIntent {
 	intent := steering.BackgroundUpdated[*outputReducer](evt)
 	if evt.Type.IsTerminal() && evt.FinishedAt != nil {
-		return []steeringIntent{steerAgentActivityIntent(*evt.FinishedAt), intent}
+		return []steeringIntent{steering.AgentActivity[*outputReducer](*evt.FinishedAt), intent}
 	}
 	return []steeringIntent{intent}
 }

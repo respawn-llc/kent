@@ -216,7 +216,7 @@ func (e *Engine) steerDormantWithCommitReceipt(intent steeringIntent) (session.C
 
 func (e *Engine) resolveCompletedResponseStream(stepID string, instruction completedResponseResolutionInstruction) (completedResponseResolutionOutcome, error) {
 	outcome := completedResponseResolutionOutcome{}
-	if err := e.steer(stepID, steerCompletedResponseResolutionIntent(instruction, &outcome)); err != nil {
+	if err := e.steer(stepID, steering.CompletedResponseResolution[*outputReducer](instruction, &outcome)); err != nil {
 		return completedResponseResolutionOutcome{}, err
 	}
 	if outcome.kind == completedResponseResolutionInvalid {
@@ -276,11 +276,6 @@ func (out *outputReducer) ReviewerFeedback(suggestions []string) error {
 	return out.appendReviewerRecord(stepID, record, func(provenance *TranscriptCommittedRowProvenance) ChatEntry {
 		return reviewerFeedbackChatEntryFromSessionRecord(record, stepID, provenance)
 	})
-}
-
-func steerReviewerErrorIntent(detail string) steeringIntent {
-
-	return steering.ReviewerError[*outputReducer](detail)
 }
 
 func (out *outputReducer) ReviewerError(detail string) error {
@@ -365,11 +360,6 @@ func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, cal
 	return nil
 }
 
-func steerResultGroupOperationalFailureIntent(collector *resultGroupCollector, cause error) steeringIntent {
-
-	return steering.ResultGroupOperationalFailure[*outputReducer](collector, cause)
-}
-
 func (out *outputReducer) ResultGroupOperationalFailure(collector *resultGroupCollector, cause error) error {
 	if collector == nil || cause == nil {
 		return errors.New("result group failure requires collector and cause")
@@ -379,11 +369,6 @@ func (out *outputReducer) ResultGroupOperationalFailure(collector *resultGroupCo
 		return err
 	}
 	return fatal
-}
-
-func steerResultGroupFlushIntent(collector *resultGroupCollector) steeringIntent {
-
-	return steering.ResultGroupFlush[*outputReducer](collector)
 }
 
 func (out *outputReducer) ResultGroupFlush(collector *resultGroupCollector) error {
@@ -402,22 +387,12 @@ func (out *outputReducer) ResultGroupFlush(collector *resultGroupCollector) erro
 	return err
 }
 
-func steerResultGroupCloseIntent(collector *resultGroupCollector) steeringIntent {
-
-	return steering.ResultGroupClose[*outputReducer](collector)
-}
-
 func (out *outputReducer) ResultGroupClose(collector *resultGroupCollector) error {
 	stepID, provenanceErr := out.requireExactStepID()
 	if provenanceErr != nil {
 		return provenanceErr
 	}
 	return out.closeResultGroup(stepID, collector)
-}
-
-func steerCompactionActivityIntent(mode compactionMode, count int) steeringIntent {
-
-	return steering.CompactionActivity[*outputReducer](mode, count)
 }
 
 func (out *outputReducer) CompactionActivity(mode compactionMode, count int) error {
@@ -429,11 +404,6 @@ func (out *outputReducer) CompactionActivity(mode compactionMode, count int) err
 	return out.emitRaw(Event{Kind: EventRuntimeActivityChanged})
 }
 
-func steerCompactionFinishedIntent() steeringIntent {
-
-	return steering.CompactionFinished[*outputReducer]()
-}
-
 func (out *outputReducer) CompactionFinished() error {
 	stepID, provenanceErr := out.requireExactStepID()
 	if provenanceErr != nil {
@@ -441,11 +411,6 @@ func (out *outputReducer) CompactionFinished() error {
 	}
 	out.compaction.ClearActive(stepID)
 	return out.emitRaw(Event{Kind: EventRuntimeActivityChanged})
-}
-
-func steerAgentActivityIntent(completedAt time.Time) steeringIntent {
-
-	return steering.AgentActivity[*outputReducer](completedAt)
 }
 
 func (out *outputReducer) AgentActivity(completedAt time.Time) error {
@@ -458,19 +423,9 @@ func (out *outputReducer) AgentActivity(completedAt time.Time) error {
 	return nil
 }
 
-func steerConnectionReplacementIntent(replacement config.ConnectionReplacement) steeringIntent {
-
-	return steering.ConnectionReplacement[*outputReducer](replacement)
-}
-
 func (out *outputReducer) ConnectionReplacement(replacement config.ConnectionReplacement) error {
 	out.transcriptRuntimeState().SetConnectionReplacement(replacement)
 	return nil
-}
-
-func steerLiveToolAbortIntent(reason string) steeringIntent {
-
-	return steering.LiveToolAbort[*outputReducer](reason)
 }
 
 func (out *outputReducer) LiveToolAbort(reason string) error {
@@ -491,11 +446,6 @@ func (out *outputReducer) CommittedAssistantMessage(committed steeringCommittedA
 	return out.emitCommittedAssistantMessageRaw(stepID, committed)
 }
 
-func steerCompletedResponseResolutionIntent(instruction completedResponseResolutionInstruction, outcome *completedResponseResolutionOutcome) steeringIntent {
-
-	return steering.CompletedResponseResolution[*outputReducer](instruction, outcome)
-}
-
 func (out *outputReducer) CompletedResponseResolution(instruction completedResponseResolutionInstruction, outcome *completedResponseResolutionOutcome) error {
 	stepID, provenanceErr := out.requireExactStepID()
 	if provenanceErr != nil {
@@ -512,11 +462,6 @@ func (out *outputReducer) CompletedResponseResolution(instruction completedRespo
 	return err
 }
 
-func steerClearStreamingStateIntent() steeringIntent {
-
-	return steering.ClearStreamingState[*outputReducer]()
-}
-
 func (out *outputReducer) ClearStreamingState() error {
 	stepID, provenanceErr := out.requireExactStepID()
 	if provenanceErr != nil {
@@ -530,11 +475,6 @@ func (out *outputReducer) ClearStreamingState() error {
 	return errors.Join(errs...)
 }
 
-func steerClearReasoningStateIntent() steeringIntent {
-
-	return steering.ClearReasoningState[*outputReducer]()
-}
-
 func (out *outputReducer) ClearReasoningState() error {
 	stepID, provenanceErr := out.requireExactStepID()
 	if provenanceErr != nil {
@@ -542,11 +482,6 @@ func (out *outputReducer) ClearReasoningState() error {
 	}
 	out.transcriptRuntimeState().ClearReasoningState(stepID)
 	return nil
-}
-
-func steerResetReasoningStateIntent() steeringIntent {
-
-	return steering.ResetReasoningState[*outputReducer]()
 }
 
 func (out *outputReducer) ResetReasoningState() error {
@@ -580,8 +515,8 @@ func (e *Engine) resetReasoningAndClearStreamingState(stepID string) error {
 	if e == nil {
 		return nil
 	}
-	resetErr := e.steer(stepID, steerResetReasoningStateIntent())
-	clearErr := e.steer(stepID, steerClearStreamingStateIntent())
+	resetErr := e.steer(stepID, steering.ResetReasoningState[*outputReducer]())
+	clearErr := e.steer(stepID, steering.ClearStreamingState[*outputReducer]())
 	return errors.Join(resetErr, clearErr)
 }
 
@@ -638,11 +573,6 @@ func (e *outputReducer) AssistantCommit(response steering.AssistantResponse, res
 	return resolveErr
 }
 
-func steerAssistantDeltaIntent(delta llm.AssistantDelta) steeringIntent {
-
-	return steering.AssistantDelta[*outputReducer](delta)
-}
-
 func (e *outputReducer) AssistantDelta(delta llm.AssistantDelta) error {
 	stepID, provenanceErr := e.requireExactStepID()
 	if provenanceErr != nil {
@@ -678,11 +608,6 @@ func (e *outputReducer) AssistantDelta(delta llm.AssistantDelta) error {
 	})
 }
 
-func steerAssistantSourceCompleteIntent(input llm.AssistantSource) steeringIntent {
-
-	return steering.AssistantSourceComplete[*outputReducer](input)
-}
-
 func (e *outputReducer) AssistantSourceComplete(input llm.AssistantSource) error {
 	stepID, provenanceErr := e.requireExactStepID()
 	if provenanceErr != nil {
@@ -698,11 +623,6 @@ func (e *outputReducer) AssistantSourceComplete(input llm.AssistantSource) error
 		return err
 	}
 	return e.emitRaw(Event{Kind: EventAssistantSourceComplete, StepID: exactStepIDPointer(stepID), AssistantSource: source})
-}
-
-func steerReasoningDeltaIntent(delta llm.ReasoningSummaryDelta) steeringIntent {
-
-	return steering.ReasoningDelta[*outputReducer](delta)
 }
 
 func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
