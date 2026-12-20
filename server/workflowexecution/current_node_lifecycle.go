@@ -2,6 +2,7 @@ package workflowexecution
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -533,6 +534,9 @@ func (c *CurrentNodeController) applyPendingApproval(
 	}
 	scope, err := c.store.TaskExecutionScope(ctx, initial.Source.TaskID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return workflowstore.PendingApprovalApplyResult{}, workflowstore.ErrPendingApprovalNotFound
+		}
 		return workflowstore.PendingApprovalApplyResult{}, err
 	}
 	if source, live := c.authority.ExecutionByCurrentNode(scope.ProjectID, scope.WorkflowID, initial.Source); live {

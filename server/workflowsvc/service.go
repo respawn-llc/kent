@@ -1778,14 +1778,14 @@ func (s *Service) ApproveWorkflowTask(ctx context.Context, req *taskpb.ApproveRe
 	if s.currentNodeExecution == nil {
 		return nil, errors.New("current node workflow execution is required")
 	}
-	approvalID := req.GetApprovalId()
 	if req.InvokingSessionId != nil {
-		if target := req.GetTask(); target != nil {
-			if err := s.authorizeWorkflowTaskMutation(ctx, workflow.TaskID(target.TaskId), req.InvokingSessionId); err != nil {
+		switch target := req.GetTarget().(type) {
+		case *taskpb.ApproveRequest_Task:
+			if err := s.authorizeWorkflowTaskMutation(ctx, workflow.TaskID(target.Task.TaskId), req.InvokingSessionId); err != nil {
 				return nil, err
 			}
-		} else if approvalID != "" {
-			approval, err := s.store.PendingApproval(ctx, workflow.ApprovalID(approvalID))
+		case *taskpb.ApproveRequest_ApprovalId:
+			approval, err := s.store.PendingApproval(ctx, workflow.ApprovalID(target.ApprovalId))
 			if err != nil {
 				if errors.Is(err, workflowstore.ErrPendingApprovalNotFound) {
 					return nil, &serverapi.WorkflowTaskApprovalSelectionError{
@@ -1799,6 +1799,8 @@ func (s *Service) ApproveWorkflowTask(ctx context.Context, req *taskpb.ApproveRe
 			if err := s.authorizeWorkflowTaskMutation(ctx, approval.Source.TaskID, req.InvokingSessionId); err != nil {
 				return nil, err
 			}
+		default:
+			return nil, errors.New("workflow Task approval target is required")
 		}
 	}
 	response, err := observeTaskOperation(ctx, s.currentNodeExecution, func(ctx context.Context) (*taskpb.ApproveSuccess, error) {
@@ -1819,13 +1821,18 @@ func (s *Service) approveWorkflowTask(ctx context.Context, req *taskpb.ApproveRe
 	if s.currentNodeExecution == nil {
 		return nil, errors.New("current node workflow execution is required")
 	}
-	approvalID := workflow.ApprovalID(req.GetApprovalId())
-	if taskTarget := req.GetTask(); taskTarget != nil {
-		selectedApprovalID, err := s.selectTaskApproval(ctx, taskTarget)
+	var approvalID workflow.ApprovalID
+	switch target := req.GetTarget().(type) {
+	case *taskpb.ApproveRequest_ApprovalId:
+		approvalID = workflow.ApprovalID(target.ApprovalId)
+	case *taskpb.ApproveRequest_Task:
+		selectedApprovalID, err := s.selectTaskApproval(ctx, target.Task)
 		if err != nil {
 			return nil, err
 		}
 		approvalID = selectedApprovalID
+	default:
+		return nil, errors.New("workflow Task approval target is required")
 	}
 	approved, err := s.currentNodeExecution.ApplyPendingApproval(ctx, approvalID)
 	if err != nil {
@@ -1893,9 +1900,9 @@ func (s *Service) selectTaskApproval(
 	candidates := make([]*taskpb.ApprovalSelectionCandidate, 0, len(approvals))
 	for _, approval := range approvals {
 		var transitionKey *string
-		if group := approval.Transition.Group; group != nil {
-			key := string(group.TransitionID)
-			transitionKey = &key
+		if key := approval.CurrentTransitionKey(); key != nil {
+			value := string(*key)
+			transitionKey = &value
 		}
 		sourceNodeKey := approval.Transition.SourceNodeKey
 		candidate := &taskpb.ApprovalSelectionCandidate{

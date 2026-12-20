@@ -345,8 +345,8 @@ enum ApprovalSelectionReason {
 }
 
 message ApprovalSelectionCandidate {
-  optional string transition_key = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
-  optional string source_node_key = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  optional string transition_key = 1 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
+  optional string source_node_key = 2 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
 }
 
 message ApprovalSelectionDetails {
@@ -355,8 +355,8 @@ message ApprovalSelectionDetails {
     not_in: [0]
   }];
   optional string task_id = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
-  optional string transition_key = 3 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
-  optional string source_node_key = 4 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  optional string transition_key = 3 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
+  optional string source_node_key = 4 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
   repeated ApprovalSelectionCandidate candidates = 5 [(buf.validate.field).repeated.items.required = true];
 }
 

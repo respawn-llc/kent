@@ -725,6 +725,98 @@ func TestCurrentNodeControllerReportsConcurrentResolvedApprovalAsNoLongerPending
 	}
 }
 
+type taskExecutionScopeBarrierStore struct {
+	*currentNodeControllerStore
+	entered     chan struct{}
+	release     chan struct{}
+	releaseOnce sync.Once
+}
+
+func (s *taskExecutionScopeBarrierStore) TaskExecutionScope(
+	ctx context.Context,
+	taskID workflow.TaskID,
+) (workflowstore.TaskExecutionScope, error) {
+	s.entered <- struct{}{}
+	select {
+	case <-s.release:
+		return s.currentNodeControllerStore.Store.TaskExecutionScope(ctx, taskID)
+	case <-ctx.Done():
+		return workflowstore.TaskExecutionScope{}, context.Cause(ctx)
+	}
+}
+
+func TestCurrentNodeControllerReportsApprovalGoneWhenTaskDeletesBeforeScopeLookup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	queue := newControllerQueueFixture(t, 1)
+	target := queue.tasks[0].reference(t, 0)
+	store := &taskExecutionScopeBarrierStore{
+		currentNodeControllerStore: queue.store(),
+		entered:                    make(chan struct{}, 1),
+		release:                    make(chan struct{}),
+	}
+	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
+	controller, err := NewCurrentNodeController(
+		store,
+		currentNodeTestPublicationRunner{
+			runner: &countingCurrentNodeRunner{}, authority: authority, store: store.currentNodeControllerStore,
+		},
+		authority,
+		queue.tasks[0].mutations,
+		CurrentNodeControllerConfig{AgentConcurrency: 1},
+	)
+	if err != nil {
+		t.Fatalf("NewCurrentNodeController: %v", err)
+	}
+	release := func() {
+		store.releaseOnce.Do(func() { close(store.release) })
+	}
+	t.Cleanup(func() {
+		release()
+		_ = controller.Close()
+		_ = authority.Close(context.Background())
+	})
+
+	source, err := queue.seed(ctx, controller, target.TaskID, true)
+	if err != nil {
+		t.Fatalf("seed gated Task: %v", err)
+	}
+	plan, err := queue.tasks[0].store.PlanCurrentNodeCompletion(ctx, workflowstore.CurrentNodeCompletionRequest{
+		Source: source, TransitionID: "split",
+	})
+	if err != nil {
+		t.Fatalf("PlanCurrentNodeCompletion: %v", err)
+	}
+	completed, err := queue.tasks[0].store.CommitCurrentNodeCompletion(ctx, plan, nil)
+	if err != nil || completed.PendingApproval == nil {
+		t.Fatalf("CommitCurrentNodeCompletion = %+v, err = %v; want pending Approval", completed, err)
+	}
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := controller.ApplyPendingApproval(ctx, completed.PendingApproval.ID)
+		result <- err
+	}()
+	select {
+	case <-store.entered:
+	case <-ctx.Done():
+		t.Fatalf("approval did not reach execution-scope lookup: %v", context.Cause(ctx))
+	}
+
+	if _, err := queue.tasks[0].store.DeleteTask(ctx, target.TaskID); err != nil {
+		t.Fatalf("DeleteTask while approval is selected: %v", err)
+	}
+	release()
+	select {
+	case err := <-result:
+		if !errors.Is(err, workflowstore.ErrPendingApprovalNotFound) {
+			t.Fatalf("ApplyPendingApproval error = %v, want %v", err, workflowstore.ErrPendingApprovalNotFound)
+		}
+	case <-ctx.Done():
+		t.Fatalf("approval did not finish after Task deletion: %v", context.Cause(ctx))
+	}
+}
+
 func TestCurrentNodeControllerDoesNotMakeUnassignedApprovalTargetResumable(t *testing.T) {
 	queue := newControllerQueueFixture(t, 1)
 	target := queue.tasks[0].reference(t, 0)

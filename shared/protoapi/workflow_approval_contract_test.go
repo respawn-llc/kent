@@ -92,3 +92,114 @@ func TestWorkflowApprovalTaskTargetValidatesWorkflowSelectors(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkflowApprovalResponsesValidateWorkflowKeys(t *testing.T) {
+	invalidKey := proto.String("Plan Review")
+	tests := []struct {
+		name    string
+		message proto.Message
+		field   string
+	}{
+		{
+			name: "target key",
+			message: &taskpb.ApprovalSnapshot{
+				SourceNodeDisplayName: "Plan",
+				ChoiceAvailability:    taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_AVAILABLE,
+				Targets: []*taskpb.ApprovalTarget{
+					{DisplayName: "Implement", Key: invalidKey},
+				},
+			},
+			field: "key",
+		},
+		{
+			name: "source node key",
+			message: &taskpb.ApprovalSnapshot{
+				SourceNodeDisplayName: "Plan",
+				SourceNodeKey:         invalidKey,
+				ChoiceAvailability:    taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_AVAILABLE,
+			},
+			field: "source_node_key",
+		},
+		{
+			name: "transition key",
+			message: &taskpb.ApprovalSnapshot{
+				SourceNodeDisplayName: "Plan",
+				TransitionKey:         invalidKey,
+				ChoiceAvailability:    taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_AVAILABLE,
+			},
+			field: "transition_key",
+		},
+		{
+			name: "selection candidate transition key",
+			message: &taskpb.ApprovalSelectionDetails{
+				Reason: taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_AMBIGUOUS,
+				Candidates: []*taskpb.ApprovalSelectionCandidate{
+					{TransitionKey: invalidKey},
+				},
+			},
+			field: "transition_key",
+		},
+		{
+			name: "selection candidate source node key",
+			message: &taskpb.ApprovalSelectionDetails{
+				Reason: taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_AMBIGUOUS,
+				Candidates: []*taskpb.ApprovalSelectionCandidate{
+					{SourceNodeKey: invalidKey},
+				},
+			},
+			field: "source_node_key",
+		},
+		{
+			name: "selection transition key",
+			message: &taskpb.ApprovalSelectionDetails{
+				Reason:        taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_NO_MATCH,
+				TransitionKey: invalidKey,
+			},
+			field: "transition_key",
+		},
+		{
+			name: "selection source node key",
+			message: &taskpb.ApprovalSelectionDetails{
+				Reason:        taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_NO_MATCH,
+				SourceNodeKey: invalidKey,
+			},
+			field: "source_node_key",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := protoapi.Validate(test.message)
+			var validation *protovalidate.ValidationError
+			if err == nil || !errors.As(err, &validation) {
+				t.Fatalf("response validation = %v, want a Protobuf validation failure", err)
+			}
+			for _, violation := range validation.Violations {
+				if violation.Proto.GetField() == nil {
+					continue
+				}
+				for _, element := range violation.Proto.GetField().GetElements() {
+					if element.GetFieldName() == test.field {
+						return
+					}
+				}
+			}
+			t.Fatalf("validation did not identify Workflow-key field %q: %v", test.field, err)
+		})
+	}
+}
+
+func TestWorkflowApprovalResponsesAllowAbsentWorkflowKeys(t *testing.T) {
+	for _, message := range []proto.Message{
+		&taskpb.ApprovalSnapshot{
+			SourceNodeDisplayName: "Plan",
+			ChoiceAvailability:    taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_UNAVAILABLE,
+		},
+		&taskpb.ApprovalSelectionDetails{
+			Reason: taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_NO_LONGER_PENDING,
+		},
+	} {
+		if err := protoapi.Validate(message); err != nil {
+			t.Fatalf("valid Approval response with absent keys was rejected: %v", err)
+		}
+	}
+}

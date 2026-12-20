@@ -72,7 +72,7 @@ message ApprovalTarget {
       expression: "this.trim() != ''"
     }
   ];
-  optional string key = 2 [(buf.validate.field).string.min_len = 1];
+  optional string key = 2 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
 }
 
 message OutputValue {
@@ -105,12 +105,12 @@ message ApprovalSnapshot {
   repeated ApprovalTarget targets = 2 [(buf.validate.field).repeated.items.required = true];
   optional string commentary = 3;
   repeated OutputValue output_values = 4 [(buf.validate.field).repeated.items.required = true];
-  optional string source_node_key = 5 [(buf.validate.field).string.min_len = 1];
+  optional string source_node_key = 5 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
   ApprovalChoiceAvailability choice_availability = 6 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
   }];
-  optional string transition_key = 7 [(buf.validate.field).string.min_len = 1];
+  optional string transition_key = 7 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
 
   option (buf.validate.message).cel = {
     id: "kent.workflow_task.attention_output_names_unique"

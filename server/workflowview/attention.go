@@ -298,9 +298,9 @@ func ProjectApprovalSnapshot(approval workflow.PendingApproval) *taskpb.Approval
 		OutputValues:          attentionOutputValues(approval.OutputValues),
 		ChoiceAvailability:    availability,
 	}
-	if group := approval.Transition.Group; group != nil {
-		transitionKey := string(group.TransitionID)
-		snapshot.TransitionKey = &transitionKey
+	if transitionKey := approval.CurrentTransitionKey(); transitionKey != nil {
+		value := string(*transitionKey)
+		snapshot.TransitionKey = &value
 	}
 	return snapshot
 }
