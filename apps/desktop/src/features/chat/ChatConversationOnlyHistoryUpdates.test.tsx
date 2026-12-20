@@ -34,8 +34,8 @@ beforeEach(() => {
   onTestFinished(installChatStorageFixture());
 });
 
-it.each(["already committed", "streaming"] as const)(
-  "keeps the visible final answer and progress while filling the viewport with older pages: %s",
+it.each(["already committed", "streaming", "waiting for the first fragment"] as const)(
+  "keeps following the active turn while filling the viewport with older pages: %s",
   async (state) => {
     reduceMotion();
     const carryover = "Previous count repeated for compaction";
@@ -45,19 +45,29 @@ it.each(["already committed", "streaming"] as const)(
     const committed = assistant(41, answer, source.Phase, source.StreamID);
     const repeated = notice(40, carryover, "info", "manual_compaction_carryover");
     const fixture = mountPagedHistory(
-      boundedPage(300, null, state === "streaming" ? [repeated] : [repeated, committed]),
+      boundedPage(300, null, state === "already committed" ? [repeated, committed] : [repeated]),
       250,
     );
     await fixture.hydrate();
     await setCompact(userEvent.setup({ delay: null }), true);
     const list = screen.getByRole("list");
+    function countWorkingRows() {
+      const count = history().queryAllByText(working).length;
+      if (count === 1) expectOnScreen(list, working);
+      return count;
+    }
+
     const activeStep = hydration().RuntimeReadModelUpdate.Activity.ActiveStep;
     if (activeStep === null) throw new Error("Expected a running inventory turn.");
     if (state === "streaming") await fixture.send(assistantDelta(2, activeStep.StepID, source, answer));
     const copy = { name: appI18n.t("chatTranscript.copy") };
-    const visible = await visibleAssistantRow(answer);
-    if (state === "streaming") expect(within(visible).queryByRole("button", copy)).toBeNull();
-    expectOnScreen(list, visible);
+    if (state === "waiting for the first fragment") {
+      expect(assistantRows(answer)).toHaveLength(0);
+    } else {
+      const visible = await visibleAssistantRow(answer);
+      if (state === "streaming") expect(within(visible).queryByRole("button", copy)).toBeNull();
+      expectOnScreen(list, visible);
+    }
     expectOnScreen(list, working);
     expect(history().queryByText(carryover)).not.toBeInTheDocument();
 
@@ -66,15 +76,19 @@ it.each(["already committed", "streaming"] as const)(
     await fixture.deliverPage({ direction: "older", value: 100 }, boundedPage(null, 100, [row(10)]));
     await fixture.stable();
     expectOnScreen(list, "Message 10");
+    const progressAfterPaging = countWorkingRows();
+    if (state === "waiting for the first fragment") {
+      await fixture.send(assistantDelta(2, activeStep.StepID, source, answer));
+      await settleLayout();
+    }
     const answersBeforeCommit = assistantRows(answer);
-    const progressBeforeCommit = history().queryAllByText(working);
+    const progressBeforeCommit = countWorkingRows();
     for (const item of answersBeforeCommit) {
       expect(item).toBeVisible();
       expectOnScreen(list, item);
+      if (state !== "already committed") expect(within(item).queryByRole("button", copy)).toBeNull();
     }
-    if (progressBeforeCommit.length === 1) expectOnScreen(list, working);
-
-    if (state === "streaming") {
+    if (state !== "already committed") {
       await fixture.send(
         {
           kind: "assistant_source_complete",
@@ -87,9 +101,10 @@ it.each(["already committed", "streaming"] as const)(
     }
 
     expect({
-      beforeCommit: { answer: answersBeforeCommit.length, progress: progressBeforeCommit.length },
+      progressAfterPaging,
+      beforeCommit: { answer: answersBeforeCommit.length, progress: progressBeforeCommit },
       afterCommit: assistantRows(answer).length,
-    }).toEqual({ beforeCommit: { answer: 1, progress: 1 }, afterCommit: 1 });
+    }).toEqual({ progressAfterPaging: 1, beforeCommit: { answer: 1, progress: 1 }, afterCommit: 1 });
     expect(within(await visibleAssistantRow(answer)).getByRole("button", copy)).toBeVisible();
     expectOrder("Message 10", "Message 20", "Message 30", answer, working);
     for (const marker of ["Message 10", "Message 20", "Message 30", answer, working]) {
@@ -305,6 +320,74 @@ it.each(["stay selected", "are deselected"] as const)(
     }
     expect(rowTop(list, first)).toBe(anchor);
     if (selection === "are deselected") expect(history().queryByText(command)).not.toBeInTheDocument();
+  },
+);
+
+it.each(["while the gap is pending", "after the gap is filled"] as const)(
+  "loads older messages after visiting the edge %s",
+  async (visit) => {
+    reduceMotion();
+    const user = userEvent.setup({ delay: null });
+    const entries = (start: number) => Array.from({ length: 15 }, (_, index) => row(start + index));
+    const newer = boundedPage(300, null, entries(40));
+    const failure = "The expense ledger is unavailable";
+    const gap = boundedPage(200, 300, [notice(30, failure, "error")]);
+    const preceding = boundedPage(100, 200, entries(10));
+    const older = boundedPage(null, 100, [row(9)]);
+    const fixture = mountPagedHistory(newer, 250);
+    await fixture.hydrate();
+    await setCompact(user, true);
+    const list = screen.getByRole("list");
+    async function leaveOlderEdge() {
+      scroll(list, 6 * rowHeight, "newer");
+      await settleLayout();
+      expectOnScreen(list, "Message 16");
+    }
+
+    await olderEdge(list);
+    await fixture.deliverPage({ direction: "older", value: 300 }, gap);
+    await fixture.deliverPage({ direction: "older", value: 200 }, preceding);
+    await fixture.stable();
+
+    scroll(list, rowStart(list, "Message 24"), "newer");
+    await fixture.stable();
+    expectOnScreen(list, "Message 24");
+    expectOnScreen(list, "Message 40");
+    expect(history().queryByText(failure)).not.toBeInTheDocument();
+    await setHistoryDetail(user, "errors");
+    const gapRead = { direction: "newer", value: 200 } as const;
+    const pending = await fixture.take(gapRead);
+    const nextRequest = fixture.requests.length;
+    if (visit === "while the gap is pending") {
+      await olderEdge(list);
+      expectOnScreen(list, "Message 10");
+      expect(fixture.requests.slice(nextRequest)).toEqual([]);
+    }
+    await act(async () => {
+      pending.resolve(gap);
+    });
+    await settleLayout();
+    if (visit === "while the gap is pending") {
+      await leaveOlderEdge();
+    } else {
+      expectOrder("Message 24", failure, "Message 40");
+      expectOnScreen(list, failure);
+    }
+
+    const edgeRead = { direction: "older", value: 100 } as const;
+    await olderEdge(list);
+    expectOnScreen(list, "Message 10");
+    const olderPage = await fixture.take(edgeRead);
+    await leaveOlderEdge();
+    await olderEdge(list);
+    expect(fixture.requests.slice(nextRequest)).toEqual([edgeRead]);
+    await act(async () => {
+      olderPage.resolve(older);
+    });
+    await olderEdge(list);
+    await fixture.stable();
+    expectOnScreen(list, "Message 9");
+    expectOrder("Message 9", "Message 10");
   },
 );
 
