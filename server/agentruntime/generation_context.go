@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -145,10 +146,7 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	receipt, err := e.steerWithCommitReceipt(stepID, steeringIntent{
-		priority: steeringPriorityNormal,
-		items:    []steeringItem{{generationContext: &record}},
-	})
+	receipt, err := e.steerWithCommitReceipt(stepID, steering.GenerationContext[*outputReducer](record))
 	if err != nil {
 		return receipt, err
 	}
@@ -158,11 +156,19 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	return receipt, nil
 }
 
-func (e *Engine) commitGenerationContextRaw(stepID string, record session.GenerationContextRecord) (session.CommitReceipt, error) {
+func (out *outputReducer) GenerationContext(record session.GenerationContextRecord) error {
+	stepID, err := out.requireExactStepID()
+	if err != nil {
+		return err
+	}
+	return out.record(out.commitGenerationContextRaw(stepID, record))
+}
+
+func (e *outputReducer) commitGenerationContextRaw(stepID string, record session.GenerationContextRecord) (session.CommitReceipt, error) {
 	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); !pending {
 		return session.CommitReceipt{}, errors.New("generation context requires pending compaction output")
 	}
-	appended, receipt, err := e.eventLog.AppendRecord(textutil.OptionalExactString(stepID), record)
+	appended, receipt, err := e.writer.AppendRecord(textutil.OptionalExactString(stepID), record)
 	if !receipt.Committed {
 		return receipt, err
 	}
@@ -226,7 +232,7 @@ func (e *Engine) installGenerationContext(record session.EventRecord, context se
 	items = append(items, output.summary...)
 	items = append(items, llm.ItemsFromMessages(after)...)
 	items = append(items, llm.ItemsFromMessages(output.continuationMessages())...)
-	e.transcriptRuntimeState().chatProjection().prepareGeneration(items, entries)
+	e.transcriptRuntimeState().prepareGeneration(items, entries)
 	e.setGenerationContext(preparedGenerationContext{})
 	return entries, nil
 }
@@ -300,7 +306,7 @@ func (e *Engine) invalidateCompactedRuntime() {
 	e.lockedContractState().Clear()
 	e.resetPromptCacheObservationBaselines()
 	e.resetLocalDiagnostics()
-	e.compactionRuntimeState().SetSoonReminderIssued(false)
+	e.compaction.SetSoonReminderIssued(false)
 }
 
 func (e *Engine) finishCompactionCommit(stepID string) error {

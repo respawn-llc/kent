@@ -51,6 +51,7 @@ func clonePersistedToolCallMeta(meta *transcript.ToolCallMeta) *transcript.ToolC
 		return nil
 	}
 	copyMeta := *meta
+	copyMeta.ShellExitCode = textutil.Pointer(meta.ShellExitCode)
 	if len(meta.Suggestions) > 0 {
 		copyMeta.Suggestions = append([]string(nil), meta.Suggestions...)
 	}

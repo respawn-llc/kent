@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"core/server/agentruntime/internal/steering"
 	"core/shared/runtimeids"
 	"errors"
 	"fmt"
@@ -13,7 +14,6 @@ import (
 	"core/server/tools"
 	"core/shared/config"
 	"core/shared/modelcontract"
-	"core/shared/runtimeinput"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -165,7 +165,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 				return err
 			}
 		}
-		e.compactionRuntimeState().ApplyWorkflowPostCompletionActivity(
+		e.compaction.ApplyWorkflowPostCompletionActivity(
 			workflowPostCompletionActivityForSessionRecord(payload),
 		)
 	}
@@ -184,8 +184,8 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 	if restoredRollbackCandidate != nil {
 		e.transcriptRuntimeState().SetLatestRollbackCandidate(*restoredRollbackCandidate)
 	}
-	e.compactionRuntimeState().SetSoonReminderIssued(reminderIssued)
-	e.compactionRuntimeState().SetManualCompactionEligible(manualEligible)
+	e.compaction.SetSoonReminderIssued(reminderIssued)
+	e.compaction.SetManualCompactionEligible(manualEligible)
 	if err := e.store.SetCompactionSoonReminderIssued(reminderIssued); err != nil {
 		return err
 	}
@@ -248,16 +248,16 @@ func (p *preparedUserInjections) prependRuntimeMessages(messages []llm.Message) 
 	p.items = append(llm.ItemsFromMessages(messages), p.items...)
 }
 
-func (m *defaultMessageLifecycle) ConsumeShellPrefix(ctx context.Context, stepID string) (bool, error) {
-	claim := m.queue.ClaimShellPrefix()
+func (m *defaultMessageLifecycle) ConsumeShellPrefix(ctx context.Context, stepID string, admitted *queuedUserMessage) error {
+	claim := m.queue.ClaimQueuedTurn(admitted)
 	if claim == nil {
-		return false, nil
+		return context.Canceled
 	}
 	defer func() {
 		m.engine.removeStoppedLiveRunQueueItems(func() []QueuedUserMessage { return m.queue.ReleaseClaim(claim) })
 	}()
 	execErr := m.executeClaimShells(ctx, stepID, claim)
-	return true, errors.Join(execErr, m.settleCompletedShells(stepID, claim))
+	return errors.Join(execErr, m.settleCompletedShells(stepID, claim))
 }
 
 func (m *defaultMessageLifecycle) executeClaimShells(ctx context.Context, stepID string, claim *queuedUserMessageClaim) error {
@@ -297,8 +297,8 @@ func (m *defaultMessageLifecycle) settleCompletedShells(stepID string, claim *qu
 		}
 		id := mustQueueItemID(pending.message.ID)
 		ids[pending.message.ID] = struct{}{}
-		if pending.shellOutcome.message != nil {
-			receipt, err := m.engine.publishUserShellResult(stepID, *pending.shellOutcome.message, &id)
+		if output := pending.shellOutcome.output; output != nil {
+			receipt, err := m.engine.steerWithCommitReceipt(stepID, steering.UserShellResult[*outputReducer](pending.message.Shell.Command, *output, id))
 			result = errors.Join(result, err)
 			if receipt.Committed {
 				m.engine.emitQueuedUserMessageStatus(pending.message, QueuedUserMessageSubmitted, "", false)
@@ -306,29 +306,23 @@ func (m *defaultMessageLifecycle) settleCompletedShells(stepID string, claim *qu
 		}
 	}
 	m.queue.FinalizeClaimItems(claim, ids)
-	m.engine.completeQueuedUserMessages(ids)
+	m.engine.liveRun.inputsChanged()
 	m.engine.publishPendingWorkChanged()
 	return result
 }
 
-func (m *defaultMessageLifecycle) claimPendingInputs(selection userInjectionSelection) (*queuedUserMessageClaim, error) {
-	if selection == nil {
-		selection = steerUserInjections()
-	}
-	switch selected := selection.(type) {
-	case queuedTurnUserInjectionSelection:
-		return m.queue.ClaimQueuedTurn(), nil
-	case steerUserInjectionSelection:
-		return m.queue.ClaimSteersAndIDs(selected.queueItemIDs), nil
-	default:
-		return nil, fmt.Errorf("unsupported user injection selection %T", selection)
-	}
-}
-
-func (m *defaultMessageLifecycle) ProcessPendingShellActions(ctx context.Context, stepID string, selection userInjectionSelection) (*queuedUserMessageClaim, error) {
-	claim, err := m.claimPendingInputs(selection)
-	if err != nil || claim == nil {
-		return claim, err
+func (m *defaultMessageLifecycle) ProcessPendingShellActions(ctx context.Context, stepID string, admitted *queuedUserMessage) (*queuedUserMessageClaim, error) {
+	var claim *queuedUserMessageClaim
+	if admitted != nil {
+		claim = m.queue.ClaimQueuedTurn(admitted)
+		if claim == nil {
+			return nil, context.Canceled
+		}
+	} else {
+		claim = m.queue.ClaimSteers()
+		if claim == nil {
+			return nil, nil
+		}
 	}
 	if err := m.executeClaimShells(ctx, stepID, claim); err != nil {
 		m.engine.removeStoppedLiveRunQueueItems(func() []QueuedUserMessage { return m.queue.ReleaseClaim(claim) })
@@ -342,31 +336,18 @@ func (m *defaultMessageLifecycle) FinalizeShellOutcomes(stepID string) error {
 	return m.settleCompletedShells(stepID, claim)
 }
 
-func (m *defaultMessageLifecycle) PreparePendingUserInjections(claim *queuedUserMessageClaim) (*preparedUserInjections, error) {
+func (m *defaultMessageLifecycle) PreparePendingUserInjections(claim *queuedUserMessageClaim) *preparedUserInjections {
 	prepared := &preparedUserInjections{queue: m.queue, claim: claim}
 	if claim == nil {
-		return prepared, nil
+		return prepared
 	}
-	for _, pending := range claim.items {
-		id := mustQueueItemID(pending.message.ID)
-		lane := runtimeinput.PendingWorkLaneQueue
-		if pending.steerAdmission != nil {
-			lane = runtimeinput.PendingWorkLaneSteer
-		}
-		publishing, _, err := m.engine.liveRun.beginQueueItemPublication(id, lane, claim)
-		if err != nil {
-			return nil, err
-		}
-		if publishing && m.engine.liveRun.finishQueueItemPublication(id) {
-			m.engine.failStoppedLiveRunQueueItems(typedQueueItemIDSet(map[string]struct{}{pending.message.ID: {}}))
-		}
-	}
+	m.engine.liveRun.bindClaim(claim)
 	groups := queuedUserMessageFlushGroups(claim.items)
 	for _, group := range groups {
 		prepared.items = append(prepared.items, llm.ItemsFromMessages([]llm.Message{group.message})...)
 	}
 	prepared.groups = groups
-	return prepared, nil
+	return prepared
 }
 
 func (m *defaultMessageLifecycle) ReleasePendingInputClaim(claim *queuedUserMessageClaim) {
@@ -394,7 +375,7 @@ func (m *defaultMessageLifecycle) CommitPreparedUserInjections(ctx context.Conte
 		result.flushed++
 	}
 	m.queue.FinalizeClaimItems(prepared.claim, result.queueItemIDs)
-	m.engine.completeQueuedUserMessages(result.queueItemIDs)
+	m.engine.liveRun.inputsChanged()
 	m.engine.publishPendingWorkChanged()
 	return result, err
 }
@@ -422,7 +403,7 @@ func (m *defaultMessageLifecycle) restoreFailedPreparedInput(prepared *preparedU
 		restorationErr = errors.Join(restorationErr, err)
 	}
 	e.outputMutationMu.Unlock()
-	e.completeQueuedUserMessages(ids)
+	e.liveRun.inputsChanged()
 	e.publishPendingWorkChanged()
 	return restorationErr
 }
@@ -432,8 +413,8 @@ func queuedUserMessageFlushGroups(messages []queuedUserMessage) []queuedUserMess
 	for _, pending := range messages {
 		queueItems := []QueuedUserMessage{pending.message}
 		source := pending.message.Message
-		if pending.shellOutcome != nil {
-			source = pending.shellOutcome.message
+		if result := pending.shellOutcome; result != nil && result.output != nil {
+			source = userShellResultMessage(pending.message.Shell.Command, *result.output)
 		}
 		if source == nil {
 			panic("request preparation reached an unexecuted Shell action")
@@ -455,20 +436,6 @@ func startsAgentStep(message llm.Message) bool {
 			(*message.MessageType == llm.MessageTypeAgentSteer || *message.MessageType == llm.MessageTypeReviewerFeedback)
 }
 
-func (m *defaultMessageLifecycle) QueueUserMessage(input QueuedUserInput, association ...queuedUserMessageAssociation) (QueuedUserMessage, error) {
-	if m == nil || m.queue == nil {
-		return QueuedUserMessage{}, errors.New("queued user message lifecycle is required")
-	}
-	return m.queue.Queue(input, association...)
-}
-
-func (m *defaultMessageLifecycle) QueueUserMessageWithID(item QueuedUserMessage, association ...queuedUserMessageAssociation) (QueuedUserMessage, error) {
-	if m == nil || m.queue == nil {
-		return QueuedUserMessage{}, errors.New("queued user message lifecycle is required")
-	}
-	return m.queue.QueueItem(item, association...)
-}
-
 func (m *defaultMessageLifecycle) DrainPendingUserInjections() []QueuedUserMessage {
 	if m == nil || m.queue == nil {
 		return nil
@@ -481,11 +448,11 @@ func (m *defaultMessageLifecycle) DrainPendingUserInjections() []QueuedUserMessa
 	return out
 }
 
-func (m *defaultMessageLifecycle) DrainPendingUserInjectionsByID(ids map[string]struct{}) []QueuedUserMessage {
-	if m == nil || m.queue == nil || len(ids) == 0 {
+func (m *defaultMessageLifecycle) DrainStoppedInputs(run *liveRunGroup) []QueuedUserMessage {
+	if run == nil {
 		return nil
 	}
-	pending := m.queue.DrainByID(ids)
+	pending := m.queue.DrainStopped(run)
 	out := make([]QueuedUserMessage, 0, len(pending))
 	for _, item := range pending {
 		out = append(out, item.message)

@@ -8,15 +8,17 @@ import (
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/workflowruntime"
 	"core/shared/config"
 )
 
 func materializeConnection(
 	store *session.Store,
-	settings config.Settings,
-	opts RuntimeWiringOptions,
+	opts RuntimeInputs,
+	purpose RuntimeClientPurpose,
 	newClient func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error),
 ) (*runtime.PreparedConnection, error) {
+	settings := opts.Settings
 	capabilities, err := llm.ResolveEffectiveProviderCapabilities(store.Meta().Locked, settings)
 	if err != nil {
 		return nil, err
@@ -36,6 +38,12 @@ func materializeConnection(
 	if err != nil {
 		return nil, err
 	}
+	if purpose == RuntimeClientPurposeWorkflow {
+		snapshot := store.Meta().WorkflowSnapshot
+		if snapshot != nil && snapshot.CompletionMode == workflowruntime.CompletionModeStructuredOutput && !workflowruntime.ProviderSupportsStructuredOutput(transportCapabilities) {
+			return nil, workflowruntime.ErrStructuredOutputUnsupported
+		}
+	}
 	capabilities = llm.EffectiveProviderCapabilities(&capabilities, transportCapabilities)
 	estimator, err := llm.ResolveConnectionTokenEstimator(definition)
 	if err != nil {
@@ -46,8 +54,14 @@ func materializeConnection(
 		return nil, err
 	}
 	client := opts.Client
+	if opts.PreparedClient != nil {
+		client, err = opts.PreparedClient.takeIfBound(*id, definition)
+		if err != nil {
+			return nil, fmt.Errorf("close superseded provider client: %w", err)
+		}
+	}
 	if client == nil {
-		client, err = newClient(settings, RuntimeClientPurposeMain, opts.ClientFactory, capabilities)
+		client, err = newClient(settings, purpose, opts.ClientFactory, capabilities)
 		if err != nil {
 			return nil, err
 		}
@@ -61,20 +75,21 @@ func materializeConnection(
 
 func connectionMaterializer(
 	store *session.Store,
-	active config.Settings,
-	opts RuntimeWiringOptions,
+	opts RuntimeInputs,
+	purpose RuntimeClientPurpose,
+	rotation *launch.ConnectionRotation,
 	loadWorkspace config.WorkspaceLoader,
 	newClient func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error),
 ) runtime.ConnectionResolver {
-	replacementOptions := opts
-	replacementOptions.Client = nil
+	active := opts.Settings
 	prepare := func(selection *config.ConnectionSelection, definitions map[config.ConnectionID]config.ProviderConnection) (*runtime.PreparedConnection, error) {
-		settings := active
-		settings.Connection, settings.Connections = selection, definitions
-		return materializeConnection(store, settings, replacementOptions, newClient)
+		replacement := opts
+		replacement.Client = nil
+		replacement.PreparedClient = nil
+		replacement.Settings.Connection, replacement.Settings.Connections = selection, definitions
+		return materializeConnection(store, replacement, purpose, newClient)
 	}
 	return func(ctx context.Context, request runtime.ConnectionSelectionRequest) (*runtime.PreparedConnection, error) {
-		rotation := opts.ConnectionRotation
 		if request.Reason == runtime.ConnectionRemoved {
 			if request.Failed == nil || *request.Failed != request.Current {
 				return nil, nil

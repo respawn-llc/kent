@@ -49,8 +49,7 @@ type runtimeControlFakeClient struct {
 	clearGoalCalls        int
 	goalCallEvents        *[]string
 	appendCalls           int
-	appendedRole          string
-	appendedText          string
+	feedback              *transcriptpb.ReportOperatorFeedbackRequest
 	submitText            string
 	submitInput           runtimeinput.Input
 	submitRequest         inputAdmissionRequest
@@ -228,10 +227,9 @@ func runtimeControlTestGoal(objective string, status runtimepb.GoalStatus) *runt
 		CreatedAt: timestamppb.New(now),
 		UpdatedAt: timestamppb.New(now)}}
 }
-func (f *runtimeControlFakeClient) AppendCommittedEntry(_ context.Context, request *transcriptpb.AppendCommittedEntryRequest) error {
+func (f *runtimeControlFakeClient) ReportOperatorFeedback(_ context.Context, request *transcriptpb.ReportOperatorFeedbackRequest) error {
 	f.appendCalls++
-	f.appendedRole = request.Role
-	f.appendedText = request.Text
+	f.feedback = request
 	if f.appendErr != nil {
 		return f.appendErr
 	}
@@ -731,8 +729,8 @@ func TestSubmitErrorShowsTransientStatusWithoutPersisting(t *testing.T) {
 		next, _ = updated.Update(msg)
 		updated = next.(*uiModel)
 	}
-	if client.appendedRole != "" || client.appendedText != "" {
-		t.Fatalf("engine is sole persister: client must not persist a run-error entry, got role=%q text=%q", client.appendedRole, client.appendedText)
+	if client.feedback != nil {
+		t.Fatalf("engine is sole persister: client must not persist a run-error entry, got %v", client.feedback)
 	}
 	if updated.transientStatus == "" || updated.transientStatusKind != uiStatusNoticeError {
 		t.Fatalf("expected a transient error status for a submit failure, got status=%q kind=%v", updated.transientStatus, updated.transientStatusKind)

@@ -40,7 +40,7 @@ func TestStepLoopPersistsReasoningAsDetailLocalEntry(t *testing.T) {
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if _, err := engine.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
+	if _, err := engine.runStepLoop(context.Background(), activeStepID); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 
@@ -212,11 +212,8 @@ func TestReopenedCompactionAdvancesTranscriptOnLocalAppend(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	for _, role := range []string{
-		string(transcript.EntryRoleSystem),
-		string(transcript.EntryRoleSystem),
-	} {
-		if err := engine.AppendCommittedEntry(t.Context(), role, "notice"); err != nil {
+	for _, id := range []string{"first", "second"} {
+		if err := engine.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "notice", NoticeID: id}); err != nil {
 			t.Fatalf("append pre-compaction entry: %v", err)
 		}
 	}
@@ -255,7 +252,7 @@ func TestReopenedCompactionAdvancesTranscriptOnLocalAppend(t *testing.T) {
 	if got := reopened.CommittedTranscriptEntryCount(); got != 3 {
 		t.Fatalf("reopened committed entry count = %d", got)
 	}
-	if err := reopened.AppendCommittedEntry(t.Context(), string(transcript.EntryRoleSystem), "notice"); err != nil {
+	if err := reopened.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "notice", NoticeID: "third"}); err != nil {
 		t.Fatalf("append post-reopen entry: %v", err)
 	}
 	if len(events) != 1 {
@@ -298,11 +295,10 @@ func TestHistoryReplacementPublishesPreservedUserMessageBeforeFollowingLocalEntr
 	); err != nil {
 		t.Fatalf("persist manual history replacement: %v", err)
 	}
-	if err := engine.steer(activeStepID, steerLocalEntryIntent(storedLocalEntry{
+	if err := seedStepLocal(engine, activeStepID, storedLocalEntry{
 		Role: string(transcript.EntryRoleSystem),
 		Text: "notice",
-	}),
-	); err != nil {
+	}); err != nil {
 		t.Fatalf("append following local entry: %v", err)
 	}
 

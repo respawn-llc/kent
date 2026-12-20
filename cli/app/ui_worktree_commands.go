@@ -19,7 +19,7 @@ func (c uiInputController) handleWorktreeCommand(args string) (tea.Model, tea.Cm
 	m := c.model
 	if m.worktreeClient == nil {
 		errText := "worktree client is unavailable"
-		return m, sequenceCmds(c.model.appendLocalEntryWithNoticeID("error", errText, ""), c.model.sendTransientStatusWithNoticeID(errText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
+		return m, sequenceCmds(c.model.reportOperatorFeedback(feedbackCommandError, errText), c.model.sendTransientStatusWithNoticeID(errText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 	}
 	parts := strings.Fields(strings.TrimSpace(args))
 	if len(parts) == 0 {
@@ -29,29 +29,29 @@ func (c uiInputController) handleWorktreeCommand(args string) (tea.Model, tea.Cm
 	switch subcommand {
 	case "status":
 		if len(parts) != 1 {
-			return m, sequenceCmds(c.model.appendLocalEntryWithNoticeID("error", worktreeUsageText, ""), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
+			return m, sequenceCmds(c.model.reportOperatorFeedback(feedbackCommandError, worktreeUsageText), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 		}
 		return m, c.startWorktreeOverlayCmd(uiWorktreeOpenIntent{})
 	case "new", "create":
 		if len(parts) != 1 {
-			return m, sequenceCmds(c.model.appendLocalEntryWithNoticeID("error", worktreeUsageText, ""), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
+			return m, sequenceCmds(c.model.reportOperatorFeedback(feedbackCommandError, worktreeUsageText), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 		}
 		return m, c.startWorktreeOverlayCmd(uiWorktreeOpenIntent{OpenCreate: true})
 	case "switch":
 		if len(parts) < 2 {
-			return m, sequenceCmds(c.model.appendLocalEntryWithNoticeID("error", worktreeUsageText, ""), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
+			return m, sequenceCmds(c.model.reportOperatorFeedback(feedbackCommandError, worktreeUsageText), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 		}
 		return c.handleWorktreeSwitchCommand(strings.Join(parts[1:], " "))
 	case "leave":
 		if len(parts) != 1 {
-			return m, sequenceCmds(c.model.appendLocalEntryWithNoticeID("error", worktreeUsageText, ""), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
+			return m, sequenceCmds(c.model.reportOperatorFeedback(feedbackCommandError, worktreeUsageText), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 		}
 		return c.handleWorktreeTransitionCommand(runtimeinput.PendingWorkWorktreeTransition{
 			Transition: runtimeinput.PendingWorkWorktreeTransitionLeave,
 		})
 	case "delete", "remove", "rm":
 		if len(parts) > 2 {
-			return m, sequenceCmds(c.model.appendLocalEntryWithNoticeID("error", worktreeUsageText, ""), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
+			return m, sequenceCmds(c.model.reportOperatorFeedback(feedbackCommandError, worktreeUsageText), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 		}
 		target := uiWorktreeDeleteIntentTarget{kind: uiWorktreeDeleteIntentTargetCurrent}
 		if len(parts) == 2 {
@@ -65,7 +65,7 @@ func (c uiInputController) handleWorktreeCommand(args string) (tea.Model, tea.Cm
 			DeleteTarget: target,
 		})
 	default:
-		return m, sequenceCmds(c.model.appendLocalEntryWithNoticeID("error", worktreeUsageText, ""), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
+		return m, sequenceCmds(c.model.reportOperatorFeedback(feedbackCommandError, worktreeUsageText), c.model.sendTransientStatusWithNoticeID(worktreeUsageText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 	}
 }
 

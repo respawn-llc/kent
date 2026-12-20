@@ -24,8 +24,7 @@ func (a *Authority) prepareSessionExecution(ctx context.Context, sessionID runti
 
 func (a *Authority) CompactSession(ctx context.Context, descriptor session.SessionDescriptor, admission runtimeinput.ManualCompactionAdmission, accept runtime.CommandAcceptance) error {
 	return a.runIdleAgentTurn(ctx, descriptor, accept, func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
-		_, err := engine.CompactContextAdmissionWithAcceptance(ctx, admission, accept)
-		return err
+		return engine.CompactContextAdmissionWithAcceptance(ctx, admission, accept)
 	})
 }
 

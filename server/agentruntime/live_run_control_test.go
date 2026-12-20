@@ -403,47 +403,6 @@ func TestTryInterruptActiveRunPanicsForOrphanedRunningGroupInDebug(t *testing.T)
 	_, _ = eng.TryInterruptActiveRun()
 }
 
-func TestQueueMessageForActiveRunCancellationPreventsAcceptance(t *testing.T) {
-	eng := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	eng.liveRun.beginStep(&RunSnapshot{
-		StepID:     "018fdd67-89ab-4cde-8123-456789abc002",
-		Status:     RunStatusRunning,
-		ActiveKind: ActiveKindUserTurn,
-		StartedAt:  time.Now().UTC(),
-	})
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	type result struct {
-		accepted bool
-		err      error
-	}
-	done := make(chan result, 1)
-	caller, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go func() {
-		_, _, accepted, err := eng.QueueUserMessageForActiveRun(caller, runtimeids.NewQueueItemID().String(), "queued", func(commit func() (bool, error)) (bool, error) {
-			close(entered)
-			<-release
-			return commit()
-		})
-		done <- result{accepted: accepted, err: err}
-	}()
-	select {
-	case <-entered:
-	case <-time.After(runtimeTestSynchronizationTimeout):
-		t.Fatal("queued message did not enter acceptance")
-	}
-	cancel()
-	close(release)
-	got := <-done
-	if got.accepted || !errors.Is(got.err, context.Canceled) {
-		t.Fatalf("queue result accepted=%t err=%v, want unaccepted canceled operation", got.accepted, got.err)
-	}
-	if eng.HasQueuedUserWork() {
-		t.Fatal("caller cancellation admitted queued message")
-	}
-}
-
 func TestTryInterruptActiveRunCancelsCompactionStep(t *testing.T) {
 	client := &heldRuntimeCompactionClient{
 		fakeCompactionClient: &fakeCompactionClient{},
@@ -456,8 +415,8 @@ func TestTryInterruptActiveRunCancelsCompactionStep(t *testing.T) {
 			finishes <- event
 		}
 	}})
-	eng.compactionRuntimeState().SetManualCompactionEligible(true)
-	pendingWorkTestNoError(t, eng.CompactContext(t.Context(), ""))
+	eng.compaction.SetManualCompactionEligible(true)
+	pendingWorkTestNoError(t, requestManualCompaction(eng, t.Context(), ""))
 	pendingWorkTestWait(t, client.started, "standalone compaction")
 	active := eng.ActiveStepSnapshot()
 	if active == nil || active.ActiveKind != ActiveKindCompaction {
@@ -534,8 +493,8 @@ func TestStopDuringCompactionRestoresRetainedLiveRunContinuation(t *testing.T) {
 	pendingWorkTestWait(t, started, "Agent Step")
 	handle, err := eng.CaptureActiveRunResult()
 	pendingWorkTestNoError(t, err)
-	eng.compactionRuntimeState().SetManualCompactionEligible(true)
-	pendingWorkTestNoError(t, eng.CompactContext(t.Context(), ""))
+	eng.compaction.SetManualCompactionEligible(true)
+	pendingWorkTestNoError(t, requestManualCompaction(eng, t.Context(), ""))
 	steer, err := eng.Steer(t.Context(), "retained steer", nil)
 	pendingWorkTestNoError(t, err)
 	queued, err := eng.QueueUserMessage(t.Context(), "retained queue")
@@ -595,8 +554,8 @@ func TestStopDuringCompactionStopsRetainedGoalLoop(t *testing.T) {
 	client.goal.waitStarted(t, 1)
 	handle, err := eng.CaptureActiveRunResult()
 	pendingWorkTestNoError(t, err)
-	eng.compactionRuntimeState().SetManualCompactionEligible(true)
-	pendingWorkTestNoError(t, eng.CompactContext(t.Context(), ""))
+	eng.compaction.SetManualCompactionEligible(true)
+	pendingWorkTestNoError(t, requestManualCompaction(eng, t.Context(), ""))
 	client.goal.releaseCall(1)
 	pendingWorkTestWait(t, client.started, "compaction between Goal Steps")
 

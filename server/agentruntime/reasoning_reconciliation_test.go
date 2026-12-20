@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -28,18 +29,18 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		secondOutput, secondPart := int64(1), int64(0)
 		first := &llm.ReasoningSourceCoordinate{OutputIndex: &firstOutput, PartIndex: &firstPart}
 		second := &llm.ReasoningSourceCoordinate{OutputIndex: &secondOutput, PartIndex: &secondPart}
-		if err := engine.steer(stepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+		if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 			SourceCoordinate: first, Text: "first",
 		})); err != nil {
 			t.Fatalf("seed first trace: %v", err)
 		}
 		now = now.Add(1500 * time.Millisecond)
-		if err := engine.steer(stepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+		if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 			SourceCoordinate: first, Text: "first update",
 		})); err != nil {
 			t.Fatalf("update first trace: %v", err)
 		}
-		if err := engine.steer(stepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+		if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 			SourceCoordinate: second, Text: "second",
 		})); err != nil {
 			t.Fatalf("seed second trace: %v", err)
@@ -71,7 +72,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 
 		zeroOutput, zeroPart := int64(2), int64(0)
 		zero := &llm.ReasoningSourceCoordinate{OutputIndex: &zeroOutput, PartIndex: &zeroPart}
-		if err := engine.steer(stepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+		if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 			SourceCoordinate: zero, Text: "zero",
 		})); err != nil {
 			t.Fatalf("seed zero trace: %v", err)
@@ -107,7 +108,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		executor := &defaultStepExecutor{engine: engine}
 		output, part := int64(0), int64(0)
 		coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &output, PartIndex: &part}
-		if err := engine.steer(activeStepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+		if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 			SourceCoordinate: coordinate, Text: "retry",
 		})); err != nil {
 			t.Fatalf("seed retry trace: %v", err)
@@ -155,7 +156,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		executor := &defaultStepExecutor{engine: engine}
 		oldOutput, oldPart := int64(0), int64(0)
 		old := &llm.ReasoningSourceCoordinate{OutputIndex: &oldOutput, PartIndex: &oldPart}
-		if err := engine.steer(stepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+		if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 			SourceCoordinate: old, Text: "old",
 		})); err != nil {
 			t.Fatalf("seed old trace: %v", err)
@@ -166,7 +167,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		}
 		freshOutput, freshPart := int64(1), int64(0)
 		fresh := &llm.ReasoningSourceCoordinate{OutputIndex: &freshOutput, PartIndex: &freshPart}
-		if err := engine.steer(stepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+		if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 			SourceCoordinate: fresh, Text: "fresh",
 		})); err != nil {
 			t.Fatalf("seed fresh trace: %v", err)
@@ -203,7 +204,7 @@ func TestReasoningTraceDurationRestoresThroughPersistedTranscript(t *testing.T) 
 	defer restoreStep()
 	output, part := int64(0), int64(0)
 	coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &output, PartIndex: &part}
-	if err := engine.steer(activeStepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: coordinate, Text: "restored",
 	})); err != nil {
 		t.Fatalf("seed restored trace: %v", err)
@@ -243,7 +244,7 @@ func TestCompletedResponseAbortThenReasoningResetWithoutAssistantStream(t *testi
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	outputIndex, partIndex := int64(0), int64(0)
-	if err := engine.steer(stepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: &llm.ReasoningSourceCoordinate{OutputIndex: &outputIndex, PartIndex: &partIndex},
 		Text:             "discard me",
 		CurrentStatus:    &llm.ReasoningStatus{Text: "Thinking"},
@@ -341,7 +342,7 @@ func TestThinkingStatusReplacesProvisionalHeaderWithoutLosingRealReasoning(t *te
 		{SourceCoordinate: body, Text: "actual reasoning"},
 		{SourceCoordinate: header, CurrentStatus: &llm.ReasoningStatus{Text: "Checking"}},
 	} {
-		if err := engine.steer(step, steerReasoningDeltaIntent(delta)); err != nil {
+		if err := engine.steer(step, steering.ReasoningDelta[*outputReducer](delta)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -389,7 +390,7 @@ func TestReconcileReasoningRejectsInvalidCoordinateAndConsumesCommittedTrace(t *
 
 	outputIndex, partIndex := int64(0), int64(0)
 	coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &outputIndex, PartIndex: &partIndex}
-	if err := engine.steer(activeStepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: coordinate,
 		Text:             "provisional",
 	})); err != nil {
@@ -418,7 +419,7 @@ func TestReconcileReasoningConsumesTraceAfterCommittedObserverError(t *testing.T
 	executor := &defaultStepExecutor{engine: engine}
 	outputIndex, partIndex := int64(0), int64(0)
 	coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &outputIndex, PartIndex: &partIndex}
-	if err := engine.steer(activeStepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: coordinate,
 		Text:             "provisional",
 	})); err != nil {
@@ -447,7 +448,7 @@ func TestReconcileReasoningRejectsCompletedIdentityConflictWithStream(t *testing
 	outputIndex, partIndex := int64(0), int64(0)
 	coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &outputIndex, PartIndex: &partIndex}
 	streamIdentity := &llm.ReasoningItemIdentity{ItemID: "reason_stream", PartIndex: &partIndex}
-	if err := engine.steer(activeStepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: coordinate,
 		ItemIdentity:     streamIdentity,
 		Text:             "streamed",
@@ -478,7 +479,7 @@ func TestReconcileReasoningKeepsTraceWhenCommitIsNotDurable(t *testing.T) {
 	executor := &defaultStepExecutor{engine: engine}
 	outputIndex, partIndex := int64(0), int64(0)
 	coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &outputIndex, PartIndex: &partIndex}
-	if err := engine.steer(activeStepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: coordinate,
 		Text:             "provisional",
 	})); err != nil {
@@ -533,7 +534,7 @@ func TestReconcileReasoningUsesFirstSeenProvisionalOrder(t *testing.T) {
 		{SourceCoordinate: first, Text: "first"},
 		{SourceCoordinate: second, Text: "second"},
 	} {
-		if err := engine.steer(activeStepID, steerReasoningDeltaIntent(item)); err != nil {
+		if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](item)); err != nil {
 			t.Fatalf("seed provisional reasoning: %v", err)
 		}
 	}
@@ -553,7 +554,7 @@ func TestReconcileReasoningUsesFirstSeenProvisionalOrder(t *testing.T) {
 		{SourceCoordinate: first, Text: "first"},
 		{SourceCoordinate: second, Text: "second"},
 	} {
-		if err := engine.steer(reverseOrderStepID, steerReasoningDeltaIntent(item)); err != nil {
+		if err := engine.steer(reverseOrderStepID, steering.ReasoningDelta[*outputReducer](item)); err != nil {
 			t.Fatalf("seed reordered reasoning: %v", err)
 		}
 	}
@@ -643,7 +644,7 @@ func TestReasoningCumulativeUpdatesKeepIdentityAndPosition(t *testing.T) {
 	defer restoreStep()
 	firstOutput, secondOutput, part := int64(0), int64(1), int64(0)
 	providerIdentity := &llm.ReasoningItemIdentity{ItemID: "reason_provider", PartIndex: &part}
-	if err := engine.steer(activeStepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: &llm.ReasoningSourceCoordinate{OutputIndex: &firstOutput, PartIndex: &part},
 		ItemIdentity:     providerIdentity,
 		Text:             "provider first",
@@ -656,7 +657,7 @@ func TestReasoningCumulativeUpdatesKeepIdentityAndPosition(t *testing.T) {
 	}
 	providerPublicIdentity := traces[0].Identity
 
-	if err := engine.steer(activeStepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: &llm.ReasoningSourceCoordinate{OutputIndex: &secondOutput, PartIndex: &part},
 		Text:             "Kent first",
 	})); err != nil {
@@ -670,13 +671,13 @@ func TestReasoningCumulativeUpdatesKeepIdentityAndPosition(t *testing.T) {
 
 	// A cumulative provider update can omit metadata, while a cumulative Kent
 	// update can gain provider metadata. Neither transition changes its public ID.
-	if err := engine.steer(activeStepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: &llm.ReasoningSourceCoordinate{OutputIndex: &firstOutput, PartIndex: &part},
 		Text:             "provider cumulative",
 	})); err != nil {
 		t.Fatalf("steer provider cumulative reasoning: %v", err)
 	}
-	if err := engine.steer(activeStepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: &llm.ReasoningSourceCoordinate{OutputIndex: &secondOutput, PartIndex: &part},
 		ItemIdentity:     &llm.ReasoningItemIdentity{ItemID: "reason_metadata", PartIndex: &part},
 		Text:             "Kent cumulative",
@@ -712,7 +713,7 @@ func TestReasoningResetClearsEveryTraceAndRetainsStatus(t *testing.T) {
 		if index == 0 {
 			delta.CurrentStatus = &llm.ReasoningStatus{Text: "Thinking"}
 		}
-		if err := engine.steer(stepID, steerReasoningDeltaIntent(delta)); err != nil {
+		if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](delta)); err != nil {
 			t.Fatalf("steer reset trace: %v", err)
 		}
 	}
@@ -736,7 +737,7 @@ func TestCorrelatedReasoningCommitEmitsOneRowAndConsumesIdentity(t *testing.T) {
 	output, part := int64(0), int64(0)
 	coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &output, PartIndex: &part}
 	identity := &llm.ReasoningItemIdentity{ItemID: "reason_1", PartIndex: &part}
-	if err := engine.steer(activeStepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: coordinate, ItemIdentity: identity, Text: "trace",
 	})); err != nil {
 		t.Fatalf("seed correlated trace: %v", err)

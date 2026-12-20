@@ -20,6 +20,7 @@ import (
 	"core/server/workflowstore"
 	"core/shared/config"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -95,7 +96,7 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 	}
 	f.openRetainedRuntime(t, id)
 	if err := f.authority.WithCurrentRuntime(t.Context(), id, func(ctx context.Context, engine *agentruntime.Engine) error {
-		if err := engine.CompactContext(ctx, ""); err != nil {
+		if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 			return err
 		}
 		deadline := time.Now().Add(currentNodeRunnerWait)

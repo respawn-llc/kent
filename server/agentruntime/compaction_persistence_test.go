@@ -3,6 +3,7 @@ package runtime
 import (
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/textutil"
@@ -24,7 +25,7 @@ func TestReplaceHistoryPublishesProjectedTranscriptEntriesBeforeCompactionStatus
 	if err != nil || !receipt.Committed {
 		t.Fatalf("replace history: receipt=%+v error=%v", receipt, err)
 	}
-	if err := newCompactionPersistence(engine).emitStatus(stepID, EventCompactionCompleted, compactionModeManual, "local", "openai", 1, ""); err != nil {
+	if err := engine.steer(stepID, steering.CompactionCompleted[*outputReducer](compactionModeManual, "local", "openai", 1)); err != nil {
 		t.Fatalf("emit completion status: %v", err)
 	}
 
@@ -59,7 +60,7 @@ func TestAutoCompactionStatusIsTransient(t *testing.T) {
 	})
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	if err := newCompactionPersistence(engine).emitStatus(stepID, EventCompactionCompleted, compactionModeAuto, "local", "openai", 1, ""); err != nil {
+	if err := engine.steer(stepID, steering.CompactionCompleted[*outputReducer](compactionModeAuto, "local", "openai", 1)); err != nil {
 		t.Fatalf("emit auto completion status: %v", err)
 	}
 	if len(events) != 1 || events[0].Kind != EventCompactionCompleted || events[0].CommittedTranscriptChanged {

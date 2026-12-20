@@ -4,15 +4,15 @@ import (
 	"encoding/json"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/runtimeids"
-	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
 
-func TestToolCompletionLocatorOwnerSurvivesRoleToolMaterializationAndReopen(t *testing.T) {
+func TestResultGroupToolCompletionLocatorsMatchLiveDeliveryAndReopen(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	events := make([]Event, 0, 16)
@@ -26,44 +26,35 @@ func TestToolCompletionLocatorOwnerSurvivesRoleToolMaterializationAndReopen(t *t
 		{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 		{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 	}
-	if err := engine.steer(activeStepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: calls}})); err != nil {
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: calls}); err != nil {
 		t.Fatalf("append assistant tool calls: %v", err)
 	}
+	for _, call := range calls {
+		recordResultGroupTestCallStart(t, engine, activeStepID, call)
+	}
+	collector := testResultGroupCollector(t, "call-1", "call-2")
 	results := []tools.Result{
 		{CallID: "call-2", Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"two"}`)},
 		{CallID: "call-1", Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"one"}`)},
 	}
+	before := len(events)
+	for _, result := range results {
+		var outcome *resultGroupReportOutcome
+		if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, result.CallID, resultGroupUnit{result: result}, &outcome)); err != nil {
+			t.Fatalf("report result %s: %v", result.CallID, err)
+		}
+	}
+	if err := engine.steer(activeStepID, steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
+		t.Fatalf("flush tool results: %v", err)
+	}
 	liveLocators := make(map[string]transcript.CommittedRowLocator, len(results))
-	for _, result := range results {
-		before := len(events)
-		if err := engine.steer(activeStepID, steerToolCompletionIntent(result)); err != nil {
-			t.Fatalf("persist tool completion %s: %v", result.CallID, err)
-		}
-		for _, event := range events[before:] {
-			facts := TranscriptCommittedRowFactsFromEvent(event)
-			for _, fact := range facts {
-				if fact.Tool != nil && fact.Tool.ToolCallID == result.CallID {
-					liveLocators[string(result.CallID)] = fact.Locator
-				}
-			}
-		}
-	}
-	for _, result := range results {
-		mirror := llm.Message{
-			Role:       llm.RoleTool,
-			ToolCallID: textutil.Value(result.CallID),
-			Name:       textutil.Value(string(result.Name)),
-			Content:    textutil.Value(string(result.Output)),
-		}
-		if err := engine.steer(activeStepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{mirror})); err != nil {
-			t.Fatalf("materialize tool mirror %s: %v", result.CallID, err)
-		}
-	}
 	liveToolRows := make(map[string]int, len(results))
-	for _, event := range events {
+	for _, event := range events[before:] {
 		for _, fact := range TranscriptCommittedRowFactsFromEvent(event) {
 			if fact.Tool != nil {
-				liveToolRows[string(fact.Tool.ToolCallID)]++
+				callID := string(fact.Tool.ToolCallID)
+				liveToolRows[callID]++
+				liveLocators[callID] = fact.Locator
 			}
 		}
 	}
@@ -124,17 +115,10 @@ func TestQuestionAnswererSurvivesV1HydrationAndTranscriptPages(t *testing.T) {
 		Name:  string(toolspec.ToolAskQuestion),
 		Input: json.RawMessage(`{"question":"Choose","suggestions":["option"]}`),
 	}
-	if err := engine.steer(
-		activeStepID,
-		steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventNone,
-			true,
-			[]llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}},
-		),
-	); err != nil {
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}); err != nil {
 		t.Fatalf("append Question tool call: %v", err)
 	}
+	recordResultGroupTestCallStart(t, engine, activeStepID, call)
 	result := tools.Result{
 		CallID:              callID,
 		Name:                toolspec.ToolAskQuestion,
@@ -142,7 +126,7 @@ func TestQuestionAnswererSurvivesV1HydrationAndTranscriptPages(t *testing.T) {
 		AnsweredBySessionID: &answerer,
 	}
 	before := len(events)
-	if err := engine.steer(activeStepID, steerToolCompletionIntent(result)); err != nil {
+	if err := reportAndFlushSingleResult(t, engine, activeStepID, call, result); err != nil {
 		t.Fatalf("persist Question completion: %v", err)
 	}
 	var liveFacts []TranscriptCommittedRowFact

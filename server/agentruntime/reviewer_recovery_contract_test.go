@@ -17,7 +17,7 @@ func TestReviewerSkippedWhenNoToolCalls(t *testing.T) {
 	}
 }
 
-func TestAppendCommittedEntryRecordDoesNotMutateChatOnAppendFailure(t *testing.T) {
+func TestLocalEntryDoesNotMutateChatOnAppendFailure(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
@@ -25,10 +25,7 @@ func TestAppendCommittedEntryRecordDoesNotMutateChatOnAppendFailure(t *testing.T
 		OnEvent: func(event Event) { events = append(events, event) },
 	})
 	blocker := mustBlockTestEventLogAppends(t, store)
-	if err := engine.steer(
-		runtimeTestStepID("entry"),
-		steerLocalEntryIntent(storedLocalEntry{Role: string(transcript.EntryRoleReviewerStatus), Text: "status"}),
-	); err == nil {
+	if err := seedStepLocal(engine, runtimeTestStepID("entry"), storedLocalEntry{Role: string(transcript.EntryRoleReviewerStatus), Text: "status"}); err == nil {
 		t.Fatal("local entry append failure was not surfaced")
 	}
 	if len(events) != 0 {

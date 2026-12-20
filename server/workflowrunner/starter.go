@@ -385,11 +385,9 @@ func (s *Starter) currentNodeAgentAssignment(
 		return runtime.WorkflowAssignment{}, err
 	}
 	return runtime.WorkflowAssignment{
-		ContextMode:    input.ContextMode,
-		CompletionMode: prepared.mode,
+		ContextMode: input.ContextMode,
 		Prompt: workflowruntime.PromptContract{
 			Identity:               workflowruntime.CurrentNodePromptIdentity(input.CurrentNode.Reference),
-			CompletionMode:         prepared.mode,
 			UseAutomaticToolChoice: !prepared.plan.ActiveSettings.Workflow.UseRequiredToolCalls,
 			Instructions:           instructions,
 			Transitions:            workflowCompletionTransitions(input.TransitionOptions, input.TransitionIDs),
@@ -401,7 +399,7 @@ func (s *Starter) currentNodeAgentAssignment(
 type preparedCurrentNodeAgentSession struct {
 	root   workflowstore.ExecutionRoot
 	plan   launch.SessionPlan
-	client llm.Client
+	client *runtimewire.PreparedRuntimeClient
 	mode   workflowruntime.CompletionMode
 }
 
@@ -420,8 +418,8 @@ func (s *Starter) buildCurrentNodeAgentRuntimePlan(
 	}
 	options.RequiredTools = prepared.plan.RequiredTools
 	options.EnabledTools = workflowRuntimeEnabledTools(prepared.plan.EnabledTools)
-	options.Client = prepared.client
-	options.ReviewerClientFactory = s.runtimeClientFactory
+	options.PreparedClient = prepared.client
+	options.ClientFactory = s.runtimeClientFactory
 	options.StartLogLines = []string{fmt.Sprintf("workflow.runtime.start task_id=%s session_id=%s node_id=%s execution_root=%s model=%s", input.Task.ID, prepared.plan.Descriptor.SessionID(), input.Node.ID, root, prepared.plan.ActiveSettings.Model)}
 	options.AskQuestionBatchSkipped = func(batch askquestion.AskQuestionBatchMetadata) {
 		if s.attention == nil {
@@ -711,21 +709,20 @@ func renderCurrentNodePrompt(ctx context.Context, store *metadata.Store, text st
 	return renderWorkflowPrompt(text, prepared)
 }
 
-func (s *Starter) resolveCurrentNodeCompletionMode(ctx context.Context, input workflowstore.CurrentNodeStartContext, plan launch.SessionPlan) (workflowruntime.CompletionMode, error) {
+func (s *Starter) resolveCurrentNodeCompletionMode(input workflowstore.CurrentNodeStartContext, plan launch.SessionPlan) (workflowruntime.CompletionMode, error) {
+	configured := s.settings.Workflow.CompletionMode
 	if plan.WorkflowSnapshot != nil {
 		mode, err := workflowruntime.ParseCompletionMode(string(plan.WorkflowSnapshot.CompletionMode))
 		if err != nil {
 			return "", fmt.Errorf("parse retained Session completion mode: %w", err)
 		}
-		return mode, nil
-	}
-	configured := s.settings.Workflow.CompletionMode
-	if input.Node.CompletionMode != "" {
+		configured = config.WorkflowCompletionMode(mode)
+	} else if input.Node.CompletionMode != "" {
 		configured = config.WorkflowCompletionMode(input.Node.CompletionMode)
 	}
 	selection := workflowruntime.CompletionModeSelection{ConfiguredMode: configured, HasContinueSessionEdge: input.HasContinueSessionOutgoingEdge, ShellAvailable: toolIDEnabled(plan.EnabledTools, toolspec.ToolExecCommand)}
 	if workflowCompletionModeNeedsProviderCapabilities(selection) {
-		provider, err := llm.ResolveEffectiveProviderCapabilities(plan.Locked, plan.ActiveSettings)
+		provider, err := llm.ResolveRuntimeProviderCapabilities(plan.ActiveSettings)
 		if err != nil {
 			return "", err
 		}
@@ -753,7 +750,7 @@ func workflowCompletionModeNeedsProviderCapabilities(selection workflowruntime.C
 	return selection.ConfiguredMode == config.WorkflowCompletionModeStructuredOutput || ((selection.ConfiguredMode == config.WorkflowCompletionModeAuto || selection.ConfiguredMode == "") && selection.ShellAvailable && !selection.HasContinueSessionEdge)
 }
 
-func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.SessionPlan) (llm.Client, error) {
+func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.SessionPlan) (*runtimewire.PreparedRuntimeClient, error) {
 	active := plan.ActiveSettings
 	connection, err := s.connectionResolver.Resolve(active)
 	if err != nil {
@@ -769,7 +766,7 @@ func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.Ses
 		Sources: plan.Source.Sources, Connection: connection,
 		RequestCapabilities: capabilities,
 	}
-	return runtimewire.NewRuntimeClient(ctx, s.runtimeClientFactory, s.connectionRotation, request)
+	return runtimewire.PrepareRuntimeClient(ctx, s.runtimeClientFactory, s.connectionRotation, request)
 }
 
 func workflowPromptOverrides(role string) serverapi.RunPromptOverrides {

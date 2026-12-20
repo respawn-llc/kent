@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
@@ -148,20 +149,21 @@ func (e *Engine) startReviewerActivity(stepID string) (bool, error) {
 	if e == nil || e.closed.Load() {
 		return false, ErrEngineClosed
 	}
-	e.outputMutationMu.Lock()
-	defer e.outputMutationMu.Unlock()
-	return e.startReviewerActivityRaw(stepID)
+	var started bool
+	err := e.steerOrdered(sessionSteeringProvenance(), steering.ReviewerStart[*outputReducer](stepID, &started))
+	return started, err
 }
 
-func (e *Engine) startReviewerActivityRaw(stepID string) (bool, error) {
+func (e *outputReducer) ReviewerStart(stepID string, started *bool) error {
 	if !e.reviewerRuntimeState().Start(stepID) {
-		return false, nil
+		return nil
 	}
-	if err := e.emitRaw(Event{Kind: EventRuntimeActivityChanged}); err != nil {
+	if err := e.RuntimeActivityChanged(); err != nil {
 		e.reviewerRuntimeState().Clear(stepID)
-		return false, err
+		return err
 	}
-	return true, nil
+	*started = true
+	return nil
 }
 
 func (e *Engine) reserveReviewerActivity(stepID string) bool {
@@ -186,16 +188,14 @@ func (e *Engine) completeReviewerActivity(stepID string) error {
 	if e == nil {
 		return nil
 	}
-	e.outputMutationMu.Lock()
-	defer e.outputMutationMu.Unlock()
-	return e.completeReviewerActivityRaw(stepID)
+	return e.steerOrdered(sessionSteeringProvenance(), steering.ReviewerComplete[*outputReducer](stepID))
 }
 
-func (e *Engine) completeReviewerActivityRaw(stepID string) error {
+func (e *outputReducer) ReviewerComplete(stepID string) error {
 	if !e.reviewerRuntimeState().Clear(stepID) {
 		return nil
 	}
-	return e.emitRaw(Event{Kind: EventRuntimeActivityChanged})
+	return e.RuntimeActivityChanged()
 }
 
 func (s *reviewerRuntimeState) Client() *observedModelClient {

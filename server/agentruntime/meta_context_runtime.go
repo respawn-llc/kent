@@ -15,7 +15,6 @@ import (
 	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/textutil"
-	"core/shared/transcriptmodel"
 )
 
 // Request orchestration calls this coordinator when model-visible runtime
@@ -125,10 +124,10 @@ func (e *Engine) steerMetaContextIfChangedWithReceipt(stepID string, messages []
 	if len(messages) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().SnapshotItems())
+	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().SnapshotItems(), nil)
 }
 
-func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems []llm.ResponseItem) (session.CommitReceipt, error) {
+func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems []llm.ResponseItem, warnings []string) (session.CommitReceipt, error) {
 	pending := make([]llm.Message, 0, len(messages))
 	for _, message := range messages {
 		if latestActiveMetaContextMatches(activeItems, message) {
@@ -136,13 +135,11 @@ func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, acti
 		}
 		pending = append(pending, message)
 	}
-	if len(pending) == 0 {
+	intents := contextIntents(pending, warnings)
+	if len(intents) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	intent := steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, pending)
-	receipt := session.CommitReceipt{}
-	intent.items[len(intent.items)-1].commitReceipt = &receipt
-	return receipt, e.steer(stepID, intent)
+	return e.steerWithCommitReceipt(stepID, intents...)
 }
 
 func latestActiveMetaContextMatches(items []llm.ResponseItem, desired llm.Message) bool {
@@ -414,7 +411,7 @@ func (e *Engine) steerRuntimeBaseMetaContext(
 	if err != nil {
 		return err
 	}
-	return e.steerRuntime(metaContextSteeringIntents(metaResult)...)
+	return e.steerRuntime(contextIntents(metaResult.Projection().Messages(), metaResult.SkillWarnings)...)
 }
 
 func (e *Engine) steerDormantBaseMetaContext(
@@ -447,59 +444,14 @@ func (e *Engine) steerMetaContextBuildResult(stepID string, metaResult metaConte
 	if e == nil || e.closed.Load() {
 		return session.CommitReceipt{}, ErrEngineClosed
 	}
-	if warning := strings.TrimSpace(strings.Join(metaResult.SkillWarnings, "\n")); warning != "" {
-		if err := e.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityOngoing,
-			Role:       string(transcript.EntryRoleWarning),
-			Text:       warning,
-		})); err != nil {
-			return session.CommitReceipt{}, err
-		}
-	}
-	return e.steerMetaContextIfChangedWithReceipt(
-		stepID,
-		metaResult.Projection().Messages(),
-	)
+	return e.steerNewMetaContext(stepID, metaResult.Projection().Messages(), e.transcriptRuntimeState().SnapshotItems(), metaResult.SkillWarnings)
 }
 
 func (e *Engine) steerSessionMetaContextBuildResult(metaResult metaContextBuildResult) (session.CommitReceipt, error) {
 	if e == nil || e.closed.Load() {
 		return session.CommitReceipt{}, ErrEngineClosed
 	}
-	intents := metaContextSteeringIntents(metaResult)
-	if len(intents) == 0 {
-		return session.CommitReceipt{}, nil
-	}
-	provenance := sessionSteeringProvenance()
-	for _, intent := range intents[:len(intents)-1] {
-		if err := e.steerOrdered(provenance, intent); err != nil {
-			return session.CommitReceipt{}, err
-		}
-	}
-	last := intents[len(intents)-1]
-	receipt := session.CommitReceipt{}
-	last.items[len(last.items)-1].commitReceipt = &receipt
-	return receipt, e.steerOrdered(provenance, last)
-}
-
-func metaContextSteeringIntents(metaResult metaContextBuildResult) []steeringIntent {
-	intents := make([]steeringIntent, 0, 2)
-	if warning := strings.TrimSpace(strings.Join(metaResult.SkillWarnings, "\n")); warning != "" {
-		intents = append(intents, steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityOngoing,
-			Role:       string(transcript.EntryRoleWarning),
-			Text:       warning,
-		}))
-	}
-	if messages := metaResult.Projection().Messages(); len(messages) > 0 {
-		intents = append(intents, steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventDefault,
-			true,
-			messages,
-		))
-	}
-	return intents
+	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), contextIntents(metaResult.Projection().Messages(), metaResult.SkillWarnings)...)
 }
 
 func (e *Engine) steerWorkflowModeIfNeeded(ctx context.Context, _ string) error {

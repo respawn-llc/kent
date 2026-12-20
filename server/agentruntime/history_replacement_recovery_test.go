@@ -25,14 +25,14 @@ func TestReplaceHistoryDoesNotMutateRuntimeStateWhenEventAppendFails(t *testing.
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	usage := &session.UsageState{InputTokens: textutil.Value(42), WindowTokens: 100, ReportedContextTokens: textutil.Value(42)}
 	if _, err := store.SetUsageState(usage); err != nil {
 		t.Fatalf("persist seed usage: %v", err)
 	}
-	engine.compactionRuntimeState().SetSoonReminderIssued(true)
+	engine.compaction.SetSoonReminderIssued(true)
 	blocker := mustBlockTestEventLogAppends(t, store)
 	t.Cleanup(func() {
 		if err := blocker.Restore(); err != nil {
@@ -61,7 +61,7 @@ func TestReplaceHistoryDoesNotMutateRuntimeStateWhenEventAppendFails(t *testing.
 		*items[0].Role != llm.RoleUser {
 		t.Fatalf("uncommitted replacement changed active items: %+v", items)
 	}
-	if !engine.compactionRuntimeState().SoonReminderIssued() {
+	if !engine.compaction.SoonReminderIssued() {
 		t.Fatal("uncommitted replacement cleared compaction reminder")
 	}
 	storedUsage := store.Meta().UsageState
@@ -126,12 +126,7 @@ func TestHistoryReplacementResetsDiagnosticDedupe(t *testing.T) {
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	diagnosticKey := "test_diagnostic"
 	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, beforeStepID string) error {
-		return engine.steerPersistedDiagnosticEntry(
-			beforeStepID,
-			diagnosticKey,
-			string(transcript.EntryRoleDeveloperErrorFeedback),
-			"before",
-		)
+		return seedDiagnostic(engine, beforeStepID, diagnosticKey, "before")
 	}); err != nil {
 		t.Fatalf("persist pre-compaction diagnostic: %v", err)
 	}
@@ -151,12 +146,7 @@ func TestHistoryReplacementResetsDiagnosticDedupe(t *testing.T) {
 	}
 
 	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, afterStepID string) error {
-		return engine.steerPersistedDiagnosticEntry(
-			afterStepID,
-			diagnosticKey,
-			string(transcript.EntryRoleDeveloperErrorFeedback),
-			"after",
-		)
+		return seedDiagnostic(engine, afterStepID, diagnosticKey, "after")
 	}); err != nil {
 		t.Fatalf("persist post-compaction diagnostic: %v", err)
 	}
@@ -177,12 +167,7 @@ func TestReopenedSessionHistoryReplacementResetsDiagnosticDedupe(t *testing.T) {
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	diagnosticKey := "test_diagnostic"
 	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, beforeStepID string) error {
-		return engine.steerPersistedDiagnosticEntry(
-			beforeStepID,
-			diagnosticKey,
-			string(transcript.EntryRoleDeveloperErrorFeedback),
-			"before",
-		)
+		return seedDiagnostic(engine, beforeStepID, diagnosticKey, "before")
 	}); err != nil {
 		t.Fatalf("persist pre-compaction diagnostic: %v", err)
 	}
@@ -203,12 +188,7 @@ func TestReopenedSessionHistoryReplacementResetsDiagnosticDedupe(t *testing.T) {
 	reopened := mustOpenFileTestSession(t, store.Dir())
 	restored := mustNewTestEngine(t, reopened, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if err := withActiveTestRun(t, restored, ActiveKindUserTurn, func(_ context.Context, afterStepID string) error {
-		return restored.steerPersistedDiagnosticEntry(
-			afterStepID,
-			diagnosticKey,
-			string(transcript.EntryRoleDeveloperErrorFeedback),
-			"after",
-		)
+		return seedDiagnostic(restored, afterStepID, diagnosticKey, "after")
 	}); err != nil {
 		t.Fatalf("persist reopened diagnostic: %v", err)
 	}
@@ -281,7 +261,7 @@ func TestCommittedCompactionHistoryReplacementInvalidatesUsageAcrossImmediateReo
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
 	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{Model: "gpt-6-sol"})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	previousUsage := llm.Usage{
@@ -334,7 +314,7 @@ func TestHistoryReplacementAppendObserverFailureUpdatesLiveActiveListForNextTurn
 		Usage:     llm.Usage{WindowTokens: 200_000},
 	}}}
 	engine := mustNewExecTestEngine(t, store, client, Config{Model: "gpt-6-sol"})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	gate.FailAfterCommitWhen(func(snapshot session.PersistedStoreSnapshot) bool {
@@ -441,7 +421,7 @@ func newCommittedRemoteCompactionFixture(
 			fixture.events = append(fixture.events, event)
 		},
 	})
-	if err := steerInActiveTestRun(t, fixture.engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, fixture.engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	if receipt, err := fixture.engine.recordLastUsage(fixture.previousUsage); err != nil || !receipt.Committed {
@@ -467,7 +447,7 @@ func TestCompactNowCompletesCommittedHistoryReplacementObserverFailure(t *testin
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
@@ -488,7 +468,7 @@ func TestCompactNowCompletesCommittedHistoryReplacementObserverFailure(t *testin
 	if completed != 1 || failed != 0 {
 		t.Fatalf("compaction terminal events: completed=%d failed=%d events=%+v", completed, failed, fixture.events)
 	}
-	if generation := fixture.engine.compactionRuntimeState().Count(); generation != 1 {
+	if generation := fixture.engine.compaction.Count(); generation != 1 {
 		t.Fatalf("committed compaction generation = %d, want 1", generation)
 	}
 
@@ -531,7 +511,7 @@ func TestCompactNowReconcilesLiveUsageWhenFinalUsageObserverFails(t *testing.T) 
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
@@ -608,7 +588,7 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
@@ -632,7 +612,7 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 	if requestErr != nil {
 		t.Fatalf("inspect request after dispatch preparation: %v", requestErr)
 	}
-	if generation := fixture.engine.compactionRuntimeState().Count(); generation != 1 {
+	if generation := fixture.engine.compaction.Count(); generation != 1 {
 		t.Fatalf("cache-key compaction generation = %d, want 1", generation)
 	}
 	expectedCacheKey := conversationPromptCacheKey(fixture.store.Meta().SessionID)
@@ -664,12 +644,12 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 		AutoCompactTokenLimit: 1_000,
 		CompactionMode:        "local",
 	})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(890), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 890, MeasurementPoint: llm.ContextMeasurementInput}})
 	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, reminderStepID string) error {
-		return newCompactionReminderCoordinator(engine).maybeAppend(context.Background(), reminderStepID)
+		return engine.maybeAppendCompactionReminder(reminderStepID)
 	}); err != nil {
 		t.Fatalf("append compaction reminder: %v", err)
 	}
@@ -697,14 +677,14 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 	}
 
 	scheduleManualCompactionAndWait(t, engine)
-	if engine.compactionRuntimeState().SoonReminderIssued() || store.Meta().CompactionSoonReminderIssued {
+	if engine.compaction.SoonReminderIssued() || store.Meta().CompactionSoonReminderIssued {
 		t.Fatalf(
 			"committed compaction reminder state runtime=%v persisted=%v, want both false",
-			engine.compactionRuntimeState().SoonReminderIssued(),
+			engine.compaction.SoonReminderIssued(),
 			store.Meta().CompactionSoonReminderIssued,
 		)
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("continue")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("continue")}); err != nil {
 		t.Fatalf("persist post-compaction fork target: %v", err)
 	}
 
@@ -715,10 +695,10 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 		AutoCompactTokenLimit: 1_000,
 		CompactionMode:        "local",
 	})
-	if reopened.compactionRuntimeState().SoonReminderIssued() || reopenedStore.Meta().CompactionSoonReminderIssued {
+	if reopened.compaction.SoonReminderIssued() || reopenedStore.Meta().CompactionSoonReminderIssued {
 		t.Fatalf(
 			"reopened compaction reminder state runtime=%v persisted=%v, want both false",
-			reopened.compactionRuntimeState().SoonReminderIssued(),
+			reopened.compaction.SoonReminderIssued(),
 			reopenedStore.Meta().CompactionSoonReminderIssued,
 		)
 	}
@@ -782,7 +762,7 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 		AutoCompactTokenLimit: 1_000,
 		CompactionMode:        "local",
 	})
-	if forked.compactionRuntimeState().SoonReminderIssued() {
+	if forked.compaction.SoonReminderIssued() {
 		t.Fatal("forked compacted session restored reminder-issued state")
 	}
 }
@@ -811,7 +791,7 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 		TaskAwarenessSource: awareness,
 		Instructions:        workflowruntime.TaskInstructions{CurrentNode: mustTestCurrentNodeReference(t, "task-1", "node-1", nil)},
 	}, Config{Model: "gpt-6-sol"})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	var receipt session.CommitReceipt
@@ -822,7 +802,7 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
@@ -872,7 +852,7 @@ func TestCommittedHistoryReplacementPreventsStaleUsageFromLaterMetadataPersisten
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
 	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	previousUsage := llm.Usage{
@@ -939,7 +919,7 @@ func TestWorkflowBudgetResetFailureKeepsCommittedReplacementLive(t *testing.T) {
 			events = append(events, event)
 		},
 	})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 
@@ -956,8 +936,8 @@ func TestWorkflowBudgetResetFailureKeepsCommittedReplacementLive(t *testing.T) {
 	if !receipt.Committed || !errors.Is(err, resetErr) {
 		t.Fatalf("committed replacement reset-failure outcome: receipt=%+v error=%v", receipt, err)
 	}
-	if engine.compactionRuntimeState().Count() != 1 {
-		t.Fatalf("committed replacement generation = %d, want 1", engine.compactionRuntimeState().Count())
+	if engine.compaction.Count() != 1 {
+		t.Fatalf("committed replacement generation = %d, want 1", engine.compaction.Count())
 	}
 
 	items := engine.transcriptRuntimeState().SnapshotItems()

@@ -5,7 +5,6 @@ import (
 	"core/server/agentruntime"
 	"core/server/sessionstore"
 	"core/server/tools"
-	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/runtimeids"
 	"errors"
@@ -92,7 +91,6 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 		return nil, ErrAuthorityClosed
 	}
 	var workflowRef *WorkflowExecutionRef
-	var workflowKey workflow.CurrentNodeReferenceKey
 	if request.Workflow != nil {
 		if err := request.Workflow.Reference.Validate(); err != nil {
 			a.mu.Unlock()
@@ -104,12 +102,7 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 		}
 		ref := request.Workflow.Reference
 		workflowRef = &ref
-		workflowKey, err = workflowExecutionKeyFor(ref)
-		if err != nil {
-			a.mu.Unlock()
-			return nil, err
-		}
-		if a.workflowExecutionByCurrentNodeLocked(ref, workflowKey) != nil {
+		if a.workflowExecutionByCurrentNodeLocked(ref) != nil {
 			a.mu.Unlock()
 			return nil, fmt.Errorf("workflow current node %v is already live", ref.CurrentNode)
 		}
@@ -204,9 +197,6 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 	resource.signalLocked()
 	resource.mu.Unlock()
 	a.byScope[scope.ID()] = execution
-	if workflowRef != nil {
-		a.addWorkflowExecutionLocked(*workflowRef, workflowKey, execution)
-	}
 	a.mu.Unlock()
 	go func() {
 		runErr := request.Runner(execution.ctx, execution.scope, AgentRuntimeBridge{
@@ -215,7 +205,7 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 		})
 		execution.finish(runErr, nil)
 	}()
-	return executionHandle{execution: execution}, nil
+	return execution, nil
 }
 
 func validateWorkflowAgentExecution(request *WorkflowAgentExecution) error {
@@ -441,7 +431,7 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 			continue
 		}
 		if accepted {
-			return executionHandle{execution: current}, false, result.err
+			return current, false, result.err
 		}
 		return nil, false, result.err
 	}

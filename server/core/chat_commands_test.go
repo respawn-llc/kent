@@ -332,7 +332,7 @@ func TestChatBuiltinsSelectNewFreshAndEstablishedSessions(t *testing.T) {
 					t.Fatal(err)
 				}
 				text := "earlier conversation"
-				if _, _, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &text}); err != nil {
+				if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &text}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -475,7 +475,7 @@ func TestChatCommandFailuresRetainCreatedSessionIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := "earlier conversation"
-		if _, _, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &text}); err != nil {
+		if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &text}); err != nil {
 			t.Fatal(err)
 		}
 		result, err := app.ChatMutationClient().Steer(t.Context(), &chatpb.SteerRequest{QueueItemId: runtimeids.NewQueueItemID().String(), Target: chatCommandTarget(source.Meta().SessionID), Activation: chatCommandActivation("prompt:init", "/init")})

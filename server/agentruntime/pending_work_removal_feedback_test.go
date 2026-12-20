@@ -47,7 +47,7 @@ func TestRemovedPendingOperationProducesNoFailureFeedback(t *testing.T) {
 				}
 				admitted := make(chan error, 1)
 				go func() {
-					_, err := engine.CompactContextAdmissionWithAcceptance(t.Context(), runtimeinput.ManualCompactionAdmission{}, accept)
+					err := engine.CompactContextAdmissionWithAcceptance(t.Context(), runtimeinput.ManualCompactionAdmission{}, accept)
 					admitted <- err
 				}()
 				if beforeLaunch {

@@ -18,9 +18,7 @@ func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestar
 	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{})
 
-	if err := steerInActiveTestRun(t, eng,
-		steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("candidate before several compactions")}}),
-	); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("candidate before several compactions")}); err != nil {
 		t.Fatalf("persist rollback candidate: %v", err)
 	}
 	beforeCompaction := mustEngineNewestSegmentPage(t, eng)
@@ -90,9 +88,7 @@ func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestar
 		t.Fatalf("direct locator page did not contain rollback target %q", wantTarget)
 	}
 
-	if err := steerInActiveTestRun(t, reopened,
-		steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("new prompt to replace in fork")}}),
-	); err != nil {
+	if err := seedActiveMessages(t, reopened, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("new prompt to replace in fork")}); err != nil {
 		t.Fatalf("persist fork target: %v", err)
 	}
 	forkTargetPage := mustEngineNewestSegmentPage(t, reopened)
