@@ -455,6 +455,9 @@ func (c *FileAccessCall) authorizationReason(resolvedPath string) (*FileAccessRe
 	p := c.policy
 	insideWorkspace, err := p.isWithinTrustedRoot(resolvedPath)
 	if err != nil {
+		if errors.Is(err, syscall.ENOTDIR) && p.isWithinCacheRoot(resolvedPath, c.loadCacheRoots()) {
+			return fileAccessReason(FileAccessReasonCacheAllow), nil
+		}
 		return nil, fmt.Errorf("workspace boundary check: %w", err)
 	}
 	if insideWorkspace {
@@ -463,11 +466,7 @@ func (c *FileAccessCall) authorizationReason(resolvedPath string) (*FileAccessRe
 	if IsPathInTemporaryDir(resolvedPath) {
 		return fileAccessReason(FileAccessReasonTemporaryAllow), nil
 	}
-	if !c.cacheRootsLoaded {
-		c.cacheRoots = nativeFileCacheRoots()
-		c.cacheRootsLoaded = true
-	}
-	if p.isWithinCacheRoot(resolvedPath, c.cacheRoots) {
+	if p.isWithinCacheRoot(resolvedPath, c.loadCacheRoots()) {
 		return fileAccessReason(FileAccessReasonCacheAllow), nil
 	}
 	if p.allowOutsideWorkspace {
@@ -486,6 +485,14 @@ func (c *FileAccessCall) authorizationReason(resolvedPath string) (*FileAccessRe
 		return fileAccessReason(FileAccessReasonSessionAllow), nil
 	}
 	return nil, nil
+}
+
+func (c *FileAccessCall) loadCacheRoots() []FilesystemRoot {
+	if !c.cacheRootsLoaded {
+		c.cacheRoots = nativeFileCacheRoots()
+		c.cacheRootsLoaded = true
+	}
+	return c.cacheRoots
 }
 
 func (p *FileAccessPolicy) isWithinCacheRoot(resolvedPath string, cacheRoots []FilesystemRoot) bool {
@@ -554,24 +561,28 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	if root.RealPath == "" {
 		return false, nil
 	}
-	if filesystemRootLexicallyContains(root.RealPath, real) {
-		return true, nil
-	}
+	relative, relErr := filepath.Rel(root.RealPath, real)
 	if root.Info == nil {
-		return false, nil
+		if relErr != nil || !relativePathIsWithinRoot(relative) {
+			return false, nil
+		}
+		return filepath.Clean(filepath.Join(root.RealPath, relative)) == filepath.Clean(real), nil
+	}
+	if relErr == nil && relativePathIsWithinRoot(relative) {
+		return true, nil
 	}
 
 	inside := false
 	err := walkFilesystemAncestors(real, func(path string, isRoot bool) (bool, error) {
-		info, err := os.Stat(path)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
 				if isRoot {
-					return false, fmt.Errorf("stat candidate path %q: %w", real, err)
+					return false, fmt.Errorf("stat candidate path %q: %w", real, statErr)
 				}
 				return false, nil
 			}
-			return false, fmt.Errorf("stat candidate path %q: %w", path, err)
+			return false, fmt.Errorf("stat candidate path %q: %w", path, statErr)
 		}
 		if os.SameFile(info, root.Info) {
 			inside = true
@@ -593,7 +604,7 @@ func filesystemRootLexicallyContains(root string, candidate string) bool {
 }
 
 func walkFilesystemAncestors(path string, visit func(string, bool) (bool, error)) error {
-	current := filepath.Clean(path)
+	current := path
 	for {
 		parent := filepath.Dir(current)
 		stop, err := visit(current, parent == current)

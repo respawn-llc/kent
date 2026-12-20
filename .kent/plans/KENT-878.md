@@ -90,6 +90,11 @@
    - [x] Keep cache root matching to one ancestry pass and a single any-root result, without mode flags or per-root match state.
    - [x] Run focused tests, server lint, Go build, and diff checks.
    - [x] Commit the correction round.
+11. [x] Remove unintended changes to ordinary containment and direct cache roots.
+   - [x] Preserve prior ordinary Workspace and Execution Target Root path normalization, error, and identity behavior while retaining cache-contained patch replacement support.
+   - [x] Apply the volume-root exclusion only to redirected cache roots; retain the explicit Linux exclusion for `/` and home-covering roots.
+   - [x] Run focused tests, server lint, Go build, and diff checks.
+   - [x] Commit the correction round.
 
 ## Testing
 

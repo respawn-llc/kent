@@ -189,7 +189,7 @@ func nativeFileCacheHomeRoot(homeCache FilesystemRoot, exists bool) []Filesystem
 }
 
 func nativeCacheRootAllowed(root FilesystemRoot, conventional bool, homeRoot FilesystemRoot) bool {
-	if isFilesystemVolumeRoot(root.RealPath) {
+	if !conventional && isFilesystemVolumeRoot(root.RealPath) {
 		slog.Warn("native file cache root resolves to a volume root", "path", root.LexicalPath, "resolved_path", root.RealPath)
 		return false
 	}
