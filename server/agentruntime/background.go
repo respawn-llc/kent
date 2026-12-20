@@ -62,7 +62,7 @@ func (b *defaultBackgroundNoticeScheduler) HandleBackgroundShellUpdate(evt Backg
 	if queueNotice {
 		notice = b.appendDeveloperNotice(evt, false)
 	}
-	_, accepted := queue(b.engine, eiq.BackgroundUpdate[runtimeReducer](backgroundUpdate{evt, notice}))
+	_, accepted := sendIntent(b.engine, eiq.BackgroundUpdate[runtimeReducer](backgroundUpdate{evt, notice}))
 	if !accepted && queueNotice {
 		b.ConsumePendingBackgroundNotice(evt.ID)
 	}

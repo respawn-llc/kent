@@ -274,7 +274,7 @@ func (r runtimeReducer) Thinking(_ context.Context, normalized string) (struct{}
 // runtime after Chat Settings has completed all fallible preparation and
 // persistence.
 func (e *Engine) AcceptPreparedChatSettings(settings session.ChatSettings) error {
-	_, accepted := queue(e, eiq.ChatSettings[runtimeReducer](settings))
+	_, accepted := sendIntent(e, eiq.ChatSettings[runtimeReducer](settings))
 	if !accepted {
 		return ErrEngineClosed
 	}
