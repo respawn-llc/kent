@@ -13,7 +13,7 @@ import (
 func TestWindowsServiceRegistrationAllowsRefresh(t *testing.T) {
 	spec := serviceSpec{
 		Executable: `C:\Program Files\Kent\kent.exe`,
-		Config:     brand.App{PersistenceRoot: `C:\Users\Nek\.kent`},
+		Config:     brand.App{PersistenceRoot: `C:\Users\Engineer\.kent`},
 	}
 	existing := windowsServiceConfig(spec)
 	existing.BinaryPathName = windows.ComposeCommandLine([]string{
@@ -24,7 +24,7 @@ func TestWindowsServiceRegistrationAllowsRefresh(t *testing.T) {
 	}
 	t.Run("equivalent command quoting", func(t *testing.T) {
 		cfg := existing
-		cfg.BinaryPathName = `"C:\Program Files\Kent\kent.exe" "service" "run" "--persistence-root" "C:\Users\Nek\.kent"`
+		cfg.BinaryPathName = `"C:\Program Files\Kent\kent.exe" "service" "run" "--persistence-root" "C:\Users\Engineer\.kent"`
 		if err := validateWindowsServiceRegistration(cfg, spec); err != nil {
 			t.Fatalf("equivalent command must permit refresh: %v", err)
 		}
