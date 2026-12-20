@@ -216,14 +216,44 @@ func nativeCachePathsEqual(left string, right string, leftInfo os.FileInfo) bool
 		return true
 	}
 	caseInsensitivePlatform := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
-	if !caseInsensitivePlatform || !strings.EqualFold(left, right) || leftInfo == nil {
+	if !caseInsensitivePlatform || !strings.EqualFold(left, right) {
 		return false
+	}
+	if leftInfo == nil {
+		_, _, leftResolved, leftErr := inspectNativeCachePath(left, nil, false)
+		_, _, rightResolved, rightErr := inspectNativeCachePath(right, nil, false)
+		return leftErr == nil && rightErr == nil && leftResolved && rightResolved &&
+			nativeCachePathsShareExistingAncestor(left, right)
 	}
 	rightInfo, _, resolved, err := inspectNativeCachePath(right, nil, false)
 	if err != nil || !resolved || rightInfo == nil {
 		return false
 	}
 	return os.SameFile(leftInfo, rightInfo)
+}
+
+func nativeCachePathsShareExistingAncestor(left string, right string) bool {
+	leftTail := ""
+	rightTail := ""
+	for {
+		leftInfo, leftErr := os.Stat(left)
+		rightInfo, rightErr := os.Stat(right)
+		if leftErr == nil && rightErr == nil {
+			return leftTail == rightTail && os.SameFile(leftInfo, rightInfo)
+		}
+		if !errors.Is(leftErr, os.ErrNotExist) || !errors.Is(rightErr, os.ErrNotExist) {
+			return false
+		}
+		leftParent := filepath.Dir(left)
+		rightParent := filepath.Dir(right)
+		if leftParent == left || rightParent == right {
+			return false
+		}
+		leftTail = filepath.Join(filepath.Base(left), leftTail)
+		rightTail = filepath.Join(filepath.Base(right), rightTail)
+		left = leftParent
+		right = rightParent
+	}
 }
 
 func nativeCacheRootContains(root FilesystemRoot, candidate string) (bool, error) {

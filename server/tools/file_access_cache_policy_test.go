@@ -427,6 +427,29 @@ func TestFileAccessPolicyAllowsWindowsLocalAppDataCacheRedirect(t *testing.T) {
 	}
 }
 
+func TestFileAccessPolicyAllowsWindowsCacheCreationThroughParentCaseAlias(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows cache paths")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	localAppData := nonTemporaryDirectoryForTest(t)
+	storedParent := filepath.Join(localAppData, "PIP")
+	if err := os.MkdirAll(storedParent, 0o755); err != nil {
+		t.Fatalf("create LocalAppData cache parent: %v", err)
+	}
+	expectedParent := filepath.Join(localAppData, "pip")
+	expectedInfo, expectedErr := os.Stat(expectedParent)
+	storedInfo, storedErr := os.Stat(storedParent)
+	if expectedErr != nil || storedErr != nil || !os.SameFile(expectedInfo, storedInfo) {
+		t.Skip("filesystem distinguishes case-variant parent directories")
+	}
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", localAppData)
+
+	target := filepath.Join(storedParent, "Cache", "created.md")
+	assertFileAccessPolicyAllowsWithoutApproval(t, target)
+}
+
 func TestFileAccessPolicyRejectsWindowsCacheRedirectContainingLocalAppData(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows cache paths")
