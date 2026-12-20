@@ -43,12 +43,9 @@ describe("Markdown link targets", () => {
     "http://example.com/",
     "mailto:user@example.com",
     "kent://session/7cb6142f-40ee-4a68-a65c-dc8f0ca1e78f",
-  ])(
-    "preserves the external URL policy: %s",
-    (url) => {
-      expect(markdownLinkTarget(url)).toEqual({ kind: "external", url });
-    },
-  );
+  ])("preserves the external URL policy: %s", (url) => {
+    expect(markdownLinkTarget(url)).toEqual({ kind: "external", url });
+  });
   it("applies external URL normalization before local-file path restrictions", () => {
     expect(markdownLinkTarget("https://example.com/a\\b")).toEqual({
       kind: "external",
