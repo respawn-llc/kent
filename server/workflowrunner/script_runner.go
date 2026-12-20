@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 
+	"core/server/commandenv"
 	"core/server/sessionruntime"
 	tools "core/server/tools"
 	"core/server/workflow"
@@ -36,7 +37,7 @@ func (s *Starter) PrepareScriptPublication(
 	if input.Node.Kind != workflow.NodeKindScript {
 		return nil, nil
 	}
-	command, err := currentNodeScriptCommand(input, s.connectionResolver.PersistenceRoot())
+	command, err := currentNodeScriptCommand(input, s.connectionResolver.PersistenceRoot(), s.serviceEnvironment)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +58,11 @@ func (s *Starter) PrepareScriptPublication(
 	return detached, nil
 }
 
-func currentNodeScriptCommand(input workflowstore.CurrentNodeStartContext, persistenceRoot string) (sessionruntime.ScriptCommand, error) {
+func currentNodeScriptCommand(
+	input workflowstore.CurrentNodeStartContext,
+	persistenceRoot string,
+	serviceEnvironment *commandenv.ServiceEnvironment,
+) (sessionruntime.ScriptCommand, error) {
 	executionRoot, err := requireCurrentNodeExecutionRoot(input)
 	if err != nil {
 		return sessionruntime.ScriptCommand{}, err
@@ -74,7 +79,15 @@ func currentNodeScriptCommand(input workflowstore.CurrentNodeStartContext, persi
 	if err != nil {
 		return sessionruntime.ScriptCommand{}, err
 	}
-	env := tools.EnrichShellEnv(os.Environ())
+	baseEnvironment := os.Environ()
+	if serviceEnvironment != nil {
+		childEnvironment, err := serviceEnvironment.ChildEnvironment(persistenceRoot, true)
+		if err != nil {
+			return sessionruntime.ScriptCommand{}, fmt.Errorf("prepare Workflow Script environment: %w", err)
+		}
+		baseEnvironment = childEnvironment.Entries()
+	}
+	env := tools.EnrichShellEnv(baseEnvironment)
 	env = append(env,
 		"KENT_WORKFLOW_TASK_ID="+string(input.Task.ID),
 		"KENT_WORKFLOW_ID="+input.Task.WorkflowID.String(),
@@ -90,7 +103,7 @@ func currentNodeScriptCommand(input workflowstore.CurrentNodeStartContext, persi
 	}
 	return sessionruntime.ScriptCommand{
 		Path: resolvedPath, Workdir: stringPointer(executionRoot.EffectiveRoot()),
-		Env: env, Stdin: stdin,
+		Env: env, Stdin: stdin, ServiceEnvironment: serviceEnvironment,
 	}, nil
 }
 

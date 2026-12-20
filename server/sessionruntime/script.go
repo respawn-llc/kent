@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"core/server/commandenv"
+	"core/server/workflow"
 	"core/shared/boundedio"
 	"core/shared/runtimeids"
 )
@@ -20,13 +22,14 @@ const (
 )
 
 type ScriptCommand struct {
-	Path              string
-	Args              []string
-	Workdir           *string
-	Env               []string
-	Stdin             []byte
-	OutputLimitBytes  *int
-	CancellationGrace *time.Duration
+	Path               string
+	Args               []string
+	Workdir            *string
+	Env                []string
+	ServiceEnvironment *commandenv.ServiceEnvironment
+	Stdin              []byte
+	OutputLimitBytes   *int
+	CancellationGrace  *time.Duration
 }
 
 type DetachedScriptExecutionRequest struct {
@@ -201,7 +204,10 @@ func prepareAuthorityScriptProcess(command ScriptCommand) (*scriptProcess, error
 		}
 		cancellationGrace = *command.CancellationGrace
 	}
-	cmd := exec.Command(command.Path, command.Args...)
+	cmd, err := commandenv.CommandContext(context.Background(), command.ServiceEnvironment, command.Path, command.Env, command.Args...)
+	if err != nil {
+		return nil, fmt.Errorf("prepare script command: %w", err)
+	}
 	if command.Workdir != nil {
 		if *command.Workdir == "" {
 			return nil, fmt.Errorf("script workdir must not be empty when present")

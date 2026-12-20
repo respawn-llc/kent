@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"core/server/commandenv"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/mutationlane"
@@ -63,6 +64,7 @@ type runtimeActivitySnapshotReader interface {
 type ServiceOptions struct {
 	Operations                    *operation.OperationOwner
 	PersistenceRoot               string
+	ServiceEnvironment            *commandenv.ServiceEnvironment
 	BaseDir                       string
 	SetupScript                   string
 	SetupTimeoutSeconds           int
@@ -74,6 +76,7 @@ type ServiceOptions struct {
 type Service struct {
 	operations                    *operation.OperationOwner
 	persistenceRoot               string
+	serviceEnvironment            *commandenv.ServiceEnvironment
 	metadata                      *metadata.Store
 	git                           *GitInspector
 	authority                     *sessionruntime.Authority
@@ -336,6 +339,7 @@ func NewService(metadataStore *metadata.Store, gitInspector *GitInspector, autho
 		setupTimeoutSeconds:           opts.SetupTimeoutSeconds,
 		resolveSetup:                  opts.ResolveSetup,
 		persistenceRoot:               opts.PersistenceRoot,
+		serviceEnvironment:            opts.ServiceEnvironment,
 		setupBroker:                   newSetupEventBroker(),
 		workspaceMutations:            mutationlane.NewMutationLaneRegistry[string](),
 		sessionRetargeter:             opts.SessionRetargeter,
@@ -2396,16 +2400,35 @@ func (s *Service) runSetupScript(ctx context.Context, scriptPath string, payload
 	if err != nil {
 		return &setupScriptError{Message: fmt.Sprintf("marshal setup payload: %v", err)}
 	}
-	cmd := exec.CommandContext(setupCtx, scriptPath, payload.SourceWorkspaceRoot, payload.BranchName, payload.WorktreeRoot)
-	cmd.Dir = payload.WorktreeRoot
-	cmd.Stdin = strings.NewReader(string(body))
-	cmd.Env, err = buildSetupEnvironment(os.Environ(), payload, platformSetupEnvironmentKeyCanonicalizer)
+	baseEnvironment := os.Environ()
+	if s.serviceEnvironment != nil {
+		childEnvironment, environmentErr := s.serviceEnvironment.ChildEnvironment(s.persistenceRoot, false)
+		if environmentErr != nil {
+			return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", environmentErr), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
+		}
+		baseEnvironment = childEnvironment.Entries()
+	}
+	environment, err := buildSetupEnvironment(baseEnvironment, payload, platformSetupEnvironmentKeyCanonicalizer)
 	if err == nil {
-		cmd.Env, err = tools.FilterCredentialEnvironment(s.persistenceRoot, cmd.Env)
+		environment, err = tools.FilterCredentialEnvironment(s.persistenceRoot, environment)
 	}
 	if err != nil {
 		return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", err), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
 	}
+	cmd, err := commandenv.CommandContext(
+		setupCtx,
+		s.serviceEnvironment,
+		scriptPath,
+		environment,
+		payload.SourceWorkspaceRoot,
+		payload.BranchName,
+		payload.WorktreeRoot,
+	)
+	if err != nil {
+		return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", err), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
+	}
+	cmd.Dir = payload.WorktreeRoot
+	cmd.Stdin = strings.NewReader(string(body))
 	stdout, err := boundedio.NewWriter(setupDiagnosticLimitBytes)
 	if err != nil {
 		return &setupScriptError{Message: fmt.Sprintf("initialize setup stdout capture: %v", err), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}

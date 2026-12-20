@@ -83,7 +83,26 @@ func (r *Resolver) Capture(ctx context.Context) (Environment, error) {
 	if err != nil {
 		return Environment{}, err
 	}
-	return parseCapturedEnvironment(output, markers.start, markers.end)
+	captured, err := parseCapturedEnvironment(output, markers.start, markers.end)
+	if err != nil {
+		return Environment{}, err
+	}
+	return environmentForAccount(captured, current), nil
+}
+
+func (r *Resolver) LaunchEnvironment() Environment {
+	if r == nil {
+		return Environment{}
+	}
+	return r.seed
+}
+
+func environmentForAccount(captured Environment, current account) Environment {
+	return captured.
+		With("HOME", current.home).
+		With("USER", current.username).
+		With("LOGNAME", current.username).
+		With("SHELL", current.shell)
 }
 
 func validateAccount(current account) error {

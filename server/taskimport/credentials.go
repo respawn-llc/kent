@@ -2,7 +2,12 @@ package taskimport
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 
+	"core/server/commandenv"
 	"core/shared/githubcredentials"
 	taskimportpb "core/shared/protoapi/gen/kent/api/task_import"
 )
@@ -16,7 +21,13 @@ func selectCredential(cliEnv, serverEnv, cliLogin, serverLogin *string) *string 
 	return nil
 }
 
-func acquireCredential(ctx context.Context, cli *taskimportpb.CredentialCandidates, lookup func(string) (string, bool)) (*string, []string) {
+func acquireCredential(
+	ctx context.Context,
+	cli *taskimportpb.CredentialCandidates,
+	lookup func(string) (string, bool),
+	serviceEnvironment *commandenv.ServiceEnvironment,
+	persistenceRoot string,
+) (*string, []string) {
 	var warnings []string
 	if cli == nil {
 		cli = &taskimportpb.CredentialCandidates{}
@@ -28,9 +39,32 @@ func acquireCredential(ctx context.Context, cli *taskimportpb.CredentialCandidat
 	if token != nil {
 		return token, warnings
 	}
-	token, err := githubcredentials.LoginToken(ctx)
+	token, err := loginToken(ctx, serviceEnvironment, persistenceRoot)
 	if err != nil {
 		warnings = append(warnings, err.Error())
 	}
 	return token, warnings
+}
+
+func loginToken(
+	ctx context.Context,
+	serviceEnvironment *commandenv.ServiceEnvironment,
+	persistenceRoot string,
+) (*string, error) {
+	environment := os.Environ()
+	if serviceEnvironment != nil {
+		childEnvironment, err := serviceEnvironment.ChildEnvironment(persistenceRoot, false)
+		if err != nil {
+			return nil, err
+		}
+		environment = childEnvironment.Entries()
+	}
+	command, err := commandenv.CommandContext(ctx, serviceEnvironment, "gh", environment, "auth", "token", "--hostname", "github.com")
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("GitHub login discovery: %w", err)
+	}
+	return githubcredentials.LoginTokenFromCommand(command)
 }

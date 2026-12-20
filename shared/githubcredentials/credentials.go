@@ -20,6 +20,15 @@ func EnvironmentToken(lookup func(string) (string, bool)) *string {
 // LoginToken discovers an existing login only. stdout is secret, including on failure.
 func LoginToken(ctx context.Context) (*string, error) {
 	command := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com")
+	return LoginTokenFromCommand(command)
+}
+
+// LoginTokenFromCommand reads an existing GitHub login token from a prepared
+// command. stdout is secret, including on failure.
+func LoginTokenFromCommand(command *exec.Cmd) (*string, error) {
+	if command == nil {
+		return nil, errors.New("GitHub login discovery command is required")
+	}
 	output, err := command.Output()
 	if errors.Is(err, exec.ErrNotFound) {
 		return nil, nil

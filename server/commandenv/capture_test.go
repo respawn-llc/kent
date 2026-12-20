@@ -5,6 +5,33 @@ import (
 	"testing"
 )
 
+func TestCapturedEnvironmentUsesTrustedAccountIdentity(t *testing.T) {
+	captured, err := NewEnvironment([]string{
+		"PATH=/developer/bin",
+		"HOME=/profile/home",
+		"USER=profile-user",
+		"LOGNAME=profile-user",
+		"SHELL=/profile/shell",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := account{username: "service-user", home: "/home/service-user", shell: "/bin/zsh"}
+
+	got := environmentForAccount(captured, current)
+	for key, want := range map[string]string{
+		"PATH":    "/developer/bin",
+		"HOME":    "/home/service-user",
+		"USER":    "service-user",
+		"LOGNAME": "service-user",
+		"SHELL":   "/bin/zsh",
+	} {
+		if value, present := got.Lookup(key); !present || value != want {
+			t.Errorf("%s = %q, present %t; want %q", key, value, present, want)
+		}
+	}
+}
+
 func TestNormalizeCapturedPathDropsEmptyAndRelativeEntries(t *testing.T) {
 	first := filepath.Join(string(filepath.Separator), "developer", "first")
 	second := filepath.Join(string(filepath.Separator), "developer", "second")

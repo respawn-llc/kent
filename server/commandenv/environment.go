@@ -1,8 +1,12 @@
 package commandenv
 
 import (
+	"context"
 	"errors"
 	"sort"
+	"strings"
+
+	"core/shared/config"
 )
 
 type Environment struct {
@@ -27,6 +31,16 @@ func (e Environment) With(key, value string) Environment {
 	return Environment{values: values}
 }
 
+func (e Environment) Without(key string) Environment {
+	values := make(map[string]string, len(e.values))
+	for existingKey, existingValue := range e.values {
+		if existingKey != key {
+			values[existingKey] = existingValue
+		}
+	}
+	return Environment{values: values}
+}
+
 func (e Environment) Entries() []string {
 	keys := make([]string, 0, len(e.values))
 	for key := range e.values {
@@ -43,10 +57,15 @@ func (e Environment) Entries() []string {
 
 type ServiceEnvironment struct {
 	startup  Environment
-	resolver *Resolver
+	resolver EnvironmentCapturer
 }
 
-func NewServiceEnvironment(resolver *Resolver, startup Environment) (ServiceEnvironment, error) {
+type EnvironmentCapturer interface {
+	Capture(context.Context) (Environment, error)
+	LaunchEnvironment() Environment
+}
+
+func NewServiceEnvironment(resolver EnvironmentCapturer, startup Environment) (ServiceEnvironment, error) {
 	if resolver == nil {
 		return ServiceEnvironment{}, errors.New("service environment resolver is required")
 	}
@@ -60,6 +79,62 @@ func (e ServiceEnvironment) Startup() Environment {
 	return e.startup
 }
 
-func (e ServiceEnvironment) Resolver() *Resolver {
-	return e.resolver
+func (e ServiceEnvironment) CaptureChildEnvironment(
+	ctx context.Context,
+	persistenceRoot string,
+	preserveLaunchCI bool,
+) (Environment, error) {
+	if e.resolver == nil {
+		return Environment{}, errors.New("service environment resolver is required")
+	}
+	captured, err := e.resolver.Capture(ctx)
+	if err != nil {
+		return Environment{}, err
+	}
+	return e.childEnvironment(captured, persistenceRoot, preserveLaunchCI)
+}
+
+func (e ServiceEnvironment) EnvironmentForCommand(
+	ctx context.Context,
+	persistenceRoot string,
+	preserveLaunchCI bool,
+) (Environment, error) {
+	if turnEnvironment, activeTurn := TurnEnvironmentFromContext(ctx); activeTurn {
+		selected, err := turnEnvironment.Resolve()
+		if err != nil {
+			return Environment{}, &EnvironmentCaptureError{cause: err}
+		}
+		return selected, nil
+	}
+	selected, err := e.CaptureChildEnvironment(ctx, persistenceRoot, preserveLaunchCI)
+	if err != nil {
+		return Environment{}, &EnvironmentCaptureError{cause: err}
+	}
+	return selected, nil
+}
+
+func (e ServiceEnvironment) ChildEnvironment(persistenceRoot string, preserveLaunchCI bool) (Environment, error) {
+	if e.resolver == nil {
+		return Environment{}, errors.New("service environment resolver is required")
+	}
+	return e.childEnvironment(e.startup, persistenceRoot, preserveLaunchCI)
+}
+
+func (e ServiceEnvironment) childEnvironment(base Environment, persistenceRoot string, preserveLaunchCI bool) (Environment, error) {
+	if strings.TrimSpace(persistenceRoot) == "" {
+		return Environment{}, errors.New("server persistence root is required for child commands")
+	}
+	root, err := config.NormalizePersistenceRoot(persistenceRoot)
+	if err != nil {
+		return Environment{}, err
+	}
+	child := base.With(config.PersistenceRootEnvName, root)
+	if preserveLaunchCI {
+		if value, present := e.resolver.LaunchEnvironment().Lookup("CI"); present {
+			child = child.With("CI", value)
+		} else {
+			child = child.Without("CI")
+		}
+	}
+	return child, nil
 }

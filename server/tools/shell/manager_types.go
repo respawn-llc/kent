@@ -215,6 +215,7 @@ type ExecRequest struct {
 	KeepStdinOpen        bool
 	Raw                  bool
 	Postprocessor        *postprocess.Runner
+	managedShell         *managedShellInvocation
 }
 
 type ExecResult struct {
@@ -287,6 +288,7 @@ type processEntry struct {
 	executionCorrelation  *runtimeids.ExecutionCorrelation
 	command               string
 	workdir               string
+	environment           []string
 	raw                   bool
 	postprocessor         *postprocess.Runner
 	preserveOutput        bool

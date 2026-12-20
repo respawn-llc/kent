@@ -29,7 +29,7 @@ func startCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.
 	if err := prompts.GeneratedSync(ctx, strings.TrimSpace(cfg.PersistenceRoot)); err != nil {
 		return nil, fmt.Errorf("persistence bundle: generated support: %w", err)
 	}
-	background, err := serverbootstrap.BuildShellManager(cfg)
+	background, err := serverbootstrap.BuildShellManager(cfg, opts.ServiceEnvironment)
 	if err != nil {
 		return nil, err
 	}

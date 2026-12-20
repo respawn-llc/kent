@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
+	"core/server/commandenv"
 	"core/server/tools"
 	"core/shared/boundedio"
 	"core/shared/textutil"
@@ -40,8 +40,9 @@ type hookResponse struct {
 }
 
 type userHookProcessor struct {
-	persistenceRoot string
-	hookPath        *string
+	persistenceRoot    string
+	hookPath           *string
+	serviceEnvironment *commandenv.ServiceEnvironment
 }
 
 func (p userHookProcessor) ID() string {
@@ -76,9 +77,22 @@ func (p userHookProcessor) Process(ctx context.Context, envelope Envelope) (Deci
 	timeoutCtx, cancel := context.WithTimeout(ctx, hookTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(timeoutCtx, hookPath)
-	cmd.Env = tools.EnrichShellEnvForSession(os.Environ(), req.OwnerSessionID)
-	cmd.Env, err = tools.FilterCredentialEnvironment(p.persistenceRoot, cmd.Env)
+	baseEnvironment := os.Environ()
+	if req.Environment != nil {
+		baseEnvironment = append([]string(nil), req.Environment...)
+	} else if p.serviceEnvironment != nil {
+		childEnvironment, environmentErr := p.serviceEnvironment.EnvironmentForCommand(ctx, p.persistenceRoot, true)
+		if environmentErr != nil {
+			return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: environmentErr}
+		}
+		baseEnvironment = childEnvironment.Entries()
+	}
+	environment := tools.EnrichShellEnvForSession(baseEnvironment, req.OwnerSessionID)
+	environment, err = tools.FilterCredentialEnvironment(p.persistenceRoot, environment)
+	if err != nil {
+		return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: err}
+	}
+	cmd, err := commandenv.CommandContext(timeoutCtx, p.serviceEnvironment, hookPath, environment)
 	if err != nil {
 		return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: err}
 	}

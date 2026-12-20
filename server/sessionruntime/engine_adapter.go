@@ -193,6 +193,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 	options := plan.options
 	inputs := options.RuntimeInputs
 	inputs.Sources = maps.Clone(inputs.Sources)
+	inputs.ServiceEnvironment = a.options.ServiceEnvironment
 	if err := a.options.ConnectionResolver.RefreshCatalog(&inputs.Settings); err != nil {
 		return nil, err
 	}

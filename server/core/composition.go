@@ -137,6 +137,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		ProjectWorkspaceContextReader: metadataStore,
 		Debug:                         cfg.Settings.Debug,
 		Background:                    background,
+		ServiceEnvironment:            opts.ServiceEnvironment,
 		StoreOptions:                  storeOptions,
 		PromptFeed:                    runtimeRegistry,
 		EventFeed: func(resource runtimeids.SessionResourceRef, event runtime.Event) {
@@ -219,12 +220,13 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	})
 	gitInspector := opts.GitInspector
 	if gitInspector == nil {
-		gitInspector = worktree.NewGitInspector(nil)
+		gitInspector = worktree.NewServiceGitInspector(opts.ServiceEnvironment, cfg.PersistenceRoot)
 	}
 	sessionWorkspaceRetargeter := sessionservice.NewSessionWorkspaceRetargeter(metadataStore, runtimeAuthority, runtimeRegistry, background)
 	worktreeService := worktree.NewService(metadataStore, gitInspector, runtimeAuthority, runtimeRegistry, background, worktree.ServiceOptions{
 		Operations:                    operationOwner,
 		PersistenceRoot:               cfg.PersistenceRoot,
+		ServiceEnvironment:            opts.ServiceEnvironment,
 		BaseDir:                       cfg.Settings.Worktrees.BaseDir,
 		SessionRetargeter:             sessionWorkspaceRetargeter,
 		RuntimeActivitySnapshotReader: runtimeRegistry,
@@ -278,6 +280,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
 	workflowRuntimeStarter, err := workflowrunner.NewStarter(cfg.Settings, metadataStore, workflowStore, connections, runtimeRegistry, workflowrunner.StarterOptions{
 		ConnectionRotation:   connectionRotation,
+		ServiceEnvironment:   opts.ServiceEnvironment,
 		WorkspaceConfig:      workspaceConfigResolver,
 		RuntimeClientFactory: opts.RuntimeClientFactory,
 		RuntimeAuthority:     runtimeAuthority,
@@ -349,7 +352,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		return nil, fmt.Errorf("workflow bundle: service: %w", err)
 	}
 	imports := ownedTaskImport{
-		importer: taskimport.New(metadataStore, workflowService, gitInspector, http.DefaultClient, authSupport.LookupEnv),
+		importer: taskimport.New(metadataStore, workflowService, gitInspector, http.DefaultClient, authSupport.LookupEnv, opts.ServiceEnvironment),
 		owner:    workflowController,
 	}
 	core := &Core{connectionRotation: connectionRotation, bundles: composeBundles(bundleCompositionInput{

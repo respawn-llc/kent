@@ -13,6 +13,7 @@ import (
 	"core/server/agentruntime/internal/eiq"
 	"core/server/agentruntime/internal/steering"
 	"core/server/chatcontext"
+	"core/server/commandenv"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -113,6 +114,7 @@ type Config struct {
 	WorkflowPrompt                  *workflowruntime.PromptContract
 	ProjectWorkspaceContextReader   ProjectWorkspaceContextReader
 	BackgroundShellManager          *shelltool.Manager
+	ServiceEnvironment              *commandenv.ServiceEnvironment
 	AskQuestionBatchSkipped         func(tools.AskQuestionBatchMetadata)
 	TranscriptWorkingDir            string
 	// GlobalConfigDir is the absolute persistence root that owns model-visible
@@ -939,6 +941,32 @@ func (e *Engine) runAgentTurn(ctx context.Context, stepID string, onQueuedUserFl
 	return result, err
 }
 
+// runStepLoopWithOptions executes a single assistant/tool loop.
+// reviewerFrequency/reviewerClient are used as the baseline reviewer policy for
+// this run. When refreshReviewerConfigOnResolve is true, the final assistant
+// resolution re-reads current runtime reviewer config so busy-time toggles (for
+// example from /supervisor) affect the currently running step at completion.
+func (e *Engine) runStepLoopWithOptions(ctx context.Context, stepID string, reviewerFrequency string, reviewerClient *observedModelClient, refreshReviewerConfigOnResolve bool) (stepLoopResult, error) {
+	return e.runStepLoopWithQueuedUserFlushObserver(ctx, stepID, reviewerFrequency, reviewerClient, refreshReviewerConfigOnResolve, nil)
+}
+
+func (e *Engine) runStepLoopWithQueuedUserFlushObserver(ctx context.Context, stepID string, reviewerFrequency string, reviewerClient *observedModelClient, refreshReviewerConfigOnResolve bool, onQueuedUserFlushCommitted func(userInjectionCommitResult), selection ...userInjectionSelection) (stepLoopResult, error) {
+	if e.cfg.ServiceEnvironment != nil {
+		environment, captureErr := e.cfg.ServiceEnvironment.CaptureChildEnvironment(ctx, e.cfg.GlobalConfigDir, true)
+		ctx = commandenv.WithTurnEnvironment(ctx, commandenv.NewTurnEnvironment(environment, captureErr))
+	}
+	inputSelection := steerUserInjections()
+	if len(selection) > 0 {
+		inputSelection = selection[0]
+	}
+	return e.stepFlow.RunStepLoopWithOptions(ctx, stepID, stepLoopOptions{
+		ReviewerFrequency:              reviewerFrequency,
+		ReviewerClient:                 reviewerClient,
+		RefreshReviewerConfigOnResolve: refreshReviewerConfigOnResolve,
+		OnQueuedUserFlushCommitted:     onQueuedUserFlushCommitted,
+		UserInputSelection:             inputSelection,
+	})
+}
 func ownedInputFlushObserver(id string, onFlushed func()) func(userInjectionCommitResult) {
 	return func(result userInjectionCommitResult) {
 		if _, committed := result.queueItemIDs[id]; committed && onFlushed != nil {
