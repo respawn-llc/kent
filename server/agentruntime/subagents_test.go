@@ -693,7 +693,7 @@ func TestReviewerPromptIncludesSubagentsMetaContext(t *testing.T) {
 		{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeSubagents), Content: textutil.Value("Available subagent roles:\n- worker: specialist")},
 		{Role: llm.RoleUser, Content: textutil.Value("request")},
 	}
-	got, err := buildReviewerRequestItemsWithBuilder(reviewerItemsFromMessages(messages), newMetaContextBuilder(t.TempDir(), "gpt-6-sol", "medium", config.SkillPolicy{}, time.Unix(0, 0)), false)
+	got, err := buildReviewerRequestItemsWithBuilder(reviewerItemsFromMessages(messages), newMetaContextBuilder(t.TempDir(), "gpt-6-sol", "medium", config.SkillPolicy{}, time.Unix(0, 0)))
 	if err != nil {
 		t.Fatalf("buildReviewerRequestItemsWithBuilder: %v", err)
 	}

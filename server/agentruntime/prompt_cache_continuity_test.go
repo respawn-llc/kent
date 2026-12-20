@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"core/prompts"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -69,48 +68,69 @@ func TestBuildReviewerRequest_ReopenPreservesPromptCachePrefix(t *testing.T) {
 	assertPromptCacheChunksEqual(t, originalReq, reloadedReq)
 }
 
-func TestHeadlessToInteractiveReopenPreservesPromptCachePrefix(t *testing.T) {
-	prevHeadlessPrompt := prompts.HeadlessModePrompt
-	prevExitPrompt := prompts.HeadlessModeExitPrompt
-	prompts.HeadlessModePrompt = "headless mode instructions"
-	prompts.HeadlessModeExitPrompt = "interactive mode instructions"
-	defer func() {
-		prompts.HeadlessModePrompt = prevHeadlessPrompt
-		prompts.HeadlessModeExitPrompt = prevExitPrompt
-	}()
+func TestPromptModeFrozenUntilCompaction(t *testing.T) {
+	for _, initial := range []bool{false, true} {
+		t.Run(map[bool]string{true: "headless", false: "interactive"}[initial], func(t *testing.T) {
+			store := mustCreateFileTestSession(t)
+			open := func(headless bool, client *fakeClient) *Engine {
+				t.Helper()
+				return mustNewExecTestEngine(t, store, client, Config{
+					Model: "gpt-6-sol", HeadlessMode: headless, ToolPreambles: true,
+					CompactionMode: "local", EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
+				})
+			}
+			reopen := func(engine *Engine) {
+				t.Helper()
+				if err := engine.Close(); err != nil {
+					t.Fatal(err)
+				}
+				store = mustOpenFileTestSession(t, store.Dir())
+			}
+			run := func(headless bool) llm.Request {
+				t.Helper()
+				client := &fakeClient{responses: []llm.Response{finalOutputItemResponse("done")}}
+				engine := open(headless, client)
+				if _, err := engine.SubmitUserMessage(context.Background(), "continue"); err != nil {
+					t.Fatal(err)
+				}
+				reopen(engine)
+				assertModelCallCount(t, client, 1)
+				return client.calls[0]
+			}
+			first := run(initial)
+			assertPromptMode(t, first, initial)
+			second := run(!initial)
+			assertPromptCacheChunkPrefix(t, first, second)
+			assertPromptMode(t, second, initial)
+			compactor := open(initial, &fakeClient{responses: []llm.Response{finalOutputItemResponse("summary")}})
+			scheduleManualCompactionAndWait(t, compactor)
+			reopen(compactor)
+			third := run(initial)
+			assertPromptMode(t, third, !initial)
+			if first.SystemPrompt == third.SystemPrompt {
+				t.Fatal("compaction failed to resnapshot response guidance for the last run")
+			}
+		})
+	}
+}
 
-	store := mustCreateFileTestSession(t)
-	registry := newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}})
-	headlessResponse := finalOutputItemResponse("headless-ok")
-	headlessResponse.Usage.CachedInputTokens = textutil.Value(4096)
-	headlessClient := &fakeClient{responses: []llm.Response{headlessResponse}}
-	headlessEngine := mustNewTestEngine(t, store, headlessClient, registry, Config{
-		HeadlessMode:  true,
-		EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand},
-		ToolPreambles: false,
-	})
-	if _, err := headlessEngine.SubmitUserMessage(context.Background(), "run headless"); err != nil {
-		t.Fatalf("headless submit: %v", err)
+func assertPromptMode(t *testing.T, request llm.Request, headless bool) {
+	t.Helper()
+	count := 0
+	for _, message := range requestMessages(request) {
+		if message.MessageType == nil {
+			continue
+		}
+		switch *message.MessageType {
+		case llm.MessageTypeHeadlessMode:
+			count++
+		case llm.MessageTypeHeadlessModeExit:
+			t.Fatal("unexpected interactive transition")
+		}
 	}
-	assertModelCallCount(t, headlessClient, 1)
-	lastHeadlessRequest := headlessClient.calls[0]
-	if err := headlessEngine.Close(); err != nil {
-		t.Fatalf("close headless engine: %v", err)
+	if count > 1 || (count == 1) != headless {
+		t.Fatalf("got %d headless reminders, want headless=%v", count, headless)
 	}
-	reopenedStore := mustOpenFileTestSession(t, store.Dir())
-	interactiveResponse := finalOutputItemResponse("interactive-ok")
-	interactiveResponse.Usage.CachedInputTokens = textutil.Value(4096)
-	interactiveClient := &fakeClient{responses: []llm.Response{interactiveResponse}}
-	interactiveEngine := mustNewTestEngine(t, reopenedStore, interactiveClient, registry, Config{
-		EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand},
-		ToolPreambles: false,
-	})
-	if _, err := interactiveEngine.SubmitUserMessage(context.Background(), "continue interactively"); err != nil {
-		t.Fatalf("interactive submit: %v", err)
-	}
-	assertModelCallCount(t, interactiveClient, 1)
-
-	assertPromptCacheChunkPrefix(t, lastHeadlessRequest, interactiveClient.calls[0])
 }
 
 func TestSkillsPolicyChangesOnlyAtMainContextReconstruction(t *testing.T) {

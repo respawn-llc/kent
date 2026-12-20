@@ -190,7 +190,6 @@ func TestReviewerRebuildRetainsGenerationSkillsWithoutMutatingMainTranscript(t *
 	rebuilt, err := buildReviewerRequestItemsWithBuilder(
 		items,
 		newMetaContextBuilder(workspace, "gpt-6-sol", "medium", disabledPolicy, time.Now()),
-		false,
 	)
 	if err != nil {
 		t.Fatalf("build reviewer request messages: %v", err)
