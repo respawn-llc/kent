@@ -296,7 +296,7 @@ func awaitOpenCodeStep(t *testing.T, wiring *runtimeWiring, releaseResponse chan
 				}
 			}
 			if step := message.GetStepState(); stepID != "" && step.GetStepId() == stepID &&
-				step.GetLifecycle() == transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED {
+				step.GetStatus() != transcriptpb.RunStatus_RUN_STATUS_RUNNING {
 				if !step.GetIsAgentTurnFinish() || step.GetStatus() != want {
 					t.Fatalf("Step %s finished with %v, want Agent Turn status %v; failure facts: %v", stepID, step.GetStatus(), want, step.GetFailure())
 				}

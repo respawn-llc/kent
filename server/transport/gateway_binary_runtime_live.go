@@ -15,7 +15,6 @@ func registerRuntimeLiveGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 	service := runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("LiveService")
 	return errors.Join(
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeLiveControlClient, service, "Steer",
-			func() *runtimepb.LiveSteerRequest { return &runtimepb.LiveSteerRequest{} },
 			apicontract.RuntimeLiveControlService.LiveSteer,
 			func(_ *runtimepb.LiveSteerRequest, err error) proto.Message {
 				if errors.Is(err, serverapi.ErrRuntimeNoActiveRun) {
@@ -28,10 +27,8 @@ func registerRuntimeLiveGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 				return nil
 			}),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeLiveControlClient, service, "Stop",
-			func() *runtimepb.LiveStopRequest { return &runtimepb.LiveStopRequest{} },
 			apicontract.RuntimeLiveControlService.LiveStop),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeLiveControlClient, service, "Wait",
-			func() *runtimepb.LiveWaitRequest { return &runtimepb.LiveWaitRequest{} },
 			apicontract.RuntimeLiveControlService.LiveWait,
 			func(_ *runtimepb.LiveWaitRequest, err error) proto.Message {
 				if !errors.Is(err, serverapi.ErrRuntimeNoActiveRun) && !errors.Is(err, serverapi.ErrRuntimeNoFinalAnswer) {
@@ -50,14 +47,20 @@ func registerRuntimeLiveGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 				return nil
 			}),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeLiveControlClient, promptpb.File_kent_api_prompt_prompt_proto.Services().ByName("LiveWatchService"), "Watch",
-			func() *promptpb.LiveWatchRequest { return &promptpb.LiveWatchRequest{} },
 			apicontract.RuntimeLiveControlService.LiveWatch,
 			func(_ *promptpb.LiveWatchRequest, err error) proto.Message {
 				switch {
-				case errors.Is(err, serverapi.ErrRuntimeNoActiveRun):
+				case errors.Is(err, serverapi.ErrRuntimeWatchPromptsExcluded),
+					errors.Is(err, serverapi.ErrRuntimeNoActiveRun):
 					identity, identityErr := protoapi.SessionTargetErrorIdentity(err)
 					if identityErr != nil {
 						return binaryInternalFailure(errors.Join(err, identityErr))
+					}
+					if errors.Is(err, serverapi.ErrRuntimeWatchPromptsExcluded) {
+						return &promptpb.LiveWatchError{
+							Code:   "prompts_excluded",
+							Detail: &promptpb.LiveWatchError_PromptsExcluded{PromptsExcluded: identity},
+						}
 					}
 					return &promptpb.LiveWatchError{Code: "no_active_run", Detail: &promptpb.LiveWatchError_NoActiveRun{NoActiveRun: identity}}
 				case errors.Is(err, serverapi.ErrStreamFailed):

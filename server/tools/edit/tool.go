@@ -14,6 +14,7 @@ import (
 
 	"core/server/tools"
 	"core/shared/config"
+	"core/shared/fileinstall"
 	"core/shared/toolspec"
 )
 
@@ -303,34 +304,13 @@ func writeAtomicallyIfUnchanged(path string, data []byte, before os.FileInfo, be
 	if before != nil {
 		mode = before.Mode().Perm()
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".kent-edit-"+filepath.Base(path)+"-*")
-	if err != nil {
-		return failf("stage write failed: %v", err)
-	}
-	tmpPath := tmp.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return failf("stage write failed: %v", err)
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return failf("stage write failed: %v", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return failf("stage write failed: %v", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return failf("stage write failed: %v", err)
-	}
+	stage := fileinstall.Options{Permissions: &mode, Sync: true}
+	var check func(string) error
 	if beforeMutation != nil {
-		if err := beforeMutation(); err != nil {
-			return err
-		}
+		check = func(string) error { return beforeMutation() }
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return failf("commit write %s: %v", path, err)
+	if _, err := stage.Write(path, data, fileinstall.Rename, check); err != nil {
+		return err
 	}
 	if dir, err := os.Open(filepath.Dir(path)); err == nil {
 		_ = dir.Sync()

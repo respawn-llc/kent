@@ -24,7 +24,7 @@ func TestSessionCreationRequiresProjectWhenWorkspaceIsShared(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			store, cfg, binding := newMetadataTestStore(t)
-			other, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+			other, err := store.CreateProjectForWorkspaceWithKey(t.Context(), t.TempDir(), "Project", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -301,7 +301,7 @@ func TestEventUseDoesNotApplyUncommittedHistoryReplacement(t *testing.T) {
 				t.Fatalf("materialize event log: %v", err)
 			}
 			staleRevision := mustEventLogRevision(eventLog)
-			_, receipt, err := eventLog.AppendRecord(
+			_, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(
 				metadataStringPointer("step-compact"),
 				session.HistoryReplacementRecord{
 					Engine: "local",
@@ -364,7 +364,7 @@ func TestStaleEventViewDoesNotEraseNewerCommittedUsage(t *testing.T) {
 		t.Fatalf("materialize event log: %v", err)
 	}
 	staleRevision := mustEventLogRevision(eventLog)
-	if _, receipt, err := eventLog.AppendHistoryReplacement(
+	if _, receipt, err := eventLog.BorrowTranscriptWriter().AppendHistoryReplacement(
 		metadataStringPointer("step-compact"),
 		session.HistoryReplacementRecord{
 			Engine: "local",

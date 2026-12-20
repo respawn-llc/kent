@@ -46,7 +46,10 @@ func TestSessionConnectionResumeBindingAndReplacement(t *testing.T) {
 	if err != nil || projected != "work" || notice != nil || store.Meta().ConnectionID != nil {
 		t.Fatalf("unbound read projection = %v, %v, %v", projected, notice, err)
 	}
-	if _, err := BindSessionConnection(store, &settings, source.Sources, scope); err != nil {
+	bind := func() (*config.ConnectionReplacement, error) {
+		return (*ConnectionRotation)(nil).BindPreparedSessionConnection(t.Context(), store, &settings, source.Sources, scope)
+	}
+	if _, err := bind(); err != nil {
 		t.Fatal(err)
 	}
 	selected = "local"
@@ -57,7 +60,7 @@ func TestSessionConnectionResumeBindingAndReplacement(t *testing.T) {
 		t.Fatalf("resume followed changed default: %v, %v, %v", id, notice, err)
 	}
 	delete(settings.Connections, "work")
-	notice, err = BindSessionConnection(store, &settings, source.Sources, scope)
+	notice, err = bind()
 	if err != nil || notice == nil || notice.Previous != "work" || notice.Current != "local" || *store.Meta().ConnectionID != "local" {
 		t.Fatalf("replacement = %+v, %v", notice, err)
 	}
@@ -66,7 +69,7 @@ func TestSessionConnectionResumeBindingAndReplacement(t *testing.T) {
 	}
 	settings.Connection = config.SingleConnection("work")
 	scope.Selection = settings.Connection
-	notice, err = BindSessionConnection(store, &settings, source.Sources, scope)
+	notice, err = bind()
 	if err != nil || notice == nil || notice.Previous != "work" || notice.Current != "local" || *store.Meta().ConnectionID != "local" {
 		t.Fatalf("replacement from removed default = %+v, %v", notice, err)
 	}
@@ -74,7 +77,7 @@ func TestSessionConnectionResumeBindingAndReplacement(t *testing.T) {
 		t.Fatalf("removed default selector changed to %v", scope.Selection)
 	}
 	delete(settings.Connections, "local")
-	if _, err := BindSessionConnection(store, &settings, source.Sources, scope); err == nil || *store.Meta().ConnectionID != "local" {
+	if _, err := bind(); err == nil || *store.Meta().ConnectionID != "local" {
 		t.Fatal("missing replacement must fail without changing the binding")
 	}
 }
@@ -158,13 +161,11 @@ func TestPlannerHeadlessCreatesNewSessionAndAppliesContinuationContext(t *testin
 	root := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
 	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
-	planner := newTestPlanner(config.App{
-		WorkspaceRoot:   "/tmp/workspace-a",
-		PersistenceRoot: root,
-		Settings:        config.Settings{},
-	}, containerDir, persistence.Options()...)
+	app := loadLaunchConfig(t, "/tmp/workspace-a")
+	app.PersistenceRoot = root
+	planner := newTestPlanner(app, containerDir, persistence.Options()...)
 
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeHeadless, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin())})
+	plan, err := planNewTestSession(context.Background(), planner, SessionRequest{Mode: ModeHeadless, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin())})
 	if err != nil {
 		t.Fatalf("plan session: %v", err)
 	}
@@ -190,9 +191,13 @@ func TestPlannerInteractiveRequiresExplicitOpenOrCreateIntent(t *testing.T) {
 		Settings:        config.Settings{},
 	}, containerDir)
 
-	_, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeInteractive})
-	if err == nil || !errors.Is(err, errSessionLaunchIntentRequired) {
-		t.Fatalf("PlanSession error = %v, want explicit intent required", err)
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loadLaunchConfig(t, t.TempDir()), serverapi.RunPromptOverrides{}, RunPromptPreparationContext{Mode: ModeInteractive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = planner.PlanNewSessionWithPreparedOverrides(t.Context(), SessionRequest{Mode: ModeInteractive}, prepared)
+	if err == nil {
+		t.Fatal("missing launch intent was accepted")
 	}
 }
 
@@ -231,9 +236,9 @@ func TestPlannerReappliesPersistedSubagentRoleSettingsOnResume(t *testing.T) {
 		Source:          loaded.Source,
 	}, containerDir, persistence)
 
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, store.Meta().SessionID))})
+	plan, err := planExistingTestSession(context.Background(), planner, SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, store.Meta().SessionID))})
 	if err != nil {
-		t.Fatalf("PlanSession: %v", err)
+		t.Fatalf("plan resumed Session: %v", err)
 	}
 	if plan.ActiveSettings.ThinkingLevel != "xhigh" {
 		t.Fatalf("thinking level = %q, want persisted subagent role xhigh", plan.ActiveSettings.ThinkingLevel)
@@ -292,7 +297,7 @@ func TestResumedSessionUsesActiveProviderIdentifierWithoutPersistingIt(t *testin
 
 func TestResolvePromptFacingSnapshotPlanIncludesEffectiveSessionChatSettings(t *testing.T) {
 	workspace := t.TempDir()
-	loaded := loadLaunchConfig(t, workspace)
+	loaded := loadLaunchConfig(t, workspace, `thinking_level = "medium"`)
 	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	containerDir := filepath.Join(t.TempDir(), "projects", testProjectID, "sessions")
 	store := createTestSessionInContainer(t, containerDir, testWorkspaceContainer, workspace, persistence.Options()...)
@@ -311,6 +316,13 @@ func TestResolvePromptFacingSnapshotPlanIncludesEffectiveSessionChatSettings(t *
 		!plan.AutoCompactionEnabled {
 		t.Fatalf("snapshot effective Chat settings = %+v questions=%t auto_compaction=%t", plan.ActiveSettings, plan.QuestionsEnabled, plan.AutoCompactionEnabled)
 	}
+	reloaded, err := ResolvePromptFacingSnapshotConfig(loaded, store, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.ConfiguredThinking != "medium" || reloaded.Settings.ThinkingLevel != "high" {
+		t.Fatalf("reload Thinking: configured %q, effective %q", reloaded.ConfiguredThinking, reloaded.Settings.ThinkingLevel)
+	}
 }
 
 func TestPlannerIgnoresMissingPersistedSubagentRoleOnResume(t *testing.T) {
@@ -322,18 +334,16 @@ func TestPlannerIgnoresMissingPersistedSubagentRoleOnResume(t *testing.T) {
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("deleted_role")}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
 	}
-	planner := newPersistenceBackedTestPlanner(config.App{
-		WorkspaceRoot:   workspace,
-		PersistenceRoot: root,
-		Settings: config.Settings{
-			Model:         "gpt-6-sol",
-			ThinkingLevel: "medium",
-		},
-	}, containerDir, persistence)
+	app := loadLaunchConfig(t, workspace, `model = "gpt-6-sol"`, `thinking_level = "medium"`,
+		`connection = ["a", "b"]`, `[connections.a]`, `protocol = "chatgpt-codex"`,
+		`[connections.b]`, `protocol = "chatgpt-codex"`)
+	app.PersistenceRoot = root
+	planner := newPersistenceBackedTestPlanner(app, containerDir, persistence)
+	planner.Rotation = NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, store.Meta().SessionID))})
+	plan, err := planExistingTestSession(context.Background(), planner, SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, store.Meta().SessionID))})
 	if err != nil {
-		t.Fatalf("PlanSession: %v", err)
+		t.Fatalf("plan resumed Session: %v", err)
 	}
 	if plan.ActiveSettings.ThinkingLevel != "medium" {
 		t.Fatalf("thinking level = %q, want base config when role is missing", plan.ActiveSettings.ThinkingLevel)
@@ -341,30 +351,8 @@ func TestPlannerIgnoresMissingPersistedSubagentRoleOnResume(t *testing.T) {
 	if got := plan.Continuation; got == nil || !textutil.EqualOptional(got.AgentRole, sessiontest.AgentRole("deleted_role")) {
 		t.Fatalf("continuation = %+v, want missing role preserved", got)
 	}
-}
-
-func TestApplyRunPromptOverridesDefaultPreservesLockedRoleAfterSkippingPersistedRoleLookup(t *testing.T) {
-	workspace := t.TempDir()
-	settings := config.Settings{
-		Model:         "gpt-6-sol",
-		ThinkingLevel: "medium",
-		EnabledTools:  map[toolspec.ID]bool{toolspec.ToolExecCommand: true},
-	}
-	plan := newLockedRoleOverridePlan(t, workspace, settings, config.SourceReport{}, sessiontest.AgentRole("worker"), session.LockedContract{
-		Model:        settings.Model,
-		EnabledTools: []string{"shell"},
-	})
-	plan.SkipContinuationAgentRoleValidation = true
-
-	updated, _, err := ApplyRunPromptOverrides(
-		plan,
-		serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(config.DefaultSubagentRole)})
-
-	if err != nil {
-		t.Fatalf("default locked-role selection: %v", err)
-	}
-	if got := updated.Continuation; got == nil || !textutil.EqualOptional(got.AgentRole, sessiontest.AgentRole("worker")) {
-		t.Fatalf("locked continuation = %+v, want preserved worker", got)
+	if next, err := planner.Rotation.Prepare(t.Context(), app.Settings, true); err != nil || next != "b" {
+		t.Fatalf("next assignment after resume = %q, %v; want b", next, err)
 	}
 }
 
@@ -389,27 +377,27 @@ func TestApplyRunPromptOverridesPreservesAgentRoleForLockedSession(t *testing.T)
 			override:  "worker",
 		},
 		{
-			name:      "default clears role",
+			name:      "default on a locked role",
 			persisted: sessiontest.AgentRole("old_role"),
 			override:  config.DefaultSubagentRole,
 		},
 		{
-			name:      "unavailable later role",
-			persisted: sessiontest.AgentRole("old_role"),
-			override:  "removed_role",
+			name:      "same role",
+			persisted: sessiontest.AgentRole("worker"),
+			override:  "worker",
 		},
 		{
-			name:     "base session gains role",
+			name:     "named role on a locked base session",
 			override: "worker",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			plan := newLockedRoleOverridePlan(t, workspace, loaded.Settings, loaded.Source, tt.persisted, session.LockedContract{
+			plan, store := newLockedRoleOverridePlan(t, workspace, loaded.Settings, loaded.Source, tt.persisted, session.LockedContract{
 				Model:        "locked-model",
 				EnabledTools: []string{"shell"},
 			})
-			updated, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(tt.override)})
+			updated, _, err := applyTestRunPromptOverrides(t.Context(), plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(tt.override)}, RunPromptOverrideOptions{})
 			if err != nil {
 				t.Fatalf("ApplyRunPromptOverrides: %v", err)
 			}
@@ -424,26 +412,10 @@ func TestApplyRunPromptOverridesPreservesAgentRoleForLockedSession(t *testing.T)
 			if updated.ActiveSettings.Model != "locked-model" {
 				t.Fatalf("model = %q, want locked-model", updated.ActiveSettings.Model)
 			}
+			if got := session.ContinuationAgentRole(store.Meta()); !textutil.EqualOptional(got, tt.persisted) {
+				t.Fatalf("saved continuation = %v, want %v", got, tt.persisted)
+			}
 		})
-	}
-}
-
-func TestApplyRunPromptOverridesAllowsSameAgentRoleForLockedSession(t *testing.T) {
-	workspace := t.TempDir()
-	loaded := loadLaunchConfig(t, workspace,
-		"[subagents.worker]",
-		"model = \"gpt-6-luna\"",
-	)
-	plan := newLockedRoleOverridePlan(t, workspace, loaded.Settings, loaded.Source, sessiontest.AgentRole("worker"), session.LockedContract{
-		Model:        "locked-model",
-		EnabledTools: []string{"shell"},
-	})
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
-	if got := updated.Continuation; got == nil || !textutil.EqualOptional(got.AgentRole, sessiontest.AgentRole("worker")) {
-		t.Fatalf("continuation = %+v, want worker", got)
-	}
-	if updated.ActiveSettings.Model != "locked-model" {
-		t.Fatalf("model = %q, want locked-model", updated.ActiveSettings.Model)
 	}
 }
 
@@ -465,13 +437,13 @@ func TestApplyRunPromptOverridesWithOptionsPreservesAgentRoleForLockedSession(t 
 		"tools.edit": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "tools.edit"}},
 	}
 	loaded.Settings.Subagents["worker"] = workerRole
-	plan := newLockedRoleOverridePlan(t, workspace, loaded.Settings, loaded.Source, sessiontest.AgentRole("old_role"), session.LockedContract{
+	plan, store := newLockedRoleOverridePlan(t, workspace, loaded.Settings, loaded.Source, sessiontest.AgentRole("old_role"), session.LockedContract{
 		Model:           "locked-model",
 		EnabledTools:    []string{"shell"},
 		HasEnabledTools: true,
 	})
-	updated, _, err := ApplyRunPromptOverridesWithOptions(
-		plan,
+	updated, _, err := applyTestRunPromptOverrides(t.Context(), plan,
+		store,
 		serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")},
 
 		RunPromptOverrideOptions{})
@@ -495,7 +467,7 @@ func TestApplyRunPromptOverridesLockedSessionPreservesSnapshotSources(t *testing
 	loaded := loadLaunchConfig(t, workspace)
 	baseSettings := loaded.Settings
 	baseSettings.Model = "locked-model"
-	workerSettings := cloneSettings(baseSettings)
+	workerSettings := baseSettings.CloneForAgent()
 	workerSettings.Model = "gpt-6-luna"
 	workerSettings.ThinkingLevel = "high"
 	baseSettings.Subagents = map[string]config.SubagentRole{
@@ -510,11 +482,11 @@ func TestApplyRunPromptOverridesLockedSessionPreservesSnapshotSources(t *testing
 
 	baseSource.Sources["thinking_level"] = config.Origin{Kind: config.SourceInput, Property: config.PropertyAddress{Key: "thinking_level"}}
 
-	plan := newLockedRoleOverridePlan(t, workspace, baseSettings, baseSource, sessiontest.AgentRole("worker"), session.LockedContract{
+	plan, store := newLockedRoleOverridePlan(t, workspace, baseSettings, baseSource, sessiontest.AgentRole("worker"), session.LockedContract{
 		Model:        "locked-model",
 		EnabledTools: []string{"shell"},
 	})
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
 	if updated.ActiveSettings.Model != "locked-model" {
 		t.Fatalf("model = %q, want locked-model", updated.ActiveSettings.Model)
 	}
@@ -526,7 +498,7 @@ func TestApplyRunPromptOverridesLockedSessionPreservesSnapshotSources(t *testing
 	}
 }
 
-func newLockedRoleOverridePlan(t *testing.T, workspace string, settings config.Settings, source config.SourceReport, persistedRole *string, locked session.LockedContract) SessionPlan {
+func newLockedRoleOverridePlan(t *testing.T, workspace string, settings config.Settings, source config.SourceReport, persistedRole *string, locked session.LockedContract) (SessionPlan, *session.Store) {
 	t.Helper()
 	settings = testsetup.ProviderSettings(settings)
 	store := createTestSession(t, workspace)
@@ -547,8 +519,7 @@ func newLockedRoleOverridePlan(t *testing.T, workspace string, settings config.S
 		WorkspaceRoot:       workspace,
 		Source:              source,
 		BaseSource:          source,
-		ModelContractLocked: true,
-	}, store)
+	}, store), store
 }
 
 func TestPlannerNewChildSessionPreservesParentWorktreeContext(t *testing.T) {
@@ -556,10 +527,8 @@ func TestPlannerNewChildSessionPreservesParentWorktreeContext(t *testing.T) {
 	workspace := t.TempDir()
 	cfg := loadLaunchConfig(t, workspace)
 	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(ctx, cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, cfg.WorkspaceRoot)
+
 	siblingWorkspace := t.TempDir()
 	canonicalSiblingWorkspace, err := config.CanonicalWorkspaceRoot(siblingWorkspace)
 	if err != nil {
@@ -628,12 +597,17 @@ func TestPlannerNewChildSessionPreservesParentWorktreeContext(t *testing.T) {
 		SessionProjects:   metadataStore, ManagedWorktreeRoots: metadataStore,
 	}
 
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{
+	req := SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: createNewTypedIntentWithPreviousSession(t, parent.Meta().SessionID),
-	})
+	}
+	child, err := planner.openStore(ctx, req)
 	if err != nil {
-		t.Fatalf("PlanSession child: %v", err)
+		t.Fatalf("create child: %v", err)
+	}
+	plan, err := planner.planSessionWithStore(ctx, req, child)
+	if err != nil {
+		t.Fatalf("plan child: %v", err)
 	}
 	childMeta := testStoreForPlannerPlan(t, planner, plan).Meta()
 	parentID, err := runtimeids.ParseSessionID(parent.Meta().SessionID)
@@ -685,12 +659,12 @@ func TestPlannerNewChildSessionPreservesParentWorktreeContext(t *testing.T) {
 	if plan.ProjectID != binding.ProjectID {
 		t.Fatalf("interactive plan Project = %q, want %q", plan.ProjectID, binding.ProjectID)
 	}
-	reopenedPlan, err := planner.PlanSession(ctx, SessionRequest{
+	reopenedPlan, err := planExistingTestSession(ctx, planner, SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, childMeta.SessionID)),
 	})
 	if err != nil {
-		t.Fatalf("PlanSession existing child: %v", err)
+		t.Fatalf("plan existing child: %v", err)
 	}
 	if !clientui.SessionExecutionTargetsEqual(reopenedPlan.ExecutionTarget, target) {
 		t.Fatalf("existing child plan execution target = %+v, want %+v", reopenedPlan.ExecutionTarget, target)
@@ -744,24 +718,12 @@ func TestPlannerHeadlessChildWithRoleUsesFreshSystemPromptSnapshot(t *testing.T)
 		t.Fatalf("SetContinuationContext parent: %v", err)
 	}
 	planner := newPersistenceBackedTestPlanner(cfg, containerDir, persistence)
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{
+	updated, warnings, err := planNewTestSessionWithOverrides(t.Context(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(mustTypedIntentSessionID(t, parent.Meta().SessionID))),
-	})
+	}, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("code_review")})
 	if err != nil {
-		t.Fatalf("PlanSession child: %v", err)
-	}
-
-	childStore := testStoreForPlannerPlan(t, planner, plan)
-	updated, warnings, err := planner.ApplyRunPromptOverridesWithStore(
-		plan,
-		childStore,
-		serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("code_review")},
-
-		RunPromptOverrideOptions{})
-
-	if err != nil {
-		t.Fatalf("ApplyRunPromptOverrides: %v", err)
+		t.Fatalf("plan child: %v", err)
 	}
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %+v", warnings)
@@ -780,6 +742,9 @@ func TestPlannerHeadlessChildWithRoleUsesFreshSystemPromptSnapshot(t *testing.T)
 	}
 	if got := updated.Continuation; got == nil || !textutil.EqualOptional(got.AgentRole, sessiontest.AgentRole("code_review")) {
 		t.Fatalf("child continuation = %+v, want only selected role persisted", got)
+	}
+	if got := testStoreForPlannerPlan(t, planner, updated).Meta().Continuation; got == nil || !textutil.EqualOptional(got.AgentRole, sessiontest.AgentRole("code_review")) {
+		t.Fatalf("saved child continuation = %+v, want code_review", got)
 	}
 }
 
@@ -804,12 +769,12 @@ func TestPlannerNewChildSessionFallsBackWhenParentExecutionTargetIsNotMetadataBa
 		PersistenceRoot: root,
 	}, containerDir, persistence)
 
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{
+	plan, err := planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: createNewTypedIntentWithPreviousSession(t, parent.Meta().SessionID),
 	})
 	if err != nil {
-		t.Fatalf("PlanSession child: %v", err)
+		t.Fatalf("plan child: %v", err)
 	}
 	childMeta := testStoreForPlannerPlan(t, planner, plan).Meta()
 	parentID, err := runtimeids.ParseSessionID(parent.Meta().SessionID)
@@ -843,12 +808,12 @@ func TestPlannerNewChildSessionResolvesPreviousSessionAcrossProjectContainers(t 
 		PersistenceRoot: root,
 	}, containerA, persistence)
 
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{
+	plan, err := planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: createNewTypedIntentWithPreviousSession(t, parent.Meta().SessionID),
 	})
 	if err != nil {
-		t.Fatalf("PlanSession child: %v", err)
+		t.Fatalf("plan child: %v", err)
 	}
 	childMeta := testStoreForPlannerPlan(t, planner, plan).Meta()
 	parentID, err := runtimeids.ParseSessionID(parent.Meta().SessionID)
@@ -909,8 +874,8 @@ func TestPlannerInitializesChildFromSourceMetadataWithoutOpeningSessionDirectory
 				if meta.Locked != nil {
 					t.Fatalf("locked contract = %+v, want fresh parent-agent contract", meta.Locked)
 				}
-				if meta.Continuation != nil {
-					t.Fatalf("continuation = %+v, want fresh parent-agent continuation", meta.Continuation)
+				if got := session.ContinuationAgentRole(meta); got == nil || *got != config.DefaultSubagentRole {
+					t.Fatalf("continuation = %v, want headless default role", got)
 				}
 				if meta.ConnectionID == nil || *meta.ConnectionID != "a" {
 					t.Fatalf("fresh child binding = %v, want a", meta.ConnectionID)
@@ -942,14 +907,9 @@ func TestPlannerInitializesChildFromSourceMetadataWithoutOpeningSessionDirectory
 					source.Meta().SessionID: record,
 				},
 			}
-			planner := newPersistenceBackedTestPlanner(config.App{
-				WorkspaceRoot:   "/tmp/child-workspace",
-				PersistenceRoot: root,
-				Settings: config.Settings{
-					Model:            "gpt-6-sol",
-					MaxSubagentDepth: 2,
-				},
-			}, containerDir, persistence)
+			app := loadLaunchConfig(t, "/tmp/child-workspace", `model = "gpt-6-sol"`, `max_subagent_depth = 2`)
+			app.PersistenceRoot = root
+			planner := newPersistenceBackedTestPlanner(app, containerDir, persistence)
 			planner.PersistedSessions = resolver
 			selection := config.ConnectionSelection{"a", "test"}
 			planner.Config.Settings.Connection = &selection
@@ -961,12 +921,12 @@ func TestPlannerInitializesChildFromSourceMetadataWithoutOpeningSessionDirectory
 			planner.Rotation = NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 			sourceID := mustTypedIntentSessionID(t, source.Meta().SessionID)
 
-			plan, err := planner.PlanSession(context.Background(), SessionRequest{
+			plan, err := planNewTestSession(context.Background(), planner, SessionRequest{
 				Mode:   test.mode,
 				Intent: serverapi.CreateNewSessionLaunchIntent(test.origin(sourceID)),
 			})
 			if err != nil {
-				t.Fatalf("PlanSession child: %v", err)
+				t.Fatalf("plan child: %v", err)
 			}
 			childMeta := testStoreForPlannerPlan(t, planner, plan).Meta()
 			if childMeta.WorkspaceRoot != "/tmp/source-workspace" || childMeta.WorkspaceContainer != "source-workspace" {
@@ -987,10 +947,8 @@ func TestPlannerNewChildSessionRetainsDurableChildWhenExecutionTargetCopyFails(t
 	workspace := t.TempDir()
 	cfg := loadLaunchConfig(t, workspace)
 	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(ctx, cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, cfg.WorkspaceRoot)
+
 	containerDir := filepath.Join(filepath.Join(cfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
 	parent := createTestSessionInContainer(t, containerDir, filepath.Base(containerDir), cfg.WorkspaceRoot, metadataStore.AuthoritativeSessionStoreOptions()...)
 	if err := parent.EnsureDurable(); err != nil {
@@ -1031,12 +989,12 @@ func TestPlannerNewChildSessionRetainsDurableChildWhenExecutionTargetCopyFails(t
 		ExecutionTargets:  failingStore,
 	}
 
-	_, err = planner.PlanSession(context.Background(), SessionRequest{
+	_, err = planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: createNewTypedIntentWithPreviousSession(t, parent.Meta().SessionID),
 	})
 	if !errors.Is(err, session.ErrSessionNotFound) {
-		t.Fatalf("PlanSession error = %v, want session not found from metadata target update", err)
+		t.Fatalf("launch error = %v, want session not found from metadata target update", err)
 	}
 	if strings.TrimSpace(failingStore.updatedSessionID) == "" {
 		t.Fatal("expected child execution target update to be attempted")
@@ -1059,22 +1017,18 @@ func TestPlannerNewChildSessionRetainsDurableChildWhenExecutionTargetCopyFails(t
 func TestPlannerNewSessionHonorsCanceledContextBeforeDurableCreation(t *testing.T) {
 	root := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
-	planner := Planner{
-		Config: config.App{
-			WorkspaceRoot:   "/tmp/workspace-a",
-			PersistenceRoot: root,
-		},
-		ContainerDir: containerDir,
-	}
+	app := loadLaunchConfig(t, "/tmp/workspace-a")
+	app.PersistenceRoot = root
+	planner := Planner{Config: app, ContainerDir: containerDir}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := planner.PlanSession(ctx, SessionRequest{
+	_, err := planNewTestSession(ctx, planner, SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
 	})
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("PlanSession error = %v, want context canceled", err)
+		t.Fatalf("launch error = %v, want context canceled", err)
 	}
 	if _, err := os.Stat(containerDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("container stat error = %v, want not exist", err)
@@ -1085,23 +1039,22 @@ func TestPlannerNewChildSessionHonorsCanceledContextBeforeParentCopy(t *testing.
 	root := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
 	parent := createTestSessionInContainer(t, containerDir, "workspace-a", "/tmp/workspace-a")
+	app := loadLaunchConfig(t, "/tmp/workspace-a")
+	app.PersistenceRoot = root
 	planner := Planner{
-		Config: config.App{
-			WorkspaceRoot:   "/tmp/workspace-a",
-			PersistenceRoot: root,
-		},
+		Config:            app,
 		ContainerDir:      containerDir,
 		PersistedSessions: sessiontest.NewMemoryPersistence(session.EventLogVersionV2),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := planner.PlanSession(ctx, SessionRequest{
+	_, err := planNewTestSession(ctx, planner, SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: createNewTypedIntentWithPreviousSession(t, parent.Meta().SessionID),
 	})
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("PlanSession error = %v, want context canceled", err)
+		t.Fatalf("launch error = %v, want context canceled", err)
 	}
 }
 
@@ -1116,9 +1069,9 @@ func TestApplyRunPromptOverridesOverridesHeadlessSettingsWithoutMutatingBasePlan
 	settings.EnabledTools = map[toolspec.ID]bool{toolspec.ToolExecCommand: true}
 	settings.Timeouts = config.Timeouts{ModelRequestSeconds: 100}
 	loaded.Settings = settings
-	plan := newLoadedConfigPlan(t, workspace, loaded)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{
 		Model:               "gpt-6-luna",
 		ThinkingLevel:       "medium",
 		Theme:               "light",
@@ -1153,19 +1106,17 @@ func TestApplyRunPromptOverridesPreservesExplicitThinkingOverSessionSetting(t *t
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	store := testStoreForPlan(t, plan)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) { settings.Thinking = textutil.Value("low") })
 
-	updated, warnings, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(
-		plan,
+	updated, warnings, err := applyTestRunPromptOverrides(t.Context(), plan,
 		store,
 		serverapi.RunPromptOverrides{ThinkingLevel: "high"},
 
 		RunPromptOverrideOptions{})
 
 	if err != nil {
-		t.Fatalf("ApplyRunPromptOverridesWithStore: %v", err)
+		t.Fatalf("apply prepared overrides: %v", err)
 	}
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %+v", warnings)
@@ -1184,19 +1135,17 @@ func TestApplyRunPromptOverridesRejectsPersistedThinkingUnsupportedByModelOverri
 	loaded := loadLaunchConfig(t, workspace)
 	loaded.Settings.Model = "gpt-6-sol"
 	loaded.Settings.ThinkingLevel = "high"
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	store := testStoreForPlan(t, plan)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) { settings.Thinking = textutil.Value("ultra") })
 
-	_, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(
-		plan,
+	_, _, err := applyTestRunPromptOverrides(t.Context(), plan,
 		store,
 		serverapi.RunPromptOverrides{Model: "gpt-6-sol"},
 
 		RunPromptOverrideOptions{})
 
 	if err == nil {
-		t.Fatal("ApplyRunPromptOverridesWithStore accepted persisted ultra Thinking for gpt-6-sol")
+		t.Fatal("prepared overrides accepted persisted ultra Thinking for gpt-6-sol")
 	}
 }
 
@@ -1206,19 +1155,17 @@ func TestApplyRunPromptOverridesValidatesExplicitThinkingInsteadOfPersistedThink
 	loaded := loadLaunchConfig(t, workspace)
 	loaded.Settings.Model = "gpt-6-sol"
 	loaded.Settings.ThinkingLevel = "high"
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	store := testStoreForPlan(t, plan)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) { settings.Thinking = textutil.Value("ultra") })
 
-	updated, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(
-		plan,
+	updated, _, err := applyTestRunPromptOverrides(t.Context(), plan,
 		store,
 		serverapi.RunPromptOverrides{Model: "gpt-6-sol", ThinkingLevel: "high"},
 
 		RunPromptOverrideOptions{})
 
 	if err != nil {
-		t.Fatalf("ApplyRunPromptOverridesWithStore: %v", err)
+		t.Fatalf("apply prepared overrides: %v", err)
 	}
 	if updated.ActiveSettings.ThinkingLevel != "high" {
 		t.Fatalf("thinking level = %q, want explicit high", updated.ActiveSettings.ThinkingLevel)
@@ -1235,18 +1182,16 @@ func TestApplyPreparedRunPromptOverridesRejectsPersistedFastUnsupportedByActiveP
 		"protocol = \"responses\"",
 		"endpoint = \"https://example.test/v1\"",
 	)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	store := testStoreForPlan(t, plan)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) { settings.Fast = textutil.Value(true) })
-	prepared, err := PrepareRunPromptOverrides(loaded, serverapi.RunPromptOverrides{})
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, serverapi.RunPromptOverrides{}, RunPromptPreparationContext{Mode: ModeInteractive})
 	if err != nil {
-		t.Fatalf("PrepareRunPromptOverrides: %v", err)
+		t.Fatalf("prepare run prompt overrides: %v", err)
 	}
 
 	_, _, err = (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(
 		plan,
 		store,
-		serverapi.RunPromptOverrides{},
 		prepared,
 		RunPromptOverrideOptions{},
 	)
@@ -1261,21 +1206,19 @@ func TestApplyPreparedRunPromptOverridesRejectsPersistedThinkingUnsupportedAfter
 	loaded := loadLaunchConfig(t, workspace)
 	loaded.Settings.Model = "gpt-6-sol"
 	loaded.Settings.ThinkingLevel = "high"
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	store := testStoreForPlan(t, plan)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) { settings.Thinking = textutil.Value("ultra") })
 
 	reloaded := loaded
 	reloaded.Settings.Model = "gpt-6-sol"
-	prepared, err := PrepareRunPromptOverrides(reloaded, serverapi.RunPromptOverrides{})
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), reloaded, serverapi.RunPromptOverrides{}, RunPromptPreparationContext{Mode: ModeInteractive})
 	if err != nil {
-		t.Fatalf("PrepareRunPromptOverrides: %v", err)
+		t.Fatalf("prepare run prompt overrides: %v", err)
 	}
 	plan.ActiveSettings = reloaded.Settings
 	_, _, err = (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(
 		plan,
 		store,
-		serverapi.RunPromptOverrides{},
 		prepared,
 		RunPromptOverrideOptions{},
 	)
@@ -1287,17 +1230,12 @@ func TestApplyPreparedRunPromptOverridesRejectsPersistedThinkingUnsupportedAfter
 func TestApplyPreparedRunPromptOverridesWithoutRolePreservesConfiguredModelAndContinuation(t *testing.T) {
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	overrides := serverapi.RunPromptOverrides{
 		Model: "gpt-6-luna",
 	}
 
-	prepared, err := PrepareRunPromptOverrides(loaded, overrides)
-	if err != nil {
-		t.Fatalf("PrepareRunPromptOverrides: %v", err)
-	}
-	prepared.BaseTarget = nil
-	updated, _, err := ApplyPreparedRunPromptOverrides(plan, overrides, prepared)
+	updated, _, err := applyTestRunPromptOverrides(t.Context(), plan, store, overrides, RunPromptOverrideOptions{})
 	if err != nil {
 		t.Fatalf("ApplyPreparedRunPromptOverrides: %v", err)
 	}
@@ -1314,8 +1252,8 @@ func TestApplyRunPromptOverridesRejectsInvalidAgentRole(t *testing.T) {
 	workspace := t.TempDir()
 	for _, role := range []string{"fast!", "none", "self"} {
 		t.Run(role, func(t *testing.T) {
-			plan := newSettingsPlan(t, workspace, config.Settings{Model: "gpt-6-sol"})
-			_, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(role)})
+			plan, store := newSettingsPlan(t, workspace, config.Settings{Model: "gpt-6-sol"})
+			_, _, err := applyTestRunPromptOverrides(t.Context(), plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(role)}, RunPromptOverrideOptions{})
 			if err == nil {
 				t.Fatal("expected invalid agent role to fail")
 			}
@@ -1326,16 +1264,13 @@ func TestApplyRunPromptOverridesRejectsInvalidAgentRole(t *testing.T) {
 	}
 }
 
-func TestApplyPreparedRunPromptOverridesDefaultWithoutBaseTargetReturnsError(t *testing.T) {
+func TestUnpreparedAgentCannotChangeContinuation(t *testing.T) {
 	workspace := t.TempDir()
-	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	role := config.DefaultSubagentRole
-	_, _, err := ApplyPreparedRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: &role}, PreparedRunPromptOverrides{
-		AgentRole: serverapi.RunPromptAgentRoleOverride{Present: true, Default: true},
-	})
-	if err == nil {
-		t.Fatal("ApplyPreparedRunPromptOverrides succeeded without a prepared base target")
+	plan, store := newLoadedConfigPlan(t, workspace, loadLaunchConfig(t, workspace))
+	invalid := PreparedRunPromptOverrides{agentRole: serverapi.RunPromptAgentRoleOverride{Present: true, Role: "worker"}}
+	_, _, err := (Planner{}).ApplyPreparedRunPromptOverridesWithStore(plan, store, invalid, RunPromptOverrideOptions{})
+	if err == nil || session.ContinuationAgentRole(store.Meta()) != nil {
+		t.Fatalf("unprepared Agent changed continuation or succeeded: %+v, %v", store.Meta().Continuation, err)
 	}
 }
 
@@ -1358,9 +1293,9 @@ func TestApplyRunPromptOverridesKeepsExplicitToolSourcesWhenOnlyModelOverrides(t
 
 	source.Sources["tools.edit"] = config.Origin{Kind: config.SourceInput, Property: config.PropertyAddress{Key: "tools.edit"}}
 
-	plan := newSettingsPlanWithSource(t, workspace, settings, source)
+	plan, store := newSettingsPlanWithSource(t, workspace, settings, source)
 
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{Model: "gpt-6-luna"})
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{Model: "gpt-6-luna"})
 	if updated.ActiveSettings.Model != "gpt-6-luna" {
 		t.Fatalf("model = %q, want gpt-6-luna", updated.ActiveSettings.Model)
 	}
@@ -1392,9 +1327,9 @@ func TestApplyRunPromptOverridesFastRoleWarnsWhenHeuristicDoesNothing(t *testing
 				lines = append(lines, "[connections.custom.provider_capabilities]", "provider_id = \"openai\"", "supports_responses_api = true")
 			}
 			loaded := loadLaunchConfig(t, workspace, lines...)
-			plan := newLoadedConfigPlan(t, workspace, loaded)
+			plan, store := newLoadedConfigPlan(t, workspace, loaded)
 
-			updated, warnings, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast)})
+			updated, warnings, err := applyTestRunPromptOverrides(t.Context(), plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast)}, RunPromptOverrideOptions{})
 			if err != nil {
 				t.Fatalf("ApplyRunPromptOverrides: %v", err)
 			}
@@ -1411,9 +1346,9 @@ func TestApplyRunPromptOverridesFastRoleWarnsWhenHeuristicDoesNothing(t *testing
 func TestApplyRunPromptOverridesFastRoleAppliesBuiltInHeuristics(t *testing.T) {
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast)})
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast)})
 	if updated.ActiveSettings.Model != "gpt-6-luna" {
 		t.Fatalf("model = %q, want gpt-6-luna", updated.ActiveSettings.Model)
 	}
@@ -1492,10 +1427,8 @@ func TestApplyRunPromptOverridesDerivesRoleContextBudgets(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			workspace := t.TempDir()
-			updated := applyRunPromptOverridesNoWarnings(
-				t,
-				newLoadedConfigPlan(t, workspace, loadLaunchConfig(t, workspace, tt.configLines...)),
-				tt.overrides)
+			plan, store := newLoadedConfigPlan(t, workspace, loadLaunchConfig(t, workspace, tt.configLines...))
+			updated := applyRunPromptOverridesNoWarnings(t, plan, store, tt.overrides)
 
 			if got := updated.ActiveSettings.Model; got != tt.wantModel {
 				t.Fatalf("model = %q, want %q", got, tt.wantModel)
@@ -1518,23 +1451,24 @@ func TestPrepareRunPromptOverridesLockedSessionFastRoleUsesLockedModelForProvide
 	loaded := loadLaunchConfig(t, workspace,
 		"model = \"claude-opus-4-6\"",
 	)
-	locked := &session.LockedContract{Model: "gpt-6-sol"}
+	locked := &session.LockedContract{Model: "gpt-6-sol", HasEnabledTools: true}
 
-	prepared, err := PrepareRunPromptOverridesForLockedSession(loaded, serverapi.RunPromptOverrides{
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, serverapi.RunPromptOverrides{
 		AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast),
-	}, locked)
+		Tools:     "shell",
+	}, RunPromptPreparationContext{Mode: ModeInteractive, LockedContract: locked})
 
 	if err != nil {
-		t.Fatalf("PrepareRunPromptOverridesForLockedSession: %v", err)
+		t.Fatalf("prepare locked Session run prompt overrides: %v", err)
 	}
-	if prepared.NamedTarget == nil {
-		t.Fatal("expected named fast target")
+	if prepared.target.Settings.Model != locked.Model {
+		t.Fatalf("model = %q, want locked model %q", prepared.target.Settings.Model, locked.Model)
 	}
-	if prepared.NamedTarget.Settings.Model != locked.Model {
-		t.Fatalf("model = %q, want locked model %q", prepared.NamedTarget.Settings.Model, locked.Model)
-	}
-	if !prepared.NamedTarget.Settings.PriorityRequestMode {
+	if !prepared.target.Settings.PriorityRequestMode {
 		t.Fatal("expected fast heuristic priority mode")
+	}
+	if len(prepared.target.EnabledTools) != 0 {
+		t.Fatalf("enabled tools = %v, want explicitly locked empty toolset", prepared.target.EnabledTools)
 	}
 }
 
@@ -1564,7 +1498,7 @@ func TestPlannerResumePersistedRoleRejectsContextWindowBelowMinimum(t *testing.T
 		Source:          loaded.Source,
 	}, containerDir, persistence)
 
-	if _, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, store.Meta().SessionID))}); err == nil {
+	if _, err := planExistingTestSession(context.Background(), planner, SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, store.Meta().SessionID))}); err == nil {
 		t.Fatal("expected persisted subagent role context window below minimum to fail")
 	} else if !config.IsModelContextWindowBelowMinimum(err) {
 		t.Fatalf("error = %v, want context window minimum failure", err)
@@ -1579,20 +1513,24 @@ func TestApplyRunPromptOverridesFailedConfigOverrideDoesNotPersistContinuation(t
 		"[subagents.worker]",
 		"connection = \"test\"",
 	)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	if err := testStoreForPlan(t, plan).SetConnectionID("test"); err != nil {
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
+	if err := store.SetConnectionID("test"); err != nil {
 		t.Fatalf("seed continuation: %v", err)
 	}
 
-	_, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{
+	_, _, err := applyTestRunPromptOverrides(t.Context(), plan, store, serverapi.RunPromptOverrides{
 		AgentRole: launchTestStringPtr("worker"),
 		Tools:     "not-a-tool",
-	})
+	}, RunPromptOverrideOptions{})
 
 	if err == nil {
 		t.Fatal("expected invalid tools override to fail")
 	}
-	got := testStoreForPlan(t, plan).Meta().ConnectionID
+	meta := store.Meta()
+	if role := session.ContinuationAgentRole(meta); role != nil {
+		t.Fatalf("invalid tools override saved Agent role %q", *role)
+	}
+	got := meta.ConnectionID
 	if got == nil || *got != "test" {
 		t.Fatalf("binding = %+v, want unchanged connection", got)
 	}
@@ -1606,8 +1544,8 @@ func TestApplyRunPromptOverridesRoleOnlyOverridePersistsContinuation(t *testing.
 		"[subagents.worker]",
 		"connection = \"test\"",
 	)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
 	got := updated.Continuation
 	if got == nil || !textutil.EqualOptional(got.AgentRole, sessiontest.AgentRole("worker")) {
 		t.Fatalf("continuation = %+v, want worker role", got)
@@ -1617,9 +1555,9 @@ func TestApplyRunPromptOverridesRoleOnlyOverridePersistsContinuation(t *testing.
 func TestApplyRunPromptOverridesCLIModelOverrideRecomputesBudgetAfterFastRole(t *testing.T) {
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{
 		AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast),
 		Model:     "gpt-5.6-terra",
 	})

@@ -23,12 +23,12 @@ func TestInitialPromptPreviewNoOpDoesNotPersist(t *testing.T) {
 				}
 			} else {
 				want = "Original task"
-				if err := store.CaptureInitialPromptPreview(want); err != nil {
+				if _, err := store.CaptureInitialPromptPreview(want); err != nil {
 					t.Fatal(err)
 				}
 			}
 			observer.err = os.ErrPermission
-			if err := store.CaptureInitialPromptPreview("Later input"); err != nil {
+			if _, err := store.CaptureInitialPromptPreview("Later input"); err != nil {
 				t.Fatalf("unchanged preview attempted persistence: %v", err)
 			}
 			if store.Meta().FirstPromptPreview != want {

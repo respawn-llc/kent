@@ -4,6 +4,7 @@ export {
   openSessionSettingsSubscription,
   emitSessionSettingsSnapshot,
 } from "./sessionSettingsFixtures";
+export { subagentSessionReadFixture } from "./sessionLinkFixtures";
 export { attentionSubscriptionRoute, emitQuestionBatchRevision } from "./attentionFixtures";
 export {
   openCodeBillingFailurePageRoute,
@@ -53,6 +54,7 @@ import {
   type DescriptorSubscriptionInput,
   type AttachedProjectDescriptorCall,
   type ProjectAttachment,
+  type SessionAttachmentResult,
   type RpcDedicatedCallOptions,
   type RpcSubscription,
 } from "@/api/composition";
@@ -66,6 +68,7 @@ export {
   mockRpcWebSockets,
   waitForMockWebSocketSent,
 } from "./mockWebSocket";
+export { sessionLinkRpcOperationNames, sessionLinkWorkStartingOperationNames } from "./sessionLinkReadOnly";
 export { processObservationFixture, processObservationFixtureRoute } from "./processFixtures";
 export { createRpcTransport } from "@/api/composition";
 export { binaryAck, binaryAckUnvalidated } from "./rpcFrames";
@@ -375,6 +378,10 @@ export class FakeRpcTransport implements RpcTransport {
         this.#descriptorRoutes.set(operationName(route.descriptor), route);
       }
     }
+  }
+
+  async attachSession(): Promise<SessionAttachmentResult> {
+    throw new Error("Session attachment requires an adapted fixture.");
   }
 
   async callDescriptor<Method extends DescMethod>(

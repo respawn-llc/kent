@@ -5,11 +5,11 @@ import (
 	"errors"
 	"maps"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/shared/config"
 	"core/shared/llmerrors"
 	"core/shared/textutil"
-	"core/shared/transcriptmodel"
 )
 
 type ConnectionSelectionReason uint8
@@ -106,10 +106,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 		if request.Refusal != nil && request.Failed != nil && current.id != nil && *request.Failed != *current.id {
 			// A concurrent request already changed the binding. The retry can
 			// use it, but the original provider refusal still belongs to this Step.
-			if err := e.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
-				Visibility: transcript.EntryVisibilityOngoing, Role: string(transcript.EntryRoleWarning),
-				ProviderRefusal: request.Refusal,
-			})); err != nil {
+			if err := e.steer(stepID, steering.ConnectionFallback[*outputReducer](nil, request.Refusal)); err != nil {
 				return nil, err
 			}
 		}
@@ -120,22 +117,14 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 	}
 	e.mu.Lock()
 	e.connection = next
-	e.transcriptState.chatProjection().bindTokenEstimator(next.estimator)
+	e.transcriptState.bindTokenEstimator(next.estimator)
 	e.mu.Unlock()
 	release = current.client
 	notice := config.ConnectionReplacement{Previous: *current.id, Current: *replacement.ID}
-	if err := e.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
-		Visibility: transcript.EntryVisibilityOngoing, Role: string(transcript.EntryRoleSystem),
-		ConnectionFallback: &notice,
-		ProviderRefusal:    request.Refusal,
-	})); err != nil {
+	if err := e.steer(stepID, steering.ConnectionFallback[*outputReducer](&notice, request.Refusal)); err != nil {
 		return nil, err
 	}
-	event := Event{Kind: EventConnectionReplaced, ConnectionReplacement: &notice}
-	if err := e.steer(stepID, steeringIntent{
-		priority: steeringPriorityRuntimeEvent,
-		items:    []steeringItem{{connectionReplacement: &notice}, {event: &event}},
-	}); err != nil {
+	if err := e.steer(stepID, steering.ConnectionReplacement[*outputReducer](notice), steering.ConnectionReplaced[*outputReducer](notice)); err != nil {
 		return nil, err
 	}
 	return next, nil

@@ -16,6 +16,7 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func (s *Service) ObserveWorkflowTask(ctx context.Context, req *taskpb.ObserveRequest) (*taskpb.ObserveSuccess, error) {
@@ -63,7 +64,7 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 	}
 	response := &taskpb.ObserveSuccess{TaskId: detail.Summary.Id, TaskShortId: detail.Summary.ShortId}
 	if detail.Status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE {
-		response.Outcomes = []*taskpb.ObserveOutcome{{Outcome: &taskpb.ObserveOutcome_Done{Done: &taskpb.ObserveDone{}}}}
+		response.Outcomes = []*taskpb.ObserveOutcome{{Outcome: &taskpb.ObserveOutcome_Done{Done: &emptypb.Empty{}}}}
 		return response, true, nil
 	}
 
@@ -120,9 +121,12 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 			if _, ok := item.GetDetail().(*taskpb.AttentionItem_Question); !ok {
 				continue
 			}
-			outcome, err := taskQuestion(item, nodeKeys)
+			outcome, kind, err := taskQuestion(item, nodeKeys)
 			if err != nil {
 				return nil, false, err
+			}
+			if slices.Contains(req.ExcludedPromptKinds, kind) {
+				continue
 			}
 			response.Outcomes = append(response.Outcomes, outcome)
 		}
@@ -133,27 +137,24 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 func taskQuestion(
 	item *taskpb.AttentionItem,
 	keys map[string]string,
-) (*taskpb.ObserveOutcome, error) {
+) (*taskpb.ObserveOutcome, promptpb.ObservationPromptKind, error) {
 	detail := item.GetQuestion()
 	question := detail.GetQuestion()
-	var sessionID string
-	var shortID *int64
-	switch selected := question.GetQuestion().(type) {
+	var kind promptpb.ObservationPromptKind
+	switch question.GetQuestion().(type) {
 	case *promptpb.ObservationQuestion_Ask:
-		sessionID, shortID = selected.Ask.SessionId, selected.Ask.ShortId
+		kind = promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION
 	case *promptpb.ObservationQuestion_Approval:
-		sessionID, shortID = selected.Approval.SessionId, selected.Approval.ShortId
+		kind = promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_APPROVAL
 	default:
-		return nil, errors.New("task attention has no Question or Approval")
+		return nil, promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_UNSPECIFIED, errors.New("task attention has no Question or Approval")
 	}
 	return &taskpb.ObserveOutcome{
 		Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{
-			ShortId:   shortID,
-			SessionId: &sessionID,
-			NodeKey:   nodeKey(detail.CurrentNode, keys),
-			Question:  question,
+			NodeKey:  nodeKey(detail.CurrentNode, keys),
+			Question: question,
 		}},
-	}, nil
+	}, kind, nil
 }
 
 func taskCurrentNodeFailure(

@@ -10,8 +10,8 @@ func TestActiveWorkflowAssignmentProjectionMigratesMissingStateToKnownAbsence(t 
 	if err := store.EnsureDurable(); err != nil {
 		t.Fatalf("ensure durable Session: %v", err)
 	}
-	if err := store.mutateAndPersist(func() error {
-		store.meta.ActiveWorkflowAssignmentState = nil
+	if err := store.mutateAndPersist(func(meta *Meta) error {
+		meta.ActiveWorkflowAssignmentState = nil
 		return nil
 	}); err != nil {
 		t.Fatalf("simulate Session created before assignment projection: %v", err)
@@ -36,16 +36,16 @@ func TestActiveWorkflowAssignmentProjectionMigratesPersistedAssignment(t *testin
 	if err != nil {
 		t.Fatalf("materialize event log: %v", err)
 	}
-	if _, receipt, err := eventLog.AppendRecord(nil, MessageRecord{
+	if _, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(nil, MessageRecord{
 		Role:        MessageRoleDeveloper,
 		MessageType: &messageType,
 		Content:     &content,
 	}); err != nil || !receipt.Committed {
 		t.Fatalf("append legacy workflow assignment = %+v, %v", receipt, err)
 	}
-	if err := store.mutateAndPersist(func() error {
-		store.meta.ActiveWorkflowAssignmentState = nil
-		store.meta.ActiveWorkflowAssignment = nil
+	if err := store.mutateAndPersist(func(meta *Meta) error {
+		meta.ActiveWorkflowAssignmentState = nil
+		meta.ActiveWorkflowAssignment = nil
 		return nil
 	}); err != nil {
 		t.Fatalf("simulate Session created before assignment projection: %v", err)
@@ -84,12 +84,12 @@ func TestActiveWorkflowAssignmentProjectionMigrationDoesNotScanPastRecentWindow(
 	if err != nil {
 		t.Fatalf("materialize event log: %v", err)
 	}
-	if _, receipt, err := eventLog.AppendRecordsAtomic(nil, payloads); err != nil || !receipt.Committed {
+	if _, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecordsAtomic(nil, payloads); err != nil || !receipt.Committed {
 		t.Fatalf("append migration window fixture = %+v, %v", receipt, err)
 	}
-	if err := store.mutateAndPersist(func() error {
-		store.meta.ActiveWorkflowAssignment = nil
-		store.meta.ActiveWorkflowAssignmentState = nil
+	if err := store.mutateAndPersist(func(meta *Meta) error {
+		meta.ActiveWorkflowAssignment = nil
+		meta.ActiveWorkflowAssignmentState = nil
 		return nil
 	}); err != nil {
 		t.Fatalf("simulate Session created before assignment projection: %v", err)

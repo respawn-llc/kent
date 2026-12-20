@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -310,8 +311,7 @@ func (e *Engine) abortResultGroupForOperationalFailure(
 		return fatal
 	}
 	steerErr := e.steerRuntimeClose(
-		stepID,
-		steerResultGroupOperationalFailureIntent(collector, cause),
+		stepID, steering.ResultGroupOperationalFailure[*outputReducer](collector, cause),
 	)
 	fatal := collector.fatalSnapshot()
 	if fatal == nil {
@@ -385,7 +385,7 @@ func resultGroupIdentityFromToolCall(call llm.ToolCall) resultGroupCallIdentity 
 	}
 }
 
-func (e *Engine) flushResultGroup(
+func (e *outputReducer) flushResultGroup(
 	stepID string,
 	collector *resultGroupCollector,
 ) error {
@@ -404,7 +404,7 @@ func (e *Engine) flushResultGroup(
 		collector.abort(resultGroupFatal{Committed: false, Cause: err})
 		return collector.fatalSnapshot()
 	}
-	records, receipt, appendErr := e.eventLog.AppendRecordsAtomic(
+	records, receipt, appendErr := e.writer.AppendRecordsAtomic(
 		textutil.OptionalExactString(stepID),
 		plan.payloads,
 	)
@@ -438,7 +438,7 @@ func (e *Engine) flushResultGroup(
 	return nil
 }
 
-func (e *Engine) closeResultGroup(
+func (e *outputReducer) closeResultGroup(
 	stepID string,
 	collector *resultGroupCollector,
 ) error {
@@ -485,11 +485,12 @@ func (e *Engine) prepareResultGroupProjection(
 		}
 		prepared := resultGroupPreparedUnit{completion: completion, completionStart: len(plan.payloads)}
 		plan.payloads = append(plan.payloads, completion.records...)
+		result := completion.storedCompletion.Result
 		output := llm.Message{
 			Role:        llm.RoleTool,
-			Content:     textutil.Value(string(completion.completion.Result.Output)),
-			ToolCallID:  textutil.Value(completion.completion.Result.CallID),
-			Name:        textutil.Value(string(completion.completion.Result.Name)),
+			Content:     textutil.Value(string(result.Output)),
+			ToolCallID:  textutil.Value(result.CallID),
+			Name:        textutil.Value(string(result.Name)),
 			MessageType: llm.ToolOutputMessageType(slot.call.OutputKind == session.ToolOutputKindCustom),
 		}
 		preparedOutput, err := e.prepareMessageProjection(textutil.OptionalExactString(stepID), output)
@@ -520,33 +521,28 @@ func (e *Engine) applyResultGroupProjection(
 		unit                 resultGroupPreparedUnit
 		completionProvenance TranscriptCommittedRowProvenance
 		feedbackProvenance   *TranscriptCommittedRowProvenance
-		completionStart      int
-		completionCount      int
-		feedbackStart        int
-		feedbackCount        int
 	}
 	projected := make([]projectedResultGroupUnit, 0, len(plan.units))
 	for _, unit := range plan.units {
-		if _, live := e.transcriptRuntimeState().liveToolLedger().Lookup(
-			unit.completion.completion.Result.CallID,
-		); !live {
-			return fmt.Errorf("project committed result group: live tool call %q is unavailable", unit.completion.completion.Result.CallID)
+		callID := unit.completion.storedCompletion.CallID
+		if _, live := e.transcriptRuntimeState().liveTools.Lookup(callID); !live {
+			return fmt.Errorf("project committed result group: live tool call %q is unavailable", callID)
 		}
 	}
 	for _, unit := range plan.units {
-		unitStart := e.CommittedTranscriptEntryCount()
 		applied, err := e.applyPreparedFinalizedToolCompletion(textutil.OptionalExactString(stepID), unit.completion, records[unit.completionStart:unit.outputRecordIndex])
 		if err != nil {
 			return err
 		}
-		e.transcriptRuntimeState().CompleteLiveTool(unit.completion.completion.Result.CallID)
+		callID := unit.completion.storedCompletion.CallID
+		e.transcriptRuntimeState().CompleteLiveTool(callID)
 		if err := e.applyPreparedMessageProjection(
 			textutil.OptionalExactString(stepID),
 			unit.output,
 		); err != nil {
 			return fmt.Errorf(
 				"append result group output projection %q: %w",
-				unit.completion.completion.Result.CallID,
+				callID,
 				err,
 			)
 		}
@@ -554,22 +550,15 @@ func (e *Engine) applyResultGroupProjection(
 			unit:                 unit,
 			completionProvenance: applied.completionProvenance,
 			feedbackProvenance:   applied.feedbackProvenance,
-			completionStart:      unitStart,
-			completionCount:      applied.completionCount,
-			feedbackStart:        applied.completionCount,
-			feedbackCount:        applied.feedbackCount,
 		})
 	}
 	for _, projection := range projected {
-		result := cloneToolResult(projection.unit.completion.completion.Result)
+		result := cloneToolResult(projection.unit.completion.storedCompletion.Result)
 		if err := e.emitResultGroupProjectionEvent(Event{
 			Kind:                       EventToolCallCompleted,
 			StepID:                     exactStepIDPointer(stepID),
 			ToolResult:                 &result,
 			CommittedTranscriptChanged: true,
-			CommittedEntryStart:        projection.completionStart,
-			CommittedEntryStartSet:     true,
-			CommittedEntryCount:        projection.completionCount,
 			CommittedProvenance:        &projection.completionProvenance,
 		}); err != nil {
 			return err
@@ -581,9 +570,6 @@ func (e *Engine) applyResultGroupProjection(
 				StepID:                     exactStepIDPointer(stepID),
 				LocalEntry:                 entry,
 				CommittedTranscriptChanged: true,
-				CommittedEntryStart:        projection.feedbackStart,
-				CommittedEntryStartSet:     true,
-				CommittedEntryCount:        projection.feedbackCount,
 				CommittedProvenance:        projection.feedbackProvenance,
 			}); err != nil {
 				return err

@@ -31,8 +31,7 @@ func TestCompactionCacheObservationRequestBuildsExactConversationReplica(t *test
 	eng := mustNewTestEngine(t, store, &fakeCompactionClient{}, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
 	}), Config{Model: "gpt-6-sol"})
-	stepID := runtimeTestStepID("seed-step")
-	if err := runTestActiveStep(eng, stepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		return eng.steerBaseMetaContextIfNeeded(stepID)
 	}); err != nil {
 		t.Fatalf("inject meta context: %v", err)
@@ -42,7 +41,7 @@ func TestCompactionCacheObservationRequestBuildsExactConversationReplica(t *test
 		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}}},
 		{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`{"output":"/tmp"}`)},
 	} {
-		if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{message})); err != nil {
+		if err := seedMessages(eng, nil, steeringMessageEventDefault, message); err != nil {
 			t.Fatalf("append transcript message: %v", err)
 		}
 	}
@@ -101,25 +100,24 @@ func TestRemoteCompactionCollapsesToolPayloadAfterOverflowAndPersistsCacheWarnin
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
 	}), Config{Model: "gpt-6-sol", ContextWindowTokens: 2500})
-	stepID := runtimeTestStepID("seed-step")
-	if err := runTestActiveStep(eng, stepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		return eng.steerBaseMetaContextIfNeeded(stepID)
 	}); err != nil {
 		t.Fatalf("inject meta context: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
 	reasoningPayload := strings.Repeat("encrypted-reasoning", 4_000)
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ReasoningItems: []llm.ReasoningItem{{
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, ReasoningItems: []llm.ReasoningItem{{
 		ID: "rs-preserve", EncryptedContent: reasoningPayload,
-	}}}})); err != nil {
+	}}}); err != nil {
 		t.Fatalf("append reasoning message: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}}}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}}}); err != nil {
 		t.Fatalf("append tool call: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`{"output":"` + strings.Repeat("x", 120_000) + `"}`)}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`{"output":"` + strings.Repeat("x", 120_000) + `"}`)}); err != nil {
 		t.Fatalf("append tool output: %v", err)
 	}
 
@@ -132,8 +130,7 @@ func TestRemoteCompactionCollapsesToolPayloadAfterOverflowAndPersistsCacheWarnin
 	if err != nil {
 		t.Fatalf("build seed request: %v", err)
 	}
-	cacheStepID := runtimeTestStepID("seed-cache")
-	if err := runTestActiveStep(eng, cacheStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, cacheStepID string) error {
 		_, err := eng.generateWithRetryClient(context.Background(), cacheStepID, newObservedModelClient(&fakeClient{responses: []llm.Response{{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("seeded")},
 			Usage:     llm.Usage{CachedInputTokens: textutil.Value(512)},
@@ -206,24 +203,23 @@ func TestRemoteCompactionDoesNotRepairUnsupportedViewImagePayload(t *testing.T) 
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolViewImage, Handler: fakeTool{name: toolspec.ToolViewImage},
 	}), Config{Model: "gpt-6-sol", ContextWindowTokens: 2500})
-	stepID := runtimeTestStepID("seed-step")
-	if err := runTestActiveStep(eng, stepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		return eng.steerBaseMetaContextIfNeeded(stepID)
 	}); err != nil {
 		t.Fatalf("inject meta context: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
 		ID: "call-view-image-1", Name: string(toolspec.ToolViewImage), Input: json.RawMessage(`{"path":"doc.pdf"}`),
-	}}}})); err != nil {
+	}}}); err != nil {
 		t.Fatalf("append view-image tool call: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{
 		Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-view-image-1")), Name: textutil.Value(string(toolspec.ToolViewImage)),
 		Content: textutil.Value(`[{"type":"input_file","file_data":"data:application/pdf;base64,Zm9v","filename":"doc.pdf"}]`),
-	}})); err != nil {
+	}); err != nil {
 		t.Fatalf("append view-image tool output: %v", err)
 	}
 
@@ -273,18 +269,17 @@ func TestRemoteCompactionFailsFastWhenOverflowHasNoCollapsibleToolPayload(t *tes
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
 	}), Config{Model: "gpt-6-sol", ContextWindowTokens: 2500})
-	stepID := runtimeTestStepID("seed-step")
-	if err := runTestActiveStep(eng, stepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		return eng.steerBaseMetaContextIfNeeded(stepID)
 	}); err != nil {
 		t.Fatalf("inject meta context: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(strings.Repeat("chat-heavy-history", 12_000))}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value(strings.Repeat("chat-heavy-history", 12_000))}); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ReasoningItems: []llm.ReasoningItem{{
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, ReasoningItems: []llm.ReasoningItem{{
 		ID: "rs-heavy", EncryptedContent: strings.Repeat("reasoning-heavy-history", 12_000),
-	}}}})); err != nil {
+	}}}); err != nil {
 		t.Fatalf("append reasoning message: %v", err)
 	}
 
@@ -318,12 +313,11 @@ func TestCompactionTransientRetryObservesCacheLineageOnce(t *testing.T) {
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
 	}), Config{Model: "gpt-6-sol"})
-	stepID := runtimeTestStepID("seed-step")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	if err := eng.steerBaseMetaContextIfNeeded(stepID); err != nil {
 		t.Fatalf("inject meta context: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := seedMessages(eng, &stepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
 	restoreStep()

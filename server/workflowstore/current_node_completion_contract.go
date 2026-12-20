@@ -4,13 +4,12 @@ import (
 	"context"
 	"strings"
 
-	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
 )
 
 func (s *Store) currentNodeCompletionOutputIssues(
 	ctx context.Context,
-	q *sqlitegen.Queries,
+	wiring workflow.DerivedWiring,
 	definition workflow.Definition,
 	group workflow.TransitionGroup,
 	source workflow.Node,
@@ -18,19 +17,18 @@ func (s *Store) currentNodeCompletionOutputIssues(
 	currentSource workflow.CurrentNode,
 	values map[string]string,
 ) ([]CompletionValidationIssue, error) {
-	wiring := workflow.DeriveWiring(definition)
 	required := []workflow.OutputField{}
 	knownFields := []workflow.OutputField{}
 	for _, target := range targets {
 		planned, err := s.planTransitionParameterContract(
 			ctx,
-			q,
+			s.queries,
 			definition,
 			target.Edge,
 			source,
 			target.Node,
 			&currentSource,
-			transitionBranchKeyForCurrentNode(currentSource.Reference),
+			currentNodeReferenceBranchKey(currentSource.Reference),
 			false,
 			true,
 			transitionContractContextResolutionRequired,

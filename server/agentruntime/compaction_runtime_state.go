@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -35,109 +34,54 @@ type compactionRuntimeState struct {
 	count                          int
 	soonReminderIssued             bool
 	manualEligible                 bool
-	historyReplacementMode         *session.CompactionMode
+	handoff                        *handoffRequest
 	workflowPostCompletionBoundary bool
-	active                         *activeCompactionState
-}
-
-type activeCompactionState struct {
-	transcript TranscriptCompactionState
-	activeKind ActiveKind
+	active                         *TranscriptCompactionState
 }
 
 func (s *compactionRuntimeState) ManualCompactionEligible() bool {
-	if s == nil {
-		return false
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.manualEligible
 }
 
 func (s *compactionRuntimeState) SetManualCompactionEligible(eligible bool) {
-	if s == nil {
-		return
-	}
 	s.mu.Lock()
 	s.manualEligible = eligible
 	s.mu.Unlock()
 }
 
-func newCompactionRuntimeState() *compactionRuntimeState {
-	return &compactionRuntimeState{}
-}
-
-func (s *compactionRuntimeState) SetActive(
-	stepID string,
-
-	mode string,
-	count int,
-	activeKind ActiveKind,
-) {
-	if s == nil {
-		return
-	}
+func (s *compactionRuntimeState) SetActive(stepID string, mode compactionMode, count int) {
 	s.mu.Lock()
-	s.active = &activeCompactionState{
-		transcript: TranscriptCompactionState{
-			StepID: strings.TrimSpace(stepID),
-			Mode:   strings.TrimSpace(mode),
-			Count:  count,
-		},
-		activeKind: activeKind,
-	}
+	s.active = &TranscriptCompactionState{StepID: stepID, Mode: string(mode), Count: count}
 	s.mu.Unlock()
 }
 
 func (s *compactionRuntimeState) ClearActive(stepID string) {
-	if s == nil {
-		return
-	}
 	s.mu.Lock()
-	if s.active != nil && s.active.transcript.StepID == strings.TrimSpace(stepID) {
+	if s.active != nil && s.active.StepID == stepID {
 		s.active = nil
 	}
 	s.mu.Unlock()
 }
 
-func (s *compactionRuntimeState) ActiveKindSnapshot() (string, ActiveKind, bool) {
-	if s == nil {
-		return "", "", false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.active == nil {
-		return "", "", false
-	}
-	return s.active.transcript.StepID, s.active.activeKind, true
-}
-
 func (s *compactionRuntimeState) ActiveSnapshot() *TranscriptCompactionState {
-	if s == nil {
-		return nil
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active == nil {
 		return nil
 	}
-	active := s.active.transcript
+	active := *s.active
 	return &active
 }
 
 func (s *compactionRuntimeState) Count() int {
-	if s == nil {
-		return 0
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.count
 }
 
 func (s *compactionRuntimeState) IncrementCount() int {
-	if s == nil {
-		return 0
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.count++
@@ -145,9 +89,6 @@ func (s *compactionRuntimeState) IncrementCount() int {
 }
 
 func (s *compactionRuntimeState) SetCount(count int) {
-	if s == nil {
-		return
-	}
 	if count < 0 {
 		count = 0
 	}
@@ -157,35 +98,19 @@ func (s *compactionRuntimeState) SetCount(count int) {
 }
 
 func (s *compactionRuntimeState) SoonReminderIssued() bool {
-	if s == nil {
-		return false
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.soonReminderIssued
 }
 
 func (s *compactionRuntimeState) SetSoonReminderIssued(issued bool) {
-	if s == nil {
-		return
-	}
 	s.mu.Lock()
 	s.soonReminderIssued = issued
 	s.mu.Unlock()
 }
 
-func (s *compactionRuntimeState) SetHistoryReplacementMode(mode *session.CompactionMode) error {
-	if s == nil {
-		return errors.New("compaction runtime state is required")
-	}
-	if mode == nil {
-		s.mu.Lock()
-		s.historyReplacementMode = nil
-		s.workflowPostCompletionBoundary = false
-		s.mu.Unlock()
-		return nil
-	}
-	normalized := session.CompactionMode(strings.TrimSpace(string(*mode)))
+func (s *compactionRuntimeState) SetHistoryReplacementMode(mode session.CompactionMode) error {
+	normalized := session.CompactionMode(strings.TrimSpace(string(mode)))
 	switch normalized {
 	case session.CompactionModeAuto,
 		session.CompactionModeHandoff,
@@ -195,38 +120,18 @@ func (s *compactionRuntimeState) SetHistoryReplacementMode(mode *session.Compact
 		return fmt.Errorf("invalid history replacement mode %q", normalized)
 	}
 	s.mu.Lock()
-	s.historyReplacementMode = &normalized
 	s.workflowPostCompletionBoundary = normalized == session.CompactionModeWorkflowPostCompletion
 	s.mu.Unlock()
 	return nil
 }
 
-func (s *compactionRuntimeState) HistoryReplacementMode() (*session.CompactionMode, bool) {
-	if s == nil {
-		return nil, false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.historyReplacementMode == nil {
-		return nil, false
-	}
-	value := *s.historyReplacementMode
-	return &value, true
-}
-
 func (s *compactionRuntimeState) WorkflowPostCompletionBoundary() bool {
-	if s == nil {
-		return false
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.workflowPostCompletionBoundary
 }
 
 func (s *compactionRuntimeState) ApplyWorkflowPostCompletionActivity(activity workflowPostCompletionActivity) bool {
-	if s == nil {
-		return false
-	}
 	if activity != workflowPostCompletionDurableActivity {
 		return false
 	}

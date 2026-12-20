@@ -2,18 +2,65 @@ package sessionruntime
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"core/server/agentruntime"
 	"core/server/llm"
 	"core/server/workflow"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/textutil"
 )
 
 type preparedWorkflowSession struct {
 	reference workflow.CurrentNodeReference
 	ensure    func(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
+}
+
+func TestTurnReturnsIndependentCancellation(t *testing.T) {
+	fixture := newSessionRuntimeFixture(t)
+	id := lifecycleSessionID(t, fixture)
+	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+	openLifecycleRuntime(t, fixture.authority, id, &plan)
+	canceled := false
+	err := fixture.authority.RunCurrentTurn(t.Context(), mustOpenSessionDescriptor(t, id),
+		func(commit func() (bool, error)) (bool, error) { return commit() },
+		func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
+			if canceled {
+				return errors.New("replayed canceled input")
+			}
+			canceled = true
+			return context.Canceled
+		})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestInputStoppedBeforeCommitStartsFreshExecution(t *testing.T) {
+	fixture := newSessionRuntimeFixture(t)
+	id := lifecycleSessionID(t, fixture)
+	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+	openLifecycleRuntime(t, fixture.authority, id, &plan)
+	var stopped, committed ExecutionHandle
+	err := fixture.authority.RunCurrentTurn(t.Context(), mustOpenSessionDescriptor(t, id),
+		func(commit func() (bool, error)) (bool, error) {
+			if stopped == nil {
+				stopped, _ = fixture.authority.SessionExecution(id)
+				stopped.RequestStop()
+			}
+			return commit()
+		}, func(_ context.Context, _ *runtime.Engine, accept runtime.CommandAcceptance) error {
+			_, err := accept(func() (bool, error) {
+				committed, _ = fixture.authority.SessionExecution(id)
+				return true, nil
+			})
+			return err
+		})
+	if err != nil || committed == nil || committed.Scope().ID() == stopped.Scope().ID() {
+		t.Fatalf("input committed to stopped execution or failed: %v", err)
+	}
 }
 
 func (s preparedWorkflowSession) ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNodeReference, error) {
@@ -70,7 +117,7 @@ func TestAgentInputResolvesOwnershipAgainAfterPreparedExecutionRetires(t *testin
 		},
 	})
 	inputID := runtimeids.NewQueueItemID().String()
-	admitted, err := fixture.authority.SubmitAgentInput(t.Context(), descriptor, runtime.QueuedUserInput{
+	admitted, err := fixture.authority.SubmitAgentInput(t.Context(), descriptor, runtimeinput.PendingWorkLaneSteer, runtime.QueuedUserInput{
 		ID: inputID, ExecutionText: "continue", CanonicalPresentation: "continue",
 	}, func(commit func() (bool, error)) (bool, error) { return commit() })
 	if err != nil || admitted.ID != inputID {

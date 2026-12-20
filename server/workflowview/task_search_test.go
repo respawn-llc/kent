@@ -36,10 +36,8 @@ func TestTaskSearchFindsAndFiltersCanonicalTaskSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddComment: %v", err)
 	}
-	otherBinding, err := fixture.metadata.RegisterWorkspaceBinding(fixture.ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	otherBinding := testsetup.ProjectForWorkspace(t, fixture.metadata, t.TempDir())
+
 	if _, err := fixture.store.LinkWorkflowWithDefaultPolicy(fixture.ctx, otherBinding.ProjectID, fixture.workflowID, workflowstore.WorkflowLinkDefaultAlways); err != nil {
 		t.Fatalf("LinkWorkflow second project: %v", err)
 	}
@@ -105,10 +103,8 @@ func TestTaskSearchProjectScopedNumericShortIDRanksExactTaskFirst(t *testing.T) 
 	exact := createTaskSearchTask(t, fixture, "Exact identifier", "ordinary body")
 	text := createTaskSearchTask(t, fixture, "345 title match", "ordinary body")
 
-	otherBinding, err := fixture.metadata.RegisterWorkspaceBinding(fixture.ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	otherBinding := testsetup.ProjectForWorkspace(t, fixture.metadata, t.TempDir())
+
 	if _, err := fixture.store.LinkWorkflowWithDefaultPolicy(fixture.ctx, otherBinding.ProjectID, fixture.workflowID, workflowstore.WorkflowLinkDefaultAlways); err != nil {
 		t.Fatalf("LinkWorkflow second Project: %v", err)
 	}
@@ -175,10 +171,8 @@ func TestTaskSearchFullShortIDIgnoresTextCaseSensitivity(t *testing.T) {
 func TestTaskSearchGlobalNumericShortIDReturnsEveryProjectWithDeterministicTies(t *testing.T) {
 	fixture, search := newTaskSearchFixture(t, false)
 	first := createTaskSearchTaskAtSequence(t, fixture, 345, "First exact identifier", "ordinary body")
-	otherBinding, err := fixture.metadata.RegisterWorkspaceBinding(fixture.ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	otherBinding := testsetup.ProjectForWorkspace(t, fixture.metadata, t.TempDir())
+
 	if _, err := fixture.store.LinkWorkflowWithDefaultPolicy(fixture.ctx, otherBinding.ProjectID, fixture.workflowID, workflowstore.WorkflowLinkDefaultAlways); err != nil {
 		t.Fatalf("LinkWorkflow second Project: %v", err)
 	}
@@ -393,7 +387,6 @@ func TestTaskSearchFiltersQueuedAndRunningCurrentNodeExecutions(t *testing.T) {
 	}
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: snapshots,
@@ -426,7 +419,6 @@ func TestTaskSearchFiltersWaitingQuestionCurrentNodeExecution(t *testing.T) {
 	question := fixture.startCurrentNodeQuestion(t, startTaskSearchTask(t, fixture, task))
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		&currentNodeViewStatusObservationSource{
 			authority: question.authority,
 			blocked:   fixture.quiescence.blocked,
@@ -452,17 +444,15 @@ func TestTaskSearchProjectsLiveSessionApprovalStatus(t *testing.T) {
 	sessionID := fixture.bindCurrentNodeSession(t, started)
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
 					task.ID: {
 						Executions: []sessionruntime.TaskExecution{{
 							Agent: &sessionruntime.TaskAgentExecutionTarget{SessionID: sessionID},
-							PendingPrompts: []sessionruntime.PendingPromptReference{{
-								ToolCallID: "approval",
-								Kind:       sessionruntime.PendingPromptKindSessionApproval,
-							}},
+							PendingPrompts: sessionruntime.PendingPromptReferences{
+								"approval": {Kind: sessionruntime.PendingPromptKindSessionApproval},
+							},
 						}},
 					},
 				},

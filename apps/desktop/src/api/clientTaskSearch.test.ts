@@ -1,8 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { create } from "@app/server-api-contract";
+import { toBinary } from "@bufbuild/protobuf";
+import { create, operationName } from "@app/server-api-contract";
+import { ResultSchema } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
 import * as pb from "@app/server-api-contract/gen/kent/api/workflow_task/read_pb";
 import { FakeRpcTransport, unexpectedProjectOverflow } from "@/test-support/api";
 import { ApiClient } from "./client";
+import { completeDescriptorResponse } from "./descriptorRpc";
+import { ContractError } from "./errors";
 import { RpcError, TaskSearchError, type TaskSearchInput } from "./index";
 
 const method = pb.TaskReadService.method.search;
@@ -33,7 +37,7 @@ const group = create(pb.SearchGroupSchema, {
   shortId: "KNT-1",
   workflowId: workflowID,
   title: "Search tasks",
-  status: { kind: pb.TaskStatusKind.ACTIVE, nativeState: pb.TaskNativeState.ACTIVE, nodeIds: ["node-1"] },
+  status: { kind: pb.TaskStatusKind.ACTIVE, nodeIds: ["node-1"] },
   totalHitCount: 2,
   hits: [firstHit, secondHit],
 });
@@ -71,13 +75,11 @@ describe("ApiClient task search", () => {
       nextOffset: 25,
       groups: [
         {
-          projectID: "project-1",
-          projectKey: "KNT",
           taskID: "task-1",
           shortID: "KNT-1",
           workflowID,
           title: "Search tasks",
-          status: { kind: "active", nativeState: "active", nodeIDs: ["node-1"], attentionTypes: [] },
+          status: { kind: "active", nodeIDs: ["node-1"], attentionTypes: [] },
           totalHitCount: 2,
           hits: [
             {
@@ -93,7 +95,7 @@ describe("ApiClient task search", () => {
             },
             {
               ordinal: 2,
-              source: { kind: "comment", commentID: "comment-1" },
+              source: { kind: "comment" },
               literal: {
                 before: "Please ",
                 match: "search",
@@ -182,12 +184,11 @@ describe("ApiClient task search", () => {
       }),
     },
     {
-      name: "a non-canonical task status",
+      name: "an unspecified task status kind",
       group: create(pb.SearchGroupSchema, {
         ...group,
         status: create(pb.TaskStatusSchema, {
-          kind: pb.TaskStatusKind.ACTIVE,
-          nativeState: pb.TaskNativeState.RUNNING,
+          kind: pb.TaskStatusKind.UNSPECIFIED,
         }),
       }),
     },
@@ -195,11 +196,30 @@ describe("ApiClient task search", () => {
       name: "unordered hit ordinals",
       group: create(pb.SearchGroupSchema, { ...group, hits: [secondHit, firstHit] }),
     },
-  ])("rejects $name", async ({ group }) => {
-    const { client } = searchClient(
-      success(create(pb.SearchSuccessSchema, { ...response, groups: [group] })),
-    );
-    expect(client.searchTasks(input)).rejects.toThrow();
+    {
+      name: "a Comment hit without identity",
+      group: create(pb.SearchGroupSchema, {
+        ...group,
+        hits: [
+          firstHit,
+          create(pb.SearchHitSchema, {
+            ...secondHit,
+            source: create(pb.SearchSourceSchema, { kind: pb.SearchSourceKind.COMMENT }),
+          }),
+        ],
+      }),
+    },
+  ])("rejects $name at the generated response boundary", ({ group }) => {
+    const result = success(create(pb.SearchSuccessSchema, { ...response, groups: [group] }));
+    const payload = toBinary(method.output, result);
+
+    expect(() =>
+      completeDescriptorResponse(method, "search", {
+        kind: "result",
+        correlation: "search",
+        result: create(ResultSchema, { operation: operationName(method), payload }),
+      }),
+    ).toThrow(ContractError);
   });
 
   it("surfaces normalized-too-short as a typed outcome", async () => {

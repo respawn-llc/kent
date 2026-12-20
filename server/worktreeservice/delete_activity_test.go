@@ -233,21 +233,23 @@ func deleteActivityRuntimePlanWithTools(
 	settings.Reviewer.Model = "gpt-6-sol"
 	settings.Reviewer.ThinkingLevel = "low"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     workdir,
-		Settings:              settings,
-		EnabledTools:          enabledTools,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(workdir, workdir, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client:                client,
-		ReviewerClientFactory: reviewerClientFactory,
-		OnEvent:               eventObserver,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     workdir,
+			Settings:              settings,
+			EnabledTools:          enabledTools,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(workdir, workdir, "test")
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				return context
+			}(),
+			Client:                client,
+			ReviewerClientFactory: reviewerClientFactory,
+		},
+		OnEvent: eventObserver,
 	})
 	if err != nil {
 		t.Fatalf("NewAgentRuntimePlan: %v", err)
@@ -905,9 +907,9 @@ func TestDeleteWorktreeRejectsAcceptedQueuedInputBeforeMovingSessions(t *testing
 		}
 	})
 
-	queued, err := engine.QueueUserInput(context.Background(), runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "accepted before Worktree deletion",
+	queued, err := engine.AdmitUserInput(context.Background(), runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "accepted before Worktree deletion",
 		CanonicalPresentation: "accepted before Worktree deletion",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("QueueUserInput: %v", err)
 	}
@@ -1194,9 +1196,9 @@ func TestDeleteTaskWorktreeRejectsInFlightStartUnchanged(t *testing.T) {
 	env := newServiceTestEnvWithResourceLifecycle(t, lifecycle)
 	defer lifecycle.Unblock()
 	task, _ := createTaskWorktreeTestTask(t, env)
-	materialized, err := env.service.MaterializeInitialTaskWorktree(env.ctx, InitialTaskWorktreeMaterializationRequest{
-		TaskID:         task.ID,
-		ResolvedTarget: resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot),
+	materialized, err := env.service.PrepareTaskExecutionRoot(env.ctx, TaskExecutionRootPreparationRequest{
+		TaskID:   task.ID,
+		Snapshot: taskTargetSnapshot(resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)),
 	})
 	if err != nil {
 		t.Fatalf("MaterializeInitialTaskWorktree: %v", err)
@@ -1230,7 +1232,7 @@ func TestDeleteTaskWorktreeRejectsInFlightStartUnchanged(t *testing.T) {
 
 	deleted := make(chan error, 1)
 	go func() {
-		_, deleteErr := env.service.DeleteTaskWorktree(env.ctx, DeleteTaskWorktreeRequest{TaskID: string(task.ID)})
+		_, deleteErr := env.service.DeleteTaskWorktree(env.ctx, string(task.ID))
 		deleted <- deleteErr
 	}()
 	select {

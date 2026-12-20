@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -38,14 +37,6 @@ const (
 	executionAccepted
 )
 
-type workflowExecutionActivity uint8
-
-const (
-	workflowExecutionNotRunning workflowExecutionActivity = iota
-	workflowExecutionQueued
-	workflowExecutionRunning
-)
-
 type ExecutionPromptSnapshot struct {
 	Scope     ExecutionScope
 	Request   tools.AskQuestionRequest
@@ -68,10 +59,10 @@ type execution struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 
-	resultMu sync.RWMutex
-	runErr   error
-	stopErr  error
-	prompts  executionPromptStore
+	// Published by closing done.
+	runErr  error
+	stopErr error
+	prompts executionPromptStore
 
 	phase     executionPhase
 	admission executionAdmission
@@ -80,81 +71,37 @@ type execution struct {
 	onRetire           func()
 }
 
-func (e *execution) workflowActivity() (workflowExecutionActivity, error) {
-	switch e.phase {
-	case executionPhaseQueued:
-		return workflowExecutionQueued, nil
-	case executionPhaseRunning:
-		return workflowExecutionRunning, nil
-	default:
-		if e.phase < executionPhaseQueued || e.phase > executionPhaseFinalizing {
-			return workflowExecutionNotRunning, fmt.Errorf(
-				"workflow execution scope %s has invalid phase %d",
-				e.scope.ID(),
-				e.phase,
-			)
-		}
-		return workflowExecutionNotRunning, nil
-	}
-}
+func (e *execution) Scope() ExecutionScope { return e.scope }
 
-type executionHandle struct {
-	execution *execution
-}
+func (e *execution) Done() <-chan struct{} { return e.done }
 
-func (h executionHandle) Scope() ExecutionScope {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
-	return h.execution.scope
-}
-
-func (h executionHandle) Done() <-chan struct{} {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
-	return h.execution.done
-}
-
-func (h executionHandle) Stop(ctx context.Context) error {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
-	h.RequestStop()
-	if err := h.execution.awaitDone(ctx); err != nil {
+func (e *execution) Stop(ctx context.Context) error {
+	e.RequestStop()
+	if err := e.awaitDone(ctx); err != nil {
 		return err
 	}
-	return h.execution.stopError()
+	return e.stopErr
 }
 
-func (h executionHandle) RequestStop() bool {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
+func (e *execution) RequestStop() bool {
 	select {
-	case <-h.execution.done:
+	case <-e.done:
 		return false
 	default:
-		h.execution.cancel()
+		e.cancel()
 		return true
 	}
 }
 
-func (h executionHandle) Wait(ctx context.Context) error {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
-	if err := h.execution.awaitDone(ctx); err != nil {
+func (e *execution) Wait(ctx context.Context) error {
+	if err := e.awaitDone(ctx); err != nil {
 		return err
 	}
-	return h.execution.outcome()
+	return e.runErr
 }
 
-func (h executionHandle) Close(ctx context.Context) error {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
-	return h.execution.awaitDone(ctx)
+func (e *execution) Close(ctx context.Context) error {
+	return e.awaitDone(ctx)
 }
 
 func (e *execution) awaitDone(ctx context.Context) error {
@@ -167,18 +114,6 @@ func (e *execution) awaitDone(ctx context.Context) error {
 	case <-ctx.Done():
 		return context.Cause(ctx)
 	}
-}
-
-func (e *execution) outcome() error {
-	e.resultMu.RLock()
-	defer e.resultMu.RUnlock()
-	return e.runErr
-}
-
-func (e *execution) stopError() error {
-	e.resultMu.RLock()
-	defer e.resultMu.RUnlock()
-	return e.stopErr
 }
 
 func (e *execution) finish(runErr error, stopErr error) {
@@ -194,7 +129,7 @@ func (e *execution) finish(runErr error, stopErr error) {
 	if releaseAdmission != nil {
 		releaseAdmission()
 	}
-	cleanupErr = errors.Join(cleanupErr, e.retire())
+	e.retire()
 	authority := e.authority
 	executionErr := runErr
 	if cleanupErr != nil {
@@ -213,22 +148,17 @@ func (e *execution) finish(runErr error, stopErr error) {
 				e.resource.logger.Logf("runtime.execution.exit scope_id=%s ok", e.scope.ID())
 			}
 		}
-		closeErr = e.resource.releasePin()
+		e.resource.releasePin()
 		if abort {
-			closeErr = errors.Join(
-				closeErr,
-				authority.retireRuntimeAbortResource(context.Background(), e.resource),
-			)
+			closeErr = authority.retireExactResource(context.Background(), e.resource, runtime.QueuedUserMessageFailureClosing)
 		}
 	}
 	finalErr := executionErr
 	if closeErr != nil {
 		finalErr = errors.Join(finalErr, closeErr)
 	}
-	e.resultMu.Lock()
 	e.runErr = finalErr
 	e.stopErr = errors.Join(stopErr, cleanupErr, closeErr, abortErr)
-	e.resultMu.Unlock()
 	if e.onRetire != nil {
 		e.onRetire()
 	}
@@ -253,29 +183,17 @@ func runtimeAbortFromError(err error) (bool, error) {
 	return true, nil
 }
 
-func (e *execution) retire() error {
-	authority := e.authority
+func (e *execution) retire() {
 	e.exactMu.Lock()
 	defer e.exactMu.Unlock()
-	authority.mu.Lock()
-	removedScope := false
-	if authority.byScope[e.scope.ID()] == e {
-		delete(authority.byScope, e.scope.ID())
-		removedScope = true
+	e.authority.mu.Lock()
+	defer e.authority.mu.Unlock()
+	if e.authority.byScope[e.scope.ID()] == e {
+		delete(e.authority.byScope, e.scope.ID())
 	}
-	var err error
-	if removedScope {
-		err = e.retireWorkflowLocked()
-	}
-	authority.mu.Unlock()
-	return err
 }
 
-// beginWorkflowFinalization removes a terminal Script from workflow liveness
-// indexes while retaining its Exact Execution Scope for its completion
-// finalizer. A Script becomes terminal when its process exits or Start fails.
-// Its finalizer can still prove Current Node ownership, but no longer
-// authorizes Interrupt or appears in queued/running read models.
+// The Script finalizer needs the exact scope until completion commits.
 func (e *execution) beginWorkflowFinalization() error {
 	e.exactMu.Lock()
 	defer e.exactMu.Unlock()
@@ -299,25 +217,12 @@ func (e *execution) beginWorkflowFinalization() error {
 		)
 	}
 	e.phase = executionPhaseFinalizing
-	err := e.retireWorkflowLocked()
 	e.authority.mu.Unlock()
-	return err
+	return nil
 }
 
-func (e *execution) retireWorkflowLocked() error {
-	workflowRef, hasWorkflow := e.scope.Workflow()
-	if !hasWorkflow {
-		return nil
-	}
-	workflowKey, err := workflowExecutionKeyFor(workflowRef)
-	if err != nil {
-		return e.authority.invariant(
-			"retire Workflow execution association",
-			fmt.Errorf("scope=%s: %w", e.scope.ID(), err),
-		)
-	}
-	e.authority.removeWorkflowExecutionLocked(workflowRef, workflowKey, e)
-	return nil
+func (e *execution) hasScheduledModelWork() bool {
+	return e.resource.engine.HasScheduledQueuedUserWork() || e.resource.engine.GoalLoopRunning()
 }
 
 func (e *execution) awaitModelWorkAndLockAdmission() (release func(), workErr error) {
@@ -328,7 +233,7 @@ func (e *execution) awaitModelWorkAndLockAdmission() (release func(), workErr er
 	// this execution may start more model work as the prior worker ends.
 	e.resource.turnMu.Lock()
 	engine := e.resource.engine
-	for engine.HasScheduledQueuedUserWork() || engine.GoalLoopRunning() {
+	for e.hasScheduledModelWork() {
 		waitCtx := e.ctx
 		if context.Cause(e.ctx) != nil {
 			// Scheduled model work uses the runtime lifecycle, so stop its
@@ -362,6 +267,10 @@ func (e *execution) cleanup() error {
 	if e.resource == nil {
 		return errors.Join(promptErr, bindingErr)
 	}
+	// Interrupt can wake a Question or Approval waiter before it finishes
+	// canceling the execution. Keep that execution current through the claim.
+	e.exactMu.Lock()
+	defer e.exactMu.Unlock()
 	resource := e.resource
 	pending, pendingErr := resource.engine.PendingWorkSnapshot()
 	resource.mu.Lock()
@@ -421,6 +330,7 @@ type executionPromptEntry struct {
 	snapshot        ExecutionPromptSnapshot
 	response        chan executionPromptResult
 	publicationDone chan struct{}
+	pendingErr      error
 	approval        *approvalPromptLifecycle
 }
 
@@ -495,8 +405,9 @@ func (s *executionPromptStore) Await(ctx context.Context, req tools.AskQuestionR
 	s.pending[toolCallID] = entry
 	s.mu.Unlock()
 	if err := s.publishPending(snapshot); err != nil {
+		entry.pendingErr = err
 		s.mu.Lock()
-		delete(s.pending, toolCallID)
+		s.removePromptEntryLocked(toolCallID, entry)
 		s.mu.Unlock()
 		close(entry.publicationDone)
 		return nil, err
@@ -510,12 +421,9 @@ func (s *executionPromptStore) Await(ctx context.Context, req tools.AskQuestionR
 	}
 	defer func() {
 		s.mu.Lock()
-		current := s.pending[toolCallID]
-		if current == entry {
-			delete(s.pending, toolCallID)
-		}
+		removed := s.removePromptEntryLocked(toolCallID, entry)
 		s.mu.Unlock()
-		if current == entry {
+		if removed {
 			if err := s.publishResolved(snapshot); err != nil && returnErr == nil {
 				returnErr = err
 			}
@@ -572,6 +480,10 @@ func (s *executionPromptStore) publishClosure(closure executionPromptClosure) er
 	var publicationErr error
 	for _, entry := range closure.questions {
 		<-entry.publicationDone
+		if entry.pendingErr != nil {
+			publicationErr = errors.Join(publicationErr, entry.pendingErr)
+			continue
+		}
 		publicationErr = errors.Join(publicationErr, s.publishResolved(entry.snapshot))
 	}
 	return publicationErr
@@ -607,44 +519,25 @@ func (s *executionPromptStore) hasPendingID(requestID string) bool {
 	return exists
 }
 
-func (s *executionPromptStore) pendingReferences() ([]PendingPromptReference, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.pendingReferencesLocked()
-}
-
-func (s *executionPromptStore) tryPendingReferences() ([]PendingPromptReference, bool, error) {
+func (s *executionPromptStore) tryPendingReferences() (PendingPromptReferences, bool, error) {
 	if !s.mu.TryRLock() {
 		return nil, false, nil
 	}
 	defer s.mu.RUnlock()
-	references, err := s.pendingReferencesLocked()
-	return references, true, err
-}
-
-func (s *executionPromptStore) pendingReferencesLocked() ([]PendingPromptReference, error) {
-	references := make([]PendingPromptReference, 0, len(s.pending))
+	references := make(PendingPromptReferences, len(s.pending))
 	for requestID, entry := range s.pending {
 		if entry == nil {
-			return nil, errors.New("pending prompt store contains a nil entry")
+			return nil, true, errors.New("pending prompt store contains a nil entry")
 		}
-		reference := PendingPromptReference{
-			ToolCallID: runtimeids.ToolCallID(requestID),
-		}
+		reference := PendingPromptReference{StepID: entry.snapshot.Request.StepID}
 		if entry.snapshot.Request.Approval {
 			reference.Kind = PendingPromptKindSessionApproval
 		} else {
 			reference.Kind = PendingPromptKindQuestion
 		}
-		references = append(references, reference)
+		references[runtimeids.ToolCallID(requestID)] = reference
 	}
-	sort.Slice(references, func(i, j int) bool {
-		if references[i].ToolCallID != references[j].ToolCallID {
-			return references[i].ToolCallID < references[j].ToolCallID
-		}
-		return references[i].Kind < references[j].Kind
-	})
-	return references, nil
+	return references, true, nil
 }
 
 func (s *executionPromptStore) publishPending(snapshot ExecutionPromptSnapshot) error {

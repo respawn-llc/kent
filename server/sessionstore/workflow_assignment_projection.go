@@ -54,12 +54,12 @@ func (s *Store) migrateActiveWorkflowAssignmentProjection(meta Meta) error {
 			projected.ActiveWorkflowAssignmentState = &ActiveWorkflowAssignmentState{}
 		}
 	}
-	return s.mutateAndPersist(func() error {
-		if s.meta.ActiveWorkflowAssignmentState != nil {
+	return s.mutateAndPersist(func(meta *Meta) error {
+		if meta.ActiveWorkflowAssignmentState != nil {
 			return nil
 		}
-		s.meta.ActiveWorkflowAssignment = cloneMessageRecord(projected.ActiveWorkflowAssignment)
-		s.meta.ActiveWorkflowAssignmentState = cloneActiveWorkflowAssignmentState(
+		meta.ActiveWorkflowAssignment = cloneMessageRecord(projected.ActiveWorkflowAssignment)
+		meta.ActiveWorkflowAssignmentState = cloneActiveWorkflowAssignmentState(
 			projected.ActiveWorkflowAssignmentState,
 		)
 		return nil

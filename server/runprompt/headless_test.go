@@ -23,12 +23,14 @@ import (
 	"core/server/agentruntime"
 	"core/server/attentionnotify"
 	"core/server/authmanager"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/registry"
 	"core/server/runtimecontrol"
+	"core/server/runtimeview"
 	"core/server/sessionlaunch"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -44,6 +46,7 @@ import (
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
 	"core/shared/sessionenv"
@@ -61,14 +64,14 @@ type recordingPromptHistoryStore struct {
 	recorded chan metadata.PromptHistoryEntry
 }
 
-func (s *recordingPromptHistoryStore) RecordPromptHistoryEntry(_ context.Context, entry metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
+func (s *recordingPromptHistoryStore) RecordPromptHistoryEntry(_ context.Context, entry metadata.PromptHistoryEntry) error {
 	s.mu.Lock()
 	s.entries = append(s.entries, entry)
 	s.mu.Unlock()
 	if s.recorded != nil {
 		s.recorded <- entry
 	}
-	return metadata.PromptHistoryRecord{}, nil
+	return nil
 }
 
 func TestRunPromptActiveContinuationWaitsForAcceptingExecution(t *testing.T) {
@@ -164,13 +167,13 @@ type gatedPromptHistoryStore struct {
 	releaseOnce sync.Once
 }
 
-func (s *gatedPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, _ metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
+func (s *gatedPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, _ metadata.PromptHistoryEntry) error {
 	s.startedOnce.Do(func() { close(s.started) })
 	select {
 	case <-s.release:
-		return metadata.PromptHistoryRecord{}, nil
+		return nil
 	case <-ctx.Done():
-		return metadata.PromptHistoryRecord{}, ctx.Err()
+		return ctx.Err()
 	}
 }
 
@@ -182,8 +185,8 @@ type failingPromptHistoryStore struct {
 	err error
 }
 
-func (s failingPromptHistoryStore) RecordPromptHistoryEntry(context.Context, metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
-	return metadata.PromptHistoryRecord{}, s.err
+func (s failingPromptHistoryStore) RecordPromptHistoryEntry(context.Context, metadata.PromptHistoryEntry) error {
+	return s.err
 }
 
 type fixedSessionExecutionTargetResolver struct {
@@ -394,10 +397,9 @@ func (fixedSessionProjectResolver) ListManagedWorktreeRoots(context.Context) ([]
 
 func newTestHeadlessRuntimeAuthority(root string, authManager *auth.Manager, background *shelltool.Manager, storeOptions ...session.StoreOption) *sessionruntime.Authority {
 	return sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: root,
-		AuthManager:     authManager,
-		Background:      background,
-		StoreOptions:    storeOptions,
+		ConnectionResolver: authservice.NewConnectionResolver(root, authManager, nil, config.Loaders{}),
+		Background:         background,
+		StoreOptions:       storeOptions,
 	})
 }
 
@@ -455,8 +457,7 @@ func newObservedTestHeadlessRuntime(
 		testsetup.SessionNavigationBinding,
 	)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               root,
-		AuthManager:                   authManager,
+		ConnectionResolver:            authservice.NewConnectionResolver(root, authManager, nil, config.Loaders{}),
 		Background:                    background,
 		StoreOptions:                  storeOptions,
 		WorkspaceMembership:           emptyRunPromptWorkspaceMembership{},
@@ -566,7 +567,7 @@ type observedPendingPromptSource struct {
 	once        sync.Once
 }
 
-func (s *observedPendingPromptSource) ListPendingPrompts(sessionID string) []registry.PendingPromptSnapshot {
+func (s *observedPendingPromptSource) ListPendingPrompts(sessionID string) []runtimeview.PendingPromptSnapshot {
 	prompts := s.registry.ListPendingPrompts(sessionID)
 	if len(prompts) == 0 {
 		s.once.Do(func() { close(s.initialRead) })
@@ -632,10 +633,8 @@ func TestHeadlessSiblingWorkspacePatchUsesProjectBoundary(t *testing.T) {
 	workspace := t.TempDir()
 	sibling := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	if _, err := meta.AttachWorkspaceToProject(ctx, binding.ProjectID, sibling); err != nil {
 		t.Fatalf("AttachWorkspaceToProject: %v", err)
 	}
@@ -729,10 +728,8 @@ func TestHeadlessChildUsesInheritedExecutionTargetAfterWorktreeReminderWasConsum
 		}
 	}
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(
 		containerDir,
@@ -933,10 +930,8 @@ func TestWorkflowCallerDeniedTargetLeavesNoHeadlessLaunchArtifacts(t *testing.T)
 	root := t.TempDir()
 	workspace := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(containerDir, filepath.Base(containerDir), workspace, sessioncontract.SessionCategoryMain, meta.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -1161,10 +1156,8 @@ func TestWorkflowCallerLaunchesDefaultAndCustomHeadlessSubagents(t *testing.T) {
 	root := t.TempDir()
 	workspace := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(containerDir, filepath.Base(containerDir), workspace, sessioncontract.SessionCategoryMain, meta.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -1541,7 +1534,7 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 		err = fixture.authority.RunCurrentTurn(t.Context(), descriptor,
 			func(commit func() (bool, error)) (bool, error) { return commit() },
 			func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
-				_, err := engine.QueueUserInputWithAcceptance(ctx, runtime.QueuedUserInput{
+				_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{
 					ID: runtimeids.NewQueueItemID().String(), ExecutionText: "later", CanonicalPresentation: "later",
 				}, accept)
 				return err

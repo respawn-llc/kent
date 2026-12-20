@@ -1,8 +1,8 @@
 package registry
 
 import (
+	"core/server/runtimeview"
 	"core/shared/protoapi"
-	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
 )
@@ -14,7 +14,7 @@ const (
 	pendingPromptEventResolved
 )
 
-func publishPendingPrompt(feed *sessionFeedSequencer, sessionID string, snapshot PendingPromptSnapshot, eventType pendingPromptEventType) {
+func publishPendingPrompt(feed *sessionFeedSequencer, sessionID string, snapshot runtimeview.PendingPromptSnapshot, eventType pendingPromptEventType) {
 	if feed == nil {
 		return
 	}
@@ -25,41 +25,27 @@ func publishPendingPrompt(feed *sessionFeedSequencer, sessionID string, snapshot
 	feed.Publish([]*transcriptpb.Event{{Payload: &transcriptpb.Event_Prompt{Prompt: prompt}}})
 }
 
-func transcriptPendingPromptFromSnapshot(sessionID string, snapshot PendingPromptSnapshot, eventType pendingPromptEventType) (*transcriptpb.Prompt, error) {
+func transcriptPendingPromptFromSnapshot(sessionID string, snapshot runtimeview.PendingPromptSnapshot, eventType pendingPromptEventType) (*transcriptpb.Prompt, error) {
 	result := &transcriptpb.Prompt{Status: transcriptpb.PromptStatus_PROMPT_STATUS_PENDING}
 	if eventType == pendingPromptEventResolved {
 		result.Status = transcriptpb.PromptStatus_PROMPT_STATUS_RESOLVED
 	}
-	if snapshot.Request.Approval {
-		approval, err := ApprovalFromSnapshot(sessionID, snapshot)
+	prompt, err := snapshot.Observation(runtimeids.SessionIdentity{ID: runtimeids.SessionIDFromProto(sessionID)})
+	if err != nil {
+		return nil, err
+	}
+	if prompt.Approval != nil {
+		approval, err := protoapi.ApprovalFromPendingApproval(*prompt.Approval)
 		if err != nil {
 			return nil, err
 		}
 		result.Prompt = &transcriptpb.Prompt_Approval{Approval: approval}
 	} else {
-		question, err := QuestionFromSnapshot(sessionID, snapshot)
+		question, err := protoapi.QuestionFromPendingAsk(*prompt.Ask)
 		if err != nil {
 			return nil, err
 		}
 		result.Prompt = &transcriptpb.Prompt_Question{Question: question}
 	}
 	return result, nil
-}
-
-func QuestionFromSnapshot(sessionID string, snapshot PendingPromptSnapshot) (*promptpb.Question, error) {
-	id := runtimeids.SessionIDFromProto(sessionID)
-	pending, err := PendingAskFromSnapshot(id, snapshot)
-	if err != nil {
-		return nil, err
-	}
-	return protoapi.QuestionFromPendingAsk(pending)
-}
-
-func ApprovalFromSnapshot(sessionID string, snapshot PendingPromptSnapshot) (*promptpb.Approval, error) {
-	id := runtimeids.SessionIDFromProto(sessionID)
-	pending, err := PendingApprovalFromSnapshot(id, snapshot)
-	if err != nil {
-		return nil, err
-	}
-	return protoapi.ApprovalFromPendingApproval(pending)
 }

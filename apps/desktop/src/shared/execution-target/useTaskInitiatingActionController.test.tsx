@@ -24,7 +24,7 @@ describe("task initiating action controller", () => {
       () =>
         useTaskInitiatingActionController({
           onError: vi.fn(),
-          execute: async () => appliedResume(action),
+          execute: async () => appliedResume(),
           onApplied: async () => {
             throw onAppliedFailure;
           },
@@ -56,7 +56,6 @@ describe("task initiating action controller", () => {
       return callCount === 1
         ? {
             kind: "start",
-            action,
             response: {
               outcome: "dependency_confirmation_required",
               unsatisfiedDependencyCount: 2,
@@ -64,7 +63,6 @@ describe("task initiating action controller", () => {
           }
         : {
             kind: "start",
-            action,
             response: {
               outcome: "selection_required",
               selectionRequired: { reason: "policy_requires_selection" },
@@ -137,20 +135,8 @@ describe("task initiating action controller", () => {
       result.current.run(startTaskInitiatingAction("task-1"));
       completion.resolve({
         kind: "start",
-        action,
         response: {
           outcome: "applied",
-          applied: {
-            currentNodes: [
-              {
-                effectiveAssignee: null,
-                effectiveThinking: null,
-                nodeID: "node-1",
-                transitionBranchKey: null,
-                sessionID: null,
-              },
-            ],
-          },
         },
       });
     });
@@ -168,20 +154,8 @@ describe("task initiating action controller", () => {
       }
       return {
         kind: "resume",
-        action,
         response: {
           outcome: "applied",
-          applied: {
-            currentNodes: [
-              {
-                effectiveAssignee: null,
-                effectiveThinking: null,
-                nodeID: "node-2",
-                transitionBranchKey: null,
-                sessionID: null,
-              },
-            ],
-          },
         },
       };
     });
@@ -203,20 +177,8 @@ describe("task initiating action controller", () => {
       result.current.run(secondAction);
       first.resolve({
         kind: "resume",
-        action: firstAction,
         response: {
           outcome: "applied",
-          applied: {
-            currentNodes: [
-              {
-                effectiveAssignee: null,
-                effectiveThinking: null,
-                nodeID: "node-1",
-                transitionBranchKey: null,
-                sessionID: null,
-              },
-            ],
-          },
         },
       });
     });
@@ -233,7 +195,7 @@ describe("task initiating action controller", () => {
       }
       if (action.taskID === "task-1") return first.promise;
       if (action.taskID === "task-2") return second.promise;
-      return appliedResume(action);
+      return appliedResume();
     });
     const { result } = renderHook(
       () =>
@@ -258,11 +220,11 @@ describe("task initiating action controller", () => {
     });
     expect(execute).toHaveBeenCalledTimes(3);
     await act(async () => {
-      first.resolve(appliedResume(actions[0]));
+      first.resolve(appliedResume());
       await first.promise;
     });
     await act(async () => {
-      second.resolve(appliedResume(actions[1]));
+      second.resolve(appliedResume());
     });
 
     expect(execute.mock.calls.map(([action]) => action)).toEqual([...actions]);
@@ -277,7 +239,6 @@ describe("task initiating action controller", () => {
       if (action.taskID === "task-1") await first.promise;
       return {
         kind: "start",
-        action,
         response: {
           outcome: "dependency_confirmation_required",
           unsatisfiedDependencyCount: 1,
@@ -316,7 +277,6 @@ describe("task initiating action controller", () => {
       callCount += 1;
       return {
         kind: "move",
-        action,
         response:
           callCount === 1
             ? {
@@ -392,7 +352,6 @@ describe("task initiating action controller", () => {
       if (callCount === 1) {
         return {
           kind: "move",
-          action,
           response: {
             outcome: "selection_required",
             selectionRequired: { reason: "policy_requires_selection" },
@@ -467,25 +426,11 @@ function deferred<T>(): Readonly<{
   };
 }
 
-function appliedResume(
-  action: Extract<TaskInitiatingAction, { kind: "resume" }>,
-): TaskInitiatingActionResult {
+function appliedResume(): TaskInitiatingActionResult {
   return {
     kind: "resume",
-    action,
     response: {
       outcome: "applied",
-      applied: {
-        currentNodes: [
-          {
-            effectiveAssignee: null,
-            effectiveThinking: null,
-            nodeID: `node-${action.taskID}`,
-            transitionBranchKey: null,
-            sessionID: null,
-          },
-        ],
-      },
     },
   };
 }

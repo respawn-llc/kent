@@ -6,6 +6,7 @@ import (
 	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 )
 
 type WorkflowGraphEditPolicyImpact struct {
@@ -19,11 +20,6 @@ type WorkflowGraphEditPolicyImpact struct {
 	HistoryReinterpretingEdgeRefCount    int64
 }
 
-type WorkflowGraphEditPolicyResult struct {
-	Impact   WorkflowGraphEditPolicyImpact
-	Blockers []WorkflowGraphSaveBlocker
-}
-
 type workflowGraphEditPolicyStructuralDescriptor struct {
 	StartNodeChanges    []workflow.NodeID
 	LastTerminalChanges []workflow.NodeID
@@ -31,14 +27,27 @@ type workflowGraphEditPolicyStructuralDescriptor struct {
 	HistoryEdgeChanges  []workflow.EdgeID
 }
 
-type workflowGraphSaveDynamicImpact struct {
-	Impact                           WorkflowGraphSaveImpact
-	EditPolicy                       WorkflowGraphEditPolicyResult
-	RemovedNodeTaskReferenceEntities []WorkflowGraphEntityReference
-	RemovedEdgeTaskReferenceEntities []WorkflowGraphEntityReference
-}
-
-func describeWorkflowGraphEditPolicy(current preparedWorkflowGraphSave, next preparedWorkflowGraphSave) workflowGraphEditPolicyStructuralDescriptor {
+func describeWorkflowGraphSave(current, next preparedWorkflowGraphSave) workflowGraphSaveStructuralDescriptor {
+	var changes workflowGraphSaveStructuralDescriptor
+	removed := &changes.Removed
+	nextGroups := make(map[string]bool, len(next.nodeGroups))
+	for _, group := range next.nodeGroups {
+		nextGroups[group.ID] = true
+	}
+	for _, group := range current.nodeGroups {
+		if !nextGroups[group.ID] {
+			removed.nodeGroups = append(removed.nodeGroups, group.ID)
+		}
+	}
+	nextTransitions := make(map[workflow.TransitionGroupID]bool, len(next.transitionGroups))
+	for _, group := range next.transitionGroups {
+		nextTransitions[group.ID] = true
+	}
+	for _, group := range current.transitionGroups {
+		if !nextTransitions[group.ID] {
+			removed.transitionGroups = append(removed.transitionGroups, group.ID)
+		}
+	}
 	nextNodes := map[workflow.NodeID]NodeRecord{}
 	nextTerminalCount := int64(0)
 	for _, node := range next.nodes {
@@ -47,10 +56,13 @@ func describeWorkflowGraphEditPolicy(current preparedWorkflowGraphSave, next pre
 			nextTerminalCount++
 		}
 	}
-	descriptor := workflowGraphEditPolicyStructuralDescriptor{}
+	descriptor := &changes.EditPolicy
 	currentTerminalIDs := []workflow.NodeID{}
 	for _, currentNode := range current.nodes {
 		nextNode, exists := nextNodes[currentNode.ID]
+		if !exists {
+			removed.nodes = append(removed.nodes, currentNode.ID)
+		}
 		if currentNode.Kind == workflow.NodeKindStart && (!exists || nextNode.Kind != workflow.NodeKindStart) {
 			descriptor.StartNodeChanges = append(descriptor.StartNodeChanges, currentNode.ID)
 		}
@@ -64,140 +76,90 @@ func describeWorkflowGraphEditPolicy(current preparedWorkflowGraphSave, next pre
 	if len(currentTerminalIDs) > 0 && nextTerminalCount == 0 {
 		descriptor.LastTerminalChanges = append(descriptor.LastTerminalChanges, currentTerminalIDs...)
 	}
-	transitionDescriptor := describeWorkflowGraphTransitionChanges(current, next)
-	descriptor.HistoryEdgeChanges = transitionDescriptor.HistoryEdgeChanges
-	return descriptor
-}
-
-type workflowGraphTransitionStructuralDescriptor struct {
-	HistoryEdgeChanges []workflow.EdgeID
-}
-
-func describeWorkflowGraphTransitionChanges(current preparedWorkflowGraphSave, next preparedWorkflowGraphSave) workflowGraphTransitionStructuralDescriptor {
-	descriptor := workflowGraphTransitionStructuralDescriptor{}
 	nextEdges := workflowGraphEdgesByID(next.edges)
 	for _, currentEdge := range current.edges {
 		nextEdge, exists := nextEdges[currentEdge.ID]
 		if !exists {
+			removed.edges = append(removed.edges, currentEdge.ID)
 			continue
 		}
 		if workflowEdgeHistoryReinterpretingChange(currentEdge, nextEdge) {
 			descriptor.HistoryEdgeChanges = append(descriptor.HistoryEdgeChanges, currentEdge.ID)
 		}
 	}
-	return descriptor
+	return changes
 }
 
-func evaluateWorkflowGraphSaveDynamicImpact(ctx context.Context, q *sqlitegen.Queries, workflowID runtimeids.WorkflowID, structural workflowGraphSaveStructuralDescriptor) (workflowGraphSaveDynamicImpact, error) {
-	evaluation, err := evaluateWorkflowGraphSaveDynamicDecision(ctx, q, structural)
+func (plan *workflowGraphSavePlan) evaluateImpact(ctx context.Context, q *sqlitegen.Queries, req WorkflowGraphSaveRequest) error {
+	removed, edits := plan.Structural.Removed, plan.Structural.EditPolicy
+	nodes, err := graphTaskReferences(ctx, removed.nodes, WorkflowGraphEntityTypeNode, q.CountTaskNodeReferences)
 	if err != nil {
-		return workflowGraphSaveDynamicImpact{}, err
+		return err
 	}
-	activeImpact, err := q.GetWorkflowGraphActiveWorkPolicyImpact(ctx, workflowID)
+	edges, err := graphTaskReferences(ctx, removed.edges, WorkflowGraphEntityTypeEdge, q.CountTaskEdgeReferences)
 	if err != nil {
-		return workflowGraphSaveDynamicImpact{}, err
+		return err
 	}
-	evaluation.EditPolicy.Impact.ActiveCurrentNodeCount = activeImpact.ActiveCurrentNodeCount
-	evaluation.EditPolicy.Impact.PendingApprovalCount = activeImpact.PendingApprovalCount
-	return evaluation, nil
+	kinds, err := graphTaskReferences(ctx, edits.NodeKindChanges, WorkflowGraphEntityTypeNode, q.CountTaskNodeReferences)
+	if err != nil {
+		return err
+	}
+	routes, err := graphTaskReferences(ctx, edits.HistoryEdgeChanges, WorkflowGraphEntityTypeEdge, q.CountTaskEdgeReferences)
+	if err != nil {
+		return err
+	}
+	plan.Impact = workflowGraphSaveRemovedImpact(removed)
+	plan.Impact.NodeTaskReferenceCount = nodes.count
+	plan.Impact.EdgeTaskReferenceCount = edges.count
+	plan.EditPolicyImpact = WorkflowGraphEditPolicyImpact{
+		StartNodeChangeCount:                 int64(len(edits.StartNodeChanges)),
+		LastTerminalChangeCount:              int64(len(edits.LastTerminalChanges)),
+		TaskReferencedNodeKindChangeCount:    int64(len(kinds.entities)),
+		TaskReferencedNodeKindChangeRefCount: kinds.count,
+		HistoryReinterpretingEdgeChangeCount: int64(len(routes.entities)),
+		HistoryReinterpretingEdgeRefCount:    routes.count,
+	}
+	plan.Blockers = workflowGraphSaveBlockers(req, plan.Impact, nodes.entities, edges.entities)
+	plan.Blockers = append(plan.Blockers, workflowGraphEditPolicyBlockers(plan.EditPolicyImpact,
+		workflowGraphNodeEntityReferences(edits.StartNodeChanges),
+		workflowGraphNodeEntityReferences(edits.LastTerminalChanges),
+		kinds.entities, routes.entities)...)
+	return nil
 }
 
-func evaluateWorkflowGraphSaveDynamicDecision(ctx context.Context, q *sqlitegen.Queries, structural workflowGraphSaveStructuralDescriptor) (workflowGraphSaveDynamicImpact, error) {
-	evaluation := workflowGraphSaveDynamicImpact{}
-	impact := workflowGraphSaveRemovedImpact(structural.Removed)
-	for _, nodeID := range structural.Removed.nodes {
-		id, err := runtimeids.GraphEntityIDBlob(string(nodeID))
-		if err != nil {
-			return workflowGraphSaveDynamicImpact{}, err
-		}
-		count, err := q.CountTaskNodeReferences(ctx, id)
-		if err != nil {
-			return workflowGraphSaveDynamicImpact{}, err
-		}
-		impact.NodeTaskReferenceCount += count
-		impact.CurrentNodeTaskReferenceCount += count
-		if count > 0 {
-			evaluation.RemovedNodeTaskReferenceEntities = append(evaluation.RemovedNodeTaskReferenceEntities, WorkflowGraphEntityReference{
-				EntityType: WorkflowGraphEntityTypeNode,
-				EntityID:   string(nodeID),
-			})
-		}
+func (plan *workflowGraphSavePlan) loadActivity(ctx context.Context, q *sqlitegen.Queries, workflowID runtimeids.WorkflowID) error {
+	active, err := q.GetWorkflowGraphActiveWorkPolicyImpact(ctx, workflowID)
+	if err != nil {
+		return err
 	}
-	for _, edgeID := range structural.Removed.edges {
-		id, err := runtimeids.GraphEntityIDBlob(string(edgeID))
-		if err != nil {
-			return workflowGraphSaveDynamicImpact{}, err
-		}
-		count, err := q.CountTaskEdgeReferences(ctx, id)
-		if err != nil {
-			return workflowGraphSaveDynamicImpact{}, err
-		}
-		impact.EdgeTaskReferenceCount += count
-		if count > 0 {
-			evaluation.RemovedEdgeTaskReferenceEntities = append(evaluation.RemovedEdgeTaskReferenceEntities, WorkflowGraphEntityReference{
-				EntityType: WorkflowGraphEntityTypeEdge,
-				EntityID:   string(edgeID),
-			})
-		}
-	}
+	plan.EditPolicyImpact.ActiveCurrentNodeCount = active.ActiveCurrentNodeCount
+	plan.EditPolicyImpact.PendingApprovalCount = active.PendingApprovalCount
+	return nil
+}
 
-	editPolicyImpact := WorkflowGraphEditPolicyImpact{
-		StartNodeChangeCount:    int64(len(structural.EditPolicy.StartNodeChanges)),
-		LastTerminalChangeCount: int64(len(structural.EditPolicy.LastTerminalChanges)),
-	}
-	nodeKindChangeEntities := []WorkflowGraphEntityReference{}
-	for _, nodeID := range structural.EditPolicy.NodeKindChanges {
-		id, err := runtimeids.GraphEntityIDBlob(string(nodeID))
+type graphReferences struct {
+	count    int64
+	entities []WorkflowGraphEntityReference
+}
+
+func graphTaskReferences[ID ~string](ctx context.Context, ids []ID, kind workflowcontract.WorkflowGraphEntityType, count func(context.Context, []byte) (int64, error)) (graphReferences, error) {
+	var refs graphReferences
+	for _, id := range ids {
+		blob, err := runtimeids.GraphEntityIDBlob(string(id))
 		if err != nil {
-			return workflowGraphSaveDynamicImpact{}, err
+			return graphReferences{}, err
 		}
-		refCount, err := q.CountTaskNodeReferences(ctx, id)
+		n, err := count(ctx, blob)
 		if err != nil {
-			return workflowGraphSaveDynamicImpact{}, err
+			return graphReferences{}, err
 		}
-		if refCount > 0 {
-			editPolicyImpact.TaskReferencedNodeKindChangeCount++
-			editPolicyImpact.TaskReferencedNodeKindChangeRefCount += refCount
-			nodeKindChangeEntities = append(nodeKindChangeEntities, WorkflowGraphEntityReference{
-				EntityType: WorkflowGraphEntityTypeNode,
-				EntityID:   string(nodeID),
-			})
+		if n > 0 {
+			refs.count += n
+			refs.entities = append(refs.entities, WorkflowGraphEntityReference{EntityType: kind, EntityID: string(id)})
 		}
 	}
-	historyEdgeChangeEntities := []WorkflowGraphEntityReference{}
-	for _, edgeID := range structural.EditPolicy.HistoryEdgeChanges {
-		id, err := runtimeids.GraphEntityIDBlob(string(edgeID))
-		if err != nil {
-			return workflowGraphSaveDynamicImpact{}, err
-		}
-		refCount, err := q.CountTaskEdgeReferences(ctx, id)
-		if err != nil {
-			return workflowGraphSaveDynamicImpact{}, err
-		}
-		if refCount > 0 {
-			editPolicyImpact.HistoryReinterpretingEdgeChangeCount++
-			editPolicyImpact.HistoryReinterpretingEdgeRefCount += refCount
-			historyEdgeChangeEntities = append(historyEdgeChangeEntities, WorkflowGraphEntityReference{
-				EntityType: WorkflowGraphEntityTypeEdge,
-				EntityID:   string(edgeID),
-			})
-		}
-	}
-	editPolicy := WorkflowGraphEditPolicyResult{
-		Impact: editPolicyImpact,
-		Blockers: workflowGraphEditPolicyBlockers(
-			editPolicyImpact,
-			workflowGraphNodeEntityReferences(structural.EditPolicy.StartNodeChanges),
-			workflowGraphNodeEntityReferences(structural.EditPolicy.LastTerminalChanges),
-			nodeKindChangeEntities,
-			historyEdgeChangeEntities,
-		),
-	}
-	evaluation.Impact = impact
-	evaluation.EditPolicy = editPolicy
-	evaluation.RemovedNodeTaskReferenceEntities = canonicalWorkflowGraphEntityReferences(evaluation.RemovedNodeTaskReferenceEntities)
-	evaluation.RemovedEdgeTaskReferenceEntities = canonicalWorkflowGraphEntityReferences(evaluation.RemovedEdgeTaskReferenceEntities)
-	return evaluation, nil
+	refs.entities = canonicalWorkflowGraphEntityReferences(refs.entities)
+	return refs, nil
 }
 
 func workflowGraphSaveRemovedImpact(removed removedWorkflowGraphRows) WorkflowGraphSaveImpact {
@@ -245,16 +207,16 @@ func workflowGraphEditPolicyBlockers(
 ) []WorkflowGraphSaveBlocker {
 	blockers := []WorkflowGraphSaveBlocker{}
 	if impact.StartNodeChangeCount > 0 {
-		blockers = append(blockers, WorkflowGraphSaveBlocker{Code: "start_node_changed", Message: "The workflow start node cannot be removed, replaced, or changed to another kind.", Count: impact.StartNodeChangeCount, AffectedEntities: canonicalWorkflowGraphEntityReferences(startNodeChanges)})
+		blockers = append(blockers, WorkflowGraphSaveBlocker{Code: "start_node_changed", Message: "The workflow start node cannot be removed, replaced, or changed to another kind.", Count: impact.StartNodeChangeCount, AffectedEntities: startNodeChanges})
 	}
 	if impact.LastTerminalChangeCount > 0 {
-		blockers = append(blockers, WorkflowGraphSaveBlocker{Code: "last_terminal_changed", Message: "Workflow graph changes must leave at least one terminal node.", Count: impact.LastTerminalChangeCount, AffectedEntities: canonicalWorkflowGraphEntityReferences(lastTerminalChanges)})
+		blockers = append(blockers, WorkflowGraphSaveBlocker{Code: "last_terminal_changed", Message: "Workflow graph changes must leave at least one terminal node.", Count: impact.LastTerminalChangeCount, AffectedEntities: lastTerminalChanges})
 	}
 	if impact.TaskReferencedNodeKindChangeCount > 0 {
-		blockers = append(blockers, WorkflowGraphSaveBlocker{Code: "task_referenced_node_kind_changed", Message: "Workflow node kind changes are blocked for nodes referenced by existing tasks.", Count: impact.TaskReferencedNodeKindChangeRefCount, AffectedEntities: canonicalWorkflowGraphEntityReferences(nodeKindChanges)})
+		blockers = append(blockers, WorkflowGraphSaveBlocker{Code: "task_referenced_node_kind_changed", Message: "Workflow node kind changes are blocked for nodes referenced by existing tasks.", Count: impact.TaskReferencedNodeKindChangeRefCount, AffectedEntities: nodeKindChanges})
 	}
 	if impact.HistoryReinterpretingEdgeChangeCount > 0 {
-		blockers = append(blockers, WorkflowGraphSaveBlocker{Code: "task_referenced_edge_group_changed", Message: "Transition branch routing changes are blocked for branches referenced by existing tasks.", Count: impact.HistoryReinterpretingEdgeRefCount, AffectedEntities: canonicalWorkflowGraphEntityReferences(historyEdgeChanges)})
+		blockers = append(blockers, WorkflowGraphSaveBlocker{Code: "task_referenced_edge_group_changed", Message: "Transition branch routing changes are blocked for branches referenced by existing tasks.", Count: impact.HistoryReinterpretingEdgeRefCount, AffectedEntities: historyEdgeChanges})
 	}
 	return blockers
 }

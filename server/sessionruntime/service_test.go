@@ -19,6 +19,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/prompts"
 	runtimepkg "core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
@@ -30,11 +31,26 @@ import (
 	"core/shared/config"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
+
+func planActivation(ctx context.Context, planner launch.Planner, request launch.SessionRequest) (launch.SessionPlan, error) {
+	id, _ := request.Intent.SessionID()
+	record, err := planner.ResolveExistingSession(ctx, id)
+	if err != nil {
+		return launch.SessionPlan{}, err
+	}
+	prepared, _, err := planner.PrepareExistingSelection(ctx, request.Mode, serverapi.RunPromptOverrides{}, *record.Meta)
+	if err != nil {
+		return launch.SessionPlan{}, err
+	}
+	plan, _, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, request, record, prepared, launch.RunPromptOverrideOptions{})
+	return plan, err
+}
 
 func activationDescriptor(t testing.TB, id runtimeids.SessionID) session.SessionDescriptor {
 	t.Helper()
@@ -93,7 +109,7 @@ func TestSyncExecutionTargetAfterCompactionDeliversSwitch(t *testing.T) {
 					if _, err := engine.SubmitUserMessage(ctx, "start"); err != nil {
 						return err
 					}
-					if err := engine.CompactContext(ctx, ""); err != nil {
+					if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 						return err
 					}
 					deadline := time.Now().Add(5 * time.Second)
@@ -189,7 +205,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			t.Fatal(err)
 		}
 		request := launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)}
-		plan, err := planner.PlanSession(t.Context(), request)
+		plan, err := planActivation(t.Context(), planner, request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,7 +222,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, record, override, prepared, launch.RunPromptOverrideOptions{})
+		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, record, prepared, launch.RunPromptOverrideOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +234,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			if _, err := engine.SubmitUserMessage(ctx, "first"); err != nil {
 				return err
 			}
-			if err := engine.CompactContext(ctx, ""); err != nil {
+			if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 				return err
 			}
 			deadline := time.Now().Add(5 * time.Second)
@@ -249,7 +265,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			reopened, err := planner.PlanSession(t.Context(), request)
+			reopened, err := planActivation(t.Context(), planner, request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -260,7 +276,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		reopened, err := planner.PlanSession(t.Context(), request)
+		reopened, err := planActivation(t.Context(), planner, request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -323,11 +339,11 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		forkPlan, err := planner.PlanSession(t.Context(), launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(childID)})
+		forkPlan, err := planActivation(t.Context(), planner, launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(childID)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if forkPlan.ModelContractLocked {
+		if forkPlan.Locked != nil {
 			t.Fatal("interactive fork started with its source's generation snapshot")
 		}
 		if err := fixture.api.ActivateSessionRuntime(t.Context(), forkPlan); err != nil {
@@ -387,7 +403,7 @@ func TestOlderSessionAdoptsToolListAtCompactionBoundary(t *testing.T) {
 			t.Fatal(err)
 		}
 		planner := launch.Planner{Config: cfg, ContainerDir: filepath.Dir(fixture.store.Dir()), PersistedSessions: fixture.metadata, ExecutionTargets: fixture.metadata, SessionProjects: fixture.metadata, ManagedWorktreeRoots: fixture.metadata}
-		plan, err := planner.PlanSession(t.Context(), launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)})
+		plan, err := planActivation(t.Context(), planner, launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +445,7 @@ func TestOlderSessionAdoptsToolListAtCompactionBoundary(t *testing.T) {
 		t.Fatal("an adopted list must not change requests before compaction")
 	}
 	if err := fixture.authority.WithCurrentRuntime(t.Context(), id, func(ctx context.Context, engine *runtimepkg.Engine) error {
-		if err := engine.CompactContext(ctx, ""); err != nil {
+		if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 			return err
 		}
 		deadline := time.Now().Add(5 * time.Second)
@@ -829,6 +845,10 @@ func TestActivateSessionRuntimePreservesDefaultRoleIdentity(t *testing.T) {
 }
 
 func TestActivateSessionRuntimeReplacesReadyRuntimeAfterAgentSelection(t *testing.T) {
+	synctest.Test(t, testAgentActivationDuringTargetChange)
+}
+
+func testAgentActivationDuringTargetChange(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
@@ -844,7 +864,8 @@ func TestActivateSessionRuntimeReplacesReadyRuntimeAfterAgentSelection(t *testin
 	)
 
 	settings := sessionRuntimeFastSettings(true)
-	err := fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), ActiveSettings: settings,
+	id := fixture.store.Identity().ID
+	request := launch.SessionPlan{Descriptor: activationDescriptor(t, id), ActiveSettings: settings,
 		QuestionsEnabled:      true,
 		AutoCompactionEnabled: true, ActivationAgentSelection: &session.ChatSettingsState{
 			AgentRole: textutil.Value("worker"), Settings: &session.ChatSettingsOverrides{
@@ -855,11 +876,40 @@ func TestActivateSessionRuntimeReplacesReadyRuntimeAfterAgentSelection(t *testin
 				AutoCompaction: new(true),
 			},
 		}, Source: config.SourceReport{Sources: map[string]config.Origin{}},
+	}
+	binding, err := fixture.metadata.ResolveSessionNavigationBinding(t.Context(), id.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(fixture.config.WorkspaceRoot, "updated")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target, err = config.CanonicalWorkspaceRoot(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activated := make(chan error, 1)
+	err = fixture.authority.WithCurrentRuntime(t.Context(), id, func(context.Context, *runtimepkg.Engine) error {
+		go func() { activated <- fixture.api.ActivateSessionRuntime(t.Context(), request) }()
+		synctest.Wait()
+		return fixture.metadata.UpdateSessionExecutionTarget(t.Context(), metadata.SessionExecutionTargetUpdate{
+			SessionID: id.String(), Workspace: &metadata.SessionExecutionTargetUpdateWorkspace{ID: binding.WorkspaceId},
+			CwdRelpath: "updated",
+		})
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = <-activated
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
 	}
-	if !currentSessionRuntimeEngine(t, fixture.authority, fixture.store.Meta().SessionID).FastModeEnabled() {
+	engine := currentSessionRuntimeEngine(t, fixture.authority, id.String())
+	if got := engine.TranscriptWorkingDir(); got != target {
+		t.Fatalf("replacement working directory = %q, want %q", got, target)
+	}
+	if !engine.FastModeEnabled() {
 		t.Fatal("replacement runtime Fast = false, want selected Agent baseline true")
 	}
 
@@ -909,7 +959,7 @@ func TestActivateSessionRuntimeRevalidatesSettingsChangedAfterPlanning(t *testin
 		PersistedSessions: fixture.metadata, ExecutionTargets: fixture.metadata,
 		SessionProjects: fixture.metadata, ManagedWorktreeRoots: fixture.metadata,
 	}
-	plan, err := planner.PlanSession(t.Context(), launch.SessionRequest{
+	plan, err := planActivation(t.Context(), planner, launch.SessionRequest{
 		Mode:   launch.ModeInteractive,
 		Intent: serverapi.OpenExistingSessionLaunchIntent(fixture.store.Identity().ID),
 	})
@@ -1239,9 +1289,8 @@ func TestActivateSessionRuntimeUsesActiveShellPostprocessingWithSuppliedManager(
 	}
 	t.Cleanup(func() { _ = background.Close() })
 	authority := NewAuthority(AuthorityOptions{
-		ConfigLoaders:                 fixture.loaders,
+		ConnectionResolver:            fixture.connections,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               fixture.config.PersistenceRoot,
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		Background:                    background,
@@ -1326,12 +1375,12 @@ func TestActivateSessionRuntimeUsesActiveShellPostprocessingWithSuppliedManager(
 }
 
 type sessionRuntimeFixture struct {
-	config    config.App
-	loaders   config.Loaders
-	metadata  *metadata.Store
-	store     *session.Store
-	api       *API
-	authority *Authority
+	config      config.App
+	metadata    *metadata.Store
+	store       *session.Store
+	api         *API
+	authority   *Authority
+	connections *authservice.ConnectionResolver
 }
 
 func newSessionRuntimeFixture(t *testing.T) sessionRuntimeFixture {
@@ -1364,10 +1413,8 @@ func newSessionRuntimeFixtureWithPersistence(t *testing.T, open runlog.OpenSink,
 		openStore = testsetup.OpenStore
 	}
 	metadataStore := openStore(t, appCfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), appCfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, appCfg.WorkspaceRoot)
+
 	projectSessionsDir := filepath.Join(filepath.Join(appCfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
 	store, err := session.Create(projectSessionsDir, filepath.Base(projectSessionsDir), appCfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, metadataStore.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -1376,10 +1423,10 @@ func newSessionRuntimeFixtureWithPersistence(t *testing.T, open runlog.OpenSink,
 	if err := store.SetName(new("session-a")); err != nil {
 		t.Fatalf("SetName: %v", err)
 	}
+	connections := authservice.NewConnectionResolver(appCfg.PersistenceRoot, nil, nil, loaders)
 	authority := NewAuthority(AuthorityOptions{
+		ConnectionResolver:            connections,
 		OpenRunLog:                    open,
-		ConfigLoaders:                 loaders,
-		PersistenceRoot:               appCfg.PersistenceRoot,
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  metadataStore.AuthoritativeSessionStoreOptions(),
@@ -1390,5 +1437,5 @@ func newSessionRuntimeFixtureWithPersistence(t *testing.T, open runlog.OpenSink,
 		}
 	})
 	api := NewAPI(metadataStore, authority, APIOptions{})
-	return sessionRuntimeFixture{config: appCfg, loaders: loaders, metadata: metadataStore, store: store, api: api, authority: authority}
+	return sessionRuntimeFixture{config: appCfg, metadata: metadataStore, store: store, api: api, authority: authority, connections: connections}
 }

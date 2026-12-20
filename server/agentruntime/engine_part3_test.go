@@ -344,8 +344,7 @@ func TestSubmitUserMessageContinuesAfterHostedToolOnlyTurn(t *testing.T) {
 			continue
 		}
 		completion := persistedToolCompletionForTest(t, evt)
-		name := completion.Name
-		if strings.TrimSpace(name) == string(toolspec.ToolWebSearch) {
+		if completion.Name == toolspec.ToolWebSearch {
 			hostedCompletionCount++
 		}
 	}

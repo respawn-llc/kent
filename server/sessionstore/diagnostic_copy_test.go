@@ -15,7 +15,7 @@ func TestDiagnosticSessionCopyLeavesSourceUntouched(t *testing.T) {
 		t.Fatalf("materialize persisted event log: %v", err)
 	}
 	seedContent := "persisted"
-	if _, receipt, err := persistedLog.AppendRecord(nil, MessageRecord{
+	if _, receipt, err := persistedLog.BorrowTranscriptWriter().AppendRecord(nil, MessageRecord{
 		Role:    MessageRoleDeveloper,
 		Content: &seedContent,
 	}); err != nil || !receipt.Committed {
@@ -58,7 +58,7 @@ func TestDiagnosticSessionCopyLeavesSourceUntouched(t *testing.T) {
 		t.Fatalf("diagnostic original event = %#v, want persisted message", original)
 	}
 	inspectionContent := "inspection only"
-	if _, receipt, err := inspectionLog.AppendRecord(nil, MessageRecord{
+	if _, receipt, err := inspectionLog.BorrowTranscriptWriter().AppendRecord(nil, MessageRecord{
 		Role:    MessageRoleDeveloper,
 		Content: &inspectionContent,
 	}); err != nil || !receipt.Committed {
@@ -113,20 +113,20 @@ func TestDiagnosticSessionCopyContainsOnlyTheActiveEventSegment(t *testing.T) {
 		t.Fatalf("materialize persisted event log: %v", err)
 	}
 	beforeCompaction := "before compaction"
-	if _, receipt, err := persistedLog.AppendRecord(nil, MessageRecord{
+	if _, receipt, err := persistedLog.BorrowTranscriptWriter().AppendRecord(nil, MessageRecord{
 		Role:    MessageRoleDeveloper,
 		Content: &beforeCompaction,
 	}); err != nil || !receipt.Committed {
 		t.Fatalf("append pre-compaction event = %+v, %v; want committed", receipt, err)
 	}
-	if _, receipt, err := persistedLog.AppendHistoryReplacement(
+	if _, receipt, err := persistedLog.BorrowTranscriptWriter().AppendHistoryReplacement(
 		nil,
 		HistoryReplacementRecord{Engine: "local", Mode: CompactionModeAuto},
 	); err != nil || !receipt.Committed {
 		t.Fatalf("append history replacement = %+v, %v; want committed", receipt, err)
 	}
 	afterCompaction := "after compaction"
-	if _, receipt, err := persistedLog.AppendRecord(nil, MessageRecord{
+	if _, receipt, err := persistedLog.BorrowTranscriptWriter().AppendRecord(nil, MessageRecord{
 		Role:    MessageRoleDeveloper,
 		Content: &afterCompaction,
 	}); err != nil || !receipt.Committed {

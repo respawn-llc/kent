@@ -2,6 +2,7 @@ package workflowrunner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,25 +13,23 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/launch"
 	"core/server/llm"
+	"core/server/runtimewire"
 	"core/server/sessionstore"
 	"core/server/workflow"
-	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/config"
 	"core/shared/runtimeids"
+	"core/shared/toolspec"
 )
 
-func TestCompactionTargetDoesNotPrepareProviderBeforeCompaction(t *testing.T) {
+func TestCompactAndContinuePreparesAnUnboundSessionWithOneAssignment(t *testing.T) {
 	f, input := newMaterializedRoleSelectionStart(t)
 	input.ContextMode = workflow.ContextModeCompactAndContinueSession
 	input.EnteringEdge.ContextMode = workflow.ContextModeCompactAndContinueSession
 	store, err := session.Create(filepath.Join(f.cfg.PersistenceRoot, "projects", input.Task.ProjectID, "sessions"),
 		"sessions", f.workspace, "main", f.starter.storeOptions...)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SetConnectionID("test"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.EnsureDurable(); err != nil {
@@ -41,6 +40,12 @@ func TestCompactionTargetDoesNotPrepareProviderBeforeCompaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	input.CurrentNode.SessionID, input.SourceSessionID = &id, &id
+	cfg := f.cfg
+	cfg.Settings.Connections["other"] = cfg.Settings.Connections["test"]
+	cfg.Settings.ConnectionOrder = []config.ConnectionID{"test", "other"}
+	selection := config.ConnectionSelection{"test", "other"}
+	cfg.Settings.Connection = &selection
+	f.changeConfig(t, cfg)
 	f.starter.connectionRotation = launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 	before := len(f.runtimeRequests())
 	if _, err := f.starter.PrepareCurrentNode(t.Context(), input, workflowruntime.TaskPromptDeliveryAssignment); err != nil {
@@ -48,6 +53,10 @@ func TestCompactionTargetDoesNotPrepareProviderBeforeCompaction(t *testing.T) {
 	}
 	if len(f.runtimeRequests()) != before {
 		t.Fatal("target constructed an executable provider client before compaction")
+	}
+	next, err := f.starter.connectionRotation.Prepare(t.Context(), cfg.Settings, true)
+	if err != nil || next != "other" {
+		t.Fatalf("next allocation = %s, %v, want other after selecting test", next, err)
 	}
 }
 
@@ -64,12 +73,12 @@ func TestCompactAndContinueChildSessionsAllocateFreshConnections(t *testing.T) {
 		ScriptedFinalAnswer(`{"commentary":"branch b"}`),
 	)
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.starter.cfg.Settings.Connections["other"] = f.starter.cfg.Settings.Connections["test"]
-	f.starter.cfg.Settings.ConnectionOrder = []config.ConnectionID{"other", "test"}
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.cfg.Settings.Connections["other"] = f.cfg.Settings.Connections["test"]
+	f.cfg.Settings.ConnectionOrder = []config.ConnectionID{"other", "test"}
 	selection := config.ConnectionSelection{"test", "other"}
-	f.starter.cfg.Settings.Connection = &selection
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.Connection = &selection
+	f.changeConfig(t, f.cfg)
 	workflowID, _ := createCurrentNodeFanoutWorkflow(t, f.store, true, workflow.ContextModeCompactAndContinueSession)
 	task := f.createTask(t, workflowID)
 	f.startTask(t, task)
@@ -98,6 +107,70 @@ func TestCompactAndContinueChildSessionsAllocateFreshConnections(t *testing.T) {
 	if counts["test"] != 1 || counts["other"] != 1 {
 		t.Fatalf("child allocations = %+v, want one assignment per Connection", counts)
 	}
+	next, err := f.starter.connectionRotation.Prepare(t.Context(), f.cfg.Settings, true)
+	if err != nil || next != "test" {
+		t.Fatalf("next allocation = %s, %v, want test after one assignment per child", next, err)
+	}
+}
+
+func TestRuntimeUsesBoundConnectionWhenPreparedMemberDisappears(t *testing.T) {
+	f := newCurrentNodeRunnerFixture(t, ScriptedToolBatch("done", llm.ToolCall{
+		ID: "finish", Name: string(toolspec.ToolCompleteNode), Input: json.RawMessage(`{"commentary":"done"}`),
+	}))
+	cfg := f.cfg
+	cfg.Settings.Workflow.UseRequiredToolCalls = false
+	other := cfg.Settings.Connections["test"]
+	other.Capabilities = config.ProviderCapabilitiesOverride{ProviderID: "openai-compatible", SupportsResponsesAPI: false}
+	cfg.Settings.Connections["other"] = other
+	cfg.Settings.ConnectionOrder = []config.ConnectionID{"test", "other"}
+	members := config.ConnectionSelection{"test", "other"}
+	cfg.Settings.Connection = &members
+	f.changeConfig(t, cfg)
+	factory := f.starter.runtimeClientFactory
+	superseded := NewScriptedClient(llm.ProviderCapabilities{ProviderID: "test", SupportsResponsesAPI: true})
+	f.starter.runtimeClientFactory = runtimewire.RuntimeClientFactoryFunc(func(ctx context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		client, err := factory.NewRuntimeClient(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		if request.Connection.ID == "test" {
+			delete(cfg.Settings.Connections, "test")
+			cfg.Settings.ConnectionOrder = []config.ConnectionID{"other"}
+			f.changeConfig(t, cfg)
+			return superseded, nil
+		}
+		return client, nil
+	})
+	task := f.createTask(t, createCurrentNodeAgentWorkflowWithCompletionMode(t, f.store, string(config.WorkflowCompletionModeAuto)))
+	f.startTask(t, task)
+	f.waitForTaskQuiescence(t, task.ID)
+	requests := f.runtimeRequests()
+	if len(requests) != 2 || requests[0].Connection.ID != "test" || requests[1].Connection.ID != "other" {
+		var ids []config.ConnectionID
+		for _, request := range requests {
+			ids = append(ids, request.Connection.ID)
+		}
+		t.Errorf("client requests = %v, want [test other]", ids)
+	}
+	if got := f.onlyProjectSessionMeta(t).ConnectionID; got == nil || *got != "other" {
+		t.Errorf("saved Connection = %v, want other", got)
+	}
+	if observed := len(superseded.Requests()); observed != 0 {
+		t.Errorf("superseded client received %d model requests", observed)
+	}
+	if snapshot := f.onlyProjectSessionMeta(t).WorkflowSnapshot; snapshot == nil || snapshot.CompletionMode != workflowruntime.CompletionModeTool {
+		t.Errorf("replacement completion snapshot = %+v, want tool", snapshot)
+	}
+	requireToolCompletionRequests(t, f.client.Requests())
+	if len(f.client.Requests()) != 1 {
+		nodes, err := f.store.ListCurrentNodes(t.Context(), task.ID)
+		for _, node := range nodes {
+			if node.Scheduling != nil {
+				t.Logf("Current Node interruption: %+v", node.Scheduling.Interruption)
+			}
+		}
+		t.Fatalf("model requests = %d, want 1; list Current Nodes = %v", len(f.client.Requests()), err)
+	}
 }
 
 func TestApprovalCloneStartupWaitsForSourcePostTurnCompaction(t *testing.T) {
@@ -116,8 +189,8 @@ func TestApprovalCloneStartupWaitsForSourcePostTurnCompaction(t *testing.T) {
 		release: make(chan struct{}),
 	}
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	release := sync.OnceFunc(func() { close(client.release) })
 	t.Cleanup(release)
 	workflowID, _ := createCurrentNodeFanoutWorkflow(t, f.store, true, workflow.ContextModeCompactAndContinueSession)
@@ -340,9 +413,8 @@ func TestPreparationDoesNotPublishSessionBeforeCutover(t *testing.T) {
 	if len(started.Mutation.Created) != 1 || started.Mutation.Created[0].SessionID == nil || *started.Mutation.Created[0].SessionID != id {
 		t.Fatalf("committed binding = %+v; want %s", started.Mutation.Created, id)
 	}
-	assignment := prepared.Assignment.(workflowexecution.CurrentNodeAssignmentPreparation)
 	for range 2 {
-		if err := assignment.Prepare(ctx); err != nil {
+		if _, err := prepared.Assignment(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}

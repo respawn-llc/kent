@@ -1,8 +1,9 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, expect, it } from "bun:test";
+
+import { EntryVisibility, NoticeMessageType, NoticeReason, NoticeSeverity } from "@/api";
 import type { ChatTranscriptCommittedRow } from "@/api";
-import { appI18n, initializeI18n } from "@/i18n";
 import {
   type FakeRoute,
   openCodeBillingFailurePageRoute,
@@ -11,26 +12,204 @@ import {
   openCodeReviewerDetailPageRoute,
   openCodeSwitchPageRoute,
 } from "@/test-support/api";
-import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 import { target as sessionTarget } from "@/test-support/chat-runtime";
+import { committed } from "@/test-support/transcript-window";
+import { appI18n, initializeI18n } from "@/i18n";
+import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 
 import { TranscriptNoticeRow } from "./TranscriptNoticeRow";
 import { TranscriptNoticeReviewerSlot } from "./TranscriptNoticeReviewerSlot";
 
 beforeAll(initializeI18n);
 
+it("keeps the complete connection-switch warning visible without disclosure", async () => {
+  const previous = "previous-connection-".repeat(50);
+  const current = "replacement-connection-".repeat(50);
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: {
+        reason: NoticeReason.CONNECTION_FALLBACK,
+        severity: NoticeSeverity.WARNING,
+        connectionFallback: { previousId: previous, currentId: current },
+      },
+    },
+    { visibility: EntryVisibility.ONGOING },
+  );
+  const view = render(
+    <TestAppProviders skipAnimations services={createTestServices([])}>
+      <TranscriptNoticeRow row={row} />
+    </TestAppProviders>,
+  );
+  await waitFor(() => {
+    expect(view.container.textContent).toBe(
+      appI18n.t("chatTranscript.notice.connectionFallback", { previous, current }),
+    );
+  });
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
+it("collapses structured worktree summaries without touching model-visible details", async () => {
+  const user = userEvent.setup();
+  const cwd = "/Users/engineer/.kent/worktrees/project/803";
+  const detail = `Model-visible context: ${cwd}`;
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: {
+        reason: NoticeReason.RUNTIME_DIAGNOSTIC,
+        severity: NoticeSeverity.INFO,
+        messageType: NoticeMessageType.WORKTREE_MODE,
+        diagnostic: { code: "context", detail: detail },
+        worktree: {
+          branch: "feature",
+          effectiveCwd: cwd,
+          worktreePath: cwd,
+          workspaceRoot: "/Users/engineer/project",
+        },
+      },
+    },
+    { visibility: EntryVisibility.ONGOING_COLLAPSED },
+  );
+  render(
+    <TestAppProviders
+      skipAnimations
+      services={createTestServices([], undefined, { homePath: "/Users/engineer", platform: "macos" })}
+    >
+      <TranscriptNoticeRow row={row} />
+    </TestAppProviders>,
+  );
+  expect(
+    screen.getByText(
+      appI18n.t("chatTranscript.notice.worktreeEnterCwd", {
+        cwd: "~/.kent/worktrees/project/803",
+        name: "feature",
+      }),
+    ),
+  ).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: appI18n.t("app.expand") }));
+  await waitFor(() => {
+    expect(screen.getByText(detail)).toBeVisible();
+  });
+  await user.click(screen.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
+  await waitFor(async () => {
+    expect(await navigator.clipboard.readText()).toBe(detail);
+  });
+  expect(row.row.value.worktree?.effectiveCwd).toBe(cwd);
+});
+
+it.each(["runtime_diagnostic", "cache_warning"] as const)(
+  "shows %s once and truncates display without truncating Copy",
+  async (reason) => {
+    const user = userEvent.setup();
+    const detail = "x".repeat(650);
+    const row = committed(
+      1,
+      {
+        case: "notice",
+        value: {
+          reason: reason === "cache_warning" ? NoticeReason.CACHE_WARNING : NoticeReason.RUNTIME_DIAGNOSTIC,
+          severity: reason === "cache_warning" ? NoticeSeverity.WARNING : NoticeSeverity.ERROR,
+          diagnostic: { code: "failure", detail: detail },
+        },
+      },
+      { visibility: EntryVisibility.ONGOING_COLLAPSED },
+    );
+    render(
+      <TestAppProviders skipAnimations services={createTestServices([])}>
+        <TranscriptNoticeRow row={row} />
+      </TestAppProviders>,
+    );
+    await waitFor(() => {
+      expect(screen.getAllByText(`${detail.slice(0, 600)}…`)).toHaveLength(1);
+    });
+    expect(screen.queryByRole("button", { name: appI18n.t("app.collapse") })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: appI18n.t("app.expand") })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: appI18n.t("chatTranscript.copy") })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
+    expect(await navigator.clipboard.readText()).toBe(detail);
+  },
+);
+
+it("keeps user shell output hidden until expanded and displays it as unparsed text", async () => {
+  const services = createTestServices([]);
+  const command = "echo '**literal**'";
+  const fullText = `${command}\n**literal**\n<result>raw output</result>`;
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: {
+        reason: NoticeReason.RUNTIME_DIAGNOSTIC,
+        severity: NoticeSeverity.INFO,
+        messageType: NoticeMessageType.USER_SHELL_COMMAND,
+        compactLabel: command,
+        condensedText: command,
+        diagnostic: { code: "user_shell_command", detail: fullText },
+      },
+    },
+    { visibility: EntryVisibility.ONGOING_COLLAPSED },
+  );
+  render(
+    <TestAppProviders skipAnimations services={services}>
+      <TranscriptNoticeRow row={row} />
+    </TestAppProviders>,
+  );
+  expect(screen.getByText(command)).toBeVisible();
+  expect(screen.queryByText(fullText, { normalizer: (text) => text })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: appI18n.t("app.expand") }));
+  await waitFor(() => {
+    expect(screen.getByText(fullText, { normalizer: (text) => text })).toBeVisible();
+  });
+  await userEvent.click(screen.getByRole("button", { name: appI18n.t("app.collapse") }));
+  await waitFor(() => {
+    expect(screen.queryByText(fullText, { normalizer: (text) => text })).not.toBeInTheDocument();
+  });
+});
+
+it("shows a detail-visible Thinking update once without disclosure or actions", async () => {
+  const services = createTestServices([]);
+  const effort = "high";
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: { reason: NoticeReason.THINKING_UPDATE, severity: NoticeSeverity.INFO, thinkingEffort: effort },
+    },
+    { visibility: EntryVisibility.DETAIL },
+  );
+  const view = render(
+    <TestAppProviders skipAnimations services={services}>
+      <TranscriptNoticeRow row={row} />
+    </TestAppProviders>,
+  );
+  await waitFor(() => {
+    expect(view.container.textContent).toBe(appI18n.t("chatTranscript.notice.thinkingSet", { effort }));
+  });
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
+  view.rerender(
+    <TestAppProviders skipAnimations services={services}>
+      <TranscriptNoticeRow row={{ ...row, visibility: EntryVisibility.HIDDEN }} />
+    </TestAppProviders>,
+  );
+  expect(view.container).toBeEmptyDOMElement();
+});
+
 async function renderOpenCodeFailures(
   sessionId: string,
   route: FakeRoute,
-  kinds: readonly ChatTranscriptCommittedRow["Kind"][],
+  kinds: readonly ChatTranscriptCommittedRow["row"]["case"][],
 ) {
   const services = createTestServices([route]);
   const page = await services.api.chat.getTranscriptPage({ ...sessionTarget, sessionID: sessionId });
-  expect(page.entries.map((row) => row.Kind)).toEqual([...kinds]);
+  expect(page.entries.map((row) => row.row.case)).toEqual([...kinds]);
   return render(
     <TestAppProviders skipAnimations services={services}>
       {page.entries.map((row) => (
-        <article key={`${String(row.Locator.event_sequence)}:${String(row.Locator.row_ordinal)}`}>
+        <article key={`${String(row.locator.eventSequence)}:${String(row.locator.rowOrdinal)}`}>
           <TranscriptNoticeReviewerSlot row={row} />
         </article>
       ))}
@@ -59,7 +238,7 @@ it.each([
           consoleId,
           version === "different-connection" ? "baseline" : version,
         ),
-        ["reviewer_error", "notice", "reviewer_error", "notice", "reviewer_error", "notice"],
+        ["reviewerError", "notice", "reviewerError", "notice", "reviewerError", "notice"],
       );
       try {
         return await waitFor(() => {
@@ -89,7 +268,7 @@ it("shows the reported window for ordinary OpenCode throttling in both transcrip
   await renderOpenCodeFailures(
     sessionId,
     openCodeOrdinaryThrottlingPageRoute(sessionId, `go-${crypto.randomUUID()}`),
-    ["reviewer_error", "notice", "reviewer_error", "notice"],
+    ["reviewerError", "notice", "reviewerError", "notice"],
   );
   const [weeklyReviewer, weeklyNotice, monthlyReviewer, monthlyNotice] =
     await screen.findAllByRole("article");
@@ -138,7 +317,7 @@ it.each([
           detail: diagnostic,
           reason,
         }),
-        ["reviewer_error"],
+        ["reviewerError"],
       );
       try {
         const row = within(await screen.findByRole("article"));
@@ -176,7 +355,7 @@ it("keeps the terminal Console Billing action visible and all refusal and cooldo
   await renderOpenCodeFailures(
     sessionId,
     openCodeBillingFailurePageRoute(sessionId, goMembers, consoleMember),
-    ["reviewer_error", "notice"],
+    ["reviewerError", "notice"],
   );
   const diagnosis = (connection: string, detail: string) =>
     appI18n.t("subscriptionUsage.openCode.connectionDiagnosis", { connection, diagnosis: detail });
@@ -213,55 +392,15 @@ it("keeps the terminal Console Billing action visible and all refusal and cooldo
   }
 });
 
-it("keeps the complete connection-switch warning visible without disclosure", async () => {
-  const previous = "previous-connection-".repeat(50);
-  const current = "replacement-connection-".repeat(50);
-  const row = {
-    Visibility: "ongoing",
-    Integrity: 0,
-    Kind: "notice",
-    Locator: { event_sequence: 1, row_ordinal: 1 },
-    User: null,
-    Assistant: null,
-    ToolCall: null,
-    Tool: null,
-    ReasoningTrace: null,
-    Notice: {
-      Reason: "connection_fallback",
-      Severity: "warning",
-      ConnectionFallback: { previous_id: previous, current_id: current },
-    },
-    ReviewerFeedback: null,
-    ReviewerError: null,
-  } satisfies ChatTranscriptCommittedRow;
-  const view = render(
-    <TestAppProviders skipAnimations services={createTestServices([])}>
-      <TranscriptNoticeRow row={row} />
-    </TestAppProviders>,
-  );
-  await waitFor(() => {
-    expect(view.container.textContent).toBe(
-      appI18n.t("chatTranscript.notice.connectionFallback", { previous, current }),
-    );
-  });
-  expect(screen.queryByRole("button")).not.toBeInTheDocument();
-});
-
 it("shows OpenCode credit exhaustion on the visible connection switch notice", async () => {
   const sessionId = crypto.randomUUID();
   const previous = "fixturegosubscription";
   const current = "fixtureconsolebalance";
-  const services = createTestServices([openCodeSwitchPageRoute(sessionId, previous, current)]);
-  const page = await services.api.chat.getTranscriptPage({ ...sessionTarget, sessionID: sessionId });
-  render(
-    <TestAppProviders skipAnimations services={services}>
-      {page.entries.map((row) => (
-        <article key={String(row.Locator.event_sequence)}>
-          <TranscriptNoticeRow row={row} />
-        </article>
-      ))}
-    </TestAppProviders>,
-  );
+  await renderOpenCodeFailures(sessionId, openCodeSwitchPageRoute(sessionId, previous, current), [
+    "notice",
+    "notice",
+    "notice",
+  ]);
   const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
   const [unqualified, quota, credit] = await waitFor(() => {
     const articles = screen.getAllByRole("article");
@@ -277,176 +416,4 @@ it("shows OpenCode credit exhaustion on the visible connection switch notice", a
   });
   expect(credit).not.toBe(unqualified);
   expect(credit).not.toBe(quota);
-});
-
-it("collapses structured worktree summaries without touching model-visible details", async () => {
-  const user = userEvent.setup();
-  const cwd = "/Users/engineer/.kent/worktrees/project/803";
-  const detail = `Model-visible context: ${cwd}`;
-  const row = {
-    Visibility: "ongoing_collapsed",
-    Integrity: 0,
-    Kind: "notice",
-    Locator: { event_sequence: 1, row_ordinal: 1 },
-    User: null,
-    Assistant: null,
-    ToolCall: null,
-    Tool: null,
-    ReasoningTrace: null,
-    ReviewerFeedback: null,
-    ReviewerError: null,
-    Notice: {
-      Reason: "runtime_diagnostic",
-      Severity: "info",
-      MessageType: "worktree_mode",
-      Diagnostic: { Code: "context", Detail: detail },
-      Worktree: {
-        Branch: "feature",
-        EffectiveCwd: cwd,
-        WorktreePath: cwd,
-        WorkspaceRoot: "/Users/engineer/project",
-      },
-    },
-  } satisfies ChatTranscriptCommittedRow;
-  render(
-    <TestAppProviders
-      skipAnimations
-      services={createTestServices([], undefined, { homePath: "/Users/engineer", platform: "macos" })}
-    >
-      <TranscriptNoticeRow row={row} />
-    </TestAppProviders>,
-  );
-  expect(
-    screen.getByText(
-      appI18n.t("chatTranscript.notice.worktreeEnterCwd", {
-        cwd: "~/.kent/worktrees/project/803",
-        name: "feature",
-      }),
-    ),
-  ).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: appI18n.t("app.expand") }));
-  await waitFor(() => {
-    expect(screen.getByText(detail)).toBeVisible();
-  });
-  await user.click(screen.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
-  await waitFor(async () => {
-    expect(await navigator.clipboard.readText()).toBe(detail);
-  });
-  expect(row.Notice.Worktree.EffectiveCwd).toBe(cwd);
-});
-
-it.each(["runtime_diagnostic", "cache_warning"] as const)(
-  "shows %s once and truncates display without truncating Copy",
-  async (reason) => {
-    const user = userEvent.setup();
-    const detail = "x".repeat(650);
-    const row = {
-      Visibility: "ongoing_collapsed",
-      Integrity: 0,
-      Kind: "notice",
-      Locator: { event_sequence: 1, row_ordinal: 1 },
-      User: null,
-      Assistant: null,
-      ToolCall: null,
-      Tool: null,
-      ReasoningTrace: null,
-      ReviewerFeedback: null,
-      ReviewerError: null,
-      Notice: {
-        Reason: reason,
-        Severity: reason === "cache_warning" ? "warning" : "error",
-        Diagnostic: { Code: "failure", Detail: detail },
-      },
-    } satisfies ChatTranscriptCommittedRow;
-    render(
-      <TestAppProviders skipAnimations services={createTestServices([])}>
-        <TranscriptNoticeRow row={row} />
-      </TestAppProviders>,
-    );
-    await waitFor(() => {
-      expect(screen.getAllByText(`${detail.slice(0, 600)}…`)).toHaveLength(1);
-    });
-    expect(screen.queryByRole("button", { name: appI18n.t("app.collapse") })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: appI18n.t("app.expand") })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: appI18n.t("chatTranscript.copy") })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
-    expect(await navigator.clipboard.readText()).toBe(detail);
-  },
-);
-
-it("keeps user shell output hidden until expanded and displays it as unparsed text", async () => {
-  const services = createTestServices([]);
-  const command = "echo '**literal**'";
-  const fullText = `${command}\n**literal**\n<result>raw output</result>`;
-  const row = {
-    Visibility: "ongoing_collapsed",
-    Integrity: 0,
-    Kind: "notice",
-    Locator: { event_sequence: 1, row_ordinal: 1 },
-    User: null,
-    Assistant: null,
-    ToolCall: null,
-    Tool: null,
-    ReasoningTrace: null,
-    Notice: {
-      Reason: "runtime_diagnostic",
-      Severity: "info",
-      MessageType: "user_shell_command",
-      CompactLabel: command,
-      CondensedText: command,
-      Diagnostic: { Code: "user_shell_command", Detail: fullText },
-    },
-    ReviewerFeedback: null,
-    ReviewerError: null,
-  } satisfies ChatTranscriptCommittedRow;
-  render(
-    <TestAppProviders skipAnimations services={services}>
-      <TranscriptNoticeRow row={row} />
-    </TestAppProviders>,
-  );
-  expect(screen.getByText(command)).toBeVisible();
-  expect(screen.queryByText(fullText, { normalizer: (text) => text })).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: appI18n.t("app.expand") }));
-  await waitFor(() => {
-    expect(screen.getByText(fullText, { normalizer: (text) => text })).toBeVisible();
-  });
-  await userEvent.click(screen.getByRole("button", { name: appI18n.t("app.collapse") }));
-  await waitFor(() => {
-    expect(screen.queryByText(fullText, { normalizer: (text) => text })).not.toBeInTheDocument();
-  });
-});
-
-it("shows a detail-visible Thinking update once without disclosure or actions", async () => {
-  const services = createTestServices([]);
-  const effort = "high";
-  const row = {
-    Visibility: "detail",
-    Integrity: 0,
-    Kind: "notice",
-    Locator: { event_sequence: 1, row_ordinal: 1 },
-    User: null,
-    Assistant: null,
-    ToolCall: null,
-    Tool: null,
-    ReasoningTrace: null,
-    Notice: { Reason: "thinking_update", Severity: "info", ThinkingEffort: effort },
-    ReviewerFeedback: null,
-    ReviewerError: null,
-  } satisfies ChatTranscriptCommittedRow;
-  const view = render(
-    <TestAppProviders skipAnimations services={services}>
-      <TranscriptNoticeRow row={row} />
-    </TestAppProviders>,
-  );
-  await waitFor(() => {
-    expect(view.container.textContent).toBe(appI18n.t("chatTranscript.notice.thinkingSet", { effort }));
-  });
-  expect(screen.queryByRole("button")).not.toBeInTheDocument();
-
-  view.rerender(
-    <TestAppProviders skipAnimations services={services}>
-      <TranscriptNoticeRow row={{ ...row, Visibility: "hidden" }} />
-    </TestAppProviders>,
-  );
-  expect(view.container).toBeEmptyDOMElement();
 });

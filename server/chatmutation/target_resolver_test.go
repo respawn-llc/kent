@@ -204,7 +204,7 @@ func TestFreshPlacementCreatesDurablePreviousSessionChild(t *testing.T) {
 					t.Fatal(err)
 				}
 				content := "earlier user turn"
-				if _, _, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content}); err != nil {
+				if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content}); err != nil {
 					t.Fatal(err)
 				}
 				state = runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE
@@ -248,10 +248,8 @@ func newPlacementFixture(t *testing.T) (config.App, *metadata.Store, *session.St
 	workspace := t.TempDir()
 	cfg := testsetup.ProgrammaticConfigAt(root, workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	store := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	container := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions")
 	source, err := session.Create(container, binding.ProjectID, cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
 	if err != nil {

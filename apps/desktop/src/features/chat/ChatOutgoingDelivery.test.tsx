@@ -116,10 +116,7 @@ it("shows an idle submission before its response and adopts commitment once with
       view.handlers[0]?.onEvent({
         sequence: 2,
         kind: "committed_row",
-        payload: {
-          ...row(1),
-          User: { Text: "Optimistic message", QueueItemIDs: [submittedID.toJSONValue()] },
-        },
+        payload: row(1, { text: "Optimistic message", queueItemIds: [submittedID.toJSONValue()] }),
       });
       respond({
         sessionID: target.sessionID,

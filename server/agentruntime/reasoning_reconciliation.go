@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/textutil"
-	"core/shared/transcriptmodel"
 )
 
 type resolvedReasoningEntry struct {
@@ -111,10 +111,7 @@ func (s *defaultStepExecutor) reconcileReasoning(stepID string, entries []llm.Re
 			}
 			continue
 		}
-		receipt, err := s.engine.steerWithCommitReceipt(stepID, steerReasoningLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityDetail, Role: string(transcript.EntryRoleReasoning),
-			Text: entry.entry.Text, DurationMs: entry.durationMs,
-		}, *entry.identity))
+		receipt, err := s.engine.steerWithCommitReceipt(stepID, steering.ReasoningTrace[*outputReducer](entry.entry.Text, entry.durationMs, entry.identity))
 		if receipt.Committed {
 			if consumeErr := s.engine.transcriptRuntimeState().ConsumeReasoningTrace(stepID, entry.entry.SourceCoordinate); consumeErr != nil {
 				return consumeErr
@@ -188,17 +185,13 @@ func (s *defaultStepExecutor) resetProvisionalReasoning(stepID string) error {
 	if len(traces) == 0 {
 		return nil
 	}
-	return s.engine.steer(stepID, steerResetReasoningStateIntent())
+	return s.engine.steer(stepID, steering.ResetReasoningState[*outputReducer]())
 }
 
 func (s *defaultStepExecutor) persistCompletedOnlyReasoning(stepID, text string) error {
 	receipt, err := s.engine.steerWithCommitReceipt(
 		stepID,
-		steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityDetail,
-			Role:       string(transcript.EntryRoleReasoning),
-			Text:       text,
-		}),
+		steering.ReasoningTrace[*outputReducer](text, nil, (*TranscriptReasoningTraceIdentity)(nil)),
 	)
 	if err != nil {
 		return err

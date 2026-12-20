@@ -66,13 +66,13 @@ func TestReviewerSuggestions_ReusesStableMetaForPromptCachePrefix(t *testing.T) 
 	}
 	eng := mustNewTestEngine(t, store, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
 
-	if _, err := runReviewerSuggestionsTestActiveStep(context.Background(), eng, "step-1", reviewerClient); err != nil {
+	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), eng, reviewerClient); err != nil {
 		t.Fatalf("first reviewer suggestions: %v", err)
 	}
 	if store.ContextFacts().LastAgentActivityAt == nil {
 		t.Fatal("successful Session-owned model request has no activity")
 	}
-	if _, err := runReviewerSuggestionsTestActiveStep(context.Background(), eng, "step-2", reviewerClient); err != nil {
+	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), eng, reviewerClient); err != nil {
 		t.Fatalf("second reviewer suggestions: %v", err)
 	}
 
@@ -151,7 +151,7 @@ func TestBuildReviewerRequestPreservesTranscriptBytes(t *testing.T) {
 		Model:    "gpt-6-sol",
 		Reviewer: ReviewerConfig{Model: "gpt-6-sol"},
 	})
-	if err := steerTestActiveStep(eng, "seed-step", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(seedContent)}})); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value(seedContent)}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 
@@ -190,7 +190,6 @@ func TestReviewerRebuildRetainsGenerationSkillsWithoutMutatingMainTranscript(t *
 	rebuilt, err := buildReviewerRequestItemsWithBuilder(
 		items,
 		newMetaContextBuilder(workspace, "gpt-6-sol", "medium", disabledPolicy, time.Now()),
-		false,
 	)
 	if err != nil {
 		t.Fatalf("build reviewer request messages: %v", err)
@@ -217,10 +216,10 @@ func TestReviewerSuggestions_ReopenKeepsPromptCachePrefixStable(t *testing.T) {
 	}
 	eng := mustNewTestEngine(t, store, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
 	t.Cleanup(func() { _ = eng.Close() })
-	if err := steerTestActiveStep(eng, "prep-1", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("first request")}})); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("first request")}); err != nil {
 		t.Fatalf("append first message: %v", err)
 	}
-	if _, err := runReviewerSuggestionsTestActiveStep(context.Background(), eng, "step-1", reviewerClient); err != nil {
+	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), eng, reviewerClient); err != nil {
 		t.Fatalf("first reviewer suggestions: %v", err)
 	}
 	if err := eng.Close(); err != nil {
@@ -233,10 +232,10 @@ func TestReviewerSuggestions_ReopenKeepsPromptCachePrefixStable(t *testing.T) {
 	}
 	reopenedEng := mustNewTestEngine(t, reopened, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
 	t.Cleanup(func() { _ = reopenedEng.Close() })
-	if err := steerTestActiveStep(reopenedEng, "prep-2", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("second request")}})); err != nil {
+	if err := seedActiveMessages(t, reopenedEng, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("second request")}); err != nil {
 		t.Fatalf("append second message: %v", err)
 	}
-	if _, err := runReviewerSuggestionsTestActiveStep(context.Background(), reopenedEng, "step-2", reviewerClient); err != nil {
+	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), reopenedEng, reviewerClient); err != nil {
 		t.Fatalf("second reviewer suggestions: %v", err)
 	}
 

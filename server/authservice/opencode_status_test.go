@@ -74,7 +74,7 @@ func TestOpenCodeUsageReadsOnlyGoAndKeepsQuotaWindows(t *testing.T) {
 			service := NewStatusService(resolver, nil)
 			console := readOpenCodeUsageStatus(t, service, "console", false)
 			facts := console.GetResolution().GetKnown()
-			if facts.GetConnectionId() != "console" || facts.GetMethod() != authpb.AuthMethod_AUTH_METHOD_API_KEY ||
+			if facts.GetConnectionId() != "console" || facts.GetApiKey() == nil ||
 				facts.GetSupportsSubscriptionUsage() || console.GetSubscription().GetApplicable() || requests != 0 {
 				t.Errorf("Console status = %v; usage requests = %d", console, requests)
 			}
@@ -157,7 +157,7 @@ func TestOpenCodeUsageKeepsConfiguredConnectionAndClassifiesFailures(t *testing.
 			if tc.reason == missing {
 				wantRequests = 0
 			}
-			if facts.GetConnectionId() != "go" || facts.GetMethod() != authpb.AuthMethod_AUTH_METHOD_API_KEY ||
+			if facts.GetConnectionId() != "go" || facts.GetApiKey() == nil ||
 				!facts.GetSupportsSubscriptionUsage() || !sub.GetApplicable() || failure.GetReason() != tc.reason ||
 				len(sub.GetOpencodeGoWindows()) != 0 || requests != wantRequests {
 				t.Fatalf("failure status = %v; requests = %d, want %d", status, requests, wantRequests)

@@ -135,12 +135,11 @@ const interruptedWithSession = {
   detailJSON: null,
   kind: "interrupted_current_node",
   message: null,
-  sessionID: "session-2",
 } satisfies InterruptedCurrentNodeAttentionItem;
 
 const interruptedWithoutSession = {
   ...interruptedWithSession,
-  sessionID: null,
+  currentNode: { ...currentNode, sessionID: null },
 } satisfies InterruptedCurrentNodeAttentionItem;
 
 const approval = {

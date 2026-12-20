@@ -95,13 +95,12 @@ func TestCollectorUsesTypedAuthStatusService(t *testing.T) {
 		AuthStatus: statusAuthStatusStub{response: &authpb.Status{
 			Resolution: &authpb.StatusResolution{
 				Resolution: &authpb.StatusResolution_Known{Known: &authpb.StatusFacts{
-					Method: authpb.AuthMethod_AUTH_METHOD_OAUTH,
 					Provider: &authpb.ProviderFacts{
 						Kind:       authpb.ProviderKind_PROVIDER_KIND_OPENAI,
 						Identifier: "openai",
 					},
-					ConnectionId: "work",
-					MethodFacts:  &authpb.StatusFacts_Oauth{Oauth: &authpb.OAuthFacts{Email: &email}},
+					ConnectionIdentity: &authpb.StatusFacts_ConnectionId{ConnectionId: "work"},
+					MethodFacts:        &authpb.StatusFacts_Oauth{Oauth: &authpb.OAuthFacts{Email: &email}},
 				}},
 			},
 			Subscription: &authpb.SubscriptionFacts{Applicable: true, Plan: &plan},
@@ -131,10 +130,9 @@ func TestCollectorRequestsEffectiveSessionAuthProvider(t *testing.T) {
 		response: &authpb.Status{
 			Resolution: &authpb.StatusResolution{
 				Resolution: &authpb.StatusResolution_Known{Known: &authpb.StatusFacts{
-					Method:       authpb.AuthMethod_AUTH_METHOD_NONE,
-					Provider:     provider,
-					ConnectionId: "local",
-					MethodFacts:  &authpb.StatusFacts_NoAuth{NoAuth: &emptypb.Empty{}},
+					Provider:           provider,
+					ConnectionIdentity: &authpb.StatusFacts_ConnectionId{ConnectionId: "local"},
+					MethodFacts:        &authpb.StatusFacts_NoAuth{NoAuth: &emptypb.Empty{}},
 				}},
 			},
 			Subscription: &authpb.SubscriptionFacts{},

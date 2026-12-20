@@ -562,7 +562,7 @@ func TestQuestionHistoryCursorSurfacesCompleteDecodeFailure(t *testing.T) {
 func TestQuestionHistoryCursorDoesNotWaitForSessionMutationLock(t *testing.T) {
 	store := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(nil, mustQuestionHistoryCursorPayload(t, "visible")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, mustQuestionHistoryCursorPayload(t, "visible")); err != nil {
 		t.Fatalf("append fixture: %v", err)
 	}
 	store.mutationMu.Lock()

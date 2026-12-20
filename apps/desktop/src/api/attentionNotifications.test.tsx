@@ -231,10 +231,10 @@ describe("attention notification API", () => {
     pending(
       transport,
       create(pb.AttentionNotificationSchema, {
-        id: { kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL, uuid: "approval-1" },
+        id: { kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL, uuid: "notification-1" },
         occurredAt,
         revision: 1n,
-        state: { case: "workflowApproval", value: { approvalId: "approval-1" } },
+        state: { case: "workflowApproval", value: { message: "Approval context" } },
         target: taskTarget(
           create(pb.AttentionNotificationTaskFocusSchema, {
             focus: { case: "approval", value: { approvalId: "approval-1" } },
@@ -264,7 +264,8 @@ describe("attention notification API", () => {
         type: "pending",
         pending: {
           approval: null,
-          workflowApproval: { approvalID: "approval-1" },
+          id: { kind: "workflow_approval", uuid: "notification-1" },
+          workflowApproval: { message: "Approval context" },
           target: { focus: { kind: "approval", approvalID: "approval-1" } },
         },
       },

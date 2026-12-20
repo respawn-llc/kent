@@ -196,12 +196,22 @@ func openCodeRuntime(t *testing.T, store *session.Store, settings config.Setting
 	rotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), cooldown)
 	var events []runtime.Event
 	var mu sync.Mutex
-	options := requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-		FilesystemContext:  runtimeWireFilesystemContext(t, store.Meta().WorkspaceRoot),
-		GlobalConfigDir:    filepath.Join(store.Meta().WorkspaceRoot, "server-config"),
-		ConnectionScope:    config.ConnectionScope{Selection: &members},
+	inputs := RuntimeInputs{
+		Settings:          settings,
+		EnabledTools:      []toolspec.ID{toolspec.ToolExecCommand},
+		FilesystemContext: runtimeWireFilesystemContext(t, store.Meta().WorkspaceRoot),
+		ConnectionScope:   config.ConnectionScope{Selection: &members},
+	}
+	if settings.Reviewer.Connection != nil {
+		inputs.Sources = map[string]config.Origin{
+			"reviewer.connection": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "reviewer.connection"}},
+		}
+	}
+	root := filepath.Join(store.Meta().WorkspaceRoot, "server-config")
+	wiring, err := newTestRuntimeWiring(t, inputs, RuntimeDependencies{
+		Store: store, Logger: t,
 		ConnectionRotation: rotation,
-		Environment:        env,
+		ConnectionResolver: authservice.NewConnectionResolver(root, nil, env, config.Loaders{}),
 		OnEvent: func(event runtime.Event) {
 			mu.Lock()
 			events = append(events, event)
@@ -211,13 +221,6 @@ func openCodeRuntime(t *testing.T, store *session.Store, settings config.Setting
 			}
 		},
 	})
-	if settings.Reviewer.Connection != nil {
-		options.Sources = map[string]config.Origin{
-			"reviewer.connection": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "reviewer.connection"}},
-		}
-	}
-	wiring, err := newTestRuntimeWiringWithBackground(t, store, materializedRuntimeWireEventLog(t, store),
-		settings, []toolspec.ID{toolspec.ToolExecCommand}, nil, t, nil, options)
 	if err != nil {
 		t.Fatalf("open interactive Session with configured OpenCode connection: %v", err)
 	}
@@ -369,11 +372,12 @@ func openCodeTranscript(t *testing.T, store *session.Store) []*transcriptpb.Comm
 	if err != nil {
 		t.Fatal(err)
 	}
-	tail, err := runtimeview.TranscriptTailSegmentFromSegment(page, nil)
+	segment := runtimeview.PrepareTranscriptSegment(page)
+	tail, err := segment.Tail(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wirePage, err := runtimeview.TranscriptPageFromSegment(store.Meta().SessionID, page, nil)
+	wirePage, err := segment.Page(store.Meta().SessionID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +457,7 @@ func openCodeLiveEvents(t *testing.T, events []runtime.Event) []*transcriptpb.Ev
 	t.Helper()
 	var result []*transcriptpb.Event
 	for _, event := range events {
-		messages, err := runtimeview.TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		messages, err := runtimeview.PrepareTranscriptEvent(event).Messages(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -799,9 +803,10 @@ func TestOpenCodeFallbackPreservesRefusalWhenRetainedContextBlocksReplacement(t 
 func seedOpenCodeResponsesCheckpoint(t *testing.T, store *session.Store) string {
 	t.Helper()
 	const checkpoint = "opaque-fixture-checkpoint"
-	log := materializedRuntimeWireEventLog(t, store)
+	writer := materializedRuntimeWireEventLog(t, store).BorrowTranscriptWriter()
+	defer writer.Release()
 	stepID := uuid.NewString()
-	_, receipt, err := log.AppendHistoryReplacement(&stepID, session.HistoryReplacementRecord{
+	_, receipt, err := writer.AppendHistoryReplacement(&stepID, session.HistoryReplacementRecord{
 		Engine: string(session.CompactionEngineRemote), Mode: session.CompactionModeManual,
 		Items: []session.ProviderHistoryItem{{
 			Type:             session.ProviderHistoryItemTypeCompaction,
@@ -1935,7 +1940,12 @@ func TestOpenCodeConsoleCanBeAssignedFirstInAnExplicitMixedSet(t *testing.T) {
 	settings.Connection = &members
 	settings.ConnectionOrder = []config.ConnectionID{"console", "go", "outside"}
 	rotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 5*time.Minute)
-	if _, err := rotation.BindSessionConnection(t.Context(), store, &settings, nil, config.ConnectionScope{Selection: &members}); err != nil {
+	selected, err := rotation.Prepare(t.Context(), settings, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Connection = config.SingleConnection(selected)
+	if _, err := rotation.BindPreparedSessionConnection(t.Context(), store, &settings, nil, config.ConnectionScope{Selection: &members}); err != nil {
 		t.Fatal(err)
 	}
 	wiring, _, _ := openCodeRuntime(t, store, settings, members, 5*time.Minute, openCodeLookup)

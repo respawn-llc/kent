@@ -207,7 +207,7 @@ func TestCommittedEventMetadataDurabilityHasNoSyntheticDeadline(t *testing.T) {
 	log := mustMaterializeSessionTestEventLog(t, store)
 
 	observer.Arm()
-	record, receipt, err := log.AppendRecord(
+	record, receipt, err := log.BorrowTranscriptWriter().AppendRecord(
 		sessionTestStringPointer("step-1"),
 		sessionTestMessage(MessageRoleAssistant, "durable"),
 	)
@@ -353,7 +353,7 @@ func TestForkAtUserMessagePreservesPersistenceObserver(t *testing.T) {
 		t.Fatalf("create parent: %v", err)
 	}
 	parentLog := mustMaterializeSessionTestEventLog(t, parent)
-	userEvt, _, err := parentLog.AppendRecord(stringPointer("s1"), sessionTestMessage(MessageRoleUser, "u1"))
+	userEvt, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(stringPointer("s1"), sessionTestMessage(MessageRoleUser, "u1"))
 	if err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
@@ -482,6 +482,26 @@ func TestPersistedSessionDirectoryContainsOnlyStableArtifacts(t *testing.T) {
 			eventsFile,
 			eventLogPersistenceLockFile,
 		)
+	}
+}
+
+func TestEventLogRequiresCommittedMetadataAfterFirstWriteFailure(t *testing.T) {
+	observer := &flakyPersistenceObserver{failuresRemaining: 1}
+	store, err := NewLazy(t.TempDir(), "workspace-x", "/tmp/work", testSessionCategory, WithPersistenceObserver(observer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureDurable(); !errors.Is(err, ErrMutationDefinitelyUncommitted) {
+		t.Fatalf("first metadata write: %v", err)
+	}
+	if _, err := store.MaterializeEventLog(); err == nil {
+		t.Fatal("materialized a transcript without a committed Session")
+	}
+	if err := store.SetInputDraft("", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.MaterializeEventLog(); err != nil {
+		t.Fatalf("materialize after retry: %v", err)
 	}
 }
 

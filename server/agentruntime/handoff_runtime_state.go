@@ -1,49 +1,31 @@
 package runtime
 
-import (
-	"strings"
-	"sync"
-)
+import "strings"
 
-type handoffRuntimeState struct {
-	mu      sync.Mutex
-	request *handoffRequest
-}
+func (s *compactionRuntimeState) QueueRequest(summarizerPrompt string, futureAgentMessage string) {
 
-func newHandoffRuntimeState() *handoffRuntimeState {
-	return &handoffRuntimeState{}
-}
-
-func (s *handoffRuntimeState) QueueRequest(summarizerPrompt string, futureAgentMessage string) {
-	if s == nil {
-		return
-	}
 	s.mu.Lock()
-	s.request = &handoffRequest{
+	s.handoff = &handoffRequest{
 		summarizerPrompt:   strings.TrimSpace(summarizerPrompt),
 		futureAgentMessage: strings.TrimSpace(futureAgentMessage),
 	}
 	s.mu.Unlock()
 }
 
-func (s *handoffRuntimeState) ClearRequest() {
-	if s == nil {
-		return
-	}
+func (s *compactionRuntimeState) ClearRequest() {
+
 	s.mu.Lock()
-	s.request = nil
+	s.handoff = nil
 	s.mu.Unlock()
 }
 
-func (s *handoffRuntimeState) RequestSnapshot() *handoffRequest {
-	if s == nil {
-		return nil
-	}
+func (s *compactionRuntimeState) RequestSnapshot() *handoffRequest {
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.request == nil {
+	if s.handoff == nil {
 		return nil
 	}
-	req := *s.request
+	req := *s.handoff
 	return &req
 }

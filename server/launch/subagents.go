@@ -84,7 +84,7 @@ type preparedRoleSettings struct {
 }
 
 func prepareSubagentSettingsFromRole(base config.Settings, baseSource config.SourceReport, selector string, role config.SubagentRole, providerID *string, connection *config.ConnectionID, allowModelOverride bool, validate bool) (preparedRoleSettings, error) {
-	resolved := cloneSettings(base)
+	resolved := base.CloneForAgent()
 	if providerID != nil {
 		applyBuiltInRoleHeuristics(&resolved, selector, *providerID, allowModelOverride)
 	}
@@ -193,37 +193,11 @@ func applyDerivedModelContextBudgetOverrides(settings *config.Settings, explicit
 	return nil
 }
 
-func cloneSettings(in config.Settings) config.Settings {
-	out := in
-	out.PreSubmitCompactionLeadTokens = textutil.Pointer(in.PreSubmitCompactionLeadTokens)
-	out.Shell.PostprocessHook = textutil.Pointer(in.Shell.PostprocessHook)
-	out.SystemPromptFile = textutil.Pointer(in.SystemPromptFile)
-	out.Reviewer.SystemPromptFile = textutil.Pointer(in.Reviewer.SystemPromptFile)
-	out.EnabledTools = cloneMapOrEmpty(in.EnabledTools)
-	out.SkillToggles = cloneMapOrEmpty(in.SkillToggles)
-	out.Subagents = cloneSubagentRoles(in.Subagents)
-	return out
-}
-
 func cloneMapOrEmpty[M ~map[K]V, K comparable, V any](in M) M {
 	if in == nil {
 		return make(M)
 	}
 	return maps.Clone(in)
-}
-
-func cloneSubagentRoles(in map[string]config.SubagentRole) map[string]config.SubagentRole {
-	if len(in) == 0 {
-		return map[string]config.SubagentRole{}
-	}
-	out := make(map[string]config.SubagentRole, len(in))
-	for key, role := range in {
-		copied := role
-		copied.Settings = cloneSettings(role.Settings)
-		copied.Sources = cloneMapOrEmpty(role.Sources)
-		out[key] = copied
-	}
-	return out
 }
 
 func sameResolvedSubagentSettings(base config.Settings, resolved config.Settings) bool {
@@ -233,8 +207,11 @@ func sameResolvedSubagentSettings(base config.Settings, resolved config.Settings
 }
 
 func normalizeComparableSettings(settings config.Settings) config.Settings {
-	normalized := cloneSettings(settings)
+	normalized := settings
 	normalized.Subagents = nil
+	if len(normalized.EnabledTools) == 0 {
+		normalized.EnabledTools = nil
+	}
 	if len(normalized.SkillToggles) == 0 {
 		normalized.SkillToggles = nil
 	}

@@ -63,7 +63,7 @@ func TestGatewayChatContextDispatchesOnlySessionOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, response, failure := (&Gateway{deps: deps, registration: registration}).dispatchBinary(
+	_, response, failure := (&Gateway{deps: deps, gatewayHost: &gatewayHost{registration: registration}}).dispatchBinary(
 		t.Context(),
 		&connectionState{handshakeDone: true, attachedProject: appCore.ProjectID()},
 		gatewayBinaryRequest{binding: binding, call: &sharedpb.Call{

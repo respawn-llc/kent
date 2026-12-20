@@ -33,24 +33,6 @@ func AcquireRootLock(persistenceRoot string) (*RootLockLease, error) {
 	return &RootLockLease{path: path, lock: lock}, nil
 }
 
-// WithActivationRootLease holds the root lock through Core activation. On
-// success Core owns the lease; on failure a supplied lease stays with its caller.
-func WithActivationRootLease(persistenceRoot string, lease *RootLockLease, activate func(*RootLockLease) (*Core, error)) (app *Core, err error) {
-	if lease != nil {
-		return activate(lease)
-	}
-	lease, err = AcquireRootLock(persistenceRoot)
-	if err != nil {
-		return nil, fmt.Errorf("persistence bundle: root lock: %w", err)
-	}
-	defer func() {
-		if app == nil {
-			_ = lease.Close()
-		}
-	}()
-	return activate(lease)
-}
-
 func (l *RootLockLease) Close() error {
 	if l == nil || l.lock == nil {
 		return nil

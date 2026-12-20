@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -22,19 +21,6 @@ type reviewerRequestConfig struct {
 	Model             string
 	ThinkingLevel     string
 	ModelCapabilities session.LockedModelCapabilities
-}
-
-func (e *Engine) runReviewerSuggestions(ctx context.Context, stepID string, reviewerClient *observedModelClient) (reviewerSuggestionsResult, error) {
-	e.ensureOrchestrationCollaborators()
-	prepared, err := e.reviewerFlow.Prepare(ctx, stepID, reviewerClient)
-	if err != nil {
-		return reviewerSuggestionsResult{}, err
-	}
-	result := e.reviewerFlow.Run(ctx, prepared)
-	if result.err != nil {
-		return reviewerSuggestionsResult{}, result.err
-	}
-	return result.suggestions, nil
 }
 
 func parseReviewerSuggestionsObject(
@@ -74,7 +60,7 @@ func sanitizeReviewerSuggestions(in []string) []string {
 	return out
 }
 
-func buildReviewerRequestItemsWithBuilder(items []llm.ResponseItem, builder metaContextBuilder, headless bool) ([]llm.ResponseItem, error) {
+func buildReviewerRequestItemsWithBuilder(items []llm.ResponseItem, builder metaContextBuilder) ([]llm.ResponseItem, error) {
 	metaMessages, transcriptSource := splitMetaContextItems(items)
 	sessionMode, err := metaContextSessionModeForMessages(metaMessages)
 	if err != nil {
@@ -85,7 +71,6 @@ func buildReviewerRequestItemsWithBuilder(items []llm.ResponseItem, builder meta
 		SessionMode:               sessionMode,
 		IncludeAgents:             true,
 		IncludeEnvironment:        true,
-		IncludeHeadless:           headless,
 		PermissiveAgentsReadError: true,
 	})
 	if err != nil {

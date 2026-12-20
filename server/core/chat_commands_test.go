@@ -40,14 +40,11 @@ func newChatCommandCore(t *testing.T, clientError error) (*Core, config.App, met
 	}
 	metadataStore := testsetup.OpenMemoryRecordStore(t, resolved.Config.PersistenceRoot)
 	resolved.Config.Settings = testsetup.ProviderSettings(resolved.Config.Settings)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), resolved.Config.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, resolved.Config.WorkspaceRoot)
+
 	models := make(chan chatCommandModel, 8)
-	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{
+	app := openCoreTestApp(t, resolved.Config, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
-		ConfigLoaders: testsetup.StaticConfigLoaders(resolved.Config),
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			if clientError != nil {
 				return nil, clientError
@@ -60,7 +57,7 @@ func newChatCommandCore(t *testing.T, clientError error) (*Core, config.App, met
 			models <- chatCommandModel{sessionID: request.SessionID, client: model}
 			return model, nil
 		}),
-	})
+	}, testsetup.StaticConfigLoaders(resolved.Config))
 	t.Cleanup(func() {
 		for {
 			select {
@@ -304,7 +301,7 @@ func TestChatReviewQueueCreatesChildAndLeavesParentRunning(t *testing.T) {
 	if record.Meta.PreviousSessionID == nil || *record.Meta.PreviousSessionID != parentID {
 		t.Fatalf("child previous Session = %v", record.Meta.PreviousSessionID)
 	}
-	activity, err := app.bundles.Runtime.runtimeRegistry.RuntimeReadModelFeedSnapshot(t.Context(), id)
+	activity, err := app.runtimeRegistry.RuntimeReadModelFeedSnapshot(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +330,7 @@ func TestChatBuiltinsSelectNewFreshAndEstablishedSessions(t *testing.T) {
 					t.Fatal(err)
 				}
 				text := "earlier conversation"
-				if _, _, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &text}); err != nil {
+				if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &text}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -476,7 +473,7 @@ func TestChatCommandFailuresRetainCreatedSessionIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := "earlier conversation"
-		if _, _, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &text}); err != nil {
+		if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &text}); err != nil {
 			t.Fatal(err)
 		}
 		result, err := app.ChatMutationClient().Steer(t.Context(), &chatpb.SteerRequest{QueueItemId: runtimeids.NewQueueItemID().String(), Target: chatCommandTarget(source.Meta().SessionID), Activation: chatCommandActivation("prompt:init", "/init")})

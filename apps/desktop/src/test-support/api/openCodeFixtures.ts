@@ -1,6 +1,5 @@
 import { create } from "@app/server-api-contract";
 import {
-  AuthMethod,
   AuthService,
   OpenCodeGoQuotaWindow,
   ProviderKind,
@@ -28,8 +27,7 @@ export function openCodeGoQuotaRoute(connectionId: string): FakeRoute {
               resolution: {
                 case: "known",
                 value: {
-                  connectionId,
-                  method: AuthMethod.API_KEY,
+                  connectionIdentity: { case: "connectionId", value: connectionId },
                   methodFacts: { case: "apiKey", value: { environmentVariable: "FIXTURE_GO_KEY" } },
                   provider: { kind: ProviderKind.CONFIGURED_PROVIDER, identifier: "opencode" },
                   supportsSubscriptionUsage: true,

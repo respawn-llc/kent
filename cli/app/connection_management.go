@@ -28,7 +28,7 @@ func (s *remoteAppServer) EnsureConnectionSetup(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if status.AuthReady || !status.AuthRequired {
+		if status.AuthReady || status.Method == authpb.AuthMethod_AUTH_METHOD_NONE {
 			return nil
 		}
 	}
