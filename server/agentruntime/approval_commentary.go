@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 
-	"core/server/llm"
+	"core/server/agentruntime/internal/eiq"
+	"core/server/agentruntime/internal/steering"
 	"core/server/tools"
-	"core/shared/textutil"
 )
 
 // SubmitExactApprovalCommentary commits one Allow commentary message to the
@@ -19,23 +19,32 @@ func (e *Engine) SubmitExactApprovalCommentary(identity tools.ExecutionIdentity,
 	if err := e.validateExactApprovalCommentary(identity); err != nil {
 		return err
 	}
-	deferred, accepted := trySubmitEngineRuntimeOperation(e, func(context.Context) (struct{}, error) {
-		if err := e.validateExactApprovalCommentary(identity); err != nil {
-			return struct{}{}, err
-		}
-		err := e.steer(identity.StepID, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value(commentary)}))
-		return struct{}{}, err
-	})
+	deferred, accepted := queue(e, eiq.ApprovalCommentary[runtimeReducer](approvalCommentary{identity, commentary}))
 	if !accepted {
 		return ErrEngineClosed
 	}
 	e.approvalCommentaryMu.Lock()
 	if e.approvalCommentary == nil {
-		e.approvalCommentary = make(map[string][]runtimeDeferred[struct{}])
+		e.approvalCommentary = make(map[string][]eiq.Deferred[struct{}])
 	}
 	e.approvalCommentary[identity.StepID] = append(e.approvalCommentary[identity.StepID], deferred)
 	e.approvalCommentaryMu.Unlock()
 	return nil
+}
+
+type approvalCommentary struct {
+	identity   tools.ExecutionIdentity
+	commentary string
+}
+
+func (r runtimeReducer) ApprovalCommentary(_ context.Context, a approvalCommentary) (struct{}, error) {
+	e := r.engine
+	identity, commentary := a.identity, a.commentary
+	if err := e.validateExactApprovalCommentary(identity); err != nil {
+		return struct{}{}, err
+	}
+	err := e.steer(identity.StepID, steering.Approval[*outputReducer](commentary))
+	return struct{}{}, err
 }
 
 func (e *Engine) validateExactApprovalCommentary(identity tools.ExecutionIdentity) error {

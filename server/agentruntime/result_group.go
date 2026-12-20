@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -310,8 +311,7 @@ func (e *Engine) abortResultGroupForOperationalFailure(
 		return fatal
 	}
 	steerErr := e.steerRuntimeClose(
-		stepID,
-		steerResultGroupOperationalFailureIntent(collector, cause),
+		stepID, steering.ResultGroupOperationalFailure[*outputReducer](collector, cause),
 	)
 	fatal := collector.fatalSnapshot()
 	if fatal == nil {
@@ -385,7 +385,7 @@ func resultGroupIdentityFromToolCall(call llm.ToolCall) resultGroupCallIdentity 
 	}
 }
 
-func (e *Engine) flushResultGroup(
+func (e *outputReducer) flushResultGroup(
 	stepID string,
 	collector *resultGroupCollector,
 ) error {
@@ -404,7 +404,7 @@ func (e *Engine) flushResultGroup(
 		collector.abort(resultGroupFatal{Committed: false, Cause: err})
 		return collector.fatalSnapshot()
 	}
-	records, receipt, appendErr := e.eventLog.AppendRecordsAtomic(
+	records, receipt, appendErr := e.writer.AppendRecordsAtomic(
 		textutil.OptionalExactString(stepID),
 		plan.payloads,
 	)
@@ -438,7 +438,7 @@ func (e *Engine) flushResultGroup(
 	return nil
 }
 
-func (e *Engine) closeResultGroup(
+func (e *outputReducer) closeResultGroup(
 	stepID string,
 	collector *resultGroupCollector,
 ) error {

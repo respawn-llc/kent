@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -145,9 +146,7 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	receipt, err := e.steerWithCommitReceipt(stepID, steerStepCommand(func(out *steeringOutput, stepID string) error {
-		return out.record(out.commitGenerationContextRaw(stepID, record))
-	}))
+	receipt, err := e.steerWithCommitReceipt(stepID, steering.GenerationContext[*outputReducer](record))
 	if receipt.Committed && !e.workflowPromptActive() && e.store.Meta().HeadlessActive != e.cfg.HeadlessMode {
 		err = errors.Join(err, e.store.SetHeadlessActive(e.cfg.HeadlessMode))
 	}
@@ -160,11 +159,19 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	return receipt, nil
 }
 
-func (e *Engine) commitGenerationContextRaw(stepID string, record session.GenerationContextRecord) (session.CommitReceipt, error) {
+func (out *outputReducer) GenerationContext(record session.GenerationContextRecord) error {
+	stepID, err := out.requireExactStepID()
+	if err != nil {
+		return err
+	}
+	return out.record(out.commitGenerationContextRaw(stepID, record))
+}
+
+func (e *outputReducer) commitGenerationContextRaw(stepID string, record session.GenerationContextRecord) (session.CommitReceipt, error) {
 	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); !pending {
 		return session.CommitReceipt{}, errors.New("generation context requires pending compaction output")
 	}
-	appended, receipt, err := e.eventLog.AppendRecord(textutil.OptionalExactString(stepID), record)
+	appended, receipt, err := e.writer.AppendRecord(textutil.OptionalExactString(stepID), record)
 	if !receipt.Committed {
 		return receipt, err
 	}

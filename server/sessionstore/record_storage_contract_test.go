@@ -41,7 +41,7 @@ func TestAppendTypedBatchPersistsFirstPromptPreview(t *testing.T) {
 	eachRecordStorage(t, func(t *testing.T, persistence *sessiontest.Persistence) {
 		store, log := createRecordStorageSession(t, persistence)
 		stepID := "s1"
-		if _, receipt, err := log.AppendRecordsAtomic(&stepID, []session.EventRecordPayload{
+		if _, receipt, err := log.BorrowTranscriptWriter().AppendRecordsAtomic(&stepID, []session.EventRecordPayload{
 			recordStorageMessage(session.MessageRoleAssistant, "hello"),
 			recordStorageMessage(session.MessageRoleUser, "Atomic preview source\nmore"),
 		}); err != nil {
@@ -63,7 +63,7 @@ func TestRejectedModelInputDoesNotPublishRecordsOrOriginalThinking(t *testing.T)
 		gate.FailNext(cause)
 		thinking := "medium"
 		input := recordStorageMessage(session.MessageRoleUser, "establish conversation")
-		if result, err := log.AppendModelInputRecords(nil, []session.EventRecordPayload{input}, &thinking); !errors.Is(err, cause) || result.Committed {
+		if result, err := log.BorrowTranscriptWriter().AppendModelInputRecords(nil, []session.EventRecordPayload{input}, &thinking); !errors.Is(err, cause) || result.Committed {
 			t.Fatalf("rejected model input: receipt=%+v err=%v", result.CommitReceipt, err)
 		}
 		if got := store.Meta().OriginalThinkingEffort; got != nil {
@@ -72,7 +72,7 @@ func TestRejectedModelInputDoesNotPublishRecordsOrOriginalThinking(t *testing.T)
 		if window, err := log.ReadRecentRecords(1); err != nil || len(window.Records) != 0 {
 			t.Fatalf("records after rejection = %+v, err=%v", window, err)
 		}
-		if result, err := log.AppendModelInputRecords(nil, []session.EventRecordPayload{input}, &thinking); err != nil || !result.Committed {
+		if result, err := log.BorrowTranscriptWriter().AppendModelInputRecords(nil, []session.EventRecordPayload{input}, &thinking); err != nil || !result.Committed {
 			t.Fatalf("committed model input: receipt=%+v err=%v", result.CommitReceipt, err)
 		}
 		opened, err := persistence.Open(store.Dir())
@@ -103,7 +103,7 @@ func TestAppendEventWithEndByteCursorReturnsReadableCommittedPosition(t *testing
 			t.Fatalf("header-only forward window: %+v, %v", empty, err)
 		}
 		stepID := "step-1"
-		appended, err := log.AppendRecordWithEndByteCursor(&stepID, recordStorageMessage(session.MessageRoleUser, "located"))
+		appended, err := log.BorrowTranscriptWriter().AppendRecordWithEndByteCursor(&stepID, recordStorageMessage(session.MessageRoleUser, "located"))
 		if err != nil {
 			t.Fatalf("append positioned event: %v", err)
 		}
@@ -137,7 +137,7 @@ func TestAppendEventWithEndByteCursorReturnsReadableCommittedPosition(t *testing
 		if err != nil || !tail.ReachedEnd || len(tail.Records) != 0 || tail.StartOffset != *appended.EndByteCursor {
 			t.Fatalf("forward window from committed cursor: window=%+v err=%v", tail, err)
 		}
-		next, err := log.AppendRecordWithEndByteCursor(&stepID, recordStorageMessage(session.MessageRoleAssistant, "next"))
+		next, err := log.BorrowTranscriptWriter().AppendRecordWithEndByteCursor(&stepID, recordStorageMessage(session.MessageRoleAssistant, "next"))
 		if err != nil || !next.Committed || next.EndByteCursor == nil {
 			t.Fatalf("append second positioned event: %+v, %v", next, err)
 		}
@@ -193,7 +193,7 @@ func TestCompactionReplacementPersistsFreshContractBoundary(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, receipt, err := log.AppendHistoryReplacement(nil, session.HistoryReplacementRecord{
+		if _, receipt, err := log.BorrowTranscriptWriter().AppendHistoryReplacement(nil, session.HistoryReplacementRecord{
 			Engine: "local", Mode: session.CompactionModeManual,
 		}); err != nil || !receipt.Committed {
 			t.Fatalf("commit compaction replacement: receipt=%+v error=%v", receipt, err)

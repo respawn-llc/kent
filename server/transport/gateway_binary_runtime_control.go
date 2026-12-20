@@ -66,9 +66,9 @@ func registerRuntimeControlGatewayBinaryBindings(bindings map[string]gatewayBina
 				}
 				return &emptypb.Empty{}, nil
 			}),
-		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, transcriptpb.File_kent_api_transcript_transcript_proto.Services().ByName("AppendService"), "AppendCommittedEntry",
-			func(client apicontract.RuntimeControlService, ctx context.Context, request *transcriptpb.AppendCommittedEntryRequest) (*emptypb.Empty, error) {
-				if err := client.AppendCommittedEntry(ctx, request); err != nil {
+		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, transcriptpb.File_kent_api_transcript_transcript_proto.Services().ByName("FeedbackService"), "ReportOperatorFeedback",
+			func(client apicontract.RuntimeControlService, ctx context.Context, request *transcriptpb.ReportOperatorFeedbackRequest) (*emptypb.Empty, error) {
+				if err := client.ReportOperatorFeedback(ctx, request); err != nil {
 					return nil, err
 				}
 				return &emptypb.Empty{}, nil

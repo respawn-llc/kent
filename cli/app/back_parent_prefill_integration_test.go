@@ -127,7 +127,7 @@ func TestRemoteBackRebindsToParentProjectBeforeRuntimePreparation(t *testing.T) 
 		t.Fatalf("materialize child event log: %v", err)
 	}
 	childText := "child task"
-	if _, _, err := childLog.AppendRecord(
+	if _, _, err := childLog.BorrowTranscriptWriter().AppendRecord(
 		appStringPointer("child-step"),
 		session.MessageRecord{Role: session.MessageRoleUser, Content: &childText},
 	); err != nil {
@@ -267,7 +267,7 @@ func runBackParentPrefillScenario(t *testing.T, store *metadata.Store, server ba
 				t.Fatalf("materialize child event log: %v", err)
 			}
 			childText := "child task"
-			if _, _, err := childLog.AppendRecord(
+			if _, _, err := childLog.BorrowTranscriptWriter().AppendRecord(
 				appStringPointer("child-step"),
 				session.MessageRecord{Role: session.MessageRoleUser, Content: &childText},
 			); err != nil {
@@ -276,7 +276,7 @@ func runBackParentPrefillScenario(t *testing.T, store *metadata.Store, server ba
 			if tt.finalAnswer != nil {
 				finalText := *tt.finalAnswer
 				finalPhase := session.MessagePhaseFinal
-				if _, _, err := childLog.AppendRecord(
+				if _, _, err := childLog.BorrowTranscriptWriter().AppendRecord(
 					appStringPointer("child-step"),
 					session.MessageRecord{
 						Role:    session.MessageRoleAssistant,

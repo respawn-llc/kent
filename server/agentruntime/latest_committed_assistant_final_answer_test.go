@@ -16,7 +16,7 @@ func appendFinalAnswerTestRecord(
 ) {
 	t.Helper()
 	stepID := "step"
-	if _, _, err := eventLog.AppendRecord(&stepID, payload); err != nil {
+	if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(&stepID, payload); err != nil {
 		t.Fatalf("append %T: %v", payload, err)
 	}
 }

@@ -17,6 +17,30 @@ import (
 
 type questionBatchTestHandler struct{}
 
+func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
+	var finished atomic.Int32
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
+		newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolAskQuestion, Handler: questionBatchCompletionHandler{}}),
+		Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}, OnEvent: func(event Event) {
+			if event.Kind == EventQuestionCandidateFinished && event.FinishedQuestionCandidate != nil && *event.FinishedQuestionCandidate == "candidate" {
+				finished.Add(1)
+			}
+		}})
+	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer release()
+	calls, err := prepareExecutorToolCalls(engine, step, false, []llm.ToolCall{
+		{ID: "candidate", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := defaultToolExecutor{engine: engine}
+	err = executor.ExecuteToolCalls(t.Context(), step, calls, testResultGroupCollector(t, "different-call"))
+	if err == nil || finished.Load() != 1 {
+		t.Fatalf("rejected report: err=%v, finished=%d", err, finished.Load())
+	}
+}
+
 type questionBatchCompletionHandler struct {
 	pending chan struct{}
 	release chan struct{}

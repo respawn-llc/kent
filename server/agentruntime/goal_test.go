@@ -166,7 +166,7 @@ func TestAgentGoalPersistsBeforeReminderDrainsAfterToolCompletion(t *testing.T) 
 			Name: string(toolspec.ToolExecCommand),
 		}},
 	}
-	if err := engine.steer(stepID, steerSilentMessageIntent(assistant)); err != nil {
+	if err := seedMessages(engine, &stepID, steeringMessageEventNone, assistant); err != nil {
 		t.Fatalf("append assistant tool call: %v", err)
 	}
 	call := assistant.ToolCalls[0]

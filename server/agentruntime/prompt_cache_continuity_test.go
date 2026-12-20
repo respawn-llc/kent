@@ -452,10 +452,10 @@ func seedPromptCacheContinuityConversation(t *testing.T, engine *Engine) {
 	}
 	restoreStep()
 	turnStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
-	if err := engine.steer(turnStepID, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("Need a prompt cache continuity test that survives a server restart.")})); err != nil {
+	if err := seedMessages(engine, &turnStepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("Need a prompt cache continuity test that survives a server restart.")}); err != nil {
 		t.Fatalf("append first user message: %v", err)
 	}
-	if err := engine.steer(turnStepID, steerMessageIntent(llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary), Content: textutil.Value("I am reconstructing the live runtime state before comparing serialized OpenAI payloads.")})); err != nil {
+	if err := seedMessages(engine, &turnStepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary), Content: textutil.Value("I am reconstructing the live runtime state before comparing serialized OpenAI payloads.")}); err != nil {
 		t.Fatalf("append assistant commentary: %v", err)
 	}
 	toolCall := llm.ToolCall{
@@ -466,7 +466,7 @@ func seedPromptCacheContinuityConversation(t *testing.T, engine *Engine) {
 			"workdir": ".",
 		}),
 	}
-	if err := engine.steer(turnStepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary), ToolCalls: []llm.ToolCall{toolCall}})); err != nil {
+	if err := seedMessages(engine, &turnStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary), ToolCalls: []llm.ToolCall{toolCall}}); err != nil {
 		t.Fatalf("append tool call: %v", err)
 	}
 	recordResultGroupTestCallStart(t, engine, turnStepID, toolCall)
@@ -481,22 +481,22 @@ func seedPromptCacheContinuityConversation(t *testing.T, engine *Engine) {
 	if err := reportAndFlushSingleResult(t, engine, turnStepID, toolCall, toolResult); err != nil {
 		t.Fatalf("persist tool completion: %v", err)
 	}
-	if err := engine.steer(turnStepID, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("Keep the persisted transcript byte-stable across hydrate and restart before sending the next model request.")})); err != nil {
+	if err := seedMessages(engine, &turnStepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("Keep the persisted transcript byte-stable across hydrate and restart before sending the next model request.")}); err != nil {
 		t.Fatalf("append developer entry: %v", err)
 	}
-	if err := engine.steer(turnStepID, steerLocalEntryIntent(storedLocalEntry{
+	if err := seedStepLocal(engine, turnStepID, storedLocalEntry{
 		Visibility:    transcript.EntryVisibilityAuto,
 		Role:          "warning",
 		Text:          "Prompt cache continuity probe is still running.",
 		CondensedText: textutil.Value("Prompt cache continuity probe is still running."),
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("append local entry: %v", err)
 	}
-	if err := engine.steer(turnStepID, steerMessageIntent(llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("The runtime state is seeded. I only need the post-restart payload comparison now.")})); err != nil {
+	if err := seedMessages(engine, &turnStepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("The runtime state is seeded. I only need the post-restart payload comparison now.")}); err != nil {
 		t.Fatalf("append assistant final answer: %v", err)
 	}
 	restoreStep()
-	if err := steerInActiveTestRun(t, engine, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("Continue after restart and compare the exact OpenAI payload bytes.")})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("Continue after restart and compare the exact OpenAI payload bytes.")}); err != nil {
 		t.Fatalf("append second user message: %v", err)
 	}
 }

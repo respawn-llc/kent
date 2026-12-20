@@ -5,6 +5,22 @@ import (
 	"testing"
 )
 
+func TestReleasedTranscriptWriterRevokesCopies(t *testing.T) {
+	log := mustMaterializeSessionTestEventLog(t, newSessionTestStore(t))
+	writer := log.BorrowTranscriptWriter()
+	retained := writer
+	writer.Release()
+	message := sessionTestMessage(MessageRoleUser, "input")
+	if _, receipt, err := retained.AppendRecord(nil, message); err == nil || receipt.Committed {
+		t.Fatalf("released writer append: receipt=%v, err=%v", receipt, err)
+	}
+	next := log.BorrowTranscriptWriter()
+	defer next.Release()
+	if _, receipt, err := next.AppendRecord(nil, message); err != nil || !receipt.Committed {
+		t.Fatalf("new writer append: receipt=%v, err=%v", receipt, err)
+	}
+}
+
 func TestAppendEventWithEndByteCursorRetainsPositionWhenObserverFailsAfterCommit(t *testing.T) {
 	observer := &recordingPersistenceObserver{}
 	store, err := Create(
@@ -20,7 +36,7 @@ func TestAppendEventWithEndByteCursorRetainsPositionWhenObserverFailsAfterCommit
 	}
 	eventLog := mustMaterializeSessionTestEventLog(t, store)
 	observer.err = os.ErrPermission
-	appended, err := eventLog.AppendRecordWithEndByteCursor(
+	appended, err := eventLog.BorrowTranscriptWriter().AppendRecordWithEndByteCursor(
 		stringPointer("step-1"),
 		sessionTestMessage(MessageRoleUser, "committed despite observer failure"),
 	)
@@ -38,7 +54,7 @@ func TestAppendEventWithEndByteCursorRetainsPositionWhenObserverFailsAfterCommit
 		t.Fatalf("records after observer failure = %#v, want committed event %d", window.Records, appended.Record.Seq())
 	}
 	observer.err = nil
-	if _, _, err := eventLog.AppendRecord(
+	if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(
 		stringPointer("step-2"),
 		sessionTestMessage(MessageRoleUser, "later mutation"),
 	); err != nil {

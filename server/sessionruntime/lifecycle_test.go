@@ -1011,7 +1011,7 @@ func TestFreshResourceRepairFailureDoesNotPublishResourceReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("materialize event log: %v", err)
 	}
-	if _, _, err := eventLog.AppendRecord(nil, session.MessageRecord{
+	if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{
 		Role: session.MessageRoleAssistant,
 		ToolCalls: []session.MessageToolCallRecord{{
 			CallID: "unowned-dangling",
@@ -1062,7 +1062,7 @@ func TestFreshResourceRepairCompletesBeforeResourceReady(t *testing.T) {
 		t.Fatalf("materialize event log: %v", err)
 	}
 	const callID = "startup-repair"
-	if _, _, err := eventLog.AppendRecord(textutil.Value("recovery-step"), session.MessageRecord{
+	if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(textutil.Value("recovery-step"), session.MessageRecord{
 		Role: session.MessageRoleAssistant,
 		ToolCalls: []session.MessageToolCallRecord{{
 			CallID: callID,

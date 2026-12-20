@@ -34,10 +34,10 @@ func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
 			Engine: "remote", Mode: session.CompactionModeManual, Items: []session.ProviderHistoryItem{history},
 		}
 	}
-	if _, _, err := log.AppendRecord(textutil.Value("configuration-step"), payload); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(textutil.Value("configuration-step"), payload); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: textutil.Value("after")}); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: textutil.Value("after")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := engine.Close(); err != nil {
@@ -105,7 +105,7 @@ func TestThinkingReestablishesAfterCheckpointWithSynthesizedToolOutput(t *testin
 		session.ToolCompletionRecord{CallID: "call", Name: "tool", OutputKind: session.ToolOutputKindFunction, Output: []byte(`"done"`)},
 		session.MessageRecord{Role: session.MessageRoleUser, Content: textutil.Value("continued")},
 	} {
-		if _, _, err := log.AppendRecord(textutil.Value("source-step"), payload); err != nil {
+		if _, _, err := log.BorrowTranscriptWriter().AppendRecord(textutil.Value("source-step"), payload); err != nil {
 			t.Fatal(err)
 		}
 	}

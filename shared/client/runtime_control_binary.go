@@ -52,8 +52,8 @@ func (c *Remote) SetSessionName(ctx context.Context, request *runtimepb.SetSessi
 	return err
 }
 
-func (c *Remote) AppendCommittedEntry(ctx context.Context, request *transcriptpb.AppendCommittedEntryRequest) error {
-	_, err := callDetailedBinary(c, ctx, bootstrapMethod(transcriptpb.File_kent_api_transcript_transcript_proto, "AppendService", "AppendCommittedEntry"), request, &transcriptpb.AppendCommittedEntryResult{},
+func (c *Remote) ReportOperatorFeedback(ctx context.Context, request *transcriptpb.ReportOperatorFeedbackRequest) error {
+	_, err := callDetailedBinary(c, ctx, bootstrapMethod(transcriptpb.File_kent_api_transcript_transcript_proto, "FeedbackService", "ReportOperatorFeedback"), request, &transcriptpb.ReportOperatorFeedbackResult{},
 		runtimeControlGeneratedError)
 	return err
 }

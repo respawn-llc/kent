@@ -61,7 +61,7 @@ func TestEventLogVersionMatrixInitialArtifactsSelectV2(t *testing.T) {
 func TestMaterializeEventLogDoesNotReplaceEstablishedHistoryWithEmptyLog(t *testing.T) {
 	store := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "established")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "established")); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(store.Dir(), eventsFile)
@@ -287,7 +287,7 @@ func TestEventLogVersionMatrixOpenedLogsRetainVersionAcrossReconcileReadAndAppen
 			if len(active.Records) != 1 || active.Records[0].Seq() != 1 {
 				t.Fatalf("v%d active records = %#v", version, active.Records)
 			}
-			appended, _, err := log.AppendRecord(nil, sessionTestMessage(MessageRoleAssistant, "after reopen"))
+			appended, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, sessionTestMessage(MessageRoleAssistant, "after reopen"))
 			if err != nil {
 				t.Fatalf("append v%d event log: %v", version, err)
 			}
@@ -521,7 +521,7 @@ func assertMigrationWorkspaceDiscard(t *testing.T, version int) {
 	store := newSessionTestStore(t)
 	path := filepath.Join(store.Dir(), eventsFile)
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "committed")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "committed")); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(path)

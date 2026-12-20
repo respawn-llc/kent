@@ -85,7 +85,7 @@ func TestUnknownCommitStopsFurtherSessionMutations(t *testing.T) {
 		t.Fatalf("eligibility mutation after unknown commit: %v", err)
 	}
 	content := "must not append"
-	if _, receipt, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content}); !errors.Is(err, cause) || receipt.Committed {
+	if _, receipt, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content}); !errors.Is(err, cause) || receipt.Committed {
 		t.Fatalf("append after unknown commit: receipt=%+v error=%v", receipt, err)
 	}
 	if observer.calls != calls {
@@ -125,7 +125,7 @@ func TestReopenDoesNotCommitFailedResultGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := "committed"
-	first, receipt, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content})
+	first, receipt, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content})
 	if err != nil || !receipt.Committed {
 		t.Fatalf("commit first record: receipt=%+v error=%v", receipt, err)
 	}
@@ -142,7 +142,7 @@ func TestReopenDoesNotCommitFailedResultGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, failedReceipt, appendErr := log.AppendRecordBatchAtomic([]session.EventRecordAppendInput{
+	_, failedReceipt, appendErr := log.BorrowTranscriptWriter().AppendRecordBatchAtomic([]session.EventRecordAppendInput{
 		{Payload: session.MessageRecord{Role: session.MessageRoleAssistant, Content: &content}},
 		{Payload: session.MessageRecord{Role: session.MessageRoleUser, Content: &content}},
 	})
@@ -169,7 +169,7 @@ func TestReopenDoesNotCommitFailedResultGroup(t *testing.T) {
 	}
 	observer.failure = nil
 	observer.afterCommitFailure = errors.New("delivery failed after metadata commit")
-	committed, receipt, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleAssistant, Content: &content})
+	committed, receipt, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleAssistant, Content: &content})
 	if !receipt.Committed || !errors.Is(err, observer.afterCommitFailure) {
 		t.Fatalf("postcommit failure: receipt=%+v error=%v", receipt, err)
 	}
@@ -214,7 +214,7 @@ func TestReopenDoesNotCommitFailedResultGroup(t *testing.T) {
 		t.Fatalf("uncommitted torn suffix affected committed history: %+v, %v", visible, err)
 	}
 	observer.afterCommitFailure = nil
-	if _, receipt, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content}); err != nil || !receipt.Committed {
+	if _, receipt, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content}); err != nil || !receipt.Committed {
 		t.Fatalf("append after torn suffix: receipt=%+v error=%v", receipt, err)
 	}
 	appended, err := os.ReadFile(eventsPath)

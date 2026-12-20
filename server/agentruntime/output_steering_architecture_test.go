@@ -1,10 +1,58 @@
 package runtime
 
 import (
+	"errors"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
+	"core/server/llm"
 	"core/server/sessionstore"
+	"core/shared/textutil"
 )
+
+func TestContextCommitsBeforeFailedToolReportWithoutAcknowledgingBatch(t *testing.T) {
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer release()
+	collector := testResultGroupCollector(t, "call")
+	message := llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeSkills), Content: textutil.Value("skills")}
+	before := engine.CommittedTranscriptEntryCount()
+	cause := errors.New("result unavailable")
+	receipt, err := engine.steerWithCommitReceipt(step, steering.ResultGroupOperationalFailure[*outputReducer](collector, cause),
+		steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{Cleared: true}),
+		steering.MetaContext[*outputReducer](contextPayload(message)), steering.ReviewerError[*outputReducer]("unreachable"),
+	)
+	if !errors.Is(err, cause) || receipt.Committed {
+		t.Fatalf("failed batch receipt=%+v err=%v", receipt, err)
+	}
+	if count := engine.CommittedTranscriptEntryCount(); count != before+2 {
+		t.Fatalf("committed %d entries, want the goal notice and meta context", count-before)
+	}
+}
+
+func TestSkillWarningAloneDoesNotAcknowledgeContext(t *testing.T) {
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	before := engine.CommittedTranscriptEntryCount()
+	receipt, err := engine.steerSessionMetaContextBuildResult(metaContextBuildResult{SkillWarnings: []string{"invalid skill"}})
+	if err != nil || receipt.Committed || engine.CommittedTranscriptEntryCount() != before+1 {
+		t.Fatalf("warning only: receipt=%+v err=%v appended=%d", receipt, err, engine.CommittedTranscriptEntryCount()-before)
+	}
+}
+
+func TestRejectedMetaContextStopsBatchBeforeSkillWarning(t *testing.T) {
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer release()
+	result := metaContextBuildResult{
+		Skills:        []llm.Message{{Role: llm.RoleDeveloper}},
+		SkillWarnings: []string{"invalid skill"},
+	}
+	before := engine.CommittedTranscriptEntryCount()
+	receipt, err := engine.steerMetaContextBuildResult(step, result)
+	if err == nil || receipt.Committed || engine.CommittedTranscriptEntryCount() != before {
+		t.Fatalf("rejected context: receipt=%+v err=%v appended=%d", receipt, err, engine.CommittedTranscriptEntryCount()-before)
+	}
+}
 
 func TestResultGroupFlushConsumesWorkflowPostCompletionBoundaryOnlyAfterCommit(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
@@ -18,18 +66,14 @@ func TestResultGroupFlushConsumesWorkflowPostCompletionBoundaryOnlyAfterCommit(t
 	}
 	collector := testResultGroupCollector(t, "first", "second")
 	var secondOutcome *resultGroupReportOutcome
-	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "second", testResultGroupUnit("second"), &secondOutcome),
-		steerResultGroupFlushIntent(collector),
-	); err != nil {
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "second", testResultGroupUnit("second"), &secondOutcome), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
 		t.Fatalf("flush blocked later result: %v", err)
 	}
 	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("non-committing Result Group flush consumed the boundary")
 	}
 	var firstOutcome *resultGroupReportOutcome
-	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "first", testResultGroupUnit("first"), &firstOutcome),
-		steerResultGroupFlushIntent(collector),
-	); err != nil {
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "first", testResultGroupUnit("first"), &firstOutcome), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
 		t.Fatalf("flush committed Result Group: %v", err)
 	}
 	if engine.compaction.WorkflowPostCompletionBoundary() {

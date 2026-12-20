@@ -20,7 +20,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
 	"core/shared/serverapi"
-	"core/shared/transcriptmodel"
 
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -258,16 +257,22 @@ func (s *Service) SetSessionName(ctx context.Context, req *runtimepb.SetSessionN
 	return err
 }
 
-func (s *Service) AppendCommittedEntry(ctx context.Context, req *transcriptpb.AppendCommittedEntryRequest) error {
-	visibility := protoapi.AppendVisibilityFromProto(req.Visibility)
+func (s *Service) ReportOperatorFeedback(ctx context.Context, req *transcriptpb.ReportOperatorFeedbackRequest) error {
+	var kind runtime.OperatorFeedbackKind
+	switch req.Kind {
+	case transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO:
+		kind = runtime.FeedbackCommandInfo
+	case transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_ERROR:
+		kind = runtime.FeedbackCommandError
+	case transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_RUNTIME_ERROR:
+		kind = runtime.FeedbackRuntimeError
+	default:
+		return errors.New("invalid operator feedback kind")
+	}
 	return s.withRuntime(ctx, req.SessionId, func(callbackCtx context.Context, engine *runtime.Engine) error {
-		if visibility == transcript.EntryVisibilityAuto && strings.TrimSpace(req.GetNoticeId()) != "" {
-			return engine.AppendCommittedEntryWithNoticeID(callbackCtx, req.Role, req.Text, req.GetNoticeId())
-		}
-		if visibility == transcript.EntryVisibilityAuto {
-			return engine.AppendCommittedEntry(callbackCtx, req.Role, req.Text)
-		}
-		return engine.AppendCommittedEntryWithVisibility(callbackCtx, req.Role, req.Text, visibility)
+		return engine.ReportOperatorFeedback(callbackCtx, runtime.OperatorFeedback{
+			Kind: kind, Text: req.Text, NoticeID: req.NoticeId,
+		})
 	})
 }
 

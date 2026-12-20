@@ -15,7 +15,7 @@ func TestCompletedResponseContextMeasurementAnchorsAcceptedOutput(t *testing.T) 
 		})
 		requestItems := llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("request")}})
 		output := llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleAssistant, Content: textutil.Value(strings.Repeat("response ", 100))}})
-		if err := engine.steer(runtimeTestStepID("context-anchor"), steerSilentMessagesIntent([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("request")}, {Role: llm.RoleAssistant, Content: textutil.Value(strings.Repeat("response ", 100))}})...); err != nil {
+		if err := seedMessages(engine, textutil.Value(runtimeTestStepID("context-anchor")), steeringMessageEventNone, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("request")}, {Role: llm.RoleAssistant, Content: textutil.Value(strings.Repeat("response ", 100))}}...); err != nil {
 			t.Fatal(err)
 		}
 		candidate := newSuccessfulRequestCandidate(engine.connectionSnapshot().estimator, llm.Request{Model: "grok-4.7", Items: requestItems, ReasoningEffort: "high"}, llm.Response{
@@ -31,7 +31,7 @@ func TestCompletedResponseContextMeasurementAnchorsAcceptedOutput(t *testing.T) 
 			t.Fatalf("context = %d, want provider measurement %d", got, count)
 		}
 		later := llm.Message{Role: llm.RoleUser, Content: textutil.Value("later request")}
-		if err := engine.steer(runtimeTestStepID("context-growth"), steerSilentMessageIntent(later)); err != nil {
+		if err := seedMessages(engine, textutil.Value(runtimeTestStepID("context-growth")), steeringMessageEventNone, later); err != nil {
 			t.Fatal(err)
 		}
 		want := count + llm.EstimateItemsTokens(engine.connectionSnapshot().estimator, llm.ItemsFromMessages([]llm.Message{later}))
@@ -51,7 +51,7 @@ func TestMissingContextMeasurementUsesEstimateInsteadOfBilling(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{
 		Model: "grok-4.7", ContextWindowTokens: 2_000,
 	})
-	if err := engine.steer(runtimeTestStepID("context-fallback"), steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("request without context measurement")})); err != nil {
+	if err := seedMessages(engine, textutil.Value(runtimeTestStepID("context-fallback")), steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("request without context measurement")}); err != nil {
 		t.Fatal(err)
 	}
 	items := engine.transcriptRuntimeState().SnapshotItems()
@@ -95,7 +95,7 @@ func TestShouldAutoCompactAccountsForMessagesAppendedAfterLastUsage(t *testing.T
 		AutoCompactTokenLimit: 300,
 	})
 	engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(120), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 120, MeasurementPoint: llm.ContextMeasurementInput}})
-	if err := engine.steer(runtimeTestStepID("active-tail"), steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value(strings.Repeat("tail ", 320))})); err != nil {
+	if err := seedMessages(engine, textutil.Value(runtimeTestStepID("active-tail")), steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value(strings.Repeat("tail ", 320))}); err != nil {
 		t.Fatalf("persist active-tail message: %v", err)
 	}
 	if usage := engine.ContextUsage(); usage.UsedTokens < 300 {
@@ -124,7 +124,7 @@ func TestShouldAutoCompactUsesModelVisibleEncryptedReasoningEstimate(t *testing.
 				ContextWindowTokens:   2_000,
 				AutoCompactTokenLimit: 1_500,
 			})
-			if err := engine.steer(runtimeTestStepID("reasoning-history"), steerSilentMessagesIntent([]llm.Message{
+			if err := seedMessages(engine, textutil.Value(runtimeTestStepID("reasoning-history")), steeringMessageEventNone, []llm.Message{
 				{
 					Role:    llm.RoleAssistant,
 					Content: textutil.Value("prior"),
@@ -134,8 +134,7 @@ func TestShouldAutoCompactUsesModelVisibleEncryptedReasoningEstimate(t *testing.
 					}},
 				},
 				{Role: llm.RoleUser, Content: textutil.Value("next")},
-			},
-			)...); err != nil {
+			}...); err != nil {
 				t.Fatalf("persist reasoning history: %v", err)
 			}
 
@@ -192,7 +191,7 @@ func TestShouldAutoCompactUsesConfiguredThreshold(t *testing.T) {
 		ContextWindowTokens:   400_000,
 		AutoCompactTokenLimit: 360_000,
 	})
-	if err := engine.steer(runtimeTestStepID("input"), steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
+	if err := seedMessages(engine, textutil.Value(runtimeTestStepID("input")), steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist input: %v", err)
 	}
 	if usage := engine.ContextUsage(); usage.WindowTokens != 400_000 {
@@ -224,7 +223,7 @@ func TestShouldAutoCompactStaysFalseFarBelowThreshold(t *testing.T) {
 		ContextWindowTokens:   400_000,
 		AutoCompactTokenLimit: 100_000,
 	})
-	if err := engine.steer(runtimeTestStepID("input"), steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
+	if err := seedMessages(engine, textutil.Value(runtimeTestStepID("input")), steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist input: %v", err)
 	}
 	if engine.compactionBudget().forced() {

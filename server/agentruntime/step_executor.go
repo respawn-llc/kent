@@ -2,16 +2,17 @@ package runtime
 
 import (
 	"context"
-	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/server/workflowruntime"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
@@ -285,17 +286,17 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			llm.StreamCallbacks{
 				OnAssistantSourceComplete: func(source llm.AssistantSource) {
 					if streamSteerErr == nil {
-						streamSteerErr = e.steer(stepID, steerAssistantSourceCompleteIntent(source))
+						streamSteerErr = e.steer(stepID, steering.AssistantSourceComplete[*outputReducer](source))
 					}
 				},
 				OnAssistantDelta: func(delta llm.AssistantDelta) {
 					if streamSteerErr == nil {
-						streamSteerErr = e.steer(stepID, steerAssistantDeltaIntent(delta))
+						streamSteerErr = e.steer(stepID, steering.AssistantDelta[*outputReducer](delta))
 					}
 				},
 				OnReasoningSummaryDelta: func(delta llm.ReasoningSummaryDelta) {
 					if streamSteerErr == nil {
-						streamSteerErr = e.steer(stepID, steerReasoningDeltaIntent(delta))
+						streamSteerErr = e.steer(stepID, steering.ReasoningDelta[*outputReducer](delta))
 					}
 				},
 				OnOutputItem: func(item llm.ResponseItem) {
@@ -385,7 +386,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 
 		if !silentFinalAnswer {
 			if phaseTurn.MissingAssistantPhase {
-				if err := e.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(missingAssistantPhaseWarning)})); err != nil {
+				if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](missingAssistantPhaseWarning)); err != nil {
 					return stepLoopResult{}, err
 				}
 			}
@@ -459,7 +460,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 				continue
 			}
 			if phaseTurn.EnforcePhaseProtocol && !messagePhaseIs(assistantMsg, llm.MessagePhaseFinal) {
-				if err := e.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(commentaryWithoutToolCallsWarning)})); err != nil {
+				if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](commentaryWithoutToolCallsWarning)); err != nil {
 					return stepLoopResult{}, err
 				}
 				continue
@@ -473,7 +474,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 				continue
 			}
 			if len(hostedToolExecutions) > 0 && !ordinaryTurnEnded {
-				_ = e.steer(stepID, steerEventIntent(Event{Kind: EventConversationUpdated, StepID: exactStepIDPointer(stepID), CommittedTranscriptChanged: true}))
+				_ = e.steer(stepID, steering.ConversationUpdated[*outputReducer]())
 				continue
 			}
 			if execution, active := e.currentNodeExecutionConfig(); active && execution.Controller != nil {
@@ -482,7 +483,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 					content = strings.TrimSpace(*assistantMsg.Content)
 				}
 				if assistantMsg.Content != nil && content == "" && !silentFinalAnswer {
-					if err := e.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(workflowFinalWithoutContentWarning)})); err != nil {
+					if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](workflowFinalWithoutContentWarning)); err != nil {
 						return stepLoopResult{}, err
 					}
 					continue
@@ -710,7 +711,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		assistantMsg.ToolCalls = nil
 		acceptedCalls = acceptedResponseCalls{}
 		phaseTurn.Assistant = assistantMsg
-		if err := e.steer(stepID, steerEventIntent(Event{Kind: EventConversationUpdated, StepID: exactStepIDPointer(stepID), CommittedTranscriptChanged: true})); err != nil {
+		if err := e.steer(stepID, steering.ConversationUpdated[*outputReducer]()); err != nil {
 			return preparedCompletedResponse{}, err
 		}
 	}
@@ -733,16 +734,12 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		if assistantMsg.Content != nil {
 			assistantChars = len(*assistantMsg.Content)
 		}
-		if err := e.steer(stepID, steerEventIntent(Event{
-			Kind:   EventModelResponse,
-			StepID: exactStepIDPointer(stepID),
-			ModelResponse: &ModelResponseTrace{
-				AssistantPhase:   assistantPhase,
-				AssistantChars:   assistantChars,
-				ToolCallsCount:   len(resp.ToolCalls),
-				OutputItemsCount: len(resp.OutputItems),
-				OutputItemTypes:  summarizeOutputItemTypes(resp.OutputItems),
-			},
+		if err := e.steer(stepID, steering.ModelResponseReceived[*outputReducer](ModelResponseTrace{
+			AssistantPhase:   assistantPhase,
+			AssistantChars:   assistantChars,
+			ToolCallsCount:   len(resp.ToolCalls),
+			OutputItemsCount: len(resp.OutputItems),
+			OutputItemTypes:  summarizeOutputItemTypes(resp.OutputItems),
 		})); err != nil {
 			return preparedCompletedResponse{}, err
 		}
@@ -750,7 +747,10 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 	assistantCommitResult := steeringAssistantCommitResult{}
 	if err := e.steer(
 		stepID,
-		steerAssistantCommitIntent(assistantMsg, &assistantCommitResult),
+		steering.AssistantCommit[*outputReducer](steering.AssistantResponse{
+			NativeResponse: assistantMsg.NativeResponse, Content: assistantMsg.Content,
+			Phase: assistantMsg.Phase, ToolCalls: assistantMsg.ToolCalls, ReasoningItems: assistantMsg.ReasoningItems,
+		}, &assistantCommitResult),
 	); err != nil {
 		return preparedCompletedResponse{}, err
 	}
@@ -796,12 +796,8 @@ func responseCompletesAfterTools(assistant llm.Message, phase phaseProtocolTurn,
 
 func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls, options stepLoopOptions) (bool, bool, error) {
 	e := s.engine
-	toolCallMessage := llm.Message{
-		Role:      llm.RoleAssistant,
-		Phase:     textutil.Value(llm.MessagePhaseCommentary),
-		ToolCalls: calls.toolCalls(),
-	}
-	if err := e.steer(stepID, steerSilentMessageIntent(toolCallMessage)); err != nil {
+	toolCallMessage := finalAnswerToolCalls(calls.toolCalls())
+	if err := e.steer(stepID, steering.FinalAnswerToolCalls[*outputReducer](toolCallMessage.ToolCalls)); err != nil {
 		return false, false, err
 	}
 
@@ -894,7 +890,7 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 		if record.Interrupted {
 			return true, true, nil
 		}
-		if err := e.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(workflowFinalAnswerNudge)})); err != nil {
+		if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](workflowFinalAnswerNudge)); err != nil {
 			return true, false, err
 		}
 		return true, false, nil
@@ -916,7 +912,7 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 	if completeErr != nil {
 		if err := e.steer(
 			stepID,
-			steerLocalEntryIntent(workflowCompletionOperatorDiagnostic(completeErr, nil)),
+			steering.OperatorFeedback[*outputReducer](completeErr.Error(), nil),
 		); err != nil {
 			return true, true, err
 		}
@@ -956,7 +952,7 @@ func (s *defaultStepExecutor) appendWorkflowInvalidCompletionNudge(ctx context.C
 	if renderErr != nil {
 		return false, renderErr
 	}
-	return false, e.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(content)}))
+	return false, e.steer(stepID, steering.ModelFeedback[*outputReducer](content))
 }
 
 func (e *Engine) currentWorkflowCompletionInstructions(ctx context.Context) (string, error) {

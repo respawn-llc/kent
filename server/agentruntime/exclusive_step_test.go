@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"core/server/agentruntime/internal/eiq"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -24,19 +26,15 @@ func TestBackgroundStepBoundaryDrainsAgentFIFOAndCompletesCompactionBookkeeping(
 	lifecycle := &defaultExclusiveStepLifecycle{engine: engine}
 	engine.stepLifecycle = lifecycle
 	engine.compaction.SetManualCompactionEligible(false)
-	operationStarted := make(chan struct{})
-	var deferred runtimeDeferred[struct{}]
+	var deferred eiq.Deferred[bool]
 
 	err := lifecycle.Run(
 		t.Context(),
 		exclusiveStepOptions{ActiveKind: ActiveKindBackground},
 		func(context.Context, string) error {
-			deferred = submitEngineRuntimeOperation(engine, func(context.Context) (struct{}, error) {
-				close(operationStarted)
-				return struct{}{}, nil
-			})
+			deferred, _ = queue(engine, eiq.AutoCompaction[runtimeReducer](false))
 			select {
-			case <-operationStarted:
+			case <-deferred.Done():
 				return errors.New("background Agent Step did not pause the Runtime FIFO")
 			default:
 			}
@@ -47,7 +45,7 @@ func TestBackgroundStepBoundaryDrainsAgentFIFOAndCompletesCompactionBookkeeping(
 				return errors.New("background Agent Step boundary did not enable manual compaction")
 			}
 			select {
-			case <-operationStarted:
+			case <-deferred.Done():
 				return nil
 			default:
 				return errors.New("background Agent Step boundary did not drain the Runtime FIFO")
@@ -81,7 +79,7 @@ func TestExclusiveStepLifecycleEagerCompactsAfterSuccessfulFinalAtConsumedThresh
 		context.Background(),
 		exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn},
 		func(_ context.Context, stepID string) error {
-			if err := engine.steer(runtimeTestStepID(stepID), steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
+			if err := seedMessages(engine, textutil.Value(runtimeTestStepID(stepID)), steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 				return err
 			}
 			engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_650), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_650, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -120,7 +118,7 @@ func TestExclusiveStepLifecycleEagerCompactsEligibleAgentKinds(t *testing.T) {
 				context.Background(),
 				exclusiveStepOptions{EmitRunState: true, ActiveKind: kind},
 				func(_ context.Context, stepID string) error {
-					if err := engine.steer(runtimeTestStepID(stepID), steerSilentMessageIntent(llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("input")})); err != nil {
+					if err := seedMessages(engine, textutil.Value(runtimeTestStepID(stepID)), steeringMessageEventNone, llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("input")}); err != nil {
 						return err
 					}
 					engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_760), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_760, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -388,7 +386,7 @@ func TestExclusiveStepLifecycleFailedEagerCompactionDoesNotRetry(t *testing.T) {
 		context.Background(),
 		exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn},
 		func(_ context.Context, stepID string) error {
-			if err := engine.steer(runtimeTestStepID(stepID), steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
+			if err := seedMessages(engine, textutil.Value(runtimeTestStepID(stepID)), steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 				return err
 			}
 			engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_760), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_760, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -783,7 +781,7 @@ func TestExclusiveStepLifecycleDiscardsStreamingMessageOnInterrupt(t *testing.T)
 	done := make(chan error, 1)
 	go func() {
 		done <- lifecycle.Run(context.Background(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn, EmitRunState: true}, func(stepCtx context.Context, stepID string) error {
-			_ = eng.steer(runtimeTestStepID(stepID), steerAssistantDeltaIntent(llm.AssistantDelta{Text: "partial streamed answer"}))
+			_ = eng.steer(runtimeTestStepID(stepID), steering.AssistantDelta[*outputReducer](llm.AssistantDelta{Text: "partial streamed answer"}))
 			close(started)
 			<-stepCtx.Done()
 			return stepCtx.Err()
@@ -1067,7 +1065,7 @@ func TestManualCompactionReleasesActiveStep(t *testing.T) {
 		Usage:     llm.Usage{WindowTokens: 200000},
 	}}}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol", CompactionMode: "local"})
-	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 

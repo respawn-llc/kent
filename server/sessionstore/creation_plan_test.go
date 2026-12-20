@@ -46,7 +46,7 @@ func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 	for index := range inputs {
 		inputs[index] = EventRecordAppendInput{Payload: userMessagePayload(t, "before clone")}
 	}
-	if _, _, err := parentLog.AppendRecordBatchAtomic(inputs); err != nil {
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecordBatchAtomic(inputs); err != nil {
 		t.Fatal(err)
 	}
 	parentMeta := parent.Meta()
@@ -84,7 +84,7 @@ func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 	payload := userMessagePayload(t, "after clone")
 	go func() {
 		close(appending)
-		_, _, err := parentLog.AppendRecord(nil, payload)
+		_, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(nil, payload)
 		appended <- err
 	}()
 	<-appending
@@ -112,7 +112,7 @@ func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 func TestResumeCreationPreservesCommittedCloneAndSource(t *testing.T) {
 	parent := newSessionTestStoreAt(t, t.TempDir())
 	parentLog := mustMaterializeSessionTestEventLog(t, parent)
-	if _, _, err := parentLog.AppendRecord(nil, userMessagePayload(t, "retained source context")); err != nil {
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "retained source context")); err != nil {
 		t.Fatal(err)
 	}
 	parentMeta := parent.Meta()
@@ -208,7 +208,7 @@ func TestCommittedCreationPreservesExistingConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "retain this conversation")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "retain this conversation")); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(filepath.Join(store.Dir(), eventsFile))
@@ -231,7 +231,7 @@ func TestCommittedCreationPreservesExistingConversation(t *testing.T) {
 func TestLazyCreationCannotTruncateExistingIdentity(t *testing.T) {
 	store := newSessionTestStoreAt(t, t.TempDir())
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "established")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "established")); err != nil {
 		t.Fatal(err)
 	}
 	meta := store.Meta()
@@ -272,7 +272,7 @@ func TestCommittedClonePreservesSourceContextAndDoesNotReplayTwice(t *testing.T)
 	for index := range inputs {
 		inputs[index] = EventRecordAppendInput{Payload: userMessagePayload(t, "cloned history")}
 	}
-	if _, _, err := parentLog.AppendRecordBatchAtomic(inputs); err != nil {
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecordBatchAtomic(inputs); err != nil {
 		t.Fatal(err)
 	}
 	target := CreationTarget{
@@ -323,7 +323,7 @@ func TestCommittedCreationRejectsDamagedEstablishedArtifacts(t *testing.T) {
 				t.Fatal(err)
 			}
 			log := mustMaterializeSessionTestEventLog(t, store)
-			if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "preserve")); err != nil {
+			if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "preserve")); err != nil {
 				t.Fatal(err)
 			}
 			path := filepath.Join(store.Dir(), eventsFile)
@@ -377,7 +377,7 @@ func (failedCloneObserver) ObserveEventLogReconciliation(ctx context.Context, re
 func TestCommittedCloneDoesNotHideFailedMetadataPublication(t *testing.T) {
 	parent := newSessionTestStoreAt(t, t.TempDir())
 	log := mustMaterializeSessionTestEventLog(t, parent)
-	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "source")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "source")); err != nil {
 		t.Fatal(err)
 	}
 	meta := parent.Meta()
@@ -408,7 +408,7 @@ func TestResumeCommittedCloneOpensSourceInItsPersistedContainer(t *testing.T) {
 	projectID := "550e8400-e29b-41d4-a716-446655440000"
 	parent := newSessionTestStoreAt(t, filepath.Join(root, "projects", "project-"+projectID, "sessions"))
 	log := mustMaterializeSessionTestEventLog(t, parent)
-	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "source")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "source")); err != nil {
 		t.Fatal(err)
 	}
 	meta := parent.Meta()
@@ -465,7 +465,7 @@ func TestCloneRejectsMatchingSessionIDFromAnotherDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherLog := mustMaterializeSessionTestEventLog(t, other)
-	if _, _, err := otherLog.AppendRecord(nil, userMessagePayload(t, "different artifact")); err != nil {
+	if _, _, err := otherLog.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "different artifact")); err != nil {
 		t.Fatal(err)
 	}
 	childID := runtimeids.NewSessionID()

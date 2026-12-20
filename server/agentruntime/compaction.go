@@ -8,13 +8,13 @@ import (
 	"strings"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	contextpb "core/shared/protoapi/gen/kent/api/chat_context"
 	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/textutil"
-	"core/shared/transcriptmodel"
 )
 
 type compactionMode string
@@ -225,15 +225,7 @@ func (e *Engine) reportManualCompactionTechnicalFailure(
 	stepID string,
 	cause error,
 ) error {
-	emitErr := e.emitCompactionStatus(
-		stepID,
-		EventCompactionFailed,
-		compactionModeManual,
-		"selector",
-		"unknown",
-		0,
-		cause.Error(),
-	)
+	emitErr := e.steer(stepID, steering.CompactionFailed[*outputReducer](compactionModeManual, "selector", "unknown", cause))
 	return errors.Join(cause, emitErr)
 }
 
@@ -357,7 +349,9 @@ func (e *Engine) compactNow(
 
 	compactionFailure := func(result compactionResult, err error) error {
 		feedbackErr := e.emitLocalCompactionToolCallFeedback(stepID, result.localToolCallRejectionCount)
-		return errors.Join(err, feedbackErr, e.emitCompactionStatus(stepID, EventCompactionFailed, mode, result.engine, e.connectionSnapshot().transportCapabilities.ProviderID, 0, err.Error()))
+		provider := e.connectionSnapshot().transportCapabilities.ProviderID
+		notice := steering.CompactionFailed[*outputReducer](mode, result.engine, provider, err)
+		return errors.Join(err, feedbackErr, e.steer(stepID, notice))
 	}
 
 	caps, err := e.providerCapabilities(ctx)
@@ -365,15 +359,15 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, compactionFailure(compactionResult{}, err)
 	}
 
-	if err := e.steer(stepID, steerCompactionActivityIntent(mode, e.compaction.Count()+1)); err != nil {
+	if err := e.steer(stepID, steering.CompactionActivity[*outputReducer](mode, e.compaction.Count()+1)); err != nil {
 		return compactionResult{}, session.CommitReceipt{}, err
 	}
 	defer func() {
-		if err := e.steer(stepID, steerCompactionFinishedIntent()); err != nil {
+		if err := e.steer(stepID, steering.CompactionFinished[*outputReducer]()); err != nil {
 			e.surfaceRunError(fmt.Errorf("clear compaction activity: %w", err))
 		}
 	}()
-	if err := e.emitCompactionStatus(stepID, EventCompactionStarted, mode, "selector", providerID, 0, ""); err != nil {
+	if err := e.steer(stepID, steering.CompactionStarted[*outputReducer](mode, providerID)); err != nil {
 		return compactionResult{}, session.CommitReceipt{}, err
 	}
 	instructions := compactionInstructionsForMode(mode, instructionsInput)
@@ -492,12 +486,12 @@ func (e *Engine) compactNow(
 		finalizationErr = errors.Join(finalizationErr, err)
 	}
 	if result.overflowRepair.Collapsed() {
-		if err := e.steer(stepID, steerLocalEntryIntent(storedLocalEntry{Role: string(transcript.EntryRoleDeveloperErrorFeedback), Text: fmt.Sprintf(
+		if err := e.steer(stepID, steering.OperatorFeedback[*outputReducer](fmt.Sprintf(
 			"Context compaction succeeded after collapsing tool payloads: %d shell outputs, %d patch inputs, ~%d tokens omitted. Full original tool payloads remain in pre-compaction transcript history but are omitted from the compacted model context.",
 			result.overflowRepair.ShellOutputsCollapsed,
 			result.overflowRepair.PatchInputsCollapsed,
 			result.overflowRepair.EstimatedSavedTokens,
-		)})); err != nil {
+		), nil)); err != nil {
 			finalizationErr = errors.Join(finalizationErr, err)
 		}
 	}
@@ -516,7 +510,7 @@ func (e *Engine) compactNow(
 	if usageErr != nil {
 		finalizationErr = errors.Join(finalizationErr, usageErr)
 	}
-	if err := e.emitCompactionStatus(stepID, EventCompactionCompleted, mode, result.engine, providerID, compactionNumber, ""); err != nil {
+	if err := e.steer(stepID, steering.CompactionCompleted[*outputReducer](mode, result.engine, providerID, compactionNumber)); err != nil {
 		finalizationErr = errors.Join(finalizationErr, err)
 	}
 	return result, replacementReceipt, finalizationErr
@@ -525,11 +519,7 @@ func (e *Engine) compactNow(
 func (e *Engine) emitLocalCompactionToolCallFeedback(stepID string, count int) error {
 	var err error
 	for range count {
-		err = errors.Join(err, e.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
-			Role:          string(transcript.EntryRoleDeveloperErrorFeedback),
-			Text:          localCompactionToolsDisabledMessage,
-			CondensedText: textutil.OptionalExactString("Model attempted to call tools during compaction"),
-		})))
+		err = errors.Join(err, e.steer(stepID, steering.OperatorFeedback[*outputReducer](localCompactionToolsDisabledMessage, textutil.OptionalExactString("Model attempted to call tools during compaction"))))
 	}
 	return err
 }
