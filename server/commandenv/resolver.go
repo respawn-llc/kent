@@ -70,9 +70,14 @@ func (r *Resolver) Capture(ctx context.Context) (Environment, error) {
 		With("SHELL", current.shell).
 		With("PWD", current.home).
 		With("PATH", bootstrapSearchPath)
-	args, argv0 := loginShellArguments(current.shell, captureScript(filepath.Base(current.shell), markers.start, markers.end))
-	command := exec.CommandContext(captureCtx, current.shell, args...)
-	command.Args[0] = argv0
+	invocation := BuildShellInvocation(
+		current.shell,
+		captureScript(filepath.Base(current.shell), markers.start, markers.end),
+		true,
+		false,
+	)
+	command := exec.CommandContext(captureCtx, current.shell, invocation.Arguments...)
+	command.Args[0] = invocation.Argv0
 	command.Dir = current.home
 	command.Env = seed.Entries()
 	command.Stdin = bytes.NewReader(nil)
@@ -171,20 +176,6 @@ func captureScript(shellName string, start, end []byte) string {
 	script.WriteString(endMarker)
 	script.WriteByte('\'')
 	return script.String()
-}
-
-func loginShellArguments(shellPath, script string) ([]string, string) {
-	shellName := filepath.Base(shellPath)
-	switch shellName {
-	case "fish":
-		return []string{"--login", "-c", script}, shellName
-	case "csh", "tcsh":
-		return []string{"-c", script}, "-" + shellName
-	case "sh":
-		return []string{"-c", script}, "-sh"
-	default:
-		return []string{"-l", "-c", script}, "-" + shellName
-	}
 }
 
 func runCaptureCommand(ctx context.Context, command *exec.Cmd) ([]byte, error) {

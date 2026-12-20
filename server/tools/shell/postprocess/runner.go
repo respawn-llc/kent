@@ -15,10 +15,9 @@ import (
 )
 
 type Settings struct {
-	PersistenceRoot    string
-	Mode               config.ShellPostprocessingMode
-	HookPath           *string
-	ServiceEnvironment *commandenv.ServiceEnvironment
+	PersistenceRoot string
+	Mode            config.ShellPostprocessingMode
+	HookPath        *string
 }
 
 type Request struct {
@@ -28,7 +27,7 @@ type Request struct {
 	CommandName     string
 	Workdir         string
 	OwnerSessionID  string
-	Environment     []string
+	Environment     *commandenv.CommandEnvironment
 	ExitCode        *int
 	Raw             bool
 	Output          string
@@ -185,13 +184,12 @@ func containsString(values []string, target string) bool {
 }
 
 type Runner struct {
-	persistenceRoot    string
-	serviceEnvironment *commandenv.ServiceEnvironment
-	mode               config.ShellPostprocessingMode
-	hookPath           *string
-	globalProcessors   []Processor
-	processors         []Processor
-	hookProcessor      Processor
+	persistenceRoot  string
+	mode             config.ShellPostprocessingMode
+	hookPath         *string
+	globalProcessors []Processor
+	processors       []Processor
+	hookProcessor    Processor
 }
 
 func NewRunner(settings Settings) (*Runner, error) {
@@ -213,12 +211,11 @@ func newRunner(settings Settings, inspect func(string) (fileReadFacts, error)) (
 		hookPath = &normalizedHookPath
 	}
 	return &Runner{
-		persistenceRoot:    settings.PersistenceRoot,
-		serviceEnvironment: settings.ServiceEnvironment,
-		mode:               settings.Mode,
-		hookPath:           hookPath,
-		globalProcessors:   []Processor{sanitizerProcessor{}},
-		processors:         []Processor{gitWorktreeAdvisoryProcessor{}, goTestSuccessProcessor{}, fileReadContextProcessor{inspect: inspect}},
+		persistenceRoot:  settings.PersistenceRoot,
+		mode:             settings.Mode,
+		hookPath:         hookPath,
+		globalProcessors: []Processor{sanitizerProcessor{}},
+		processors:       []Processor{gitWorktreeAdvisoryProcessor{}, goTestSuccessProcessor{}, fileReadContextProcessor{inspect: inspect}},
 	}, nil
 }
 
@@ -273,7 +270,6 @@ func (r *Runner) Apply(ctx context.Context, req Request) (Result, error) {
 		if hookProcessor == nil {
 			hookProcessor = userHookProcessor{
 				hookPath: r.hookPath, persistenceRoot: r.persistenceRoot,
-				serviceEnvironment: r.serviceEnvironment,
 			}
 		}
 		hook, err := Chain{IDValue: "user", Processors: []Processor{hookProcessor}}.Process(ctx, envelope)

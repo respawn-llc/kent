@@ -39,6 +39,12 @@ const (
 	EnvPrefix = "KENT_"
 	// SessionIDEnv names the environment variable that targets a session.
 	SessionIDEnv = EnvPrefix + "SESSION_ID"
+	// SessionStepIDEnv names the environment variable that targets an Agent Step.
+	SessionStepIDEnv = EnvPrefix + "STEP_ID"
+	// ServerHostEnvName overrides the server host selected by a client.
+	ServerHostEnvName = EnvPrefix + "SERVER_HOST"
+	// ServerPortEnvName overrides the server port selected by a client.
+	ServerPortEnvName = EnvPrefix + "SERVER_PORT"
 )
 
 // OS service identity. New installs register under the "sh.kent" namespace that

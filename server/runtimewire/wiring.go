@@ -107,10 +107,9 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		return nil, errors.New("connection resolver is required")
 	}
 	shellPostprocessor, err := postprocess.NewRunner(postprocess.Settings{
-		PersistenceRoot:    resolver.PersistenceRoot(),
-		Mode:               active.Shell.PostprocessingMode,
-		HookPath:           active.Shell.PostprocessHook,
-		ServiceEnvironment: opts.ServiceEnvironment,
+		PersistenceRoot: resolver.PersistenceRoot(),
+		Mode:            active.Shell.PostprocessingMode,
+		HookPath:        active.Shell.PostprocessHook,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("compile effective shell postprocessor: %w", err)

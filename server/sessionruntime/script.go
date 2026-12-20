@@ -22,14 +22,13 @@ const (
 )
 
 type ScriptCommand struct {
-	Path               string
-	Args               []string
-	Workdir            *string
-	Env                []string
-	ServiceEnvironment *commandenv.ServiceEnvironment
-	Stdin              []byte
-	OutputLimitBytes   *int
-	CancellationGrace  *time.Duration
+	Path              string
+	Args              []string
+	Workdir           *string
+	Environment       commandenv.CommandEnvironment
+	Stdin             []byte
+	OutputLimitBytes  *int
+	CancellationGrace *time.Duration
 }
 
 type DetachedScriptExecutionRequest struct {
@@ -204,7 +203,7 @@ func prepareAuthorityScriptProcess(command ScriptCommand) (*scriptProcess, error
 		}
 		cancellationGrace = *command.CancellationGrace
 	}
-	cmd, err := commandenv.CommandContext(context.Background(), command.ServiceEnvironment, command.Path, command.Env, command.Args...)
+	cmd, err := commandenv.CommandContext(context.Background(), command.Environment, command.Path, command.Args...)
 	if err != nil {
 		return nil, fmt.Errorf("prepare script command: %w", err)
 	}
@@ -213,9 +212,6 @@ func prepareAuthorityScriptProcess(command ScriptCommand) (*scriptProcess, error
 			return nil, fmt.Errorf("script workdir must not be empty when present")
 		}
 		cmd.Dir = *command.Workdir
-	}
-	if command.Env != nil {
-		cmd.Env = append([]string(nil), command.Env...)
 	}
 	if command.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(command.Stdin)

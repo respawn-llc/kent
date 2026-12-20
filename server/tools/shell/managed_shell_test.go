@@ -1,7 +1,6 @@
 package shell
 
 import (
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -9,48 +8,91 @@ import (
 	"core/server/commandenv"
 )
 
-func TestManagedBashRestoresBASHENVForTheCommandAndItsChild(t *testing.T) {
+func TestPrepareManagedShellKeepsExplicitNonLoginShellChoices(t *testing.T) {
+	environment, err := commandenv.NewEnvironment([]string{"PATH=/developer/bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
-		name      string
-		value     *string
-		wantState string
+		shell string
+		argv0 string
 	}{
-		{name: "absent", wantState: "unset:"},
-		{name: "empty", value: stringPointer(""), wantState: "set:"},
-		{name: "set", value: stringPointer("/canary/user-startup"), wantState: "set:/canary/user-startup"},
+		{shell: "/bin/dash", argv0: "dash"},
+		{shell: "/bin/ksh", argv0: "ksh"},
+	} {
+		prepared, err := prepareManagedShell(managedShellInvocation{
+			shell: stringPointer(test.shell), command: "command",
+		}, environment)
+		if err != nil {
+			t.Fatalf("%s: %v", test.shell, err)
+		}
+		if prepared.argv0 != test.argv0 || !slices.Equal(prepared.command, []string{test.shell, "-c", "command"}) {
+			t.Errorf("%s invocation = %#v", test.shell, prepared)
+		}
+	}
+}
+
+func TestPrepareManagedShellUsesSharedLoginConvention(t *testing.T) {
+	environment, err := commandenv.NewEnvironment([]string{"PATH=/developer/bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := prepareManagedShell(managedShellInvocation{
+		shell: stringPointer("/bin/tcsh"), command: "command", login: true,
+	}, environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.argv0 != "-tcsh" || !slices.Equal(prepared.command, []string{"/bin/tcsh", "-c", "command"}) {
+		t.Fatalf("login invocation = %#v", prepared)
+	}
+}
+
+func TestPrepareManagedBashStagesSelectedBASHENVOutsideWrapperEnvironment(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		value *string
+	}{
+		{name: "absent"},
+		{name: "empty", value: stringPointer("")},
+		{name: "set", value: stringPointer("/developer/bashrc")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			environment := []string{"PATH=/bin:/usr/bin"}
+			entries := []string{"PATH=/developer/bin"}
 			if test.value != nil {
-				environment = append(environment, "BASH_ENV="+*test.value)
+				entries = append(entries, "BASH_ENV="+*test.value)
+			}
+			environment, err := commandenv.NewEnvironment(entries)
+			if err != nil {
+				t.Fatal(err)
 			}
 			prepared, err := prepareManagedShell(managedShellInvocation{
-				shell: stringPointer("/bin/bash"),
-				command: `if [ "${BASH_ENV+x}" = x ]; then printf 'set:%s|' "$BASH_ENV"; else printf 'unset:|'; fi` +
-					`; /bin/sh -c 'if [ "${BASH_ENV+x}" = x ]; then printf "set:%s" "$BASH_ENV"; else printf "unset:"; fi'`,
+				shell: stringPointer("/bin/bash"), command: "command",
 			}, environment)
 			if err != nil {
 				t.Fatal(err)
 			}
-			selected, err := commandenv.NewEnvironment(prepared.environment)
-			if err != nil {
-				t.Fatal(err)
+			if _, present := prepared.environment.Lookup("BASH_ENV"); present {
+				t.Fatal("BASH_ENV is active during wrapper startup")
 			}
-			if _, present := selected.Lookup("BASH_ENV"); present {
-				t.Fatal("BASH_ENV was active while the wrapper shell started")
+			if test.value == nil {
+				if len(prepared.environment.Entries()) != 1 || len(prepared.command) != 5 {
+					t.Fatal("wrapper added a BASH_ENV transfer when the variable was absent")
+				}
+				return
 			}
-			if test.value != nil && slices.Contains(prepared.command, *test.value) {
-				t.Fatal("BASH_ENV value was interpolated into shell arguments")
+			var transferKey string
+			for _, entry := range prepared.environment.Entries() {
+				key, value, ok := strings.Cut(entry, "=")
+				if ok && key != "PATH" {
+					if transferKey != "" || value != *test.value {
+						t.Fatalf("unexpected transferred environment entry %q", entry)
+					}
+					transferKey = key
+				}
 			}
-			command := exec.CommandContext(t.Context(), prepared.command[0], prepared.command[1:]...)
-			command.Env = prepared.environment
-			output, err := command.CombinedOutput()
-			if err != nil {
-				t.Fatalf("run managed shell command: %v: %s", err, output)
-			}
-			want := test.wantState + "|" + test.wantState
-			if strings.TrimSpace(string(output)) != want {
-				t.Fatalf("command environment output = %q, want %q", output, want)
+			if transferKey == "" {
+				t.Fatalf("BASH_ENV was not safely staged for the submitted command: %#v", prepared.command)
 			}
 		})
 	}

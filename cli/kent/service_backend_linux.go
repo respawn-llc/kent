@@ -17,6 +17,8 @@ import (
 
 type systemdServiceBackend struct{}
 
+const serviceRollbackTimeout = 5 * time.Second
+
 func currentServiceBackend() serviceBackend {
 	return systemdServiceBackend{}
 }
@@ -58,12 +60,22 @@ func (systemdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 		if installed {
 			return
 		}
+		var rollbackErr error
 		if previousExists {
-			_ = os.WriteFile(path, previousUnit, 0o644)
+			if err := os.WriteFile(path, previousUnit, 0o644); err != nil {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore previous systemd unit: %w", err))
+			}
 		} else {
-			_ = os.Remove(path)
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("remove rejected systemd unit: %w", err))
+			}
 		}
-		_, _ = runServiceCommand(ctx, "systemctl", "--user", "daemon-reload")
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceRollbackTimeout)
+		defer cancel()
+		if _, err := runServiceCommand(rollbackCtx, "systemctl", "--user", "daemon-reload"); err != nil {
+			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("reload systemd after restoring the unit: %w", err))
+		}
+		resultErr = errors.Join(resultErr, rollbackErr)
 	}()
 	if _, err := runServiceCommand(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
 		return err

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 
@@ -112,7 +113,12 @@ func taskImportSubcommand(args []string, stdout, stderr io.Writer) int {
 		candidates := &taskimportpb.CredentialCandidates{EnvironmentToken: githubcredentials.EnvironmentToken(os.LookupEnv)}
 		if candidates.EnvironmentToken == nil {
 			var err error
-			candidates.LoginToken, err = githubcredentials.LoginToken(context.Background())
+			candidates.LoginToken, err = githubcredentials.LoginToken(
+				context.Background(),
+				func(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
+					return exec.CommandContext(ctx, name, args...), nil
+				},
+			)
 			if err != nil {
 				diagnostic := err.Error()
 				candidates.LoginDiagnostic = &diagnostic

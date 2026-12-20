@@ -1228,7 +1228,13 @@ func (r execGitCommandRunner) Run(ctx context.Context, dir string, args ...strin
 		environment = childEnvironment.Entries()
 	}
 	environment = gitenv.WithoutRepositoryOverrides(environment)
-	cmd, err := commandenv.CommandContext(ctx, r.serviceEnvironment, "git", environment, argv...)
+	values, err := commandenv.NewEnvironment(environment)
+	if err != nil {
+		return nil, -1, err
+	}
+	cmd, err := commandenv.CommandContext(ctx, commandenv.CommandEnvironment{
+		Values: &values, ResolveExecutable: r.serviceEnvironment != nil,
+	}, "git", argv...)
 	if err != nil {
 		return nil, -1, err
 	}

@@ -2,8 +2,6 @@ package taskimport
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 
@@ -51,20 +49,24 @@ func loginToken(
 	serviceEnvironment *commandenv.ServiceEnvironment,
 	persistenceRoot string,
 ) (*string, error) {
-	environment := os.Environ()
+	var values commandenv.Environment
 	if serviceEnvironment != nil {
-		childEnvironment, err := serviceEnvironment.ChildEnvironment(persistenceRoot, false)
+		selected, err := serviceEnvironment.ChildEnvironment(persistenceRoot, false)
 		if err != nil {
 			return nil, err
 		}
-		environment = childEnvironment.Entries()
-	}
-	command, err := commandenv.CommandContext(ctx, serviceEnvironment, "gh", environment, "auth", "token", "--hostname", "github.com")
-	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return nil, nil
+		values = selected
+	} else {
+		var err error
+		values, err = commandenv.NewEnvironment(os.Environ())
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("GitHub login discovery: %w", err)
 	}
-	return githubcredentials.LoginTokenFromCommand(command)
+	commandEnvironment := commandenv.CommandEnvironment{
+		Values: &values, ResolveExecutable: serviceEnvironment != nil,
+	}
+	return githubcredentials.LoginToken(ctx, func(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
+		return commandenv.CommandContext(ctx, commandEnvironment, name, args...)
+	})
 }

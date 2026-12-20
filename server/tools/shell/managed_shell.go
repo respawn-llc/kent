@@ -18,14 +18,11 @@ type managedShellInvocation struct {
 
 type preparedManagedShell struct {
 	command     []string
-	environment []string
+	environment commandenv.Environment
+	argv0       string
 }
 
-func prepareManagedShell(invocation managedShellInvocation, environment []string) (preparedManagedShell, error) {
-	selectedEnvironment, err := commandenv.NewEnvironment(environment)
-	if err != nil {
-		return preparedManagedShell{}, err
-	}
+func prepareManagedShell(invocation managedShellInvocation, selectedEnvironment commandenv.Environment) (preparedManagedShell, error) {
 	shell := ""
 	if invocation.shell != nil {
 		shell = strings.TrimSpace(*invocation.shell)
@@ -36,54 +33,30 @@ func prepareManagedShell(invocation managedShellInvocation, environment []string
 	if shell == "" {
 		return preparedManagedShell{}, errors.New("managed shell command has no configured account shell")
 	}
-	if invocation.login {
-		return preparedManagedShell{
-			command:     []string{shell, "-lc", invocation.command},
-			environment: selectedEnvironment.Entries(),
-		}, nil
+	script := invocation.command
+	if !invocation.login && filepath.Base(shell) == "bash" {
+		var err error
+		script, selectedEnvironment, err = prepareManagedBash(script, selectedEnvironment)
+		if err != nil {
+			return preparedManagedShell{}, err
+		}
 	}
-	switch filepath.Base(shell) {
-	case "bash":
-		return prepareManagedBash(shell, invocation.command, selectedEnvironment)
-	case "zsh":
-		return preparedManagedShell{
-			command:     []string{shell, "-f", "-c", invocation.command},
-			environment: selectedEnvironment.Entries(),
-		}, nil
-	case "fish":
-		return preparedManagedShell{
-			command:     []string{shell, "--no-config", "-c", invocation.command},
-			environment: selectedEnvironment.Entries(),
-		}, nil
-	case "csh", "tcsh":
-		return preparedManagedShell{
-			command:     []string{shell, "-f", "-c", invocation.command},
-			environment: selectedEnvironment.Entries(),
-		}, nil
-	case "sh":
-		return preparedManagedShell{
-			command:     []string{shell, "-c", invocation.command},
-			environment: selectedEnvironment.Entries(),
-		}, nil
-	default:
-		return preparedManagedShell{}, fmt.Errorf("managed command startup suppression is unsupported for shell %q", shell)
-	}
+	shellInvocation := commandenv.BuildShellInvocation(shell, script, invocation.login, !invocation.login)
+	command := append([]string{shell}, shellInvocation.Arguments...)
+	return preparedManagedShell{command: command, environment: selectedEnvironment, argv0: shellInvocation.Argv0}, nil
 }
 
-func prepareManagedBash(shell string, userCommand string, environment commandenv.Environment) (preparedManagedShell, error) {
+func prepareManagedBash(userCommand string, environment commandenv.Environment) (string, commandenv.Environment, error) {
 	script := userCommand
 	if value, present := environment.Lookup("BASH_ENV"); present {
 		key, err := bashEnvironmentTransferKey(environment)
 		if err != nil {
-			return preparedManagedShell{}, err
+			return "", commandenv.Environment{}, err
 		}
 		environment = environment.Without("BASH_ENV").With(key, value)
 		script = `export BASH_ENV="$` + key + `"` + "\nunset " + key + "\n" + userCommand
 	}
-	return preparedManagedShell{
-		command:     []string{shell, "--noprofile", "--norc", "-c", script},
-		environment: environment.Entries(),
-	}, nil
+	return script, environment, nil
 }
 
 func bashEnvironmentTransferKey(environment commandenv.Environment) (string, error) {

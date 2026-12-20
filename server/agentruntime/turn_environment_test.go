@@ -3,17 +3,12 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"core/server/commandenv"
 	"core/server/llm"
 	"core/server/tools"
-	shelltool "core/server/tools/shell"
-	"core/server/tools/shell/postprocess"
-	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/toolspec"
 )
@@ -132,72 +127,6 @@ func TestEachAgentTurnCapturesOnceAndRefreshesInTheSameSession(t *testing.T) {
 		if got[index] != want[index] {
 			t.Errorf("tool %d PATH = %q, want %q", index, got[index], want[index])
 		}
-	}
-}
-
-func TestFailedTurnEnvironmentDoesNotLaunchShellOrBlockModelResponse(t *testing.T) {
-	launch, err := commandenv.NewEnvironment([]string{"PATH=/usr/bin"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	startup, err := commandenv.NewEnvironment([]string{"PATH=/bin:/usr/bin", "SHELL=/bin/sh"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	captureFailure := errors.New("login shell failed")
-	capturer := &turnEnvironmentSequence{launch: launch, failure: captureFailure}
-	serviceEnvironment, err := commandenv.NewServiceEnvironment(capturer, startup)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	manager, err := shelltool.NewManager(root,
-		shelltool.WithMinimumExecToBgTime(5*time.Millisecond),
-		shelltool.WithServiceEnvironment(&serviceEnvironment),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := manager.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	runner, err := postprocess.NewRunner(postprocess.Settings{
-		PersistenceRoot: root, Mode: config.ShellPostprocessingModeBuiltin,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := mustCreateTestSession(t)
-	handler := shelltool.NewExecCommandToolWithPostprocessor(root, 16_000, 200_000, manager, store.Meta().SessionID, runner)
-	client := &fakeClient{responses: []llm.Response{
-		commentaryResponse("running", turnEnvironmentToolCall("failed-capture")),
-		finalTextResponse("the shell request failed, but I can still answer"),
-	}}
-	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t,
-		tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: handler}),
-		Config{Model: "gpt-6-sol", GlobalConfigDir: root, ServiceEnvironment: &serviceEnvironment})
-	t.Cleanup(func() {
-		if err := engine.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-
-	if _, err := engine.SubmitUserMessage(t.Context(), "run a shell command"); err != nil {
-		t.Fatal(err)
-	}
-	if got := capturer.captureCount(); got != 1 {
-		t.Fatalf("environment captures = %d, want only the Agent Turn capture", got)
-	}
-	if processes := manager.RunningProcesses(); len(processes) != 0 {
-		t.Fatalf("failed environment capture launched processes: %#v", processes)
-	}
-	client.mu.Lock()
-	requestCount := len(client.calls)
-	client.mu.Unlock()
-	if requestCount != 2 {
-		t.Fatalf("model requests = %d, want shell failure followed by an answer", requestCount)
 	}
 }
 

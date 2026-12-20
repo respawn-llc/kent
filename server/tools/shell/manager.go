@@ -204,22 +204,33 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 	if err != nil {
 		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
 	}
-	var postprocessEnvironment []string
-	if m.serviceEnvironment != nil {
-		postprocessEnvironment = append([]string(nil), environment...)
+	selectedEnvironment, err := commandenv.NewEnvironment(environment)
+	if err != nil {
+		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
+	}
+	postprocessValues := selectedEnvironment
+	postprocessEnvironment := commandenv.CommandEnvironment{
+		Values: &postprocessValues, ResolveExecutable: m.serviceEnvironment != nil,
 	}
 	commandArgs := req.Command
+	argv0 := ""
 	if req.managedShell != nil {
-		prepared, prepareErr := prepareManagedShell(*req.managedShell, environment)
+		prepared, prepareErr := prepareManagedShell(*req.managedShell, selectedEnvironment)
 		if prepareErr != nil {
 			return processResult{}, fmt.Errorf("prepare managed shell command: %w", prepareErr)
 		}
 		commandArgs = prepared.command
-		environment = prepared.environment
+		argv0 = prepared.argv0
+		selectedEnvironment = prepared.environment
 	}
-	cmd, err := commandenv.CommandContext(context.Background(), m.serviceEnvironment, commandArgs[0], environment, commandArgs[1:]...)
+	commandEnvironment := postprocessEnvironment
+	commandEnvironment.Values = &selectedEnvironment
+	cmd, err := commandenv.CommandContext(context.Background(), commandEnvironment, commandArgs[0], commandArgs[1:]...)
 	if err != nil {
 		return processResult{}, fmt.Errorf("prepare shell command: %w", err)
+	}
+	if argv0 != "" {
+		cmd.Args[0] = argv0
 	}
 	cmd.Dir = workdir
 	prepareManagedExec(cmd)
@@ -250,7 +261,7 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 		executionCorrelation: cloneExecutionCorrelation(req.ExecutionCorrelation),
 		command:              strings.TrimSpace(req.DisplayCommand),
 		workdir:              workdir,
-		environment:          postprocessEnvironment,
+		environment:          &postprocessEnvironment,
 		raw:                  req.Raw,
 		postprocessor:        runner,
 		preserveOutput:       runner.PreservesRawOutput(req.Raw),

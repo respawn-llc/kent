@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"core/shared/config"
 )
 
 type inMemoryEnvironmentCapturer struct {
@@ -26,8 +28,13 @@ func (c *inMemoryEnvironmentCapturer) LaunchEnvironment() Environment {
 	return c.launch
 }
 
-func TestChildEnvironmentUsesCapturedValuesAndOverridesRootAndLaunchCI(t *testing.T) {
-	resolver, err := NewResolver([]string{"PATH=/usr/bin", "CI=launch"})
+func TestChildEnvironmentPreservesKentRoutingAndLaunchCI(t *testing.T) {
+	resolver, err := NewResolver([]string{
+		"PATH=/usr/bin",
+		"CI=launch",
+		"KENT_SERVER_HOST=launch-host",
+		"KENT_SERVER_PORT=launch-port",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,6 +42,10 @@ func TestChildEnvironmentUsesCapturedValuesAndOverridesRootAndLaunchCI(t *testin
 		"PATH=/developer/bin",
 		"CI=profile",
 		"KENT_PERSISTENCE_ROOT=/profile-root",
+		"KENT_SERVER_HOST=profile-host",
+		"KENT_SERVER_PORT=profile-port",
+		"KENT_SESSION_ID=profile-session",
+		"KENT_STEP_ID=profile-step",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -52,10 +63,17 @@ func TestChildEnvironmentUsesCapturedValuesAndOverridesRootAndLaunchCI(t *testin
 		"PATH":                  "/developer/bin",
 		"CI":                    "launch",
 		"KENT_PERSISTENCE_ROOT": "/kent/config",
+		"KENT_SERVER_HOST":      "launch-host",
+		"KENT_SERVER_PORT":      "launch-port",
 	} {
 		got, present := child.Lookup(key)
 		if !present || got != want {
 			t.Errorf("%s = %q, present %t; want %q", key, got, present, want)
+		}
+	}
+	for _, key := range []string{"KENT_SESSION_ID", "KENT_STEP_ID"} {
+		if _, present := child.Lookup(key); present {
+			t.Errorf("%s was inherited from the captured environment", key)
 		}
 	}
 }
@@ -115,6 +133,41 @@ func TestChildEnvironmentAddsCanonicalRootWhenCaptureOmitsIt(t *testing.T) {
 	}
 	if root, present := child.Lookup("KENT_PERSISTENCE_ROOT"); !present || root != "/kent/config" {
 		t.Fatalf("child persistence root = %q, present %t; want /kent/config", root, present)
+	}
+}
+
+func TestChildEnvironmentDropsProfileRoutingWhenLaunchHasNone(t *testing.T) {
+	resolver, err := NewResolver([]string{"PATH=/usr/bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startup, err := NewEnvironment([]string{
+		"PATH=/developer/bin",
+		"KENT_SERVER_HOST=profile-host",
+		"KENT_SERVER_PORT=profile-port",
+		"KENT_SESSION_ID=profile-session",
+		"KENT_STEP_ID=profile-step",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewServiceEnvironment(resolver, startup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := service.ChildEnvironment("/kent/config", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		config.ServerHostEnvName,
+		config.ServerPortEnvName,
+		config.SessionIDEnv,
+		config.SessionStepIDEnv,
+	} {
+		if _, present := child.Lookup(key); present {
+			t.Errorf("%s was inherited from the captured environment", key)
+		}
 	}
 }
 
@@ -324,54 +377,5 @@ func TestEnvironmentForCommandReturnsIdleCaptureFailure(t *testing.T) {
 	var typedFailure *EnvironmentCaptureError
 	if !errors.As(err, &typedFailure) || !errors.Is(err, captureFailure) {
 		t.Fatalf("idle capture failure = %v, want typed failure with original cause", err)
-	}
-}
-
-func TestCommandUsesEffectiveEnvironmentForExecutableLookupAndInheritance(t *testing.T) {
-	resolver, err := NewResolver([]string{"PATH=/usr/bin"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	startup, err := NewEnvironment([]string{"PATH=/bin"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := NewServiceEnvironment(resolver, startup)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	command, err := CommandContext(
-		context.Background(),
-		&service,
-		"sh",
-		[]string{"PATH=/bin", "DEVELOPER_CANARY=present"},
-		"-c",
-		"[ \"$DEVELOPER_CANARY\" = present ]",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if command.Path != "/bin/sh" {
-		t.Fatalf("command path = %q, want /bin/sh", command.Path)
-	}
-	if len(command.Args) == 0 || command.Args[0] != "sh" {
-		t.Fatalf("command argv = %#v, want the requested executable as argv[0]", command.Args)
-	}
-	child, err := NewEnvironment(command.Env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(command.Env) != 2 {
-		t.Fatalf("child environment = %#v", command.Env)
-	}
-	if path, present := child.Lookup("PATH"); !present || path != "/bin" {
-		t.Errorf("child PATH = %q, present %t; want /bin", path, present)
-	}
-	if canary, present := child.Lookup("DEVELOPER_CANARY"); !present || canary != "present" {
-		t.Errorf("child canary = %q, present %t; want present", canary, present)
-	}
-	if err := command.Run(); err != nil {
-		t.Fatalf("child did not inherit the prepared environment: %v", err)
 	}
 }

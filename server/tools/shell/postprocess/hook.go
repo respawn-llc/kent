@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -40,9 +40,8 @@ type hookResponse struct {
 }
 
 type userHookProcessor struct {
-	persistenceRoot    string
-	hookPath           *string
-	serviceEnvironment *commandenv.ServiceEnvironment
+	persistenceRoot string
+	hookPath        *string
 }
 
 func (p userHookProcessor) ID() string {
@@ -77,22 +76,26 @@ func (p userHookProcessor) Process(ctx context.Context, envelope Envelope) (Deci
 	timeoutCtx, cancel := context.WithTimeout(ctx, hookTimeout)
 	defer cancel()
 
-	baseEnvironment := os.Environ()
-	if req.Environment != nil {
-		baseEnvironment = append([]string(nil), req.Environment...)
-	} else if p.serviceEnvironment != nil {
-		childEnvironment, environmentErr := p.serviceEnvironment.EnvironmentForCommand(ctx, p.persistenceRoot, true)
-		if environmentErr != nil {
-			return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: environmentErr}
+	if req.Environment == nil {
+		return Decision{}, ProcessorError{
+			Severity: FailureUnrecoverable,
+			Message:  "command postprocess environment snapshot is missing",
+			Err:      errors.New("command postprocess environment snapshot is missing"),
 		}
-		baseEnvironment = childEnvironment.Entries()
 	}
-	environment := tools.EnrichShellEnvForSession(baseEnvironment, req.OwnerSessionID)
+	environment := tools.EnrichShellEnvForSession(req.Environment.Values.Entries(), req.OwnerSessionID)
 	environment, err = tools.FilterCredentialEnvironment(p.persistenceRoot, environment)
 	if err != nil {
 		return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: err}
 	}
-	cmd, err := commandenv.CommandContext(timeoutCtx, p.serviceEnvironment, hookPath, environment)
+	values, err := commandenv.NewEnvironment(environment)
+	if err != nil {
+		return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: err}
+	}
+	commandEnvironment := commandenv.CommandEnvironment{
+		Values: &values, ResolveExecutable: req.Environment.ResolveExecutable,
+	}
+	cmd, err := commandenv.CommandContext(timeoutCtx, commandEnvironment, hookPath)
 	if err != nil {
 		return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: err}
 	}

@@ -13,6 +13,12 @@ type Environment struct {
 	values map[string]string
 }
 
+// CommandEnvironment is a prepared child environment and its executable lookup policy.
+type CommandEnvironment struct {
+	Values            *Environment
+	ResolveExecutable bool
+}
+
 func NewEnvironment(entries []string) (Environment, error) {
 	return parseEnvironmentEntries(entries)
 }
@@ -129,6 +135,17 @@ func (e ServiceEnvironment) childEnvironment(base Environment, persistenceRoot s
 		return Environment{}, err
 	}
 	child := base.With(config.PersistenceRootEnvName, root)
+	for _, key := range []string{
+		config.ServerHostEnvName,
+		config.ServerPortEnvName,
+	} {
+		if value, present := e.resolver.LaunchEnvironment().Lookup(key); present {
+			child = child.With(key, value)
+		} else {
+			child = child.Without(key)
+		}
+	}
+	child = child.Without(config.SessionIDEnv).Without(config.SessionStepIDEnv)
 	if preserveLaunchCI {
 		if value, present := e.resolver.LaunchEnvironment().Lookup("CI"); present {
 			child = child.With("CI", value)

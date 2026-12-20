@@ -2415,11 +2415,14 @@ func (s *Service) runSetupScript(ctx context.Context, scriptPath string, payload
 	if err != nil {
 		return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", err), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
 	}
+	values, err := commandenv.NewEnvironment(environment)
+	if err != nil {
+		return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", err), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
+	}
 	cmd, err := commandenv.CommandContext(
 		setupCtx,
-		s.serviceEnvironment,
+		commandenv.CommandEnvironment{Values: &values, ResolveExecutable: s.serviceEnvironment != nil},
 		scriptPath,
-		environment,
 		payload.SourceWorkspaceRoot,
 		payload.BranchName,
 		payload.WorktreeRoot,

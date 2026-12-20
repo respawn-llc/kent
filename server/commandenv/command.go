@@ -12,33 +12,29 @@ import (
 
 func CommandContext(
 	ctx context.Context,
-	service *ServiceEnvironment,
+	environment CommandEnvironment,
 	name string,
-	environment []string,
 	args ...string,
 ) (*exec.Cmd, error) {
-	if service == nil {
-		command := exec.CommandContext(ctx, name, args...)
-		if environment != nil {
-			command.Env = append([]string(nil), environment...)
-		}
-		return command, nil
-	}
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("command executable is required")
 	}
-	effective, err := NewEnvironment(environment)
-	if err != nil {
-		return nil, err
+	if environment.ResolveExecutable && environment.Values == nil {
+		return nil, errors.New("command environment is required for executable lookup")
 	}
-	resolved, err := resolveExecutable(name, effective)
-	if err != nil {
-		return nil, err
+	executable := name
+	if environment.ResolveExecutable {
+		resolved, err := resolveExecutable(name, *environment.Values)
+		if err != nil {
+			return nil, err
+		}
+		executable = resolved
 	}
-	command := exec.CommandContext(ctx, resolved, args...)
+	command := exec.CommandContext(ctx, executable, args...)
 	command.Args[0] = name
-	command.Path = resolved
-	command.Env = effective.Entries()
+	if environment.Values != nil {
+		command.Env = environment.Values.Entries()
+	}
 	return command, nil
 }
 
@@ -56,7 +52,7 @@ func resolveExecutable(name string, environment Environment) (string, error) {
 		}
 		candidate := filepath.Join(directory, name)
 		info, err := os.Stat(candidate)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		if err != nil || !info.Mode().IsRegular() || !canExecute(candidate) {
 			continue
 		}
 		if !filepath.IsAbs(candidate) {
