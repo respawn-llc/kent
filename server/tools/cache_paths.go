@@ -83,7 +83,7 @@ func nativeFileCacheRoots() []FilesystemRoot {
 			slog.Warn("Windows LocalAppData cache roots unavailable", "path", localAppData, "error", "LocalAppData is not an existing directory")
 			return nativeFileCacheHomeRoot(homeCache, homeCacheConventional)
 		}
-		return windowsNativeFileCacheRoots(homeCache, homeCacheAllowed, localRoot)
+		return windowsNativeFileCacheRoots(homeCache, homeCacheAllowed, localRoot, homeRoot)
 	default:
 		if homeCacheAllowed {
 			return []FilesystemRoot{homeCache}
@@ -234,7 +234,12 @@ func nativeCacheRootContains(root FilesystemRoot, candidate string) (bool, error
 	return inside && resolved, nil
 }
 
-func windowsNativeFileCacheRoots(homeCache FilesystemRoot, hasHomeCache bool, localAppData FilesystemRoot) []FilesystemRoot {
+func windowsNativeFileCacheRoots(
+	homeCache FilesystemRoot,
+	hasHomeCache bool,
+	localAppData FilesystemRoot,
+	homeRoot FilesystemRoot,
+) []FilesystemRoot {
 	localRoots := make([]FilesystemRoot, 0, 2)
 	for _, relative := range []string{
 		filepath.Join("pip", "Cache"),
@@ -245,7 +250,25 @@ func windowsNativeFileCacheRoots(homeCache FilesystemRoot, hasHomeCache bool, lo
 		if !exists {
 			continue
 		}
-		if !nativeCachePathsEqual(root.RealPath, path, root.Info) {
+		conventional := nativeCachePathsEqual(root.RealPath, path, root.Info)
+		if !nativeCacheRootAllowed(root, conventional, homeRoot) {
+			continue
+		}
+		withinLocalAppData, err := nativeCacheRootContains(localAppData, root.RealPath)
+		if err != nil {
+			slog.Warn("Windows native file cache root boundary check failed", "path", path, "error", err)
+			continue
+		}
+		containsLocalAppData, err := nativeCacheRootContains(root, localAppData.RealPath)
+		if err != nil {
+			slog.Warn("Windows native file cache root boundary check failed", "path", path, "error", err)
+			continue
+		}
+		if containsLocalAppData {
+			slog.Warn("Windows native file cache root contains LocalAppData", "path", path, "resolved_path", root.RealPath)
+			continue
+		}
+		if withinLocalAppData && !conventional {
 			slog.Warn("Windows native file cache root resolves outside its designated directory", "path", path, "resolved_path", root.RealPath)
 			continue
 		}

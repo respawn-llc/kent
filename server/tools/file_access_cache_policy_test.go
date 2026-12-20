@@ -393,6 +393,64 @@ func TestFileAccessPolicyAllowsOnlySelectedWindowsCacheRoots(t *testing.T) {
 	assertFileAccessPolicyRequestsApproval(t, ordinaryFile)
 }
 
+func TestFileAccessPolicyAllowsWindowsLocalAppDataCacheRedirect(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows cache paths")
+	}
+	for _, relative := range []string{
+		filepath.Join("pip", "Cache"),
+		"D3DSCache",
+	} {
+		t.Run(relative, func(t *testing.T) {
+			home := nonTemporaryDirectoryForTest(t)
+			localAppData := nonTemporaryDirectoryForTest(t)
+			cacheDestination := filepath.Join(nonTemporaryDirectoryForTest(t), "redirected-cache")
+			cachePath := filepath.Join(localAppData, relative)
+			if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+				t.Fatalf("create LocalAppData cache parent: %v", err)
+			}
+			if err := os.MkdirAll(cacheDestination, 0o755); err != nil {
+				t.Fatalf("create redirected cache destination: %v", err)
+			}
+			if err := os.Symlink(cacheDestination, cachePath); err != nil {
+				t.Skipf("Windows directory symlink unavailable: %v", err)
+			}
+			target := filepath.Join(cacheDestination, "fixture.md")
+			if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+				t.Fatalf("write redirected cache fixture: %v", err)
+			}
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("LOCALAPPDATA", localAppData)
+
+			assertFileAccessPolicyAllowsWithoutApproval(t, target)
+		})
+	}
+}
+
+func TestFileAccessPolicyRejectsWindowsCacheRedirectContainingLocalAppData(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows cache paths")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	redirectRoot := nonTemporaryDirectoryForTest(t)
+	localAppData := filepath.Join(redirectRoot, "local-app-data")
+	cachePath := filepath.Join(localAppData, "pip", "Cache")
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+		t.Fatalf("create LocalAppData cache parent: %v", err)
+	}
+	if err := os.Symlink(redirectRoot, cachePath); err != nil {
+		t.Skipf("Windows directory symlink unavailable: %v", err)
+	}
+	target := filepath.Join(cachePath, "fixture.md")
+	if err := os.WriteFile(filepath.Join(redirectRoot, "fixture.md"), []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write redirected cache fixture: %v", err)
+	}
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", localAppData)
+
+	assertFileAccessPolicyRequestsApproval(t, target)
+}
+
 func TestFileAccessPolicyDoesNotFoldWindowsCacheChildNames(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows cache paths")
