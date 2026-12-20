@@ -41,7 +41,7 @@ func (c *Remote) LiveWait(ctx context.Context, request *runtimepb.LiveWaitReques
 func (c *Remote) LiveWatch(ctx context.Context, request *promptpb.LiveWatchRequest) (*promptpb.LiveWatchSuccess, error) {
 	response, err := callGeneratedBinary(c, ctx,
 		bootstrapMethod(promptpb.File_kent_api_prompt_prompt_proto, "LiveWatchService", "Watch"),
-		request, &promptpb.LiveWatchResult{}, runtimeLiveGeneratedError[*promptpb.LiveWatchError])
+		request, &promptpb.LiveWatchResult{}, runtimeLiveWatchGeneratedError)
 	if err != nil {
 		return nil, err
 	}
@@ -51,6 +51,16 @@ func (c *Remote) LiveWatch(ctx context.Context, request *promptpb.LiveWatchReque
 		}
 	}
 	return response, nil
+}
+
+func runtimeLiveWatchGeneratedError(failure *promptpb.LiveWatchError) error {
+	if _, ok := failure.GetDetail().(*promptpb.LiveWatchError_PromptsExcluded); ok {
+		return protoapi.SessionTargetErrorFromProto(
+			failure.GetPromptsExcluded(),
+			serverapi.ErrRuntimeWatchPromptsExcluded,
+		)
+	}
+	return runtimeLiveGeneratedError[*promptpb.LiveWatchError](failure)
 }
 
 func runtimeLiveGeneratedError[Failure runtimeControlFailure](failure Failure) error {
