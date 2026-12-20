@@ -1,14 +1,88 @@
 import { describe, expect, it } from "bun:test";
 
 import type { ChatTranscriptPage, ChatTranscriptPayloadByKind } from "@/api";
-import { hydration, page, row, sequences, visit } from "@/test-support/transcript-window";
+import { hydration, idle, page, row, sequences, visit } from "@/test-support/transcript-window";
 
-import { TranscriptWindow, type TranscriptPageRequest } from "./index";
+import { TranscriptWindow, type TranscriptPageRequest, type TranscriptWindowResult } from "./index";
 
 function open(window: TranscriptWindow, tail: ChatTranscriptPage): void {
   expect(window.dispatch({ kind: "opening-success", permit: window.openingPermit, page: tail }).kind).toBe(
     "accepted",
   );
+}
+
+function command(sequence: number): ChatTranscriptPage["entries"][number] {
+  return {
+    ...row(sequence),
+    Kind: "tool_call",
+    User: null,
+    ToolCall: { StepID: "import", ToolCallID: `inventory-${String(sequence)}`, ToolName: "read_file" },
+  };
+}
+
+function errorRow(sequence: number): ChatTranscriptPage["entries"][number] {
+  return {
+    ...row(sequence),
+    Kind: "notice",
+    User: null,
+    Notice: {
+      Reason: "runtime_diagnostic",
+      Severity: "error",
+      MessageType: null,
+      Diagnostic: { Code: "fixture", Detail: "Invalid inventory manifest" },
+    },
+  };
+}
+
+function pageRequest(result: TranscriptWindowResult): TranscriptPageRequest | undefined {
+  for (const effect of result.effects) {
+    if (effect.kind === "page-request") return effect.request;
+  }
+  return undefined;
+}
+
+function onlyHistoryRetry(window: TranscriptWindow, cursor: number, error: Error) {
+  const { older, newer, historyGaps } = window.snapshot;
+  const retries = [
+    { boundary: older, action: { kind: "retry", direction: "older" } as const },
+    { boundary: newer, action: { kind: "retry", direction: "newer" } as const },
+    ...(historyGaps ?? []).map(({ leftCursor, boundary }) => ({
+      boundary,
+      action: { kind: "retry-gap", leftCursor } as const,
+    })),
+  ].filter(({ boundary }) => boundary.kind === "error");
+  expect(retries).toHaveLength(1);
+  const retry = retries[0];
+  if (retry === undefined) throw new Error("Expected an actionable history failure.");
+  expect(retry.boundary).toMatchObject({ cursor, error });
+  return retry.action;
+}
+
+function historyReads(window: TranscriptWindow, pages: readonly ChatTranscriptPage[]) {
+  const deliver = (request: TranscriptPageRequest, page: ChatTranscriptPage) =>
+    window.dispatch({ kind: "page-success", request, page });
+  const viewport = (rows: ChatTranscriptPage["entries"], edges = { older: false, newer: false }) =>
+    pageRequest(window.dispatch({ kind: "history-viewport", rows, edges }));
+  const edge = (direction: TranscriptPageRequest["direction"]) =>
+    pageRequest(window.dispatch({ kind: "edge-visit", direction, older: true, newer: true }));
+  const adjacentPage = ({ direction, cursor }: TranscriptPageRequest) => {
+    const side = direction === "newer" ? "olderCursor" : "newerCursor";
+    const adjacent = pages.find((candidate) => candidate[side] === cursor);
+    if (adjacent === undefined)
+      throw new Error(`Unknown inventory history read: ${direction}(${String(cursor)})`);
+    return adjacent;
+  };
+  const settle = (nextRead: () => TranscriptPageRequest | undefined, admitted?: TranscriptPageRequest) => {
+    let request = admitted;
+    for (let remaining = pages.length; remaining > 0; remaining--) {
+      request ??= nextRead();
+      if (request === undefined) return;
+      const result = deliver(request, adjacentPage(request));
+      expect(result.kind).toBe("accepted");
+      request = pageRequest(result);
+    }
+  };
+  return { deliver, viewport, edge, adjacentPage, settle };
 }
 
 describe("bounded transcript window", () => {
@@ -166,23 +240,6 @@ describe("bounded transcript window", () => {
   it.each(["scrolls away", "waits in place"] as const)(
     "keeps a selected error reachable when the reader %s during a search for the next message",
     (reader) => {
-      const command = (sequence: number): ChatTranscriptPage["entries"][number] => ({
-        ...row(sequence),
-        Kind: "tool_call",
-        User: null,
-        ToolCall: { StepID: "import", ToolCallID: `inventory-${String(sequence)}`, ToolName: "read_file" },
-      });
-      const error = {
-        ...row(30),
-        Kind: "notice",
-        User: null,
-        Notice: {
-          Reason: "runtime_diagnostic",
-          Severity: "error",
-          MessageType: null,
-          Diagnostic: { Code: "fixture", Detail: "Invalid inventory manifest" },
-        },
-      } as const;
       const firstCommand = command(11);
       const nextCommand = command(20);
       const next = row(40);
@@ -190,7 +247,7 @@ describe("bounded transcript window", () => {
       const previous = row(10);
       const oldest = page([...messages, previous, firstCommand], null, 100);
       const commands = page([nextCommand, command(21), command(22)], 100, 200);
-      const errorPage = page([error], 200, 300);
+      const errorPage = page([errorRow(30)], 200, 300);
       const tail = page([next, row(41), row(42)], 300);
       const pages = [oldest, commands, errorPage, tail];
 
@@ -198,35 +255,15 @@ describe("bounded transcript window", () => {
         conversationOnly: true,
         details: new Set(["errors", "tools"]),
       });
-      const deliver = (request: TranscriptPageRequest, page: ChatTranscriptPage) => {
-        expect(window.dispatch({ kind: "page-success", request, page }).kind).toBe("accepted");
-      };
-      const viewport = (...rows: ChatTranscriptPage["entries"]): TranscriptPageRequest | undefined => {
-        const { effects } = window.dispatch({
-          kind: "history-viewport",
-          rows,
-          edges: { older: false, newer: false },
-        });
-        for (const effect of effects) {
-          if (effect.kind === "page-request") return effect.request;
-        }
-        return undefined;
-      };
-      const adjacentPage = ({ direction, cursor }: TranscriptPageRequest) => {
-        const side = direction === "newer" ? "olderCursor" : "newerCursor";
-        const adjacent = pages.find((candidate) => candidate[side] === cursor);
-        if (adjacent === undefined)
-          throw new Error(`Unknown inventory history read: ${direction}(${String(cursor)})`);
-        return adjacent;
-      };
+      const { deliver, viewport, adjacentPage, settle } = historyReads(window, pages);
 
       open(window, tail);
-      deliver(visit(window, "older"), errorPage);
+      expect(deliver(visit(window, "older"), errorPage).kind).toBe("accepted");
       expect(sequences(window)).toContain(30);
-      deliver(visit(window, "older"), commands);
-      viewport(nextCommand);
-      deliver(visit(window, "older"), oldest);
-      viewport(firstCommand, nextCommand);
+      expect(deliver(visit(window, "older"), commands).kind).toBe("accepted");
+      viewport([nextCommand]);
+      expect(deliver(visit(window, "older"), oldest).kind).toBe("accepted");
+      viewport([firstCommand, nextCommand]);
       expect(sequences(window)).toContain(11);
       expect(sequences(window)).toContain(20);
 
@@ -237,29 +274,156 @@ describe("bounded transcript window", () => {
       // Serve intervening pages but hold the next message's page while the reader can still move.
       let pending: TranscriptPageRequest | undefined;
       for (let remaining = pages.length; remaining > 0; remaining--) {
-        const request = viewport();
+        const request = viewport([]);
         if (request === undefined) break;
         const adjacent = adjacentPage(request);
         if (adjacent === tail) {
           pending = request;
           break;
         }
-        deliver(request, adjacent);
+        expect(deliver(request, adjacent).kind).toBe("accepted");
       }
       if (pending === undefined) throw new Error("Expected the next messages to be loading.");
       if (reader === "scrolls away") {
         window.dispatch({ kind: "history-scroll" });
-        viewport(row(5), row(6));
+        viewport([row(5), row(6)]);
       }
-      deliver(pending, tail);
+      expect(deliver(pending, tail).kind).toBe("accepted");
 
       // Move from the earlier message to the newly loaded one and serve adjacent reads.
-      for (let remaining = pages.length; remaining > 0; remaining--) {
-        const request = viewport(previous, next);
-        if (request === undefined) break;
-        deliver(request, adjacentPage(request));
-      }
+      settle(() => viewport([previous, next]));
       expect(sequences(window).filter((sequence) => sequence >= 10 && sequence <= 40)).toEqual([10, 30, 40]);
+    },
+  );
+
+  it.each(["pending", "failed", "settled"] as const)(
+    "keeps a selected error reachable across compaction when its history read is %s",
+    (read) => {
+      const first = row(1);
+      const latest = row(50);
+      const oldest = page([first], null, 100);
+      const errors = page([errorRow(10)], 100, 300);
+      const before = command(30);
+      const compacted = command(40);
+      const pages = [oldest, errors, page([before], 300, 400), page([compacted], 400)];
+      const window = new TranscriptWindow({ conversationOnly: true, details: new Set() });
+      const { deliver, viewport, edge, settle } = historyReads(window, pages);
+      const atNewerEdge = (...rows: ChatTranscriptPage["entries"]) =>
+        viewport(rows, { older: false, newer: true });
+
+      expect(window.dispatch({ kind: "initial-hydration", hydration: hydration([before], 2) }).kind).toBe(
+        "accepted",
+      );
+      expect(deliver(visit(window, "older"), errors).kind).toBe("accepted");
+      expect(deliver(visit(window, "older"), oldest).kind).toBe("accepted");
+      viewport([first]);
+      expect(sequences(window)).toEqual([1]);
+      window.dispatch({
+        kind: "selection",
+        selection: { conversationOnly: true, details: new Set(["errors"]) },
+      });
+      const request = atNewerEdge(first) ?? edge("newer");
+      if (request === undefined) throw new Error("Expected a read to restore the selected error.");
+      expect(request).toMatchObject({ direction: "newer", cursor: 100 });
+
+      const failure = new Error("Inventory history unavailable");
+      if (read === "failed") {
+        expect(window.dispatch({ kind: "page-failure", request, error: failure }).kind).toBe("accepted");
+        onlyHistoryRetry(window, request.cursor, failure);
+      } else if (read === "settled") {
+        expect(deliver(request, errors).kind).toBe("accepted");
+        expect(sequences(window)).toEqual([1, 10]);
+      }
+
+      const step = { ActiveKind: "compaction", StepID: "inventory-compaction" } as const;
+      const compaction = { StepID: step.StepID, Mode: "manual" } as const;
+      expect(
+        window.dispatch({
+          kind: "runtime-activity",
+          activity: { ...idle, State: "running", ActiveStep: step },
+        }).kind,
+      ).toBe("accepted");
+      expect(
+        window.dispatch({ kind: "compaction-status", status: { ...compaction, State: "started", Count: 0 } })
+          .kind,
+      ).toBe("accepted");
+      expect(
+        window.dispatch({
+          kind: "compaction-status",
+          status: { ...compaction, State: "completed", Count: 3 },
+        }).kind,
+      ).toBe("accepted");
+      expect(sequences(window)).toContain(1);
+      const refreshed = window.dispatch({
+        kind: "scratch-hydration",
+        hydration: {
+          ...hydration([compacted], 3),
+          TailSegment: { Entries: [compacted], HasMoreAbove: true, OlderCursor: 400 },
+        },
+      });
+      expect(refreshed.kind).toBe("accepted");
+      const appended = window.dispatch({ kind: "committed-row", row: latest });
+      expect(appended.kind).toBe("accepted");
+      expect(sequences(window)).toContain(1);
+      let next = pageRequest(refreshed) ?? pageRequest(appended);
+
+      if (read === "failed") {
+        expect(next).toBeUndefined();
+        expect(atNewerEdge(first)).toBeUndefined();
+        expect(edge("newer")).toBeUndefined();
+        const retry = onlyHistoryRetry(window, request.cursor, failure);
+        next = pageRequest(window.dispatch(retry));
+        expect(next).toMatchObject({ direction: "newer", cursor: request.cursor });
+        expect(pageRequest(window.dispatch(retry))).toBeUndefined();
+      } else if (read === "pending") {
+        const outcome = deliver(request, errors);
+        expect(["accepted", "obsolete"]).toContain(outcome.kind);
+        next ??= pageRequest(outcome);
+      }
+
+      settle(() => {
+        const visible = sequences(window);
+        if (visible.includes(10) && visible.includes(50)) return undefined;
+        return atNewerEdge(first, ...(visible.includes(50) ? [latest] : [])) ?? edge("newer");
+      }, next);
+      expect(sequences(window)).toEqual([1, 10, 50]);
+    },
+  );
+
+  it.each(["reading history", "following the tail"] as const)(
+    "keeps the selected errors when hiding the only other rows while %s, even after a new message",
+    (position) => {
+      const first = errorRow(2);
+      const second = errorRow(10);
+      const oldest = page([first], null, 100);
+      const errors = page([second], 100, 300);
+      const commands = Array.from({ length: 20 }, (_, index) => command(30 + index));
+      const tail = page(commands, 300);
+      const pages = [oldest, errors, tail];
+      const window = new TranscriptWindow({ conversationOnly: true, details: new Set(["errors", "tools"]) });
+      const { viewport, edge, settle } = historyReads(window, pages);
+      const visibleErrors = () => {
+        const visible = sequences(window);
+        return [first, second].filter(({ Locator }) => visible.includes(Locator.event_sequence));
+      };
+      open(window, tail);
+      const following = position === "following the tail";
+      window.dispatch({ kind: "tail-following", following });
+      viewport([command(following ? 49 : 35)]);
+      window.dispatch({
+        kind: "selection",
+        selection: { conversationOnly: true, details: new Set(["errors"]) },
+      });
+
+      settle(() => viewport(visibleErrors()) ?? edge("older"));
+      const before = sequences(window);
+      expect(window.dispatch({ kind: "committed-row", row: row(50) }).kind).toBe("accepted");
+      settle(() =>
+        sequences(window).includes(50)
+          ? undefined
+          : (viewport(visibleErrors(), { older: false, newer: true }) ?? edge("newer")),
+      );
+      expect({ before, after: sequences(window) }).toEqual({ before: [2, 10], after: [2, 10, 50] });
     },
   );
 
