@@ -177,13 +177,25 @@ func ResetReasoningState[R interface{ ResetReasoningState() error }]() Intent[R]
 	return Intent[R]{op: resetReasoningState[R]{}, priority: runtimeEvent}
 }
 
-type assistantCommit[R interface{ AssistantCommit(llm.Message, T) error }, T any] struct {
-	message llm.Message
+type AssistantResponse struct {
+	NativeResponse *llm.NativeResponse
+	Content        *string
+	Phase          *llm.MessagePhase
+	ToolCalls      []llm.ToolCall
+	ReasoningItems []llm.ReasoningItem
+}
+
+type assistantCommit[R interface {
+	AssistantCommit(AssistantResponse, T) error
+}, T any] struct {
+	message AssistantResponse
 	result  T
 }
 
 func (i assistantCommit[R, T]) dispatch(r R) error { return r.AssistantCommit(i.message, i.result) }
-func AssistantCommit[R interface{ AssistantCommit(llm.Message, T) error }, T any](message llm.Message, result T) Intent[R] {
+func AssistantCommit[R interface {
+	AssistantCommit(AssistantResponse, T) error
+}, T any](message AssistantResponse, result T) Intent[R] {
 	return Intent[R]{op: assistantCommit[R, T]{message, result}, priority: normal}
 }
 

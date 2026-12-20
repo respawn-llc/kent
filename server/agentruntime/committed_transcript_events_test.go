@@ -12,6 +12,7 @@ import (
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -201,8 +202,7 @@ func TestCacheWarningPublishesBeforeCommittedAssistant(t *testing.T) {
 		t.Fatalf("observe cache warning: %v", err)
 	}
 
-	assistant := llm.Message{
-		Role:    llm.RoleAssistant,
+	assistant := steering.AssistantResponse{
 		Content: textutil.Value("checking service"),
 		Phase:   textutil.Value(llm.MessagePhaseCommentary),
 		ToolCalls: []llm.ToolCall{
@@ -210,7 +210,7 @@ func TestCacheWarningPublishesBeforeCommittedAssistant(t *testing.T) {
 			{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"ps"}`)},
 		},
 	}
-	if err := eng.steer(stepID, steerAssistantCommitIntent(assistant, &steeringAssistantCommitResult{})); err != nil {
+	if err := eng.steer(stepID, steering.AssistantCommit[*outputReducer](assistant, &steeringAssistantCommitResult{})); err != nil {
 		t.Fatalf("commit assistant: %v", err)
 	}
 	committed := committedTranscriptEventsWithEntries(events)

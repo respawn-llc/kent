@@ -582,12 +582,12 @@ func (e *Engine) resetReasoningAndClearStreamingState(stepID string) error {
 	return errors.Join(resetErr, clearErr)
 }
 
-func steerAssistantCommitIntent(message llm.Message, result *steeringAssistantCommitResult) steeringIntent {
-
-	return steering.AssistantCommit[*outputReducer](message, result)
-}
-
-func (e *outputReducer) AssistantCommit(message llm.Message, result *steeringAssistantCommitResult) error {
+func (e *outputReducer) AssistantCommit(response steering.AssistantResponse, result *steeringAssistantCommitResult) error {
+	message := llm.Message{
+		Role: llm.RoleAssistant, NativeResponse: response.NativeResponse,
+		Content: response.Content, Phase: response.Phase,
+		ToolCalls: response.ToolCalls, ReasoningItems: response.ReasoningItems,
+	}
 	stepID, provenanceErr := e.requireExactStepID()
 	if provenanceErr != nil {
 		return provenanceErr

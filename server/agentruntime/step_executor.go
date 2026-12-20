@@ -747,7 +747,10 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 	assistantCommitResult := steeringAssistantCommitResult{}
 	if err := e.steer(
 		stepID,
-		steerAssistantCommitIntent(assistantMsg, &assistantCommitResult),
+		steering.AssistantCommit[*outputReducer](steering.AssistantResponse{
+			NativeResponse: assistantMsg.NativeResponse, Content: assistantMsg.Content,
+			Phase: assistantMsg.Phase, ToolCalls: assistantMsg.ToolCalls, ReasoningItems: assistantMsg.ReasoningItems,
+		}, &assistantCommitResult),
 	); err != nil {
 		return preparedCompletedResponse{}, err
 	}
