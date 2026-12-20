@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"core/shared/clientui"
 	"core/shared/config"
@@ -185,11 +186,12 @@ func NewFileAccessPolicy(config FileAccessPolicyConfig) (*FileAccessPolicy, erro
 }
 
 type FileAccessCall struct {
-	policy      *FileAccessPolicy
-	prepared    bool
-	cacheRoots  []FilesystemRoot
-	disclosures map[string]preparedFileAccessTarget
-	authorized  map[string]struct{}
+	policy           *FileAccessPolicy
+	prepared         bool
+	cacheRootsLoaded bool
+	cacheRoots       []FilesystemRoot
+	disclosures      map[string]preparedFileAccessTarget
+	authorized       map[string]struct{}
 }
 
 type preparedFileAccessTarget struct {
@@ -282,7 +284,6 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 	}
 
 	p := c.policy
-	c.cacheRoots = nativeFileCacheRoots()
 	ordered := make([]FileAccessTarget, 0, len(targets))
 	outside := make([]FileAccessTarget, 0, len(targets))
 	disclosures := make(map[string]preparedFileAccessTarget, len(targets))
@@ -296,12 +297,12 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 				Cause:   errors.New("file access target requires requested and resolved paths"),
 			}
 		}
-		identity, err := config.CanonicalPathIdentity(target.ResolvedPath)
+		identity, err := config.ResolveExistingAncestorRealPath(target.ResolvedPath)
 		if err != nil {
 			return FileAccessOutcome{
 				Kind:    FileAccessPolicyFailed,
 				Request: req,
-				Cause:   fmt.Errorf("resolve canonical identity for %q: %w", target.RequestedPath, err),
+				Cause:   fmt.Errorf("resolve file access identity for %q: %w", target.RequestedPath, err),
 			}
 		}
 		if existing, ok := disclosures[target.RequestedPath]; ok {
@@ -330,7 +331,7 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 		disclosures[target.RequestedPath] = prepared
 		ordered = append(ordered, prepared.target)
 
-		reason, err := p.authorizationReason(target.ResolvedPath, c.cacheRoots)
+		reason, err := c.authorizationReason(target.ResolvedPath)
 		if err != nil {
 			return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: p.request(target.RequestedPath, target.ResolvedPath), Cause: err}
 		}
@@ -418,12 +419,12 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 			Cause:   fmt.Errorf("file access target %q was not disclosed before access", requestedPath),
 		}
 	}
-	identity, err := config.CanonicalPathIdentity(resolvedPath)
+	identity, err := config.ResolveExistingAncestorRealPath(resolvedPath)
 	if err != nil {
 		return FileAccessOutcome{
 			Kind:    FileAccessPolicyFailed,
 			Request: req,
-			Cause:   fmt.Errorf("resolve canonical identity for %q: %w", requestedPath, err),
+			Cause:   fmt.Errorf("resolve file access identity for %q: %w", requestedPath, err),
 		}
 	}
 	if identity != prepared.identity {
@@ -433,7 +434,7 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 			Cause:   fmt.Errorf("file access target %q changed after approval", requestedPath),
 		}
 	}
-	reason, err := p.authorizationReason(resolvedPath, c.cacheRoots)
+	reason, err := c.authorizationReason(resolvedPath)
 	if err != nil {
 		return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: req, Cause: err}
 	}
@@ -450,7 +451,8 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 	return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: FileAccessReasonCallAllow}
 }
 
-func (p *FileAccessPolicy) authorizationReason(resolvedPath string, cacheRoots []FilesystemRoot) (*FileAccessReason, error) {
+func (c *FileAccessCall) authorizationReason(resolvedPath string) (*FileAccessReason, error) {
+	p := c.policy
 	insideWorkspace, err := p.isWithinTrustedRoot(resolvedPath)
 	if err != nil {
 		return nil, fmt.Errorf("workspace boundary check: %w", err)
@@ -461,7 +463,11 @@ func (p *FileAccessPolicy) authorizationReason(resolvedPath string, cacheRoots [
 	if IsPathInTemporaryDir(resolvedPath) {
 		return fileAccessReason(FileAccessReasonTemporaryAllow), nil
 	}
-	if p.isWithinCacheRoot(resolvedPath, cacheRoots) {
+	if !c.cacheRootsLoaded {
+		c.cacheRoots = nativeFileCacheRoots()
+		c.cacheRootsLoaded = true
+	}
+	if p.isWithinCacheRoot(resolvedPath, c.cacheRoots) {
 		return fileAccessReason(FileAccessReasonCacheAllow), nil
 	}
 	if p.allowOutsideWorkspace {
@@ -550,11 +556,16 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	if root.RealPath == "" {
 		return false, nil
 	}
-	relative, relErr := filepath.Rel(root.RealPath, real)
 	if root.Info == nil {
-		return relErr == nil && relativePathIsWithinRoot(relative), nil
+		relative, err := filepath.Rel(root.RealPath, real)
+		if err != nil || !relativePathIsWithinRoot(relative) {
+			return false, nil
+		}
+		return filepath.Clean(filepath.Join(root.RealPath, relative)) == filepath.Clean(real), nil
 	}
-	if relErr == nil && relativePathIsWithinRoot(relative) {
+	relative, relErr := filepath.Rel(root.RealPath, real)
+	if relErr == nil && relativePathIsWithinRoot(relative) &&
+		filepath.Clean(filepath.Join(root.RealPath, relative)) == filepath.Clean(real) {
 		return true, nil
 	}
 
@@ -562,7 +573,7 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	for {
 		info, statErr := os.Stat(current)
 		if statErr != nil {
-			if !errors.Is(statErr, os.ErrNotExist) {
+			if !errors.Is(statErr, os.ErrNotExist) && !errors.Is(statErr, syscall.ENOTDIR) {
 				return false, fmt.Errorf("stat candidate path %q: %w", current, statErr)
 			}
 			next := filepath.Dir(current)

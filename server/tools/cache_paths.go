@@ -29,13 +29,7 @@ func nativeFileCacheRoots() []FilesystemRoot {
 	homeCachePath := filepath.Join(homeRoot.RealPath, ".cache")
 	homeCache, hasHomeCache := resolveNativeCacheDirectory(filepath.Join(home, ".cache"))
 	homeCacheAllowed := hasHomeCache && nativeCacheRootAllowed(homeCache, homeCachePath, homeRoot)
-	homeCacheConventional := false
-	if hasHomeCache {
-		homeCacheConventional, err = nativeCachePathsEqual(homeCache.RealPath, homeCachePath)
-		if err != nil {
-			slog.Warn("native home cache path comparison failed", "path", homeCache.LexicalPath, "error", err)
-		}
-	}
+	homeCacheConventional := hasHomeCache && nativeCachePathsEqual(homeCache.RealPath, homeCachePath)
 	switch runtime.GOOS {
 	case "darwin":
 		roots := make([]FilesystemRoot, 0, 2)
@@ -61,12 +55,7 @@ func nativeFileCacheRoots() []FilesystemRoot {
 		if !exists {
 			return roots
 		}
-		coversHome, err := filesystemRootContains(xdgRoot, homeRoot.RealPath)
-		if err != nil {
-			slog.Warn("native XDG cache root boundary check failed", "path", xdgCacheHome, "error", err)
-			return roots
-		}
-		if !coversHome {
+		if nativeCacheRootAllowed(xdgRoot, xdgCacheHome, homeRoot) {
 			roots = append(roots, xdgRoot)
 		}
 		return roots
@@ -98,7 +87,7 @@ func nativeFileCacheRoots() []FilesystemRoot {
 }
 
 func resolveNativeCacheDirectory(path string) (FilesystemRoot, bool) {
-	realPath, err := nativeCacheFilesystemPath(path)
+	realPath, err := config.ResolveExistingAncestorRealPath(path)
 	if err != nil {
 		slog.Warn("native file cache root unavailable", "path", path, "error", err)
 		return FilesystemRoot{}, false
@@ -126,14 +115,14 @@ func nativeFileCacheHomeRoot(homeCache FilesystemRoot, exists bool) []Filesystem
 }
 
 func nativeCacheRootAllowed(root FilesystemRoot, conventionalPath string, homeRoot FilesystemRoot) bool {
-	// Redirected cache roots must not contain the server home.
-	conventional, err := nativeCachePathsEqual(root.RealPath, conventionalPath)
-	if err != nil {
-		slog.Warn("native file cache root path comparison failed", "path", root.LexicalPath, "error", err)
+	if isFilesystemVolumeRoot(root.RealPath) {
+		slog.Warn("native file cache root resolves to a volume root", "path", root.LexicalPath, "resolved_path", root.RealPath)
 		return false
 	}
-	if conventional {
-		return true
+	conventional := nativeCachePathsEqual(root.RealPath, conventionalPath)
+	if root.Info == nil && !conventional {
+		slog.Warn("native file cache root redirect is not an existing directory", "path", root.LexicalPath, "resolved_path", root.RealPath)
+		return false
 	}
 	coversHome, err := filesystemRootContains(root, homeRoot.RealPath)
 	if err != nil {
@@ -147,16 +136,8 @@ func nativeCacheRootAllowed(root FilesystemRoot, conventionalPath string, homeRo
 	return true
 }
 
-func nativeCachePathsEqual(left string, right string) (bool, error) {
-	leftIdentity, err := config.CanonicalLexicalPathIdentity(left)
-	if err != nil {
-		return false, err
-	}
-	rightIdentity, err := config.CanonicalLexicalPathIdentity(right)
-	if err != nil {
-		return false, err
-	}
-	return leftIdentity == rightIdentity, nil
+func nativeCachePathsEqual(left string, right string) bool {
+	return filepath.Clean(left) == filepath.Clean(right)
 }
 
 func windowsNativeFileCacheRoots(homeCache FilesystemRoot, hasHomeCache bool, localAppData FilesystemRoot) []FilesystemRoot {
@@ -170,17 +151,7 @@ func windowsNativeFileCacheRoots(homeCache FilesystemRoot, hasHomeCache bool, lo
 		if !exists {
 			continue
 		}
-		expectedPath, err := config.CanonicalLexicalPathIdentity(path)
-		if err != nil {
-			slog.Warn("Windows native file cache root path unavailable", "path", path, "error", err)
-			continue
-		}
-		resolvedPath, err := config.CanonicalLexicalPathIdentity(root.RealPath)
-		if err != nil {
-			slog.Warn("Windows native file cache root path unavailable", "path", path, "resolved_path", root.RealPath, "error", err)
-			continue
-		}
-		if resolvedPath != expectedPath {
+		if filepath.Clean(root.RealPath) != filepath.Clean(path) {
 			slog.Warn("Windows native file cache root resolves outside its designated directory", "path", path, "resolved_path", root.RealPath)
 			continue
 		}

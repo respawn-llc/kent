@@ -329,6 +329,36 @@ func TestFileAccessPolicyAllowsOnlySelectedWindowsCacheRoots(t *testing.T) {
 	assertFileAccessPolicyRequestsApproval(t, ordinaryFile)
 }
 
+func TestFileAccessPolicyDoesNotFoldWindowsCacheChildNames(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows cache paths")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	localAppData := nonTemporaryDirectoryForTest(t)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", localAppData)
+
+	approvedRoot := filepath.Join(localAppData, "pip", "Cache")
+	otherRoot := filepath.Join(localAppData, "pip", "cache")
+	if err := os.MkdirAll(otherRoot, 0o755); err != nil {
+		t.Fatalf("create case-variant LocalAppData directory: %v", err)
+	}
+	target := filepath.Join(otherRoot, "fixture.md")
+	if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write case-variant fixture: %v", err)
+	}
+	approvedInfo, approvedErr := os.Stat(approvedRoot)
+	otherInfo, err := os.Stat(otherRoot)
+	if err != nil {
+		t.Fatalf("stat case-variant LocalAppData directory: %v", err)
+	}
+	if approvedErr == nil && os.SameFile(approvedInfo, otherInfo) {
+		t.Skip("filesystem treats case-variant paths as the same directory")
+	}
+
+	assertFileAccessPolicyRequestsApproval(t, target)
+}
+
 func TestFileAccessPolicyMissingLocalAppDataPreservesOrdinaryAccess(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows LocalAppData")
@@ -530,4 +560,73 @@ func TestFileAccessPolicyDoesNotFoldDistinctCacheDirectories(t *testing.T) {
 		t.Fatalf("write case-variant fixture: %v", err)
 	}
 	assertFileAccessPolicyRequestsApproval(t, target)
+}
+
+func TestFileAccessPolicyDoesNotFoldUncreatedCacheDirectory(t *testing.T) {
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	cacheRoot := filepath.Join(home, ".cache")
+	otherRoot := filepath.Join(home, ".Cache")
+	target := filepath.Join(otherRoot, "fixture.md")
+	if err := os.MkdirAll(otherRoot, 0o755); err != nil {
+		t.Fatalf("create case-variant directory: %v", err)
+	}
+	if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write case-variant fixture: %v", err)
+	}
+	cacheInfo, cacheErr := os.Stat(cacheRoot)
+	otherInfo, err := os.Stat(otherRoot)
+	if err != nil {
+		t.Fatalf("stat case-variant directory: %v", err)
+	}
+	if cacheErr == nil && os.SameFile(cacheInfo, otherInfo) {
+		t.Skip("filesystem treats case-variant paths as the same directory")
+	}
+
+	assertFileAccessPolicyRequestsApproval(t, target)
+}
+
+func TestFileAccessCallDoesNotShareAuthorizationAcrossCaseDistinctPaths(t *testing.T) {
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	cacheRoot := filepath.Join(home, ".cache")
+	otherRoot := filepath.Join(home, ".Cache")
+	cacheTarget := filepath.Join(cacheRoot, "fixture.md")
+	otherTarget := filepath.Join(otherRoot, "fixture.md")
+	for _, root := range []string{cacheRoot, otherRoot} {
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatalf("create case-variant root: %v", err)
+		}
+	}
+	for _, target := range []string{cacheTarget, otherTarget} {
+		if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+			t.Fatalf("write case-variant fixture: %v", err)
+		}
+	}
+	cacheInfo, err := os.Stat(cacheTarget)
+	if err != nil {
+		t.Fatalf("stat cache fixture: %v", err)
+	}
+	otherInfo, err := os.Stat(otherTarget)
+	if err != nil {
+		t.Fatalf("stat case-variant fixture: %v", err)
+	}
+	if os.SameFile(cacheInfo, otherInfo) {
+		t.Skip("filesystem treats case-variant paths as the same file")
+	}
+
+	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+		Context: filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
+		Mode:    FileAccessMutation,
+	})
+	call := policy.BeginCall()
+	if outcome := call.Prepare(context.Background(), []FileAccessTarget{{
+		RequestedPath: cacheTarget,
+		ResolvedPath:  cacheTarget,
+	}}); !outcome.IsAllowed() {
+		t.Fatalf("prepare cache target = %+v", outcome)
+	}
+	if outcome := call.Authorize(context.Background(), cacheTarget, otherTarget); outcome.IsAllowed() {
+		t.Fatalf("case-distinct target inherited cache authorization: %+v", outcome)
+	}
 }

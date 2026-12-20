@@ -204,6 +204,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
   - On macOS, Kent must also recognize `~/Library/Caches`.
   - On Linux, Kent must also recognize an absolute `XDG_CACHE_HOME` unless it resolves to the server user's home directory, an ancestor of that directory, or `/`.
   - On Windows, Kent must also recognize `pip\Cache` and `D3DSCache` under LocalAppData. No other location qualifies for the cache allowance merely by being under LocalAppData or by having `Cache` in its name.
+  - A redirected cache root must resolve to an existing directory that is not a filesystem volume root or the server user's home directory or one of its ancestors. On Windows, a redirected cache root must not be LocalAppData or one of its ancestors, and a destination under LocalAppData qualifies only within `pip\Cache` or `D3DSCache`.
 - An edit that targets another Kent-managed Worktree is forbidden even when that Worktree belongs to a Workspace attached to the same Project.
 - `patch` and `edit` deny every target under the Worktree Base Dir loaded at server startup unless the target is inside the Session's current Worktree. This denial applies to a sibling Worktree created after the Session starts, and it occurs before any outside-Workspace approval.
 - `view_image` resolves absolute canonical paths before checking access. Workspace checks must happen after symlink resolution, so a symlink escape must be checked against its resolved target. Image reads must use the same learned permissions and approval policy as edits.
