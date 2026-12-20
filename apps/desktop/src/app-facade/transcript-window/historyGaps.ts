@@ -1,4 +1,11 @@
-import type { ResidentSegments, TranscriptBoundary, TranscriptDirection } from "./types";
+import { compareRows } from "./segments";
+import type {
+  CommittedRow,
+  ResidentSegments,
+  TranscriptBoundary,
+  TranscriptDirection,
+  TranscriptWindowInput,
+} from "./types";
 
 export type Gap = Readonly<{
   leftCursor: number;
@@ -60,6 +67,20 @@ export function rebuildGaps(
 
 export function gapStart(gap: Gap, direction: TranscriptDirection): number {
   return direction === "newer" ? gap.leftCursor : gap.rightCursor;
+}
+
+export function viewportSpansGap(
+  { rows, edges, liveRowsVisible }: Extract<TranscriptWindowInput, { kind: "history-viewport" }>,
+  left: CommittedRow,
+  right: CommittedRow | undefined,
+  liveTail: boolean,
+): boolean {
+  if (!rows.some((row) => compareRows(row, left) <= 0)) return false;
+  // The start of a provisional row can be visible before the viewport reaches the end.
+  if (liveTail && liveRowsVisible === true) return true;
+  return right === undefined
+    ? edges.newer && rows.some((row) => compareRows(row, left) === 0)
+    : rows.some((row) => compareRows(row, right) >= 0);
 }
 
 export function advanceGap(

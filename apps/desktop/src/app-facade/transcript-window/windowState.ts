@@ -10,7 +10,7 @@ import { committedItem, type TranscriptProvisionalItem } from "./renderSlots";
 import { detailedTranscript, includesTranscriptItem, type TranscriptSelection } from "./selection";
 import { committedCorrelation, present, reduceLive } from "./live";
 import { thinkingStatus } from "./thinkingStatus";
-import { gapStart, rebuildGaps, retainGaps, visibleGaps, type Gap } from "./historyGaps";
+import { gapStart, rebuildGaps, retainGaps, viewportSpansGap, visibleGaps, type Gap } from "./historyGaps";
 import type { CompactionLifecycle } from "./compaction";
 import type {
   Segment,
@@ -331,19 +331,10 @@ export function gapReadAtViewport(state: State, viewport: NonNullable<State["vie
     const index = state.segments.findIndex((segment) => segment.newerCursor === gap.leftCursor);
     if (index < 0) continue;
     const left = readableSegmentEdge(state, index, "newer");
-    if (left === undefined || !viewport.rows.some((row) => compareRows(row, left) <= 0)) continue;
+    if (left === undefined) continue;
     const right = readableSegmentEdge(state, index + 1, "older");
-    // A provisional row can intersect the viewport at the start of the live tail.
-    const liveTailVisible =
-      viewport.liveRowsVisible === true &&
-      state.segments[index + 1]?.hasMoreBelow === false &&
-      showsLive(state);
-    const reachesRight =
-      liveTailVisible ||
-      (right === undefined
-        ? viewport.edges.newer && viewport.rows.some((row) => compareRows(row, left) === 0)
-        : viewport.rows.some((row) => compareRows(row, right) >= 0));
-    if (reachesRight) return gapRead(state, gap, viewport, right);
+    const liveTail = state.segments[index + 1]?.hasMoreBelow === false && showsLive(state);
+    if (viewportSpansGap(viewport, left, right, liveTail)) return gapRead(state, gap, viewport, right);
   }
   return null;
 }
