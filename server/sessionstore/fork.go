@@ -136,12 +136,12 @@ func CloneSession(parentLog MaterializedEventLog, forkName *string, category ses
 		return nil, err
 	}
 	meta := parent.Meta()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), meta.WorkspaceContainer, meta.WorkspaceRoot, category)
-	if err != nil {
-		return nil, err
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: filepath.Dir(parent.Dir()), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: category,
 	}
 	options := []StoreOption{func(options *storeOptions) { *options = parent.options }}
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, forkName, thinking, options...)
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, forkName, thinking, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +172,7 @@ func streamChildFromParent(
 	parentMeta := parent.Meta()
 	containerDir := filepath.Dir(parent.Dir())
 	childOptions := append([]StoreOption{func(options *storeOptions) { *options = parent.options }}, options...)
-	child, err := newLazyWithStoreOptions(containerDir, parentMeta.WorkspaceContainer, parentMeta.WorkspaceRoot, category, normalizeStoreOptions(childOptions...))
+	child, err := NewLazy(containerDir, parentMeta.WorkspaceContainer, parentMeta.WorkspaceRoot, category, childOptions...)
 	if err != nil {
 		return nil, 0, err
 	}

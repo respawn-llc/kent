@@ -35,8 +35,7 @@ func TestExecuteToolCallsPropagatesContextCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	done := make(chan error, 1)
 	go func() {
@@ -87,8 +86,7 @@ func TestExecuteToolCallsClosesCompletedAndInterruptedResultsInRosterOrder(t *te
 		&fakeWorkflowController{},
 		config.WorkflowCompletionModeTool,
 	))
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -3,7 +3,6 @@ package runtime
 import (
 	"bytes"
 	"context"
-	"core/shared/runtimeids"
 	"encoding/json"
 	"errors"
 	"sync/atomic"
@@ -13,6 +12,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
@@ -137,51 +137,13 @@ func TestFreshResourceRepairIsCauseIndependentAndDoesNotReplayTools(t *testing.T
 	}
 }
 
-func TestFreshResourceRepairIgnoresStalePendingStartWhileLiveRepairDefers(t *testing.T) {
+func TestMissingToolOutputRepairRejectsAbsentDisposition(t *testing.T) {
 	t.Parallel()
-	newDanglingEngine := func(t *testing.T, callID string) (*Engine, *session.Store) {
-		t.Helper()
-		store := mustCreateFileTestSession(t)
-		engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-		stepID := runtimeTestStepID("fresh-resource-pending-start")
-		steerDanglingToolCall(t, engine, stepID, llm.ToolCall{
-			ID: runtimeids.ToolCallID(callID), Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`),
-		})
-		engine.rememberPendingToolCallStarts(map[runtimeids.ToolCallID]int{runtimeids.ToolCallID(callID): 0})
-		return engine, store
-	}
-	stepID := runtimeTestStepID("fresh-resource-pending-start")
-
-	fresh, freshStore := newDanglingEngine(t, "fresh")
-	repaired, err := fresh.repairMissingToolOutputsByAppending(
-		textutil.Value(stepID),
-		missingToolOutputRepairFreshResource,
-	)
-	if err != nil {
-		t.Fatalf("fresh repair: %v", err)
-	}
-	if repaired != 1 {
-		t.Fatalf("fresh repair count = %d, want one despite stale pending start", repaired)
-	}
-	_, freshCompletion := repairCompletionRecord(t, freshStore, "fresh")
-	assertSyntheticFailureOutput(t, freshCompletion.Output, freshCompletion.Name, missingToolOutputUnavailableMessage)
-
-	live, liveStore := newDanglingEngine(t, "live")
-	restoreLiveStep := setTestActiveStep(live, stepID)
+	liveStore := mustCreateFileTestSession(t)
+	live := mustNewTestEngine(t, liveStore, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	seedDanglingToolCall(t, live, llm.ToolCall{ID: "live", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)})
+	stepID, restoreLiveStep := holdActiveTestRun(t, live, ActiveKindUserTurn)
 	defer restoreLiveStep()
-	repaired, err = live.repairMissingToolOutputsByAppending(
-		textutil.Value(stepID),
-		missingToolOutputRepairLiveProvider400,
-	)
-	if err != nil {
-		t.Fatalf("live repair: %v", err)
-	}
-	if repaired != 0 {
-		t.Fatalf("live repair count = %d, want defer while a live start may produce output", repaired)
-	}
-	if repairRequestHasToolOutput(live.transcriptRuntimeState().SnapshotItems(), "live") {
-		t.Fatal("live repair pre-empted a pending tool operation")
-	}
 	if _, err := live.repairMissingToolOutputsByAppending(
 		textutil.Value(stepID),
 		missingToolOutputRepairDisposition(0),
@@ -203,12 +165,10 @@ func TestFreshResourceRepairCommitsAllCompletionsWithAggregateWarning(t *testing
 	)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	recoveryStepID := runtimeTestStepID("fresh-resource-recovery")
-	firstStepID := runtimeTestStepID("fresh-resource-first")
-	secondStepID := runtimeTestStepID("fresh-resource-second")
-	steerDanglingToolCall(t, engine, firstStepID, llm.ToolCall{
+	firstStepID := seedDanglingToolCall(t, engine, llm.ToolCall{
 		ID: "first", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`),
 	})
-	steerDanglingToolCall(t, engine, secondStepID, llm.ToolCall{
+	secondStepID := seedDanglingToolCall(t, engine, llm.ToolCall{
 		ID: "second", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`),
 	})
 	gate.FailAfterCommit(observerErr)

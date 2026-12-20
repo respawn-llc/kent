@@ -45,8 +45,8 @@ func TestRunStepLoopDoesNotDuplicateCompactionSoonReminderAfterAutoCompactionIsD
 		t.Fatalf("append seed message: %v", err)
 	}
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	if _, err := eng.runStepLoop(context.Background(), runtimeTestStepID("step-1")); err != nil {
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	if _, err := eng.runStepLoop(context.Background(), activeStepID); err != nil {
 		t.Fatalf("first runStepLoop: %v", err)
 	}
 	restoreStep()
@@ -62,8 +62,8 @@ func TestRunStepLoopDoesNotDuplicateCompactionSoonReminderAfterAutoCompactionIsD
 		t.Fatalf("append user message: %v", err)
 	}
 
-	restoreStep = setTestActiveStep(eng, "step-2")
-	msg, err := eng.runStepLoop(context.Background(), runtimeTestStepID("step-2"))
+	secondStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	msg, err := eng.runStepLoop(context.Background(), secondStepID)
 	restoreStep()
 	if err != nil {
 		t.Fatalf("second runStepLoop: %v", err)
@@ -109,8 +109,8 @@ func TestCompactionSoonReminderUsesResponseBaselineAfterTranscriptMutation(t *te
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(860), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 860, MeasurementPoint: llm.ContextMeasurementInput}})
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	if err := newCompactionReminderCoordinator(eng).maybeAppend(context.Background(), runtimeTestStepID("step-1")); err != nil {
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	if err := newCompactionReminderCoordinator(eng).maybeAppend(context.Background(), activeStepID); err != nil {
 		t.Fatalf("reminder from response baseline: %v", err)
 	}
 	restoreStep()
@@ -121,8 +121,8 @@ func TestCompactionSoonReminderUsesResponseBaselineAfterTranscriptMutation(t *te
 	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, Content: textutil.Value("mutation")}})); err != nil {
 		t.Fatalf("append mutation: %v", err)
 	}
-	restoreStep = setTestActiveStep(eng, "step-2")
-	if err := newCompactionReminderCoordinator(eng).maybeAppend(context.Background(), runtimeTestStepID("step-2")); err != nil {
+	afterMutationStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	if err := newCompactionReminderCoordinator(eng).maybeAppend(context.Background(), afterMutationStepID); err != nil {
 		t.Fatalf("reminder after transcript mutation: %v", err)
 	}
 	restoreStep()
@@ -144,8 +144,8 @@ func TestTriggerHandoffSchedulesCompactionAndAppendsFutureMessageWithPreservedUs
 	eng.compactionRuntimeState().SetSoonReminderIssued(true)
 	activeCall := llm.ToolCall{ID: "call-handoff-1", Name: string(toolspec.ToolTriggerHandoff), Input: json.RawMessage(`{"summarizer_prompt":"keep API details","future_agent_message":"resume with tests"}`)}
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	summary, futureAdded, err := eng.TriggerHandoff(context.Background(), runtimeTestStepID("step-1"), activeCall, "keep API details", "resume with tests")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	summary, futureAdded, err := eng.TriggerHandoff(context.Background(), activeStepID, activeCall, "keep API details", "resume with tests")
 	if err != nil {
 		t.Fatalf("trigger handoff: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestTriggerHandoffSchedulesCompactionAndAppendsFutureMessageWithPreservedUs
 	if len(client.calls) != 0 {
 		t.Fatalf("expected handoff scheduling to avoid immediate compaction model call, got %d", len(client.calls))
 	}
-	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), runtimeTestStepID("step-1")); err != nil {
+	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), activeStepID); err != nil {
 		t.Fatalf("apply pending handoff: %v", err)
 	}
 	restoreStep()
@@ -206,7 +206,7 @@ func TestTriggerHandoffWithProviderCompactionCarriesPreservedUserMessageInOrder(
 		Model:          "gpt-6-sol",
 		CompactionMode: "native",
 	})
-	if err := steerTestActiveStep(eng, "handoff-input", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal,
 		steeringMessageEventDefault,
 		true,
@@ -253,10 +253,10 @@ func TestTriggerHandoffWithBlankFutureMessageAppendsNoFutureMessage(t *testing.T
 	eng := mustNewHandoffTestEngine(t, store, client, Config{})
 	eng.compactionRuntimeState().SetSoonReminderIssued(true)
 
-	restoreStep := setTestActiveStep(eng, "step-1")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	_, futureAdded, err := eng.TriggerHandoff(
 		context.Background(),
-		runtimeTestStepID("step-1"),
+		activeStepID,
 		llm.ToolCall{ID: "call-handoff-blank", Name: string(toolspec.ToolTriggerHandoff)},
 		"keep API details",
 		" \n\t ",
@@ -267,7 +267,7 @@ func TestTriggerHandoffWithBlankFutureMessageAppendsNoFutureMessage(t *testing.T
 	if futureAdded {
 		t.Fatal("blank future-agent message was reported as appended")
 	}
-	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), runtimeTestStepID("step-1")); err != nil {
+	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), activeStepID); err != nil {
 		t.Fatalf("apply pending handoff: %v", err)
 	}
 	restoreStep()
@@ -300,8 +300,8 @@ func TestPrepareModelTurnSkipsAutoCompactionAfterPendingHandoffCompaction(t *tes
 	eng.handoffRuntimeState().QueueRequest("keep runtime details", "")
 
 	executor := &defaultStepExecutor{engine: eng}
-	restoreStep := setTestActiveStep(eng, "step-1")
-	if err := executor.prepareModelTurn(context.Background(), runtimeTestStepID("step-1")); err != nil {
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	if err := executor.prepareModelTurn(context.Background(), activeStepID); err != nil {
 		t.Fatalf("prepare model turn: %v", err)
 	}
 	restoreStep()
@@ -384,12 +384,12 @@ func TestPendingTriggerHandoffFailsToolCallsAndRetriesLocalSummary(t *testing.T)
 	}
 	eng.compactionRuntimeState().SetSoonReminderIssued(true)
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	_, _, err := eng.TriggerHandoff(context.Background(), runtimeTestStepID("step-1"), llm.ToolCall{ID: "call_handoff_tool_retry", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	_, _, err := eng.TriggerHandoff(context.Background(), activeStepID, llm.ToolCall{ID: "call_handoff_tool_retry", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "")
 	if err != nil {
 		t.Fatalf("trigger handoff: %v", err)
 	}
-	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), runtimeTestStepID("step-1")); err != nil {
+	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), activeStepID); err != nil {
 		t.Fatalf("apply pending handoff: %v", err)
 	}
 	restoreStep()
@@ -431,12 +431,12 @@ func TestPendingTriggerHandoffFailsMalformedToolCallWithEmptyID(t *testing.T) {
 	}
 	eng.compactionRuntimeState().SetSoonReminderIssued(true)
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	_, _, err := eng.TriggerHandoff(context.Background(), runtimeTestStepID("step-1"), llm.ToolCall{ID: "call_handoff_empty_id", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "resume with tests")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	_, _, err := eng.TriggerHandoff(context.Background(), activeStepID, llm.ToolCall{ID: "call_handoff_empty_id", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "resume with tests")
 	if err != nil {
 		t.Fatalf("trigger handoff: %v", err)
 	}
-	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), runtimeTestStepID("step-1")); !errors.Is(err, errLocalCompactionToolCallEmptyID) {
+	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), activeStepID); !errors.Is(err, errLocalCompactionToolCallEmptyID) {
 		t.Fatalf("expected errLocalCompactionToolCallEmptyID, got %v", err)
 	}
 	restoreStep()
@@ -500,12 +500,12 @@ func TestPendingTriggerHandoffRetriesCustomToolCallOutput(t *testing.T) {
 	}
 	eng.compactionRuntimeState().SetSoonReminderIssued(true)
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	_, _, err := eng.TriggerHandoff(context.Background(), runtimeTestStepID("step-1"), llm.ToolCall{ID: "call_handoff_custom_tool_retry", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	_, _, err := eng.TriggerHandoff(context.Background(), activeStepID, llm.ToolCall{ID: "call_handoff_custom_tool_retry", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "")
 	if err != nil {
 		t.Fatalf("trigger handoff: %v", err)
 	}
-	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), runtimeTestStepID("step-1")); err != nil {
+	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), activeStepID); err != nil {
 		t.Fatalf("apply pending handoff: %v", err)
 	}
 	restoreStep()
@@ -582,12 +582,12 @@ func TestPendingTriggerHandoffLeavesRequestPendingWhenSummaryRetryStillToolCalls
 	}
 	eng.compactionRuntimeState().SetSoonReminderIssued(true)
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	_, _, err := eng.TriggerHandoff(context.Background(), runtimeTestStepID("step-1"), llm.ToolCall{ID: "call_handoff_second_failure", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "resume with tests")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	_, _, err := eng.TriggerHandoff(context.Background(), activeStepID, llm.ToolCall{ID: "call_handoff_second_failure", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "resume with tests")
 	if err != nil {
 		t.Fatalf("trigger handoff: %v", err)
 	}
-	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), runtimeTestStepID("step-1")); !errors.Is(err, errLocalCompactionAttemptedToolCalls) {
+	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), activeStepID); !errors.Is(err, errLocalCompactionAttemptedToolCalls) {
 		t.Fatalf("expected errLocalCompactionAttemptedToolCalls, got %v", err)
 	}
 	restoreStep()
@@ -642,8 +642,8 @@ func TestPendingTriggerHandoffRetriesAfterCompactionFailure(t *testing.T) {
 	}
 	eng.compactionRuntimeState().SetSoonReminderIssued(true)
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	_, _, err := eng.TriggerHandoff(context.Background(), runtimeTestStepID("step-1"), llm.ToolCall{ID: "call_handoff_retry", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "resume with tests")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	_, _, err := eng.TriggerHandoff(context.Background(), activeStepID, llm.ToolCall{ID: "call_handoff_retry", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "resume with tests")
 	if err != nil {
 		t.Fatalf("trigger handoff: %v", err)
 	}
@@ -652,7 +652,7 @@ func TestPendingTriggerHandoffRetriesAfterCompactionFailure(t *testing.T) {
 	}
 
 	client.responses = nil
-	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), runtimeTestStepID("step-1")); err == nil {
+	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), activeStepID); err == nil {
 		t.Fatal("expected first pending handoff attempt to fail when compaction summary response is missing")
 	}
 	if eng.handoffRuntimeState().RequestSnapshot() == nil {
@@ -669,7 +669,7 @@ func TestPendingTriggerHandoffRetriesAfterCompactionFailure(t *testing.T) {
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("condensed summary")},
 		Usage:     llm.Usage{InputTokens: textutil.Value(200), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 200, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}
-	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), runtimeTestStepID("step-1")); err != nil {
+	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), activeStepID); err != nil {
 		t.Fatalf("retry pending handoff: %v", err)
 	}
 	restoreStep()
@@ -730,8 +730,8 @@ func TestRunStepLoopTriggerHandoffOmitsCallAndOutputFromFollowUpRequestAndKeepsF
 	}
 	eng.compactionRuntimeState().SetSoonReminderIssued(true)
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	msg, err := eng.runStepLoop(context.Background(), runtimeTestStepID("step-1"))
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	msg, err := eng.runStepLoop(context.Background(), activeStepID)
 	restoreStep()
 	if err != nil {
 		t.Fatalf("runStepLoop: %v", err)
@@ -812,8 +812,8 @@ func TestRunStepLoopInjectsReminderBeforeTriggerHandoff(t *testing.T) {
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(8_900), WindowTokens: 20_000, ContextUsage: &llm.ContextUsage{Tokens: 8_900, MeasurementPoint: llm.ContextMeasurementInput}})
 
-	restoreStep := setTestActiveStep(eng, "step-1")
-	msg, err := eng.runStepLoop(context.Background(), runtimeTestStepID("step-1"))
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
+	msg, err := eng.runStepLoop(context.Background(), activeStepID)
 	restoreStep()
 	if err != nil {
 		t.Fatalf("runStepLoop: %v", err)

@@ -350,15 +350,18 @@ func TestApplyRunPromptOverridesDefaultPreservesLockedRoleAfterSkippingPersisted
 		ThinkingLevel: "medium",
 		EnabledTools:  map[toolspec.ID]bool{toolspec.ToolExecCommand: true},
 	}
-	plan := newLockedRoleOverridePlan(t, workspace, settings, config.SourceReport{}, sessiontest.AgentRole("worker"), session.LockedContract{
+	plan, store := newLockedRoleOverridePlan(t, workspace, settings, config.SourceReport{}, sessiontest.AgentRole("worker"), session.LockedContract{
 		Model:        settings.Model,
 		EnabledTools: []string{"shell"},
 	})
 	plan.SkipContinuationAgentRoleValidation = true
 
-	updated, _, err := ApplyRunPromptOverrides(
+	updated, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(
 		plan,
-		serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(config.DefaultSubagentRole)})
+		store,
+		serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(config.DefaultSubagentRole)},
+		RunPromptOverrideOptions{},
+	)
 
 	if err != nil {
 		t.Fatalf("default locked-role selection: %v", err)
@@ -405,11 +408,11 @@ func TestApplyRunPromptOverridesPreservesAgentRoleForLockedSession(t *testing.T)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			plan := newLockedRoleOverridePlan(t, workspace, loaded.Settings, loaded.Source, tt.persisted, session.LockedContract{
+			plan, store := newLockedRoleOverridePlan(t, workspace, loaded.Settings, loaded.Source, tt.persisted, session.LockedContract{
 				Model:        "locked-model",
 				EnabledTools: []string{"shell"},
 			})
-			updated, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(tt.override)})
+			updated, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(tt.override)}, RunPromptOverrideOptions{})
 			if err != nil {
 				t.Fatalf("ApplyRunPromptOverrides: %v", err)
 			}
@@ -434,11 +437,11 @@ func TestApplyRunPromptOverridesAllowsSameAgentRoleForLockedSession(t *testing.T
 		"[subagents.worker]",
 		"model = \"gpt-6-luna\"",
 	)
-	plan := newLockedRoleOverridePlan(t, workspace, loaded.Settings, loaded.Source, sessiontest.AgentRole("worker"), session.LockedContract{
+	plan, store := newLockedRoleOverridePlan(t, workspace, loaded.Settings, loaded.Source, sessiontest.AgentRole("worker"), session.LockedContract{
 		Model:        "locked-model",
 		EnabledTools: []string{"shell"},
 	})
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
 	if got := updated.Continuation; got == nil || !textutil.EqualOptional(got.AgentRole, sessiontest.AgentRole("worker")) {
 		t.Fatalf("continuation = %+v, want worker", got)
 	}
@@ -465,13 +468,14 @@ func TestApplyRunPromptOverridesWithOptionsPreservesAgentRoleForLockedSession(t 
 		"tools.edit": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "tools.edit"}},
 	}
 	loaded.Settings.Subagents["worker"] = workerRole
-	plan := newLockedRoleOverridePlan(t, workspace, loaded.Settings, loaded.Source, sessiontest.AgentRole("old_role"), session.LockedContract{
+	plan, store := newLockedRoleOverridePlan(t, workspace, loaded.Settings, loaded.Source, sessiontest.AgentRole("old_role"), session.LockedContract{
 		Model:           "locked-model",
 		EnabledTools:    []string{"shell"},
 		HasEnabledTools: true,
 	})
-	updated, _, err := ApplyRunPromptOverridesWithOptions(
+	updated, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(
 		plan,
+		store,
 		serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")},
 
 		RunPromptOverrideOptions{})
@@ -510,11 +514,11 @@ func TestApplyRunPromptOverridesLockedSessionPreservesSnapshotSources(t *testing
 
 	baseSource.Sources["thinking_level"] = config.Origin{Kind: config.SourceInput, Property: config.PropertyAddress{Key: "thinking_level"}}
 
-	plan := newLockedRoleOverridePlan(t, workspace, baseSettings, baseSource, sessiontest.AgentRole("worker"), session.LockedContract{
+	plan, store := newLockedRoleOverridePlan(t, workspace, baseSettings, baseSource, sessiontest.AgentRole("worker"), session.LockedContract{
 		Model:        "locked-model",
 		EnabledTools: []string{"shell"},
 	})
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
 	if updated.ActiveSettings.Model != "locked-model" {
 		t.Fatalf("model = %q, want locked-model", updated.ActiveSettings.Model)
 	}
@@ -526,7 +530,7 @@ func TestApplyRunPromptOverridesLockedSessionPreservesSnapshotSources(t *testing
 	}
 }
 
-func newLockedRoleOverridePlan(t *testing.T, workspace string, settings config.Settings, source config.SourceReport, persistedRole *string, locked session.LockedContract) SessionPlan {
+func newLockedRoleOverridePlan(t *testing.T, workspace string, settings config.Settings, source config.SourceReport, persistedRole *string, locked session.LockedContract) (SessionPlan, *session.Store) {
 	t.Helper()
 	settings = testsetup.ProviderSettings(settings)
 	store := createTestSession(t, workspace)
@@ -547,8 +551,7 @@ func newLockedRoleOverridePlan(t *testing.T, workspace string, settings config.S
 		WorkspaceRoot:       workspace,
 		Source:              source,
 		BaseSource:          source,
-		ModelContractLocked: true,
-	}, store)
+	}, store), store
 }
 
 func TestPlannerNewChildSessionPreservesParentWorktreeContext(t *testing.T) {
@@ -1116,9 +1119,9 @@ func TestApplyRunPromptOverridesOverridesHeadlessSettingsWithoutMutatingBasePlan
 	settings.EnabledTools = map[toolspec.ID]bool{toolspec.ToolExecCommand: true}
 	settings.Timeouts = config.Timeouts{ModelRequestSeconds: 100}
 	loaded.Settings = settings
-	plan := newLoadedConfigPlan(t, workspace, loaded)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{
 		Model:               "gpt-6-luna",
 		ThinkingLevel:       "medium",
 		Theme:               "light",
@@ -1153,8 +1156,7 @@ func TestApplyRunPromptOverridesPreservesExplicitThinkingOverSessionSetting(t *t
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	store := testStoreForPlan(t, plan)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) { settings.Thinking = textutil.Value("low") })
 
 	updated, warnings, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(
@@ -1184,8 +1186,7 @@ func TestApplyRunPromptOverridesRejectsPersistedThinkingUnsupportedByModelOverri
 	loaded := loadLaunchConfig(t, workspace)
 	loaded.Settings.Model = "gpt-6-sol"
 	loaded.Settings.ThinkingLevel = "high"
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	store := testStoreForPlan(t, plan)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) { settings.Thinking = textutil.Value("ultra") })
 
 	_, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(
@@ -1206,8 +1207,7 @@ func TestApplyRunPromptOverridesValidatesExplicitThinkingInsteadOfPersistedThink
 	loaded := loadLaunchConfig(t, workspace)
 	loaded.Settings.Model = "gpt-6-sol"
 	loaded.Settings.ThinkingLevel = "high"
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	store := testStoreForPlan(t, plan)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) { settings.Thinking = textutil.Value("ultra") })
 
 	updated, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(
@@ -1235,12 +1235,11 @@ func TestApplyPreparedRunPromptOverridesRejectsPersistedFastUnsupportedByActiveP
 		"protocol = \"responses\"",
 		"endpoint = \"https://example.test/v1\"",
 	)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	store := testStoreForPlan(t, plan)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) { settings.Fast = textutil.Value(true) })
-	prepared, err := PrepareRunPromptOverrides(loaded, serverapi.RunPromptOverrides{})
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, serverapi.RunPromptOverrides{}, RunPromptPreparationContext{Mode: ModeInteractive})
 	if err != nil {
-		t.Fatalf("PrepareRunPromptOverrides: %v", err)
+		t.Fatalf("prepare run prompt overrides: %v", err)
 	}
 
 	_, _, err = (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(
@@ -1261,15 +1260,14 @@ func TestApplyPreparedRunPromptOverridesRejectsPersistedThinkingUnsupportedAfter
 	loaded := loadLaunchConfig(t, workspace)
 	loaded.Settings.Model = "gpt-6-sol"
 	loaded.Settings.ThinkingLevel = "high"
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	store := testStoreForPlan(t, plan)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) { settings.Thinking = textutil.Value("ultra") })
 
 	reloaded := loaded
 	reloaded.Settings.Model = "gpt-6-sol"
-	prepared, err := PrepareRunPromptOverrides(reloaded, serverapi.RunPromptOverrides{})
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), reloaded, serverapi.RunPromptOverrides{}, RunPromptPreparationContext{Mode: ModeInteractive})
 	if err != nil {
-		t.Fatalf("PrepareRunPromptOverrides: %v", err)
+		t.Fatalf("prepare run prompt overrides: %v", err)
 	}
 	plan.ActiveSettings = reloaded.Settings
 	_, _, err = (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(
@@ -1287,17 +1285,17 @@ func TestApplyPreparedRunPromptOverridesRejectsPersistedThinkingUnsupportedAfter
 func TestApplyPreparedRunPromptOverridesWithoutRolePreservesConfiguredModelAndContinuation(t *testing.T) {
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	overrides := serverapi.RunPromptOverrides{
 		Model: "gpt-6-luna",
 	}
 
-	prepared, err := PrepareRunPromptOverrides(loaded, overrides)
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, overrides, RunPromptPreparationContext{Mode: ModeInteractive})
 	if err != nil {
-		t.Fatalf("PrepareRunPromptOverrides: %v", err)
+		t.Fatalf("prepare run prompt overrides: %v", err)
 	}
-	prepared.BaseTarget = nil
-	updated, _, err := ApplyPreparedRunPromptOverrides(plan, overrides, prepared)
+	prepared.Target = nil
+	updated, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(plan, store, overrides, prepared, RunPromptOverrideOptions{})
 	if err != nil {
 		t.Fatalf("ApplyPreparedRunPromptOverrides: %v", err)
 	}
@@ -1314,8 +1312,8 @@ func TestApplyRunPromptOverridesRejectsInvalidAgentRole(t *testing.T) {
 	workspace := t.TempDir()
 	for _, role := range []string{"fast!", "none", "self"} {
 		t.Run(role, func(t *testing.T) {
-			plan := newSettingsPlan(t, workspace, config.Settings{Model: "gpt-6-sol"})
-			_, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(role)})
+			plan, store := newSettingsPlan(t, workspace, config.Settings{Model: "gpt-6-sol"})
+			_, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(role)}, RunPromptOverrideOptions{})
 			if err == nil {
 				t.Fatal("expected invalid agent role to fail")
 			}
@@ -1329,11 +1327,11 @@ func TestApplyRunPromptOverridesRejectsInvalidAgentRole(t *testing.T) {
 func TestApplyPreparedRunPromptOverridesDefaultWithoutBaseTargetReturnsError(t *testing.T) {
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	role := config.DefaultSubagentRole
-	_, _, err := ApplyPreparedRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: &role}, PreparedRunPromptOverrides{
+	_, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(plan, store, serverapi.RunPromptOverrides{AgentRole: &role}, PreparedRunPromptOverrides{
 		AgentRole: serverapi.RunPromptAgentRoleOverride{Present: true, Default: true},
-	})
+	}, RunPromptOverrideOptions{})
 	if err == nil {
 		t.Fatal("ApplyPreparedRunPromptOverrides succeeded without a prepared base target")
 	}
@@ -1358,9 +1356,9 @@ func TestApplyRunPromptOverridesKeepsExplicitToolSourcesWhenOnlyModelOverrides(t
 
 	source.Sources["tools.edit"] = config.Origin{Kind: config.SourceInput, Property: config.PropertyAddress{Key: "tools.edit"}}
 
-	plan := newSettingsPlanWithSource(t, workspace, settings, source)
+	plan, store := newSettingsPlanWithSource(t, workspace, settings, source)
 
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{Model: "gpt-6-luna"})
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{Model: "gpt-6-luna"})
 	if updated.ActiveSettings.Model != "gpt-6-luna" {
 		t.Fatalf("model = %q, want gpt-6-luna", updated.ActiveSettings.Model)
 	}
@@ -1392,9 +1390,9 @@ func TestApplyRunPromptOverridesFastRoleWarnsWhenHeuristicDoesNothing(t *testing
 				lines = append(lines, "[connections.custom.provider_capabilities]", "provider_id = \"openai\"", "supports_responses_api = true")
 			}
 			loaded := loadLaunchConfig(t, workspace, lines...)
-			plan := newLoadedConfigPlan(t, workspace, loaded)
+			plan, store := newLoadedConfigPlan(t, workspace, loaded)
 
-			updated, warnings, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast)})
+			updated, warnings, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast)}, RunPromptOverrideOptions{})
 			if err != nil {
 				t.Fatalf("ApplyRunPromptOverrides: %v", err)
 			}
@@ -1411,9 +1409,9 @@ func TestApplyRunPromptOverridesFastRoleWarnsWhenHeuristicDoesNothing(t *testing
 func TestApplyRunPromptOverridesFastRoleAppliesBuiltInHeuristics(t *testing.T) {
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast)})
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast)})
 	if updated.ActiveSettings.Model != "gpt-6-luna" {
 		t.Fatalf("model = %q, want gpt-6-luna", updated.ActiveSettings.Model)
 	}
@@ -1492,10 +1490,8 @@ func TestApplyRunPromptOverridesDerivesRoleContextBudgets(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			workspace := t.TempDir()
-			updated := applyRunPromptOverridesNoWarnings(
-				t,
-				newLoadedConfigPlan(t, workspace, loadLaunchConfig(t, workspace, tt.configLines...)),
-				tt.overrides)
+			plan, store := newLoadedConfigPlan(t, workspace, loadLaunchConfig(t, workspace, tt.configLines...))
+			updated := applyRunPromptOverridesNoWarnings(t, plan, store, tt.overrides)
 
 			if got := updated.ActiveSettings.Model; got != tt.wantModel {
 				t.Fatalf("model = %q, want %q", got, tt.wantModel)
@@ -1518,23 +1514,27 @@ func TestPrepareRunPromptOverridesLockedSessionFastRoleUsesLockedModelForProvide
 	loaded := loadLaunchConfig(t, workspace,
 		"model = \"claude-opus-4-6\"",
 	)
-	locked := &session.LockedContract{Model: "gpt-6-sol"}
+	locked := &session.LockedContract{Model: "gpt-6-sol", HasEnabledTools: true}
 
-	prepared, err := PrepareRunPromptOverridesForLockedSession(loaded, serverapi.RunPromptOverrides{
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, serverapi.RunPromptOverrides{
 		AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast),
-	}, locked)
+		Tools:     "shell",
+	}, RunPromptPreparationContext{Mode: ModeInteractive, LockedContract: locked})
 
 	if err != nil {
-		t.Fatalf("PrepareRunPromptOverridesForLockedSession: %v", err)
+		t.Fatalf("prepare locked Session run prompt overrides: %v", err)
 	}
-	if prepared.NamedTarget == nil {
+	if prepared.Target == nil {
 		t.Fatal("expected named fast target")
 	}
-	if prepared.NamedTarget.Settings.Model != locked.Model {
-		t.Fatalf("model = %q, want locked model %q", prepared.NamedTarget.Settings.Model, locked.Model)
+	if prepared.Target.Settings.Model != locked.Model {
+		t.Fatalf("model = %q, want locked model %q", prepared.Target.Settings.Model, locked.Model)
 	}
-	if !prepared.NamedTarget.Settings.PriorityRequestMode {
+	if !prepared.Target.Settings.PriorityRequestMode {
 		t.Fatal("expected fast heuristic priority mode")
+	}
+	if len(prepared.Target.EnabledTools) != 0 {
+		t.Fatalf("enabled tools = %v, want explicitly locked empty toolset", prepared.Target.EnabledTools)
 	}
 }
 
@@ -1579,20 +1579,20 @@ func TestApplyRunPromptOverridesFailedConfigOverrideDoesNotPersistContinuation(t
 		"[subagents.worker]",
 		"connection = \"test\"",
 	)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	if err := testStoreForPlan(t, plan).SetConnectionID("test"); err != nil {
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
+	if err := store.SetConnectionID("test"); err != nil {
 		t.Fatalf("seed continuation: %v", err)
 	}
 
-	_, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{
+	_, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(plan, store, serverapi.RunPromptOverrides{
 		AgentRole: launchTestStringPtr("worker"),
 		Tools:     "not-a-tool",
-	})
+	}, RunPromptOverrideOptions{})
 
 	if err == nil {
 		t.Fatal("expected invalid tools override to fail")
 	}
-	got := testStoreForPlan(t, plan).Meta().ConnectionID
+	got := store.Meta().ConnectionID
 	if got == nil || *got != "test" {
 		t.Fatalf("binding = %+v, want unchanged connection", got)
 	}
@@ -1606,8 +1606,8 @@ func TestApplyRunPromptOverridesRoleOnlyOverridePersistsContinuation(t *testing.
 		"[subagents.worker]",
 		"connection = \"test\"",
 	)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
 	got := updated.Continuation
 	if got == nil || !textutil.EqualOptional(got.AgentRole, sessiontest.AgentRole("worker")) {
 		t.Fatalf("continuation = %+v, want worker role", got)
@@ -1617,9 +1617,9 @@ func TestApplyRunPromptOverridesRoleOnlyOverridePersistsContinuation(t *testing.
 func TestApplyRunPromptOverridesCLIModelOverrideRecomputesBudgetAfterFastRole(t *testing.T) {
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{
 		AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast),
 		Model:     "gpt-5.6-terra",
 	})

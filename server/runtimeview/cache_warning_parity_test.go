@@ -36,7 +36,7 @@ func TestCacheWarningLivePersistedHydrationAndPageParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			live, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+			live, err := PrepareTranscriptEvent(runtime.Event{
 				Kind: runtime.EventCacheWarning, StepID: fixture.stepID,
 				CacheWarning: &transcript.CacheWarning{
 					Scope: transcript.CacheWarningScopeConversation, Reason: transcript.CacheWarningReasonReuseDropped,
@@ -44,7 +44,7 @@ func TestCacheWarningLivePersistedHydrationAndPageParity(t *testing.T) {
 				},
 				CacheWarningVisibility: fixture.visibility,
 				CommittedProvenance:    &runtime.TranscriptCommittedRowProvenance{EventSequence: record.Seq(), CommittedAtUnixMs: record.CommittedAtUnixMs()},
-			}, nil)
+			}).Messages(nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -53,15 +53,11 @@ func TestCacheWarningLivePersistedHydrationAndPageParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			snapshot := segment.Snapshot
-			page, err := TranscriptPageFromSegment(
-				"12345678-1234-4234-8234-123456789012",
-				runtime.TranscriptSegmentPage{Snapshot: snapshot}, nil,
-			)
+			page, err := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{Snapshot: snapshot}).Page("12345678-1234-4234-8234-123456789012", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{},
-				runtime.TranscriptCommittedRowFactsFromSnapshot(snapshot), nil)
+			hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, runtime.TranscriptCommittedRowFactsFromSnapshot(snapshot))
 			if len(live) != 1 || len(page.Entries) != 1 || len(hydration.TailSegment.Entries) != 1 {
 				t.Fatalf("expected one warning: live=%d page=%d hydration=%d",
 					len(live), len(page.Entries), len(hydration.TailSegment.Entries))

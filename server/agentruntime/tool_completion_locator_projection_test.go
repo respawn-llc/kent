@@ -20,13 +20,13 @@ func TestToolCompletionLocatorOwnerSurvivesRoleToolMaterializationAndReopen(t *t
 		Model:   "gpt-6-sol",
 		OnEvent: func(event Event) { events = append(events, event) },
 	})
-	restoreStep := setTestActiveStep(engine, "step-1")
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	calls := []llm.ToolCall{
 		{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 		{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 	}
-	if err := engine.steer(runtimeTestStepID("step-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: calls}})); err != nil {
+	if err := engine.steer(activeStepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: calls}})); err != nil {
 		t.Fatalf("append assistant tool calls: %v", err)
 	}
 	results := []tools.Result{
@@ -36,7 +36,7 @@ func TestToolCompletionLocatorOwnerSurvivesRoleToolMaterializationAndReopen(t *t
 	liveLocators := make(map[string]transcript.CommittedRowLocator, len(results))
 	for _, result := range results {
 		before := len(events)
-		if err := engine.steer(runtimeTestStepID("step-1"), steerToolCompletionIntent(result)); err != nil {
+		if err := engine.steer(activeStepID, steerToolCompletionIntent(result)); err != nil {
 			t.Fatalf("persist tool completion %s: %v", result.CallID, err)
 		}
 		for _, event := range events[before:] {
@@ -55,7 +55,7 @@ func TestToolCompletionLocatorOwnerSurvivesRoleToolMaterializationAndReopen(t *t
 			Name:       textutil.Value(string(result.Name)),
 			Content:    textutil.Value(string(result.Output)),
 		}
-		if err := engine.steer(runtimeTestStepID("step-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{mirror})); err != nil {
+		if err := engine.steer(activeStepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{mirror})); err != nil {
 			t.Fatalf("materialize tool mirror %s: %v", result.CallID, err)
 		}
 	}
@@ -89,6 +89,7 @@ func TestToolCompletionLocatorOwnerSurvivesRoleToolMaterializationAndReopen(t *t
 		}
 	}
 
+	restoreStep()
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close engine: %v", err)
 	}
@@ -115,7 +116,7 @@ func TestQuestionAnswererSurvivesV1HydrationAndTranscriptPages(t *testing.T) {
 		Model:   "gpt-6-sol",
 		OnEvent: func(event Event) { events = append(events, event) },
 	})
-	restoreStep := setTestActiveStep(engine, "step-question")
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	const callID = "call-question"
 	call := llm.ToolCall{
@@ -124,7 +125,7 @@ func TestQuestionAnswererSurvivesV1HydrationAndTranscriptPages(t *testing.T) {
 		Input: json.RawMessage(`{"question":"Choose","suggestions":["option"]}`),
 	}
 	if err := engine.steer(
-		runtimeTestStepID("step-question"),
+		activeStepID,
 		steerMessagesWithPersistenceIntent(
 			steeringPriorityNormal,
 			steeringMessageEventNone,
@@ -141,7 +142,7 @@ func TestQuestionAnswererSurvivesV1HydrationAndTranscriptPages(t *testing.T) {
 		AnsweredBySessionID: &answerer,
 	}
 	before := len(events)
-	if err := engine.steer(runtimeTestStepID("step-question"), steerToolCompletionIntent(result)); err != nil {
+	if err := engine.steer(activeStepID, steerToolCompletionIntent(result)); err != nil {
 		t.Fatalf("persist Question completion: %v", err)
 	}
 	var liveFacts []TranscriptCommittedRowFact
@@ -161,6 +162,7 @@ func TestQuestionAnswererSurvivesV1HydrationAndTranscriptPages(t *testing.T) {
 		answerer,
 	)
 
+	restoreStep()
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close engine: %v", err)
 	}

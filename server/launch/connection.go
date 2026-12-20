@@ -216,7 +216,7 @@ func (p RunPromptPreparationContext) prepareConnection(ctx context.Context, sett
 		return err
 	}
 	settings.Connection = config.SingleConnection(id)
-	return projectSessionConnection(settings, source, session.Meta{ConnectionID: &id, Locked: p.ModelLock})
+	return projectSessionConnection(settings, source, session.Meta{ConnectionID: &id, Locked: p.LockedContract})
 }
 
 // ResolveSessionConnection projects a binding without changing Session metadata.

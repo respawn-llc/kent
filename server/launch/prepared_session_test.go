@@ -159,7 +159,7 @@ func TestPrepareSessionDoesNotPublishIdentityOrArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if prepared.Plan.Descriptor.SessionID() != id || prepared.Creation.Descriptor().SessionID() != id {
+	if prepared.Plan.Descriptor.SessionID() != id || prepared.Creation.Snapshot().Meta.SessionID != id.String() {
 		t.Fatal("preparation changed requested identity")
 	}
 	if _, err := persistence.ResolvePersistedSession(t.Context(), id.String()); !errors.Is(err, session.ErrSessionNotFound) {

@@ -29,21 +29,12 @@ func retainedPreparedToolTargets(prepared PreparedRunPromptOverrides, meta sessi
 	if err != nil {
 		return PreparedRunPromptOverrides{}, err
 	}
-	if prepared.BaseTarget != nil {
-		target, err := retainedToolTarget(*prepared.BaseTarget, meta)
+	if prepared.Target != nil {
+		target, err := retainedToolTarget(*prepared.Target, meta)
 		if err != nil {
 			return PreparedRunPromptOverrides{}, err
 		}
-		prepared.BaseTarget = &target
-	}
-	if prepared.NamedTarget != nil {
-		named := *prepared.NamedTarget
-		target, err := retainedToolTarget(PreparedBaseTarget{Settings: named.Settings, Source: named.Source, EnabledTools: named.EnabledTools}, meta)
-		if err != nil {
-			return PreparedRunPromptOverrides{}, err
-		}
-		named.Settings, named.Source, named.EnabledTools = target.Settings, target.Source, target.EnabledTools
-		prepared.NamedTarget = &named
+		prepared.Target = &target
 	}
 	return prepared, nil
 }

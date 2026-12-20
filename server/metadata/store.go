@@ -204,7 +204,6 @@ func (s *Store) Queries() *sqlitegen.Queries {
 
 var registerWorkspaceBindingAfterLookupMissHook func()
 var insertWorkspaceBindingAfterProjectUpsertHook func()
-var rebindWorkspaceBeforeUpdateHook func()
 
 func Open(persistenceRoot string) (*Store, error) {
 	trimmedRoot := strings.TrimSpace(persistenceRoot)
@@ -1095,6 +1094,9 @@ func (s *Store) UnlinkProjectWorkspaceWithRuntimeBlockers(ctx context.Context, p
 			WorkspaceID: trimmedWorkspaceID,
 		}
 	}
+	if err := PreserveWorkflowPaths(ctx, q, trimmedProjectID, &trimmedWorkspaceID); err != nil {
+		return nil, err
+	}
 	rows, err := q.DeleteWorkspaceBindingByID(ctx, sqlitegen.DeleteWorkspaceBindingByIDParams{ProjectID: trimmedProjectID, WorkspaceID: trimmedWorkspaceID})
 	if err != nil {
 		return nil, fmt.Errorf("delete workspace binding: %w", err)
@@ -1286,9 +1288,6 @@ func (s *Store) RebindWorkspaceWithExpectedBinding(
 	worktrees, err := q.ListWorktreesByWorkspaceID(ctx, oldWorkspace.WorkspaceID)
 	if err != nil {
 		return Binding{}, fmt.Errorf("list workspace worktrees: %w", err)
-	}
-	if rebindWorkspaceBeforeUpdateHook != nil {
-		rebindWorkspaceBeforeUpdateHook()
 	}
 	now := time.Now().UTC().UnixMilli()
 	updatedRows, err := q.UpdateWorkspaceBindingCanonicalRoot(ctx, sqlitegen.UpdateWorkspaceBindingCanonicalRootParams{

@@ -9,6 +9,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -142,10 +143,9 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	}
 	agentNodeID := currentNodeViewNodeID(t, definition, "agent")
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		OpenRunLog:      testsetup.OpenMemoryRunLog,
-		PersistenceRoot: cfg.PersistenceRoot,
-		ConfigLoaders:   testsetup.StaticConfigLoaders(cfg),
-		StoreOptions:    metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(cfg)),
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	quiescence := &currentNodeViewStatusObservationSource{
 		authority: authority,
@@ -405,9 +405,8 @@ WHERE task_id = ? AND node_id = ? AND transition_branch_key IS NULL`,
 func (f currentNodeViewFixture) newAgentAuthority(t *testing.T) (*sessionruntime.Authority, sessionruntime.AgentRuntimePlan) {
 	t.Helper()
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(f.cfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(f.cfg)),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               f.cfg.PersistenceRoot,
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(f.cfg),
 		ProjectWorkspaceContextReader: f.metadata,
 		StoreOptions:                  f.metadata.AuthoritativeSessionStoreOptions(),
 	})

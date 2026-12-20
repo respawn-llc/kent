@@ -12,7 +12,7 @@ import (
 	"core/server/runlog"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
-	"core/server/tools"
+	"core/shared/clientui"
 	"core/shared/serverapi"
 	"core/shared/textutil"
 )
@@ -171,54 +171,59 @@ func (s *API) interactiveRuntimePlan(ctx context.Context, req launch.SessionPlan
 	if err != nil {
 		return AgentRuntimePlan{}, err
 	}
-	executionRoot := target.WorkspaceRoot
-	var currentWorktreeRoot *string
-	if target.Worktree != nil {
-		executionRoot = target.Worktree.Root
-		root := target.Worktree.Root
-		currentWorktreeRoot = &root
-	}
-	filesystemContext, err := runtimewire.NewFilesystemContext(target.EffectiveWorkdir, executionRoot, projectID)
+	req.ExecutionTarget = target
+	req.ProjectID = projectID
+	req.ManagedWorktreeRoots = managedWorktreeRoots
+	options, err := SessionRuntimeOptions(req, s.managedWorktreeBaseDir, launch.ModeInteractive)
 	if err != nil {
 		return AgentRuntimePlan{}, err
 	}
-	startLogLines := []string{
-		fmt.Sprintf(
-			"app.interactive.start session_id=%s workspace=%s workdir=%s model=%s",
-			sessionID,
-			target.WorkspaceRoot,
-			target.EffectiveWorkdir,
-			req.ActiveSettings.Model,
-		),
-		fmt.Sprintf(
-			"config.settings files=%+v",
-			req.Source.Files,
-		),
+	options.ClientFactory = s.runtimeClientFactory
+	options.RecoveredWarningProvider = s.recoveredWarningProvider
+	return NewAgentRuntimePlan(options)
+}
+
+func SessionRuntimeOptions(plan launch.SessionPlan, baseDir string, mode launch.Mode) (AgentRuntimePlanOptions, error) {
+	target := clientui.NormalizeSessionExecutionTarget(plan.ExecutionTarget)
+	if target == nil || target.WorkspaceRoot == "" || target.EffectiveWorkdir == "" {
+		return AgentRuntimePlanOptions{}, fmt.Errorf("session %q requires a workspace and working directory", plan.Descriptor.SessionID())
 	}
-	for _, line := range runlog.FormatConfigSourceLines(req.Source.Sources) {
-		startLogLines = append(startLogLines, "config.source "+line)
+	options, err := RuntimeOptionsForRoot(plan, baseDir, executionRoots(target))
+	if err != nil {
+		return AgentRuntimePlanOptions{}, err
 	}
-	var managedWorktreePathContext *tools.ManagedWorktreePathContext
-	if strings.TrimSpace(s.managedWorktreeBaseDir) != "" {
-		managedWorktreePathContext, err = tools.NewManagedWorktreePathContext(s.managedWorktreeBaseDir, currentWorktreeRoot, managedWorktreeRoots)
-		if err != nil {
-			return AgentRuntimePlan{}, err
-		}
+	source := "interactive"
+	if mode == launch.ModeHeadless {
+		source = "run_prompt"
+		options.Headless = true
+		options.AgentSelection = plan.ActivationAgentSelection
 	}
-	return NewAgentRuntimePlan(AgentRuntimePlanOptions{
-		ConnectionScope:          req.ConnectionScope,
-		MainWorkspaceRoot:        target.WorkspaceRoot,
-		Settings:                 req.ActiveSettings,
-		EnabledTools:             req.EnabledTools,
-		FilesystemContext:        tools.FilesystemContext{Access: filesystemContext.Access, ManagedWorktree: managedWorktreePathContext},
-		Sources:                  req.Source.Sources,
-		ExplicitToolSelection:    req.ExplicitToolSelection,
-		QuestionsEnabled:         &req.QuestionsEnabled,
-		AutoCompactionEnabled:    &req.AutoCompactionEnabled,
-		ClientFactory:            s.runtimeClientFactory,
-		StartLogLines:            startLogLines,
-		RecoveredWarningProvider: s.recoveredWarningProvider,
-	})
+	options.StartLogLines = []string{
+		fmt.Sprintf("app.%s.start session_id=%s workspace=%s workdir=%s model=%s", source, plan.Descriptor.SessionID(), target.WorkspaceRoot, target.EffectiveWorkdir, plan.ActiveSettings.Model),
+		fmt.Sprintf("config.settings files=%+v", plan.Source.Files),
+	}
+	for _, line := range runlog.FormatConfigSourceLines(plan.Source.Sources) {
+		options.StartLogLines = append(options.StartLogLines, "config.source "+line)
+	}
+	return options, nil
+}
+
+func RuntimeOptionsForRoot(plan launch.SessionPlan, baseDir string, roots runtimewire.ExecutionRoots) (AgentRuntimePlanOptions, error) {
+	filesystem, err := roots.FilesystemContext(plan.ProjectID, baseDir, plan.ManagedWorktreeRoots)
+	if err != nil {
+		return AgentRuntimePlanOptions{}, err
+	}
+	return AgentRuntimePlanOptions{
+		ConnectionScope:       plan.ConnectionScope,
+		MainWorkspaceRoot:     roots.Workspace,
+		Settings:              plan.ActiveSettings,
+		EnabledTools:          plan.EnabledTools,
+		FilesystemContext:     filesystem,
+		Sources:               plan.Source.Sources,
+		ExplicitToolSelection: plan.ExplicitToolSelection,
+		QuestionsEnabled:      &plan.QuestionsEnabled,
+		AutoCompactionEnabled: &plan.AutoCompactionEnabled,
+	}, nil
 }
 
 func runtimeUnavailableErr(sessionID string) error {

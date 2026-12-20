@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"core/server/agentruntime"
-	"core/server/authmanager"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/runlog"
@@ -117,51 +116,11 @@ func cloneStringPointer(value *string) *string {
 	return &cloned
 }
 
-type authorityRuntimeOptions struct {
-	submitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
-	recordUsage                   runtimewire.ConnectionUsageRecorder
-	connectionRotation            *launch.ConnectionRotation
-	configLoaders                 config.Loaders
-	openRunLog                    runlog.OpenSink
-	environment                   func(string) (string, bool)
-	workspaceMembership           runtimewire.WorkspaceMembership
-	projectWorkspaceContextReader runtime.ProjectWorkspaceContextReader
-	debug                         bool
-	persistenceRoot               string
-	authManager                   *auth.Manager
-	background                    *shelltool.Manager
-	storeOptions                  []session.StoreOption
-	eventFeed                     AgentResourceEventFeed
-	resourceLifecycle             AgentResourceLifecycle
-	stepLifecycle                 AgentResourceStepLifecycle
-}
-
-func newAuthorityRuntimeOptions(options AuthorityOptions) authorityRuntimeOptions {
-	return authorityRuntimeOptions{
-		submitSessionNaming:           options.SubmitSessionNaming,
-		recordUsage:                   options.RecordUsage,
-		connectionRotation:            options.ConnectionRotation,
-		configLoaders:                 options.ConfigLoaders,
-		openRunLog:                    options.OpenRunLog,
-		environment:                   options.Environment,
-		workspaceMembership:           options.WorkspaceMembership,
-		projectWorkspaceContextReader: options.ProjectWorkspaceContextReader,
-		debug:                         options.Debug,
-		persistenceRoot:               options.PersistenceRoot,
-		authManager:                   options.AuthManager,
-		background:                    options.Background,
-		storeOptions:                  append([]session.StoreOption(nil), options.StoreOptions...),
-		eventFeed:                     options.EventFeed,
-		resourceLifecycle:             options.ResourceLifecycle,
-		stepLifecycle:                 options.StepLifecycle,
-	}
-}
-
 func (a *Authority) materializeRuntimeStore(descriptor session.SessionDescriptor) (*session.Store, error) {
-	if a.options.persistenceRoot == "" {
-		return nil, errors.New("authority persistence root is required")
+	if a.options.ConnectionResolver == nil {
+		return nil, errors.New("authority connection resolver is required")
 	}
-	return session.MaterializeSessionDescriptor(a.options.persistenceRoot, descriptor, a.options.storeOptions...)
+	return session.MaterializeSessionDescriptor(a.options.ConnectionResolver.PersistenceRoot(), descriptor, a.options.StoreOptions...)
 }
 
 func (a *Authority) buildAgentResource(
@@ -239,7 +198,7 @@ func (a *Authority) buildAgentResource(
 		if plan.options.OnLoggingFailure != nil {
 			plan.options.OnLoggingFailure(message)
 		}
-	}, a.options.openRunLog)
+	}, a.options.OpenRunLog)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -280,30 +239,24 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		return nil, err
 	}
 	options := plan.options
-	catalog, err := a.options.configLoaders.LoadGlobal(config.LoadOptions{ConfigRoot: a.options.persistenceRoot})
-	if err != nil {
+	if err := a.options.ConnectionResolver.RefreshCatalog(&options.Settings); err != nil {
 		return nil, err
 	}
-	options.Settings.Connections = catalog.Settings.Connections
-	options.Settings.ConnectionOrder = catalog.Settings.ConnectionOrder
-	replacement, err := a.options.connectionRotation.BindSessionConnection(ctx, store, &options.Settings, options.Sources, options.ConnectionScope)
+	replacement, err := a.options.ConnectionRotation.BindSessionConnection(ctx, store, &options.Settings, options.Sources, options.ConnectionScope)
 	if err != nil {
 		return nil, err
 	}
 	wiringOptions := runtimewire.RuntimeWiringOptions{
 		ConnectionScope:    options.ConnectionScope,
-		ConnectionRotation: a.options.connectionRotation,
-		ConfigLoaders:      a.options.configLoaders,
+		ConnectionRotation: a.options.ConnectionRotation,
 		SubmitSessionNaming: func(input runtime.SessionNamingInput) {
 			resource.mu.Lock()
 			localTools := resource.localTools
 			resource.mu.Unlock()
-			a.options.submitSessionNaming(resource.ref.SessionID(), localTools.FilesystemContext().Access.ExecutionTargetRoot.RealPath, input)
+			a.options.SubmitSessionNaming(resource.ref.SessionID(), localTools.FilesystemContext().Access.ExecutionTargetRoot.RealPath, input)
 		},
-		RecordUsage:                         a.options.recordUsage,
-		Environment:                         a.options.environment,
-		WorkspaceMembership:                 a.options.workspaceMembership,
-		ProjectWorkspaceContextReader:       a.options.projectWorkspaceContextReader,
+		WorkspaceMembership:                 a.options.WorkspaceMembership,
+		ProjectWorkspaceContextReader:       a.options.ProjectWorkspaceContextReader,
 		MainWorkspaceRoot:                   options.MainWorkspaceRoot,
 		RequiredTools:                       options.RequiredTools,
 		Context:                             resource.ctx,
@@ -318,9 +271,8 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		PromptFacingSnapshotReloader:        options.PromptFacingSnapshotReloader,
 		ProviderCapabilitiesOverride:        options.ProviderCapabilitiesOverride,
 		SkipContinuationAgentRoleValidation: options.SkipContinuationAgentRoleValidation,
-		GlobalConfigDir:                     a.options.persistenceRoot,
 		FilesystemContext:                   options.FilesystemContext,
-		StepLifecycle:                       resource,
+		StepLifecycle:                       resource.onStepLifecycle,
 		RuntimeWriteAccepted:                resource.acceptRuntimeWrite,
 		LifecycleTaskFinished: func() {
 			resource.mu.Lock()
@@ -353,8 +305,8 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 			if transcriptdiag.Enabled(options.Settings.Debug, os.Getenv) {
 				logger.Logf("%s", runlog.FormatTranscriptRuntimeEventDiagnostic(resource.ref.SessionID().String(), event))
 			}
-			if a.options.eventFeed != nil {
-				a.options.eventFeed(resource.ref, event)
+			if a.options.EventFeed != nil {
+				a.options.EventFeed(resource.ref, event)
 			}
 			if options.OnEvent != nil {
 				options.OnEvent(event)
@@ -362,7 +314,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 			resource.publishObservedEvent(event)
 		},
 	}
-	if a.options.submitSessionNaming == nil {
+	if a.options.SubmitSessionNaming == nil {
 		wiringOptions.SubmitSessionNaming = nil
 	}
 	wiring, err := runtimewire.NewRuntimeWiringWithBackground(
@@ -370,9 +322,9 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		eventLog,
 		options.Settings,
 		options.EnabledTools,
-		a.options.authManager,
+		a.options.ConnectionResolver,
 		logger,
-		a.options.background,
+		a.options.Background,
 		wiringOptions,
 	)
 	if err != nil {

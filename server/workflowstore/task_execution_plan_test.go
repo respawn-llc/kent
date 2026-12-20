@@ -253,17 +253,11 @@ func plannedSessionArtifactsForStoreTest(t *testing.T, ctx context.Context, stor
 			assignment.SessionID = *input.CurrentNode.SessionID
 		} else {
 			id := runtimeids.NewSessionID()
-			descriptor, err := session.NewCreateSessionDescriptor(
-				id,
-				filepath.Join(store.metadata.PersistenceRoot(), "projects", input.Task.ProjectID, "sessions"),
-				"workspace",
-				input.ExecutionRoot.SourceWorkspaceRoot,
-				sessioncontract.SessionCategoryMain,
-			)
-			if err != nil {
-				t.Fatal(err)
+			creationTarget := session.CreationTarget{
+				SessionID: id, ContainerDir: filepath.Join(store.metadata.PersistenceRoot(), "projects", input.Task.ProjectID, "sessions"), ContainerName: "workspace",
+				WorkspaceRoot: input.ExecutionRoot.SourceWorkspaceRoot, Category: sessioncontract.SessionCategoryMain,
 			}
-			creation, err := session.PrepareCreation(session.CreationRequest{Descriptor: descriptor})
+			creation, err := session.PrepareCreation(session.CreationRequest{Target: creationTarget})
 			if err != nil {
 				t.Fatal(err)
 			}

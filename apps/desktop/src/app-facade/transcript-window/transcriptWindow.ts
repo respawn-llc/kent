@@ -1,4 +1,4 @@
-import { ContractError } from "@/api";
+import { ContractError, EntryVisibility, RunStatus } from "@/api";
 
 import { compareRows, mergeRows, rowBatch, shareSegment, validateAdjacent, validateTail } from "./segments";
 import type { TranscriptProvisionalItem } from "./renderSlots";
@@ -22,6 +22,7 @@ import type {
   ResidentSegments,
   TranscriptBoundary,
   TranscriptDirection,
+  TranscriptLiveFact,
   TranscriptPageRequest,
   TranscriptWindowInput,
   TranscriptWindowResult,
@@ -71,6 +72,19 @@ function project(state: State, admitted: readonly CommittedRow[] = []): State {
       thinkingStatus: showsLive(state) ? thinkingStatus(state.activity, latestStatus) : null,
     },
   };
+}
+
+function admitLive(state: State, fact: TranscriptLiveFact): State {
+  if (fact.kind === "thinking_status_update") return project({ ...state, latestStatus: fact.payload });
+  if (fact.kind === "step_state" && fact.payload.status === RunStatus.RUNNING) return state;
+  return project({
+    ...state,
+    latestStatus:
+      fact.kind === "step_state" && fact.payload.stepId === state.latestStatus?.StepID
+        ? null
+        : state.latestStatus,
+    provisional: reduceLive(state.provisional, fact),
+  });
 }
 
 function admitRows(state: State, rows: readonly CommittedRow[]): State {
@@ -188,7 +202,7 @@ function extendHistory(segments: ResidentSegments, page: Segment, older: boolean
   if (
     segments.length >= residentPageLimit &&
     edge !== undefined &&
-    page.entries.every((row) => row.Visibility === "hidden")
+    page.entries.every((row) => row.visibility === EntryVisibility.HIDDEN)
   ) {
     return older
       ? [{ ...edge, olderCursor: page.olderCursor, hasMoreAbove: page.hasMoreAbove }, ...segments.slice(1)]
@@ -249,21 +263,7 @@ export class TranscriptWindow {
       return { kind: "accepted", effects: [] };
     }
     if (input.kind === "live-fact") {
-      const fact = input.fact;
-      if (fact.kind === "thinking_status_update") {
-        this.state = project({ ...this.state, latestStatus: fact.payload });
-      } else {
-        this.state = project({
-          ...this.state,
-          latestStatus:
-            fact.kind === "step_state" &&
-            fact.payload.Lifecycle === "finished" &&
-            fact.payload.StepID === this.state.latestStatus?.StepID
-              ? null
-              : this.state.latestStatus,
-          provisional: reduceLive(this.state.provisional, fact),
-        });
-      }
+      this.state = admitLive(this.state, input.fact);
       return { kind: "accepted", effects: [] };
     }
     return this.reduceWindowOperation(input);

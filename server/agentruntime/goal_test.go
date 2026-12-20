@@ -89,16 +89,8 @@ func TestGoalSetEmitsCommittedGoalFeedbackEvent(t *testing.T) {
 	if evt.Kind != EventConversationUpdated || !evt.CommittedTranscriptChanged {
 		t.Fatalf("event = %+v, want committed conversation update", evt)
 	}
-	entries := TranscriptEntriesFromEvent(evt)
-	if len(entries) != 1 {
-		t.Fatalf("event transcript entries len = %d, want 1", len(entries))
-	}
-	entry := entries[0]
-	if entry.Role != string(transcript.EntryRoleGoalFeedback) {
-		t.Fatalf("event transcript entry = %+v, want goal feedback", entry)
-	}
-	if !evt.CommittedEntryStartSet || evt.CommittedEntryCount != 1 {
-		t.Fatalf("event committed range start=%d set=%t count=%d, want a committed goal row", evt.CommittedEntryStart, evt.CommittedEntryStartSet, evt.CommittedEntryCount)
+	if facts := TranscriptCommittedRowFactsFromEvent(evt); len(facts) != 1 || facts[0].Notice == nil || facts[0].Notice.MessageType != llm.MessageTypeGoal {
+		t.Fatalf("expected one committed goal notice, got %+v", facts)
 	}
 	statusEvt := events[1]
 	if statusEvt.Kind != EventGoalStatusUpdated || statusEvt.GoalStatus == nil {
@@ -137,12 +129,8 @@ func TestAgentGoalPersistsBeforeReminderDrainsAfterToolCompletion(t *testing.T) 
 		EnabledTools:         []toolspec.ID{toolspec.ToolAskQuestion},
 		CurrentNodeExecution: &workflowruntime.CurrentNodeExecutionConfig{ScopeID: runtimeids.NewExecutionScopeID()},
 	})
-	stepID := runtimeTestStepID("goal-shell-drain")
-	engine.stepLifecycle = &stubExclusiveStepLifecycle{activeStepID: stepID, snapshot: &RunSnapshot{StepID: stepID}}
-
-	if err := engine.pauseRuntimeOperations(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer finish()
 	result, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalSet{Objective: "queued goal", Actor: session.GoalActorAgent})
 	if err != nil || !result.MetadataReceipt.Committed {
 		t.Fatalf("ApplyGoalForStep = %+v, %v", result, err)
@@ -203,8 +191,8 @@ func TestQueuedAgentShellGoalCompleteSeesQueuedSet(t *testing.T) {
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	stepID := runtimeTestStepID("goal-shell-complete")
-	engine.stepLifecycle = &stubExclusiveStepLifecycle{activeStepID: stepID, snapshot: &RunSnapshot{StepID: stepID}}
+	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer finish()
 
 	if _, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalSet{Objective: "queued goal", Actor: session.GoalActorAgent}); err != nil {
 		t.Fatal(err)
@@ -229,8 +217,8 @@ func TestQueuedAgentShellGoalSetRejectsPendingActiveGoal(t *testing.T) {
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	stepID := runtimeTestStepID("goal-shell-overwrite")
-	engine.stepLifecycle = &stubExclusiveStepLifecycle{activeStepID: stepID, snapshot: &RunSnapshot{StepID: stepID}}
+	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer finish()
 
 	if _, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalSet{Objective: "first goal", Actor: session.GoalActorAgent}); err != nil {
 		t.Fatal(err)
@@ -252,9 +240,10 @@ func TestAgentShellGoalSetForEndedStepIsRejected(t *testing.T) {
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	activeStepID := runtimeTestStepID("active-goal-shell-step")
-	endedStepID := runtimeTestStepID("ended-goal-shell-step")
-	engine.stepLifecycle = &stubExclusiveStepLifecycle{activeStepID: activeStepID, snapshot: &RunSnapshot{StepID: activeStepID}}
+	endedStepID, endPrevious := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	endPrevious()
+	_, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer finish()
 
 	if _, err := engine.ApplyGoalForStep(goalStepIdentity(endedStepID), CurrentGoalSet{Objective: "stale background goal", Actor: session.GoalActorAgent}); !errors.Is(err, ErrAgentGoalStepInactive) {
 		t.Fatalf("ApplyGoalForStep = %v, want inactive originating step", err)
@@ -269,8 +258,8 @@ func TestUserGoalPersistsDuringActiveStep(t *testing.T) {
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	stepID := runtimeTestStepID("user-goal-mutation")
-	engine.stepLifecycle = &stubExclusiveStepLifecycle{activeStepID: stepID, snapshot: &RunSnapshot{StepID: stepID}}
+	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer finish()
 
 	accepted, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalSet{Objective: "queued user goal", Actor: session.GoalActorUser})
 	if err != nil || !accepted.MetadataReceipt.Committed {
@@ -295,15 +284,12 @@ func TestQueuedActiveGoalResumeKeepsGoalActive(t *testing.T) {
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	stepID := runtimeTestStepID("queued-goal-resume")
-	engine.stepLifecycle = &stubExclusiveStepLifecycle{activeStepID: stepID, snapshot: &RunSnapshot{StepID: stepID}}
+	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer finish()
 	if _, err := engine.SetGoal(context.Background(), "queued resume goal", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
 
-	if err := engine.pauseRuntimeOperations(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	accepted, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalStatus{Status: session.GoalStatusActive, Actor: session.GoalActorUser})
 	if err != nil {
 		t.Fatal(err)
@@ -327,13 +313,9 @@ func TestGoalMutationDuringClosingActiveStepReturnsBusy(t *testing.T) {
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	lifecycle := &defaultExclusiveStepLifecycle{engine: engine}
-	engine.stepLifecycle = lifecycle
-	_, stepID, err := lifecycle.begin(context.Background(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn})
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	lifecycle.closeActiveStepQueue(stepID)
+	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer finish()
+	engine.stepLifecycle.closeActiveStepQueue(stepID)
 
 	if _, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalSet{Objective: "late goal", Actor: session.GoalActorUser}); !errors.Is(err, ErrAgentBusy) {
 		t.Fatalf("ApplyGoalForStep = %v, want busy", err)
@@ -341,7 +323,6 @@ func TestGoalMutationDuringClosingActiveStepReturnsBusy(t *testing.T) {
 	if g := engine.Goal(); g != nil {
 		t.Fatalf("goal applied while active-step queue is closing: %+v", g)
 	}
-	lifecycle.end()
 }
 
 func TestGoalMutationsEmitGoalStatusEventsAfterFeedback(t *testing.T) {
@@ -507,8 +488,8 @@ func goalFeedbackEvents(events []Event) []Event {
 			feedback = append(feedback, event)
 			continue
 		}
-		for _, entry := range TranscriptEntriesFromEvent(event) {
-			if entry.Role == string(transcript.EntryRoleGoalFeedback) {
+		for _, entry := range TranscriptCommittedRowFactsFromEvent(event) {
+			if entry.Notice != nil && entry.Notice.MessageType == llm.MessageTypeGoal {
 				feedback = append(feedback, event)
 				break
 			}
@@ -880,9 +861,13 @@ func testGoalLoopKeepsLiveRunActiveAcrossAutoContinuingTurns(t *testing.T) {
 		t.Fatal("Goal turn has no active Live Run")
 	}
 
+	handle, err := engine.CaptureActiveRunResult()
+	if err != nil {
+		t.Fatal(err)
+	}
 	waitDone := make(chan error, 1)
 	go func() {
-		_, err := engine.WaitForActiveRunResult(context.Background())
+		_, err := handle.Wait(t.Context())
 		waitDone <- err
 	}()
 
@@ -896,7 +881,7 @@ func testGoalLoopKeepsLiveRunActiveAcrossAutoContinuingTurns(t *testing.T) {
 	client.releaseCall(2)
 	waitGoalLoopRunning(t, engine, false)
 	if err := <-waitDone; !errors.Is(err, ErrLiveRunNoFinalAnswer) {
-		t.Fatalf("WaitForActiveRunResult error = %v, want %v", err, ErrLiveRunNoFinalAnswer)
+		t.Fatalf("Goal wait error = %v, want %v", err, ErrLiveRunNoFinalAnswer)
 	}
 	if engine.HasActiveLiveRunGroup() {
 		t.Fatal("completed Goal loop retained its Live Run")
@@ -1055,21 +1040,19 @@ func TestGoalResumeWhileInterruptIsPublishingSchedulesRestart(t *testing.T) {
 	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
 	client := newScriptedGoalLoopClient()
 	client.ignoreCancelUntilRelease = true
-	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
 	publicationStarted, releasePublication := make(chan struct{}), make(chan struct{})
-	var releasePublicationOnce sync.Once
-	releaseInterrupt := func() { releasePublicationOnce.Do(func() { close(releasePublication) }) }
+	releaseInterrupt := sync.OnceFunc(func() { close(releasePublication) })
 	defer releaseInterrupt()
-	baseLifecycle := engine.stepLifecycle
-	t.Cleanup(func() {
-		waitEngineLifecycleTasks(t, engine)
-		engine.stepLifecycle = baseLifecycle
+	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+		OnEvent: func(event Event) {
+			if event.Kind == EventConversationUpdated && event.CommittedTranscriptChanged &&
+				textutil.EqualOptional(event.Message.MessageType, textutil.Value(llm.MessageTypeInterruption)) {
+				close(publicationStarted)
+				<-releasePublication
+			}
+		},
 	})
-	engine.stepLifecycle = goalInterruptPublicationGate{
-		exclusiveStepLifecycle: baseLifecycle,
-		started:                publicationStarted,
-		release:                releasePublication,
-	}
 	client.beforeReturn = func(call int) {
 		if call == 2 {
 			mustQueueAgentGoalCompletion(engine)
@@ -1098,7 +1081,7 @@ func TestGoalResumeWhileInterruptIsPublishingSchedulesRestart(t *testing.T) {
 	go func() {
 		interruptDone <- engine.Interrupt()
 	}()
-	<-publicationStarted
+	pendingWorkTestWait(t, publicationStarted, "committed interruption publication")
 	if engine.GoalLoopContinuationEnforced() {
 		t.Fatal("Goal continuation remained enforced during interrupt publication")
 	}
@@ -1128,20 +1111,9 @@ func TestGoalResumeWhileInterruptIsPublishingSchedulesRestart(t *testing.T) {
 	}
 	releaseCall(2)
 	waitGoalLoopRunning(t, engine, false)
-}
-
-type goalInterruptPublicationGate struct {
-	exclusiveStepLifecycle
-	started chan<- struct{}
-	release <-chan struct{}
-}
-
-func (g goalInterruptPublicationGate) InterruptCurrent(beforeCancel func(*RunSnapshot)) (*RunSnapshot, error) {
-	return g.exclusiveStepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot) {
-		beforeCancel(snapshot)
-		close(g.started)
-		<-g.release
-	})
+	if got := client.callCount(); got != 2 {
+		t.Fatalf("model calls = %d, want one interrupted call and one resumed call", got)
+	}
 }
 
 func TestGoalLoopRetriesWhenExclusiveStepIsBusy(t *testing.T) {
@@ -1152,34 +1124,25 @@ func testGoalLoopRetriesWhenExclusiveStepIsBusy(t *testing.T) {
 	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
 	client := newScriptedGoalLoopClient()
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	baseLifecycle := engine.stepLifecycle
-	attempts := 0
-	wrappedLifecycle := &stubExclusiveStepLifecycle{runFn: func(ctx context.Context, options exclusiveStepOptions, fn func(stepCtx context.Context, stepID string) error) error {
-		attempts++
-		if attempts == 1 {
-			return ErrAgentBusy
-		}
-		return baseLifecycle.Run(ctx, options, fn)
-	}, snapshotFn: baseLifecycle.Snapshot, turnStateLifetimeForStep: baseLifecycle.TurnStateLifetimeForStep}
-	engine.stepLifecycle = wrappedLifecycle
-	t.Cleanup(func() {
-		engine.stepLifecycle = baseLifecycle
-	})
 	if _, err := engine.SetGoal(context.Background(), "ship goal mode", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
+	_, finish := holdActiveTestRun(t, engine, ActiveKindRuntimeMaintenance)
+	defer finish()
 	if err := engine.StartGoalLoop(); err != nil {
 		t.Fatalf("StartGoalLoop: %v", err)
 	}
+	synctest.Wait()
+	if !engine.GoalLoopRunning() || client.callCount() != 0 {
+		t.Fatal("goal loop did not wait for the busy Step")
+	}
+	finish()
 	client.waitStarted(t, 1)
 	if _, err := engine.SetGoalStatus(t.Context(), session.GoalStatusComplete, session.GoalActorAgent); err != nil {
 		t.Fatalf("complete Goal after protected Step: %v", err)
 	}
 	client.releaseCall(1)
 	waitGoalLoopRunning(t, engine, false)
-	if attempts < 2 {
-		t.Fatalf("goal loop attempts = %d, want retry after busy step lifecycle", attempts)
-	}
 	if got := client.callCount(); got != 1 {
 		t.Fatalf("model calls = %d, want 1", got)
 	}
@@ -1384,7 +1347,7 @@ func (c *scriptedGoalLoopClient) Generate(ctx context.Context, _ llm.Request, _ 
 	if beforeReturn != nil {
 		beforeReturn(call)
 	}
-	return llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done"), Phase: textutil.Value(llm.MessagePhaseFinal)}}, nil
+	return llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(fmt.Sprintf("reply %d", call)), Phase: textutil.Value(llm.MessagePhaseFinal)}}, nil
 }
 
 func (c *scriptedGoalLoopClient) ProviderCapabilities(context.Context) (llm.ProviderCapabilities, error) {

@@ -262,7 +262,6 @@ export async function deleteWorkflow(transport: RpcTransport, input: WorkflowDel
   );
   return {
     deleted: success.deleted,
-    impact: workflowDeleteImpact(success.impact),
     blockers: success.blockers.map((blocker) => ({
       code: blocker.code,
       message: blocker.message,

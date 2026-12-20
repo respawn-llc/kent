@@ -61,17 +61,21 @@ func (s *StatusService) GetStatus(ctx context.Context, req *authpb.GetStatusRequ
 		return nil, err
 	}
 	capabilities := registration.Variant.Capabilities
+	connectionID := string(snapshot.connection.ID)
 	facts := &authpb.StatusFacts{
-		ConnectionId: string(snapshot.connection.ID), Method: authstatus.ConnectionAuthMethod(definition),
-		Provider: authstatus.ProviderFacts(capabilities.ProviderID, capabilities.IsOpenAIFirstParty, definition),
+		ConnectionIdentity: &authpb.StatusFacts_ConnectionId{ConnectionId: connectionID},
+		Provider:           authstatus.ProviderFacts(capabilities.ProviderID, capabilities.IsOpenAIFirstParty, definition),
 	}
 	if req.SessionId != nil {
-		facts.SessionConnection, err = authstatus.SessionConnection(snapshot.settings, &snapshot.connection.ID)
+		connection, err := authstatus.SessionConnectionForDisplay(snapshot.settings, &snapshot.connection.ID)
 		if err != nil {
 			return nil, err
 		}
+		if connection != nil {
+			facts.ConnectionIdentity = &authpb.StatusFacts_SessionConnectionId{SessionConnectionId: connectionID}
+		}
 	}
-	switch facts.Method {
+	switch authstatus.ConnectionAuthMethod(definition) {
 	case authpb.AuthMethod_AUTH_METHOD_OAUTH:
 		oauth := &authpb.OAuthFacts{}
 		if snapshot.oauth != nil {

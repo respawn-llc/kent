@@ -72,14 +72,12 @@ function page(taskID: string, nextOffset: number | null): TaskSearchResponse {
     nextOffset,
     groups: [
       {
-        projectID: "project-1",
-        projectKey: "KNT",
         taskID,
         shortID: "KNT-1",
         workflowID: "workflow-1",
         title: taskID,
         totalHitCount: 1,
-        status: { kind: "backlog", nativeState: "active", nodeIDs: [], attentionTypes: [] },
+        status: { kind: "backlog", nodeIDs: [], attentionTypes: [] },
         hits: [
           {
             ordinal: 1,

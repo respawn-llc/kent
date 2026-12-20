@@ -63,7 +63,7 @@ func attentionNotification(pending *clientui.AttentionNotification) (*taskpb.Att
 	result := &taskpb.AttentionNotification{
 		Id: id, OccurredAt: timestamppb.New(pending.OccurredAt), Revision: pending.Revision, Target: target,
 	}
-	switch pending.Kind {
+	switch pending.ID.Kind {
 	case clientui.AttentionNotificationKindQuestion:
 		question, err := attentionQuestionState(pending.Question)
 		if err != nil {
@@ -74,7 +74,7 @@ func attentionNotification(pending *clientui.AttentionNotification) (*taskpb.Att
 		result.State = &taskpb.AttentionNotification_Approval{Approval: attentionApprovalState(pending.Approval)}
 	case clientui.AttentionNotificationKindWorkflowApproval:
 		result.State = &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{
-			ApprovalId: pending.WorkflowApproval.ApprovalID, Message: textutil.OptionalExactString(pending.WorkflowApproval.Message),
+			Message: textutil.OptionalExactString(pending.WorkflowApproval.Message),
 		}}
 	case clientui.AttentionNotificationKindInterruptedCurrentNode:
 		state := pending.InterruptedCurrentNode

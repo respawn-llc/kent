@@ -20,7 +20,6 @@ import (
 	"core/shared/config"
 	"core/shared/protoapi"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
-	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
@@ -102,11 +101,6 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: meta})
 	store := createCoreSettingsSession(t, app, resolved.Config, binding.ProjectID)
 	id := store.Identity().ID.String()
-	subscription, err := app.ChatSettingsClient().SubscribeChatSettings(t.Context(), &chatsettingspb.SubscribeRequest{SessionId: id})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer subscription.Close()
 	desktopAttention, err := app.AttentionNotificationClient().SubscribeAttentionNotifications(t.Context(), &emptypb.Empty{})
 	if err != nil {
 		t.Fatal(err)
@@ -215,23 +209,18 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 		}
 		return
 	}
-	for {
-		snapshot, err := subscription.Next(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if snapshot.SessionName != nil {
-			if *snapshot.SessionName != "Fix invoice totals" {
-				t.Fatalf("saved title = %q", *snapshot.SessionName)
-			}
-			break
-		}
-	}
 	change, err := catalogChanges.Next(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if change.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
 		t.Fatalf("saved name did not invalidate Session catalog: %v", change.Resource)
+	}
+	record, err = meta.ResolvePersistedSession(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Meta.Name == nil || *record.Meta.Name != "Fix invoice totals" {
+		t.Fatalf("saved title = %v", record.Meta.Name)
 	}
 }

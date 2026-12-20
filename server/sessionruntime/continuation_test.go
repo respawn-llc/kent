@@ -13,12 +13,6 @@ import (
 	"core/shared/textutil"
 )
 
-type continuationStartupBarrier struct {
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
-}
-
 func TestExecutionStopJoinsQueuedModelWork(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	id := lifecycleSessionID(t, fixture)
@@ -163,21 +157,18 @@ func TestExecutionStopCancelsScheduledWorkBeforeStep(t *testing.T) {
 	}
 }
 
-func (b *continuationStartupBarrier) StepBegan(context.Context, AgentResourceDescriptor, runtime.StepLifecycleSnapshot) error {
-	b.once.Do(func() { close(b.entered); <-b.release })
-	return nil
-}
-
-func (*continuationStartupBarrier) StepEnded(context.Context, AgentResourceDescriptor, runtime.StepLifecycleSnapshot) error {
-	return nil
-}
-
 func TestContinuationWakesWhenStartingLiveGroupBecomesReady(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	id := lifecycleSessionID(t, fixture)
-	barrier := &continuationStartupBarrier{entered: make(chan struct{}), release: make(chan struct{})}
-	fixture.authority.options.stepLifecycle = barrier
-	unblockStartup := sync.OnceFunc(func() { close(barrier.release) })
+	entered, release := make(chan struct{}), make(chan struct{})
+	waitAtStart := sync.OnceFunc(func() { close(entered); <-release })
+	fixture.authority.options.StepLifecycle = func(_ string, snapshot runtime.RunSnapshot) error {
+		if snapshot.Status == runtime.RunStatusRunning {
+			waitAtStart()
+		}
+		return nil
+	}
+	unblockStartup := sync.OnceFunc(func() { close(release) })
 	defer unblockStartup()
 	client := &ownerlessRetirementLLMClient{firstStarted: make(chan struct{}), releaseFirst: make(chan struct{})}
 	unblockProvider := sync.OnceFunc(func() { close(client.releaseFirst) })
@@ -196,7 +187,7 @@ func TestContinuationWakesWhenStartingLiveGroupBecomesReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-barrier.entered
+	<-entered
 	attempted := make(chan struct{})
 	var attemptedOnce sync.Once
 	var observer *runtime.LiveRunWaitHandle
@@ -205,7 +196,7 @@ func TestContinuationWakesWhenStartingLiveGroupBecomesReady(t *testing.T) {
 		joined, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{
 			Descriptor: mustOpenSessionDescriptor(t, id),
 			Resource:   ref, Join: func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) (bool, error) {
-				_, handle, accepted, err := engine.QueueUserMessageForActiveRunWithObservation(ctx, runtimeids.NewQueueItemID().String(), "redirect", t.Context(), accept)
+				_, handle, accepted, err := engine.QueueUserMessageForActiveRun(ctx, runtimeids.NewQueueItemID().String(), "redirect", accept)
 				if errors.Is(err, runtime.ErrNoActiveLiveRun) {
 					attemptedOnce.Do(func() { close(attempted) })
 				}
@@ -229,7 +220,7 @@ func TestContinuationWakesWhenStartingLiveGroupBecomesReady(t *testing.T) {
 		t.Fatal("steering waited for provider completion after live-group creation")
 	}
 	unblockProvider()
-	if _, err := observer.Wait(); err != nil {
+	if _, err := observer.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := original.Wait(t.Context()); err != nil {
@@ -275,7 +266,7 @@ func TestContinuationReservationPrecedesExecutionFinalization(t *testing.T) {
 	joined, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{
 		Descriptor: mustOpenSessionDescriptor(t, id),
 		Resource:   ref, Join: func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) (bool, error) {
-			_, handle, accepted, err := engine.QueueUserMessageForActiveRunWithObservation(ctx, runtimeids.NewQueueItemID().String(), "redirect", t.Context(),
+			_, handle, accepted, err := engine.QueueUserMessageForActiveRun(ctx, runtimeids.NewQueueItemID().String(), "redirect",
 				func(commit func() (bool, error)) (bool, error) {
 					// Reservation is held while the original worker attempts cleanup.
 					close(client.releaseFirst)
@@ -292,7 +283,7 @@ func TestContinuationReservationPrecedesExecutionFinalization(t *testing.T) {
 	if err != nil || changed || joined.Scope().ID() != original.Scope().ID() {
 		t.Fatalf("joined=%v changed=%t err=%v", joined, changed, err)
 	}
-	outcome, err := observer.Wait()
+	outcome, err := observer.Wait(t.Context())
 	if err != nil || outcome.Status != runtime.RunStatusCompleted {
 		t.Fatalf("outcome=%+v err=%v", outcome, err)
 	}
@@ -388,7 +379,7 @@ func TestContinuationCompetingStartRetainsAcceptingResource(t *testing.T) {
 	var observer *runtime.LiveRunWaitHandle
 	joined, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{Descriptor: request.Descriptor, Resource: ref,
 		Join: func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) (bool, error) {
-			_, handle, accepted, err := engine.QueueUserMessageForActiveRunWithObservation(ctx, runtimeids.NewQueueItemID().String(), "redirect", t.Context(), accept)
+			_, handle, accepted, err := engine.QueueUserMessageForActiveRun(ctx, runtimeids.NewQueueItemID().String(), "redirect", accept)
 			observer = handle
 			return accepted, err
 		}})
@@ -396,7 +387,7 @@ func TestContinuationCompetingStartRetainsAcceptingResource(t *testing.T) {
 	if err != nil || changed || joined.Scope().ID() != competing.Scope().ID() {
 		t.Fatalf("joined=%v changed=%t err=%v", joined, changed, err)
 	}
-	if _, err := observer.Wait(); err != nil {
+	if _, err := observer.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := competing.Wait(t.Context()); err != nil {

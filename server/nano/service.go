@@ -104,9 +104,8 @@ func (s *Service) generate(ctx, lifetimeContext context.Context, target llm.Nano
 		return llm.Response{}, err
 	}
 	identity := uuid.NewString()
-	client, err := runtimewire.NewRuntimeClient(lifetimeContext, s.factory, runtimewire.RuntimeClientRequest{
-		RecordUsage: s.rotation.RecordUsage,
-		Purpose:     runtimewire.RuntimeClientPurposeNano, SessionID: identity,
+	client, err := runtimewire.NewRuntimeClient(lifetimeContext, s.factory, s.rotation, runtimewire.RuntimeClientRequest{
+		Purpose: runtimewire.RuntimeClientPurposeNano, SessionID: identity,
 		ActiveSettings: target.Settings, Connection: connection, RequestCapabilities: target.Capabilities,
 	})
 	if err != nil {

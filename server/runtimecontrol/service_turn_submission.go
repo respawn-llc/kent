@@ -32,7 +32,7 @@ func (p PreparedUserTurn) queuedInput() runtime.QueuedUserInput {
 
 func queuedUserTurnResponse(queueItemID string) *runtimepb.SubmitUserTurnSuccess {
 	return &runtimepb.SubmitUserTurnSuccess{Result: &runtimepb.SubmitUserTurnSuccess_Queued{
-		Queued: &runtimepb.SubmitUserTurnQueued{Steered: true, QueueItemId: queueItemID},
+		Queued: &runtimepb.SubmitUserTurnQueued{QueueItemId: queueItemID},
 	}}
 }
 
@@ -125,7 +125,7 @@ func (s *Service) recordAcceptedUserTurnHistory(
 	sessionID string,
 	projection PreparedUserTurn,
 ) error {
-	if _, err := s.recordPromptHistory(context.Background(), sessionID, projection.HistoryText); err != nil {
+	if err := s.recordPromptHistory(context.Background(), sessionID, projection.HistoryText); err != nil {
 		reportErr := s.withRuntime(context.Background(), sessionID, func(_ context.Context, engine *runtime.Engine) error {
 			engine.ReportPromptHistoryPersistError(err.Error())
 			return nil

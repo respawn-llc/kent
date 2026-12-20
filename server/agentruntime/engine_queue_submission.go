@@ -39,13 +39,12 @@ func (e *Engine) RunWhenIdle(ctx context.Context, activeKind ActiveKind, fn func
 	if fn == nil {
 		return nil
 	}
-	e.ensureOrchestrationCollaborators()
 	return runExclusiveStepWhenIdle(ctx, e.stepLifecycle, activeKind, nil, func(context.Context, string) error {
 		return fn()
 	})
 }
 
-func runExclusiveStepWhenIdle(ctx context.Context, steps exclusiveStepLifecycle, activeKind ActiveKind, reservation *exclusiveStepReservation, fn func(context.Context, string) error) error {
+func runExclusiveStepWhenIdle(ctx context.Context, steps *defaultExclusiveStepLifecycle, activeKind ActiveKind, reservation *exclusiveStepReservation, fn func(context.Context, string) error) error {
 	if steps == nil {
 		return errors.New("exclusive step lifecycle is required")
 	}
@@ -132,7 +131,6 @@ func (e *Engine) RunExecutionTargetTransition(ctx context.Context, onScheduled f
 	if fn == nil {
 		return nil
 	}
-	e.ensureOrchestrationCollaborators()
 	reservation := &exclusiveStepReservation{
 		Kind:      exclusiveStepReservationWorktreeTransition,
 		queueable: true,
@@ -236,7 +234,6 @@ func (e *Engine) launchIndeterminateWorktreeLifecycleTask(task func(context.Cont
 }
 
 func (e *Engine) submitQueuedUserMessages(ctx context.Context, selection userInjectionSelection, onActive func()) (assistant llm.Message, receipt session.CommitReceipt, consumedQueueItemIDs map[string]struct{}, err error) {
-	e.ensureOrchestrationCollaborators()
 	for {
 		if e.failQueuedUserWorkIfTerminal() {
 			return llm.Message{}, receipt, consumedQueueItemIDs, nil
@@ -334,21 +331,13 @@ func (e *Engine) SteerInput(ctx context.Context, input QueuedUserInput, accept C
 }
 
 func (e *Engine) HasQueuedUserWork() bool {
-	e.ensureOrchestrationCollaborators()
-	if e.messageFlow.HasPendingUserInjections() {
-		return true
-	}
-	if e.backgroundFlow != nil && e.backgroundFlow.HasPendingNotices() {
-		return true
-	}
-	return false
+	return e.messageFlow.HasPendingUserInjections() || e.backgroundFlow.HasPendingNotices()
 }
 
 func (e *Engine) scheduleQueuedUserInjections() bool {
 	if e == nil {
 		return false
 	}
-	e.ensureOrchestrationCollaborators()
 	e.ensureLifecycle()
 	// Schedule at acceptance even while compaction or another step is busy.
 	// The worker waits for that step; its completion keeps the execution owner

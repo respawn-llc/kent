@@ -22,11 +22,6 @@ func TestCompactionOmitsActiveGoalContinuationWhenGoalIsNotActive(t *testing.T) 
 		remoteCompactionReplacement(1_000, 100, 200_000),
 	}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	inputStepID := runtimeTestStepID("inactive-goal-compaction-input")
-	engine.stepLifecycle = &stubExclusiveStepLifecycle{
-		activeStepID: inputStepID,
-		snapshot:     &RunSnapshot{StepID: inputStepID},
-	}
 
 	t.Run("inactive goal transition sequence", func(t *testing.T) {
 		t.Run("absent", func(t *testing.T) {
@@ -70,11 +65,6 @@ func TestCompactionOmitsActiveGoalContinuationWhenGoalIsNotActive(t *testing.T) 
 			},
 			Config{Model: "gpt-6-sol"},
 		)
-		workflowInputStepID := runtimeTestStepID("inactive-workflow-goal-compaction-input")
-		workflowEngine.stepLifecycle = &stubExclusiveStepLifecycle{
-			activeStepID: workflowInputStepID,
-			snapshot:     &RunSnapshot{StepID: workflowInputStepID},
-		}
 		if _, err := workflowEngine.SetGoal(t.Context(), "goal", session.GoalActorUser); err != nil {
 			t.Fatalf("set workflow goal: %v", err)
 		}
@@ -84,7 +74,8 @@ func TestCompactionOmitsActiveGoalContinuationWhenGoalIsNotActive(t *testing.T) 
 
 func assertInactiveGoalCompaction(t *testing.T, engine *Engine, name string) {
 	t.Helper()
-	stepID := engine.stepLifecycle.Snapshot().StepID
+	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer finish()
 	if err := engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input " + name)}})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}

@@ -244,8 +244,8 @@ func (a *Authority) openResource(
 	}
 	resource.signalLocked()
 	resource.mu.Unlock()
-	if a.options.background != nil {
-		a.options.background.RetryTerminalEvents(sessionID.String())
+	if a.options.Background != nil {
+		a.options.Background.RetryTerminalEvents(sessionID.String())
 	}
 	return resource, nil
 }
