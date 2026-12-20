@@ -253,7 +253,7 @@ func TestTaskObservationQuestionIdentityAcrossPromptKinds(t *testing.T) {
 					Outcomes: []*taskpb.ObserveOutcome{outcome, outcome},
 				}
 				var stdout, stderr bytes.Buffer
-				if code := writeTaskObservation(&stdout, &stderr, response, "."); code != 0 || stderr.Len() != 0 {
+				if code := writeTaskObservation(&stdout, &stderr, response, ".", false); code != 0 || stderr.Len() != 0 {
 					t.Fatalf("write observation: code=%d stderr=%q", code, stderr.String())
 				}
 				identity := runtimeids.SessionIdentity{ID: sessionID, ShortID: number}
