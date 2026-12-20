@@ -376,6 +376,19 @@ func TestFileAccessCallDoesNotShareAuthorizationAcrossCaseDistinctPaths(t *testi
 		t.Skip("filesystem treats case-variant paths as the same file")
 	}
 
+	harness := newFileAccessPolicyHarnessForTest(
+		t,
+		FileAccessMutation,
+		nonTemporaryDirectoryForTest(t),
+		FileAccessApprovalDeny,
+	)
+	if outcome := harness.authorize(otherTarget, otherTarget); outcome.Kind != FileAccessDeniedByUser {
+		t.Fatalf("authorize distinct case-variant target = %+v", outcome)
+	}
+	if harness.approvalCalls != 1 {
+		t.Fatalf("approval calls for distinct target = %d, want 1", harness.approvalCalls)
+	}
+
 	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
 		Mode:    FileAccessMutation,

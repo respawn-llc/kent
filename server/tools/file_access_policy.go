@@ -184,12 +184,10 @@ func NewFileAccessPolicy(config FileAccessPolicyConfig) (*FileAccessPolicy, erro
 }
 
 type FileAccessCall struct {
-	policy           *FileAccessPolicy
-	prepared         bool
-	cacheRootsLoaded bool
-	cacheRoots       []FilesystemRoot
-	disclosures      map[string]preparedFileAccessTarget
-	authorized       map[string]struct{}
+	policy      *FileAccessPolicy
+	prepared    bool
+	disclosures map[string]preparedFileAccessTarget
+	authorized  map[string]struct{}
 }
 
 type preparedFileAccessTarget struct {
@@ -347,7 +345,9 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 			outside = append(outside, prepared.target)
 			continue
 		}
-		authorized[identity] = struct{}{}
+		if *reason != FileAccessReasonCacheAllow {
+			authorized[identity] = struct{}{}
+		}
 	}
 	c.disclosures = disclosures
 	c.authorized = authorized
@@ -461,7 +461,7 @@ func (c *FileAccessCall) authorizationReason(resolvedPath string, identity strin
 	if IsPathInTemporaryDir(resolvedPath) {
 		return fileAccessReason(FileAccessReasonTemporaryAllow), nil
 	}
-	if nativeCachePathWithinRoots(identity, c.loadCacheRoots()) {
+	if nativeCachePathWithinRoots(identity, nativeFileCacheRoots()) {
 		return fileAccessReason(FileAccessReasonCacheAllow), nil
 	}
 	if p.allowOutsideWorkspace {
@@ -480,14 +480,6 @@ func (c *FileAccessCall) authorizationReason(resolvedPath string, identity strin
 		return fileAccessReason(FileAccessReasonSessionAllow), nil
 	}
 	return nil, nil
-}
-
-func (c *FileAccessCall) loadCacheRoots() []FilesystemRoot {
-	if !c.cacheRootsLoaded {
-		c.cacheRoots = nativeFileCacheRoots()
-		c.cacheRootsLoaded = true
-	}
-	return c.cacheRoots
 }
 
 func fileAccessReason(reason FileAccessReason) *FileAccessReason {
@@ -583,13 +575,22 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 }
 
 func filesystemRootLexicallyContains(root string, candidate string) bool {
+	_, contains := filesystemRootRelative(root, candidate)
+	return contains
+}
+
+func filesystemRootRelative(root string, candidate string) (string, bool) {
 	if root == "" {
-		return false
+		return "", false
 	}
+	root = filepath.Clean(root)
 	candidate = filepath.Clean(candidate)
 	relative, err := filepath.Rel(root, candidate)
-	return err == nil && relativePathIsWithinRoot(relative) &&
-		filepath.Clean(filepath.Join(root, relative)) == candidate
+	if err != nil || !relativePathIsWithinRoot(relative) ||
+		filepath.Clean(filepath.Join(root, relative)) != candidate {
+		return "", false
+	}
+	return relative, true
 }
 
 func relativePathIsWithinRoot(relative string) bool {
