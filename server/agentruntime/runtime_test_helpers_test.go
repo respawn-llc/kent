@@ -736,7 +736,7 @@ func appendTestEvent(
 		return session.EventRecord{}, session.CommitReceipt{},
 			fmt.Errorf("unsupported typed test event payload %T", payload)
 	}
-	event, receipt, err := mustMaterializeTestEventLog(t, store).AppendRecord(&stepID, record)
+	event, receipt, err := mustMaterializeTestEventLog(t, store).BorrowTranscriptWriter().AppendRecord(&stepID, record)
 	return event, receipt, err
 }
 
@@ -751,7 +751,7 @@ func appendTestCompactionHistoryReplacement(
 	if err != nil {
 		return session.EventRecord{}, session.CommitReceipt{}, err
 	}
-	return mustMaterializeTestEventLog(t, store).AppendHistoryReplacement(
+	return mustMaterializeTestEventLog(t, store).BorrowTranscriptWriter().AppendHistoryReplacement(
 		&stepID,
 		record,
 	)

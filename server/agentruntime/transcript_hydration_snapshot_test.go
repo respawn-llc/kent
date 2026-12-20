@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -110,7 +111,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsOwnerLiveFacts(t *testing.T
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	outputIndex, partIndex := int64(0), int64(0)
-	if err := engine.steer(stepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: &llm.ReasoningSourceCoordinate{OutputIndex: &outputIndex, PartIndex: &partIndex},
 		Text:             "inspect the repository", CurrentStatus: &llm.ReasoningStatus{Text: "Planning"},
 	})); err != nil {
@@ -132,7 +133,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsOwnerLiveFacts(t *testing.T
 		snapshot.InFlightTools[1].ToolCallID != "call-2" {
 		t.Fatalf("owner facts = tools %+v", snapshot.InFlightTools)
 	}
-	if err := engine.steer(stepID, steerClearStreamingStateIntent(), steerResetReasoningStateIntent()); err != nil {
+	if err := engine.steer(stepID, steering.ClearStreamingState[*outputReducer](), steering.ResetReasoningState[*outputReducer]()); err != nil {
 		t.Fatalf("reset reasoning: %v", err)
 	}
 	afterReset := hydrationSnapshot(t, engine)
@@ -149,9 +150,8 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindCompaction)
 	defer restoreStep()
 	engine.compaction.SetCount(7)
-	if err := engine.steer(stepID,
-		steerCompactionActivityIntent(compactionModeManual, 8),
-		steerEventIntent(Event{Kind: EventCompactionStarted, StepID: exactStepIDPointer(stepID), Compaction: &CompactionStatus{Mode: "remote", Count: 8}}),
+	if err := engine.steer(stepID, steering.CompactionActivity[*outputReducer](compactionModeManual, 8),
+		steering.CompactionStarted[*outputReducer](compactionModeManual, "openai"),
 	); err != nil {
 		t.Fatalf("steer active owner events: %v", err)
 	}
@@ -173,9 +173,8 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 		t.Fatalf("goal = %+v", snapshot.Goal)
 	}
 
-	if err := engine.steer(stepID,
-		steerCompactionFinishedIntent(),
-		steerEventIntent(Event{Kind: EventCompactionCompleted, StepID: exactStepIDPointer(stepID)}),
+	if err := engine.steer(stepID, steering.CompactionFinished[*outputReducer](),
+		steering.CompactionCompleted[*outputReducer](compactionModeManual, "local", "openai", 8),
 	); err != nil {
 		t.Fatalf("steer terminal owner events: %v", err)
 	}

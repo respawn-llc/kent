@@ -1,14 +1,15 @@
 package runtime
 
 import (
-	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"strings"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
@@ -78,14 +79,7 @@ func (e *Engine) repairMissingToolOutputsByAppending(
 		return 0, nil
 	}
 	var repaired int
-	intent := func(out *steeringOutput) error {
-		count, err := out.repairMissingToolOutputsByAppendingRaw(repairStepID, disposition)
-		repaired = count
-		if count > 0 {
-			out.activity = workflowPostCompletionDurableActivity
-		}
-		return err
-	}
+	intent := steering.RepairMissingToolOutputs[*outputReducer](disposition, &repaired)
 	var err error
 	if stepID, present := textutil.OptionalExact(repairStepID); present {
 		err = e.steer(stepID, intent)
@@ -95,7 +89,16 @@ func (e *Engine) repairMissingToolOutputsByAppending(
 	return repaired, err
 }
 
-func (e *Engine) repairMissingToolOutputsByAppendingRaw(
+func (out *outputReducer) RepairMissingToolOutputs(disposition missingToolOutputRepairDisposition, repaired *int) error {
+	count, err := out.repairMissingToolOutputsByAppendingRaw(out.stepID(), disposition)
+	*repaired = count
+	if count > 0 {
+		out.activity = workflowPostCompletionDurableActivity
+	}
+	return err
+}
+
+func (e *outputReducer) repairMissingToolOutputsByAppendingRaw(
 	repairStepID *string,
 	disposition missingToolOutputRepairDisposition,
 ) (int, error) {
@@ -163,7 +166,7 @@ func (e *Engine) repairMissingToolOutputsByAppendingRaw(
 			})
 		}
 	}
-	records, receipt, appendErr := e.eventLog.AppendRecordBatchAtomic(inputs)
+	records, receipt, appendErr := e.writer.AppendRecordBatchAtomic(inputs)
 	if !receipt.Committed {
 		return 0, appendErr
 	}

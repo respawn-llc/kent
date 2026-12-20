@@ -444,7 +444,7 @@ func TestManualCompactionReinjectsOnlyActiveHeadlessState(t *testing.T) {
 				}
 			}
 			for _, message := range append(test.persistedMessages, llm.Message{Role: llm.RoleUser, Content: textutil.Value("continue")}) {
-				if err := eng.steerRuntime(steerMessageIntent(message)); err != nil {
+				if err := seedMessages(eng, nil, steeringMessageEventDefault, message); err != nil {
 					t.Fatalf("append message: %v", err)
 				}
 			}

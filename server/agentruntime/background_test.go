@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -21,7 +22,7 @@ func TestBackgroundNoticeSchedulerCancelsQueuedContinuationOnEngineClose(t *test
 	t.Parallel()
 	started := make(chan struct{})
 	eng := mustNewTestEngine(t, mustCreateTestSession(t), cancellationAwareModelClient{started: started}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	eng.backgroundFlow.QueueDeveloperNotice(llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("queued background notice")})
+	eng.backgroundFlow.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued background notice"})
 	pendingWorkTestWait(t, started, "background model call")
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- eng.Close() }()
@@ -82,10 +83,10 @@ func TestBackgroundNoticeSchedulerSchedulingRaceWithEngineCloseDoesNotPanic(t *t
 		}
 
 		runSafe(func() {
-			scheduler.QueueDeveloperNotice(llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("queued background notice")})
+			scheduler.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued background notice"})
 		})
 		runSafe(func() {
-			scheduler.QueueDeveloperNotice(llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("queued schedule-if-idle")})
+			scheduler.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued schedule-if-idle"})
 			scheduler.ScheduleIfIdle()
 		})
 		runSafe(func() {
@@ -121,10 +122,7 @@ func TestBackgroundNoticeSchedulerPreservesNoticeWhenMetaContextPreparationFails
 	mustBlockTestEventLogAppends(t, store)
 	scheduler := engine.backgroundFlow
 
-	scheduler.QueueDeveloperNotice(llm.Message{
-		Role:    llm.RoleDeveloper,
-		Content: textutil.Value("queued background notice"),
-	})
+	scheduler.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "queued background notice"})
 	waitEngineLifecycleTasks(t, engine)
 
 	if len(client.calls) != 0 || engine.ChatSnapshot().StreamingError == "" {
@@ -224,7 +222,7 @@ func TestRuntimeSteeringRejectsClosedEngineWithoutQueueing(t *testing.T) {
 	engine.closed.Store(true)
 
 	err := engine.steerRuntime(
-		steerEventIntent(Event{Kind: EventStreamingErrorUpdated}),
+		steering.StreamingErrorUpdated[*outputReducer](nil),
 	)
 	if !errors.Is(err, ErrEngineClosed) {
 		t.Fatalf("closed Runtime steering error = %v, want ErrEngineClosed", err)
@@ -256,10 +254,7 @@ func TestBackgroundFinalAnswerAppliesRuntimeMutationAtStepBoundary(t *testing.T)
 		SupportedThinkingValues: []string{"low", "medium"},
 	})
 	scheduler := engine.backgroundFlow
-	scheduler.queueDeveloperNotice(llm.Message{
-		Role:    llm.RoleDeveloper,
-		Content: textutil.Value("background process completed"),
-	}, false)
+	scheduler.queueDeveloperNotice(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "background process completed"}, false)
 
 	backgroundDone := make(chan error, 1)
 	go func() {
@@ -321,11 +316,7 @@ func TestBackgroundNoticeOwnershipFollowsWriteStdinCompletionCommitReceipt(t *te
 			scheduler := engine.backgroundFlow
 			call := prepareWriteStdinResultGroupCall(t, engine, stepID)
 
-			scheduler.QueueDeveloperNotice(llm.Message{
-				Role:    llm.RoleDeveloper,
-				Name:    textutil.Value("42"),
-				Content: textutil.Value("queued background notice"),
-			})
+			scheduler.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, NoticeText: "queued background notice", ID: "42"})
 			if tt.block {
 				blocker := mustBlockTestEventLogAppends(t, store)
 				defer func() {
@@ -414,7 +405,7 @@ func prepareWriteStdinResultGroupCall(t *testing.T, engine *Engine, stepID strin
 		Name:  string(toolspec.ToolWriteStdin),
 		Input: json.RawMessage(`{"session_id":42,"chars":""}`),
 	}
-	if err := engine.steer(stepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}})); err != nil {
+	if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}); err != nil {
 		t.Fatalf("persist write_stdin call: %v", err)
 	}
 	recordResultGroupTestCallStart(t, engine, stepID, call)
@@ -430,11 +421,7 @@ func TestFlushPendingUserInjectionsRestoresOnlyLaterNoticeAfterCommittedObserver
 	defer finish()
 	scheduler := engine.backgroundFlow
 	for _, sessionID := range []string{"first", "second"} {
-		scheduler.QueueDeveloperNotice(llm.Message{
-			Role:    llm.RoleDeveloper,
-			Name:    textutil.Value(sessionID),
-			Content: textutil.Value(sessionID + " notice"),
-		})
+		scheduler.QueueBackgroundShellContinuation(BackgroundShellEvent{Type: BackgroundShellEventCompleted, NoticeText: sessionID + " notice", ID: sessionID})
 	}
 	gate.FailAfterCommit(observerErr)
 

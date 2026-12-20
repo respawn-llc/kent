@@ -190,7 +190,7 @@ func TestEngineTranscriptNewestSegmentPageIncludesCompleteActiveSegment(t *testi
 		activeMessages = append(activeMessages, message)
 	}
 	stepID := "step"
-	if _, _, err := mustMaterializeTestEventLog(t, store).AppendRecordsAtomic(&stepID, activeMessages); err != nil {
+	if _, _, err := mustMaterializeTestEventLog(t, store).BorrowTranscriptWriter().AppendRecordsAtomic(&stepID, activeMessages); err != nil {
 		t.Fatalf("append active segment: %v", err)
 	}
 

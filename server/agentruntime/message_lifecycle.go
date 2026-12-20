@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"core/server/agentruntime/internal/steering"
 	"core/shared/runtimeids"
 	"errors"
 	"fmt"
@@ -296,8 +297,8 @@ func (m *defaultMessageLifecycle) settleCompletedShells(stepID string, claim *qu
 		}
 		id := mustQueueItemID(pending.message.ID)
 		ids[pending.message.ID] = struct{}{}
-		if pending.shellOutcome.message != nil {
-			receipt, err := m.engine.publishUserShellResult(stepID, *pending.shellOutcome.message, &id)
+		if output := pending.shellOutcome.output; output != nil {
+			receipt, err := m.engine.steerWithCommitReceipt(stepID, steering.UserShellResult[*outputReducer](pending.message.Shell.Command, *output, id))
 			result = errors.Join(result, err)
 			if receipt.Committed {
 				m.engine.emitQueuedUserMessageStatus(pending.message, QueuedUserMessageSubmitted, "", false)
@@ -412,8 +413,8 @@ func queuedUserMessageFlushGroups(messages []queuedUserMessage) []queuedUserMess
 	for _, pending := range messages {
 		queueItems := []QueuedUserMessage{pending.message}
 		source := pending.message.Message
-		if pending.shellOutcome != nil {
-			source = pending.shellOutcome.message
+		if result := pending.shellOutcome; result != nil && result.output != nil {
+			source = userShellResultMessage(pending.message.Shell.Command, *result.output)
 		}
 		if source == nil {
 			panic("request preparation reached an unexecuted Shell action")

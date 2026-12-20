@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -82,7 +83,7 @@ func prepareSimpleResultGroupCall(
 		Name:  string(toolspec.ToolExecCommand),
 		Input: []byte(`{"cmd":"true"}`),
 	}, engine.transcriptWorkingDir())
-	if err := engine.steer(stepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}})); err != nil {
+	if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}); err != nil {
 		t.Fatalf("persist result group call %s: %v", callID, err)
 	}
 	recordResultGroupTestCallStart(t, engine, stepID, call)
@@ -120,8 +121,7 @@ func reportAndFlushResult(engine *Engine, stepID string, collector *resultGroupC
 		unit.result.CallID,
 		unit,
 		&outcome,
-	),
-		steerResultGroupFlushIntent(collector),
+	), steering.ResultGroupFlush[*outputReducer](collector),
 	)
 }
 
@@ -295,7 +295,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 	for index, call := range calls {
 		normalized[index] = normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
 	}
-	if err := engine.steer(activeStepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: normalized})); err != nil {
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: normalized}); err != nil {
 		t.Fatalf("persist result group calls: %v", err)
 	}
 	for _, call := range normalized {
@@ -324,8 +324,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 			Output: []byte(`{"second":true}`),
 		}},
 		&secondOutcome,
-	),
-		steerResultGroupFlushIntent(collector),
+	), steering.ResultGroupFlush[*outputReducer](collector),
 	); err != nil {
 		t.Fatalf("report later result: %v", err)
 	}
@@ -347,8 +346,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 			Output: []byte(`{"first":true}`),
 		}},
 		&firstOutcome,
-	),
-		steerResultGroupFlushIntent(collector),
+	), steering.ResultGroupFlush[*outputReducer](collector),
 	); err != nil {
 		t.Fatalf("report first result and flush prefix: %v", err)
 	}

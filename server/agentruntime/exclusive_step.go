@@ -8,14 +8,13 @@ import (
 	"sync"
 	"time"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 
 	"github.com/google/uuid"
 )
 
 var ErrAgentBusy = errors.New("agent is busy")
-
-var ErrEngineClosed = errors.New("runtime engine is closed")
 
 type defaultExclusiveStepLifecycle struct {
 	engine *Engine
@@ -124,11 +123,11 @@ func (s *defaultExclusiveStepLifecycle) run(ctx context.Context, options exclusi
 	if options.EmitRunState {
 		if snapshot := s.Snapshot(); snapshot != nil {
 			s.engine.liveRun.beginStep(snapshot)
-			_ = s.engine.steer(stepID, steerEventIntent(Event{Kind: EventRunStateChanged, StepID: exactStepIDPointer(stepID), RunState: &RunState{
+			_ = s.engine.steer(stepID, steering.RunStateChanged[*outputReducer](RunState{
 				ActiveKind: snapshot.ActiveKind,
 				Status:     snapshot.Status,
 				StartedAt:  snapshot.StartedAt,
-			}}))
+			}))
 		}
 	}
 	err = fn(stepCtx, stepID)
@@ -147,7 +146,7 @@ func (s *defaultExclusiveStepLifecycle) finishStep(stepID string, options exclus
 	if fatal, ok := resultGroupFatalFromError(err); ok {
 		return s.finishRuntimeAbort(stepID, options, fatal)
 	}
-	if clearReasoningErr := s.engine.steer(stepID, steerClearReasoningStateIntent()); clearReasoningErr != nil {
+	if clearReasoningErr := s.engine.steer(stepID, steering.ClearReasoningState[*outputReducer]()); clearReasoningErr != nil {
 		err = errors.Join(err, fmt.Errorf("clear reasoning state at agent step termination: %w", clearReasoningErr))
 	}
 	finishedAt := time.Now().UTC()
@@ -257,7 +256,7 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	if options.EmitRunState {
 		// StepEnded precedes live-turn finalization. Publish its completed state
 		// after finalization has cleared turn-owned activity such as Supervisor.
-		if activityErr := s.engine.steer(stepID, steerEventIntent(Event{Kind: EventRuntimeActivityChanged})); activityErr != nil {
+		if activityErr := s.engine.steer(stepID, steering.RuntimeActivityChanged[*outputReducer]()); activityErr != nil {
 			activityErr = fmt.Errorf("publish finalized Runtime activity: %w", activityErr)
 			err = errors.Join(err, activityErr)
 			publicationErr = errors.Join(publicationErr, activityErr)
@@ -276,7 +275,7 @@ func (s *defaultExclusiveStepLifecycle) publishStepFinished(
 	if snapshot == nil {
 		return
 	}
-	state := &RunState{
+	state := RunState{
 		ActiveKind: snapshot.ActiveKind,
 		Status:     snapshot.Status,
 		StartedAt:  snapshot.StartedAt,
@@ -289,9 +288,7 @@ func (s *defaultExclusiveStepLifecycle) publishStepFinished(
 		state.Failure = err
 		state.RuntimeAborted = runtimeAbort != nil
 	}
-	_ = s.engine.steer(stepID, steerEventIntent(Event{
-		Kind: EventRunStateChanged, StepID: exactStepIDPointer(stepID), RunState: state,
-	}))
+	_ = s.engine.steer(stepID, steering.RunStateChanged[*outputReducer](state))
 }
 
 func (s *defaultExclusiveStepLifecycle) InterruptCurrent(beforeCancel func(*RunSnapshot)) (*RunSnapshot, error) {

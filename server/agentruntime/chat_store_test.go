@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"core/server/agentruntime/internal/steering"
 	"core/shared/runtimeids"
 	"encoding/json"
 	"reflect"
@@ -251,7 +252,7 @@ func TestConflictingAssistantToolCallStepReturnsError(t *testing.T) {
 	t.Run("before persistence", func(t *testing.T) {
 		store := mustCreateFileTestSession(t)
 		engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-		intent := steerMessageIntent(message)
+		intent := steering.FinalAnswerToolCalls[*outputReducer](message.ToolCalls)
 		if err := steerInActiveTestRun(t, engine, intent); err != nil {
 			t.Fatalf("append initial tool call: %v", err)
 		}

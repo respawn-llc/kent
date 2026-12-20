@@ -79,8 +79,7 @@ func TestQueuedUserMessageStoreRetainsShellOutcomeAcrossRelease(t *testing.T) {
 	}
 	before := store.EntrySnapshot()
 	const shellOutput = "working directory"
-	result := llm.Message{Role: llm.RoleUser, Content: textutil.Value(shellOutput)}
-	store.SetShellOutcome(claim, 0, userShellOutcome{message: &result})
+	store.SetShellOutcome(claim, 0, userShellOutcome{output: textutil.Value(shellOutput)})
 	if len(before) != 1 || before[0].shellOutcome != nil {
 		t.Fatal("recording Shell output modified an earlier snapshot")
 	}
@@ -95,9 +94,9 @@ func TestQueuedUserMessageStoreRetainsShellOutcomeAcrossRelease(t *testing.T) {
 	if claimedAgain == nil || len(claimedAgain.items) != 1 || claimedAgain.items[0].shellOutcome == nil {
 		t.Fatalf("released Shell action has no result to settle: %+v", claimedAgain)
 	}
-	message := claimedAgain.items[0].shellOutcome.message
-	if message == nil || message.Content == nil || *message.Content != shellOutput {
-		t.Fatalf("released Shell action lost its output: %+v", message)
+	output := claimedAgain.items[0].shellOutcome.output
+	if output == nil || *output != shellOutput {
+		t.Fatalf("released Shell action lost its output: %+v", output)
 	}
 	if removed := store.ReleaseClaim(claim); len(removed) != 0 || !store.ClaimStopped(claimedAgain) {
 		t.Fatal("released claim could affect a subsequent claim of the same action")

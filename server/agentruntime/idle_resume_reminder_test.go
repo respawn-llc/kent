@@ -164,7 +164,7 @@ func TestIdleReminderInputFreeContinuationEligibility(t *testing.T) {
 			}
 			engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol", IdleResumeReminderSeconds: policy})
 			if test.conversation {
-				if err := engine.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior work")})); err != nil {
+				if err := seedMessages(engine, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior work")}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -212,7 +212,7 @@ func TestFirstPostCompactionInputExcludesIdleReminder(t *testing.T) {
 	if err := store.RecordAgentActivity(now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("prior input")})); err != nil {
+	if err := seedMessages(engine, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("prior input")}); err != nil {
 		t.Fatal(err)
 	}
 	engine.compaction.SetManualCompactionEligible(true)
@@ -249,7 +249,7 @@ func TestIdleReminderReusesUnansweredTailOnRetry(t *testing.T) {
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol", IdleResumeReminderSeconds: &threshold})
 	now := time.Now().Add(-3 * time.Hour)
 	engine.transcriptRuntimeState().now = func() time.Time { return now }
-	if err := engine.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior work")})); err != nil {
+	if err := seedMessages(engine, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior work")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.RecordAgentActivity(now.Add(-2 * time.Hour)); err != nil {

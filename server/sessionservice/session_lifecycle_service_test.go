@@ -41,7 +41,7 @@ func appendSessionMessage(t *testing.T, store *session.Store, stepID string, rol
 	}
 	step := stepID
 	message := content
-	record, receipt, err := eventLog.AppendRecord(&step, session.MessageRecord{
+	record, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(&step, session.MessageRecord{
 		Role:    role,
 		Content: &message,
 	})
@@ -754,7 +754,7 @@ func TestServiceForkAndCloneLeaveSourceBindingUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := log.AppendRecord(nil, session.ConfigurationUpdateRecord{Item: session.ProviderHistoryItem{
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.ConfigurationUpdateRecord{Item: session.ProviderHistoryItem{
 		Type: session.ProviderHistoryItemTypeConfigurationUpdate, ConfigurationEffort: new("low"),
 		Raw: []byte(`{"type":"configuration_update","reasoning":{"effort":"low"}}`),
 	}}); err != nil {

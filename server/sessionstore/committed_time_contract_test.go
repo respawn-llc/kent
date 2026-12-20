@@ -127,7 +127,7 @@ func TestCommittedTimeAtomicAppendSamplesClockOnce(t *testing.T) {
 	log := mustMaterializeSessionTestEventLog(t, store)
 	before := calls
 	content := "visible"
-	records, _, err := log.AppendRecordsAtomic(nil, []EventRecordPayload{
+	records, _, err := log.BorrowTranscriptWriter().AppendRecordsAtomic(nil, []EventRecordPayload{
 		MessageRecord{Role: MessageRoleUser, Content: &content},
 		MessageRecord{Role: MessageRoleSystem, Content: &content},
 		MessageRecord{Role: MessageRoleAssistant, Content: &content},
@@ -176,7 +176,7 @@ func TestReplayPreservesPresentTimeThroughForkCloneAndReplacementRebase(t *testi
 	if err != nil {
 		t.Fatalf("prepare source replay records: %v", err)
 	}
-	if _, receipt, err := log.AppendRecordBatchAtomic(sourceInputs); err != nil || !receipt.Committed {
+	if _, receipt, err := log.BorrowTranscriptWriter().AppendRecordBatchAtomic(sourceInputs); err != nil || !receipt.Committed {
 		t.Fatalf("replay source records: receipt=%+v err=%v", receipt, err)
 	}
 	fillers := make([]EventRecordPayload, forkReplayFlushEventCount-2)
@@ -187,7 +187,7 @@ func TestReplayPreservesPresentTimeThroughForkCloneAndReplacementRebase(t *testi
 			Text:       stringPointer("bounded"),
 		}
 	}
-	if _, receipt, err := log.AppendRecordsAtomic(nil, fillers); err != nil || !receipt.Committed {
+	if _, receipt, err := log.BorrowTranscriptWriter().AppendRecordsAtomic(nil, fillers); err != nil || !receipt.Committed {
 		t.Fatalf("append replay fillers: receipt=%+v err=%v", receipt, err)
 	}
 	postFlush, err := newEventRecord(514, nil, MessageRecord{
@@ -200,10 +200,10 @@ func TestReplayPreservesPresentTimeThroughForkCloneAndReplacementRebase(t *testi
 	if err != nil {
 		t.Fatalf("prepare post-flush replay record: %v", err)
 	}
-	if _, receipt, err := log.AppendRecordBatchAtomic(postFlushInputs); err != nil || !receipt.Committed {
+	if _, receipt, err := log.BorrowTranscriptWriter().AppendRecordBatchAtomic(postFlushInputs); err != nil || !receipt.Committed {
 		t.Fatalf("replay post-flush source message: receipt=%+v err=%v", receipt, err)
 	}
-	target, _, err := log.AppendRecord(nil, MessageRecord{Role: MessageRoleUser, Content: stringPointer("target")})
+	target, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, MessageRecord{Role: MessageRoleUser, Content: stringPointer("target")})
 	if err != nil {
 		t.Fatalf("append target: %v", err)
 	}

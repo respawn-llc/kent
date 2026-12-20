@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
-	"core/shared/transcriptmodel"
 )
 
 type successfulRequestCandidate struct {
@@ -21,18 +21,7 @@ func (e *Engine) commitAcceptedResponseCandidate(stepID string, candidate succes
 		requested := strings.TrimSpace(candidate.requestedModel)
 		served := strings.TrimSpace(*servedModel)
 		if requested != "" && served != "" && requested != served {
-			visibility := transcript.EntryVisibilityDetail
-			if e.cfg.Debug {
-				visibility = transcript.EntryVisibilityOngoing
-			}
-			receipt, err := e.steerWithCommitReceipt(stepID, steerLocalEntryIntent(storedLocalEntry{
-				Visibility: visibility,
-				Role:       string(transcript.EntryRoleWarning),
-				ProviderModelMismatch: &transcript.ProviderModelMismatchNotice{
-					RequestedModel: requested,
-					ServedModel:    served,
-				},
-			}))
+			receipt, err := e.steerWithCommitReceipt(stepID, steering.ProviderModelMismatch[*outputReducer](requested, served))
 			warningErr = err
 			mismatchWarningCommitted = receipt.Committed
 			if !receipt.Committed && warningErr == nil {

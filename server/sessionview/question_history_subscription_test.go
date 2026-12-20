@@ -238,7 +238,7 @@ func TestQuestionHistoryV1ProjectsPersistedAnswererAfterReload(t *testing.T) {
 		&session.QuestionAnswerRecord{SelectedOptionNumber: sessionViewIntPointer(1)},
 	)
 	completion.AnsweredBySessionID = &answerer
-	if _, receipt, err := eventLog.AppendRecord(nil, completion); err != nil || !receipt.Committed {
+	if _, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(nil, completion); err != nil || !receipt.Committed {
 		t.Fatalf("append v1 Question answer: receipt=%+v error=%v", receipt, err)
 	}
 	reopened, err := sessionViewTestPersistence.Open(store.Dir())
@@ -424,7 +424,7 @@ func TestQuestionHistorySubscriptionPullsThroughLargeSingleWindow(t *testing.T) 
 			},
 		})
 	}
-	if _, receipt, err := eventLog.AppendRecordsAtomic(nil, payloads); err != nil || !receipt.Committed {
+	if _, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecordsAtomic(nil, payloads); err != nil || !receipt.Committed {
 		t.Fatalf("append large single-window fixture: receipt=%+v error=%v", receipt, err)
 	}
 
