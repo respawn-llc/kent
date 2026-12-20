@@ -216,7 +216,7 @@ func TestServiceCommentMutationsUpdateActivityAndPublishInvalidations(t *testing
 		t.Fatalf("SubscribeWorkflowProject: %v", err)
 	}
 	defer func() { _ = sub.Close() }()
-	added, err := service.AddWorkflowTaskComment(ctx, &taskpb.CommentAddRequest{TaskId: taskID, Body: "first", Author: taskpb.CommentAuthorKind_COMMENT_AUTHOR_KIND_USER, AuthorId: proto.String("nek")})
+	added, err := service.AddWorkflowTaskComment(ctx, &taskpb.CommentAddRequest{TaskId: taskID, Body: "first", Author: taskpb.CommentAuthorKind_COMMENT_AUTHOR_KIND_USER, AuthorId: proto.String("sample-author")})
 	if err != nil {
 		t.Fatalf("AddWorkflowTaskComment: %v", err)
 	}
