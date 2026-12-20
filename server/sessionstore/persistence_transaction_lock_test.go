@@ -90,7 +90,7 @@ func TestConcurrentOpenCannotRecoverActiveAppendTransaction(t *testing.T) {
 	observer.Arm()
 	appendDone := make(chan appendOutcome, 1)
 	go func() {
-		record, _, err := log.AppendRecord(
+		record, _, err := log.BorrowTranscriptWriter().AppendRecord(
 			sessionTestStringPointer("step-1"),
 			sessionTestMessage(MessageRoleAssistant, "first"),
 		)
@@ -158,7 +158,7 @@ func TestConcurrentOpenCannotRecoverActiveAppendTransaction(t *testing.T) {
 		t.Fatalf("recovered committed time = %+v, want %d", recovered, appended.record.CommittedAtUnixMs().UnixMs())
 	}
 
-	second, _, err := log.AppendRecord(
+	second, _, err := log.BorrowTranscriptWriter().AppendRecord(
 		sessionTestStringPointer("step-2"),
 		sessionTestMessage(MessageRoleAssistant, "second"),
 	)

@@ -149,7 +149,7 @@ func TestDormantWorkflowAssignmentPersistsThinkingMutation(t *testing.T) {
 			t.Fatal(err)
 		}
 		log := mustMaterializeTestEventLog(t, store)
-		if _, _, err := log.AppendRecord(nil, session.MessageRecord{
+		if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{
 			Role: session.MessageRoleUser, Content: textutil.Value("existing input"),
 		}); err != nil {
 			t.Fatal(err)

@@ -245,6 +245,19 @@ func RepairMissingToolOutputs[R interface{ RepairMissingToolOutputs(D, *int) err
 	return Intent[R]{op: repairMissingToolOutputs[R, D]{disposition, repaired}, priority: normal}
 }
 
+type cacheRequest[R interface {
+	CacheRequest(session.CacheRequestObservationRecord) error
+}] struct {
+	record session.CacheRequestObservationRecord
+}
+
+func (i cacheRequest[R]) dispatch(r R) error { return r.CacheRequest(i.record) }
+func CacheRequest[R interface {
+	CacheRequest(session.CacheRequestObservationRecord) error
+}](record session.CacheRequestObservationRecord) Intent[R] {
+	return Intent[R]{op: cacheRequest[R]{record}, priority: runtimeEvent}
+}
+
 type providerObservation[R interface {
 	ProviderObservation(T, *transcript.CacheWarning) error
 }, T any] struct {

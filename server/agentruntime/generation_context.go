@@ -167,11 +167,11 @@ func (out *outputReducer) GenerationContext(record session.GenerationContextReco
 	return out.record(out.commitGenerationContextRaw(stepID, record))
 }
 
-func (e *Engine) commitGenerationContextRaw(stepID string, record session.GenerationContextRecord) (session.CommitReceipt, error) {
+func (e *outputReducer) commitGenerationContextRaw(stepID string, record session.GenerationContextRecord) (session.CommitReceipt, error) {
 	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); !pending {
 		return session.CommitReceipt{}, errors.New("generation context requires pending compaction output")
 	}
-	appended, receipt, err := e.eventLog.AppendRecord(textutil.OptionalExactString(stepID), record)
+	appended, receipt, err := e.writer.AppendRecord(textutil.OptionalExactString(stepID), record)
 	if !receipt.Committed {
 		return receipt, err
 	}

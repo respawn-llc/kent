@@ -75,6 +75,7 @@ type steeringIntent = steering.Intent[*outputReducer]
 type outputReducer struct {
 	*Engine
 	steeringProvenance
+	writer   session.TranscriptWriter
 	receipt  session.CommitReceipt
 	activity workflowPostCompletionActivity
 }
@@ -103,9 +104,11 @@ func (e *Engine) steerOrderedRaw(provenance steeringProvenance, intents ...steer
 // Only the last command in priority order acknowledges the
 // batch: an earlier committed prefix cannot acknowledge pending meta context.
 func (e *Engine) applySteering(provenance steeringProvenance, intents ...steeringIntent) (session.CommitReceipt, error) {
+	writer := e.eventLog.BorrowTranscriptWriter()
+	defer writer.Release()
 	var receipt session.CommitReceipt
 	for i, command := range steering.Ordered(intents) {
-		out := outputReducer{Engine: e, steeringProvenance: provenance}
+		out := outputReducer{Engine: e, steeringProvenance: provenance, writer: writer}
 		err := command.Apply(&out)
 		if i == len(intents)-1 {
 			receipt = out.receipt
@@ -296,7 +299,7 @@ func (out *outputReducer) ReviewerError(detail string) error {
 
 func (out *outputReducer) appendReviewerRecord(stepID string, record session.EventRecordPayload, project func(*TranscriptCommittedRowProvenance) ChatEntry) error {
 	out.activity = workflowPostCompletionDurableActivity
-	appended, receipt, err := out.eventLog.AppendRecord(&stepID, record)
+	appended, receipt, err := out.writer.AppendRecord(&stepID, record)
 	out.receipt = receipt
 	if !receipt.Committed {
 		return err
@@ -734,7 +737,7 @@ func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
 	})
 }
 
-func (e *Engine) replaceHistoryRaw(stepID string, payload historyReplacementPayload) (session.CommitReceipt, error) {
+func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacementPayload) (session.CommitReceipt, error) {
 	projectedStart := e.CommittedTranscriptEntryCount()
 	payload.CommittedEntryStart = &projectedStart
 	payload.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
@@ -748,7 +751,7 @@ func (e *Engine) replaceHistoryRaw(stepID string, payload historyReplacementPayl
 	if adaptErr != nil {
 		return session.CommitReceipt{}, fmt.Errorf("adapt history replacement record: %w", adaptErr)
 	}
-	appended, receipt, appendErr := e.eventLog.AppendHistoryReplacement(
+	appended, receipt, appendErr := e.writer.AppendHistoryReplacement(
 		textutil.OptionalExactString(stepID),
 		record,
 	)

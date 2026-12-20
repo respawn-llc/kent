@@ -292,10 +292,16 @@ func (e *Engine) observePromptCacheRequest(stepID string, prepared preparedCache
 	if err != nil {
 		return fmt.Errorf("adapt cache request record: %w", err)
 	}
-	if _, _, err := e.eventLog.AppendRecord(textutil.OptionalExactString(stepID), record); err != nil {
+	return e.steer(stepID, steering.CacheRequest[*outputReducer](record))
+}
+
+func (out *outputReducer) CacheRequest(record session.CacheRequestObservationRecord) error {
+	stepID, err := out.requireExactStepID()
+	if err != nil {
 		return err
 	}
-	return nil
+	_, receipt, err := out.writer.AppendRecord(&stepID, record)
+	return out.record(receipt, err)
 }
 
 func (e *Engine) prepareCacheObservedRequest(
@@ -475,7 +481,7 @@ func (out *outputReducer) ProviderObservation(response persistedCacheResponseObs
 	records = append(records, responseRecord)
 	visibility := cacheWarningEntryVisibility(out.cfg.CacheWarningMode)
 	stepID := out.stepID()
-	appended, receipt, appendErr := out.eventLog.AppendRecordsAtomic(stepID, records)
+	appended, receipt, appendErr := out.writer.AppendRecordsAtomic(stepID, records)
 	out.receipt = receipt
 	if !receipt.Committed {
 		return appendErr

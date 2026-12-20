@@ -98,7 +98,7 @@ func (out *outputReducer) RepairMissingToolOutputs(disposition missingToolOutput
 	return err
 }
 
-func (e *Engine) repairMissingToolOutputsByAppendingRaw(
+func (e *outputReducer) repairMissingToolOutputsByAppendingRaw(
 	repairStepID *string,
 	disposition missingToolOutputRepairDisposition,
 ) (int, error) {
@@ -166,7 +166,7 @@ func (e *Engine) repairMissingToolOutputsByAppendingRaw(
 			})
 		}
 	}
-	records, receipt, appendErr := e.eventLog.AppendRecordBatchAtomic(inputs)
+	records, receipt, appendErr := e.writer.AppendRecordBatchAtomic(inputs)
 	if !receipt.Committed {
 		return 0, appendErr
 	}

@@ -176,7 +176,7 @@ func (e *Engine) providerItemsForToolCompletion(r tools.Result) []llm.ResponseIt
 	}})
 }
 
-func (e *Engine) appendPersistedLocalEntryRecordRaw(
+func (e *outputReducer) appendPersistedLocalEntryRecordRaw(
 	stepID *string,
 	entry storedLocalEntry,
 	reasoningIdentity *TranscriptReasoningTraceIdentity,
@@ -189,7 +189,7 @@ func (e *Engine) appendPersistedLocalEntryRecordRaw(
 	if adaptErr != nil {
 		return session.CommitReceipt{}, nil, fmt.Errorf("adapt local entry record: %w", adaptErr)
 	}
-	appended, receipt, err := e.eventLog.AppendRecord(stepID, record)
+	appended, receipt, err := e.writer.AppendRecord(stepID, record)
 	var provenance *TranscriptCommittedRowProvenance
 	if receipt.Committed {
 		value, provenanceErr := transcriptProvenanceFromRecord(appended)
@@ -328,7 +328,7 @@ func (e *Engine) applyPreparedMessageProjection(stepID *string, prepared prepare
 	return e.transcriptRuntimeState().AppendMessage(stepID, prepared.message)
 }
 
-func (e *Engine) appendMessageRaw(
+func (e *outputReducer) appendMessageRaw(
 	stepID *string,
 	msg llm.Message,
 	eventPolicy steeringMessageEventPolicy,
@@ -372,15 +372,15 @@ func (e *Engine) appendMessageRaw(
 	return receipt, appendErr
 }
 
-func (e *Engine) appendPreparedMessageEvent(stepID *string, prepared preparedMessageProjection) (session.EventRecordAppendResult, error) {
+func (e *outputReducer) appendPreparedMessageEvent(stepID *string, prepared preparedMessageProjection) (session.EventRecordAppendResult, error) {
 	if !isRollbackCandidateMessage(prepared.message) {
-		appended, receipt, appendErr := e.eventLog.AppendRecord(stepID, prepared.record)
+		appended, receipt, appendErr := e.writer.AppendRecord(stepID, prepared.record)
 		return session.EventRecordAppendResult{
 			Record:        appended,
 			CommitReceipt: receipt,
 		}, appendErr
 	}
-	appended, err := e.eventLog.AppendRecordWithEndByteCursor(stepID, prepared.record)
+	appended, err := e.writer.AppendRecordWithEndByteCursor(stepID, prepared.record)
 	if appended.Committed {
 		if appended.EndByteCursor == nil {
 			panic(fmt.Sprintf(
@@ -467,7 +467,7 @@ func (e *Engine) publishQueuedInput(stepID *string, prepared preparedMessageProj
 	}
 }
 
-func (e *Engine) appendPreparedModelInput(stepID *string, input steeringPreparedModelInput) (session.CommitReceipt, error) {
+func (e *outputReducer) appendPreparedModelInput(stepID *string, input steeringPreparedModelInput) (session.CommitReceipt, error) {
 	if err := input.ctx.Err(); err != nil {
 		return session.CommitReceipt{}, err
 	}
@@ -502,7 +502,7 @@ func (e *Engine) appendPreparedModelInput(stepID *string, input steeringPrepared
 		projections = append(projections, prepared)
 		payloads = append(payloads, prepared.record)
 	}
-	appended, appendErr := e.eventLog.AppendModelInputRecords(stepID, payloads, input.thinking.original)
+	appended, appendErr := e.writer.AppendModelInputRecords(stepID, payloads, input.thinking.original)
 	if !appended.Committed {
 		if appendErr != nil {
 			return appended.CommitReceipt, &resultGroupFatal{Committed: false, Cause: appendErr}

@@ -55,16 +55,7 @@ func appendRecoveredWarning(store *session.Store, provider func() (string, bool,
 	if store.Meta().GeneratedRecoveredWarningIssued {
 		return nil
 	}
-	eventLog, err := store.MaterializeEventLog()
-	if err != nil {
-		return err
-	}
-	warningText := warning
-	_, err = eventLog.AppendGeneratedRecoveredWarning(session.LocalEntryRecord{
-		Visibility: session.EntryVisibilityOngoing,
-		Role:       "warning",
-		Text:       &warningText,
-	})
+	_, err = store.AppendGeneratedRecoveredWarning(warning)
 	return err
 }
 

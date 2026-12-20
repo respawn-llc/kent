@@ -174,7 +174,7 @@ func appendSessionViewRecord(
 		t.Fatalf("materialize event log: %v", err)
 	}
 	step := stepID
-	record, receipt, err := eventLog.AppendRecord(&step, payload)
+	record, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(&step, payload)
 	if err != nil || !receipt.Committed {
 		t.Fatalf("append typed event: receipt=%+v error=%v", receipt, err)
 	}
@@ -196,7 +196,7 @@ func appendSessionViewRecordWithCursor(
 		t.Fatalf("materialize event log: %v", err)
 	}
 	step := stepID
-	result, err := eventLog.AppendRecordWithEndByteCursor(&step, payload)
+	result, err := eventLog.BorrowTranscriptWriter().AppendRecordWithEndByteCursor(&step, payload)
 	if err != nil || !result.Committed {
 		t.Fatalf("append typed event with cursor: result=%+v error=%v", result, err)
 	}

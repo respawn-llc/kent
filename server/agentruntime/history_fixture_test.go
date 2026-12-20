@@ -15,23 +15,31 @@ func seedActiveMessages(t *testing.T, engine *Engine, policy steeringMessageEven
 	})
 }
 
-func seedMessages(engine *Engine, stepID *string, policy steeringMessageEventPolicy, messages ...llm.Message) error {
+func withHistoryFixture(engine *Engine, seed func(*outputReducer) error) error {
 	engine.outputMutationMu.Lock()
 	defer engine.outputMutationMu.Unlock()
-	for _, message := range messages {
-		if _, err := engine.appendMessageRaw(stepID, message, policy, nil, nil); err != nil {
-			return err
+	out := outputReducer{Engine: engine, writer: engine.eventLog.BorrowTranscriptWriter()}
+	defer out.writer.Release()
+	return seed(&out)
+}
+
+func seedMessages(engine *Engine, stepID *string, policy steeringMessageEventPolicy, messages ...llm.Message) error {
+	return withHistoryFixture(engine, func(out *outputReducer) error {
+		for _, message := range messages {
+			if _, err := out.appendMessageRaw(stepID, message, policy, nil, nil); err != nil {
+				return err
+			}
+			engine.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionMessageActivity(message))
 		}
-		engine.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionMessageActivity(message))
-	}
-	return nil
+		return nil
+	})
 }
 
 func seedStepLocal(engine *Engine, stepID string, entry storedLocalEntry) error {
-	engine.outputMutationMu.Lock()
-	defer engine.outputMutationMu.Unlock()
-	_, _, err := engine.appendPersistedLocalEntryRecordRaw(&stepID, entry, nil)
-	return err
+	return withHistoryFixture(engine, func(out *outputReducer) error {
+		_, _, err := out.appendPersistedLocalEntryRecordRaw(&stepID, entry, nil)
+		return err
+	})
 }
 
 func seedDiagnostic(e *Engine, stepID, key, text string) error {

@@ -117,7 +117,7 @@ func (r *Runtime) Close() error {
 	return r.provider.Stop()
 }
 
-func (r *Runtime) SeedSession(ctx context.Context, store *metadata.Store, workspaceRoot string) (string, error) {
+func (r *Runtime) SeedSession(ctx context.Context, store *metadata.Store, workspaceRoot string, borrow func(session.MaterializedEventLog) session.TranscriptWriter) (string, error) {
 	persistenceRoot := store.PersistenceRoot()
 	binding, err := store.EnsureWorkspaceBinding(ctx, workspaceRoot)
 	if err != nil {
@@ -135,8 +135,10 @@ func (r *Runtime) SeedSession(ctx context.Context, store *metadata.Store, worksp
 	if err != nil {
 		return "", fmt.Errorf("materialize seed session event log: %w", err)
 	}
+	writer := borrow(eventLog)
+	defer writer.Release()
 	for idx, entry := range r.ScriptFile.SeedTranscript {
-		if err := appendSeedTranscriptEntry(eventLog, workspaceRoot, idx, entry); err != nil {
+		if err := appendSeedTranscriptEntry(writer, workspaceRoot, idx, entry); err != nil {
 			return "", err
 		}
 	}
@@ -306,7 +308,7 @@ func assistantDeltas(values []string) []llm.AssistantDelta {
 }
 
 func appendSeedTranscriptEntry(
-	log session.MaterializedEventLog,
+	writer session.TranscriptWriter,
 	workspaceRoot string,
 	idx int,
 	entry SeedTranscriptEntryFile,
@@ -315,7 +317,7 @@ func appendSeedTranscriptEntry(
 	switch strings.TrimSpace(entry.Kind) {
 	case "", "message":
 		msg := seedMessage(entry)
-		_, receipt, err := log.AppendRecord(&stepID, msg)
+		_, receipt, err := writer.AppendRecord(&stepID, msg)
 		if err != nil {
 			return fmt.Errorf("append seed message %d: %w", idx, err)
 		}
@@ -323,15 +325,15 @@ func appendSeedTranscriptEntry(
 			return fmt.Errorf("append seed message %d: message was not committed", idx)
 		}
 	case "local_entry":
-		if _, _, err := log.AppendRecord(&stepID, seedLocalEntry(entry)); err != nil {
+		if _, _, err := writer.AppendRecord(&stepID, seedLocalEntry(entry)); err != nil {
 			return fmt.Errorf("append seed local entry %d: %w", idx, err)
 		}
 	case "tool_result":
 		result, message := seedToolResult(workspaceRoot, entry)
-		if _, _, err := log.AppendRecord(&stepID, result); err != nil {
+		if _, _, err := writer.AppendRecord(&stepID, result); err != nil {
 			return fmt.Errorf("append seed tool completion %d: %w", idx, err)
 		}
-		_, receipt, err := log.AppendRecord(&stepID, message)
+		_, receipt, err := writer.AppendRecord(&stepID, message)
 		if err != nil {
 			return fmt.Errorf("append seed tool message %d: %w", idx, err)
 		}

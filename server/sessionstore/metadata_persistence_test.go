@@ -207,7 +207,7 @@ func TestCommittedEventMetadataDurabilityHasNoSyntheticDeadline(t *testing.T) {
 	log := mustMaterializeSessionTestEventLog(t, store)
 
 	observer.Arm()
-	record, receipt, err := log.AppendRecord(
+	record, receipt, err := log.BorrowTranscriptWriter().AppendRecord(
 		sessionTestStringPointer("step-1"),
 		sessionTestMessage(MessageRoleAssistant, "durable"),
 	)
@@ -353,7 +353,7 @@ func TestForkAtUserMessagePreservesPersistenceObserver(t *testing.T) {
 		t.Fatalf("create parent: %v", err)
 	}
 	parentLog := mustMaterializeSessionTestEventLog(t, parent)
-	userEvt, _, err := parentLog.AppendRecord(stringPointer("s1"), sessionTestMessage(MessageRoleUser, "u1"))
+	userEvt, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(stringPointer("s1"), sessionTestMessage(MessageRoleUser, "u1"))
 	if err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
