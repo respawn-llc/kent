@@ -171,10 +171,10 @@ var (
 	questionShowUsage   = leafCommandUsage(config.Command+" question (--session <id>|--task <task>) [--project <project>]", "Show the first pending question selected by Session or Workflow Task.")
 	questionAnswerUsage = leafCommandUsage(
 		config.Command+" question answer [--persistence-root <root>] (--session <id> [--question-id <id>]|--task <task>) [--project <project>] [--option <number>] [--commentary <text>]",
-		"Answer a pending question or access request selected by Session or Workflow Task.",
-		"Without --question-id, answer the first pending prompt.",
-		"Use --question-id with --session to answer the exact prompt shown in observation JSON.",
-		"If the selected question ID is no longer pending, the command fails without answering another prompt.",
+		"Answer a pending question or access request.",
+		"By default, Kent answers the first pending prompt in the session or task.",
+		"For scripts: kent task watch <task> --json and kent run watch --output-mode=json <session-id>",
+		"return question_id and answer_target.session_id in outcomes. Pass them to --question-id and --session.",
 		"",
 		"Provide --option, --commentary, or both.",
 	)
