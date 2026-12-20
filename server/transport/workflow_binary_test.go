@@ -19,6 +19,7 @@ import (
 	remoteclient "core/shared/client"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
+	serverpb "core/shared/protoapi/gen/kent/api/server"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -529,7 +530,7 @@ func TestWorkflowBinaryRejectsWrongEncodingAndMalformedPayloadWithoutClosingConn
 	}
 }
 
-func (gate *workflowCoreGate) RequireCoreActive() error { return gate.failure }
+func (gate *workflowCoreGate) ActiveCore() (GatewayDependencies, error) { return nil, gate.failure }
 
 func TestWorkflowBinaryAuthenticationAndReadiness(t *testing.T) {
 	for _, test := range []struct {
@@ -537,13 +538,20 @@ func TestWorkflowBinaryAuthenticationAndReadiness(t *testing.T) {
 		readiness error
 		want      error
 	}{
-		{name: "onboarding required", readiness: serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil), want: serverapi.ErrServerNotReadyOnboardingRequired},
-		{name: "activation failed", readiness: serverapi.NewServerNotReadyError(serverapi.ServerNotReadyActivationFailed, nil, errors.New("activation failed")), want: serverapi.ErrServerNotReadyActivationFailed},
+		{name: "onboarding required", readiness: serverapi.OnboardingRequired(), want: serverapi.ErrServerNotReadyOnboardingRequired},
+		{
+			name: "activation failed",
+			readiness: &serverapi.ServerNotReadyError{
+				Details: &serverpb.ServerNotReadyDetails{Reason: serverpb.ServerNotReadyReason_SERVER_NOT_READY_REASON_ACTIVATION_FAILED},
+				Cause:   errors.New("activation failed"),
+			},
+			want: serverapi.ErrServerNotReadyActivationFailed,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			app, _ := newGatewayTestCore(t, true, false)
 			defer func() { _ = app.Close() }()
-			gateway, err := NewGateway(&workflowCoreGate{Core: app, failure: test.readiness}, gatewayTestIdentity())
+			gateway, err := NewStartupGateway(&workflowCoreGate{Core: app, failure: test.readiness}, gatewayTestIdentity())
 			if err != nil {
 				t.Fatal(err)
 			}
