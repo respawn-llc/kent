@@ -2707,6 +2707,64 @@ func TestValidateWorkflowGraphDraftNormalizesNodeKeysBeforeValidation(t *testing
 		t.Fatalf("saved selected Context Source = %q, want normalized Node key", edge.ContextSource.GetNodeKey())
 	}
 
+	for _, invalidKey := range []string{"bad-key", "  "} {
+		invalidGraph := proto.CloneOf(graph)
+		for _, edge := range invalidGraph.Edges {
+			if edge.TargetNodeId == doneID {
+				edge.ContextSource.NodeKey = proto.String(invalidKey)
+			}
+		}
+		invalidRequest := &pb.GraphValidateDraftRequest{
+			WorkflowId: workflowID.String(),
+			Graph:      invalidGraph,
+			Modes:      []pb.ValidationMode{pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT},
+		}
+		if err := protoapi.Validate(invalidRequest); err != nil {
+			t.Fatalf("validate malformed selected-key request contract: %v", err)
+		}
+		invalidValidation, err := service.ValidateWorkflowGraphDraft(ctx, invalidRequest)
+		if err != nil {
+			t.Fatalf("ValidateWorkflowGraphDraft malformed key %q: %v", invalidKey, err)
+		}
+		invalidResult := workflowServiceValidation(t, invalidValidation.Results, pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT)
+		if invalidResult.Valid || !workflowValidationHasCode(invalidResult.Errors, "workflow.validation.invalid_context_source") {
+			t.Fatalf("draft validation for malformed selected key %q = %+v, want blocking invalid Context Source", invalidKey, invalidResult)
+		}
+
+		invalidPreviewRequest := &pb.GraphSavePreviewRequest{
+			WorkflowId:      workflowID.String(),
+			ExpectedVersion: saved.Definition.Workflow.Version,
+			Graph:           invalidGraph,
+		}
+		if err := protoapi.Validate(invalidPreviewRequest); err != nil {
+			t.Fatalf("validate malformed save-preview request contract: %v", err)
+		}
+		invalidPreview, err := service.PreviewWorkflowGraphSave(ctx, invalidPreviewRequest)
+		if err != nil || invalidPreview.CanSave {
+			t.Fatalf("PreviewWorkflowGraphSave malformed key %q = %+v, %v; want blocked", invalidKey, invalidPreview, err)
+		}
+
+		invalidSaveRequest := &pb.GraphSaveRequest{
+			WorkflowId:      workflowID.String(),
+			ExpectedVersion: saved.Definition.Workflow.Version,
+			Graph:           invalidGraph,
+		}
+		if err := protoapi.Validate(invalidSaveRequest); err != nil {
+			t.Fatalf("validate malformed save request contract: %v", err)
+		}
+		invalidSave, err := service.SaveWorkflowGraph(ctx, invalidSaveRequest)
+		afterInvalidSave, readErr := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
+		if readErr != nil {
+			t.Fatalf("GetWorkflow after malformed selected key %q: %v", invalidKey, readErr)
+		}
+		if err != nil || invalidSave.Saved || invalidSave.CurrentVersion != saved.Definition.Workflow.Version ||
+			afterInvalidSave.Definition.Workflow.Version != saved.Definition.Workflow.Version ||
+			workflowServiceNodeByID(t, afterInvalidSave.Definition, agentID).Key != "agent" ||
+			workflowServiceEdgeByID(t, afterInvalidSave.Definition, doneEdgeID).ContextSource.GetNodeKey() != "agent" {
+			t.Fatalf("SaveWorkflowGraph malformed key %q = %+v, %v; Workflow after save = %+v; want unchanged", invalidKey, invalidSave, err, afterInvalidSave.Definition)
+		}
+	}
+
 	duplicateGraph := proto.CloneOf(graph)
 	for _, node := range duplicateGraph.Nodes {
 		if node.Id == doneID {
