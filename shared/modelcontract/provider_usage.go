@@ -11,14 +11,15 @@ import (
 type ProviderOperationPurpose string
 
 const (
-	ProviderOperationPurposeGeneration ProviderOperationPurpose = "generation"
-	ProviderOperationPurposeReviewer   ProviderOperationPurpose = "reviewer"
-	ProviderOperationPurposeCompaction ProviderOperationPurpose = "compaction"
+	ProviderOperationPurposeGeneration         ProviderOperationPurpose = "generation"
+	ProviderOperationPurposeReviewer           ProviderOperationPurpose = "reviewer"
+	ProviderOperationPurposeCompaction         ProviderOperationPurpose = "compaction"
+	ProviderOperationPurposeCompactionDecision ProviderOperationPurpose = "compaction_decision"
 )
 
 func (p ProviderOperationPurpose) Validate() error {
 	switch p {
-	case ProviderOperationPurposeGeneration, ProviderOperationPurposeReviewer, ProviderOperationPurposeCompaction:
+	case ProviderOperationPurposeGeneration, ProviderOperationPurposeReviewer, ProviderOperationPurposeCompaction, ProviderOperationPurposeCompactionDecision:
 		return nil
 	default:
 		return fmt.Errorf("unsupported provider operation purpose %q", p)

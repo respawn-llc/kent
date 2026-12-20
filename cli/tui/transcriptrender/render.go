@@ -109,7 +109,11 @@ func renderCommittedRow(
 			Lines: renderTextBlock(StyleRoleNoticeForegroundFaint, text, width, mode),
 		}
 	case *transcriptpb.CommittedRow_Notice:
-		thinkingUpdate := row.GetNotice().Reason == transcriptpb.NoticeReason_NOTICE_REASON_THINKING_UPDATE
+		notice := row.GetNotice()
+		if notice.Reason == transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS && len(notice.PreservedInstructions) == 0 {
+			return Row{Group: GroupNotice}
+		}
+		thinkingUpdate := notice.Reason == transcriptpb.NoticeReason_NOTICE_REASON_THINKING_UPDATE
 		if thinkingUpdate {
 			if mode != ModeDetailCollapsed && mode != ModeDetailExpanded {
 				return Row{Group: GroupNotice}
@@ -744,6 +748,16 @@ func noticeRoleAndText(row *transcriptpb.NoticeRow, visibility transcriptpb.Entr
 		}
 		return role, text
 	}
+	if row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS {
+		if mode == ModeDetailExpanded {
+			return StyleRoleNotice, strings.Join(row.PreservedInstructions, "\n\n")
+		}
+		noun := "instructions"
+		if len(row.PreservedInstructions) == 1 {
+			noun = "instruction"
+		}
+		return StyleRoleNoticeSecondary, fmt.Sprintf("Preserved %d user %s", len(row.PreservedInstructions), noun)
+	}
 	if row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_TOOL_OUTPUT_REPAIR {
 		if !isError {
 			role = StyleRoleWarning
@@ -761,6 +775,16 @@ func noticeRoleAndText(row *transcriptpb.NoticeRow, visibility transcriptpb.Entr
 			role = StyleRoleWarning
 		}
 		return role, reasoningOmissionText
+	}
+	switch row.Reason {
+	case transcriptpb.NoticeReason_NOTICE_REASON_DECISION_AUTHENTICATION:
+		return StyleRoleWarning, fmt.Sprintf("Check the definition and credentials for connection %s.", row.GetDecisionConnectionId())
+	case transcriptpb.NoticeReason_NOTICE_REASON_DECISION_FALLBACK:
+		return StyleRoleWarning, fmt.Sprintf("Decision connection %s failed. Trying Nano.", row.GetDecisionConnectionId())
+	case transcriptpb.NoticeReason_NOTICE_REASON_DECISION_SELECTION_FAILURE:
+		return StyleRoleWarning, "Decision selection failed. Compaction will try to carry forward any previously selected user messages."
+	case transcriptpb.NoticeReason_NOTICE_REASON_DECISION_FIT_FAILURE:
+		return StyleRoleWarning, "Compaction could not estimate space for selected user messages."
 	}
 	if row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_CONNECTION_FALLBACK {
 		if !isError {

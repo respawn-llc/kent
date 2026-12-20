@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"core/server/llm"
@@ -79,7 +80,7 @@ func compactionBoundaryMatcher(matchErr *error) func(session.EventRecord) bool {
 func transcriptEntriesFromHistoryReplacement(replacement historyReplacementPayload) []ChatEntry {
 	items, compactionNumber := replacement.Items, replacement.CompactionNumber
 	if replacement.Output != nil {
-		items = append(llm.CloneResponseItems(replacement.Output.summary), llm.ItemsFromMessages(replacement.Output.continuationMessages())...)
+		items = replacement.Output.summary
 	}
 	entries := make([]ChatEntry, 0, len(items)+1)
 	hasCompactionSummary := false
@@ -105,6 +106,21 @@ func transcriptEntriesFromHistoryReplacement(replacement historyReplacementPaylo
 		walker.Apply(item)
 	}
 	walker.Flush()
+	if output := replacement.Output; output != nil {
+		if messages := output.preservedMessages(); len(messages) > 0 {
+			messageType := llm.MessageTypeCompactionPreservedUserMessage
+			entries = append(entries, ChatEntry{
+				Visibility:            messageTypeTranscriptVisibility(&messageType),
+				Role:                  string(transcript.EntryRoleCompactionPreservedUserMessage),
+				PreservedInstructions: slices.Clone(messages),
+			})
+		}
+		for _, message := range []*llm.Message{output.preservedUserMessage, output.futureAgentMessage} {
+			if message != nil {
+				entries = append(entries, VisibleChatEntriesFromMessage(*message)...)
+			}
+		}
+	}
 
 	// Empty legacy replacements are segment boundaries only. Non-empty
 	// replacements represent compacted working sets and always receive a notice.

@@ -80,6 +80,9 @@ func (s *BootstrapService) ConfigureConnection(_ context.Context, req *authpb.Co
 		if err != nil {
 			return nil, err
 		}
+		if !definition.Protocol.SupportsGeneration() {
+			return nil, &config.ConnectionReferenceError{Connection: &id}
+		}
 		s.pending.Store(&pendingConnection{id: id, definition: definition})
 	case *authpb.ConfigureConnectionRequest_DiscardSetup:
 		if pending := s.pending.Load(); pending != nil && pending.finishing {

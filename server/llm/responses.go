@@ -12,6 +12,7 @@ import (
 )
 
 type ResponsesRequest struct {
+	ObserveAttempt          *ProviderAttemptObservation
 	Purpose                 *modelcontract.ProviderOperationPurpose `json:"-"`
 	Model                   string
 	Temperature             float64
@@ -41,6 +42,7 @@ func RequestAsResponses(request Request) ResponsesRequest {
 		structuredOutput = &cloned
 	}
 	return ResponsesRequest{
+		ObserveAttempt:          request.ObserveAttempt,
 		Purpose:                 request.Purpose,
 		Model:                   request.Model,
 		Temperature:             request.Temperature,
@@ -125,6 +127,9 @@ func (c *ResponsesClient) Generate(ctx context.Context, request Request, callbac
 	// Runtime acceptance can still fail; the provider has already consumed these tokens.
 	c.observeUsage(ctx, request.Model, providerResp.ProviderEvidence.ServedModel, providerResp.Usage)
 	response, err := responseFromResponses(providerResp)
+	if err == nil && request.ObserveAttempt != nil {
+		err = request.ObserveAttempt.Response(response)
+	}
 	if err == nil {
 		providerResp.attemptDiagnostic.diagnoseEmptyLocalCompaction(ctx, providerResp, response)
 	}

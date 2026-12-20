@@ -173,6 +173,9 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Responses
 	}
 	abort := context.AfterFunc(ctx, t.socket.Abort)
 	defer abort()
+	if err := request.ObserveAttempt.beforeSend(create); err != nil {
+		return result, err
+	}
 	if err := t.socket.SendJSON(ctx, create); err != nil {
 		return result, err
 	}

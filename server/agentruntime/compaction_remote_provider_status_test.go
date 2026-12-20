@@ -352,7 +352,7 @@ func testGrokCompactionCacheDispatch(t *testing.T, protocol config.ConnectionPro
 	for _, event := range window.Records {
 		if record, ok := mustSessionEventPayload(event).(session.CacheRequestObservationRecord); ok {
 			found = true
-			if record.TerminalHash != expected.terminalHash || record.CacheKey != wire.CacheKey || record.ChunkCount != expected.chunkCount {
+			if record.TerminalHash != expected.terminalHash || record.CacheKey == nil || *record.CacheKey != wire.CacheKey || record.ChunkCount != expected.chunkCount {
 				t.Fatalf("cache observation differs from dispatch: %+v", record)
 			}
 		}

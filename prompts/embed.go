@@ -279,6 +279,8 @@ var (
 	SystemPromptFinalAnswerAndFormatting             = mustPrompt("system_prompt/final_answer_formatting.md")
 	SystemPromptResponseChannels                     = mustPrompt("system_prompt/response_channels.md")
 	CompactionPrompt                                 = mustPrompt("compaction_prompt.md")
+	CompactionDecisionPrompt                         = mustPrompt("compaction_decision.md")
+	CompactionPreservedInstructions                  = mustPrompt("compaction_preserved_instructions.md")
 	CompactionContinuationReminder                   = strings.TrimSpace(mustPrompt("compaction_continuation_reminder.md"))
 	CompactionRunningShellsReminder                  = strings.TrimSpace(mustPrompt("compaction_running_shells_reminder.md"))
 	CompactionSummaryPrefix                          = renderCompactionSummaryPrefix()

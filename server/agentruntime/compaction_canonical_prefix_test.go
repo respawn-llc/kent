@@ -45,7 +45,7 @@ func TestManualRemoteCompactionRebuildsCanonicalPrefixOrder(t *testing.T) {
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
 		}),
-		Config{Model: "gpt-6-sol", GlobalConfigDir: globalConfigDir, HeadlessMode: true},
+		Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", GlobalConfigDir: globalConfigDir, HeadlessMode: true},
 	)
 	if err := store.SetHeadlessActive(true); err != nil {
 		t.Fatalf("enable headless context: %v", err)

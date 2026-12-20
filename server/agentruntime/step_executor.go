@@ -975,7 +975,7 @@ func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID strin
 			return err
 		}
 	}
-	handoffCompacted, err := e.applyPendingHandoffIfNeeded(ctx, stepID)
+	handoffCompacted, err := e.applyPendingHandoffIfNeeded(ctx, stepID, preview...)
 	if err != nil {
 		return err
 	}

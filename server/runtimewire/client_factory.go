@@ -68,6 +68,7 @@ func (p *PreparedRuntimeClient) takeIfBound(id config.ConnectionID, definition c
 	candidate := p.connection.Definition
 	if p.connection.ID == id && candidate.Protocol == definition.Protocol &&
 		candidate.Capabilities == definition.Capabilities &&
+		candidate.OMLXStrictOverflow == definition.OMLXStrictOverflow &&
 		textutil.EqualOptional(candidate.Endpoint, definition.Endpoint) &&
 		textutil.EqualOptional(candidate.EnvironmentVariable, definition.EnvironmentVariable) &&
 		textutil.EqualOptional(candidate.SpeechToTextModel, definition.SpeechToTextModel) {
@@ -84,12 +85,8 @@ func (p *PreparedRuntimeClient) takeIfBound(id config.ConnectionID, definition c
 func NewRuntimeClient(ctx context.Context, factory RuntimeClientFactory, rotation *launch.ConnectionRotation, request RuntimeClientRequest) (llm.Client, error) {
 	request.EnabledTools = append([]toolspec.ID(nil), request.EnabledTools...)
 	request.Sources = maps.Clone(request.Sources)
-	if rotation != nil {
-		connectionID := request.Connection.ID
-		request.UsageObserver = func(_ context.Context, model string, usage llm.Usage) {
-			// Bookkeeping belongs to the client's server-owned scope, not a model turn.
-			go rotation.RecordUsage(ctx, connectionID, model, usage)
-		}
+	if observer := connectionUsageObserver(ctx, rotation, request.Connection.ID); observer != nil {
+		request.UsageObserver = observer
 	}
 	if factory != nil {
 		client, err := factory.NewRuntimeClient(ctx, request)
@@ -125,6 +122,16 @@ func NewRuntimeClient(ctx context.Context, factory RuntimeClientFactory, rotatio
 		RequestCapabilities: &request.RequestCapabilities,
 		UsageObserver:       request.UsageObserver,
 	})
+}
+
+func connectionUsageObserver(ctx context.Context, rotation *launch.ConnectionRotation, id config.ConnectionID) llm.UsageObserver {
+	if rotation == nil {
+		return nil
+	}
+	return func(_ context.Context, model string, usage llm.Usage) {
+		// Bookkeeping belongs to the client's server-owned scope, not a model turn.
+		go rotation.RecordUsage(ctx, id, model, usage)
+	}
 }
 
 func cloneSources(sources map[string]config.Origin) map[string]config.Origin {

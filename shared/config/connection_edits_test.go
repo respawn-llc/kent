@@ -1,11 +1,40 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestLoadConnectionOMLXStrictOverflow(t *testing.T) {
+	for _, tc := range []struct {
+		name, protocol, overflow string
+		wantEnabled, wantError   bool
+		wantTypeError            bool
+	}{
+		{name: "omitted", protocol: "system_one"},
+		{name: "enabled", protocol: "system_one", overflow: "omlx_strict_overflow = true", wantEnabled: true},
+		{name: "disabled", protocol: "responses", overflow: "omlx_strict_overflow = false"},
+		{name: "wrong protocol", protocol: "responses", overflow: "omlx_strict_overflow = true", wantError: true},
+		{name: "wrong type", protocol: "system_one", overflow: `omlx_strict_overflow = "true"`, wantError: true, wantTypeError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, workspace, path := newConfigTestFile(t)
+			writeConfigTestFile(t, path, "[connections.local]\nprotocol = \""+tc.protocol+"\"\n"+
+				"endpoint = \"http://localhost:1234/v1\"\n"+tc.overflow+"\n")
+			app, err := Load(workspace, workspace, LoadOptions{})
+			var typeErr *SettingsKeyTypeError
+			if (err != nil) != tc.wantError || errors.As(err, &typeErr) != tc.wantTypeError {
+				t.Fatalf("config load error = %v", err)
+			}
+			if err == nil && app.Settings.Connections["local"].OMLXStrictOverflow != tc.wantEnabled {
+				t.Fatalf("omlx_strict_overflow = %t, want %t", app.Settings.Connections["local"].OMLXStrictOverflow, tc.wantEnabled)
+			}
+		})
+	}
+}
 
 func TestSetProviderConnectionEnvironmentPreservesAuthoredSource(t *testing.T) {
 	_, workspace, path := newConfigTestFile(t)
@@ -201,6 +230,15 @@ model = 'gpt-4o' # retain this authored setting
 
 	endpoint := "http://localhost:1234/v1"
 	definition := ProviderConnection{Protocol: ConnectionResponses, Endpoint: &endpoint}
+	if err := AddProviderConnection(path, "decision", ProviderConnection{Protocol: ConnectionSystemOne, Endpoint: &endpoint}); err != nil {
+		t.Fatal(err)
+	}
+	if app := loadConfigTestApp(t, workspace, LoadOptions{}); app.Settings.Connection != nil {
+		t.Fatalf("decision-only catalog assigned a default: %v", app.Settings.Connection)
+	}
+	if err := SetDefaultProviderConnection(path, "decision"); err == nil {
+		t.Fatal("decision-only default accepted")
+	}
 	if err := AddProviderConnection(path, "first", definition); err != nil {
 		t.Fatal(err)
 	}

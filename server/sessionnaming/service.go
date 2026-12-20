@@ -45,7 +45,7 @@ func (s *Service) Submit(id runtimeids.SessionID, root string, input runtime.Ses
 		return PrepareRequest(target, input.Task, input.Commentary)
 	}
 	work := func(ctx context.Context) error {
-		response, err := invoke(ctx, settings, prepare)
+		response, _, err := invoke(ctx, settings, prepare)
 		if err == nil {
 			if response.Assistant.Content == nil {
 				err = errors.New("session-naming result has no text")
@@ -63,7 +63,7 @@ func (s *Service) Submit(id runtimeids.SessionID, root string, input runtime.Ses
 		cancel()
 		// An accepted admission always runs, including rejected shutdown work,
 		// so its waiting reservation or active permit is released.
-		_, releaseErr := invoke(ctx, settings, prepare)
+		_, _, releaseErr := invoke(ctx, settings, prepare)
 		s.report(ctx, id.String(), errors.Join(err, releaseErr), input.Headless)
 	}
 }

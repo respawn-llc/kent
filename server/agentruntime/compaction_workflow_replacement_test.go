@@ -40,7 +40,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 			Controller:     &externallyCompletedWorkflowController{},
 			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
 		},
-		Config{Model: "gpt-6-sol"},
+		Config{Decision: testCompactionDecision(), Model: "gpt-6-sol"},
 	)
 	workflowIdentity := workflowruntime.CurrentNodePromptIdentity(currentNode)
 	if err := seedActiveMessages(t, engine, steeringMessageEventDefault, llm.Message{
@@ -731,7 +731,7 @@ func TestWorkflowPostCompletionCompactionUsesLocalGenerateClient(t *testing.T) {
 		mustCreateFileTestSession(t),
 		client,
 		tools.NewRegistry(),
-		Config{Model: "gpt-6-sol", CompactionMode: "local"},
+		Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", CompactionMode: "local"},
 	)
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("local workflow carryover")}); err != nil {
 		t.Fatalf("persist local workflow carryover prompt: %v", err)

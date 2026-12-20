@@ -8,6 +8,10 @@ import (
 )
 
 const (
+	DecisionFallback                   = "decision_fallback"
+	DecisionSelectionFailure           = "decision_selection_failure"
+	DecisionAuthentication             = "decision_authentication"
+	DecisionFitFailure                 = "decision_fit_failure"
 	NoticeReasonCacheWarning           = "cache_warning"
 	NoticeReasonCompaction             = "compaction"
 	NoticeReasonLegacyUntypedNotice    = "legacy_untyped_notice"
@@ -18,11 +22,26 @@ const (
 	NoticeReasonReasoningOmission      = "reasoning_omission"
 	NoticeReasonConnectionFallback     = "connection_fallback"
 	NoticeReasonConnectionsUnavailable = "connections_unavailable"
+	NoticeReasonPreservedInstructions  = "preserved_instructions"
 
 	NoticeSeverityInfo    = "info"
 	NoticeSeverityWarning = "warning"
 	NoticeSeverityError   = "error"
 )
+
+type DecisionNotice struct {
+	Reason     string              `json:"reason"`
+	Connection config.ConnectionID `json:"connection"`
+}
+
+func (d DecisionNotice) Valid() bool {
+	switch d.Reason {
+	case DecisionFallback, DecisionAuthentication, DecisionSelectionFailure, DecisionFitFailure:
+		_, err := config.ParseConnectionID(string(d.Connection))
+		return err == nil
+	}
+	return false
+}
 
 type ToolOutputRepairKind string
 

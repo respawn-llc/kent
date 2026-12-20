@@ -46,6 +46,8 @@ type ChatEntry struct {
 	CacheWarning           *transcript.CacheWarning
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice
+	Decision               *transcript.DecisionNotice
+	PreservedInstructions  []string
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
@@ -138,7 +140,8 @@ type assistantStreamingAppend struct {
 }
 
 type compactionCheckpoint struct {
-	Items []llm.ResponseItem
+	Items                 []llm.ResponseItem
+	preservedInstructions *session.CompactionPreservedInstructions
 }
 
 func (s *chatStore) idleResumeEvidence() (hasConversation, unansweredReminder bool) {
@@ -241,12 +244,23 @@ func (s *chatStore) BeginGeneration(_ *string, committedEntryStart int, entries 
 	s.installWorkingSetLocked(nil, &committedEntryStart, entries)
 }
 
-func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry) {
+func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry, instructions *session.CompactionPreservedInstructions) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.compact = &compactionCheckpoint{Items: llm.CloneResponseItems(llm.PrepareResponsesInputItems(items))}
+	s.compact = &compactionCheckpoint{Items: llm.CloneResponseItems(llm.PrepareResponsesInputItems(items)), preservedInstructions: instructions}
 	s.transcriptEntryCount += len(entries)
 	s.providerTokenEstimateDirty = true
+}
+
+func (s *chatStore) compactionPreservedInstructions() *session.CompactionPreservedInstructions {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.compact == nil || s.compact.preservedInstructions == nil {
+		return nil
+	}
+	instructions := *s.compact.preservedInstructions
+	instructions.Messages = slices.Clone(instructions.Messages)
+	return &instructions
 }
 
 func (s *chatStore) installWorkingSetLocked(checkpoint *compactionCheckpoint, committedEntryStart *int, projectedEntries []ChatEntry) {
@@ -525,7 +539,7 @@ func cloneTranscriptStreamID(streamID *uuid.UUID) *uuid.UUID {
 }
 
 func (s *chatStore) CountLocalEntry(entry ChatEntry) {
-	if strings.TrimSpace(entry.Text) == "" && entry.CacheWarning == nil && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil && entry.ReviewerFeedback == nil && entry.ReviewerError == nil {
+	if strings.TrimSpace(entry.Text) == "" && entry.CacheWarning == nil && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.Decision == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil && entry.ReviewerFeedback == nil && entry.ReviewerError == nil {
 		return
 	}
 	s.mu.Lock()

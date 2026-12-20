@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"core/server/llm"
@@ -24,6 +25,7 @@ func clonePersistedChatEntries(entries []ChatEntry) []ChatEntry {
 
 func clonePersistedChatEntry(entry ChatEntry) ChatEntry {
 	copyEntry := entry
+	copyEntry.PreservedInstructions = slices.Clone(entry.PreservedInstructions)
 	copyEntry.StepID = cloneOptionalStepID(entry.StepID)
 	copyEntry.RollbackTargetID = textutil.Pointer(entry.RollbackTargetID)
 	copyEntry.DurationMs = textutil.Pointer(entry.DurationMs)

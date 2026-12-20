@@ -137,6 +137,8 @@ export const englishResources = {
         cacheReasonUnknown: "{{reason}}",
         compaction: "Context compacted",
         compactionCount: "Context compacted for the {{ordinal}} time.",
+        preservedInstructions_one: "Preserved {{count}} user instruction",
+        preservedInstructions_other: "Preserved {{count}} user instructions",
         repairFreshResource: "Closed {{count}} {{noun}} with no committed output while restoring the session",
         repairLiveProviderRejection:
           "Closed {{count}} interrupted {{noun}} with a synthetic result to repair the transcript after a provider error",
@@ -151,6 +153,11 @@ export const englishResources = {
         connectionAlreadyAttempted: "{{id}}: already attempted",
         reasoningOmission:
           "Conversation was switched to another provider/model - reasoning was lost, degrading output quality",
+        decision_authentication: "Check the definition and credentials for connection {{connection}}.",
+        decision_fallback: "Decision connection {{connection}} failed. Trying Nano.",
+        decision_selection_failure:
+          "Decision selection failed. Compaction will try to carry forward any previously selected user messages.",
+        decision_fit_failure: "Compaction could not estimate space for selected user messages.",
         worktreeEnter: "Switched worktree to {{name}}{{cwd}}",
         worktreeEnterCwd: "Switched worktree to {{name}}: {{cwd}}",
         worktreeExit: "Switched worktree to main workspace{{cwd}}",

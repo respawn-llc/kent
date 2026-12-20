@@ -28,6 +28,17 @@ import type { TranscriptFlatRowIconTone } from "./TranscriptFlatRow";
 
 export type TranscriptNotice = ChatCommittedValue<"notice">;
 
+export const decisionNoticeKeys = {
+  [NoticeReason.DECISION_AUTHENTICATION]: "chatTranscript.notice.decision_authentication",
+  [NoticeReason.DECISION_FALLBACK]: "chatTranscript.notice.decision_fallback",
+  [NoticeReason.DECISION_SELECTION_FAILURE]: "chatTranscript.notice.decision_selection_failure",
+  [NoticeReason.DECISION_FIT_FAILURE]: "chatTranscript.notice.decision_fit_failure",
+} as const;
+
+export function decisionNoticeReason(reason: NoticeReason): reason is keyof typeof decisionNoticeKeys {
+  return Object.hasOwn(decisionNoticeKeys, reason);
+}
+
 export type TranscriptNoticeBody =
   Readonly<{ kind: "markdown"; text: string }> | Readonly<{ kind: "plain_text"; text: string }>;
 
@@ -124,6 +135,7 @@ export function projectNotice(
 
 function shouldOmitNotice(visibility: EntryVisibility, notice: TranscriptNotice): boolean {
   if (visibility === EntryVisibility.HIDDEN) return true;
+  if (notice.reason === NoticeReason.PRESERVED_INSTRUCTIONS) return notice.preservedInstructions.length === 0;
   const messageType = notice.messageType ?? null;
   if (messageType === NoticeMessageType.INTERRUPTION || notice.diagnostic?.code === "reviewer_status")
     return true;
@@ -184,6 +196,7 @@ export function noticeReasonLabel(notice: TranscriptNotice): string {
 
 function noticeCompactText(notice: TranscriptNotice, { compact, sourcePath }: TranscriptNoticeProse): string {
   if (
+    notice.reason === NoticeReason.PRESERVED_INSTRUCTIONS ||
     notice.messageType === NoticeMessageType.AGENT_STEER ||
     notice.messageType === NoticeMessageType.WORKSPACES ||
     notice.messageType === NoticeMessageType.IDLE_RESUME_REMINDER
@@ -196,7 +209,12 @@ function noticeCompactText(notice: TranscriptNotice, { compact, sourcePath }: Tr
 
 function noticeDefaultExpanded(notice: TranscriptNotice, visibility: EntryVisibility): boolean {
   if (notice.messageType === NoticeMessageType.USER_SHELL_COMMAND) return false;
-  if (isKnownDeveloperContext(notice) || notice.reason === NoticeReason.COMPACTION) return false;
+  if (
+    isKnownDeveloperContext(notice) ||
+    notice.reason === NoticeReason.COMPACTION ||
+    notice.reason === NoticeReason.PRESERVED_INSTRUCTIONS
+  )
+    return false;
   if (notice.diagnostic?.code === "reviewer_suggestions") return false;
   if (notice.messageType === NoticeMessageType.ERROR_FEEDBACK) return true;
   if (isEmptyUnknownContext(notice, visibility)) return true;
@@ -245,26 +263,26 @@ function noticeMessageTypeIcon(notice: TranscriptNotice): LucideIcon | undefined
   return notice.messageType === undefined ? undefined : noticeMessageTypeIcons[notice.messageType];
 }
 
+const noticeReasonIcons: Record<
+  Exclude<NoticeReason, keyof typeof decisionNoticeKeys>,
+  LucideIcon | undefined
+> = {
+  [NoticeReason.COMPACTION]: BroomSparkles,
+  [NoticeReason.PRESERVED_INSTRUCTIONS]: BroomSparkles,
+  [NoticeReason.CACHE_WARNING]: Database,
+  [NoticeReason.TOOL_OUTPUT_REPAIR]: Wrench,
+  [NoticeReason.PROVIDER_MODEL_MISMATCH]: Server,
+  [NoticeReason.CONNECTIONS_UNAVAILABLE]: Server,
+  [NoticeReason.CONNECTION_FALLBACK]: TriangleAlert,
+  [NoticeReason.LEGACY_UNTYPED_NOTICE]: undefined,
+  [NoticeReason.RUNTIME_DIAGNOSTIC]: undefined,
+  [NoticeReason.THINKING_UPDATE]: undefined,
+  [NoticeReason.REASONING_OMISSION]: undefined,
+  [NoticeReason.UNSPECIFIED]: undefined,
+};
+
 function noticeReasonIcon(notice: TranscriptNotice): LucideIcon | undefined {
-  switch (notice.reason) {
-    case NoticeReason.COMPACTION:
-      return BroomSparkles;
-    case NoticeReason.CACHE_WARNING:
-      return Database;
-    case NoticeReason.TOOL_OUTPUT_REPAIR:
-      return Wrench;
-    case NoticeReason.PROVIDER_MODEL_MISMATCH:
-    case NoticeReason.CONNECTIONS_UNAVAILABLE:
-      return Server;
-    case NoticeReason.CONNECTION_FALLBACK:
-      return TriangleAlert;
-    case NoticeReason.LEGACY_UNTYPED_NOTICE:
-    case NoticeReason.RUNTIME_DIAGNOSTIC:
-    case NoticeReason.THINKING_UPDATE:
-    case NoticeReason.REASONING_OMISSION:
-    case NoticeReason.UNSPECIFIED:
-      return undefined;
-  }
+  return decisionNoticeReason(notice.reason) ? TriangleAlert : noticeReasonIcons[notice.reason];
 }
 
 function noticeDiagnosticIcon(notice: TranscriptNotice): LucideIcon | undefined {

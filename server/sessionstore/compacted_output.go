@@ -3,6 +3,8 @@ package session
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"core/server/workflow"
 )
@@ -26,10 +28,16 @@ func validateCompactionEngine(engine CompactionEngine) error {
 // CompactedOutput retains the immutable result of compaction until an operation
 // supplies its generation context. It is not yet a prepared provider history.
 type CompactedOutput struct {
-	Summary               []ProviderHistoryItem  `json:"summary"`
-	ContinuingCurrentNode *CompactionCurrentNode `json:"continuing_current_node,omitempty"`
-	PreservedUserMessage  *MessageRecord         `json:"preserved_user_message,omitempty"`
-	FutureAgentMessage    *MessageRecord         `json:"future_agent_message,omitempty"`
+	PreservedInstructions *CompactionPreservedInstructions `json:"preserved_instructions,omitempty"`
+	Summary               []ProviderHistoryItem            `json:"summary"`
+	ContinuingCurrentNode *CompactionCurrentNode           `json:"continuing_current_node,omitempty"`
+	PreservedUserMessage  *MessageRecord                   `json:"preserved_user_message,omitempty"`
+	FutureAgentMessage    *MessageRecord                   `json:"future_agent_message,omitempty"`
+}
+
+type CompactionPreservedInstructions struct {
+	Introduction string   `json:"introduction"`
+	Messages     []string `json:"messages"`
 }
 
 type CompactionCurrentNode struct {
@@ -55,6 +63,23 @@ func normalizeCompactedOutput(record CompactedOutput) (CompactedOutput, error) {
 	record.Summary, err = normalizeProviderHistoryItems(record.Summary)
 	if err != nil {
 		return CompactedOutput{}, err
+	}
+	if instructions := record.PreservedInstructions; instructions != nil {
+		if record.PreservedUserMessage != nil {
+			return CompactedOutput{}, errors.New("compacted output may carry only one preserved instructions reminder")
+		}
+		if strings.TrimSpace(instructions.Introduction) == "" || len(instructions.Messages) == 0 {
+			return CompactedOutput{}, errors.New("preserved instructions require an introduction and at least one original message")
+		}
+		for i, message := range instructions.Messages {
+			if strings.TrimSpace(message) == "" {
+				return CompactedOutput{}, fmt.Errorf("preserved instructions message %d is blank", i+1)
+			}
+		}
+		record.PreservedInstructions = &CompactionPreservedInstructions{
+			Introduction: instructions.Introduction,
+			Messages:     slices.Clone(instructions.Messages),
+		}
 	}
 	if record.PreservedUserMessage != nil {
 		if record.PreservedUserMessage.Role != MessageRoleDeveloper ||

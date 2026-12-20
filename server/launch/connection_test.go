@@ -296,6 +296,9 @@ func TestAllocatedMemberCapabilitiesPreserveAuthoredModelAndPrompt(t *testing.T)
 func TestFreshLaunchUsesAllocatedConnectionWithoutSecondSelection(t *testing.T) {
 	app := loadLaunchConfig(t, t.TempDir(),
 		`connection = ["a", "b"]`,
+		`[connections.decision]`,
+		`protocol = "system_one"`,
+		`endpoint = "http://127.0.0.1:1/v1"`,
 		`[connections.a]`,
 		`protocol = "chatgpt-codex"`,
 		`[connections.b]`,
@@ -344,6 +347,26 @@ func TestFreshLaunchUsesAllocatedConnectionWithoutSecondSelection(t *testing.T) 
 	store := testStoreForPlannerPlan(t, planner, plan)
 	if store.Meta().ConnectionID == nil || *store.Meta().ConnectionID != "b" {
 		t.Fatalf("fresh Session binding = %v; want b", store.Meta().ConnectionID)
+	}
+}
+
+func TestPreparedSessionRejectsConnectionRedefinedForDecisions(t *testing.T) {
+	app := loadLaunchConfig(t, t.TempDir(),
+		`[connections.redefined]`,
+		`protocol = "system_one"`,
+		`endpoint = "http://127.0.0.1:1/v1"`,
+	)
+	id := config.ConnectionID("redefined")
+	for _, saved := range []*config.ConnectionID{nil, &id} {
+		settings := app.Settings
+		settings.Connection = config.SingleConnection(id)
+		_, _, err := (*ConnectionRotation)(nil).ApplyPreparedSessionConnection(
+			t.Context(), session.Meta{ConnectionID: saved}, &settings, app.Source.Sources, config.ConnectionScope{},
+		)
+		var referenceErr *config.ConnectionReferenceError
+		if !errors.As(err, &referenceErr) || referenceErr.Connection == nil || *referenceErr.Connection != id {
+			t.Fatalf("saved connection %v: expected a reference error for %s, got %v", saved, id, err)
+		}
 	}
 }
 

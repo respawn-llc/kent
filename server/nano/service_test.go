@@ -150,7 +150,7 @@ func TestNanoChatGPTDispatchIdentityAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = invoke(t.Context(), app.Settings, func(target llm.NanoTarget) (llm.Request, error) {
+	_, _, err = invoke(t.Context(), app.Settings, func(target llm.NanoTarget) (llm.Request, error) {
 		request, err := nanoTestRequest(target)
 		request.SessionID = &parentID
 		request.CodexDispatch, _ = llm.NewCodexDispatchContext(llm.CodexDispatchFacts{
@@ -230,7 +230,7 @@ func TestNanoToolsAndStructuredResultForwarding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := invoke(t.Context(), settings, prepare)
+	response, _, err := invoke(t.Context(), settings, prepare)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestNanoOversizedInputRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = invoke(t.Context(), settings, func(target llm.NanoTarget) (llm.Request, error) {
+	_, _, err = invoke(t.Context(), settings, func(target llm.NanoTarget) (llm.Request, error) {
 		request, err := nanoTestRequest(target)
 		request.SystemPrompt = string(make([]byte, 20000))
 		return request, err
@@ -281,7 +281,7 @@ func TestNanoOversizedSchemasRejected(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = invoke(t.Context(), settings, func(target llm.NanoTarget) (llm.Request, error) {
+			_, _, err = invoke(t.Context(), settings, func(target llm.NanoTarget) (llm.Request, error) {
 				request, err := nanoTestRequest(target)
 				if err != nil {
 					return request, err
@@ -322,7 +322,7 @@ func TestNanoUnsupportedVisionRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = invoke(t.Context(), settings, func(target llm.NanoTarget) (llm.Request, error) {
+	_, _, err = invoke(t.Context(), settings, func(target llm.NanoTarget) (llm.Request, error) {
 		request, err := nanoTestRequest(target)
 		request.Items[0].Raw = json.RawMessage(`{"type":"message","role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/image.png"}]}`)
 		return request, err
@@ -366,7 +366,7 @@ func TestNanoAdmissionCapacityAndWaitingDeadline(t *testing.T) {
 	}
 	results := make(chan error, 3)
 	for _, invoke := range admitted[:2] {
-		go func() { _, err := invoke(t.Context(), settings, nanoTestRequest); results <- err }()
+		go func() { _, _, err := invoke(t.Context(), settings, nanoTestRequest); results <- err }()
 	}
 	for range 2 {
 		<-entered
@@ -376,7 +376,7 @@ func TestNanoAdmissionCapacityAndWaitingDeadline(t *testing.T) {
 	n := *settings.Nano
 	n.TimeoutSeconds = 1
 	waitSettings.Nano = &n
-	go func() { _, err := admitted[2](t.Context(), waitSettings, nanoTestRequest); results <- err }()
+	go func() { _, _, err := admitted[2](t.Context(), waitSettings, nanoTestRequest); results <- err }()
 	timer := time.NewTimer(1100 * time.Millisecond)
 	defer timer.Stop()
 	select {
@@ -394,7 +394,7 @@ func TestNanoAdmissionCapacityAndWaitingDeadline(t *testing.T) {
 	cancel()
 	var cleanup sync.WaitGroup
 	for _, invoke := range admitted[3:] {
-		cleanup.Go(func() { _, _ = invoke(canceled, settings, nanoTestRequest) })
+		cleanup.Go(func() { _, _, _ = invoke(canceled, settings, nanoTestRequest) })
 	}
 	cleanup.Wait()
 	// Canceled waiting reservations must not permanently exhaust the backlog.
@@ -402,7 +402,7 @@ func TestNanoAdmissionCapacityAndWaitingDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := invoke(t.Context(), settings, nanoTestRequest); err != nil {
+	if _, _, err := invoke(t.Context(), settings, nanoTestRequest); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -437,11 +437,52 @@ func TestNanoAnonymousOneStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := invoke(context.Background(), settings, nanoTestRequest)
+	response, _, err := invoke(context.Background(), settings, nanoTestRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 1 || response.Assistant.Content == nil || *response.Assistant.Content != "Fix invoice totals" {
 		t.Fatalf("calls = %d, response = %+v", calls.Load(), response)
+	}
+}
+
+func TestNanoDecisionFailureIdentifiesSelectedConnection(t *testing.T) {
+	preparationAuth := &llm.AuthError{Err: errors.New("credentials unavailable")}
+	for _, tc := range []struct {
+		name    string
+		factory runtimewire.RuntimeClientFactory
+		wantErr error
+	}{
+		{
+			name: "client creation rejects credentials",
+			factory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+				return nil, preparationAuth
+			}),
+			wantErr: preparationAuth,
+		},
+		{name: "provider returns malformed probabilities", wantErr: llm.ErrInvalidRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: %s\n\n", finalizedResponseItem)
+				fmt.Fprintf(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":%s}\n\n", completedResponse)
+			}))
+			t.Cleanup(server.Close)
+			settings, resolver := nanoTestConfig(t, server.URL+"/v1")
+			service, err := NewService(5, launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0), resolver, tc.factory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decide := llm.BindNanoDecision(settings, service.Admit)
+			batch := llm.DecisionBatch{
+				State:     []llm.DecisionCandidate{{Name: "m1", Text: "Fix invoice totals"}},
+				Questions: map[string]string{"m1": "Does m1 contain a user instruction?"},
+			}
+			_, id, err := decide(t.Context(), batch, func(config.ConnectionID, string) *llm.ProviderAttemptObservation { return nil })
+			if id == nil || *id != "local" || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("selected connection = %v, error = %v; want local and %v", id, err, tc.wantErr)
+			}
+		})
 	}
 }

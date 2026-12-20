@@ -1,0 +1,177 @@
+package runtime
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"sort"
+	"strconv"
+
+	"core/prompts"
+	"core/server/llm"
+	"core/server/sessionstore"
+)
+
+func (e *Engine) fitCompactionInstructions(ctx context.Context, out *compactionOutput, engine session.CompactionEngine, input, preview []llm.ResponseItem) error {
+	locked, err := e.ensureLocked()
+	if err != nil {
+		return err
+	}
+	request, err := e.generationRequestShape(ctx, locked, true, false)
+	if err != nil {
+		return err
+	}
+	meta, _ := splitMetaContextItems(input)
+	collector := newMetaContextCollector(nil)
+	collector.addMessages(meta)
+	projection := collector.result().Projection()
+	known := append(continuationPrefix(engine, projection), e.compactionRunningShellReminder()...)
+	known = append(known, projection.Environment...)
+	request.Items = append(llm.ItemsFromMessages(known), preview...)
+	budget := int(e.contextPolicy.ContextWindowTokens) - request.MaxTokens
+	return out.fitSelectedMessages(e.connectionSnapshot().estimator, request, budget)
+}
+
+func (out *compactionOutput) fitSelectedMessages(estimator llm.TokenEstimator, request llm.Request, budget int) error {
+	overhead, err := llm.EstimateRequestTokens(estimator, request)
+	if err != nil {
+		return err
+	}
+	instructions := *out.preservedInstructions
+	messages := instructions.Messages
+	withoutReminder := *out
+	withoutReminder.preservedInstructions = nil
+	available := budget - overhead - withoutReminder.estimateTokens(estimator)
+	fits := func(messages []string) bool {
+		if len(messages) == 0 {
+			return true
+		}
+		reminder := selectedUserReminder(session.CompactionPreservedInstructions{Introduction: instructions.Introduction, Messages: messages})
+		return llm.EstimateItemsTokens(estimator, llm.ItemsFromMessages([]llm.Message{reminder})) <= available
+	}
+	if fits(messages) {
+		return nil
+	}
+	type ranked struct{ index, size int }
+	order := make([]ranked, len(messages))
+	for i, text := range messages {
+		order[i] = ranked{i, estimator.EstimateText(text)}
+	}
+	slices.SortStableFunc(order, func(a, b ranked) int { return cmp.Compare(b.size, a.size) })
+	ranks := make([]int, len(order))
+	for rank, v := range order {
+		ranks[v.index] = rank
+	}
+	survivors := func(drop int) []string {
+		kept := make([]string, 0, len(messages)-drop)
+		for i, text := range messages {
+			if ranks[i] >= drop {
+				kept = append(kept, text)
+			}
+		}
+		return kept
+	}
+	drop := sort.Search(len(messages), func(n int) bool { return fits(survivors(n)) })
+	instructions.Messages = survivors(drop)
+	if len(instructions.Messages) == 0 {
+		out.preservedInstructions = nil
+	} else {
+		out.preservedInstructions = &instructions
+	}
+	return nil
+}
+
+type decisionQuestion struct {
+	candidate                   llm.DecisionCandidate
+	instructions                string
+	stateTokens, questionTokens int
+}
+
+func eligibleDecisionQuestions(limits llm.DecisionLimits, messages []string) []decisionQuestion {
+	estimator := llm.DefaultTokenEstimator{}
+	var result []decisionQuestion
+	for i, text := range messages {
+		name := "m" + strconv.Itoa(i+1)
+		instructions := fmt.Sprintf(prompts.CompactionDecisionPrompt, name)
+		q := decisionQuestion{llm.DecisionCandidate{Name: name, Text: text}, instructions, estimator.EstimateText(text) + 8, estimator.EstimateText(instructions) + 8}
+		if decisionBatchFits(limits, 1, q.stateTokens, q.questionTokens, q.questionTokens) {
+			result = append(result, q)
+		}
+	}
+	return result
+}
+
+func decisionBatchFits(limits llm.DecisionLimits, count, state, questions, largestQuestion int) bool {
+	budget := limits.ModelWindow
+	if limits.RequestLimit != nil {
+		budget = min(budget, *limits.RequestLimit)
+	}
+	if limits.MaxQuestions != nil && count > *limits.MaxQuestions {
+		return false
+	}
+	if limits.QuestionLimit != nil && state+largestQuestion+8 > *limits.QuestionLimit*9/10 {
+		return false
+	}
+	return state+questions+8 <= budget*9/10
+}
+
+func (e *Engine) selectInstructions(ctx context.Context, step string, messages []string) ([]string, error) {
+	d := e.cfg.Decision
+	if d == nil {
+		return nil, nil
+	}
+	eligible := eligibleDecisionQuestions(d.Target.Limits, messages)
+	var selected []string
+	if len(eligible) <= 2 {
+		for _, q := range eligible {
+			selected = append(selected, q.candidate.Text)
+		}
+		return selected, nil
+	}
+	var evaluate func([]decisionQuestion) error
+	evaluate = func(questions []decisionQuestion) error {
+		batch := llm.DecisionBatch{Questions: make(map[string]string, len(questions))}
+		for _, q := range questions {
+			batch.State = append(batch.State, q.candidate)
+			batch.Questions[q.candidate.Name] = q.instructions
+		}
+		result, nativeOverflow, err := e.decideBatch(ctx, step, batch)
+		if nativeOverflow {
+			if len(questions) == 1 {
+				return nil
+			}
+			mid := len(questions) / 2
+			if err := evaluate(questions[:mid]); err != nil {
+				return err
+			}
+			return evaluate(questions[mid:])
+		}
+		if err != nil {
+			return err
+		}
+		for _, q := range questions {
+			if result.Answers[q.candidate.Name] >= d.Target.Threshold {
+				selected = append(selected, q.candidate.Text)
+			}
+		}
+		return nil
+	}
+	for len(eligible) > 0 {
+		n, state, sum, largest := 0, 0, 0, 0
+		for _, q := range eligible {
+			state += q.stateTokens
+			sum += q.questionTokens
+			largest = max(largest, q.questionTokens)
+			if !decisionBatchFits(d.Target.Limits, n+1, state, sum, largest) {
+				break
+			}
+			n++
+		}
+		if err := evaluate(eligible[:n]); err != nil {
+			return nil, err
+		}
+		eligible = eligible[n:]
+	}
+	return selected, nil
+}

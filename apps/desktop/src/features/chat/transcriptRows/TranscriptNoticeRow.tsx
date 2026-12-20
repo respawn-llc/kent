@@ -13,6 +13,8 @@ import { basename, usePathFormatter } from "@/app-facade";
 import { firstPresent } from "@/shared/text";
 
 import {
+  decisionNoticeKeys,
+  decisionNoticeReason,
   noticeReasonLabel,
   projectNotice,
   type TranscriptNotice,
@@ -172,29 +174,34 @@ function structuredNoticeText(
       ) ?? noticeReasonLabel(notice));
 }
 
+type NoticeTextRenderer = (notice: TranscriptNotice, t: Translate, expanded: boolean) => string | undefined;
+
+const noticeTextRenderers: Record<
+  Exclude<NoticeReason, keyof typeof decisionNoticeKeys>,
+  NoticeTextRenderer | undefined
+> = {
+  [NoticeReason.THINKING_UPDATE]: (notice, t) =>
+    t("chatTranscript.notice.thinkingSet", { effort: notice.thinkingEffort }),
+  [NoticeReason.CACHE_WARNING]: cacheWarningText,
+  [NoticeReason.COMPACTION]: compactionText,
+  [NoticeReason.PRESERVED_INSTRUCTIONS]: (notice, t, expanded) =>
+    expanded
+      ? notice.preservedInstructions.join("\n\n")
+      : t("chatTranscript.notice.preservedInstructions", { count: notice.preservedInstructions.length }),
+  [NoticeReason.TOOL_OUTPUT_REPAIR]: toolOutputRepairText,
+  [NoticeReason.PROVIDER_MODEL_MISMATCH]: providerModelMismatchText,
+  [NoticeReason.REASONING_OMISSION]: (_, t) => t("chatTranscript.notice.reasoningOmission"),
+  [NoticeReason.CONNECTION_FALLBACK]: connectionFallbackText,
+  [NoticeReason.CONNECTIONS_UNAVAILABLE]: connectionsUnavailableText,
+  [NoticeReason.LEGACY_UNTYPED_NOTICE]: undefined,
+  [NoticeReason.RUNTIME_DIAGNOSTIC]: undefined,
+  [NoticeReason.UNSPECIFIED]: undefined,
+};
+
 function reasonNoticeText(notice: TranscriptNotice, t: Translate, expanded: boolean): string | undefined {
-  switch (notice.reason) {
-    case NoticeReason.THINKING_UPDATE:
-      return t("chatTranscript.notice.thinkingSet", { effort: notice.thinkingEffort });
-    case NoticeReason.CACHE_WARNING:
-      return cacheWarningText(notice, t);
-    case NoticeReason.COMPACTION:
-      return compactionText(notice, t, expanded);
-    case NoticeReason.TOOL_OUTPUT_REPAIR:
-      return toolOutputRepairText(notice, t);
-    case NoticeReason.PROVIDER_MODEL_MISMATCH:
-      return providerModelMismatchText(notice, t);
-    case NoticeReason.REASONING_OMISSION:
-      return t("chatTranscript.notice.reasoningOmission");
-    case NoticeReason.CONNECTION_FALLBACK:
-      return connectionFallbackText(notice, t);
-    case NoticeReason.CONNECTIONS_UNAVAILABLE:
-      return connectionsUnavailableText(notice, t);
-    case NoticeReason.LEGACY_UNTYPED_NOTICE:
-    case NoticeReason.RUNTIME_DIAGNOSTIC:
-    case NoticeReason.UNSPECIFIED:
-      return undefined;
-  }
+  return decisionNoticeReason(notice.reason)
+    ? t(decisionNoticeKeys[notice.reason], { connection: notice.decisionConnectionId })
+    : noticeTextRenderers[notice.reason]?.(notice, t, expanded);
 }
 
 function connectionFallbackText(notice: TranscriptNotice, t: Translate): string | undefined {

@@ -65,7 +65,7 @@ func (r FixedRootWorkspaceResolver) workspace(workspaceRoot string, load config.
 	}
 	app, err := load(workspaceRoot, mainRoot, loadOptions)
 	if err == nil {
-		_, err = llm.ResolveNanoTargets(app.Settings)
+		err = llm.ValidateAuxiliaryModels(app)
 	}
 	return app, err
 }

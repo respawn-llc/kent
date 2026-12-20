@@ -1,0 +1,189 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"core/shared/config"
+)
+
+func TestSystemOneStallRetriesWithinParentLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		recover     bool
+		cancel      bool
+		preCanceled bool
+		wantCalls   int32
+		wantErr     error
+	}{
+		{name: "recovers on retry", recover: true, wantCalls: 2},
+		{name: "exhausts stall budget", wantCalls: 2, wantErr: ErrModelStreamStalled},
+		{name: "parent canceled during response", cancel: true, wantCalls: 1, wantErr: context.Canceled},
+		{name: "parent already canceled", preCanceled: true, wantErr: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				call := calls.Add(1)
+				if tc.recover && call == 2 {
+					_, _ = w.Write([]byte(`{"answers":{"a":{"type":"noul","noul":0.8}}}`))
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				if tc.cancel {
+					cancel()
+				}
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+			if tc.preCanceled {
+				cancel()
+			}
+
+			definition := config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}
+			batch := DecisionBatch{
+				State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
+			}
+			dispatches := 0
+			result, err := RetryDecision(ctx, DefaultGenerationRetrySchedule(), func() (DecisionResult, error) {
+				return RequestDecision(ctx, definition, "local", nil, 100*time.Millisecond, batch, func([]byte) error {
+					dispatches++
+					return nil
+				}, nil)
+			})
+			if !errors.Is(err, tc.wantErr) || calls.Load() != tc.wantCalls || dispatches != int(tc.wantCalls) {
+				t.Fatalf("error = %v, calls = %d, dispatches = %d; want %v and %d attempts", err, calls.Load(), dispatches, tc.wantErr, tc.wantCalls)
+			}
+			if tc.recover && result.Answers["a"] != 0.8 {
+				t.Fatalf("missing retried Decision answer: %+v", result)
+			}
+			if !tc.cancel && !tc.preCanceled && ctx.Err() != nil {
+				t.Fatalf("System One attempt canceled parent context: %v", ctx.Err())
+			}
+		})
+	}
+}
+
+func TestSystemOneRetriesDroppedBodyAndRejectsCompleteMalformedBody(t *testing.T) {
+	const partial = `{"answers":`
+	const valid = `{"answers":{"a":{"type":"noul","noul":0.8}}}`
+	for _, tc := range []struct {
+		name      string
+		body      string
+		dropped   bool
+		wantCalls int32
+		wantErr   error
+	}{
+		{name: "dropped body", body: partial, dropped: true, wantCalls: 2},
+		{name: "complete malformed body", body: partial, wantCalls: 1, wantErr: ErrInvalidRequest},
+		{name: "drop after answers", body: valid, dropped: true, wantCalls: 2},
+		{name: "garbage after answers", body: valid + "!", wantCalls: 1, wantErr: ErrInvalidRequest},
+		{name: "second value", body: valid + "null", wantCalls: 1, wantErr: ErrInvalidRequest},
+		{name: "trailing whitespace", body: valid + "\t\n ", wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) > 1 {
+					_, _ = w.Write([]byte(`{"answers":{"a":{"type":"noul","noul":0.8}}}`))
+					return
+				}
+				if tc.dropped {
+					w.Header().Set("Content-Length", "100")
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			definition := config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}
+			batch := DecisionBatch{
+				State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
+			}
+			result, err := RetryDecision(t.Context(), GenerationRetrySchedule{Failures: []time.Duration{time.Nanosecond}}, func() (DecisionResult, error) {
+				return RequestDecision(t.Context(), definition, "local", nil, time.Second, batch, nil, nil)
+			})
+			if !errors.Is(err, tc.wantErr) || calls.Load() != tc.wantCalls {
+				t.Fatalf("error = %v, calls = %d; want %v and %d calls", err, calls.Load(), tc.wantErr, tc.wantCalls)
+			}
+			if tc.dropped && result.Answers["a"] != 0.8 {
+				t.Fatalf("missing retried Decision answer: %+v", result)
+			}
+		})
+	}
+}
+
+func TestSystemOneRejectsIncompleteAnswersAfterRecordingUsage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, present := r.Header["Authorization"]; present {
+			t.Error("unexpected authorization")
+		}
+		_, _ = w.Write([]byte(`{"usage":{"input_tokens":9},"answers":{"unexpected":{"type":"noul","noul":0.8}}}`))
+	}))
+	defer server.Close()
+	observations := 0
+	_, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}, "local", nil, time.Second, DecisionBatch{
+		State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
+	}, nil, func(_ context.Context, model string, usage Usage) {
+		observations++
+		if model != "local" || usage.InputTokens == nil || *usage.InputTokens != 9 {
+			t.Fatalf("usage model=%q tokens=%v", model, usage.InputTokens)
+		}
+	})
+	if err == nil || observations != 1 {
+		t.Fatalf("observations=%d err=%v", observations, err)
+	}
+}
+
+func TestSystemOneReturnsNamedZero(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var body struct {
+			Model     string
+			Questions map[string]struct{ Type string }
+			Truncate  *bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if r.Method != "POST" || r.URL.Path != "/v1/systemone" || r.Header.Get("Authorization") != "Bearer fixture" || body.Truncate != nil || body.Model != "alias" || body.Questions["a"].Type != "noul" {
+			t.Error("unexpected System One dispatch")
+		}
+		_, _ = w.Write([]byte(`{"model":"served","usage":{"input_tokens":7,"output_tokens":0},"answers":{"a":{"type":"noul","noul":0}}}`))
+	}))
+	defer server.Close()
+	base := server.URL + "/v1"
+	response, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &base}, "alias", &DispatchAuth{Header: "Bearer fixture"}, time.Second, DecisionBatch{
+		State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
+	}, nil, nil)
+	value, ok := response.Answers["a"]
+	if err != nil || calls != 1 || !ok || value != 0 || response.ServedModel == nil || *response.ServedModel != "served" {
+		t.Fatalf("result=%+v calls=%d err=%v", response, calls, err)
+	}
+}
+
+func TestSystemOneReportsTypedOverflow(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct{ Truncate *bool }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Truncate == nil || *body.Truncate {
+				t.Error("expected explicit strict overflow request")
+			}
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"detail":{"code":"max_tokens_exceeded"}}`))
+		}))
+		_, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL, OMLXStrictOverflow: true}, "model", nil, time.Second, DecisionBatch{State: []DecisionCandidate{{"a", "example"}}, Questions: map[string]string{"a": "keep?"}}, nil, nil)
+		server.Close()
+		if !IsContextLengthOverflowError(err) {
+			t.Fatalf("status=%d err=%v", status, err)
+		}
+	}
+}

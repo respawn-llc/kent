@@ -39,23 +39,27 @@ func (s *ConnectionSelection) TOMLValue() any {
 
 func (s Settings) ConnectionMembers() ([]ConnectionID, error) {
 	if s.Connection == nil {
-		if len(s.Connections) == 1 {
-			for id := range s.Connections {
-				return []ConnectionID{id}, nil
+		var eligible []ConnectionID
+		for id, c := range s.Connections {
+			if c.Protocol.SupportsGeneration() {
+				eligible = append(eligible, id)
 			}
+		}
+		if len(eligible) == 1 {
+			return eligible, nil
 		}
 		return nil, &ConnectionReferenceError{}
 	}
 	members := make([]ConnectionID, 0, len(*s.Connection))
 	if len(*s.Connection) == 1 {
 		id := (*s.Connection)[0]
-		if _, present := s.Connections[id]; present {
+		if c, present := s.Connections[id]; present && c.Protocol.SupportsGeneration() {
 			return []ConnectionID{id}, nil
 		}
 		return nil, &ConnectionReferenceError{Connection: &id}
 	}
 	for _, id := range s.ConnectionOrder {
-		if slices.Contains(*s.Connection, id) {
+		if slices.Contains(*s.Connection, id) && s.Connections[id].Protocol.SupportsGeneration() {
 			members = append(members, id)
 		}
 	}
@@ -82,6 +86,7 @@ type ConnectionScope struct {
 }
 
 const (
+	ConnectionSystemOne              ConnectionProtocol = "system_one"
 	ConnectionResponses              ConnectionProtocol = "responses"
 	ConnectionChatGPT                ConnectionProtocol = "chatgpt-codex"
 	ConnectionGrokCLIProxy           ConnectionProtocol = "grok-cli-proxy"
@@ -92,11 +97,20 @@ const (
 	DefaultDeepSeekResponsesEndpoint                    = "https://api.deepseek.com"
 )
 
+func (p ConnectionProtocol) SupportsGeneration() bool {
+	switch p {
+	case ConnectionChatGPT, ConnectionGrokCLIProxy, ConnectionGrokOAuthAPI, ConnectionGrokAPIKey, ConnectionDeepSeekAPIKey, ConnectionResponses:
+		return true
+	}
+	return false
+}
+
 type ProviderConnection struct {
 	Protocol            ConnectionProtocol
 	Endpoint            *string
 	EnvironmentVariable *string
 	SpeechToTextModel   *string
+	OMLXStrictOverflow  bool
 	Capabilities        ProviderCapabilitiesOverride
 }
 
@@ -121,7 +135,7 @@ func (e *ConnectionReferenceError) Error() string {
 	if e.Connection == nil {
 		return "Kent has no provider connection selected. Run kent in an interactive terminal to set one up, or choose a connection in the server's global config.toml. See " + DocsURL + "/authentication/"
 	}
-	return fmt.Sprintf("Kent cannot use connection %q because it is missing from the server's global config.toml. Add that connection, or select an existing one. See %s/authentication/", *e.Connection, DocsURL)
+	return fmt.Sprintf("Kent cannot use connection %q for this operation. Check its definition and protocol in the server's global config.toml. See %s/authentication/", *e.Connection, DocsURL)
 }
 
 // SelectedConnection reads an already effective reference; role inheritance and
@@ -131,14 +145,28 @@ func (s Settings) SelectedConnection() (ProviderConnection, error) {
 	if err != nil {
 		return ProviderConnection{}, err
 	}
-	connection, present := s.Connections[*id]
-	if !present {
+	connection, err := s.ConnectionDefinition(*id)
+	if err != nil {
+		return ProviderConnection{}, err
+	}
+	if !connection.Protocol.SupportsGeneration() {
 		return ProviderConnection{}, &ConnectionReferenceError{Connection: id}
+	}
+	return connection, nil
+}
+
+func (s Settings) ConnectionDefinition(id ConnectionID) (ProviderConnection, error) {
+	connection, present := s.Connections[id]
+	if !present {
+		return ProviderConnection{}, &ConnectionReferenceError{Connection: &id}
 	}
 	return connection, connection.Validate()
 }
 
 func (c ProviderConnection) Validate() error {
+	if c.OMLXStrictOverflow && c.Protocol != ConnectionSystemOne {
+		return fmt.Errorf("omlx_strict_overflow requires the %s protocol", ConnectionSystemOne)
+	}
 	if c.SpeechToTextModel != nil && strings.TrimSpace(*c.SpeechToTextModel) == "" {
 		return fmt.Errorf("speech_to_text_model cannot be blank; omit it for the built-in model")
 	}
@@ -163,9 +191,9 @@ func (c ProviderConnection) Validate() error {
 				return err
 			}
 		}
-	case ConnectionResponses:
+	case ConnectionResponses, ConnectionSystemOne:
 		if c.Endpoint == nil {
-			return fmt.Errorf("Responses connections require an endpoint")
+			return fmt.Errorf("%s connections require an endpoint", c.Protocol)
 		}
 		if err := ValidateResponsesEndpoint(*c.Endpoint); err != nil {
 			return err
@@ -294,7 +322,7 @@ func (connectionsSetting) applyDefault(state *settingsState) {
 
 func (connectionsSetting) registerFileKeys(tree *fileKeyTree) {
 	template := newFileKeyTree()
-	for _, key := range []string{"protocol", "endpoint", "environment_variable", "speech_to_text_model"} {
+	for _, key := range []string{"protocol", "endpoint", "environment_variable", "speech_to_text_model", "omlx_strict_overflow"} {
 		template.allowPath([]string{key})
 	}
 	for _, key := range providerCapabilityKeys {
@@ -322,6 +350,10 @@ func (connectionsSetting) applyFile(raw settingsFile, file SourceFile, state *se
 			return err
 		}
 		connection := ProviderConnection{Protocol: ConnectionProtocol(protocol)}
+		connection.OMLXStrictOverflow, _, err = lookupFileBool(definition, []string{"omlx_strict_overflow"})
+		if err != nil {
+			return fmt.Errorf("connections.%s: %w", name, err)
+		}
 		for _, field := range []struct {
 			key string
 			to  **string

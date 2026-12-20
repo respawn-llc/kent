@@ -273,17 +273,31 @@ func CacheRequest[R interface {
 }
 
 type providerObservation[R interface {
-	ProviderObservation(T, *transcript.CacheWarning) error
-}, T any] struct {
-	response T
+	ProviderObservation(session.CacheResponseObservationRecord, *transcript.CacheWarning) error
+}] struct {
+	response session.CacheResponseObservationRecord
 	warning  *transcript.CacheWarning
 }
 
-func (i providerObservation[R, T]) dispatch(r R) error {
+func (i providerObservation[R]) dispatch(r R) error {
 	return r.ProviderObservation(i.response, i.warning)
 }
 func ProviderObservation[R interface {
-	ProviderObservation(T, *transcript.CacheWarning) error
-}, T any](response T, warning *transcript.CacheWarning) Intent[R] {
-	return Intent[R]{op: providerObservation[R, T]{response, warning}, priority: runtimeEvent}
+	ProviderObservation(session.CacheResponseObservationRecord, *transcript.CacheWarning) error
+}](response session.CacheResponseObservationRecord, warning *transcript.CacheWarning) Intent[R] {
+	return Intent[R]{op: providerObservation[R]{response, warning}, priority: runtimeEvent}
+}
+
+type decisionNotice[R interface {
+	DecisionNotice(transcript.DecisionNotice) error
+}] struct {
+	notice transcript.DecisionNotice
+}
+
+func (i decisionNotice[R]) dispatch(r R) error { return r.DecisionNotice(i.notice) }
+
+func DecisionNotice[R interface {
+	DecisionNotice(transcript.DecisionNotice) error
+}](notice transcript.DecisionNotice) Intent[R] {
+	return Intent[R]{op: decisionNotice[R]{notice}, priority: runtimeEvent}
 }

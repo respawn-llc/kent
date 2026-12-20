@@ -126,6 +126,9 @@ func (t *HTTPTransport) Generate(ctx context.Context, request ResponsesRequest, 
 
 	requestEvidence := t.providerUsageRequestEvidence(request, preparation, payload)
 	attempt := t.startProviderAttempt(ctx, request, preparation, requestEvidence.RequestedServiceTier, providerAttemptGenerate)
+	if err := request.ObserveAttempt.beforeSend(payload); err != nil {
+		return ResponsesResponse{}, err
+	}
 	stream := service.NewStreaming(ctx, payload, reqOpts...)
 	defer func() { _ = stream.Close() }()
 

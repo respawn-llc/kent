@@ -348,6 +348,7 @@ func sessionLocalEntryRecordFromRuntime(
 		AfterToolCallID:        convertOptionalString[runtimeids.ToolCallID, string](entry.AfterToolCallID),
 		ToolOutputRepair:       textutil.Pointer(entry.ToolOutputRepair),
 		ProviderModelMismatch:  textutil.Pointer(entry.ProviderModelMismatch),
+		Decision:               textutil.Pointer(entry.Decision),
 		ReasoningOmission:      textutil.Pointer(entry.ReasoningOmission),
 		ConnectionFallback:     textutil.Pointer(entry.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(entry.ConnectionsUnavailable),
@@ -420,6 +421,7 @@ func storedLocalEntryFromSessionRecord(
 		AfterToolCallID:        convertOptionalString[string, runtimeids.ToolCallID](record.AfterToolCallID),
 		ToolOutputRepair:       textutil.Pointer(record.ToolOutputRepair),
 		ProviderModelMismatch:  textutil.Pointer(record.ProviderModelMismatch),
+		Decision:               textutil.Pointer(record.Decision),
 		ReasoningOmission:      textutil.Pointer(record.ReasoningOmission),
 		ConnectionFallback:     textutil.Pointer(record.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(record.ConnectionsUnavailable),
@@ -431,8 +433,8 @@ func sessionCacheRequestRecordFromRuntime(
 ) (session.CacheRequestObservationRecord, error) {
 	record := session.CacheRequestObservationRecord{
 		DigestVersion: observation.DigestVersion,
-		CacheKey:      observation.CacheKey,
-		Scope:         session.CacheScope(observation.Scope),
+		CacheKey:      textutil.Value(observation.CacheKey),
+		Scope:         textutil.Value(session.CacheScope(observation.Scope)),
 		ChunkCount:    observation.ChunkCount,
 		TerminalHash:  observation.TerminalHash,
 		MetadataHash:  textutil.Pointer(observation.MetadataHash),
@@ -498,8 +500,8 @@ func persistedCacheRequestObservedFromSessionRecord(
 ) persistedCacheRequestObserved {
 	return persistedCacheRequestObserved{
 		DigestVersion: record.DigestVersion,
-		CacheKey:      record.CacheKey,
-		Scope:         transcript.CacheWarningScope(record.Scope),
+		CacheKey:      *record.CacheKey,
+		Scope:         transcript.CacheWarningScope(*record.Scope),
 		ChunkCount:    record.ChunkCount,
 		TerminalHash:  record.TerminalHash,
 		MetadataHash:  textutil.Pointer(record.MetadataHash),

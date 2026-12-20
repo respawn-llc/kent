@@ -48,9 +48,41 @@ model = "local-model"
 	}
 }
 
+func TestDecisionFeatureWithoutTarget(t *testing.T) {
+	_, _, app := loadConfigTestFileApp(t, `
+[decision.features.compaction]
+enabled = true
+`, LoadOptions{})
+	if app.Settings.Decision.Connection != nil || app.Settings.Decision.Model != nil {
+		t.Fatal("feature preferences created a Decision target")
+	}
+}
+
+func TestDecisionCompactionSettingsLayering(t *testing.T) {
+	_, workspace, app := loadConfigTestFileApp(t, `
+[connections.decider]
+protocol = "system_one"
+endpoint = "http://localhost:8000/v1"
+[decision]
+connection = "decider"
+model = "local"
+model_context_window = 16384
+`, LoadOptions{})
+	if !app.Settings.Decision.Enabled || app.Settings.Decision.Threshold != 0.65 {
+		t.Fatalf("defaults: %+v", app.Settings.Decision)
+	}
+	file := filepath.Join(workspace, ConfigDirName, "config.toml")
+	writeConfigTestFile(t, file, "[decision.features.compaction]\nenabled=false\nthreshold=0.25\n")
+	d := loadConfigTestApp(t, workspace, LoadOptions{}).Settings.Decision
+	if d.Enabled || d.Threshold != 0.25 || d.Model == nil || *d.Model != "local" || d.Window == nil || *d.Window != 16384 {
+		t.Fatalf("workspace: %+v", d)
+	}
+}
+
 func TestProviderConnectionImplicitSelection(t *testing.T) {
 	for _, count := range []int{0, 1, 2} {
 		settings := Settings{Connections: map[ConnectionID]ProviderConnection{}}
+		settings.Connections["decision"] = ProviderConnection{Protocol: ConnectionSystemOne}
 		for _, id := range []ConnectionID{"first", "second"}[:count] {
 			settings.Connections[id] = ProviderConnection{Protocol: ConnectionChatGPT}
 		}
