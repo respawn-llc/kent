@@ -598,6 +598,10 @@ describe("Project Task-list data ownership", () => {
       first.onError(failure);
       second.onError(failure);
     });
+    await waitFor(() => {
+      expect(result.current.first.error).toBe(failure);
+      expect(result.current.second.error).toBe(failure);
+    });
     await act(async () => {
       result.current.first.retry();
     });
@@ -613,6 +617,7 @@ describe("Project Task-list data ownership", () => {
     expect(result.current.first.error).toBeNull();
     expect(result.current.second.error).toBe(failure);
     await act(async () => state.handlers[3]?.onError(failure));
+    await waitFor(() => expect(result.current.first.error).toBe(failure));
     rerender({ projectID: "project-1" });
     rerender({ projectID: "project-3" });
     expect(result.current.first.error).toBeNull();
