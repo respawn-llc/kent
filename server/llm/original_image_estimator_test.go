@@ -186,11 +186,11 @@ func TestConnectionEstimatorAppliesOriginalImagePatchEstimateOnlyToFirstPartyOpe
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			estimator, err := llm.ResolveConnectionTokenEstimator(test.connection)
+			resolved, err := llm.ResolveProviderConnection(test.connection)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := estimator.EstimateImageBytes(llm.ImageEstimateInput{Reference: reference, Detail: &detail})
+			got := resolved.TokenEstimator.EstimateImageBytes(llm.ImageEstimateInput{Reference: reference, Detail: &detail})
 			if got != test.wantBytes {
 				t.Fatalf("resolved image estimate = %d bytes, want %d", got, test.wantBytes)
 			}

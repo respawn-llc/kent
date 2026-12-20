@@ -13,7 +13,6 @@ func TestQuestionBatchTrackerKeysAndPublishesByStepIdentity(t *testing.T) {
 	stepID := "22222222-2222-4222-8222-222222222222"
 	batch := QuestionBatch{
 		StepID:         stepID,
-		Route:          RoutingScope{Kind: RoutingWorkflowTask, TaskID: "task-1"},
 		Target:         testQuestionTarget(),
 		Preview:        "question from agent",
 		PreparedAskIDs: []string{"ask-1", "ask-2"},

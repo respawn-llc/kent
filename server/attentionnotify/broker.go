@@ -10,26 +10,11 @@ import (
 
 	"core/shared/clientui"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
-	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/textutil"
 )
 
 const defaultBufferSize = 64
-
-type RoutingKind string
-
-const (
-	RoutingWorkflowTask  RoutingKind = "workflow_task"
-	RoutingSessionPrompt RoutingKind = "session_prompt"
-)
-
-type RoutingScope struct {
-	Kind       RoutingKind
-	ProjectID  string
-	WorkflowID *runtimeids.WorkflowID
-	TaskID     string
-	SessionID  string
-}
 
 type Broker struct {
 	mu          sync.Mutex
@@ -41,18 +26,13 @@ type Broker struct {
 }
 
 type Subscription struct {
-	filter  deliveryFilter
-	ch      chan clientui.AttentionNotificationEvent
-	onClose func()
+	sessionID *string
+	ch        chan clientui.AttentionNotificationEvent
+	onClose   func()
 
 	mu   sync.Mutex
 	err  error
 	done bool
-}
-
-type deliveryFilter struct {
-	desktopRoot bool
-	sessionID   string
 }
 
 type Option func(*Broker)
@@ -79,18 +59,18 @@ func NewBroker(options ...Option) *Broker {
 }
 
 func (b *Broker) SubscribeDesktop() (*Subscription, error) {
-	return b.subscribe(deliveryFilter{desktopRoot: true})
+	return b.subscribe(nil)
 }
 
 func (b *Broker) SubscribeSession(sessionID string) (*Subscription, error) {
-	return b.subscribe(deliveryFilter{sessionID: sessionID})
+	return b.subscribe(&sessionID)
 }
 
-func (b *Broker) subscribe(filter deliveryFilter) (*Subscription, error) {
+func (b *Broker) subscribe(sessionID *string) (*Subscription, error) {
 	if b == nil {
 		return nil, fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
-	sub := &Subscription{filter: filter, ch: make(chan clientui.AttentionNotificationEvent, b.bufferSize)}
+	sub := &Subscription{sessionID: sessionID, ch: make(chan clientui.AttentionNotificationEvent, b.bufferSize)}
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -99,46 +79,53 @@ func (b *Broker) subscribe(filter deliveryFilter) (*Subscription, error) {
 	}
 	id := b.nextID
 	b.nextID++
-	b.subscribers[id] = sub
-	b.mu.Unlock()
 	sub.onClose = func() {
 		b.mu.Lock()
 		delete(b.subscribers, id)
 		b.mu.Unlock()
 	}
+	b.subscribers[id] = sub
+	b.mu.Unlock()
 	return sub, nil
 }
 
-func (b *Broker) PublishPending(scope RoutingScope, notification clientui.AttentionNotification) error {
+func (b *Broker) PublishPending(notification clientui.AttentionNotification) error {
 	event := clientui.AttentionNotificationEvent{
 		Type:    clientui.AttentionNotificationEventPending,
 		Pending: &notification,
 	}
-	return b.publish(scope, event)
+	return b.publish(promptDeliverySession(notification.ID.Kind, textutil.OptionalExactString(notification.Target.SessionID)), event)
 }
 
-func (b *Broker) PublishResolved(scope RoutingScope, id clientui.AttentionNotificationID, occurredAt time.Time) error {
-	resolvedID := id
-	resolvedAt := occurredAt
+func (b *Broker) PublishResolved(sessionID *string, id clientui.AttentionNotificationID, occurredAt time.Time) error {
 	event := clientui.AttentionNotificationEvent{
 		Type:       clientui.AttentionNotificationEventResolved,
-		ID:         &resolvedID,
-		OccurredAt: &resolvedAt,
+		ID:         &id,
+		OccurredAt: &occurredAt,
 	}
-	return b.publish(scope, event)
+	return b.publish(promptDeliverySession(id.Kind, sessionID), event)
+}
+
+func promptDeliverySession(kind clientui.AttentionNotificationKind, sessionID *string) *string {
+	switch kind {
+	case clientui.AttentionNotificationKindQuestion, clientui.AttentionNotificationKindApproval:
+		return sessionID
+	default:
+		return nil
+	}
 }
 
 func (b *Broker) PublishSessionNamingFailure(failure *attentionpb.SessionNamingFailure) error {
 	event := clientui.AttentionNotificationEvent{Type: clientui.AttentionNotificationEventSessionNamingFailure, SessionNamingFailure: failure}
-	return b.publish(RoutingScope{Kind: RoutingSessionPrompt, ProjectID: failure.ProjectId, SessionID: failure.SessionId}, event)
+	return b.publish(textutil.OptionalExactString(failure.SessionId), event)
 }
 
 func (b *Broker) PublishSessionTurnEnd(completion *attentionpb.SessionTurnEnd) error {
 	event := clientui.AttentionNotificationEvent{Type: clientui.AttentionNotificationEventSessionTurnEnd, SessionTurnEnd: completion}
-	return b.publish(RoutingScope{Kind: RoutingSessionPrompt, ProjectID: completion.ProjectId, SessionID: completion.SessionId}, event)
+	return b.publish(textutil.OptionalExactString(completion.SessionId), event)
 }
 
-func (b *Broker) publish(scope RoutingScope, event clientui.AttentionNotificationEvent) error {
+func (b *Broker) publish(sessionID *string, event clientui.AttentionNotificationEvent) error {
 	if b == nil {
 		return fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
@@ -151,7 +138,7 @@ func (b *Broker) publish(scope RoutingScope, event clientui.AttentionNotificatio
 	event.Sequence = b.nextSeq
 	subs := make([]*Subscription, 0, len(b.subscribers))
 	for _, sub := range b.subscribers {
-		if deliveryMatches(sub.filter, scope) {
+		if sub.sessionID == nil || (sessionID != nil && *sub.sessionID == *sessionID) {
 			subs = append(subs, sub)
 		}
 	}
@@ -182,23 +169,6 @@ func (b *Broker) Close(err error) {
 	b.mu.Unlock()
 	for _, sub := range subs {
 		sub.closeWithError(err)
-	}
-}
-
-func deliveryMatches(filter deliveryFilter, scope RoutingScope) bool {
-	if filter.desktopRoot {
-		return scope.Kind == RoutingWorkflowTask || scope.Kind == RoutingSessionPrompt
-	}
-	if filter.sessionID == "" {
-		return false
-	}
-	switch scope.Kind {
-	case RoutingSessionPrompt:
-		return scope.SessionID == filter.sessionID
-	case RoutingWorkflowTask:
-		return scope.SessionID == filter.sessionID
-	default:
-		return false
 	}
 }
 

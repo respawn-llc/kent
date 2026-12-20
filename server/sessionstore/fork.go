@@ -507,7 +507,7 @@ func InitializeCreationContext(child *Store, source CreationContextSource, kind 
 	}
 	child.mutationMu.Lock()
 	child.mu.Lock()
-	if child.persisted {
+	if child.persistence != storeLazy {
 		child.mu.Unlock()
 		child.mutationMu.Unlock()
 		return fmt.Errorf("session creation context is immutable after durability")

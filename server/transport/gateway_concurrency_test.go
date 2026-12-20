@@ -15,7 +15,6 @@ import (
 	servercore "core/server/core"
 	"core/server/metadata"
 	"core/server/sessionruntime"
-	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowruntime"
@@ -102,21 +101,12 @@ func (r gatewayFailingRunner) PrepareCurrentNode(
 	if len(sessions) != 1 {
 		r.t.Fatal("gateway admission fixture requires one Agent Session")
 	}
-	return workflowexecution.CurrentNodePreparation{
-		Session: &sessions[0], Assignment: gatewayCommittedAssignment{},
-	}, nil
-}
-
-func (r gatewayFailingRunner) StartAgentCurrentNode(
-	context.Context,
-	workflow.CurrentNodeReference,
-	workflowruntime.TaskPromptDelivery,
-	workflowexecution.CurrentNodeAssignmentSteer,
-	func(),
-	workflowruntime.Controller,
-) (sessionruntime.ExecutionHandle, error) {
-	r.starts.Add(1)
-	return nil, r.cause
+	return workflowexecution.NewAgentPreparation(&sessions[0], func(context.Context) (workflowexecution.AgentStart, error) {
+		return func(context.Context, workflowruntime.TaskPromptDelivery, func(), workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
+			r.starts.Add(1)
+			return nil, r.cause
+		}, nil
+	}), nil
 }
 
 func (gatewayFailingRunner) PrepareScriptPublication(
@@ -125,12 +115,6 @@ func (gatewayFailingRunner) PrepareScriptPublication(
 	workflowruntime.Controller,
 ) (workflowexecution.CurrentNodeScriptPublication, error) {
 	return nil, nil
-}
-
-type gatewayCommittedAssignment struct{}
-
-func (gatewayCommittedAssignment) Wait(context.Context) (session.CommitReceipt, error) {
-	return session.CommitReceipt{Committed: true}, nil
 }
 
 func gatewayWorkflowStore(t *testing.T, appCore *servercore.Core) *workflowstore.Store {

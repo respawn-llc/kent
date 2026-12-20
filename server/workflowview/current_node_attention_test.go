@@ -9,8 +9,8 @@ import (
 	"core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowstore"
+	"core/shared/clientui"
 	"core/shared/protoapi"
-	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 
@@ -312,26 +312,13 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 		listed.Tasks[0].Status.AttentionTypes[0] != taskpb.TaskAttentionKind_TASK_ATTENTION_KIND_QUESTION {
 		t.Fatalf("task list waiting-question projection = %+v", listed)
 	}
-	prompts := currentNodeViewPrompts{bySession: map[string][]*promptpb.ObservationQuestion{
+	prompts := currentNodeViewPrompts{
 		question.sessionID.String(): {{
-			Question: &promptpb.ObservationQuestion_Ask{Ask: &promptpb.Question{
-				ToolCallId:             string(question.request.ToolCallID),
-				SessionId:              question.sessionID.String(),
-				StepId:                 question.request.StepID,
-				CreatedAt:              timestamppb.New(time.UnixMilli(4_000)),
-				Question:               question.request.Question,
-				Suggestions:            question.request.Suggestions,
-				RecommendedOptionIndex: proto.Int32(int32(question.request.RecommendedOptionIndex)),
-			}},
+			Request: question.request, ScopeID: question.handle.Scope().ID(), CreatedAt: time.UnixMilli(4_000),
 		}, {
-			Question: &promptpb.ObservationQuestion_Approval{Approval: &promptpb.Approval{
-				ToolCallId: "unrelated-approval",
-				CreatedAt:  timestamppb.New(time.UnixMilli(4_001)),
-				Question:   proto.String("Approve unrelated action?"),
-				Options:    []*promptpb.ApprovalOption{{Decision: promptpb.ApprovalDecision_APPROVAL_DECISION_ALLOW_ONCE}},
-			}},
+			Request: workflowViewApprovalRequest(), ScopeID: question.handle.Scope().ID(), CreatedAt: time.UnixMilli(4_001),
 		}},
-	}}
+	}
 	attention, err := NewAttention(
 		fixture.metadata,
 		mustDefinitionProjection(t, fixture.store),
@@ -378,6 +365,18 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 	if len(unrelatedAttention.Items) != 0 {
 		t.Fatalf("unrelated task attention = %+v, want none", unrelatedAttention.Items)
 	}
+	pending := &prompts[question.sessionID.String()][0]
+	pending.Request.StepID = workflowViewApprovalRequest().StepID
+	stale, err := attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{TaskId: string(started.task.ID)})
+	if err != nil || len(stale.Items) != 0 {
+		t.Fatalf("prompt from another Step matched live call: %v, %v", stale, err)
+	}
+	pending.Request = question.request
+	pending.ScopeID = runtimeids.NewExecutionScopeID()
+	stale, err = attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{TaskId: string(started.task.ID)})
+	if err != nil || len(stale.Items) != 0 {
+		t.Fatalf("prompt from another execution matched live call: %v, %v", stale, err)
+	}
 	dependencies, err := NewTaskDependencies(questionProjection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
@@ -409,25 +408,13 @@ func TestAttentionProjectsLiveSessionApprovalFromExactScope(t *testing.T) {
 	started := fixture.startTask(t, "Live approval")
 	request := workflowViewApprovalRequest()
 	request.Question = ""
+	request.AccessTargets = []clientui.FileAccessTarget{{RequestedPath: "../outside.txt", ResolvedPath: "/outside.txt"}}
 	prompt := fixture.startCurrentNodePrompt(t, started, request)
-	prompts := currentNodeViewPrompts{bySession: map[string][]*promptpb.ObservationQuestion{
+	prompts := currentNodeViewPrompts{
 		prompt.sessionID.String(): {{
-			Question: &promptpb.ObservationQuestion_Approval{Approval: &promptpb.Approval{
-				ToolCallId: string(request.ToolCallID),
-				SessionId:  prompt.sessionID.String(),
-				StepId:     request.StepID,
-				CreatedAt:  timestamppb.New(time.UnixMilli(4_000)),
-				Options: []*promptpb.ApprovalOption{
-					{Decision: promptpb.ApprovalDecision_APPROVAL_DECISION_ALLOW_ONCE},
-					{Decision: promptpb.ApprovalDecision_APPROVAL_DECISION_DENY},
-				},
-				AccessTargets: []*promptpb.FileAccessTarget{{
-					RequestedPath: "../outside.txt",
-					ResolvedPath:  "/outside.txt",
-				}},
-			}},
+			Request: request, ScopeID: prompt.handle.Scope().ID(), CreatedAt: time.UnixMilli(4_000),
 		}},
-	}}
+	}
 	attention, err := NewAttention(
 		fixture.metadata,
 		mustDefinitionProjection(t, fixture.store),

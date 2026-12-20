@@ -356,7 +356,7 @@ func testIndeterminateWorktreeRetiresBeforeQueuedTransition(t *testing.T) {
 	mutation := make(chan eiq.Deferred[bool], 1)
 	leave := runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave}
 	_, err := engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(), leave, func(ctx context.Context) error {
-		return engine.ApplyWorktreeTransitionTerminal(ctx, func(context.Context) error {
+		return engine.ApplyWorktreeTransitionTerminal(ctx, func(context.Context, *session.WorktreeReminderState) error {
 			deferred, _ := sendIntent(engine, eiq.AutoCompaction[runtimeReducer](false))
 			mutation <- deferred
 			return indeterminateTargetError{errors.New("target rollback failed")}
@@ -714,7 +714,7 @@ func TestActiveSessionRuntimeFIFOsAreIndependent(t *testing.T) {
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", SupportedThinkingValues: []string{"low"}},
 	)
-	err := first.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context) error {
+	err := first.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
 		return second.SetThinkingLevel(t.Context(), "low")
 	})
 	if err != nil {
@@ -825,14 +825,14 @@ func TestWorktreeTerminalRunsUntilOwnerFinishesDuringClose(t *testing.T) {
 		engine := pendingWorkTestEngine(t, Config{Model: "gpt-6-sol"})
 		caller, cancel := context.WithCancel(t.Context())
 		closed := make(chan error, 1)
-		err := engine.ApplyWorktreeTransitionTerminal(caller, func(terminal context.Context) error {
+		err := engine.ApplyWorktreeTransitionTerminal(caller, func(terminal context.Context, _ *session.WorktreeReminderState) error {
 			cancel()
 			if err := context.Cause(terminal); err != nil {
 				t.Errorf("caller canceled admitted worktree commit: %v", err)
 			}
 			queued := make(chan error, 1)
 			go func() {
-				queued <- engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context) error { return nil })
+				queued <- engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error { return nil })
 			}()
 			synctest.Wait()
 			go func() { closed <- engine.Close() }()
@@ -873,7 +873,7 @@ func testWorktreeTerminalEffectReentersAtTheCurrentRuntimeTail(t *testing.T) {
 		transitionDone <- engine.RunExecutionTargetTransition(t.Context(), nil, func() error {
 			close(transitionStarted)
 			<-releaseTransition
-			return engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context) error {
+			return engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
 				close(terminalApplied)
 				return nil
 			})
@@ -881,7 +881,7 @@ func testWorktreeTerminalEffectReentersAtTheCurrentRuntimeTail(t *testing.T) {
 	}()
 	<-transitionStarted
 
-	err := engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context) error {
+	err := engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
 		close(releaseTransition)
 		synctest.Wait()
 		select {

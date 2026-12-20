@@ -20,7 +20,7 @@ func TestMetadataMigrationIgnoresObsoleteSessionJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
+	binding, err := store.CreateProjectForWorkspaceWithKey(t.Context(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
 		t.Fatal(err)
 	}

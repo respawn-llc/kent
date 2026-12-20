@@ -12,7 +12,7 @@ import (
 
 func TestScopedWorkspacePathRetainsMissingWorkspaceOwnershipThroughAlias(t *testing.T) {
 	store, _, source := newMetadataTestStore(t)
-	other, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	other, err := store.CreateProjectForWorkspaceWithKey(t.Context(), t.TempDir(), "Project", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestScopedWorkspacePathRetainsMissingWorkspaceOwnershipThroughAlias(t *test
 		t.Fatalf("scoped missing Workspace = %+v, error = %v", result, err)
 	}
 	aliasedRoot := filepath.Join(alias, "workspace")
-	third, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	third, err := store.CreateProjectForWorkspaceWithKey(t.Context(), t.TempDir(), "Project", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -74,10 +74,7 @@ func (r runtimeReducer) AssignmentIdentity(_ context.Context, _ struct{}) (*stri
 	return workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()), nil
 }
 
-func CompletedWorkflowAssignmentSteer(receipt session.CommitReceipt, err error) WorkflowAssignmentSteer {
-	if err == nil && !receipt.Committed {
-		err = errors.New("workflow assignment message was not committed")
-	}
+func completedWorkflowAssignmentSteer(receipt session.CommitReceipt, err error) WorkflowAssignmentSteer {
 	result := eiq.NewPromise[session.CommitReceipt]()
 	result.Complete(receipt, err)
 	return WorkflowAssignmentSteer{deferred: result.Deferred()}
@@ -87,7 +84,11 @@ func (s WorkflowAssignmentSteer) Wait(ctx context.Context) (session.CommitReceip
 	if s.deferred.Done() == nil {
 		return session.CommitReceipt{}, errors.New("workflow assignment steer is uninitialized")
 	}
-	return s.deferred.Await(ctx)
+	receipt, err := s.deferred.Await(ctx)
+	if err == nil && !receipt.Committed {
+		err = errors.New("workflow assignment message was not committed")
+	}
+	return receipt, err
 }
 
 func (e *Engine) SteerWorkflowAssignment(assignment WorkflowAssignment) (WorkflowAssignmentSteer, error) {
@@ -373,7 +374,7 @@ func steerPersistedWorkflowAssignment(
 		}
 	}
 	if !inject {
-		return CompletedWorkflowAssignmentSteer(session.CommitReceipt{Committed: true}, nil), nil
+		return completedWorkflowAssignmentSteer(session.CommitReceipt{Committed: true}, nil), nil
 	}
 	message, err := buildWorkflowAssignmentMessageForKind(assignment, kind)
 	if err != nil {
@@ -387,5 +388,5 @@ func completePersistedWorkflowAssignment(
 	message llm.Message,
 ) WorkflowAssignmentSteer {
 	receipt, err := engine.steerDormantWithCommitReceipt(steering.MetaContext[*outputReducer](contextPayload(message)))
-	return CompletedWorkflowAssignmentSteer(receipt, err)
+	return completedWorkflowAssignmentSteer(receipt, err)
 }

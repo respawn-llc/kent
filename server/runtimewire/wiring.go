@@ -54,7 +54,6 @@ type RuntimeInputs struct {
 	ClientFactory                       RuntimeClientFactory
 	ReviewerClientFactory               RuntimeClientFactory
 	AskQuestionBatchSkipped             func(askquestion.AskQuestionBatchMetadata)
-	PromptFacingSnapshotReloader        runtime.PromptFacingSnapshotReloader
 	ProviderCapabilitiesOverride        *llm.ProviderCapabilities
 	SkipContinuationAgentRoleValidation bool
 }
@@ -93,7 +92,7 @@ type RuntimeDependencies struct {
 func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWiring, error) {
 	store, resolver := deps.Store, deps.ConnectionResolver
 	active, enabledTools := opts.Settings, opts.EnabledTools
-	if opts.PromptFacingSnapshotReloader == nil && strings.TrimSpace(opts.MainWorkspaceRoot) == "" {
+	if strings.TrimSpace(opts.MainWorkspaceRoot) == "" {
 		return nil, errors.New("Main Workspace root is required for configuration reload")
 	}
 	if err := opts.ValidateSessionSettings(); err != nil {
@@ -227,18 +226,13 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		return nil, err
 	}
 	toolRegistry := localTools.registry
-	promptReloader := opts.PromptFacingSnapshotReloader
-	if promptReloader == nil {
-		promptReloader = launchPromptFacingSnapshotReloader{
-			store:                               store,
-			localTools:                          localTools,
-			mainWorkspaceRoot:                   opts.MainWorkspaceRoot,
-			loadWorkspace:                       resolver.LoadWorkspace,
-			skipContinuationAgentRoleValidation: opts.SkipContinuationAgentRoleValidation,
-		}
-	}
-	if len(opts.RequiredTools) != 0 {
-		promptReloader = requiredToolsSnapshotReloader{base: promptReloader, required: append([]toolspec.ID(nil), opts.RequiredTools...)}
+	promptReloader := launchPromptFacingSnapshotReloader{
+		store:                               store,
+		localTools:                          localTools,
+		mainWorkspaceRoot:                   opts.MainWorkspaceRoot,
+		loadWorkspace:                       resolver.LoadWorkspace,
+		skipContinuationAgentRoleValidation: opts.SkipContinuationAgentRoleValidation,
+		required:                            append([]toolspec.ID(nil), opts.RequiredTools...),
 	}
 	var namingConfig *runtime.SessionNamingConfig
 	meta := store.Meta()
@@ -329,24 +323,7 @@ type launchPromptFacingSnapshotReloader struct {
 	mainWorkspaceRoot                   string
 	skipContinuationAgentRoleValidation bool
 	loadWorkspace                       config.WorkspaceLoader
-}
-
-type requiredToolsSnapshotReloader struct {
-	base     runtime.PromptFacingSnapshotReloader
-	required []toolspec.ID
-}
-
-func (r requiredToolsSnapshotReloader) ReloadPromptFacingSnapshotConfig(ctx context.Context, sessionID string) (runtime.PromptFacingSnapshotConfig, error) {
-	snapshot, err := r.base.ReloadPromptFacingSnapshotConfig(ctx, sessionID)
-	if err != nil {
-		return runtime.PromptFacingSnapshotConfig{}, err
-	}
-	plan, err := launch.WithRequiredRunPromptTools(launch.SessionPlan{ActiveSettings: snapshot.Settings, EnabledTools: snapshot.ActiveToolIDs}, r.required)
-	if err != nil {
-		return runtime.PromptFacingSnapshotConfig{}, err
-	}
-	snapshot.Settings, snapshot.ActiveToolIDs = plan.ActiveSettings, plan.EnabledTools
-	return snapshot, nil
+	required                            []toolspec.ID
 }
 
 func (r launchPromptFacingSnapshotReloader) ReloadPromptFacingSnapshotConfig(context.Context, string) (runtime.PromptFacingSnapshotConfig, error) {
@@ -355,7 +332,7 @@ func (r launchPromptFacingSnapshotReloader) ReloadPromptFacingSnapshotConfig(con
 	if err != nil {
 		return runtime.PromptFacingSnapshotConfig{}, err
 	}
-	return launch.ResolvePromptFacingSnapshotConfig(app, r.store, r.skipContinuationAgentRoleValidation)
+	return launch.ResolvePromptFacingSnapshotConfig(app, r.store, r.skipContinuationAgentRoleValidation, r.required)
 }
 
 func lockedModelCapabilitiesForConfig(model string, override config.ModelCapabilitiesOverride, provider llm.ProviderCapabilities, sources map[string]config.Origin, reasoningKey string, visionKey string) session.LockedModelCapabilities {

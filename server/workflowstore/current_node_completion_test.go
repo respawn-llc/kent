@@ -436,7 +436,11 @@ func TestCompleteCurrentNodeInfersOnlyOutgoingFanoutTransition(t *testing.T) {
 func TestCompleteCurrentNodeFanoutPendingApprovalCarriesCommentary(t *testing.T) {
 	ctx, store, binding := newTestStoreContext(t)
 	workflowID := createFanoutJoinWorkflow(t, ctx, store)
-	requireApprovalOnWorkflowEdge(t, ctx, store, workflowID, "split_a")
+	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(def workflow.Definition, req *WorkflowGraphSaveRequest) {
+		edge := workflowGraphSaveEdgeRecord(t, req.Edges, edgeByKey(t, def, "split_a").ID)
+		edge.RequiresApproval = true
+		edge.Key = " split_a "
+	})
 	linkWorkflow(t, ctx, store, binding.ProjectID, workflowID, true)
 	task := createDefaultTask(t, ctx, store, binding.ProjectID)
 	source := startTask(t, ctx, store, task.ID).Mutation.Created[0]
@@ -451,6 +455,11 @@ func TestCompleteCurrentNodeFanoutPendingApprovalCarriesCommentary(t *testing.T)
 	}
 	if completed.PendingApproval == nil {
 		t.Fatal("fan-out completion did not create a pending Approval")
+	}
+	for _, branch := range completed.PendingApproval.Branches {
+		if key, ok := branch.Target.Reference.TransitionBranchKey(); !ok || key != branch.TransitionBranchKey {
+			t.Fatalf("approval branch %q disagrees with its target %q", branch.TransitionBranchKey, key)
+		}
 	}
 	assertCompletionHandoffEncodes(t, completed.Handoff)
 	if completed.PendingApproval.Commentary != "Both branches are ready for review." {

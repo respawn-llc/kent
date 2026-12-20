@@ -552,10 +552,8 @@ func TestPlanLaunchSessionMakesInitialChatVisibleWithoutDraft(t *testing.T) {
 	cfg := loadSessionLaunchTestConfig(t, workspace, persistenceRoot)
 	cfg.Settings.Model = "gpt-6-sol"
 	metadataStore := testsetup.OpenStore(t, persistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 	containerDir := filepath.Join(persistenceRoot, "projects", binding.ProjectID, "sessions")
 	if err := os.MkdirAll(containerDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll Session container: %v", err)
@@ -853,10 +851,8 @@ func TestPlanLaunchSessionUsesResolvedCallerWorkflowOrigin(t *testing.T) {
 	persistenceRoot := t.TempDir()
 	workspace := t.TempDir()
 	meta := testsetup.OpenStore(t, persistenceRoot)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(persistenceRoot, "projects", binding.ProjectID, "sessions")
 	workflowCaller, err := session.Create(containerDir, filepath.Base(containerDir), workspace, sessioncontract.SessionCategoryMain, meta.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -1122,10 +1118,8 @@ type sessionLaunchDepthFixture struct {
 func newSessionLaunchDepthFixture(t *testing.T, cfg config.App) sessionLaunchDepthFixture {
 	t.Helper()
 	db := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := db.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, db, cfg.WorkspaceRoot)
+
 	containerDir := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions")
 	service := NewService(launch.Planner{
 		Config: cfg, ContainerDir: containerDir, StoreOptions: db.AuthoritativeSessionStoreOptions(),

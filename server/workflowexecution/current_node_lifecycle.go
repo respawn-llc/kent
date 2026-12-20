@@ -66,7 +66,7 @@ func (c *CurrentNodeController) prepareStarts(
 			reference:          input.CurrentNode.Reference,
 			nodeKind:           input.Node.Kind,
 			taskPromptDelivery: nodeDelivery,
-			assignmentSteer:    prepared.Assignment,
+			assignment:         prepared.Assignment,
 			scheduling:         workflow.CurrentNodeSchedulingAdmitted,
 			completion:         newCurrentNodeAdmissionCompletion(),
 		})
@@ -380,20 +380,28 @@ func (c *CurrentNodeController) resumeTask(
 	}
 	var watchedCompletion *currentNodeAdmissionCompletion
 	result, err := runCurrentNodeTaskMutation(ctx, c, taskID, func(ctx context.Context) (TaskResumeResult, error) {
+		// A failed admission can still be publishing its interruption. Join
+		// its result even when persistence already offers Resume again.
+		if watch != nil {
+			key, err := watch.Key()
+			if err != nil {
+				return TaskResumeResult{}, err
+			}
+			c.mu.Lock()
+			err = c.ensureTaskAvailableLocked(taskID)
+			if err == nil {
+				watchedCompletion = c.currentNodeAdmissionLocked(key)
+			}
+			c.mu.Unlock()
+			if err != nil || watchedCompletion != nil {
+				return TaskResumeResult{Outcome: TaskResumeNoOp}, err
+			}
+		}
 		classification, err := c.classifyTaskResume(ctx, taskID, watch)
 		if err != nil {
 			return TaskResumeResult{}, err
 		}
 		if len(classification.resumable) == 0 && len(classification.alreadyResumed) != 0 {
-			if watch != nil {
-				key, err := watch.Key()
-				if err != nil {
-					return TaskResumeResult{}, err
-				}
-				c.mu.Lock()
-				watchedCompletion = c.currentNodeAdmissionLocked(key)
-				c.mu.Unlock()
-			}
 			return TaskResumeResult{
 				Outcome:      TaskResumeNoOp,
 				CurrentNodes: classification.alreadyResumed,
@@ -550,19 +558,18 @@ func (c *CurrentNodeController) applyPendingApproval(
 	if err != nil {
 		return applied, err
 	}
-	starts, err = c.steerAndWaitStarts(ctx, starts)
-	if err != nil {
-		return applied, err
-	}
-	err = c.runTaskMutation(ctx, initial.Source.TaskID, func(context.Context) error {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		for _, start := range starts {
-			if err := c.queueExplicitStartLocked(start); err != nil {
-				return err
+	for _, start := range starts {
+		if start.nodeKind == workflow.NodeKindAgent {
+			if _, err := start.assignment(ctx); err != nil {
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptCleanupTimeout)
+				defer cancel()
+				diagnostic, recoveryErr := c.recoverCurrentNodeStartFailures(cleanupCtx, starts, false, err)
+				return applied, errors.Join(err, recoveryErr, diagnostic)
 			}
 		}
-		return nil
+	}
+	err = c.runTaskMutation(ctx, initial.Source.TaskID, func(context.Context) error {
+		return c.queuePreparedStarts(starts)
 	})
 	return applied, err
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"core/shared/clientui"
+	"core/shared/textutil"
 )
 
 type QuestionBatchTracker struct {
@@ -17,7 +18,6 @@ type QuestionBatchTracker struct {
 
 type QuestionBatch struct {
 	StepID         string
-	Route          RoutingScope
 	Target         clientui.AttentionNotificationTarget
 	Preview        string
 	PreparedAskIDs []string
@@ -26,10 +26,8 @@ type QuestionBatch struct {
 
 type questionBatch struct {
 	QuestionBatch
-	status   map[string]questionAskStatus
-	revision uint64
-	emitted  bool
-	resolved bool
+	status  map[string]questionAskStatus
+	emitted bool
 }
 
 type questionAskStatus string
@@ -64,7 +62,6 @@ func (t *QuestionBatchTracker) prepareLocked(batch QuestionBatch) error {
 			existing.Preview = batch.Preview
 		}
 		if !existing.emitted {
-			existing.Route = batch.Route
 			existing.Target = batch.Target
 			existing.OccurredAt = batch.OccurredAt
 		}
@@ -88,9 +85,6 @@ func (t *QuestionBatchTracker) MarkMaterialized(stepID string, askID string) err
 	if err != nil {
 		return err
 	}
-	if batch.resolved {
-		return nil
-	}
 	if batch.status[askID] == questionAskPending {
 		batch.status[askID] = questionAskMaterialized
 	}
@@ -107,9 +101,6 @@ func (t *QuestionBatchTracker) MarkSkipped(stepID string, askID string) error {
 	if err != nil {
 		return err
 	}
-	if batch.resolved {
-		return nil
-	}
 	if batch.status[askID] == questionAskPending {
 		batch.status[askID] = questionAskSkipped
 	}
@@ -122,9 +113,6 @@ func (t *QuestionBatchTracker) MarkDurablyCleared(stepID string, askID string) e
 	batch, err := t.batch(stepID, askID)
 	if err != nil {
 		return err
-	}
-	if batch.resolved {
-		return nil
 	}
 	if batch.status[askID] == questionAskMaterialized {
 		batch.status[askID] = questionAskCleared
@@ -147,49 +135,36 @@ func (t *QuestionBatchTracker) batch(stepID string, askID string) (*questionBatc
 }
 
 func (t *QuestionBatchTracker) publishBatch(batch *questionBatch) error {
-	nextRevision := batch.revision + 1
-	previousRevision := batch.revision
-	batch.revision = nextRevision
-	notification := *batch.notification()
-	batch.revision = previousRevision
-	if err := t.broker.PublishPending(batch.Route, notification); err != nil {
+	if err := t.broker.PublishPending(batch.notification()); err != nil {
 		return err
 	}
-	batch.revision = nextRevision
 	batch.emitted = true
 	return nil
 }
 
-func (b *questionBatch) notification() *clientui.AttentionNotification {
-	return &clientui.AttentionNotification{
-		ID: clientui.AttentionNotificationID{
-			Kind: clientui.AttentionNotificationKindQuestion,
-			UUID: b.StepID,
-		},
+func (b *questionBatch) notification() clientui.AttentionNotification {
+	return clientui.AttentionNotification{
+		ID:         b.notificationID(),
 		OccurredAt: b.OccurredAt,
-		Revision:   b.revision,
+		Revision:   1,
 		Question:   b.questionState(),
 		Target:     b.Target,
 	}
 }
 
+func (b *questionBatch) notificationID() clientui.AttentionNotificationID {
+	return clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindQuestion, UUID: b.StepID}
+}
+
 func (t *QuestionBatchTracker) resolveIfComplete(batch *questionBatch) error {
-	if !batch.complete() || batch.resolved {
+	if !batch.complete() {
 		return nil
 	}
-	if !batch.emitted {
-		batch.resolved = true
-		delete(t.byStep, batch.StepID)
-		return nil
+	if batch.emitted {
+		if err := t.broker.PublishResolved(textutil.OptionalExactString(batch.Target.SessionID), batch.notificationID(), time.Now().UTC()); err != nil {
+			return err
+		}
 	}
-	id := clientui.AttentionNotificationID{
-		Kind: clientui.AttentionNotificationKindQuestion,
-		UUID: batch.StepID,
-	}
-	if err := t.broker.PublishResolved(batch.Route, id, time.Now().UTC()); err != nil {
-		return err
-	}
-	batch.resolved = true
 	delete(t.byStep, batch.StepID)
 	return nil
 }

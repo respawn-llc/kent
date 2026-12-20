@@ -7,26 +7,22 @@ const firstPromptPreviewMaxChars = 120
 // CaptureInitialPromptPreview reports whether it persisted a new preview.
 // Typed initial assignments supply their task separately from the agent-steer envelope.
 func (s *Store) CaptureInitialPromptPreview(content string) (CommitReceipt, error) {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return CommitReceipt{}, err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	if !s.captureFirstPromptPreviewLocked(content) {
-		s.mu.Unlock()
-		return CommitReceipt{}, nil
-	}
-	return s.persistMetadataMutationWithCommitReceiptLocked(checkpoint)
+	return s.updateMetadata(func(next *Meta) (metadataEdit, error) {
+		if err := s.requireMetadataPersistenceLocked(); err != nil {
+			return metadataUnchanged, err
+		}
+		if next.captureFirstPromptPreview(content) {
+			return persistMetadata, nil
+		}
+		return metadataUnchanged, nil
+	})
 }
 
-func (s *Store) captureFirstPromptPreviewLocked(content string) bool {
-	if s.meta.FirstPromptPreview == "" && s.meta.ModelRequestCount == 0 {
+func (m *Meta) captureFirstPromptPreview(content string) bool {
+	if m.FirstPromptPreview == "" && m.ModelRequestCount == 0 {
 		preview := normalizeFirstPromptPreview(content)
 		if preview != "" {
-			s.meta.FirstPromptPreview = preview
+			m.FirstPromptPreview = preview
 			return true
 		}
 	}

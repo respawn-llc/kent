@@ -1,9 +1,9 @@
 package workflowsvc
 
 import (
-	"buf.build/go/protovalidate"
 	"context"
 	"core/internal/testharness/workflowfixture"
+	"core/server/runtimeview"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"buf.build/go/protovalidate"
 
 	"core/internal/testharness/testsetup"
 	"core/server/metadata"
@@ -32,7 +34,6 @@ import (
 	"core/shared/config"
 	"core/shared/labelcontract"
 	"core/shared/protoapi"
-	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
@@ -40,6 +41,7 @@ import (
 	"core/shared/serverapi"
 	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
+
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -3396,10 +3398,8 @@ func newWorkflowServiceTestServiceWithRoleResolver(t *testing.T, resolver workfl
 		t.Fatalf("config.Load: %v", err)
 	}
 	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, cfg.WorkspaceRoot)
+
 	if err := metadataStore.SetProjectKey(context.Background(), binding.ProjectID, "WOR"); err != nil {
 		t.Fatalf("SetProjectKey: %v", err)
 	}
@@ -3426,7 +3426,7 @@ func newWorkflowServiceReadModels(
 	metadataStore *metadata.Store,
 	store *workflowstore.Store,
 	resolver workflow.RoleResolver,
-	prompts workflowview.PendingPromptSource,
+	prompts runtimeview.PendingPromptSource,
 ) ReadModels {
 	t.Helper()
 	if prompts == nil {
@@ -3525,8 +3525,8 @@ func (s workflowViewStatusObservationSource) ObserveWorkflowTaskExecutions(taskI
 
 type emptyWorkflowPendingPromptSource struct{}
 
-func (emptyWorkflowPendingPromptSource) ListPendingPrompts(string) ([]*promptpb.ObservationQuestion, error) {
-	return nil, nil
+func (emptyWorkflowPendingPromptSource) ListPendingPrompts(string) []runtimeview.PendingPromptSnapshot {
+	return nil
 }
 
 func stringPtr(value string) *string {

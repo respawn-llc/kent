@@ -58,6 +58,7 @@ import (
 	"core/shared/toolspec"
 	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
+
 	"github.com/BurntSushi/toml"
 
 	"google.golang.org/protobuf/proto"
@@ -237,10 +238,8 @@ func newCurrentNodeRunnerFixtureForConfig(
 		t.Fatal(err)
 	}
 	metadataStore := openStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), workspace)
-	if err != nil {
-		t.Fatalf("register workspace: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 	if err := metadataStore.SetProjectKey(context.Background(), binding.ProjectID, "RUN"); err != nil {
 		t.Fatalf("set project key: %v", err)
 	}
@@ -303,11 +302,6 @@ func newCurrentNodeRunnerFixtureForConfig(
 				}
 			} else if err != nil {
 				t.Errorf("close current node controller: %v", err)
-			}
-		}
-		if fixture.starter != nil {
-			if err := fixture.starter.Close(); err != nil {
-				t.Errorf("close workflow starter: %v", err)
 			}
 		}
 		if err := fixture.authority.Close(context.Background()); err != nil {
@@ -484,7 +478,7 @@ func (f *currentNodeRunnerFixture) commitTaskStart(ctx context.Context, taskID w
 		return workflowstore.StartTaskResult{}, err
 	}
 	var bindings []workflowstore.PlannedCurrentNodeSession
-	var preparations []workflowexecution.CurrentNodeAssignmentSteer
+	var assignments []workflowexecution.CurrentNodeAssignment
 	for _, input := range plan.StartContexts() {
 		prepared, err := f.starter.PrepareCurrentNode(ctx, input, workflowruntime.TaskPromptDeliveryAssignment)
 		if err != nil {
@@ -492,17 +486,15 @@ func (f *currentNodeRunnerFixture) commitTaskStart(ctx context.Context, taskID w
 		}
 		if prepared.Session != nil {
 			bindings = append(bindings, *prepared.Session)
-		}
-		if prepared.Assignment != nil {
-			preparations = append(preparations, prepared.Assignment)
+			assignments = append(assignments, prepared.Assignment)
 		}
 	}
 	started, err := f.store.CommitTaskStart(ctx, plan, bindings)
 	if err != nil {
 		return started, err
 	}
-	for _, preparation := range preparations {
-		if err := preparation.(workflowexecution.CurrentNodeAssignmentPreparation).Prepare(ctx); err != nil {
+	for _, assignment := range assignments {
+		if _, err := assignment(ctx); err != nil {
 			return started, err
 		}
 	}
@@ -515,7 +507,7 @@ func (f *currentNodeRunnerFixture) commitCurrentNode(ctx context.Context, req wo
 		return workflowstore.CurrentNodeCompletionOutcome{}, err
 	}
 	var sessions []workflowstore.PlannedCurrentNodeSession
-	var starts []workflowexecution.CurrentNodeAssignmentSteer
+	var assignments []workflowexecution.CurrentNodeAssignment
 	for _, input := range plan.StartContexts() {
 		prepared, err := f.starter.PrepareCurrentNode(ctx, input, workflowruntime.TaskPromptDeliveryAssignment)
 		if err != nil {
@@ -523,15 +515,15 @@ func (f *currentNodeRunnerFixture) commitCurrentNode(ctx context.Context, req wo
 		}
 		if prepared.Session != nil {
 			sessions = append(sessions, *prepared.Session)
-			starts = append(starts, prepared.Assignment)
+			assignments = append(assignments, prepared.Assignment)
 		}
 	}
 	result, err := f.store.CommitCurrentNodeCompletion(ctx, plan, sessions)
 	if err != nil {
 		return result, err
 	}
-	for _, start := range starts {
-		if err := start.(workflowexecution.CurrentNodeAssignmentPreparation).Prepare(ctx); err != nil {
+	for _, assignment := range assignments {
+		if _, err := assignment(ctx); err != nil {
 			return result, err
 		}
 	}
@@ -542,9 +534,6 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 	t.Helper()
 	if err := f.controller.Close(); err != nil {
 		t.Fatalf("close pre-restart Current Node controller: %v", err)
-	}
-	if err := f.starter.Close(); err != nil {
-		t.Fatalf("close pre-restart Workflow starter: %v", err)
 	}
 	if err := f.authority.Close(context.Background()); err != nil {
 		t.Fatalf("close pre-restart runtime authority: %v", err)

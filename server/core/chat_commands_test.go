@@ -40,10 +40,8 @@ func newChatCommandCore(t *testing.T, clientError error) (*Core, config.App, met
 	}
 	metadataStore := testsetup.OpenMemoryRecordStore(t, resolved.Config.PersistenceRoot)
 	resolved.Config.Settings = testsetup.ProviderSettings(resolved.Config.Settings)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), resolved.Config.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, resolved.Config.WorkspaceRoot)
+
 	models := make(chan chatCommandModel, 8)
 	app := openCoreTestApp(t, resolved.Config, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
@@ -303,7 +301,7 @@ func TestChatReviewQueueCreatesChildAndLeavesParentRunning(t *testing.T) {
 	if record.Meta.PreviousSessionID == nil || *record.Meta.PreviousSessionID != parentID {
 		t.Fatalf("child previous Session = %v", record.Meta.PreviousSessionID)
 	}
-	activity, err := app.bundles.Runtime.runtimeRegistry.RuntimeReadModelFeedSnapshot(t.Context(), id)
+	activity, err := app.runtimeRegistry.RuntimeReadModelFeedSnapshot(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}

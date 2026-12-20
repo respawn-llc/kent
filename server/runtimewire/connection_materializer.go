@@ -19,13 +19,6 @@ func materializeConnection(
 	newClient func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error),
 ) (*runtime.PreparedConnection, error) {
 	settings := opts.Settings
-	capabilities, err := llm.ResolveEffectiveProviderCapabilities(store.Meta().Locked, settings)
-	if err != nil {
-		return nil, err
-	}
-	if opts.ProviderCapabilitiesOverride != nil {
-		capabilities = *opts.ProviderCapabilitiesOverride
-	}
 	definition, err := settings.SelectedConnection()
 	if err != nil {
 		return nil, err
@@ -34,25 +27,16 @@ func materializeConnection(
 	if err != nil {
 		return nil, err
 	}
-	transportCapabilities, err := llm.ResolveConnectionCapabilities(definition)
+	provider, err := llm.ResolveProviderConnection(definition)
 	if err != nil {
 		return nil, err
 	}
-	if purpose == RuntimeClientPurposeWorkflow {
-		snapshot := store.Meta().WorkflowSnapshot
-		if snapshot != nil && snapshot.CompletionMode == workflowruntime.CompletionModeStructuredOutput && !workflowruntime.ProviderSupportsStructuredOutput(transportCapabilities) {
-			return nil, workflowruntime.ErrStructuredOutputUnsupported
-		}
+	meta := store.Meta()
+	if snapshot := meta.WorkflowSnapshot; purpose == RuntimeClientPurposeWorkflow && snapshot != nil &&
+		snapshot.CompletionMode == workflowruntime.CompletionModeStructuredOutput && !workflowruntime.ProviderSupportsStructuredOutput(provider.Capabilities) {
+		return nil, workflowruntime.ErrStructuredOutputUnsupported
 	}
-	capabilities = llm.EffectiveProviderCapabilities(&capabilities, transportCapabilities)
-	estimator, err := llm.ResolveConnectionTokenEstimator(definition)
-	if err != nil {
-		return nil, err
-	}
-	variant, err := llm.ResolveConnectionVariant(definition)
-	if err != nil {
-		return nil, err
-	}
+	capabilities := provider.RequestCapabilities(meta.Locked, opts.ProviderCapabilitiesOverride)
 	client := opts.Client
 	if opts.PreparedClient != nil {
 		client, err = opts.PreparedClient.takeIfBound(*id, definition)
@@ -67,9 +51,9 @@ func materializeConnection(
 		}
 	}
 	return &runtime.PreparedConnection{
-		ID: id, Client: client, TokenEstimator: estimator,
-		RequestCapabilities: capabilities, TransportCapabilities: transportCapabilities,
-		RawImageOriginalDetail: variant.Variant.Capabilities.IsOpenAIFirstParty,
+		ID: id, Client: client, TokenEstimator: provider.TokenEstimator,
+		RequestCapabilities: capabilities, TransportCapabilities: provider.Capabilities,
+		RawImageOriginalDetail: provider.Registration.Variant.Capabilities.IsOpenAIFirstParty,
 	}, nil
 }
 

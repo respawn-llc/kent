@@ -2,6 +2,7 @@ package sessionruntime
 
 import (
 	"errors"
+	"maps"
 	"sort"
 	"strings"
 
@@ -15,6 +16,7 @@ type TaskScriptExecutionTarget struct {
 
 type TaskAgentExecutionTarget struct {
 	SessionID runtimeids.SessionID
+	ScopeID   runtimeids.ExecutionScopeID
 }
 
 type PendingPromptKind string
@@ -25,16 +27,18 @@ const (
 )
 
 type PendingPromptReference struct {
-	ToolCallID runtimeids.ToolCallID
-	Kind       PendingPromptKind
+	StepID string
+	Kind   PendingPromptKind
 }
+
+type PendingPromptReferences map[runtimeids.ToolCallID]PendingPromptReference
 
 type TaskExecution struct {
 	Ref            WorkflowExecutionRef
 	Agent          *TaskAgentExecutionTarget
 	Script         *TaskScriptExecutionTarget
 	Queued         bool
-	PendingPrompts []PendingPromptReference
+	PendingPrompts PendingPromptReferences
 }
 
 type TaskExecutionSnapshot struct {
@@ -122,7 +126,7 @@ func tryAppendTaskExecutionSnapshot(
 	execution *execution,
 	ref WorkflowExecutionRef,
 ) (bool, error) {
-	var pendingPrompts []PendingPromptReference
+	var pendingPrompts PendingPromptReferences
 	if _, agentExecution := execution.scope.Resource(); agentExecution {
 		var acquired bool
 		var err error
@@ -140,7 +144,7 @@ func tryAppendTaskExecutionSnapshot(
 	}
 	target.PendingPrompts = pendingPrompts
 	if resource, ok := execution.scope.Resource(); ok {
-		target.Agent = &TaskAgentExecutionTarget{SessionID: resource.SessionID()}
+		target.Agent = &TaskAgentExecutionTarget{SessionID: resource.SessionID(), ScopeID: execution.scope.ID()}
 	} else {
 		if execution.script == nil {
 			return true, errors.New("live workflow script execution is missing its target")
@@ -162,7 +166,7 @@ func cloneTaskExecutionSnapshots(source map[workflow.TaskID]TaskExecutionSnapsho
 		executions := make([]TaskExecution, len(snapshot.Executions))
 		for index, execution := range snapshot.Executions {
 			executions[index] = execution
-			executions[index].PendingPrompts = append([]PendingPromptReference(nil), execution.PendingPrompts...)
+			executions[index].PendingPrompts = maps.Clone(execution.PendingPrompts)
 			if execution.Agent != nil {
 				agent := *execution.Agent
 				executions[index].Agent = &agent

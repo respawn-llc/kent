@@ -59,7 +59,7 @@ func (s *Service) GetFacts(ctx context.Context, req *capabilitypb.GetFactsReques
 	if err := llm.ApplyConnectionModelDefaults(&settings, sources); err != nil {
 		return nil, err
 	}
-	currentProvider, err := llm.ResolveRuntimeProviderCapabilities(settings)
+	currentProvider, err := llm.ResolveRuntimeProvider(settings)
 	if err != nil {
 		return nil, err
 	}
@@ -80,22 +80,14 @@ func (s *Service) GetFacts(ctx context.Context, req *capabilitypb.GetFactsReques
 	if err != nil {
 		return nil, err
 	}
-	connection, err := settings.SelectedConnection()
-	if err != nil {
-		return nil, err
-	}
-	actual, err := llm.ResolveConnectionVariant(connection)
-	if err != nil {
-		return nil, err
-	}
-	models, err := modelFacts(currentProvider, actual.Variant.ProviderID)
+	models, err := modelFacts(currentProvider.Capabilities, currentProvider.Registration.Variant.ProviderID)
 	if err != nil {
 		return nil, err
 	}
 	return &capabilitypb.Facts{
 		Models: models,
 		Providers: &capabilitypb.ProviderFacts{
-			CurrentEffective: providerFact(currentProvider, providerRoleCurrentEffective),
+			CurrentEffective: providerFact(currentProvider.Capabilities, providerRoleCurrentEffective),
 			Explicit:         explicitProviders,
 		},
 		Imports:  importFacts(imports),

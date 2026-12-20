@@ -442,10 +442,8 @@ func TestLocalToolRegistrySiblingWorkspaceBypassesNativeToolApprovals(t *testing
 	workspace := t.TempDir()
 	sibling := outsideNonTempDir(t)
 	store := testsetup.OpenStore(t, t.TempDir())
-	project, err := store.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	project := testsetup.ProjectForWorkspace(t, store, workspace)
+
 	if _, err := store.AttachWorkspaceToProject(t.Context(), project.ProjectID, sibling); err != nil {
 		t.Fatal(err)
 	}
@@ -941,10 +939,8 @@ func TestReplaceFilesystemContextReplacesNativeToolTrustAndProjectWorkspaces(t *
 	projectRootA := outsideNonTempDir(t)
 	projectRootB := outsideNonTempDir(t)
 	store := testsetup.OpenStore(t, t.TempDir())
-	projectA, err := store.RegisterWorkspaceBinding(t.Context(), rootA)
-	if err != nil {
-		t.Fatal(err)
-	}
+	projectA := testsetup.ProjectForWorkspace(t, store, rootA)
+
 	projectB, err := store.CreateProjectForWorkspaceWithKey(t.Context(), rootB, "B", "")
 	if err != nil {
 		t.Fatal(err)

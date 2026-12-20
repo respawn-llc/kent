@@ -369,8 +369,18 @@ func TestCurrentNodeControllerScopeFailurePersistsDespiteUnrelatedWorkerError(t 
 	reference := currentNodeReferenceForControllerTest(t, "task-scope-failure-worker-error", "node-script")
 	store := &currentNodeControllerStore{}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
-	controller := newCurrentNodeControllerForTest(t, store, &countingCurrentNodeRunner{}, authority, 1)
+	notificationStarted, notificationRelease := make(chan struct{}), make(chan struct{})
+	notificationResult := make(chan error, 1)
+	var releaseOnce sync.Once
+	releaseNotification := func() { releaseOnce.Do(func() { close(notificationRelease) }) }
+	attention := &interruptionAttentionPublisher{publish: func(ctx context.Context) {
+		close(notificationStarted)
+		<-notificationRelease
+		notificationResult <- ctx.Err()
+	}}
+	controller := newCurrentNodeControllerWithAttentionForTest(t, store, &countingCurrentNodeRunner{}, authority, 1, attention)
 	t.Cleanup(func() {
+		releaseNotification()
 		controller.mu.Lock()
 		controller.workerErr = nil
 		controller.mu.Unlock()
@@ -385,10 +395,16 @@ func TestCurrentNodeControllerScopeFailurePersistsDespiteUnrelatedWorkerError(t 
 	if err != nil {
 		t.Skipf("sh executable unavailable: %v", err)
 	}
+	stepCtx, cancelStep := context.WithCancel(t.Context())
+	defer cancelStep()
 	handle := startLiveTestWorkflowScript(t, controller, authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 		Command: sessionruntime.ScriptCommand{
 			Path: shellPath,
 			Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
+		},
+		Finalize: func(context.Context, sessionruntime.ExecutionScope, sessionruntime.ScriptResult, error) error {
+			cancelStep()
+			return nil
 		},
 	})
 	scopeID := handle.Scope().ID()
@@ -396,17 +412,40 @@ func TestCurrentNodeControllerScopeFailurePersistsDespiteUnrelatedWorkerError(t 
 	controller.workerErr = errors.New("unrelated admission persistence failed")
 	controller.mu.Unlock()
 
-	if err := controller.FailCurrentNodeScope(
-		context.Background(),
-		scopeID,
-		"workflow_script_failed",
-		errors.New("script failed"),
-	); err != nil {
-		t.Fatalf("FailCurrentNodeScope: %v", err)
+	failureDone := make(chan error, 1)
+	go func() {
+		failureDone <- controller.FailCurrentNodeScope(
+			stepCtx,
+			scopeID,
+			"workflow_script_failed",
+			errors.New("script failed"),
+		)
+	}()
+	select {
+	case <-notificationStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("scope failure did not reach interruption notification")
 	}
 	interruption, interrupted := store.interruption(reference)
 	if !interrupted || interruption.reason != "workflow_script_failed" {
 		t.Fatalf("scope failure interruption = %+v, interrupted = %t", interruption, interrupted)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := handle.Close(ctx); err != nil {
+		t.Fatalf("failed scope did not retire during blocked notification: %v", err)
+	}
+	releaseNotification()
+	select {
+	case err := <-failureDone:
+		if err != nil {
+			t.Fatalf("FailCurrentNodeScope: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("scope failure did not return")
+	}
+	if err := <-notificationResult; err != nil {
+		t.Fatalf("stopping the failed scope canceled its interruption notification: %v", err)
 	}
 }
 
@@ -531,19 +570,22 @@ func TestCurrentNodeControllerTaskInterruptDrainsConcurrencyQueuedWorkAlongsideR
 		t.Skipf("sh executable unavailable: %v", err)
 	}
 	queue := newControllerQueueFixture(t, 2)
-	running := queue.tasks[0].reference(t, 0)
-	queued := queue.tasks[0].reference(t, 1)
+	first := queue.tasks[0].reference(t, 0)
+	second := queue.tasks[0].reference(t, 1)
 	store := &currentNodeControllerStore{Store: queue.tasks[0].store, queueFixture: queue,
 		interruptStarted: make(chan struct{}),
 		interruptRelease: make(chan struct{}),
 	}
 	var controller *CurrentNodeController
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
-	runner := &runningAndQueuedGateRunner{
-		authority:      authority,
-		shellPath:      shellPath,
-		running:        running,
-		runningStarted: make(chan struct{}),
+	runner := &recordingScriptRunner{
+		authority: authority,
+		command: sessionruntime.ScriptCommand{
+			Path: shellPath,
+			Args: []string{"-c", "while :; do sleep 1; done"},
+		},
+		started: make(chan workflow.CurrentNodeReference, 2),
+		agents:  []workflow.CurrentNodeReference{first, second},
 	}
 	controller = newCurrentNodeControllerForTest(t, store, runner, authority, 1)
 	t.Cleanup(func() {
@@ -561,13 +603,23 @@ func TestCurrentNodeControllerTaskInterruptDrainsConcurrencyQueuedWorkAlongsideR
 	})
 
 	queue.automaticIntents(controller, []CurrentNodeAutomaticIntent{
-		{CurrentNode: running, NodeKind: workflow.NodeKindAgent},
-		{CurrentNode: queued, NodeKind: workflow.NodeKindAgent},
+		{CurrentNode: first, NodeKind: workflow.NodeKindAgent},
+		{CurrentNode: second, NodeKind: workflow.NodeKindAgent},
 	})
+	var running workflow.CurrentNodeReference
 	select {
-	case <-runner.runningStarted:
+	case running = <-runner.started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("running scope did not start")
+	}
+	var queued workflow.CurrentNodeReference
+	switch {
+	case running.Equal(first):
+		queued = second
+	case running.Equal(second):
+		queued = first
+	default:
+		t.Fatalf("unexpected running branch %v", running)
 	}
 	waitForRunningCurrentNode(t, authority, running)
 	testsetup.RequireUntil(t, time.Now().Add(3*time.Second), 10*time.Millisecond, func() bool {

@@ -9,10 +9,8 @@ import (
 	"sync"
 
 	"core/server/agentruntime"
-	"core/server/registry"
 	"core/server/sessionstore"
 	servicecontract "core/shared/apicontract"
-	"core/shared/clientui"
 	"core/shared/protoapi"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
@@ -243,8 +241,7 @@ func (s *Service) pendingWatchQuestion(
 	if s.pendingPrompts == nil {
 		return nil, false, nil
 	}
-	var asks []clientui.PendingAsk
-	var approvals []clientui.PendingApproval
+	var first *serverapi.ObservationQuestion
 	excludedPromptsPresent := false
 	for _, snapshot := range s.pendingPrompts.ListPendingPrompts(sessionID.String()) {
 		kind := promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION
@@ -255,27 +252,13 @@ func (s *Service) pendingWatchQuestion(
 			excludedPromptsPresent = true
 			continue
 		}
-		if kind == promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_APPROVAL {
-			approval, err := registry.PendingApprovalFromSnapshot(sessionID, snapshot)
-			if err != nil {
-				return nil, false, err
-			}
-			approval.ShortID = identity.ShortID
-			approvals = append(approvals, approval)
-		} else {
-			ask, err := registry.PendingAskFromSnapshot(sessionID, snapshot)
-			if err != nil {
-				return nil, false, err
-			}
-			ask.ShortID = identity.ShortID
-			asks = append(asks, ask)
+		prompt, err := snapshot.Observation(identity)
+		if err != nil {
+			return nil, false, err
 		}
+		first = prompt.Earliest(first)
 	}
-	prompt, ok := serverapi.FirstPendingPromptObservation(asks, approvals)
-	if !ok {
-		return nil, excludedPromptsPresent, nil
-	}
-	return &prompt.Question, excludedPromptsPresent, nil
+	return first, excludedPromptsPresent, nil
 }
 
 func liveWatchQuestionResult(id runtimeids.SessionID, question *serverapi.ObservationQuestion) (*promptpb.LiveWatchSuccess, error) {

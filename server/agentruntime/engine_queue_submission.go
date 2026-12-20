@@ -138,14 +138,19 @@ func (e *Engine) RunExecutionTargetTransition(ctx context.Context, onScheduled f
 	)
 }
 
+type worktreeTerminalStart struct {
+	ctx      context.Context
+	previous *session.WorktreeReminderState
+}
+
 type worktreeTerminalRequest struct {
-	started chan context.Context
+	started chan worktreeTerminalStart
 	outcome chan error
 }
 
 // ApplyWorktreeTransitionTerminal keeps the filesystem commit on the worktree
 // owner's goroutine. The queue orders the reminder snapshot and terminal result.
-func (e *Engine) ApplyWorktreeTransitionTerminal(ctx context.Context, apply func(context.Context) error) (err error) {
+func (e *Engine) ApplyWorktreeTransitionTerminal(ctx context.Context, apply func(context.Context, *session.WorktreeReminderState) error) (err error) {
 	if apply == nil {
 		return errors.New("worktree transition terminal mutation is required")
 	}
@@ -155,15 +160,15 @@ func (e *Engine) ApplyWorktreeTransitionTerminal(ctx context.Context, apply func
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	req := worktreeTerminalRequest{make(chan context.Context), make(chan error)}
+	req := worktreeTerminalRequest{make(chan worktreeTerminalStart), make(chan error)}
 	deferred, _ := sendIntent(e, eiq.WorktreeTerminal[runtimeReducer](req))
 	select {
-	case operationCtx := <-req.started:
+	case start := <-req.started:
 		defer func() {
 			req.outcome <- err
 			_, err = deferred.Await(context.Background())
 		}()
-		return apply(operationCtx)
+		return apply(start.ctx, start.previous)
 	case <-deferred.Done():
 		_, err := deferred.Await(context.Background())
 		return err
@@ -173,7 +178,7 @@ func (e *Engine) ApplyWorktreeTransitionTerminal(ctx context.Context, apply func
 func (r runtimeReducer) WorktreeTerminal(ctx context.Context, req worktreeTerminalRequest) (struct{}, error) {
 	e := r.engine
 	previous := e.WorktreeReminderState()
-	req.started <- ctx
+	req.started <- worktreeTerminalStart{ctx, previous}
 	err := <-req.outcome
 	if classifyWorktreeSchedulingError(err).indeterminate != nil {
 		// Close the FIFO before its worker can pick up another mutation.
