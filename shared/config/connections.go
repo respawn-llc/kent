@@ -157,19 +157,16 @@ func (c ProviderConnection) Validate() error {
 		if c.Endpoint != nil || c.EnvironmentVariable != nil {
 			return fmt.Errorf("%s connections use subscription sign-in, without an endpoint or environment variable", c.Protocol)
 		}
-	case ConnectionGrokAPIKey:
+	case ConnectionGrokAPIKey, ConnectionOpenCodeGo, ConnectionOpenCodeConsole:
+		protocolName := string(c.Protocol)
+		if c.Protocol == ConnectionGrokAPIKey {
+			protocolName = "Grok API-key"
+		}
 		if c.Endpoint != nil {
-			return fmt.Errorf("Grok API-key connections use the official endpoint")
+			return fmt.Errorf("%s connections use the official endpoint", protocolName)
 		}
 		if c.EnvironmentVariable == nil || strings.TrimSpace(*c.EnvironmentVariable) == "" {
-			return fmt.Errorf("Grok API-key connections require an environment-variable name")
-		}
-	case ConnectionOpenCodeGo, ConnectionOpenCodeConsole:
-		if c.Endpoint != nil {
-			return fmt.Errorf("%s connections use the official endpoint", c.Protocol)
-		}
-		if c.EnvironmentVariable == nil || strings.TrimSpace(*c.EnvironmentVariable) == "" {
-			return fmt.Errorf("%s connections require an environment-variable name", c.Protocol)
+			return fmt.Errorf("%s connections require an environment-variable name", protocolName)
 		}
 	case ConnectionDeepSeekAPIKey:
 		if c.EnvironmentVariable == nil || strings.TrimSpace(*c.EnvironmentVariable) == "" {
