@@ -10,6 +10,7 @@ import (
 	"core/server/llm"
 	"core/shared/config"
 	"core/shared/llmerrors"
+	"core/shared/textutil"
 )
 
 type ConnectionResolver struct {
@@ -63,7 +64,10 @@ func (r *ConnectionResolver) Resolve(settings config.Settings) (ResolvedConnecti
 		return ResolvedConnection{}, err
 	}
 	id := *selected
-	return ResolvedConnection{ID: id, Definition: definition, Auth: connectionAuth{owner: r, id: id}}, nil
+	return ResolvedConnection{
+		ID: id, Definition: definition,
+		Auth: connectionAuth{owner: r, id: id, protocol: definition.Protocol, endpoint: textutil.Pointer(definition.Endpoint)},
+	}, nil
 }
 
 func (r *ConnectionResolver) resolveTarget(raw *string) (ResolvedConnection, config.Settings, error) {
@@ -78,10 +82,13 @@ func (r *ConnectionResolver) resolveTarget(raw *string) (ResolvedConnection, con
 	return connection, app.Settings, err
 }
 
-func (r *ConnectionResolver) apiKey(id config.ConnectionID, name string) (string, error) {
+func (r *ConnectionResolver) apiKey(id config.ConnectionID, protocol config.ConnectionProtocol, name string) (string, error) {
 	value, present := r.environment(name)
 	if !present || value == "" {
-		return "", fmt.Errorf("connection %s requires server environment variable %s; set it in %s or the server launch environment, then restart the server", id, name, filepath.Join(r.root, ".env"))
+		return "", &llmerrors.MissingAPIKeyError{
+			ConnectionID: id, Protocol: protocol,
+			Environment: llmerrors.APIKeyEnvironment{Variable: name, EnvFile: textutil.Value(filepath.Join(r.root, ".env"))},
+		}
 	}
 	return value, nil
 }
@@ -90,6 +97,7 @@ type connectionSnapshot struct {
 	connection ResolvedConnection
 	settings   config.Settings
 	oauth      *auth.OAuthMethod
+	apiKey     *string
 	failure    error
 	pending    *pendingConnection
 }
@@ -115,19 +123,26 @@ func (r *ConnectionResolver) snapshot(ctx context.Context, raw *string) (connect
 			snapshot.failure = fmt.Errorf("connection %s: %w; sign in to this connection", connection.ID, auth.ErrAuthNotConfigured)
 		}
 	} else if name := connection.Definition.EnvironmentVariable; name != nil {
-		_, snapshot.failure = r.apiKey(connection.ID, *name)
+		key, err := r.apiKey(connection.ID, connection.Definition.Protocol, *name)
+		if err != nil {
+			snapshot.failure = err
+		} else if connection.Definition.Protocol == config.ConnectionOpenCodeGo {
+			snapshot.apiKey = &key
+		}
 	}
 	return snapshot, nil
 }
 
 type connectionAuth struct {
-	owner *ConnectionResolver
-	id    config.ConnectionID
+	owner    *ConnectionResolver
+	id       config.ConnectionID
+	protocol config.ConnectionProtocol
+	endpoint *string
 }
 
 func (a connectionAuth) ResolveDispatchAuth(ctx context.Context) (*llm.DispatchAuth, error) {
-	// Definition edits change credential references for future dispatches;
-	// a runtime client retains only the connection identity.
+	// Credential references can change between dispatches. The runtime
+	// client's protocol and destination are fixed at construction.
 	app, err := a.owner.globalConfig()
 	if err != nil {
 		return nil, &llm.AuthError{ConnectionID: &a.id, Err: err}
@@ -135,6 +150,10 @@ func (a connectionAuth) ResolveDispatchAuth(ctx context.Context) (*llm.DispatchA
 	definition, present := app.Settings.Connections[a.id]
 	if !present {
 		return nil, &llm.AuthError{ConnectionID: &a.id, Err: &llmerrors.ConnectionRemovedError{ID: a.id}}
+	}
+	if definition.Protocol != a.protocol || !textutil.EqualOptional(definition.Endpoint, a.endpoint) {
+		return nil, &llm.AuthError{ConnectionID: &a.id, Err: fmt.Errorf(
+			"provider connection %q changed its protocol or endpoint; start a new session or restore the original protocol and endpoint", a.id)}
 	}
 	return a.owner.ResolveDefinitionAuth(ctx, a.id, definition)
 }
@@ -151,12 +170,12 @@ func (r *ConnectionResolver) ResolveDefinitionAuth(ctx context.Context, id confi
 		return nil, err
 	}
 	switch definition.Protocol {
-	case config.ConnectionResponses, config.ConnectionGrokAPIKey, config.ConnectionDeepSeekAPIKey:
+	case config.ConnectionResponses, config.ConnectionGrokAPIKey, config.ConnectionDeepSeekAPIKey, config.ConnectionOpenCodeGo, config.ConnectionOpenCodeConsole:
 		if definition.EnvironmentVariable == nil {
 			return nil, nil
 		}
 		name := *definition.EnvironmentVariable
-		value, err := r.apiKey(id, name)
+		value, err := r.apiKey(id, definition.Protocol, name)
 		if err != nil {
 			return nil, err
 		}

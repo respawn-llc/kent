@@ -7,10 +7,74 @@ import (
 	"time"
 
 	authpb "core/shared/protoapi/gen/kent/api/auth"
+	"core/shared/textutil"
 
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+func TestOpenCodeGoAuthProjectsThreeQuotaWindowsAndResets(t *testing.T) {
+	source := authpb.SubscriptionQuotaSource_SUBSCRIPTION_QUOTA_SOURCE_OPENCODE_GO
+	reset := time.Date(2027, time.January, 3, 8, 13, 59, 0, time.UTC)
+	windows := []*authpb.OpenCodeGoQuotaWindowFacts{
+		{Window: authpb.OpenCodeGoQuotaWindow_OPEN_CODE_GO_QUOTA_WINDOW_FIVE_HOURS, UsedPercent: textutil.Value(uint32(0)), ResetAt: timestamppb.New(reset.Add(-15 * 24 * time.Hour))},
+		{Window: authpb.OpenCodeGoQuotaWindow_OPEN_CODE_GO_QUOTA_WINDOW_WEEK, UsedPercent: textutil.Value(uint32(30)), ResetAt: timestamppb.New(reset.Add(-13 * 24 * time.Hour))},
+		{Window: authpb.OpenCodeGoQuotaWindow_OPEN_CODE_GO_QUOTA_WINDOW_MONTH, UsedPercent: textutil.Value(uint32(100)), ResetAt: timestamppb.New(reset)},
+	}
+	facts := openCodeGoAuthFacts()
+	result := AuthStageFromResponse(&authpb.Status{
+		Resolution:   &authpb.StatusResolution{Resolution: &authpb.StatusResolution_Known{Known: facts}},
+		Subscription: &authpb.SubscriptionFacts{Applicable: true, QuotaSource: &source, OpencodeGoWindows: windows},
+	})
+	if !result.Auth.Visible || result.Auth.Method != authpb.AuthMethod_AUTH_METHOD_API_KEY || !result.Subscription.Applicable ||
+		result.Subscription.QuotaSource == nil || *result.Subscription.QuotaSource != source || len(result.Subscription.Windows) != len(windows) {
+		t.Fatalf("Go Auth projection = %+v", result)
+	}
+	labels := map[string]bool{}
+	for i, projected := range result.Subscription.Windows {
+		if projected.Label == "" || labels[projected.Label] || projected.UsedPercent != float64(windows[i].GetUsedPercent()) ||
+			!projected.ResetAt.Equal(windows[i].GetResetAt().AsTime()) {
+			t.Errorf("Go quota projection %d = %+v", i, projected)
+		}
+		labels[projected.Label] = true
+	}
+}
+
+func openCodeGoAuthFacts() *authpb.StatusFacts {
+	return &authpb.StatusFacts{
+		ConnectionIdentity:        &authpb.StatusFacts_ConnectionId{ConnectionId: "team"},
+		MethodFacts:               &authpb.StatusFacts_ApiKey{ApiKey: &authpb.APIKeyFacts{EnvironmentVariable: "FIXTURE_GO_KEY"}},
+		SupportsSubscriptionUsage: true,
+		Provider:                  &authpb.ProviderFacts{Kind: authpb.ProviderKind_PROVIDER_KIND_CONFIGURED_PROVIDER, Identifier: "opencode"},
+	}
+}
+
+func TestOpenCodeGoAuthDistinguishesLookupFailures(t *testing.T) {
+	source := authpb.SubscriptionQuotaSource_SUBSCRIPTION_QUOTA_SOURCE_OPENCODE_GO
+	seen := map[string]bool{}
+	for _, reason := range []authpb.OpenCodeGoUsageFailureReason{
+		authpb.OpenCodeGoUsageFailureReason_OPEN_CODE_GO_USAGE_FAILURE_REASON_API_KEY_MISSING,
+		authpb.OpenCodeGoUsageFailureReason_OPEN_CODE_GO_USAGE_FAILURE_REASON_API_KEY_REJECTED,
+		authpb.OpenCodeGoUsageFailureReason_OPEN_CODE_GO_USAGE_FAILURE_REASON_SUBSCRIPTION_UNAVAILABLE,
+		authpb.OpenCodeGoUsageFailureReason_OPEN_CODE_GO_USAGE_FAILURE_REASON_TEMPORARILY_UNAVAILABLE,
+	} {
+		failure := &authpb.OpenCodeGoUsageFailure{Reason: reason}
+		if reason == authpb.OpenCodeGoUsageFailureReason_OPEN_CODE_GO_USAGE_FAILURE_REASON_API_KEY_MISSING {
+			failure.ApiKeyEnvironment = &authpb.APIKeyEnvironment{
+				EnvironmentVariable: "FIXTURE_GO_KEY", EnvFile: textutil.Value("/server/example/.env"),
+			}
+		}
+		result := AuthStageFromResponse(&authpb.Status{
+			Resolution:   &authpb.StatusResolution{Resolution: &authpb.StatusResolution_Known{Known: openCodeGoAuthFacts()}},
+			Subscription: &authpb.SubscriptionFacts{Applicable: true, QuotaSource: &source, OpencodeGoFailure: failure},
+		})
+		diagnostic := result.Subscription.Error
+		if !result.Auth.Visible || !result.Subscription.Applicable || diagnostic == "" || seen[diagnostic] || len(result.Subscription.Windows) != 0 {
+			t.Errorf("Go Auth diagnostic for %v = %+v", reason, result)
+		}
+		seen[diagnostic] = true
+	}
+}
 
 func TestAuthStageFromResponseProjectsTypedMethods(t *testing.T) {
 	for _, tc := range []struct {

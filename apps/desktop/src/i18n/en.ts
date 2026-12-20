@@ -145,6 +145,7 @@ export const englishResources = {
         providerModelMismatch: "The provider served the request with {{served}} instead of {{requested}}",
         connectionFallback:
           "Switched connection from {{previous}} to {{current}} because usage was exhausted",
+        connectionReplacement: "Switched connection from {{previous}} to {{current}}",
         connectionsUnavailable:
           "Configured connections are unavailable. Retry after cooldown or update the configured connections.",
         connectionAvailableAfter: "{{id}}: available after {{time}}",

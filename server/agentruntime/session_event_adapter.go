@@ -351,6 +351,7 @@ func sessionLocalEntryRecordFromRuntime(
 		ReasoningOmission:      textutil.Pointer(entry.ReasoningOmission),
 		ConnectionFallback:     textutil.Pointer(entry.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(entry.ConnectionsUnavailable),
+		ProviderRefusal:        textutil.Pointer(entry.ProviderRefusal),
 	}
 	normalized, err := session.NewEventRecord(1, nil, record)
 	if err != nil {
@@ -423,6 +424,7 @@ func storedLocalEntryFromSessionRecord(
 		ReasoningOmission:      textutil.Pointer(record.ReasoningOmission),
 		ConnectionFallback:     textutil.Pointer(record.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(record.ConnectionsUnavailable),
+		ProviderRefusal:        textutil.Pointer(record.ProviderRefusal),
 	}, nil
 }
 

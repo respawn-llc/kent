@@ -35,7 +35,11 @@ func (s *BootstrapService) GetConnections(_ context.Context, req *authpb.GetConn
 	result := &authpb.ConnectionCatalog{}
 	result.DefaultSelection = protoapi.ConnectionSelectionToProto(app.Settings.Connection)
 	for _, id := range slices.Sorted(maps.Keys(app.Settings.Connections)) {
-		result.Connections = append(result.Connections, protoapi.ConnectionToProto(id, app.Settings.Connections[id]))
+		definition := app.Settings.Connections[id]
+		result.Connections = append(result.Connections, protoapi.ConnectionToProto(id, definition))
+		if definition.Protocol.SupportsSubscriptionUsage() {
+			result.SubscriptionUsageConnectionIds = append(result.SubscriptionUsageConnectionIds, string(id))
+		}
 	}
 	if pending := s.pending.Load(); pending != nil {
 		result.PendingSetup = protoapi.ConnectionToProto(pending.id, pending.definition)

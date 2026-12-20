@@ -1,13 +1,24 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, expect, it } from "bun:test";
 
 import { EntryVisibility, NoticeMessageType, NoticeReason, NoticeSeverity } from "@/api";
+import type { ChatTranscriptCommittedRow } from "@/api";
+import {
+  type FakeRoute,
+  openCodeBillingFailurePageRoute,
+  openCodeOrdinaryThrottlingPageRoute,
+  openCodeRefusalPageRoute,
+  openCodeReviewerDetailPageRoute,
+  openCodeSwitchPageRoute,
+} from "@/test-support/api";
+import { target as sessionTarget } from "@/test-support/chat-runtime";
 import { committed } from "@/test-support/transcript-window";
 import { appI18n, initializeI18n } from "@/i18n";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 
 import { TranscriptNoticeRow } from "./TranscriptNoticeRow";
+import { TranscriptNoticeReviewerSlot } from "./TranscriptNoticeReviewerSlot";
 
 beforeAll(initializeI18n);
 
@@ -185,4 +196,224 @@ it("shows a detail-visible Thinking update once without disclosure or actions", 
     </TestAppProviders>,
   );
   expect(view.container).toBeEmptyDOMElement();
+});
+
+async function renderOpenCodeFailures(
+  sessionId: string,
+  route: FakeRoute,
+  kinds: readonly ChatTranscriptCommittedRow["row"]["case"][],
+) {
+  const services = createTestServices([route]);
+  const page = await services.api.chat.getTranscriptPage({ ...sessionTarget, sessionID: sessionId });
+  expect(page.entries.map((row) => row.row.case)).toEqual([...kinds]);
+  return render(
+    <TestAppProviders skipAnimations services={services}>
+      {page.entries.map((row) => (
+        <article key={`${String(row.locator.eventSequence)}:${String(row.locator.rowOrdinal)}`}>
+          <TranscriptNoticeReviewerSlot row={row} />
+        </article>
+      ))}
+    </TestAppProviders>,
+  );
+}
+
+it.each([
+  ["different-connection", [0, 1, 4, 5]],
+  ["different-window", [0, 1, 4, 5]],
+  ["different-retry", [0, 1, 4, 5]],
+  ["different-reset", [0, 1, 4, 5]],
+  ["ordinary-throttle", [2, 3, 4, 5]],
+] as const)(
+  "carries OpenCode %s through Reviewer and notice, including the exhausted set",
+  async (variant, affected) => {
+    const sessionId = crypto.randomUUID();
+    const goId = `go-${crypto.randomUUID()}`;
+    const consoleId = `console-${crypto.randomUUID()}`;
+    const readDisplayedRows = async (version: "baseline" | typeof variant) => {
+      const view = await renderOpenCodeFailures(
+        sessionId,
+        openCodeRefusalPageRoute(
+          sessionId,
+          version === "different-connection" ? `renamed-${goId}` : goId,
+          consoleId,
+          version === "different-connection" ? "baseline" : version,
+        ),
+        ["reviewerError", "notice", "reviewerError", "notice", "reviewerError", "notice"],
+      );
+      try {
+        return await waitFor(() => {
+          const rows = screen.getAllByRole("article");
+          expect(rows).toHaveLength(6);
+          return rows.map((row) => {
+            expect(row).toBeVisible();
+            const value = row.textContent.trim();
+            expect(value).toBeTruthy();
+            return value;
+          });
+        });
+      } finally {
+        view.unmount();
+      }
+    };
+    const baseline = await readDisplayedRows("baseline");
+    const changed = await readDisplayedRows(variant);
+    expect(changed.flatMap((text, index) => (text === baseline[index] ? [] : [index]))).toEqual([
+      ...affected,
+    ]);
+  },
+);
+
+it("shows the reported window for ordinary OpenCode throttling in both transcript rows", async () => {
+  const sessionId = crypto.randomUUID();
+  await renderOpenCodeFailures(
+    sessionId,
+    openCodeOrdinaryThrottlingPageRoute(sessionId, `go-${crypto.randomUUID()}`),
+    ["reviewerError", "notice", "reviewerError", "notice"],
+  );
+  const [weeklyReviewer, weeklyNotice, monthlyReviewer, monthlyNotice] =
+    await screen.findAllByRole("article");
+  const week = appI18n.t("subscriptionUsage.week");
+  const month = appI18n.t("subscriptionUsage.month");
+  for (const [row, window, other] of [
+    [weeklyReviewer, week, month],
+    [weeklyNotice, week, month],
+    [monthlyReviewer, month, week],
+    [monthlyNotice, month, week],
+  ] as const) {
+    expect(row).toBeVisible();
+    expect(row).toHaveTextContent(window);
+    expect(row).not.toHaveTextContent(other);
+  }
+});
+
+it.each([
+  {
+    reason: "accessDenied",
+    detail: "Fixture gateway denied access to the selected model.",
+  },
+  {
+    reason: "goQuotaExhausted",
+    detail: "Fixture replacement cannot use retained context.",
+  },
+] as const)(
+  "shows and copies $reason and its detail in one Reviewer row after opening",
+  async ({ reason, detail }) => {
+    const user = userEvent.setup();
+    const sessionId = crypto.randomUUID();
+    const stepId = crypto.randomUUID();
+    const errorId = crypto.randomUUID();
+    const connectionId = "team-go";
+    const refusal = appI18n.t("subscriptionUsage.openCode.connectionDiagnosis", {
+      connection: connectionId,
+      diagnosis: appI18n.t(`subscriptionUsage.openCode.${reason}`),
+    });
+    for (const diagnostic of [detail, `${detail} See the fixture recovery instruction.`]) {
+      const view = await renderOpenCodeFailures(
+        sessionId,
+        openCodeReviewerDetailPageRoute(sessionId, {
+          connectionId,
+          stepId,
+          errorId,
+          detail: diagnostic,
+          reason,
+        }),
+        ["reviewerError"],
+      );
+      try {
+        const row = within(await screen.findByRole("article"));
+        const paragraph = row.getByRole("paragraph");
+        expect(paragraph).toBeVisible();
+        expect(paragraph).toHaveTextContent(refusal);
+        expect(paragraph).toHaveTextContent(diagnostic);
+        await navigator.clipboard.writeText(`fixture-${crypto.randomUUID()}`);
+        await user.click(row.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
+        await waitFor(async () => {
+          expect(await navigator.clipboard.readText()).toContain(diagnostic);
+        });
+        expect(await navigator.clipboard.readText()).toContain(refusal);
+      } finally {
+        view.unmount();
+      }
+    }
+  },
+);
+
+it("keeps the terminal Console Billing action visible and all refusal and cooldown facts copyable", async () => {
+  const user = userEvent.setup();
+  const sessionId = crypto.randomUUID();
+  const goMembers = (
+    [
+      [`go-east-${"inference-".repeat(22)}fixture`, "week"],
+      [`go-west-${"inference-".repeat(22)}fixture`, "fiveHours"],
+    ] as const
+  ).map(([id, window], index) => ({
+    id,
+    window,
+    availableAtSeconds: 1893456300 + index * 60,
+  }));
+  const consoleMember = { id: "console-balance", availableAtSeconds: 1893456420 };
+  await renderOpenCodeFailures(
+    sessionId,
+    openCodeBillingFailurePageRoute(sessionId, goMembers, consoleMember),
+    ["reviewerError", "notice"],
+  );
+  const diagnosis = (connection: string, detail: string) =>
+    appI18n.t("subscriptionUsage.openCode.connectionDiagnosis", { connection, diagnosis: detail });
+  const billing = diagnosis(consoleMember.id, appI18n.t("subscriptionUsage.openCode.creditLimitExceeded"));
+  const goReasons = goMembers.map(({ id, window }) =>
+    diagnosis(
+      id,
+      appI18n.t("subscriptionUsage.openCode.goQuotaExhaustedWindow", {
+        window: appI18n.t(`subscriptionUsage.${window}`),
+      }),
+    ),
+  );
+  for (const article of await screen.findAllByRole("article")) {
+    const row = within(article);
+    const diagnostic = row.getByRole("paragraph");
+    expect(diagnostic).toBeVisible();
+    expect(diagnostic.textContent.length).toBeLessThanOrEqual(601);
+    expect(diagnostic).toHaveTextContent(billing);
+    await navigator.clipboard.writeText(`fixture-${crypto.randomUUID()}`);
+    await user.click(row.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
+    await waitFor(async () => {
+      const copied = await navigator.clipboard.readText();
+      expect(copied.length).toBeGreaterThan(600);
+      for (const reason of [...goReasons, billing]) expect(copied).toContain(reason);
+      for (const { id, availableAtSeconds } of [...goMembers, consoleMember]) {
+        expect(copied).toContain(
+          appI18n.t("chatTranscript.notice.connectionAvailableAfter", {
+            id,
+            time: new Date(availableAtSeconds * 1000).toLocaleString(),
+          }),
+        );
+      }
+    });
+  }
+});
+
+it("shows OpenCode credit exhaustion on the visible connection switch notice", async () => {
+  const sessionId = crypto.randomUUID();
+  const previous = "fixturegosubscription";
+  const current = "fixtureconsolebalance";
+  await renderOpenCodeFailures(sessionId, openCodeSwitchPageRoute(sessionId, previous, current), [
+    "notice",
+    "notice",
+    "notice",
+  ]);
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+  const [unqualified, quota, credit] = await waitFor(() => {
+    const articles = screen.getAllByRole("article");
+    expect(articles).toHaveLength(3);
+    return articles.map((article) => {
+      expect(article).toBeVisible();
+      const text = article.innerText.trim();
+      const words = Array.from(segmenter.segment(text), ({ segment }) => segment);
+      expect(words).toContain(previous);
+      expect(words).toContain(current);
+      return text;
+    });
+  });
+  expect(credit).not.toBe(unqualified);
+  expect(credit).not.toBe(quota);
 });

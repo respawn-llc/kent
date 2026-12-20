@@ -24,6 +24,7 @@ func transcriptStepFailure(state *runtime.RunState) *transcriptpb.StepFailure {
 	var authentication *llmerrors.AuthError
 	var unavailable *llmerrors.ConnectionsUnavailableError
 	dispatchAuth := errors.As(err, &authentication)
+	refusal := llmerrors.ProviderRefusalFromError(err)
 	switch {
 	case errors.As(err, &unavailable):
 		failure.Reason = &transcriptpb.StepFailure_ConnectionsUnavailable{ConnectionsUnavailable: &emptypb.Empty{}}
@@ -31,6 +32,8 @@ func transcriptStepFailure(state *runtime.RunState) *transcriptpb.StepFailure {
 		failure.Reason = &transcriptpb.StepFailure_ModelStreamStalled{ModelStreamStalled: &emptypb.Empty{}}
 	case errors.As(err, &selection):
 		failure.Reason = &transcriptpb.StepFailure_ProviderSelection{ProviderSelection: &emptypb.Empty{}}
+	case refusal != nil && (refusal.Reason == llmerrors.OpenCodeAPIKeyMissing || refusal.Reason == llmerrors.OpenCodeAPIKeyRejected):
+		failure.Reason = &transcriptpb.StepFailure_ApiKeyRefusal{ApiKeyRefusal: providerRefusalToProto(refusal)}
 	case dispatchAuth && authentication.ConnectionID != nil:
 		failure.Reason = dispatchAuthenticationFailure(authentication.ConnectionID)
 	case errors.As(err, &provider) && provider.Code == llmerrors.UnifiedErrorCodeProtocolVersion:

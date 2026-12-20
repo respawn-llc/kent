@@ -2,13 +2,7 @@ import { useTranslation } from "react-i18next";
 import { cx } from "@/ui";
 import { StaticMarkdown } from "@/ui/markdown";
 
-import {
-  NoticeMessageType,
-  NoticeReason,
-  NoticeSeverity,
-  timestampMillis,
-  type ChatTranscriptCommittedRow,
-} from "@/api";
+import { NoticeMessageType, NoticeReason, NoticeSeverity, type ChatTranscriptCommittedRow } from "@/api";
 import { basename, usePathFormatter } from "@/app-facade";
 import { firstPresent } from "@/shared/text";
 
@@ -20,6 +14,7 @@ import {
 } from "./transcriptNoticePolicy";
 import { TranscriptFlatRow, type TranscriptFlatRowIconTone } from "./TranscriptFlatRow";
 import { TranscriptDiagnosticRow } from "./TranscriptDiagnosticRow";
+import { connectionsUnavailableText, providerRefusalText } from "./providerRefusalText";
 
 export function TranscriptNoticeRow({ row }: Readonly<{ row: ChatTranscriptCommittedRow }>) {
   const { t } = useTranslation();
@@ -49,7 +44,11 @@ export function TranscriptNoticeRow({ row }: Readonly<{ row: ChatTranscriptCommi
       <TranscriptDiagnosticRow
         text={policy.copyText}
         icon={<Icon className="size-4" />}
-        tone={notice.reason === NoticeReason.CACHE_WARNING ? "warning" : "error"}
+        tone={
+          notice.severity === NoticeSeverity.WARNING || notice.reason === NoticeReason.CACHE_WARNING
+            ? "warning"
+            : "error"
+        }
       />
     );
   }
@@ -90,7 +89,8 @@ function isAlwaysVisibleDiagnostic(notice: TranscriptNotice): boolean {
   return (
     notice.severity === NoticeSeverity.ERROR ||
     notice.messageType === NoticeMessageType.ERROR_FEEDBACK ||
-    notice.reason === NoticeReason.CACHE_WARNING
+    notice.reason === NoticeReason.CACHE_WARNING ||
+    notice.reason === NoticeReason.PROVIDER_REFUSAL
   );
 }
 
@@ -145,14 +145,22 @@ function structuredNoticeText(
   expanded: boolean,
   formatPath: (path: string) => string,
 ): string {
-  const sourcePath = notice.sourcePath == null ? null : formatPath(notice.sourcePath);
-  const reasonText = reasonNoticeText(notice, t, expanded);
+  const reasonText = noticeReasonRenderers[notice.reason]?.(notice, t, expanded);
   if (reasonText !== undefined) return reasonText;
   const worktreeText = worktreeNoticeText(notice, t, expanded, formatPath);
   if (worktreeText !== undefined) return worktreeText;
   if (notice.messageType === NoticeMessageType.SESSION_REBIND && notice.diagnostic?.detail === undefined) {
     return t("chatTranscript.notice.sessionRebind");
   }
+  const sourcePath = notice.sourcePath == null ? null : formatPath(notice.sourcePath);
+  return diagnosticNoticeText(notice, expanded, sourcePath);
+}
+
+function diagnosticNoticeText(
+  notice: TranscriptNotice,
+  expanded: boolean,
+  sourcePath: string | null,
+): string {
   return expanded
     ? (firstPresent(
         notice.diagnostic?.detail,
@@ -172,55 +180,42 @@ function structuredNoticeText(
       ) ?? noticeReasonLabel(notice));
 }
 
-function reasonNoticeText(notice: TranscriptNotice, t: Translate, expanded: boolean): string | undefined {
-  switch (notice.reason) {
-    case NoticeReason.THINKING_UPDATE:
-      return t("chatTranscript.notice.thinkingSet", { effort: notice.thinkingEffort });
-    case NoticeReason.CACHE_WARNING:
-      return cacheWarningText(notice, t);
-    case NoticeReason.COMPACTION:
-      return compactionText(notice, t, expanded);
-    case NoticeReason.TOOL_OUTPUT_REPAIR:
-      return toolOutputRepairText(notice, t);
-    case NoticeReason.PROVIDER_MODEL_MISMATCH:
-      return providerModelMismatchText(notice, t);
-    case NoticeReason.REASONING_OMISSION:
-      return t("chatTranscript.notice.reasoningOmission");
-    case NoticeReason.CONNECTION_FALLBACK:
-      return connectionFallbackText(notice, t);
-    case NoticeReason.CONNECTIONS_UNAVAILABLE:
-      return connectionsUnavailableText(notice, t);
-    case NoticeReason.LEGACY_UNTYPED_NOTICE:
-    case NoticeReason.RUNTIME_DIAGNOSTIC:
-    case NoticeReason.UNSPECIFIED:
-      return undefined;
-  }
-}
+const noticeReasonRenderers: Record<
+  NoticeReason,
+  ((notice: TranscriptNotice, t: Translate, expanded: boolean) => string | undefined) | undefined
+> = {
+  [NoticeReason.THINKING_UPDATE]: (notice, t) =>
+    t("chatTranscript.notice.thinkingSet", { effort: notice.thinkingEffort }),
+  [NoticeReason.CACHE_WARNING]: cacheWarningText,
+  [NoticeReason.COMPACTION]: compactionText,
+  [NoticeReason.TOOL_OUTPUT_REPAIR]: toolOutputRepairText,
+  [NoticeReason.PROVIDER_MODEL_MISMATCH]: providerModelMismatchText,
+  [NoticeReason.REASONING_OMISSION]: (_, t) => t("chatTranscript.notice.reasoningOmission"),
+  [NoticeReason.CONNECTION_FALLBACK]: connectionFallbackText,
+  [NoticeReason.CONNECTIONS_UNAVAILABLE]: (notice, t) =>
+    notice.connectionsUnavailable === undefined
+      ? undefined
+      : connectionsUnavailableText(notice.connectionsUnavailable, t),
+  [NoticeReason.PROVIDER_REFUSAL]: (notice, t) =>
+    notice.providerRefusal === undefined
+      ? undefined
+      : providerRefusalText(notice.providerRefusal, t, notice.diagnostic?.detail),
+  [NoticeReason.LEGACY_UNTYPED_NOTICE]: undefined,
+  [NoticeReason.RUNTIME_DIAGNOSTIC]: undefined,
+  [NoticeReason.UNSPECIFIED]: undefined,
+};
 
 function connectionFallbackText(notice: TranscriptNotice, t: Translate): string | undefined {
   const fallback = notice.connectionFallback;
   if (fallback === undefined) return undefined;
-  return t("chatTranscript.notice.connectionFallback", {
-    previous: fallback.previousId,
-    current: fallback.currentId,
-  });
-}
-
-function connectionsUnavailableText(notice: TranscriptNotice, t: Translate): string | undefined {
-  const unavailable = notice.connectionsUnavailable;
-  if (unavailable == null) return undefined;
-  return [
-    t("chatTranscript.notice.connectionsUnavailable"),
-    ...unavailable.members.map((member) =>
-      member.availableAt === undefined
-        ? t("chatTranscript.notice.connectionAlreadyAttempted", { id: member.id })
-        : t("chatTranscript.notice.connectionAvailableAfter", {
-            id: member.id,
-            time: new Date(timestampMillis(member.availableAt)).toLocaleString(),
-          }),
-    ),
-    ...unavailable.diagnostics,
-  ].join("\n");
+  const refusal = fallback.providerRefusal;
+  const summary = t(
+    refusal !== undefined && refusal.connectionId !== fallback.previousId
+      ? "chatTranscript.notice.connectionReplacement"
+      : "chatTranscript.notice.connectionFallback",
+    { previous: fallback.previousId, current: fallback.currentId },
+  );
+  return refusal === undefined ? summary : `${summary} · ${providerRefusalText(refusal, t)}`;
 }
 
 function cacheWarningText(notice: TranscriptNotice, t: Translate): string | undefined {

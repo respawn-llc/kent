@@ -4,6 +4,7 @@ import (
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/config"
+	"core/shared/llmerrors"
 	"core/shared/runtimeids"
 	"core/shared/transcriptmodel"
 )
@@ -181,27 +182,31 @@ func ProviderModelMismatch[R interface{ ProviderModelMismatch(string, string) er
 }
 
 type connectionFallback[R interface {
-	ConnectionFallback(config.ConnectionReplacement) error
-}] struct{ notice config.ConnectionReplacement }
+	ConnectionFallback(*config.ConnectionReplacement, *llmerrors.ProviderRefusal) error
+}] struct {
+	notice  *config.ConnectionReplacement
+	refusal *llmerrors.ProviderRefusal
+}
 
-func (i connectionFallback[R]) dispatch(r R) error { return r.ConnectionFallback(i.notice) }
+func (i connectionFallback[R]) dispatch(r R) error { return r.ConnectionFallback(i.notice, i.refusal) }
 
 func ConnectionFallback[R interface {
-	ConnectionFallback(config.ConnectionReplacement) error
-}](notice config.ConnectionReplacement) Intent[R] {
-	return Intent[R]{op: connectionFallback[R]{notice: notice}, priority: normal}
+	ConnectionFallback(*config.ConnectionReplacement, *llmerrors.ProviderRefusal) error
+}](notice *config.ConnectionReplacement, refusal *llmerrors.ProviderRefusal) Intent[R] {
+	return Intent[R]{op: connectionFallback[R]{notice: notice, refusal: refusal}, priority: normal}
 }
 
-type connectionsUnavailable[R interface {
-	ConnectionsUnavailable(transcript.ConnectionsUnavailableNotice) error
+type providerFailure[R interface {
+	ProviderFailure(string, transcript.ProviderFailure) error
 }] struct {
-	notice transcript.ConnectionsUnavailableNotice
+	detail  string
+	failure transcript.ProviderFailure
 }
 
-func (i connectionsUnavailable[R]) dispatch(r R) error { return r.ConnectionsUnavailable(i.notice) }
+func (i providerFailure[R]) dispatch(r R) error { return r.ProviderFailure(i.detail, i.failure) }
 
-func ConnectionsUnavailable[R interface {
-	ConnectionsUnavailable(transcript.ConnectionsUnavailableNotice) error
-}](notice transcript.ConnectionsUnavailableNotice) Intent[R] {
-	return Intent[R]{op: connectionsUnavailable[R]{notice: notice}, priority: normal}
+func ProviderFailure[R interface {
+	ProviderFailure(string, transcript.ProviderFailure) error
+}](detail string, failure transcript.ProviderFailure) Intent[R] {
+	return Intent[R]{op: providerFailure[R]{detail: detail, failure: failure}, priority: normal}
 }

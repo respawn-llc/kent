@@ -13,7 +13,6 @@ import (
 
 	"core/server/authmanager"
 	"core/shared/config"
-	"core/shared/llmerrors"
 	"core/shared/modelcontract"
 	"core/shared/textutil"
 
@@ -126,6 +125,10 @@ func (t *HTTPTransport) Generate(ctx context.Context, request ResponsesRequest, 
 
 	requestEvidence := t.providerUsageRequestEvidence(request, preparation, payload)
 	attempt := t.startProviderAttempt(ctx, request, preparation, requestEvidence.RequestedServiceTier, providerAttemptGenerate)
+	errorMapper := responsesRequestErrorMapper{
+		providerID: preparation.variant.ProviderID,
+		credential: openCodeErrorCredential(preparation.variant.ProviderID, preparation.authHeader),
+	}
 	stream := service.NewStreaming(ctx, payload, reqOpts...)
 	defer func() { _ = stream.Close() }()
 
@@ -140,6 +143,7 @@ func (t *HTTPTransport) Generate(ctx context.Context, request ResponsesRequest, 
 		callbacks,
 		requestEvidence,
 		attempt,
+		errorMapper,
 	)
 }
 
@@ -153,11 +157,13 @@ func consumeResponsesStream(
 	callbacks StreamCallbacks,
 	requestEvidence modelcontract.ProviderUsageEvidence,
 	attempt *providerAttemptDiagnostic,
+	errorMapper responsesRequestErrorMapper,
 ) (result ResponsesResponse, err error) {
 	defer func() { attempt.finish(ctx, rawResp, err) }()
 	providerID := variant.ProviderID
 	accumulator := newResponseStreamAccumulator(callbacks, windowTokens, variant.ResponsesPolicy)
 	accumulator.attempt = attempt
+	accumulator.openCodeCredential = errorMapper.credential
 	headersObserved := false
 	var eventValidationErr error
 	observeCodexTurnStateResponseHeader(dispatch, rawResp, &headersObserved)
@@ -181,7 +187,7 @@ func consumeResponsesStream(
 		}
 		accumulator.Consume(event)
 		if err := accumulator.Err(providerID, newResponsesStatus(rawResp)); err != nil {
-			return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(err, rawResp, "read responses stream events")
+			return ResponsesResponse{}, errorMapper.Map(err, rawResp, "read responses stream events")
 		}
 	}
 	observeCodexTurnStateResponseHeader(dispatch, rawResp, &headersObserved)
@@ -192,16 +198,15 @@ func consumeResponsesStream(
 	if streamErr != nil {
 		err := streamErr
 		if accumulator.hasCompleted() && !callerCanceledStreamRead(ctx) {
-			return responseFromStreamAccumulator(accumulator, providerID, rawResp, requestEvidence)
+			return responseFromStreamAccumulator(accumulator, rawResp, requestEvidence, errorMapper)
 		}
 		if rawResp != nil && rawResp.StatusCode >= 300 {
-			return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(err, rawResp, "read responses stream events")
+			return ResponsesResponse{}, errorMapper.Map(err, rawResp, "read responses stream events")
 		}
 		if rawResp != nil && isResponsesStreamFramingError(err) {
 			return ResponsesResponse{}, fmt.Errorf(
 				"read responses stream events: %w",
-				newOpenAIProviderContractError(
-					providerID,
+				errorMapper.contractError(
 					rawResp,
 					fmt.Errorf("%s: %w", openAIResponsesStreamEndedBeforeTerminalMessage, err),
 				),
@@ -210,14 +215,13 @@ func consumeResponsesStream(
 		if rawResp != nil && isResponsesStreamReadTruncation(err) {
 			return ResponsesResponse{}, fmt.Errorf(
 				"read responses stream events: %w",
-				newOpenAIResponsesStreamPrematureEndError(
-					providerID,
+				errorMapper.prematureEndError(
 					rawResp,
 					fmt.Errorf("%s: %w", openAIResponsesStreamEndedBeforeTerminalMessage, err),
 				),
 			)
 		}
-		return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(err, rawResp, "read responses stream events")
+		return ResponsesResponse{}, errorMapper.Map(err, rawResp, "read responses stream events")
 	}
 	if !accumulator.hasCompleted() {
 		if rawResp == nil {
@@ -226,8 +230,7 @@ func consumeResponsesStream(
 		if rawResp.StatusCode < 300 {
 			return ResponsesResponse{}, fmt.Errorf(
 				"read responses stream events: %w",
-				newOpenAIResponsesStreamPrematureEndError(
-					providerID,
+				errorMapper.prematureEndError(
 					rawResp,
 					errors.New(openAIResponsesStreamEndedBeforeTerminalMessage),
 				),
@@ -235,30 +238,32 @@ func consumeResponsesStream(
 		}
 		return ResponsesResponse{}, fmt.Errorf(
 			"read responses stream events: %w",
-			newOpenAIProviderContractError(
-				providerID,
+			errorMapper.contractError(
 				rawResp,
 				errors.New(openAIResponsesStreamEndedBeforeTerminalMessage),
 			),
 		)
 	}
-	return responseFromStreamAccumulator(accumulator, providerID, rawResp, requestEvidence)
+	return responseFromStreamAccumulator(accumulator, rawResp, requestEvidence, errorMapper)
 }
 
 func responseFromStreamAccumulator(
 	accumulator *responseStreamAccumulator,
-	providerID string,
 	rawResp *http.Response,
 	requestEvidence modelcontract.ProviderUsageEvidence,
+	errorMapper responsesRequestErrorMapper,
 ) (ResponsesResponse, error) {
 	response, err := accumulator.Response()
 	if err != nil {
 		return ResponsesResponse{}, fmt.Errorf(
 			"read responses stream events: %w",
-			newOpenAIProviderContractError(providerID, rawResp, err),
+			errorMapper.contractError(rawResp, err),
 		)
 	}
 	response.ProviderEvidence.ServedModel = servedModelMetadata(rawResp, optionalStringValue(response.ProviderEvidence.ServedModel))
+	if errorMapper.credential != nil {
+		protectOpenCodeResponseEvidence(&response.ProviderEvidence, *errorMapper.credential)
+	}
 	response.attemptDiagnostic = accumulator.attempt
 	response.ReasoningIncluded = reasoningIncludedMetadata(rawResp)
 	response.ProviderEvidence.ProviderID = requestEvidence.ProviderID
@@ -321,30 +326,6 @@ func newResponsesStatus(rawResp *http.Response) *responsesStatus {
 	return &responsesStatus{Code: rawResp.StatusCode}
 }
 
-func newOpenAIProviderContractError(providerID string, rawResp *http.Response, cause error) error {
-	var status *int
-	if rawResp != nil && rawResp.StatusCode != http.StatusSwitchingProtocols {
-		status = &rawResp.StatusCode
-	}
-	providerErr := llmerrors.NewProviderContractError(providerID, status, cause)
-	enrichProviderAPIErrorFromResponseHeaders(providerErr, rawResp)
-	return providerErr
-}
-
-func newOpenAIResponsesStreamPrematureEndError(providerID string, rawResp *http.Response, cause error) *ProviderAPIError {
-	message := cause.Error()
-	providerErr := &ProviderAPIError{
-		ProviderID: providerID,
-		StatusCode: textutil.Value(rawResp.StatusCode),
-		Code:       UnifiedErrorCodeUnknown,
-		Message:    message,
-		Raw:        message,
-		Err:        cause,
-	}
-	enrichProviderAPIErrorFromResponseHeaders(providerErr, rawResp)
-	return providerErr
-}
-
 func callerCanceledStreamRead(ctx context.Context) bool {
 	if ctx.Err() == nil {
 		return false
@@ -385,6 +366,9 @@ func (t *HTTPTransport) identifyProviderError(err error) {
 	var providerErr *ProviderAPIError
 	if errors.As(err, &providerErr) {
 		providerErr.ConnectionID = textutil.Pointer(t.ConnectionID)
+		if providerErr.Refusal != nil && t.ConnectionID != nil {
+			providerErr.Refusal.ConnectionID = *t.ConnectionID
+		}
 	}
 }
 
@@ -473,7 +457,7 @@ func (t *HTTPTransport) compactResponsesTriggerV2(ctx context.Context, request R
 		payload,
 	)
 	attempt := t.startProviderAttempt(ctx, request, responsesDispatchPreparation{
-		mode: mode, variant: variant, projection: projection,
+		authHeader: authHeader, mode: mode, variant: variant, projection: projection,
 	}, requestEvidence.RequestedServiceTier, providerAttemptCompact)
 	defer func() { attempt.finish(ctx, rawResp, err) }()
 	stream := service.NewStreaming(watchdog.ctx, payload, reqOpts...)
@@ -503,7 +487,7 @@ func (t *HTTPTransport) compactResponsesTriggerV2(ctx context.Context, request R
 	if !accumulator.hasCompleted() {
 		return ResponsesCompactionResponse{}, newOpenAIProviderContractError(variant.ProviderID, rawResp, errors.New(openAIResponsesStreamEndedBeforeTerminalMessage))
 	}
-	response, err := responseFromStreamAccumulator(accumulator, variant.ProviderID, rawResp, requestEvidence)
+	response, err := responseFromStreamAccumulator(accumulator, rawResp, requestEvidence, newResponsesRequestErrorMapper(variant.ProviderID))
 	if err != nil {
 		return ResponsesCompactionResponse{}, err
 	}

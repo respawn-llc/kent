@@ -223,7 +223,7 @@ function noticeIcon(notice: TranscriptNotice): LucideIcon {
   if (notice.severity === NoticeSeverity.ERROR) return CircleX;
   const typedIcon = noticeMessageTypeIcon(notice);
   if (typedIcon !== undefined) return typedIcon;
-  const reasonIcon = noticeReasonIcon(notice);
+  const reasonIcon = noticeReasonIcons[notice.reason];
   if (reasonIcon !== undefined) return reasonIcon;
   const diagnosticIcon = noticeDiagnosticIcon(notice);
   if (diagnosticIcon !== undefined) return diagnosticIcon;
@@ -245,27 +245,20 @@ function noticeMessageTypeIcon(notice: TranscriptNotice): LucideIcon | undefined
   return notice.messageType === undefined ? undefined : noticeMessageTypeIcons[notice.messageType];
 }
 
-function noticeReasonIcon(notice: TranscriptNotice): LucideIcon | undefined {
-  switch (notice.reason) {
-    case NoticeReason.COMPACTION:
-      return BroomSparkles;
-    case NoticeReason.CACHE_WARNING:
-      return Database;
-    case NoticeReason.TOOL_OUTPUT_REPAIR:
-      return Wrench;
-    case NoticeReason.PROVIDER_MODEL_MISMATCH:
-    case NoticeReason.CONNECTIONS_UNAVAILABLE:
-      return Server;
-    case NoticeReason.CONNECTION_FALLBACK:
-      return TriangleAlert;
-    case NoticeReason.LEGACY_UNTYPED_NOTICE:
-    case NoticeReason.RUNTIME_DIAGNOSTIC:
-    case NoticeReason.THINKING_UPDATE:
-    case NoticeReason.REASONING_OMISSION:
-    case NoticeReason.UNSPECIFIED:
-      return undefined;
-  }
-}
+const noticeReasonIcons: Record<NoticeReason, LucideIcon | undefined> = {
+  [NoticeReason.COMPACTION]: BroomSparkles,
+  [NoticeReason.CACHE_WARNING]: Database,
+  [NoticeReason.TOOL_OUTPUT_REPAIR]: Wrench,
+  [NoticeReason.PROVIDER_MODEL_MISMATCH]: Server,
+  [NoticeReason.PROVIDER_REFUSAL]: Server,
+  [NoticeReason.CONNECTIONS_UNAVAILABLE]: Server,
+  [NoticeReason.CONNECTION_FALLBACK]: TriangleAlert,
+  [NoticeReason.LEGACY_UNTYPED_NOTICE]: undefined,
+  [NoticeReason.RUNTIME_DIAGNOSTIC]: undefined,
+  [NoticeReason.THINKING_UPDATE]: undefined,
+  [NoticeReason.REASONING_OMISSION]: undefined,
+  [NoticeReason.UNSPECIFIED]: undefined,
+};
 
 function noticeDiagnosticIcon(notice: TranscriptNotice): LucideIcon | undefined {
   switch (notice.diagnostic?.code) {

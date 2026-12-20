@@ -7,6 +7,7 @@ import { StaticMarkdown } from "@/ui/markdown";
 import { reviewerFeedbackCopyText } from "./transcriptReviewerPolicy";
 import { TranscriptFlatRow } from "./TranscriptFlatRow";
 import { TranscriptDiagnosticRow } from "./TranscriptDiagnosticRow";
+import { connectionsUnavailableText, providerRefusalText } from "./providerRefusalText";
 
 export function TranscriptReviewerRow({ row }: Readonly<{ row: ChatTranscriptCommittedRow }>) {
   const { t } = useTranslation();
@@ -36,7 +37,12 @@ export function TranscriptReviewerRow({ row }: Readonly<{ row: ChatTranscriptCom
       />
     );
   }
-  return (
-    <TranscriptDiagnosticRow text={branch.value.detail} icon={<CircleX className="size-4" />} tone="error" />
-  );
+  const { providerFailure, detail } = branch.value;
+  const text =
+    providerFailure.case === "providerRefusal"
+      ? providerRefusalText(providerFailure.value, t, detail)
+      : providerFailure.case === "connectionsUnavailable"
+        ? connectionsUnavailableText(providerFailure.value, t)
+        : detail;
+  return <TranscriptDiagnosticRow text={text} icon={<CircleX className="size-4" />} tone="error" />;
 }

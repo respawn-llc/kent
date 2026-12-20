@@ -259,9 +259,14 @@ func (e *Engine) applyReviewerProviderResult(
 ) error {
 	originProvenance := steeringProvenance{exactStep: &prepared.originStepID}
 	if result.err != nil {
-		return e.steerOrdered(
-			originProvenance, steering.ReviewerError[*outputReducer](result.err.Error()),
-		)
+		message, detail, failure := runtimeProviderFailure(result.err)
+		if failure.Refusal == nil && failure.Unavailable == nil {
+			return e.steerOrdered(originProvenance, steering.ReviewerError[*outputReducer](result.err.Error(), nil))
+		}
+		if detail == "" {
+			detail = message
+		}
+		return e.steerOrdered(originProvenance, steering.ReviewerError[*outputReducer](detail, &failure))
 	}
 	suggestions := result.suggestions.Suggestions
 	if len(suggestions) == 0 {

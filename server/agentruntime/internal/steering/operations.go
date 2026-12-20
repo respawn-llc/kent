@@ -36,11 +36,18 @@ func ReviewerFeedback[R interface{ ReviewerFeedback([]string) error }](suggestio
 	return Intent[R]{op: reviewerFeedback[R]{suggestions}, priority: normal}
 }
 
-type reviewerError[R interface{ ReviewerError(string) error }] struct{ detail string }
+type reviewerError[R interface {
+	ReviewerError(string, *transcript.ProviderFailure) error
+}] struct {
+	detail  string
+	failure *transcript.ProviderFailure
+}
 
-func (i reviewerError[R]) dispatch(r R) error { return r.ReviewerError(i.detail) }
-func ReviewerError[R interface{ ReviewerError(string) error }](detail string) Intent[R] {
-	return Intent[R]{op: reviewerError[R]{detail}, priority: normal}
+func (i reviewerError[R]) dispatch(r R) error { return r.ReviewerError(i.detail, i.failure) }
+func ReviewerError[R interface {
+	ReviewerError(string, *transcript.ProviderFailure) error
+}](detail string, failure *transcript.ProviderFailure) Intent[R] {
+	return Intent[R]{op: reviewerError[R]{detail, failure}, priority: normal}
 }
 
 type historyReplacement[R interface{ HistoryReplacement(H) error }, H any] struct{ payload H }

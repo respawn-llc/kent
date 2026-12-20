@@ -278,12 +278,12 @@ func (out *outputReducer) ReviewerFeedback(suggestions []string) error {
 	})
 }
 
-func (out *outputReducer) ReviewerError(detail string) error {
+func (out *outputReducer) ReviewerError(detail string, failure *transcript.ProviderFailure) error {
 	stepID, provenanceErr := out.requireExactStepID()
 	if provenanceErr != nil {
 		return provenanceErr
 	}
-	record := session.ReviewerErrorRecord{ID: runtimeids.NewReviewerErrorID(), Detail: detail}
+	record := session.ReviewerErrorRecord{ID: runtimeids.NewReviewerErrorID(), Detail: detail, Failure: failure}
 	return out.appendReviewerRecord(stepID, record, func(provenance *TranscriptCommittedRowProvenance) ChatEntry {
 		return reviewerErrorChatEntryFromSessionRecord(record, stepID, provenance)
 	})

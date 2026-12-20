@@ -20,7 +20,7 @@ func TestContextCommitsBeforeFailedToolReportWithoutAcknowledgingBatch(t *testin
 	cause := errors.New("result unavailable")
 	receipt, err := engine.steerWithCommitReceipt(step, steering.ResultGroupOperationalFailure[*outputReducer](collector, cause),
 		steering.GoalNoticeAndStatus[*outputReducer](GoalNoticeClear, GoalStatusUpdate{Cleared: true}),
-		steering.MetaContext[*outputReducer](contextPayload(message)), steering.ReviewerError[*outputReducer]("unreachable"),
+		steering.MetaContext[*outputReducer](contextPayload(message)), steering.ReviewerError[*outputReducer]("unreachable", nil),
 	)
 	if !errors.Is(err, cause) || receipt.Committed {
 		t.Fatalf("failed batch receipt=%+v err=%v", receipt, err)

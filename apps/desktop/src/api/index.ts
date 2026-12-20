@@ -47,6 +47,9 @@ export {
   NoticeMessageType,
   NoticeReason,
   NoticeSeverity,
+  ProviderRefusalReason,
+  type ProviderRefusalFactsValid,
+  type ConnectionsUnavailableValid,
   ViewedImageKind,
   WebSearchResultKind,
 } from "@app/server-api-contract/gen/kent/api/transcript/transcript_pb";
@@ -60,6 +63,7 @@ export {
 } from "@app/server-api-contract/gen/kent/api/transcript/tool_presentation_pb";
 export { committedTranscriptConflict, sameCommittedTranscriptRow } from "./chatTranscriptRows";
 export { timestampMillis } from "./clientTime";
+export { openCodeGoQuotaPeriod } from "./openCodeQuota";
 export type { ChatCommittedValue } from "./chatTranscriptTypes";
 export { orderPendingPrompts } from "./promptPresentation";
 export { promptAnswerEntry } from "./promptAnswerEntry";

@@ -144,6 +144,7 @@ enum NoticeReason {
   NOTICE_REASON_REASONING_OMISSION = 8;
   NOTICE_REASON_CONNECTION_FALLBACK = 9;
   NOTICE_REASON_CONNECTIONS_UNAVAILABLE = 10;
+  NOTICE_REASON_PROVIDER_REFUSAL = 11;
 }
 
 enum NoticeSeverity {
@@ -418,6 +419,10 @@ message ReviewerErrorRow {
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
   string detail = 3 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  oneof provider_failure {
+    ProviderRefusalFacts provider_refusal = 4;
+    ConnectionsUnavailable connections_unavailable = 5;
+  }
 }
 
 message CacheWarning {
@@ -468,6 +473,33 @@ message ReasoningOmission {
   int32 count = 1 [(buf.validate.field).int32.gte = 1];
 }
 
+enum ProviderRefusalReason {
+  PROVIDER_REFUSAL_REASON_UNSPECIFIED = 0;
+  PROVIDER_REFUSAL_REASON_OPENCODE_RATE_LIMITED = 1;
+  PROVIDER_REFUSAL_REASON_OPENCODE_GO_QUOTA_EXHAUSTED = 2;
+  PROVIDER_REFUSAL_REASON_OPENCODE_BILLING_REQUIRED = 3;
+  PROVIDER_REFUSAL_REASON_OPENCODE_CREDIT_LIMIT_EXCEEDED = 4;
+  PROVIDER_REFUSAL_REASON_OPENCODE_API_KEY_MISSING = 5;
+  PROVIDER_REFUSAL_REASON_OPENCODE_API_KEY_REJECTED = 6;
+  PROVIDER_REFUSAL_REASON_OPENCODE_GO_SUBSCRIPTION_UNAVAILABLE = 7;
+  PROVIDER_REFUSAL_REASON_OPENCODE_ACCESS_DENIED = 8;
+}
+
+message ProviderRefusalFacts {
+  string connection_id = 1 [(buf.validate.field).string.(kent.api.shared.connection_id) = true];
+  ProviderRefusalReason reason = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  optional kent.api.auth.OpenCodeGoQuotaWindow window = 3 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
+  google.protobuf.Duration retry_after = 4 [(buf.validate.field).duration.gte = {}];
+  google.protobuf.Timestamp reset_at = 5;
+  kent.api.auth.APIKeyEnvironment api_key_environment = 6;
+
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.provider_refusal.api_key_environment"
+    message: "API key environment facts require an API key refusal"
+    expression: "!has(this.api_key_environment) || this.reason in [5, 6]"
+  };
+}
+
 message UnavailableConnection {
   string id = 1 [(buf.validate.field).string.min_len = 1];
   optional google.protobuf.Timestamp available_at = 2;
@@ -476,6 +508,7 @@ message UnavailableConnection {
 message ConnectionsUnavailable {
   repeated UnavailableConnection members = 1 [(buf.validate.field).repeated.min_items = 1];
   repeated string diagnostics = 2;
+  repeated ProviderRefusalFacts provider_refusals = 3;
 }
 
 message BackgroundNoticeIdentity {
@@ -526,6 +559,7 @@ message NoticeRow {
   optional ReasoningOmission reasoning_omission = 19;
   optional ConnectionReplacement connection_fallback = 20;
   optional ConnectionsUnavailable connections_unavailable = 21;
+  ProviderRefusalFacts provider_refusal = 22;
   optional string thinking_effort = 18 [
     (buf.validate.field).string.min_len = 1,
     (buf.validate.field).cel = {
@@ -547,7 +581,7 @@ message NoticeRow {
   option (buf.validate.message).cel = {
     id: "kent.transcript.connection_notice_payload"
     message: "connection payloads require their matching reason"
-    expression: "has(this.connection_fallback) == (this.reason == 9) && has(this.connections_unavailable) == (this.reason == 10)"
+    expression: "has(this.connection_fallback) == (this.reason == 9) && has(this.connections_unavailable) == (this.reason == 10) && has(this.provider_refusal) == (this.reason == 11)"
   };
   option (buf.validate.message).cel = {
     id: "kent.transcript.notice_reason_payload"
@@ -561,7 +595,7 @@ message NoticeRow {
       "(this.reason == 6 && has(this.provider_model_mismatch) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.reasoning_omission) && !has(this.diagnostic) && !has(this.background)) || "
       "(this.reason == 7 && this.severity == 1 && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.reasoning_omission) && !has(this.diagnostic) && !has(this.background)) || "
       "(this.reason == 8 && this.severity == 2 && has(this.reasoning_omission) && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.diagnostic) && !has(this.background)) || "
-      "(this.reason in [9, 10] && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.reasoning_omission) && !has(this.diagnostic) && !has(this.background))"
+      "(this.reason in [9, 10, 11] && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.reasoning_omission) && (this.reason == 11 || !has(this.diagnostic)) && !has(this.background))"
   };
 }
 
@@ -916,6 +950,7 @@ message StepFailure {
     google.protobuf.Empty update_kent = 4;
     google.protobuf.Empty provider_selection = 5;
     google.protobuf.Empty connections_unavailable = 8;
+    ProviderRefusalFacts api_key_refusal = 9;
   }
   enum Disposition {
     DISPOSITION_UNSPECIFIED = 0;
@@ -923,6 +958,11 @@ message StepFailure {
   }
   // Present when the failure abnormally ended the Session Runtime.
   optional Disposition disposition = 7 [(buf.validate.field).enum = {defined_only: true not_in: [0]}];
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.step_failure.api_key_refusal"
+    message: "live API key refusal must describe a missing or rejected key"
+    expression: "!has(this.api_key_refusal) || this.api_key_refusal.reason in [5, 6]"
+  };
 }
 
 message StepSignIn {
@@ -1236,6 +1276,7 @@ message Hydration {
 message ConnectionReplacement {
   string previous_id = 1 [(buf.validate.field).string.min_len = 1];
   string current_id = 2 [(buf.validate.field).string.min_len = 1];
+  ProviderRefusalFacts provider_refusal = 3;
 }
 
 message Event {

@@ -52,10 +52,10 @@ func parseOutputItems(items []responses.ResponseOutputItemUnion, policy response
 	for index, item := range items {
 		indexed = append(indexed, indexedResponseOutputItem{Item: item, OutputIndex: int64(index)})
 	}
-	return parseIndexedOutputItems(indexed, policy)
+	return parseIndexedOutputItems(indexed, policy, nil)
 }
 
-func parseIndexedOutputItems(items []indexedResponseOutputItem, policy responsesPolicy) ([]ResponseItem, *string, MessagePhase, *ProviderPhase, []ToolCall, []ReasoningEntry, []ReasoningItem, error) {
+func parseIndexedOutputItems(items []indexedResponseOutputItem, policy responsesPolicy, openCodeCredential *string) ([]ResponseItem, *string, MessagePhase, *ProviderPhase, []ToolCall, []ReasoningEntry, []ReasoningItem, error) {
 	parsers := newResponseOutputItemParsers(
 		responseOutputItemParserRegistration{itemType: "message", parser: messageOutputItemParser{}},
 		responseOutputItemParserRegistration{itemType: "function_call", parser: functionCallOutputItemParser{}},
@@ -90,6 +90,14 @@ func parseIndexedOutputItems(items []indexedResponseOutputItem, policy responses
 		contribution, parseErr := parsed.Parse(item, providerPhase)
 		if parseErr != nil {
 			return nil, nil, "", nil, nil, nil, nil, parseErr
+		}
+		if openCodeCredential != nil {
+			// The provider item holds arguments as a string containing JSON.
+			for _, call := range contribution.ToolCalls {
+				if !openCodeJSONIsCredentialFree(bytes.NewReader(call.Input), *openCodeCredential) {
+					return nil, nil, "", nil, nil, nil, nil, errOpenCodeOutputCredential
+				}
+			}
 		}
 		stampParsedOutputIndex(&contribution, int64(outputIndex))
 		canonical = append(canonical, contribution.CanonicalItems...)

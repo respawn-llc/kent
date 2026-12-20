@@ -20,6 +20,7 @@ import (
 type responseStreamAccumulator struct {
 	attempt                  *providerAttemptDiagnostic
 	policy                   responsesPolicy
+	openCodeCredential       *string
 	callbacks                StreamCallbacks
 	windowTokens             int
 	assistantText            strings.Builder
@@ -31,6 +32,8 @@ type responseStreamAccumulator struct {
 	finalizedOutput          []indexedResponseOutputItem
 	responseError            *responseStreamError
 }
+
+var errOpenCodeOutputCredential = errors.New("OpenCode Responses output failed credential validation")
 
 type responseStreamError struct {
 	Raw              string
@@ -57,7 +60,7 @@ func (a *responseStreamAccumulator) hasCompleted() bool {
 
 func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUnion) {
 	if err := validateReasoningStreamEvent(evt); err != nil {
-		a.recordReasoningProviderError(err)
+		a.recordProviderContractError(err)
 		return
 	}
 	switch evt.Type {
@@ -71,8 +74,15 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 		}
 		a.consumeAssistantDelta(evt.OutputIndex, evt.Delta)
 	case "response.output_text.done":
+		if a.rejectOpenCodeCredentialEcho(evt.Text) {
+			return
+		}
 		a.assistantMessages.SetFinalizedText(evt.OutputIndex, evt.Text)
 	case "response.output_item.added", "response.output_item.done":
+		if a.openCodeCredential != nil && !openCodeJSONIsCredentialFree(strings.NewReader(evt.Item.RawJSON()), *a.openCodeCredential) {
+			a.recordProviderContractError(errOpenCodeOutputCredential)
+			return
+		}
 		if evt.Type == "response.output_item.done" {
 			a.finalizedOutput = append(a.finalizedOutput, indexedResponseOutputItem{Item: evt.Item, OutputIndex: evt.OutputIndex})
 		}
@@ -83,7 +93,7 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 			return
 		}
 		a.reasoning.UpsertReasoningItem(evt.Item, evt.OutputIndex)
-		a.recordReasoningAccumulatorError()
+		a.recordProviderContractError(a.reasoning.err)
 		if evt.Type == "response.output_item.done" && evt.Item.Type == "message" && a.callbacks.OnAssistantSourceComplete != nil {
 			item := a.assistantMessages.byIndex[evt.OutputIndex].message
 			item.OutputIndex = evt.OutputIndex
@@ -99,61 +109,24 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 			}
 		}
 		if a.callbacks.OnOutputItem != nil && evt.Item.Type != "message" && evt.Item.Type != "reasoning" {
-			items, _, _, _, _, _, _, err := parseOutputItems([]responses.ResponseOutputItemUnion{evt.Item}, a.policy)
+			output := indexedResponseOutputItem{Item: evt.Item, OutputIndex: evt.OutputIndex}
+			items, _, _, _, _, _, _, err := parseIndexedOutputItems([]indexedResponseOutputItem{output}, a.policy, a.openCodeCredential)
 			if err != nil {
-				a.responseError = &responseStreamError{ProviderContract: &responseStreamProviderContract{Message: err.Error()}}
+				a.recordProviderContractError(err)
 				return
 			}
 			for _, item := range items {
-				item.OutputIndex = evt.OutputIndex
 				a.callbacks.OnOutputItem(item)
 			}
 		}
 	case "response.reasoning_summary_text.delta":
-		coordinate, coordinateErr := reasoningSourceCoordinate(evt.OutputIndex, evt.SummaryIndex)
-		if coordinateErr != nil {
-			a.recordReasoningProviderError(coordinateErr)
-			return
-		}
-		identity, identityErr := reasoningItemIdentity(evt.ItemID, evt.SummaryIndex)
-		if identityErr != nil {
-			a.recordReasoningProviderError(identityErr)
-			return
-		}
-		a.reasoning.Append(reasoningRoleSummary, coordinate, identity, evt.Delta)
-		a.recordReasoningAccumulatorError()
-		a.emitReasoningSummaryDelta(coordinate)
+		a.consumeReasoningSummary(evt, evt.Delta, true)
 	case "response.reasoning_summary_text.done":
-		coordinate, coordinateErr := reasoningSourceCoordinate(evt.OutputIndex, evt.SummaryIndex)
-		if coordinateErr != nil {
-			a.recordReasoningProviderError(coordinateErr)
-			return
-		}
-		identity, identityErr := reasoningItemIdentity(evt.ItemID, evt.SummaryIndex)
-		if identityErr != nil {
-			a.recordReasoningProviderError(identityErr)
-			return
-		}
-		a.reasoning.Set(reasoningRoleSummary, coordinate, identity, evt.Text)
-		a.recordReasoningAccumulatorError()
-		a.emitReasoningSummaryDelta(coordinate)
+		a.consumeReasoningSummary(evt, evt.Text, false)
 	case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
-		if evt.Part.Type != "summary_text" {
-			return
+		if evt.Part.Type == "summary_text" {
+			a.consumeReasoningSummary(evt, evt.Part.Text, false)
 		}
-		coordinate, coordinateErr := reasoningSourceCoordinate(evt.OutputIndex, evt.SummaryIndex)
-		if coordinateErr != nil {
-			a.recordReasoningProviderError(coordinateErr)
-			return
-		}
-		identity, identityErr := reasoningItemIdentity(evt.ItemID, evt.SummaryIndex)
-		if identityErr != nil {
-			a.recordReasoningProviderError(identityErr)
-			return
-		}
-		a.reasoning.Set(reasoningRoleSummary, coordinate, identity, evt.Part.Text)
-		a.recordReasoningAccumulatorError()
-		a.emitReasoningSummaryDelta(coordinate)
 	case "response.completed":
 		completedEvent := evt.AsResponseCompleted()
 		a.attempt.observeResponse(evt.Type, completedEvent.Response, a.windowTokens)
@@ -194,12 +167,10 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 
 func (a *responseStreamAccumulator) assistantPresentation(item ResponseItem) (string, *session.NativeAssistantPresentation, error) {
 	text := optionalStringValue(item.Content)
-	streamed := ""
-	if observed, ok := a.assistantMessages.byIndex[item.OutputIndex]; ok && observed.deltaText != nil {
-		streamed = observed.deltaText.String()
-	} else if pending := a.assistantMessages.pendingDeltas[item.OutputIndex]; pending != nil {
-		streamed = pending.String()
+	if a.openCodeCredential != nil && openCodeStringEchoesCredential(item.Content, *a.openCodeCredential) {
+		return "", nil, errOpenCodeOutputCredential
 	}
+	streamed := a.assistantMessages.streamedText(item.OutputIndex)
 	if a.callbacks.OnAssistantDelta == nil && item.Content != nil && *item.Content != "" {
 		streamed = ""
 	}
@@ -237,6 +208,14 @@ func (a *responseStreamAccumulator) consumeAssistantDelta(outputIndex int64, tex
 		return
 	}
 	a.assistantMessages.AppendDelta(outputIndex, text)
+	if a.openCodeCredential != nil {
+		streamed := a.assistantMessages.streamedText(outputIndex)
+		// A new match can only start in this delta or within one credential's length of its boundary.
+		tail := len(text) + min(len(streamed)-len(text), len(*a.openCodeCredential)-1)
+		if a.rejectOpenCodeCredentialEcho(streamed[len(streamed)-tail:]) {
+			return
+		}
+	}
 	a.emitAssistantDelta(AssistantDelta{Text: text, Phase: phase, OutputIndex: textutil.Value(outputIndex)})
 	a.assistantStartedByOutput[outputIndex] = true
 }
@@ -276,34 +255,49 @@ func (a *responseStreamAccumulator) Err(providerID string, responseStatus *respo
 	}
 }
 
-func (a *responseStreamAccumulator) emitReasoningSummaryDelta(coordinate reasoningCoordinate) {
-	if a.callbacks.OnReasoningSummaryDelta == nil || a.reasoning == nil || a.reasoning.err != nil {
+func (a *responseStreamAccumulator) consumeReasoningSummary(evt responses.ResponseStreamEventUnion, text string, appendText bool) {
+	coordinate, err := reasoningSourceCoordinate(evt.OutputIndex, evt.SummaryIndex)
+	if err != nil {
+		a.recordProviderContractError(err)
 		return
 	}
+	if a.rejectOpenCodeCredentialEcho(evt.ItemID) {
+		return
+	}
+	identity, err := reasoningItemIdentity(evt.ItemID, evt.SummaryIndex)
+	if err != nil {
+		a.recordProviderContractError(err)
+		return
+	}
+	if appendText {
+		a.reasoning.Append(reasoningRoleSummary, coordinate, identity, text)
+	} else {
+		a.reasoning.Set(reasoningRoleSummary, coordinate, identity, text)
+	}
+	a.recordProviderContractError(a.reasoning.err)
 	entry := a.reasoning.Current(reasoningRoleSummary, coordinate)
-	if entry == nil {
+	if entry == nil || a.rejectOpenCodeCredentialEcho(entry.Text) {
 		return
 	}
-	a.callbacks.OnReasoningSummaryDelta(a.policy.reasoningDelta(*entry))
+	if a.callbacks.OnReasoningSummaryDelta != nil {
+		a.callbacks.OnReasoningSummaryDelta(a.policy.reasoningDelta(*entry))
+	}
 }
 
-func (a *responseStreamAccumulator) recordReasoningProviderError(err error) {
+func (a *responseStreamAccumulator) rejectOpenCodeCredentialEcho(text string) bool {
+	if a.openCodeCredential == nil || !openCodeStringEchoesCredential(&text, *a.openCodeCredential) {
+		return false
+	}
+	a.recordProviderContractError(errOpenCodeOutputCredential)
+	return true
+}
+
+func (a *responseStreamAccumulator) recordProviderContractError(err error) {
 	if a == nil || err == nil || a.responseError != nil {
 		return
 	}
 	a.responseError = &responseStreamError{
 		ProviderContract: &responseStreamProviderContract{Message: err.Error()},
-	}
-}
-
-func (a *responseStreamAccumulator) recordReasoningAccumulatorError() {
-	if a == nil || a.reasoning == nil || a.reasoning.err == nil || a.responseError != nil {
-		return
-	}
-	a.responseError = &responseStreamError{
-		ProviderContract: &responseStreamProviderContract{
-			Message: a.reasoning.err.Error(),
-		},
 	}
 }
 
@@ -338,7 +332,7 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 		return ResponsesResponse{}, err
 	}
 	output := a.finalizedOutput
-	parsedItems, parsedText, parsedPhase, parsedProviderPhase, parsedCalls, parsedReasoning, parsedReasoningItems, err := parseIndexedOutputItems(output, a.policy)
+	parsedItems, parsedText, parsedPhase, parsedProviderPhase, parsedCalls, parsedReasoning, parsedReasoningItems, err := parseIndexedOutputItems(output, a.policy, a.openCodeCredential)
 	if err != nil {
 		return ResponsesResponse{}, err
 	}
@@ -376,6 +370,9 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 	if parsedPhase != "" {
 		finalPhase = parsedPhase
 		finalProviderPhase = parsedProviderPhase
+	}
+	if a.openCodeCredential != nil && openCodeStringEchoesCredential(finalText, *a.openCodeCredential) {
+		return ResponsesResponse{}, errOpenCodeOutputCredential
 	}
 	// Like Codex, accept only output_item.done items. The completed
 	// event supplies completion metadata, not conversation output.
@@ -685,6 +682,16 @@ func (a *assistantMessageAccumulator) AppendDelta(outputIndex int64, text string
 	}
 	item.deltaText.WriteString(text)
 	a.byIndex[outputIndex] = item
+}
+
+func (a *assistantMessageAccumulator) streamedText(outputIndex int64) string {
+	if item := a.byIndex[outputIndex]; item.deltaText != nil {
+		return item.deltaText.String()
+	}
+	if pending := a.pendingDeltas[outputIndex]; pending != nil {
+		return pending.String()
+	}
+	return ""
 }
 
 func (a *assistantMessageAccumulator) SetFinalizedText(outputIndex int64, text string) {

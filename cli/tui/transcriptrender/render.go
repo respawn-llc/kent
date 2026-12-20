@@ -4,11 +4,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"core/cli/internal/pathdisplay"
 	"core/shared/clientui"
-	"core/shared/llmerrors"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
@@ -175,7 +173,15 @@ func renderCommittedRow(
 		}
 		return Row{Group: GroupReviewerFeedback, Lines: renderMarkdownTextBlock(StyleRoleNoticeReviewer, text, width, mode, toolMeta{}, textBlockOptions{}, linkPresentation)}
 	case *transcriptpb.CommittedRow_ReviewerError:
-		return Row{Group: GroupReviewerError, Lines: renderTextBlock(StyleRoleError, row.GetReviewerError().Detail, width, mode)}
+		errorRow := row.GetReviewerError()
+		switch failure := errorRow.ProviderFailure.(type) {
+		case *transcriptpb.ReviewerErrorRow_ProviderRefusal:
+			return Row{Group: GroupReviewerError, Lines: renderTextBlockWithOptions(StyleRoleError, providerRefusalDiagnosticText(failure.ProviderRefusal, errorRow.Detail), "", width, mode, toolMeta{}, textBlockOptions{forceFull: true})}
+		case *transcriptpb.ReviewerErrorRow_ConnectionsUnavailable:
+			return Row{Group: GroupReviewerError, Lines: renderTextBlockWithOptions(StyleRoleError, connectionsUnavailableText(failure.ConnectionsUnavailable), "", width, mode, toolMeta{}, textBlockOptions{forceFull: true})}
+		default:
+			return Row{Group: GroupReviewerError, Lines: renderTextBlock(StyleRoleError, errorRow.Detail, width, mode)}
+		}
 	default:
 		return Row{Group: GroupNotice, Lines: renderTextBlock(StyleRoleNotice, "unknown transcript row", width, mode)}
 	}
@@ -766,20 +772,21 @@ func noticeRoleAndText(row *transcriptpb.NoticeRow, visibility transcriptpb.Entr
 		if !isError {
 			role = StyleRoleWarning
 		}
-		return role, fmt.Sprintf("Switched connection from %s to %s because usage was exhausted", row.ConnectionFallback.PreviousId, row.ConnectionFallback.CurrentId)
+		replacement := row.ConnectionFallback
+		text := fmt.Sprintf("Switched connection from %s to %s", replacement.PreviousId, replacement.CurrentId)
+		if replacement.ProviderRefusal == nil || replacement.ProviderRefusal.ConnectionId == replacement.PreviousId {
+			text += " because usage was exhausted"
+		}
+		if refusal := ProviderRefusalText(replacement.ProviderRefusal); refusal != "" {
+			text += "\n" + refusal
+		}
+		return role, text
 	}
 	if row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_CONNECTIONS_UNAVAILABLE {
-		var lines []string
-		lines = append(lines, "Configured connections are unavailable. "+llmerrors.ConnectionsUnavailableRecoveryAction)
-		for _, member := range row.ConnectionsUnavailable.Members {
-			if member.AvailableAt == nil {
-				lines = append(lines, fmt.Sprintf("%s: already attempted", member.Id))
-			} else {
-				lines = append(lines, fmt.Sprintf("%s: available after %s", member.Id, member.AvailableAt.AsTime().Local().Format(time.RFC3339)))
-			}
-		}
-		lines = append(lines, row.ConnectionsUnavailable.Diagnostics...)
-		return role, strings.Join(lines, "\n")
+		return role, connectionsUnavailableText(row.ConnectionsUnavailable)
+	}
+	if row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_PROVIDER_REFUSAL {
+		return role, providerRefusalDiagnosticText(row.ProviderRefusal, row.GetDiagnostic().GetDetail())
 	}
 	if isError && row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_LEGACY_UNTYPED_NOTICE && row.LegacyText != nil {
 		return role, *row.LegacyText

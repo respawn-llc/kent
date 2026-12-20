@@ -31,6 +31,8 @@ const (
 	connectionTemplateGrokCLIProxy       connectionTemplate = "grok_cli_proxy"
 	connectionTemplateGrokAPI            connectionTemplate = "grok_api"
 	connectionTemplateDeepSeekAPI        connectionTemplate = "deepseek_api"
+	connectionTemplateOpenCodeGo         connectionTemplate = "opencode_go"
+	connectionTemplateOpenCodeConsole    connectionTemplate = "opencode_console"
 )
 
 type connectionForm struct {
@@ -71,6 +73,10 @@ func connectionTemplateFor(definition config.ProviderConnection) connectionTempl
 		return connectionTemplateGrokAPI
 	case config.ConnectionDeepSeekAPIKey:
 		return connectionTemplateDeepSeekAPI
+	case config.ConnectionOpenCodeGo:
+		return connectionTemplateOpenCodeGo
+	case config.ConnectionOpenCodeConsole:
+		return connectionTemplateOpenCodeConsole
 	}
 	if definition.Protocol.IsSubscription() {
 		return connectionTemplateSubscription
@@ -100,6 +106,10 @@ func (f *connectionForm) selectTemplate(template connectionTemplate) {
 		f.definition = config.ProviderConnection{Protocol: config.ConnectionGrokAPIKey}
 	case connectionTemplateDeepSeekAPI:
 		f.definition = config.ProviderConnection{Protocol: config.ConnectionDeepSeekAPIKey}
+	case connectionTemplateOpenCodeGo:
+		f.definition = config.ProviderConnection{Protocol: config.ConnectionOpenCodeGo}
+	case connectionTemplateOpenCodeConsole:
+		f.definition = config.ProviderConnection{Protocol: config.ConnectionOpenCodeConsole}
 	case connectionTemplateOpenAIAPI:
 		endpoint := config.DefaultOpenAIResponsesEndpoint
 		f.definition = config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: &endpoint}
@@ -125,12 +135,14 @@ func (f *connectionForm) steps() []onboardingStepDefinition {
 					{ID: string(connectionTemplateGrokCLIProxy), Group: "Grok", Title: "Grok Subscription via the CLI proxy (experimental)", Description: "Emulate the official CLI. May be removed or break due to compatibility."},
 					{ID: string(connectionTemplateGrokAPI), Group: "Grok", Title: "Grok API key", Description: "Regular API Key billing"},
 					{ID: string(connectionTemplateDeepSeekAPI), Group: "DeepSeek", Title: "DeepSeek API key", Description: "Regular API Key billing"},
+					{ID: string(connectionTemplateOpenCodeGo), Group: "OpenCode", Title: "OpenCode Go", Description: "Use your OpenCode Go subscription"},
+					{ID: string(connectionTemplateOpenCodeConsole), Group: "OpenCode", Title: "OpenCode Console", Description: "Pay from your workspace balance"},
 					{ID: string(connectionTemplateAPI), Group: "Generic", Title: "Responses-compatible API key"},
 					{ID: string(connectionTemplateAnonymous), Group: "Generic", Title: "No auth"},
 				}}
 		}, apply: func(_ *onboardingFlowState, value string) error {
 			switch template := connectionTemplate(value); template {
-			case connectionTemplateSubscription, connectionTemplateSubscriptionDevice, connectionTemplateOpenAIAPI, connectionTemplateGrokSubscription, connectionTemplateGrokCLIProxy, connectionTemplateGrokAPI, connectionTemplateDeepSeekAPI, connectionTemplateAPI, connectionTemplateAnonymous:
+			case connectionTemplateSubscription, connectionTemplateSubscriptionDevice, connectionTemplateOpenAIAPI, connectionTemplateGrokSubscription, connectionTemplateGrokCLIProxy, connectionTemplateGrokAPI, connectionTemplateDeepSeekAPI, connectionTemplateOpenCodeGo, connectionTemplateOpenCodeConsole, connectionTemplateAPI, connectionTemplateAnonymous:
 				f.selectTemplate(template)
 				return nil
 			default:

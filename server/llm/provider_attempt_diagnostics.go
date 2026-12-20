@@ -24,6 +24,7 @@ const (
 // anything to model-visible history. Missing usage is not a zero-token charge.
 type providerAttemptDiagnostic struct {
 	logger           *slog.Logger
+	credential       *string
 	started          time.Time
 	responseID       *string
 	servedModel      *string
@@ -48,7 +49,8 @@ func (t *HTTPTransport) startProviderAttempt(
 		return nil
 	}
 	attempt := &providerAttemptDiagnostic{
-		started: time.Now(),
+		started:    time.Now(),
+		credential: openCodeErrorCredential(preparation.variant.ProviderID, preparation.authHeader),
 		localCompaction: operation == providerAttemptGenerate && request.Purpose != nil &&
 			*request.Purpose == modelcontract.ProviderOperationPurposeCompaction,
 		logger: slog.Default().With(
@@ -72,15 +74,15 @@ func (a *providerAttemptDiagnostic) observeResponse(eventType string, response r
 		return
 	}
 	if a.localCompaction {
-		a.compactionOutput = describeCompactionOutput(eventType, response)
+		a.compactionOutput = a.describeCompactionOutput(eventType, response)
 	}
-	if id := textutil.OptionalTrimmedString(response.ID); id != nil {
+	if id := a.responseField(response.ID); id != nil {
 		a.responseID = id
 	}
-	if model := textutil.OptionalTrimmedString(string(response.Model)); model != nil {
+	if model := a.responseField(string(response.Model)); model != nil {
 		a.servedModel = model
 	}
-	if tier := textutil.OptionalTrimmedString(string(response.ServiceTier)); tier != nil {
+	if tier := a.responseField(string(response.ServiceTier)); tier != nil {
 		a.servedTier = tier
 	}
 	if response.JSON.Usage.Valid() {
@@ -94,6 +96,13 @@ func (a *providerAttemptDiagnostic) observeResponse(eventType string, response r
 			a.reasoningTokens = textutil.Value(response.Usage.OutputTokensDetails.ReasoningTokens)
 		}
 	}
+}
+
+func (a *providerAttemptDiagnostic) responseField(value string) *string {
+	if a.credential != nil {
+		value = sanitizeOpenCodeDiagnostic(value, *a.credential, 100)
+	}
+	return textutil.OptionalTrimmedString(value)
 }
 
 func (a *providerAttemptDiagnostic) finish(ctx context.Context, response *http.Response, err error) {
@@ -111,15 +120,15 @@ func (a *providerAttemptDiagnostic) finish(ctx context.Context, response *http.R
 	var requestID *string
 	if response != nil {
 		status = textutil.Value(response.StatusCode)
-		requestID = textutil.OptionalTrimmedString(response.Header.Get("x-request-id"))
+		requestID = a.responseField(response.Header.Get("x-request-id"))
 	}
 	var code *UnifiedErrorCode
 	var providerError *ProviderAPIError
 	if errors.As(err, &providerError) {
 		status = providerError.StatusCode
 		code = &providerError.Code
-		if requestID == nil {
-			requestID = providerError.ProviderRequestID
+		if requestID == nil && providerError.ProviderRequestID != nil {
+			requestID = a.responseField(*providerError.ProviderRequestID)
 		}
 	}
 	usage := Usage{}
@@ -165,9 +174,15 @@ func (a *providerAttemptDiagnostic) assistantTextConflict(outputIndex int64, str
 		commonPrefix++
 	}
 	offset := max(0, commonPrefix-32)
-	// Byte excerpts preserve exact evidence even when a difference splits UTF-8.
-	// JSON logs encode these bounded private excerpts as base64.
-	a.logger.Warn("assistant text conflict",
+	log := a.logger
+	if a.credential == nil {
+		// JSON logs encode these bounded byte excerpts as base64.
+		log = log.With(
+			"streamed_excerpt", []byte(streamed[offset:min(len(streamed), offset+256)]),
+			"completed_excerpt", []byte(completed[offset:min(len(completed), offset+256)]),
+		)
+	}
+	log.Warn("assistant text conflict",
 		"kind", "assistant_text_conflict",
 		"response_id", diagnosticOptional(a.responseID),
 		"output_index", outputIndex,
@@ -175,7 +190,5 @@ func (a *providerAttemptDiagnostic) assistantTextConflict(outputIndex int64, str
 		"completed_bytes", len(completed),
 		"common_prefix_bytes", commonPrefix,
 		"excerpt_offset", offset,
-		"streamed_excerpt", []byte(streamed[offset:min(len(streamed), offset+256)]),
-		"completed_excerpt", []byte(completed[offset:min(len(completed), offset+256)]),
 	)
 }

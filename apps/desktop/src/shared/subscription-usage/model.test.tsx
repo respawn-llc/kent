@@ -25,6 +25,7 @@ function setup(connections: readonly SubscriptionConnection[] | Error = [{ id: "
     () => ({
       chrome: useAtomValue(chrome.state),
       chat: useAtomValue(chat.state),
+      chromeVisible: useAtomValue(chrome.visible),
       openChrome: useAtomSet(chrome.open),
       openChat: useAtomSet(chat.open),
       retryChrome: useAtomSet(chrome.retry),
@@ -47,6 +48,63 @@ test("unavailable Session bindings are hidden without quota reads", async () => 
   });
   expect(view.result.current.chat.error).toBeNull();
   expect(view.read).not.toHaveBeenCalled();
+});
+
+test("Console-only hides both subscription surfaces and performs zero quota reads", async () => {
+  const view = setup([{ id: "balance", supported: false }]);
+  view.binding.mockResolvedValue({ connectionID: "balance", supported: false });
+  act(() => {
+    view.result.current.openChrome();
+    view.result.current.openChat();
+  });
+  await waitFor(() => {
+    expect(view.result.current.chromeVisible).toBe(false);
+    expect(view.result.current.chat.hidden).toBe(true);
+  });
+  expect(view.read).not.toHaveBeenCalled();
+});
+
+test("opening navigation reads supported connections with at most four requests in flight", async () => {
+  const supported = Array.from({ length: 10 }, (_, index) => ({
+    id: `go-${index.toString()}`,
+    supported: true,
+  }));
+  const view = setup([...supported, { id: "balance", supported: false }]);
+  const responses = supported.map(() => deferred<SubscriptionUsage>());
+  const attempts = new Set<string>();
+  let concurrent = 0;
+  let maximum = 0;
+  view.read.mockImplementation(async (id) => {
+    const index = supported.findIndex((connection) => connection.id === id);
+    const response = responses[index];
+    if (response === undefined) throw new Error(`unexpected usage read ${id}`);
+    attempts.add(id);
+    concurrent++;
+    maximum = Math.max(maximum, concurrent);
+    try {
+      return await response.promise;
+    } finally {
+      concurrent--;
+    }
+  });
+  act(() => {
+    view.result.current.openChrome();
+  });
+  try {
+    await waitFor(() => {
+      expect(concurrent).toBe(4);
+    });
+  } finally {
+    await act(async () => {
+      for (const response of responses) response.resolve(usage);
+    });
+  }
+  await waitFor(() => {
+    expect(view.result.current.chrome.rows.map((row) => row.data)).toEqual(supported.map(() => usage));
+  });
+  expect(maximum).toBe(4);
+  expect(attempts).toEqual(new Set(supported.map(({ id }) => id)));
+  expect(view.read).toHaveBeenCalledTimes(supported.length);
 });
 
 test("two consumers share an in-flight connection read and its cached result", async () => {
