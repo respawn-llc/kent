@@ -197,7 +197,7 @@ func nativeCacheRootAllowed(root FilesystemRoot, conventional bool, homeRoot Fil
 		slog.Warn("native file cache root redirect is not an existing directory", "path", root.LexicalPath, "resolved_path", root.RealPath)
 		return false
 	}
-	coversHome, err := filesystemRootContains(root, homeRoot.RealPath)
+	coversHome, err := nativeCacheRootContains(root, homeRoot.RealPath)
 	if err != nil {
 		slog.Warn("native file cache root boundary check failed", "path", root.LexicalPath, "error", err)
 		return false

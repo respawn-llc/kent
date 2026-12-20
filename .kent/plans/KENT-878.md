@@ -100,7 +100,11 @@
    - [x] Keep ordinary Workspace containment unchanged while resolving the LocalAppData relationship through cache-specific identity checks.
    - [x] Make the ENOTDIR cache exception and normal cache allowance share one cache decision; reuse the exact lexical helper for missing roots.
    - [x] Run focused tests, server lint, Go build, and diff checks.
-   - [ ] Commit the correction round.
+   - [x] Commit the correction round.
+13. [ ] Use actual filesystem identity for the server-home redirect boundary.
+   - [x] Reuse cache-specific containment for redirected cache roots while preserving ordinary Workspace containment behavior.
+   - [x] Run focused tests, server lint, Go build, and diff checks.
+   - [x] Commit the correction round.
 
 ## Testing
 
