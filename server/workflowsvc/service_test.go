@@ -2649,16 +2649,20 @@ func TestValidateWorkflowGraphDraftNormalizesNodeKeysBeforeValidation(t *testing
 			edge.ContextMode = pb.ContextMode_WORKFLOW_CONTEXT_MODE_CONTINUE_SESSION
 			edge.ContextSource = &pb.ContextSource{
 				Kind:    pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_SELECTED_NODE,
-				NodeKey: proto.String(" agent "),
+				NodeKey: proto.String("agent"),
 			}
 		}
 	}
 
-	validated, err := service.ValidateWorkflowGraphDraft(ctx, &pb.GraphValidateDraftRequest{
+	request := &pb.GraphValidateDraftRequest{
 		WorkflowId: workflowID.String(),
 		Graph:      graph,
 		Modes:      []pb.ValidationMode{pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT},
-	})
+	}
+	if err := protoapi.Validate(request); err != nil {
+		t.Fatalf("validate request contract: %v", err)
+	}
+	validated, err := service.ValidateWorkflowGraphDraft(ctx, request)
 	if err != nil {
 		t.Fatalf("ValidateWorkflowGraphDraft: %v", err)
 	}
@@ -2676,11 +2680,15 @@ func TestValidateWorkflowGraphDraftNormalizesNodeKeysBeforeValidation(t *testing
 			node.Key = "agent"
 		}
 	}
-	duplicateValidation, err := service.ValidateWorkflowGraphDraft(ctx, &pb.GraphValidateDraftRequest{
+	duplicateRequest := &pb.GraphValidateDraftRequest{
 		WorkflowId: workflowID.String(),
 		Graph:      duplicateGraph,
 		Modes:      []pb.ValidationMode{pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT},
-	})
+	}
+	if err := protoapi.Validate(duplicateRequest); err != nil {
+		t.Fatalf("validate duplicate request contract: %v", err)
+	}
+	duplicateValidation, err := service.ValidateWorkflowGraphDraft(ctx, duplicateRequest)
 	if err != nil {
 		t.Fatalf("ValidateWorkflowGraphDraft duplicate: %v", err)
 	}
@@ -2689,11 +2697,15 @@ func TestValidateWorkflowGraphDraftNormalizesNodeKeysBeforeValidation(t *testing
 		t.Fatalf("draft validation = %+v, want duplicate Node keys after trimming", duplicateResult)
 	}
 
-	preview, err := service.PreviewWorkflowGraphSave(ctx, &pb.GraphSavePreviewRequest{
+	previewRequest := &pb.GraphSavePreviewRequest{
 		WorkflowId:      workflowID.String(),
 		ExpectedVersion: current.Definition.Workflow.Version,
 		Graph:           duplicateGraph,
-	})
+	}
+	if err := protoapi.Validate(previewRequest); err != nil {
+		t.Fatalf("validate preview request contract: %v", err)
+	}
+	preview, err := service.PreviewWorkflowGraphSave(ctx, previewRequest)
 	if err != nil {
 		t.Fatalf("PreviewWorkflowGraphSave: %v", err)
 	}

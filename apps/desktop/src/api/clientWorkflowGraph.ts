@@ -51,26 +51,32 @@ export function workflowGraphDraftPayload(graph: WorkflowGraphDraft) {
       displayName: group.name,
       description: group.description,
     })),
-    edges: graph.edges.map((edge) => ({
-      id: edge.id,
-      transitionGroupId: edge.transitionGroupID,
-      key: edge.key,
-      targetNodeId: edge.targetNodeID,
-      assigneeSelection: workflowAssigneeSelection.encode(edge.assigneeSelection),
-      thinkingSelection: workflowThinkingSelection.encode(edge.thinkingSelection),
-      requiresApproval: edge.requiresApproval,
-      contextMode: workflowContextMode.encode(edge.contextMode),
-      contextSource: {
-        kind: workflowContextSourceKind.encode(edge.contextSource.kind),
-        nodeKey: edge.contextSource.nodeKey === "" ? undefined : edge.contextSource.nodeKey,
-      },
-      promptTemplate: edge.promptTemplate,
-      parameters: edge.parameters.map((parameter) => ({
-        key: parameter.key,
-        description: parameter.description,
-        purpose: workflowParameterPurpose.encode(parameter.purpose),
-      })),
-    })),
+    edges: graph.edges.map((edge) => {
+      const contextSourceNodeKey =
+        edge.contextSource.kind === "selected_node"
+          ? edge.contextSource.nodeKey.trim()
+          : edge.contextSource.nodeKey;
+      return {
+        id: edge.id,
+        transitionGroupId: edge.transitionGroupID,
+        key: edge.key,
+        targetNodeId: edge.targetNodeID,
+        assigneeSelection: workflowAssigneeSelection.encode(edge.assigneeSelection),
+        thinkingSelection: workflowThinkingSelection.encode(edge.thinkingSelection),
+        requiresApproval: edge.requiresApproval,
+        contextMode: workflowContextMode.encode(edge.contextMode),
+        contextSource: {
+          kind: workflowContextSourceKind.encode(edge.contextSource.kind),
+          nodeKey: contextSourceNodeKey === "" ? undefined : contextSourceNodeKey,
+        },
+        promptTemplate: edge.promptTemplate,
+        parameters: edge.parameters.map((parameter) => ({
+          key: parameter.key,
+          description: parameter.description,
+          purpose: workflowParameterPurpose.encode(parameter.purpose),
+        })),
+      };
+    }),
   });
 }
 
