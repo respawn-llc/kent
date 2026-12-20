@@ -91,12 +91,6 @@ func ChatSettings[R interface {
 	return Intent[R, T]{binding[R, P, T]{value, R.ChatSettings}}
 }
 
-func WorkflowThinking[R interface {
-	WorkflowThinking(context.Context, P) (T, error)
-}, P, T any](value P) Intent[R, T] {
-	return Intent[R, T]{binding[R, P, T]{value, R.WorkflowThinking}}
-}
-
 func FastMode[R interface {
 	FastMode(context.Context, P) (T, error)
 }, P, T any](value P) Intent[R, T] {
