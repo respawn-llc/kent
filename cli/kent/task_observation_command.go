@@ -31,22 +31,28 @@ func taskObservationUsage(mode taskpb.ObservationMode) commandUsage {
 	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
 		return leafCommandUsage(
 			config.Command+" task watch [--project <project>] [--json] [--ignore-questions] [--ignore-approvals] <task>",
-			"Observe Task outcomes, including pending prompts.",
-			"Returns Task Done, interruptions, execution errors, and pending Questions or access Approvals.",
-			"--ignore-questions and --ignore-approvals independently exclude prompts from the report; prompts remain pending.",
-			"Human output shows outcomes and prompt hints; filtered prompts point to Session review. --json writes the stable envelope.",
-			"Exit 0 for ordinary outcomes, 1 for failure, 130 for interruption, and 2 for usage.",
-			"Example: "+config.Command+" task watch KNT-123",
-			"To wait through prompts for Task completion or failure, use "+config.Command+" task wait.",
+			"Print pending questions and access requests as soon as they appear.",
+			"Otherwise, wait until the task finishes, fails, or is interrupted.",
+			"Ignored prompts stay pending. Watch skips workflow transition approvals.",
+			"",
+			"Example: "+config.Command+" task watch KENT-123 --ignore-approvals",
+			"",
+			"To select an option for a prompt reported by --json:",
+			"  "+config.Command+" question answer --session <answer_target.session_id> --question-id <question_id> --option <number>",
+			"If watch only reports prompts, it exits 0.",
+			"To skip all prompts, use "+config.Command+" task wait. See "+config.Command+" task wait --help for exit codes.",
 		)
 	}
 	return leafCommandUsage(
 		config.Command+" task wait [--project <project>] [--json] <task>",
-		"Wait for Task Done, interruption, or a current-work failure; pending prompts are ignored.",
-		"Questions and access Approvals do not return from wait; handle them normally while work continues.",
-		"Human and --json output use the formats and exit behavior described by task watch.",
-		"Example: "+config.Command+" task wait KNT-123",
-		"Use "+config.Command+" task watch to observe and handle prompts.",
+		"Wait until the task finishes, fails, or is interrupted.",
+		"This command ignores questions and access requests.",
+		"To handle them yourself, use "+config.Command+" task watch.",
+		"",
+		"Example: "+config.Command+" task wait KENT-123 --json",
+		"",
+		"The default output is text. Use --json to parse the result.",
+		"Exit codes: 0 for success, 1 for failure, 2 for invalid arguments, 130 for interruption.",
 	)
 }
 
@@ -55,7 +61,7 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 	modeName := protoapi.TaskObservationMode.FromProto(mode)
 	fs := newCommandFlagSet(config.Command+" task "+modeName, &diagnostics, taskObservationUsage(mode))
 	project := fs.String("project", ".", "Project key, UUID, or path")
-	jsonOut := fs.Bool("json", false, "write a stable JSON envelope")
+	jsonOut := fs.Bool("json", false, "print the outcome as JSON")
 	filters := &observationPromptFilters{}
 	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
 		filters = registerObservationPromptFilterFlags(fs)

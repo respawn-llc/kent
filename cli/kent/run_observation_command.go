@@ -26,12 +26,14 @@ func runLiveWaitSubcommand(args []string) int {
 	var diagnostics bytes.Buffer
 	fs := newCommandFlagSet(config.Command+" run wait", &diagnostics, leafCommandUsage(
 		config.Command+" run wait [--output-mode <mode>] [--persistence-root <root>] <session-id>",
-		"Wait for the current Run's terminal outcome; pending prompts are ignored.",
-		"Returns a Final answer, no-final result, Execution error, or Interrupted outcome.",
-		"Human prints final text or failure details; --output-mode json writes the observation envelope. No-final exits 1 in human mode and is successful in JSON without result text.",
-		"Exit 0 for a Final answer or JSON no-final; 1 for failure or human no-final, 130 for interruption, and 2 for usage.",
-		"Example: "+config.Command+" run wait <session-id>",
-		"To observe and handle prompts, use "+config.Command+" run watch.",
+		"Wait for the active run to finish and print its final answer.",
+		"This command ignores questions and access requests.",
+		"To handle them yourself, use "+config.Command+" run watch.",
+		"",
+		"Example: "+config.Command+" run wait --output-mode=json 42",
+		"",
+		"Exit codes: 0 for success, 1 for failure, 2 for invalid arguments, 130 for interruption.",
+		"No final answer: exit 1 by default, or 0 with --output-mode=json and no result field.",
 	))
 	persistenceRoot := fs.String("persistence-root", "", persistenceRootFlagUsage)
 	outputModeRaw := fs.String("output-mode", string(runOutputModeFinalText), "result format: final-text|json")
@@ -104,13 +106,17 @@ func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCl
 	var diagnostics bytes.Buffer
 	fs := newCommandFlagSet(config.Command+" run watch", &diagnostics, leafCommandUsage(
 		config.Command+" run watch [--output-mode <mode>] [--persistence-root <root>] [--ignore-questions] [--ignore-approvals] <session-id>",
-		"Observe one active Run outcome or an eligible pending prompt.",
-		"Returns one eligible prompt immediately (exit 0) or the active Run's terminal outcome.",
-		"Excluded prompts stay pending; filtered human output points to Session review.",
-		"JSON uses the same observation envelope; see run wait for terminal output and exit rules.",
-		"Without an active Run, only excluded prompts produce prompts_excluded; an empty idle Session produces no_active_execution.",
-		"Example: "+config.Command+" run watch <session-id>",
-		"To wait through prompts for the Run result, use "+config.Command+" run wait.",
+		"Wait for a question, an access request, or the end of the run.",
+		"Print the first matching prompt and exit 0, even if it was already pending.",
+		"Ignored prompts stay pending. To skip all prompts, use "+config.Command+" run wait.",
+		"",
+		"Example: "+config.Command+" run watch --ignore-questions 42",
+		"",
+		"To select an option for the prompt reported by --output-mode=json:",
+		"  "+config.Command+" question answer --session <answer_target.session_id> --question-id <question_id> --option <number>",
+		"If the session is idle and no prompt matches, watch exits 1.",
+		"The JSON error code is prompts_excluded if the filters hid every pending prompt.",
+		"See "+config.Command+" run wait --help for run results and exit codes.",
 	))
 	persistenceRoot := fs.String("persistence-root", "", persistenceRootFlagUsage)
 	outputModeRaw := fs.String("output-mode", string(runOutputModeFinalText), "result format: final-text|json")

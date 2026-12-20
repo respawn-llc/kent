@@ -235,6 +235,9 @@
 - The server must supply typed Approval decisions in authoritative option order. The terminal must resolve their display labels locally.
 - The show command writes `No questions pending` and succeeds when no ordinary Question or access request is pending.
 - `kent question answer` requires `--option <one-based-number>`, non-blank `--commentary <text>`, or both.
+- Without `--question-id`, `kent question answer` must select the first pending prompt in the selected Session.
+- The `--question-id <id>` flag must be used with `--session <session-id>` and must select that exact pending ordinary Question or access request. It must accept the `question_id` from observation JSON together with that outcome's `answer_target.session_id`.
+- When no pending prompt matches `--question-id`, the command must exit with status 1 and submit no answer.
 - When an agent invokes the answer command, it must send the invoking agent's Session identity separately from the selected target Session. Server validation and the direct-parent Question-answer restriction are defined in [Questions And Approvals](core-runtime-tools.md#questions-and-approvals).
 - An ordinary Question supports numbered options and freeform answers.
 - A live internal access request requires `--option`. Kent maps that option through the authoritative ordered option object and submits the typed decision with optional `--commentary` through the shared server-owned Approval action.
@@ -445,7 +448,7 @@
 - Watch must preserve the order and output of eligible outcomes except for the human prompt hint below. Excluding a prompt must not prevent watch from returning another eligible outcome.
 - If the projection contains only excluded prompts and watch can still observe eligible outcomes, it must continue waiting for them through its existing event notifications.
 - Excluding a prompt must not answer or dismiss it.
-- When Task watch or Run watch shows an eligible prompt in human output with an exclusion enabled, it must direct the caller to review pending prompts in the Session rather than print a direct answer command. The prompt shown by filtered watch might not be the prompt the ordinary answer command selects.
+- When Task watch or Run watch shows an eligible prompt in human output with an exclusion enabled, it must direct the caller to review pending prompts in the Session. Exact answer targeting must use the prompt ID in JSON.
 
 ## Observation Command Help
 
@@ -470,6 +473,7 @@
 - Each outcome is a flat object whose `kind` selects its remaining fields.
 - Outcome kinds are `question`, `final_answer`, `execution_error`, `interrupted`, and `task_done`.
 - A Question outcome contains `question_id`, `text`, ordered `suggestions`, optional one-based `recommended_option_index`, and `answer_target: {"session_id":"…"}`.
+- The `question_id` and `answer_target.session_id` pair must identify the exact pending prompt for `kent question answer`.
 - A freeform Question uses an empty `suggestions` array.
 - An access-request Question must map the server's ordered typed Approval decisions to locally resolved labels in `suggestions` and omit `recommended_option_index`.
 - A Final answer outcome may contain `result`, `session_name`, `warnings`, and `duration_ms`.
