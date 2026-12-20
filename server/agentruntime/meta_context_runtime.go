@@ -97,7 +97,7 @@ func (e *Engine) initializeFreshMetaContext(
 		})
 		return errors.Join(applyErr, committedErr)
 	}
-	options.IncludeHeadless = e.cfg.HeadlessMode
+	options.IncludeHeadless = e.store.Meta().HeadlessActive
 	if goal, ok := e.goalContinuation().activeGoal(); ok {
 		options.ActiveGoal = &goal
 	}
@@ -109,7 +109,7 @@ func (e *Engine) initializeFreshMetaContext(
 		return err
 	}
 	e.setGenerationContext(preparedGenerationContext{})
-	return e.store.SetHeadlessActive(e.cfg.HeadlessMode)
+	return nil
 }
 
 func (e *Engine) ensureMetaContextForCompaction(ctx context.Context, stepID string) error {

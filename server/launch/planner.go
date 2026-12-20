@@ -1182,7 +1182,9 @@ func (p Planner) createSession(
 	mode Mode,
 	initialChat *session.ChatDraftState,
 ) (*session.Store, error) {
-	plan, err := p.prepareCreation(ctx, origin, mode, runtimeids.NewSessionID(), initialChat)
+	plan, err := p.prepareCreation(ctx, origin, mode, runtimeids.NewSessionID(), session.CreationRequest{
+		InitialChat: initialChat, Headless: mode == ModeHeadless,
+	})
 	if err != nil {
 		return nil, err
 	}
