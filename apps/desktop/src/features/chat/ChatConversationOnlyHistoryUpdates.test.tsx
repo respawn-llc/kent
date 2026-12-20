@@ -7,9 +7,11 @@ import {
   assistantDelta,
   assistantRows,
   boundedPage,
+  closeOptions,
   expectOnScreen,
   expectOrder,
   history,
+  menuTrigger,
   mountPagedHistory,
   newerEdge,
   notice,
@@ -168,34 +170,52 @@ it.each(["enabled", "disabled"] as const)(
     expect(history().queryByText(firstTool)).not.toBeInTheDocument();
     expect(history().queryByText(lastTool)).not.toBeInTheDocument();
 
-    // Reading either edge can revisit the error through adjacent pages.
-    async function readAvailablePages() {
-      const limit = browseRead + pages.length;
-      while (browseRead < limit) {
-        const read = fixture.requests[browseRead];
-        if (read === undefined) break;
-        if (read === null) throw new Error("Expected an adjacent ledger page.");
+    const markers = errors === "enabled" ? [first, failure, next, last] : [first, next, last];
+    // Either edge can revisit a page. Continue on the next request or the reading milestone.
+    async function readUntilVisible(expected: readonly string[]) {
+      const deadline = performance.now() + 3000;
+      while (performance.now() < deadline) {
+        const read = await waitFor(() => {
+          const requested = fixture.requests[browseRead];
+          if (requested !== undefined) return requested;
+          for (const marker of expected) {
+            expect(history().getByText(marker)).toBeVisible();
+            expectOnScreen(list, marker);
+          }
+          return undefined;
+        });
+        if (read === undefined) return;
+        if (read === null) throw new Error("Unexpected ledger history read without an adjacent cursor.");
         const cursor = read.direction === "older" ? "newerCursor" : "olderCursor";
         const page = pages.find((candidate) => candidate[cursor] === read.value);
-        if (page === undefined) throw new Error("Missing ledger page for the requested cursor.");
+        if (page === undefined) {
+          throw new Error(`Unexpected ledger history read: ${read.direction}(${String(read.value)}).`);
+        }
         await fixture.deliverPage(read, page);
         browseRead++;
       }
-      await fixture.stable();
+      throw new Error(
+        `Ledger history did not reach ${expected.join(", ")}: ${JSON.stringify(fixture.requests)}.`,
+      );
     }
     // Increase the viewport height so the adjacent messages can be read together.
     act(() => {
       fixture.geometry.resize(list, 250);
     });
     await newerEdge(list);
-    await readAvailablePages();
+    await readUntilVisible([last]);
     await olderEdge(list);
-    await readAvailablePages();
-    expectOrder(first, next, last);
+    await readUntilVisible(markers);
     expect(history().queryAllByText(failure)).toHaveLength(errors === "enabled" ? 1 : 0);
-    const markers = errors === "enabled" ? [first, failure, next, last] : [first, next, last];
     expectOrder(...markers);
-    for (const marker of markers) expectOnScreen(list, marker);
+    await user.click(menuTrigger());
+    expect(
+      await screen.findByRole("menuitemcheckbox", {
+        name: appI18n.t("chat.history.errors"),
+        checked: errors === "enabled",
+      }),
+    ).toBeVisible();
+    await closeOptions(user);
   },
 );
 

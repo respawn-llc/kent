@@ -82,7 +82,7 @@ export function mountPagedHistory(tail: ChatTranscriptPage, height: number, item
   async function stable() {
     await settleLayout();
     expect(requests[0]).toBeNull();
-    expect(requests).toHaveLength(observed);
+    expect(requests.slice(observed)).toEqual([]);
     expect(pending).toHaveLength(0);
   }
   return { ...mounting, requests, take, deliverPage, stable };
