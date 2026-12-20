@@ -25,8 +25,6 @@ func BuildShellInvocation(shellPath, script string, login, suppressUserStartup b
 	}
 	if suppressUserStartup {
 		switch name {
-		case "bash":
-			return ShellInvocation{Arguments: []string{"--noprofile", "--norc", "-c", script}, Argv0: name}
 		case "zsh":
 			return ShellInvocation{Arguments: []string{"-f", "-c", script}, Argv0: name}
 		case "fish":

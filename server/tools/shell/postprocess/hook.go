@@ -83,17 +83,22 @@ func (p userHookProcessor) Process(ctx context.Context, envelope Envelope) (Deci
 			Err:      errors.New("command postprocess environment snapshot is missing"),
 		}
 	}
-	environment := tools.EnrichShellEnvForSession(req.Environment.Values.Entries(), req.OwnerSessionID)
+	baseEnvironment := req.Environment.Native
+	if req.Environment.Managed != nil {
+		baseEnvironment = req.Environment.Managed.Entries()
+	}
+	environment := tools.EnrichShellEnvForSession(baseEnvironment, req.OwnerSessionID)
 	environment, err = tools.FilterCredentialEnvironment(p.persistenceRoot, environment)
 	if err != nil {
 		return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: err}
 	}
-	values, err := commandenv.NewEnvironment(environment)
-	if err != nil {
-		return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: err}
-	}
-	commandEnvironment := commandenv.CommandEnvironment{
-		Values: &values, ResolveExecutable: req.Environment.ResolveExecutable,
+	commandEnvironment := commandenv.CommandEnvironment{Native: environment}
+	if req.Environment.Managed != nil {
+		values, err := commandenv.NewEnvironment(environment)
+		if err != nil {
+			return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: err}
+		}
+		commandEnvironment = commandenv.CommandEnvironment{Managed: &values}
 	}
 	cmd, err := commandenv.CommandContext(timeoutCtx, commandEnvironment, hookPath)
 	if err != nil {

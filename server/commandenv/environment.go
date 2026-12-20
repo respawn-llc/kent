@@ -13,10 +13,10 @@ type Environment struct {
 	values map[string]string
 }
 
-// CommandEnvironment is a prepared child environment and its executable lookup policy.
+// CommandEnvironment carries ordered native exports or managed exports with PATH lookup.
 type CommandEnvironment struct {
-	Values            *Environment
-	ResolveExecutable bool
+	Native  []string
+	Managed *Environment
 }
 
 func NewEnvironment(entries []string) (Environment, error) {

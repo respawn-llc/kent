@@ -46,10 +46,10 @@ func TestBuildShellInvocationSuppressesManagedUserStartupByFamily(t *testing.T) 
 		shell     string
 		arguments []string
 	}{
-		{shell: "/bin/bash", arguments: []string{"--noprofile", "--norc", "-c", "command"}},
 		{shell: "/bin/zsh", arguments: []string{"-f", "-c", "command"}},
 		{shell: "/usr/bin/fish", arguments: []string{"--no-config", "-c", "command"}},
 		{shell: "/bin/tcsh", arguments: []string{"-f", "-c", "command"}},
+		{shell: "/opt/bin/bash-3.2", arguments: []string{"-c", "command"}},
 	} {
 		got := BuildShellInvocation(test.shell, "command", false, true)
 		if !reflect.DeepEqual(got.Arguments, test.arguments) {

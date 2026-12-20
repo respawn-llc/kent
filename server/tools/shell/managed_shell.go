@@ -34,9 +34,9 @@ func prepareManagedShell(invocation managedShellInvocation, selectedEnvironment 
 		return preparedManagedShell{}, errors.New("managed shell command has no configured account shell")
 	}
 	script := invocation.command
-	if !invocation.login && filepath.Base(shell) == "bash" {
+	if !invocation.login {
 		var err error
-		script, selectedEnvironment, err = prepareManagedBash(script, selectedEnvironment)
+		script, selectedEnvironment, err = prepareManagedCommand(shell, script, selectedEnvironment)
 		if err != nil {
 			return preparedManagedShell{}, err
 		}
@@ -46,17 +46,25 @@ func prepareManagedShell(invocation managedShellInvocation, selectedEnvironment 
 	return preparedManagedShell{command: command, environment: selectedEnvironment, argv0: shellInvocation.Argv0}, nil
 }
 
-func prepareManagedBash(userCommand string, environment commandenv.Environment) (string, commandenv.Environment, error) {
-	script := userCommand
+func prepareManagedCommand(shell, userCommand string, environment commandenv.Environment) (string, commandenv.Environment, error) {
 	if value, present := environment.Lookup("BASH_ENV"); present {
 		key, err := bashEnvironmentTransferKey(environment)
 		if err != nil {
 			return "", commandenv.Environment{}, err
 		}
-		environment = environment.Without("BASH_ENV").With(key, value)
-		script = `export BASH_ENV="$` + key + `"` + "\nunset " + key + "\n" + userCommand
+		environment = environment.With("BASH_ENV", "/dev/null").With(key, value)
+		var prelude string
+		switch filepath.Base(shell) {
+		case "fish":
+			prelude = `set -gx BASH_ENV "$` + key + `"` + "\nset -e " + key + "\n"
+		case "csh", "tcsh":
+			prelude = `setenv BASH_ENV "$` + key + `"` + "\nunsetenv " + key + "\n"
+		default:
+			prelude = `export BASH_ENV="$` + key + `"` + "\nunset " + key + "\n"
+		}
+		return prelude + userCommand, environment, nil
 	}
-	return script, environment, nil
+	return userCommand, environment, nil
 }
 
 func bashEnvironmentTransferKey(environment commandenv.Environment) (string, error) {

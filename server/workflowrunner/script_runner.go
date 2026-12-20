@@ -101,13 +101,17 @@ func currentNodeScriptCommand(
 	if err != nil {
 		return sessionruntime.ScriptCommand{}, fmt.Errorf("prepare Workflow Script environment: %w", err)
 	}
-	values, err := commandenv.NewEnvironment(env)
-	if err != nil {
-		return sessionruntime.ScriptCommand{}, fmt.Errorf("prepare Workflow Script environment: %w", err)
+	commandEnvironment := commandenv.CommandEnvironment{Native: env}
+	if serviceEnvironment != nil {
+		values, err := commandenv.NewEnvironment(env)
+		if err != nil {
+			return sessionruntime.ScriptCommand{}, fmt.Errorf("prepare Workflow Script environment: %w", err)
+		}
+		commandEnvironment = commandenv.CommandEnvironment{Managed: &values}
 	}
 	return sessionruntime.ScriptCommand{
 		Path: resolvedPath, Workdir: stringPointer(executionRoot.EffectiveRoot()),
-		Environment: commandenv.CommandEnvironment{Values: &values, ResolveExecutable: serviceEnvironment != nil},
+		Environment: commandEnvironment,
 		Stdin:       stdin,
 	}, nil
 }

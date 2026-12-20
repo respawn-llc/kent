@@ -64,11 +64,11 @@ func TestNewRunnerCopiesPresentHook(t *testing.T) {
 	}
 	hookPath = originalPath + ".missing"
 
-	result, err := runner.Apply(context.Background(), Request{
+	result, err := runner.Apply(context.Background(), withNativeEnvironment(Request{
 		ToolName:    toolspec.ToolExecCommand,
 		CommandText: "printf input",
 		Output:      "input",
-	})
+	}))
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}

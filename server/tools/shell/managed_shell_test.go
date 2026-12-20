@@ -48,7 +48,7 @@ func TestPrepareManagedShellUsesSharedLoginConvention(t *testing.T) {
 	}
 }
 
-func TestPrepareManagedBashStagesSelectedBASHENVOutsideWrapperEnvironment(t *testing.T) {
+func TestPrepareManagedShellStagesSelectedBASHENVOutsideWrapperEnvironment(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		value *string
@@ -67,24 +67,28 @@ func TestPrepareManagedBashStagesSelectedBASHENVOutsideWrapperEnvironment(t *tes
 				t.Fatal(err)
 			}
 			prepared, err := prepareManagedShell(managedShellInvocation{
-				shell: stringPointer("/bin/bash"), command: "command",
+				shell: stringPointer("/bin/bash-3.2"), command: "command",
 			}, environment)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, present := prepared.environment.Lookup("BASH_ENV"); present {
-				t.Fatal("BASH_ENV is active during wrapper startup")
-			}
 			if test.value == nil {
-				if len(prepared.environment.Entries()) != 1 || len(prepared.command) != 5 {
+				if _, present := prepared.environment.Lookup("BASH_ENV"); present {
+					t.Fatal("BASH_ENV was added when it was absent")
+				}
+				if len(prepared.environment.Entries()) != 1 ||
+					!slices.Equal(prepared.command, []string{"/bin/bash-3.2", "-c", "command"}) {
 					t.Fatal("wrapper added a BASH_ENV transfer when the variable was absent")
 				}
 				return
 			}
+			if value, present := prepared.environment.Lookup("BASH_ENV"); !present || value != "/dev/null" {
+				t.Fatalf("wrapper BASH_ENV = %q, present %t; want startup suppression", value, present)
+			}
 			var transferKey string
 			for _, entry := range prepared.environment.Entries() {
 				key, value, ok := strings.Cut(entry, "=")
-				if ok && key != "PATH" {
+				if ok && strings.HasPrefix(key, "KENT_INTERNAL_BASH_ENV_") {
 					if transferKey != "" || value != *test.value {
 						t.Fatalf("unexpected transferred environment entry %q", entry)
 					}
@@ -93,6 +97,14 @@ func TestPrepareManagedBashStagesSelectedBASHENVOutsideWrapperEnvironment(t *tes
 			}
 			if transferKey == "" {
 				t.Fatalf("BASH_ENV was not safely staged for the submitted command: %#v", prepared.command)
+			}
+			wantCommand := []string{
+				"/bin/bash-3.2",
+				"-c",
+				`export BASH_ENV="$` + transferKey + `"` + "\nunset " + transferKey + "\ncommand",
+			}
+			if !slices.Equal(prepared.command, wantCommand) {
+				t.Fatalf("managed Bash invocation = %#v, want staged BASH_ENV restored before command", prepared.command)
 			}
 		})
 	}

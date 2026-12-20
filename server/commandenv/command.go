@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -19,12 +20,12 @@ func CommandContext(
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("command executable is required")
 	}
-	if environment.ResolveExecutable && environment.Values == nil {
-		return nil, errors.New("command environment is required for executable lookup")
+	if environment.Managed != nil && environment.Native != nil {
+		return nil, errors.New("command environment cannot contain both native and managed exports")
 	}
 	executable := name
-	if environment.ResolveExecutable {
-		resolved, err := resolveExecutable(name, *environment.Values)
+	if environment.Managed != nil {
+		resolved, err := resolveExecutable(name, *environment.Managed)
 		if err != nil {
 			return nil, err
 		}
@@ -32,8 +33,10 @@ func CommandContext(
 	}
 	command := exec.CommandContext(ctx, executable, args...)
 	command.Args[0] = name
-	if environment.Values != nil {
-		command.Env = environment.Values.Entries()
+	if environment.Managed != nil {
+		command.Env = environment.Managed.Entries()
+	} else if environment.Native != nil {
+		command.Env = slices.Clone(environment.Native)
 	}
 	return command, nil
 }

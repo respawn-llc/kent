@@ -192,11 +192,13 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 	ownerSessionID := strings.TrimSpace(req.OwnerSessionID)
 	ownerStepID := strings.TrimSpace(req.OwnerStepID)
 	baseEnvironment := os.Environ()
+	hookEnvironment := commandenv.CommandEnvironment{Native: baseEnvironment}
 	if m.serviceEnvironment != nil {
 		childEnvironment, environmentErr := m.serviceEnvironment.EnvironmentForCommand(ctx, m.persistenceRoot, true)
 		if environmentErr != nil {
 			return processResult{}, fmt.Errorf("prepare shell environment: %w", environmentErr)
 		}
+		hookEnvironment = commandenv.CommandEnvironment{Managed: &childEnvironment}
 		baseEnvironment = childEnvironment.Entries()
 	}
 	environment := tools.EnrichShellEnvForInvocation(baseEnvironment, ownerSessionID, ownerStepID)
@@ -204,27 +206,32 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 	if err != nil {
 		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
 	}
-	selectedEnvironment, err := commandenv.NewEnvironment(environment)
-	if err != nil {
-		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
+	commandEnvironment := commandenv.CommandEnvironment{
+		Native: environment,
 	}
-	postprocessValues := selectedEnvironment
-	postprocessEnvironment := commandenv.CommandEnvironment{
-		Values: &postprocessValues, ResolveExecutable: m.serviceEnvironment != nil,
+	var selectedEnvironment *commandenv.Environment
+	if m.serviceEnvironment != nil {
+		values, err := commandenv.NewEnvironment(environment)
+		if err != nil {
+			return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
+		}
+		selectedEnvironment = &values
+		commandEnvironment = commandenv.CommandEnvironment{Managed: selectedEnvironment}
 	}
 	commandArgs := req.Command
 	argv0 := ""
 	if req.managedShell != nil {
-		prepared, prepareErr := prepareManagedShell(*req.managedShell, selectedEnvironment)
+		if selectedEnvironment == nil {
+			return processResult{}, errors.New("managed shell command requires a managed service environment")
+		}
+		prepared, prepareErr := prepareManagedShell(*req.managedShell, *selectedEnvironment)
 		if prepareErr != nil {
 			return processResult{}, fmt.Errorf("prepare managed shell command: %w", prepareErr)
 		}
 		commandArgs = prepared.command
 		argv0 = prepared.argv0
-		selectedEnvironment = prepared.environment
+		commandEnvironment = commandenv.CommandEnvironment{Managed: &prepared.environment}
 	}
-	commandEnvironment := postprocessEnvironment
-	commandEnvironment.Values = &selectedEnvironment
 	cmd, err := commandenv.CommandContext(context.Background(), commandEnvironment, commandArgs[0], commandArgs[1:]...)
 	if err != nil {
 		return processResult{}, fmt.Errorf("prepare shell command: %w", err)
@@ -261,7 +268,7 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 		executionCorrelation: cloneExecutionCorrelation(req.ExecutionCorrelation),
 		command:              strings.TrimSpace(req.DisplayCommand),
 		workdir:              workdir,
-		environment:          &postprocessEnvironment,
+		environment:          &hookEnvironment,
 		raw:                  req.Raw,
 		postprocessor:        runner,
 		preserveOutput:       runner.PreservesRawOutput(req.Raw),

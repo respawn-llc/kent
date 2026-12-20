@@ -107,6 +107,58 @@ type serviceStatus struct {
 	HealthPID    int      `json:"health_pid,omitempty"`
 }
 
+type systemdRuntimeState struct {
+	LoadState   string
+	ActiveState string
+	MainPID     int
+}
+
+func parseSystemdServiceRuntime(output string) (systemdRuntimeState, error) {
+	var (
+		state      systemdRuntimeState
+		loadSet    bool
+		activeSet  bool
+		mainPIDSet bool
+	)
+	for _, line := range strings.Split(output, "\n") {
+		if line == "" {
+			continue
+		}
+		key, value, found := strings.Cut(line, "=")
+		if !found {
+			return systemdRuntimeState{}, errors.New("systemd returned an invalid service property")
+		}
+		switch key {
+		case "LoadState":
+			if loadSet || value == "" {
+				return systemdRuntimeState{}, errors.New("systemd returned an invalid LoadState")
+			}
+			state.LoadState = value
+			loadSet = true
+		case "ActiveState":
+			if activeSet || value == "" {
+				return systemdRuntimeState{}, errors.New("systemd returned an invalid ActiveState")
+			}
+			state.ActiveState = value
+			activeSet = true
+		case "MainPID":
+			if mainPIDSet {
+				return systemdRuntimeState{}, errors.New("systemd returned duplicate MainPID properties")
+			}
+			pid, err := strconv.Atoi(value)
+			if err != nil || pid < 0 {
+				return systemdRuntimeState{}, errors.New("systemd returned an invalid MainPID")
+			}
+			state.MainPID = pid
+			mainPIDSet = true
+		}
+	}
+	if !loadSet || !activeSet || !mainPIDSet {
+		return systemdRuntimeState{}, errors.New("systemd returned incomplete service properties")
+	}
+	return state, nil
+}
+
 type serviceBackend interface {
 	Name() string
 	Install(ctx context.Context, spec serviceSpec, force bool, start bool) error
