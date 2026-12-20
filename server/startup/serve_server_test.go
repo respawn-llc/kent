@@ -123,13 +123,10 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 	if err := proxyhttp.Configure(proxy); err != nil {
 		t.Fatal(err)
 	}
-	req.LoadOptions.ConfigRoot = root
-	resolved, err := serverbootstrap.ResolveConfig(req)
+	cfg, err := loadLeasedConfig(&req, root, origin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := resolved.Config
-	cfg.Source.Sources["persistence_root"] = origin
 	signInCtx, cancelSignIn := context.WithCancel(t.Context())
 	t.Cleanup(cancelSignIn)
 	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, auth.NewFileStore(config.GlobalAuthConfigPath(cfg)), environment.Lookup, config.Loaders{})
@@ -1031,6 +1028,32 @@ func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testi
 	_, retryErr := remote.Finalize(t.Context(), &onboardingpb.FinalizeRequest{})
 	if !errors.Is(retryErr, serverapi.ErrOnboardingFinalizeConfigAlreadyExists) {
 		t.Fatalf("retry error = %v, want config_already_exists", retryErr)
+	}
+}
+
+func TestInitialConfigLoadUsesLeasedRootAfterEnvironmentChange(t *testing.T) {
+	t.Setenv(config.PersistenceRootEnvName, t.TempDir())
+	root, origin, err := config.ResolvePersistenceRootWithOrigin("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := corepkg.AcquireRootLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lease.Close() }()
+	other := t.TempDir()
+	t.Setenv(config.PersistenceRootEnvName, other)
+	req := serverbootstrap.Request{}
+	cfg, err := loadLeasedConfig(&req, root, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PersistenceRoot != root || cfg.Source.Sources["persistence_root"].Kind != config.SourceEnv {
+		t.Fatal("initial config lost the leased root or its environment source")
+	}
+	if files, err := os.ReadDir(other); err != nil || len(files) != 0 {
+		t.Fatalf("unexpected startup writes outside leased root: %v, %v", files, err)
 	}
 }
 

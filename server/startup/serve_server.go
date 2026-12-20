@@ -40,6 +40,17 @@ type ServeServer struct {
 
 var localSocketListener = listenLocalSocket
 
+func loadLeasedConfig(req *serverbootstrap.Request, root string, origin config.Origin) (config.App, error) {
+	req.LoadOptions.ConfigRoot = root
+	resolved, err := serverbootstrap.ResolveConfig(*req)
+	if err != nil {
+		panicOnMetadataMigrationFailure(err)
+		return config.App{}, err
+	}
+	resolved.Config.Source.Sources["persistence_root"] = origin
+	return resolved.Config, nil
+}
+
 func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 	bootstrapReq := serverbootstrap.Request(req)
 	root, origin, err := config.ResolvePersistenceRootWithOrigin(bootstrapReq.LoadOptions.ConfigRoot)
@@ -74,14 +85,10 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 	if err := proxyhttp.Configure(proxy); err != nil {
 		return nil, err
 	}
-	bootstrapReq.LoadOptions.ConfigRoot = root
-	resolved, err := serverbootstrap.ResolveConfig(bootstrapReq)
+	cfg, err := loadLeasedConfig(&bootstrapReq, root, origin)
 	if err != nil {
-		panicOnMetadataMigrationFailure(err)
 		return nil, err
 	}
-	cfg := resolved.Config
-	cfg.Source.Sources["persistence_root"] = origin
 	store := auth.NewFileStore(config.GlobalAuthConfigPath(cfg))
 	signInCtx, cancelSignIn := context.WithCancel(ctx)
 	defer func() {
