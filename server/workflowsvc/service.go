@@ -27,6 +27,7 @@ import (
 	"core/shared/serverapi"
 	"core/shared/textutil"
 	"core/shared/workflowcontract"
+	"core/shared/workflowkey"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -2729,7 +2730,7 @@ func workflowDefinitionFromGraphDraft(workflowID runtimeids.WorkflowID, graph *p
 			workflow.NodeIdentity{
 				WorkflowID:  workflowID,
 				ID:          workflow.NodeID(node.Id),
-				Key:         workflow.ModelKey(node.Key),
+				Key:         workflow.ModelKey(workflowkey.Canonical(node.Key)),
 				DisplayName: node.DisplayName,
 				GroupID:     textutil.OptionalExactString(groupID),
 			},

@@ -2628,6 +2628,81 @@ func TestServiceWorkflowDeletePreviewsBlocksAndPublishesDeletion(t *testing.T) {
 	}
 }
 
+func TestValidateWorkflowGraphDraftNormalizesNodeKeysBeforeValidation(t *testing.T) {
+	ctx, service, _ := newWorkflowServiceTestContext(t)
+	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
+	current, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
+	if err != nil {
+		t.Fatalf("GetWorkflow: %v", err)
+	}
+	graph := protoapi.WorkflowGraphDraftFromDefinition(current.Definition)
+	agentID := workflowServiceNodeIDByKey(t, current.Definition, "agent")
+	doneID := workflowServiceNodeIDByKey(t, current.Definition, "done")
+	for _, node := range graph.Nodes {
+		switch node.Id {
+		case agentID:
+			node.Key = " agent "
+		}
+	}
+	for _, edge := range graph.Edges {
+		if edge.TargetNodeId == doneID {
+			edge.ContextMode = pb.ContextMode_WORKFLOW_CONTEXT_MODE_CONTINUE_SESSION
+			edge.ContextSource = &pb.ContextSource{
+				Kind:    pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_SELECTED_NODE,
+				NodeKey: proto.String(" agent "),
+			}
+		}
+	}
+
+	validated, err := service.ValidateWorkflowGraphDraft(ctx, &pb.GraphValidateDraftRequest{
+		WorkflowId: workflowID.String(),
+		Graph:      graph,
+		Modes:      []pb.ValidationMode{pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT},
+	})
+	if err != nil {
+		t.Fatalf("ValidateWorkflowGraphDraft: %v", err)
+	}
+	draftResult := workflowServiceValidation(t, validated.Results, pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT)
+	if !draftResult.Valid {
+		t.Fatalf("draft validation = %+v, want a padded selected Node key to resolve after trimming", draftResult)
+	}
+	if workflowValidationHasCode(draftResult.Errors, "workflow.validation.invalid_context_source") {
+		t.Fatalf("draft validation = %+v, want padded Context Source to resolve to its normalized Node key", draftResult)
+	}
+
+	duplicateGraph := proto.CloneOf(graph)
+	for _, node := range duplicateGraph.Nodes {
+		if node.Id == doneID {
+			node.Key = "agent"
+		}
+	}
+	duplicateValidation, err := service.ValidateWorkflowGraphDraft(ctx, &pb.GraphValidateDraftRequest{
+		WorkflowId: workflowID.String(),
+		Graph:      duplicateGraph,
+		Modes:      []pb.ValidationMode{pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT},
+	})
+	if err != nil {
+		t.Fatalf("ValidateWorkflowGraphDraft duplicate: %v", err)
+	}
+	duplicateResult := workflowServiceValidation(t, duplicateValidation.Results, pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT)
+	if duplicateResult.Valid || !workflowValidationHasCode(duplicateResult.Errors, "workflow.validation.duplicate_node_key") {
+		t.Fatalf("draft validation = %+v, want duplicate Node keys after trimming", duplicateResult)
+	}
+
+	preview, err := service.PreviewWorkflowGraphSave(ctx, &pb.GraphSavePreviewRequest{
+		WorkflowId:      workflowID.String(),
+		ExpectedVersion: current.Definition.Workflow.Version,
+		Graph:           duplicateGraph,
+	})
+	if err != nil {
+		t.Fatalf("PreviewWorkflowGraphSave: %v", err)
+	}
+	previewResult := workflowServiceValidation(t, preview.ValidationResults, pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT)
+	if !workflowValidationHasCode(previewResult.Errors, "workflow.validation.duplicate_node_key") {
+		t.Fatalf("save preview validation = %+v, want duplicate Node keys after trimming", previewResult)
+	}
+}
+
 func hasWorkflowUnlinkBlocker(blockers []*pb.UnlinkProjectBlocker, code string, count int32) bool {
 	for _, blocker := range blockers {
 		if blocker.Code == code && blocker.Count == count {
