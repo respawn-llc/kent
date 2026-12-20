@@ -74,29 +74,11 @@ func resolveNativeCacheDirectory(path string) (FilesystemRoot, bool) {
 	if err != nil {
 		return FilesystemRoot{}, false
 	}
-	info, established := nativeCacheDirectoryEstablished(realPath)
-	if !established {
+	info, established := nativeCachePathEstablished(realPath, "", false)
+	if !established || info == nil || !info.IsDir() {
 		return FilesystemRoot{}, false
 	}
 	return FilesystemRoot{LexicalPath: path, RealPath: realPath, Info: info}, true
-}
-
-func nativeCacheDirectoryEstablished(path string) (os.FileInfo, bool) {
-	root := filepath.Clean(path)
-	var rootInfo os.FileInfo
-	for current := filepath.Clean(path); ; current = filepath.Dir(current) {
-		info, err := os.Lstat(current)
-		if err != nil || !nativeCacheEntryEstablished(info) || !info.IsDir() {
-			return nil, false
-		}
-		if current == root {
-			rootInfo = info
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return rootInfo, rootInfo != nil
-		}
-	}
 }
 
 func nativeCacheEntryEstablished(info os.FileInfo) bool {
@@ -151,32 +133,45 @@ func nativeCachePathWithinRoots(identity string, cacheRoots []FilesystemRoot) bo
 }
 
 func nativeCacheTargetEstablished(root string, identity string) bool {
-	root = filepath.Clean(root)
-	target := filepath.Clean(identity)
-	current := target
+	_, established := nativeCachePathEstablished(identity, root, true)
+	return established
+}
+
+func nativeCachePathEstablished(path string, boundary string, allowMissingTail bool) (os.FileInfo, bool) {
+	path = filepath.Clean(path)
+	if boundary != "" {
+		boundary = filepath.Clean(boundary)
+	}
+	var pathInfo os.FileInfo
+	current := path
 	for {
+		if boundary != "" && current == boundary {
+			return pathInfo, true
+		}
 		info, err := os.Lstat(current)
-		if errors.Is(err, os.ErrNotExist) && current != root {
+		if errors.Is(err, os.ErrNotExist) && allowMissingTail {
 			parent := filepath.Dir(current)
 			if parent == current {
-				return false
+				return nil, false
 			}
 			current = parent
 			continue
 		}
-		// Go can report an unresolved Windows junction as an irregular non-directory.
 		if err != nil || !nativeCacheEntryEstablished(info) {
-			return false
+			return nil, false
 		}
-		if current == root {
-			return info.IsDir()
+		if current == path {
+			pathInfo = info
 		}
-		if current != target && !info.IsDir() {
-			return false
+		if current != path && !info.IsDir() {
+			return nil, false
+		}
+		if boundary != "" && isFilesystemVolumeRoot(current) {
+			return nil, false
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return false
+			return pathInfo, boundary == "" && pathInfo != nil
 		}
 		current = parent
 	}

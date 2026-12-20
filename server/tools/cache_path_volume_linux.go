@@ -13,22 +13,13 @@ func isFilesystemVolumeRoot(path string) bool {
 	if !filepath.IsAbs(cleaned) {
 		return true
 	}
-	parent := filepath.Dir(cleaned)
-	if parent == cleaned {
+	if filepath.Dir(cleaned) == cleaned {
 		return true
 	}
-
-	rootMountID, rootKnown := linuxMountID(cleaned)
-	parentMountID, parentKnown := linuxMountID(parent)
-	// Treat every mount boundary as uncertain, including whole-volume bind mounts.
-	return !rootKnown || !parentKnown || rootMountID != parentMountID
-}
-
-func linuxMountID(path string) (uint64, bool) {
 	var stat unix.Statx_t
-	if err := unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_MNT_ID, &stat); err != nil ||
-		stat.Mask&unix.STATX_MNT_ID == 0 {
-		return 0, false
+	if err := unix.Statx(unix.AT_FDCWD, cleaned, 0, unix.STATX_BASIC_STATS, &stat); err != nil {
+		return true
 	}
-	return stat.Mnt_id, true
+	mountRootSupported := stat.Attributes_mask&unix.STATX_ATTR_MOUNT_ROOT != 0
+	return !mountRootSupported || stat.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0
 }
