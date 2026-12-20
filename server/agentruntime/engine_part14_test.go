@@ -341,9 +341,34 @@ func TestReopenedCompactionUsesSavedReminderIntroduction(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close engine before preparing the generation: %v", err)
 	}
-	reopened := mustNewExecTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, Config{Model: "gpt-6-sol"})
+	decision := testCompactionDecision()
+	setDecisionTestTarget(decision)
+	var attempted bool
+	decision.Request = func(context.Context, llm.DecisionBatch, func([]byte) error) (llm.DecisionResult, error) {
+		attempted = true
+		return llm.DecisionResult{}, llm.ErrInvalidRequest
+	}
+	client := &fakeCompactionClient{responses: []llm.Response{finalOutputItemResponse("second summary")}}
+	reopened := mustNewExecTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, Config{
+		Model: "gpt-6-sol", CompactionMode: "local", Decision: decision,
+	})
 	request := buildActiveTurnRequestForTest(t, reopened, nil, true)
 	assertProviderPreservedInstructions(t, request, introduction, instructions)
+
+	if err := seedMessages(reopened, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("new candidate")}); err != nil {
+		t.Fatal(err)
+	}
+	completeManualEligibilityAgentStep(t, reopened)
+	scheduleManualCompactionAndWait(t, reopened)
+	if !attempted {
+		t.Fatal("expected the next selection to reach the Decision provider")
+	}
+	for _, row := range TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, reopened).Snapshot) {
+		if row.Notice != nil && row.Notice.Reason == transcript.NoticeReasonPreservedInstructions && !slices.Equal(row.Notice.PreservedInstructions, instructions) {
+			t.Fatalf("failed selection changed the prior originals: %q", row.Notice.PreservedInstructions)
+		}
+	}
+	assertProviderPreservedInstructions(t, buildActiveTurnRequestForTest(t, reopened, nil, true), introduction, instructions)
 }
 
 func assertProviderPreservedInstructions(t *testing.T, request llm.Request, introduction string, instructions []string) {

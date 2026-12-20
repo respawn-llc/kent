@@ -191,7 +191,7 @@ func TestCompactionCandidatesUseOrdinaryUserPrompts(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			eng := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{}, Config{Decision: testCompactionDecision()})
-			got := eng.compactionCandidates(test.items, nil)
+			got := eng.compactionCandidates(test.items, nil, nil)
 			if (got != nil) != (test.want != nil) {
 				t.Fatalf("carryover prompt presence = %t, want %t", got != nil, test.want != nil)
 			}

@@ -371,7 +371,8 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, err
 	}
 	instructions := compactionInstructionsForMode(mode, instructionsInput)
-	candidates := e.compactionCandidates(input, replacementEnd)
+	priorInstructions := e.transcriptRuntimeState().compactionPreservedInstructions()
+	candidates := e.compactionCandidates(input, replacementEnd, priorInstructions)
 	var result compactionResult
 	remote := e.contextPolicy.CompactionMode == contextpb.CompactionMode_COMPACTION_MODE_PROVIDER_NATIVE
 	var dispatchFactory dispatchRequestFactory
@@ -466,7 +467,12 @@ func (e *Engine) compactNow(
 			return compactionResult{}, session.CommitReceipt{}, ctx.Err()
 		}
 		e.decisionWarning(stepID, transcript.DecisionSelectionFailure, e.cfg.Decision.Target.ID)
-		selectedMessages = e.transcriptRuntimeState().selectedCompactionMessages()
+		output.preservedInstructions = priorInstructions
+	} else if len(selectedMessages) > 0 {
+		output.preservedInstructions = &session.CompactionPreservedInstructions{
+			Introduction: strings.TrimSpace(prompts.CompactionPreservedInstructions),
+			Messages:     selectedMessages,
+		}
 	}
 	if mode == compactionModeHandoff {
 		if req := e.compaction.RequestSnapshot(); req != nil {
@@ -475,11 +481,7 @@ func (e *Engine) compactNow(
 			}
 		}
 	}
-	if len(selectedMessages) > 0 {
-		output.preservedInstructions = &session.CompactionPreservedInstructions{
-			Introduction: strings.TrimSpace(prompts.CompactionPreservedInstructions),
-			Messages:     selectedMessages,
-		}
+	if output.preservedInstructions != nil {
 		if err := e.fitCompactionInstructions(ctx, &output, session.CompactionEngine(result.engine), input, preview); err != nil {
 			if ctx.Err() != nil {
 				return compactionResult{}, session.CommitReceipt{}, ctx.Err()
@@ -541,11 +543,14 @@ func (e *Engine) emitLocalCompactionToolCallFeedback(stepID string, count int) e
 	return err
 }
 
-func (e *Engine) compactionCandidates(items []llm.ResponseItem, replacementEnd *int) []string {
+func (e *Engine) compactionCandidates(items []llm.ResponseItem, replacementEnd *int, prior *session.CompactionPreservedInstructions) []string {
 	if e.cfg.Decision == nil {
 		return nil
 	}
-	candidates := e.transcriptRuntimeState().selectedCompactionMessages()
+	var candidates []string
+	if prior != nil {
+		candidates = prior.Messages
+	}
 	if replacementEnd != nil {
 		items = items[*replacementEnd:]
 	} else {

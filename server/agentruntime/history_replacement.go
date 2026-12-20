@@ -107,12 +107,12 @@ func transcriptEntriesFromHistoryReplacement(replacement historyReplacementPaylo
 	}
 	walker.Flush()
 	if output := replacement.Output; output != nil {
-		if output.preservedInstructions != nil {
+		if messages := output.preservedMessages(); len(messages) > 0 {
 			messageType := llm.MessageTypeCompactionPreservedUserMessage
 			entries = append(entries, ChatEntry{
 				Visibility:            messageTypeTranscriptVisibility(&messageType),
 				Role:                  string(transcript.EntryRoleCompactionPreservedUserMessage),
-				PreservedInstructions: slices.Clone(output.preservedInstructions.Messages),
+				PreservedInstructions: slices.Clone(messages),
 			})
 		}
 		for _, message := range []*llm.Message{output.preservedUserMessage, output.futureAgentMessage} {

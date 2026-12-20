@@ -140,8 +140,8 @@ type assistantStreamingAppend struct {
 }
 
 type compactionCheckpoint struct {
-	Items            []llm.ResponseItem
-	selectedMessages []string
+	Items                 []llm.ResponseItem
+	preservedInstructions *session.CompactionPreservedInstructions
 }
 
 func (s *chatStore) idleResumeEvidence() (hasConversation, unansweredReminder bool) {
@@ -244,21 +244,23 @@ func (s *chatStore) BeginGeneration(_ *string, committedEntryStart int, entries 
 	s.installWorkingSetLocked(nil, &committedEntryStart, entries)
 }
 
-func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry, selectedMessages []string) {
+func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry, instructions *session.CompactionPreservedInstructions) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.compact = &compactionCheckpoint{Items: llm.CloneResponseItems(llm.PrepareResponsesInputItems(items)), selectedMessages: slices.Clone(selectedMessages)}
+	s.compact = &compactionCheckpoint{Items: llm.CloneResponseItems(llm.PrepareResponsesInputItems(items)), preservedInstructions: instructions}
 	s.transcriptEntryCount += len(entries)
 	s.providerTokenEstimateDirty = true
 }
 
-func (s *chatStore) selectedCompactionMessages() []string {
+func (s *chatStore) compactionPreservedInstructions() *session.CompactionPreservedInstructions {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.compact == nil {
+	if s.compact == nil || s.compact.preservedInstructions == nil {
 		return nil
 	}
-	return slices.Clone(s.compact.selectedMessages)
+	instructions := *s.compact.preservedInstructions
+	instructions.Messages = slices.Clone(instructions.Messages)
+	return &instructions
 }
 
 func (s *chatStore) installWorkingSetLocked(checkpoint *compactionCheckpoint, committedEntryStart *int, projectedEntries []ChatEntry) {
