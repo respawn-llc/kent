@@ -329,7 +329,7 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 		disclosures[target.RequestedPath] = prepared
 		ordered = append(ordered, prepared.target)
 
-		reason, err := c.authorizationReason(target.ResolvedPath)
+		reason, err := c.authorizationReason(target.ResolvedPath, identity)
 		if err != nil {
 			return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: p.request(target.RequestedPath, target.ResolvedPath), Cause: err}
 		}
@@ -432,7 +432,7 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 			Cause:   fmt.Errorf("file access target %q changed after approval", requestedPath),
 		}
 	}
-	reason, err := c.authorizationReason(resolvedPath)
+	reason, err := c.authorizationReason(resolvedPath, identity)
 	if err != nil {
 		return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: req, Cause: err}
 	}
@@ -449,7 +449,7 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 	return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: FileAccessReasonCallAllow}
 }
 
-func (c *FileAccessCall) authorizationReason(resolvedPath string) (*FileAccessReason, error) {
+func (c *FileAccessCall) authorizationReason(resolvedPath string, identity string) (*FileAccessReason, error) {
 	p := c.policy
 	insideWorkspace, err := p.isWithinTrustedRoot(resolvedPath)
 	if err != nil {
@@ -461,7 +461,7 @@ func (c *FileAccessCall) authorizationReason(resolvedPath string) (*FileAccessRe
 	if IsPathInTemporaryDir(resolvedPath) {
 		return fileAccessReason(FileAccessReasonTemporaryAllow), nil
 	}
-	if p.isWithinCacheRoot(resolvedPath, c.loadCacheRoots()) {
+	if nativeCachePathWithinRoots(identity, c.loadCacheRoots()) {
 		return fileAccessReason(FileAccessReasonCacheAllow), nil
 	}
 	if p.allowOutsideWorkspace {
