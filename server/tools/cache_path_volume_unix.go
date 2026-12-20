@@ -1,4 +1,4 @@
-//go:build darwin || linux
+//go:build darwin
 
 package tools
 
@@ -11,7 +11,7 @@ import (
 func isFilesystemVolumeRoot(path string) bool {
 	cleaned := filepath.Clean(path)
 	if !filepath.IsAbs(cleaned) {
-		return false
+		return true
 	}
 	parent := filepath.Dir(cleaned)
 	if parent == cleaned {
@@ -20,17 +20,17 @@ func isFilesystemVolumeRoot(path string) bool {
 
 	info, err := os.Stat(cleaned)
 	if err != nil {
-		return false
+		return true
 	}
 	parentInfo, err := os.Stat(parent)
 	if err != nil {
-		return false
+		return true
 	}
 	// Mounted volume roots have a different device identity from their parent.
 	infoStat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return false
+		return true
 	}
 	parentStat, ok := parentInfo.Sys().(*syscall.Stat_t)
-	return ok && infoStat.Dev != parentStat.Dev
+	return !ok || infoStat.Dev != parentStat.Dev
 }

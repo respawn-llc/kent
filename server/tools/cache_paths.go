@@ -59,14 +59,10 @@ func nativeFileCacheRoots() []FilesystemRoot {
 			root, exists := resolveNativeCacheDirectory(path)
 			roots = appendNativeCacheRoot(roots, root, exists, path, home, localAppData)
 		}
-		if !hasHomeCache || !nativeCacheRootAllowed(homeCache, home, localAppData) ||
-			filepath.Clean(homeCache.RealPath) != filepath.Clean(homeCachePath) {
+		if !hasHomeCache || nativeCacheRootContains(localAppData, homeCache.RealPath) {
 			return roots
 		}
-		if nativeCacheRootContains(localAppData, homeCache.RealPath) {
-			return roots
-		}
-		return append(roots, homeCache)
+		return appendNativeCacheRoot(roots, homeCache, hasHomeCache, homeCachePath, home, localAppData)
 	default:
 		homeCachePath := filepath.Join(home.RealPath, ".cache")
 		return appendNativeCacheRoot(roots, homeCache, hasHomeCache, homeCachePath, home)
@@ -135,27 +131,8 @@ func nativeCacheRootAllowed(root FilesystemRoot, protectedRoots ...FilesystemRoo
 }
 
 func nativeCacheRootContains(root FilesystemRoot, candidate string) bool {
-	if _, contains := filesystemRootRelative(root.RealPath, candidate); contains {
-		return true
-	}
-	if root.Info == nil {
-		return true
-	}
-
-	// An uncertain protected-root boundary must withhold the cache exemption.
-	for current := filepath.Clean(candidate); ; current = filepath.Dir(current) {
-		info, err := os.Stat(current)
-		if err != nil {
-			return true
-		}
-		if os.SameFile(info, root.Info) {
-			return true
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return false
-		}
-	}
+	contains, err := filesystemRootContains(root, candidate)
+	return err != nil || contains
 }
 
 func nativeCachePathWithinRoots(identity string, cacheRoots []FilesystemRoot) bool {
@@ -163,8 +140,7 @@ func nativeCachePathWithinRoots(identity string, cacheRoots []FilesystemRoot) bo
 		return false
 	}
 	for _, root := range cacheRoots {
-		_, inside := filesystemRootRelative(root.RealPath, identity)
-		if !inside {
+		if !filesystemRootLexicallyContains(root.RealPath, identity) {
 			continue
 		}
 		if nativeCacheTargetEstablished(root.RealPath, identity) {
