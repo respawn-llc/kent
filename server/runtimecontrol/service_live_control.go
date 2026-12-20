@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -234,25 +235,37 @@ func (s *Service) LiveWait(ctx context.Context, req *runtimepb.LiveWaitRequest) 
 	return resp, err
 }
 
-func (s *Service) pendingWatchQuestion(identity runtimeids.SessionIdentity) (*serverapi.ObservationQuestion, error) {
+func (s *Service) pendingWatchQuestion(
+	identity runtimeids.SessionIdentity,
+	excludedPromptKinds []promptpb.ObservationPromptKind,
+) (*serverapi.ObservationQuestion, bool, error) {
 	sessionID := identity.ID
 	if s.pendingPrompts == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	var asks []clientui.PendingAsk
 	var approvals []clientui.PendingApproval
+	excludedPromptsPresent := false
 	for _, snapshot := range s.pendingPrompts.ListPendingPrompts(sessionID.String()) {
+		kind := promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION
 		if snapshot.Request.Approval {
+			kind = promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_APPROVAL
+		}
+		if slices.Contains(excludedPromptKinds, kind) {
+			excludedPromptsPresent = true
+			continue
+		}
+		if kind == promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_APPROVAL {
 			approval, err := registry.PendingApprovalFromSnapshot(sessionID, snapshot)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			approval.ShortID = identity.ShortID
 			approvals = append(approvals, approval)
 		} else {
 			ask, err := registry.PendingAskFromSnapshot(sessionID, snapshot)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			ask.ShortID = identity.ShortID
 			asks = append(asks, ask)
@@ -260,9 +273,9 @@ func (s *Service) pendingWatchQuestion(identity runtimeids.SessionIdentity) (*se
 	}
 	prompt, ok := serverapi.FirstPendingPromptObservation(asks, approvals)
 	if !ok {
-		return nil, nil
+		return nil, excludedPromptsPresent, nil
 	}
-	return &prompt.Question, nil
+	return &prompt.Question, excludedPromptsPresent, nil
 }
 
 func liveWatchQuestionResult(id runtimeids.SessionID, question *serverapi.ObservationQuestion) (*promptpb.LiveWatchSuccess, error) {
@@ -299,11 +312,14 @@ func (s *Service) LiveWatch(ctx context.Context, req *promptpb.LiveWatchRequest)
 	defer func() { _ = sub.Close() }()
 	handle, name, captureErr := s.captureLiveRun(ctx, id)
 	if errors.Is(captureErr, serverapi.ErrRuntimeNoActiveRun) {
-		question, err := s.pendingWatchQuestion(identity)
+		question, excludedPromptsPresent, err := s.pendingWatchQuestion(identity, req.ExcludedPromptKinds)
 		if err != nil {
 			return nil, err
 		}
 		if question == nil {
+			if excludedPromptsPresent {
+				return nil, serverapi.ErrRuntimeWatchPromptsExcluded
+			}
 			return nil, serverapi.ErrRuntimeNoActiveRun
 		}
 		return liveWatchQuestionResult(id, question)
@@ -311,7 +327,7 @@ func (s *Service) LiveWatch(ctx context.Context, req *promptpb.LiveWatchRequest)
 	if captureErr != nil {
 		return nil, captureErr
 	}
-	return s.observeCapturedLiveRun(ctx, identity, name, handle, sub)
+	return s.observeCapturedLiveRun(ctx, identity, name, handle, sub, req.ExcludedPromptKinds)
 }
 
 // ObserveLiveRun observes a run already captured by its owner.
@@ -324,7 +340,7 @@ func (s *Service) ObserveLiveRun(
 	if err != nil {
 		return nil, err
 	}
-	return s.observeCapturedLiveRun(ctx, identity, nil, handle, nil)
+	return s.observeCapturedLiveRun(ctx, identity, nil, handle, nil, nil)
 }
 
 func (s *Service) observeCapturedLiveRun(
@@ -333,6 +349,7 @@ func (s *Service) observeCapturedLiveRun(
 	name *string,
 	handle *runtime.LiveRunWaitHandle,
 	sub serverapi.SessionAttentionNotificationSubscription,
+	excludedPromptKinds []promptpb.ObservationPromptKind,
 ) (*promptpb.LiveWatchSuccess, error) {
 	id := identity.ID
 	if handle == nil {
@@ -372,7 +389,7 @@ func (s *Service) observeCapturedLiveRun(
 				}
 				return
 			}
-			question, err := s.pendingWatchQuestion(identity)
+			question, _, err := s.pendingWatchQuestion(identity, excludedPromptKinds)
 			if err != nil {
 				if ctx.Err() == nil {
 					attentionErrCh <- liveWatchAttentionStreamError(err)
@@ -385,7 +402,7 @@ func (s *Service) observeCapturedLiveRun(
 			}
 		}
 	}()
-	if question, err := s.pendingWatchQuestion(identity); err != nil {
+	if question, _, err := s.pendingWatchQuestion(identity, excludedPromptKinds); err != nil {
 		return nil, err
 	} else if question != nil {
 		return liveWatchQuestionResult(id, question)
