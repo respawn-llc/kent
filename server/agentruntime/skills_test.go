@@ -213,7 +213,7 @@ func TestReviewerRequestSeparatesContextFromTranscript(t *testing.T) {
 			root := t.TempDir()
 			got, err := buildReviewerRequestItemsWithBuilder(items,
 				newMetaContextBuilder(root, "model", "", brand.SkillPolicy{}, time.Unix(0, 0)).
-					withGlobalConfigDir(filepath.Join(root, "global")), false)
+					withGlobalConfigDir(filepath.Join(root, "global")))
 			if err != nil {
 				t.Fatalf("build reviewer request: %v", err)
 			}
@@ -384,7 +384,6 @@ func TestBuildReviewerRequestDoesNotRediscoverMissingSkills(t *testing.T) {
 	got, err := buildReviewerRequestItemsWithBuilder(
 		items,
 		newMetaContextBuilder(workspace, "gpt-6-sol", "high", skillPolicyWithDisabled("workspace skill"), time.Now()),
-		false,
 	)
 	if err != nil {
 		t.Fatalf("buildReviewerRequestMessages: %v", err)

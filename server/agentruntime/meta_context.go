@@ -64,7 +64,6 @@ type metaContextBuildOptions struct {
 	SubagentInvocationContext config.SubagentInvocationContext
 	IncludeEnvironment        bool
 	IncludeHeadless           bool
-	IncludeHeadlessExit       bool
 	ActiveGoal                *session.GoalState
 	IncludeWorkflow           bool
 	WorkflowMessage           *llm.Message
@@ -284,11 +283,6 @@ func (b metaContextBuilder) Build(opts metaContextBuildOptions) (metaContextBuil
 		}
 	}
 
-	if opts.IncludeHeadlessExit {
-		if message, ok := headlessModeExitMetaMessage(); ok {
-			collector.addMessages([]llm.Message{message})
-		}
-	}
 	if opts.ActiveGoal != nil {
 		if message, ok := activeGoalContinuationMetaMessage(*opts.ActiveGoal); ok {
 			collector.addMessages([]llm.Message{message})
@@ -523,14 +517,6 @@ func headlessModeMetaMessage() (llm.Message, bool) {
 		return llm.Message{}, false
 	}
 	return llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeHeadlessMode), Content: textutil.Value(content)}, true
-}
-
-func headlessModeExitMetaMessage() (llm.Message, bool) {
-	content := strings.TrimSpace(prompts.HeadlessModeExitPrompt)
-	if content == "" {
-		return llm.Message{}, false
-	}
-	return llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeHeadlessModeExit), Content: textutil.Value(content)}, true
 }
 
 func workflowModeMetaMessage(kind prompts.WorkflowTaskPromptKind, mode workflowruntime.CompletionMode, cfg *workflowruntime.PromptContract, awareness workflowruntime.TaskAwareness) (llm.Message, bool, error) {

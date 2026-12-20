@@ -32,9 +32,6 @@ func (e *Engine) ensureMetaContextForRequest(ctx context.Context, stepID string)
 	default:
 		return errors.New("generation context is uninitialized")
 	}
-	if err := e.steerHeadlessModeTransitionIfNeeded(stepID); err != nil {
-		return err
-	}
 	if err := e.steerWorkflowModeIfNeeded(ctx, stepID); err != nil {
 		return err
 	}
@@ -99,14 +96,7 @@ func (e *Engine) initializeFreshMetaContext(
 		})
 		return errors.Join(applyErr, committedErr)
 	}
-	meta := e.store.Meta()
-	if e.cfg.HeadlessMode != meta.HeadlessActive {
-		if e.cfg.HeadlessMode {
-			options.IncludeHeadless = true
-		} else {
-			options.IncludeHeadlessExit = true
-		}
-	}
+	options.IncludeHeadless = e.cfg.HeadlessMode
 	if goal, ok := e.goalContinuation().activeGoal(); ok {
 		options.ActiveGoal = &goal
 	}
@@ -118,10 +108,7 @@ func (e *Engine) initializeFreshMetaContext(
 		return err
 	}
 	e.setGenerationContext(preparedGenerationContext{})
-	if e.cfg.HeadlessMode != meta.HeadlessActive {
-		return e.store.SetHeadlessActive(e.cfg.HeadlessMode)
-	}
-	return nil
+	return e.store.SetHeadlessActive(e.cfg.HeadlessMode)
 }
 
 func (e *Engine) ensureMetaContextForCompaction(ctx context.Context, stepID string) error {
@@ -131,11 +118,6 @@ func (e *Engine) ensureMetaContextForCompaction(ctx context.Context, stepID stri
 func (e *Engine) activeMetaContextBuilder(model string, skillPolicy config.SkillPolicy) metaContextBuilder {
 	return newActiveMetaContextBuilder(e.store, e.transcriptWorkingDir(), model, e.ThinkingLevel(), e.cfg.GlobalConfigDir, skillPolicy, time.Now()).
 		withSubagents(e.cfg.SubagentCatalog, e.cfg.EnabledTools)
-}
-
-func (e *Engine) steerMetaContextIfChanged(stepID string, messages []llm.Message) error {
-	_, err := e.steerMetaContextIfChangedWithReceipt(stepID, messages)
-	return err
 }
 
 func (e *Engine) steerMetaContextIfChangedWithReceipt(stepID string, messages []llm.Message) (session.CommitReceipt, error) {
@@ -472,42 +454,6 @@ func (e *Engine) steerSessionMetaContextBuildResult(metaResult metaContextBuildR
 	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), contextIntents(metaResult.Projection().Messages(), metaResult.SkillWarnings)...)
 }
 
-// steerHeadlessModeTransitionIfNeeded reconciles the launch mode with the
-// persisted headless state. cfg.HeadlessMode reflects how this process was
-// started (true on `--continue`, false on an interactive launch);
-// Meta.HeadlessActive reflects the mode the session was last in. A mismatch is
-// a real transition: entering headless appends the enter prompt once, returning
-// to interactive appends the exit prompt once, and matching states are a no-op
-// so repeated `--continue` launches do not duplicate the enter prompt.
-// Interactive is the default, so no reminder is injected while both are false.
-func (e *Engine) steerHeadlessModeTransitionIfNeeded(stepID string) error {
-	if e.workflowPromptActive() {
-		return nil
-	}
-	if e.cfg.HeadlessMode == e.store.Meta().HeadlessActive {
-		return nil
-	}
-	builder := e.activeMetaContextBuilder(e.cfg.Model, e.cfg.SkillPolicy)
-	if e.cfg.HeadlessMode {
-		metaResult, err := builder.Build(metaContextBuildOptions{IncludeHeadless: true})
-		if err != nil {
-			return err
-		}
-		if err := e.steerMetaContextIfChanged(stepID, metaResult.Headless); err != nil {
-			return err
-		}
-		return e.store.SetHeadlessActive(true)
-	}
-	metaResult, err := builder.Build(metaContextBuildOptions{IncludeHeadlessExit: true})
-	if err != nil {
-		return err
-	}
-	if err := e.steerMetaContextIfChanged(stepID, metaResult.HeadlessExit); err != nil {
-		return err
-	}
-	return e.store.SetHeadlessActive(false)
-}
-
 func (e *Engine) steerWorkflowModeIfNeeded(ctx context.Context, _ string) error {
 	if !e.workflowPromptActive() {
 		return nil
@@ -552,7 +498,7 @@ func (e *Engine) generationMetaContextProjection(ctx context.Context, trigger wo
 	builder := e.activeMetaContextBuilder(e.currentModel(), skillPolicy)
 	opts := baseMetaContextBuildOptions(false)
 	opts.ProjectWorkspacesContext = &projectWorkspaces
-	opts.IncludeHeadless = e.cfg.HeadlessMode
+	opts.IncludeHeadless = meta.HeadlessActive
 	opts.WorktreePromptKind = prompts.WorktreePromptPostCompaction
 	opts.WorktreeReminder = session.CloneWorktreeReminderState(meta.WorktreeReminder)
 	switchMessages, err := e.worktreeSwitchMessages(opts.WorktreeReminder)

@@ -147,9 +147,6 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 		return session.CommitReceipt{}, err
 	}
 	receipt, err := e.steerWithCommitReceipt(stepID, steering.GenerationContext[*outputReducer](record))
-	if receipt.Committed && !e.workflowPromptActive() && e.store.Meta().HeadlessActive != e.cfg.HeadlessMode {
-		err = errors.Join(err, e.store.SetHeadlessActive(e.cfg.HeadlessMode))
-	}
 	if err != nil {
 		return receipt, err
 	}
