@@ -3,7 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"core/shared/transcriptmodel"
@@ -39,33 +39,41 @@ type EventRecordBatchAppendResult struct {
 // TranscriptWriter is borrowed by the steering reducer for a single batch.
 // Copies and bound method values share the same revocable lease.
 type TranscriptWriter struct {
-	lease *atomic.Pointer[MaterializedEventLog]
+	lease *transcriptWriterLease
+}
+
+type transcriptWriterLease struct {
+	mu  sync.Mutex
+	log *MaterializedEventLog
 }
 
 func (c MaterializedEventLog) BorrowTranscriptWriter() TranscriptWriter {
-	lease := new(atomic.Pointer[MaterializedEventLog])
-	lease.Store(&c)
-	return TranscriptWriter{lease: lease}
+	return TranscriptWriter{lease: &transcriptWriterLease{log: &c}}
 }
 
 func (w TranscriptWriter) Release() {
-	w.lease.Store(nil)
+	w.lease.mu.Lock()
+	defer w.lease.mu.Unlock()
+	w.lease.log = nil
 }
 
-func (w TranscriptWriter) activeLog() (MaterializedEventLog, error) {
+func (w TranscriptWriter) lockActiveLog() (*MaterializedEventLog, error) {
 	if w.lease != nil {
-		if log := w.lease.Load(); log != nil && log.store != nil {
-			return *log, nil
+		w.lease.mu.Lock()
+		if log := w.lease.log; log != nil && log.store != nil {
+			return log, nil
 		}
+		w.lease.mu.Unlock()
 	}
-	return MaterializedEventLog{}, errors.New("transcript append requires an active writer")
+	return nil, errors.New("transcript append requires an active writer")
 }
 
 func (w TranscriptWriter) appendInputs(inputs []EventRecordAppendInput, transition recordMetadataTransition) (recordAppendOutcome, error) {
-	c, err := w.activeLog()
+	c, err := w.lockActiveLog()
 	if err != nil {
 		return recordAppendOutcome{}, err
 	}
+	defer w.lease.mu.Unlock()
 	return c.appendRecordInputsAtomic(inputs, transition)
 }
 
@@ -74,10 +82,11 @@ func (w TranscriptWriter) AppendModelInputRecords(stepID *string, payloads []Eve
 		return EventRecordBatchAppendResult{}, err
 	}
 	if len(payloads) == 0 {
-		c, err := w.activeLog()
+		c, err := w.lockActiveLog()
 		if err != nil {
 			return EventRecordBatchAppendResult{}, err
 		}
+		defer w.lease.mu.Unlock()
 		if originalThinking != nil && c.store.Meta().OriginalThinkingEffort == nil {
 			err := c.store.AdoptOriginalThinkingEffort(*originalThinking)
 			return EventRecordBatchAppendResult{}, err
