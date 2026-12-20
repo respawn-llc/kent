@@ -296,13 +296,18 @@
 - Goal CLI never mutates Session storage directly. It submits Goal commands to the server.
 - Any `kent service` command that affects server state detects invocation by Kent itself and refuses to run because it is human-only.
 
-### macOS service PATH
+### Per-user service developer environment
 
-- `kent service install` and `kent service restart` must refresh the background server’s `PATH` from the macOS account’s non-interactive login shell, even when the invoking process has a minimal environment.
-- Kent must omit empty and relative `PATH` entries and preserve the order of the absolute directories.
-- Kent must not copy other shell environment variables into the service registration.
-- On an otherwise matching registration, `kent service install` must add or refresh `PATH` without `--force`. Any other registration difference must still require `--force`.
-- If Kent cannot obtain a usable `PATH`, the command must fail before changing or stopping the service. It must report the cause and how to retry without dumping shell startup output.
+- The macOS LaunchAgent and Linux `systemd --user` service must make the server account’s developer toolchain available to server-side tools and agent work. This includes executable discovery and toolchain settings such as `JAVA_HOME`.
+- The per-user service must capture its developer environment once at server startup for server-driven commands, including Workflow Scripts and worktree setup.
+- Clients must not supply the service’s developer environment. Installing, updating, or restarting the service must not define that environment from the invoking process.
+- Service registrations must not store a copy of the shell environment or credentials.
+- Kent must discover exports using the server account’s configured shell in non-interactive login mode. For Bash and Zsh, Kent must also load the account’s applicable user startup file. Kent must not retry discovery in another shell or shell mode.
+- At service startup, Agent Turn start, and idle shell command execution, Kent must omit empty and relative entries from the captured `PATH` and preserve the order of absolute directories. If `PATH` is missing or no absolute entries remain, environment discovery must fail without substituting a search path.
+- The developer environment must include normal shell exports, including developer tool credentials, subject to the existing provider credential exclusions.
+- If the service cannot discover its developer environment at startup, it must fail and report the cause and how to retry.
+- This behavior must not change the environment of explicit `kent serve` launches or Windows services. Kent must not load a user shell environment into privileged or system services.
+- Provider authentication and subprocess credential exclusion must follow [Provider Connections](provider-connections.md#server-environment). The developer environment must not expose the server’s `.env` values to agent work.
 
 ## Headless Run And Shared Control
 

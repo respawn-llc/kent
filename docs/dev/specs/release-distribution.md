@@ -53,7 +53,7 @@
 - Declining or skipping service installation must show how to start the server manually with `kent serve`.
 - Windows must request service-install elevation only after acceptance. The elevated operation must use the invoking user's selected persistence root and return its failure diagnostics.
 - Temporary stdout and stderr capture for elevated Windows service operations must use the OS temporary directory's `kent/service` subdirectory.
-- Installing an existing matching service registration must reload or restart it so the installed binary takes effect. A differing registration must fail unless replacement is explicitly requested with `--force` or the only difference is a [macOS service PATH](cli-commands.md#macos-service-path) addition or change.
+- Installing an existing matching service registration must reload or restart it so the installed binary takes effect. A differing registration must fail unless replacement is explicitly requested with `--force`.
 - Service-install failure must report the cause and leave the installed binary available. Installers must never report that the server started when service installation failed.
 - Windows one-command installs are served by `scripts/install.ps1`.
 - The default Windows user install path is `~/.kent/bin/kent.exe`, matching the user-scoped Kent persistence root.
