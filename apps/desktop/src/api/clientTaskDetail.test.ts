@@ -87,7 +87,7 @@ describe("ApiClient Task Comment pagination", () => {
                   id: "comment-1",
                   body: "Existing comment",
                   author: lifecycle.CommentAuthorKind.USER,
-                  authorId: "Nek-12",
+                  authorId: "sample-author",
                   createdAt: { seconds: 0n, nanos: 1_000_000 },
                   updatedAt: { seconds: 0n, nanos: 2_000_000 },
                 },
@@ -102,7 +102,7 @@ describe("ApiClient Task Comment pagination", () => {
     const client = new ApiClient(transport, unexpectedProjectOverflow);
 
     expect(client.listTaskComments("task-1", 0)).resolves.toMatchObject({
-      items: [{ id: "comment-1", body: "Existing comment", authorKind: "user", authorID: "Nek-12" }],
+      items: [{ id: "comment-1", body: "Existing comment", authorKind: "user", authorID: "sample-author" }],
       nextOffset: 40,
       totalCount: 41,
     });
