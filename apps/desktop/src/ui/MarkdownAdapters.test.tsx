@@ -128,17 +128,17 @@ describe("Markdown adapters", () => {
   });
 
   it.each([
-    [StaticMarkdown, "/Users/nek/My Project/源.ts", { path: "/Users/nek/My Project/源.ts" }],
-    [StreamingMarkdown, "/Users/nek/My%20Project/%E6%BA%90.ts", { path: "/Users/nek/My Project/源.ts" }],
+    [StaticMarkdown, "/Users/engineer/My Project/源.ts", { path: "/Users/engineer/My Project/源.ts" }],
+    [StreamingMarkdown, "/Users/engineer/My%20Project/%E6%BA%90.ts", { path: "/Users/engineer/My Project/源.ts" }],
     [
       StaticMarkdown,
-      "file:///Users/nek/My%20Project/%E6%BA%90.ts",
-      { fileUrl: "file:///Users/nek/My%20Project/%E6%BA%90.ts" },
+      "file:///Users/engineer/My%20Project/%E6%BA%90.ts",
+      { fileUrl: "file:///Users/engineer/My%20Project/%E6%BA%90.ts" },
     ],
     [
       StreamingMarkdown,
-      "file:///Users/nek/My%20Project/%E6%BA%90.ts",
-      { fileUrl: "file:///Users/nek/My%20Project/%E6%BA%90.ts" },
+      "file:///Users/engineer/My%20Project/%E6%BA%90.ts",
+      { fileUrl: "file:///Users/engineer/My%20Project/%E6%BA%90.ts" },
     ],
     [StaticMarkdown, "file:///C:/work/a%2520%23.txt", { fileUrl: "file:///C:/work/a%2520%23.txt" }],
   ] as const)(
@@ -167,14 +167,14 @@ describe("Markdown adapters", () => {
     const open = vi.spyOn(services.nativeBridge.files, "openDefault").mockResolvedValue();
     render(
       <TestAppProviders services={services}>
-        <StaticMarkdown value="[Source](file:///Users/nek/source.ts)" />
+        <StaticMarkdown value="[Source](file:///Users/engineer/source.ts)" />
       </TestAppProviders>,
     );
 
     await user.pointer({ keys: "[MouseMiddle]", target: screen.getByRole("link") });
 
     expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith({ fileUrl: "file:///Users/nek/source.ts" });
+    expect(open).toHaveBeenCalledWith({ fileUrl: "file:///Users/engineer/source.ts" });
   });
 
   it.each([StaticMarkdown, StreamingMarkdown])(
@@ -184,7 +184,7 @@ describe("Markdown adapters", () => {
       const open = vi.spyOn(services.nativeBridge.files, "openDefault");
       render(
         <TestAppProviders services={services}>
-          <Markdown value="[Path](/Users/nek/source.ts) [URI](file:///Users/nek/source.ts)" />
+          <Markdown value="[Path](/Users/engineer/source.ts) [URI](file:///Users/engineer/source.ts)" />
         </TestAppProviders>,
       );
 
@@ -211,7 +211,7 @@ describe("Markdown adapters", () => {
   it("does not turn plain-text file paths into links", () => {
     render(
       <TestAppProviders services={fileLinkServices()}>
-        <StaticMarkdown value="/Users/nek/source.ts and file:///Users/nek/source.ts" />
+        <StaticMarkdown value="/Users/engineer/source.ts and file:///Users/engineer/source.ts" />
       </TestAppProviders>,
     );
 
@@ -227,14 +227,14 @@ describe("Markdown adapters", () => {
         <StreamingMarkdown value={value} />
       </TestAppProviders>
     );
-    const view = render(content("[Source](file:///Users/nek/"));
+    const view = render(content("[Source](file:///Users/engineer/"));
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
 
-    view.rerender(content("[Source](file:///Users/nek/source.ts)"));
+    view.rerender(content("[Source](file:///Users/engineer/source.ts)"));
     await user.click(await screen.findByRole("link"));
 
     expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith({ fileUrl: "file:///Users/nek/source.ts" });
+    expect(open).toHaveBeenCalledWith({ fileUrl: "file:///Users/engineer/source.ts" });
   });
 
   it("reports a failed local file opening through a visible notification", async () => {
@@ -244,7 +244,7 @@ describe("Markdown adapters", () => {
     vi.spyOn(services.nativeBridge.files, "openDefault").mockRejectedValue(failure);
     render(
       <TestAppProviders services={services}>
-        <StaticMarkdown value="[Source](file:///Users/nek/source.ts)" />
+        <StaticMarkdown value="[Source](file:///Users/engineer/source.ts)" />
         <SonnerToaster />
       </TestAppProviders>,
     );
@@ -259,7 +259,7 @@ describe("Markdown adapters", () => {
       <TestAppProviders services={fileLinkServices()}>
         <StaticMarkdown
           value={
-            "![File](file:///Users/nek/image.png) ![Script](javascript:alert(1)) ![Data](data:image/svg+xml,unsafe) ![Safe](https://example.com/image.png)"
+            "![File](file:///Users/engineer/image.png) ![Script](javascript:alert(1)) ![Data](data:image/svg+xml,unsafe) ![Safe](https://example.com/image.png)"
           }
         />
       </TestAppProviders>,
