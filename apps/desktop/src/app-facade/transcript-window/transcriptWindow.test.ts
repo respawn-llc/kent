@@ -296,6 +296,126 @@ describe("bounded transcript window", () => {
     },
   );
 
+  it.each(["taller than the viewport", "at the newer edge"] as const)(
+    "loads a selected tool between a visible message and a streaming final answer %s",
+    (answerPosition) => {
+      const first = row(1);
+      const last = row(2);
+      const tool = command(20);
+      const toolPage = page([tool], 100, 300);
+      const carryover = {
+        ...row(30),
+        Kind: "notice",
+        User: null,
+        Notice: {
+          Reason: "runtime_diagnostic",
+          Severity: "info",
+          MessageType: "manual_compaction_carryover",
+          Diagnostic: { Code: "fixture", Detail: "Carryover from inventory compaction" },
+        },
+      } as const;
+      const window = new TranscriptWindow({ conversationOnly: true, details: new Set() });
+      const { deliver } = historyReads(window, [toolPage]);
+      open(window, page([carryover], 300));
+      window.dispatch({ kind: "tail-following", following: false });
+      expect(deliver(visit(window, "older"), toolPage).kind).toBe("accepted");
+      expect(deliver(visit(window, "older"), page([first, last], null, 100)).kind).toBe("accepted");
+      const answer = {
+        StepID: "inventory-turn",
+        StreamID: "inventory-answer",
+        Phase: "final_answer",
+      } as const;
+      expect(
+        window.dispatch({
+          kind: "live-fact",
+          fact: { kind: "assistant_delta", payload: { ...answer, Delta: "Inventory reconciled" } },
+        }).kind,
+      ).toBe("accepted");
+      const viewport = {
+        kind: "history-viewport",
+        rows: [last],
+        liveRowsVisible: true,
+        // The start of a long streaming answer can intersect the viewport while its end is below it.
+        edges: { older: false, newer: answerPosition === "at the newer edge" },
+      } as const;
+      expect(pageRequest(window.dispatch(viewport))).toBeUndefined();
+      expect(window.snapshot.items.map((item) => item.kind)).toEqual(["user", "user", "assistant"]);
+      expect(sequences(window)).toEqual([1, 2]);
+
+      window.dispatch({
+        kind: "selection",
+        selection: { conversationOnly: true, details: new Set(["tools"]) },
+      });
+      const request = pageRequest(window.dispatch(viewport));
+      expect({ direction: request?.direction, cursor: request?.cursor }).toEqual({
+        direction: "newer",
+        cursor: 100,
+      });
+      if (request === undefined)
+        throw new Error("Expected an adjacent read at the start of the final answer.");
+      expect(sequences(window)).toEqual([1, 2]);
+      expect(deliver(request, toolPage).kind).toBe("accepted");
+      expect(sequences(window)).toEqual([1, 2, 20]);
+      expect(window.snapshot.items.map((item) => item.kind)).toEqual([
+        "user",
+        "user",
+        "tool_call",
+        "assistant",
+      ]);
+      expect(window.snapshot.items.at(-1)).toMatchObject({
+        kind: "assistant",
+        state: "live",
+        value: { Phase: "final_answer", Text: "Inventory reconciled" },
+      });
+    },
+  );
+
+  it.each(["the subscription", "the opening page"] as const)(
+    "finds the previous message when hiding a commentary row supplied by %s",
+    (source) => {
+      const earlier = page([row(10)], null, 300);
+      const before = Array.from({ length: 15 }, (_, index) => command(31 + index));
+      const commentary = {
+        ...row(50),
+        Kind: "assistant",
+        User: null,
+        Assistant: { StepID: "inventory-turn", Phase: "commentary", Text: "Checking the remaining bins" },
+      } as const;
+      const after = Array.from({ length: 15 }, (_, index) => command(60 + index));
+      const observed = [commentary, ...after];
+      const tools = [...before, ...after].map(({ Locator }) => Locator.event_sequence);
+      const window = new TranscriptWindow({
+        conversationOnly: true,
+        details: new Set(["comments", "tools"]),
+      });
+      const { deliver, viewport } = historyReads(window, [earlier]);
+      open(window, page(source === "the opening page" ? [...before, ...observed] : before, 300));
+      if (source === "the subscription") {
+        for (const row of observed) {
+          expect(window.dispatch({ kind: "committed-row", row }).kind).toBe("accepted");
+        }
+      }
+      window.dispatch({ kind: "tail-following", following: false });
+      // Only the commentary intersects the viewport. The neighboring tools are still selected.
+      expect(viewport([commentary])).toBeUndefined();
+      expect(sequences(window)).toContain(50);
+
+      window.dispatch({
+        kind: "selection",
+        selection: { conversationOnly: true, details: new Set(["tools"]) },
+      });
+      expect(sequences(window)).toEqual(tools);
+      const request = viewport([...before.slice(-2), ...after.slice(0, 2)]);
+      expect({ direction: request?.direction, cursor: request?.cursor }).toEqual({
+        direction: "older",
+        cursor: 300,
+      });
+      if (request === undefined) throw new Error("Expected the adjacent page with the previous message.");
+      expect(deliver(request, earlier).kind).toBe("accepted");
+      expect(sequences(window)).toEqual([10, ...tools]);
+    },
+  );
+
   it.each(["pending", "failed", "settled"] as const)(
     "keeps a selected error reachable across compaction when its history read is %s",
     (read) => {
