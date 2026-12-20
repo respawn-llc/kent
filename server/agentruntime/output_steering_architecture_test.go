@@ -54,6 +54,36 @@ func TestRejectedMetaContextStopsBatchBeforeSkillWarning(t *testing.T) {
 	}
 }
 
+func TestCommittedMetaContextAcknowledgedWhenSkillWarningFails(t *testing.T) {
+	store := mustCreateFileTestSession(t)
+	var blocker *testEventLogAppendBlocker
+	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
+		Model: "gpt-6-sol",
+		OnEvent: func(event Event) {
+			if event.Kind == EventConversationUpdated && event.Message.MessageType != nil && *event.Message.MessageType == llm.MessageTypeSkills {
+				blocker = mustBlockTestEventLogAppends(t, store)
+			}
+		},
+	})
+	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer release()
+	result := metaContextBuildResult{
+		Skills:        []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeSkills), Content: textutil.Value("skills")}},
+		SkillWarnings: []string{"invalid skill"},
+	}
+	before := engine.CommittedTranscriptEntryCount()
+	receipt, err := engine.steerMetaContextBuildResult(step, result)
+	if blocker == nil {
+		t.Fatal("missing committed skills event")
+	}
+	if restoreErr := blocker.Restore(); restoreErr != nil {
+		t.Fatal(restoreErr)
+	}
+	if err == nil || !receipt.Committed || engine.CommittedTranscriptEntryCount() != before+1 {
+		t.Fatalf("warning failure: receipt=%+v err=%v appended=%d", receipt, err, engine.CommittedTranscriptEntryCount()-before)
+	}
+}
+
 func TestResultGroupFlushConsumesWorkflowPostCompletionBoundaryOnlyAfterCommit(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
