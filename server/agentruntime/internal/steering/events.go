@@ -54,6 +54,23 @@ func RunStateChanged[R interface{ RunStateChanged(T) error }, T any](state T) In
 
 type runtimeActivityChanged[R interface{ RuntimeActivityChanged() error }] struct{}
 
+type reviewerStart[R interface{ ReviewerStart(string, *bool) error }] struct {
+	step    string
+	started *bool
+}
+
+func (i reviewerStart[R]) dispatch(r R) error { return r.ReviewerStart(i.step, i.started) }
+func ReviewerStart[R interface{ ReviewerStart(string, *bool) error }](step string, started *bool) Intent[R] {
+	return Intent[R]{op: reviewerStart[R]{step, started}, priority: runtimeEvent}
+}
+
+type reviewerComplete[R interface{ ReviewerComplete(string) error }] struct{ step string }
+
+func (i reviewerComplete[R]) dispatch(r R) error { return r.ReviewerComplete(i.step) }
+func ReviewerComplete[R interface{ ReviewerComplete(string) error }](step string) Intent[R] {
+	return Intent[R]{op: reviewerComplete[R]{step}, priority: runtimeEvent}
+}
+
 func (i runtimeActivityChanged[R]) dispatch(r R) error { return r.RuntimeActivityChanged() }
 func RuntimeActivityChanged[R interface{ RuntimeActivityChanged() error }]() Intent[R] {
 	return Intent[R]{op: runtimeActivityChanged[R]{}, priority: runtimeEvent}

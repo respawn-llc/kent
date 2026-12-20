@@ -30,6 +30,15 @@ func TestContextCommitsBeforeFailedToolReportWithoutAcknowledgingBatch(t *testin
 	}
 }
 
+func TestSkillWarningAloneDoesNotAcknowledgeContext(t *testing.T) {
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	before := engine.CommittedTranscriptEntryCount()
+	receipt, err := engine.steerSessionMetaContextBuildResult(metaContextBuildResult{SkillWarnings: []string{"invalid skill"}})
+	if err != nil || receipt.Committed || engine.CommittedTranscriptEntryCount() != before+1 {
+		t.Fatalf("warning only: receipt=%+v err=%v appended=%d", receipt, err, engine.CommittedTranscriptEntryCount()-before)
+	}
+}
+
 func TestRejectedMetaContextStopsBatchBeforeSkillWarning(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)

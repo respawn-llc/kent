@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -909,12 +910,9 @@ func (e *Engine) publishLiveRunFinished(result LiveRunResult) {
 	if result.Status == RunStatusInterrupted || errors.Is(result.Error, context.Canceled) {
 		return
 	}
-	copyResult := result
-	e.emitRaw(Event{
-		Kind:          EventLiveRunFinished,
-		StepID:        textutil.Value(result.StepID.String()),
-		LiveRunResult: &copyResult,
-	})
+	if err := e.steerOrdered(steeringProvenance{exactStep: &result.StepID}, steering.LiveRunFinished[*outputReducer](result)); err != nil {
+		slog.Error("publish live run completion", "step", result.StepID, "error", err)
+	}
 }
 
 func eventShouldCarryContextUsage(evt Event) bool {

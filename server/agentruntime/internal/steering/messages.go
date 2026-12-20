@@ -134,12 +134,15 @@ func ClientFeedback[R interface{ ClientFeedback(T) error }, T any](feedback T) I
 	return Intent[R]{op: clientFeedback[R, T]{feedback: feedback}, priority: normal}
 }
 
-type skillWarning[R interface{ SkillWarning(string) error }] struct{ text string }
+type skillWarning[R interface{ SkillWarning(*Context, string) error }] struct {
+	context *Context
+	text    string
+}
 
-func (i skillWarning[R]) dispatch(r R) error { return r.SkillWarning(i.text) }
+func (i skillWarning[R]) dispatch(r R) error { return r.SkillWarning(i.context, i.text) }
 
-func SkillWarning[R interface{ SkillWarning(string) error }](text string) Intent[R] {
-	return Intent[R]{op: skillWarning[R]{text: text}, priority: normal}
+func SkillWarning[R interface{ SkillWarning(*Context, string) error }](context *Context, text string) Intent[R] {
+	return Intent[R]{op: skillWarning[R]{context: context, text: text}, priority: runtimeContext}
 }
 
 type reasoningTrace[R interface{ ReasoningTrace(string, *int64, T) error }, T any] struct {

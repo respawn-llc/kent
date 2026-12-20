@@ -149,16 +149,21 @@ func (e *Engine) startReviewerActivity(stepID string) (bool, error) {
 	if e == nil || e.closed.Load() {
 		return false, ErrEngineClosed
 	}
-	e.outputMutationMu.Lock()
-	defer e.outputMutationMu.Unlock()
+	var started bool
+	err := e.steerOrdered(sessionSteeringProvenance(), steering.ReviewerStart[*outputReducer](stepID, &started))
+	return started, err
+}
+
+func (e *outputReducer) ReviewerStart(stepID string, started *bool) error {
 	if !e.reviewerRuntimeState().Start(stepID) {
-		return false, nil
+		return nil
 	}
-	if err := e.steerOrderedRaw(sessionSteeringProvenance(), steering.RuntimeActivityChanged[*outputReducer]()); err != nil {
+	if err := e.RuntimeActivityChanged(); err != nil {
 		e.reviewerRuntimeState().Clear(stepID)
-		return false, err
+		return err
 	}
-	return true, nil
+	*started = true
+	return nil
 }
 
 func (e *Engine) reserveReviewerActivity(stepID string) bool {
@@ -183,12 +188,14 @@ func (e *Engine) completeReviewerActivity(stepID string) error {
 	if e == nil {
 		return nil
 	}
-	e.outputMutationMu.Lock()
-	defer e.outputMutationMu.Unlock()
+	return e.steerOrdered(sessionSteeringProvenance(), steering.ReviewerComplete[*outputReducer](stepID))
+}
+
+func (e *outputReducer) ReviewerComplete(stepID string) error {
 	if !e.reviewerRuntimeState().Clear(stepID) {
 		return nil
 	}
-	return e.steerOrderedRaw(sessionSteeringProvenance(), steering.RuntimeActivityChanged[*outputReducer]())
+	return e.RuntimeActivityChanged()
 }
 
 func (s *reviewerRuntimeState) Client() *observedModelClient {

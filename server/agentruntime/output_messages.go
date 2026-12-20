@@ -110,11 +110,17 @@ func contextPayload(message llm.Message) steering.Context {
 
 func contextIntents(messages []llm.Message, warnings []string) []steeringIntent {
 	intents := make([]steeringIntent, 0, len(messages))
-	for _, message := range messages {
-		intents = append(intents, steering.MetaContext[*outputReducer](contextPayload(message)))
+	warning := strings.TrimSpace(strings.Join(warnings, "\n"))
+	if len(messages) == 0 && warning != "" {
+		return []steeringIntent{steering.SkillWarning[*outputReducer](nil, warning)}
 	}
-	if warning := strings.TrimSpace(strings.Join(warnings, "\n")); warning != "" {
-		intents = append(intents, steering.SkillWarning[*outputReducer](warning))
+	for i, message := range messages {
+		payload := contextPayload(message)
+		if i == len(messages)-1 && warning != "" {
+			intents = append(intents, steering.SkillWarning[*outputReducer](&payload, warning))
+		} else {
+			intents = append(intents, steering.MetaContext[*outputReducer](payload))
+		}
 	}
 	return intents
 }
@@ -148,8 +154,17 @@ func (out *outputReducer) ClientFeedback(feedback OperatorFeedback) error {
 	})
 }
 
-func (out *outputReducer) SkillWarning(text string) error {
-	return out.local(storedLocalEntry{Visibility: transcript.EntryVisibilityOngoing, Role: string(transcript.EntryRoleWarning), Text: text})
+func (out *outputReducer) SkillWarning(final *steering.Context, text string) error {
+	// Only the final context write acknowledges delivery, even if the diagnostic fails.
+	if final != nil {
+		if err := out.MetaContext(*final); err != nil {
+			return err
+		}
+	}
+	_, _, err := out.appendPersistedLocalEntryRecordRaw(out.stepID(), storedLocalEntry{
+		Visibility: transcript.EntryVisibilityOngoing, Role: string(transcript.EntryRoleWarning), Text: text,
+	}, nil)
+	return err
 }
 
 func (out *outputReducer) ReasoningTrace(text string, duration *int64, identity *TranscriptReasoningTraceIdentity) error {
