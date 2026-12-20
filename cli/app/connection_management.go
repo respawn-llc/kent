@@ -106,7 +106,8 @@ func (s *remoteAppServer) manageConnectionSelection(ctx context.Context, catalog
 		switch connectionTemplateFor(definition) {
 		case connectionTemplateSubscription, connectionTemplateGrokSubscription, connectionTemplateGrokCLIProxy:
 			err = signInConnection(ctx, s.remote, selectedTheme, protoapi.ExistingConnectionTarget(id), true, nil)
-		case connectionTemplateAPI, connectionTemplateOpenAIAPI, connectionTemplateGrokAPI, connectionTemplateDeepSeekAPI:
+		case connectionTemplateAPI, connectionTemplateOpenAIAPI, connectionTemplateGrokAPI, connectionTemplateDeepSeekAPI,
+			connectionTemplateOpenCodeGo, connectionTemplateOpenCodeConsole:
 			err = editConnectionReference(ctx, s.remote, selectedTheme, id, definition)
 		case connectionTemplateAnonymous:
 			picked, infoErr := runStartupPickerFlow(newStartupPickerModel("**"+selected.Id+"**", selected.Id, selectedTheme,
