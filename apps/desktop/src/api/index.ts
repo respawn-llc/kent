@@ -10,7 +10,7 @@ export {
   type SpeechResult,
   type SpeechFailureKind,
 } from "./speech";
-export type { ApiService, ApiSubscription } from "./apiService";
+export type { ApiService, ApiSubscription, SessionLinkResolution } from "./apiService";
 export { projectUpdateViolations } from "./projectValidation";
 export { taskCreateTitleViolations } from "./taskValidation";
 export type {

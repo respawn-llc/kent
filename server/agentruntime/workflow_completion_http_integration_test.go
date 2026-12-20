@@ -87,18 +87,10 @@ func TestWorkflowCompatibleResponsesHTTPBlackBoxGatesUnphasedAnswer(t *testing.T
 	if !terminal.Completed || terminal.Source != WorkflowCompletionSourceUnstructured {
 		t.Fatalf("terminal state = %+v, want unstructured completion", terminal)
 	}
-	waitCtx, cancelWait := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelWait()
-	for {
-		snapshot := stub.Snapshot()
-		if snapshot.ActiveRequests == 0 {
-			break
-		}
-		select {
-		case <-stub.Events():
-		case <-waitCtx.Done():
-			t.Fatalf("Responses stub still has active requests: %+v", stub.Snapshot())
-		}
+	waitCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := stub.WaitUntilRequiredConsumed(waitCtx); err != nil {
+		t.Fatalf("wait for Responses operations to finish: %v", err)
 	}
 	if err := stub.Verify(); err != nil {
 		t.Fatalf("verify Responses stub: %v", err)

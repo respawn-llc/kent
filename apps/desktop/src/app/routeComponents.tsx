@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { BoardRoute } from "@/features/board";
 import { ChatDestination } from "@/features/chat";
 import { createProjectTasksViewMemory, HomeRoute, ProjectTasksSurface } from "@/features/home";
-import { StartupGate } from "@/features/startup";
+import { StartupGate, useStartup } from "@/features/startup";
 import { servicesForEndpoint } from "./startup/appEnvironment";
 import { SpeechRecoveryProvider } from "@/shared/speech-input";
 import { StandaloneTaskRoute } from "@/features/task-detail";
@@ -31,6 +31,7 @@ import {
 } from "@/app-facade";
 import { RouteTransitionFrame } from "./RouteTransitionFrame";
 import { useWindowChromeTitle } from "@/app-facade";
+import { MainWindowNavigation } from "./MainWindowNavigation";
 
 const LazyWorkflowEditorRoute = lazy(async () => {
   const module = await import("@/features/workflow-editor");
@@ -56,19 +57,20 @@ let routeRestoreCheckedFallback = false;
 
 export function RootRoute() {
   const pathname = useLocation({ select: (location) => location.pathname });
+  const { nativeBridge } = useAppServices();
+  const startup = useStartup(servicesForEndpoint);
   const isNativeDialogWindow = pathname.startsWith("/native-dialog/");
   if (isNativeDialogWindow) {
     return (
-      <StartupGate servicesForEndpoint={servicesForEndpoint}>
+      <StartupGate startup={startup}>
         <SpeechRecoveryProvider>
           <Outlet />
         </SpeechRecoveryProvider>
       </StartupGate>
     );
   }
-
-  return (
-    <StartupGate frame={WindowChromeFrame} servicesForEndpoint={servicesForEndpoint}>
+  const application = (
+    <StartupGate startup={startup} frame={WindowChromeFrame}>
       <SpeechRecoveryProvider>
         <AppChrome>
           <RoutePersistence />
@@ -76,6 +78,11 @@ export function RootRoute() {
         </AppChrome>
       </SpeechRecoveryProvider>
     </StartupGate>
+  );
+  return nativeBridge.app.isMainWindow() ? (
+    <MainWindowNavigation startup={startup}>{application}</MainWindowNavigation>
+  ) : (
+    application
   );
 }
 
