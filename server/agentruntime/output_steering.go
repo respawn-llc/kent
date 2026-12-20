@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"core/server/agentruntime/internal/eiq"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -199,13 +200,11 @@ func (e *Engine) steerWithCommitReceipt(stepID string, intents ...steeringIntent
 }
 
 func (e *Engine) steerRuntimeWithCommitReceipt(intents ...steeringIntent) (session.CommitReceipt, error) {
-	return awaitEngineRuntimeOperation(
-		context.Background(),
-		e,
-		func(context.Context) (session.CommitReceipt, error) {
-			return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), intents...)
-		},
-	)
+	return await(context.Background(), e, eiq.Steer[runtimeReducer](intents))
+}
+
+func (r runtimeReducer) Steer(_ context.Context, intents []steeringIntent) (session.CommitReceipt, error) {
+	return r.engine.steerWithCommitReceiptRaw(sessionSteeringProvenance(), intents...)
 }
 
 func (e *Engine) steerDormantWithCommitReceipt(intent steeringIntent) (session.CommitReceipt, error) {

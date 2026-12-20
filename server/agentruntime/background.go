@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"core/server/agentruntime/internal/eiq"
 	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
@@ -61,22 +62,32 @@ func (b *defaultBackgroundNoticeScheduler) HandleBackgroundShellUpdate(evt Backg
 	if queueNotice {
 		notice = b.appendDeveloperNotice(evt, false)
 	}
-	_, accepted := trySubmitEngineRuntimeOperation(b.engine, func(context.Context) (struct{}, error) {
-		if err := b.recordBackgroundShellUpdateRaw(evt); err != nil {
-			if queueNotice {
-				b.ConsumePendingBackgroundNotice(evt.ID)
-			}
-			b.engine.surfaceRunErrorRaw(err)
-			return struct{}{}, nil
-		}
-		if queueNotice {
-			b.activateDeveloperNotice(notice)
-		}
-		return struct{}{}, nil
-	})
+	_, accepted := queue(b.engine, eiq.BackgroundUpdate[runtimeReducer](backgroundUpdate{evt, notice}))
 	if !accepted && queueNotice {
 		b.ConsumePendingBackgroundNotice(evt.ID)
 	}
+}
+
+type backgroundUpdate struct {
+	event  BackgroundShellEvent
+	notice *queuedBackgroundNotice
+}
+
+func (r runtimeReducer) BackgroundUpdate(_ context.Context, u backgroundUpdate) (struct{}, error) {
+	e := r.engine
+	b := e.backgroundFlow
+	evt, notice := u.event, u.notice
+	if err := b.recordBackgroundShellUpdateRaw(evt); err != nil {
+		if notice != nil {
+			b.ConsumePendingBackgroundNotice(evt.ID)
+		}
+		b.engine.surfaceRunErrorRaw(err)
+		return struct{}{}, nil
+	}
+	if notice != nil {
+		b.activateDeveloperNotice(notice)
+	}
+	return struct{}{}, nil
 }
 
 func (b *defaultBackgroundNoticeScheduler) RecordBackgroundShellUpdate(evt BackgroundShellEvent) error {

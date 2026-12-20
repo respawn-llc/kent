@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"core/server/agentruntime/internal/eiq"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -24,19 +25,15 @@ func TestBackgroundStepBoundaryDrainsAgentFIFOAndCompletesCompactionBookkeeping(
 	lifecycle := &defaultExclusiveStepLifecycle{engine: engine}
 	engine.stepLifecycle = lifecycle
 	engine.compaction.SetManualCompactionEligible(false)
-	operationStarted := make(chan struct{})
-	var deferred runtimeDeferred[struct{}]
+	var deferred eiq.Deferred[bool]
 
 	err := lifecycle.Run(
 		t.Context(),
 		exclusiveStepOptions{ActiveKind: ActiveKindBackground},
 		func(context.Context, string) error {
-			deferred = submitEngineRuntimeOperation(engine, func(context.Context) (struct{}, error) {
-				close(operationStarted)
-				return struct{}{}, nil
-			})
+			deferred, _ = queue(engine, eiq.AutoCompaction[runtimeReducer](false))
 			select {
-			case <-operationStarted:
+			case <-deferred.Done():
 				return errors.New("background Agent Step did not pause the Runtime FIFO")
 			default:
 			}
@@ -47,7 +44,7 @@ func TestBackgroundStepBoundaryDrainsAgentFIFOAndCompletesCompactionBookkeeping(
 				return errors.New("background Agent Step boundary did not enable manual compaction")
 			}
 			select {
-			case <-operationStarted:
+			case <-deferred.Done():
 				return nil
 			default:
 				return errors.New("background Agent Step boundary did not drain the Runtime FIFO")

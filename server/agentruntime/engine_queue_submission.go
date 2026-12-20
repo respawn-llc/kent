@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"core/server/agentruntime/internal/eiq"
 	"core/server/sessionstore"
 	"core/shared/clientui"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
@@ -137,10 +138,14 @@ func (e *Engine) RunExecutionTargetTransition(ctx context.Context, onScheduled f
 	)
 }
 
-func (e *Engine) ApplyWorktreeTransitionTerminal(
-	ctx context.Context,
-	apply func(context.Context) error,
-) error {
+type worktreeTerminalRequest struct {
+	started chan context.Context
+	outcome chan error
+}
+
+// ApplyWorktreeTransitionTerminal keeps the filesystem commit on the worktree
+// owner's goroutine. The queue orders the reminder snapshot and terminal result.
+func (e *Engine) ApplyWorktreeTransitionTerminal(ctx context.Context, apply func(context.Context) error) (err error) {
 	if apply == nil {
 		return errors.New("worktree transition terminal mutation is required")
 	}
@@ -150,21 +155,35 @@ func (e *Engine) ApplyWorktreeTransitionTerminal(
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	deferred := submitEngineRuntimeOperation(e, func(operationCtx context.Context) (struct{}, error) {
-		previous := e.WorktreeReminderState()
-		err := apply(operationCtx)
-		if classifyWorktreeSchedulingError(err).indeterminate != nil {
-			// Close the FIFO before its worker can pick up another mutation.
-			e.closeAdmissionAfterRuntimeAbort()
-			return struct{}{}, err
-		}
-		if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh {
-			return struct{}{}, err
-		}
-		return struct{}{}, errors.Join(err, e.steerWorktreeTransitionRaw(previous))
-	})
-	_, err := deferred.Await(context.WithoutCancel(ctx))
-	return err
+	req := worktreeTerminalRequest{make(chan context.Context), make(chan error)}
+	deferred, _ := queue(e, eiq.WorktreeTerminal[runtimeReducer](req))
+	select {
+	case operationCtx := <-req.started:
+		defer func() {
+			req.outcome <- err
+			_, err = deferred.Await(context.Background())
+		}()
+		return apply(operationCtx)
+	case <-deferred.Done():
+		_, err := deferred.Await(context.Background())
+		return err
+	}
+}
+
+func (r runtimeReducer) WorktreeTerminal(ctx context.Context, req worktreeTerminalRequest) (struct{}, error) {
+	e := r.engine
+	previous := e.WorktreeReminderState()
+	req.started <- ctx
+	err := <-req.outcome
+	if classifyWorktreeSchedulingError(err).indeterminate != nil {
+		// Close the FIFO before its worker can pick up another mutation.
+		e.closeAdmissionAfterRuntimeAbort()
+		return struct{}{}, err
+	}
+	if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh {
+		return struct{}{}, err
+	}
+	return struct{}{}, errors.Join(err, e.steerWorktreeTransitionRaw(previous))
 }
 
 type worktreeSchedulingError struct {
@@ -296,7 +315,7 @@ func (e *Engine) HasQueuedUserWork() bool {
 }
 
 type queuedUserWorker struct {
-	completion runtimeDeferred[struct{}]
+	completion *eiq.Promise[struct{}]
 	cancel     context.CancelFunc
 }
 
@@ -324,7 +343,7 @@ func (e *Engine) scheduleQueuedUserInjections() bool {
 		return true
 	}
 	workerCtx, cancel := context.WithCancel(e.lifecycleCtx)
-	worker := &queuedUserWorker{completion: newRuntimeDeferred[struct{}](), cancel: cancel}
+	worker := &queuedUserWorker{completion: eiq.NewPromise[struct{}](), cancel: cancel}
 	e.queuedUserWorker = worker
 	e.queuedUserWorkMu.Unlock()
 	if !e.launchLifecycleTask(func(context.Context) *resultGroupFatal {
@@ -389,7 +408,7 @@ func (e *Engine) WaitForScheduledQueuedUserWork(ctx context.Context) error {
 	if worker == nil {
 		return nil
 	}
-	_, err := worker.completion.Await(ctx)
+	_, err := worker.completion.Deferred().Await(ctx)
 	return err
 }
 
@@ -404,6 +423,6 @@ func (e *Engine) finishQueuedUserWork(worker *queuedUserWorker, attempted *queue
 	}
 	e.queuedUserWorker = nil
 	e.queuedUserWorkMu.Unlock()
-	worker.completion.complete(struct{}{}, err)
+	worker.completion.Complete(struct{}{}, err)
 	return true
 }

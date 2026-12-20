@@ -16,8 +16,6 @@ import (
 
 var ErrAgentBusy = errors.New("agent is busy")
 
-var ErrEngineClosed = errors.New("runtime engine is closed")
-
 type defaultExclusiveStepLifecycle struct {
 	engine *Engine
 

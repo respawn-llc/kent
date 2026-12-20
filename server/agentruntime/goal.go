@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/eiq"
 	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
@@ -320,36 +321,46 @@ func (e *Engine) enqueueGoalNotice(
 	if err != nil {
 		return false, err
 	}
-	_, accepted := trySubmitEngineRuntimeOperation(e, func(ctx context.Context) (struct{}, error) {
-		if kind == GoalNoticeSet {
-			e.outputMutationMu.Lock()
-			e.captureSessionNamingRaw(update.State.Objective)
-			e.outputMutationMu.Unlock()
-		}
-		message = normalizeMessageForTranscript(message, e.transcriptWorkingDir())
-		var err error
-		if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh && kind == GoalNoticeSet && !e.workflowPromptActive() {
-			err = e.initializeFreshMetaContext(ctx, func(result metaContextBuildResult) (session.CommitReceipt, error) {
-				result.ActiveGoalContinuation = []llm.Message{message}
-				result.sessionMode = metaContextSessionModeGoal
-				receipt, contextErr := e.steerSessionMetaContextBuildResult(result)
-				if !receipt.Committed {
-					return receipt, contextErr
-				}
-				return receipt, errors.Join(contextErr, e.steerOrdered(sessionSteeringProvenance(), steering.GoalStatusUpdated[*outputReducer](update)))
-			})
-		} else {
-			err = e.steerOrdered(sessionSteeringProvenance(), steerGoalNoticeAndStatusIntent(message, update))
-		}
-		if err != nil {
-			e.surfaceRunErrorRaw(err)
-		}
-		return struct{}{}, err
-	})
+	_, accepted := queue(e, eiq.GoalNotice[runtimeReducer](goalNotice{kind, update, message}))
 	if !accepted {
 		return false, ErrEngineClosed
 	}
 	return true, nil
+}
+
+type goalNotice struct {
+	kind    GoalNoticeKind
+	update  GoalStatusUpdate
+	message llm.Message
+}
+
+func (r runtimeReducer) GoalNotice(ctx context.Context, n goalNotice) (struct{}, error) {
+	e := r.engine
+	kind, update, message := n.kind, n.update, n.message
+	if kind == GoalNoticeSet {
+		e.outputMutationMu.Lock()
+		e.captureSessionNamingRaw(update.State.Objective)
+		e.outputMutationMu.Unlock()
+	}
+	message = normalizeMessageForTranscript(message, e.transcriptWorkingDir())
+	var err error
+	if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh && kind == GoalNoticeSet && !e.workflowPromptActive() {
+		err = e.initializeFreshMetaContext(ctx, func(result metaContextBuildResult) (session.CommitReceipt, error) {
+			result.ActiveGoalContinuation = []llm.Message{message}
+			result.sessionMode = metaContextSessionModeGoal
+			receipt, contextErr := e.steerSessionMetaContextBuildResult(result)
+			if !receipt.Committed {
+				return receipt, contextErr
+			}
+			return receipt, errors.Join(contextErr, e.steerOrdered(sessionSteeringProvenance(), steering.GoalStatusUpdated[*outputReducer](update)))
+		})
+	} else {
+		err = e.steerOrdered(sessionSteeringProvenance(), steerGoalNoticeAndStatusIntent(message, update))
+	}
+	if err != nil {
+		e.surfaceRunErrorRaw(err)
+	}
+	return struct{}{}, err
 }
 
 func (e *Engine) cascadeCompleteActiveGoalOnWorkflowCompletion(stepID string) {
@@ -523,9 +534,9 @@ func (e *Engine) surfaceRunErrorForStep(stepID string, err error) {
 			return e.steer(stepID, intent)
 		},
 		func(message string) {
-			_ = e.applyStreamingStateMutationForStep(stepID, func(state *transcriptRuntimeState) {
-				state.SetStreamingError(message)
-			})
+			if provenance, err := exactSteeringProvenance(stepID); err == nil {
+				_ = e.applyStreamingError(provenance, &message)
+			}
 		},
 	)
 }
@@ -537,9 +548,7 @@ func (e *Engine) surfaceRunErrorRaw(err error) {
 			return e.steerOrdered(sessionSteeringProvenance(), intent)
 		},
 		func(message string) {
-			_ = e.applyStreamingStateMutationRaw(func(state *transcriptRuntimeState) {
-				state.SetStreamingError(message)
-			})
+			_ = e.applyStreamingError(sessionSteeringProvenance(), &message)
 		},
 	)
 }
