@@ -258,6 +258,27 @@ func pendingAsk(sessionID, askID, question string, suggestions ...string) *promp
 	}
 }
 
+func pendingApprovalProto(
+	sessionID string,
+	approvalID string,
+	question string,
+	createdAt time.Time,
+	decisions ...promptpb.ApprovalDecision,
+) *promptpb.Approval {
+	options := make([]*promptpb.ApprovalOption, 0, len(decisions))
+	for _, decision := range decisions {
+		options = append(options, &promptpb.ApprovalOption{Decision: decision})
+	}
+	return &promptpb.Approval{
+		ToolCallId: approvalID,
+		SessionId:  sessionID,
+		StepId:     questionCommandStepID().String(),
+		Question:   &question,
+		Options:    options,
+		CreatedAt:  timestamppb.New(createdAt),
+	}
+}
+
 func taskQuestionAttention(
 	taskID string,
 	sessionID string,
@@ -413,6 +434,131 @@ func TestQuestionAnswerSubmitsThenReconcilesWithoutWorkflowDeadline(t *testing.T
 		t.Fatalf("list requests = %+v, want initial and post-answer reads", remote.listRequests)
 	}
 	requireQuestionWatch(t, remote, 1)
+}
+
+func TestQuestionAnswerSelectsExactPromptAfterEarlierAccessRequest(t *testing.T) {
+	unsetSessionIDEnvironmentForTest(t)
+	sessionID := uuid.NewString()
+	ask := pendingAsk(sessionID, "reported-ask", "Proceed?", "Yes", "No")
+	ask.CreatedAt = timestamppb.New(time.Unix(2, 0))
+	approval := pendingApprovalProto(
+		sessionID, "earlier-approval", "Allow access?", time.Unix(1, 0),
+		promptpb.ApprovalDecision_APPROVAL_DECISION_ALLOW_ONCE,
+	)
+	remote := &stubQuestionCommandRemote{
+		listResponses: []*promptpb.ListQuestionsSuccess{
+			{Questions: []*promptpb.Question{ask}},
+			{},
+		},
+		approvalResponses: []*promptpb.ListApprovalsSuccess{
+			{Approvals: []*promptpb.Approval{approval}},
+		},
+	}
+	command, _ := questionCommandWithRemote(remote)
+
+	var stdout, stderr bytes.Buffer
+	exitCode := command.run([]string{
+		"answer", "--session", sessionID, "--question-id", "reported-ask", "--option", "1",
+	}, &stdout, &stderr)
+
+	if exitCode != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", exitCode, stdout.String(), stderr.String())
+	}
+	if len(remote.answerRequests) != 1 {
+		t.Fatalf("answer requests = %+v, want one exact answer", remote.answerRequests)
+	}
+	request := remote.answerRequests[0]
+	entry := requireQuestionBatchEntry(t, request)
+	if request.SessionId.GetSessionId() != sessionID ||
+		request.StepId != questionCommandStepID().String() ||
+		entry.ToolCallId != "reported-ask" {
+		t.Fatalf("answer target = %+v", request)
+	}
+	if len(remote.approvalRequests) != 1 || len(remote.approvalResponses) != 0 {
+		t.Fatalf("approval reads = %d, queued responses = %d; earlier access request must stay pending",
+			len(remote.approvalRequests), len(remote.approvalResponses))
+	}
+}
+
+func TestQuestionAnswerSelectsExactAccessRequestAfterEarlierQuestion(t *testing.T) {
+	unsetSessionIDEnvironmentForTest(t)
+	sessionID := uuid.NewString()
+	ask := pendingAsk(sessionID, "earlier-ask", "Proceed?")
+	ask.CreatedAt = timestamppb.New(time.Unix(1, 0))
+	approval := pendingApprovalProto(
+		sessionID,
+		"reported-approval",
+		"Allow access?",
+		time.Unix(2, 0),
+		promptpb.ApprovalDecision_APPROVAL_DECISION_DENY,
+		promptpb.ApprovalDecision_APPROVAL_DECISION_ALLOW_ONCE,
+	)
+	remote := &stubQuestionCommandRemote{
+		listResponses: []*promptpb.ListQuestionsSuccess{
+			{Questions: []*promptpb.Question{ask}},
+			{Questions: []*promptpb.Question{ask}},
+		},
+		approvalResponses: []*promptpb.ListApprovalsSuccess{
+			{Approvals: []*promptpb.Approval{approval}},
+			{},
+		},
+	}
+	command, _ := questionCommandWithRemote(remote)
+
+	var stdout, stderr bytes.Buffer
+	exitCode := command.run([]string{
+		"answer", "--session", sessionID, "--question-id", "reported-approval", "--option", "2",
+	}, &stdout, &stderr)
+
+	if exitCode != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", exitCode, stdout.String(), stderr.String())
+	}
+	if len(remote.answerRequests) != 1 {
+		t.Fatalf("answer requests = %+v, want one exact answer", remote.answerRequests)
+	}
+	request := remote.answerRequests[0]
+	entry := request.Entries[0]
+	if request.SessionId.GetSessionId() != sessionID ||
+		request.StepId != questionCommandStepID().String() ||
+		entry.ToolCallId != "reported-approval" ||
+		entry.GetApprovalAnswer() == nil ||
+		entry.GetApprovalAnswer().Decision != promptpb.ApprovalDecision_APPROVAL_DECISION_ALLOW_ONCE {
+		t.Fatalf("answer target = %+v", request)
+	}
+	if len(remote.listRequests) != 2 || len(remote.approvalRequests) != 2 {
+		t.Fatalf("pending prompt reads = asks %d, approvals %d; earlier Question must be observed after the exact answer",
+			len(remote.listRequests), len(remote.approvalRequests))
+	}
+}
+
+func TestQuestionAnswerStaleQuestionIDDoesNotSelectPendingAccessRequest(t *testing.T) {
+	unsetSessionIDEnvironmentForTest(t)
+	sessionID := uuid.NewString()
+	approval := pendingApprovalProto(
+		sessionID,
+		"still-pending-approval",
+		"Allow access?",
+		time.Unix(1, 0),
+		promptpb.ApprovalDecision_APPROVAL_DECISION_ALLOW_ONCE,
+	)
+	remote := &stubQuestionCommandRemote{
+		approvalResponses: []*promptpb.ListApprovalsSuccess{{Approvals: []*promptpb.Approval{approval}}},
+	}
+	command, _ := questionCommandWithRemote(remote)
+
+	var stdout, stderr bytes.Buffer
+	exitCode := command.run([]string{
+		"answer", "--session", sessionID, "--question-id", "resolved-before-submit", "--option", "1",
+	}, &stdout, &stderr)
+
+	if exitCode != 1 || stderr.Len() == 0 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q, want surfaced no-match failure", exitCode, stdout.String(), stderr.String())
+	}
+	if len(remote.answerRequests) != 0 || len(remote.watchRequests) != 0 ||
+		len(remote.approvalRequests) != 1 {
+		t.Fatalf("stale selection attempted prompt operation: answer=%+v watch=%+v approval reads=%d",
+			remote.answerRequests, remote.watchRequests, len(remote.approvalRequests))
+	}
 }
 
 func TestQuestionAnswerAcceptsFreeformWithoutOption(t *testing.T) {

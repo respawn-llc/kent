@@ -695,6 +695,11 @@ message ObserveRequest {
     defined_only: true
     not_in: [0]
   }];
+  repeated kent.api.prompt.ObservationPromptKind excluded_prompt_kinds = 4
+      [(buf.validate.field).repeated.items.enum = {
+        defined_only: true
+        not_in: [0]
+      }];
 }
 
 message ObserveQuestion {
