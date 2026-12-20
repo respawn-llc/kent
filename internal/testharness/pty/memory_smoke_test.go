@@ -60,10 +60,6 @@ func (s *memorySmokeServer) Error() error {
 func newMemorySmokeEnvironment(t *testing.T, operations []blackbox.RequiredOperation) *memorySmokeEnvironment {
 	t.Helper()
 	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
-	if err := os.MkdirAll(workspace, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("HOME", root)
 	stub, err := blackbox.StartResponsesStub(operations)
 	if err != nil {
@@ -83,7 +79,16 @@ func newMemorySmokeEnvironment(t *testing.T, operations []blackbox.RequiredOpera
 	if err := toml.NewEncoder(&encoded).Encode(document); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "config.toml"), encoded.Bytes(), 0o600); err != nil {
+	return startMemorySmokeEnvironment(t, root, encoded.Bytes(), stub)
+}
+
+func startMemorySmokeEnvironment(t *testing.T, root string, settings []byte, stub *blackbox.ResponsesStub) *memorySmokeEnvironment {
+	t.Helper()
+	workspace := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "config.toml"), settings, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
