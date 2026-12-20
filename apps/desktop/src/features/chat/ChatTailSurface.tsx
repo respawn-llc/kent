@@ -25,8 +25,7 @@ import { useChatMessageMotion } from "./ChatMessageMotion";
 import { useComposerSurface } from "./ChatComposerSurface";
 import type { ChatNotificationIntent } from "./ChatDestination";
 
-type JumpBehavior = NonNullable<TranscriptWindowViewProps["scrollRequestBehavior"]>;
-type JumpRequest = Readonly<{ scrollRequest: symbol; scrollRequestBehavior: JumpBehavior }>;
+type JumpRequest = NonNullable<TranscriptWindowViewProps["scrollRequest"]>;
 
 export function ChatTranscriptTail({
   slots,
@@ -47,12 +46,12 @@ export function ChatTranscriptTail({
   const status = useStatusController();
   const motion = useChatMessageMotion();
   const [scrollRequest, setScrollRequest] = useState<JumpRequest | null>(null);
-  const jump = useStableCallback((behavior: JumpBehavior) => {
+  const jump = useStableCallback((kind: JumpRequest["kind"]) => {
     if (owner === null) return;
     motion.dispose();
     actions.jump({
       onReady: () => {
-        setScrollRequest({ scrollRequest: Symbol("jump to latest"), scrollRequestBehavior: behavior });
+        setScrollRequest({ kind });
       },
       onError: (error) => {
         status.push({
@@ -105,7 +104,7 @@ export function ChatTranscriptTail({
           snapshot={transcript}
           presentationUpdate={snapshot?.transcriptPresentationUpdate}
           localMessages={localMessages}
-          {...scrollRequest}
+          scrollRequest={scrollRequest}
           slots={slots}
           estimateSize={estimateSize}
           retryLabel={t("app.retry")}
@@ -114,6 +113,9 @@ export function ChatTranscriptTail({
             if (owner === null) throw new Error("Transcript pagination requires a Session.");
             actions.dispatch(input);
           }}
+          onTailFollowingChange={(following) => {
+            if (owner !== null) actions.dispatch({ kind: "tail-following", following });
+          }}
           overlay={(following) =>
             owner === null ? null : (
               <JumpToLatest
@@ -121,7 +123,7 @@ export function ChatTranscriptTail({
                 visible={!following || jumpPending}
                 pending={jumpPending}
                 onClick={() => {
-                  jump("smooth");
+                  jump("jump");
                 }}
               />
             )
@@ -134,12 +136,12 @@ export function ChatTranscriptTail({
 
 function useNotificationAction(
   notification: ChatNotificationIntent | null,
-  jump: (behavior: JumpBehavior) => void,
+  jump: (kind: JumpRequest["kind"]) => void,
   snapshot: ReturnType<typeof useOptionalChatRuntimeSnapshot>,
 ) {
   const { promptPicker } = useComposerSurface();
   const apply = useStableCallback((intent: ChatNotificationIntent) => {
-    if (intent.action.kind === "latest") jump("auto");
+    if (intent.action.kind === "latest") jump("open");
     else promptPicker?.focusPrompt(intent.action.toolCallID);
     intent.consume();
   });

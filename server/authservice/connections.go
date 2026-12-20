@@ -9,12 +9,14 @@ import (
 	"core/server/authmanager"
 	"core/server/llm"
 	"core/shared/config"
+	"core/shared/llmerrors"
 )
 
 type ConnectionResolver struct {
 	root        string
 	manager     *auth.Manager
 	environment func(string) (string, bool)
+	loaders     config.Loaders
 }
 
 type ResolvedConnection struct {
@@ -23,11 +25,32 @@ type ResolvedConnection struct {
 	Auth       llm.DispatchAuthProvider
 }
 
-func NewConnectionResolver(root string, manager *auth.Manager, environment func(string) (string, bool)) *ConnectionResolver {
+func NewConnectionResolver(root string, manager *auth.Manager, environment func(string) (string, bool), loaders config.Loaders) *ConnectionResolver {
 	if environment == nil {
 		environment = os.LookupEnv
 	}
-	return &ConnectionResolver{root: root, manager: manager, environment: environment}
+	return &ConnectionResolver{root: root, manager: manager, environment: environment, loaders: loaders}
+}
+
+func (r *ConnectionResolver) PersistenceRoot() string { return r.root }
+
+func (r *ConnectionResolver) globalConfig() (config.App, error) {
+	return r.loaders.LoadGlobal(config.LoadOptions{ConfigRoot: r.root})
+}
+
+func (r *ConnectionResolver) RefreshCatalog(settings *config.Settings) error {
+	app, err := r.globalConfig()
+	if err != nil {
+		return err
+	}
+	settings.Connections = app.Settings.Connections
+	settings.ConnectionOrder = app.Settings.ConnectionOrder
+	return nil
+}
+
+func (r *ConnectionResolver) LoadWorkspace(sharedRoot, mainRoot string, options config.LoadOptions) (config.App, error) {
+	options.ConfigRoot = r.root
+	return r.loaders.LoadWorkspace(sharedRoot, mainRoot, options)
 }
 
 func (r *ConnectionResolver) Resolve(settings config.Settings) (ResolvedConnection, error) {
@@ -44,7 +67,7 @@ func (r *ConnectionResolver) Resolve(settings config.Settings) (ResolvedConnecti
 }
 
 func (r *ConnectionResolver) resolveTarget(raw *string) (ResolvedConnection, config.Settings, error) {
-	app, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: r.root})
+	app, err := r.globalConfig()
 	if err != nil {
 		return ResolvedConnection{}, config.Settings{}, err
 	}
@@ -105,13 +128,13 @@ type connectionAuth struct {
 func (a connectionAuth) ResolveDispatchAuth(ctx context.Context) (*llm.DispatchAuth, error) {
 	// Definition edits change credential references for future dispatches;
 	// a runtime client retains only the connection identity.
-	app, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: a.owner.root})
+	app, err := a.owner.globalConfig()
 	if err != nil {
 		return nil, &llm.AuthError{ConnectionID: &a.id, Err: err}
 	}
 	definition, present := app.Settings.Connections[a.id]
 	if !present {
-		return nil, &llm.AuthError{ConnectionID: &a.id, Err: fmt.Errorf("provider connection %q is no longer defined", a.id)}
+		return nil, &llm.AuthError{ConnectionID: &a.id, Err: &llmerrors.ConnectionRemovedError{ID: a.id}}
 	}
 	return a.owner.ResolveDefinitionAuth(ctx, a.id, definition)
 }
@@ -128,7 +151,7 @@ func (r *ConnectionResolver) ResolveDefinitionAuth(ctx context.Context, id confi
 		return nil, err
 	}
 	switch definition.Protocol {
-	case config.ConnectionResponses, config.ConnectionGrokAPIKey:
+	case config.ConnectionResponses, config.ConnectionGrokAPIKey, config.ConnectionDeepSeekAPIKey:
 		if definition.EnvironmentVariable == nil {
 			return nil, nil
 		}

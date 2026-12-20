@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 
-	"core/shared/clientui"
 	"core/shared/runtimeids"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -52,13 +51,12 @@ func (m *uiModel) applyNewSessionActionDone(msg newSessionActionDoneMsg) tea.Cmd
 		m.reconcileMissingPromptRecoveryScope()
 		m.engine = nil
 		m.runtimeActivityProjection = nil
-		m.runtimeLifecycle.Run = clientui.IdleRunLifecycle()
 		m.sessionExecutionTarget = nil
 		m.eventDispatcher = newUIEventDispatcher(nil)
 		m.ongoingTranscript = nil
 		m.runtimeMainViewToken++
-		m.runtimeMainViewBusy = false
-		m.runtimeMainViewPendingSet = false
+		m.runtimeMainViewInFlight = nil
+		m.runtimeMainViewPending = nil
 		cmds = append(cmds, m.resetSessionTranscriptPresentation())
 		cmds = append(cmds, m.observeAdoptedSessionCmd())
 	}
@@ -143,6 +141,9 @@ func (m *uiModel) installSessionObservation(wiring *runtimeWiring, plan sessionL
 	m.engine = wiring.runtimeClient
 	m.bindRuntimeConnectionObserver()
 	m.eventDispatcher = wiring.eventDispatcher
+	if m.observationScope != nil {
+		m.eventDispatcher.observationDone = m.observationScope.Done()
+	}
 	m.eventDispatcher.lifecycleHookIssues = wiring.lifecycleHookIssues
 	m.eventDispatcher.lifecycleHookDone = wiring.lifecycleHookDone
 	if wiring.attentionNotifications != nil {
@@ -165,12 +166,16 @@ func (m *uiModel) installSessionObservation(wiring *runtimeWiring, plan sessionL
 	m.terminalFocus = wiring.terminalFocus
 	m.statusConfig = plan.StatusConfig
 	client := wiring.runtimeClient.(*sessionRuntimeClient)
-	m.ongoingTranscript = newOngoingTranscriptController(m.ongoingSurface, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+	m.ongoingTranscript = newOngoingTranscriptController(m.ongoingSurface, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
+	// The replacement controller starts owned. Sync it to the current terminal
+	// before the transcript wait starts, or a fast history page is painted at
+	// the fallback size and the first real WindowSize erases it.
+	ownershipCmd := m.adoptOngoingTranscriptOwnership()
 	var settingsNotice tea.Cmd
 	if m.sessionSettingsErr != nil {
 		settingsNotice = m.agentSettingsFailureNotice(m.sessionSettingsErr, uiAgentPickerLoad)
 	}
-	return tea.Batch(m.startSessionObservationLoads(), settingsNotice)
+	return tea.Batch(ownershipCmd, m.startSessionObservationLoads(), settingsNotice)
 }
 
 func (m *uiModel) startSessionObservationLoads() tea.Cmd {
@@ -179,7 +184,8 @@ func (m *uiModel) startSessionObservationLoads() tea.Cmd {
 	}
 	return tea.Batch(
 		m.reconcileSpinnerTicking(false),
-		m.eventDispatcher.wait(),
+		m.eventDispatcher.waitSideEvents(),
+		m.armTranscriptDispatch(),
 		waitRuntimeConnectionStateChange(m.runtimeConnectionEvents, m.observationScope),
 		m.loadPromptHistoryCmd(),
 		m.startRuntimeMainViewRefresh(),

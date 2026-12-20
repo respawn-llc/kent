@@ -1,4 +1,3 @@
-set default-list
 set lists
 set positional-arguments
 set unstable
@@ -15,6 +14,16 @@ mod install 'just/install.just'
 mod _lint 'just/lint.just'
 mod release 'just/release.just'
 mod update 'just/update.just'
+
+# List all commands, or show usage for a module or command: just help build go.
+[default]
+help *path:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$#" -eq 0 ]; then
+        exec just --list --list-submodules
+    fi
+    exec just --usage "$@"
 
 # Prepare this checkout for development. Pass --apply to make changes.
 setup *args: _node
@@ -46,7 +55,7 @@ gen:
     @bash scripts/quiet-on-success.sh just _lint-protobuf _generate
     @bash scripts/quiet-on-success.sh just _gen-metadata
 
-# Run active tests, or select server, desktop, integration, docs, tui, or explicit frozen rust.
+# Run active tests, or select server, desktop, integration, docs, mobile, tui, or explicit frozen rust.
 test *args:
     @bash scripts/quiet-on-success.sh --success pass bash scripts/test.sh "$@"
 
@@ -69,7 +78,7 @@ _area-command *args:
     mode=""
     for argument in "$@"; do
         case "$argument" in
-        default|server|desktop|tui|rust|docs)
+        default|server|desktop|mobile|tui|rust|docs)
             [ "$target_selected" -eq 0 ] || { echo "Select one target" >&2; exit 2; }
             target="$argument"
             target_selected=1
@@ -95,9 +104,21 @@ _lint-protobuf:
     GOOS= GOARCH= go tool -modfile=tools.mod buf lint
 
 [private]
-_gen-go:
+_gen-descriptor:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p shared/protoapi/gen
+    descriptor=shared/protoapi/gen/kent_api.binpb
+    candidate="$(mktemp "${descriptor}.XXXXXX")"
+    trap 'if [ -f "$candidate" ]; then unlink "$candidate"; fi' EXIT
+    GOOS= GOARCH= go tool -modfile=tools.mod buf build --as-file-descriptor-set --exclude-source-info --output "$candidate"
+    if ! cmp -s "$candidate" "$descriptor"; then
+        mv "$candidate" "$descriptor"
+    fi
+
+[private]
+_gen-go: _gen-descriptor
     GOOS= GOARCH= go tool -modfile=tools.mod buf generate --template buf.gen.go.yaml
-    GOOS= GOARCH= go tool -modfile=tools.mod buf build --as-file-descriptor-set --exclude-source-info --output shared/protoapi/gen/kent_api.binpb
 
 [private]
 _gen-typescript:

@@ -12,7 +12,7 @@ import (
 )
 
 func TestGoalPersistenceDoesNotWaitForModelBoundary(t *testing.T) {
-	engine := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{}, Config{Model: "gpt-6-sol"})
+	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Model: "gpt-6-sol"})
 	if err := engine.pauseRuntimeOperations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestGoalPersistenceDoesNotWaitForModelBoundary(t *testing.T) {
 
 func TestGoalNoticeCommitFailureKeepsGoalAndSurfacesRuntimeFeedback(t *testing.T) {
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{Model: "gpt-6-sol"})
 	if err := engine.pauseRuntimeOperations(t.Context()); err != nil {
 		t.Fatal(err)
@@ -71,7 +71,7 @@ func TestGoalNoticeCommitFailureKeepsGoalAndSurfacesRuntimeFeedback(t *testing.T
 
 func TestGoalSetContinuesNoticeAfterCommittedMetadataIssue(t *testing.T) {
 	observer := &armedCommittedAppendFailObserver{}
-	store := mustCreateTestSessionAt(t, t.TempDir(), withRuntimeTestPersistenceObserver(observer))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), withRuntimeTestPersistenceObserver(observer))
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{Model: "gpt-6-sol"})
 	observer.armed = true
 

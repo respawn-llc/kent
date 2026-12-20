@@ -15,7 +15,6 @@ import (
 	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/textutil"
-	"core/shared/transcriptmodel"
 )
 
 // Request orchestration calls this coordinator when model-visible runtime
@@ -26,20 +25,12 @@ func (e *Engine) ensureMetaContextForRequest(ctx context.Context, stepID string)
 	case pendingGenerationContext:
 		return nil
 	case freshGenerationContext:
-		pendingRebind := e.store.Meta().RebindReminder != nil
-		if err := e.steerFreshMetaContext(ctx, stepID); err != nil {
-			return err
-		}
-		if pendingRebind {
-			return e.store.SetSessionRebindReminder(nil)
-		}
-		return nil
+		return e.initializeFreshMetaContext(ctx, func(result metaContextBuildResult) (session.CommitReceipt, error) {
+			return e.steerMetaContextBuildResult(stepID, result)
+		})
 	case preparedGenerationContext:
 	default:
 		return errors.New("generation context is uninitialized")
-	}
-	if err := e.steerHeadlessModeTransitionIfNeeded(stepID); err != nil {
-		return err
 	}
 	if err := e.steerWorkflowModeIfNeeded(ctx, stepID); err != nil {
 		return err
@@ -58,7 +49,16 @@ func (e *Engine) materializePendingExecutionTargetReminders(stepID string) error
 	return e.materializePendingSessionRebindReminder(stepID)
 }
 
-func (e *Engine) steerFreshMetaContext(ctx context.Context, stepID string) error {
+func (e *Engine) initializeFreshMetaContext(
+	ctx context.Context,
+	apply func(metaContextBuildResult) (session.CommitReceipt, error),
+) (resultErr error) {
+	pendingRebind := e.store.Meta().RebindReminder != nil
+	defer func() {
+		if resultErr == nil && pendingRebind {
+			resultErr = e.store.SetSessionRebindReminder(nil)
+		}
+	}()
 	projectWorkspaces, err := loadProjectWorkspacesContext(
 		ctx,
 		e.cfg.ProjectWorkspaceContextReader,
@@ -77,7 +77,7 @@ func (e *Engine) steerFreshMetaContext(ctx context.Context, stepID string) error
 		if err != nil {
 			return session.CommitReceipt{}, err
 		}
-		return e.steerMetaContextBuildResult(stepID, metaResult)
+		return apply(metaResult)
 	}
 	if e.workflowPromptActive() {
 		var committedErr error
@@ -96,14 +96,7 @@ func (e *Engine) steerFreshMetaContext(ctx context.Context, stepID string) error
 		})
 		return errors.Join(applyErr, committedErr)
 	}
-	meta := e.store.Meta()
-	if e.cfg.HeadlessMode != meta.HeadlessActive {
-		if e.cfg.HeadlessMode {
-			options.IncludeHeadless = true
-		} else {
-			options.IncludeHeadlessExit = true
-		}
-	}
+	options.IncludeHeadless = e.cfg.HeadlessMode
 	if goal, ok := e.goalContinuation().activeGoal(); ok {
 		options.ActiveGoal = &goal
 	}
@@ -115,10 +108,7 @@ func (e *Engine) steerFreshMetaContext(ctx context.Context, stepID string) error
 		return err
 	}
 	e.setGenerationContext(preparedGenerationContext{})
-	if e.cfg.HeadlessMode != meta.HeadlessActive {
-		return e.store.SetHeadlessActive(e.cfg.HeadlessMode)
-	}
-	return nil
+	return e.store.SetHeadlessActive(e.cfg.HeadlessMode)
 }
 
 func (e *Engine) ensureMetaContextForCompaction(ctx context.Context, stepID string) error {
@@ -130,16 +120,14 @@ func (e *Engine) activeMetaContextBuilder(model string, skillPolicy config.Skill
 		withSubagents(e.cfg.SubagentCatalog, e.cfg.EnabledTools)
 }
 
-func (e *Engine) steerMetaContextIfChanged(stepID string, messages []llm.Message) error {
-	_, err := e.steerMetaContextIfChangedWithReceipt(stepID, messages)
-	return err
-}
-
 func (e *Engine) steerMetaContextIfChangedWithReceipt(stepID string, messages []llm.Message) (session.CommitReceipt, error) {
 	if len(messages) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	activeItems := e.transcriptRuntimeState().SnapshotItems()
+	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().SnapshotItems(), nil)
+}
+
+func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems []llm.ResponseItem, warnings []string) (session.CommitReceipt, error) {
 	pending := make([]llm.Message, 0, len(messages))
 	for _, message := range messages {
 		if latestActiveMetaContextMatches(activeItems, message) {
@@ -147,13 +135,11 @@ func (e *Engine) steerMetaContextIfChangedWithReceipt(stepID string, messages []
 		}
 		pending = append(pending, message)
 	}
-	if len(pending) == 0 {
+	intents := contextIntents(pending, warnings)
+	if len(intents) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	intent := steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, pending)
-	receipt := session.CommitReceipt{}
-	intent.items[len(intent.items)-1].commitReceipt = &receipt
-	return receipt, e.steer(stepID, intent)
+	return e.steerWithCommitReceipt(stepID, intents...)
 }
 
 func latestActiveMetaContextMatches(items []llm.ResponseItem, desired llm.Message) bool {
@@ -425,7 +411,7 @@ func (e *Engine) steerRuntimeBaseMetaContext(
 	if err != nil {
 		return err
 	}
-	return e.steerRuntime(metaContextSteeringIntents(metaResult)...)
+	return e.steerRuntime(contextIntents(metaResult.Projection().Messages(), metaResult.SkillWarnings)...)
 }
 
 func (e *Engine) steerDormantBaseMetaContext(
@@ -437,7 +423,7 @@ func (e *Engine) steerDormantBaseMetaContext(
 	if err != nil {
 		return err
 	}
-	_, err = e.steerDormantMetaContextBuildResult(metaResult)
+	_, err = e.steerSessionMetaContextBuildResult(metaResult)
 	return err
 }
 
@@ -458,95 +444,14 @@ func (e *Engine) steerMetaContextBuildResult(stepID string, metaResult metaConte
 	if e == nil || e.closed.Load() {
 		return session.CommitReceipt{}, ErrEngineClosed
 	}
-	if warning := strings.TrimSpace(strings.Join(metaResult.SkillWarnings, "\n")); warning != "" {
-		if err := e.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityOngoing,
-			Role:       string(transcript.EntryRoleWarning),
-			Text:       warning,
-		})); err != nil {
-			return session.CommitReceipt{}, err
-		}
-	}
-	return e.steerMetaContextIfChangedWithReceipt(
-		stepID,
-		metaResult.Projection().Messages(),
-	)
+	return e.steerNewMetaContext(stepID, metaResult.Projection().Messages(), e.transcriptRuntimeState().SnapshotItems(), metaResult.SkillWarnings)
 }
 
-func (e *Engine) steerDormantMetaContextBuildResult(metaResult metaContextBuildResult) (session.CommitReceipt, error) {
+func (e *Engine) steerSessionMetaContextBuildResult(metaResult metaContextBuildResult) (session.CommitReceipt, error) {
 	if e == nil || e.closed.Load() {
 		return session.CommitReceipt{}, ErrEngineClosed
 	}
-	intents := metaContextSteeringIntents(metaResult)
-	if len(intents) == 0 {
-		return session.CommitReceipt{}, nil
-	}
-	provenance := sessionSteeringProvenance()
-	for _, intent := range intents[:len(intents)-1] {
-		if err := e.steerOrdered(provenance, intent); err != nil {
-			return session.CommitReceipt{}, err
-		}
-	}
-	last := intents[len(intents)-1]
-	receipt := session.CommitReceipt{}
-	last.items[len(last.items)-1].commitReceipt = &receipt
-	return receipt, e.steerOrdered(provenance, last)
-}
-
-func metaContextSteeringIntents(metaResult metaContextBuildResult) []steeringIntent {
-	intents := make([]steeringIntent, 0, 2)
-	if warning := strings.TrimSpace(strings.Join(metaResult.SkillWarnings, "\n")); warning != "" {
-		intents = append(intents, steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityOngoing,
-			Role:       string(transcript.EntryRoleWarning),
-			Text:       warning,
-		}))
-	}
-	if messages := metaResult.Projection().Messages(); len(messages) > 0 {
-		intents = append(intents, steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventDefault,
-			true,
-			messages,
-		))
-	}
-	return intents
-}
-
-// steerHeadlessModeTransitionIfNeeded reconciles the launch mode with the
-// persisted headless state. cfg.HeadlessMode reflects how this process was
-// started (true on `--continue`, false on an interactive launch);
-// Meta.HeadlessActive reflects the mode the session was last in. A mismatch is
-// a real transition: entering headless appends the enter prompt once, returning
-// to interactive appends the exit prompt once, and matching states are a no-op
-// so repeated `--continue` launches do not duplicate the enter prompt.
-// Interactive is the default, so no reminder is injected while both are false.
-func (e *Engine) steerHeadlessModeTransitionIfNeeded(stepID string) error {
-	if e.workflowPromptActive() {
-		return nil
-	}
-	if e.cfg.HeadlessMode == e.store.Meta().HeadlessActive {
-		return nil
-	}
-	builder := e.activeMetaContextBuilder(e.cfg.Model, e.cfg.SkillPolicy)
-	if e.cfg.HeadlessMode {
-		metaResult, err := builder.Build(metaContextBuildOptions{IncludeHeadless: true})
-		if err != nil {
-			return err
-		}
-		if err := e.steerMetaContextIfChanged(stepID, metaResult.Headless); err != nil {
-			return err
-		}
-		return e.store.SetHeadlessActive(true)
-	}
-	metaResult, err := builder.Build(metaContextBuildOptions{IncludeHeadlessExit: true})
-	if err != nil {
-		return err
-	}
-	if err := e.steerMetaContextIfChanged(stepID, metaResult.HeadlessExit); err != nil {
-		return err
-	}
-	return e.store.SetHeadlessActive(false)
+	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), contextIntents(metaResult.Projection().Messages(), metaResult.SkillWarnings)...)
 }
 
 func (e *Engine) steerWorkflowModeIfNeeded(ctx context.Context, _ string) error {
@@ -593,10 +498,10 @@ func (e *Engine) generationMetaContextProjection(ctx context.Context, trigger wo
 	builder := e.activeMetaContextBuilder(e.currentModel(), skillPolicy)
 	opts := baseMetaContextBuildOptions(false)
 	opts.ProjectWorkspacesContext = &projectWorkspaces
-	opts.IncludeHeadless = e.cfg.HeadlessMode
+	opts.IncludeHeadless = meta.HeadlessActive
 	opts.WorktreePromptKind = prompts.WorktreePromptPostCompaction
 	opts.WorktreeReminder = session.CloneWorktreeReminderState(meta.WorktreeReminder)
-	switchMessages, err := e.worktreeSwitchMessages()
+	switchMessages, err := e.worktreeSwitchMessages(opts.WorktreeReminder)
 	if err != nil {
 		return metaContextProjection{}, err
 	}

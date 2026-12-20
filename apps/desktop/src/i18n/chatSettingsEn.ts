@@ -5,6 +5,7 @@ export const chatSettingsEnglish = {
   switchAgentWarning:
     "Switching the role now will invalidate caches, causing ~10x cost for the next request and may lose model reasoning, degrading intelligence",
   sessionConnection: "Session Connection: {{id}} ({{mode}})",
+  sessionID: "Session ID: {{id}}",
   connectionModes: {
     subscription: "Subscription",
     api_key: "API Key",
@@ -12,8 +13,8 @@ export const chatSettingsEnglish = {
   },
   toParentChat: "To parent chat",
   copied: "Copied to clipboard",
-  clickToCopy: "Click to copy",
-  copyFailed: "Could not copy Session ID",
+  copySessionLink: "Copy session link",
+  copyFailed: "Could not copy Session link",
   errors: {
     sessionNotFound: "This Session no longer exists.",
     workspaceNotRegistered: "This workspace is no longer registered.",

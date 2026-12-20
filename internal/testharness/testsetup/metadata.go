@@ -2,30 +2,48 @@ package testsetup
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 
 	"core/internal/testharness/databaseseed"
 	"core/server/metadata"
 	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
+	"core/shared/serverapi"
 )
 
 func OpenStore(t testing.TB, persistenceRoot string) *metadata.Store {
 	t.Helper()
-	return openStoreDatabase(t, persistenceRoot, databaseseed.OpenCurrentMetadataDatabase(t))
+	return openStoreDatabase(t, persistenceRoot, databaseseed.OpenCurrentMetadataDatabase(t), session.FileRecordStorage())
 }
 
 func StoreOpener(t testing.TB, persistenceRoot string) func() *metadata.Store {
 	t.Helper()
+	return storeOpener(t, persistenceRoot, session.FileRecordStorage())
+}
+
+func OpenMemoryRecordStore(t testing.TB, persistenceRoot string) *metadata.Store {
+	t.Helper()
+	return openStoreDatabase(t, persistenceRoot, databaseseed.OpenCurrentMetadataDatabase(t), sessiontest.NewMemoryRecordStorage(session.EventLogVersionV2))
+}
+
+func MemoryRecordStoreOpener(t testing.TB, persistenceRoot string) func() *metadata.Store {
+	t.Helper()
+	return storeOpener(t, persistenceRoot, sessiontest.NewMemoryRecordStorage(session.EventLogVersionV2))
+}
+
+func storeOpener(t testing.TB, persistenceRoot string, records session.RecordStorage) func() *metadata.Store {
+	t.Helper()
 	open := databaseseed.CurrentMetadataDatabaseOpener(t)
 	return func() *metadata.Store {
-		return openStoreDatabase(t, persistenceRoot, open())
+		return openStoreDatabase(t, persistenceRoot, open(), records)
 	}
 }
 
-func openStoreDatabase(t testing.TB, persistenceRoot string, db *sql.DB) *metadata.Store {
+func openStoreDatabase(t testing.TB, persistenceRoot string, db *sql.DB, records session.RecordStorage) *metadata.Store {
 	t.Helper()
-	store, err := metadata.NewStore(persistenceRoot, db)
+	store, err := metadata.NewStore(persistenceRoot, db, records)
 	if err != nil {
 		_ = db.Close()
 		t.Fatalf("metadata.NewStore: %v", err)
@@ -36,6 +54,18 @@ func openStoreDatabase(t testing.TB, persistenceRoot string, db *sql.DB) *metada
 		}
 	})
 	return store
+}
+
+func ProjectForWorkspace(t testing.TB, store *metadata.Store, root string) metadata.Binding {
+	t.Helper()
+	binding, err := store.EnsureWorkspaceBinding(t.Context(), root)
+	if errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
+		binding, err = store.CreateProjectForWorkspaceWithKey(t.Context(), root, filepath.Base(root), "")
+	}
+	if err != nil {
+		t.Fatalf("prepare Project for %q: %v", root, err)
+	}
+	return binding
 }
 
 func OpenSessionProjectWorkspaceContextReader(t testing.TB, sessionStore *session.Store) *metadata.Store {
@@ -51,9 +81,7 @@ func ImportSessionProjectWorkspaceContext(
 	sessionStore *session.Store,
 ) {
 	t.Helper()
-	if _, err := store.RegisterWorkspaceBinding(t.Context(), sessionStore.Meta().WorkspaceRoot); err != nil {
-		t.Fatalf("register Session Project Workspace: %v", err)
-	}
+	ProjectForWorkspace(t, store, sessionStore.Meta().WorkspaceRoot)
 	if err := store.ImportSessionSnapshot(t.Context(), session.PersistedStoreSnapshot{
 		SessionDir:   sessionStore.Dir(),
 		Meta:         sessionStore.Meta(),

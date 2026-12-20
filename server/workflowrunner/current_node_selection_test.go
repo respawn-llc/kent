@@ -15,12 +15,11 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/server/workflow"
-	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
-	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -38,21 +37,21 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 	)
 	f.client = client
 	var err error
-	f.starter.cfg, err = config.ApplyLoadOptionsToSnapshot(f.starter.cfg, config.LoadOptions{Tools: "exec_command"})
+	f.cfg, err = config.ApplyLoadOptionsToSnapshot(f.cfg, config.LoadOptions{Tools: "exec_command"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	prepared, err := f.starter.PrepareCurrentNode(t.Context(), input, workflowruntime.TaskPromptDeliveryResume)
 	if err != nil {
 		t.Fatal(err)
 	}
-	steer := prepared.Assignment
-	if err := steer.(workflowexecution.CurrentNodeAssignmentPreparation).Prepare(t.Context()); err != nil {
+	start, err := prepared.Assignment(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
-	handle, err := f.starter.StartAgentCurrentNode(t.Context(), input.CurrentNode.Reference, workflowruntime.TaskPromptDeliveryAssignment, steer, nil, f.controller)
+	handle, err := start(t.Context(), workflowruntime.TaskPromptDeliveryAssignment, nil, f.controller)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +71,7 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 					t.Fatal(err)
 				}
 				results, err := f.authority.ResolvePromptBatch(t.Context(), id, stepID, []sessionruntime.PromptAnswerCommand{{
-					ToolCallID: clientui.ToolCallID(pending[0].Request.ToolCallID),
+					ToolCallID: runtimeids.ToolCallID(pending[0].Request.ToolCallID),
 					Payload:    sessionruntime.PromptQuestionAnswerCommand{Answer: tools.AskQuestionAnswer{Freeform: textutil.Value("continue")}},
 				}})
 				if err != nil || len(results) != 1 || results[0].Outcome != sessionruntime.PromptAnswerOutcomeResolved {
@@ -85,7 +84,7 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 		t.Fatal("Transition-selected Agent did not expose a pending Question")
 	}
 	answer()
-	_, _ = handle.Wait(t.Context())
+	_ = handle.Wait(t.Context())
 	f.waitForTaskQuiescence(t, input.Task.ID)
 	before, err := f.metadata.ResolvePersistedSession(t.Context(), id.String())
 	if err != nil {
@@ -96,7 +95,7 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 	}
 	f.openRetainedRuntime(t, id)
 	if err := f.authority.WithCurrentRuntime(t.Context(), id, func(ctx context.Context, engine *agentruntime.Engine) error {
-		if err := engine.CompactContext(ctx, ""); err != nil {
+		if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 			return err
 		}
 		deadline := time.Now().Add(currentNodeRunnerWait)
@@ -110,8 +109,8 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	f.restartRuntime(t)
 	if _, err := f.controller.ResumeTask(t.Context(), input.Task.ID, nil); err != nil {
 		t.Fatal(err)
@@ -243,8 +242,8 @@ func TestCurrentNodeStartUsesConfiguredFallbackThinking(t *testing.T) {
 
 func TestCurrentNodeStartFailsWhenMaterializedRoleIsRemovedFromConfig(t *testing.T) {
 	f, input := newMaterializedRoleSelectionStart(t)
-	delete(f.starter.cfg.Settings.Subagents, "reviewer")
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	delete(f.cfg.Settings.Subagents, "reviewer")
+	f.changeConfig(t, f.cfg)
 	if input.ExecutionRoot == nil {
 		t.Fatal("current node start context omitted execution root")
 	}
@@ -259,7 +258,7 @@ func newMaterializedRoleSelectionStart(t *testing.T, steps ...ScriptedRuntimeSte
 
 func newMaterializedRoleSelectionStartWithOptions(t *testing.T, options config.LoadOptions, steps ...ScriptedRuntimeStep) (*currentNodeRunnerFixture, workflowstore.CurrentNodeStartContext) {
 	t.Helper()
-	f := newCurrentNodeRunnerFixtureWithLoadOptions(t, options, steps...)
+	f := newMemoryCurrentNodeRunnerFixtureWithOptions(t, options, steps...)
 	workflowID := createCurrentNodeRoleSelectionWorkflow(t, f.store)
 	task := f.createTask(t, workflowID)
 	started, err := f.commitTaskStart(context.Background(), task.ID)

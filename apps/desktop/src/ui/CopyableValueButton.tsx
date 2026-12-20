@@ -8,6 +8,7 @@ export function CopyableValueButton({
   className,
   onActivate,
   size = "sm",
+  tooltip,
   unpadded = false,
 }: Readonly<{
   accessibleLabel: string;
@@ -15,6 +16,7 @@ export function CopyableValueButton({
   className?: string;
   onActivate: () => void;
   size?: "sm" | "xs";
+  tooltip?: string | undefined;
   unpadded?: boolean;
 }>) {
   return (
@@ -27,6 +29,7 @@ export function CopyableValueButton({
         className,
       )}
       onClick={onActivate}
+      title={tooltip}
       type="button"
     >
       {children}

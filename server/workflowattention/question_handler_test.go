@@ -30,7 +30,6 @@ type recordingQuestionAttention struct {
 
 func (*recordingQuestionAttention) PrepareTaskQuestionBatch(
 	askquestion.AskQuestionBatchMetadata,
-	string,
 	*clientui.AttentionNotificationTarget,
 	string,
 	time.Time,
@@ -43,7 +42,7 @@ func (a *recordingQuestionAttention) MarkTaskQuestionCleared(_ askquestion.AskQu
 }
 
 func (a *recordingQuestionAttention) MarkTaskQuestionSkipped(batch askquestion.AskQuestionBatchMetadata) {
-	a.skipped = append(a.skipped, batch.ToolCallID)
+	a.skipped = append(a.skipped, string(batch.ToolCallID))
 }
 
 func TestHandleTaskQuestionDeclineKeepsPreparedSuccessorsPending(t *testing.T) {

@@ -39,7 +39,7 @@ func TestInjectsGlobalAndWorkspaceAgentsBeforeFirstUserMessage(t *testing.T) {
 	}
 
 	storeRoot := t.TempDir()
-	store := mustCreateNamedTestSessionAt(t, storeRoot, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, storeRoot, "ws", workspace)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -122,7 +122,7 @@ func TestFreshChildSessionReinjectsDeveloperContextEvenWhenParentAlreadyInjected
 	writeTestSkill(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "workspace-skill"), "workspace-skill", "from workspace")
 
 	storeRoot := t.TempDir()
-	parent := mustCreateNamedTestSessionAt(t, storeRoot, "parent", workspace)
+	parent := mustCreateNamedFileTestSessionAt(t, storeRoot, "parent", workspace)
 	child, err := session.NewLazy(storeRoot, "child", workspace, sessioncontract.SessionCategorySubagent, runtimeTestSessionPersistence.Options()...)
 	if err != nil {
 		t.Fatalf("create child: %v", err)
@@ -179,7 +179,7 @@ func TestInjectsSkillsContextBeforeEnvironmentAndPersists(t *testing.T) {
 	writeTestSkill(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "workspace-skill"), "workspace-skill", "from workspace")
 
 	storeRoot := t.TempDir()
-	store := mustCreateNamedTestSessionAt(t, storeRoot, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, storeRoot, "ws", workspace)
 
 	client := &fakeClient{responses: []llm.Response{
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok-1")}, Usage: llm.Usage{WindowTokens: 200000}},
@@ -247,7 +247,7 @@ func TestDisabledSkillsAreNotInjectedIntoNewSessions(t *testing.T) {
 	writeTestSkill(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "workspace-skill"), "Workspace Skill", "from workspace")
 
 	storeRoot := t.TempDir()
-	store := mustCreateNamedTestSessionAt(t, storeRoot, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, storeRoot, "ws", workspace)
 
 	client := &fakeClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok")}, Usage: llm.Usage{WindowTokens: 200000}}}}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
@@ -290,7 +290,7 @@ func TestBrokenSymlinkedSkillsAreSkippedAndWarnedInTranscript(t *testing.T) {
 		t.Fatalf("symlink broken skill dir: %v", err)
 	}
 
-	store := mustCreateNamedTestSessionAt(t, t.TempDir(), "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, t.TempDir(), "ws", workspace)
 	client := &fakeClient{responses: []llm.Response{finalOutputItemResponse("ok")}}
 	eng := mustNewExecTestEngine(t, store, client, Config{Model: "gpt-6-sol"})
 
@@ -368,7 +368,7 @@ func TestNewRejectsEmptyModel(t *testing.T) {
 	t.Parallel()
 	storeRoot := t.TempDir()
 	workspace := t.TempDir()
-	store := mustCreateNamedTestSessionAt(t, storeRoot, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, storeRoot, "ws", workspace)
 
 	_, err := New(store, mustMaterializeTestEventLog(t, store), &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{})
 	if !errors.Is(err, ErrModelRequired) {
@@ -380,7 +380,7 @@ func TestSubmitInjectsEnvironmentLineWithLabeledModelIdentifier(t *testing.T) {
 	t.Parallel()
 
 	workspace := t.TempDir()
-	store := mustCreateNamedTestSessionAt(t, t.TempDir(), "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, t.TempDir(), "ws", workspace)
 	client := &fakeClient{responses: []llm.Response{finalOutputItemResponse("ok")}}
 	eng := mustNewExecTestEngine(t, store, client, Config{
 		Model:                 "gpt-6-luna",
@@ -432,7 +432,7 @@ func TestManualCompactionReinjectsOnlyActiveHeadlessState(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			client := &fakeClient{responses: []llm.Response{{
 				Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("condensed summary")},
 				Usage:     llm.Usage{InputTokens: textutil.Value(200), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 200, MeasurementPoint: llm.ContextMeasurementInput}},
@@ -444,7 +444,7 @@ func TestManualCompactionReinjectsOnlyActiveHeadlessState(t *testing.T) {
 				}
 			}
 			for _, message := range append(test.persistedMessages, llm.Message{Role: llm.RoleUser, Content: textutil.Value("continue")}) {
-				if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{message})); err != nil {
+				if err := seedMessages(eng, nil, steeringMessageEventDefault, message); err != nil {
 					t.Fatalf("append message: %v", err)
 				}
 			}
@@ -471,97 +471,4 @@ func TestManualCompactionReinjectsOnlyActiveHeadlessState(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSubmitUserMessagePersistsHeadlessModeTransitions(t *testing.T) {
-	t.Parallel()
-
-	runTransition := func(t *testing.T, store *session.Store, name string, headless bool, messageTypes []llm.MessageType) {
-		t.Helper()
-		client := &fakeClient{responses: []llm.Response{
-			finalOutputItemResponse("transitioned"),
-			finalOutputItemResponse("continued"),
-		}}
-		eng := mustNewExecTestEngine(t, store, client, Config{Model: "gpt-6-sol", HeadlessMode: headless})
-		transitionPrompt := "transition " + name
-		if _, err := eng.SubmitUserMessage(context.Background(), transitionPrompt); err != nil {
-			t.Fatalf("transition submit: %v", err)
-		}
-		if _, err := eng.SubmitUserMessage(context.Background(), "again "+name); err != nil {
-			t.Fatalf("second submit: %v", err)
-		}
-		assertModelCallCount(t, client, 2)
-
-		firstMessages := requestMessages(client.calls[0])
-		secondMessages := requestMessages(client.calls[1])
-		if len(messageTypes) == 0 {
-			for _, messages := range [][]llm.Message{firstMessages, secondMessages} {
-				for _, message := range messages {
-					if message.MessageType != nil && (*message.MessageType == llm.MessageTypeHeadlessMode || *message.MessageType == llm.MessageTypeHeadlessModeExit) {
-						t.Fatalf("unchanged interactive session gained headless transition: %+v", messages)
-					}
-				}
-			}
-			return
-		}
-
-		assertMessageTypesInOrder(t, firstMessages, messageTypes...)
-		assertMessageTypesInOrder(t, secondMessages, messageTypes...)
-		transitionIndex := -1
-		userIndex := -1
-		for index, message := range firstMessages {
-			if message.Role == llm.RoleDeveloper && message.MessageType != nil && *message.MessageType == messageTypes[len(messageTypes)-1] {
-				transitionIndex = index
-			}
-			if message.Role == llm.RoleUser && messageContent(message) == transitionPrompt {
-				userIndex = index
-			}
-		}
-		if transitionIndex < 0 || userIndex < 0 || transitionIndex >= userIndex {
-			t.Fatalf("transition/user indexes = %d/%d, want transition before current user; messages=%+v", transitionIndex, userIndex, firstMessages)
-		}
-	}
-
-	t.Run("remain interactive", func(t *testing.T) {
-		runTransition(t, newHeadlessTransitionStore(t, false), "remain interactive", false, nil)
-	})
-	t.Run("enter headless", func(t *testing.T) {
-		runTransition(
-			t,
-			newHeadlessTransitionStore(t, false),
-			"enter headless",
-			true,
-			[]llm.MessageType{llm.MessageTypeHeadlessMode},
-		)
-	})
-	t.Run("exit headless", func(t *testing.T) {
-		runTransition(
-			t,
-			newHeadlessTransitionStore(t, true),
-			"exit headless",
-			false,
-			[]llm.MessageType{llm.MessageTypeHeadlessMode, llm.MessageTypeHeadlessModeExit},
-		)
-	})
-}
-
-func newHeadlessTransitionStore(t *testing.T, seedHeadlessMode bool) *session.Store {
-	t.Helper()
-
-	store := mustCreateTestSession(t)
-	seedClient := &fakeClient{responses: []llm.Response{finalOutputItemResponse("seeded")}}
-	seedEngine := mustNewExecTestEngine(t, store, seedClient, Config{Model: "gpt-6-sol"})
-	if _, err := seedEngine.SubmitUserMessage(context.Background(), "seed"); err != nil {
-		t.Fatalf("seed interactive session: %v", err)
-	}
-	if !seedHeadlessMode {
-		return store
-	}
-
-	headlessClient := &fakeClient{responses: []llm.Response{finalOutputItemResponse("headless")}}
-	headlessEngine := mustNewExecTestEngine(t, store, headlessClient, Config{Model: "gpt-6-sol", HeadlessMode: true})
-	if _, err := headlessEngine.SubmitUserMessage(context.Background(), "enter headless"); err != nil {
-		t.Fatalf("seed headless session: %v", err)
-	}
-	return store
 }

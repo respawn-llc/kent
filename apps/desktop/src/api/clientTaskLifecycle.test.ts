@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { create } from "@app/server-api-contract";
+import { create, operationName } from "@app/server-api-contract";
 import * as lifecycle from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
 import { ExecutionTargetMode } from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
 import {
@@ -7,6 +7,7 @@ import {
   LockedExecutionTargetCause,
 } from "@app/server-api-contract/gen/kent/api/workflow_task/attention_pb";
 import { ApiClient } from "./client";
+import { errorMessage } from "./errors";
 import { FakeRpcTransport, unexpectedProjectOverflow } from "@/test-support/api";
 
 function moveClient(response: lifecycle.MoveSuccess) {
@@ -34,7 +35,40 @@ function previewClient(response: lifecycle.MovePreviewSuccess) {
 }
 
 describe("task lifecycle client", () => {
-  it("uses Current Node responses and sends move selections", async () => {
+  it.each(["The Workflow's Script path is missing.", undefined])(
+    "adapts Start internal failures through the regular API error path (cause: %s)",
+    async (cause) => {
+      const method = lifecycle.TaskLifecycleService.method.start;
+      const client = new ApiClient(
+        new FakeRpcTransport([
+          {
+            descriptor: method,
+            result: create(lifecycle.StartResultSchema, {
+              outcome: {
+                case: "error",
+                value: {
+                  code: "internal_failure",
+                  detail: { case: "internalFailure", value: cause === undefined ? {} : { cause } },
+                },
+              },
+            }),
+          },
+        ]),
+        unexpectedProjectOverflow,
+      );
+      const error = await client.startTask({ taskID: "task-1" }).catch((error: unknown) => error);
+      expect(errorMessage(error)).toBe(
+        cause ?? `${operationName(method)} failed with code internal_failure.`,
+      );
+      expect(error).toMatchObject({
+        code: "internal_failure",
+        detail: { kind: "internal", cause: cause ?? null },
+        data: { detail: { case: "internalFailure", value: cause === undefined ? {} : { cause } } },
+      });
+    },
+  );
+
+  it("maps successful actions and sends move selections", async () => {
     const transport = new FakeRpcTransport([
       {
         descriptor: lifecycle.TaskLifecycleService.method.start,
@@ -82,19 +116,21 @@ describe("task lifecycle client", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.startTask({ taskID: "task-1" })).resolves.toMatchObject({
+    expect(await client.startTask({ taskID: "task-1" })).toMatchObject({
       outcome: "applied",
-      applied: { currentNodes: [{ nodeID: "node-1" }] },
     });
     expect(
       client.moveTask({ taskID: "task-1", targetNodeID: "node-2", branchName: "task-reopened" }),
     ).resolves.toMatchObject({
       outcome: "applied",
-      applied: { currentNodes: [{ nodeID: "node-2" }] },
     });
     expect(client.approveApproval("11111111-1111-4111-8111-111111111111")).resolves.toMatchObject({
       outcome: "applied",
-      applied: { taskID: "task-1", currentNodes: [{ nodeID: "node-3" }] },
+    });
+    expect(transport.descriptorCalls[0]).toMatchObject({
+      descriptor: lifecycle.TaskLifecycleService.method.start,
+      request: { taskId: "task-1" },
+      options: { timeoutMs: null },
     });
     expect(transport.descriptorCalls[1]?.request).toMatchObject({
       branchName: "task-reopened",
@@ -159,32 +195,33 @@ describe("task lifecycle client", () => {
     });
   });
 
-  it("maps an already-resumed Task response as a no-op", async () => {
-    const client = new ApiClient(
-      new FakeRpcTransport([
-        {
-          descriptor: lifecycle.TaskLifecycleService.method.resume,
-          result: create(lifecycle.ResumeResultSchema, {
-            outcome: {
-              case: "success",
-              value: {
-                outcome: {
-                  case: "noOp",
-                  value: {
-                    currentNodes: [{ nodeId: "node-1", sessionId: "11111111-1111-4111-8111-111111111111" }],
+  it("maps resumed and already-resumed Task outcomes", async () => {
+    for (const outcome of ["applied", "noOp"] as const) {
+      const client = new ApiClient(
+        new FakeRpcTransport([
+          {
+            descriptor: lifecycle.TaskLifecycleService.method.resume,
+            result: create(lifecycle.ResumeResultSchema, {
+              outcome: {
+                case: "success",
+                value: {
+                  outcome: {
+                    case: outcome,
+                    value: {
+                      currentNodes: [{ nodeId: "node-1", sessionId: "11111111-1111-4111-8111-111111111111" }],
+                    },
                   },
                 },
               },
-            },
-          }),
-        },
-      ]),
-      unexpectedProjectOverflow,
-    );
-    expect(client.resumeTask({ taskID: "task-1" })).resolves.toMatchObject({
-      outcome: "no_op",
-      noOp: { currentNodes: [{ nodeID: "node-1", sessionID: "11111111-1111-4111-8111-111111111111" }] },
-    });
+            }),
+          },
+        ]),
+        unexpectedProjectOverflow,
+      );
+      expect(client.resumeTask({ taskID: "task-1" })).resolves.toMatchObject({
+        outcome: outcome === "noOp" ? "no_op" : "applied",
+      });
+    }
   });
 
   it("maps Manual Move preview outcomes and same-current no-op", async () => {
@@ -195,23 +232,31 @@ describe("task lifecycle client", () => {
     );
     expect(unchanged.moveTask({ taskID: "task-1", targetNodeID: "node-1" })).resolves.toMatchObject({
       outcome: "no_op",
-      noOp: { currentNodes: [{ nodeID: "node-1" }] },
     });
     const previews = [
       {
+        response: create(lifecycle.MovePreviewSuccessSchema, {
+          outcome: { case: "noOp", value: { currentNodes: [{ nodeId: "node-1" }] } },
+        }),
+        expected: { outcome: "no_op" },
+      },
+      {
         response: create(lifecycle.MovePreviewSuccessSchema, { outcome: { case: "direct", value: {} } }),
-        expected: "direct",
+        expected: { outcome: "direct" },
       },
       {
         response: create(lifecycle.MovePreviewSuccessSchema, {
           outcome: { case: "blocked", value: { reason: lifecycle.MovePreviewBlocker.LIFECYCLE_CONFLICT } },
         }),
-        expected: "blocked",
+        expected: {
+          outcome: "blocked",
+          blocked: { reason: lifecycle.MovePreviewBlocker.LIFECYCLE_CONFLICT },
+        },
       },
     ] as const;
     for (const { response, expected } of previews) {
       const result = await previewClient(response).previewMoveTask("task-1", "node-2");
-      expect(result.outcome).toBe(expected);
+      expect(result).toMatchObject(expected);
     }
   });
 

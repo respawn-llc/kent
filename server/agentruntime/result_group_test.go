@@ -2,12 +2,15 @@ package runtime
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"sync"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	"core/shared/toolspec"
 )
@@ -76,16 +79,30 @@ func prepareSimpleResultGroupCall(
 	t.Helper()
 	stepID = runtimeTestStepID(stepID)
 	call := normalizeToolCallForTranscript(llm.ToolCall{
-		ID:    callID,
+		ID:    runtimeids.ToolCallID(callID),
 		Name:  string(toolspec.ToolExecCommand),
 		Input: []byte(`{"cmd":"true"}`),
 	}, engine.transcriptWorkingDir())
-	if err := engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}})); err != nil {
+	if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}); err != nil {
 		t.Fatalf("persist result group call %s: %v", callID, err)
 	}
+	recordResultGroupTestCallStart(t, engine, stepID, call)
+}
+
+func recordResultGroupTestCallStart(t *testing.T, engine *Engine, stepID string, call llm.ToolCall) {
+	t.Helper()
 	if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, call); err != nil {
-		t.Fatalf("record live result group call %s: %v", callID, err)
+		t.Fatalf("record live result group call %s: %v", call.ID, err)
 	}
+}
+
+func reportAndFlushSingleResult(t *testing.T, engine *Engine, stepID string, call llm.ToolCall, result tools.Result) error {
+	t.Helper()
+	collector, err := newResultGroupCollector([]resultGroupCallIdentity{resultGroupIdentityFromToolCall(call)})
+	if err != nil {
+		t.Fatalf("new result group for %s: %v", call.ID, err)
+	}
+	return reportAndFlushResult(engine, stepID, collector, resultGroupUnit{result: result})
 }
 
 func reportAndFlushSimpleResultGroup(
@@ -94,15 +111,17 @@ func reportAndFlushSimpleResultGroup(
 	collector *resultGroupCollector,
 	callID string,
 ) error {
-	stepID = runtimeTestStepID(stepID)
+	return reportAndFlushResult(engine, runtimeTestStepID(stepID), collector, testResultGroupUnit(callID))
+}
+
+func reportAndFlushResult(engine *Engine, stepID string, collector *resultGroupCollector, unit resultGroupUnit) error {
 	var outcome *resultGroupReportOutcome
 	return engine.steer(stepID, steerResultGroupReportIntent(
 		collector,
-		callID,
-		testResultGroupUnit(callID),
+		unit.result.CallID,
+		unit,
 		&outcome,
-	),
-		steerResultGroupFlushIntent(collector, ResultGroupFlushQuestion),
+	), steering.ResultGroupFlush[*outputReducer](collector),
 	)
 }
 
@@ -111,7 +130,7 @@ func testResultGroupCollector(t *testing.T, callIDs ...string) *resultGroupColle
 	roster := make([]resultGroupCallIdentity, len(callIDs))
 	for index, callID := range callIDs {
 		roster[index] = resultGroupCallIdentity{
-			CallID:     callID,
+			CallID:     runtimeids.ToolCallID(callID),
 			Name:       toolspec.ToolExecCommand,
 			OutputKind: session.ToolOutputKindFunction,
 		}
@@ -126,7 +145,7 @@ func testResultGroupCollector(t *testing.T, callIDs ...string) *resultGroupColle
 func testResultGroupUnit(callID string) resultGroupUnit {
 	return resultGroupUnit{
 		result: tools.Result{
-			CallID: callID,
+			CallID: runtimeids.ToolCallID(callID),
 			Name:   toolspec.ToolExecCommand,
 			Output: []byte(`{"ok":true}`),
 		},
@@ -138,7 +157,7 @@ func countHydratedToolRows(rows []TranscriptCommittedRowFact, callID string) int
 	for _, row := range rows {
 		if row.Kind == TranscriptCommittedRowFactTool &&
 			row.Tool != nil &&
-			row.Tool.ToolCallID == callID {
+			row.Tool.ToolCallID == runtimeids.ToolCallID(callID) {
 			count++
 		}
 	}
@@ -176,7 +195,7 @@ func TestResultGroupCollectorReleasesContiguousReadyPrefix(t *testing.T) {
 func TestResultGroupCollectorCursorAdvanceStartsNextPrefix(t *testing.T) {
 	collector := testResultGroupCollector(t, "first", "second", "third")
 	for _, callID := range []string{"first", "second", "third"} {
-		if _, err := collector.report(callID, testResultGroupUnit(callID)); err != nil {
+		if _, err := collector.report(runtimeids.ToolCallID(callID), testResultGroupUnit(callID)); err != nil {
 			t.Fatalf("report %s result: %v", callID, err)
 		}
 	}
@@ -253,12 +272,8 @@ func TestResultGroupCollectorRejectsReportAfterClose(t *testing.T) {
 }
 
 func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T) {
-	observer := &toolDurabilityObservationRecorder{}
-	store := mustCreateTestSessionAt(
-		t,
-		t.TempDir(),
-		session.WithDurabilityObserver(observer),
-	)
+	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	var events []Event
 	engine := mustNewTestEngine(
 		t,
@@ -270,7 +285,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 			OnEvent: func(event Event) { events = append(events, event) },
 		},
 	)
-	restoreStep := setTestActiveStep(engine, "step")
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	calls := []llm.ToolCall{
 		{ID: "first", Name: string(toolspec.ToolExecCommand), Input: []byte(`{"cmd":"one"}`)},
@@ -280,11 +295,11 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 	for index, call := range calls {
 		normalized[index] = normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
 	}
-	if err := engine.steer(runtimeTestStepID("step"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: normalized}})); err != nil {
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: normalized}); err != nil {
 		t.Fatalf("persist result group calls: %v", err)
 	}
 	for _, call := range normalized {
-		if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(runtimeTestStepID("step"), call); err != nil {
+		if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(activeStepID, call); err != nil {
 			t.Fatalf("record live tool %s: %v", call.ID, err)
 		}
 	}
@@ -295,9 +310,12 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 	if err != nil {
 		t.Fatalf("new result group collector: %v", err)
 	}
-	appendsBefore, _ := observer.snapshot()
+	sequenceBefore := store.Meta().LastSequence
+	gate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
+		return snapshot.Meta.LastSequence != sequenceBefore+4
+	}, errors.New("ready prefix must commit all four records together"))
 	var secondOutcome *resultGroupReportOutcome
-	if err := engine.steer(runtimeTestStepID("step"), steerResultGroupReportIntent(
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(
 		collector,
 		"second",
 		resultGroupUnit{result: tools.Result{
@@ -306,22 +324,20 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 			Output: []byte(`{"second":true}`),
 		}},
 		&secondOutcome,
-	),
-		steerResultGroupFlushIntent(collector, ResultGroupFlushQuestion),
+	), steering.ResultGroupFlush[*outputReducer](collector),
 	); err != nil {
 		t.Fatalf("report later result: %v", err)
 	}
-	appendsBlocked, _ := observer.snapshot()
-	if len(appendsBlocked) != len(appendsBefore) || collector.cursor != 0 {
+	if store.Meta().LastSequence != sequenceBefore || collector.cursor != 0 {
 		t.Fatalf(
-			"blocked prefix appended=%d before=%d cursor=%d",
-			len(appendsBlocked),
-			len(appendsBefore),
+			"blocked prefix sequence=%d before=%d cursor=%d",
+			store.Meta().LastSequence,
+			sequenceBefore,
 			collector.cursor,
 		)
 	}
 	var firstOutcome *resultGroupReportOutcome
-	if err := engine.steer(runtimeTestStepID("step"), steerResultGroupReportIntent(
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(
 		collector,
 		"first",
 		resultGroupUnit{result: tools.Result{
@@ -330,25 +346,23 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 			Output: []byte(`{"first":true}`),
 		}},
 		&firstOutcome,
-	),
-		steerResultGroupFlushIntent(collector, ResultGroupFlushQuestion),
+	), steering.ResultGroupFlush[*outputReducer](collector),
 	); err != nil {
 		t.Fatalf("report first result and flush prefix: %v", err)
 	}
-	appendsAfter, _ := observer.snapshot()
-	if len(appendsAfter) != len(appendsBefore)+1 ||
-		appendsAfter[len(appendsBefore)].RecordCount != 4 ||
+	if store.Meta().LastSequence != sequenceBefore+4 ||
 		collector.cursor != 2 {
 		t.Fatalf(
-			"committed prefix appends=%+v cursor=%d, want one four-record append and cursor 2",
-			appendsAfter[len(appendsBefore):],
+			"committed prefix sequence=%d cursor=%d, want sequence %d and cursor 2",
+			store.Meta().LastSequence,
 			collector.cursor,
+			sequenceBefore+4,
 		)
 	}
 	var completed []string
 	for _, event := range events {
 		if event.Kind == EventToolCallCompleted && event.ToolResult != nil {
-			completed = append(completed, event.ToolResult.CallID)
+			completed = append(completed, string(event.ToolResult.CallID))
 		}
 	}
 	if len(completed) != 2 || completed[0] != "first" || completed[1] != "second" {

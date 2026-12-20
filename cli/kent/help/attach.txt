@@ -1,8 +1,8 @@
 Usage of kent attach:
-  kent attach [path]
-  kent attach --project <project-id> [path]
+  kent attach [--project <project>] [--json] [path]
 
-Attach a workspace to an existing project and print the project ID.
+Attach a Workspace to an existing Project and print its key. Use --json to include the UUID.
+Select a Project by key or full UUID.
 
 Project selection:
   Without `--project`, use the project attached to the current directory.
@@ -14,6 +14,6 @@ Paths:
 
 Examples:
   kent attach ../other-checkout
-  kent attach --project <project-id> /srv/repos/other-checkout
+  kent attach --project APP /srv/repos/other-checkout
 
 Flags:

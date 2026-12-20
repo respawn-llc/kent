@@ -1,7 +1,7 @@
 import { useCallback, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
-import { MarkdownLinkProvider } from "@/ui/markdownLinks";
+import { MarkdownLinkProvider, type MarkdownFileLinkTarget } from "@/ui/markdownLinks";
 import { showStatusToast } from "@/ui";
 import { errorMessage } from "@/api";
 
@@ -28,8 +28,9 @@ function AppServicesMarkdownLinks({ children }: Readonly<{ children: ReactNode }
   const { nativeBridge } = useAppServices();
   const { t } = useTranslation();
   const openFile = useCallback(
-    (path: string) => {
-      void nativeBridge.files.openDefault({ path }).catch((cause: unknown) => {
+    ({ path, fileUrl }: MarkdownFileLinkTarget) => {
+      const target = fileUrl === undefined ? { path } : { fileUrl };
+      void nativeBridge.files.openDefault(target).catch((cause: unknown) => {
         showStatusToast({
           id: "markdown-file-open-failed",
           title: t("app.fileOpenFailed"),

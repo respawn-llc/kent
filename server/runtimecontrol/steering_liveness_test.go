@@ -2,6 +2,7 @@ package runtimecontrol
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/llm"
 	"core/server/tools"
+	"core/shared/config"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -63,8 +65,8 @@ func TestServiceRepeatedConcurrentSteersDrainWithoutInterrupt(t *testing.T) {
 		}
 	})
 	exchange := nextSteeringExchange(t, client)
-	policy := engine.LiveChatContextSnapshot().Policy
-	nearThreshold := int(policy.AutomaticThresholdTokens) - 17_500 - exchange.request.MaxTokens
+	settings := config.DefaultOnboardingSettings()
+	nearThreshold := settings.ContextCompactionThresholdTokens - 17_500 - exchange.request.MaxTokens
 	wantMessages := []string{"start"}
 	for round := range 12 {
 		done := make(chan error, 3)
@@ -103,10 +105,10 @@ func TestServiceRepeatedConcurrentSteersDrainWithoutInterrupt(t *testing.T) {
 				Phase: textutil.Value(llm.MessagePhaseCommentary),
 			},
 			ToolCalls: []llm.ToolCall{{
-				ID: fmt.Sprintf("call-%d", round), Name: string(toolspec.ToolExecCommand),
+				ID: runtimeids.ToolCallID(fmt.Sprintf("call-%d", round)), Name: string(toolspec.ToolExecCommand),
 				Input: json.RawMessage(`{"cmd":":"}`),
 			}},
-			Usage: llm.Usage{InputTokens: textutil.Value(inputTokens), WindowTokens: int(policy.ContextWindowTokens), ContextUsage: &llm.ContextUsage{Tokens: inputTokens, MeasurementPoint: llm.ContextMeasurementInput}},
+			Usage: llm.Usage{InputTokens: textutil.Value(inputTokens), WindowTokens: settings.ModelContextWindow, ContextUsage: &llm.ContextUsage{Tokens: inputTokens, MeasurementPoint: llm.ContextMeasurementInput}},
 		}
 		exchange = nextSteeringExchange(t, client)
 		var gotMessages []string

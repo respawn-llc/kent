@@ -4,8 +4,8 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { SidebarHeaderActionProvider, SidebarHeaderActionSlot } from "@/app-facade";
-import { createTestSidebarNavigator } from "@/test-support/sidebar";
+import { queryKeys, SidebarHeaderActionProvider, SidebarHeaderActionSlot } from "@/app-facade";
+import { createTestSidebarNavigator, createTestWorktreeBinding } from "@/test-support/sidebar";
 import { WorktreeBrowser } from "./WorktreeBrowser";
 
 import {
@@ -13,21 +13,21 @@ import {
   pendingWorkItemIDFromProto,
   type ChatInputMutationResult,
   type ChatSettingsRead,
+  type ChatSettingsMutationResponse,
+  type ChatMainView,
 } from "@/api";
 import { createTestServices } from "@/test-support/app-services";
 import {
   changedIdentity,
   deferred,
   hydration,
-  runtimeApi,
-  runtimeHost,
-  RuntimeHarness,
+  mainViewRead,
   target as sessionTarget,
   transcriptPage,
 } from "@/test-support/chat-runtime";
 import { question, approval } from "@/test-support/chat-prompts";
 import { approvalDecisionLabel } from "@/shared/prompt-presentation";
-import { row } from "@/test-support/transcript-window";
+import { committed, row } from "@/test-support/transcript-window";
 import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
 import { installAnimationFrameTestSupport } from "@/test-support/scheduling";
 import { appI18n } from "@/i18n";
@@ -39,7 +39,9 @@ import {
   navigation,
   renderDestination,
   sessionWithPrompts,
+  sessionSettingsRead,
 } from "@/test-support/chat-destination";
+import { workspaceWorktreeBrowserFixtureRoute } from "@/test-support/api";
 let restoreStorage: (() => void) | undefined;
 beforeEach(() => {
   restoreStorage = installChatStorageFixture();
@@ -48,6 +50,69 @@ afterEach(() => {
   restoreStorage?.();
   restoreStorage = undefined;
 });
+
+it.each([
+  { kind: "rejected", reason: "thinking_unavailable" },
+  { kind: "applied", changed: true },
+  { kind: "applied", changed: false },
+] satisfies ChatSettingsMutationResponse["result"][])(
+  "applies a $kind Settings response to the displayed Session Context without a broadcast",
+  async (result) => {
+    const read = sessionSettingsRead();
+    const response: ChatSettingsMutationResponse = {
+      ...read,
+      result,
+      settings: {
+        ...read.settings,
+        questions: { ...read.settings.questions, enabled: result.kind === "rejected" },
+      },
+      context: {
+        usedTokens: 750,
+        contextWindowTokens: 1000,
+        remainingTokens: 250,
+        automaticThresholdTokens: 800,
+        autoCompactionEnabled: false,
+        compactionMode: "disabled",
+        completedCompactionCount: 3,
+        compactionRunning: false,
+        manualCompactAvailable: false,
+      },
+    };
+    const view = sessionWithPrompts((services) => {
+      vi.spyOn(services.api.chat, "mutateSettings").mockResolvedValue(response);
+    });
+    expect(await screen.findByRole("button", { name: "10%" })).toBeInTheDocument();
+    const user = userEvent.setup({ delay: null });
+    await user.click(await screen.findByRole("button", { name: appI18n.t("chatSettings.open") }));
+    await user.click(await screen.findByRole("switch", { name: appI18n.t("chatSettings.questions") }));
+    await waitFor(() => {
+      expect(view.services.api.chat.mutateSettings).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByRole("button", { name: "75%" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: appI18n.t("chatSettings.questions") })).toHaveAttribute(
+      "aria-checked",
+      String(response.settings.questions.enabled),
+    );
+    const original = mainViewRead().mainView;
+    expect(view.client.getQueryData<ChatMainView>(queryKeys.chatMainView(sessionTarget.sessionID))).toEqual({
+      ...original,
+      status: {
+        ...original.status,
+        autoCompactionEnabled: false,
+        compactionMode: "disabled",
+        compactionCount: 3,
+        contextUsage: { ...original.status.contextUsage, usedTokens: 750, windowTokens: 1000 },
+      },
+    });
+    await user.keyboard("{Escape}");
+    await user.hover(screen.getByRole("button", { name: "75%" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: appI18n.t("chatComposer.context.compact") })).toBeDisabled();
+    });
+    expect(view.services.api.chat.getMainView).toHaveBeenCalledTimes(1);
+    view.unmount();
+  },
+);
 
 it.each([question(), approval()])(
   "hides navigation and position for a single $kind prompt",
@@ -287,17 +352,15 @@ it("keeps streamed output and drafts usable when reviewer suggestions are follow
       view.handlers[0]?.onEvent({
         sequence: 2,
         kind: "committed_row",
-        payload: {
-          ...row(2),
-          Kind: "reviewer_feedback",
-          User: null,
-          ReviewerFeedback: {
-            ID: crypto.randomUUID(),
-            StepID: prompt.stepID,
-            Suggestions: ["Check the result"],
-            SuggestionCount: 1,
+        payload: committed(2, {
+          case: "reviewerFeedback",
+          value: {
+            id: crypto.randomUUID(),
+            stepId: prompt.stepID,
+            suggestions: ["Check the result"],
+            suggestionCount: 1,
           },
-        },
+        }),
       });
     });
     await user.click(within(list).getByRole("button", { expanded: false }));
@@ -359,7 +422,7 @@ function ContextualWorktrees() {
           <WorktreeBrowser
             onOpenSession={vi.fn()}
             projectID={sessionTarget.projectID}
-            sessionID={sessionTarget.sessionID}
+            chat={createTestWorktreeBinding({ kind: "session", ...sessionTarget })}
             navigator={navigator}
             onCreate={vi.fn()}
             onSwitch={vi.fn()}
@@ -451,7 +514,7 @@ it("keeps a failed Chat Worktree-label read owned by Chat through targeted Retry
 it("keeps the opening editor usable and delays its one control indicator", async () => {
   vi.useFakeTimers();
   try {
-    const services = createTestServices([]);
+    const services = createTestServices([workspaceWorktreeBrowserFixtureRoute()]);
     const loading = deferred<ChatSettingsRead>();
     vi.spyOn(services.api.chat, "getSettings").mockReturnValue(loading.promise);
     vi.spyOn(services.api.chat, "getCommandCatalog").mockResolvedValue([]);
@@ -483,7 +546,7 @@ it("keeps the opening editor usable and delays its one control indicator", async
 it("does not show opening indicators when settings arrive within the reveal delay", async () => {
   vi.useFakeTimers();
   try {
-    const services = createTestServices([]);
+    const services = createTestServices([workspaceWorktreeBrowserFixtureRoute()]);
     const settingsRead = Promise.resolve(catalog);
     vi.spyOn(services.api.chat, "getSettings").mockReturnValue(settingsRead);
     vi.spyOn(services.api.chat, "getCommandCatalog").mockResolvedValue([]);
@@ -529,9 +592,7 @@ it("blocks parent interaction while Edit is pending and restores its draft after
     vi.spyOn(services.api.chat, "forkEdit").mockReturnValue(response.promise);
     vi.spyOn(services.api.chat, "getTranscriptPage").mockResolvedValue({
       ...transcriptPage(null),
-      entries: [
-        { ...row(1), User: { Text: "original message", RollbackTargetID: "rollback", QueueItemIDs: [] } },
-      ],
+      entries: [row(1, { text: "original message", rollbackTargetId: "rollback", queueItemIds: [] })],
     });
   });
   const user = userEvent.setup({ delay: null });
@@ -554,7 +615,7 @@ it("keeps the parent draft when child creation succeeds but departure saving fai
     vi.spyOn(services.api.chat, "forkEdit").mockResolvedValue("child-session");
     vi.spyOn(services.api.chat, "getTranscriptPage").mockResolvedValue({
       ...transcriptPage(null),
-      entries: [{ ...row(1), User: { Text: "original", RollbackTargetID: "rollback", QueueItemIDs: [] } }],
+      entries: [row(1, { text: "original", rollbackTargetId: "rollback", queueItemIds: [] })],
     });
   });
   navigation.openParentSession.mockImplementationOnce(async (sessionID: string) =>
@@ -774,7 +835,8 @@ it.each(["page-first", "hydration-first"] as const)(
       await waitFor(() => {
         expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
       });
-      const latestText = entries.at(-1)?.User?.Text;
+      const last = entries.at(-1);
+      const latestText = last?.row.case === "user" ? last.row.value.text : undefined;
       if (latestText === undefined) throw new Error("Latest message is missing.");
       expect(await screen.findByText(latestText)).toBeInTheDocument();
     } finally {
@@ -1041,61 +1103,4 @@ it("keeps an admitted prompt submission pending through Pending Work read recove
     expect(screen.queryByRole("radio", { name: option })).not.toBeInTheDocument();
   });
   expect(view.answer).toHaveBeenCalledTimes(1);
-});
-
-it("jumps to the newest segment once two older pages drop the loaded end", async () => {
-  const segment = (
-    start: number,
-    older: number | null,
-    newer: number | null,
-  ): ReturnType<typeof transcriptPage> => ({
-    ...transcriptPage(older),
-    entries: Array.from({ length: 100 }, (_, index) => row(start + index)),
-    hasMoreAbove: older !== null,
-    newerCursor: newer,
-    hasMoreBelow: newer !== null,
-  });
-  const newest = deferred<ReturnType<typeof transcriptPage>>();
-  const fixture = runtimeApi({
-    pages: [
-      Promise.resolve(segment(301, 300, null)),
-      Promise.resolve(segment(201, 200, 300)),
-      Promise.resolve(segment(101, 100, 200)),
-      newest.promise,
-    ],
-  });
-  const owner = new RuntimeHarness(fixture.api, sessionTarget, new QueryClient(), runtimeHost());
-  owner.start();
-  try {
-    await waitFor(() => {
-      expect(owner.snapshot.transcript.opening.kind).toBe("ready");
-    });
-    for (const cursor of [200, 100]) {
-      owner.transcript.dispatch({ kind: "edge-visit", direction: "older", older: true, newer: false });
-      await waitFor(() => {
-        expect(owner.snapshot.transcript.older.cursor).toBe(cursor);
-      });
-    }
-    expect(owner.snapshot.transcript.newer.cursor).not.toBeNull();
-    const onReady = vi.fn();
-    const onError = vi.fn();
-    owner.transcript.jump({ onReady, onError });
-    await waitFor(() => {
-      expect(fixture.getTranscriptPage).toHaveBeenCalledTimes(4);
-    });
-    await act(async () => {
-      newest.resolve(segment(901, null, null));
-    });
-    await waitFor(() => {
-      expect(onReady).toHaveBeenCalledTimes(1);
-    });
-    expect(onError).not.toHaveBeenCalled();
-    expect(
-      owner.snapshot.transcript.items.some(
-        (item) => "row" in item && item.row.Locator.event_sequence === 901,
-      ),
-    ).toBe(true);
-  } finally {
-    owner.dispose();
-  }
 });

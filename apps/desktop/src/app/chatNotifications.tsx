@@ -3,34 +3,29 @@ import { useLocation, useRouter } from "@tanstack/react-router";
 import { useAtomMount } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
-import * as Stream from "effect/Stream";
-import type {
-  NativeNotificationActivation,
-  NativeNotificationSessionTarget,
-  SessionNotificationAction,
-} from "@app/native-bridge";
-import { errorMessage } from "@/api";
+import type { NativeNotificationSessionTarget, SessionNotificationAction } from "@app/native-bridge";
+import { observeAttentionActivation } from "./AttentionViewModel";
 import {
   newChatRoutePath,
-  resolveChatHistorySessionID,
+  displayedChatSessionID,
   sessionChatRoutePath,
   useAppServices,
   type AppNavigation,
-  type AppServices,
   type SessionChatTarget,
 } from "@/app-facade";
 import type { ChatNotificationIntent } from "@/features/chat";
 import { useStableCallback } from "@/ui";
 
+type AddressedSession = NativeNotificationSessionTarget & Readonly<{ action: SessionNotificationAction }>;
 type PendingNotification = Readonly<{
-  target: NativeNotificationSessionTarget;
+  target: AddressedSession;
   pathname: string;
   entryIndex: number;
 }>;
 
 const ChatNotificationContext = createContext<Readonly<{
   pending: PendingNotification | null;
-  publish(target: NativeNotificationSessionTarget): void;
+  publish(target: AddressedSession): void;
   consume(pending: PendingNotification): void;
 }> | null>(null);
 
@@ -46,7 +41,7 @@ export function ChatNotificationScope({ children }: Readonly<{ children: ReactNo
     setPending((current) => (current === handled ? null : current));
   }, []);
   const publish = useCallback(
-    (target: NativeNotificationSessionTarget) => {
+    (target: AddressedSession) => {
       const { pathname, state } = router.state.location;
       setPending({ target, pathname, entryIndex: state.__TSR_index });
     },
@@ -74,7 +69,7 @@ export function useOpenAttentionSession(openSessionChat: AppNavigation["openSess
       return matches.some((route) => {
         if (route.routeId !== sessionChatRoutePath && route.routeId !== newChatRoutePath) return false;
         return (
-          resolveChatHistorySessionID(
+          displayedChatSessionID(
             location.state,
             route.params.projectId,
             route.routeId === sessionChatRoutePath ? route.params.sessionId : null,
@@ -113,8 +108,13 @@ export function NativeChatNotificationReceiver({ sessionID }: Pick<SessionChatTa
     () =>
       Atom.make(
         services.nativeBridge.capabilities.platform === "macos"
-          ? observeNativeNotificationActivations(services, ({ target }) => {
-              if (target.kind === "session_prompt" && target.sessionID === sessionID) publish?.(target);
+          ? observeAttentionActivation(services, ({ target }) => {
+              if (
+                target.kind === "session_prompt" &&
+                target.sessionID === sessionID &&
+                target.action !== undefined
+              )
+                publish?.({ ...target, action: target.action });
             })
           : Effect.succeed(null),
         { initialValue: null },
@@ -123,27 +123,4 @@ export function NativeChatNotificationReceiver({ sessionID }: Pick<SessionChatTa
   );
   useAtomMount(observation);
   return null;
-}
-
-export function observeNativeNotificationActivations(
-  { nativeBridge, logger }: AppServices,
-  activate: (notification: NativeNotificationActivation) => void,
-) {
-  return nativeBridge.notifications
-    .activations(async () => logger.reportObservationOverflow("notification-activation"))
-    .pipe(
-      Stream.runForEach((value) =>
-        Effect.sync(() => {
-          activate(value);
-        }),
-      ),
-      Effect.catch((error) =>
-        Effect.promise(async () =>
-          logger.append("warn", "Listening for native attention notification activation failed.", {
-            error: errorMessage(error),
-          }),
-        ),
-      ),
-      Effect.as(null),
-    );
 }

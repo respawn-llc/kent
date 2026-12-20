@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"core/shared/config"
+	connectionpb "core/shared/protoapi/gen/kent/api/connection"
 	"core/shared/protocol"
 	"core/shared/rpcwire"
 	"core/shared/runtimeids"
@@ -62,12 +63,9 @@ type remoteDialPlan struct {
 
 type remoteControlConn struct {
 	conn      rpcwire.Conn
-	pendingMu sync.Mutex
+	mu        sync.Mutex
 	pending   map[string]chan remoteControlResponse
 	requestID atomic.Uint64
-	failOnce  sync.Once
-	done      chan struct{}
-	errMu     sync.Mutex
 	err       error
 }
 
@@ -132,27 +130,23 @@ func dialRemoteWithTransport(ctx context.Context, plan remoteDialPlan, transport
 	if err != nil {
 		return nil, err
 	}
-	cleanup := func() { _ = conn.Close() }
-	setup := remoteConnectionSetup{
-		attachmentIntent: attachIntent,
-	}
+	setup := remoteConnectionSetup{attach: attachIntent}
 	state, err := setup.run(ctx, conn)
 	if err != nil {
-		cleanup()
+		_ = conn.Close()
 		return nil, err
 	}
-	if state.attachment != nil && state.attachment.session != nil {
-		attachIntent = newRemoteSessionReattachmentIntent(*state.attachment.session)
-	}
-	control := newRemoteControlConn(conn)
+	return state.remote(plan, transport, conn), nil
+}
+
+func (state remoteConnectionState) remote(plan remoteDialPlan, transport rpcwire.ClientTransport, conn rpcwire.Conn) *Remote {
 	return &Remote{
-		plan:         plan,
-		transport:    transport,
-		control:      control,
-		identity:     state.identity,
-		attachIntent: attachIntent,
-		attachment:   state.attachment,
-	}, nil
+		plan:       plan,
+		transport:  transport,
+		control:    newRemoteControlConn(conn),
+		identity:   state.identity,
+		attachment: state.attachment,
+	}
 }
 
 func (p remoteDialPlan) dial(ctx context.Context, transport rpcwire.ClientTransport) (rpcwire.Conn, error) {
@@ -226,17 +220,15 @@ func (c *Remote) openSetupRPCConn(
 	additionalAttachmentIntent *remoteAttachmentIntent,
 ) (rpcwire.Conn, func(), remoteConnectionState, error) {
 	c.mu.Lock()
-	attachmentIntent := c.attachIntent
 	attachment := c.attachment
 	c.mu.Unlock()
-	return c.openSetupRPCConnForAttachment(ctx, additionalAttachmentIntent, attachmentIntent, attachment)
+	return c.openSetupRPCConnForAttachment(ctx, additionalAttachmentIntent, attachment)
 }
 
 func (c *Remote) openSetupRPCConnForAttachment(
 	ctx context.Context,
 	additionalAttachmentIntent *remoteAttachmentIntent,
-	attachmentIntent *remoteAttachmentIntent,
-	attachment *remoteAttachment,
+	attachment *connectionpb.AttachmentSuccess,
 ) (rpcwire.Conn, func(), remoteConnectionState, error) {
 	if err := c.ensureOpen(); err != nil {
 		return nil, nil, remoteConnectionState{}, err
@@ -246,14 +238,7 @@ func (c *Remote) openSetupRPCConnForAttachment(
 		return nil, nil, remoteConnectionState{}, err
 	}
 	cleanup := func() { _ = conn.Close() }
-	setup := remoteConnectionSetup{
-		attachmentIntent:           attachmentIntent,
-		additionalAttachmentIntent: additionalAttachmentIntent,
-		expectation: &remoteConnectionExpectation{
-			rootID:     c.rootID(),
-			attachment: attachment,
-		},
-	}
+	setup := remoteConnectionSetup{rootID: c.expectedRootID.Load(), previous: attachment, attach: additionalAttachmentIntent}
 	state, err := setup.run(ctx, conn)
 	if err != nil {
 		cleanup()
@@ -262,57 +247,48 @@ func (c *Remote) openSetupRPCConnForAttachment(
 	return conn, cleanup, state, nil
 }
 
-func (c *Remote) prepareDraftHandoff(ctx context.Context, selector runtimeids.SessionSelector) (*remoteSessionControl, bool, error) {
-	sessionID := selector.String()
+type subscriptionTarget struct {
+	remote     *Remote
+	attachment *remoteAttachmentIntent
+	candidate  *remoteSessionControl
+}
+
+func (c *Remote) sessionSubscriptionTarget(ctx context.Context, selector runtimeids.SessionSelector, transcript bool) (subscriptionTarget, error) {
 	c.mu.Lock()
-	attachmentIntent := c.attachIntent
+	attachment, current := c.attachment, c.draftHandoff
 	c.mu.Unlock()
-	_, attachedToSession := attachmentIntent.sessionID()
-	if attachedToSession {
-		return nil, false, nil
+	if attachment.GetSession() != nil {
+		return subscriptionTarget{remote: c}, nil
 	}
-	if _, attachedToProject := attachmentIntent.projectRequest(); !attachedToProject {
-		return nil, false, nil
+	intent := sessionAttachmentIntent(selector)
+	if !transcript || attachment.GetProject() == nil {
+		return subscriptionTarget{remote: c, attachment: intent}, nil
 	}
 	// A Project-attached control connection loses access as soon as the Session
 	// moves. Establish the exact-Session control while the source Project still
 	// owns it so the composer draft can be persisted before TUI reattachment.
-	intent := sessionAttachmentIntent(selector)
-	c.mu.Lock()
-	if c.closed.Load() {
-		c.mu.Unlock()
-		return nil, false, errors.New("remote client is closed")
+	if err := c.ensureOpen(); err != nil {
+		return subscriptionTarget{}, err
 	}
-	current := c.draftHandoff
-	if current != nil && current.sessionID == sessionID {
-		c.mu.Unlock()
-		return current, false, nil
+	if current != nil && current.sessionID == selector.String() {
+		return subscriptionTarget{remote: current.remote}, nil
 	}
-	c.mu.Unlock()
 	conn, cleanup, state, err := c.openSetupRPCConn(ctx, intent)
 	if err != nil {
-		return nil, false, err
+		return subscriptionTarget{}, err
 	}
-	if state.attachment == nil || state.attachment.session == nil {
+	if state.attachment.GetSession() == nil {
 		cleanup()
-		return nil, false, errors.New("Session handoff attachment is required")
+		return subscriptionTarget{}, errors.New("Session handoff attachment is required")
 	}
-	handoffIntent := newRemoteSessionReattachmentIntent(*state.attachment.session)
-	handoffControl := newRemoteControlConn(conn)
-	handoffRemote := &Remote{
-		plan:         c.plan,
-		transport:    c.transport,
-		control:      handoffControl,
-		identity:     state.identity,
-		attachIntent: handoffIntent,
-		attachment:   state.attachment,
-	}
-	handoffRemote.expectedRootID.Store(c.rootID())
-	return &remoteSessionControl{
-		sessionID:      state.attachment.session.sessionID,
+	handoffRemote := state.remote(c.plan, c.transport, conn)
+	handoffRemote.expectedRootID.Store(c.expectedRootID.Load())
+	candidate := &remoteSessionControl{
+		sessionID:      state.attachment.GetSession().SessionId,
 		remote:         handoffRemote,
-		initialControl: handoffControl,
-	}, true, nil
+		initialControl: handoffRemote.control,
+	}
+	return subscriptionTarget{remote: handoffRemote, candidate: candidate}, nil
 }
 
 func (c *Remote) installDraftHandoff(candidate *remoteSessionControl) error {
@@ -337,23 +313,18 @@ func (c *Remote) installDraftHandoff(candidate *remoteSessionControl) error {
 	return nil
 }
 
-func (c *Remote) draftControl(ctx context.Context, sessionID string) (*remoteControlConn, error) {
+func (c *Remote) draftRemote(sessionID string) (*Remote, error) {
 	if err := c.ensureOpen(); err != nil {
 		return nil, err
 	}
 	sessionID = strings.TrimSpace(sessionID)
 	c.mu.Lock()
-	attachmentIntent := c.attachIntent
 	handoff := c.draftHandoff
 	c.mu.Unlock()
-	attachedSessionID, attachedToSession := attachmentIntent.sessionID()
-	if attachedToSession && attachedSessionID == sessionID {
-		return c.ensureControl(ctx)
-	}
 	if handoff != nil && handoff.sessionID == sessionID {
-		return handoff.remote.ensureControl(ctx)
+		return handoff.remote, nil
 	}
-	return c.ensureControl(ctx)
+	return c, nil
 }
 
 // TakeSessionHandoff promotes the exact-Session connection prepared by the
@@ -396,7 +367,6 @@ func newRemoteControlConn(conn rpcwire.Conn) *remoteControlConn {
 	control := &remoteControlConn{
 		conn:    conn,
 		pending: map[string]chan remoteControlResponse{},
-		done:    make(chan struct{}),
 	}
 	go control.readLoop()
 	return control
@@ -411,12 +381,9 @@ func (c *remoteControlConn) IsDone() bool {
 	if c == nil {
 		return true
 	}
-	select {
-	case <-c.done:
-		return true
-	default:
-		return false
-	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err != nil
 }
 
 func (c *remoteControlConn) readLoop() {
@@ -425,86 +392,51 @@ func (c *remoteControlConn) readLoop() {
 			c.fail(event.Err)
 			return
 		}
-		var (
-			correlation string
-			response    remoteControlResponse
-		)
-		switch event.Frame.Kind {
-		case rpcwire.FrameBinary:
-			binary, id, err := decodeBinaryEnvelope(event.Frame.Payload)
-			correlation = id
-			if err != nil {
-				response.err = err
-			} else {
-				response.binary = binary
-			}
-		default:
+		if event.Frame.Kind != rpcwire.FrameBinary {
 			continue
 		}
+		binary, correlation, err := decodeBinaryEnvelope(event.Frame.Payload)
 		if strings.TrimSpace(correlation) == "" {
 			continue
 		}
-		c.pendingMu.Lock()
-		responseCh := c.pending[correlation]
-		delete(c.pending, correlation)
-		c.pendingMu.Unlock()
-		if responseCh == nil {
-			continue
+		if responseCh := c.removePending(correlation); responseCh != nil {
+			responseCh <- remoteControlResponse{binary: binary, err: err}
 		}
-		responseCh <- response
 	}
 	c.fail(io.EOF)
 }
 
 func (c *remoteControlConn) registerPending(id string, responseCh chan remoteControlResponse) error {
-	select {
-	case <-c.done:
-		return c.currentErr()
-	default:
-	}
-	c.pendingMu.Lock()
-	defer c.pendingMu.Unlock()
-	select {
-	case <-c.done:
-		return c.currentErr()
-	default:
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return c.err
 	}
 	c.pending[id] = responseCh
 	return nil
 }
 
-func (c *remoteControlConn) removePending(id string) {
-	c.pendingMu.Lock()
+func (c *remoteControlConn) removePending(id string) chan remoteControlResponse {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	response := c.pending[id]
 	delete(c.pending, id)
-	c.pendingMu.Unlock()
+	return response
 }
 
 func (c *remoteControlConn) fail(err error) {
-	c.failOnce.Do(func() {
-		if err == nil {
-			err = io.EOF
-		}
-		c.errMu.Lock()
-		c.err = err
-		c.errMu.Unlock()
-		close(c.done)
-		c.pendingMu.Lock()
-		pending := c.pending
-		c.pending = map[string]chan remoteControlResponse{}
-		c.pendingMu.Unlock()
-		for _, response := range pending {
-			response <- remoteControlResponse{err: err}
-		}
-	})
-}
-
-func (c *remoteControlConn) currentErr() error {
-	c.errMu.Lock()
-	defer c.errMu.Unlock()
-	if c.err == nil {
-		return io.EOF
+	c.mu.Lock()
+	if c.err != nil {
+		c.mu.Unlock()
+		return
 	}
-	return c.err
+	c.err = err
+	pending := c.pending
+	c.pending = nil
+	c.mu.Unlock()
+	for _, response := range pending {
+		response <- remoteControlResponse{err: err}
+	}
 }
 
 // ErrServerRootMismatch reports that an attached (or reconnected) server reports
@@ -512,16 +444,8 @@ func (c *remoteControlConn) currentErr() error {
 // Callers match it with errors.Is rather than comparing message text.
 var ErrServerRootMismatch = errors.New("attached server reports a different persistence root than required")
 
-// validateIdentityRoot enforces the pinned persistence-root id against a server
-// identity. An empty expectedRootID disables validation. A server that does not
-// report its root (empty id, e.g. an older build) is rejected when an id is
-// required, since the whole point is to refuse instances whose root cannot be
-// confirmed.
-func validateIdentityRoot(expectedRootID string, identity protocol.ServerIdentity) error {
-	if strings.TrimSpace(expectedRootID) == "" {
-		return nil
-	}
-	if identity.PersistenceRootID != expectedRootID {
+func validateIdentityRoot(expectedRootID *string, identity protocol.ServerIdentity) error {
+	if expectedRootID != nil && identity.PersistenceRootID != *expectedRootID {
 		return ErrServerRootMismatch
 	}
 	return nil

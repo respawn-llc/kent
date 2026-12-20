@@ -6,7 +6,6 @@ import type { NativeWindowGlassStatus } from "./windowGlass";
 import { appendTauriWarning } from "./logging";
 
 export type NativeDialogWindowOptions = Readonly<{
-  label: string;
   title: string;
   route: string;
   params: Readonly<Record<string, string>>;
@@ -15,31 +14,29 @@ export type NativeDialogWindowOptions = Readonly<{
   maximizable?: boolean;
   resizable?: boolean;
   chrome?: "app" | "dialog";
-}>;
+}> &
+  (Readonly<{ label: string }> | Readonly<{ chatSessionID: string }>);
 
 export type NativeDialogOpenResult = "created" | "reused";
-
-export function nativeChatDialogLabel(sessionID: string): string {
-  return `chat-${sessionID}`;
-}
-
-export function nativeDialogWindowLabel(label: string): string {
-  return label.startsWith("native-dialog-") ? label : `native-dialog-${label}`;
-}
 
 export async function openNativeDialogWindow(
   options: NativeDialogWindowOptions,
 ): Promise<NativeDialogOpenResult> {
   const url = routeWithParams(options.route, options.params);
-  const label = nativeDialogWindowLabel(options.label);
+  const label =
+    "chatSessionID" in options
+      ? await invoke<string>("native_chat_window_label", { sessionId: options.chatSessionID })
+      : options.label.startsWith("native-dialog-")
+        ? options.label
+        : `native-dialog-${options.label}`;
   const existing = await WebviewWindow.getByLabel(label);
   if (existing !== null) {
     await bringDialogToFront(existing);
     return "reused";
   }
   const placement = await centeredOnCurrentWindow(options);
-  const appearance = await invoke<{ transparency: boolean; lowPower: boolean } | null>(
-    "desktop_launch_appearance",
+  const defaults = await invoke<{ minWidth: number; minHeight: number; transparent: boolean }>(
+    "dialog_window_defaults",
   );
   await new Promise<void>((resolve, reject) => {
     const window = new WebviewWindow(label, {
@@ -51,6 +48,8 @@ export async function openNativeDialogWindow(
       height: placement.height,
       hiddenTitle: true,
       maximizable: options.maximizable ?? false,
+      minHeight: defaults.minHeight,
+      minWidth: defaults.minWidth,
       preventOverflow: true,
       resizable: options.resizable ?? false,
       shadow: true,
@@ -59,7 +58,7 @@ export async function openNativeDialogWindow(
       titleBarStyle: "overlay",
       trafficLightPosition:
         options.chrome === "app" ? new LogicalPosition(12, 22) : new LogicalPosition(20, 18),
-      transparent: appearance !== null && appearance.transparency && !appearance.lowPower,
+      transparent: defaults.transparent,
       url,
       visible: false,
       width: placement.width,

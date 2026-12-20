@@ -1,8 +1,9 @@
-Return only a short session title in the input language. Use 2–6 words maximum. Describe the specific problem/question in 2–6 words.
-NO generic phrases like “Discussion about”, “Exploring”, or “Understanding”.
+Return only a short session title in the input language. Describe the specific problem/task in 2–6 words.
+NO generic phrases like “Discussion about”, “Exploring”, “Understanding”.
 NO adjectives like “comprehensive”, “detailed”, or “interesting”.
-
-Task:
+NO Title-Casing Every Word. Sentence-case.
+YES user's task when evident like "Create new release", "Fix transcript scroll", "Monitor KENT-228"
+# User message:
 {{.Task}}
 {{- if .Commentary}}
 

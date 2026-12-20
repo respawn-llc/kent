@@ -25,72 +25,94 @@ func subscribeWorktreeSetupBinary(
 	method protoreflect.MethodDescriptor,
 	request *worktreepb.SetupSubscribeRequest,
 ) (*remoteSubscription[*worktreepb.SetupEvent], error) {
-	return subscribeGeneratedBinary(c, ctx, method, request, &worktreepb.SetupStartResult{},
-		worktreeError[*worktreepb.SetupStartError], func() *worktreepb.SetupEvent { return &worktreepb.SetupEvent{} },
-		func() *worktreepb.SetupCompletion { return &worktreepb.SetupCompletion{} },
+	return subscribeGeneratedBinary[worktreepb.SetupEvent](c, ctx, method, request, &worktreepb.SetupStartResult{},
+		nil, byDetail[*worktreepb.SetupStartError](worktreeError),
 		func(completion *worktreepb.SetupCompletion) error {
 			if completion.Code == nil {
 				return io.EOF
 			}
 			return streamFailureError(completion.GetCode(), completion.GetDiagnostic())
-		}, nil)
+		})
+}
+
+type messagePointer[T any] interface {
+	*T
+	proto.Message
 }
 
 func subscribeGeneratedBinary[
-	Request proto.Message, Success any, Failure comparableProtoMessage,
-	Result generatedUnaryResult[Success, Failure], Event proto.Message, Completion proto.Message,
+	E any, Event messagePointer[E], C any, Completion messagePointer[C],
+	Success any, Failure proto.Message, Result generatedUnaryResult[Success, Failure],
 ](
-	c *Remote, ctx context.Context, method protoreflect.MethodDescriptor, request Request,
-	startResult Result, decodeFailure func(Failure) error,
-	newEvent func() Event, newCompletion func() Completion, completionError func(Completion) error,
-	attachment *remoteAttachmentIntent,
+	c *Remote, ctx context.Context, method protoreflect.MethodDescriptor, request proto.Message,
+	startResult Result, sessionTarget func() (subscriptionTarget, error), decodeFailure failureDecoder[Failure], completionError func(Completion) error,
 ) (*remoteSubscription[Event], error) {
 	operations, err := protoapi.ResolveSubscriptionOperations(method)
 	if err != nil {
 		return nil, err
 	}
-	frame, _, err := binaryCallFrame(operations.Subscribe.Name, method, request, startResult)
+	if err := requireNotificationType(operations.Event, Event(new(E))); err != nil {
+		return nil, err
+	}
+	if err := requireNotificationType(operations.Completion, Completion(new(C))); err != nil {
+		return nil, err
+	}
+	frame, err := binaryCallFrame(operations.Subscribe.Name, operations.Subscribe, request, startResult)
 	if err != nil {
 		return nil, err
 	}
-	return subscribePreparedBinary(c, ctx, operations, frame, startResult, decodeFailure,
-		newEvent, newCompletion, completionError, attachment)
-}
-
-func subscribePreparedBinary[
-	Success any, Failure comparableProtoMessage,
-	Result generatedUnaryResult[Success, Failure], Event proto.Message, Completion proto.Message,
-](
-	c *Remote, ctx context.Context, operations protoapi.SubscriptionOperations, frame rpcwire.Frame,
-	startResult Result, decodeFailure func(Failure) error,
-	newEvent func() Event, newCompletion func() Completion, completionError func(Completion) error,
-	attachment *remoteAttachmentIntent,
-) (*remoteSubscription[Event], error) {
-	conn, cleanup, err := c.openRPCConnWithAdditionalAttachment(ctx, attachment)
+	target := subscriptionTarget{remote: c}
+	if sessionTarget != nil {
+		target, err = sessionTarget()
+		if err != nil {
+			return nil, err
+		}
+	}
+	conn, err := startSubscription(ctx, target, operations.Subscribe, frame, startResult, decodeFailure)
 	if err != nil {
+		if target.candidate != nil {
+			err = errors.Join(err, target.candidate.remote.Close())
+		}
 		return nil, err
 	}
-	if err := callPreparedBinaryRPC(ctx, conn, operations.Subscribe.Name, frame, operations.Subscribe, startResult, false); err != nil {
-		cleanup()
-		return nil, errors.Join(serverapi.ErrStreamFailed, err)
-	}
-	if _, err := decodeGeneratedResult(operations.Subscribe.Descriptor, startResult, decodeFailure); err != nil {
-		cleanup()
-		return nil, err
+	if err := c.installDraftHandoff(target.candidate); err != nil {
+		return nil, errors.Join(err, conn.Close())
 	}
 	return &remoteSubscription[Event]{
 		conn: conn,
 		next: func(ctx context.Context, conn rpcwire.Conn) (Event, error) {
-			return nextBinarySubscriptionEvent(ctx, conn, operations, newEvent, newCompletion, completionError)
+			return nextBinarySubscriptionEvent[E, Event, C, Completion](ctx, conn, operations, completionError)
 		},
 	}, nil
 }
 
-func nextBinarySubscriptionEvent[Event proto.Message, Completion proto.Message](
+func startSubscription[Success any, Failure proto.Message, Result generatedUnaryResult[Success, Failure]](
+	ctx context.Context, target subscriptionTarget, op protoapi.Operation, frame rpcwire.Frame, result Result, decodeFailure failureDecoder[Failure],
+) (rpcwire.Conn, error) {
+	conn, cleanup, err := target.remote.openRPCConnWithAdditionalAttachment(ctx, target.attachment)
+	if err != nil {
+		return nil, err
+	}
+	if err := callPreparedBinaryRPC(ctx, conn, op.Name, frame, op, result, false); err != nil {
+		cleanup()
+		return nil, errors.Join(serverapi.ErrStreamFailed, err)
+	}
+	if _, err := decodeResult(op.Descriptor, result, decodeFailure); err != nil {
+		cleanup()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func requireNotificationType(op protoapi.Operation, event proto.Message) error {
+	return requireBinaryMessageType(op.Name, "notification", event, op.Descriptor.Input())
+}
+
+func nextBinarySubscriptionEvent[E any, Event messagePointer[E], C any, Completion messagePointer[C]](
 	ctx context.Context,
 	conn rpcwire.Conn,
 	operations protoapi.SubscriptionOperations,
-	newEvent func() Event, newCompletion func() Completion, completionError func(Completion) error,
+	completionError func(Completion) error,
 ) (Event, error) {
 	var zero Event
 	frame, err := receiveFrame(ctx, conn)
@@ -112,13 +134,13 @@ func nextBinarySubscriptionEvent[Event proto.Message, Completion proto.Message](
 	}
 	switch notification.Operation {
 	case operations.Event.Name:
-		event := newEvent()
+		event := Event(new(E))
 		if err := protoapi.Decode(notification.Payload, event); err != nil {
 			return zero, errors.Join(serverapi.ErrStreamFailed, err)
 		}
 		return event, nil
 	case operations.Completion.Name:
-		completion := newCompletion()
+		completion := Completion(new(C))
 		if err := protoapi.Decode(notification.Payload, completion); err != nil {
 			return zero, errors.Join(serverapi.ErrStreamFailed, err)
 		}

@@ -6,7 +6,9 @@ export function attentionChatTarget(item: AttentionItem): SessionChatTarget | nu
     case "question":
       return { projectID: item.projectID, sessionID: item.question.sessionID };
     case "interrupted_current_node":
-      return item.sessionID === null ? null : { projectID: item.projectID, sessionID: item.sessionID };
+      return item.currentNode.sessionID === null
+        ? null
+        : { projectID: item.projectID, sessionID: item.currentNode.sessionID };
     case "approval":
       return null;
   }

@@ -10,7 +10,7 @@ import (
 
 func TestGenerateWithRetryPropagatesContextCancellation(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	started := make(chan struct{})
 	engine := mustNewTestEngine(
 		t,

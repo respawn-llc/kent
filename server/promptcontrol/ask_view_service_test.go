@@ -7,24 +7,24 @@ import (
 
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
-	"core/server/registry"
+	"core/server/runtimeview"
 	askquestion "core/server/tools"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 )
 
 const promptViewStepID = "11111111-1111-4111-8111-111111111111"
 
-type stubAskPendingPromptSource struct {
-	items []registry.PendingPromptSnapshot
+type stubPendingPromptSource struct {
+	items []runtimeview.PendingPromptSnapshot
 }
 
-func (s *stubAskPendingPromptSource) ListPendingPrompts(string) []registry.PendingPromptSnapshot {
-	return append([]registry.PendingPromptSnapshot(nil), s.items...)
+func (s *stubPendingPromptSource) ListPendingPrompts(string) []runtimeview.PendingPromptSnapshot {
+	return append([]runtimeview.PendingPromptSnapshot(nil), s.items...)
 }
 
 func TestServiceListsPendingAsksBySession(t *testing.T) {
 	now := time.Now().UTC()
-	svc := NewAskViewService(&stubAskPendingPromptSource{items: []registry.PendingPromptSnapshot{
+	svc := NewViewService(&stubPendingPromptSource{items: []runtimeview.PendingPromptSnapshot{
 		{Request: askquestion.AskQuestionRequest{ToolCallID: "ask-1", StepID: promptViewStepID, Question: "one?", Suggestions: []string{"a", "b"}, RecommendedOptionIndex: 2}, CreatedAt: now},
 		{Request: askquestion.AskQuestionRequest{ToolCallID: "approval-1", StepID: promptViewStepID, Question: "allow?", Approval: true}, CreatedAt: now.Add(time.Second)},
 	}}, testsetup.OpenStore(t, t.TempDir()))
@@ -50,7 +50,7 @@ func TestAskViewServiceRejectsMalformedPendingToolCallIdentity(t *testing.T) {
 		"step": {ToolCallID: "ask-1", StepID: "step-1", Question: "one?"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			svc := NewAskViewService(&stubAskPendingPromptSource{items: []registry.PendingPromptSnapshot{{Request: request}}}, testsetup.OpenStore(t, t.TempDir()))
+			svc := NewViewService(&stubPendingPromptSource{items: []runtimeview.PendingPromptSnapshot{{Request: request}}}, testsetup.OpenStore(t, t.TempDir()))
 			if _, err := svc.ListPendingAsksBySession(context.Background(), &promptpb.ListPendingRequest{SessionId: requestfixture.Selector(t, "33333333-3333-4333-8333-333333333333")}); err == nil {
 				t.Fatal("accepted malformed pending prompt identity")
 			}
@@ -59,7 +59,7 @@ func TestAskViewServiceRejectsMalformedPendingToolCallIdentity(t *testing.T) {
 }
 
 func TestServiceEncodesAbsentPendingAskRecommendationAsNil(t *testing.T) {
-	svc := NewAskViewService(&stubAskPendingPromptSource{items: []registry.PendingPromptSnapshot{{
+	svc := NewViewService(&stubPendingPromptSource{items: []runtimeview.PendingPromptSnapshot{{
 		CreatedAt: time.Now().UTC(),
 		Request: askquestion.AskQuestionRequest{
 			ToolCallID:  "ask-1",

@@ -84,7 +84,7 @@ func TestOpenByIDUsesPersistedSessionResolver(t *testing.T) {
 
 	opened, err := OpenByID(root, target.Meta().SessionID, WithPersistedSessionResolver(stubPersistedSessionResolver{record: PersistedSessionRecord{
 		SessionDir: target.Dir(),
-		Meta:       ptrMeta(target.metaSnapshot().meta),
+		Meta:       ptrMeta(target.Meta()),
 	}}))
 	if err != nil {
 		t.Fatalf("open by id: %v", err)
@@ -179,7 +179,7 @@ func TestRunArtifactRelocationUpdatesPathsAndWorkspaceAfterCallback(t *testing.T
 	if err := store.EnsureDurable(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := log.AppendRecord(stringPointer("step-1"), sessionTestMessage(MessageRoleUser, "after move")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(stringPointer("step-1"), sessionTestMessage(MessageRoleUser, "after move")); err != nil {
 		t.Fatalf("AppendEvent after move: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(targetDir, eventsFile)); err != nil {
@@ -367,7 +367,7 @@ func TestMaterializeMissingEventsFileDoesNotCommitRecovery(t *testing.T) {
 func TestReadEventsIgnoresTrailingTruncatedEOFLine(t *testing.T) {
 	store := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(stringPointer("s1"), sessionTestMessage(MessageRoleUser, "u1")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(stringPointer("s1"), sessionTestMessage(MessageRoleUser, "u1")); err != nil {
 		t.Fatalf("append event: %v", err)
 	}
 
@@ -395,7 +395,7 @@ func TestReadEventsIgnoresTrailingTruncatedEOFLine(t *testing.T) {
 func TestAppendEventRepairsTruncatedTailBeforeAppend(t *testing.T) {
 	store := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(stringPointer("s1"), sessionTestMessage(MessageRoleUser, "u1")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(stringPointer("s1"), sessionTestMessage(MessageRoleUser, "u1")); err != nil {
 		t.Fatalf("append event 1: %v", err)
 	}
 
@@ -411,7 +411,7 @@ func TestAppendEventRepairsTruncatedTailBeforeAppend(t *testing.T) {
 		t.Fatalf("close events file: %v", err)
 	}
 
-	e2, _, err := log.AppendRecord(stringPointer("s2"), sessionTestMessage(MessageRoleAssistant, "a2"))
+	e2, _, err := log.BorrowTranscriptWriter().AppendRecord(stringPointer("s2"), sessionTestMessage(MessageRoleAssistant, "a2"))
 	if err != nil {
 		t.Fatalf("append event 2: %v", err)
 	}
@@ -434,14 +434,14 @@ func TestAppendEventRepairsTruncatedTailBeforeAppend(t *testing.T) {
 func TestEventUseReconcilesMetaLastSequenceFromEventLog(t *testing.T) {
 	store := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(stringPointer("s1"), sessionTestMessage(MessageRoleUser, "u1")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(stringPointer("s1"), sessionTestMessage(MessageRoleUser, "u1")); err != nil {
 		t.Fatalf("append event 1: %v", err)
 	}
-	if _, _, err := log.AppendRecord(stringPointer("s2"), sessionTestMessage(MessageRoleAssistant, "a1")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(stringPointer("s2"), sessionTestMessage(MessageRoleAssistant, "a1")); err != nil {
 		t.Fatalf("append event 2: %v", err)
 	}
 
-	meta := store.metaSnapshot().meta
+	meta := store.Meta()
 	meta.LastSequence = 0
 	persistence := &testSessionMetadata{records: map[string]PersistedSessionRecord{
 		meta.SessionID: {
@@ -468,7 +468,7 @@ func TestEventUseReconcilesMetaLastSequenceFromEventLog(t *testing.T) {
 	if mustMaterializedRevision(reopenedLog) != 0 {
 		t.Fatalf("uncommitted records were promoted: %d", mustMaterializedRevision(reopenedLog))
 	}
-	next, _, err := reopenedLog.AppendRecord(stringPointer("s3"), sessionTestMessage(MessageRoleUser, "u2"))
+	next, _, err := reopenedLog.BorrowTranscriptWriter().AppendRecord(stringPointer("s3"), sessionTestMessage(MessageRoleUser, "u2"))
 	if err != nil {
 		t.Fatalf("append event after reconcile: %v", err)
 	}

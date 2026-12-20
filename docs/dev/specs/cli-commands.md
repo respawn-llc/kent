@@ -11,10 +11,20 @@
 
 ## Project And Workspace Commands
 
+### Project selection
+
+- Every CLI Project selector accepts a Project Key or a canonical Project UUID. Project Keys are the preferred identifiers in CLI output, help, examples, and instructions for agents. JSON output uses canonical UUIDs for Project ID fields.
+- `kent project list` must show one server-paginated list of Project names, Project Keys, and primary Workspace paths. Projects are ordered by latest visible Session activity, using Project update time when no visible Session exists, then by ascending Project ID for ties.
+- `--offset` defaults to zero and accepts values through 2,147,483,647. `--limit` defaults to 20 and accepts values from 1 through 100. The command must validate both flags and print standard next-offset guidance to stderr when another page exists.
+- `kent project list --json` must return the page as a JSON array with full Project IDs, Project Keys, names, and canonical paths.
+- When a command needs one Project and its Workspace is attached to multiple Projects, the error must direct the operator to `kent project list` and explain how to select one in that command. It must omit candidate Projects.
+- `kent project [path]` prints the selected Project Key. `kent project --project <project> [path]` must select the attachment to that Project.
+- `kent task show` must accept a full Task ID or a globally unique Task Short ID when the current Workspace does not identify a single Project. An explicit `--project` must be resolved before using it to look up a Task Short ID.
+
 ### Project Workspaces
 
 - `kent project workspaces` must list one bounded page of the selected Project's attached Workspaces in the catalog order defined in [Projects And Workspaces](project-workspaces.md#api).
-- Explicit `--project` must accept a canonical Project ID or an attached Workspace path. It must override the issuing agent Session's Project. Without explicit `--project`, the command must derive its Project from the issuing agent Session. Without either, it must require `--project` rather than infer a Project from the current directory.
+- Explicit `--project` must accept a Project Key, a canonical Project ID, or an attached Workspace path. It must override the issuing agent Session's Project. Without explicit `--project`, the command must derive its Project from the issuing agent Session. Without either, it must require `--project` rather than infer a Project from the current directory.
 - Invalid explicit Project or Session selection must fail without selecting a different Project. Project or catalog read failures must fail visibly with a nonzero exit status.
 - `--offset` must default to zero. `--limit` must default to 20 and accept at most 100 rows. The command must validate pagination and provide standard next-offset guidance when another page exists.
 - Plain output must show a bullet list of paths without Workspace names, default markers, or blank-line separators. An empty page must show no Workspace bullets.
@@ -24,15 +34,15 @@
 
 ### Project deletion
 
-- `kent project delete <project-id>` selects a Project only by its canonical Project ID.
+- `kent project delete <project>` selects a Project by its Project Key or canonical ID.
 - Project deletion never deletes or moves workspace files.
 - The server owns Project deletion and its blockers. The CLI never deletes Project data or workspace files directly.
 - Project deletion is non-interactive and requires `--confirm` before requesting deletion.
 - Before confirmation, the CLI checks whether the Project contains any Task whose state is not terminal, including a Backlog Task.
-- If unfinished work exists in a Kent agent shell, the command is human-only and reports exactly `Project deletion is human-only because project <project-id> contains unfinished work.`
+- If unfinished work exists in a Kent agent shell, the command is human-only and reports exactly `Project deletion is human-only because project <project-key> contains unfinished work.`
 - Task state may change before deletion is processed. The server's deletion blockers are authoritative.
-- If confirmation is absent after the conditional human-only check permits the caller, the command makes no deletion request and reports exactly `Project deletion was not confirmed. Rerun with --confirm to delete project <project-id>.`
-- Successful plain output is exactly `Deleted project <project-id>. Workspace files were not deleted.`
+- If confirmation is absent after the conditional human-only check permits the caller, the command makes no deletion request and reports exactly `Project deletion was not confirmed. Rerun with --confirm to delete project <project-key>.`
+- Successful plain output is exactly `Deleted project <project-key>. Workspace files were not deleted.`
 - Blocked plain output reports every blocker in server order with its code, client-derived message, and positive count when present. The CLI adds no blocker guidance.
 - A successful deletion exits with status 0.
 - Missing confirmation, conditional human-only denial, blocked deletion, Project lookup failure, and other operational failures exit with status 1.
@@ -40,7 +50,7 @@
 - `--json` emits exactly one JSON object on stdout for every operational outcome after valid argument parsing.
 - Successful JSON uses `status: "ok"` and includes the canonical Project ID as `result.project_id`.
 - Failed JSON uses `status: "error"` and includes an `error` object with `code` and `message`.
-- Every failed JSON result after valid argument parsing includes the canonical requested Project ID as `error.project_id`.
+- Every failed JSON result after valid argument parsing includes `error.project_id` with the canonical requested Project ID when known and `null` otherwise.
 - A blocked JSON result includes every server blocker in server order at `error.blockers`.
 - Each JSON blocker uses the server's `code`, derives `message` from the typed blocker facts, and includes `count` only when the count is positive.
 - Non-blocked JSON errors omit `blockers`.
@@ -50,7 +60,7 @@
 
 - `kent detach` is the canonical detach command.
 - `kent project detach` is an equivalent alias exposed in live help but omitted from public documentation.
-- Both forms require `--project <project-id>`.
+- Both forms require `--project <project>`.
 - Both forms accept either one positional workspace path or `--workspace <workspace-id>`.
 - The selectors are mutually exclusive.
 - The path defaults to the current directory when neither selector is supplied.
@@ -77,7 +87,7 @@
 
 ### Default workspace
 
-- `kent project default` requires `--project <project-id>`.
+- `kent project default` requires `--project <project>`.
 - It accepts either one positional workspace path or `--workspace <workspace-id>`.
 - The selectors are mutually exclusive.
 - The path defaults to the current directory when neither selector is supplied.
@@ -105,15 +115,15 @@
 
 - `kent project [path]` inspects the Project bound to a path.
 - `kent attach [path]` attaches a workspace to the Project bound to the current directory.
-- `kent attach --project <project-id> [path]` selects the Project explicitly.
+- `kent attach --project <project> [path]` selects the Project explicitly.
 - Each omitted path means the current directory.
 - Project, attach, and rebind commands use the configured daemon and never take local ownership of persistence.
 - If the target belongs to exactly one Project, `kent rebind <session-id> <path>` must select that Project, including when it differs from the Session's source Project.
 - If the target belongs to both the source and other Projects, path-only rebind must select the source binding.
-- If the target belongs to several Projects but not the source Project, path-only rebind must fail without mutation, identify the source Session and Project, and give complete commands to attach it to the source Project or select each candidate with `--project`.
-- `kent rebind --project <project-id> <session-id> <path>` must select the explicit Project. It may attach an unbound target path to the explicit Project, but rejects a path already attached only to other Projects.
+- If the target belongs to several Projects but not the source Project, path-only rebind must fail without mutation, identify the source Session and Project, and give complete commands to attach the target to the source Project and retry.
+- `kent rebind --project <project> <session-id> <path>` must select the explicit Project. It may attach an unbound target path to the explicit Project, but rejects a path already attached only to other Projects.
 - Failed rebinds never change bindings or Session attachment.
-- Immediate rebind errors and deferred failure notifications must explain known failure reasons in plaintext rather than expose internal error codes. They must include useful diagnostic details and provide complete corrective commands for ambiguous or conflicting Project selection.
+- Immediate rebind errors and deferred failure notifications must explain known failure reasons in plaintext. For ambiguous or conflicting Project selection, they must direct the operator to `kent project list` and show how to retry with `--project` and the original Session and path. They must omit candidate Projects.
 - Rebind error codes must be available to machine consumers. Plaintext explanations need not be translatable, and their exact wording is not a fixed contract.
 - Sessions attached to Workflow Nodes cannot move across Projects.
 - For a live Session, `kent rebind` must return a scheduled acknowledgement for every caller. The move must follow the execution-target transition rules in Core Runtime Tools, preserving the running agent and queued input.
@@ -169,7 +179,7 @@
 - Kent must assign each new Session a Session Short ID from one increasing sequence across Projects within its persistence root.
 - Assigned Session Short IDs must be unchanged across restarts. Kent must never reassign them after Session deletion.
 - Kent must leave existing Sessions without a Session Short ID unnumbered, including when they are resumed or displayed.
-- Every CLI command that accepts a Session selector must accept its full UUID or assigned Session Short ID.
+- Every CLI command that accepts a Session selector must accept its full UUID, assigned Session Short ID, or [Session link](desktop-chat.md#session-links). A Session link must behave the same as its UUID, including when passed to `kent --session`.
 - Numeric selectors must represent positive decimal numbers. Leading zeros must be accepted and normalized to the unpadded number. Signs, zero, negative numbers, whitespace, and out-of-range values must be rejected.
 - Ordinary CLI output must use the assigned Session Short ID wherever Kent presents a Session selector. For an unnumbered Session, it must use the full UUID. The diagnostic `kent session-id` output must also include the full UUID.
 - Technical JSON output must use full UUID Session identities.
@@ -225,6 +235,9 @@
 - The server must supply typed Approval decisions in authoritative option order. The terminal must resolve their display labels locally.
 - The show command writes `No questions pending` and succeeds when no ordinary Question or access request is pending.
 - `kent question answer` requires `--option <one-based-number>`, non-blank `--commentary <text>`, or both.
+- Without `--question-id`, `kent question answer` must select the first pending prompt in the selected Session.
+- The `--question-id <id>` flag must be used with `--session <session-id>` and must select that exact pending ordinary Question or access request. It must accept the `question_id` from observation JSON together with that outcome's `answer_target.session_id`.
+- When no pending prompt matches `--question-id`, the command must exit with status 1 and submit no answer.
 - When an agent invokes the answer command, it must send the invoking agent's Session identity separately from the selected target Session. Server validation and the direct-parent Question-answer restriction are defined in [Questions And Approvals](core-runtime-tools.md#questions-and-approvals).
 - An ordinary Question supports numbered options and freeform answers.
 - A live internal access request requires `--option`. Kent maps that option through the authoritative ordered option object and submits the typed decision with optional `--commentary` through the shared server-owned Approval action.
@@ -295,9 +308,10 @@
 - Headless execution runs one prompt with ordinary Session persistence and no inline answering.
 - Headless Run must allow ordinary Questions and access Approvals through the shared pending-Question experience defined in [Core Tools And Runtime Integration](core-runtime-tools.md#questions-and-approvals).
 - When an ordinary Question or access Approval becomes pending, the launching Run command must exit with code 0. Ending that CLI observation must leave the pending prompt and server-owned execution available for the existing answer and continuation behavior.
-- Run must present a pending Question or access Approval through the same Question presentation and directly targeted answer template as Run watch, including in quiet mode.
+- Headless Run must present a pending Question or access Approval through the same Question presentation and directly targeted answer template as unfiltered Run watch, including in quiet mode.
 - Run JSON output must distinguish a pending Question or access Approval from a Final answer and include the structured pending prompt and its Session answer target.
 - For an existing Session selected with `--continue` or `--session`, Run must steer already-active execution and wait for that execution's ordinary outcome. An idle Session must use ordinary continuation behavior.
+- A saved Goal must not block headless continuation. Run observes work that continues an Active Goal after the submitted prompt as part of the same run, under the ordinary Goal rules.
 - The server must coordinate active steering and idle continuation without returning a busy or retry error for a start/finish race. Steering acceptance and selection of the execution to observe must happen together. Run must observe the execution that accepted its message.
 - Active-target continuation must use ordinary Run progress, Final and pending-Question output, exit codes, completion timeout, and client-disconnection behavior. It must not introduce automatic replay after acceptance, crash recovery, or guaranteed message completion after Stop or failure.
 - When Run steers already-active execution, it must include `Note: session was already running, your message was steered instead` as a warning.
@@ -337,7 +351,7 @@
 - Run stop returns after direct exact-live cancellation. Cancellation closes pending Question and access-request calls through the ordinary interrupted execution outcome. Pending human Steering for the stopped execution is removed when that execution unwinds. The CLI neither waits for that cleanup nor promises restoration.
 - `kent run wait <session-id>` waits for an active Session's final result.
 - `kent run wait …` always selects the Run wait command. A headless prompt beginning with `wait` uses `kent run -- wait …`.
-- Run wait requires a canonical UUIDv4 Session ID or Session Short ID, rejects attempts by a Session to target itself, and fails without final-answer output if no execution is active.
+- Run wait requires a [Session selector](#session-selectors-and-presentation), rejects attempts by a Session to target itself, and fails without final-answer output if no execution is active.
 - Run wait stays blocked while a regular Question or access request is pending.
 - Run wait returns only for a Final answer, no-final result, Execution error, or Interrupted outcome.
 - An explicit stop is an Interrupted outcome.
@@ -345,28 +359,29 @@
 - Run wait emits no progress.
 - `kent run watch <session-id>` observes the selected Session's active execution once.
 - Run watch requires a Session ID and rejects attempts by a Session to target itself.
-- Run watch returns immediately when its initial pending projection contains a regular Question or access request.
+- Run watch returns immediately when its initial pending projection contains a regular Question or access request eligible under the [Observation Prompt Filters](#observation-prompt-filters).
 - Run watch returns a Final answer, no-final result, Execution error, or Interrupted outcome captured from the selected active execution.
 - Otherwise Run watch waits for an attention or terminal event from that active execution.
-- An attention event triggers another pending projection. Run watch returns a Question or access request only when that projection contains it.
-- If a prompt is resolved before the event-triggered projection, Run watch waits for another observable prompt or terminal outcome.
+- An attention event triggers another pending projection. Run watch returns a Question or access request only when that projection contains an eligible prompt.
+- If a prompt is resolved before the event-triggered projection and no other eligible prompt is present, Run watch waits for another eligible prompt or terminal outcome.
 - If Run watch starts with no active execution and no pending Question or access request, it fails with the no-active-execution error.
+- If Run watch starts with no active execution and only excluded prompts are pending, it must report that only excluded prompts are pending in both output modes and exit 1.
 - Run watch must not return a result from an earlier execution or wait for another execution to start.
 - Run watch is Session-scoped. It cannot target Script Nodes or follow a Session's Task into Script work.
 - Run watch renders a Question through the same live-prompt presentation as `kent question --session`.
-- Run watch then prints a blank line and a directly targeted answer template.
-- A suggested Question uses `Answer with: kent question answer --session <session-id> --option <number> [--commentary "optional freeform answer or additions"]`.
-- A freeform Question uses `Answer with: kent question answer --session <session-id> --commentary "<answer>"`.
-- An access request always uses the numbered-option answer template. The terminal must resolve labels locally from the live prompt's ordered typed Approval decisions.
-- Task watch must use the same answer templates with its Task or Session target and any required Project selector.
+- When unfiltered Run watch shows a pending prompt in human output, it must then print a blank line and a directly targeted answer template.
+- For headless Run and unfiltered watch, the answer template for a suggested Question uses `Answer with: kent question answer --session <session-id> --option <number> [--commentary "optional freeform answer or additions"]`.
+- For headless Run and unfiltered watch, the answer template for a freeform Question uses `Answer with: kent question answer --session <session-id> --commentary "<answer>"`.
+- Headless Run and unfiltered watch must use the numbered-option answer template for an access request. When rendering an access request, the terminal must resolve labels locally from the live prompt's ordered typed Approval decisions.
+- Unfiltered Task watch must use the same answer templates with its Task or Session target and any required Project selector.
 - Run watch renders a Final answer and continuation hint through the same presentation as Run wait.
 - Human Run wait and watch use the no-final-result presentation and exit code 1.
 - Run watch prints authoritative reason and diagnostic text for Execution error and Interrupted outcomes.
 - Human Run watch exits 0 after a Question or Final answer, 1 after an Execution error, and 130 after an Interrupted outcome or explicit stop.
-- Run control commands accept only `--persistence-root`, plus `--output-mode=json` for wait and watch.
+- Run control commands accept only `--persistence-root`, plus `--output-mode=json` for wait and watch and the [Observation Prompt Filters](#observation-prompt-filters) for watch.
 - Run control commands reject workspace, model, provider, agent, timeout, tools, and progress flags.
 - Headless stdin is not a steering channel.
-- `kent worktree list`, `create`, and `delete` must accept `--project <project-id>` and `--workspace <workspace-id>`.
+- `kent worktree list`, `create`, and `delete` must accept `--project <project>` and `--workspace <workspace-id>`.
 - `kent worktree delete` must accept `--timeout <duration>` with a default of five minutes. The duration must be positive and must bound the command's connection, Workspace resolution, and deletion request.
 - With `--project` and no `--workspace`, Worktree management must use the selected Project's default Workspace independently of the caller's Project and current directory.
 - With `--workspace`, Worktree management must select that Workspace within the selected or inferred Project.
@@ -380,9 +395,13 @@
 - With `--project` or `--workspace`, Worktree lists must be markerless.
 - Without explicit Project or Workspace selection, current Session context or `--session` must add that Session's current-Worktree view.
 - Without Session context, Worktree lists must be markerless.
+- Human-readable Worktree lists must show one selector per line and label the main Workspace, external Worktrees, and missing Worktrees. Regular managed Worktrees must have no type label.
+- When showing a Session's current Worktree, the list must mark it with `*`. The command help must explain the marker.
 - Worktree management must never infer a Session from Workspace history.
+- `kent worktree enter --project <project>` must resolve the destination path within the selected Project. Without `--project`, it must prefer the selected Session's Project when the destination path is attached to it. When the path is attached to multiple other Projects, the command must ask for an explicit `--project`.
 - CLI Worktree deletion must leave branches undeleted by default for both humans and agents. `--delete-branch` must attempt safe branch deletion without confirmation. `--delete-branch --force-delete-branch` must authorize deletion even when the branch is unmerged. A failed branch deletion must report the undeleted branch and its diagnostic.
 - When active Sessions block Worktree deletion, CLI must tell the caller to ask those Sessions to leave the Worktree or finish their work, then retry. CLI must present the bounded Session details defined in [Worktree Management](tui-transcript.md#worktree-management) as `<name> (<id>)`, using “Sessions” rather than “runs”.
+- When live background shells block `kent worktree delete`, the CLI must show each blocking shell's ID and command and tell the caller to wait for the shells to finish or stop them before retrying.
 - CLI Worktree creation must stop after setup without entering the created Worktree.
 - CLI Worktree creation must require options before its branch/ref and optional destination arguments.
 - CLI Worktree creation must reject positional arguments beginning with `-`, including after `--`. Literal destinations with dash-prefixed names must use `./` or an absolute path.
@@ -390,6 +409,7 @@
 - For an unknown option or a missing option value, CLI Worktree creation must exit with code 2 before contacting the server and identify the invalid option or missing value on stderr with usage guidance.
 - When Session context exists, successful CLI Worktree creation must print a separate enter action.
 - For cross-Workspace creation, the enter action must use the created Worktree's absolute path.
+- If Worktree creation specifies a Project, the enter action must select that Project.
 - Outside agent shells, the enter action must include `--session`.
 - Without Session context, successful human-readable CLI Worktree creation must print the created root without an enter action.
 - With Session context, `worktree create --json` must include the Session-location and created-Worktree fields, including during cross-Project creation.
@@ -413,12 +433,28 @@
 - Task done is durable. Task wait behavior is independent of a transient projection.
 - Task watch subscribes before its first Task projection.
 - The initial projection and each matching Task event trigger a new Task projection.
-- Task watch returns a Task Question or access request, current-work Interrupted outcome, or current Session or Script Execution error only when that projection contains the outcome.
+- Task watch returns an eligible Task Question or access request, current-work Interrupted outcome, or current Session or Script Execution error only when that projection contains the outcome.
 - A transient Question, access request, Interrupted outcome, or Execution error that disappears before projection is not guaranteed to be returned.
 - Task watch returns when a projection reports that the Task is done.
 - Task watch ignores Workflow Transition Approvals and successful intermediate Node completion.
 - Typed stream, cancellation, and observation failures must be reported as failures.
 - Without JSON mode, Task observation uses the human output and exit behavior specified above.
+
+## Observation Prompt Filters
+
+- `kent task watch` and `kent run watch` must accept `--ignore-questions` to exclude Questions and `--ignore-approvals` to exclude Session access requests. Callers may use either flag alone or both together.
+- The corresponding wait commands must not accept either flag.
+- Watch must apply the exclusions to each prompt independently before choosing an outcome from the initial or any later projection.
+- Watch must preserve the order and output of eligible outcomes except for the human prompt hint below. Excluding a prompt must not prevent watch from returning another eligible outcome.
+- If the projection contains only excluded prompts and watch can still observe eligible outcomes, it must continue waiting for them through its existing event notifications.
+- Excluding a prompt must not answer or dismiss it.
+- When Task watch or Run watch shows an eligible prompt in human output with an exclusion enabled, it must direct the caller to review pending prompts in the Session. Exact answer targeting must use the prompt ID in JSON.
+
+## Observation Command Help
+
+- The wait and watch `--help` pages for each command pair must explain their default return conditions, human and JSON output, and exit behavior. Each page must explain how its command differs from its sibling and refer to the sibling rather than repeat shared guidance.
+- Wait help must explain that wait already ignores prompts and show an example of waiting through them.
+- Watch help must explain that its filters affect observation only. It must show an example of watching for prompts and point to wait for waiting through them.
 
 ## Observation JSON
 
@@ -437,6 +473,7 @@
 - Each outcome is a flat object whose `kind` selects its remaining fields.
 - Outcome kinds are `question`, `final_answer`, `execution_error`, `interrupted`, and `task_done`.
 - A Question outcome contains `question_id`, `text`, ordered `suggestions`, optional one-based `recommended_option_index`, and `answer_target: {"session_id":"…"}`.
+- The `question_id` and `answer_target.session_id` pair must identify the exact pending prompt for `kent question answer`.
 - A freeform Question uses an empty `suggestions` array.
 - An access-request Question must map the server's ordered typed Approval decisions to locally resolved labels in `suggestions` and omit `recommended_option_index`.
 - A Final answer outcome may contain `result`, `session_name`, `warnings`, and `duration_ms`.
@@ -454,7 +491,8 @@
 - A Run Execution error produces `status: "error"` and exit 1.
 - A Run Interrupted outcome produces `status: "interrupted"` and exit 130.
 - An operational failure contains `status: "error"` and top-level `error: {"code":"…","message":"…"}` and omits `outcomes`.
-- Stable operational error codes are `usage`, `target_not_found`, `no_active_execution`, `interrupted`, `timeout`, `unavailable`, `invalid_response`, and `runtime`.
+- Stable operational error codes are `usage`, `target_not_found`, `no_active_execution`, `prompts_excluded`, `interrupted`, `timeout`, `unavailable`, `invalid_response`, and `runtime`.
+- Run watch uses `prompts_excluded` when there is no active execution and only excluded prompts are pending.
 - Numeric server and RPC transport codes are not exposed.
 - Usage errors exit 2.
 - Other operational errors exit 1.
@@ -470,23 +508,66 @@
 
 ### Workflow selection and discovery
 
-- Workflow selectors are bare canonical UUID v4 values. Workflow display names and prefixed identifiers are not selectors.
+- Workflow selection must follow the [file-path contract](declarative-workflows.md#agent-authoring).
+- CLI Workflow Apply must follow the [publication contract](declarative-workflows.md#agent-authoring).
 - Workflow authoring must allow operators to omit Node Group names. Optional Group names follow [Workflow rules](workflow-orchestration.md).
-- Every command that accepts a Workflow selector uses the same syntax and emits copyable bare UUIDs in human and JSON output.
-- `kent workflow list` is paginated.
-- `--project <path-or-id>` filters Workflow list to Workflows linked to the resolved Project.
-- Project-filtered Workflow discovery is paginated. It performs no per-Workflow graph validation.
-- Project-filtered results are ordered with the Project default first, then by Project-local Task activity, then by Workflow name.
-- Project-filtered human results use the global one-line format and append default/link status plus Execution Target Policy.
-- Project-filtered JSON includes the resolved Project ID once and adds only the default-link fact to each Workflow record.
-- `kent workflow inspect <uuid> --summary` returns only global Workflow metadata: name, bare UUID, description, version, and Execution Target Policy.
+- Path-based Workflow commands must use the same path syntax and report their selected file location.
+- `kent workflow list` must list only Workflows linked to the resolved Project, using database metadata and remembered source paths without reading Workflow files or scanning directories.
+- `--project <project>` must select a Project by Key, canonical UUID, or attached Workspace path. Its default must be the current Workspace's Project, as for `kent task list`.
+- If the current Project cannot be resolved, the command must report the failure and require an explicit `--project`.
+- Workflow list must be paginated. It must not offer a global listing mode.
+- CLI help must explain that Workflow list excludes filesystem files that have not been attached to the Project.
+- Workflow list must perform no per-Workflow graph validation.
+- Results must be ordered with the Project default first, then by Project-local Task activity, then by Workflow name.
+- Human results must use the one-line format and append default/link status plus Execution Target Policy.
+- JSON must include the resolved Project ID once and add only the default-link fact to each Workflow record.
+- `kent workflow inspect <path>` must inspect only that file. Path inspection must never substitute applied content.
+- `kent workflow inspect <uuid>` must inspect only the internal applied definition for that Workflow UUID.
+- CLI help must explain the distinct meanings of path and UUID inspection.
+- Workflow inspection with `--summary` must return a plaintext summary of Workflow name, file location, description, revision, and Execution Target Policy.
+- Full inspection must use plaintext and identify the authored graph and Protected Parameter purposes. Inspection must offer no JSON or YAML output.
 - Summary inspection accepts no Project context. Full inspection includes the Workflow graph.
-- `kent task show` accepts no Workflow selector and reports the selected Task's actual Workflow with a bare UUID.
+- `kent task show` accepts no Workflow selector and must report the selected Task's Workflow file location.
 - Task creation without an explicit Workflow uses the Project default.
 - If no default exists and exactly one Workflow is linked, Task creation uses that Workflow.
 - Task creation with no linked Workflows explains that a Workflow must be created or linked before retrying.
 - Task creation with several linked Workflows and no default omits the candidate enumeration.
-- It directs the operator to paginated Project Workflow discovery, an explicit `--workflow <uuid>` retry, or default selection.
+- It must direct the operator to paginated Project Workflow discovery, an explicit `--workflow <path>` retry, or default selection.
+
+### GitHub issue import
+
+- `kent task import <URL>...` must recognize GitHub issue URLs and use the same import behavior as `kent task import gh`.
+- `kent task import gh` must accept issue URLs, issue numbers, comma-separated references, inclusive number ranges, and several references per invocation.
+- Import must accept explicit Project, Workflow, source Workspace, and `--repo owner/repo` selection without hardcoded repository-to-Project mappings.
+- Source repository selection must prefer the supplied issue URL or explicit repository, then the current directory's GitHub remote, then the linked Project's Main Workspace GitHub remote. An explicit URL must identify its own source repository. A conflicting explicit repository must be rejected.
+- Destination Project selection must use explicit `--project` or the current directory's Workspace links. When that Workspace belongs to several Projects, import must require explicit Project selection. Import must not infer another destination Project by searching other Workspaces' Git remotes.
+- `--project <project>` must accept a Project Key, a canonical Project ID, or a Workspace path. A matching Key takes precedence over a bare path with the same name. When no Key matches and the bare path exists, import resolves it through its enclosing Workspace, just as it does for an explicit path such as `./tools`.
+- When several distinct GitHub repositories are possible, import must require `--repo` or an issue URL. Repository and Project inference must be server-owned.
+- Import must use the existing Task creation rules for destination Project and Workflow selection.
+- Import must read GitHub without modifying GitHub issues.
+- Import must retry a GitHub request on network errors and HTTP 5xx responses, up to three total attempts per request. It must not retry other HTTP responses.
+- GitHub credential selection must prefer CLI environment, server environment, CLI GitHub login, then server GitHub login. Without credentials, import must use anonymous access.
+- Environment credentials must support `GH_TOKEN` and `GITHUB_TOKEN`, including the server environment file.
+- Kent must not persist supplied credentials or manage a separate GitHub credential store.
+- Kent may use `gh` to obtain an existing login token. GitHub API requests must not depend on `gh`.
+- Import output must identify the GitHub account used.
+- When an invocation uses one GitHub account, human output must identify that account once. Without credentials, human output must omit account attribution.
+- Each credential environment must prefer `GH_TOKEN` over `GITHUB_TOKEN`. Invalid selected credentials must fail rather than silently select another account.
+- Imported Tasks must keep the original title, Markdown body, source issue URL, and comments. The description must include the issue number and import date.
+- The description must separate the import reminder from issue content with a Markdown horizontal separator and a plain paragraph.
+- The description footer must identify the GitHub issue creator as `Created by @username`.
+- Kent must include the non-maintainer warning unless the issue author is an owner, member, collaborator, or the authenticated GitHub user. Unknown author association must include the warning.
+- Imported Markdown must contain the original attachment and image links. Import must not download attachments.
+- By default, import must assign matching existing Project Labels without creating missing Labels. `--labels` must allow creation of missing Labels.
+- Import must consider ordinary GitHub labels, issue type, and single-select or multi-select issue fields for Label assignment. It must not create Labels from date, number, or free-text fields.
+- Priority values Urgent, High, Medium, and Low must map to P0, P1, P2, and P3. Effort values Low, Medium, and High must map to Small, Medium, and Large.
+- For categorical fields, existing Label matching must prefer the mapped name, then `Field: Value`, then the bare value, using normal Project Label comparison. Issue types must match by type name. Ordinary labels must match their literal names.
+- When creating missing Labels, import must use the mapped name or bare value. It must not create the `Field: Value` form automatically.
+- Import must recognize an existing import by its canonical GitHub issue source URL in the destination Project and skip it by default. Changing or removing that source URL must break the association.
+- `--force` must create a new Task even when one with the same source URL exists. Import must not replace existing Tasks, comments, or Label assignments.
+- Batch import must continue after individual failures and report created, skipped, and failed items. If a failure occurs after Task creation, it must report that Task's identity.
+- Import must exit unsuccessfully when any item fails. It must not roll back completed items or automatically retry failed items.
+- Import must add comments page by page to the new Task. A later GitHub fetch failure may leave a partial import and must report the affected Task.
 
 ### Common pagination
 
@@ -510,44 +591,12 @@
 
 ### Workflow and Task mutation
 
-- Agents can build and edit complete Workflow definitions through high-level commands and graph inspect/apply.
-- Every CLI topology mutation submits one complete Workflow Draft graph through the server's authoritative graph-save operation. Kent never persists a partial intermediate graph for one CLI mutation.
-- `kent workflow graph inspect <workflow> [--json]` always emits the graph editing JSON. `--json` has no effect on its output.
-- Graph inspect emits every graph collection in authored order.
-- `kent workflow graph apply <path-or-dash>` reads graph editing JSON from the selected file. A selector of `-` reads standard input.
-- Graph apply changes the complete authored Workflow graph, including graph-owned configuration. `kent workflow update` is the CLI authority for Workflow name, description, and Execution Target Policy.
-- Graph apply requires canonical bare UUID v4 text for each new Node, Node Group, Transition Group, and Transition Branch. It rejects prefixed identities, other UUID versions, non-canonical spellings, and surrounding whitespace for additions. Existing graph entity identities must be unchanged. Graph apply never assigns temporary or persistent identities.
-- Node membership in graph editing JSON uses `group_id` only. Graph inspect never emits `group_key`, and graph apply rejects `group_key` rather than treating it as an alternate membership reference.
-- Graph apply ignores unknown JSON object fields. Kent omits unknown or misspelled authored fields when saving the complete submitted graph.
-- Graph apply uses the installed JSON library's duplicate-field semantics. It rejects trailing JSON values and missing required fields before it contacts the server.
-- Graph apply loads the current Workflow and compares Workflow Version before it classifies graph entity identities. A mismatch returns `blocked` with `version_changed`, including when a persisted noncanonical identity in the stale document is absent or belongs to another entity type.
-- For a current-version document, graph apply uses submitted identities unchanged when they match existing graph entities of the same type. It uses submitted collection order and rejects additions without canonical bare UUID v4 identities before save.
-- Graph apply submits the document to the server's graph-save operation. A non-destructive graph that has no blocker saves immediately.
-- When confirmation is required, an unconfirmed graph apply reports the impact and changes nothing. With `--confirm`, the command confirms the impact returned by that invocation and retries the save.
-- A Workflow Version or impact-count change before the confirmed save rejects the save and changes nothing.
-- Graph-save impact lists every removed graph entity by stable entity type and persistent identity. It reports Task references as aggregate counts and never materializes an unbounded Task-reference collection.
-- Graph-save blockers identify every affected graph entity by stable entity type and persistent identity.
-- Removed Node Groups appear in impact and aggregate counts. Removing a Node Group alone requires no confirmation.
-- Removing Nodes, Transition Groups, or Transition Branches requires graph-save confirmation according to the reported removal impact.
-- Saved Sessions and completed Session-to-Node provenance do not own a deleted Node's lifetime. Current Node and Pending Approval references are graph-edit blockers.
-- Graph apply rejects a stale expected Workflow Version even when the submitted graph equals the current graph. A metadata-only Workflow update makes an earlier graph editing document stale.
-- Applying a graph that equals the current authored graph returns `unchanged` and exits successfully without incrementing Workflow Version.
-- In JSON mode, graph apply emits one outcome envelope with `saved`, `unchanged`, `confirmation_required`, `blocked`, `invalid_document`, or `request_failed`.
-- A stale Workflow Version uses outcome `blocked` and blocker code `version_changed`.
-- Graph apply exits `0` for `saved` or `unchanged`, `1` when no save occurs for a typed product or operational outcome, and `2` for invalid command usage.
-- High-level Node and Edge commands use graph save for their non-destructive operations with their defined success output contracts. When one requires destructive confirmation, it changes nothing and directs the caller to graph apply.
+- Agents must edit Workflow files directly under the [agent-authoring contract](declarative-workflows.md#agent-authoring).
 - `kent workflow delete <workflow>` reports deletion impact and makes no changes unless `--confirm` is present.
-- A confirmed deletion submits the previewed Workflow Version and affected Project, Project Workflow Link, and Task counts.
+- Workflow deletion must follow the [Project-scoped deletion contract](declarative-workflows.md#deletion).
 - If impact changes or deletion has blockers, Kent deletes nothing and reports the blockers.
-- `kent workflow edge add|update` accepts `--assignee-selection configured|previous_node` and `--thinking-selection configured|previous_node` for one Edge.
-- Omission on add means `configured`.
-- `previous_node` initializes a missing default Protected Parameter. With `configured`, an existing Protected Parameter is dormant.
-- `kent workflow edge add|update` accepts `--target-assignee-param <key>=<description>` and `--target-thinking-param <key>=<description>` to create or edit the corresponding Protected Parameter while enabling it in the same command or while it is already enabled.
-- An empty description after `=` is valid.
-- Repeatable `--param <key>=<description>` and `--clear-params` mutate ordinary Parameters only and never delete or convert Protected Parameters.
-- Workflow Node mutation requires the Agent Node's configured Assignee and uses `--agent`. It must not enable selection for incoming Edges.
-- Workflow inspection identifies Protected Parameter purposes.
 - Human and JSON `kent task show` expose effective Assignee and thinking for Agent Current Nodes and omit them for non-Agent Current Nodes.
+- `kent task move <task> <target-node-key>` must resolve the destination in the Task's Workflow unless `--workflow <path>` selects another Workflow linked to the same Project.
 - `kent task move` accepts an optional Transition Key plus structured values keyed by Node Key and output name through inline JSON or a JSON file.
 - Task move selects the Transition automatically when exactly one is usable.
 - Flat `name=value` Task move input is unavailable because it cannot distinguish same-named outputs from different Nodes.
@@ -564,8 +613,10 @@
 - Selection-required output identifies the reason and concrete rerun flags.
 - Task start exposes the same typed outcome in JSON.
 - `kent task start`, `kent task resume`, and `kent task move` must report success only after the server completes preparation and commits the action's atomic cutover. They must not wait for Agent or Script execution to finish. If a command stops waiting or loses its connection, the server operation must continue. The CLI must not replay it and must direct the operator to inspect authoritative Task state.
-- `kent task edit <task>` changes a Task's title, body, or source workspace.
-- Task edit requires at least one of `--title`, `--body`, `--body-file`, or `--source-workspace`.
+- `kent task edit <task>` changes a Task's title, body, source workspace, or pull request URL.
+- Task edit requires at least one of `--title`, `--body`, `--body-file`, `--source-workspace`, or `--pr-url`.
+- `kent task edit <task> --pr-url <url>` must set or replace the pull request URL. An explicitly empty `--pr-url` value must clear it. Omitting the option must leave it unchanged.
+- Human and JSON `kent task show` output must expose the Task's pull request URL when present.
 - When `--title` is absent, Task edit must not change the current title.
 - Agents can use Task edit.
 - `--json` prints the Task edit result.
@@ -573,6 +624,7 @@
 - A path is resolved through its Project binding.
 - An omitted source workspace leaves it unchanged on edit.
 - Task comment management accepts both `kent task comment ...` and `kent task comments ...`.
+- Successful `kent task comment add` must print `Created comment <comment-id>`. Successful `kent task comment replace` and `kent task comment delete` must print `done`.
 
 ### Task completion
 

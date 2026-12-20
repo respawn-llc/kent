@@ -17,24 +17,35 @@ type FixedRootWorkspaceResolver struct {
 	metadata             *metadata.Store
 	startupWorkspaceRoot string
 	startupLoadOptions   config.LoadOptions
+	loadWorkspace        config.WorkspaceLoader
 }
 
-func NewFixedRootWorkspaceResolver(store *metadata.Store, startupWorkspaceRoot string, startupLoadOptions config.LoadOptions) FixedRootWorkspaceResolver {
-	configRoot := store.PersistenceRoot()
-	startupLoadOptions.ConfigRoot = configRoot
+func NewFixedRootWorkspaceResolver(store *metadata.Store, startupWorkspaceRoot string, startupLoadOptions config.LoadOptions, loadWorkspace config.WorkspaceLoader) FixedRootWorkspaceResolver {
 	return FixedRootWorkspaceResolver{
 		metadata:             store,
 		startupWorkspaceRoot: strings.TrimSpace(startupWorkspaceRoot),
 		startupLoadOptions:   startupLoadOptions,
+		loadWorkspace:        loadWorkspace,
 	}
 }
 
 func (r FixedRootWorkspaceResolver) Resolve(workspaceRoot string) (config.App, error) {
-	configRoot := strings.TrimSpace(r.startupLoadOptions.ConfigRoot)
-	if configRoot == "" {
-		return config.App{}, errors.New("fixed config root is required")
+	return r.workspace(workspaceRoot, r.loadWorkspace)
+}
+
+func (r FixedRootWorkspaceResolver) ReadSettings(workspaceRoot *string) (config.App, error) {
+	root := r.metadata.PersistenceRoot()
+	if workspaceRoot == nil {
+		return config.ReadGlobalSettings(config.LoadOptions{ConfigRoot: root})
 	}
-	loadOptions := config.LoadOptions{ConfigRoot: configRoot}
+	return r.workspace(*workspaceRoot, func(shared, main string, options config.LoadOptions) (config.App, error) {
+		options.ConfigRoot = root
+		return config.ReadWorkspaceSettings(shared, main, options)
+	})
+}
+
+func (r FixedRootWorkspaceResolver) workspace(workspaceRoot string, load config.WorkspaceLoader) (config.App, error) {
+	var loadOptions config.LoadOptions
 	if r.startupWorkspaceRoot != "" {
 		requestedRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
 		if err != nil {
@@ -52,7 +63,7 @@ func (r FixedRootWorkspaceResolver) Resolve(workspaceRoot string) (config.App, e
 	if err != nil {
 		return config.App{}, err
 	}
-	app, err := config.Load(workspaceRoot, mainRoot, loadOptions)
+	app, err := load(workspaceRoot, mainRoot, loadOptions)
 	if err == nil {
 		_, err = llm.ResolveNanoTargets(app.Settings)
 	}

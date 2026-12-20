@@ -55,7 +55,7 @@ type dormantChatProjection struct {
 type Service struct {
 	metadata          *metadata.Store
 	promptHistory     promptHistoryReader
-	persisted         PersistedSessionResolver
+	persisted         session.PersistedSessionViewSource
 	mainViews         runtimeMainViewSnapshotProvider
 	targets           ExecutionTargetResolver
 	cacheWarningMode  config.CacheWarningMode
@@ -87,7 +87,7 @@ func (s *Service) GetPromptHistory(ctx context.Context, req *sessionpb.PromptHis
 }
 
 func NewService(
-	sessions PersistedSessionResolver,
+	sessions session.PersistedSessionViewSource,
 	mainViews runtimeMainViewSnapshotProvider,
 	targets ExecutionTargetResolver,
 	store *metadata.Store,

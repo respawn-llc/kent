@@ -2,18 +2,20 @@ package shell
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
-	"path/filepath"
-	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"core/server/tools/shell/postprocess"
+	"core/shared/invariant"
 	"core/shared/runtimeids"
 )
 
@@ -24,7 +26,9 @@ func (m *Manager) List() []Snapshot {
 	entries := m.processEntries()
 	out := make([]Snapshot, 0, len(entries))
 	for _, entry := range entries {
-		out = append(out, entry.snapshot())
+		if snapshot, err := entry.snapshot().fileSnapshot(); err == nil {
+			out = append(out, snapshot)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Running != out[j].Running {
@@ -46,16 +50,38 @@ func (m *Manager) CurrentSnapshots() []Snapshot {
 	out := make([]Snapshot, 0, len(entries))
 	for _, entry := range entries {
 		entry.mu.Lock()
-		out = append(out, entry.snapshotLocked())
+		facts := entry.snapshotLocked()
 		entry.mu.Unlock()
+		if snapshot, err := facts.fileSnapshot(); err == nil {
+			out = append(out, snapshot)
+		}
 	}
 	return out
 }
 
+// RunningProcesses reports live process facts without opening or projecting output.
+func (m *Manager) RunningProcesses() []RunningProcess {
+	if m == nil {
+		return nil
+	}
+	var running []RunningProcess
+	for _, entry := range m.processEntries() {
+		entry.mu.Lock()
+		if entry.running {
+			running = append(running, RunningProcess{ID: entry.id, Command: entry.command, Workdir: entry.workdir})
+		}
+		entry.mu.Unlock()
+	}
+	return running
+}
+
 func (m *Manager) Count() int {
+	if m == nil {
+		return 0
+	}
 	count := 0
-	for _, snapshot := range m.List() {
-		if snapshot.Running {
+	for _, entry := range m.processEntries() {
+		if entry.snapshot().Running {
 			count++
 		}
 	}
@@ -67,7 +93,8 @@ func (m *Manager) Snapshot(id string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return entry.snapshot(), nil
+	m.touchEntry(entry)
+	return entry.snapshot().fileSnapshot()
 }
 
 func (m *Manager) Close() error {
@@ -235,14 +262,21 @@ func (m *Manager) Close() error {
 }
 
 func (m *Manager) entry(id string) (*processEntry, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	entry, err := m.readEntry(id)
 	if err != nil {
 		return nil, ErrResultUnavailable
 	}
-	m.touchCompletedLocked(id)
+	m.touchEntry(entry)
 	return entry, nil
+}
+
+func (m *Manager) touchEntry(entry *processEntry) {
+	order := m.accessSequence.Add(1)
+	for previous := entry.accessOrder.Load(); previous < order; previous = entry.accessOrder.Load() {
+		if entry.accessOrder.CompareAndSwap(previous, order) {
+			return
+		}
+	}
 }
 
 func (m *Manager) readEntry(id string) (*processEntry, error) {
@@ -265,14 +299,14 @@ func (m *Manager) processEntries() []*processEntry {
 	return entries
 }
 
-func (m *Manager) emitEvent(evt Event) bool {
+func (m *Manager) emitEvent(snapshot processSnapshot, evt processEvent) bool {
 	m.mu.Lock()
 	handler := m.onEvent
 	m.mu.Unlock()
 	if handler == nil {
 		return false
 	}
-	return handler(evt)
+	return handler(snapshot, evt)
 }
 
 func (m *Manager) waitForExit(entry *processEntry) {
@@ -291,76 +325,76 @@ func (m *Manager) waitForExit(entry *processEntry) {
 	if snapshot.State == "killed" {
 		eventType = EventKilled
 	}
-	m.retainCompletedEntry(entry.id)
 	event := m.buildTerminalEvent(entry, eventType, snapshot)
-	m.emitCompletionEvent(entry, event)
+	m.emitCompletionEvent(entry, snapshot, event)
+	m.enforceCompletedRetention()
 	entry.signal()
 }
 
-func (m *Manager) buildTerminalEvent(entry *processEntry, eventType EventType, snapshot Snapshot) Event {
-	fullOutput, readErr := readOutputFileLimited(entry.logPath, maxFullLogPostprocessBytes)
+func (m *Manager) buildTerminalEvent(entry *processEntry, eventType EventType, snapshot processSnapshot) processEvent {
+	fullOutput, readErr := readCapturedOutputLimited(entry.capture.Open, maxFullLogPostprocessBytes)
 	if readErr == nil {
 		processed, postprocessErr := m.applyPostprocessing(context.Background(), entry, fullOutput, snapshot.ExitCode, true, defaultLimit)
 		if postprocessErr == nil && processed.Processed && strings.TrimSpace(processed.UnrecoverableError) == "" {
-			return newFinalizedBackgroundEvent(eventType, snapshot, processed.Output, processed.Warning, false)
+			return newFinalizedBackgroundEvent(eventType, processed.Output, processed.Warning, false)
 		}
 		warning := processed.Warning
 		if postprocessErr != nil {
 			warning, postprocessErr = mergeOperationalWarning(warning, fmt.Sprintf("background postprocess failed: %v", postprocessErr))
 			if postprocessErr != nil {
-				return Event{Type: eventType, Snapshot: snapshot}
+				return processEvent{Type: eventType}
 			}
 		} else if strings.TrimSpace(processed.UnrecoverableError) != "" {
 			warning, postprocessErr = mergeOperationalWarning(warning, processed.UnrecoverableError)
 			if postprocessErr != nil {
-				return Event{Type: eventType, Snapshot: snapshot}
+				return processEvent{Type: eventType}
 			}
 		}
-		return m.fallbackOrBareBackgroundEvent(eventType, snapshot, warning)
+		return fallbackOrBareBackgroundEvent(entry.capture.Open, eventType, snapshot.RawOutput, warning)
 	}
 	warning, warningErr := mergeOperationalWarning(nil, fmt.Sprintf("full output log skipped: %v", readErr))
 	if warningErr != nil {
-		return Event{Type: eventType, Snapshot: snapshot}
+		return processEvent{Type: eventType}
 	}
-	return m.fallbackOrBareBackgroundEvent(eventType, snapshot, warning)
+	return fallbackOrBareBackgroundEvent(entry.capture.Open, eventType, snapshot.RawOutput, warning)
 }
 
-func (m *Manager) fallbackOrBareBackgroundEvent(eventType EventType, snapshot Snapshot, warning postprocess.Warning) Event {
-	fallback, fallbackErr := m.fallbackBackgroundEvent(eventType, snapshot, warning)
+func fallbackOrBareBackgroundEvent(open outputReader, eventType EventType, rawOutput bool, warning postprocess.Warning) processEvent {
+	fallback, fallbackErr := fallbackBackgroundEvent(open, eventType, rawOutput, warning)
 	if fallbackErr != nil {
-		return Event{Type: eventType, Snapshot: snapshot}
+		return processEvent{Type: eventType}
 	}
 	return fallback
 }
 
-func (m *Manager) fallbackBackgroundEvent(eventType EventType, snapshot Snapshot, warning postprocess.Warning) (Event, error) {
-	preview, truncated, err := readBackgroundSummaryFromFile(snapshot.LogPath, defaultLimit, BackgroundOutputDefault, !snapshot.RawOutput)
+func fallbackBackgroundEvent(open outputReader, eventType EventType, rawOutput bool, warning postprocess.Warning) (processEvent, error) {
+	preview, truncated, err := readCapturedBackgroundSummary(open, defaultLimit, BackgroundOutputDefault, !rawOutput)
 	if err != nil {
 		warning, err = mergeOperationalWarning(warning, fmt.Sprintf("failed to read output preview: %v", err))
 		if err != nil {
-			return Event{}, err
+			return processEvent{}, err
 		}
 		preview = ""
 	}
-	preview = limitModelVisibleFallbackOutput(preview, snapshot.RawOutput)
+	preview = limitModelVisibleFallbackOutput(preview, rawOutput)
 	removed := 0
 	if truncated {
 		removed = 1
 	}
-	return newFallbackBackgroundEvent(eventType, snapshot, preview, warning, removed, false), nil
+	return newFallbackBackgroundEvent(eventType, preview, warning, removed, false), nil
 }
 
-func (m *Manager) emitCompletionEvent(entry *processEntry, event Event) {
+func (m *Manager) emitCompletionEvent(entry *processEntry, snapshot processSnapshot, event processEvent) {
 	entry.interactMu.Lock()
 	defer entry.interactMu.Unlock()
-	delivered := m.emitEvent(event)
+	delivered := m.emitEvent(snapshot, event)
 	entry.mu.Lock()
 	entry.terminalDelivered = entry.terminalDelivered || delivered
 	entry.mu.Unlock()
 	if delivered {
 		return
 	}
-	cached := cacheTerminalEvent(entry, event)
+	cached := cacheTerminalEvent(entry, snapshot, event)
 	entry.mu.Lock()
 	entry.terminalEvent = cached
 	entry.mu.Unlock()
@@ -384,7 +418,10 @@ func (m *Manager) RetryTerminalEvents(ownerSessionID string) {
 
 func (m *Manager) retryTerminalEvent(entry *processEntry, ownerSessionID string) {
 	entry.interactMu.Lock()
-	defer entry.interactMu.Unlock()
+	defer func() {
+		entry.interactMu.Unlock()
+		m.enforceCompletedRetention()
+	}()
 	entry.mu.Lock()
 	if entry.ownerSessionID != ownerSessionID ||
 		entry.terminalDelivered {
@@ -397,19 +434,28 @@ func (m *Manager) retryTerminalEvent(entry *processEntry, ownerSessionID string)
 		return
 	}
 	event := cached.event()
-	delivered := m.emitEvent(event)
+	delivered := m.emitEvent(cached.snapshot, event)
 	entry.mu.Lock()
 	entry.terminalDelivered = entry.terminalDelivered || delivered
 	if delivered {
 		entry.terminalEvent = nil
 	}
 	entry.mu.Unlock()
+	if delivered {
+		cached.release()
+	}
 }
 
-func cacheTerminalEvent(entry *processEntry, event Event) *terminalEventCache {
+func (c *terminalEventCache) release() {
+	if c.completion != nil && c.completion.artifact != nil {
+		c.completion.artifact.Release()
+	}
+}
+
+func cacheTerminalEvent(entry *processEntry, snapshot processSnapshot, event processEvent) *terminalEventCache {
 	cached := &terminalEventCache{
 		eventType:        event.Type,
-		snapshot:         cloneSnapshot(event.Snapshot),
+		snapshot:         snapshot,
 		noticeSuppressed: event.NoticeSuppressed,
 	}
 	if event.completion == nil {
@@ -429,33 +475,32 @@ func cacheTerminalEvent(entry *processEntry, event Event) *terminalEventCache {
 		cached.err = fmt.Errorf("postprocessed terminal output exceeds cache limit %d", maxFullLogPostprocessBytes)
 		return cached
 	}
-	outputPath := entry.logPath + ".completion"
-	if err := os.WriteFile(outputPath, []byte(output), 0o600); err != nil {
+	artifact, err := entry.capture.RetainCompletion(output)
+	completion.artifact = artifact
+	if err != nil {
 		cached.err = fmt.Errorf("cache postprocessed terminal output: %w", err)
 		return cached
 	}
-	completion.outputPath = &outputPath
 	return cached
 }
 
-func (c *terminalEventCache) event() Event {
+func (c *terminalEventCache) event() processEvent {
 	if c == nil {
 		panic("terminal event cache is required")
 	}
 	if c.err != nil {
 		return c.fallbackEvent(c.err)
 	}
-	event := Event{
+	event := processEvent{
 		Type:             c.eventType,
-		Snapshot:         cloneSnapshot(c.snapshot),
 		NoticeSuppressed: c.noticeSuppressed,
 	}
 	if c.completion == nil {
 		return event
 	}
 	output := ""
-	if c.completion.outputPath != nil {
-		cachedOutput, err := readOutputFileLimited(*c.completion.outputPath, maxFullLogPostprocessBytes)
+	if c.completion.artifact != nil {
+		cachedOutput, err := c.completion.artifact.Read()
 		if err != nil {
 			return c.fallbackEvent(fmt.Errorf("read cached postprocessed terminal output: %w", err))
 		}
@@ -469,18 +514,16 @@ func (c *terminalEventCache) event() Event {
 	return event
 }
 
-func (c *terminalEventCache) fallbackEvent(cause error) Event {
+func (c *terminalEventCache) fallbackEvent(cause error) processEvent {
 	warning, err := postprocess.NewWarning(fmt.Sprintf("background terminal delivery cache failed: %v", cause))
 	if err != nil {
-		return Event{
+		return processEvent{
 			Type:             c.eventType,
-			Snapshot:         cloneSnapshot(c.snapshot),
 			NoticeSuppressed: c.noticeSuppressed,
 		}
 	}
 	return newFallbackBackgroundEvent(
 		c.eventType,
-		c.snapshot,
 		limitModelVisibleFallbackOutput(c.snapshot.RecentOutput, c.snapshot.RawOutput),
 		warning,
 		1,
@@ -530,8 +573,15 @@ func (m *Manager) observeUntil(ctx context.Context, entry *processEntry, deadlin
 	}
 }
 
-func (m *Manager) allocateProcessSlot(shortID runtimeids.SessionShortID) (string, *os.File, error) {
-	if _, err := runtimeids.NewSessionShortID(shortID.Int64()); err != nil {
+func (m *Manager) allocateProcessSlot(ownerID string, shortID *runtimeids.SessionShortID) (string, outputCapture, error) {
+	identity := runtimeids.SessionIdentity{ShortID: shortID}
+	if shortID == nil {
+		id, err := runtimeids.ParseSessionID(ownerID)
+		if err != nil {
+			return "", nil, fmt.Errorf("shell log Session identity: %w", err)
+		}
+		identity.ID = id
+	} else if _, err := runtimeids.NewSessionShortID(shortID.Int64()); err != nil {
 		return "", nil, fmt.Errorf("shell log Session identity: %w", err)
 	}
 	m.mu.Lock()
@@ -542,26 +592,22 @@ func (m *Manager) allocateProcessSlot(shortID runtimeids.SessionShortID) (string
 	if m.occupiedSlots >= m.maxConcurrent {
 		return "", nil, &ConcurrentShellLimitError{Limit: m.maxConcurrent}
 	}
-	root := "/tmp"
-	if runtime.GOOS == "windows" {
-		root = os.TempDir()
-	}
-	directory := filepath.Join(root, "kent", shortID.String())
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return "", nil, fmt.Errorf("prepare background shell log directory: %w", err)
+	open, err := m.prepareCapture(identity)
+	if err != nil {
+		return "", nil, err
 	}
 	for {
 		id := strconv.Itoa(m.nextID)
 		m.nextID++
-		log, err := os.OpenFile(filepath.Join(directory, id+".log"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		capture, err := open(id)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
 		if err != nil {
-			return "", nil, fmt.Errorf("create background shell log: %w", err)
+			return "", nil, err
 		}
 		m.occupiedSlots++
-		return id, log, nil
+		return id, capture, nil
 	}
 }
 
@@ -574,61 +620,56 @@ func (m *Manager) releaseProcessSlot() {
 func (m *Manager) releaseEntry(id string) {
 	m.mu.Lock()
 	entry, found := m.entries.LoadAndDelete(id)
-	m.removeCompletedLocked(id)
 	m.mu.Unlock()
 	if found {
 		m.notifyBackgroundListChange(entry.(*processEntry).snapshot())
 	}
 }
 
-func (m *Manager) retainCompletedEntry(id string) {
-	var removed []Snapshot
+func (m *Manager) enforceCompletedRetention() {
 	m.mu.Lock()
-	defer func() {
-		m.mu.Unlock()
-		for _, snapshot := range removed {
-			m.notifyBackgroundListChange(snapshot)
-		}
-	}()
-	entry, err := m.readEntry(id)
-	if err != nil || entry.isRunning() {
-		return
+	completed := 0
+	type candidate struct {
+		entry *processEntry
+		order uint64
 	}
-	m.removeCompletedLocked(id)
-	m.completedRecency = append(m.completedRecency, id)
-	for len(m.completedRecency) > completedProcessRetentionLimit {
-		evictedID := m.completedRecency[0]
-		m.completedRecency[0] = ""
-		m.completedRecency = m.completedRecency[1:]
-		evicted, err := m.readEntry(evictedID)
-		if err == nil && !evicted.isRunning() {
-			removed = append(removed, evicted.snapshot())
-			m.entries.Delete(evictedID)
+	var candidates []candidate
+	for _, entry := range m.processEntries() {
+		entry.mu.Lock()
+		finalized := !entry.running && (entry.terminalDelivered || entry.terminalEvent != nil)
+		delivered := entry.terminalDelivered
+		entry.mu.Unlock()
+		if finalized {
+			completed++
+			if delivered {
+				candidates = append(candidates, candidate{entry: entry, order: entry.accessOrder.Load()})
+			}
 		}
 	}
-}
-
-func (m *Manager) touchCompletedLocked(id string) {
-	for index, completedID := range m.completedRecency {
-		if completedID != id {
-			continue
-		}
-		copy(m.completedRecency[index:], m.completedRecency[index+1:])
-		m.completedRecency[len(m.completedRecency)-1] = id
-		return
+	evictions := min(max(0, completed-completedProcessRetentionLimit), len(candidates))
+	if evictions > 0 {
+		slices.SortFunc(candidates, func(a, b candidate) int { return cmp.Compare(a.order, b.order) })
 	}
-}
-
-func (m *Manager) removeCompletedLocked(id string) {
-	for index, completedID := range m.completedRecency {
-		if completedID != id {
-			continue
-		}
-		copy(m.completedRecency[index:], m.completedRecency[index+1:])
-		last := len(m.completedRecency) - 1
-		m.completedRecency[last] = ""
-		m.completedRecency = m.completedRecency[:last]
-		return
+	removed := make([]*processEntry, 0, evictions)
+	for _, candidate := range candidates[:evictions] {
+		removed = append(removed, candidate.entry)
+		m.entries.Delete(candidate.entry.id)
+	}
+	completed -= evictions
+	overflow := completed > completedProcessRetentionLimit
+	m.mu.Unlock()
+	for _, entry := range removed {
+		entry.capture.Release()
+		m.notifyBackgroundListChange(entry.snapshot())
+	}
+	if overflow {
+		invariant.NewPolicy(invariant.WithSink(invariant.SinkFunc(func(diagnostic invariant.Diagnostic) {
+			slog.Error("background shell retention invariant", "diagnostic", diagnostic)
+		}))).Check(false, invariant.FailureDiagnostic(
+			invariant.ScopeBackgroundEvent,
+			"retain_completed_shells",
+			fmt.Errorf("%d completed shells exceed limit %d because terminal notices are undelivered", completed, completedProcessRetentionLimit),
+		))
 	}
 }
 

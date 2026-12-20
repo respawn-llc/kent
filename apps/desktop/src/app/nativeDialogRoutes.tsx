@@ -4,10 +4,10 @@ import { z } from "zod";
 import { TaskDetailWindowRoute } from "@/features/task-detail";
 import { InvalidNativeDialogRoute } from "./InvalidNativeDialogRoute";
 import { taskDetailNativeDialogPath } from "./sidebarPopOut";
-import { nativeChatRoutePath } from "@/app-facade";
+import { nativeChatRoutePath, useAppNavigation } from "@/app-facade";
 import { NativeChatRoute } from "./NativeChatRoute";
-import { StartupGate } from "@/features/startup";
 import { ChatNotificationScope, NativeChatNotificationReceiver } from "./chatNotifications";
+import { NewSessionShortcuts } from "./NewSessionShortcuts";
 
 const optionalSearchString = z.string().catch("");
 
@@ -34,20 +34,11 @@ export function createNativeDialogRoutes(rootRoute: RootRoute<Register>) {
 
   function ChatNativeRoute() {
     const { chat } = chatRoute.useSearch();
-    if (chat.kind === "invalid") {
-      return (
-        <StartupGate>
-          <InvalidNativeDialogRoute />
-        </StartupGate>
-      );
-    }
-    const { projectID, sessionID } = chat;
+    if (chat.kind === "invalid") return <InvalidNativeDialogRoute />;
     return (
-      <ChatNotificationScope key={`${projectID}:${sessionID}`}>
-        <NativeChatNotificationReceiver sessionID={sessionID} />
-        <StartupGate>
-          <NativeChatRoute projectID={projectID} sessionID={sessionID} />
-        </StartupGate>
+      <ChatNotificationScope key={`${chat.projectID}:${chat.sessionID}`}>
+        <NativeChatNotificationReceiver sessionID={chat.sessionID} />
+        <NativeChatRoute projectID={chat.projectID} sessionID={chat.sessionID} />
       </ChatNotificationScope>
     );
   }
@@ -59,12 +50,17 @@ export function createNativeDialogRoutes(rootRoute: RootRoute<Register>) {
   });
 
   function TaskDetailNativeRoute() {
+    const navigation = useAppNavigation();
     const search = taskDetailSearchSchema.parse(taskDetailWindowRoute.useSearch());
     const taskID = search.taskID.trim();
+    if (taskID.length === 0) {
+      return <InvalidNativeDialogRoute />;
+    }
     return (
-      <StartupGate>
-        {taskID.length === 0 ? <InvalidNativeDialogRoute /> : <TaskDetailWindowRoute taskID={taskID} />}
-      </StartupGate>
+      <>
+        <NewSessionShortcuts source={{ kind: "task", taskID }} openNewChat={navigation.openNewChat} />
+        <TaskDetailWindowRoute taskID={taskID} />
+      </>
     );
   }
 

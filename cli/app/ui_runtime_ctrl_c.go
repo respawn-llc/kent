@@ -10,9 +10,11 @@ func (c uiInputController) handleRuntimeCtrlC(closeSurface func() tea.Cmd) (tea.
 	if closeSurface != nil {
 		closeCmd = closeSurface()
 	}
-	if m.runtimeLifecycle.Run.IsRunning() || m.ask.hasCurrent() {
+	if m.isBusy() || m.ask.hasCurrent() {
+		step := m.runtimeControlStep()
 		if m.hasPendingInterrupt() &&
-			m.interruptStepID == m.currentStepID {
+			((m.pendingInterrupt.stepID == nil && step == nil) ||
+				(m.pendingInterrupt.stepID != nil && step != nil && m.pendingInterrupt.stepID.String() == step.StepId)) {
 			m.exitAction = UIActionExit
 			m.forcedLocalExit = true
 			return m, sequenceCmds(closeCmd, tea.Quit)

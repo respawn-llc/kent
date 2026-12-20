@@ -32,13 +32,8 @@ export type AttentionNotificationTarget =
   | Readonly<{ kind: "session_prompt"; projectID: string; sessionID: string }>;
 
 export type AttentionNotificationQuestionState = Readonly<{
-  preparedAskIDs: readonly string[];
-  materializedAskIDs: readonly string[];
-  currentUnresolvedAskIDs: readonly string[];
-  skippedAskIDs: readonly string[];
   preview?: string | undefined;
   displayCount: number;
-  materializedCount: number;
 }>;
 
 export type AttentionNotificationApprovalState = Readonly<{
@@ -47,7 +42,6 @@ export type AttentionNotificationApprovalState = Readonly<{
 }>;
 
 export type AttentionNotificationWorkflowApprovalState = Readonly<{
-  approvalID: string;
   message?: string | undefined;
 }>;
 
@@ -59,7 +53,6 @@ export type AttentionNotificationInterruptedCurrentNodeState = Readonly<{
 
 export type AttentionNotification = Readonly<{
   id: AttentionNotificationID;
-  kind: AttentionNotificationKind;
   occurredAt: string;
   revision: number;
   question: AttentionNotificationQuestionState | null;
@@ -82,7 +75,6 @@ export type AttentionNotificationEvent =
   | Readonly<{
       type: "session_naming_failure";
       sequence: number;
-      shortID: number | null;
       target: Readonly<{ kind: "session_prompt"; projectID: string; sessionID: string }>;
       error: Readonly<{ cause: string | null }>;
     }>
@@ -95,7 +87,6 @@ export type AttentionNotificationEvent =
       type: "resolved";
       sequence: number;
       id: AttentionNotificationID;
-      kind: AttentionNotificationKind;
       occurredAt: string;
     }>;
 

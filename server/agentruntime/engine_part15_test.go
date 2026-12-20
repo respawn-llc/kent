@@ -26,7 +26,7 @@ import (
 
 func TestAutoCompactionRemoteReplacesHistoryAndCarriesCompactionItem(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeCompactionClient{
 		responses: []llm.Response{
@@ -102,7 +102,7 @@ func TestAutoCompactionRemoteReplacesHistoryAndCarriesCompactionItem(t *testing.
 
 func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomically(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	globalConfigDir := t.TempDir()
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{{
 		OutputItems: []llm.ResponseItem{llm.ResponseItem{
@@ -161,14 +161,13 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		t.TempDir(),
 		t.TempDir(),
 	))
-	stepID := runtimeTestStepID("step-1")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
-	if err := eng.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := seedMessages(eng, &stepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 
-	if _, _, err := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, true); err != nil {
+	if _, _, err := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
 		t.Fatalf("compactNow: %v", err)
 	}
 	if _, err := eng.buildActiveTurnDispatchRequest(t.Context(), stepID, nil, true); err != nil {
@@ -225,7 +224,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		t.Fatalf("replacement payload order must be stable meta, environment, then carryover: %+v", replacementItems)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:                  "gpt-6-sol",
 		GlobalConfigDir:        globalConfigDir,
@@ -254,7 +253,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 
 func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	globalConfigDir := t.TempDir()
 	agentsPath := filepath.Join(globalConfigDir, agentsFileName)
 	writeTestFile(t, agentsPath, t.Name()+"/before-compaction")
@@ -325,20 +324,14 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 		BackgroundShellManager: manager,
 		GlobalConfigDir:        globalConfigDir,
 	})
-	if err := steerTestActiveStep(eng, "running-shell-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact this")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
 	compactionDone := make(chan error, 1)
-	stepID := runtimeTestStepID("running-shell-compaction")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	go func() {
-		_, _, compactErr := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, false)
+		_, _, compactErr := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
 		compactionDone <- compactErr
 	}()
 	select {
@@ -482,7 +475,7 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 
 func TestCompactionReplacementOmitsRunningShellReminderWhenNoOwnedShellsRemain(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	manager, err := shelltool.NewManager(t.TempDir(), shelltool.WithMinimumExecToBgTime(time.Millisecond))
 	if err != nil {
 		t.Fatalf("new shell manager: %v", err)
@@ -520,12 +513,7 @@ func TestCompactionReplacementOmitsRunningShellReminderWhenNoOwnedShellsRemain(t
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 	})
-	if err := steerTestActiveStep(eng, "no-owned-shells-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact this")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	if _, _, err := compactNowInActiveTestRun(t, eng, compactionModeManual, compactionInstructionsInput{}); err != nil {
@@ -563,7 +551,7 @@ func TestCompactionReplacementOmitsRunningShellReminderWhenNoOwnedShellsRemain(t
 
 func TestCompactionRunningShellReminderNormalizesAndLimitsCommandPreview(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	manager, err := shelltool.NewManager(t.TempDir(), shelltool.WithMinimumExecToBgTime(time.Millisecond))
 	if err != nil {
 		t.Fatalf("new shell manager: %v", err)
@@ -603,12 +591,7 @@ func TestCompactionRunningShellReminderNormalizesAndLimitsCommandPreview(t *test
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 	})
-	if err := steerTestActiveStep(eng, "shell-preview-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact this")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	if _, _, err := compactNowInActiveTestRun(t, eng, compactionModeManual, compactionInstructionsInput{}); err != nil {
@@ -676,7 +659,7 @@ type committedCompactionFixture struct {
 
 func newCommittedCompactionFixture(t *testing.T, observer session.PersistenceObserver) *committedCompactionFixture {
 	t.Helper()
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(observer))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(observer))
 	if err := store.MarkModelDispatchLocked(session.LockedContract{
 		Model:             "gpt-6-sol",
 		SystemPrompt:      "stale system prompt",
@@ -707,10 +690,10 @@ func newCommittedCompactionFixture(t *testing.T, observer session.PersistenceObs
 		Model:   "gpt-6-sol",
 		OnEvent: func(event Event) { fixture.events = append(fixture.events, event) },
 	})
-	if err := fixture.engine.steer(runtimeTestStepID("step-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := seedMessages(fixture.engine, textutil.Value(runtimeTestStepID("step-1")), steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
-	fixture.engine.compactionRuntimeState().SetSoonReminderIssued(true)
+	fixture.engine.compaction.SetSoonReminderIssued(true)
 	if err := store.SetCompactionSoonReminderIssued(true); err != nil {
 		t.Fatalf("persist compaction reminder: %v", err)
 	}
@@ -762,7 +745,7 @@ func workflowModeMessagesFromItems(items []llm.ResponseItem) []llm.Message {
 
 func TestAutoCompactionRetries400ByCollapsingShellOutput(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeCompactionClient{
 		responses: []llm.Response{

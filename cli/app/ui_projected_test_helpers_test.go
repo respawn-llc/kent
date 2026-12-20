@@ -4,6 +4,7 @@ import (
 	"context"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/registry"
 	"core/server/runtimeview"
@@ -254,7 +255,7 @@ type projectedAuthorityRuntime struct {
 
 func newProjectedAuthorityUIModel(t *testing.T, client llm.Client, cfg runtime.Config, opts ...UIOption) *uiModel {
 	t.Helper()
-	store, persistence := createAuthoritativeTestSession(t, t.TempDir(), "ws", t.TempDir())
+	store, persistence := createTestSessionWithPersistence(t, t.TempDir(), "ws", t.TempDir(), sessiontest.NewMemoryPersistence(session.EventLogVersionV2))
 	fixture := newProjectedAuthorityRuntime(t, store, persistence, client, cfg)
 	return newProjectedTestUIModel(fixture.client, opts...)
 }
@@ -276,7 +277,7 @@ func newProjectedAuthorityRuntime(
 	}
 	settings := config.DefaultOnboardingSettings()
 	root := t.TempDir()
-	settings = testsetup.WriteProviderSettings(t, root, settings)
+	settings = testsetup.ProviderSettings(settings)
 	settings.Reviewer.Frequency = "off"
 	metadataStore := testsetup.OpenStore(t, filepath.Dir(store.Dir()))
 	testsetup.ImportSessionProjectWorkspaceContext(t, metadataStore, store)
@@ -289,25 +290,29 @@ func newProjectedAuthorityRuntime(
 		settings.ModelContextWindow = cfg.ContextWindowTokens
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-		Settings:              settings,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client: client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
+			Settings:              settings,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				return context
+			}(),
+			Client: client,
+		},
 	})
 	if err != nil {
 		t.Fatalf("new projected runtime plan: %v", err)
 	}
 	activity := registry.NewRuntimeRegistry(nil)
+	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               root,
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		StoreOptions:                  persistence.Options(),
 		ProjectWorkspaceContextReader: metadataStore,
 		ResourceLifecycle:             activity,

@@ -223,7 +223,7 @@ func serviceRunSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 	if code, ok := commitServicePersistenceRoot(*persistenceRoot, stderr); !ok {
 		return code
 	}
-	spec, err := loadServiceSpec()
+	spec, err := defaultLoadServiceSpec()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -236,12 +236,12 @@ func runServiceCommandAction(ctx context.Context, action serviceAction, opts ser
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	spec, err := loadServiceSpec()
+	spec, err := defaultLoadServiceSpec()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	backend := serviceBackendFactory()
+	backend := currentServiceBackend()
 	proxy, err := config.ResolveClientProxy(spec.Config.PersistenceRoot)
 	if err != nil {
 		fmt.Fprintln(stderr, err)

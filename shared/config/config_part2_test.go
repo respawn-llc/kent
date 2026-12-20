@@ -155,6 +155,29 @@ model_context_window = 39999
 	}
 }
 
+func TestTypedReviewerContextWindowHonorsExplicitSource(t *testing.T) {
+	settings := DefaultOnboardingSettings()
+	settings.ModelContextWindow = 128_000
+	settings.ContextCompactionThresholdTokens = 121_600
+	settings.Reviewer.ModelContextWindow = 0
+	root := t.TempDir()
+	workspace := t.TempDir()
+
+	declared := NewInputApp(root, workspace, settings, InputSourceReport(settings))
+	if _, err := ApplyLoadOptionsToSnapshot(declared, LoadOptions{}); !errors.Is(err, errModelContextWindowBelowMinimum) {
+		t.Fatalf("explicit zero must fail context-window validation: %v", err)
+	}
+
+	omitted := NewInputApp(root, workspace, settings, InputSourceReport(settings, "reviewer.model_context_window"))
+	app, err := ApplyLoadOptionsToSnapshot(omitted, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := app.Settings.Reviewer.ModelContextWindow; got != settings.ModelContextWindow {
+		t.Fatalf("omitted context window = %d, want inherited %d", got, settings.ModelContextWindow)
+	}
+}
+
 func TestLoadPriorityRequestModeFromFile(t *testing.T) {
 	_, _, cfg := loadConfigTestFileApp(t, "priority_request_mode = true\n", LoadOptions{})
 	if !cfg.Settings.PriorityRequestMode {
@@ -185,7 +208,7 @@ func TestLoadRejectsInvalidModelVerbosityFromFile(t *testing.T) {
 	}
 }
 
-func TestProjectIDForWorkspaceRootCanonicalizesSymlinkedWorkspace(t *testing.T) {
+func TestCanonicalWorkspaceRootResolvesSymlinkedWorkspace(t *testing.T) {
 	home := t.TempDir()
 	realWorkspace := t.TempDir()
 	linkParent := t.TempDir()
@@ -203,16 +226,16 @@ func TestProjectIDForWorkspaceRootCanonicalizesSymlinkedWorkspace(t *testing.T) 
 	if err != nil {
 		t.Fatalf("load symlink workspace: %v", err)
 	}
-	realProjectID, err := ProjectIDForWorkspaceRoot(realCfg.WorkspaceRoot)
+	realRoot, err := CanonicalWorkspaceRoot(realCfg.WorkspaceRoot)
 	if err != nil {
-		t.Fatalf("project id for real workspace: %v", err)
+		t.Fatalf("canonicalize real workspace: %v", err)
 	}
-	symlinkProjectID, err := ProjectIDForWorkspaceRoot(symlinkCfg.WorkspaceRoot)
+	symlinkRoot, err := CanonicalWorkspaceRoot(symlinkCfg.WorkspaceRoot)
 	if err != nil {
-		t.Fatalf("project id for symlink workspace: %v", err)
+		t.Fatalf("canonicalize symlinked workspace: %v", err)
 	}
-	if symlinkProjectID != realProjectID {
-		t.Fatalf("expected symlinked workspace to reuse project id, got %q want %q", symlinkProjectID, realProjectID)
+	if symlinkRoot != realRoot {
+		t.Fatalf("canonical workspace root = %q, want %q", symlinkRoot, realRoot)
 	}
 }
 

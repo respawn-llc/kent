@@ -4,7 +4,8 @@ const ruleMessages: Readonly<Record<string, readonly string[]>> = {
   "string.min_len": ["form.projectNameLength"],
   "string.max_len": ["form.projectNameLength"],
   "update_project.display_name": ["form.noEdgeWhitespace", "form.singleLine"],
-  "kent.project.update.project_key": ["form.projectKeyStartsWithLetter", "form.projectKeySymbols"],
+  "kent.shared.project_key_length": ["form.projectKeyLength"],
+  "kent.shared.project_key": ["form.projectKeyStartsWithLetter", "form.projectKeySymbols"],
 };
 
 export function projectDraftErrors(
@@ -19,11 +20,7 @@ export function projectDraftErrors(
     const field = violation.field[0];
     if (field?.kind !== "field") throw new Error("Unexpected Project update violation path");
     const target = field.localName === "displayName" ? nameErrors : keyErrors;
-    const messages =
-      field.localName === "projectKey" &&
-      (violation.ruleId === "string.min_len" || violation.ruleId === "string.max_len")
-        ? ["form.projectKeyLength"]
-        : ruleMessages[violation.ruleId];
+    const messages = ruleMessages[violation.ruleId];
     if (messages === undefined) throw new Error(`Unexpected Project update rule: ${violation.ruleId}`);
     for (const message of messages) target.add(t(message));
   }

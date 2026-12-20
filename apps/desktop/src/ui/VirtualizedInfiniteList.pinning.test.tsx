@@ -102,6 +102,7 @@ it.each([false, true])(
       expect(onLoadMore).not.toHaveBeenCalled();
       expect(onVisible).not.toHaveBeenCalled();
       const list = screen.getByRole("list");
+      fireEvent.wheel(list, { deltaY: 100 });
       list.scrollTop = list.scrollHeight - list.clientHeight;
       fireEvent.scroll(list);
       expect(screen.getByText("99")).toBe(retained);

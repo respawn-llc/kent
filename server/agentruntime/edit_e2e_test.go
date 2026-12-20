@@ -24,7 +24,7 @@ func TestEditAliasCompletionDiffAndReviewerEditsFlow(t *testing.T) {
 	if err := os.WriteFile(target, []byte("old\n"), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
-	store := mustCreateNamedTestSessionAt(t, filepath.Join(t.TempDir(), "sessions"), "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, filepath.Join(t.TempDir(), "sessions"), "ws", workspace)
 	editTool, err := edittool.New(runtimewirefixture.FilesystemContext(t, workspace))
 	if err != nil {
 		t.Fatalf("new edit tool: %v", err)

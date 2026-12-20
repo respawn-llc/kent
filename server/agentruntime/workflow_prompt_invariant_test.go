@@ -43,7 +43,7 @@ func testWorkflowAgentMissingInstructions(t *testing.T, debug bool) {
 	}}}
 	engine := mustNewWorkflowTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		testWorkflowConfig(nil, config.WorkflowCompletionModeShellCommand),
 		Config{
@@ -87,7 +87,7 @@ func testWorkflowAgentMissingInstructions(t *testing.T, debug bool) {
 }
 
 func TestCompletedWorkflowContractDoesNotClassifyOrdinaryTurnAsWorkflow(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if err := store.SetWorkflowSnapshot(session.WorkflowSnapshot{CompletionMode: sessioncontract.WorkflowCompletionModeTool}); err != nil {
 		t.Fatal(err)
 	}

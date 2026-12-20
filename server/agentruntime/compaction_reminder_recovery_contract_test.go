@@ -13,7 +13,7 @@ import (
 
 func TestCompactionSoonReminderRemainsSingleShotAcrossAdmissionToggle(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := newReminderRecoveryEngine(t, store, &fakeClient{}, func(event Event) {
 		events = append(events, event)
@@ -21,17 +21,16 @@ func TestCompactionSoonReminderRemainsSingleShotAcrossAdmissionToggle(t *testing
 	seedReminderUsage(t, engine)
 
 	engine.SetAutoCompactionEnabled(t.Context(), false)
-	if err := newCompactionReminderCoordinator(engine).maybeAppend(context.Background(), "disabled"); err != nil {
+	if err := engine.maybeAppendCompactionReminder("disabled"); err != nil {
 		t.Fatalf("append disabled reminder: %v", err)
 	}
 	engine.SetAutoCompactionEnabled(t.Context(), true)
-	stepID := runtimeTestStepID("enabled")
-	if err := runTestActiveStep(engine, stepID, func() error {
-		return newCompactionReminderCoordinator(engine).maybeAppend(context.Background(), stepID)
+	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return engine.maybeAppendCompactionReminder(stepID)
 	}); err != nil {
 		t.Fatalf("append enabled reminder: %v", err)
 	}
-	if err := newCompactionReminderCoordinator(engine).maybeAppend(context.Background(), "duplicate"); err != nil {
+	if err := engine.maybeAppendCompactionReminder("duplicate"); err != nil {
 		t.Fatalf("append duplicate reminder: %v", err)
 	}
 
@@ -45,23 +44,22 @@ func TestCompactionSoonReminderRemainsSingleShotAcrossAdmissionToggle(t *testing
 
 func TestReopenPreservesCompactionSoonReminderAdmission(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := newReminderRecoveryEngine(t, store, &fakeClient{}, nil)
 	seedReminderUsage(t, engine)
-	stepID := runtimeTestStepID("issued")
-	if err := runTestActiveStep(engine, stepID, func() error {
-		return newCompactionReminderCoordinator(engine).maybeAppend(context.Background(), stepID)
+	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return engine.maybeAppendCompactionReminder(stepID)
 	}); err != nil {
 		t.Fatalf("append reminder: %v", err)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := newReminderRecoveryEngine(t, reopenedStore, &fakeClient{}, nil)
 	seedReminderUsage(t, reopened)
-	if !reopened.compactionRuntimeState().SoonReminderIssued() || !reopenedStore.Meta().CompactionSoonReminderIssued {
-		t.Fatalf("reopened reminder state = runtime:%v persisted:%v", reopened.compactionRuntimeState().SoonReminderIssued(), reopenedStore.Meta().CompactionSoonReminderIssued)
+	if !reopened.compaction.SoonReminderIssued() || !reopenedStore.Meta().CompactionSoonReminderIssued {
+		t.Fatalf("reopened reminder state = runtime:%v persisted:%v", reopened.compaction.SoonReminderIssued(), reopenedStore.Meta().CompactionSoonReminderIssued)
 	}
-	if err := newCompactionReminderCoordinator(reopened).maybeAppend(context.Background(), "reopened"); err != nil {
+	if err := reopened.maybeAppendCompactionReminder("reopened"); err != nil {
 		t.Fatalf("append reopened reminder: %v", err)
 	}
 	if reminders := boundedReminderRecords(t, reopenedStore); reminders != 1 {
@@ -71,9 +69,9 @@ func TestReopenPreservesCompactionSoonReminderAdmission(t *testing.T) {
 
 func TestForkBeforeReminderDoesNotInheritReminderAdmission(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := newReminderRecoveryEngine(t, store, &fakeClient{}, nil)
-	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist fork anchor: %v", err)
 	}
 	if err := engine.persistCompactionSoonReminderIssued(true); err != nil {
@@ -96,19 +94,18 @@ func TestForkBeforeReminderDoesNotInheritReminderAdmission(t *testing.T) {
 
 func TestForkAfterReminderPreservesReminderAdmission(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := newReminderRecoveryEngine(t, store, &fakeClient{}, nil)
-	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("before")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("before")}); err != nil {
 		t.Fatalf("persist seed: %v", err)
 	}
 	seedReminderUsage(t, engine)
-	stepID := runtimeTestStepID("issued")
-	if err := runTestActiveStep(engine, stepID, func() error {
-		return newCompactionReminderCoordinator(engine).maybeAppend(context.Background(), stepID)
+	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return engine.maybeAppendCompactionReminder(stepID)
 	}); err != nil {
 		t.Fatalf("append reminder: %v", err)
 	}
-	if err := steerTestActiveStep(engine, "anchor", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("after")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("after")}); err != nil {
 		t.Fatalf("persist fork anchor: %v", err)
 	}
 

@@ -8,6 +8,7 @@ import (
 
 	"core/cli/internal/pathdisplay"
 	"core/shared/clientui"
+	"core/shared/llmerrors"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
@@ -122,6 +123,10 @@ func renderCommittedRow(
 		}
 		if noticeUsesConfigurationSymbol(row.GetNotice()) {
 			symbol := ConfigurationSymbol
+			meta.SymbolText = &symbol
+		}
+		if row.GetNotice().GetMessageType() == transcriptpb.NoticeMessageType_NOTICE_MESSAGE_TYPE_IDLE_RESUME_REMINDER {
+			symbol := "↻"
 			meta.SymbolText = &symbol
 		}
 		group := GroupNotice
@@ -720,6 +725,9 @@ func noticeRoleAndText(row *transcriptpb.NoticeRow, visibility transcriptpb.Entr
 	if isError {
 		role = StyleRoleError
 	}
+	if row.GetMessageType() == transcriptpb.NoticeMessageType_NOTICE_MESSAGE_TYPE_IDLE_RESUME_REMINDER && mode != ModeDetailExpanded {
+		return role, "Resumed session reminder"
+	}
 	if !isError && row.MessageType != nil && *row.MessageType == transcriptpb.NoticeMessageType_NOTICE_MESSAGE_TYPE_AGENT_STEER {
 		if mode != ModeDetailCollapsed && mode != ModeDetailExpanded && row.Diagnostic != nil {
 			return StyleRoleUser, row.Diagnostic.Detail
@@ -762,7 +770,7 @@ func noticeRoleAndText(row *transcriptpb.NoticeRow, visibility transcriptpb.Entr
 	}
 	if row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_CONNECTIONS_UNAVAILABLE {
 		var lines []string
-		lines = append(lines, "Configured connections are unavailable. Retry after cooldown or update the configured connections.")
+		lines = append(lines, "Configured connections are unavailable. "+llmerrors.ConnectionsUnavailableRecoveryAction)
 		for _, member := range row.ConnectionsUnavailable.Members {
 			if member.AvailableAt == nil {
 				lines = append(lines, fmt.Sprintf("%s: already attempted", member.Id))

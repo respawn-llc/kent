@@ -86,7 +86,7 @@ kent run watch <session-id>
 ```
 
 - `wait` waits for the active run's terminal outcome. `watch` also returns when a Question needs attention.
-- When the agent completes, you will be notified. While it works, you can do other work, poll, or end your turn.
+- When the agent completes, you will be notified. While it works, you can do other work, poll, or where allowed, pause and sleep.
 - Poll when you need the agent's outputs to continue, not right after spawning them, unless their work blocks yours.
 - Do not redo delegated subagent tasks yourself, such as rereading or searching the same files, while they are running. Focus on integrating results, tackling non-overlapping work, or waiting.
 - When a delegated coding task returns, quickly review the changes, then integrate or refine them, or continue the Session if needed.

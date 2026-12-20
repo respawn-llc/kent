@@ -15,6 +15,7 @@ export function CopyableValue({
   copyFailed,
   copySucceeded,
   size = "sm",
+  tooltip,
   unpadded = false,
 }: Readonly<{
   accessibleLabel: string;
@@ -24,6 +25,7 @@ export function CopyableValue({
   copyFailed: CopyFeedback;
   copySucceeded: CopyFeedback;
   size?: "sm" | "xs";
+  tooltip?: string | undefined;
   unpadded?: boolean;
 }>) {
   const { nativeBridge } = useAppServices();
@@ -32,6 +34,7 @@ export function CopyableValue({
       accessibleLabel={accessibleLabel}
       {...(className === undefined ? {} : { className })}
       size={size}
+      tooltip={tooltip}
       unpadded={unpadded}
       onActivate={() => {
         void writeClipboardText(clipboardValue, nativeBridge)

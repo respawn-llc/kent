@@ -75,7 +75,6 @@ const dependencies: TaskDependencies = {
           satisfaction: "unsatisfied",
           status: {
             kind: "backlog",
-            nativeState: "active",
             nodeIDs: [],
             attentionTypes: [],
           },
@@ -96,7 +95,6 @@ const dependencies: TaskDependencies = {
           satisfaction: null,
           status: {
             kind: "running",
-            nativeState: "running",
             nodeIDs: ["node-1"],
             attentionTypes: [],
           },
@@ -110,22 +108,8 @@ describe("TaskDependenciesArea", () => {
   beforeEach(() => {
     searchFixture.results = [];
     services = createTestServices([]);
-    vi.spyOn(services.api, "addTaskDependency").mockImplementation(async (blockerTaskID, blockedTaskID) => ({
-      outcome: "added",
-      blockerTaskID,
-      blockedTaskID,
-      blockerShortID: "KNT-2",
-      blockedShortID: "KNT-1",
-    }));
-    vi.spyOn(services.api, "removeTaskDependency").mockImplementation(
-      async (blockerTaskID, blockedTaskID) => ({
-        outcome: "removed",
-        blockerTaskID,
-        blockedTaskID,
-        blockerShortID: "KNT-2",
-        blockedShortID: "KNT-1",
-      }),
-    );
+    vi.spyOn(services.api, "addTaskDependency").mockResolvedValue(undefined);
+    vi.spyOn(services.api, "removeTaskDependency").mockResolvedValue(undefined);
   });
 
   it("keeps both empty directions actionable without progress", () => {
@@ -268,15 +252,12 @@ describe("TaskDependenciesArea", () => {
       {
         key: "candidate",
         group: {
-          projectID: "project-1",
-          projectKey: "KENT",
           taskID: "task-9",
           shortID: "KENT-9",
           workflowID: "workflow-1",
           title: "Existing candidate",
           status: {
             kind: "backlog",
-            nativeState: "active",
             nodeIDs: [],
             attentionTypes: [],
           },

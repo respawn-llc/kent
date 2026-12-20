@@ -3,6 +3,7 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -34,7 +35,7 @@ func TestSessionMessageRecordAdapterRoundTrip(t *testing.T) {
 		Content:              textutil.Value("tool call follows"),
 		CompactContent:       textutil.Value("tool call"),
 		Name:                 textutil.Value("assistant"),
-		ToolCallID:           textutil.Value("parent-call"),
+		ToolCallID:           (*runtimeids.ToolCallID)(textutil.Value("parent-call")),
 		Phase:                textutil.Value(llm.MessagePhaseCommentary),
 		BackgroundActivityID: textutil.Value("activity-1"),
 		BackgroundExitCode:   &exitCode,
@@ -189,7 +190,7 @@ func TestSessionToolCompletionRecordAdapterRoundTrip(t *testing.T) {
 	}
 	providerItems := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 		Type:   llm.ResponseItemTypeFunctionCallOutput,
-		CallID: textutil.Value(result.CallID),
+		CallID: (*string)(textutil.Value(result.CallID)),
 		Name:   textutil.Value(string(result.Name)),
 		Output: result.Output,
 	}})
@@ -203,7 +204,7 @@ func TestSessionToolCompletionRecordAdapterRoundTrip(t *testing.T) {
 		t.Fatalf("adapt session record to completion: %v", err)
 	}
 	if restored.CallID != result.CallID ||
-		restored.Name != string(result.Name) ||
+		restored.Name != result.Name ||
 		restored.IsError != result.IsError ||
 		!reflect.DeepEqual(restored.Output, result.Output) ||
 		!textutil.EqualOptional(restored.Summary, result.Summary) ||
@@ -257,8 +258,7 @@ func TestSessionQuestionCompletionAdapterCarriesTypedAnswer(t *testing.T) {
 				ToolCallID: textutil.Value(result.CallID),
 				Name:       textutil.Value(string(result.Name)),
 			},
-			map[string]tools.Result{result.CallID: result},
-			nil,
+			transcriptResults{result.CallID: {result: &result}},
 		)
 		if len(entries) != 1 || entries[0].QuestionAnswer == nil ||
 			!textutil.EqualOptional(entries[0].QuestionAnswer.SelectedOptionNumber, result.QuestionAnswer.SelectedOptionNumber) ||
@@ -273,7 +273,7 @@ func TestSessionQuestionCompletionAdapterCarriesTypedAnswer(t *testing.T) {
 
 		providerItems := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 			Type:   llm.ResponseItemTypeFunctionCallOutput,
-			CallID: textutil.Value(result.CallID),
+			CallID: (*string)(textutil.Value(result.CallID)),
 			Name:   textutil.Value(string(result.Name)),
 			Output: result.Output,
 		}})
@@ -331,10 +331,10 @@ func TestChatStoreRestoresTypedQuestionAnswer(t *testing.T) {
 		QuestionAnswer: answer,
 	}
 	store := newChatStore()
-	if err := store.restoreToolCompletionRecord(record); err != nil {
+	if err := store.RestoreToolCompletionRecord(record); err != nil {
 		t.Fatalf("restore typed Question completion into chat store: %v", err)
 	}
-	restored, ok := store.toolCompletions[record.CallID]
+	restored, ok := store.ToolCompletionSnapshot(runtimeids.ToolCallID(record.CallID))
 	if !ok || restored.QuestionAnswer == nil ||
 		!textutil.EqualOptional(
 			restored.QuestionAnswer.SelectedOptionNumber,
@@ -392,7 +392,7 @@ func TestSessionLocalAndCacheRecordAdaptersRoundTrip(t *testing.T) {
 		CondensedText:   textutil.Value("feedback"),
 		DiagnosticKey:   textutil.Value("diagnostic-1"),
 		NoticeID:        textutil.Value("notice-1"),
-		AfterToolCallID: &afterToolCallID,
+		AfterToolCallID: (*runtimeids.ToolCallID)(&afterToolCallID),
 	}
 	localRecord, err := sessionLocalEntryRecordFromRuntime(localEntry)
 	if err != nil {
@@ -654,7 +654,7 @@ func TestSessionToolCompletionRecordAdaptersPreserveProviderPaths(t *testing.T) 
 			},
 			providerItems: func(result tools.Result) []llm.ResponseItem {
 				return llm.PrepareResponsesInputItems([]llm.ResponseItem{{
-					Type: llm.ResponseItemTypeFunctionCallOutput, CallID: textutil.Value(result.CallID),
+					Type: llm.ResponseItemTypeFunctionCallOutput, CallID: (*string)(textutil.Value(result.CallID)),
 					Name: textutil.Value(string(result.Name)), Output: result.Output,
 				}})
 			},
@@ -669,7 +669,7 @@ func TestSessionToolCompletionRecordAdaptersPreserveProviderPaths(t *testing.T) 
 			},
 			providerItems: func(result tools.Result) []llm.ResponseItem {
 				return llm.PrepareResponsesInputItems([]llm.ResponseItem{{
-					Type: llm.ResponseItemTypeCustomToolOutput, CallID: textutil.Value(result.CallID),
+					Type: llm.ResponseItemTypeCustomToolOutput, CallID: (*string)(textutil.Value(result.CallID)),
 					Name: textutil.Value(string(result.Name)), Output: result.Output,
 				}})
 			},
@@ -685,7 +685,7 @@ func TestSessionToolCompletionRecordAdaptersPreserveProviderPaths(t *testing.T) 
 			},
 			providerItems: func(result tools.Result) []llm.ResponseItem {
 				return llm.PrepareResponsesInputItems([]llm.ResponseItem{{
-					Type: llm.ResponseItemTypeFunctionCallOutput, CallID: textutil.Value(result.CallID),
+					Type: llm.ResponseItemTypeFunctionCallOutput, CallID: (*string)(textutil.Value(result.CallID)),
 					Name: textutil.Value(string(result.Name)), Output: result.Output,
 				}})
 			},
@@ -700,7 +700,7 @@ func TestSessionToolCompletionRecordAdaptersPreserveProviderPaths(t *testing.T) 
 			},
 			providerItems: func(result tools.Result) []llm.ResponseItem {
 				return llm.PrepareResponsesInputItems([]llm.ResponseItem{{
-					Type: llm.ResponseItemTypeFunctionCallOutput, CallID: textutil.Value(result.CallID),
+					Type: llm.ResponseItemTypeFunctionCallOutput, CallID: (*string)(textutil.Value(result.CallID)),
 					Name: textutil.Value(string(result.Name)), Output: result.Output,
 				}})
 			},

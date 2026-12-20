@@ -319,19 +319,15 @@ func TestBellHooksCompactionCompletionPolicy(t *testing.T) {
 }
 
 func testAttentionPendingEvent(id string, kind clientui.AttentionNotificationKind, body string) clientui.AttentionNotificationEvent {
-	notification := clientui.AttentionNotification{ID: attentionNotificationID(kind, id), Kind: kind}
+	notification := clientui.AttentionNotification{ID: attentionNotificationID(kind, id)}
 	if kind == clientui.AttentionNotificationKindApproval {
 		notification.Approval = &clientui.AttentionNotificationApprovalState{Message: textutil.Value(body)}
 	} else if kind == clientui.AttentionNotificationKindInterruptedCurrentNode {
 		notification.InterruptedCurrentNode = &clientui.AttentionNotificationInterruptedCurrentNodeState{Message: body}
 	} else {
 		notification.Question = &clientui.AttentionNotificationQuestionState{
-			PreparedAskIDs:          []string{id},
-			MaterializedAskIDs:      []string{id},
-			CurrentUnresolvedAskIDs: []string{id},
-			Preview:                 body,
-			DisplayCount:            1,
-			MaterializedCount:       1,
+			Preview:      body,
+			DisplayCount: 1,
 		}
 	}
 	return clientui.AttentionNotificationEvent{Type: clientui.AttentionNotificationEventPending, Pending: &notification}

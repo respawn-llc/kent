@@ -15,7 +15,7 @@ import (
 )
 
 func TestInitialInputPrefersPersistedDraft(t *testing.T) {
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	store, err := session.Create(t.TempDir(), "workspace-x", "/tmp/work", sessioncontract.SessionCategoryMain, persistence.Options()...)
 	if err != nil {
 		t.Fatalf("create session store: %v", err)

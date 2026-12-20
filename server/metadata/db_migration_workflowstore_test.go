@@ -2,6 +2,7 @@ package metadata_test
 
 import (
 	"context"
+	"core/server/sessionstore"
 	"testing"
 
 	"core/internal/testharness/databaseseed"
@@ -99,7 +100,7 @@ WHERE id = 'edge-start'`, version71CutoverPrompt); err != nil {
 		t.Fatalf("migrate version 71 database to current schema: %v", err)
 	}
 
-	metadataStore, err := metadata.NewStore("/metadata-cutover", db)
+	metadataStore, err := metadata.NewStore("/metadata-cutover", db, session.FileRecordStorage())
 	if err != nil {
 		t.Fatalf("initialize migrated metadata store: %v", err)
 	}

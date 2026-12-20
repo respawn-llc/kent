@@ -1,1 +1,1 @@
-The session goal was marked complete.
+The session goal has been marked complete.

@@ -42,6 +42,7 @@ This repository contains Kent - a coding agent focused on output quality, built 
 - `server/tools/definitions.go`
   - Centralized compile-time tool interface declarations (name, descriptions, JSON schemas).
 - `docs/dev/specs/terminology.md` - DDD's ubiquitous language, must read during design phases to communicate with user.
+- `docs/dev/specs/mobile.md` - Android and iOS product requirements.
 
 ## Product Principles 
 These should guide default architectural choices in addition to user preferences.
@@ -60,8 +61,8 @@ Just is the sole public developer command interface. Do not add standalone devel
 # Critical Rules - Authoritative Guidance Applicable Always and Everywhere.
 ---
 
-- Complete user requests in the order received. Queue later requests behind the active task unless Nikita explicitly changes the priority or cancels it. A new message alone is not permission to switch tasks.
-- Meaningful public documentation changes require Nikita's prior approval of the exact, line-by-line before/after diff. This includes wording additions, deletions, rewrites, and review fixes. Task approval, implementation approval, reviewer requests, and documentation-update requirements do not authorize these changes. Present the proposed diff and wait for explicit approval before editing. Any subsequent meaningful change requires approval of its revised diff. Formatting-only changes, such as whitespace, table alignment, and formatter output that leave wording, meaning, links, and document structure unchanged, require no approval. Do not ask for approval of these mechanical changes.
+- Complete user requests in the order received. Queue later requests behind the active task unless the requesting user explicitly changes the priority or cancels it. A new message alone is not permission to switch tasks.
+- Meaningful public documentation changes require the repository owner’s prior approval of the exact, line-by-line before/after diff. This includes wording additions, deletions, rewrites, and review fixes. Task approval, implementation approval, reviewer requests, and documentation-update requirements do not authorize these changes. Present the proposed diff and wait for explicit approval before editing. Any subsequent meaningful change requires approval of its revised diff. Formatting-only changes, such as whitespace, table alignment, and formatter output that leave wording, meaning, links, and document structure unchanged, require no approval. Do not ask for approval of these mechanical changes.
 - Treat human-authored public documentation as read-only outside the exact approved diff. Do not polish, simplify, correct grammar, capitalize domain terms, restructure, or delete surrounding text. Preserve the author's wording and tone.
 - Public documentation must never narrate agent work, completed changes, implementation progress, internal architecture, or the virtues of a solution. Do not add claims about what Kent preserves, now supports, continues to do, or handles internally merely because code changed.
 - A code change, a passing test, a reviewer suggestion, or a linter finding is not permission to edit public documentation prose. Lint corrections must be isolated to the reported issue. Corrections that change wording, meaning, links, or document structure require an approved diff. Formatting-only corrections require no approval. Do not rewrite surrounding sentences to satisfy a wording checker.
@@ -111,7 +112,7 @@ Just is the sole public developer command interface. Do not add standalone devel
 
 ## Coding Guidelines & Memories
 - Tauri/native APIs must stay behind GUI-side bridge packages. Do not import Tauri APIs directly from feature components.
-- Use browser-client QA as the primary manual GUI QA path. Run `just dev desktop` for interactive QA against an existing Kent server. QAing a native Mac app is tough.
+- Follow the [Desktop platform scope](docs/dev/specs/desktop-gui.md#platform-scope). Never design a feature, choose an architecture, or add production code for browser parity. Use `just dev desktop` in Firefox for shared UI checks. Verify native behavior in the native app.
 - Production API shape is dictated by product/domain seams, runtime contracts, and operator-visible behavior. Do not add or widen production APIs, exported hooks, global overrides, interfaces, or configuration only so tests can fake, mock, or inspect internals.
 - Tests must adapt to product shape. Prefer product-boundary tests, package-local tests, or harness-level verification when a unit test would require fake-only interfaces or test-only production hooks.
 - Tests must not inspect production source files, ASTs, type information, imports, symbol names, call sites, fields, filenames, or package layout to assert that code is present or absent. Enforce repository policy through dedicated linters or compiler boundaries, and test those tools against fixtures rather than scanning production source from a test. Verify product architecture through observable behavior and compiled contracts.

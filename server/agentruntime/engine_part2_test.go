@@ -33,7 +33,7 @@ func TestSystemPromptSnapshotUsesStoredWorkspaceRootWhenTranscriptWorkdirIsNeste
 	}
 	writeTestFile(t, filepath.Join(systemDir, systemPromptFileName), "workspace root system")
 
-	store := mustCreateTestSession(t, workspace)
+	store := mustCreateFileTestSession(t, workspace)
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok")},
 		Usage:     llm.Usage{WindowTokens: 200000},
@@ -88,7 +88,7 @@ func TestEnsureLockedWithSystemPromptAndTranscriptWorkingDirDoesNotDeadlock(t *t
 	}
 	writeTestFile(t, filepath.Join(systemDir, systemPromptFileName), "deadlock guard")
 
-	store := mustCreateTestSession(t, workspace)
+	store := mustCreateFileTestSession(t, workspace)
 	eng := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 		EnabledTools:         []toolspec.ID{toolspec.ToolExecCommand},
 		TranscriptWorkingDir: workspace,
@@ -128,7 +128,7 @@ func TestBuildSystemPromptSnapshotForRootDoesNotUseMutexTakingWorkspaceAccessor(
 	}
 	writeTestFile(t, filepath.Join(systemDir, systemPromptFileName), "locked helper guard")
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 		EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand},
 		ToolPreambles: false,
@@ -180,7 +180,7 @@ func TestSystemPromptSnapshotUsesTranscriptWorkingDirForRetargetedSession(t *tes
 	writeTestFile(t, filepath.Join(canonical, agentsGlobalDirName, systemPromptFileName), "canonical system")
 	writeTestFile(t, filepath.Join(worktree, agentsGlobalDirName, systemPromptFileName), "worktree system")
 
-	store := mustCreateTestSession(t, canonical)
+	store := mustCreateFileTestSession(t, canonical)
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok")},
 		Usage:     llm.Usage{WindowTokens: 200000},
@@ -202,7 +202,7 @@ func TestSystemPromptSnapshotUsesTranscriptWorkingDirForRetargetedSession(t *tes
 func TestEnvironmentContextUsesTranscriptWorkingDirWithoutWorktreeReminder(t *testing.T) {
 	workspace := t.TempDir()
 	worktree := t.TempDir()
-	store := mustCreateTestSession(t, workspace)
+	store := mustCreateFileTestSession(t, workspace)
 	if store.Meta().WorktreeReminder != nil {
 		t.Fatalf("worktree reminder = %+v, want none", store.Meta().WorktreeReminder)
 	}
@@ -246,7 +246,7 @@ func TestLegacyLockedSessionBackfillsSystemPromptSnapshotOnce(t *testing.T) {
 	systemPath := filepath.Join(systemDir, systemPromptFileName)
 	writeTestFile(t, systemPath, "stale legacy {{.EstimatedToolCallsForContext}}")
 
-	store := mustCreateTestSession(t, workspace)
+	store := mustCreateFileTestSession(t, workspace)
 	if err := store.MarkModelDispatchLocked(session.LockedContract{
 		Model:          "gpt-6-sol",
 		Temperature:    1,
@@ -307,7 +307,7 @@ func TestChildSessionSnapshotsRoleSystemPromptOnFirstRequest(t *testing.T) {
 	writeTestFile(t, rolePrompt, "code review system prompt")
 	toolPreambles := false
 	root := t.TempDir()
-	parent := mustCreateNamedTestSessionAt(t, root, "parent", workspace)
+	parent := mustCreateNamedFileTestSessionAt(t, root, "parent", workspace)
 	if err := parent.MarkModelDispatchLocked(session.LockedContract{
 		Model:             "locked-parent",
 		EnabledTools:      []string{"shell"},
@@ -371,7 +371,7 @@ func TestEmptySystemPromptFileIsSkippedAndFallbackSnapshotIsReused(t *testing.T)
 	systemPath := filepath.Join(systemDir, systemPromptFileName)
 	writeTestFile(t, systemPath, "   \n")
 
-	store := mustCreateTestSession(t, workspace)
+	store := mustCreateFileTestSession(t, workspace)
 	client := &fakeClient{responses: []llm.Response{
 		{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok")},
@@ -444,7 +444,7 @@ func TestUnsnapshottedSystemPromptUsesCurrentContextBudget(t *testing.T) {
 			workspace := t.TempDir()
 			promptPath := filepath.Join(workspace, "budget.md")
 			writeTestFile(t, promptPath, "{{.EstimatedToolCallsForContext}}")
-			store := mustCreateTestSession(t, workspace)
+			store := mustCreateFileTestSession(t, workspace)
 			if err := store.MarkModelDispatchLocked(session.LockedContract{Model: "gpt-6-sol"}); err != nil {
 				t.Fatalf("mark locked: %v", err)
 			}
@@ -472,7 +472,7 @@ func TestUnsnapshottedSystemPromptUsesCurrentContextBudget(t *testing.T) {
 
 func TestThinkingLevelCanChangeAfterLock(t *testing.T) {
 	dir := t.TempDir()
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 
 	client := &fakeClient{responses: []llm.Response{
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("one")}, Usage: llm.Usage{WindowTokens: 200000}},
@@ -509,7 +509,7 @@ func TestThinkingLevelCanChangeAfterLock(t *testing.T) {
 func TestRuntimeControlsRejectInvalidOrUnavailableChanges(t *testing.T) {
 	eng := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{caps: llm.ProviderCapabilities{
 			ProviderID:           "azure-openai",
 			SupportsResponsesAPI: true,
@@ -570,7 +570,7 @@ func TestRuntimeControlsRejectInvalidOrUnavailableChanges(t *testing.T) {
 func TestFastModeEnabledReportsFalseWhenProviderIsUnavailable(t *testing.T) {
 	eng := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{caps: llm.ProviderCapabilities{
 			ProviderID:           "azure-openai",
 			SupportsResponsesAPI: true,
@@ -592,7 +592,7 @@ func TestFastModeEnabledReportsFalseWhenProviderIsUnavailable(t *testing.T) {
 }
 
 func TestNewRejectsUnavailableProviderCapabilities(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	capabilityErr := errors.New("provider capability lookup failed")
 
 	_, err := New(
@@ -608,7 +608,7 @@ func TestNewRejectsUnavailableProviderCapabilities(t *testing.T) {
 }
 
 func TestPoisonedLockedSessionFallsBackToModelReasoningSupport(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if err := store.MarkModelDispatchLocked(session.LockedContract{
 		Model:          "gpt-6-sol",
 		Temperature:    1,
@@ -646,7 +646,7 @@ func TestPoisonedLockedSessionFallsBackToModelReasoningSupport(t *testing.T) {
 }
 
 func TestFastModeCanChangeAfterLock(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{
 		responses: []llm.Response{
@@ -690,7 +690,7 @@ func TestFastModeCanChangeAfterLock(t *testing.T) {
 }
 
 func TestSetFastModeTogglesRuntimeOnly(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	cfg := Config{Model: "gpt-6-luna"}
 	eng := mustNewExecTestEngine(t, store, &fakeClient{caps: llm.ProviderCapabilities{
 		ProviderID: "openai", SupportsResponsesAPI: true, SupportsFastMode: true, IsOpenAIFirstParty: true,
@@ -713,7 +713,7 @@ func TestSetFastModeTogglesRuntimeOnly(t *testing.T) {
 }
 
 func TestSetAutoCompactionEnabledRejectsAfterClose(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewExecTestEngine(t, store, &fakeClient{}, Config{Model: "gpt-6-sol"})
 
 	if err := eng.Close(); err != nil {
@@ -730,7 +730,7 @@ func TestSetAutoCompactionEnabledRejectsAfterClose(t *testing.T) {
 
 func TestSetAutoCompactionDisabledDuringBusyStepAppliesAtBoundary(t *testing.T) {
 	dir := t.TempDir()
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 
 	client := &fakeCompactionClient{
 		responses: []llm.Response{
@@ -808,7 +808,7 @@ func TestSetAutoCompactionDisabledDuringBusyStepAppliesAtBoundary(t *testing.T) 
 
 func TestSetReviewerEnabledTogglesRuntimeOnly(t *testing.T) {
 	dir := t.TempDir()
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 	cfg := Config{
 		Model: "gpt-6-sol",
 		Reviewer: ReviewerConfig{
@@ -838,7 +838,7 @@ func TestSetReviewerEnabledTogglesRuntimeOnly(t *testing.T) {
 
 func TestSetReviewerEnabledLazyInitializesReviewerClient(t *testing.T) {
 	dir := t.TempDir()
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
 		Model: "gpt-6-sol",
 		Reviewer: ReviewerConfig{

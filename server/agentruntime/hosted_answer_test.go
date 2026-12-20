@@ -20,7 +20,7 @@ func TestHostedAnswerWithoutPhaseFinishesTurn(t *testing.T) {
 		Usage: llm.Usage{WindowTokens: 500000},
 	}}}
 	client.caps = llm.ProviderCapabilities{ProviderID: "grok-oauth-api", SupportsResponsesAPI: true, SupportsNativeWebSearch: true}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 		Model: "grok-4.7", ThinkingLevel: "high", WebSearchMode: "native", EnabledTools: []toolspec.ID{toolspec.ToolWebSearch},
 	})
 	message, err := engine.SubmitUserMessage(t.Context(), "search")

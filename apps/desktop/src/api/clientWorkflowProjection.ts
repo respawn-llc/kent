@@ -26,7 +26,6 @@ import {
   workflowParameterPurpose,
   workflowSelectorReason,
   workflowThinkingSelection,
-  workflowValidationCode,
   workflowValidationMode,
 } from "./workflowProtoValues";
 
@@ -59,7 +58,6 @@ export function workflowDefinition(value: pb.WorkflowDefinitionValid): WorkflowD
       key: group.groupKey,
       name: group.displayName ?? null,
       sortOrder: group.sortOrder,
-      nodeIDs: [],
     })),
     nodes: value.nodes.map((node) => ({
       id: node.id,
@@ -68,7 +66,6 @@ export function workflowDefinition(value: pb.WorkflowDefinitionValid): WorkflowD
       kind: workflowNodeKind.decode(node.kind),
       name: node.displayName,
       groupID: node.groupId ?? null,
-      groupKey: node.groupKey,
       subagentRole: node.subagentRole ?? "",
       completionMode:
         node.completionMode === undefined ? "" : workflowCompletionMode.decode(node.completionMode),
@@ -123,7 +120,7 @@ export function workflowDefinition(value: pb.WorkflowDefinitionValid): WorkflowD
 
 export function workflowValidationError(value: pb.WorkflowValidationError): WorkflowValidationError {
   return {
-    code: workflowValidationCode.decode(value.code),
+    code: value.code,
     message: value.message,
     workflowID: value.workflowId ?? null,
     nodeID: value.nodeId ?? null,
@@ -219,14 +216,8 @@ function graphImpact(value: pb.GraphSaveImpact): WorkflowGraphSaveImpact {
     removedNodeCount: Number(value.removedNodeCount),
     removedTransitionGroupCount: Number(value.removedTransitionGroupCount),
     removedEdgeCount: Number(value.removedEdgeCount),
-    removedEntities: value.removedEntities.map(graphEntity),
     nodeTaskReferenceCount: Number(value.nodeTaskReferenceCount),
     edgeTaskReferenceCount: Number(value.edgeTaskReferenceCount),
-    activeCurrentNodeCount: Number(value.activeCurrentNodeCount),
-    pendingApprovalCount: Number(value.pendingApprovalCount),
-    startNodeChangeCount: Number(value.startNodeChangeCount),
-    lastTerminalChangeCount: Number(value.lastTerminalChangeCount),
-    taskReferencedNodeKindChangeCount: Number(value.taskReferencedNodeKindChangeCount),
   };
 }
 
@@ -243,12 +234,8 @@ export function workflowSavePreview(
   value: pb.GraphSavePreviewSuccessValid | pb.GraphSaveSuccessValid,
 ): WorkflowGraphSavePreview {
   return {
-    changed: value.changed,
-    currentVersion: Number(value.currentVersion),
-    validationResults: workflowValidationResults(value.validationResults),
     impact: graphImpact(value.impact),
     blockers: value.blockers.map(graphBlocker),
-    canSave: value.canSave,
     confirmationRequired: value.confirmationRequired,
   };
 }

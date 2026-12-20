@@ -1,0 +1,12 @@
+/.kotlin/
+/.idea/
+.gradle/
+build/
+*.iml
+/local.properties
+/androidApp/release/
+*.jks
+*.keystore
+*.p12
+xcuserdata/
+*.xcuserstate

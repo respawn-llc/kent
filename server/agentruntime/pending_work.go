@@ -19,8 +19,7 @@ type orderedPendingWorkItem struct {
 }
 
 type pendingOperationalWork struct {
-	order  pendingWorkSteerAdmission
-	item   runtimeinput.PendingWorkItem
+	orderedPendingWorkItem
 	cancel context.CancelCauseFunc
 }
 
@@ -30,7 +29,6 @@ func (e *Engine) PendingWorkSnapshot() (runtimeinput.PendingWork, error) {
 	if e == nil {
 		return runtimeinput.PendingWork{}, nil
 	}
-	e.ensureOrchestrationCollaborators()
 	return e.projectPendingWork()
 }
 
@@ -68,14 +66,7 @@ func (e *Engine) projectPendingWork() (runtimeinput.PendingWork, error) {
 			steer = append(steer, orderedPendingWorkItem{order: *message.steerAdmission, item: item})
 		}
 	}
-	if lifecycle, ok := e.stepLifecycle.(*defaultExclusiveStepLifecycle); ok {
-		for _, operational := range lifecycle.pendingOperationalWork() {
-			steer = append(steer, orderedPendingWorkItem{
-				order: operational.order,
-				item:  operational.item,
-			})
-		}
-	}
+	steer = e.stepLifecycle.appendPendingOperations(steer)
 	sort.SliceStable(steer, func(i, j int) bool {
 		return steer[i].order < steer[j].order
 	})
@@ -113,22 +104,19 @@ func (e *Engine) RemovePendingWork(ctx context.Context, id runtimeids.QueueItemI
 }
 
 func (e *Engine) removePendingWork(id runtimeids.QueueItemID) (runtimeinput.PendingWorkRestoration, error) {
-	e.ensureOrchestrationCollaborators()
 	var restoration runtimeinput.PendingWorkRestoration
-	if lifecycle, ok := e.stepLifecycle.(*defaultExclusiveStepLifecycle); ok {
-		if operational, removed := lifecycle.removePendingOperationalWork(id); removed {
-			restoration = operational.item.Restoration()
-			e.publishPendingWorkChanged()
-			e.runtimeWriteAccepted()
-			return restoration, nil
-		}
+	if operational, removed := e.stepLifecycle.removePendingOperationalWork(id); removed {
+		restoration = operational.item.Restoration()
+		e.publishPendingWorkChanged()
+		e.runtimeWriteAccepted()
+		return restoration, nil
 	}
 
 	message, removed := e.messageFlow.DiscardQueuedUserMessage(id.String())
 	if !removed {
 		return runtimeinput.PendingWorkRestoration{}, &runtimeinput.PendingWorkRemovalError{ItemID: id}
 	}
-	e.completeQueuedUserMessages(map[string]struct{}{id.String(): {}})
+	e.liveRun.inputsChanged()
 	item, err := pendingWorkMessage(message)
 	if err != nil {
 		return runtimeinput.PendingWorkRestoration{}, err
@@ -140,18 +128,16 @@ func (e *Engine) removePendingWork(id runtimeids.QueueItemID) (runtimeinput.Pend
 	return restoration, nil
 }
 
-func (s *defaultExclusiveStepLifecycle) pendingOperationalWork() []pendingOperationalWork {
+func (s *defaultExclusiveStepLifecycle) appendPendingOperations(items []orderedPendingWorkItem) []orderedPendingWorkItem {
 	if s == nil {
-		return nil
+		return items
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	items := make([]pendingOperationalWork, 0)
 	for _, waiter := range s.nextWaiters {
-		if waiter == nil || waiter.reservation == nil || waiter.reservation.pendingWork == nil {
-			continue
+		if waiter.pendingWork != nil {
+			items = append(items, waiter.pendingWork.orderedPendingWorkItem)
 		}
-		items = append(items, *waiter.reservation.pendingWork)
 	}
 	return items
 }
@@ -161,26 +147,19 @@ func (s *defaultExclusiveStepLifecycle) removePendingOperationalWork(id runtimei
 		return pendingOperationalWork{}, false
 	}
 	s.mu.Lock()
-	var removed *pendingOperationalWork
+	defer s.mu.Unlock()
 	for index, waiter := range s.nextWaiters {
-		if waiter == nil || waiter.reservation == nil || waiter.reservation.pendingWork == nil ||
-			waiter.reservation.pendingWork.item.ID != id {
+		removed := waiter.pendingWork
+		if removed == nil || removed.item.ID != id {
 			continue
 		}
-		removed = waiter.reservation.pendingWork
-		waiter.reservation.pendingWork = nil
-		s.nextWaiters = append(s.nextWaiters[:index], s.nextWaiters[index+1:]...)
-		s.notifyNextWaiterLocked()
-		break
-	}
-	s.mu.Unlock()
-	if removed == nil {
-		return pendingOperationalWork{}, false
-	}
-	if removed.cancel != nil {
+		// A woken claimant must observe the discard cause when it finds its slot gone.
 		removed.cancel(errPendingOperationalWorkRemoved)
+		s.removeWaiterLocked(index)
+		s.notifyNextWaiterLocked()
+		return *removed, true
 	}
-	return *removed, true
+	return pendingOperationalWork{}, false
 }
 
 func pendingWorkMessage(message queuedUserMessage) (runtimeinput.PendingWorkItem, error) {
@@ -197,7 +176,6 @@ func pendingWorkMessage(message queuedUserMessage) (runtimeinput.PendingWorkItem
 		ID:             id,
 		Lane:           lane,
 		Kind:           runtimeinput.PendingWorkItemKindMessage,
-		State:          runtimeinput.PendingWorkItemStatePending,
 		CanonicalInput: text,
 		Message:        &runtimeinput.PendingWorkMessage{Text: text},
 	}

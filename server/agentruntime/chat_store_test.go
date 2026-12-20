@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"core/server/agentruntime/internal/steering"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -13,13 +15,35 @@ import (
 	"core/shared/transcriptmodel"
 )
 
+func (s *chatStore) ToolCompletionSnapshot(id runtimeids.ToolCallID) (tools.Result, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	call := s.calls[id]
+	if call == nil || call.completion == nil {
+		return tools.Result{}, false
+	}
+	return call.completion.Result, true
+}
+
+func (s *chatStore) ToolCompletionCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	count := 0
+	for _, call := range s.calls {
+		if call.completion != nil {
+			count++
+		}
+	}
+	return count
+}
+
 func TestLocalEntriesCountWithoutChangingProviderHistory(t *testing.T) {
 	t.Parallel()
 	chat := newChatStoreWithCWD(t.TempDir())
-	if err := chat.appendMessage(nil, llm.Message{Role: llm.RoleUser, Content: textutil.Value("request")}); err != nil {
+	if err := chat.AppendMessage(nil, llm.Message{Role: llm.RoleUser, Content: textutil.Value("request")}); err != nil {
 		t.Fatal(err)
 	}
-	before := chat.snapshotItems()
+	before := chat.SnapshotItems()
 	for _, entry := range []ChatEntry{
 		{Text: " \n"},
 		{Text: "notice"},
@@ -30,12 +54,12 @@ func TestLocalEntriesCountWithoutChangingProviderHistory(t *testing.T) {
 		{ToolOutputRepair: &transcript.ToolOutputRepairNotice{}},
 		{ProviderModelMismatch: &transcript.ProviderModelMismatchNotice{}},
 	} {
-		chat.countLocalEntry(entry)
+		chat.CountLocalEntry(entry)
 	}
-	if got := chat.committedEntryCount(); got != 8 {
+	if got := chat.CommittedEntryCount(); got != 8 {
 		t.Fatalf("committed entries = %d, want user plus seven nonblank or typed entries", got)
 	}
-	if got := chat.snapshotItems(); !reflect.DeepEqual(got, before) {
+	if got := chat.SnapshotItems(); !reflect.DeepEqual(got, before) {
 		t.Fatalf("local entries changed provider history: got %+v, want %+v", got, before)
 	}
 }
@@ -44,22 +68,22 @@ func TestHistoryReplacementCountsProjectedRowsAtCommittedBoundary(t *testing.T) 
 	t.Parallel()
 	chat := newChatStoreWithCWD(t.TempDir())
 	items := llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("summary")}})
-	chat.replaceHistoryAtCommittedEntryStart(nil, items, textutil.Value(12), []ChatEntry{{}, {Text: "summary"}})
-	if got := chat.committedEntryCount(); got != 14 {
+	chat.ReplaceHistoryAtCommittedEntryStart(nil, items, textutil.Value(12), []ChatEntry{{}, {Text: "summary"}})
+	if got := chat.CommittedEntryCount(); got != 14 {
 		t.Fatalf("committed entries = %d, want boundary plus both projected rows", got)
 	}
-	chat.replaceHistoryAtCommittedEntryStart(nil, items, textutil.Value(3), []ChatEntry{{}})
-	if got := chat.committedEntryCount(); got != 15 {
+	chat.ReplaceHistoryAtCommittedEntryStart(nil, items, textutil.Value(3), []ChatEntry{{}})
+	if got := chat.CommittedEntryCount(); got != 15 {
 		t.Fatalf("committed entries = %d, want existing count plus projected row", got)
 	}
-	if got := chat.snapshotItems(); !reflect.DeepEqual(got, llm.PrepareResponsesInputItems(items)) {
+	if got := chat.SnapshotItems(); !reflect.DeepEqual(got, llm.PrepareResponsesInputItems(items)) {
 		t.Fatalf("replacement provider history = %+v, want %+v", got, items)
 	}
 }
 
 func TestBuildRequestUsesLatestHistoryReplacementAndActiveTail(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	for _, message := range []llm.Message{
 		{Role: llm.RoleUser, Content: textutil.Value("before")},
 	} {
@@ -132,17 +156,17 @@ func TestBuildRequestUsesLatestHistoryReplacementAndActiveTail(t *testing.T) {
 
 func TestBuildRequestReplaysPersistedCustomToolCallWithoutCallIDAsItemID(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	callID := "call_UnbEo1BIBE40RjqhTkbs7Gxj"
 	if _, _, err := appendTestEvent(t, store, "step", llm.Message{
 		Role:      llm.RoleAssistant,
-		ToolCalls: []llm.ToolCall{{ID: callID, Name: string(toolspec.ToolPatch), Custom: true, CustomInput: textutil.Value("*** Begin Patch\n*** End Patch\n")}},
+		ToolCalls: []llm.ToolCall{{ID: runtimeids.ToolCallID(callID), Name: string(toolspec.ToolPatch), Custom: true, CustomInput: textutil.Value("*** Begin Patch\n*** End Patch\n")}},
 	}); err != nil {
 		t.Fatalf("persist assistant custom tool call: %v", err)
 	}
 	if _, _, err := appendTestEvent(t, store, "step", llm.Message{
 		Role: llm.RoleTool, MessageType: textutil.Value(llm.MessageTypeCustomToolCallOutput),
-		ToolCallID: &callID, Name: textutil.Value(string(toolspec.ToolPatch)), Content: textutil.Value(`{"ok":true}`),
+		ToolCallID: (*runtimeids.ToolCallID)(&callID), Name: textutil.Value(string(toolspec.ToolPatch)), Content: textutil.Value(`{"ok":true}`),
 	}); err != nil {
 		t.Fatalf("persist custom tool output: %v", err)
 	}
@@ -189,7 +213,7 @@ func TestHistoryReplacementRebasesDanglingToolCallStepOwnership(t *testing.T) {
 	items := llm.ItemsFromMessages([]llm.Message{message})
 
 	live := newChatStoreWithCWD(t.TempDir())
-	if err := live.appendMessage(textutil.OptionalExactString(chatStoreTestStepID), message); err != nil {
+	if err := live.AppendMessage(textutil.OptionalExactString(chatStoreTestStepID), message); err != nil {
 		t.Fatalf("append live message: %v", err)
 	}
 	live.replaceHistory(replacementStepID, items)
@@ -226,10 +250,10 @@ func TestConflictingAssistantToolCallStepReturnsError(t *testing.T) {
 	}
 
 	t.Run("before persistence", func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-		intent := steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{message})
-		if err := steerTestActiveStep(engine, chatStoreTestStepID, intent); err != nil {
+		intent := steering.FinalAnswerToolCalls[*outputReducer](message.ToolCalls)
+		if err := steerInActiveTestRun(t, engine, intent); err != nil {
 			t.Fatalf("append initial tool call: %v", err)
 		}
 		before, err := mustMaterializeTestEventLog(t, store).ReadRecentRecords(16)
@@ -237,7 +261,7 @@ func TestConflictingAssistantToolCallStepReturnsError(t *testing.T) {
 			t.Fatalf("read records before conflict: %v", err)
 		}
 
-		if err := steerTestActiveStep(engine, conflictingStepID, intent); err == nil {
+		if err := steerInActiveTestRun(t, engine, intent); err == nil {
 			t.Fatal("conflicting tool-call Step identity was accepted")
 		}
 		after, err := mustMaterializeTestEventLog(t, store).ReadRecentRecords(16)
@@ -254,7 +278,7 @@ func TestConflictingAssistantToolCallStepReturnsError(t *testing.T) {
 	})
 
 	t.Run("restore", func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		for _, stepID := range []string{chatStoreTestStepID, conflictingStepID} {
 			if _, _, err := appendTestEvent(t, store, stepID, message); err != nil {
 				t.Fatalf("append conflicting persisted tool call: %v", err)
@@ -306,7 +330,7 @@ func assertHistoryReplacementTail(t *testing.T, items []llm.ResponseItem) {
 
 func TestBuildRequestPreservesMaterializedToolOutputOrder(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	calls := []llm.ToolCall{
 		{ID: "call-one", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 		{ID: "call-two", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
@@ -320,12 +344,10 @@ func TestBuildRequestPreservesMaterializedToolOutputOrder(t *testing.T) {
 	for _, call := range calls {
 		output := json.RawMessage(`{"ok":true}`)
 		if _, _, err := appendTestEvent(t, store, "step", storedToolCompletion{
-			CallID: call.ID,
-			Name:   call.Name,
-			Output: output,
+			Result: tools.Result{CallID: call.ID, Name: toolspec.ID(call.Name), Output: output},
 			ProviderItems: []llm.ResponseItem{{
 				Type:   llm.ResponseItemTypeFunctionCallOutput,
-				CallID: textutil.Value(call.ID),
+				CallID: (*string)(textutil.Value(call.ID)),
 				Name:   textutil.Value(call.Name),
 				Output: output,
 			}},
@@ -372,7 +394,7 @@ func TestBuildRequestPreservesMaterializedToolOutputOrder(t *testing.T) {
 
 func TestHistoryReplacementPrunesPriorToolWorkingState(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	calls := []llm.ToolCall{
 		{ID: "pruned-one", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 		{ID: "pruned-two", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
@@ -385,12 +407,10 @@ func TestHistoryReplacementPrunesPriorToolWorkingState(t *testing.T) {
 	}
 	for _, call := range calls {
 		if _, _, err := appendTestEvent(t, store, "step", storedToolCompletion{
-			CallID: call.ID,
-			Name:   call.Name,
-			Output: json.RawMessage(`{"ok":true}`),
+			Result: tools.Result{CallID: call.ID, Name: toolspec.ID(call.Name), Output: json.RawMessage(`{"ok":true}`)},
 			ProviderItems: []llm.ResponseItem{{
 				Type:   llm.ResponseItemTypeFunctionCallOutput,
-				CallID: textutil.Value(call.ID),
+				CallID: (*string)(textutil.Value(call.ID)),
 				Name:   textutil.Value(call.Name),
 				Output: json.RawMessage(`{"ok":true}`),
 			}},

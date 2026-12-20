@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -70,7 +71,7 @@ func TestPersistedTranscriptScanReconstructsTypedReviewerFacts(t *testing.T) {
 }
 
 func TestReopenedEngineHydratesTypedReviewerFacts(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	stepID := "11111111-1111-4111-8111-111111111111"
 	feedback := session.ReviewerFeedbackRecord{
 		ID: runtimeids.NewReviewerFeedbackID(), Suggestions: []string{"reopened", "preserve spacing  "},
@@ -91,7 +92,7 @@ func TestReopenedEngineHydratesTypedReviewerFacts(t *testing.T) {
 }
 
 func TestReviewerFactsSurviveNewestAdjacentAndReopenedPages(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	stepID := "11111111-1111-4111-8111-111111111111"
 	feedback := session.ReviewerFeedbackRecord{
 		ID: runtimeids.NewReviewerFeedbackID(), Suggestions: []string{"paged feedback", "second\nline"},
@@ -164,7 +165,7 @@ func TestReviewerFactsSurviveNewestAdjacentAndReopenedPages(t *testing.T) {
 }
 
 func TestReviewerFactsSurviveSessionCloneReplay(t *testing.T) {
-	parent := mustCreateTestSession(t)
+	parent := mustCreateFileTestSession(t)
 	stepID := "11111111-1111-4111-8111-111111111111"
 	feedback := session.ReviewerFeedbackRecord{
 		ID: runtimeids.NewReviewerFeedbackID(), Suggestions: []string{"cloned feedback", "clone source"},
@@ -230,7 +231,7 @@ func TestReviewerFactSteeringCommitFenceMatrix(t *testing.T) {
 		{
 			name: "feedback",
 			intent: func() steeringIntent {
-				return steerReviewerFeedbackIntent([]string{"feedback"}, transcript.EntryVisibilityOngoingCollapsed)
+				return steerReviewerFeedbackIntent([]string{"feedback"})
 			},
 			assert: func(t *testing.T, rows []TranscriptCommittedRowFact) {
 				if len(rows) != 1 || rows[0].ReviewerFeedback == nil {
@@ -241,7 +242,7 @@ func TestReviewerFactSteeringCommitFenceMatrix(t *testing.T) {
 		{
 			name: "error",
 			intent: func() steeringIntent {
-				return steerReviewerErrorIntent("raw failure")
+				return steering.ReviewerError[*outputReducer]("raw failure")
 			},
 			assert: func(t *testing.T, rows []TranscriptCommittedRowFact) {
 				if len(rows) != 1 || rows[0].ReviewerError == nil {
@@ -253,12 +254,12 @@ func TestReviewerFactSteeringCommitFenceMatrix(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Run("uncommitted", func(t *testing.T) {
-				store := mustCreateTestSession(t)
+				store := mustCreateFileTestSession(t)
 				engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-				restoreStep := setTestActiveStep(engine, "11111111-1111-4111-8111-111111111111")
+				activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 				defer restoreStep()
 				mustBlockTestEventLogAppends(t, store)
-				err := engine.steer(runtimeTestStepID("11111111-1111-4111-8111-111111111111"), testCase.intent())
+				err := engine.steer(activeStepID, testCase.intent())
 				if err == nil {
 					t.Fatal("uncommitted typed Reviewer append succeeded")
 				}
@@ -266,12 +267,12 @@ func TestReviewerFactSteeringCommitFenceMatrix(t *testing.T) {
 			t.Run("committed observer error", func(t *testing.T) {
 				observerErr := errors.New("typed Reviewer observer failed")
 				gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-				store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+				store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 				engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-				restoreStep := setTestActiveStep(engine, "22222222-2222-4222-8222-222222222222")
+				activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 				defer restoreStep()
 				gate.FailAfterCommit(observerErr)
-				err := engine.steer(runtimeTestStepID("22222222-2222-4222-8222-222222222222"), testCase.intent())
+				err := engine.steer(activeStepID, testCase.intent())
 				if !errors.Is(err, observerErr) {
 					t.Fatalf("committed typed Reviewer error = %v, want %v", err, observerErr)
 				}

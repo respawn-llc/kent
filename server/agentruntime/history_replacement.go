@@ -36,13 +36,13 @@ func (e *Engine) installHistoryReplacement(record session.EventRecord, replaceme
 		cache.RestoreMetadata(replacement.CacheMetadata)
 	}
 	mode := session.CompactionMode(replacement.Mode)
-	if err := e.compactionRuntimeState().SetHistoryReplacementMode(&mode); err != nil {
+	if err := e.compaction.SetHistoryReplacementMode(mode); err != nil {
 		return nil, fmt.Errorf("install history replacement mode: %w", err)
 	}
 	if replacement.CompactionNumber != nil {
-		e.compactionRuntimeState().SetCount(*replacement.CompactionNumber)
+		e.compaction.SetCount(*replacement.CompactionNumber)
 	} else {
-		count := e.compactionRuntimeState().IncrementCount()
+		count := e.compaction.IncrementCount()
 		stepID, _ := textutil.OptionalExact(record.StepID())
 		e.persistCompletedCompactionFactsBestEffort(stepID, count)
 	}

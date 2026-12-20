@@ -47,7 +47,6 @@ type ListTaskSearchPageDescriptorsRow struct {
 	ShortID            string
 	WorkflowID         runtimeids.WorkflowID
 	TaskTitle          string
-	IsDone             int64
 	StatusKind         interface{}
 	NodeIdsJson        interface{}
 	AttentionTypesJson interface{}
@@ -57,7 +56,6 @@ type ListTaskSearchPageDescriptorsRow struct {
 	TotalHitCount      int64
 	Ordinal            int64
 	SourceOrdinal      int64
-	TaskWeightedRank   float64
 	RawSnippet         interface{}
 }
 
@@ -91,7 +89,6 @@ func (q *Queries) ListTaskSearchPageDescriptors(ctx context.Context, arg ListTas
 			&item.ShortID,
 			&item.WorkflowID,
 			&item.TaskTitle,
-			&item.IsDone,
 			&item.StatusKind,
 			&item.NodeIdsJson,
 			&item.AttentionTypesJson,
@@ -101,7 +98,6 @@ func (q *Queries) ListTaskSearchPageDescriptors(ctx context.Context, arg ListTas
 			&item.TotalHitCount,
 			&item.Ordinal,
 			&item.SourceOrdinal,
-			&item.TaskWeightedRank,
 			&item.RawSnippet,
 		), listTaskSearchPageDescriptors, 12); err != nil {
 			return nil, err

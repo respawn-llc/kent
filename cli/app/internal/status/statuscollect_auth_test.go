@@ -8,40 +8,43 @@ import (
 
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 
+	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestAuthStageFromResponseProjectsTypedMethods(t *testing.T) {
-	for _, method := range []authpb.AuthMethod{
-		authpb.AuthMethod_AUTH_METHOD_API_KEY,
-		authpb.AuthMethod_AUTH_METHOD_OAUTH,
-		authpb.AuthMethod_AUTH_METHOD_NONE,
+	for _, tc := range []struct {
+		facts  *authpb.StatusFacts
+		method authpb.AuthMethod
+	}{
+		{&authpb.StatusFacts{MethodFacts: &authpb.StatusFacts_ApiKey{ApiKey: &authpb.APIKeyFacts{EnvironmentVariable: "TEST_KEY"}}}, authpb.AuthMethod_AUTH_METHOD_API_KEY},
+		{&authpb.StatusFacts{MethodFacts: &authpb.StatusFacts_Oauth{Oauth: &authpb.OAuthFacts{}}}, authpb.AuthMethod_AUTH_METHOD_OAUTH},
+		{&authpb.StatusFacts{MethodFacts: &authpb.StatusFacts_NoAuth{NoAuth: &emptypb.Empty{}}}, authpb.AuthMethod_AUTH_METHOD_NONE},
 	} {
+		tc.facts.ConnectionIdentity = &authpb.StatusFacts_ConnectionId{ConnectionId: "work"}
+		tc.facts.Provider = &authpb.ProviderFacts{Kind: authpb.ProviderKind_PROVIDER_KIND_OPENAI, Identifier: "openai"}
 		result := AuthStageFromResponse(&authpb.Status{
 			Resolution: &authpb.StatusResolution{
-				Resolution: &authpb.StatusResolution_Known{Known: &authpb.StatusFacts{
-					ConnectionId: "work",
-					Method:       method,
-					Provider:     &authpb.ProviderFacts{Kind: authpb.ProviderKind_PROVIDER_KIND_OPENAI},
-				}},
+				Resolution: &authpb.StatusResolution_Known{Known: tc.facts},
 			},
 		})
-		if result.Auth.Method != method || !result.Auth.Visible || result.Auth.Unavailable {
-			t.Fatalf("method %v projection = %+v", method, result)
+		if result.Auth.Method != tc.method || !result.Auth.Visible || result.Auth.Unavailable {
+			t.Fatalf("method %v projection = %+v", tc.method, result)
 		}
 	}
 }
 
 func TestAuthStageShowsGrokQuotaAlongsideAuthDetails(t *testing.T) {
-	connection := &authpb.ConnectionFacts{ConnectionId: "grok", Method: authpb.AuthMethod_AUTH_METHOD_OAUTH}
+	connectionID := "grok"
 	source := authpb.SubscriptionQuotaSource_SUBSCRIPTION_QUOTA_SOURCE_GROK
 	buildUsedPercent := float64(67)
 	chatUsedPercent := float64(19)
 	result := AuthStageFromResponse(&authpb.Status{
 		Resolution: &authpb.StatusResolution{Resolution: &authpb.StatusResolution_Known{
 			Known: &authpb.StatusFacts{
-				ConnectionId: "grok", Method: connection.Method, SessionConnection: connection,
-				Provider: &authpb.ProviderFacts{Kind: authpb.ProviderKind_PROVIDER_KIND_CONFIGURED_PROVIDER, Identifier: "grok"},
+				ConnectionIdentity: &authpb.StatusFacts_SessionConnectionId{SessionConnectionId: connectionID},
+				MethodFacts:        &authpb.StatusFacts_Oauth{Oauth: &authpb.OAuthFacts{}},
+				Provider:           &authpb.ProviderFacts{Kind: authpb.ProviderKind_PROVIDER_KIND_CONFIGURED_PROVIDER, Identifier: "grok"},
 			},
 		}},
 		Subscription: &authpb.SubscriptionFacts{
@@ -57,7 +60,7 @@ func TestAuthStageShowsGrokQuotaAlongsideAuthDetails(t *testing.T) {
 			}},
 		},
 	})
-	if !result.Auth.Visible || result.Auth.Connection != connection ||
+	if !result.Auth.Visible || result.Auth.ConnectionID == nil || *result.Auth.ConnectionID != connectionID ||
 		!result.Subscription.Applicable || result.Subscription.QuotaSource == nil ||
 		*result.Subscription.QuotaSource != source || len(result.Subscription.Windows) != 1 {
 		t.Fatalf("Grok Auth projection = %+v", result)
@@ -86,9 +89,8 @@ func TestAuthStageFromResponseProjectsUnavailableAndRetainedOAuth(t *testing.T) 
 	retained := AuthStageFromResponse(&authpb.Status{
 		Resolution: &authpb.StatusResolution{
 			Resolution: &authpb.StatusResolution_Known{Known: &authpb.StatusFacts{
-				ConnectionId: "work",
-				Method:       authpb.AuthMethod_AUTH_METHOD_OAUTH,
-				MethodFacts:  &authpb.StatusFacts_Oauth{Oauth: &authpb.OAuthFacts{Email: &email}},
+				ConnectionIdentity: &authpb.StatusFacts_ConnectionId{ConnectionId: "work"},
+				MethodFacts:        &authpb.StatusFacts_Oauth{Oauth: &authpb.OAuthFacts{Email: &email}},
 			}},
 			PartialFailure: refreshFailure,
 		},

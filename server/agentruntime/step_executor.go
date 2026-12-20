@@ -8,19 +8,18 @@ import (
 	"strings"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/server/workflowruntime"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
 
 type defaultStepExecutor struct {
-	engine   *Engine
-	phase    phaseProtocolEnforcer
-	reviewer reviewerPipeline
-	messages messageLifecycle
+	engine *Engine
 }
 
 type completedResponseNext uint8
@@ -34,20 +33,19 @@ const (
 )
 
 type preparedCompletedResponse struct {
-	next                         completedResponseNext
-	resolution                   completedResponseResolutionInstruction
-	response                     llm.Response
-	phaseTurn                    phaseProtocolTurn
-	assistant                    llm.Message
-	assistantProvenance          *TranscriptCommittedRowProvenance
-	resolutionOutcome            completedResponseResolutionOutcome
-	resolutionResolved           bool
-	acceptedCalls                acceptedResponseCalls
-	silentFinalAnswer            bool
-	assistantCommittedCoordinate *committedAssistantCoordinate
-	executedToolCall             bool
-	patchEditsApplied            bool
-	preflightRejection           *completedResponsePreflightRejection
+	next                completedResponseNext
+	resolution          completedResponseResolutionInstruction
+	response            llm.Response
+	phaseTurn           phaseProtocolTurn
+	assistant           llm.Message
+	assistantProvenance *TranscriptCommittedRowProvenance
+	resolutionOutcome   completedResponseResolutionOutcome
+	resolutionResolved  bool
+	acceptedCalls       acceptedResponseCalls
+	silentFinalAnswer   bool
+	executedToolCall    bool
+	patchEditsApplied   bool
+	preflightRejection  *completedResponsePreflightRejection
 }
 
 type completedResponsePreflightRejection struct {
@@ -119,7 +117,7 @@ func (c acceptedResponseCalls) toolCalls() []llm.ToolCall {
 }
 
 func (c *acceptedResponseCalls) establishCanonicalOrder(outputItems []llm.ResponseItem) error {
-	seenIDs := make(map[string]struct{}, len(c.local)+len(c.hosted))
+	seenIDs := make(map[runtimeids.ToolCallID]struct{}, len(c.local)+len(c.hosted))
 	for _, call := range c.local {
 		if err := registerAcceptedCallID(seenIDs, call.ID); err != nil {
 			return err
@@ -157,7 +155,7 @@ func (c *acceptedResponseCalls) establishCanonicalOrder(outputItems []llm.Respon
 		ref      acceptedResponseCallRef
 	}
 	positioned := make([]positionedCall, 0, len(c.local)+len(c.hosted))
-	seenPositions := make(map[int]string, len(c.local)+len(c.hosted))
+	seenPositions := make(map[int]runtimeids.ToolCallID, len(c.local)+len(c.hosted))
 	for index, call := range c.local {
 		positions := outputPositionsForLocalCall(outputItems, call.ID)
 		if len(positions) != 1 {
@@ -204,10 +202,9 @@ func (c *acceptedResponseCalls) establishCanonicalOrder(outputItems []llm.Respon
 	return nil
 }
 
-func registerAcceptedCallID(seen map[string]struct{}, callID string) error {
-	callID = strings.TrimSpace(callID)
-	if callID == "" {
-		return errors.New("accepted tool call ID is required")
+func registerAcceptedCallID(seen map[runtimeids.ToolCallID]struct{}, callID runtimeids.ToolCallID) error {
+	if err := callID.Validate(); err != nil {
+		return fmt.Errorf("accepted tool call ID: %w", err)
 	}
 	if _, exists := seen[callID]; exists {
 		return fmt.Errorf("accepted tool call ID %q is duplicated", callID)
@@ -216,8 +213,7 @@ func registerAcceptedCallID(seen map[string]struct{}, callID string) error {
 	return nil
 }
 
-func outputPositionsForLocalCall(items []llm.ResponseItem, callID string) []int {
-	callID = strings.TrimSpace(callID)
+func outputPositionsForLocalCall(items []llm.ResponseItem, callID runtimeids.ToolCallID) []int {
 	var positions []int
 	for position, item := range items {
 		switch item.Type {
@@ -227,7 +223,7 @@ func outputPositionsForLocalCall(items []llm.ResponseItem, callID string) []int 
 		}
 		itemID, hasItemID := textutil.OptionalTrimmed(item.ID)
 		itemCallID, hasItemCallID := textutil.OptionalTrimmed(item.CallID)
-		if hasItemID && itemID == callID || hasItemCallID && itemCallID == callID {
+		if hasItemID && runtimeids.ToolCallID(itemID) == callID || hasItemCallID && runtimeids.ToolCallID(itemCallID) == callID {
 			positions = append(positions, position)
 		}
 	}
@@ -235,9 +231,9 @@ func outputPositionsForLocalCall(items []llm.ResponseItem, callID string) []int 
 }
 
 func registerAcceptedOutputPosition(
-	seen map[int]string,
+	seen map[int]runtimeids.ToolCallID,
 	position int,
-	callID string,
+	callID runtimeids.ToolCallID,
 ) error {
 	if previousCallID, exists := seen[position]; exists {
 		return fmt.Errorf(
@@ -251,14 +247,10 @@ func registerAcceptedOutputPosition(
 	return nil
 }
 
-func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (stepLoopResult, error) {
-	return s.runStepLoopWithOptions(ctx, stepID, options)
-}
-
-func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
+func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
 	e := s.engine
 	defer func() {
-		runErr = errors.Join(runErr, s.messages.FinalizeShellOutcomes(stepID))
+		runErr = errors.Join(runErr, e.messageFlow.FinalizeShellOutcomes(stepID))
 	}()
 	executedToolCall := false
 	patchEditsApplied, mismatchWarningCommitted := false, false
@@ -269,10 +261,8 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 		if err := e.stepLifecycle.BeginAgentStepBoundary(ctx); err != nil {
 			return stepLoopResult{}, err
 		}
-		if e.backgroundFlow != nil {
-			if _, err := e.backgroundFlow.flushPendingNotices(stepID); err != nil {
-				return stepLoopResult{}, err
-			}
+		if _, err := e.backgroundFlow.flushPendingNotices(stepID); err != nil {
+			return stepLoopResult{}, err
 		}
 		if terminal, err := s.workflowDurableCompletionTerminal(ctx, stepID); err != nil {
 			return stepLoopResult{}, err
@@ -289,24 +279,24 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				if err == nil {
 					// The first request commits this turn's Queue item. Rebuilding
 					// that request may accept more Steers, never another Queue item.
-					options.UserInputSelection = steerUserInjections()
+					options.QueuedInput = nil
 				}
 				return request, err
 			},
 			llm.StreamCallbacks{
 				OnAssistantSourceComplete: func(source llm.AssistantSource) {
 					if streamSteerErr == nil {
-						streamSteerErr = e.steer(stepID, steerAssistantSourceCompleteIntent(source))
+						streamSteerErr = e.steer(stepID, steering.AssistantSourceComplete[*outputReducer](source))
 					}
 				},
 				OnAssistantDelta: func(delta llm.AssistantDelta) {
 					if streamSteerErr == nil {
-						streamSteerErr = e.steer(stepID, steerAssistantDeltaIntent(delta))
+						streamSteerErr = e.steer(stepID, steering.AssistantDelta[*outputReducer](delta))
 					}
 				},
 				OnReasoningSummaryDelta: func(delta llm.ReasoningSummaryDelta) {
 					if streamSteerErr == nil {
-						streamSteerErr = e.steer(stepID, steerReasoningDeltaIntent(delta))
+						streamSteerErr = e.steer(stepID, steering.ReasoningDelta[*outputReducer](delta))
 					}
 				},
 				OnOutputItem: func(item llm.ResponseItem) {
@@ -391,13 +381,12 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 		localToolCalls := acceptedCalls.local
 		hostedToolExecutions := acceptedCalls.hosted
 		silentFinalAnswer := prepared.silentFinalAnswer
-		assistantCommittedCoordinate := prepared.assistantCommittedCoordinate
 		assistantProvenance := cloneTranscriptCommittedRowProvenance(prepared.assistantProvenance)
 		assistantEventEmitted := resolution.committedAssistantEventPublished
 
 		if !silentFinalAnswer {
 			if phaseTurn.MissingAssistantPhase {
-				if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(missingAssistantPhaseWarning)}})); err != nil {
+				if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](missingAssistantPhaseWarning)); err != nil {
 					return stepLoopResult{}, err
 				}
 			}
@@ -471,12 +460,12 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				continue
 			}
 			if phaseTurn.EnforcePhaseProtocol && !messagePhaseIs(assistantMsg, llm.MessagePhaseFinal) {
-				if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(commentaryWithoutToolCallsWarning)}})); err != nil {
+				if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](commentaryWithoutToolCallsWarning)); err != nil {
 					return stepLoopResult{}, err
 				}
 				continue
 			}
-			if s.messages.HasPendingUserSteers() || e.backgroundFlow != nil && e.backgroundFlow.HasPendingNotices() {
+			if e.messageFlow.HasPendingUserSteers() || e.backgroundFlow.HasPendingNotices() {
 				if len(localToolCalls) == 0 && len(hostedToolExecutions) == 0 {
 					if err := e.stepLifecycle.DrainAgentStepBoundary(ctx); err != nil {
 						return stepLoopResult{}, err
@@ -485,7 +474,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				continue
 			}
 			if len(hostedToolExecutions) > 0 && !ordinaryTurnEnded {
-				_ = e.steer(stepID, steerEventIntent(Event{Kind: EventConversationUpdated, StepID: exactStepIDPointer(stepID), CommittedTranscriptChanged: true}))
+				_ = e.steer(stepID, steering.ConversationUpdated[*outputReducer]())
 				continue
 			}
 			if execution, active := e.currentNodeExecutionConfig(); active && execution.Controller != nil {
@@ -494,7 +483,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 					content = strings.TrimSpace(*assistantMsg.Content)
 				}
 				if assistantMsg.Content != nil && content == "" && !silentFinalAnswer {
-					if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(workflowFinalWithoutContentWarning)}})); err != nil {
+					if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](workflowFinalWithoutContentWarning)); err != nil {
 						return stepLoopResult{}, err
 					}
 					continue
@@ -519,33 +508,22 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				}
 			}
 
-			resolved := assistantMsg
-			resolvedCommittedCoordinate := cloneCommittedAssistantCoordinate(assistantCommittedCoordinate)
 			if silentFinalAnswer {
-				resolvedCommittedStart, resolvedCommittedStartSet := committedAssistantCoordinateFields(resolvedCommittedCoordinate)
-				return stepLoopResult{SilentFinal: true, ExecutedToolCall: executedToolCall, AssistantCommittedStart: resolvedCommittedStart, AssistantCommittedStartSet: resolvedCommittedStartSet}, nil
+				return stepLoopResult{SilentFinal: true, ExecutedToolCall: executedToolCall}, nil
 			}
 
-			resolvedCommittedStart, resolvedCommittedStartSet := committedAssistantCoordinateFields(resolvedCommittedCoordinate)
-			effectiveReviewerFrequency := options.ReviewerFrequency
-			effectiveReviewerClient := options.ReviewerClient
-			if options.RefreshReviewerConfigOnResolve {
-				effectiveReviewerFrequency, effectiveReviewerClient = e.reviewerTurnConfigSnapshot()
-			}
-			if !e.liveRun.supervisorTriggered() && s.reviewer.ShouldRunTurn(effectiveReviewerFrequency, effectiveReviewerClient, patchEditsApplied) {
-				if !assistantEventEmitted {
-					_ = s.publishCommittedAssistantMessage(stepID, resolved, resolvedCommittedCoordinate, assistantProvenance)
-					assistantEventEmitted = true
+			effectiveReviewerFrequency, effectiveReviewerClient := e.reviewerTurnConfigSnapshot()
+			if !assistantEventEmitted {
+				if err := e.steer(stepID, steerCommittedAssistantMessageIntent(assistantMsg, assistantProvenance)); err != nil {
+					return stepLoopResult{}, err
 				}
-				if err := e.startReviewer(ctx, stepID, effectiveReviewerClient, s.reviewer); err != nil {
+			}
+			if e.shouldRunReviewerTurn(effectiveReviewerFrequency, effectiveReviewerClient, patchEditsApplied) {
+				if err := e.startReviewer(ctx, stepID, effectiveReviewerClient); err != nil {
 					e.surfaceRunErrorForStep(stepID, err)
 				}
 			}
-			if !assistantEventEmitted {
-				_ = s.publishCommittedAssistantMessage(stepID, resolved, resolvedCommittedCoordinate, assistantProvenance)
-			}
-			resolvedCommittedStart, resolvedCommittedStartSet = committedAssistantCoordinateFields(resolvedCommittedCoordinate)
-			return stepLoopResult{FinalAnswer: textutil.Value(resolved), ExecutedToolCall: executedToolCall, AssistantCommittedStart: resolvedCommittedStart, AssistantCommittedStartSet: resolvedCommittedStartSet}, nil
+			return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
 		}
 
 	}
@@ -561,7 +539,7 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 		if err := ctx.Err(); err != nil {
 			return llm.Request{}, err
 		}
-		claim, err := s.messages.ProcessPendingShellActions(ctx, stepID, options.UserInputSelection)
+		claim, err := s.engine.messageFlow.ProcessPendingShellActions(ctx, stepID, options.QueuedInput)
 		if err != nil {
 			return llm.Request{}, err
 		}
@@ -576,16 +554,27 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 }
 
 func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, stepID string, options stepLoopOptions, mismatchWarningCommitted *bool, claim *queuedUserMessageClaim) (llm.Request, bool, error) {
-	defer s.messages.ReleasePendingInputClaim(claim)
-	prepared, err := s.messages.PreparePendingUserInjections(claim)
-	if err != nil {
-		return llm.Request{}, false, err
-	}
+	e := s.engine
+	defer e.messageFlow.ReleasePendingInputClaim(claim)
+	prepared := e.messageFlow.PreparePendingUserInjections(claim)
+	hasConversation, unansweredReminder := e.transcriptRuntimeState().idleResumeEvidence()
+	compactionCount := e.compaction.Count()
+	lastActivity := e.store.ContextFacts().LastAgentActivityAt
 	if err := s.prepareModelTurn(ctx, stepID, prepared.items...); err != nil {
 		return llm.Request{}, false, err
 	}
 	if err := s.engine.prepareRequestGenerationContext(ctx, stepID); err != nil {
 		return llm.Request{}, false, err
+	}
+	now := e.transcriptRuntimeState().now()
+	if hasConversation && !unansweredReminder && e.compaction.Count() == compactionCount &&
+		idleResumeEligible(e.cfg.IdleResumeReminderSeconds, lastActivity, now) {
+		prepared.prependRuntimeMessages([]llm.Message{{
+			Role:        llm.RoleDeveloper,
+			MessageType: textutil.Value(llm.MessageTypeIdleResumeReminder),
+			Content: textutil.Value(prompts.RenderIdleResumeReminder(
+				formatIdleResumeDuration(now.Sub(*lastActivity)), formatEnvironmentTime(now))),
+		}})
 	}
 	if err := s.engine.validateWorkflowInstructions(); err != nil {
 		return llm.Request{}, false, err
@@ -594,7 +583,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	if err != nil {
 		return llm.Request{}, false, err
 	}
-	if s.engine.HasPendingRuntimeOperations() || s.messages.HasPendingUserSteers() {
+	if s.engine.HasPendingRuntimeOperations() || e.messageFlow.HasPendingUserSteers() {
 		return llm.Request{}, true, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -608,7 +597,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	if err != nil {
 		return llm.Request{}, false, err
 	}
-	result, err := s.messages.CommitPreparedUserInjections(ctx, stepID, prepared, assembly.thinking)
+	result, err := e.messageFlow.CommitPreparedUserInjections(ctx, stepID, prepared, assembly.thinking)
 	observeQueuedUserFlushCommit(options, result)
 	if result.startedStep {
 		*mismatchWarningCommitted = false
@@ -633,7 +622,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		return preparedCompletedResponse{}, err
 	}
 	hostedToolExecutions := hostedToolExecutionsFromOutputItems(resp.OutputItems, tools.DefinitionsFor(shape.EnabledTools))
-	phaseTurn, err := s.phase.Apply(ctx, resp, resp.Assistant, localToolCalls, hostedToolExecutions)
+	phaseTurn, err := e.applyPhaseProtocol(ctx, resp, resp.Assistant, localToolCalls, hostedToolExecutions)
 	if err != nil {
 		return preparedCompletedResponse{}, err
 	}
@@ -722,7 +711,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		assistantMsg.ToolCalls = nil
 		acceptedCalls = acceptedResponseCalls{}
 		phaseTurn.Assistant = assistantMsg
-		if err := e.steer(stepID, steerEventIntent(Event{Kind: EventConversationUpdated, StepID: exactStepIDPointer(stepID), CommittedTranscriptChanged: true})); err != nil {
+		if err := e.steer(stepID, steering.ConversationUpdated[*outputReducer]()); err != nil {
 			return preparedCompletedResponse{}, err
 		}
 	}
@@ -745,34 +734,26 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		if assistantMsg.Content != nil {
 			assistantChars = len(*assistantMsg.Content)
 		}
-		if err := e.steer(stepID, steerEventIntent(Event{
-			Kind:   EventModelResponse,
-			StepID: exactStepIDPointer(stepID),
-			ModelResponse: &ModelResponseTrace{
-				AssistantPhase:   assistantPhase,
-				AssistantChars:   assistantChars,
-				ToolCallsCount:   len(resp.ToolCalls),
-				OutputItemsCount: len(resp.OutputItems),
-				OutputItemTypes:  summarizeOutputItemTypes(resp.OutputItems),
-			},
+		if err := e.steer(stepID, steering.ModelResponseReceived[*outputReducer](ModelResponseTrace{
+			AssistantPhase:   assistantPhase,
+			AssistantChars:   assistantChars,
+			ToolCallsCount:   len(resp.ToolCalls),
+			OutputItemsCount: len(resp.OutputItems),
+			OutputItemTypes:  summarizeOutputItemTypes(resp.OutputItems),
 		})); err != nil {
 			return preparedCompletedResponse{}, err
-		}
-	}
-	executableCallIDs := make(map[string]struct{}, len(acceptedCalls.local))
-	for _, call := range acceptedCalls.local {
-		if callID := strings.TrimSpace(call.ID); callID != "" {
-			executableCallIDs[callID] = struct{}{}
 		}
 	}
 	assistantCommitResult := steeringAssistantCommitResult{}
 	if err := e.steer(
 		stepID,
-		steerAssistantCommitIntent(assistantMsg, executableCallIDs, &assistantCommitResult),
+		steering.AssistantCommit[*outputReducer](steering.AssistantResponse{
+			NativeResponse: assistantMsg.NativeResponse, Content: assistantMsg.Content,
+			Phase: assistantMsg.Phase, ToolCalls: assistantMsg.ToolCalls, ReasoningItems: assistantMsg.ReasoningItems,
+		}, &assistantCommitResult),
 	); err != nil {
 		return preparedCompletedResponse{}, err
 	}
-	assistantCommittedCoordinate := assistantCommitResult.coordinate
 	assistantProvenance := assistantCommitResult.provenance
 	if assistantMsg.NativeResponse != nil {
 		if err := s.resetProvisionalReasoning(stepID); err != nil {
@@ -780,23 +761,22 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		}
 	}
 	if !acceptedCalls.hasCalls() {
-		e.compactionRuntimeState().SetManualCompactionEligible(true)
+		e.compaction.SetManualCompactionEligible(true)
 		e.persistManualCompactEligibilityBestEffort(stepID, true)
 	}
 	return preparedCompletedResponse{
-		next:                         completedResponseNextAccepted,
-		resolution:                   completedResponseAbortInstruction(),
-		resolutionOutcome:            assistantCommitResult.resolution,
-		resolutionResolved:           true,
-		response:                     resp,
-		phaseTurn:                    phaseTurn,
-		assistant:                    assistantMsg,
-		assistantProvenance:          cloneTranscriptCommittedRowProvenance(assistantProvenance),
-		acceptedCalls:                acceptedCalls,
-		silentFinalAnswer:            silentFinalAnswer,
-		assistantCommittedCoordinate: assistantCommittedCoordinate,
-		executedToolCall:             executedToolCall,
-		patchEditsApplied:            patchEditsApplied,
+		next:                completedResponseNextAccepted,
+		resolution:          completedResponseAbortInstruction(),
+		resolutionOutcome:   assistantCommitResult.resolution,
+		resolutionResolved:  true,
+		response:            resp,
+		phaseTurn:           phaseTurn,
+		assistant:           assistantMsg,
+		assistantProvenance: cloneTranscriptCommittedRowProvenance(assistantProvenance),
+		acceptedCalls:       acceptedCalls,
+		silentFinalAnswer:   silentFinalAnswer,
+		executedToolCall:    executedToolCall,
+		patchEditsApplied:   patchEditsApplied,
 	}, nil
 }
 
@@ -816,34 +796,13 @@ func responseCompletesAfterTools(assistant llm.Message, phase phaseProtocolTurn,
 
 func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls, options stepLoopOptions) (bool, bool, error) {
 	e := s.engine
-	toolCallMessage := llm.Message{
-		Role:      llm.RoleAssistant,
-		Phase:     textutil.Value(llm.MessagePhaseCommentary),
-		ToolCalls: calls.toolCalls(),
-	}
-	if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{toolCallMessage})); err != nil {
+	toolCallMessage := finalAnswerToolCalls(calls.toolCalls())
+	if err := e.steer(stepID, steering.FinalAnswerToolCalls[*outputReducer](toolCallMessage.ToolCalls)); err != nil {
 		return false, false, err
 	}
 
-	executableCallIDs := make(map[string]struct{}, len(calls.local))
-	for _, call := range calls.local {
-		if callID := strings.TrimSpace(call.ID); callID != "" {
-			executableCallIDs[callID] = struct{}{}
-		}
-	}
-	_, toolCallStarts := committedStartsForPersistedAssistantMessage(e, toolCallMessage, executableCallIDs)
-	e.rememberPendingToolCallStarts(toolCallStarts)
 	if len(VisibleChatEntriesFromMessage(toolCallMessage)) > 0 {
-		var committedCoordinate *committedAssistantCoordinate
-		for _, start := range toolCallStarts {
-			if committedCoordinate == nil || start < committedCoordinate.start {
-				committedCoordinate = &committedAssistantCoordinate{start: start}
-			}
-		}
-		if committedCoordinate == nil {
-			committedCoordinate, _ = committedStartsForPersistedAssistantMessage(e, toolCallMessage, nil)
-		}
-		if err := s.publishCommittedAssistantMessage(stepID, toolCallMessage, committedCoordinate); err != nil {
+		if err := e.steer(stepID, steerCommittedAssistantMessageIntent(toolCallMessage, nil)); err != nil {
 			return false, false, err
 		}
 	}
@@ -931,7 +890,7 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 		if record.Interrupted {
 			return true, true, nil
 		}
-		if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(workflowFinalAnswerNudge)}})); err != nil {
+		if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](workflowFinalAnswerNudge)); err != nil {
 			return true, false, err
 		}
 		return true, false, nil
@@ -953,7 +912,7 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 	if completeErr != nil {
 		if err := e.steer(
 			stepID,
-			steerLocalEntryIntent(workflowCompletionOperatorDiagnostic(completeErr, nil)),
+			steering.OperatorFeedback[*outputReducer](completeErr.Error(), nil),
 		); err != nil {
 			return true, true, err
 		}
@@ -993,7 +952,7 @@ func (s *defaultStepExecutor) appendWorkflowInvalidCompletionNudge(ctx context.C
 	if renderErr != nil {
 		return false, renderErr
 	}
-	return false, e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(content)}}))
+	return false, e.steer(stepID, steering.ModelFeedback[*outputReducer](content))
 }
 
 func (e *Engine) currentWorkflowCompletionInstructions(ctx context.Context) (string, error) {
@@ -1010,7 +969,7 @@ func (e *Engine) currentWorkflowCompletionInstructions(ctx context.Context) (str
 
 func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID string, preview ...llm.ResponseItem) error {
 	e := s.engine
-	handoffRequestPending := e.handoffRuntimeState().RequestSnapshot() != nil
+	handoffRequestPending := e.compaction.RequestSnapshot() != nil
 	if !handoffRequestPending {
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 			return err
@@ -1027,31 +986,27 @@ func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID strin
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 			return err
 		}
-		return newCompactionReminderCoordinator(e).maybeAppend(ctx, stepID)
+		return e.maybeAppendCompactionReminder(stepID)
 	}
 	if handoffRequestPending {
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 			return err
 		}
 	}
-	if err := e.autoCompactIfNeeded(ctx, stepID, compactionModeAuto, preview...); err != nil {
+	if err := e.autoCompactIfNeeded(ctx, stepID, preview...); err != nil {
 		return err
 	}
 	if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 		return err
 	}
-	return newCompactionReminderCoordinator(e).maybeAppend(ctx, stepID)
+	return e.maybeAppendCompactionReminder(stepID)
 }
 
-func (s *defaultStepExecutor) publishCommittedAssistantMessage(stepID string, msg llm.Message, coordinate *committedAssistantCoordinate, provenances ...*TranscriptCommittedRowProvenance) error {
-	return s.engine.steer(stepID, steerCommittedAssistantMessageIntent(msg, coordinate, provenances...))
-}
-
-func committedAssistantMessageFinalizesStreaming(msg llm.Message) bool {
+func committedAssistantMessageFinalizesStreaming(msg llm.Message, visible []ChatEntry) bool {
 	if msg.Role != llm.RoleAssistant || isBlankFinalAnswer(msg) {
 		return false
 	}
-	for _, entry := range VisibleChatEntriesFromMessage(msg) {
+	for _, entry := range visible {
 		if strings.TrimSpace(entry.Role) == "assistant" && strings.TrimSpace(entry.Text) != "" {
 			return true
 		}
@@ -1079,49 +1034,5 @@ func sameVisibleChatEntryContent(a, b ChatEntry) bool {
 		a.Text == b.Text &&
 		a.CondensedText == b.CondensedText &&
 		a.Phase == b.Phase &&
-		strings.TrimSpace(a.ToolCallID) == strings.TrimSpace(b.ToolCallID)
-}
-
-func committedStartsForPersistedAssistantMessage(e *Engine, msg llm.Message, executableCallIDs map[string]struct{}) (*committedAssistantCoordinate, map[string]int) {
-	if e == nil {
-		return nil, nil
-	}
-	persisted := normalizeMessageForTranscript(msg, e.transcriptWorkingDir())
-	entries := VisibleChatEntriesFromMessage(persisted)
-	if len(entries) == 0 {
-		return nil, nil
-	}
-	start := e.CommittedTranscriptEntryCount() - len(entries)
-	if start < 0 {
-		return nil, nil
-	}
-	toolCallStarts := make(map[string]int)
-	for idx, entry := range entries {
-		if !isToolCallEntryRole(strings.TrimSpace(entry.Role)) {
-			continue
-		}
-		callID := strings.TrimSpace(entry.ToolCallID)
-		if callID == "" {
-			continue
-		}
-		if _, ok := executableCallIDs[callID]; !ok {
-			continue
-		}
-		toolCallStarts[callID] = start + idx
-	}
-	return &committedAssistantCoordinate{start: start}, toolCallStarts
-}
-
-func committedAssistantCoordinateFields(coordinate *committedAssistantCoordinate) (int, bool) {
-	if coordinate == nil {
-		return 0, false
-	}
-	return coordinate.start, true
-}
-
-func committedAssistantCoordinateFromFields(start int, set bool) *committedAssistantCoordinate {
-	if !set {
-		return nil
-	}
-	return &committedAssistantCoordinate{start: start}
+		a.ToolCallID == b.ToolCallID
 }

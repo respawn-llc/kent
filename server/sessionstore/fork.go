@@ -121,10 +121,10 @@ func (b *forkReplayBatch) validateDrained() error {
 // userMessageSeq. It returns the forked store and the 1-based ordinal of that
 // user message among the parent's visible user messages (for naming/display).
 // User-driven forks select a fresh interactive contract, not a continuation.
-func ForkAtUserMessage(parentLog MaterializedEventLog, userMessageSeq int64, forkName string, category sessioncontract.SessionCategory, thinking ForkThinking) (*Store, int, error) {
+func ForkAtUserMessage(parentLog MaterializedEventLog, userMessageSeq int64, forkName string, category sessioncontract.SessionCategory, thinking ForkThinking, options ...StoreOption) (*Store, int, error) {
 	return streamChildFromParent(parentLog, forkName, category, ChildContextOptions{
 		InheritGoal: true,
-	}, userMessageSeq, thinking)
+	}, userMessageSeq, thinking, options...)
 }
 
 // CloneSession creates a child session that replays the parent's entire
@@ -136,12 +136,12 @@ func CloneSession(parentLog MaterializedEventLog, forkName *string, category ses
 		return nil, err
 	}
 	meta := parent.Meta()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), meta.WorkspaceContainer, meta.WorkspaceRoot, category)
-	if err != nil {
-		return nil, err
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: filepath.Dir(parent.Dir()), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: category,
 	}
 	options := []StoreOption{func(options *storeOptions) { *options = parent.options }}
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, forkName, thinking, options...)
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, forkName, thinking, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +160,7 @@ func streamChildFromParent(
 	contextOptions ChildContextOptions,
 	targetSeq int64,
 	thinking ForkThinking,
+	options ...StoreOption,
 ) (_ *Store, _ int, resultErr error) {
 	if err := ValidateOriginalThinkingEffort(&thinking.Desired); err != nil {
 		return nil, 0, err
@@ -170,11 +171,12 @@ func streamChildFromParent(
 	}
 	parentMeta := parent.Meta()
 	containerDir := filepath.Dir(parent.Dir())
-	child, err := newLazyWithStoreOptions(containerDir, parentMeta.WorkspaceContainer, parentMeta.WorkspaceRoot, category, parent.options)
+	childOptions := append([]StoreOption{func(options *storeOptions) { *options = parent.options }}, options...)
+	child, err := NewLazy(containerDir, parentMeta.WorkspaceContainer, parentMeta.WorkspaceRoot, category, childOptions...)
 	if err != nil {
 		return nil, 0, err
 	}
-	child.eventLogCreationVersion = eventLogVersionPointer(parentLog.log.version)
+	child.eventLogCreationVersion = eventLogVersionPointer(parentLog.version())
 	keepChild := false
 	defer func() {
 		if !keepChild {
@@ -204,7 +206,7 @@ func streamChildFromParent(
 	if err != nil {
 		return nil, 0, fmt.Errorf("materialize fork child event log: %w", err)
 	}
-	derived, cutOrdinal, err := streamReplay(parentLog, childLog.log.version, childLog.appendReplayRecordsWithEndByteCursor, targetSeq, thinking.PreserveNativeUpdates)
+	derived, cutOrdinal, err := streamReplay(parentLog, childLog.version(), childLog.appendReplayRecords, targetSeq, thinking.PreserveNativeUpdates)
 	if err != nil {
 		return nil, 0, fmt.Errorf("stream fork replay events: %w", err)
 	}
@@ -505,7 +507,7 @@ func InitializeCreationContext(child *Store, source CreationContextSource, kind 
 	}
 	child.mutationMu.Lock()
 	child.mu.Lock()
-	if child.persisted {
+	if child.persistence != storeLazy {
 		child.mu.Unlock()
 		child.mutationMu.Unlock()
 		return fmt.Errorf("session creation context is immutable after durability")

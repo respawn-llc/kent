@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"core/shared/transcriptmodel"
@@ -35,11 +36,57 @@ type EventRecordBatchAppendResult struct {
 	EndByteCursor *int64
 }
 
-func (c MaterializedEventLog) AppendModelInputRecords(stepID *string, payloads []EventRecordPayload, originalThinking *string) (EventRecordBatchAppendResult, error) {
+// TranscriptWriter is borrowed by the steering reducer for a single batch.
+// Copies and bound method values share the same revocable lease.
+type TranscriptWriter struct {
+	lease *transcriptWriterLease
+}
+
+type transcriptWriterLease struct {
+	mu  sync.Mutex
+	log *MaterializedEventLog
+}
+
+func (c MaterializedEventLog) BorrowTranscriptWriter() TranscriptWriter {
+	return TranscriptWriter{lease: &transcriptWriterLease{log: &c}}
+}
+
+func (w TranscriptWriter) Release() {
+	w.lease.mu.Lock()
+	defer w.lease.mu.Unlock()
+	w.lease.log = nil
+}
+
+func (w TranscriptWriter) lockActiveLog() (*MaterializedEventLog, error) {
+	if w.lease != nil {
+		w.lease.mu.Lock()
+		if log := w.lease.log; log != nil && log.store != nil {
+			return log, nil
+		}
+		w.lease.mu.Unlock()
+	}
+	return nil, errors.New("transcript append requires an active writer")
+}
+
+func (w TranscriptWriter) appendInputs(inputs []EventRecordAppendInput, transition recordMetadataTransition) (recordAppendOutcome, error) {
+	c, err := w.lockActiveLog()
+	if err != nil {
+		return recordAppendOutcome{}, err
+	}
+	defer w.lease.mu.Unlock()
+	return c.appendRecordInputsAtomic(inputs, transition)
+}
+
+func (w TranscriptWriter) AppendModelInputRecords(stepID *string, payloads []EventRecordPayload, originalThinking *string) (EventRecordBatchAppendResult, error) {
 	if err := ValidateOriginalThinkingEffort(originalThinking); err != nil {
 		return EventRecordBatchAppendResult{}, err
 	}
 	if len(payloads) == 0 {
+		c, err := w.lockActiveLog()
+		if err != nil {
+			return EventRecordBatchAppendResult{}, err
+		}
+		defer w.lease.mu.Unlock()
 		if originalThinking != nil && c.store.Meta().OriginalThinkingEffort == nil {
 			err := c.store.AdoptOriginalThinkingEffort(*originalThinking)
 			return EventRecordBatchAppendResult{}, err
@@ -50,7 +97,7 @@ func (c MaterializedEventLog) AppendModelInputRecords(stepID *string, payloads [
 	for i, payload := range payloads {
 		inputs[i] = EventRecordAppendInput{StepID: stepID, Payload: payload}
 	}
-	outcome, err := c.appendRecordInputsAtomic(inputs, func(meta *Meta) (bool, error) {
+	outcome, err := w.appendInputs(inputs, func(meta *Meta) (bool, error) {
 		if originalThinking != nil {
 			adoptOriginalThinkingEffort(meta, *originalThinking)
 		}
@@ -61,11 +108,11 @@ func (c MaterializedEventLog) AppendModelInputRecords(stepID *string, payloads [
 	}, err
 }
 
-func (c MaterializedEventLog) AppendRecord(
+func (w TranscriptWriter) AppendRecord(
 	stepID *string,
 	payload EventRecordPayload,
 ) (EventRecord, CommitReceipt, error) {
-	outcome, err := c.appendRecordInputsAtomic([]EventRecordAppendInput{{
+	outcome, err := w.appendInputs([]EventRecordAppendInput{{
 		StepID: stepID, Payload: payload,
 	}}, nil)
 	if len(outcome.records) != 1 {
@@ -80,7 +127,7 @@ func (c MaterializedEventLog) AppendRecord(
 	return outcome.records[0], CommitReceipt{Committed: outcome.committed}, err
 }
 
-func (c MaterializedEventLog) AppendRecordsAtomic(
+func (w TranscriptWriter) AppendRecordsAtomic(
 	stepID *string,
 	payloads []EventRecordPayload,
 ) ([]EventRecord, CommitReceipt, error) {
@@ -88,43 +135,23 @@ func (c MaterializedEventLog) AppendRecordsAtomic(
 	for index, payload := range payloads {
 		inputs[index] = EventRecordAppendInput{StepID: stepID, Payload: payload}
 	}
-	return c.AppendRecordBatchAtomic(inputs)
+	return w.AppendRecordBatchAtomic(inputs)
 }
 
-func (c MaterializedEventLog) AppendRecordBatchAtomic(inputs []EventRecordAppendInput) ([]EventRecord, CommitReceipt, error) {
-	outcome, err := c.appendRecordInputsAtomic(inputs, nil)
+func (w TranscriptWriter) AppendRecordBatchAtomic(inputs []EventRecordAppendInput) ([]EventRecord, CommitReceipt, error) {
+	outcome, err := w.appendInputs(inputs, nil)
 	return outcome.records, CommitReceipt{Committed: outcome.committed}, err
-}
-
-func (c MaterializedEventLog) AppendReplayRecords(
-	records []EventRecord,
-) ([]EventRecord, error) {
-	outcome, err := c.appendReplayRecords(records, false)
-	return outcome.records, err
-}
-
-func (c MaterializedEventLog) appendReplayRecordsWithEndByteCursor(
-	records []EventRecord,
-) (recordAppendOutcome, error) {
-	return c.appendReplayRecords(records, true)
 }
 
 func (c MaterializedEventLog) appendReplayRecords(
 	records []EventRecord,
-	requireEndByteCursor bool,
 ) (recordAppendOutcome, error) {
-	if requireEndByteCursor && c.store == nil {
-		return recordAppendOutcome{}, errors.New(
-			"materialized event log owning Store is required",
-		)
-	}
 	inputs, err := replayRecordInputs(records)
 	if err != nil {
 		return recordAppendOutcome{}, err
 	}
 	outcome, err := c.appendRecordInputsAtomic(inputs, nil)
-	if err == nil && requireEndByteCursor &&
-		(outcome.endByteCursor == nil || *outcome.endByteCursor <= 0) {
+	if err == nil && (outcome.endByteCursor == nil || *outcome.endByteCursor <= 0) {
 		err = errors.New(
 			"replayed typed records did not produce a positive event-log byte cursor",
 		)
@@ -153,11 +180,11 @@ func replayRecordInputs(records []EventRecord) ([]EventRecordAppendInput, error)
 	return inputs, nil
 }
 
-func (c MaterializedEventLog) AppendHistoryReplacement(
+func (w TranscriptWriter) AppendHistoryReplacement(
 	stepID *string,
 	record HistoryReplacementRecord,
 ) (EventRecord, CommitReceipt, error) {
-	outcome, err := c.appendRecordInputsAtomic([]EventRecordAppendInput{{
+	outcome, err := w.appendInputs([]EventRecordAppendInput{{
 		StepID: stepID, Payload: record,
 	}}, func(meta *Meta) (bool, error) {
 		*meta = ProjectSnapshotBoundary(*meta, SnapshotBoundaryCompaction)
@@ -175,11 +202,13 @@ func (c MaterializedEventLog) AppendHistoryReplacement(
 	return outcome.records[0], CommitReceipt{Committed: outcome.committed}, err
 }
 
-func (c MaterializedEventLog) AppendGeneratedRecoveredWarning(
-	record LocalEntryRecord,
-) (CommitReceipt, error) {
+func (s *Store) AppendGeneratedRecoveredWarning(warning string) (CommitReceipt, error) {
+	c, err := s.MaterializeEventLog()
+	if err != nil {
+		return CommitReceipt{}, err
+	}
 	outcome, err := c.appendRecordInputsAtomic([]EventRecordAppendInput{{
-		Payload: record,
+		Payload: LocalEntryRecord{Visibility: EntryVisibilityOngoing, Role: "warning", Text: &warning},
 	}}, func(meta *Meta) (bool, error) {
 		if meta.GeneratedRecoveredWarningIssued {
 			return false, nil
@@ -204,16 +233,11 @@ func (c MaterializedEventLog) AppendGeneratedRecoveredWarning(
 	}
 }
 
-func (c MaterializedEventLog) AppendRecordWithEndByteCursor(
+func (w TranscriptWriter) AppendRecordWithEndByteCursor(
 	stepID *string,
 	payload EventRecordPayload,
 ) (EventRecordAppendResult, error) {
-	if c.store == nil {
-		return EventRecordAppendResult{}, errors.New(
-			"materialized event log owning Store is required",
-		)
-	}
-	outcome, err := c.appendRecordInputsAtomic([]EventRecordAppendInput{{
+	outcome, err := w.appendInputs([]EventRecordAppendInput{{
 		StepID: stepID, Payload: payload,
 	}}, nil)
 	result := EventRecordAppendResult{
@@ -251,12 +275,13 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 	s := c.store
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
-	lock, lockPath, err := acquireEventLogPersistenceLock(s.sessionDir)
+	location := s.recordLocation()
+	release, err := s.options.records.LockMutation(location)
 	if err != nil {
 		return recordAppendOutcome{}, err
 	}
-	defer joinEventLogPersistenceLockRelease(&resultErr, lock, lockPath)
-	currentMeta, err := resolvePersistedSessionMetaForDir(s.sessionDir, s.options)
+	defer joinRecordMutationRelease(&resultErr, release)
+	currentMeta, err := resolvePersistedSessionMetaForDir(location.Dir, s.options)
 	if err != nil {
 		return recordAppendOutcome{}, err
 	}
@@ -272,90 +297,60 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 			"event append requires materialized event-log capability",
 		)
 	}
-	if log.lastSequence != s.meta.LastSequence {
+	snapshot := log.snapshot
+	if snapshot.Revision() != s.meta.LastSequence {
 		s.mu.Unlock()
 		return recordAppendOutcome{}, fmt.Errorf(
 			"materialized event-log revision %d does not match metadata revision %d",
-			log.lastSequence,
+			snapshot.Revision(),
 			s.meta.LastSequence,
 		)
 	}
-	if currentMeta.LastSequence != log.lastSequence {
+	if currentMeta.LastSequence != snapshot.Revision() {
 		s.mu.Unlock()
 		return recordAppendOutcome{}, errors.New("Session transcript advanced through another writer")
 	}
 	appendNow := storeTimestamp(s.options)
-	records, err := buildAppendRecords(inputs, log.version, log.lastSequence, appendNow)
+	records, err := buildAppendRecords(inputs, snapshot.Version(), snapshot.Revision(), appendNow)
 	if err != nil {
 		s.mu.Unlock()
 		return recordAppendOutcome{}, err
 	}
 
-	previousMeta := cloneMeta(s.meta)
-	previousVersion := s.metadataVersion
-	previousFreshness := s.conversationFreshness
-	if err := s.advanceAppendedRecordMetadataLocked(records); err != nil {
-		s.meta = previousMeta
-		s.conversationFreshness = previousFreshness
+	next := cloneMeta(s.meta)
+	if err := advanceAppendedRecordMetadata(&next, records); err != nil {
 		s.mu.Unlock()
 		return recordAppendOutcome{records: records}, err
 	}
 	if transition != nil {
-		applied, err := transition(&s.meta)
+		applied, err := transition(&next)
 		if err != nil {
-			s.meta = previousMeta
-			s.conversationFreshness = previousFreshness
 			s.mu.Unlock()
 			return recordAppendOutcome{records: records}, err
 		}
 		if !applied {
-			s.meta = previousMeta
-			s.conversationFreshness = previousFreshness
 			s.mu.Unlock()
 			return recordAppendOutcome{}, nil
 		}
 	}
-	postMeta := cloneMeta(s.meta)
-	postMeta.LastSequence = records[len(records)-1].Seq()
-	postMeta.UpdatedAt = appendNow
-	candidate := *log
-	endOffset, err := candidate.appendRecords(records)
+	next.LastSequence = records[len(records)-1].Seq()
+	next.UpdatedAt = appendNow
+	candidate, err := snapshot.PrepareAppend(records)
 	if err != nil {
-		s.meta = previousMeta
-		s.conversationFreshness = previousFreshness
 		s.mu.Unlock()
 		return recordAppendOutcome{records: records}, err
 	}
-	endByteCursor := &endOffset
-	s.meta = postMeta
-	observation, err := s.preparePersistenceObservationLocked()
-	if err != nil {
-		s.meta = previousMeta
-		s.conversationFreshness = previousFreshness
-		s.mu.Unlock()
-		return recordAppendOutcome{records: records}, err
-	}
-	s.meta = previousMeta
-	s.conversationFreshness = previousFreshness
-	s.mu.Unlock()
-	receipt, persistErr := s.observePersistenceReceipt(observation)
+	receipt, persistErr := s.commitMetadataLocked(next, func() {
+		candidate.publish()
+		log.snapshot = candidate.Snapshot
+	})
 	if !receipt.Committed {
-		s.mu.Lock()
-		s.metadataVersion = previousVersion
-		s.mu.Unlock()
 		return recordAppendOutcome{records: records}, persistErr
 	}
-	s.mu.Lock()
-	*log = candidate
-	s.meta = postMeta
-	if postMeta.ConversationEstablished {
-		s.conversationFreshness = ConversationFreshnessEstablished
-	}
-	s.mu.Unlock()
 	outcome = recordAppendOutcome{
 		records:       records,
 		committed:     true,
-		endByteCursor: endByteCursor,
+		endByteCursor: &candidate.EndOffset,
 	}
 	return outcome, persistErr
 }
@@ -389,14 +384,14 @@ func buildAppendRecords(inputs []EventRecordAppendInput, version int, previousSe
 	return records, nil
 }
 
-func (s *Store) advanceAppendedRecordMetadataLocked(records []EventRecord) error {
-	if err := s.captureFirstPromptPreviewFromRecordsLocked(records); err != nil {
+func advanceAppendedRecordMetadata(meta *Meta, records []EventRecord) error {
+	if err := captureFirstPromptPreviewFromRecords(meta, records); err != nil {
 		return err
 	}
-	if err := s.advanceConversationFreshnessFromRecordsLocked(records); err != nil {
+	if err := advanceConversationFreshnessFromRecords(meta, records); err != nil {
 		return err
 	}
-	return advanceActiveWorkflowAssignmentFromRecords(&s.meta, records)
+	return advanceActiveWorkflowAssignmentFromRecords(meta, records)
 }
 
 func projectEventPayloadForVersion(version int, payload EventRecordPayload) (EventRecordPayload, error) {
@@ -478,8 +473,8 @@ func advanceActiveWorkflowAssignmentFromRecords(meta *Meta, records []EventRecor
 	return nil
 }
 
-func (s *Store) captureFirstPromptPreviewFromRecordsLocked(records []EventRecord) error {
-	if s.meta.FirstPromptPreview != "" {
+func captureFirstPromptPreviewFromRecords(meta *Meta, records []EventRecord) error {
+	if meta.FirstPromptPreview != "" {
 		return nil
 	}
 	for _, record := range records {
@@ -495,16 +490,15 @@ func (s *Store) captureFirstPromptPreviewFromRecordsLocked(records []EventRecord
 		) {
 			continue
 		}
-		s.captureFirstPromptPreviewLocked(*message.Content)
-		if s.meta.FirstPromptPreview != "" {
+		if meta.captureFirstPromptPreview(*message.Content) {
 			return nil
 		}
 	}
 	return nil
 }
 
-func (s *Store) advanceConversationFreshnessFromRecordsLocked(records []EventRecord) error {
-	if s.conversationFreshness == ConversationFreshnessEstablished {
+func advanceConversationFreshnessFromRecords(meta *Meta, records []EventRecord) error {
+	if meta.ConversationEstablished {
 		return nil
 	}
 	for _, record := range records {
@@ -517,8 +511,7 @@ func (s *Store) advanceConversationFreshnessFromRecordsLocked(records []EventRec
 			return err
 		}
 		if visible || IsContextBoundary(kind) {
-			s.conversationFreshness = ConversationFreshnessEstablished
-			s.meta.ConversationEstablished = true
+			meta.ConversationEstablished = true
 			return nil
 		}
 	}

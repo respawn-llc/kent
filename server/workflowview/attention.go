@@ -13,9 +13,10 @@ import (
 
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
+	"core/server/runtimeview"
 	"core/server/sessionruntime"
 	"core/server/workflow"
-	"core/shared/clientui"
+	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -27,10 +28,10 @@ type Attention struct {
 	queries     *sqlitegen.Queries
 	definitions *DefinitionProjection
 	authority   *sessionruntime.Authority
-	prompts     PendingPromptSource
+	prompts     runtimeview.PendingPromptSource
 }
 
-func NewAttention(metadataStore *metadata.Store, definitions *DefinitionProjection, authority *sessionruntime.Authority, prompts PendingPromptSource) (*Attention, error) {
+func NewAttention(metadataStore *metadata.Store, definitions *DefinitionProjection, authority *sessionruntime.Authority, prompts runtimeview.PendingPromptSource) (*Attention, error) {
 	if metadataStore == nil || metadataStore.Queries() == nil {
 		return nil, errors.New("metadata store is required")
 	}
@@ -63,7 +64,7 @@ func (a *Attention) List(ctx context.Context, req *taskpb.AttentionListRequest) 
 	if err != nil {
 		return nil, err
 	}
-	live, err := a.liveQuestionCandidates(ctx, nil, nil)
+	live, err := a.liveQuestionCandidates(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +86,6 @@ func (a *Attention) List(ctx context.Context, req *taskpb.AttentionListRequest) 
 	return &taskpb.AttentionListSuccess{
 		Items:         items,
 		NextPageToken: nextPageToken,
-		GeneratedAt:   timestamppb.Now(),
 	}, nil
 }
 
@@ -102,14 +102,13 @@ func (a *Attention) ListTask(ctx context.Context, req *taskpb.TaskAttentionListR
 	if err != nil {
 		return nil, err
 	}
-	live, err := a.liveQuestionCandidates(ctx, &taskID, &task)
+	live, err := a.liveQuestionCandidates(ctx, &task)
 	if err != nil {
 		return nil, err
 	}
 	items := mergeAttentionCandidates(attentionPageCursor{}, durable, live)
 	return &taskpb.TaskAttentionListSuccess{
-		Items:       items,
-		GeneratedAt: timestamppb.Now(),
+		Items: items,
 	}, nil
 }
 
@@ -128,9 +127,26 @@ func (a *Attention) durableCandidates(ctx context.Context, cursor attentionPageC
 	if err != nil {
 		return nil, err
 	}
+	var approvalIDs []workflow.ApprovalID
+	for _, row := range rows {
+		if row.Kind == "approval" {
+			if !row.ApprovalID.Valid {
+				return nil, fmt.Errorf("approval attention candidate %q has no approval id", row.ID)
+			}
+			id, err := workflow.ParseApprovalID(row.ApprovalID.String)
+			if err != nil {
+				return nil, err
+			}
+			approvalIDs = append(approvalIDs, id)
+		}
+	}
+	approvals, err := a.definitions.store.PendingApprovalsByID(ctx, approvalIDs)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]attentionCandidate, 0, len(rows))
 	for _, row := range rows {
-		item, err := a.durableCandidate(ctx, row)
+		item, err := durableCandidate(row, approvals)
 		if err != nil {
 			return nil, err
 		}
@@ -153,25 +169,17 @@ func (a *Attention) durableCandidateRows(ctx context.Context, cursor attentionPa
 	})
 }
 
-func (a *Attention) durableCandidate(ctx context.Context, row sqlitegen.ListWorkflowDurableAttentionCandidatesRow) (*taskpb.AttentionItem, error) {
+func durableCandidate(row sqlitegen.ListWorkflowDurableAttentionCandidatesRow, approvals map[workflow.ApprovalID]workflow.PendingApproval) (*taskpb.AttentionItem, error) {
 	switch row.Kind {
 	case "approval":
-		if !row.ApprovalID.Valid {
-			return nil, fmt.Errorf("approval attention candidate %q has no approval id", row.ID)
-		}
-		parsedApprovalID, err := workflow.ParseApprovalID(strings.TrimSpace(row.ApprovalID.String))
-		if err != nil {
-			return nil, err
-		}
-		approvalID := parsedApprovalID.String()
-		approval, err := a.pendingApproval(ctx, workflow.TaskID(row.TaskID), approvalID)
-		if err != nil {
-			return nil, err
+		approvalID := row.ApprovalID.String
+		approval, ok := approvals[workflow.ApprovalID(approvalID)]
+		if !ok || approval.Source.TaskID != workflow.TaskID(row.TaskID) {
+			return nil, fmt.Errorf("approval attention candidate %q is no longer pending for task %q", approvalID, row.TaskID)
 		}
 		snapshot := approvalAttentionSnapshot(approval)
 		return &taskpb.AttentionItem{
 			Id:          row.ID,
-			Kind:        taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_APPROVAL,
 			ProjectId:   row.ProjectID,
 			WorkflowId:  row.WorkflowID.String(),
 			TaskId:      row.TaskID,
@@ -204,14 +212,13 @@ func (a *Attention) durableCandidate(ctx context.Context, row sqlitegen.ListWork
 		}
 		return &taskpb.AttentionItem{
 			Id:          row.ID,
-			Kind:        taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_INTERRUPTED_CURRENT_NODE,
 			ProjectId:   row.ProjectID,
 			WorkflowId:  row.WorkflowID.String(),
 			TaskId:      row.TaskID,
 			TaskShortId: row.ShortID,
 			TaskTitle:   row.Title,
 			Detail: &taskpb.AttentionItem_InterruptedCurrentNode{InterruptedCurrentNode: &taskpb.InterruptedAttention{
-				CurrentNode: currentNode, SessionId: currentNode.SessionId, Details: details,
+				CurrentNode: currentNode, Details: details,
 			}},
 			OccurredAt: timestamppb.New(time.UnixMilli(row.OccurredAtUnixMs)),
 		}, nil
@@ -220,30 +227,23 @@ func (a *Attention) durableCandidate(ctx context.Context, row sqlitegen.ListWork
 	}
 }
 
-func (a *Attention) pendingApproval(ctx context.Context, taskID workflow.TaskID, approvalID string) (workflow.PendingApproval, error) {
-	approvals, err := a.definitions.store.ListPendingApprovals(ctx, taskID)
-	if err != nil {
-		return workflow.PendingApproval{}, err
-	}
-	for _, approval := range approvals {
-		if approval.ID.String() == approvalID {
-			return approval, nil
-		}
-	}
-	return workflow.PendingApproval{}, fmt.Errorf("approval attention candidate %q is no longer pending for task %q", approvalID, taskID)
-}
-
 func approvalAttentionSnapshot(approval workflow.PendingApproval) *taskpb.ApprovalSnapshot {
 	targets := make([]*taskpb.ApprovalTarget, 0, len(approval.Branches))
 	for _, branch := range approval.Branches {
-		targets = append(targets, &taskpb.ApprovalTarget{DisplayName: branch.Target.DisplayName})
+		if branch.Target != nil {
+			targets = append(targets, &taskpb.ApprovalTarget{DisplayName: branch.Target.DisplayName})
+		}
+	}
+	availability := taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_UNAVAILABLE
+	if approval.ChoiceAvailable() {
+		availability = taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_AVAILABLE
 	}
 	return &taskpb.ApprovalSnapshot{
 		SourceNodeDisplayName: approval.Transition.SourceDisplayName,
 		Targets:               targets,
 		Commentary:            textutil.OptionalExactString(approval.Commentary),
 		OutputValues:          attentionOutputValues(approval.OutputValues),
-		WorkflowRevisionSeen:  approval.WorkflowVersion,
+		ChoiceAvailability:    availability,
 	}
 }
 
@@ -316,7 +316,7 @@ func currentNodeReferenceFromAttentionCandidate(row sqlitegen.ListWorkflowDurabl
 	return reference, nil
 }
 
-func (a *Attention) liveQuestionCandidates(ctx context.Context, taskFilter *string, selectedTask *sqlitegen.TaskRecord) ([]attentionCandidate, error) {
+func (a *Attention) liveQuestionCandidates(ctx context.Context, selectedTask *sqlitegen.TaskRecord) ([]attentionCandidate, error) {
 	var snapshots map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot
 	var err error
 	if selectedTask == nil {
@@ -329,77 +329,72 @@ func (a *Attention) liveQuestionCandidates(ctx context.Context, taskFilter *stri
 	if err != nil {
 		return nil, err
 	}
-	out := []attentionCandidate{}
+	type liveQuestion struct {
+		task      *sqlitegen.TaskRecord
+		node      workflow.CurrentNodeReference
+		sessionID runtimeids.SessionID
+		pending   runtimeview.PendingPromptSnapshot
+	}
+	var matches []liveQuestion
+	var sessionIDs []string
 	for taskID, snapshot := range snapshots {
-		if taskFilter != nil && string(taskID) != *taskFilter {
-			continue
-		}
-		var task *sqlitegen.TaskRecord
+		task := selectedTask
 		for _, execution := range snapshot.Executions {
-			if !execution.HasPendingPromptKind(sessionruntime.PendingPromptKindQuestion) &&
-				!execution.HasPendingPromptKind(sessionruntime.PendingPromptKindSessionApproval) {
+			if !execution.HasPendingPrompts() {
 				continue
 			}
-			if execution.Agent == nil {
-				return nil, fmt.Errorf("task %q has a question on a non-agent execution", taskID)
-			}
-			if task == nil {
-				record, err := a.queries.GetTask(ctx, string(taskID))
-				if err != nil {
-					return nil, err
-				}
-				task = &record
-			}
-			prompts, err := a.prompts.ListPendingPrompts(execution.Agent.SessionID.String())
-			if err != nil {
-				return nil, err
-			}
-			promptsByID := make(map[clientui.ToolCallID]PendingPromptSnapshot, len(prompts))
-			for _, prompt := range prompts {
-				if _, duplicate := promptsByID[prompt.ToolCallID]; duplicate {
-					return nil, fmt.Errorf("task %q session %q has duplicate pending prompt %q", taskID, execution.Agent.SessionID, prompt.ToolCallID)
-				}
-				promptsByID[prompt.ToolCallID] = prompt
-			}
-			for _, promptReference := range execution.PendingPrompts {
-				if promptReference.Kind != sessionruntime.PendingPromptKindQuestion &&
-					promptReference.Kind != sessionruntime.PendingPromptKindSessionApproval {
+			agent := execution.Agent
+			sessionID := agent.SessionID.String()
+			for _, pending := range a.prompts.ListPendingPrompts(sessionID) {
+				req := pending.Request
+				ref, present := execution.PendingPrompts[req.ToolCallID]
+				if !present || pending.ScopeID != agent.ScopeID || req.StepID != ref.StepID {
 					continue
 				}
-				prompt, present := promptsByID[promptReference.ToolCallID]
-				if !present {
-					continue
+				if req.Approval != (ref.Kind == sessionruntime.PendingPromptKindSessionApproval) {
+					return nil, fmt.Errorf("task %q session %q prompt for tool call %q changed prompt kind", taskID, sessionID, req.ToolCallID)
 				}
-				question, present, err := pendingQuestionFromPrompt(prompt)
-				if err != nil {
-					return nil, err
+				if task == nil {
+					record, err := a.queries.GetTask(ctx, string(taskID))
+					if err != nil {
+						return nil, err
+					}
+					task = &record
 				}
-				if !present {
-					continue
-				}
-				if prompt.Approval != (promptReference.Kind == sessionruntime.PendingPromptKindSessionApproval) {
-					return nil, fmt.Errorf("task %q session %q prompt for tool call %q changed prompt kind", taskID, execution.Agent.SessionID, promptReference.ToolCallID)
-				}
-				occurredAt := prompt.CreatedAt.UnixMilli()
-				currentNode := workflowCurrentNodeReference(execution.Ref.CurrentNode)
-				out = append(out, attentionCandidate{item: &taskpb.AttentionItem{
-					Id:          liveQuestionAttentionID(execution.Agent.SessionID, prompt.StepID, prompt.ToolCallID),
-					Kind:        taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_QUESTION,
-					ProjectId:   task.ProjectID,
-					WorkflowId:  task.WorkflowID.String(),
-					TaskId:      task.ID,
-					TaskShortId: task.ShortID,
-					TaskTitle:   task.Title,
-					Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
-						Message: textutil.OptionalExactString(question.message), CurrentNode: currentNode, Question: question.prompt,
-					}},
-					OccurredAt: timestamppb.New(time.UnixMilli(occurredAt)),
-				}})
+				sessionIDs = append(sessionIDs, sessionID)
+				matches = append(matches, liveQuestion{task, execution.Ref.CurrentNode, agent.SessionID, pending})
 			}
 		}
 	}
-	if err := a.attachLiveQuestionSessionNames(ctx, out); err != nil {
+	names, err := resolveSessionPresentations(ctx, a.queries.ListSessionNamesByIDs, sessionIDs)
+	if err != nil {
 		return nil, err
+	}
+	out := make([]attentionCandidate, 0, len(matches))
+	for _, match := range matches {
+		task, pending := match.task, match.pending
+		presentation := names[match.sessionID.String()]
+		question, err := pending.Observation(runtimeids.SessionIdentity{ID: match.sessionID, ShortID: protoapi.SessionShortIDFromProto(presentation.ShortID)})
+		if err != nil {
+			return nil, err
+		}
+		prompt, err := protoapi.ObservationQuestionToProto(question)
+		if err != nil {
+			return nil, err
+		}
+		currentNode := workflowCurrentNodeReference(match.node)
+		out = append(out, attentionCandidate{item: &taskpb.AttentionItem{
+			Id:          liveQuestionAttentionID(match.sessionID, question.StepID(), pending.Request.ToolCallID),
+			ProjectId:   task.ProjectID,
+			WorkflowId:  task.WorkflowID.String(),
+			TaskId:      task.ID,
+			TaskShortId: task.ShortID,
+			TaskTitle:   task.Title,
+			Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
+				CurrentNode: currentNode, Question: prompt, SessionName: presentation.Name,
+			}},
+			OccurredAt: timestamppb.New(pending.CreatedAt.Truncate(time.Millisecond)),
+		}})
 	}
 	return out, nil
 }
@@ -407,27 +402,9 @@ func (a *Attention) liveQuestionCandidates(ctx context.Context, taskFilter *stri
 func liveQuestionAttentionID(
 	sessionID runtimeids.SessionID,
 	stepID runtimeids.StepID,
-	toolCallID clientui.ToolCallID,
+	toolCallID runtimeids.ToolCallID,
 ) string {
 	return "question:" + sessionID.String() + ":" + stepID.String() + ":" + string(toolCallID)
-}
-
-func (a *Attention) attachLiveQuestionSessionNames(ctx context.Context, candidates []attentionCandidate) error {
-	sessionIDs := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		sessionIDs = append(sessionIDs, candidate.item.GetQuestion().Question.SessionId)
-	}
-	names, err := resolveSessionPresentations(ctx, a.queries.ListSessionNamesByIDs, sessionIDs)
-	if err != nil {
-		return err
-	}
-	for index := range candidates {
-		question := candidates[index].item.GetQuestion()
-		presentation := names[question.Question.SessionId]
-		question.SessionName = presentation.Name
-		question.Question.ShortId = presentation.ShortID
-	}
-	return nil
 }
 
 func mergeAttentionCandidates(cursor attentionPageCursor, groups ...[]attentionCandidate) []*taskpb.AttentionItem {

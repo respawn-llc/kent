@@ -52,7 +52,7 @@ func taskDependencyMutationSubcommand(kind taskDependencyMutationKind, args []st
 	fs := newCommandFlagSet(config.Command+" task dep "+string(kind), stderr, usage)
 	blockerRef := fs.String("blocker", "", "Blocker Task ID or project-scoped Short ID")
 	blockedRef := fs.String("blocked", "", "Blocked Task ID or project-scoped Short ID")
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve Short IDs")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve Task Short IDs")
 	jsonOut := fs.Bool("json", false, "write the typed dependency outcome as JSON")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
@@ -114,7 +114,7 @@ func taskDependencyMutationSubcommand(kind taskDependencyMutationKind, args []st
 
 func taskDependencyListSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task dep list", stderr, taskDependencyListUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a Short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	directionRaw := fs.String("direction", "", "relationship direction: blocks or blocked-by")
 	jsonOut := fs.Bool("json", false, "write the complete dependency directions as JSON")
 	positionals, flagArgs := takeLeadingPositionals(args, 1)

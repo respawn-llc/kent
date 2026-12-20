@@ -24,6 +24,7 @@ import (
 	"core/shared/config"
 	"core/shared/jsoncontract"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -123,7 +124,6 @@ func withActiveTestRunContext(
 	fn func(context.Context, string) error,
 ) error {
 	t.Helper()
-	engine.ensureOrchestrationCollaborators()
 	return engine.stepLifecycle.Run(
 		ctx,
 		exclusiveStepOptions{ActiveKind: activeKind},
@@ -184,33 +184,11 @@ func compactNowInActiveTestRun(
 			stepID,
 			mode,
 			instructions,
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
 	return result, receipt, err
-}
-
-type blockingStepLifecycleSink struct {
-	endedStarted chan StepLifecycleSnapshot
-	releaseEnded chan struct{}
-}
-
-func newBlockingStepLifecycleSink() *blockingStepLifecycleSink {
-	return &blockingStepLifecycleSink{
-		endedStarted: make(chan StepLifecycleSnapshot, 1),
-		releaseEnded: make(chan struct{}),
-	}
-}
-
-func (s *blockingStepLifecycleSink) StepBegan(context.Context, StepLifecycleSnapshot) error {
-	return nil
-}
-
-func (s *blockingStepLifecycleSink) StepEnded(_ context.Context, snapshot StepLifecycleSnapshot) error {
-	s.endedStarted <- snapshot
-	<-s.releaseEnded
-	return nil
 }
 
 func fakeClientCallCount(client *fakeClient) int {
@@ -226,15 +204,20 @@ func waitEngineLifecycleTasks(t *testing.T, eng *Engine) {
 
 func scheduleSpeculativeCompactionAndWait(t *testing.T, eng *Engine) {
 	t.Helper()
-	window := eng.cfg.ContextWindowTokens
+	window := int(eng.contextPolicy.ContextWindowTokens)
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(window), WindowTokens: window, ContextUsage: &llm.ContextUsage{Tokens: window, MeasurementPoint: llm.ContextMeasurementInput}})
-	eng.maybeReserveEagerCompaction(ActiveKindUserTurn, LiveRunResultAssistantFinalAnswer, llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("final")})
+	eng.maybeReserveEagerCompaction(ActiveKindUserTurn, llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("final")})
 	waitEngineLifecycleTasks(t, eng)
+}
+
+func requestManualCompaction(e *Engine, ctx context.Context, args string) error {
+	guidance := runtimeinput.NormalizePendingWorkArgument(args)
+	return e.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{Guidance: textutil.OptionalExactString(guidance)}, nil)
 }
 
 func scheduleManualCompactionAndWait(t *testing.T, eng *Engine) {
 	t.Helper()
-	if err := eng.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("schedule manual compaction: %v", err)
 	}
 	waitEngineLifecycleTasks(t, eng)
@@ -276,12 +259,29 @@ func userMessageSeqAt(t *testing.T, store *session.Store, n int) int64 {
 
 func mustCreateTestSession(t *testing.T, workspaceRoot ...string) *session.Store {
 	t.Helper()
-	root := t.TempDir()
-	workspace := root
+	root, workspace := runtimeTestRoots(t, workspaceRoot)
+	return createRuntimeTestSession(t, sessiontest.NewMemoryPersistence(session.EventLogVersionV1), root, "ws", workspace)
+}
+
+func mustCreateNamedTestSession(t *testing.T, name, workspaceRoot string, options ...session.StoreOption) *session.Store {
+	t.Helper()
+	return createRuntimeTestSession(t, sessiontest.NewMemoryPersistence(session.EventLogVersionV1), t.TempDir(), name, workspaceRoot, options...)
+}
+
+func mustCreateFileTestSession(t *testing.T, workspaceRoot ...string) *session.Store {
+	t.Helper()
+	root, workspace := runtimeTestRoots(t, workspaceRoot)
+	return mustCreateNamedFileTestSessionAt(t, root, "ws", workspace)
+}
+
+func runtimeTestRoots(t *testing.T, workspaceRoot []string) (root, workspace string) {
+	t.Helper()
+	root = t.TempDir()
+	workspace = root
 	if len(workspaceRoot) > 0 {
 		workspace = workspaceRoot[0]
 	}
-	return mustCreateNamedTestSessionAt(t, root, "ws", workspace)
+	return root, workspace
 }
 
 var runtimeTestSessionPersistence = sessiontest.NewPersistence()
@@ -393,26 +393,32 @@ func appendRawCurrentEventLine(t *testing.T, store *session.Store, line []byte) 
 	if _, err := runtimeTestSessionPersistence.ObservePersistedStore(t.Context(), session.PersistedStoreSnapshot{SessionDir: store.Dir(), Meta: meta}); err != nil {
 		t.Fatal(err)
 	}
-	return mustOpenTestSession(t, store.Dir())
+	return mustOpenFileTestSession(t, store.Dir())
 }
 
-func mustCreateTestSessionAt(t *testing.T, root string, options ...session.StoreOption) *session.Store {
+func mustCreateFileTestSessionAt(t *testing.T, root string, options ...session.StoreOption) *session.Store {
 	t.Helper()
-	return mustCreateNamedTestSessionAt(t, root, "ws", root, options...)
+	return mustCreateNamedFileTestSessionAt(t, root, "ws", root, options...)
 }
 
-func mustCreateNamedTestSession(t *testing.T, workspaceContainerName string, workspaceRoot string, options ...session.StoreOption) *session.Store {
+func mustCreateNamedFileTestSession(t *testing.T, workspaceContainerName string, workspaceRoot string, options ...session.StoreOption) *session.Store {
 	t.Helper()
-	return mustCreateNamedTestSessionAt(t, t.TempDir(), workspaceContainerName, workspaceRoot, options...)
+	return mustCreateNamedFileTestSessionAt(t, t.TempDir(), workspaceContainerName, workspaceRoot, options...)
 }
 
-func mustCreateNamedTestSessionAt(t *testing.T, root string, workspaceContainerName string, workspaceRoot string, options ...session.StoreOption) *session.Store {
+func mustCreateNamedFileTestSessionAt(t *testing.T, root string, workspaceContainerName string, workspaceRoot string, options ...session.StoreOption) *session.Store {
 	t.Helper()
-	store, err := session.Create(root, workspaceContainerName, workspaceRoot, sessioncontract.SessionCategoryMain, append(runtimeTestSessionPersistence.Options(), options...)...)
+	store := createRuntimeTestSession(t, runtimeTestSessionPersistence, root, workspaceContainerName, workspaceRoot, options...)
+	initializeTestEventLog(t, store)
+	return store
+}
+
+func createRuntimeTestSession(t *testing.T, persistence *sessiontest.Persistence, root, workspaceContainerName, workspaceRoot string, options ...session.StoreOption) *session.Store {
+	t.Helper()
+	store, err := session.Create(root, workspaceContainerName, workspaceRoot, sessioncontract.SessionCategoryMain, append(persistence.Options(), options...)...)
 	if err != nil {
 		t.Fatalf("create store: %v", err)
 	}
-	initializeTestEventLog(t, store)
 	return store
 }
 
@@ -424,7 +430,7 @@ func initializeTestEventLog(t *testing.T, store *session.Store) {
 	})
 }
 
-func mustOpenTestSession(t *testing.T, dir string) *session.Store {
+func mustOpenFileTestSession(t *testing.T, dir string) *session.Store {
 	t.Helper()
 	store, err := runtimeTestSessionPersistence.Open(dir)
 	if err != nil {
@@ -471,7 +477,7 @@ func mustNewTestEngine(t *testing.T, store *session.Store, client llm.Client, re
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 	t.Cleanup(func() {
 		if closeErr := engine.Close(); closeErr != nil && !errors.Is(closeErr, ErrEngineClosed) {
 			t.Errorf("close engine: %v", closeErr)
@@ -480,58 +486,83 @@ func mustNewTestEngine(t *testing.T, store *session.Store, client llm.Client, re
 	return engine
 }
 
-func setTestActiveStep(engine *Engine, stepID string) func() {
-	stepID = runtimeTestStepID(stepID)
-	previous := engine.stepLifecycle
-	engine.stepLifecycle = &stubExclusiveStepLifecycle{
-		activeStepID: stepID,
-		snapshot: &RunSnapshot{
-			StepID:     stepID,
-			ActiveKind: ActiveKindUserTurn,
-		},
+func holdActiveTestRun(t *testing.T, engine *Engine, kind ActiveKind) (string, func()) {
+	t.Helper()
+	started := make(chan string, 1)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer cancel()
+		done <- withActiveTestRunContext(t, ctx, engine, kind, func(_ context.Context, stepID string) error {
+			started <- stepID
+			<-release
+			return nil
+		})
+	}()
+	finish := sync.OnceFunc(func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Errorf("finish active test Step: %v", err)
+		}
+	})
+	select {
+	case stepID := <-started:
+		t.Cleanup(finish)
+		return stepID, finish
+	case err := <-done:
+		t.Fatalf("start active test Step: %v", err)
+		return "", nil
+	case <-time.After(runtimeTestSynchronizationTimeout):
+		cancel()
+		close(release)
+		t.Fatalf("timed out waiting for active test Step (%s)", kind)
+		return "", nil
 	}
-	return func() {
-		engine.stepLifecycle = previous
-	}
 }
 
-func steerTestActiveStep(engine *Engine, stepID string, intents ...steeringIntent) error {
-	stepID = runtimeTestStepID(stepID)
-	restore := setTestActiveStep(engine, stepID)
-	defer restore()
-	return engine.steer(stepID, intents...)
+func steerInActiveTestRun(t *testing.T, engine *Engine, intents ...steeringIntent) error {
+	t.Helper()
+	return withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return engine.steer(stepID, intents...)
+	})
 }
 
-func runTestActiveStep(engine *Engine, stepID string, operation func() error) error {
-	restore := setTestActiveStep(engine, stepID)
-	defer restore()
-	return operation()
-}
-
-func generateTestActiveStep(
+func generateInActiveTestRun(
+	t *testing.T,
 	ctx context.Context,
 	engine *Engine,
-	stepID string,
 	client llm.Client,
 	request llm.Request,
 ) (llm.Response, error) {
-	stepID = runtimeTestStepID(stepID)
-	restore := setTestActiveStep(engine, stepID)
-	defer restore()
-	candidate, err := engine.generateWithRetryClient(ctx, stepID, newObservedModelClient(client), request, llm.StreamCallbacks{}, nil)
-	return candidate.response, err
+	t.Helper()
+	var response llm.Response
+	err := withActiveTestRunContext(t, ctx, engine, ActiveKindUserTurn, func(runCtx context.Context, stepID string) error {
+		candidate, err := engine.generateWithRetryClient(runCtx, stepID, newObservedModelClient(client), request, llm.StreamCallbacks{}, nil)
+		response = candidate.response
+		return err
+	})
+	return response, err
 }
 
-func runReviewerSuggestionsTestActiveStep(
+func runReviewerSuggestionsInActiveTestRun(
+	t *testing.T,
 	ctx context.Context,
 	engine *Engine,
-	stepID string,
 	client llm.Client,
 ) (reviewerSuggestionsResult, error) {
-	stepID = runtimeTestStepID(stepID)
-	restore := setTestActiveStep(engine, stepID)
-	defer restore()
-	return engine.runReviewerSuggestions(ctx, stepID, newObservedModelClient(client))
+	t.Helper()
+	var prepared preparedReviewerRequest
+	err := withActiveTestRunContext(t, ctx, engine, ActiveKindUserTurn, func(runCtx context.Context, stepID string) error {
+		var err error
+		prepared, err = engine.prepareReviewerRequest(runCtx, stepID, newObservedModelClient(client))
+		return err
+	})
+	if err != nil {
+		return reviewerSuggestionsResult{}, err
+	}
+	result := engine.runReviewer(ctx, prepared)
+	return result.suggestions, result.err
 }
 
 func runStepLoopInActiveTestRun(
@@ -692,16 +723,7 @@ func appendTestEvent(
 		}
 		record = adapted
 	case storedToolCompletion:
-		result := tools.Result{
-			CallID:        value.CallID,
-			Name:          toolspec.ID(value.Name),
-			Output:        value.Output,
-			IsError:       value.IsError,
-			Summary:       textutil.Pointer(value.Summary),
-			CondensedText: textutil.Pointer(value.CondensedText),
-			Presentation:  value.Presentation,
-		}
-		adapted, err := sessionToolCompletionRecordFromRuntime(result, value.ProviderItems)
+		adapted, err := sessionToolCompletionRecordFromRuntime(value.Result, value.ProviderItems)
 		if err != nil {
 			return session.EventRecord{}, session.CommitReceipt{}, err
 		}
@@ -710,29 +732,11 @@ func appendTestEvent(
 		record = value
 	case session.ReviewerErrorRecord:
 		record = value
-	case map[string]any:
-		body, err := json.Marshal(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		var completion storedToolCompletion
-		if err := json.Unmarshal(body, &completion); err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		if len(completion.ProviderItems) == 0 {
-			completion.ProviderItems = []llm.ResponseItem{{
-				Type:   llm.ResponseItemTypeFunctionCallOutput,
-				CallID: textutil.Value(completion.CallID),
-				Name:   textutil.Value(completion.Name),
-				Output: completion.Output,
-			}}
-		}
-		return appendTestEvent(t, store, stepID, completion)
 	default:
 		return session.EventRecord{}, session.CommitReceipt{},
 			fmt.Errorf("unsupported typed test event payload %T", payload)
 	}
-	event, receipt, err := mustMaterializeTestEventLog(t, store).AppendRecord(&stepID, record)
+	event, receipt, err := mustMaterializeTestEventLog(t, store).BorrowTranscriptWriter().AppendRecord(&stepID, record)
 	return event, receipt, err
 }
 
@@ -747,7 +751,7 @@ func appendTestCompactionHistoryReplacement(
 	if err != nil {
 		return session.EventRecord{}, session.CommitReceipt{}, err
 	}
-	return mustMaterializeTestEventLog(t, store).AppendHistoryReplacement(
+	return mustMaterializeTestEventLog(t, store).BorrowTranscriptWriter().AppendHistoryReplacement(
 		&stepID,
 		record,
 	)

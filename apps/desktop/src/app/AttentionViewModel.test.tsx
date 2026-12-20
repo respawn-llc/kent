@@ -4,6 +4,7 @@ import { expect, it, vi } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import { validateNativeNotification } from "@app/native-bridge";
 import { openNativeChat, useSidebarShell, type DesktopSettings } from "@/app-facade";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 import { appI18n } from "@/i18n";
@@ -28,17 +29,8 @@ import {
   type NativeNotificationActivation,
 } from "@/test-support/native-bridge";
 
-type DeliveryFixtureOptions = Readonly<{
-  picker?: Readonly<{ projectID: string; sessionID: string }> | null;
-  platform?: NonNullable<Parameters<typeof createBrowserNativeBridge>[0]>["platform"];
-}>;
-
-async function deliveryFixture(
-  initial: DesktopSettings["notifications"],
-  initialFocus: boolean,
-  options: DeliveryFixtureOptions = {},
-) {
-  const browser = createBrowserNativeBridge({ platform: options.platform ?? "browser" });
+async function deliveryFixture(initial: DesktopSettings["notifications"], focused: boolean) {
+  const browser = createBrowserNativeBridge();
   let activationHandler: ((activation: NativeNotificationActivation) => void) | undefined;
   const activationStream = Stream.callback<NativeNotificationActivation>((queue) =>
     Effect.sync(() => {
@@ -47,21 +39,20 @@ async function deliveryFixture(
       };
     }),
   );
-  const bridge = withBasicNotifications(browser, {
+  const notifications = {
     ...browser.notifications,
     activations: () => activationStream,
-  });
-  const picker = options.picker ?? null;
-  let focused = initialFocus;
+  };
+  const bridge = withBasicNotifications(browser, notifications);
   let saved = await bridge.settings.change({ field: "notifications", value: initial });
   const services = createTestServices([attentionSubscriptionRoute()], bridge);
-  const notify = vi.spyOn(bridge.notifications, "notify").mockResolvedValue();
-  const removeActive = vi.spyOn(bridge.notifications, "removeActive").mockResolvedValue();
+  const notify = vi.spyOn(notifications, "notify").mockResolvedValue();
+  const removeActive = vi.spyOn(notifications, "removeActive").mockResolvedValue();
   const focusMain = vi.spyOn(bridge.window, "focusMain").mockResolvedValue();
   const openWindow = vi.spyOn(bridge.dialogs, "openWindow").mockResolvedValue("created");
   const { view, status, openSessionChat } = renderAttentionViewModel(
     TestAppProviders,
-    { services, inputs: () => ({ focused, picker, delivery: saved.notifications }) },
+    { services, inputs: () => ({ focused, delivery: saved.notifications }) },
     (model) => {
       useAtomMount(model.surfaces);
       useAtomSuspense(model.deliver);
@@ -73,7 +64,6 @@ async function deliveryFixture(
       return {
         surfaces: useAtomValue(model.surfaces),
         activate: useAtomSet(model.activate),
-        focusChanged: useAtomSet(model.focusChanged),
         shell: useSidebarShell(),
       };
     },
@@ -122,12 +112,6 @@ async function deliveryFixture(
     openWindow,
     status,
     openSessionChat,
-    setFocus: async (focus: boolean) => {
-      await act(async () => {
-        focused = focus;
-        view.result.current.focusChanged(undefined);
-      });
-    },
     save: async (delivery: DesktopSettings["notifications"]) => {
       await act(async () => {
         saved = await bridge.settings.change({ field: "notifications", value: delivery });
@@ -136,16 +120,6 @@ async function deliveryFixture(
   };
 }
 
-it("delivers Native attention while focused", async () => {
-  const fixture = await deliveryFixture("native", true);
-  await fixture.emit(1);
-  await waitFor(() => {
-    expect(fixture.notify).toHaveBeenCalledTimes(1);
-  });
-  expect(fixture.status.push).not.toHaveBeenCalled();
-  fixture.view.unmount();
-});
-
 it("delivers In-app attention while unfocused", async () => {
   const fixture = await deliveryFixture("inApp", false);
   await fixture.emit(1);
@@ -153,6 +127,16 @@ it("delivers In-app attention while unfocused", async () => {
     expect(fixture.status.push).toHaveBeenCalledTimes(1);
   });
   expect(fixture.notify).not.toHaveBeenCalled();
+  fixture.view.unmount();
+});
+
+it.each(["native", "inApp"] as const)("honors explicit %s delivery while focused", async (delivery) => {
+  const fixture = await deliveryFixture(delivery, true);
+  await fixture.emit(1);
+  await waitFor(() => {
+    expect(delivery === "native" ? fixture.notify : fixture.status.push).toHaveBeenCalledTimes(1);
+  });
+  expect(delivery === "native" ? fixture.status.push : fixture.notify).not.toHaveBeenCalled();
   fixture.view.unmount();
 });
 
@@ -212,32 +196,45 @@ it("applies Native delivery to a newer revision after activation failed", async 
   expect(fixture.status.push).toHaveBeenCalledTimes(1);
   fixture.view.unmount();
 });
-import { validateNativeNotification } from "@app/native-bridge";
-import { turnCompletionPresentation } from "./turnCompletionPresentation";
 
-it.each([
-  { focused: true, title: "Session" },
-  { focused: false, title: "Session" },
-  { focused: true, title: "🙂".repeat(90) },
-  { focused: false, title: "🙂".repeat(90) },
-])("routes global turn-end feedback and opens its Session", async ({ focused, title }) => {
-  const services = createTestServices([]);
+it.each(
+  (
+    [
+      { focused: true, title: "Session", delivery: "native" },
+      { focused: false, title: "Session", delivery: "inApp" },
+      { focused: true, title: "Session", delivery: "automatic" },
+      { focused: false, title: "Session", delivery: "automatic" },
+    ] as const
+  ).flatMap((scenario) =>
+    (["session_turn_end", "session_naming_failure"] as const).map((type) => ({ ...scenario, type })),
+  ),
+)("routes global Session feedback and opens its Session", async ({ focused, title, delivery, type }) => {
+  const inApp = delivery === "inApp" || (delivery === "automatic" && focused);
+  const bridge = createBrowserNativeBridge();
+  const services = createTestServices([], bridge);
   const target = { kind: "session_prompt", projectID: "project-1", sessionID: "session-1" } as const;
   vi.spyOn(services.api, "subscribeAttentionNotifications").mockReturnValue(
     Stream.make({
       kind: "event",
-      event: {
-        type: "session_turn_end",
-        sequence: 1,
-        shortID: null,
-        sessionName: title,
-        assistantContent: "Completed work",
-        completedAt: 1,
-        target,
-      },
+      event:
+        type === "session_naming_failure"
+          ? {
+              type,
+              sequence: 1,
+              target,
+              error: { cause: null },
+            }
+          : {
+              type,
+              sequence: 1,
+              shortID: null,
+              sessionName: title,
+              assistantContent: "Completed work",
+              completedAt: 1,
+              target,
+            },
     }),
   );
-  const bridge = services.nativeBridge;
   const configured = {
     ...services,
     nativeBridge: withBasicNotifications(bridge),
@@ -249,8 +246,7 @@ it.each([
   const activationFocus = vi.spyOn(bridge.window, "focusMain").mockResolvedValue();
   const inputs = () => ({
     focused,
-    picker: { projectID: target.projectID, sessionID: target.sessionID },
-    delivery: "automatic" as const,
+    delivery,
   });
   const { view, status, openSessionChat } = renderAttentionViewModel(
     TestAppProviders,
@@ -262,18 +258,18 @@ it.each([
     },
   );
   await waitFor(() => {
-    expect(focused ? status.push : notify).toHaveBeenCalledTimes(1);
+    expect(inApp ? status.push : notify).toHaveBeenCalledTimes(1);
   });
-  expect(focused ? notify : status.push).not.toHaveBeenCalled();
-  const presentation = focused ? status.push.mock.calls[0]?.[0] : notify.mock.calls[0]?.[0];
-  expect(presentation).toMatchObject(
-    turnCompletionPresentation({
+  expect(inApp ? notify : status.push).not.toHaveBeenCalled();
+  const presentation = inApp ? status.push.mock.calls[0]?.[0] : notify.mock.calls[0]?.[0];
+  if (type === "session_turn_end") {
+    expect(presentation).toMatchObject({
       title: appI18n.t("app.attention.sessionEnded", { name: title }),
       body: "Completed work",
-    }),
-  );
+    });
+  }
   await act(async () => {
-    if (focused) status.push.mock.calls[0]?.[0].onClick?.();
+    if (inApp) status.push.mock.calls[0]?.[0].onClick?.();
     else {
       const delivered = notify.mock.calls[0]?.[0];
       if (delivered === undefined) throw new Error("Missing native delivery");
@@ -281,7 +277,7 @@ it.each([
     }
   });
   await waitFor(() => {
-    expect(openSessionChat).toHaveBeenCalledWith({
+    expect(openSessionChat.mock.lastCall?.[0]).toEqual({
       projectID: target.projectID,
       sessionID: target.sessionID,
     });
@@ -295,7 +291,7 @@ it("keeps the replacement sidebar when the original notification activation fini
   const focus = vi.spyOn(services.nativeBridge.window, "focusMain").mockResolvedValue();
   const { view } = renderAttentionViewModel(
     TestAppProviders,
-    { services, inputs: () => ({ focused: true, picker: null, delivery: "automatic" }) },
+    { services, inputs: () => ({ focused: true, delivery: "automatic" }) },
     (model) => {
       useAtomMount(model.surfaces);
       useAtomSuspense(model.activate);
@@ -375,8 +371,8 @@ it("keeps equal-named Session notifications addressed to their own Session", asy
   });
   const dialogs = fixture.openWindow.mock.calls.map(([options]) => options);
   expect(dialogs).toMatchObject([
-    { label: `chat-${sessionA}`, params: sessionChatA },
-    { label: `chat-${sessionB}`, params: sessionChatB },
+    { chatSessionID: sessionA, params: sessionChatA },
+    { chatSessionID: sessionB, params: sessionChatB },
   ]);
 
   await fixture.activateFromBridge(deliveredA);
@@ -602,64 +598,6 @@ it("dismisses a resolved attention without navigating", async () => {
   expect(fixture.openSessionChat).not.toHaveBeenCalled();
 });
 
-it("keeps a Session card silent while its focused picker already owns it", async () => {
-  const picker = { projectID: "project-a", sessionID: sessionA };
-  const fixture = await deliveryFixture("automatic", true, { picker });
-  await fixture.emitPending(
-    sessionQuestionNotification({
-      uuid: "batch-suppressed",
-      projectID: picker.projectID,
-      sessionID: picker.sessionID,
-      revision: 1n,
-    }),
-  );
-  await waitFor(() => {
-    expect([...fixture.view.result.current.surfaces.values()][0]?.state).toBe("dismissed");
-  });
-  expect(fixture.status.push).not.toHaveBeenCalled();
-  expect(fixture.notify).not.toHaveBeenCalled();
-  expect(fixture.focusMain).not.toHaveBeenCalled();
-});
-
-it("marks removal on picker focus only for a native notification belonging to that Session", async () => {
-  const picker = { projectID: "project-a", sessionID: sessionA };
-  const fixture = await deliveryFixture("native", false, { picker, platform: "macos" });
-  const owned = { kind: "question", uuid: "picker-focus" } as const;
-  const neighbor = { kind: "question", uuid: "other-session" } as const;
-
-  await fixture.emitPending(sessionQuestionNotification({ uuid: owned.uuid, ...picker, revision: 1n }));
-  await fixture.emitPending(
-    sessionQuestionNotification({
-      uuid: neighbor.uuid,
-      projectID: picker.projectID,
-      sessionID: sessionB,
-      revision: 1n,
-    }),
-    2n,
-  );
-  await waitFor(() => {
-    expect(fixture.view.result.current.surfaces.get(attentionNotificationIDKey(owned))?.state).toBe("native");
-    expect(fixture.view.result.current.surfaces.get(attentionNotificationIDKey(neighbor))?.state).toBe(
-      "native",
-    );
-  });
-
-  await fixture.setFocus(true);
-  await waitFor(() => {
-    expect(fixture.removeActive).toHaveBeenCalledTimes(1);
-  });
-  expect(fixture.removeActive).toHaveBeenCalledWith(attentionNotificationIDKey(owned), "focus_changed");
-  expect(fixture.view.result.current.surfaces.get(attentionNotificationIDKey(neighbor))?.state).toBe(
-    "native",
-  );
-
-  await fixture.emitResolved(questionAttentionID(neighbor.uuid), 3n);
-  await waitFor(() => {
-    expect(fixture.removeActive).toHaveBeenCalledWith(attentionNotificationIDKey(neighbor));
-  });
-  expect(fixture.openSessionChat).not.toHaveBeenCalled();
-});
-
 it("does not open a replaced toast target and opens the latest target", async () => {
   const fixture = await deliveryFixture("inApp", true);
   await fixture.emitPending(
@@ -697,7 +635,7 @@ it("does not open a replaced toast target and opens the latest target", async ()
   await waitFor(() => {
     expect(fixture.openSessionChat).toHaveBeenCalledTimes(1);
   });
-  expect(fixture.openSessionChat).toHaveBeenCalledWith({ projectID: "project-b", sessionID: sessionB });
+  expect(fixture.openSessionChat.mock.lastCall?.[0]).toEqual({ projectID: "project-b", sessionID: sessionB });
   expect(fixture.focusMain).toHaveBeenCalledTimes(1);
 });
 

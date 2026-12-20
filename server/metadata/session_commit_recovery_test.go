@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/databaseseed"
+	"core/internal/testharness/testsetup"
 	"core/server/metadata"
 	"core/server/sessionstore"
 	"core/shared/sessioncontract"
@@ -89,14 +90,13 @@ func TestSessionCommitFailureRecoversFromDatabaseOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 			root, workspace := t.TempDir(), t.TempDir()
-			store, err := metadata.NewStore(root, db)
+			store, err := metadata.NewStore(root, db, session.FileRecordStorage())
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-				t.Fatal(err)
-			}
+			testsetup.ProjectForWorkspace(t, store, workspace)
+
 			chat, err := session.Create(filepath.Join(root, "sessions"), "sessions", workspace,
 				sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
 			if err != nil {
@@ -122,12 +122,12 @@ func TestSessionCommitFailureRecoversFromDatabaseOutcome(t *testing.T) {
 			}
 			fault.err, fault.committed = errors.New("append commit acknowledgement failed"), committed
 			content := "first result"
-			_, receipt, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleAssistant, Content: &content})
+			_, receipt, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleAssistant, Content: &content})
 			if receipt.Committed != committed || (err == nil) != committed {
 				t.Fatalf("append committed=%v receipt=%+v error=%v", committed, receipt, err)
 			}
 			content = "next result"
-			if _, receipt, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleAssistant, Content: &content}); err != nil || !receipt.Committed {
+			if _, receipt, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleAssistant, Content: &content}); err != nil || !receipt.Committed {
 				t.Fatalf("next append failed: receipt=%+v error=%v", receipt, err)
 			}
 			wantSequence := int64(1)

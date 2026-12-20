@@ -19,6 +19,20 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+func TestAttachUnknownProjectKeySuggestsProjectList(t *testing.T) {
+	newWorktreeCommandFixture(t)
+	const key = "UNKNOWN"
+	var stdout, stderr bytes.Buffer
+	if code := attachSubcommand([]string{"--project", key, t.TempDir()}, &stdout, &stderr); code != 1 || stdout.Len() != 0 {
+		t.Fatalf("attach exited %d: stdout=%q stderr=%q", code, &stdout, &stderr)
+	}
+	message := stderr.String()
+	if !slices.Contains(strings.Fields(message), `"`+key+`"`) ||
+		!slices.Contains(strings.Split(message, "`"), "kent project list") {
+		t.Fatalf("attach diagnostic lacks the rejected key or next action: %s", message)
+	}
+}
+
 func TestBindingCommandRemoteIgnoresOperationalConfigWithoutClientSetup(t *testing.T) {
 	fixture := newWorktreeCommandFixture(t)
 	home := t.TempDir()
@@ -121,6 +135,34 @@ func TestBindingMutationArgumentsAndSelector(t *testing.T) {
 			t.Fatalf("args=%q parse=(%t,%d), stderr=%q", invalid, ok, code, stderr.String())
 		}
 	}
+}
+
+func TestBindingMutationsAcceptProjectKey(t *testing.T) {
+	t.Run("detach", func(t *testing.T) {
+		f := newWorktreeCommandFixture(t)
+		var out, stderr bytes.Buffer
+		args := []string{"--project", f.other.ProjectKey, "--workspace", f.other.WorkspaceID}
+		if code := detachSubcommand(args, &out, &stderr); code != 0 || out.String() != f.other.WorkspaceID+"\n" {
+			t.Fatalf("detach exited %d: stdout=%q stderr=%s", code, &out, &stderr)
+		}
+	})
+	t.Run("project default", func(t *testing.T) {
+		f := newWorktreeCommandFixture(t)
+		var out, stderr bytes.Buffer
+		args := []string{"--project", f.other.ProjectKey, "--workspace", f.other.WorkspaceID, "--json"}
+		if code := projectDefaultSubcommand(args, &out, &stderr); code != 0 {
+			t.Fatalf("project default exited %d: stdout=%s stderr=%s", code, &out, &stderr)
+		}
+		var result bindingMutationEnvelope
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Result == nil ||
+			result.Result.Project.GetProjectId() != f.other.ProjectID ||
+			result.Result.Project.GetPrimaryWorkspace().GetWorkspaceId() != f.other.WorkspaceID {
+			t.Fatalf("project default did not select the requested Workspace: %s", &out)
+		}
+	})
 }
 
 func TestBindingMutationResultValidation(t *testing.T) {

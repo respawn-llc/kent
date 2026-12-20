@@ -57,6 +57,7 @@ const card: KanbanCardVM = {
   activeNodeIDs: ["column-1"],
   borderTone: "default",
   dependencyProgress: null,
+  prURL: null,
   id: "task-1",
   labels: [],
   preview: { markdown: "", truncated: false },
@@ -231,7 +232,7 @@ describe("KanbanColumn retained replacement boundary", () => {
             outcome: "selection_required",
             selectionRequired: { reason: "policy_requires_selection" },
           });
-        else response.resolve({ outcome: "applied", applied: { currentNodes: [] } });
+        else response.resolve({ outcome: "applied" });
         await response.promise.catch(() => undefined);
       });
       if (outcome === "failure") {

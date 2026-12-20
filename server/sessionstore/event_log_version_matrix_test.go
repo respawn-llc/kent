@@ -61,7 +61,7 @@ func TestEventLogVersionMatrixInitialArtifactsSelectV2(t *testing.T) {
 func TestMaterializeEventLogDoesNotReplaceEstablishedHistoryWithEmptyLog(t *testing.T) {
 	store := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "established")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "established")); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(store.Dir(), eventsFile)
@@ -122,7 +122,7 @@ func TestEventLogVersionMatrixReadOnlyOpenDoesNotMaterializeMissingOrEmptyLogs(t
 			if err != nil {
 				t.Fatalf("open v%d header-only event log read-only: %v", version, err)
 			}
-			window, err := log.readRecentRecords(1, 128)
+			window, err := log.windows(128).recent(1)
 			if err != nil {
 				t.Fatalf("read v%d header-only event log: %v", version, err)
 			}
@@ -212,7 +212,7 @@ func TestEventLogVersionMatrixPreservesQuestionAnswerer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reopen v%d event log: %v", version, err)
 			}
-			window, err := reopened.readRecentRecords(1, 128)
+			window, err := reopened.windows(128).recent(1)
 			if err != nil || len(window.Records) != 1 {
 				t.Fatalf("read v%d Question completion: records=%d error=%v", version, len(window.Records), err)
 			}
@@ -287,7 +287,7 @@ func TestEventLogVersionMatrixOpenedLogsRetainVersionAcrossReconcileReadAndAppen
 			if len(active.Records) != 1 || active.Records[0].Seq() != 1 {
 				t.Fatalf("v%d active records = %#v", version, active.Records)
 			}
-			appended, _, err := log.AppendRecord(nil, sessionTestMessage(MessageRoleAssistant, "after reopen"))
+			appended, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, sessionTestMessage(MessageRoleAssistant, "after reopen"))
 			if err != nil {
 				t.Fatalf("append v%d event log: %v", version, err)
 			}
@@ -380,7 +380,7 @@ func TestEventLogV2QuestionCompletionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open v2 Question completion: %v", err)
 	}
-	window, err := log.readRecentRecords(1, 1024)
+	window, err := log.windows(1024).recent(1)
 	if err != nil {
 		t.Fatalf("read v2 Question completion: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestEventLogV2QuestionCompletionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen v2 Question completion log: %v", err)
 	}
-	roundTrip, err := reopened.readRecentRecords(1, 1024)
+	roundTrip, err := reopened.windows(1024).recent(1)
 	if err != nil {
 		t.Fatalf("read appended v2 Question completion: %v", err)
 	}
@@ -521,7 +521,7 @@ func assertMigrationWorkspaceDiscard(t *testing.T, version int) {
 	store := newSessionTestStore(t)
 	path := filepath.Join(store.Dir(), eventsFile)
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "committed")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "committed")); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(path)

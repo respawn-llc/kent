@@ -13,7 +13,7 @@ func TestDisabledThinkingPreparedChatSettings(t *testing.T) {
 			settings := config.DefaultOnboardingSettings()
 			settings.Model = model
 			settings.ThinkingLevel = ""
-			prepared, err := PrepareChatSettingsForPreparedTarget(PreparedBaseTarget{Settings: settings}, false)
+			prepared, err := (PreparedRunPromptOverrides{target: PreparedBaseTarget{Settings: settings}}).ChatSettings()
 			if err != nil {
 				t.Fatal(err)
 			}

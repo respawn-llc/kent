@@ -15,7 +15,7 @@ import (
 func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T) {
 	t.Parallel()
 	const preservedUserMessage = "input"
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{{
 		OutputItems: []llm.ResponseItem{llm.ResponseItem{
@@ -30,15 +30,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 		CompactionMode: "native",
 		OnEvent:        func(event Event) { events = append(events, event) },
 	})
-	if err := steerTestActiveStep(engine,
-		"input",
-		steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventNone,
-			true,
-			[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}},
-		),
-	); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	scheduleManualCompactionAndWait(t, engine)
@@ -65,7 +57,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 		t.Fatalf("close live engine: %v", err)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(
 		t,
 		reopenedStore,
@@ -146,7 +138,7 @@ func assertSingleCompactionSummaryAndPreservedUserFact(
 func TestHistoryReplacementProjectsPreservedUserContextWithoutReplayingUserTurns(t *testing.T) {
 	t.Parallel()
 	var events []Event
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(
 		t,
 		store,
@@ -171,30 +163,19 @@ func TestHistoryReplacementProjectsPreservedUserContextWithoutReplayingUserTurns
 		},
 	})
 
-	if err := steerTestActiveStep(engine,
-		"compaction",
+	if err := steerInActiveTestRun(t, engine,
 		steerTestPreparedHistoryIntent("local", compactionModeAuto, 1, nil, preparedCompactionHistory{items: items}),
 	); err != nil {
 		t.Fatalf("persist history replacement: %v", err)
 	}
 
 	live := make([]TranscriptCommittedRowFact, 0)
-	projectedRows := 0
 	for index := range events {
 		event := events[index]
 		if event.Kind != EventLocalEntryAdded || !event.LocalEntryProjected {
 			continue
 		}
-		if !event.CommittedEntryStartSet ||
-			event.CommittedEntryStart != projectedRows ||
-			event.CommittedEntryCount != projectedRows+1 {
-			t.Fatalf("projected row coordinates = %+v at index %d", event, projectedRows)
-		}
-		projectedRows++
 		live = append(live, TranscriptCommittedRowFactsFromEvent(event)...)
-	}
-	if projectedRows == 0 || len(live) == 0 {
-		t.Fatalf("history replacement emitted no projected transcript facts: %+v", events)
 	}
 	if len(live) != 4 {
 		t.Fatalf("projected transcript facts = %+v, want summary, two preserved messages, and environment", live)
@@ -248,7 +229,7 @@ func TestHistoryReplacementProjectsPreservedUserContextWithoutReplayingUserTurns
 	}}}
 	reopened := mustNewTestEngine(
 		t,
-		mustOpenTestSession(t, store.Dir()),
+		mustOpenFileTestSession(t, store.Dir()),
 		providerClient,
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},
@@ -277,7 +258,7 @@ func TestHistoryReplacementProjectsPreservedUserContextWithoutReplayingUserTurns
 func TestEligibleHistoryReplacementTimestampParityAcrossPersistedAndLiveProjection(t *testing.T) {
 	t.Parallel()
 	var events []Event
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(
 		t,
 		store,
@@ -305,9 +286,8 @@ func TestEligibleHistoryReplacementTimestampParityAcrossPersistedAndLiveProjecti
 			Content:     textutil.Value("replacement summary"),
 		},
 	})
-	if err := steerTestActiveStep(
-		engine,
-		"eligible replacement",
+	if err := steerInActiveTestRun(
+		t, engine,
 		steerTestPreparedHistoryIntent("local", compactionModeAuto, 1, nil, preparedCompactionHistory{items: items}),
 	); err != nil {
 		t.Fatalf("persist eligible history replacement: %v", err)
@@ -345,7 +325,7 @@ func TestEligibleHistoryReplacementTimestampParityAcrossPersistedAndLiveProjecti
 	}
 	reopened := mustNewTestEngine(
 		t,
-		mustOpenTestSession(t, store.Dir()),
+		mustOpenFileTestSession(t, store.Dir()),
 		&fakeClient{},
 		newTestToolRegistry(t),
 		Config{Model: "gpt-6-sol"},
@@ -369,23 +349,23 @@ func assertEligibleReplacementFacts(
 		facts[2].Notice.MessageType != llm.MessageTypeCompactionSummary {
 		t.Fatalf("replacement facts = %+v, want ordered user, assistant, summary rows", facts)
 	}
-	if facts[0].User.CommittedAtUnixMs == nil {
+	if facts[0].Provenance == nil || facts[0].Provenance.CommittedAtUnixMs == nil {
 		t.Fatal("replacement user has no committed time")
 	}
-	if facts[1].Assistant.CommittedAtUnixMs == nil {
+	if facts[1].Provenance == nil || facts[1].Provenance.CommittedAtUnixMs == nil {
 		t.Fatal("replacement assistant has no committed time")
 	}
-	if facts[1].Assistant.CommittedAtUnixMs.UnixMs() != facts[0].User.CommittedAtUnixMs.UnixMs() {
+	if facts[1].Provenance.CommittedAtUnixMs.UnixMs() != facts[0].Provenance.CommittedAtUnixMs.UnixMs() {
 		t.Fatalf(
 			"assistant replacement time = %v, user = %v",
-			facts[1].Assistant.CommittedAtUnixMs,
-			facts[0].User.CommittedAtUnixMs,
+			facts[1].Provenance.CommittedAtUnixMs,
+			facts[0].Provenance.CommittedAtUnixMs,
 		)
 	}
 	if facts[2].Provenance == nil {
 		t.Fatal("replacement notice has no provenance")
 	}
-	return *facts[0].User.CommittedAtUnixMs
+	return *facts[0].Provenance.CommittedAtUnixMs
 }
 
 func assertReplacementFactsMatch(

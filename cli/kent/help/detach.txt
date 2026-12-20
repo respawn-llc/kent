@@ -1,10 +1,11 @@
 Usage of kent detach:
-  kent detach --project <project-id> [path]
-  kent detach --project <project-id> --workspace <workspace-id>
-  kent project detach --project <project-id> [path]
-  kent project detach --project <project-id> --workspace <workspace-id>
+  kent detach --project <project> [path]
+  kent detach --project <project> --workspace <workspace-id>
+  kent project detach --project <project> [path]
+  kent project detach --project <project> --workspace <workspace-id>
 
 Detach one workspace binding from one explicitly selected project.
+Select the Project by key or full UUID.
 
 The path defaults to the current directory. Paths are converted to absolute
 server paths before the request. Use --workspace when a saved path is missing
@@ -14,7 +15,7 @@ Detach applies immediately and never deletes files or retained artifacts.
 Use --json for one stable JSON result or error object.
 
 Examples:
-  kent detach --project <project-id> ../other-checkout
-  kent detach --project <project-id> --workspace <workspace-id> --json
+  kent detach --project APP ../other-checkout
+  kent detach --project APP --workspace <workspace-id> --json
 
 Flags:

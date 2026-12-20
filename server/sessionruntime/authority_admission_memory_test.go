@@ -23,13 +23,11 @@ func TestSessionAdmissionMemoryDoesNotGrowWithHistoricalSessions(t *testing.T) {
 		for index := range ids {
 			ids[index] = runtimeids.NewSessionID()
 		}
-		block, err := authority.TryBlockSessionStarts(context.Background(), ids, SessionStartBlockMaintenance)
+		block, err := authority.TryBlockSessionStarts(context.Background(), ids)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := block.Close(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		block.Release()
 	}
 	goruntime.GC()
 	var after goruntime.MemStats

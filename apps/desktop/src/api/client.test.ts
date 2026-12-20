@@ -1,16 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import * as wf from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
 import * as taskRead from "@app/server-api-contract/gen/kent/api/workflow_task/read_pb";
-import * as taskLifecycle from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
 import * as attention from "@app/server-api-contract/gen/kent/api/workflow_task/attention_pb";
 import { ProjectAvailability } from "@app/server-api-contract/gen/kent/api/project/project_pb";
 import { unexpectedProjectOverflow } from "@/test-support/api";
 import { create } from "@app/server-api-contract";
-import { ReadinessSeverity, ServerService } from "@app/server-api-contract/gen/kent/api/server/server_pb";
 import { ApiClient } from "./client";
-import { FakeRpcTransport } from "@/test-support/api";
-import { protocolVersion } from "./rpcSocket";
 import { encodeDescriptorCall } from "./descriptorRpc";
+import { FakeRpcTransport } from "@/test-support/api";
 import { canonicalBoardFilter } from "./workflowBoardFilters";
 import {
   workflowBoundaryGraphIDs as boundaryGraphIDs,
@@ -23,14 +20,6 @@ import {
   workflowDeleteResponse,
   workflowGraphSaveImpactResponse,
 } from "./clientWorkflowGraph.testFixtures";
-const appliedStartResponse = create(taskLifecycle.StartResultSchema, {
-  outcome: {
-    case: "success",
-    value: {
-      outcome: { case: "applied", value: { currentNodes: [{ nodeId: "node-1" }] } },
-    },
-  },
-});
 describe("ApiClient", () => {
   it("rejects Workflow offsets above the safe-integer ceiling at the binary boundary", () => {
     const method = wf.WorkflowDefinitionService.method.list;
@@ -68,53 +57,6 @@ describe("ApiClient", () => {
     expect(transport.descriptorCalls[0]?.request).toMatchObject({ offset, limit: 1 });
   });
 
-  it("parses readiness and sends mutation params through typed method boundary", async () => {
-    const transport = new FakeRpcTransport([
-      {
-        descriptor: ServerService.method.getReadiness,
-        result: create(ServerService.method.getReadiness.output, {
-          outcome: {
-            case: "success",
-            value: {
-              readiness: {
-                ready: false,
-                serverId: "server-1",
-                serverVersion: "1.3.0",
-                protocolVersion,
-                endpoint: "ws://127.0.0.1:53082/rpc",
-                subagentRoles: [{ name: "default" }, { name: "coder" }],
-                causes: [{ code: "unauthenticated", severity: ReadinessSeverity.ERROR }],
-              },
-            },
-          },
-        }),
-      },
-      { descriptor: taskLifecycle.TaskLifecycleService.method.start, result: appliedStartResponse },
-    ]);
-    const client = new ApiClient(transport, unexpectedProjectOverflow);
-    const readiness = await client.getReadiness();
-    expect(readiness).toMatchObject({
-      ready: false,
-      serverID: "server-1",
-      serverVersion: "1.3.0",
-      protocolVersion: protocolVersion,
-      subagentRoles: [{ name: "default" }, { name: "coder" }],
-      causes: [{ code: "unauthenticated", severity: "error" }],
-    });
-    expect(readiness.causes[0]).not.toHaveProperty("diagnosticID");
-    expect(transport.descriptorCalls[0]?.descriptor).toBe(ServerService.method.getReadiness);
-    expect(client.startTask({ taskID: "task-1" })).resolves.toMatchObject({
-      outcome: "applied",
-      applied: {
-        currentNodes: [{ nodeID: "node-1", transitionBranchKey: null, sessionID: null }],
-      },
-    });
-    const startCall = transport.descriptorCalls.find(
-      (call) => call.descriptor === taskLifecycle.TaskLifecycleService.method.start,
-    );
-    expect(startCall?.options).toEqual({ timeoutMs: null });
-    expect(startCall?.request).toMatchObject({ taskId: "task-1" });
-  });
   it("preserves absent board workflow selectors and normalizes empty slices", async () => {
     const transport = new FakeRpcTransport([
       { descriptor: taskRead.BoardReadService.method.get, result: emptyBoardResponse },
@@ -254,7 +196,6 @@ describe("ApiClient", () => {
             case: "success",
             value: {
               items: [],
-              generatedAt: { seconds: 0n, nanos: 1_000_000 },
             },
           },
         }),
@@ -266,7 +207,6 @@ describe("ApiClient", () => {
             case: "success",
             value: {
               items: [],
-              generatedAt: { seconds: 0n, nanos: 2_000_000 },
             },
           },
         }),
@@ -274,7 +214,7 @@ describe("ApiClient", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
     expect(client.listAttention("cursor-1")).resolves.toMatchObject({ items: [], nextPageToken: null });
-    expect(client.listTaskAttention("task-1")).resolves.toMatchObject({ items: [], generatedAt: 2 });
+    expect(client.listTaskAttention("task-1")).resolves.toMatchObject({ items: [] });
     expect(transport.descriptorCalls).toEqual([
       {
         descriptor: attention.AttentionReadService.method.list,
@@ -355,7 +295,7 @@ describe("ApiClient", () => {
         ],
       },
       workflow: { id: "11111111-1111-4111-8111-111111111111", name: "Delivery", version: 9 },
-      nodeGroups: [{ id: boundaryGraphIDs.nodeGroup, key: "core", name: "Core", nodeIDs: [] }],
+      nodeGroups: [{ id: boundaryGraphIDs.nodeGroup, key: "core", name: "Core" }],
       transitionGroups: [
         {
           description: "Choose this when implementation is complete.",
@@ -391,7 +331,7 @@ describe("ApiClient", () => {
       valid: false,
       errors: [
         {
-          code: "workflow.validation.invalid_node_kind",
+          code: wf.ValidationErrorCode.INVALID_NODE_KIND,
           workflowID: "11111111-1111-4111-8111-111111111111",
           nodeID: boundaryGraphIDs.node,
           transitionGroupID: boundaryGraphIDs.transitionGroup,
@@ -529,12 +469,6 @@ describe("ApiClient", () => {
                   mode: wf.ExecutionTargetMode.WORKFLOW_EXECUTION_TARGET_MODE_NONE,
                 },
               },
-              link: {
-                id: "link-3",
-                projectId: "project-1",
-                workflowId: "33333333-3333-4333-8333-333333333333",
-                default: true,
-              },
             },
           },
         }),
@@ -583,7 +517,6 @@ describe("ApiClient", () => {
         description: "",
       }),
     ).resolves.toMatchObject({
-      link: { isDefault: true, projectID: "project-1", workflowID: "33333333-3333-4333-8333-333333333333" },
       workflow: { id: "33333333-3333-4333-8333-333333333333" },
     });
     expect(
@@ -835,8 +768,6 @@ describe("ApiClient", () => {
         graph: workflowGraphDraft,
       }),
     ).resolves.toMatchObject({
-      changed: true,
-      currentVersion: 11,
       confirmationRequired: true,
       impact: { removedEdgeCount: 1 },
       blockers: [{ code: "confirmation_required" }],
@@ -862,8 +793,6 @@ describe("ApiClient", () => {
       }),
     ).resolves.toMatchObject({
       saved: true,
-      changed: true,
-      currentVersion: 12,
       definition: { workflow: { id: "11111111-1111-4111-8111-111111111111" } },
       blockers: [],
     });
@@ -958,7 +887,6 @@ const emptyBoard = {
     defaultWorkspaceId: "workspace-1",
     attachedWorkspaceCount: 1,
   },
-  generatedAt: { seconds: 0n, nanos: 1_000_000 },
 };
 const emptyBoardResponse = create(taskRead.BoardGetResultSchema, {
   outcome: { case: "success", value: { board: emptyBoard } },
@@ -975,7 +903,6 @@ const boardWithJoinResponse = create(taskRead.BoardGetResultSchema, {
           description: "",
           version: 1n,
           isProjectDefault: true,
-          validForTaskCreation: true,
         },
         groups: [
           {
@@ -1024,7 +951,6 @@ const emptyBoardNodeCardsResponse = create(taskRead.BoardNodeCardsListResultSche
       workflowId: "11111111-1111-4111-8111-111111111111",
       nodeId: "node-1",
       nextOffset: 50,
-      generatedAt: { seconds: 0n, nanos: 1_000_000 },
     },
   },
 });
@@ -1061,7 +987,6 @@ const emptyTaskDetail = create(taskRead.TaskDetailSchema, {
   },
   status: {
     kind: taskRead.TaskStatusKind.BACKLOG,
-    nativeState: taskRead.TaskNativeState.ACTIVE,
   },
   actions: {
     canStart: true,

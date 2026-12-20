@@ -426,9 +426,11 @@ func TestManualMoveRejectsWorkflowVersionChangeAfterAssignmentPreparation(t *tes
 		t.Fatal(err)
 	}
 	sessions := plannedSessionsForStoreTest(t, ctx, store, plan.StartContexts())
-	version, err := store.incrementWorkflowVersion(ctx, store.queries, workflowID)
-	if err != nil || version != record.Version+1 {
-		t.Fatalf("advance Workflow Version: %d, %v", version, err)
+	edit := NewWorkflowGraphSaveRequest(definition, record.Version)
+	edit.Metadata = &WorkflowGraphSaveMetadata{Name: record.Name, Description: "Edited after move preparation"}
+	result, err := store.SaveWorkflowGraph(ctx, edit)
+	if err != nil || result.Version != record.Version+1 {
+		t.Fatalf("advance Workflow Version: %d, %v", result.Version, err)
 	}
 	_, err = store.CommitManualMove(ctx, plan, sessions)
 	if err == nil {
@@ -765,8 +767,8 @@ func TestManualMoveRepairsCurrentNodeWhoseEnteringEdgeWasRetargetedToRequestedTa
 UPDATE workflow_edges
 SET target_node_id = ?
 WHERE id = ?`,
-		string(workflow.NodeIDOf(gate)),
-		string(*implementation.EnteredByEdgeID),
+		testGraphEntityIDBlob(t, string(workflow.NodeIDOf(gate))),
+		testGraphEntityIDBlob(t, string(*implementation.EnteredByEdgeID)),
 	); err != nil {
 		t.Fatalf("retarget entering Edge: %v", err)
 	}

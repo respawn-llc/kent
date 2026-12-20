@@ -40,7 +40,7 @@ export type AppNavigation = Readonly<{
   replaceTask(taskID: string): Promise<void>;
   openProjectTask(projectID: string, workflowID: string, taskID: string): Promise<void>;
   openSessionChat(target: SessionChatTarget): Promise<void>;
-  openNewChat(projectID: string): Promise<void>;
+  openNewChat(projectID: string, agentRole?: string): Promise<void>;
   closeProjectTask(projectID: string, workflowID?: string): Promise<void>;
 }>;
 
@@ -87,6 +87,27 @@ export function useAppNavigation(): AppNavigation {
       }
     },
     [logger],
+  );
+  const openSessionChat = useCallback(
+    async (target: SessionChatTarget) => {
+      const sessionChatState: SessionChatHistoryState = {
+        sessionChat: {
+          catalogOrigin: target.catalogOrigin ?? null,
+          projectID: target.projectID,
+        },
+      };
+      await runNavigation(async () => {
+        await navigate({
+          to: sessionChatRoutePath,
+          params: { projectId: target.projectID, sessionId: target.sessionID },
+          state: (previous) => ({
+            ...previous,
+            ...sessionChatState,
+          }),
+        });
+      });
+    },
+    [navigate, runNavigation],
   );
   return useMemo(
     () => ({
@@ -188,33 +209,18 @@ export function useAppNavigation(): AppNavigation {
           });
         });
       },
-      async openSessionChat(target) {
-        const sessionChatState: SessionChatHistoryState = {
-          sessionChat: {
-            catalogOrigin: target.catalogOrigin ?? null,
-            projectID: target.projectID,
-          },
-        };
-        await runNavigation(async () => {
-          await navigate({
-            to: sessionChatRoutePath,
-            params: { projectId: target.projectID, sessionId: target.sessionID },
-            state: (previous) => ({
-              ...previous,
-              ...sessionChatState,
-            }),
-          });
-        });
-      },
-      async openNewChat(projectID) {
-        await runNavigation(async () => {
+      openSessionChat,
+      async openNewChat(projectID, agentRole) {
+        await runNavigationTransition(async () => {
           await navigate({
             to: newChatRoutePath,
             params: { projectId: projectID },
+            search: agentRole === undefined ? {} : { agentRole },
             state: (previous) => ({
               ...previous,
               sessionChat: {
                 projectID,
+                openingID: crypto.randomUUID(),
                 catalogOrigin: { category: "main" },
                 deliveredSessionID: null,
               },
@@ -232,7 +238,15 @@ export function useAppNavigation(): AppNavigation {
         });
       },
     }),
-    [location.pathname, location.searchStr, navigate, router.history, runImmediateNavigation, runNavigation],
+    [
+      location.pathname,
+      location.searchStr,
+      navigate,
+      openSessionChat,
+      router.history,
+      runImmediateNavigation,
+      runNavigation,
+    ],
   );
 }
 

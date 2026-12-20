@@ -81,7 +81,6 @@ function attentionEvent(event: pb.AttentionNotificationEventValid): AttentionNot
       return {
         type: "session_naming_failure",
         sequence,
-        shortID: failure.shortId === undefined ? null : Number(failure.shortId),
         target: { kind: "session_prompt", projectID: failure.projectId, sessionID: failure.sessionId },
         error: { cause: failure.error.cause ?? null },
       };
@@ -90,12 +89,10 @@ function attentionEvent(event: pb.AttentionNotificationEventValid): AttentionNot
       return { type: "pending", sequence, pending: attentionNotification(event.payload.value) };
     case "resolved": {
       const value = event.payload.value;
-      const id = attentionID(value.id);
       return {
         type: "resolved",
         sequence,
-        id,
-        kind: id.kind,
+        id: attentionID(value.id),
         occurredAt: new Date(timestampMillis(value.occurredAt)).toISOString(),
       };
     }
@@ -105,10 +102,8 @@ function attentionEvent(event: pb.AttentionNotificationEventValid): AttentionNot
 }
 
 function attentionNotification(value: pb.AttentionNotificationValid): AttentionNotification {
-  const id = attentionID(value.id);
   const base: AttentionNotification = {
-    id,
-    kind: id.kind,
+    id: attentionID(value.id),
     occurredAt: new Date(timestampMillis(value.occurredAt)).toISOString(),
     revision: Number(value.revision),
     target: attentionTarget(value.target),
@@ -123,13 +118,8 @@ function attentionNotification(value: pb.AttentionNotificationValid): AttentionN
       return {
         ...base,
         question: {
-          preparedAskIDs: state.preparedAskIds,
-          materializedAskIDs: state.materializedAskIds,
-          currentUnresolvedAskIDs: state.currentUnresolvedAskIds,
-          skippedAskIDs: state.skippedAskIds,
           preview: state.preview,
           displayCount: state.displayCount,
-          materializedCount: state.materializedCount,
         },
       };
     }
@@ -148,7 +138,6 @@ function attentionNotification(value: pb.AttentionNotificationValid): AttentionN
       return {
         ...base,
         workflowApproval: {
-          approvalID: value.state.value.approvalId,
           message: value.state.value.message,
         },
       };

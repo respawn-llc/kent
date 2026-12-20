@@ -29,7 +29,7 @@ func (m *uiModel) reduceRuntimeMessage(msg tea.Msg) uiFeatureUpdateResult {
 		if cmd := m.drainPendingRuntimeMainViewRefresh(); cmd != nil {
 			return handledUIFeatureUpdate(m, cmd)
 		}
-		return handledUIFeatureUpdate(m, m.startRuntimeMainViewRefresh())
+		return handledUIFeatureUpdate(m, m.requestRuntimeMainView(msg.request))
 	case detailTranscriptLoadMsg:
 		cmd := m.handleDetailTranscriptLoad(msg)
 		m.layout().syncViewport()
@@ -131,8 +131,6 @@ func (m *uiModel) applyDetailTranscriptLoad(requestSessionID string, request *tr
 	m.detailTranscript.lastRequest = request
 	page := m.detailTranscript.page()
 	page.SessionId = responsePage.SessionId
-	page.SessionName = responsePage.SessionName
-	page.ConversationFreshness = responsePage.ConversationFreshness
 	m.forwardToView(tui.SetDetailTranscriptPageMsg{
 		Page:                  page,
 		Anchor:                anchor,

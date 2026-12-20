@@ -28,7 +28,7 @@ type pendingConnection struct {
 }
 
 func (s *BootstrapService) GetConnections(_ context.Context, req *authpb.GetConnectionsRequest) (*authpb.ConnectionCatalog, error) {
-	app, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: s.connections.root})
+	app, err := s.connections.globalConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +45,7 @@ func (s *BootstrapService) GetConnections(_ context.Context, req *authpb.GetConn
 		if err != nil {
 			return nil, err
 		}
-		workspace, resolveErr := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}).Resolve(*req.WorkspaceRoot)
+		workspace, resolveErr := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, s.connections.LoadWorkspace).Resolve(*req.WorkspaceRoot)
 		err = errors.Join(resolveErr, store.Close())
 		if err != nil {
 			return nil, err
@@ -98,7 +98,19 @@ func (s *BootstrapService) ConfigureConnection(_ context.Context, req *authpb.Co
 			return nil, err
 		}
 	case *authpb.ConfigureConnectionRequest_Reference:
-		if err := config.SetProviderConnectionEnvironment(path, config.ConnectionID(change.Reference.ConnectionId), change.Reference.EnvironmentVariable); err != nil {
+		id := config.ConnectionID(change.Reference.ConnectionId)
+		name := change.Reference.EnvironmentVariable
+		if change.Reference.DeepseekEndpoint != nil {
+			choice, err := protoapi.DeepSeekEndpointChoiceFromProto(change.Reference.DeepseekEndpoint)
+			if err != nil {
+				return nil, err
+			}
+			if err := config.SetDeepSeekConnectionReference(path, id, name, choice); err != nil {
+				return nil, err
+			}
+			break
+		}
+		if err := config.SetProviderConnectionEnvironment(path, id, name); err != nil {
 			return nil, err
 		}
 	case *authpb.ConfigureConnectionRequest_DefaultConnectionId:
@@ -220,7 +232,7 @@ func (s *BootstrapService) targetSnapshot(ctx context.Context, target *authpb.Co
 }
 
 func (s *BootstrapService) requireUnusedID(id config.ConnectionID) error {
-	app, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: s.connections.root})
+	app, err := s.connections.globalConfig()
 	if err != nil {
 		return err
 	}

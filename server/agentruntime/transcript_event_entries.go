@@ -12,28 +12,15 @@ import (
 )
 
 func VisibleChatEntriesFromMessage(msg llm.Message) []ChatEntry {
-	return visibleChatEntriesFromMessage(msg, nil, nil)
+	return visibleChatEntriesFromMessage(msg, nil)
 }
 
-func visibleChatEntriesFromMessage(msg llm.Message, completions map[string]tools.Result, materializedToolCalls map[string]struct{}) []ChatEntry {
+func visibleChatEntriesFromMessage(msg llm.Message, completions transcriptResults) []ChatEntry {
 	if msg.NativeResponse != nil {
-		var entries []ChatEntry
-		for _, projected := range nativeResponseMessages(msg) {
-			if projected.Reasoning != nil {
-				entries = append(entries, *projected.Reasoning)
-				continue
-			}
-			if len(projected.Message.ToolCalls) > 0 {
-				for _, call := range projected.Message.ToolCalls {
-					if _, complete := completions[call.ID]; !complete {
-						entries = append(entries, acceptedNativeToolCallEntry(call))
-					} else {
-						entries = append(entries, visibleChatEntriesFromMessage(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}, completions, materializedToolCalls)...)
-					}
-				}
-				continue
-			}
-			entries = append(entries, visibleChatEntriesFromMessage(projected.Message, completions, materializedToolCalls)...)
+		projected := nativeResponseEntries(msg, completions)
+		entries := make([]ChatEntry, len(projected))
+		for i, row := range projected {
+			entries[i] = row.Entry
 		}
 		return entries
 	}
@@ -44,19 +31,13 @@ func visibleChatEntriesFromMessage(msg llm.Message, completions map[string]tools
 			entries = append(entries, entry)
 		}
 	case llm.RoleAssistant:
-		if msg.Content != nil && strings.TrimSpace(*msg.Content) != "" && !isBlankFinalAnswer(msg) {
-			phase, _ := textutil.OptionalValue(msg.Phase)
-			entries = append(entries, ChatEntry{
-				Visibility: assistantTranscriptVisibility(phase),
-				Role:       "assistant",
-				Text:       *msg.Content,
-				Phase:      phase,
-			})
+		if entry, visible := visibleAssistantEntry(msg); visible {
+			entries = append(entries, entry)
 		}
 		for _, call := range msg.ToolCalls {
 			entries = append(entries, formatPersistedToolCall(call))
-			if result, ok := synthesizedToolResultForCall(call, completions, materializedToolCalls); ok {
-				entries = append(entries, toolResultChatEntry(result))
+			if completion := completions[call.ID]; completion.result != nil && !completion.materialized {
+				entries = append(entries, toolResultChatEntry(*completion.result))
 			}
 		}
 	case llm.RoleTool:
@@ -69,6 +50,14 @@ func visibleChatEntriesFromMessage(msg llm.Message, completions map[string]tools
 	return entries
 }
 
+func visibleAssistantEntry(msg llm.Message) (ChatEntry, bool) {
+	if msg.Content == nil || strings.TrimSpace(*msg.Content) == "" || isBlankFinalAnswer(msg) {
+		return ChatEntry{}, false
+	}
+	phase, _ := textutil.OptionalValue(msg.Phase)
+	return ChatEntry{Visibility: assistantTranscriptVisibility(phase), Role: "assistant", Text: *msg.Content, Phase: phase}, true
+}
+
 func acceptedNativeToolCallEntry(call llm.ToolCall) ChatEntry {
 	entry := formatPersistedToolCall(call)
 	entry.Role = string(transcript.EntryRoleAcceptedToolCall)
@@ -77,18 +66,6 @@ func acceptedNativeToolCallEntry(call llm.ToolCall) ChatEntry {
 
 func isToolCallEntryRole(role string) bool {
 	return role == "tool_call" || role == string(transcript.EntryRoleAcceptedToolCall)
-}
-
-func synthesizedToolResultForCall(call llm.ToolCall, completions map[string]tools.Result, materializedToolCalls map[string]struct{}) (tools.Result, bool) {
-	callID := strings.TrimSpace(call.ID)
-	if callID == "" {
-		return tools.Result{}, false
-	}
-	if _, ok := materializedToolCalls[callID]; ok {
-		return tools.Result{}, false
-	}
-	completion, ok := completions[callID]
-	return completion, ok
 }
 
 func assistantTranscriptVisibility(phase llm.MessagePhase) transcript.EntryVisibility {
@@ -100,98 +77,12 @@ func assistantTranscriptVisibility(phase llm.MessagePhase) transcript.EntryVisib
 	}
 }
 
-func TranscriptEntriesFromEvent(evt Event) []ChatEntry {
-	var entries []ChatEntry
-	switch evt.Kind {
-	case EventConversationUpdated:
-		entries = VisibleChatEntriesFromMessage(evt.Message)
-	case EventUserMessageFlushed:
-		text := strings.TrimSpace(evt.UserMessage)
-		if text == "" {
-			return nil
-		}
-		entries = []ChatEntry{{Visibility: transcript.EntryVisibilityOngoing, Role: "user", Text: evt.UserMessage}}
-	case EventAssistantMessage:
-		entries = VisibleChatEntriesFromMessage(evt.Message)
-	case EventToolCallStarted:
-		if evt.ToolCall == nil {
-			return nil
-		}
-		entries = []ChatEntry{formatPersistedToolCall(*evt.ToolCall)}
-	case EventToolCallCompleted:
-		if evt.ToolResult == nil {
-			return nil
-		}
-		entries = []ChatEntry{toolResultChatEntry(*evt.ToolResult)}
-	case EventCompactionCompleted:
-		return nil
-	case EventCompactionFailed:
-		return nil
-	case EventInFlightClearFailed:
-		return nil
-	case EventCacheWarning:
-		if evt.CacheWarning == nil {
-			return nil
-		}
-		entries = []ChatEntry{{
-			Role:         cacheWarningTranscriptRole,
-			Text:         transcript.CacheWarningText(*evt.CacheWarning),
-			Visibility:   evt.CacheWarningVisibility,
-			CacheWarning: copyCacheWarning(evt.CacheWarning),
-		}}
-	case EventLocalEntryAdded:
-		if evt.LocalEntry == nil {
-			return nil
-		}
-		entry := *evt.LocalEntry
-		entries = []ChatEntry{entry}
-	case EventBackgroundUpdated:
-		if evt.Background == nil {
-			return nil
-		}
-		if !evt.Background.Type.IsTerminal() {
-			return nil
-		}
-		compact := formatBackgroundShellCompact(*evt.Background)
-		entries = []ChatEntry{{
-			Role:                 string(transcript.EntryRoleSystem),
-			Visibility:           transcript.EntryVisibilityOngoingCollapsed,
-			Text:                 formatBackgroundShellNotice(*evt.Background),
-			CondensedText:        compact,
-			MessageType:          llm.MessageTypeBackgroundNotice,
-			CompactLabel:         compact,
-			BackgroundActivityID: evt.Background.ActivityID.String(),
-			BackgroundProcessID:  strings.TrimSpace(evt.Background.ID),
-			BackgroundExitCode:   textutil.Pointer(evt.Background.ExitCode),
-		}}
-	default:
-		return nil
-	}
-	stepID := cloneOptionalStepID(evt.StepID)
-	for index := range entries {
-		existing := cloneOptionalStepID(entries[index].StepID)
-		if existing != nil && stepID != nil && *existing != *stepID {
-			panic(fmt.Sprintf(
-				"transcript entry step identity conflicts with runtime event: entry_index=%d entry_step_id=%q event_step_id=%q event_kind=%q",
-				index,
-				*existing,
-				*stepID,
-				evt.Kind,
-			))
-		}
-		if stepID != nil {
-			entries[index].StepID = cloneOptionalStepID(stepID)
-		}
-	}
-	return entries
-}
-
-func resolvedToolResultForMessage(msg llm.Message, completions map[string]tools.Result) tools.Result {
-	callID, _ := textutil.OptionalTrimmed(msg.ToolCallID)
-	if completion, ok := completions[callID]; ok {
+func resolvedToolResultForMessage(msg llm.Message, completions transcriptResults) tools.Result {
+	callID, _ := textutil.OptionalValue(msg.ToolCallID)
+	if completion := completions[callID].result; completion != nil {
 		// The model-visible message may decode a JSON scalar into plain text.
 		// Its locator belongs to the completion, so project that durable result.
-		return cloneToolResult(completion)
+		return cloneToolResult(*completion)
 	}
 	var output []byte
 	if msg.Content != nil {
@@ -210,30 +101,23 @@ func resolvedToolResultForMessage(msg llm.Message, completions map[string]tools.
 }
 
 func toolResultChatEntry(result tools.Result) ChatEntry {
-	content := projectToolResultContent(result)
+	row := projectToolResultRow(result)
 	role := "tool_result_ok"
-	if content.isError {
+	if row.IsError {
 		role = "tool_result_error"
 	}
-	presentation := result.Presentation
-	if presentation != nil {
-		normalized := transcript.NormalizeToolCallMeta(*presentation)
-		presentation = &normalized
-	}
-	condensedText, _ := textutil.OptionalTrimmed(result.CondensedText)
-	summary, _ := textutil.OptionalTrimmed(result.Summary)
 	return ChatEntry{
 		Visibility:          transcript.EntryVisibilityOngoingCollapsed,
 		Role:                role,
-		Text:                content.text,
-		WebSearch:           content.webSearch,
-		ViewedImageKind:     content.viewedImageKind,
-		CondensedText:       condensedText,
-		ToolCallID:          strings.TrimSpace(result.CallID),
-		ToolResultSummary:   summary,
-		ToolCall:            presentation,
-		QuestionAnswer:      cloneAskQuestionAnswer(result.QuestionAnswer),
-		AnsweredBySessionID: cloneOptionalRuntimeSessionID(result.AnsweredBySessionID),
+		Text:                row.Text,
+		WebSearch:           row.WebSearch,
+		ViewedImageKind:     row.ViewedImageKind,
+		CondensedText:       row.CondensedText,
+		ToolCallID:          row.ToolCallID,
+		ToolResultSummary:   row.ResultSummary,
+		ToolCall:            row.Presentation,
+		QuestionAnswer:      row.QuestionAnswer,
+		AnsweredBySessionID: row.AnsweredBySessionID,
 	}
 }
 

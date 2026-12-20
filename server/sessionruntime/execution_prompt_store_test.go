@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/server/tools"
-	"core/shared/clientui"
 	"core/shared/runtimeids"
 )
 
@@ -42,7 +42,7 @@ func resolveAuthorityQuestionForTest(
 	answer tools.AskQuestionAnswer,
 ) error {
 	_, err := authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []PromptAnswerCommand{{
-		ToolCallID: clientui.ToolCallID(toolCallID),
+		ToolCallID: runtimeids.ToolCallID(toolCallID),
 		Payload:    PromptQuestionAnswerCommand{Answer: answer},
 	}})
 	return err
@@ -106,7 +106,7 @@ func TestExecutionPromptStoreCloseFinalizesEveryApprovalOnce(t *testing.T) {
 	waiters := []chan error{make(chan error, 1), make(chan error, 1)}
 	for index, id := range ids {
 		go func() {
-			_, err := store.Await(context.Background(), tools.AskQuestionRequest{ToolCallID: id, StepID: stepID.String(), Question: "Allow access?", Approval: true, ApprovalOptions: []tools.AskQuestionApprovalOption{{Decision: tools.AskQuestionApprovalDecisionAllowOnce}}})
+			_, err := store.Await(context.Background(), tools.AskQuestionRequest{ToolCallID: runtimeids.ToolCallID(id), StepID: stepID.String(), Question: "Allow access?", Approval: true, ApprovalOptions: []tools.AskQuestionApprovalOption{{Decision: tools.AskQuestionApprovalDecisionAllowOnce}}})
 			waiters[index] <- err
 		}()
 	}
@@ -135,7 +135,7 @@ func TestExecutionPromptStoreCloseFinalizesEveryApprovalOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stale Approval submissions: %v", err)
 	}
-	requirePromptBatchResultSet(t, results, map[clientui.ToolCallID]PromptAnswerOutcome{clientui.ToolCallID(ids[0]): PromptAnswerOutcomeSkipped, clientui.ToolCallID(ids[1]): PromptAnswerOutcomeSkipped})
+	requirePromptBatchResultSet(t, results, map[runtimeids.ToolCallID]PromptAnswerOutcome{runtimeids.ToolCallID(ids[0]): PromptAnswerOutcomeSkipped, runtimeids.ToolCallID(ids[1]): PromptAnswerOutcomeSkipped})
 	select {
 	case event := <-feed:
 		t.Fatalf("duplicate Approval publication: %+v", event)
@@ -164,16 +164,47 @@ func TestExecutionPromptStoreRejectsPromptWhenPendingPublicationFails(t *testing
 	}
 }
 
+func TestPendingPublicationFailureReleasesClaimedApproval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		feed := newGatedPromptFeed()
+		feed.pendingErr = errors.New("pending publication failed")
+		store := newExecutionPromptStoreForTest(t, feed)
+		step := promptBatchStepID(t)
+		request := promptBatchApproval("target", step, time.Now()).snapshot.Request
+		waiter := make(chan error, 1)
+		go func() {
+			_, err := store.Await(t.Context(), request)
+			waiter <- err
+		}()
+		<-feed.pendingStarted
+		submission := make(chan error, 1)
+		go func() {
+			_, err := store.ResolvePromptBatch(t.Context(), step, []PromptAnswerCommand{
+				promptApprovalAnswer("target", tools.AskQuestionApprovalDecisionAllowOnce, nil),
+			})
+			submission <- err
+		}()
+		synctest.Wait()
+		close(feed.allowPending)
+		if err := <-waiter; !errors.Is(err, feed.pendingErr) {
+			t.Fatalf("waiting tool: %v", err)
+		}
+		if err := <-submission; !errors.Is(err, feed.pendingErr) {
+			t.Fatalf("claimed approval: %v", err)
+		}
+	})
+}
+
 func batchedPromptRequest(id string, ordinal int) tools.AskQuestionRequest {
 	return tools.AskQuestionRequest{
-		ToolCallID: id,
+		ToolCallID: runtimeids.ToolCallID(id),
 		Question:   id,
 		Origin:     tools.AskQuestionOriginModelTool,
 		StepID:     "step-1",
 		QuestionBatch: &tools.AskQuestionBatchMetadata{
 			Origin:              tools.AskQuestionOriginModelTool,
 			StepID:              "step-1",
-			ToolCallID:          id,
+			ToolCallID:          runtimeids.ToolCallID(id),
 			BatchToolCallIDs:    []string{"ask-1", "ask-2"},
 			CandidateOrdinal:    ordinal,
 			PreparedPromptCount: 2,
@@ -202,6 +233,7 @@ func newExecutionPromptStoreForTest(t *testing.T, feed ExecutionPromptFeed) exec
 }
 
 type gatedPromptFeed struct {
+	pendingErr        error
 	pendingStarted    chan struct{}
 	allowPending      chan struct{}
 	pendingPublished  chan struct{}
@@ -227,7 +259,7 @@ func (f *gatedPromptFeed) PromptPendingScope(
 	close(f.pendingStarted)
 	<-f.allowPending
 	close(f.pendingPublished)
-	return nil
+	return f.pendingErr
 }
 
 func (f *gatedPromptFeed) PromptResolvedScope(

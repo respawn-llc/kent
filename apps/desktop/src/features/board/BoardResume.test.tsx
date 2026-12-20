@@ -16,7 +16,7 @@ const workflow = {
   description: "",
   version: 1,
   isProjectDefault: true,
-  validForTaskCreation: true,
+  validForExecution: true,
   validationErrors: [],
 };
 const board: SelectedWorkflowBoard = {
@@ -28,7 +28,6 @@ const board: SelectedWorkflowBoard = {
   selectedWorkflow: workflow,
   workflows: [workflow],
   groups: [],
-  generatedAt: 1,
   columns: [
     {
       id: "node-1",
@@ -60,10 +59,11 @@ const cards: readonly BoardCard[] = ["task-a", "task-b"].map((id) => ({
     isPrimary: true,
     updatedAt: 1,
   },
-  status: { kind: "interrupted", nativeState: "interrupted", nodeIDs: ["node-1"], attentionTypes: [] },
+  status: { kind: "interrupted", nodeIDs: ["node-1"], attentionTypes: [] },
   actions: { canResume: true, canStart: false, canInterrupt: false, canDelete: true },
   labelIDs: [],
   dependencyProgress: null,
+  prURL: null,
   updatedAt: 1,
 }));
 
@@ -76,7 +76,6 @@ it("resumes another Board card while the first Resume remains pending", async ()
     nodeID: "node-1",
     cards,
     nextOffset: null,
-    generatedAt: 1,
   });
   vi.spyOn(services.api, "subscribeProject").mockReturnValue(Stream.never);
   const a = deferred<TaskResumeResponse>();
@@ -118,7 +117,7 @@ it("resumes another Board card while the first Resume remains pending", async ()
     await waitFor(() => {
       expect(resume.mock.calls.map(([input]) => input.taskID)).toEqual(["task-a", "task-b"]);
     });
-    const applied: TaskResumeResponse = { outcome: "applied", applied: { currentNodes: [] } };
+    const applied: TaskResumeResponse = { outcome: "applied" };
     await act(async () => {
       b.resolve(applied);
     });

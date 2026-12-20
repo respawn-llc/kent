@@ -35,7 +35,7 @@ func TestSessionPickerUnnamedTitleUsesSuppliedIdentity(t *testing.T) {
 	}
 	for _, shortID := range []*runtimeids.SessionShortID{nil, &number} {
 		item := clientui.SessionSummary{SessionID: id, ShortID: shortID}
-		selector, err := runtimeids.ParseSessionSelector(sessionPickerTitle(item))
+		selector, err := runtimeids.ParseSessionSelector(sessionPickerTitle(item, sessioncontract.SessionCategoryMain))
 		var expected runtimeids.SessionSelector = id
 		if shortID != nil {
 			expected = *shortID
@@ -43,10 +43,23 @@ func TestSessionPickerUnnamedTitleUsesSuppliedIdentity(t *testing.T) {
 		if err != nil || selector != expected || item.SessionID != id {
 			t.Fatalf("picker identity = %v, %v", selector, err)
 		}
+		subagentTitle := sessionPickerTitle(item, sessioncontract.SessionCategorySubagent)
+		if shortID == nil {
+			if subagentTitle != id.String() {
+				t.Fatal("subagent picker lost UUID identity")
+			}
+		} else {
+			category := sessioncontract.SessionCategorySubagent
+			if subagentTitle != sessionDisplayTitle(nil, &category, shortID, id.String()) {
+				t.Fatal("subagent picker lost category title")
+			}
+		}
 		name := "Authored name"
 		item.Name = &name
-		if sessionPickerTitle(item) != name {
-			t.Fatal("picker replaced authored name")
+		for _, category := range []sessioncontract.SessionCategory{sessioncontract.SessionCategoryMain, sessioncontract.SessionCategorySubagent} {
+			if sessionPickerTitle(item, category) != name {
+				t.Fatal("picker replaced authored name")
+			}
 		}
 	}
 }
@@ -59,9 +72,8 @@ func (c *staticAuthStatusClient) GetStatus(_ context.Context, request *authpb.Ge
 
 func authStatusResponse(method authpb.AuthMethod) *authpb.Status {
 	facts := &authpb.StatusFacts{
-		Method:       method,
-		Provider:     &authpb.ProviderFacts{Kind: authpb.ProviderKind_PROVIDER_KIND_OPENAI, Identifier: "openai"},
-		ConnectionId: "test",
+		Provider:           &authpb.ProviderFacts{Kind: authpb.ProviderKind_PROVIDER_KIND_OPENAI, Identifier: "openai"},
+		ConnectionIdentity: &authpb.StatusFacts_ConnectionId{ConnectionId: "test"},
 	}
 	switch method {
 	case authpb.AuthMethod_AUTH_METHOD_NONE:
@@ -109,7 +121,6 @@ func pickerTestSummary(t *testing.T, raw string, updatedAt time.Time) clientui.S
 	}
 	return clientui.SessionSummary{
 		SessionID: id,
-		Category:  sessioncontract.SessionCategoryMain,
 		UpdatedAt: updatedAt,
 	}
 }

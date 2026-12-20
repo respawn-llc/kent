@@ -31,36 +31,24 @@ func ValidateDefinition(def Definition, opts ValidationOptions) ValidationResult
 }
 
 type validationState struct {
-	def            Definition
-	opts           ValidationOptions
-	context        ValidationContext
-	errors         []ValidationError
-	nodesByID      map[NodeID]Node
-	nodeKeys       map[ModelKey]NodeID
+	def     Definition
+	opts    ValidationOptions
+	context ValidationContext
+	errors  []ValidationError
+	definitionTopology
 	nodeGroupsByID map[string]NodeGroup
-	groupsByID     map[TransitionGroupID]TransitionGroup
 	edgesByID      map[EdgeID]Edge
-	edgesByGroup   map[TransitionGroupID][]Edge
-	groupsBySource map[NodeID][]TransitionGroup
-	outgoingByNode map[NodeID][]Edge
-	incomingByNode map[NodeID][]Edge
 	startNodes     []Node
 }
 
 func newValidationState(def Definition, opts ValidationOptions, context ValidationContext) *validationState {
 	return &validationState{
-		def:            def,
-		opts:           opts,
-		context:        context,
-		nodesByID:      map[NodeID]Node{},
-		nodeKeys:       map[ModelKey]NodeID{},
-		nodeGroupsByID: map[string]NodeGroup{},
-		groupsByID:     map[TransitionGroupID]TransitionGroup{},
-		edgesByID:      map[EdgeID]Edge{},
-		edgesByGroup:   map[TransitionGroupID][]Edge{},
-		groupsBySource: map[NodeID][]TransitionGroup{},
-		outgoingByNode: map[NodeID][]Edge{},
-		incomingByNode: map[NodeID][]Edge{},
+		def:                def,
+		opts:               opts,
+		context:            context,
+		definitionTopology: emptyTopology(),
+		nodeGroupsByID:     map[string]NodeGroup{},
+		edgesByID:          map[EdgeID]Edge{},
 	}
 }
 
@@ -86,7 +74,7 @@ func (s *validationState) validateShape() {
 
 func (s *validationState) validateExecutionTargetPolicy() {
 	policy := s.def.ExecutionTargetPolicy.Canonical()
-	if !validExecutionTargetPolicyMode(policy.Mode) {
+	if !policy.Mode.ValidPolicyMode() {
 		s.addHard(CodeInvalidExecutionTargetPolicy, "execution target policy mode is invalid", ValidationError{WorkflowID: WorkflowIDPointer(s.def.ID)})
 		return
 	}
@@ -187,8 +175,7 @@ func (s *validationState) indexTransitionGroups() {
 			s.addHard(CodeDuplicateTransitionGroupID, "transition group id must be unique", ref)
 			continue
 		}
-		s.groupsByID[group.ID] = group
-		s.groupsBySource[group.SourceNodeID] = append(s.groupsBySource[group.SourceNodeID], group)
+		s.addGroup(group)
 		transitionID := strings.TrimSpace(string(group.TransitionID))
 		if transitionID == "" {
 			s.addHard(CodeMissingTransitionID, "transition id is required", ref)
@@ -231,10 +218,7 @@ func (s *validationState) indexEdges() {
 			continue
 		}
 		s.edgesByID[edge.ID] = edge
-		s.edgesByGroup[edge.TransitionGroupID] = append(s.edgesByGroup[edge.TransitionGroupID], edge)
-		group, exists := s.groupsByID[edge.TransitionGroupID]
-		if exists {
-			s.outgoingByNode[group.SourceNodeID] = append(s.outgoingByNode[group.SourceNodeID], edge)
+		if s.indexEdge(edge) {
 			s.incomingByNode[edge.TargetNodeID] = append(s.incomingByNode[edge.TargetNodeID], edge)
 		}
 	}
@@ -251,10 +235,10 @@ func (s *validationState) validateNodes() {
 			s.addHard(CodeMissingNodeKey, "node key is required", ref)
 		} else if !workflowkey.Valid(string(NodeKey(node))) {
 			s.addHard(CodeInvalidNodeKey, "node key must "+workflowkey.Description, ref)
-		} else if previousNodeID, exists := s.nodeKeys[NodeKey(node)]; exists && previousNodeID != NodeIDOf(node) {
+		} else if previousNodeID, exists := s.nodeIDsByKey[NodeKey(node)]; exists && previousNodeID != NodeIDOf(node) {
 			s.addHard(CodeDuplicateNodeKey, "node key must be unique", ref.withRelatedEntity(workflowcontract.WorkflowGraphEntityTypeNode, string(previousNodeID)))
 		} else {
-			s.nodeKeys[NodeKey(node)] = NodeIDOf(node)
+			s.nodeIDsByKey[NodeKey(node)] = NodeIDOf(node)
 		}
 		if utf8.RuneCountInString(strings.TrimSpace(NodeDisplayName(node))) > MaxDisplayNameChars {
 			s.addHard(CodeInvalidDisplayName, "node display name must be at most 120 characters", ref)
@@ -315,18 +299,9 @@ func (s *validationState) validateNodeGroups() {
 }
 
 func (s *validationState) nodeGroupMembers(group NodeGroup) []Node {
-	memberIDs := map[NodeID]bool{}
-	for _, nodeID := range group.MemberNodeIDs {
-		memberIDs[nodeID] = true
-	}
+	var members []Node
 	for _, node := range s.def.Nodes {
 		if groupID, present := NodeGroupID(node); present && strings.TrimSpace(groupID) == group.ID {
-			memberIDs[NodeIDOf(node)] = true
-		}
-	}
-	members := make([]Node, 0, len(memberIDs))
-	for nodeID := range memberIDs {
-		if node, exists := s.nodesByID[nodeID]; exists {
 			members = append(members, node)
 		}
 	}
@@ -580,16 +555,40 @@ func (s *validationState) validateGraph() {
 		return
 	}
 	s.validateStartOutgoingShape()
-	reachable := s.reachableFrom(NodeIDOf(s.startNodes[0]))
+	reachable := reachableNodeIDs(NodeIDOf(s.startNodes[0]), s.outgoingByNode)
+	reachesTerminal := s.nodesReachingTerminal()
 	for nodeID, node := range s.nodesByID {
 		if !reachable[nodeID] {
 			s.addSemantic(CodeNodeUnreachableFromStart, fmt.Sprintf("%s not reachable", fmt.Sprintf("Node %s", nodeDisplayName(node))), ValidationError{WorkflowID: WorkflowIDPointer(s.def.ID), NodeID: &nodeID})
 		}
-		if node.Kind() != NodeKindTerminal && !s.canReachTerminal(nodeID) {
+		if node.Kind() != NodeKindTerminal && !reachesTerminal[nodeID] {
 			s.addSemantic(CodeNonTerminalCannotReachTerminal, fmt.Sprintf("%s cannot reach a terminal", fmt.Sprintf("Node %s", nodeDisplayName(node))), ValidationError{WorkflowID: WorkflowIDPointer(s.def.ID), NodeID: &nodeID})
 		}
 	}
 	s.validatePromptPlaceholders()
+}
+
+func (s *validationState) nodesReachingTerminal() map[NodeID]bool {
+	reached := map[NodeID]bool{}
+	var queue []NodeID
+	for id, node := range s.nodesByID {
+		if node.Kind() == NodeKindTerminal {
+			reached[id] = true
+			queue = append(queue, id)
+		}
+	}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		for _, edge := range s.incomingByNode[id] {
+			source := s.groupsByID[edge.TransitionGroupID].SourceNodeID
+			if _, exists := s.nodesByID[source]; exists && !reached[source] {
+				reached[source] = true
+				queue = append(queue, source)
+			}
+		}
+	}
+	return reached
 }
 
 func (s *validationState) validateKindConstraints() {
@@ -607,8 +606,10 @@ func (s *validationState) validateKindConstraints() {
 				s.addHard(CodeInvalidStartNode, "start node must be non-executable and have no inputs", ref)
 			}
 		case NodeKindAgent:
-			if issue, exists := validateAgentRoleRequirement(s.def.ID, node, toolspec.ToolAskQuestion, s.opts.RoleResolver); exists && (s.opts.ExecutionNodes == nil || s.opts.ExecutionNodes[nodeID]) {
-				s.addSemantic(issue.Code, issue.Message, issue)
+			if !s.resumesNode(nodeID) && (s.opts.ExecutionNodes == nil || s.opts.ExecutionNodes[nodeID]) {
+				if issue, exists := validateAgentRoleRequirement(s.def.ID, node, toolspec.ToolAskQuestion, s.opts.RoleResolver); exists {
+					s.addSemantic(issue.Code, issue.Message, issue)
+				}
 			}
 		case NodeKindJoin:
 			if strings.TrimSpace(NodeSubagentRole(node)) != "" {
@@ -652,7 +653,7 @@ func validateAgentRoleRequirement(workflowID runtimeids.WorkflowID, node Node, r
 		ref.Message = fmt.Sprintf("Agent node %s references missing subagent role %s", nodeDisplayName(node), role)
 		return ref, true
 	}
-	_, err := PlanTargetAgentSelection(catalog, TargetAgentSelectionRequest{FallbackRole: role})
+	_, err := configuredTargetAgentSelection(resolveConfiguredTargetRole(catalog, role), role)
 	if err == nil {
 		return ValidationError{}, false
 	}
@@ -709,7 +710,20 @@ func (s *validationState) validateRuntimeSupport() {
 	}
 }
 
+func (s *validationState) resumesNode(nodeID NodeID) bool {
+	return s.context == ValidationContextResume && (s.opts.ExecutionNodes == nil || s.opts.ExecutionNodes[nodeID])
+}
+
+func (s *validationState) resumesIncomingEdge(edge Edge) bool {
+	source, exists := s.edgeSource(edge)
+	return exists && s.resumesNode(edge.TargetNodeID) && !s.resumesNode(NodeIDOf(source))
+}
+
 func (s *validationState) validateSelectorApplicability(edge Edge, source Node, sourceExists bool, target Node, targetExists bool, contextSource ContextSource, ref ValidationError) {
+	// Resume executes the materialized selection, not the incoming selector.
+	if s.resumesIncomingEdge(edge) {
+		return
+	}
 	validateAvailability := s.opts.ExecutionNodes == nil || s.opts.ExecutionNodes[edge.TargetNodeID]
 	assigneeSelection := CanonicalAssigneeSelection(edge.AssigneeSelection)
 	thinkingSelection := CanonicalThinkingSelection(edge.ThinkingSelection)
@@ -729,9 +743,8 @@ func (s *validationState) validateSelectorApplicability(edge Edge, source Node, 
 		TargetKind:                   targetKind,
 		TargetRole:                   targetRole,
 		FanOut:                       len(s.edgesByGroup[edge.TransitionGroupID]) > 1,
-		TargetSessionPolicy:          AssigneeSessionPolicyEstablishTarget,
 		Catalog:                      s.opts.RoleResolver,
-		RequireExecutionDescriptions: s.context == ValidationContextExecution,
+		RequireExecutionDescriptions: s.context == ValidationContextExecution || s.context == ValidationContextResume,
 	})
 	applicability := plan.Applicability
 	if assigneeSelection == AssigneeSelectionPreviousNode {
@@ -752,7 +765,7 @@ func (s *validationState) validateSelectorApplicability(edge Edge, source Node, 
 	if validateAvailability && !applicability.Thinking.Available {
 		s.addSemantic(CodeThinkingSelectionUnavailable, "edge thinking selection is unavailable for the applicable target models", ref)
 	}
-	if validateAvailability && s.context == ValidationContextExecution &&
+	if validateAvailability && (s.context == ValidationContextExecution || s.context == ValidationContextResume) &&
 		thinkingSelection == ThinkingSelectionPreviousNode &&
 		sourceExists &&
 		targetExists {
@@ -803,7 +816,7 @@ func (s *validationState) validateContextSource(edge Edge, source Node, sourceEx
 			s.addSemantic(CodeInvalidContextSource, "selected context source node key is invalid", ref)
 			return contextSource, false
 		}
-		selectedID, exists := s.nodeKeys[contextSource.NodeKey]
+		selectedID, exists := s.nodeIDsByKey[contextSource.NodeKey]
 		if !exists {
 			s.addSemantic(CodeInvalidContextSource, "selected context source node does not exist", ref)
 			return contextSource, false
@@ -869,7 +882,7 @@ func (s *validationState) contextSourceNode(contextSource ContextSource, immedia
 	case ContextSourceImmediateSource:
 		return immediate, immediateExists
 	case ContextSourceSelectedNode:
-		nodeID, exists := s.nodeKeys[contextSource.NodeKey]
+		nodeID, exists := s.nodeIDsByKey[contextSource.NodeKey]
 		if !exists {
 			return nil, false
 		}
@@ -951,9 +964,11 @@ func (s *validationState) validatePromptPlaceholders() {
 		}
 		if sourceExists && source.Kind() == NodeKindJoin {
 			currentParams = outputFieldNameSet(derived.JoinOutputFieldsForNode(NodeIDOf(source)))
-		} else if sourceExists && targetExists {
+		} else if sourceExists && targetExists && !s.resumesIncomingEdge(edge) {
 			currentParams = s.promptParameterNameSet(edge, source, target)
 		}
+		// Resume checks protected input availability after resolving the saved
+		// Session's effective model, rather than the definition's fallback.
 		for _, param := range refs.Params {
 			name := strings.TrimSpace(param.Name)
 			paramRef := ref
@@ -975,28 +990,21 @@ func (s *validationState) validatePromptPlaceholders() {
 func (s *validationState) promptParameterNameSet(edge Edge, source Node, target Node) map[string]bool {
 	names := edgeParameterNameSet(edge)
 	consumption := PlanTransitionProtectedParameterConsumption(TransitionParameterContractRequest{
-		Edge:                edge,
-		SourceKind:          source.Kind(),
-		TargetKind:          target.Kind(),
-		TargetRole:          NodeSubagentRole(target),
-		FanOut:              len(s.edgesByGroup[edge.TransitionGroupID]) > 1,
-		Catalog:             s.opts.RoleResolver,
-		TargetSessionPolicy: AssigneeSessionPolicyEstablishTarget,
+		Edge:       edge,
+		SourceKind: source.Kind(),
+		TargetKind: target.Kind(),
+		TargetRole: NodeSubagentRole(target),
+		FanOut:     len(s.edgesByGroup[edge.TransitionGroupID]) > 1,
+		Catalog:    s.opts.RoleResolver,
 	})
 	contextSourceKind := CanonicalContextSource(edge.ContextSource).Kind
 	retainedSessionPossible := edge.ContextMode == ContextModeContinueSession &&
 		(contextSourceKind == ContextSourcePreviousTarget || contextSourceKind == ContextSourcePreviousTargetOrNew)
 	for _, parameter := range edge.Parameters {
-		var policy ProtectedParameterConsumptionPolicy
-		switch CanonicalParameterPurpose(parameter.Purpose) {
-		case ParameterPurposeTargetAssignee:
-			policy = consumption.Assignee
-		case ParameterPurposeTargetThinking:
-			policy = consumption.Thinking
-		default:
+		if CanonicalParameterPurpose(parameter.Purpose) == ParameterPurposeOrdinary {
 			continue
 		}
-		if retainedSessionPossible || policy != ProtectedParameterConsumptionRequiredValidate {
+		if retainedSessionPossible || consumption.ForParameter(parameter) != ProtectedParameterConsumptionRequiredValidate {
 			delete(names, strings.TrimSpace(parameter.Key))
 		}
 	}
@@ -1151,58 +1159,13 @@ func (s *validationState) nodeDominates(candidate NodeID, target NodeID) bool {
 	return nodeDominatesFromStart(NodeIDOf(s.startNodes[0]), candidate, target, s.outgoingByNode)
 }
 
-func (s *validationState) reachableFrom(start NodeID) map[NodeID]bool {
-	visited := map[NodeID]bool{}
-	stack := []NodeID{start}
-	for len(stack) > 0 {
-		nodeID := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if visited[nodeID] {
-			continue
-		}
-		visited[nodeID] = true
-		for _, edge := range s.outgoingByNode[nodeID] {
-			if !visited[edge.TargetNodeID] {
-				stack = append(stack, edge.TargetNodeID)
-			}
-		}
-	}
-	return visited
-}
-
-func (s *validationState) canReachTerminal(start NodeID) bool {
-	visited := map[NodeID]bool{}
-	stack := []NodeID{start}
-	for len(stack) > 0 {
-		nodeID := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if visited[nodeID] {
-			continue
-		}
-		visited[nodeID] = true
-		node, exists := s.nodesByID[nodeID]
-		if !exists {
-			continue
-		}
-		if node.Kind() == NodeKindTerminal {
-			return true
-		}
-		for _, edge := range s.outgoingByNode[nodeID] {
-			if !visited[edge.TargetNodeID] {
-				stack = append(stack, edge.TargetNodeID)
-			}
-		}
-	}
-	return false
-}
-
 func (s *validationState) validateFanouts() {
 	for _, group := range s.def.TransitionGroups {
 		edges := s.edgesByGroup[group.ID]
 		if len(edges) <= 1 {
 			continue
 		}
-		if !s.fanoutHasValidJoin(group, edges) {
+		if join, ok := s.nearestJoin(edges); !ok || join == group.SourceNodeID {
 			ref := ValidationError{WorkflowID: WorkflowIDPointer(s.def.ID)}
 			if strings.TrimSpace(string(group.ID)) != "" {
 				ref.TransitionGroupID = &group.ID
@@ -1247,23 +1210,6 @@ func (s *validationState) validateDerivedWiring() {
 		}
 		s.errors = append(s.errors, diagnostic)
 	}
-}
-
-func (s *validationState) fanoutHasValidJoin(group TransitionGroup, edges []Edge) bool {
-	branchJoinDistances := make([]map[NodeID]int, 0, len(edges))
-	for _, edge := range edges {
-		distances, ok := s.branchJoinDistances(edge.TargetNodeID)
-		if !ok || len(distances) == 0 {
-			return false
-		}
-		branchJoinDistances = append(branchJoinDistances, distances)
-	}
-	nearestJoinID, found := fanoutNearestCommonJoin(branchJoinDistances)
-	return found && nearestJoinID != group.SourceNodeID
-}
-
-func (s *validationState) branchJoinDistances(start NodeID) (map[NodeID]int, bool) {
-	return fanoutBranchJoinDistances(s.nodesByID, s.groupsBySource, s.edgesByGroup, s.outgoingByNode, start)
 }
 
 func (s *validationState) addHard(code ValidationErrorCode, message string, ref ValidationError) {

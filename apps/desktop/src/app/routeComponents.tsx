@@ -1,17 +1,20 @@
-import { getRouteApi, Outlet, useMatch } from "@tanstack/react-router";
+import { getRouteApi, Outlet, useLocation, useMatch } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 import { BoardRoute } from "@/features/board";
 import { ChatDestination } from "@/features/chat";
 import { createProjectTasksViewMemory, HomeRoute, ProjectTasksSurface } from "@/features/home";
-import { StartupGate } from "@/features/startup";
+import { StartupGate, useStartup } from "@/features/startup";
+import { servicesForEndpoint } from "./startup/appEnvironment";
+import { SpeechRecoveryProvider } from "@/shared/speech-input";
 import { StandaloneTaskRoute } from "@/features/task-detail";
 import { LoadingState } from "@/ui";
 import { SettingsDestination } from "@/features/settings";
 import { useQuery } from "@tanstack/react-query";
 import { queryKeys, useAppServices, type HomeDestination } from "@/app-facade";
 import { AppChrome } from "./AppChrome";
+import { WindowChromeFrame } from "./WindowChromeFrame";
 import {
   readBrowserStorage,
   readLastProjectRoute,
@@ -24,9 +27,11 @@ import {
   writeBrowserStorage,
   writeLastProjectRoute,
   appStorageKey,
+  sessionChatHistoryStateSchema,
 } from "@/app-facade";
 import { RouteTransitionFrame } from "./RouteTransitionFrame";
 import { useWindowChromeTitle } from "@/app-facade";
+import { MainWindowNavigation } from "./MainWindowNavigation";
 import { ChatNotificationScope, useChatNotificationIntent } from "./chatNotifications";
 
 const LazyWorkflowEditorRoute = lazy(async () => {
@@ -52,21 +57,35 @@ const routeRestoreSessionKey = "desktop.routeRestoreChecked";
 let routeRestoreCheckedFallback = false;
 
 export function RootRoute() {
-  const isNativeDialogWindow =
-    typeof window !== "undefined" && window.location.pathname.startsWith("/native-dialog/");
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const { nativeBridge } = useAppServices();
+  const startup = useStartup(servicesForEndpoint);
+  const isNativeDialogWindow = pathname.startsWith("/native-dialog/");
   if (isNativeDialogWindow) {
-    return <Outlet />;
+    return (
+      <StartupGate startup={startup}>
+        <SpeechRecoveryProvider>
+          <Outlet />
+        </SpeechRecoveryProvider>
+      </StartupGate>
+    );
   }
-
-  return (
-    <ChatNotificationScope>
-      <AppChrome>
-        <RoutePersistence />
-        <StartupGate>
-          <RouteTransitionFrame />
-        </StartupGate>
-      </AppChrome>
-    </ChatNotificationScope>
+  const application = (
+    <StartupGate startup={startup} frame={WindowChromeFrame}>
+      <SpeechRecoveryProvider>
+        <ChatNotificationScope>
+          <AppChrome>
+            <RoutePersistence />
+            <RouteTransitionFrame />
+          </AppChrome>
+        </ChatNotificationScope>
+      </SpeechRecoveryProvider>
+    </StartupGate>
+  );
+  return nativeBridge.app.isMainWindow() ? (
+    <MainWindowNavigation startup={startup}>{application}</MainWindowNavigation>
+  ) : (
+    application
   );
 }
 
@@ -227,17 +246,29 @@ export function ChatRoute() {
 
 export function NewChatRoute() {
   const params = newChatRouteApi.useParams();
-  return <ChatRouteOpening key={params.projectId} projectID={params.projectId} sessionID={null} />;
+  const { agentRole } = newChatRouteApi.useSearch();
+  const historyState = useLocation({ select: (location) => location.state });
+  const bookmark = sessionChatHistoryStateSchema.parse(historyState).sessionChat;
+  const openingKey = bookmark?.projectID === params.projectId ? bookmark.openingID : undefined;
+  return (
+    <ChatRouteOpening
+      key={openingKey ?? params.projectId}
+      projectID={params.projectId}
+      sessionID={null}
+      initialAgentRole={agentRole}
+    />
+  );
 }
 
 function ChatRouteOpening({
   projectID,
   sessionID,
-}: Readonly<{ projectID: string; sessionID: string | null }>) {
+  initialAgentRole,
+}: Readonly<{ projectID: string; sessionID: string | null; initialAgentRole?: string | undefined }>) {
   const bookmark = useChatHistoryBookmark(projectID, sessionID);
   return (
     <SidebarRootOwner key={bookmark.generation}>
-      <ChatRouteContent projectID={projectID} bookmark={bookmark} />
+      <ChatRouteContent projectID={projectID} bookmark={bookmark} initialAgentRole={initialAgentRole} />
     </SidebarRootOwner>
   );
 }
@@ -245,7 +276,12 @@ function ChatRouteOpening({
 function ChatRouteContent({
   projectID,
   bookmark,
-}: Readonly<{ projectID: string; bookmark: ReturnType<typeof useChatHistoryBookmark> }>) {
+  initialAgentRole,
+}: Readonly<{
+  projectID: string;
+  bookmark: ReturnType<typeof useChatHistoryBookmark>;
+  initialAgentRole?: string | undefined;
+}>) {
   const notification = useChatNotificationIntent();
   const appNavigation = useAppNavigation();
   const { open } = useOwnedSidebarRoots();
@@ -263,7 +299,7 @@ function ChatRouteContent({
     <ChatDestination
       opening={
         bookmark.sessionID === null
-          ? { kind: "new_chat", projectID, workspace: null }
+          ? { kind: "new_chat", projectID, workspace: null, initialAgentRole }
           : { kind: "session", projectID, sessionID: bookmark.sessionID }
       }
       navigation={navigation}

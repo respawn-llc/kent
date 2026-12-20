@@ -15,12 +15,12 @@ import (
 )
 
 func TestProviderUsageRecordsReviewerOperations(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(11)}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"},
 	})
-	if _, err := runReviewerSuggestionsTestActiveStep(context.Background(), engine, "reviewer-usage", client); err != nil {
+	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), engine, client); err != nil {
 		t.Fatalf("run Reviewer: %v", err)
 	}
 	if records := providerUsageTestRecords(t, store); len(records) != 1 {
@@ -29,13 +29,12 @@ func TestProviderUsageRecordsReviewerOperations(t *testing.T) {
 }
 
 func TestProviderUsageRecordsOperationIdentity(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(11)}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	if _, err := generateTestActiveStep(
-		context.Background(),
+	if _, err := generateInActiveTestRun(
+		t, context.Background(),
 		engine,
-		"provider-identity",
 		client,
 		providerUsageTestRequest(store.Meta().SessionID, false),
 	); err != nil {
@@ -64,13 +63,10 @@ func TestProviderUsageRecordsOperationIdentity(t *testing.T) {
 }
 
 func TestProviderUsageRecordsLocalCompaction(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(13)}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "local"})
-	if err := steerTestActiveStep(engine, "local-compaction-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal, steeringMessageEventNone, true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact locally")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact locally")}); err != nil {
 		t.Fatalf("persist local compaction input: %v", err)
 	}
 	if _, receipt, err := compactNowInActiveTestRun(t, engine, compactionModeManual, compactionInstructionsInput{}); err != nil || !receipt.Committed {
@@ -82,7 +78,7 @@ func TestProviderUsageRecordsLocalCompaction(t *testing.T) {
 }
 
 func TestProviderUsageHistorySurvivesCompactionAndReopen(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeCompactionClient{
 		responses:           []llm.Response{providerUsageTestMixedResponse(2), providerUsageTestMixedResponse(5)},
 		compactionResponses: []llm.CompactionResponse{{OutputItems: remoteCompactionReplacement(9, 4, 200_000).OutputItems, Usage: llm.Usage{InputTokens: textutil.Value(9), OutputTokens: textutil.Value(4), ContextUsage: &llm.ContextUsage{Tokens: 9, MeasurementPoint: llm.ContextMeasurementInput}}, ProviderEvidence: providerUsageTestMixedResponse(7).ProviderEvidence}},
@@ -90,7 +86,7 @@ func TestProviderUsageHistorySurvivesCompactionAndReopen(t *testing.T) {
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "native"})
 	request := providerUsageTestRequest(store.Meta().SessionID, false)
 	for index := 0; index < 2; index++ {
-		if _, err := generateTestActiveStep(context.Background(), engine, "before-compaction", client, request); err != nil {
+		if _, err := generateInActiveTestRun(t, context.Background(), engine, client, request); err != nil {
 			t.Fatalf("generate response %d: %v", index, err)
 		}
 	}
@@ -98,12 +94,7 @@ func TestProviderUsageHistorySurvivesCompactionAndReopen(t *testing.T) {
 	if len(beforeCompactionRecords) != 2 {
 		t.Fatalf("provider usage records before compaction = %d, want 2", len(beforeCompactionRecords))
 	}
-	if err := steerTestActiveStep(engine, "compaction-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact retained usage")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact retained usage")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	if _, receipt, err := compactNowInActiveTestRun(t, engine, compactionModeManual, compactionInstructionsInput{}); err != nil || !receipt.Committed {
@@ -133,17 +124,17 @@ func TestProviderUsageHistorySurvivesCompactionAndReopen(t *testing.T) {
 
 func TestProviderUsageHistoryContinuesFromOldSessionAndPreservesForkIdentity(t *testing.T) {
 	t.Run("old session continuation", func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		if _, _, err := appendTestEvent(t, store, "old-session", llm.Message{
 			Role:    llm.RoleUser,
 			Content: textutil.Value("historical input"),
 		}); err != nil {
 			t.Fatalf("append old session input: %v", err)
 		}
-		reopened := mustOpenTestSession(t, store.Dir())
+		reopened := mustOpenFileTestSession(t, store.Dir())
 		client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(17)}}
 		engine := mustNewTestEngine(t, reopened, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-		if _, err := generateTestActiveStep(context.Background(), engine, "continued", client, providerUsageTestRequest(reopened.Meta().SessionID, false)); err != nil {
+		if _, err := generateInActiveTestRun(t, context.Background(), engine, client, providerUsageTestRequest(reopened.Meta().SessionID, false)); err != nil {
 			t.Fatalf("continue old session: %v", err)
 		}
 		if records := providerUsageTestRecords(t, reopened); len(records) != 1 {
@@ -152,10 +143,10 @@ func TestProviderUsageHistoryContinuesFromOldSessionAndPreservesForkIdentity(t *
 	})
 
 	t.Run("fork preserves source evidence", func(t *testing.T) {
-		parent := mustCreateTestSession(t)
+		parent := mustCreateFileTestSession(t)
 		sourceClient := &fakeClient{responses: []llm.Response{providerUsageTestResponse(19)}}
 		sourceEngine := mustNewTestEngine(t, parent, sourceClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", ThinkingLevel: "medium"})
-		if _, err := generateTestActiveStep(context.Background(), sourceEngine, "fork-source", sourceClient, providerUsageTestRequest(parent.Meta().SessionID, false)); err != nil {
+		if _, err := generateInActiveTestRun(t, context.Background(), sourceEngine, sourceClient, providerUsageTestRequest(parent.Meta().SessionID, false)); err != nil {
 			t.Fatalf("generate source usage: %v", err)
 		}
 		if err := sourceEngine.Close(); err != nil {
@@ -177,7 +168,7 @@ func TestProviderUsageHistoryContinuesFromOldSessionAndPreservesForkIdentity(t *
 		}
 		client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(23)}}
 		engine := mustNewTestEngine(t, child, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-		if _, err := generateTestActiveStep(context.Background(), engine, "forked-call", client, providerUsageTestRequest(child.Meta().SessionID, false)); err != nil {
+		if _, err := generateInActiveTestRun(t, context.Background(), engine, client, providerUsageTestRequest(child.Meta().SessionID, false)); err != nil {
 			t.Fatalf("generate in fork: %v", err)
 		}
 		childRecords = providerUsageTestRecords(t, child)

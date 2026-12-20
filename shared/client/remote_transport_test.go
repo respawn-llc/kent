@@ -53,7 +53,7 @@ func TestDialConfiguredRemotePrefersLocalUnixSocket(t *testing.T) {
 	}
 	defer func() { _ = remote.Close() }()
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
 	requireNoHandlerError(t, handlerErrs)
@@ -121,7 +121,7 @@ func TestDialConfiguredRemoteFallsBackToTCPWhenLocalUnixSocketMissing(t *testing
 	}
 	defer func() { _ = remote.Close() }()
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
 	requireNoHandlerError(t, handlerErrs)
@@ -162,7 +162,7 @@ func TestDialConfiguredRemoteFallsBackToTCPWhenLocalUnixHandshakeStalls(t *testi
 	case <-time.After(time.Second):
 		t.Fatal("expected stalled unix listener accept")
 	}
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
 	requireNoHandlerError(t, handlerErrs)
@@ -205,7 +205,7 @@ func TestDialConfiguredRemoteHonorsExplicitTCPTargetOverDerivedLocalSocket(t *te
 	}
 	defer func() { _ = remote.Close() }()
 
-	resp, err := remote.ListProjects(context.Background(), &emptypb.Empty{})
+	resp, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20})
 	if err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
@@ -312,8 +312,6 @@ func TestRemoteControlConnectionIsolatesCancellationAndMalformedFrames(t *testin
 					Outcome: &serverpb.GetReadinessResult_Success{Success: &serverpb.GetReadinessSuccess{
 						Readiness: &serverpb.Readiness{
 							Ready:           true,
-							ServerId:        "server-1",
-							ServerVersion:   "test",
 							ProtocolVersion: protocol.Version,
 						},
 					}},
@@ -347,6 +345,7 @@ func TestRemoteControlConnectionIsolatesCancellationAndMalformedFrames(t *testin
 					reportHandlerError(handlerErrs, "send late first response: %w", err)
 					return
 				}
+				<-conn.Closed()
 				return
 			case rpcwire.FrameText:
 				reportHandlerError(handlerErrs, "unexpected frame kind %d", event.Frame.Kind)
@@ -365,7 +364,7 @@ func TestRemoteControlConnectionIsolatesCancellationAndMalformedFrames(t *testin
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	firstErr := make(chan error, 1)
 	go func() {
-		_, err := remote.ListProjects(cancelCtx, &emptypb.Empty{})
+		_, err := remote.ListProjects(cancelCtx, &projectpb.ProjectListRequest{Limit: 20})
 		firstErr <- err
 	}()
 
@@ -389,8 +388,8 @@ func TestRemoteControlConnectionIsolatesCancellationAndMalformedFrames(t *testin
 	if err := remote.callBinary(context.Background(), method, &emptypb.Empty{}, readiness); err != nil {
 		t.Fatalf("binary GetReadiness: %v", err)
 	}
-	if readiness.GetSuccess().GetReadiness().GetServerId() != "server-1" {
-		t.Fatalf("readiness = %+v, want server-1", readiness)
+	if !readiness.GetSuccess().GetReadiness().GetReady() {
+		t.Fatalf("readiness = %+v, want ready", readiness)
 	}
 	if got := connectionCount.Load(); got != 1 {
 		t.Fatalf("connectionCount = %d, want 1", got)
@@ -463,13 +462,13 @@ func TestRemoteReconnectsUnaryControlConnectionAfterDrop(t *testing.T) {
 	}
 	defer func() { _ = remote.Close() }()
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
 	requireNoHandlerError(t, handlerErrs)
 	waitForRemoteControlDisconnect(t, remote, handlerErrs)
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects after reconnect: %v", err)
 	}
 	if got := connectionCount.Load(); got != 2 {
@@ -489,15 +488,13 @@ func TestRemoteSessionAttachmentSurvivesUnaryControlReconnect(t *testing.T) {
 		MainView: &runtimepb.MainView{
 			Version: version,
 			Status: &runtimepb.Status{
-				ReviewerFrequency:     "never",
-				ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_FRESH,
-				ThinkingLevel:         "medium", CompactionMode: "none",
+				ReviewerFrequency: "never",
+				ThinkingLevel:     "medium", CompactionMode: "none",
 				ContextUsage: &runtimepb.ContextUsage{WindowTokens: 1000},
 			},
 			Session: &runtimepb.SessionView{
-				Category:              projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
-				SessionId:             "11111111-1111-4111-8111-111111111111",
-				ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_FRESH,
+				Category:  projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
+				SessionId: "11111111-1111-4111-8111-111111111111",
 				ExecutionTarget: &worktreepb.SessionExecutionTarget{
 					WorkspaceId: proto.String("workspace-1"), WorkspaceName: "workspace",
 					WorkspaceRoot: "/workspace", WorkspaceAvailability: projectpb.ProjectAvailability_PROJECT_AVAILABILITY_AVAILABLE,
@@ -659,11 +656,11 @@ func TestRemoteProjectRootAttachmentRejectsDifferentWorkspaceOnReconnect(t *test
 	}
 	defer func() { _ = remote.Close() }()
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("first ListProjects: %v", err)
 	}
 	waitForRemoteControlDisconnect(t, remote, handlerErrs)
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err == nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err == nil {
 		t.Fatal("reconnect with substituted workspace unexpectedly succeeded")
 	}
 	binding, present := remote.ProjectBinding()
@@ -828,7 +825,8 @@ func TestValidateIdentityRoot(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateIdentityRoot(tc.expected, tc.identity)
+			remote := &Remote{identity: tc.identity}
+			err := remote.RequireRoot(tc.expected)
 			if tc.wantErr {
 				if !errors.Is(err, ErrServerRootMismatch) {
 					t.Fatalf("validateIdentityRoot = %v, want ErrServerRootMismatch", err)
@@ -895,13 +893,13 @@ func TestRemoteReconnectRejectsChangedPersistenceRoot(t *testing.T) {
 	if err := remote.RequireRoot("root-A"); err != nil {
 		t.Fatalf("RequireRoot: %v", err)
 	}
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("first ListProjects: %v", err)
 	}
 	requireNoHandlerError(t, handlerErrs)
 	waitForRemoteControlDisconnect(t, remote, handlerErrs)
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); !errors.Is(err, ErrServerRootMismatch) {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); !errors.Is(err, ErrServerRootMismatch) {
 		t.Fatalf("reconnect ListProjects = %v, want ErrServerRootMismatch", err)
 	}
 	requireNoHandlerError(t, handlerErrs)

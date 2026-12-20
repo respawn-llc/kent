@@ -61,6 +61,7 @@ describe("toKanbanCardVM", () => {
       },
       activeNodeIDs: [],
       dependencyProgress: null,
+      prURL: null,
       id: "task-1",
       labelIDs: [betaID, alphaID],
       preview: { markdown: "", truncated: false },
@@ -76,7 +77,6 @@ describe("toKanbanCardVM", () => {
       status: {
         attentionTypes: [],
         kind: "backlog",
-        nativeState: "active",
         nodeIDs: [],
       },
       title: "Task",

@@ -66,7 +66,7 @@ func taskLabelAssignmentSubcommand(args []string, stdout io.Writer, stderr io.Wr
 		commandName = "remove"
 	}
 	fs := newCommandFlagSet(config.Command+" task label "+commandName, stderr, usage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	var selectors repeatedStringFlag
 	fs.Var(&selectors, "label", "label name or canonical UUIDv4; repeat for multiple labels")
 	jsonOut := fs.Bool("json", false, "write the authoritative task label assignment as JSON")
@@ -131,7 +131,7 @@ func taskLabelAssignmentSubcommand(args []string, stdout io.Writer, stderr io.Wr
 
 func taskLabelCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task label create", stderr, taskLabelCreateUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path")
 	jsonOut := fs.Bool("json", false, "write the created Project label as JSON")
 	positionals, ok, exitCode := parseWorkflowPositionals(fs, args, 1, stderr, "task label create requires <name>")
 	if !ok {
@@ -163,7 +163,7 @@ func taskLabelCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer
 
 func taskLabelListSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task label list", stderr, taskLabelListUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path")
 	name := fs.String("name", "", "label name to match")
 	jsonOut := fs.Bool("json", false, "write the Project label catalog as JSON")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
@@ -213,7 +213,7 @@ func taskLabelListSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 
 func taskLabelRenameSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task label rename", stderr, taskLabelRenameUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path")
 	selector := fs.String("label", "", "label name or canonical UUIDv4")
 	jsonOut := fs.Bool("json", false, "write the renamed Project label as JSON")
 	positionals, ok, exitCode := parseWorkflowPositionals(fs, args, 1, stderr, "task label rename requires <new-name>")
@@ -266,7 +266,7 @@ func taskLabelRenameSubcommand(args []string, stdout io.Writer, stderr io.Writer
 
 func taskLabelDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task label delete", stderr, taskLabelDeleteUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path")
 	selector := fs.String("label", "", "label name or canonical UUIDv4")
 	jsonOut := fs.Bool("json", false, "write the deleted Project label ID as JSON")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {

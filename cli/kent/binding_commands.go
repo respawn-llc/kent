@@ -14,7 +14,6 @@ import (
 	"core/cli/internal/pathdisplay"
 	"core/shared/apicontract"
 	"core/shared/client"
-	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
@@ -22,11 +21,9 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessionenv"
-
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-var bindingCommandRPCTimeout = 5 * time.Second
+const bindingCommandRPCTimeout = 5 * time.Second
 
 func projectSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	if len(args) > 0 {
@@ -46,10 +43,12 @@ func projectSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		}
 	}
 	fs := newCommandFlagSet(config.Command+" project", stderr, projectUsage)
-	if ok, exitCode := parseCommandFlags(fs, args); !ok {
+	projectRef := fs.String("project", "", "Project key or UUID to select when the path is shared")
+	jsonOut := fs.Bool("json", false, "write the Project key and UUID as JSON")
+	remaining, ok, exitCode := parseInterspersedPositionals(fs, args)
+	if !ok {
 		return exitCode
 	}
-	remaining := fs.Args()
 	if len(remaining) > 1 {
 		fmt.Fprintln(stderr, "project accepts at most one path argument")
 		return 2
@@ -58,17 +57,27 @@ func projectSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	if len(remaining) == 1 {
 		path = remaining[0]
 	}
-	projectID, err := projectIDForPath(context.Background(), path)
+	var selection *string
+	if flagExplicit(fs, "project") {
+		if strings.TrimSpace(*projectRef) == "" {
+			fmt.Fprintln(stderr, "--project must not be blank")
+			return 2
+		}
+		selection = projectRef
+	}
+	project, err := projectForPath(context.Background(), path, selection)
 	if err != nil {
 		fmt.Fprintln(stderr, formatProjectLookupCommandError(path, err))
 		return 1
 	}
-	_, _ = fmt.Fprintln(stdout, projectID)
-	return 0
+	return writeProjectIdentity(stdout, stderr, project, *jsonOut)
 }
 
 func projectListSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" project list", stderr, projectListUsage)
+	offset := fs.Int("offset", 0, "zero-based Project offset")
+	limit := fs.Int("limit", projectCatalogDefaultLimit, "maximum number of Projects to return (1-100)")
+	jsonOut := fs.Bool("json", false, "write projects with their full IDs and canonical paths as JSON")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
 	}
@@ -76,13 +85,60 @@ func projectListSubcommand(args []string, stdout io.Writer, stderr io.Writer) in
 		fmt.Fprintln(stderr, "project list does not accept positional arguments")
 		return 2
 	}
-	projects, err := listProjects(context.Background())
+	requestOffset, err := protoapi.Int32(*offset, "offset")
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	requestLimit, err := protoapi.Int32(*limit, "limit")
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	request := &projectpb.ProjectListRequest{Offset: requestOffset, Limit: requestLimit}
+	if err := protoapi.Validate(request); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	ctx := context.Background()
+	_, remote, err := openBindingCommandRemote(ctx, ".")
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	for _, project := range projects {
-		_, _ = fmt.Fprintf(stdout, "%s\t%s\t%s\n", project.ProjectID, project.DisplayName, pathdisplay.Compact(project.RootPath, nil))
+	defer func() { _ = remote.Close() }()
+	rpcCtx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
+	defer cancel()
+	page, err := remote.ListProjects(rpcCtx, request)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if *jsonOut {
+		type projectOutput struct {
+			projectIdentityOutput
+			Name string `json:"display_name"`
+			Root string `json:"root_path"`
+		}
+		output := make([]projectOutput, 0, len(page.Projects))
+		for _, project := range page.Projects {
+			output = append(output, projectOutput{projectIdentityOutput{ID: project.ProjectId, Key: project.ProjectKey}, project.DisplayName, project.RootPath})
+		}
+		if code := writeCommandJSON(stdout, stderr, output); code != 0 {
+			return code
+		}
+	} else {
+		for _, project := range page.Projects {
+			if _, err := fmt.Fprintf(stdout, "- %s (%s): %s\n", project.DisplayName, project.ProjectKey, pathdisplay.Compact(project.RootPath, nil)); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+		}
+	}
+	if page.NextOffset != nil {
+		if err := writeNextOffset(stderr, int(*page.NextOffset)); err != nil {
+			return 1
+		}
 	}
 	return 0
 }
@@ -91,6 +147,7 @@ func projectCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 	fs := newCommandFlagSet(config.Command+" project create", stderr, projectCreateUsage)
 	name := fs.String("name", "", "project name")
 	path := fs.String("path", "", "existing workspace path on the Kent server")
+	jsonOut := fs.Bool("json", false, "write the Project key and UUID as JSON")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
 	}
@@ -103,37 +160,40 @@ func projectCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	_, _ = fmt.Fprintln(stdout, binding.ProjectId)
-	return 0
+	return writeProjectIdentity(stdout, stderr, projectIdentityOutput{ID: binding.ProjectId, Key: binding.ProjectKey}, *jsonOut)
 }
 
 func attachSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" attach", stderr, attachUsage)
-	projectID := fs.String("project", "", "project ID; defaults to the project attached to the current directory")
+	projectRef := fs.String("project", "", "Project key or UUID; defaults to the Project attached to the current directory")
+	jsonOut := fs.Bool("json", false, "write the Project key and UUID as JSON")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
 	}
 	remaining := fs.Args()
 	if len(remaining) > 1 {
-		fmt.Fprintln(stderr, "attach accepts at most one path argument; use --project for explicit project ids")
+		fmt.Fprintln(stderr, "attach accepts at most one path argument")
+		return 2
+	}
+	if flagExplicit(fs, "project") && strings.TrimSpace(*projectRef) == "" {
+		fmt.Fprintln(stderr, "--project must not be blank")
 		return 2
 	}
 	targetPath := "."
 	if len(remaining) == 1 {
 		targetPath = remaining[0]
 	}
-	boundProjectID, err := attachWorkspace(context.Background(), *projectID, targetPath)
+	binding, err := attachWorkspace(context.Background(), *projectRef, targetPath)
 	if err != nil {
-		fmt.Fprintln(stderr, formatAttachWorkspaceCommandError(targetPath, *projectID, err))
+		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	_, _ = fmt.Fprintln(stdout, boundProjectID)
-	return 0
+	return writeProjectIdentity(stdout, stderr, projectIdentityOutput{ID: binding.ProjectId, Key: binding.ProjectKey}, *jsonOut)
 }
 
 func rebindSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" rebind", stderr, rebindUsage)
-	projectID := fs.String("project", "", "target project ID; required to move a session across projects")
+	projectID := fs.String("project", "", "target Project key or UUID; required to move a Session across Projects")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
 	}
@@ -151,12 +211,12 @@ func rebindSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		targetProjectID = &trimmed
 	})
 	if targetProjectID != nil && *targetProjectID == "" {
-		fmt.Fprintln(stderr, "project id must not be blank")
+		fmt.Fprintln(stderr, "--project must not be blank")
 		return 2
 	}
 	response, err := retargetSessionWorkspaceResponse(context.Background(), remaining[0], remaining[1], targetProjectID)
 	if err != nil {
-		fmt.Fprintln(stderr, formatSessionRetargetCommandError(err))
+		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	if response.Scheduled != nil {
@@ -170,64 +230,97 @@ func rebindSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			"Attached workspace %q to project %q (%s).\n",
 			response.Binding.CanonicalRoot,
 			response.Binding.ProjectName,
-			response.Binding.ProjectId,
+			response.Binding.ProjectKey,
 		)
 	}
 	return 0
 }
 
-func projectIDForPath(ctx context.Context, path string) (string, error) {
+type projectIdentityOutput struct {
+	ID  string `json:"project_id"`
+	Key string `json:"project_key"`
+}
+
+func writeProjectIdentity(stdout, stderr io.Writer, project projectIdentityOutput, jsonOut bool) int {
+	if jsonOut {
+		return writeCommandJSON(stdout, stderr, project)
+	}
+	if _, err := fmt.Fprintln(stdout, project.Key); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func projectForPath(ctx context.Context, path string, projectRef *string) (projectIdentityOutput, error) {
 	targetPath, err := normalizeBindingCommandPath(path)
 	if err != nil {
-		return "", err
+		return projectIdentityOutput{}, err
 	}
 	_, remote, err := openBindingCommandRemote(ctx, targetPath)
 	if err != nil {
-		return "", err
+		return projectIdentityOutput{}, err
 	}
 	defer func() { _ = remote.Close() }()
+	if projectRef != nil {
+		projectID, err := resolveProjectID(ctx, remote, *projectRef)
+		if err != nil {
+			return projectIdentityOutput{}, err
+		}
+		workspace, err := lookupCLIProjectWorkspacePath(ctx, remote, projectID, targetPath)
+		if err != nil {
+			return projectIdentityOutput{}, err
+		}
+		if workspace == nil {
+			return projectIdentityOutput{}, fmt.Errorf("workspace path %q is not attached to the selected Project", targetPath)
+		}
+		return projectIdentityOutput{ID: workspace.ProjectId, Key: workspace.ProjectKey}, nil
+	}
 	binding, err := resolveWorkspaceBinding(ctx, remote, targetPath)
 	if err != nil {
-		return "", err
+		return projectIdentityOutput{}, presentWorkspaceAmbiguity(err, rerunWithProject)
 	}
-	return strings.TrimSpace(binding.ProjectID), nil
+	return projectIdentityOutput{ID: binding.ProjectID, Key: binding.ProjectKey}, nil
 }
 
-func attachWorkspace(ctx context.Context, explicitProjectID string, targetPath string) (string, error) {
+func attachWorkspace(ctx context.Context, explicitProject string, targetPath string) (*projectpb.ProjectMutationBinding, error) {
 	sourceCfg, remote, err := openBindingCommandRemote(ctx, ".")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer func() { _ = remote.Close() }()
-	projectID := strings.TrimSpace(explicitProjectID)
+	projectID := strings.TrimSpace(explicitProject)
 	if projectID == "" {
 		sourceBinding, err := resolveWorkspaceBinding(ctx, remote, sourceCfg.WorkspaceRoot)
 		if err != nil {
-			return "", fmt.Errorf("%w: current workspace is not attached to a project; run `"+config.Command+" project` in a workspace that already belongs to the target project or pass --project <project-id>", err)
+			if errors.Is(err, serverapi.ErrWorkspaceBindingAmbiguous) {
+				return nil, presentWorkspaceAmbiguity(err, rerunWithProject)
+			}
+			return nil, fmt.Errorf("%w: current workspace is not attached to a Project; use a Project key from `%s project list` with --project", err, config.Command)
 		}
 		projectID = strings.TrimSpace(sourceBinding.ProjectID)
+	} else {
+		resolved, err := resolveProjectID(ctx, remote, projectID)
+		if err != nil {
+			return nil, err
+		}
+		projectID = resolved
 	}
 	normalizedTargetPath, err := normalizeBindingCommandPath(targetPath)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	resp, err := attachWorkspaceToProject(ctx, remote, projectID, normalizedTargetPath)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return strings.TrimSpace(resp.Binding.ProjectId), nil
+	return resp.Binding, nil
 }
 
 func attachWorkspaceToProject(ctx context.Context, remote apicontract.ProjectViewService, projectID string, workspaceRoot string) (*projectpb.AttachWorkspaceSuccess, error) {
 	rpcCtx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
 	defer cancel()
 	return remote.AttachWorkspaceToProject(rpcCtx, &projectpb.AttachWorkspaceRequest{ProjectId: projectID, WorkspaceRoot: workspaceRoot})
-}
-
-func listProjectsWithTimeout(ctx context.Context, remote apicontract.ProjectViewService) (*projectpb.ProjectListSuccess, error) {
-	rpcCtx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
-	defer cancel()
-	return remote.ListProjects(rpcCtx, &emptypb.Empty{})
 }
 
 func createProjectWithTimeout(ctx context.Context, remote apicontract.ProjectViewService, displayName string, workspaceRoot string) (*projectpb.CreateProjectSuccess, error) {
@@ -268,24 +361,6 @@ func sessionRetargetRuntimeOrigin() *sessionlaunchpb.RuntimeStepOrigin {
 	return &sessionlaunchpb.RuntimeStepOrigin{SessionId: currentSessionID, StepId: stepID}
 }
 
-func listProjects(ctx context.Context) ([]clientui.ProjectSummary, error) {
-	_, remote, err := openBindingCommandRemote(ctx, ".")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = remote.Close() }()
-	resp, err := listProjectsWithTimeout(ctx, remote)
-	if err != nil {
-		return nil, err
-	}
-	projects := make([]clientui.ProjectSummary, 0, len(resp.Projects))
-	for _, project := range resp.Projects {
-		summary := client.ProjectSummaryFromProto(project)
-		projects = append(projects, summary)
-	}
-	return projects, nil
-}
-
 func createProject(ctx context.Context, displayName string, workspaceRoot string) (*projectpb.ProjectMutationBinding, error) {
 	trimmedDisplayName := strings.TrimSpace(displayName)
 	normalizedWorkspaceRoot, err := normalizeBindingCommandPath(workspaceRoot)
@@ -310,9 +385,16 @@ func retargetSessionWorkspaceResponse(ctx context.Context, sessionID string, new
 		return &sessionlaunchpb.SessionRetargetWorkspaceSuccess{}, err
 	}
 	defer func() { _ = remote.Close() }()
+	if projectID != nil {
+		resolved, err := resolveProjectID(ctx, remote, *projectID)
+		if err != nil {
+			return nil, err
+		}
+		projectID = &resolved
+	}
 	resp, err := retargetSessionWorkspace(ctx, remote, sessionID, newCfg.WorkspaceRoot, projectID)
 	if err != nil {
-		return &sessionlaunchpb.SessionRetargetWorkspaceSuccess{}, err
+		return nil, formatSessionRetargetCommandError(ctx, remote, err)
 	}
 	return resp, nil
 }

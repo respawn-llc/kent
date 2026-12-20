@@ -32,7 +32,6 @@ type PreparedChatAgentCatalogEntry struct {
 	Settings             *PreparedChatSettings
 	SelectionError       error
 	providerCapabilities llm.ProviderCapabilities
-	systemPromptFile     *config.SystemPromptFile
 }
 
 func (e PreparedChatAgentCatalogEntry) ProviderCapabilities() llm.ProviderCapabilities {
@@ -120,7 +119,7 @@ func prepareChatAgentCatalogForSession(ctx context.Context, app config.App, prep
 			if err != nil {
 				return PreparedChatAgentCatalogEntry{}, err
 			}
-			return chatAgentCatalogEntry(app, selector, currentTarget, capabilities, llm.SupportsFastModeProvider(capabilities))
+			return chatAgentCatalogEntry(selector, currentTarget, capabilities)
 		}
 		return prepareChatAgentEntry(ctx, app, selector, preparation, true, serverapi.RunPromptOverrides{})
 	})
@@ -160,13 +159,6 @@ func buildChatAgentCatalog(app config.App, current *string, prepare func(string)
 		}
 		entries = append(entries, entry)
 	}
-	defaultPrompt := entries[0].systemPromptFile
-	for index := range entries {
-		entries[index].Choice.CustomSystemPrompt = !textutil.EqualOptional(
-			entries[index].systemPromptFile,
-			defaultPrompt,
-		)
-	}
 	return PreparedChatAgentCatalog{entries: entries}, nil
 }
 
@@ -199,10 +191,10 @@ func prepareChatAgentEntry(ctx context.Context, app config.App, selector string,
 		}
 	}
 	invocation.AgentRole = &selector
-	prepared, err := prepareAgent(ctx, app, invocation, preparation, applyDerivedModelContextBudgetOverrides)
+	prepared, err := prepareAgent(ctx, app, invocation, preparation)
 	if err == nil && prepared.Unavailable != nil {
 		if allowUnavailable {
-			return partialChatAgentEntry(app, selector, *prepared.Unavailable), nil
+			return partialChatAgentEntry(selector, *prepared.Unavailable), nil
 		}
 		err = prepared.Unavailable.Cause
 	}
@@ -210,37 +202,16 @@ func prepareChatAgentEntry(ctx context.Context, app config.App, selector string,
 		failed, classified := fail(classifyChatAgentPreparationError(err))
 		return failed, fmt.Errorf("%w: %w", classified, err)
 	}
-	target := prepared.PromptFacingTarget()
-	if target == nil {
-		return fail(serverapi.ChatSettingsAgentInternalPreparation)
-	}
-	var capabilities llm.ProviderCapabilities
-	var fastAvailable bool
-	if preparation.SkipProviderReadinessValidation {
-		capabilities, err = llm.ResolveRuntimeProviderCapabilities(target.Settings)
-		if err != nil {
-			return fail(serverapi.ChatSettingsAgentInternalPreparation)
-		}
-		fastAvailable = llm.SupportsFastModeProvider(capabilities)
-	} else {
-		if prepared.ProviderCapabilities == nil {
-			return fail(serverapi.ChatSettingsAgentInternalPreparation)
-		}
-		capabilities = *prepared.ProviderCapabilities
-		fastAvailable = llm.SupportsFastModeProvider(capabilities)
-	}
-	return chatAgentCatalogEntry(app, selector, *target, capabilities, fastAvailable)
+	return chatAgentCatalogEntry(selector, prepared.target, prepared.providerCapabilities)
 }
 
-func chatAgentCatalogEntry(app config.App, selector string, target PreparedBaseTarget, capabilities llm.ProviderCapabilities, fastAvailable bool) (PreparedChatAgentCatalogEntry, error) {
-	settings, err := PrepareChatSettingsForPreparedTarget(target, fastAvailable)
+func chatAgentCatalogEntry(selector string, target PreparedBaseTarget, capabilities llm.ProviderCapabilities) (PreparedChatAgentCatalogEntry, error) {
+	settings, err := prepareChatSettings(target, capabilities)
 	if err != nil {
 		return PreparedChatAgentCatalogEntry{}, fmt.Errorf("%w: %w", &serverapi.ChatSettingsAgentPreparationError{
 			Agent: selector, Category: serverapi.ChatSettingsAgentInvalidConfiguration,
 		}, err)
 	}
-	tools := append([]toolspec.ID(nil), target.EnabledTools...)
-	role := app.Settings.Subagents[selector]
 	connection, err := target.Settings.Connection.ConcreteID()
 	if err != nil {
 		return PreparedChatAgentCatalogEntry{}, err
@@ -249,30 +220,23 @@ func chatAgentCatalogEntry(app config.App, selector string, target PreparedBaseT
 		Defaults:     target,
 		ConnectionID: connection,
 		Choice: &chatsettingspb.AgentChoice{
-			Role:               selector,
-			Model:              textutil.OptionalTrimmedString(target.Settings.Model),
-			Thinking:           textutil.Value(settings.Baseline.Thinking),
-			Tools:              toolspec.IDStrings(tools),
-			CustomCapabilities: config.SubagentRoleHasCapabilityOverrides(role),
-			AgentCallable:      config.SubagentRoleCallable(role),
+			Role:     selector,
+			Model:    textutil.OptionalTrimmedString(target.Settings.Model),
+			Thinking: textutil.Value(settings.Baseline.Thinking),
+			Fast:     textutil.Value(settings.Baseline.Fast),
 		},
 		Settings: &settings,
 	}
 	entry.providerCapabilities = capabilities
-	entry.systemPromptFile = target.Settings.SystemPromptFile
 	return entry, nil
 }
 
-func partialChatAgentEntry(app config.App, selector string, partial unavailableAgent) PreparedChatAgentCatalogEntry {
-	role := app.Settings.Subagents[selector]
+func partialChatAgentEntry(selector string, partial unavailableAgent) PreparedChatAgentCatalogEntry {
 	return PreparedChatAgentCatalogEntry{
 		Choice: &chatsettingspb.AgentChoice{
 			Role: selector, Model: partial.Role.Model, Thinking: partial.Role.Thinking,
-			CustomCapabilities: config.SubagentRoleHasCapabilityOverrides(role),
-			AgentCallable:      config.SubagentRoleCallable(role),
 		},
-		SelectionError:   partial.Cause,
-		systemPromptFile: partial.Role.Settings.SystemPromptFile,
+		SelectionError: partial.Cause,
 	}
 }
 
@@ -290,46 +254,24 @@ func classifyChatAgentPreparationError(err error) serverapi.ChatSettingsAgentPre
 }
 
 func PrepareChatSettingsForAgent(app config.App, agent string) (PreparedChatSettings, error) {
-	target, prepared, err := prepareChatSettingsTargetForAgent(context.Background(), app, agent, RunPromptPreparationContext{Mode: ModeInteractive})
+	agent, valid := session.NormalizeChatAgent(agent)
+	if !valid {
+		return PreparedChatSettings{}, fmt.Errorf("%w: Chat Agent is required", errInvalidAgentRole)
+	}
+	prepared, err := PrepareRunPromptOverridesWithContext(context.Background(), app,
+		serverapi.RunPromptOverrides{AgentRole: &agent}, RunPromptPreparationContext{Mode: ModeInteractive})
 	if err != nil {
 		return PreparedChatSettings{}, err
 	}
-	if prepared.ProviderCapabilities == nil {
-		return PreparedChatSettings{}, errors.New("Chat settings provider capabilities were not prepared")
-	}
-	return PrepareChatSettingsForPreparedTarget(
-		target,
-		llm.SupportsFastModeProvider(*prepared.ProviderCapabilities),
-	)
+	return prepared.ChatSettings()
 }
 
-func prepareChatSettingsTargetForAgent(ctx context.Context,
-	app config.App,
-	agent string,
-	preparation RunPromptPreparationContext,
-) (PreparedBaseTarget, PreparedRunPromptOverrides, error) {
-	var valid bool
-	agent, valid = session.NormalizeChatAgent(agent)
-	if !valid {
-		return PreparedBaseTarget{}, PreparedRunPromptOverrides{}, fmt.Errorf("%w: Chat Agent is required", errInvalidAgentRole)
-	}
-	prepared, err := PrepareRunPromptOverridesWithContext(ctx,
-		app,
-		serverapi.RunPromptOverrides{AgentRole: &agent},
-
-		preparation)
-
-	if err != nil {
-		return PreparedBaseTarget{}, PreparedRunPromptOverrides{}, err
-	}
-	target := prepared.PromptFacingTarget()
-	if target == nil {
-		return PreparedBaseTarget{}, PreparedRunPromptOverrides{}, fmt.Errorf("prepare Chat Agent %q returned no target", agent)
-	}
-	return *target, prepared, nil
+func (p PreparedRunPromptOverrides) ChatSettings() (PreparedChatSettings, error) {
+	return prepareChatSettings(p.target, p.providerCapabilities)
 }
 
-func PrepareChatSettingsForPreparedTarget(target PreparedBaseTarget, fastAvailable bool) (PreparedChatSettings, error) {
+func prepareChatSettings(target PreparedBaseTarget, capabilities llm.ProviderCapabilities) (PreparedChatSettings, error) {
+	fastAvailable := llm.SupportsFastModeProvider(capabilities)
 	supervisor, valid := runtime.NormalizeReviewerFrequency(target.Settings.Reviewer.Frequency)
 	thinking := llm.ProviderThinkingEffort(target.Settings.Model, strings.TrimSpace(target.Settings.ThinkingLevel))
 	if !valid || thinking == "" {
@@ -401,34 +343,26 @@ func applySessionChatSettings(meta session.Meta, active config.Settings) (config
 	if err != nil {
 		return config.Settings{}, session.ChatSettings{}, err
 	}
-	return applyResolvedSessionChatSettings(active, settings, nil, false, nil)
+	return applyResolvedSessionChatSettings(active, settings), settings, nil
 }
 
-func applyResolvedSessionChatSettings(
-	active config.Settings,
-	settings session.ChatSettings,
-	thinkingOverride *string,
-	validateThinking bool,
-	fastAvailable *bool,
-) (config.Settings, session.ChatSettings, error) {
-	thinking := settings.Thinking
-	if thinkingOverride != nil {
-		thinking = *thinkingOverride
-	}
-	if validateThinking && !slices.Contains(supportedChatThinkingValues(active.Model, thinking), thinking) {
-		return config.Settings{}, session.ChatSettings{}, fmt.Errorf(
+func validateInvocationChatSettings(model string, settings session.ChatSettings, capabilities llm.ProviderCapabilities) error {
+	if !slices.Contains(supportedChatThinkingValues(model, settings.Thinking), settings.Thinking) {
+		return fmt.Errorf(
 			"Session Chat Thinking %q is unsupported by model %q",
-			thinking,
-			active.Model,
+			settings.Thinking,
+			model,
 		)
 	}
-	if settings.Fast && fastAvailable != nil && !*fastAvailable {
-		return config.Settings{}, session.ChatSettings{}, errors.New(
-			"Session Chat Fast mode is unsupported by the active provider",
-		)
+	if settings.Fast && !llm.SupportsFastModeProvider(capabilities) {
+		return errors.New("Session Chat Fast mode is unsupported by the active provider")
 	}
+	return nil
+}
+
+func applyResolvedSessionChatSettings(active config.Settings, settings session.ChatSettings) config.Settings {
 	active.Reviewer.Frequency = settings.Supervisor
-	active.ThinkingLevel = thinking
+	active.ThinkingLevel = settings.Thinking
 	active.PriorityRequestMode = settings.Fast
-	return active, settings, nil
+	return active
 }

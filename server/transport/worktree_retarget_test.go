@@ -25,7 +25,7 @@ func (s rejectedEnterService) EnterWorktree(context.Context, *worktreepb.EnterRe
 }
 
 func TestWorktreeEnterRetainsWorkflowRejection(t *testing.T) {
-	appCore, _ := newGatewayTestCore(t, true, true)
+	appCore, _ := newFileGatewayTestCore(t, true, true)
 	t.Cleanup(func() { _ = appCore.Close() })
 	sess := createGatewayAuthoritativeSession(t, appCore)
 	failure := &serverapi.SessionRetargetError{

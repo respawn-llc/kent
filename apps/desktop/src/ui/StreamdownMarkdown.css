@@ -2,6 +2,11 @@
   display: contents;
 }
 
+/* Offscreen code placeholders change the measured size of a live bubble. */
+.markdown-text-streaming [data-streamdown="code-block"] {
+  content-visibility: visible !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .markdown-text-streaming [data-sd-animate="true"] {
     animation: none !important;

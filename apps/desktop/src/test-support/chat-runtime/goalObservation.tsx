@@ -3,7 +3,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
 import { RegistryProvider, useAtomSuspense } from "@effect/atom-react";
-import { act, renderHook } from "@testing-library/react";
+import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { ChatApi, ChatSessionTarget, ChatGoalObservation, ChatGoalStreamObservation } from "@/api";
 
@@ -78,9 +78,6 @@ export function observeGoal(
     wrapper: ({ children }: { children: ReactNode }) => <RegistryProvider>{children}</RegistryProvider>,
   });
   return {
-    flush: async () => {
-      await act(async () => undefined);
-    },
     close: () => {
       view.unmount();
     },

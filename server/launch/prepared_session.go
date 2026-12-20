@@ -73,16 +73,11 @@ func (p Planner) PlanPreparedSession(ctx context.Context, request SessionRequest
 	if executionContext.ProjectID == "" {
 		return SessionPlan{}, errors.New("Session Project identity is required")
 	}
-	return p.planSessionWithExecutionContext(ctx, request, meta, nil, &executionContext)
+	return p.planSessionWithExecutionContext(ctx, request, meta, nil, &executionContext, session.SessionDescriptor{})
 }
 
-func (p Planner) ApplyPreparedRunPromptOverridesFromMeta(plan SessionPlan, meta session.Meta, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
-	next, warnings, err := p.applyPreparedRunPromptOverrides(plan, meta, nil, overrides, prepared, options)
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	next, err = finalizeRunPromptOverrides(next, overrides, options)
-	return next, warnings, err
+func (p Planner) ApplyPreparedRunPromptOverridesFromMeta(plan SessionPlan, meta session.Meta, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
+	return p.applyPreparedRunPromptOverrides(plan, meta, nil, prepared, options)
 }
 
 func (p Planner) resolveSessionPlanExecutionContext(ctx context.Context, sessionID string, prepared *PreparedExecutionContext) (PreparedExecutionContext, error) {
@@ -117,11 +112,11 @@ func (p Planner) prepareCreation(ctx context.Context, origin serverapi.SessionCr
 	if mode == ModeHeadless {
 		category = sessioncontract.SessionCategorySubagent
 	}
-	descriptor, err := session.NewCreateSessionDescriptor(id, p.ContainerDir, filepath.Base(p.ContainerDir), p.Config.WorkspaceRoot, category)
-	if err != nil {
-		return session.CreationPlan{}, err
+	target := session.CreationTarget{
+		SessionID: id, ContainerDir: p.ContainerDir, ContainerName: filepath.Base(p.ContainerDir),
+		WorkspaceRoot: p.Config.WorkspaceRoot, Category: category,
 	}
-	request := session.CreationRequest{Descriptor: descriptor, InitialChat: initialChat}
+	request := session.CreationRequest{Target: target, InitialChat: initialChat}
 	if origin.Kind() != serverapi.SessionCreateOriginIndependent {
 		sourceID, present := origin.SessionID()
 		if !present {
@@ -148,7 +143,7 @@ func (p Planner) prepareCreation(ctx context.Context, origin serverapi.SessionCr
 				}
 				maxDepth = effective.MaxSubagentDepth
 			}
-			if err := (parentAgentDepthPolicy{sessions: p.PersistedSessions}).enforce(ctx, *record.Meta, maxDepth, p.Config.Settings.Debug); err != nil {
+			if err := session.CheckChildDepth(ctx, p.PersistedSessions, *record.Meta, maxDepth, p.Config.Settings.Debug); err != nil {
 				return session.CreationPlan{}, err
 			}
 			request.SourceKind = session.SessionCreationSourceParentAgent

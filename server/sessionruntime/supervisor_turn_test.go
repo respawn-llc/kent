@@ -2,6 +2,7 @@ package sessionruntime
 
 import (
 	"context"
+	"core/internal/testharness/testsetup"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -76,23 +77,28 @@ func newSupervisorTurnHarnessContext(t *testing.T, ctx context.Context, addition
 	filesystem := runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot)
 	filesystem.Access.ProjectID = projectID
 	plan, err := NewAgentRuntimePlan(AgentRuntimePlanOptions{
-		Settings: settings, Client: model(h.main),
-		EnabledTools:      append([]toolspec.ID{toolspec.ToolAskQuestion}, additionalTools...),
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: filesystem,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		ProviderCapabilitiesOverride: &llm.ProviderCapabilities{
-			ProviderID: "openai", SupportsResponsesAPI: true, IsOpenAIFirstParty: true,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			Settings:              settings,
+			Client:                model(h.main),
+			EnabledTools:          append([]toolspec.ID{toolspec.ToolAskQuestion}, additionalTools...),
+			MainWorkspaceRoot:     fixture.config.WorkspaceRoot,
+			FilesystemContext:     filesystem,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			ProviderCapabilitiesOverride: &llm.ProviderCapabilities{
+				ProviderID: "openai", SupportsResponsesAPI: true, IsOpenAIFirstParty: true,
+			},
+			ReviewerClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+				return reviewer, nil
+			}),
 		},
-		ReviewerClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
-			return reviewer, nil
-		}),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.authority = NewAuthority(AuthorityOptions{
-		PersistenceRoot:               fixture.config.PersistenceRoot,
+		ConnectionResolver:            fixture.connections,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
@@ -169,7 +175,7 @@ func (h *supervisorTurnHarness) finishOriginal(t *testing.T) supervisorModelExch
 	handle := h.startHuman(t)
 	h.awaitModel(t, h.main).reply <- supervisorFinalResponse("Done")
 	review := h.awaitModel(t, h.reviewer)
-	if _, err := handle.Wait(h.ctx); err != nil {
+	if err := handle.Wait(h.ctx); err != nil {
 		t.Fatalf("finish original execution: %v", err)
 	}
 	if _, live := h.authority.SessionExecution(h.sessionID); live {
@@ -206,7 +212,7 @@ func TestSupervisorStartedQuestionCanBeInterrupted(t *testing.T) {
 		if interrupted, err := h.authority.InterruptSession(h.ctx, h.sessionID); err != nil || !interrupted {
 			t.Fatalf("interrupt Supervisor question = (%t, %v)", interrupted, err)
 		}
-		if _, err := handle.Wait(h.ctx); !errors.Is(err, context.Canceled) {
+		if err := handle.Wait(h.ctx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Supervisor execution result = %v, want canceled", err)
 		}
 		select {
@@ -333,7 +339,7 @@ func TestSupervisorTurnStaysMarkedThroughOrdinarySteerAndResetsAtIdle(t *testing
 		t.Fatalf("ordinary steer cleared Supervisor activity: %s", activity)
 	}
 	afterSteer.reply <- supervisorFinalResponse("Verified")
-	if _, err := handle.Wait(h.ctx); err != nil {
+	if err := handle.Wait(h.ctx); err != nil {
 		t.Fatalf("finish Supervisor turn: %v", err)
 	}
 	h.awaitActivity(t, runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE)
@@ -350,7 +356,7 @@ func TestSupervisorTurnStaysMarkedThroughOrdinarySteerAndResetsAtIdle(t *testing
 	h.awaitModel(t, h.main).reply <- supervisorFinalResponse("Next task complete")
 	nextReview := h.awaitModel(t, h.reviewer)
 	nextReview.reply <- supervisorFinalResponse(`{"suggestions":[]}`)
-	if _, err := next.Wait(h.ctx); err != nil {
+	if err := next.Wait(h.ctx); err != nil {
 		t.Fatalf("finish next ordinary turn: %v", err)
 	}
 	h.awaitActivity(t, runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE)
@@ -390,7 +396,7 @@ func TestSupervisorFeedbackJoinsBusyHumanExactExecution(t *testing.T) {
 		t.Fatalf("busy Supervisor feedback activity = %s", activity)
 	}
 	withFeedback.reply <- supervisorFinalResponse("Checked")
-	if _, err := second.Wait(h.ctx); err != nil {
+	if err := second.Wait(h.ctx); err != nil {
 		t.Fatalf("finish human execution with Supervisor feedback: %v", err)
 	}
 	h.awaitActivity(t, runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE)
@@ -406,7 +412,7 @@ func TestSupervisorFinalBoundarySteerKeepsQuestionOwned(t *testing.T) {
 	review := h.finishOriginal(t)
 	review.reply <- supervisorFinalResponse(`{"suggestions":["Reconsider the result."]}`)
 	followUp := h.awaitModel(t, h.main)
-	originalRun, err := h.engine.CaptureActiveRunResult(h.ctx)
+	originalRun, err := h.engine.CaptureActiveRunResult()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +421,7 @@ func TestSupervisorFinalBoundarySteerKeepsQuestionOwned(t *testing.T) {
 	h.awaitSteer(t, steered)
 	afterSteer := h.awaitModel(t, h.main)
 	requireSupervisorRequestMessage(t, afterSteer.request, llm.MessageTypeAgentSteer)
-	continuedRun, err := h.engine.CaptureActiveRunResult(h.ctx)
+	continuedRun, err := h.engine.CaptureActiveRunResult()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,14 +452,14 @@ func TestSupervisorFinalBoundarySteerKeepsQuestionOwned(t *testing.T) {
 		t.Fatalf("answer final-boundary question: %v", err)
 	}
 	h.awaitModel(t, h.main).reply <- supervisorFinalResponse("Verified")
-	if _, err := current.Wait(h.ctx); err != nil {
+	if err := current.Wait(h.ctx); err != nil {
 		t.Fatalf("finish final-boundary continuation: %v", err)
 	}
-	original, err := originalRun.Wait()
+	original, err := originalRun.Wait(h.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	continued, err := continuedRun.Wait()
+	continued, err := continuedRun.Wait(h.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

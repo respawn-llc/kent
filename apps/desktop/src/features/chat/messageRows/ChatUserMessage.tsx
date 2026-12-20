@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next";
 import { Pencil } from "lucide-react";
-import { useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
 
+import { timestampMillis } from "@/api";
 import type { TranscriptRenderItem } from "@/app-facade";
 import { AnimatedSize, IconTooltipButton, Island, Spinner } from "@/ui";
 import { StaticMarkdown } from "@/ui/markdown";
@@ -9,35 +10,37 @@ import type { OutgoingInput } from "../OutgoingInputPresentation";
 
 import "./messageRows.css";
 import { MessageFooter } from "./MessageFooter";
-import type { MessageNeighbors } from "./messageNeighbors";
 import { useChatMessageMotion } from "../ChatMessageMotion";
 
 export type ChatUserMessageItem = Extract<TranscriptRenderItem, { kind: "user" }>;
 
 export type ChatMessageEditControl = Readonly<{ onEdit(item: ChatUserMessageItem): void }>;
 
-export function ChatUserMessage(
-  props:
-    | Readonly<{
-        item: ChatUserMessageItem;
-        neighbors?: MessageNeighbors | undefined;
-        edit: ChatMessageEditControl;
-      }>
-    | Readonly<{ preview: OutgoingInput; neighbors?: MessageNeighbors | undefined }>,
+export const ChatUserMessage = memo(function ChatUserMessage(
+  props: Readonly<{
+    previous?: boolean | undefined;
+    next?: boolean | undefined;
+  }> &
+    (
+      | Readonly<{
+          item: ChatUserMessageItem;
+          edit: ChatMessageEditControl;
+        }>
+      | Readonly<{ preview: OutgoingInput }>
+    ),
 ) {
   const item = "item" in props ? props.item : null;
   const preview = "preview" in props ? props.preview : null;
-  const neighbors = props.neighbors;
   const { t } = useTranslation();
   const motion = useChatMessageMotion();
   const text = useRef<HTMLDivElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const previewID = preview?.inputID.toJSONValue() ?? null;
   const sources = useMemo(
-    () => (item !== null ? item.value.QueueItemIDs : previewID === null ? [] : [previewID]),
+    () => (item !== null ? item.value.queueItemIds : previewID === null ? [] : [previewID]),
     [item, previewID],
   );
-  const value = "item" in props ? props.item.value.Text : props.preview.text;
+  const value = "item" in props ? props.item.value.text : props.preview.text;
   useLayoutEffect(() => {
     if (text.current === null) return;
     motion.arrive(sources, text.current);
@@ -54,8 +57,8 @@ export function ChatUserMessage(
     <div
       ref={row}
       className="chat-message-row chat-message-user"
-      data-previous={neighbors?.previous}
-      data-next={neighbors?.next}
+      data-previous={props.previous}
+      data-next={props.next}
     >
       <div className="chat-message-width">
         <Island className="chat-message-island" level={1} radius="l" unpadded>
@@ -75,10 +78,12 @@ export function ChatUserMessage(
                 </footer>
               ) : (
                 <MessageFooter
-                  text={item.value.Text}
-                  committedAt={item.value.committed_at_unix_ms}
+                  text={item.value.text}
+                  committedAt={
+                    item.value.committedAt === undefined ? null : timestampMillis(item.value.committedAt)
+                  }
                   edit={
-                    item.value.RollbackTargetID == null ? null : (
+                    item.value.rollbackTargetId === undefined ? null : (
                       <IconTooltipButton
                         label={t("chatTranscript.edit")}
                         onClick={() => {
@@ -98,4 +103,4 @@ export function ChatUserMessage(
       </div>
     </div>
   );
-}
+});

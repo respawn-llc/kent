@@ -17,6 +17,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/attentionnotify"
 	"core/server/llm"
+	"core/server/runtimeview"
 	"core/server/sessionruntime"
 	askquestion "core/server/tools"
 	"core/shared/clientui"
@@ -29,6 +30,9 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type registryRuntimeFakeClient struct{}
@@ -91,8 +95,8 @@ func projectPendingPromptForTest(registry *RuntimeRegistry, sessionID string, re
 
 func resolvePendingPromptForTest(registry *RuntimeRegistry, sessionID string, requestID string) {
 	for _, prompt := range registry.ListPendingPrompts(sessionID) {
-		if prompt.Request.ToolCallID == requestID {
-			resolvePendingPromptResourceForTest(registry, prompt.Resource, prompt.ScopeID, requestID)
+		if prompt.Request.ToolCallID == runtimeids.ToolCallID(requestID) {
+			resolvePendingPromptResourceForTest(registry, registry.authorityEntryBySession(sessionID).ref, prompt.ScopeID, requestID)
 			return
 		}
 	}
@@ -107,30 +111,28 @@ func projectPendingPromptResourceForTest(
 	createdAt time.Time,
 ) {
 	id := resource.SessionID().String()
-	if batch := request.QuestionBatch; batch != nil {
-		prepared := false
-		for _, pending := range registry.ListPendingPrompts(id) {
-			if pending.Resource == resource && pending.Request.StepID == request.StepID && pending.Batch != nil {
-				prepared = true
-			}
-		}
-		if !prepared {
-			if err := registry.pendingPrompts.Prepare(resource, batch.StepID, batch.BatchToolCallIDs); err != nil {
-				panic(err)
-			}
+	entry := registry.authorityEntryByRef(resource)
+	if entry == nil {
+		return
+	}
+	entry.publicationMu.Lock()
+	if !entry.ready() {
+		entry.publicationMu.Unlock()
+		return
+	}
+	if batch := request.QuestionBatch; batch != nil && (entry.batch == nil || entry.batch.stepID != batch.StepID) {
+		if err := entry.prepareBatch(batch.StepID, batch.BatchToolCallIDs); err != nil {
+			panic(err)
 		}
 	}
-	projected := registry.withCurrentAuthorityEntry(resource, func(entry *authorityRuntimeEntry) bool {
-		snapshot, admitted := registry.pendingPrompts.Begin(id, resource, scopeID, request, createdAt)
-		if !admitted {
-			return false
-		}
+	snapshot, admitted := entry.beginPrompt(scopeID, request, createdAt)
+	if admitted {
 		publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventPending)
 		registry.publishAttentionPending(id, snapshot)
-		return true
-	})
-	if projected {
-		_ = registry.publishCurrentRuntimeActivity(id)
+	}
+	entry.publicationMu.Unlock()
+	if admitted {
+		_ = registry.publishCurrentRuntimeActivity(entry)
 	}
 }
 
@@ -141,15 +143,17 @@ func resolvePendingPromptResourceForTest(
 	requestID string,
 ) {
 	id := resource.SessionID().String()
-	snapshot, resolved := registry.pendingPrompts.Complete(id, resource, scopeID, requestID)
-	if !resolved {
+	entry := registry.authorityEntryByRef(resource)
+	if entry == nil {
 		return
 	}
-	entry := registry.authorityEntryByRef(resource)
-	if entry != nil {
+	entry.publicationMu.Lock()
+	snapshot, resolved := entry.completePrompt(scopeID, requestID)
+	entry.publicationMu.Unlock()
+	if resolved {
 		registry.publishPromptResolution(entry, id, snapshot)
+		_ = registry.publishCurrentRuntimeActivity(entry)
 	}
-	_ = registry.publishCurrentRuntimeActivity(id)
 }
 
 func (registryRuntimeFakeClient) Generate(context.Context, llm.Request, llm.StreamCallbacks) (llm.Response, error) {
@@ -457,6 +461,7 @@ func TestSessionTranscriptSubscriptionEstablishmentMayFinishWithTerminalDrain(t 
 	}
 	defer func() { _ = result.sub.Close() }()
 	var last *transcriptpb.Message
+	var versions []*runtimepb.ReadModelVersion
 	for {
 		message, err := result.sub.Next(t.Context())
 		if err != nil {
@@ -465,14 +470,33 @@ func TestSessionTranscriptSubscriptionEstablishmentMayFinishWithTerminalDrain(t 
 			}
 			break
 		}
+		if update := message.Event.GetHydration().GetRuntimeReadModelUpdate(); update != nil {
+			versions = append(versions, update.Version)
+		} else if update := message.Event.GetRuntimeReadModelUpdate(); update != nil {
+			versions = append(versions, update.Version)
+		}
 		last = message
 	}
 	if last == nil || last.Event.GetRuntimeReadModelUpdate() == nil ||
 		last.Event.GetRuntimeReadModelUpdate().Activity.State != runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
 		t.Fatalf("last message before EOF = %+v, want unavailable Runtime Activity", last)
 	}
+	for _, prior := range versions[:len(versions)-1] {
+		if !protoapi.ReadModelVersionNewerThan(last.Event.GetRuntimeReadModelUpdate().Version, prior) {
+			t.Fatalf("terminal activity version %v superseded by %v", last.Event.GetRuntimeReadModelUpdate().Version, prior)
+		}
+	}
 	if err := <-drainDone; err != nil {
 		t.Fatalf("ResourceDraining: %v", err)
+	}
+}
+
+func TestSessionSettingPublicationWithoutRegistryIsNoOp(t *testing.T) {
+	var registry *RuntimeRegistry
+	for _, feedback := range []*transcriptpb.SessionSettingFeedback{nil, {}} {
+		if err := registry.PublishSessionSettingFeedback(runtimeids.NewSessionID().String(), feedback); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -504,7 +528,7 @@ func TestSessionSettingPublicationBatchesAuthoritativeStateBeforeFeedback(t *tes
 		t.Fatal(err)
 	}
 	feedback := &transcriptpb.SessionSettingFeedback{
-		Kind: transcriptpb.SessionSettingKind_SESSION_SETTING_KIND_SESSION_NAME, Changed: true, Value: &transcriptpb.SessionSettingFeedback_SessionName{SessionName: &transcriptpb.SessionNameValue{Name: &name}},
+		Changed: true, Value: &transcriptpb.SessionSettingFeedback_SessionName{SessionName: &emptypb.Empty{}},
 	}
 	if err := registry.PublishSessionSettingFeedback(engine.SessionID(), feedback); err != nil {
 		t.Fatal(err)
@@ -514,7 +538,7 @@ func TestSessionSettingPublicationBatchesAuthoritativeStateBeforeFeedback(t *tes
 	if state.Event.GetSessionIdentity() == nil ||
 		publishedFeedback.Event.GetSessionSettingFeedback() == nil ||
 		publishedFeedback.Sequence != state.Sequence+1 ||
-		publishedFeedback.Event.GetSessionSettingFeedback().Kind != feedback.Kind {
+		!proto.Equal(publishedFeedback.Event.GetSessionSettingFeedback(), feedback) {
 		t.Fatalf("setting publication order = state %+v, feedback %+v", state, publishedFeedback)
 	}
 
@@ -522,19 +546,37 @@ func TestSessionSettingPublicationBatchesAuthoritativeStateBeforeFeedback(t *tes
 	if _, _, err := engine.SetAutoCompactionEnabled(t.Context(), enabled); err != nil {
 		t.Fatal(err)
 	}
-	feedback = &transcriptpb.SessionSettingFeedback{
-		Kind: transcriptpb.SessionSettingKind_SESSION_SETTING_KIND_AUTO_COMPACTION, Changed: true, Value: &transcriptpb.SessionSettingFeedback_AutoCompaction{AutoCompaction: enabled},
+	for _, feedback := range []*transcriptpb.SessionSettingFeedback{
+		{Value: &transcriptpb.SessionSettingFeedback_AutoCompaction{AutoCompaction: enabled}},
+		{Value: &transcriptpb.SessionSettingFeedback_Thinking{Thinking: "medium"}},
+		{Value: &transcriptpb.SessionSettingFeedback_FastMode{FastMode: false}},
+		{Value: &transcriptpb.SessionSettingFeedback_Supervisor{Supervisor: "off"}},
+		{Value: &transcriptpb.SessionSettingFeedback_Questions{Questions: false}},
+	} {
+		for _, changed := range []bool{false, true} {
+			feedback.Changed = changed
+			if err := registry.PublishSessionSettingFeedback(engine.SessionID(), feedback); err != nil {
+				t.Fatal(err)
+			}
+			state = nextTranscriptMessage(t, subscription)
+			publishedFeedback = nextTranscriptMessage(t, subscription)
+			if state.Event.GetSessionStatus() == nil ||
+				publishedFeedback.Event.GetSessionSettingFeedback() == nil ||
+				publishedFeedback.Sequence != state.Sequence+1 ||
+				!proto.Equal(publishedFeedback.Event.GetSessionSettingFeedback(), feedback) {
+				t.Fatalf("setting publication order = state %+v, feedback %+v", state, publishedFeedback)
+			}
+		}
 	}
-	if err := registry.PublishSessionSettingFeedback(engine.SessionID(), feedback); err != nil {
-		t.Fatal(err)
-	}
-	state = nextTranscriptMessage(t, subscription)
-	publishedFeedback = nextTranscriptMessage(t, subscription)
-	if state.Event.GetSessionStatus() == nil ||
-		publishedFeedback.Event.GetSessionSettingFeedback() == nil ||
-		publishedFeedback.Sequence != state.Sequence+1 ||
-		publishedFeedback.Event.GetSessionSettingFeedback().Kind != feedback.Kind {
-		t.Fatalf("setting publication order = state %+v, feedback %+v", state, publishedFeedback)
+	for _, invalid := range []*transcriptpb.SessionSettingFeedback{
+		nil,
+		{},
+		{Value: &transcriptpb.SessionSettingFeedback_Thinking{Thinking: " medium "}},
+		{Value: &transcriptpb.SessionSettingFeedback_Supervisor{Supervisor: "unknown"}},
+	} {
+		if err := registry.PublishSessionSettingFeedback(engine.SessionID(), invalid); err == nil {
+			t.Fatalf("invalid feedback %v accepted", invalid)
+		}
 	}
 }
 
@@ -790,7 +832,6 @@ func TestTranscriptHydrationRetiresStepOwnedStateWhenCanonicalRuntimeBecomesIdle
 		Kind:   runtime.EventRunStateChanged,
 		StepID: textutil.Value(registryTestStepID),
 		RunState: &runtime.RunState{
-			Lifecycle:  runtime.RunningRunLifecycle(runtime.RunModeTurn),
 			ActiveKind: runtime.ActiveKindUserTurn,
 			Status:     runtime.RunStatusRunning,
 			StartedAt:  time.Now().UTC(),
@@ -845,10 +886,10 @@ func TestTranscriptHydrationRetiresStepOwnedStateWhenCanonicalRuntimeBecomesIdle
 	defer func() { _ = sub.Close() }()
 	hydration := nextTranscriptMessage(t, sub)
 	payload := hydration.Event.GetHydration()
-	if payload.ActiveStep != nil {
+	if payload.RuntimeReadModelUpdate.Activity.ActiveStep != nil {
 		t.Fatalf(
 			"hydrated active step = %+v, want none after canonical runtime became idle",
-			payload.ActiveStep,
+			payload.RuntimeReadModelUpdate.Activity.ActiveStep,
 		)
 	}
 	if payload.ActiveThinkingStatus != nil || len(payload.ActiveReasoningTraces) != 0 {
@@ -873,7 +914,8 @@ func TestTranscriptHydrationRetiresStepOwnedStateWhenCanonicalRuntimeBecomesIdle
 
 func TestExecutionPromptProjectionRetainsExactAuthorityGeneration(t *testing.T) {
 	registry := NewRuntimeRegistry(nil)
-	sessionID := runtimeids.NewSessionID()
+	engine := newRegistryTestRuntime(t, nil)
+	sessionID := engine.SessionIdentity().ID
 	predecessor := registryTestResourceRef(sessionID.String())
 	successor := runtimeids.NewSessionResourceRef(sessionID, 2)
 
@@ -881,7 +923,6 @@ func TestExecutionPromptProjectionRetainsExactAuthorityGeneration(t *testing.T) 
 	successorScope := runtimeids.NewExecutionScopeID()
 	request := askquestion.AskQuestionRequest{ToolCallID: "ask-1", StepID: registryTestStepID, Question: "Proceed?"}
 
-	engine := &runtime.Engine{}
 	registerResource(t, registry, predecessor, engine)
 	projectPendingPromptResourceForTest(registry, predecessor, predecessorScope, request, time.Now().UTC())
 	if err := registry.ResourceDraining(context.Background(), registryTestResource(predecessor)); err != nil {
@@ -891,10 +932,10 @@ func TestExecutionPromptProjectionRetainsExactAuthorityGeneration(t *testing.T) 
 	t.Cleanup(func() { _ = registry.ResourceDraining(context.Background(), registryTestResource(successor)) })
 	projectPendingPromptResourceForTest(registry, successor, successorScope, request, time.Now().UTC())
 	projectPendingPromptResourceForTest(registry, predecessor, predecessorScope, request, time.Now().UTC())
-	resolvePendingPromptResourceForTest(registry, predecessor, predecessorScope, request.ToolCallID)
+	resolvePendingPromptResourceForTest(registry, predecessor, predecessorScope, string(request.ToolCallID))
 
 	items := registry.ListPendingPrompts(sessionID.String())
-	if len(items) != 1 || items[0].Resource != successor || items[0].ScopeID != successorScope {
+	if len(items) != 1 || registry.authorityEntryBySession(sessionID.String()).ref != successor || items[0].ScopeID != successorScope {
 		t.Fatalf("pending prompts after stale resolution = %+v, want exact successor", items)
 	}
 }
@@ -959,13 +1000,13 @@ func TestResourceDrainingResolvesPendingPromptBeforeClosingStreams(t *testing.T)
 		t.Fatalf("pending prompts after draining = %+v, want none", prompts)
 	}
 
-	resolvePendingPromptResourceForTest(registry, ref, scopeID, request.ToolCallID)
+	resolvePendingPromptResourceForTest(registry, ref, scopeID, string(request.ToolCallID))
 }
 
 func TestPromptProjectionPreservesOrderedAccessTargets(t *testing.T) {
 	targets := []clientui.FileAccessTarget{{RequestedPath: "alias/first", ResolvedPath: "/outside/target"}, {RequestedPath: "alias/second", ResolvedPath: "/outside/target"}}
 	for _, eventType := range []pendingPromptEventType{pendingPromptEventPending, pendingPromptEventResolved} {
-		got, err := transcriptPendingPromptFromSnapshot(runtimeids.NewSessionID().String(), PendingPromptSnapshot{
+		got, err := transcriptPendingPromptFromSnapshot(runtimeids.NewSessionID().String(), runtimeview.PendingPromptSnapshot{
 			CreatedAt: time.Now().UTC(),
 			Request: askquestion.AskQuestionRequest{
 				ToolCallID: "approval-1", StepID: registryTestStepID, Approval: true, AccessTargets: targets,
@@ -989,10 +1030,10 @@ func TestPromptProjectionPreservesOrderedAccessTargets(t *testing.T) {
 
 func TestRuntimeRegistryAggregatesSleepObserverAcrossAuthorityResources(t *testing.T) {
 	registry := NewRuntimeRegistry(nil)
-	engineA := &runtime.Engine{}
-	engineB := &runtime.Engine{}
-	const sessionA = "11111111-1111-4111-8111-111111111111"
-	const sessionB = "22222222-2222-4222-8222-222222222222"
+	engineA := newRegistryTestRuntime(t, nil)
+	engineB := newRegistryTestRuntime(t, nil)
+	sessionA := engineA.SessionID()
+	sessionB := engineB.SessionID()
 	registerReady(t, registry, sessionA, engineA)
 	registerReady(t, registry, sessionB, engineB)
 	t.Cleanup(func() { closeRuntime(registry, sessionA, engineA) })
@@ -1060,8 +1101,8 @@ func publishRunState(registry *RuntimeRegistry, sessionID string, running bool) 
 func TestActiveRuntimeActivitySnapshotsExcludeRegisteredIdlePopulation(t *testing.T) {
 	registry := NewRuntimeRegistry(nil)
 	for range 500 {
-		sessionID := runtimeids.NewSessionID().String()
-		registerReady(t, registry, sessionID, &runtime.Engine{})
+		engine := newRegistryTestRuntime(t, nil)
+		registerReady(t, registry, engine.SessionID(), engine)
 	}
 	runningEngine, runningDone := startRegistryBlockingRuntime(t, registry)
 	questionEngine, questionDone := startRegistryBlockingRuntime(t, registry)
@@ -1216,7 +1257,7 @@ func startRegistryBlockingRuntime(t *testing.T, registry *RuntimeRegistry) (*run
 		done <- err
 	}()
 	<-client.started
-	if err := registry.publishCurrentRuntimeActivity(engine.SessionID()); err != nil {
+	if err := registry.publishCurrentRuntimeActivity(registry.authorityEntryBySession(engine.SessionID())); err != nil {
 		t.Fatalf("publish active runtime: %v", err)
 	}
 	t.Cleanup(func() {

@@ -11,6 +11,7 @@ import (
 )
 
 func TestOpenSessionUsesCurrentAgentBudgetAcrossConfigChanges(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	workspace := t.TempDir()
 	cfg, err := config.Load(workspace, workspace, config.LoadOptions{ConfigRoot: t.TempDir()})
 	if err != nil {
@@ -19,7 +20,7 @@ func TestOpenSessionUsesCurrentAgentBudgetAcrossConfigChanges(t *testing.T) {
 	cfg.Settings.ModelContextWindow = 400_000
 	cfg.Settings.ContextCompactionThresholdTokens = 372_000
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "evals", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "evals", workspace)
 	role := "pm"
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: &role}); err != nil {
 		t.Fatal(err)
@@ -56,7 +57,7 @@ func TestOpenSessionUsesCurrentAgentBudgetAcrossConfigChanges(t *testing.T) {
 				Sources:  map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}},
 			},
 		}
-		service := newSessionLaunchTestService(cfg, containerDir)
+		service := newSessionLaunchTestService(persistence, cfg, containerDir)
 
 		result, err := service.PlanSession(t.Context(), &sessionlaunchpb.SessionPlanRequest{
 			Mode:   sessionlaunchpb.SessionLaunchMode_SESSION_LAUNCH_MODE_INTERACTIVE,

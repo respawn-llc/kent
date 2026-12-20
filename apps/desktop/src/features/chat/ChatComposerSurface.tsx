@@ -108,7 +108,7 @@ export function ChatComposerSurface({ composer: original, children, enabled = tr
     observeOutgoing({
       committedIDs:
         snapshot?.transcript.items.flatMap((item) =>
-          item.kind === "user" ? item.value.QueueItemIDs.map(pendingWorkItemIDFromProto) : [],
+          item.kind === "user" ? item.value.queueItemIds.map(pendingWorkItemIDFromProto) : [],
         ) ?? [],
       pendingItems: pending.data?.items ?? [],
       pendingFetching: pending.isFetching,

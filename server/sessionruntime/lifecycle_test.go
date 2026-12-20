@@ -17,13 +17,85 @@ import (
 	"core/server/agentruntime"
 	"core/server/llm"
 	"core/server/sessionstore"
-	projectpb "core/shared/protoapi/gen/kent/api/project"
-	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
+	"core/shared/clientui"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
+
+func TestWorktreeDeletionRejectsConcurrentSettingsAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newSessionRuntimeFixture(t)
+		id := lifecycleSessionID(t, fixture)
+		plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+		openLifecycleRuntime(t, fixture.authority, id, &plan)
+		block, err := fixture.authority.TryBlockSessionStarts(t.Context(), []runtimeids.SessionID{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer block.Release()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		err = fixture.authority.WithSessionChatSettings(ctx, id.String(), func(context.Context, *session.Store, *runtime.Engine) (bool, error) {
+			retired, err := fixture.authority.RetireIdleRuntime(ctx, id.String())
+			if retired {
+				t.Error("retired during settings admission")
+			}
+			return false, err
+		})
+		if err != nil {
+			t.Fatalf("deletion should return busy immediately: %v", err)
+		}
+	})
+}
+
+type registrationBarrier struct {
+	entered    chan struct{}
+	release    chan struct{}
+	registered atomic.Bool
+}
+
+func (b *registrationBarrier) ResourceReady(context.Context, AgentResourceDescriptor, *runtime.Engine, AgentResourceObserver) error {
+	close(b.entered)
+	<-b.release
+	b.registered.Store(true)
+	return nil
+}
+
+func (b *registrationBarrier) ResourceDraining(context.Context, AgentResourceDescriptor) error {
+	b.registered.Store(false)
+	return nil
+}
+
+func TestShutdownDrainsRegistrationDuringActivation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newSessionRuntimeFixture(t)
+		id := lifecycleSessionID(t, fixture)
+		plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+		barrier := &registrationBarrier{entered: make(chan struct{}), release: make(chan struct{})}
+		authority := fixture.authority
+		authority.options.ResourceLifecycle = barrier
+		opened, closed := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := authority.OpenRuntime(t.Context(), RuntimeOpenRequest{SessionID: id, Runtime: &plan})
+			opened <- err
+		}()
+		select {
+		case <-barrier.entered:
+		case err := <-opened:
+			t.Fatalf("activation bypassed registration: %v", err)
+		}
+		go func() { closed <- authority.Close(t.Context()) }()
+		synctest.Wait()
+		close(barrier.release)
+		openErr, closeErr := <-opened, <-closed
+		if closeErr != nil || barrier.registered.Load() {
+			t.Fatalf("shutdown left registration=%t: open=%v close=%v", barrier.registered.Load(), openErr, closeErr)
+		}
+	})
+}
 
 func TestUnwatchedIdleRuntimeRetiresAfterThreeMinutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -94,7 +166,7 @@ func TestAcceptedExecutionGetsFullIdleIntervalAfterCompletion(t *testing.T) {
 		time.Sleep(4 * time.Minute)
 		assertLifecycleRuntimeAvailable(t, fixture.authority, sessionID, true)
 		close(finish)
-		if _, err := handle.Wait(t.Context()); err != nil {
+		if err := handle.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -131,7 +203,7 @@ func TestRejectedProvisionalTurnPreservesIdleDeadline(t *testing.T) {
 				return false, rejected
 			},
 			func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
-				_, err := engine.QueueUserInputWithAcceptance(ctx, runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "rejected", CanonicalPresentation: "rejected"}, accept)
+				_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "rejected", CanonicalPresentation: "rejected"}, accept)
 				return err
 			})
 		if !errors.Is(err, rejected) {
@@ -218,9 +290,10 @@ func TestWatchingDefersRetirementUntilLastObserverLeaves(t *testing.T) {
 		sessionID := lifecycleSessionID(t, fixture)
 		lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 		authority := NewAuthority(AuthorityOptions{
-			PersistenceRoot:   fixture.config.PersistenceRoot,
-			StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-			ResourceLifecycle: lifecycle,
+			ConnectionResolver: fixture.connections,
+			OpenRunLog:         testsetup.OpenMemoryRunLog,
+			StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+			ResourceLifecycle:  lifecycle,
 		})
 		t.Cleanup(func() {
 			if err := authority.Close(context.Background()); err != nil {
@@ -265,33 +338,6 @@ func lifecycleSessionID(t *testing.T, fixture sessionRuntimeFixture) runtimeids.
 	return sessionID
 }
 
-func lifecycleWorktreeTarget(workspaceRoot, worktreeRoot string) *worktreepb.SessionExecutionTarget {
-	return &worktreepb.SessionExecutionTarget{
-		WorkspaceId:           textutil.Value("workspace-1"),
-		WorkspaceRoot:         workspaceRoot,
-		WorkspaceAvailability: projectpb.ProjectAvailability_PROJECT_AVAILABILITY_AVAILABLE,
-		Worktree: &worktreepb.SessionExecutionWorktreeTarget{
-			Id:           "worktree-1",
-			Root:         worktreeRoot,
-			Availability: projectpb.ProjectAvailability_PROJECT_AVAILABILITY_AVAILABLE,
-		},
-		CwdRelpath:       ".",
-		EffectiveWorkdir: worktreeRoot,
-	}
-}
-
-func lifecycleReminder(workspaceRoot, worktreeRoot string) *session.WorktreeReminderState {
-	return &session.WorktreeReminderState{
-		Mode: session.WorktreeReminderModeEnter,
-		WorktreeContext: session.WorktreeContext{
-			Branch:        session.OptionalWorktreeBranch("feature/lifecycle"),
-			WorktreePath:  worktreeRoot,
-			WorkspaceRoot: workspaceRoot,
-			EffectiveCwd:  worktreeRoot,
-		},
-	}
-}
-
 func openLifecycleRuntime(t *testing.T, authority *Authority, sessionID runtimeids.SessionID, plan *AgentRuntimePlan) runtimeids.SessionResourceRef {
 	t.Helper()
 	attachment, err := authority.OpenRuntime(context.Background(), RuntimeOpenRequest{
@@ -303,41 +349,6 @@ func openLifecycleRuntime(t *testing.T, authority *Authority, sessionID runtimei
 		t.Fatalf("open runtime: %v", err)
 	}
 	return attachment
-}
-
-type lifecycleReminderQueueObserver struct {
-	queue func()
-	once  sync.Once
-}
-
-type lifecycleStepProbe struct {
-	began chan runtime.StepLifecycleSnapshot
-	ended chan runtime.StepLifecycleSnapshot
-}
-
-func (p *lifecycleStepProbe) StepBegan(
-	_ context.Context,
-	_ AgentResourceDescriptor,
-	snapshot runtime.StepLifecycleSnapshot,
-) error {
-	p.began <- snapshot
-	return nil
-}
-
-func (p *lifecycleStepProbe) StepEnded(
-	_ context.Context,
-	_ AgentResourceDescriptor,
-	snapshot runtime.StepLifecycleSnapshot,
-) error {
-	p.ended <- snapshot
-	return nil
-}
-
-func (o *lifecycleReminderQueueObserver) ObservePersistedStore(_ context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
-	if snapshot.Meta.WorktreeReminder != nil {
-		o.once.Do(o.queue)
-	}
-	return session.CommitReceipt{Committed: true}, nil
 }
 
 type lifecycleRequestCaptureClient chan llm.Request
@@ -406,8 +417,8 @@ func (c *lifecycleQuestionBarrierClient) Generate(
 			},
 			{
 				Type:   llm.ResponseItemTypeFunctionCall,
-				ID:     textutil.Value(question.ID),
-				CallID: textutil.Value(question.ID),
+				ID:     (*string)(textutil.Value(question.ID)),
+				CallID: (*string)(textutil.Value(question.ID)),
 			},
 		},
 		Usage: llm.Usage{WindowTokens: 200000},
@@ -468,9 +479,10 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 			sessionID := lifecycleSessionID(t, fixture)
 			lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 2)}
 			authority := NewAuthority(AuthorityOptions{
-				PersistenceRoot:   fixture.config.PersistenceRoot,
-				StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-				ResourceLifecycle: lifecycle,
+				ConnectionResolver: fixture.connections,
+				OpenRunLog:         testsetup.OpenMemoryRunLog,
+				StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+				ResourceLifecycle:  lifecycle,
 			})
 			t.Cleanup(func() {
 				if err := authority.Close(context.Background()); err != nil {
@@ -520,10 +532,10 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 			if err != nil {
 				t.Fatalf("start aborting execution: %v", err)
 			}
-			execution := handle.(executionHandle).execution
+			execution := handle.(*execution)
 			failedResource := execution.resource
 			failedRef := failedResource.ref
-			_, waitErr := handle.Wait(context.Background())
+			waitErr := handle.Wait(context.Background())
 			assertRuntimeAbortResourceRetired(
 				t,
 				authority,
@@ -539,15 +551,143 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 	}
 }
 
+func TestIndeterminateWorktreeTransitionRetiresRuntimeDuringOuterStepCompletion(t *testing.T) {
+	fixture := newSessionRuntimeFixture(t)
+	sessionID := lifecycleSessionID(t, fixture)
+	lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
+	stepEnding := make(chan struct{})
+	modelStarted, modelRelease, endRelease := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	releaseModel := sync.OnceFunc(func() { close(modelRelease) })
+	releaseEnd := sync.OnceFunc(func() { close(endRelease) })
+	authority := NewAuthority(AuthorityOptions{
+		ConnectionResolver:            fixture.connections,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
+		ProjectWorkspaceContextReader: fixture.metadata,
+		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ResourceLifecycle:             lifecycle,
+		StepLifecycle: func(_ string, snapshot runtime.RunSnapshot) error {
+			if snapshot.ActiveKind == runtime.ActiveKindUserTurn && snapshot.Status != runtime.RunStatusRunning {
+				close(stepEnding)
+				<-endRelease
+			}
+			return nil
+		},
+	})
+	t.Cleanup(func() {
+		if err := authority.Close(context.Background()); err != nil {
+			t.Errorf("close authority: %v", err)
+		}
+	})
+	t.Cleanup(releaseModel)
+	t.Cleanup(releaseEnd)
+	client := &lifecycleWorktreeClient{started: modelStarted, release: modelRelease}
+	plan := authorityTestRuntimePlan(t, fixture, client)
+	attachment := openLifecycleRuntime(t, authority, sessionID, &plan)
+	turn, err := authority.StartAgentExecution(t.Context(), AgentExecutionRequest{
+		Descriptor: mustOpenSessionDescriptor(t, sessionID),
+		Resource:   CurrentAgentResource{},
+		Runner: func(ctx context.Context, _ ExecutionScope, bridge AgentRuntimeBridge) error {
+			return bridge.WithEngine(ctx, func(ctx context.Context, engine *runtime.Engine) error {
+				_, err := engine.SubmitUserMessage(ctx, "start turn")
+				return err
+			})
+		},
+	})
+	if err != nil {
+		t.Fatalf("start user turn: %v", err)
+	}
+	await := func(ch <-chan struct{}, message string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+			t.Fatal(message)
+		}
+	}
+	select {
+	case <-modelStarted:
+	case <-stepEnding:
+		releaseEnd()
+		await(turn.Done(), "user turn finalization hung")
+		t.Fatalf("user turn ended before the provider request: %v", turn.Wait(t.Context()))
+	case <-time.After(3 * time.Second):
+		t.Fatal("user turn did not reach the model")
+	}
+	rollbackFailed := make(chan struct{})
+	_, err = authority.RunWorktreeTransition(
+		t.Context(),
+		sessionID.String(),
+		clientui.NewWorktreeTransitionID(),
+		runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave},
+		func(_ context.Context, apply WorktreeTransitionAuthority, _ WorktreeTransitionTargetSync, _ func(clientui.WorktreeTransitionOutcome) error) error {
+			return apply(func(context.Context, *session.WorktreeReminderState) error {
+				close(rollbackFailed)
+				return &indeterminateWorktreeTargetSyncError{errors.New("rollback failed")}
+			})
+		},
+	)
+	if err != nil {
+		t.Fatalf("schedule Worktree transition: %v", err)
+	}
+	releaseModel()
+	await(rollbackFailed, "Worktree transition did not reach rollback")
+	await(stepEnding, "user turn did not reach terminal publication")
+	await(lifecycle.draining, "failed Worktree rollback did not retire the Runtime while the outer step drained")
+	if err := authority.WithRuntime(t.Context(), attachment, func(context.Context, *runtime.Engine) error {
+		t.Error("retiring Runtime admitted a callback")
+		return nil
+	}); !errors.Is(err, serverapi.ErrRuntimeUnavailable) {
+		t.Fatalf("retiring Runtime access error = %v, want unavailable", err)
+	}
+	releaseEnd()
+	await(turn.Done(), "user turn did not drain")
+	if err := turn.Wait(t.Context()); err == nil {
+		t.Fatal("user turn succeeded after the Runtime aborted")
+	}
+	if calls := client.calls.Load(); calls != 1 {
+		t.Fatalf("provider calls = %d, want only the call before the rollback", calls)
+	}
+	if reopened := openLifecycleRuntime(t, authority, sessionID, &plan); reopened == attachment {
+		t.Fatal("later open reused the failed Runtime generation")
+	}
+}
+
+type lifecycleWorktreeClient struct {
+	started chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (*lifecycleWorktreeClient) ProviderCapabilities(context.Context) (llm.ProviderCapabilities, error) {
+	return sessionRuntimeTestProviderCapabilities(), nil
+}
+
+func (c *lifecycleWorktreeClient) Generate(ctx context.Context, _ llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
+	if c.calls.Add(1) != 1 {
+		return llm.Response{}, errors.New("unexpected model continuation")
+	}
+	close(c.started)
+	select {
+	case <-c.release:
+	case <-ctx.Done():
+		return llm.Response{}, context.Cause(ctx)
+	}
+	return llm.Response{
+		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("working"), Phase: textutil.Value(llm.MessagePhaseCommentary)},
+		EndTurn:   textutil.Value(false),
+	}, nil
+}
+
 func TestGoalLifecycleDurabilityAbortRetiresCurrentGeneration(t *testing.T) {
 	previousMaxProcs := goruntime.GOMAXPROCS(1)
 	defer goruntime.GOMAXPROCS(previousMaxProcs)
 
-	fixture := newSessionRuntimeFixture(t)
+	fixture := newFileSessionRuntimeFixture(t)
 	sessionID := lifecycleSessionID(t, fixture)
 	lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:               fixture.config.PersistenceRoot,
+		ConnectionResolver:            fixture.connections,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle:             lifecycle,
@@ -731,15 +871,19 @@ func TestOwnerlessRuntimeStepPublishesResourceLifecycle(t *testing.T) {
 		firstStarted: make(chan struct{}),
 		releaseFirst: make(chan struct{}),
 	}
-	probe := &lifecycleStepProbe{
-		began: make(chan runtime.StepLifecycleSnapshot, 1),
-		ended: make(chan runtime.StepLifecycleSnapshot, 1),
-	}
+	steps := make(chan runtime.RunSnapshot, 2)
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:               fixture.config.PersistenceRoot,
+		ConnectionResolver:            fixture.connections,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
-		StepLifecycle:                 probe,
+		StepLifecycle: func(id string, snapshot runtime.RunSnapshot) error {
+			if id != sessionID.String() {
+				t.Errorf("lifecycle Session = %q, want %q", id, sessionID)
+			}
+			steps <- snapshot
+			return nil
+		},
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -761,10 +905,11 @@ func TestOwnerlessRuntimeStepPublishesResourceLifecycle(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for ownerless runtime step")
 	}
+	var started runtime.RunSnapshot
 	select {
-	case snapshot := <-probe.began:
-		if snapshot.Transition != runtime.StepLifecycleTransitionBegan {
-			t.Fatalf("began snapshot transition = %q", snapshot.Transition)
+	case started = <-steps:
+		if started.Status != runtime.RunStatusRunning {
+			t.Fatalf("began snapshot = %+v", started)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("ownerless runtime step did not publish began lifecycle")
@@ -775,9 +920,9 @@ func TestOwnerlessRuntimeStepPublishesResourceLifecycle(t *testing.T) {
 		t.Fatalf("ownerless runtime step: %v", err)
 	}
 	select {
-	case snapshot := <-probe.ended:
-		if snapshot.Transition != runtime.StepLifecycleTransitionEnded {
-			t.Fatalf("ended snapshot transition = %q", snapshot.Transition)
+	case snapshot := <-steps:
+		if snapshot.Status != runtime.RunStatusCompleted || snapshot.StepID != started.StepID {
+			t.Fatalf("ended snapshot = %+v, started = %+v", snapshot, started)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("ownerless runtime step did not publish ended lifecycle")
@@ -814,7 +959,7 @@ func (p *startupRepairReadyProbe) ResourceReady(
 	if p.callID != "" {
 		if err := engine.WithTranscriptHydrationSnapshot(func(snapshot runtime.TranscriptHydrationSnapshot) error {
 			for _, live := range snapshot.InFlightTools {
-				if live.ToolCallID == p.callID {
+				if live.ToolCallID == runtimeids.ToolCallID(p.callID) {
 					return errors.New("ResourceReady observed a stale live tool start")
 				}
 			}
@@ -846,9 +991,10 @@ func newLifecycleAuthority(t *testing.T, fixture sessionRuntimeFixture, observer
 	t.Helper()
 	storeOptions := append(fixture.metadata.AuthoritativeSessionStoreOptions(), session.WithPersistenceObserver(observer))
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      storeOptions,
-		ResourceLifecycle: lifecycle,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       storeOptions,
+		ResourceLifecycle:  lifecycle,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -865,7 +1011,7 @@ func TestFreshResourceRepairFailureDoesNotPublishResourceReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("materialize event log: %v", err)
 	}
-	if _, _, err := eventLog.AppendRecord(nil, session.MessageRecord{
+	if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{
 		Role: session.MessageRoleAssistant,
 		ToolCalls: []session.MessageToolCallRecord{{
 			CallID: "unowned-dangling",
@@ -879,9 +1025,10 @@ func TestFreshResourceRepairFailureDoesNotPublishResourceReady(t *testing.T) {
 
 	ready := &startupRepairReadyProbe{}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-		ResourceLifecycle: ready,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ResourceLifecycle:  ready,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -915,7 +1062,7 @@ func TestFreshResourceRepairCompletesBeforeResourceReady(t *testing.T) {
 		t.Fatalf("materialize event log: %v", err)
 	}
 	const callID = "startup-repair"
-	if _, _, err := eventLog.AppendRecord(textutil.Value("recovery-step"), session.MessageRecord{
+	if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(textutil.Value("recovery-step"), session.MessageRecord{
 		Role: session.MessageRoleAssistant,
 		ToolCalls: []session.MessageToolCallRecord{{
 			CallID: callID,
@@ -929,9 +1076,10 @@ func TestFreshResourceRepairCompletesBeforeResourceReady(t *testing.T) {
 
 	ready := &startupRepairReadyProbe{callID: callID}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-		ResourceLifecycle: ready,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ResourceLifecycle:  ready,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -979,7 +1127,6 @@ func TestAuthorityTryBlockSessionStartsRejectsInFlightStart(t *testing.T) {
 	_, err := authority.TryBlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{sessionID},
-		SessionStartBlockMaintenance,
 	)
 	if !errors.Is(err, ErrSessionStartAdmissionBusy) {
 		t.Fatalf("try block session starts while admission is in flight = %v, want ErrSessionStartAdmissionBusy", err)
@@ -992,7 +1139,7 @@ func TestAuthorityTryBlockSessionStartsRejectsInFlightStart(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := result.Value.Wait(waitCtx); err != nil {
+	if err := result.Value.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for agent execution: %v", err)
 	}
 }
@@ -1026,7 +1173,6 @@ func TestAuthorityTryBlockSessionStartsLeavesUncontendedBatchMemberUnblocked(t *
 	_, err := authority.TryBlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{uncontendedSessionID, busySessionID},
-		SessionStartBlockMaintenance,
 	)
 	if !errors.Is(err, ErrSessionStartAdmissionBusy) {
 		t.Fatalf("try block batch with busy member = %v, want ErrSessionStartAdmissionBusy", err)
@@ -1034,14 +1180,11 @@ func TestAuthorityTryBlockSessionStartsLeavesUncontendedBatchMemberUnblocked(t *
 	uncontendedRelease, err := authority.TryBlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{uncontendedSessionID},
-		SessionStartBlockMaintenance,
 	)
 	if err != nil {
 		t.Fatalf("try block uncontended batch member after rejected batch: %v", err)
 	}
-	if err := uncontendedRelease.Close(context.Background()); err != nil {
-		t.Fatalf("release uncontended session-start block: %v", err)
-	}
+	uncontendedRelease.Release()
 
 	lifecycle.Unblock()
 	result := <-started
@@ -1050,7 +1193,7 @@ func TestAuthorityTryBlockSessionStartsLeavesUncontendedBatchMemberUnblocked(t *
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := result.Value.Wait(waitCtx); err != nil {
+	if err := result.Value.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for agent execution: %v", err)
 	}
 }
@@ -1062,16 +1205,11 @@ func TestAuthorityBlocksSessionStartsDuringMaintenance(t *testing.T) {
 	release, err := fixture.authority.BlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{sessionID},
-		SessionStartBlockMaintenance,
 	)
 	if err != nil {
 		t.Fatalf("block session starts: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := release.Close(context.Background()); err != nil {
-			t.Errorf("cleanup session-start block: %v", err)
-		}
-	})
+	t.Cleanup(release.Release)
 
 	request := AgentExecutionRequest{
 		Descriptor: mustOpenSessionDescriptor(t, sessionID),
@@ -1118,9 +1256,7 @@ func TestAuthorityBlocksSessionStartsDuringMaintenance(t *testing.T) {
 	if !maintenanceCalled {
 		t.Fatal("authorized maintenance callback did not run")
 	}
-	if err := release.Close(context.Background()); err != nil {
-		t.Fatalf("release session-start block: %v", err)
-	}
+	release.Release()
 }
 
 func TestNilAuthorityHasNoBlockingRuntimeActivity(t *testing.T) {
@@ -1143,29 +1279,19 @@ func TestAuthorityMaintenanceRequiresEveryActiveBlockAuthorization(t *testing.T)
 	outer, err := fixture.authority.BlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{sessionID},
-		SessionStartBlockMaintenance,
 	)
 	if err != nil {
 		t.Fatalf("block outer session starts: %v", err)
 	}
-	defer func() {
-		if err := outer.Close(context.Background()); err != nil {
-			t.Errorf("release outer session-start block: %v", err)
-		}
-	}()
+	defer outer.Release()
 	inner, err := fixture.authority.BlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{sessionID},
-		SessionStartBlockMaintenance,
 	)
 	if err != nil {
 		t.Fatalf("block inner session starts: %v", err)
 	}
-	defer func() {
-		if err := inner.Close(context.Background()); err != nil {
-			t.Errorf("release inner session-start block: %v", err)
-		}
-	}()
+	defer inner.Release()
 
 	callbackCalled := false
 	err = fixture.authority.RunSessionMaintenance(
@@ -1259,9 +1385,10 @@ func TestAuthorityBlockingRuntimeActivityIncludesDrainingResource(t *testing.T) 
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-		ResourceLifecycle: lifecycle,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ResourceLifecycle:  lifecycle,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {

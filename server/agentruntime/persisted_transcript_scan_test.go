@@ -1,11 +1,13 @@
 package runtime
 
 import (
+	"core/shared/runtimeids"
 	"encoding/json"
 	"testing"
 
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/tools"
 	"core/shared/config"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -21,9 +23,9 @@ func TestPersistedTranscriptScanEnrichesToolResultFromCompletion(t *testing.T) {
 		t.Fatalf("marshal tool output: %v", err)
 	}
 	events := []session.EventRecord{
-		mustPersistedScanEvent(t, "tool_completed", storedToolCompletion{CallID: "call-1", Name: string(toolspec.ToolExecCommand), Output: json.RawMessage(toolOutput)}),
+		mustPersistedScanEvent(t, "tool_completed", tools.Result{CallID: "call-1", Name: toolspec.ToolExecCommand, Output: json.RawMessage(toolOutput)}),
 		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}}}),
-		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleTool, ToolCallID: textutil.Value("call-1"), Name: textutil.Value(string(toolspec.ToolExecCommand))}),
+		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")), Name: textutil.Value(string(toolspec.ToolExecCommand))}),
 	}
 	for _, evt := range events {
 		if err := scan.ApplyPersistedEvent(evt); err != nil {
@@ -48,7 +50,7 @@ func TestPersistedTranscriptScanProjectsDeveloperAndToolSummaryMetadata(t *testi
 	scan := newStreamingTranscriptScan("")
 	events := []session.EventRecord{
 		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeEnvironment), Content: textutil.Value("Internal developer note")}),
-		mustPersistedScanEvent(t, "tool_completed", storedToolCompletion{CallID: "call-1", Name: string(toolspec.ToolExecCommand), IsError: true, Summary: textutil.Value("permission denied"), CondensedText: textutil.Value("permission denied compact"), Output: json.RawMessage(`{"error":"permission denied"}`)}),
+		mustPersistedScanEvent(t, "tool_completed", tools.Result{CallID: "call-1", Name: toolspec.ToolExecCommand, IsError: true, Summary: textutil.Value("permission denied"), CondensedText: textutil.Value("permission denied compact"), Output: json.RawMessage(`{"error":"permission denied"}`)}),
 		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"cat secret"}`)}}}),
 	}
 	for _, evt := range events {
@@ -76,7 +78,7 @@ func TestPersistedTranscriptScanSynthesizesCompletedToolResultWithoutToolMessage
 	scan := newStreamingTranscriptScan("")
 	events := []session.EventRecord{
 		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("working"), ToolCalls: []llm.ToolCall{{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}}}),
-		mustPersistedScanEvent(t, "tool_completed", storedToolCompletion{CallID: "call-1", Name: string(toolspec.ToolExecCommand), Output: json.RawMessage(`{"output":"/tmp","exit_code":0,"truncated":false}`)}),
+		mustPersistedScanEvent(t, "tool_completed", tools.Result{CallID: "call-1", Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"/tmp","exit_code":0,"truncated":false}`)}),
 	}
 	for _, evt := range events {
 		if err := scan.ApplyPersistedEvent(evt); err != nil {
@@ -140,9 +142,9 @@ func TestPersistedTranscriptScanProjectsCurrentPatchPresentation(t *testing.T) {
 			Custom:      true,
 			CustomInput: textutil.Value(rawPatch),
 		}}}),
-		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleTool, ToolCallID: textutil.Value("call-patch-single"), Name: textutil.Value(string(toolspec.ToolPatch)), MessageType: textutil.Value(llm.MessageTypeCustomToolCallOutput), Content: textutil.Value(`{}`)}),
-		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleTool, ToolCallID: textutil.Value("call-patch-multi"), Name: textutil.Value(string(toolspec.ToolPatch)), MessageType: textutil.Value(llm.MessageTypeCustomToolCallOutput), Content: textutil.Value(`{}`)}),
-		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleTool, ToolCallID: textutil.Value("call-patch-raw"), Name: textutil.Value(string(toolspec.ToolPatch)), MessageType: textutil.Value(llm.MessageTypeCustomToolCallOutput), Content: textutil.Value(`{}`)}),
+		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-patch-single")), Name: textutil.Value(string(toolspec.ToolPatch)), MessageType: textutil.Value(llm.MessageTypeCustomToolCallOutput), Content: textutil.Value(`{}`)}),
+		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-patch-multi")), Name: textutil.Value(string(toolspec.ToolPatch)), MessageType: textutil.Value(llm.MessageTypeCustomToolCallOutput), Content: textutil.Value(`{}`)}),
+		mustPersistedScanEvent(t, "message", llm.Message{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-patch-raw")), Name: textutil.Value(string(toolspec.ToolPatch)), MessageType: textutil.Value(llm.MessageTypeCustomToolCallOutput), Content: textutil.Value(`{}`)}),
 	}
 	for _, evt := range events {
 		if err := scan.ApplyPersistedEvent(evt); err != nil {
@@ -174,7 +176,7 @@ func TestPersistedTranscriptScanProjectsCurrentPatchPresentation(t *testing.T) {
 			}
 			continue
 		}
-		want, ok := wantFiles[entry.ToolCallID]
+		want, ok := wantFiles[string(entry.ToolCallID)]
 		if !ok {
 			t.Fatalf("unexpected patch call id %q", entry.ToolCallID)
 		}
@@ -183,7 +185,7 @@ func TestPersistedTranscriptScanProjectsCurrentPatchPresentation(t *testing.T) {
 			len(presentation.Changes.Files) != want {
 			t.Fatalf("unexpected Patch changes for %s: %+v", entry.ToolCallID, presentation)
 		}
-		delete(wantFiles, entry.ToolCallID)
+		delete(wantFiles, string(entry.ToolCallID))
 	}
 	if len(wantFiles) != 0 {
 		t.Fatalf("missing persisted patch calls: %+v", wantFiles)

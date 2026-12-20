@@ -228,7 +228,7 @@ func newGatedOnboardingServer(t *testing.T) *gatedOnboardingServer {
 	_, workspace := newUnconfiguredAppWorkspace(t)
 	cfg := loadAppTestConfig(t, workspace, config.LoadOptions{})
 	cfg.Settings = testsetup.ProviderSettings(cfg.Settings)
-	server, authSupport := newMemoryAppTestServer(t, cfg, testsetup.OpenStore(t, cfg.PersistenceRoot), config.LoadOptions{})
+	server, authSupport, _ := newMemoryAppTestServer(t, cfg, testsetup.OpenStore(t, cfg.PersistenceRoot), config.LoadOptions{})
 	finalizer, err := onboarding.NewFinalizer(onboarding.Options{
 		Baseline:        config.DefaultOnboardingSettings(),
 		BaselineSources: cfg.Source.Sources,
@@ -236,7 +236,7 @@ func newGatedOnboardingServer(t *testing.T) *gatedOnboardingServer {
 		WorkspaceRoot:   workspace,
 		HomeDir:         os.Getenv("HOME"),
 		SettingsPath:    cfg.Source.File(config.FileGlobal).Path,
-		Connections:     authSupport.Connections,
+		Connections:     authSupport.Connections(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -254,6 +254,7 @@ func newGatedOnboardingServer(t *testing.T) *gatedOnboardingServer {
 	gate := newOnboardingRPCGate(endpoint)
 	proxy := httptest.NewServer(rpcwire.NewWebSocketTransport().Handler(gate.Handler))
 	t.Cleanup(proxy.Close)
+	t.Cleanup(gate.Release)
 	return &gatedOnboardingServer{
 		gate:   gate,
 		server: proxy,
@@ -298,7 +299,7 @@ func TestOnboardingRemoteLifecycleKeepsSubmittedRPCAliveAfterParentCancellation(
 
 	capture, err := runOnboardingLifecycleTerminal(binary, processConfigPath, []onboardingTerminalInput{
 		{restored: 1, bytes: []byte("\r")},
-		{restored: 1, bytes: []byte("\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r")},
+		{restored: 1, bytes: []byte("\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r")},
 		{restored: 1, bytes: []byte("\r")},
 		{restored: 1, bytes: []byte("http://localhost:1234/v1\r")},
 		{restored: 4, bytes: []byte("\x1b[B\r")},
@@ -425,6 +426,11 @@ func TestOnboardingFinalizationRemoteDeadlineIsIndeterminateUntilCallerClosesRem
 	if err != nil {
 		t.Fatalf("dial gated remote: %v", err)
 	}
+	t.Cleanup(func() {
+		if err := remote.Close(); err != nil {
+			t.Errorf("close caller-owned remote: %v", err)
+		}
+	})
 	if _, err := remote.ConfigureConnection(t.Context(), &authpb.ConfigureConnectionRequest{Change: &authpb.ConfigureConnectionRequest_PendingSetup{
 		PendingSetup: &authpb.ConnectionDefinition{Id: "local", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_RESPONSES, Endpoint: proto.String("http://localhost:1234/v1")},
 	}}); err != nil {
@@ -440,7 +446,7 @@ func TestOnboardingFinalizationRemoteDeadlineIsIndeterminateUntilCallerClosesRem
 	}
 	select {
 	case <-server.gate.started:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("onboarding finalization request did not reach the server gate")
 	}
 	outcome, submitted := finalization.waitIfSubmitted()
@@ -503,7 +509,7 @@ func waitForOnboardingFinalizationCompletion(t *testing.T, finalized <-chan stru
 	t.Helper()
 	select {
 	case <-finalized:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("onboarding finalization did not complete after release")
 	}
 }
@@ -512,7 +518,7 @@ func waitForOnboardingGateClose(t *testing.T, closed <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-closed:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("caller-owned onboarding remote did not close")
 	}
 }

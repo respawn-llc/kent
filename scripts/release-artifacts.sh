@@ -179,7 +179,10 @@ smoke_test() {
 		tar -xzf "$archive_path" -C "$smoke_dir"
 		;;
 	zip)
-		unzip -q "$archive_path" -d "$smoke_dir"
+		KENT_SMOKE_ARCHIVE="$(to_powershell_path "$archive_path")" \
+			KENT_SMOKE_DIR="$(to_powershell_path "$smoke_dir")" \
+			powershell -NoProfile -NonInteractive -Command \
+			'Expand-Archive -LiteralPath $env:KENT_SMOKE_ARCHIVE -DestinationPath $env:KENT_SMOKE_DIR -ErrorAction Stop'
 		;;
 	*)
 		echo "Unsupported archive extension: ${archive_ext}" >&2

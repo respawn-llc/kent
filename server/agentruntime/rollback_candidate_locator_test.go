@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -14,13 +15,10 @@ import (
 
 func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestart(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{})
 
-	if err := steerTestActiveStep(eng,
-		"user-step",
-		steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("candidate before several compactions")}}),
-	); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("candidate before several compactions")}); err != nil {
 		t.Fatalf("persist rollback candidate: %v", err)
 	}
 	beforeCompaction := mustEngineNewestSegmentPage(t, eng)
@@ -33,8 +31,7 @@ func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestar
 	}
 
 	for index := 0; index < 3; index++ {
-		stepID := runtimeTestStepID("compact-step")
-		if err := runTestActiveStep(eng, stepID, func() error {
+		if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 			_, err := replaceTestPreparedHistory(eng, stepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{{
 				Role:        llm.RoleUser,
 				MessageType: textutil.Value(llm.MessageTypeCompactionSummary),
@@ -63,7 +60,7 @@ func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestar
 	if err := eng.Close(); err != nil {
 		t.Fatalf("close compacted engine: %v", err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{})
 	t.Cleanup(func() {
 		if err := reopened.Close(); err != nil {
 			t.Errorf("close reopened engine: %v", err)
@@ -91,10 +88,7 @@ func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestar
 		t.Fatalf("direct locator page did not contain rollback target %q", wantTarget)
 	}
 
-	if err := steerTestActiveStep(reopened,
-		"fork-target-step",
-		steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("new prompt to replace in fork")}}),
-	); err != nil {
+	if err := seedActiveMessages(t, reopened, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("new prompt to replace in fork")}); err != nil {
 		t.Fatalf("persist fork target: %v", err)
 	}
 	forkTargetPage := mustEngineNewestSegmentPage(t, reopened)
@@ -144,7 +138,7 @@ func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestar
 
 func TestRuntimeRestoreRejectsMalformedPersistedRollbackCandidateLocator(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	store = appendMalformedRollbackCandidateHistoryReplacement(t, store)
 	if _, err := store.MaterializeEventLog(); err == nil {
 		t.Fatal("committed malformed rollback candidate was accepted")

@@ -5,8 +5,8 @@ import (
 	"fmt"
 )
 
-func (s *Store) materializePreparedDurableEventLogWithMutationHeld() (
-	capability MaterializedEventLog,
+func (fileRecordStorage) Materialize(s *Store) (
+	snapshot MutableRecordSnapshot,
 	resultErr error,
 ) {
 	s.mu.Lock()
@@ -15,7 +15,7 @@ func (s *Store) materializePreparedDurableEventLogWithMutationHeld() (
 
 	lock, lockPath, err := acquireEventLogPersistenceLock(sessionDir)
 	if err != nil {
-		return MaterializedEventLog{}, wrapEventLogPreparationError(false, err)
+		return nil, wrapEventLogPreparationError(false, err)
 	}
 	committed := false
 	defer func() {
@@ -39,12 +39,12 @@ func (s *Store) materializePreparedDurableEventLogWithMutationHeld() (
 		s.prepareEventLogMaterializationWithStableLockHeld()
 	committed = preparationCommitted
 	if err != nil {
-		return MaterializedEventLog{}, wrapEventLogPreparationError(committed, err)
+		return nil, wrapEventLogPreparationError(committed, err)
 	}
 	switch preparation.State {
 	case eventLogCurrentReconciliationPending:
 	default:
-		return MaterializedEventLog{}, wrapEventLogPreparationError(
+		return nil, wrapEventLogPreparationError(
 			committed,
 			fmt.Errorf(
 				"event-log materialization preparation reached state %d",
@@ -54,22 +54,19 @@ func (s *Store) materializePreparedDurableEventLogWithMutationHeld() (
 	}
 
 	if err := s.reconcileCurrentEventLogWithStableLockHeld(); err != nil {
-		return MaterializedEventLog{}, err
+		return nil, err
 	}
-	return s.issueCurrentEventLogCapabilityWithMutationHeld()
+	return s.openReconciledEventLog()
 }
 
-func (s *Store) issueCurrentEventLogCapabilityWithMutationHeld() (
-	MaterializedEventLog,
-	error,
-) {
+func (s *Store) openReconciledEventLog() (MutableRecordSnapshot, error) {
 	s.mu.Lock()
 	path := s.eventsFP
 	expectedRevision := s.meta.LastSequence
 	if s.eventLogMaterialization == nil ||
 		s.eventLogMaterialization.state != eventLogCurrent {
 		s.mu.Unlock()
-		return MaterializedEventLog{}, errors.New(
+		return nil, errors.New(
 			"current event-log capability requires reconciled materialization",
 		)
 	}
@@ -77,16 +74,15 @@ func (s *Store) issueCurrentEventLogCapabilityWithMutationHeld() (
 
 	log, err := openCommittedEventLog(path, currentEventLogAuthoritative, expectedRevision)
 	if err != nil {
-		return MaterializedEventLog{}, wrapEventLogMaterializationError(
+		return nil, wrapEventLogMaterializationError(
 			EventLogMaterializationStageReconciliation,
 			true,
 			false,
 			err,
 		)
 	}
-	log.durabilityObserver = s.options.durabilityObserver
 	if log.lastSequence != expectedRevision {
-		return MaterializedEventLog{}, wrapEventLogMaterializationError(
+		return nil, wrapEventLogMaterializationError(
 			EventLogMaterializationStageReconciliation,
 			true,
 			false,
@@ -97,8 +93,5 @@ func (s *Store) issueCurrentEventLogCapabilityWithMutationHeld() (
 			),
 		)
 	}
-	s.mu.Lock()
-	s.materializedEventLog = log
-	s.mu.Unlock()
-	return MaterializedEventLog{store: s, log: log}, nil
+	return fileRecordSnapshot{*log}, nil
 }

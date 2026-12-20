@@ -69,6 +69,9 @@ func parseRunOutputMode(raw string) (runOutputMode, error) {
 }
 
 func runErrorMessage(err error) string {
+	if errors.Is(err, serverapi.ErrRuntimeWatchPromptsExcluded) {
+		return "Run watch found pending prompts, but every one is excluded by the selected filters."
+	}
 	var target *serverapi.SessionTargetError
 	if errors.Is(err, serverapi.ErrRuntimeUnavailable) && errors.As(err, &target) && target.SessionID() == nil {
 		return "The Session does not exist; it may have been deleted."

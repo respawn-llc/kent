@@ -26,7 +26,7 @@ func TestThinkingInputCommitFailureBoundaries(t *testing.T) {
 				name += "/append"
 			}
 			t.Run(name, func(t *testing.T) {
-				store := mustCreateTestSession(t)
+				store := mustCreateFileTestSession(t)
 				client := &fakeClient{
 					caps:      llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsNativeThinkingUpdates: true},
 					responses: []llm.Response{finalOutputItemResponse("seed")},
@@ -122,7 +122,7 @@ func TestStopAfterInputCommitPreservesSubmittedInput(t *testing.T) {
 		<-release
 		return context.Canceled
 	}}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{})
 	var flushed atomic.Int32
 	done := make(chan error, 1)
 	go func() {

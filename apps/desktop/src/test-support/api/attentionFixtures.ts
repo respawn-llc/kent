@@ -22,7 +22,6 @@ export function emitAttentionPending(
     service.event,
     create(pb.AttentionNotificationEventSchema, {
       sequence,
-      type: pb.AttentionNotificationEventType.ATTENTION_NOTIFICATION_EVENT_PENDING,
       payload: { case: "pending", value: notification },
     }),
   );
@@ -38,10 +37,9 @@ export function emitAttentionResolved(
     service.event,
     create(pb.AttentionNotificationEventSchema, {
       sequence,
-      type: pb.AttentionNotificationEventType.ATTENTION_NOTIFICATION_EVENT_RESOLVED,
       payload: {
         case: "resolved",
-        value: { id, kind: id.kind, occurredAt: { seconds: 1_789_578_000n, nanos: 0 } },
+        value: { id, occurredAt: { seconds: 1_789_578_000n, nanos: 0 } },
       },
     }),
   );
@@ -63,7 +61,6 @@ export function emitSessionTurnEnd(
     service.event,
     create(pb.AttentionNotificationEventSchema, {
       sequence: value.sequence ?? 1n,
-      type: pb.AttentionNotificationEventType.ATTENTION_NOTIFICATION_EVENT_SESSION_TURN_END,
       payload: {
         case: "sessionTurnEnd",
         value: {
@@ -123,7 +120,6 @@ export function workflowTaskQuestionNotification(
     target: taskAttentionTarget(
       value,
       create(pb.AttentionNotificationTaskFocusSchema, {
-        kind: pb.AttentionNotificationFocusKind.ATTENTION_NOTIFICATION_FOCUS_QUESTION,
         focus: { case: "question", value: { askIds: [...askIDs] } },
       }),
     ),
@@ -143,7 +139,6 @@ export function sessionApprovalNotification(
 ): pb.AttentionNotification {
   return create(pb.AttentionNotificationSchema, {
     id: { kind: pb.AttentionNotificationKind.APPROVAL, uuid: value.uuid },
-    kind: pb.AttentionNotificationKind.APPROVAL,
     revision: value.revision,
     occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
     target: sessionAttentionTarget(value.projectID, value.sessionID),
@@ -170,19 +165,17 @@ export function workflowTaskApprovalNotification(
 ): pb.AttentionNotification {
   return create(pb.AttentionNotificationSchema, {
     id: { kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL, uuid: value.uuid },
-    kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL,
     revision: value.revision,
     occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
     target: taskAttentionTarget(
       value,
       create(pb.AttentionNotificationTaskFocusSchema, {
-        kind: pb.AttentionNotificationFocusKind.ATTENTION_NOTIFICATION_FOCUS_APPROVAL,
         focus: { case: "approval", value: { approvalId: value.approvalID } },
       }),
     ),
     state: {
       case: "workflowApproval",
-      value: { approvalId: value.approvalID },
+      value: {},
     },
   });
 }
@@ -204,13 +197,11 @@ export function workflowTaskInterruptedNotification(
 ): pb.AttentionNotification {
   return create(pb.AttentionNotificationSchema, {
     id: { kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE, uuid: value.uuid },
-    kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE,
     revision: value.revision,
     occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
     target: taskAttentionTarget(
       value,
       create(pb.AttentionNotificationTaskFocusSchema, {
-        kind: pb.AttentionNotificationFocusKind.ATTENTION_NOTIFICATION_FOCUS_INTERRUPTED_CURRENT_NODE,
         focus: { case: "interruptedCurrentNode", value: {} },
       }),
     ),
@@ -232,18 +223,13 @@ function questionNotification(
 ): pb.AttentionNotification {
   return create(pb.AttentionNotificationSchema, {
     id: questionAttentionID(value.uuid),
-    kind: pb.AttentionNotificationKind.QUESTION,
     revision: value.revision,
     occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
     target: value.target,
     state: {
       case: "question",
       value: {
-        preparedAskIds: [...value.askIDs],
-        materializedAskIds: [...value.askIDs],
-        currentUnresolvedAskIds: [...value.askIDs],
         displayCount: value.askIDs.length,
-        materializedCount: value.askIDs.length,
         ...(value.preview === undefined ? {} : { preview: value.preview }),
       },
     },
@@ -252,7 +238,6 @@ function questionNotification(
 
 export function sessionAttentionTarget(projectID: string, sessionID: string): pb.AttentionNotificationTarget {
   return create(pb.AttentionNotificationTargetSchema, {
-    kind: pb.AttentionNotificationTargetKind.ATTENTION_NOTIFICATION_TARGET_SESSION_PROMPT,
     target: { case: "sessionPrompt", value: { projectId: projectID, sessionId: sessionID } },
   });
 }
@@ -263,15 +248,14 @@ export function taskAttentionTarget(
     workflowID: string;
     taskID: string;
     taskShortID: string;
-    taskTitle: string;
-    sessionID: string;
+    taskTitle?: string;
+    sessionID?: string;
     currentNodeID: string;
     currentNodeBranchKey?: string;
   }>,
   focus: pb.AttentionNotificationTaskFocus,
 ): pb.AttentionNotificationTarget {
   return create(pb.AttentionNotificationTargetSchema, {
-    kind: pb.AttentionNotificationTargetKind.ATTENTION_NOTIFICATION_TARGET_WORKFLOW_TASK,
     target: {
       case: "workflowTask",
       value: {
@@ -279,8 +263,8 @@ export function taskAttentionTarget(
         workflowId: value.workflowID,
         taskId: value.taskID,
         taskShortId: value.taskShortID,
-        taskTitle: value.taskTitle,
-        sessionId: value.sessionID,
+        ...(value.taskTitle === undefined ? {} : { taskTitle: value.taskTitle }),
+        ...(value.sessionID === undefined ? {} : { sessionId: value.sessionID }),
         currentNodeId: value.currentNodeID,
         ...(value.currentNodeBranchKey === undefined
           ? {}

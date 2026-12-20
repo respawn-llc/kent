@@ -51,7 +51,7 @@ CREATE INDEX task_label_assignments_label_task_idx
 	ON task_label_assignments(label_id, task_id);
 CREATE TABLE task_current_nodes (
 	task_id TEXT NOT NULL,
-	node_id TEXT NOT NULL
+	node_id BLOB NOT NULL
 );
 CREATE TABLE task_dependencies (
 	blocker_task_id TEXT NOT NULL,
@@ -70,6 +70,10 @@ CREATE VIEW task_records AS SELECT * FROM tasks;
 	}
 
 	workflowID := runtimeids.NewWorkflowID()
+	nodeID, err := runtimeids.GraphEntityIDBlob(boardQueryNodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	workflowValue, err := workflowID.Value()
 	if err != nil {
 		t.Fatalf("workflow id value: %v", err)
@@ -112,7 +116,7 @@ INSERT INTO tasks (
 		); err != nil {
 			t.Fatalf("insert task %s: %v", task.id, err)
 		}
-		if _, err := db.Exec(`INSERT INTO task_current_nodes (task_id, node_id) VALUES (?, ?)`, task.id, boardQueryNodeID); err != nil {
+		if _, err := db.Exec(`INSERT INTO task_current_nodes (task_id, node_id) VALUES (?, ?)`, task.id, nodeID); err != nil {
 			t.Fatalf("insert current node %s: %v", task.id, err)
 		}
 		for _, labelID := range task.labelIDs {
@@ -152,7 +156,7 @@ VALUES (?, ?), (?, ?)`,
 		{field: "labels", direction: "desc", want: []string{"task-3", "task-5", "task-1", "task-6", "task-2", "task-4"}},
 	} {
 		t.Run(testCase.field+"_"+testCase.direction, func(t *testing.T) {
-			rows, err := queries.ListBoardNodeTasks(context.Background(), boardNodeTasksQueryParams(
+			rows, err := queries.ListBoardNodeTasks(context.Background(), boardNodeTasksQueryParams(t,
 				workflowID,
 				testCase.field,
 				testCase.direction,
@@ -163,17 +167,13 @@ VALUES (?, ?), (?, ?)`,
 			if err != nil {
 				t.Fatalf("list board node tasks: %v", err)
 			}
-			got := make([]string, 0, len(rows))
-			for _, row := range rows {
-				got = append(got, row.ID)
-			}
-			if !slices.Equal(got, testCase.want) {
-				t.Fatalf("task order = %v, want %v", got, testCase.want)
+			if !slices.Equal(rows, testCase.want) {
+				t.Fatalf("task order = %v, want %v", rows, testCase.want)
 			}
 		})
 	}
 
-	rows, err := queries.ListBoardNodeTasks(context.Background(), boardNodeTasksQueryParams(
+	rows, err := queries.ListBoardNodeTasks(context.Background(), boardNodeTasksQueryParams(t,
 		workflowID,
 		"updated",
 		"desc",
@@ -184,17 +184,14 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list middle board page: %v", err)
 	}
-	if got := boardTaskIDs(rows); !slices.Equal(got, []string{"task-3", "task-4", "task-5"}) {
-		t.Fatalf("middle page = %v, want [task-3 task-4 task-5]", got)
+	if !slices.Equal(rows, []string{"task-3", "task-4", "task-5"}) {
+		t.Fatalf("middle page = %v, want [task-3 task-4 task-5]", rows)
 	}
-	if rows[0].DependencySatisfiedCount.Int64 != 1 || rows[0].DependencyTotalCount.Int64 != 1 {
-		t.Fatalf(
-			"middle-page dependency progress = (%d/%d), want (1/1)",
-			rows[0].DependencySatisfiedCount.Int64,
-			rows[0].DependencyTotalCount.Int64,
-		)
+	progress, err := queries.ListTaskDependencyProgressByTasks(t.Context(), rows[:2])
+	if err != nil || len(progress) != 1 || progress[0].TaskID != "task-3" || progress[0].DependencySatisfiedCount != 1 || progress[0].DependencyTotalCount != 1 {
+		t.Fatalf("middle-page dependency progress = %+v, %v", progress, err)
 	}
-	rows, err = queries.ListBoardNodeTasks(context.Background(), boardNodeTasksQueryParams(
+	rows, err = queries.ListBoardNodeTasks(context.Background(), boardNodeTasksQueryParams(t,
 		workflowID,
 		"updated",
 		"desc",
@@ -205,12 +202,12 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list final board page: %v", err)
 	}
-	if got := boardTaskIDs(rows); !slices.Equal(got, []string{"task-5", "task-6"}) {
-		t.Fatalf("final page = %v, want [task-5 task-6]", got)
+	if !slices.Equal(rows, []string{"task-5", "task-6"}) {
+		t.Fatalf("final page = %v, want [task-5 task-6]", rows)
 	}
 
 	unblocked := sql.NullInt64{Int64: 1, Valid: true}
-	rows, err = queries.ListBoardNodeTasks(context.Background(), boardNodeTasksQueryParams(
+	rows, err = queries.ListBoardNodeTasks(context.Background(), boardNodeTasksQueryParams(t,
 		workflowID,
 		"labels",
 		"asc",
@@ -221,11 +218,11 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list unblocked board page: %v", err)
 	}
-	if got := boardTaskIDs(rows); !slices.Equal(got, []string{"task-2", "task-6", "task-5", "task-3", "task-4"}) {
-		t.Fatalf("unblocked page = %v, want [task-2 task-6 task-5 task-3 task-4]", got)
+	if !slices.Equal(rows, []string{"task-2", "task-6", "task-5", "task-3", "task-4"}) {
+		t.Fatalf("unblocked page = %v, want [task-2 task-6 task-5 task-3 task-4]", rows)
 	}
 
-	params := boardNodeTasksQueryParams(workflowID, "labels", "asc", 0, 100, unblocked)
+	params := boardNodeTasksQueryParams(t, workflowID, "labels", "asc", 0, 100, unblocked)
 	params.LabelFilterKind = "named"
 	params.LabelFilterMode = "all"
 	params.LabelIdsJson = `["label-1"]`
@@ -233,20 +230,13 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list labeled and unblocked board page: %v", err)
 	}
-	if got := boardTaskIDs(rows); !slices.Equal(got, []string{"task-2", "task-6", "task-5"}) {
-		t.Fatalf("labeled and unblocked page = %v, want [task-2 task-6 task-5]", got)
+	if !slices.Equal(rows, []string{"task-2", "task-6", "task-5"}) {
+		t.Fatalf("labeled and unblocked page = %v, want [task-2 task-6 task-5]", rows)
 	}
-}
-
-func boardTaskIDs(rows []ListBoardNodeTasksRow) []string {
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-	}
-	return ids
 }
 
 func boardNodeTasksQueryParams(
+	t *testing.T,
 	workflowID runtimeids.WorkflowID,
 	sortField string,
 	sortDirection string,
@@ -254,6 +244,11 @@ func boardNodeTasksQueryParams(
 	limit int,
 	dependencyFilter sql.NullInt64,
 ) ListBoardNodeTasksParams {
+	t.Helper()
+	nodeID, err := runtimeids.GraphEntityIDBlob(boardQueryNodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return ListBoardNodeTasksParams{
 		ProjectID:            "project-1",
 		WorkflowID:           workflowID,
@@ -262,7 +257,7 @@ func boardNodeTasksQueryParams(
 		LabelIdsJson:         "[]",
 		ExcludedLabelIdsJson: "[]",
 		DependencyFilter:     dependencyFilter,
-		NodeID:               boardQueryNodeID,
+		NodeID:               nodeID,
 		SortField:            sortField,
 		SortDirection:        sortDirection,
 		OffsetRows:           int64(offset),

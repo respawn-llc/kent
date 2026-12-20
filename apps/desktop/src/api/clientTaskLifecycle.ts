@@ -7,11 +7,12 @@ import {
 import { requireUnarySuccess } from "./protobufRpc";
 import { ContractError } from "./errors";
 import { requireWorktreeSuccess } from "./clientWorktree";
-import { taskCurrentNode, taskTargetSelectionRequired } from "./clientTaskProjection";
-import { workflowExecutionTargetMode, taskMovePreviewBlocker } from "./workflowProtoValues";
+import { taskTargetSelectionRequired } from "./clientTaskProjection";
+import { workflowExecutionTargetMode } from "./workflowProtoValues";
 import { throwTaskExecutionFailure } from "./taskExecutionFailure";
 import type {
   TaskApproveResponse,
+  TaskDeleteResponse,
   TaskMoveResponse,
   TaskResumeResponse,
   TaskMovePreviewResponse,
@@ -21,7 +22,7 @@ import type {
 import { newSetupOperationID } from "./setupOperationID";
 import type { RpcTransport } from "./transport";
 
-export async function updateTask(transport: RpcTransport, input: TaskEditInput): Promise<string> {
+export async function updateTask(transport: RpcTransport, input: TaskEditInput): Promise<void> {
   const method = TaskLifecycleService.method.update;
   const result = await transport.callDescriptor(
     method,
@@ -32,14 +33,13 @@ export async function updateTask(transport: RpcTransport, input: TaskEditInput):
       sourceWorkspaceId: input.sourceWorkspaceID,
     }),
   );
-  const { task } = requireUnarySuccess(method, result);
-  return task.id;
+  requireUnarySuccess(method, result);
 }
 
-export async function deleteTask(transport: RpcTransport, taskID: string): Promise<void> {
+export async function deleteTask(transport: RpcTransport, taskID: string): Promise<TaskDeleteResponse> {
   const method = TaskLifecycleService.method.delete;
   const result = await transport.callDescriptor(method, create(method.input, { taskId: taskID }));
-  requireWorktreeSuccess(method, result);
+  return requireWorktreeSuccess(method, result);
 }
 
 export async function interruptTask(
@@ -75,10 +75,7 @@ export async function startTask(transport: RpcTransport, input: TaskStartInput):
   const response = requireWorktreeSuccess(method, result);
   switch (response.outcome.case) {
     case "applied":
-      return {
-        outcome: "applied",
-        applied: { currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode) },
-      };
+      return { outcome: "applied" };
     case "selectionRequired":
       return {
         outcome: "selection_required",
@@ -117,19 +114,9 @@ export async function moveTask(transport: RpcTransport, input: TaskMoveInput): P
   const response = requireWorktreeSuccess(method, result);
   switch (response.outcome.case) {
     case "noOp":
-      return {
-        outcome: "no_op",
-        noOp: {
-          currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode),
-        },
-      };
+      return { outcome: "no_op" };
     case "applied":
-      return {
-        outcome: "applied",
-        applied: {
-          currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode),
-        },
-      };
+      return { outcome: "applied" };
     case "selectionRequired":
       return {
         outcome: "selection_required",
@@ -159,16 +146,13 @@ export async function previewMoveTask(
   const response = requireUnarySuccess(method, result);
   switch (response.outcome.case) {
     case "noOp":
-      return {
-        outcome: "no_op",
-        noOp: { currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode) },
-      };
+      return { outcome: "no_op" };
     case "direct":
-      return { outcome: "direct", direct: {} };
+      return { outcome: "direct" };
     case "blocked":
       return {
         outcome: "blocked",
-        blocked: { reason: taskMovePreviewBlocker.decode(response.outcome.value.reason) },
+        blocked: { reason: response.outcome.value.reason },
       };
     case "transition":
       return {
@@ -204,13 +188,7 @@ export async function approveApproval(
   const response = requireUnarySuccess(method, result);
   switch (response.outcome.case) {
     case "applied":
-      return {
-        outcome: "applied",
-        applied: {
-          taskID: response.outcome.value.taskId,
-          currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode),
-        },
-      };
+      return { outcome: "applied" };
     case undefined:
       throw new ContractError("Task Approval outcome is required.");
   }
@@ -236,15 +214,9 @@ export async function resumeTask(
   const response = requireWorktreeSuccess(method, result);
   switch (response.outcome.case) {
     case "applied":
-      return {
-        outcome: "applied",
-        applied: { currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode) },
-      };
+      return { outcome: "applied" };
     case "noOp":
-      return {
-        outcome: "no_op",
-        noOp: { currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode) },
-      };
+      return { outcome: "no_op" };
     case "selectionRequired":
       return {
         outcome: "selection_required",

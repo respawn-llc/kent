@@ -9,6 +9,7 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/attentionnotify"
+	"core/server/runtimeview"
 	askquestion "core/server/tools"
 	"core/shared/apicontract"
 	"core/shared/clientui"
@@ -85,35 +86,33 @@ func (r *RuntimeRegistry) attentionSessionShortID(ctx context.Context, raw strin
 	return protoapi.SessionShortIDToProto(identity.ShortID), nil
 }
 
-func (r *RuntimeRegistry) publishAttentionPending(sessionID string, snapshot PendingPromptSnapshot) {
+func (r *RuntimeRegistry) publishAttentionPending(sessionID string, snapshot runtimeview.PendingPromptSnapshot) {
 	if r == nil || r.attentionBroker == nil {
 		return
 	}
 	req := snapshot.Request
 	if req.QuestionBatch != nil && req.AttentionTarget != nil && req.AttentionTarget.Kind == clientui.AttentionNotificationTargetWorkflowTask {
 		stepID := questionBatchStepID(*req.QuestionBatch)
-		if err := r.PrepareTaskQuestionBatch(*req.QuestionBatch, sessionID, req.AttentionTarget, strings.TrimSpace(req.Question), snapshot.CreatedAt); err != nil {
-			logAttentionNotificationOperationFailure("prepare task question batch", sessionID, req.ToolCallID, err)
+		if err := r.PrepareTaskQuestionBatch(*req.QuestionBatch, req.AttentionTarget, req.Question, snapshot.CreatedAt); err != nil {
+			logAttentionNotificationOperationFailure("prepare task question batch", sessionID, string(req.ToolCallID), err)
 			return
 		}
-		if err := r.questionBatches.MarkMaterialized(stepID, req.ToolCallID); err != nil {
-			logAttentionNotificationOperationFailure("materialize task question batch", sessionID, req.ToolCallID, err)
+		if err := r.questionBatches.MarkMaterialized(stepID, string(req.ToolCallID)); err != nil {
+			logAttentionNotificationOperationFailure("materialize task question batch", sessionID, string(req.ToolCallID), err)
 		}
 		return
 	}
-	event, err := r.attentionPendingEventFromPrompt(sessionID, snapshot)
+	notification, err := r.attentionNotificationFromPrompt(sessionID, snapshot)
 	if err != nil {
-		logAttentionNotificationOperationFailure("resolve prompt navigation", sessionID, req.ToolCallID, err)
+		logAttentionNotificationOperationFailure("resolve prompt navigation", sessionID, string(req.ToolCallID), err)
 		return
 	}
-	if event.Pending != nil {
-		if err := r.attentionBroker.PublishPending(attentionScopeForRequest(sessionID, req), *event.Pending); err != nil {
-			logAttentionNotificationOperationFailure("publish pending prompt", sessionID, req.ToolCallID, err)
-		}
+	if err := r.attentionBroker.PublishPending(notification); err != nil {
+		logAttentionNotificationOperationFailure("publish pending prompt", sessionID, string(req.ToolCallID), err)
 	}
 }
 
-func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot PendingPromptSnapshot) {
+func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot runtimeview.PendingPromptSnapshot) {
 	if r == nil || r.attentionBroker == nil {
 		return
 	}
@@ -124,13 +123,12 @@ func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot Pe
 	if req.IsTaskScopedApprovalQuestion() {
 		return
 	}
-	kind := promptNotificationKind(req)
 	id := clientui.AttentionNotificationID{
-		Kind: kind,
-		UUID: strings.TrimSpace(req.ToolCallID),
+		Kind: promptNotificationKind(req),
+		UUID: strings.TrimSpace(string(req.ToolCallID)),
 	}
-	if err := r.attentionBroker.PublishResolved(attentionScopeForRequest(sessionID, req), id, kind, time.Now().UTC()); err != nil {
-		logAttentionNotificationOperationFailure("publish resolved prompt", sessionID, req.ToolCallID, err)
+	if err := r.attentionBroker.PublishResolved(&sessionID, id, time.Now().UTC()); err != nil {
+		logAttentionNotificationOperationFailure("publish resolved prompt", sessionID, string(req.ToolCallID), err)
 	}
 }
 
@@ -142,27 +140,23 @@ func (r *RuntimeRegistry) MarkTaskApprovalQuestionCleared(target clientui.Attent
 		Kind: clientui.AttentionNotificationKindQuestion,
 		UUID: strings.TrimSpace(askID),
 	}
-	if err := r.attentionBroker.PublishResolved(attentionnotify.RoutingScope{Kind: attentionnotify.RoutingWorkflowTask, TaskID: target.TaskID, SessionID: target.SessionID}, id, clientui.AttentionNotificationKindQuestion, time.Now().UTC()); err != nil {
+	if err := r.attentionBroker.PublishResolved(&target.SessionID, id, time.Now().UTC()); err != nil {
 		logAttentionNotificationOperationFailure("publish task approval question resolved", target.SessionID, askID, err)
 	}
 }
 
-func (r *RuntimeRegistry) PrepareTaskQuestionBatch(batch askquestion.AskQuestionBatchMetadata, sessionID string, target *clientui.AttentionNotificationTarget, preview string, occurredAt time.Time) error {
-	if r == nil || r.attentionBroker == nil {
+func (r *RuntimeRegistry) PrepareTaskQuestionBatch(batch askquestion.AskQuestionBatchMetadata, target *clientui.AttentionNotificationTarget, preview string, occurredAt time.Time) error {
+	if r == nil || r.questionBatches == nil {
 		return nil
 	}
 	if target == nil || target.Kind != clientui.AttentionNotificationTargetWorkflowTask {
 		return fmt.Errorf("task question batch Step %q cannot be prepared without task-detail target", batch.StepID)
-	}
-	if r.questionBatches == nil {
-		r.questionBatches = attentionnotify.NewQuestionBatchTracker(r.attentionBroker)
 	}
 	if occurredAt.IsZero() {
 		occurredAt = time.Now().UTC()
 	}
 	return r.questionBatches.Prepare(attentionnotify.QuestionBatch{
 		StepID:         questionBatchStepID(batch),
-		Route:          attentionnotify.RoutingScope{Kind: attentionnotify.RoutingWorkflowTask, TaskID: target.TaskID, SessionID: sessionID},
 		Target:         *target,
 		Preview:        strings.TrimSpace(preview),
 		PreparedAskIDs: append([]string(nil), batch.BatchToolCallIDs...),
@@ -183,8 +177,8 @@ func (r *RuntimeRegistry) MarkTaskQuestionSkipped(batch askquestion.AskQuestionB
 	if r == nil || r.questionBatches == nil {
 		return
 	}
-	if err := r.questionBatches.MarkSkipped(questionBatchStepID(batch), batch.ToolCallID); err != nil {
-		logAttentionNotificationOperationFailure("mark task question skipped", "", batch.ToolCallID, err)
+	if err := r.questionBatches.MarkSkipped(questionBatchStepID(batch), string(batch.ToolCallID)); err != nil {
+		logAttentionNotificationOperationFailure("mark task question skipped", "", string(batch.ToolCallID), err)
 	}
 }
 
@@ -195,8 +189,7 @@ func logAttentionNotificationOperationFailure(operation string, sessionID string
 	slog.Warn("attention notification operation failed", "operation", operation, "session_id", sessionID, "ask_id", askID, "error", err)
 }
 
-func (r *RuntimeRegistry) attentionPendingEventFromPrompt(sessionID string, snapshot PendingPromptSnapshot) (clientui.AttentionNotificationEvent, error) {
-	kind := promptNotificationKind(snapshot.Request)
+func (r *RuntimeRegistry) attentionNotificationFromPrompt(sessionID string, snapshot runtimeview.PendingPromptSnapshot) (clientui.AttentionNotification, error) {
 	target := clientui.AttentionNotificationTarget{
 		Kind:      clientui.AttentionNotificationTargetSessionPrompt,
 		SessionID: sessionID,
@@ -206,21 +199,20 @@ func (r *RuntimeRegistry) attentionPendingEventFromPrompt(sessionID string, snap
 	} else {
 		binding, err := r.attentionNavigation(context.Background(), sessionID)
 		if err != nil {
-			return clientui.AttentionNotificationEvent{}, err
+			return clientui.AttentionNotification{}, err
 		}
 		target.ProjectID = binding.ProjectId
 	}
 	notification := clientui.AttentionNotification{
 		ID: clientui.AttentionNotificationID{
-			Kind: kind,
-			UUID: strings.TrimSpace(snapshot.Request.ToolCallID),
+			Kind: promptNotificationKind(snapshot.Request),
+			UUID: strings.TrimSpace(string(snapshot.Request.ToolCallID)),
 		},
-		Kind:       kind,
 		OccurredAt: snapshot.CreatedAt,
 		Revision:   1,
 		Target:     target,
 	}
-	if snapshot.Request.Approval && !snapshot.Request.IsTaskScopedApprovalQuestion() {
+	if notification.ID.Kind == clientui.AttentionNotificationKindApproval {
 		notification.Approval = &clientui.AttentionNotificationApprovalState{
 			AccessTargets: append([]clientui.FileAccessTarget(nil), snapshot.Request.AccessTargets...),
 		}
@@ -229,26 +221,11 @@ func (r *RuntimeRegistry) attentionPendingEventFromPrompt(sessionID string, snap
 		}
 	} else {
 		notification.Question = &clientui.AttentionNotificationQuestionState{
-			PreparedAskIDs:          []string{snapshot.Request.ToolCallID},
-			MaterializedAskIDs:      []string{snapshot.Request.ToolCallID},
-			CurrentUnresolvedAskIDs: []string{snapshot.Request.ToolCallID},
-			SkippedAskIDs:           []string{},
-			Preview:                 strings.TrimSpace(snapshot.Request.Question),
-			DisplayCount:            1,
-			MaterializedCount:       1,
+			Preview:      strings.TrimSpace(snapshot.Request.Question),
+			DisplayCount: 1,
 		}
 	}
-	return clientui.AttentionNotificationEvent{
-		Type:    clientui.AttentionNotificationEventPending,
-		Pending: &notification,
-	}, nil
-}
-
-func attentionScopeForRequest(sessionID string, req askquestion.AskQuestionRequest) attentionnotify.RoutingScope {
-	if req.AttentionTarget != nil && req.AttentionTarget.Kind == clientui.AttentionNotificationTargetWorkflowTask {
-		return attentionnotify.RoutingScope{Kind: attentionnotify.RoutingWorkflowTask, TaskID: req.AttentionTarget.TaskID, SessionID: sessionID}
-	}
-	return attentionnotify.RoutingScope{Kind: attentionnotify.RoutingSessionPrompt, SessionID: sessionID}
+	return notification, nil
 }
 
 func promptNotificationKind(req askquestion.AskQuestionRequest) clientui.AttentionNotificationKind {

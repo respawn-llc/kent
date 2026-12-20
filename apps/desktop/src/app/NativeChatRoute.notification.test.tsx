@@ -1,5 +1,4 @@
 import { afterEach, expect, it, onTestFinished, vi } from "bun:test";
-import { useAtomMount, useAtomSuspense } from "@effect/atom-react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
@@ -9,23 +8,14 @@ import * as Stream from "effect/Stream";
 import { pendingWorkItemIDFromProto, type ChatApi, type ChatTranscriptPage, type PendingPrompt } from "@/api";
 import { removeBrowserStorage } from "@/app-facade";
 import { appI18n } from "@/i18n";
+import { createTestServices, startupRoutes, type TestAppServices } from "@/test-support/app-services";
 import {
-  createTestServices,
-  startupRoutes,
-  TestAppProviders,
-  type TestAppServices,
-} from "@/test-support/app-services";
-import {
-  attentionSubscriptionRoute,
-  emitAttentionPending,
-  emitSessionTurnEnd,
-  sessionApprovalNotification,
-  sessionQuestionNotification,
   sessionSettingsSubscriptionRoute,
+  workspaceWorktreeBrowserFixtureRoute,
   worktreeBrowserFixtureRoute,
   type FakeRoute,
 } from "@/test-support/api";
-import { catalog, opening, sessionSettingsRead, sessionWithPrompts } from "@/test-support/chat-destination";
+import { catalog, opening, sessionSettingsRead } from "@/test-support/chat-destination";
 import { globalAttentionPage, globalAttentionRoute } from "@/test-support/attention";
 import { approval, question } from "@/test-support/chat-prompts";
 import {
@@ -46,9 +36,9 @@ import {
   type NativeMainNavigation,
   type NativeNotificationActivation,
   type NativeNotificationBridge,
-  type NativeNotificationTarget,
+  type TauriAttentionBridge,
 } from "@app/native-bridge";
-import { renderAttentionViewModel, withBasicNotifications } from "./attentionViewModel.testFixtures";
+import { withBasicNotifications } from "./attentionViewModel.testFixtures";
 import { AppRoot } from "./AppRoot";
 import { AppProviders } from "./AppProviders";
 import { createNativeDialogRoutes } from "./nativeDialogRoutes";
@@ -59,56 +49,47 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-type SentNotification = Readonly<{
-  id: string;
-  title: string;
-  body?: string;
-  target: NativeNotificationTarget;
-}>;
-
 type HostNotifications = Readonly<{
-  bridge: NativeNotificationBridge;
-  sent: SentNotification[];
-  received: NativeNotificationActivation[];
+  bridge: TauriAttentionBridge;
   receiverCount(): number;
-  activate(notification: SentNotification): Promise<void>;
+  activate(notification: NativeNotificationActivation): Promise<void>;
 }>;
 
-// The fixture delivers to a registered listener. Pre-listener delivery is
-// exercised in the native host with the controlled document-loading gate.
-function hostNotifications(): HostNotifications {
+function promptCard(toolCallID: string, address = target): NativeNotificationActivation {
+  return {
+    id: `prompt:${toolCallID}`,
+    target: { kind: "session_prompt", ...address, action: { kind: "focus_prompt", toolCallID } },
+  };
+}
+
+function latestCard(address = target): NativeNotificationActivation {
+  return {
+    id: `latest:${address.sessionID}`,
+    target: { kind: "session_prompt", ...address, action: { kind: "latest" } },
+  };
+}
+
+function hostNotifications(queued?: NativeNotificationActivation): HostNotifications {
   let receiver: ((activation: NativeNotificationActivation) => void) | null = null;
   let activeReceivers = 0;
-  const sent: SentNotification[] = [];
   const received: NativeNotificationActivation[] = [];
-  const bridge = createTauriNativeNotifications({
-    platform: "macos",
-    backend: {
-      async isPermissionGranted() {
-        return true;
-      },
-      async requestPermission() {
-        return "granted" as const;
-      },
-      async send(notification: SentNotification) {
-        sent.push(notification);
-      },
-      async onActivated(handler) {
-        receiver = handler;
-        activeReceivers += 1;
-        return () => {
-          if (receiver === handler) receiver = null;
-          activeReceivers -= 1;
-        };
-      },
-      async removeActive() {
-        return undefined;
-      },
-    },
-  });
-  const activations = bridge.activations;
+  const bridge = createTauriNativeNotifications({ platform: "macos" });
+  vi.spyOn(bridge, "permissionState").mockResolvedValue("granted");
+  vi.spyOn(bridge, "reportPicker").mockResolvedValue();
+  vi.spyOn(bridge, "observe").mockReturnValue(Stream.empty);
   vi.spyOn(bridge, "activations").mockImplementation((reportOverflow) =>
-    activations(reportOverflow).pipe(
+    nativeObservation<NativeNotificationActivation>(async (emit) => {
+      receiver = emit;
+      activeReceivers += 1;
+      if (queued !== undefined) {
+        emit(queued);
+        queued = undefined;
+      }
+      return () => {
+        if (receiver === emit) receiver = null;
+        activeReceivers -= 1;
+      };
+    }, reportOverflow).pipe(
       Stream.tap((activation) =>
         Effect.sync(() => {
           received.push(activation);
@@ -118,8 +99,6 @@ function hostNotifications(): HostNotifications {
   );
   return {
     bridge,
-    sent,
-    received,
     receiverCount: () => activeReceivers,
     async activate(notification) {
       await waitFor(() => {
@@ -134,44 +113,6 @@ function hostNotifications(): HostNotifications {
       });
     },
   };
-}
-
-async function captureNativeNotification(
-  notifications: HostNotifications,
-  pending: Parameters<typeof emitAttentionPending>[1],
-): Promise<SentNotification> {
-  const bridge = withBasicNotifications(
-    createBrowserNativeBridge({ platform: "macos" }),
-    notifications.bridge,
-  );
-  const services = createTestServices([attentionSubscriptionRoute()], bridge);
-  const sentCount = notifications.sent.length;
-  const { view } = renderAttentionViewModel(
-    TestAppProviders,
-    { services, inputs: () => ({ focused: false, picker: null, delivery: "native" }) },
-    (model) => {
-      useAtomMount(model.surfaces);
-      useAtomSuspense(model.deliver);
-      useAtomSuspense(model.inbox);
-      return null;
-    },
-  );
-  try {
-    await waitFor(() => {
-      expect(services.transport.descriptorSubscriptionStarts).toHaveLength(1);
-    });
-    await act(async () => {
-      emitAttentionPending(services.transport, pending);
-    });
-    await waitFor(() => {
-      expect(notifications.sent).toHaveLength(sentCount + 1);
-    });
-  } finally {
-    view.unmount();
-  }
-  const delivered = notifications.sent[sentCount];
-  if (delivered === undefined) throw new Error("Expected the host to receive a notification.");
-  return delivered;
 }
 
 function heldReadinessRoutes(
@@ -221,6 +162,7 @@ function renderChat(
     [
       ...startup,
       worktreeBrowserFixtureRoute(),
+      workspaceWorktreeBrowserFixtureRoute(),
       sessionSettingsSubscriptionRoute(),
       ...(mainPath === undefined ? [] : [globalAttentionRoute(() => globalAttentionPage([]))]),
     ],
@@ -281,8 +223,7 @@ function renderChatWindow(
   if (mainPath !== undefined) {
     return render(<AppRoot services={services} />);
   }
-  // RootRoute reads the document URL, which belongs to main in the two-window fixture.
-  const root = createRootRoute(isolatedPopOutSessionID === undefined ? { component: RootRoute } : {});
+  const root = createRootRoute({ component: RootRoute });
   const router = createRouter({
     ...(isolatedPopOutSessionID === undefined
       ? {}
@@ -332,13 +273,6 @@ async function mountChat(notifications: HostNotifications, options?: Parameters<
   return view;
 }
 
-async function questionCard(notifications: HostNotifications, toolCallID: string, address = target) {
-  return captureNativeNotification(
-    notifications,
-    sessionQuestionNotification({ uuid: toolCallID, ...address, revision: 1n }),
-  );
-}
-
 async function submitDeliveringSession(
   view: ReturnType<typeof renderChat>,
   input: string,
@@ -386,75 +320,6 @@ async function expectQuestionDraftsAfterSelectingFirst() {
 const sessionPath = `/projects/${target.projectID}/sessions/${target.sessionID}`;
 const movedSession = { ...target, projectID: "project-2" };
 
-async function compactionCard(notifications: HostNotifications): Promise<SentNotification> {
-  const sender = sessionWithPrompts((services) => {
-    const bridge = withBasicNotifications(
-      createBrowserNativeBridge({ platform: "macos" }),
-      notifications.bridge,
-    );
-    vi.spyOn(bridge.window, "isFocused").mockResolvedValue(false);
-    Object.assign(services, { nativeBridge: bridge });
-  });
-  await waitFor(() => {
-    expect(sender.handlers).toHaveLength(1);
-  });
-  const base = hydration();
-  await act(async () => {
-    sender.handlers[0]?.onEvent({
-      sequence: 1,
-      kind: "hydration",
-      payload: {
-        ...base,
-        SessionStatus: { ...base.SessionStatus, CompactionCount: 2 },
-        RuntimeReadModelUpdate: {
-          ...base.RuntimeReadModelUpdate,
-          Activity: {
-            ...base.RuntimeReadModelUpdate.Activity,
-            ActiveStep: { StepID: "compact-step", ActiveKind: "compaction" },
-          },
-        },
-      },
-    });
-  });
-  await act(async () => {
-    sender.handlers[0]?.onEvent({
-      sequence: 2,
-      kind: "compaction_status",
-      payload: { StepID: "compact-step", Mode: "manual", State: "completed", Count: 3 },
-    });
-  });
-  await waitFor(() => {
-    expect(sender.handlers.length).toBeGreaterThan(1);
-  });
-  const reconnected = sender.handlers.at(-1);
-  await act(async () => {
-    reconnected?.onOpen?.();
-    reconnected?.onEvent({
-      sequence: 1,
-      kind: "hydration",
-      payload: {
-        ...base,
-        SessionStatus: { ...base.SessionStatus, CompactionCount: 3 },
-        RuntimeReadModelUpdate: {
-          Version: { Epoch: "epoch-1", Generation: 1, Sequence: 3 },
-          Activity: { ...base.RuntimeReadModelUpdate.Activity, State: "registered_idle", ActiveStep: null },
-        },
-        TailSegment: { Entries: [row(1)], OlderCursor: null, HasMoreAbove: false },
-      },
-    });
-  });
-  try {
-    await waitFor(() => {
-      expect(notifications.sent.length).toBeGreaterThan(0);
-    });
-  } finally {
-    sender.unmount();
-  }
-  const delivered = notifications.sent.at(-1);
-  if (delivered === undefined) throw new Error("Expected a compaction notification.");
-  return delivered;
-}
-
 it("registers one notification receiver for the life of the chat WebView", async () => {
   const notifications = hostNotifications();
   const view = await mountChat(notifications);
@@ -471,8 +336,7 @@ it.each([
   { scenario: "selects Q1 after held startup and chat hydration without a click", click: false, current: 1 },
   { scenario: "holds a delivered Q2 click through startup and chat hydration", click: true, current: 2 },
 ])("$scenario", async ({ click, current }) => {
-  const notifications = hostNotifications();
-  const card = await questionCard(notifications, "Q2");
+  const notifications = hostNotifications(click ? promptCard("Q2") : undefined);
   const requested = deferred<undefined>();
   const release = deferred<undefined>();
   const view = renderChat(notifications.bridge, {
@@ -489,12 +353,7 @@ it.each([
   });
   await requested.promise;
   expect(view.handlers).toHaveLength(0);
-  if (click) {
-    await act(async () => {
-      await notifications.activate(card);
-    });
-    expect(view.handlers).toHaveLength(0);
-  }
+  expect(notifications.receiverCount()).toBe(0);
   await act(async () => {
     release.resolve(undefined);
   });
@@ -510,7 +369,7 @@ it.each([
   expect(screen.queryByTestId("error-state")).not.toBeInTheDocument();
 });
 
-it("opens the addressed question from the main window Inbox and applies it after chat hydration", async () => {
+it("opens the addressed question from the main window and applies it after chat hydration", async () => {
   const notifications = hostNotifications();
   const view = renderChat(notifications.bridge, { mainPath: "/" });
   onTestFinished(() => {
@@ -521,18 +380,7 @@ it("opens the addressed question from the main window Inbox and applies it after
     expect(notifications.receiverCount()).toBe(1);
   });
   await act(async () => {
-    emitAttentionPending(
-      view.services.transport,
-      sessionQuestionNotification({ uuid: "Q2", ...target, revision: 1n }),
-    );
-  });
-  await waitFor(() => {
-    expect(notifications.sent).toHaveLength(1);
-  });
-  const clicked = notifications.sent[0];
-  if (clicked === undefined) throw new Error("Missing native card.");
-  await act(async () => {
-    await notifications.activate(clicked);
+    await notifications.activate(promptCard("Q2"));
   });
   await waitFor(() => {
     expect(view.handlers).toHaveLength(1);
@@ -560,19 +408,15 @@ it("selects the addressed question in an already open main-window Session", asyn
   const user = userEvent.setup({ delay: null });
   await user.click(screen.getByRole("button", { name: appI18n.t("chat.picker.next") }));
   expect(await screen.findByText("Q2 choose?")).toBeInTheDocument();
-  await act(async () => {
-    emitAttentionPending(
-      view.services.transport,
-      sessionQuestionNotification({ uuid: "Q1", ...target, revision: 1n }),
-    );
-  });
   await waitFor(() => {
-    expect(notifications.sent).toHaveLength(1);
+    expect(notifications.bridge.reportPicker).toHaveBeenLastCalledWith(target);
   });
-  const clicked = notifications.sent[0];
-  if (clicked === undefined) throw new Error("Missing native card.");
   await act(async () => {
-    await notifications.activate(clicked);
+    await notifications.activate({ id: "Q1", target: { kind: "session_prompt", ...target } });
+  });
+  expect(screen.getByText("Q2 choose?")).toBeInTheDocument();
+  await act(async () => {
+    await notifications.activate(promptCard("Q1"));
   });
   expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
   expect(screen.getByText(appI18n.t("chat.picker.position", { current: 1, count: 2 }))).toBeInTheDocument();
@@ -604,7 +448,7 @@ it("keeps the delivered New Chat Session and both question drafts when its card 
   });
   expect(window.location.pathname).toBe(newChatPath);
   await fillQuestionDrafts();
-  const clicked = await questionCard(notifications, "Q1");
+  const clicked = promptCard("Q1");
   await act(async () => {
     await notifications.activate(clicked);
   });
@@ -738,7 +582,7 @@ it("opens the parent and focuses its addressed question while a delivered child 
   expect(await screen.findByText("Message 22")).toBeInTheDocument();
   expect(window.location.pathname).toBe(sessionPath);
   parentPrompts = twoQuestions;
-  const clicked = await questionCard(notifications, "Q2");
+  const clicked = promptCard("Q2");
   await act(async () => {
     await notifications.activate(clicked);
   });
@@ -759,7 +603,7 @@ it("focuses a question in the open Session after its card reports a different Pr
     expect(view.handlers).toHaveLength(1);
   });
   expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
-  const clicked = await questionCard(notifications, "Q2", movedSession);
+  const clicked = promptCard("Q2", movedSession);
   expect(clicked.target).toMatchObject(movedSession);
   await act(async () => {
     await notifications.activate(clicked);
@@ -770,9 +614,9 @@ it("focuses a question in the open Session after its card reports a different Pr
 });
 
 it.each([
-  { kind: "Question", toolCallID: "Q2", card: sessionQuestionNotification, visible: "Q2 choose?" },
-  { kind: "Approval", toolCallID: "A2", card: sessionApprovalNotification, visible: "Allow second?" },
-])("sends and applies the exact $kind ToolCallID", async ({ toolCallID, card, visible }) => {
+  { kind: "Question", toolCallID: "Q2", visible: "Q2 choose?" },
+  { kind: "Approval", toolCallID: "A2", visible: "Allow second?" },
+])("applies the exact $kind ToolCallID from the host", async ({ toolCallID, visible }) => {
   const notifications = hostNotifications();
   const view = renderChat(notifications.bridge, {
     mainPath: `/projects/${target.projectID}/sessions/${target.sessionID}`,
@@ -791,25 +635,7 @@ it.each([
   ]);
   expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
   await act(async () => {
-    emitAttentionPending(view.services.transport, card({ uuid: toolCallID, ...target, revision: 1n }));
-  });
-  await waitFor(() => {
-    expect(notifications.sent).toHaveLength(1);
-  });
-  const clicked = notifications.sent[0];
-  if (clicked === undefined) throw new Error("Expected a card from the native sender.");
-  expect(clicked.target).toMatchObject({
-    kind: "session_prompt",
-    ...target,
-    action: { kind: "focus_prompt", toolCallID },
-  });
-  await act(async () => {
-    await notifications.activate(clicked);
-  });
-  expect(notifications.received[0]?.target).toMatchObject({
-    kind: "session_prompt",
-    ...target,
-    action: { kind: "focus_prompt", toolCallID },
+    await notifications.activate(promptCard(toolCallID));
   });
   expect(await screen.findByText(visible)).toBeInTheDocument();
   expect(view.answer).not.toHaveBeenCalled();
@@ -823,7 +649,7 @@ it.each([
   const view = await mountChat(notifications);
   await hydratePrompts(view.handlers, twoQuestions);
   await fillQuestionDrafts();
-  const clicked = await questionCard(notifications, "Q1", address);
+  const clicked = promptCard("Q1", address);
   expect(clicked.target).toMatchObject(address);
   await act(async () => {
     await notifications.activate(clicked);
@@ -839,17 +665,8 @@ it("selects the clicked approval by ToolCallID inside a mixed batch", async () =
   const secondApproval = { ...approval("A2"), question: "Allow second?" };
   await hydratePrompts(view.handlers, [...twoQuestions, firstApproval, secondApproval]);
   expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
-  const clicked = await captureNativeNotification(
-    notifications,
-    sessionApprovalNotification({
-      uuid: "A2",
-      projectID: target.projectID,
-      sessionID: target.sessionID,
-      revision: 1n,
-    }),
-  );
   await act(async () => {
-    await notifications.activate(clicked);
+    await notifications.activate(promptCard("A2"));
   });
   expect(await screen.findByText("Allow second?")).toBeInTheDocument();
   expect(screen.queryByText("Allow first?")).not.toBeInTheDocument();
@@ -863,7 +680,7 @@ it("keeps the current question when the clicked question resolved before deliver
   const user = userEvent.setup({ delay: null });
   await user.click(await screen.findByRole("button", { name: appI18n.t("chat.picker.next") }));
   await user.type(screen.getByRole("textbox", { name: appI18n.t("task.commentary") }), "second draft");
-  const clicked = await questionCard(notifications, "Q1");
+  const clicked = promptCard("Q1");
   await act(async () => {
     view.handlers[0]?.onEvent({
       sequence: 2,
@@ -888,7 +705,7 @@ it("shows an empty picker when every question resolved before the click arrives"
   const view = await mountChat(notifications);
   await hydratePrompts(view.handlers, twoQuestions);
   expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
-  const clicked = await questionCard(notifications, "Q1");
+  const clicked = promptCard("Q1");
   await act(async () => {
     view.handlers[0]?.onEvent({
       sequence: 2,
@@ -919,7 +736,7 @@ it.each([
   { input: "turn-end card with the Session's new Project", kind: "moved" },
 ])("loads the newest segment on bounded history via the $input", async ({ kind }) => {
   const notifications = hostNotifications();
-  let card = kind === "compaction" ? await compactionCard(notifications) : null;
+  const card = kind === "jump" ? null : latestCard(kind === "moved" ? movedSession : target);
   const geometry = installVirtualizedScrollGeometry(600);
   onTestFinished(geometry.restore);
   const historyPage = (start: number, older: number | null, newer: number | null): ChatTranscriptPage => ({
@@ -975,21 +792,6 @@ it.each([
     expect(screen.queryByText("Message 400")).not.toBeInTheDocument();
   });
   expect(screen.queryByTestId("error-state")).not.toBeInTheDocument();
-  if (kind === "moved") {
-    await waitFor(() => {
-      expect(notifications.receiverCount()).toBe(1);
-    });
-    await act(async () => {
-      emitSessionTurnEnd(view.services.transport, { ...movedSession, sessionName: "Moved Session" });
-    });
-    await waitFor(() => {
-      expect(notifications.sent).toHaveLength(1);
-    });
-    const clicked = notifications.sent[0];
-    if (clicked === undefined) throw new Error("Missing turn-end card.");
-    expect(clicked.target).toMatchObject({ ...movedSession, action: { kind: "latest" } });
-    card = clicked;
-  }
   const readsBeforeAction = view.pageRead.mock.calls.length;
   actionStarted = true;
   if (card === null) {
@@ -1013,7 +815,7 @@ it.each(["jump button", "compaction card"] as const)(
   "returns the pop-out viewport to its loaded tail via the %s",
   async (input) => {
     const notifications = hostNotifications();
-    const card = input === "compaction card" ? await compactionCard(notifications) : null;
+    const card = input === "compaction card" ? latestCard() : null;
     const geometry = installVirtualizedScrollGeometry(600, { settleSmoothScroll: true });
     onTestFinished(geometry.restore);
     const tailRows = Array.from({ length: 60 }, (_, index) => row(index + 1));
@@ -1059,7 +861,7 @@ it("ignores a notification activation addressed to another Session", async () =>
   expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
   const user = userEvent.setup({ delay: null });
   await user.type(screen.getByRole("textbox", { name: appI18n.t("task.commentary") }), "local draft");
-  const clicked = await questionCard(notifications, "Q2", {
+  const clicked = promptCard("Q2", {
     ...target,
     sessionID: "22222222-2222-4222-8222-222222222222",
   });

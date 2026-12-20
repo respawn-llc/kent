@@ -32,7 +32,7 @@ func (d *partialDeleteDependencies) WorktreeClient() apicontract.WorktreeService
 }
 
 func TestWorktreeDeletionPartialProgressSurvivesGateway(t *testing.T) {
-	appCore, _ := newGatewayTestCore(t, true, true)
+	appCore, _ := newFileGatewayTestCore(t, true, true)
 	t.Cleanup(func() { _ = appCore.Close() })
 	sess := createGatewayAuthoritativeSession(t, appCore)
 	for _, cause := range []error{

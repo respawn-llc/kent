@@ -1,5 +1,5 @@
-import { useEffect, useMemo } from "react";
-import { useAtomMount, useAtomSet, useAtomSuspense, useAtomValue } from "@effect/atom-react";
+import { useMemo } from "react";
+import { useAtomMount, useAtomSuspense, useAtomValue } from "@effect/atom-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useMatch } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
@@ -10,21 +10,25 @@ import {
   useStatusController,
   useWindowFocus,
   useAppNavigation,
-  useChatPromptPresence,
-  useSidebarShell,
   sessionChatRoutePath,
   newChatRoutePath,
-  resolveChatHistorySessionID,
+  displayedChatSessionID,
   useDesktopSettings,
 } from "@/app-facade";
 import { useStableCallback } from "@/ui";
-import { createAttentionViewModel } from "./AttentionViewModel";
+import {
+  createAttentionPermission,
+  createAttentionViewModel,
+  createNativeAttentionActivation,
+} from "./AttentionViewModel";
+import { NativeAttentionPicker } from "./NativeAttentionWindow";
 import { useOpenAttentionSession } from "./chatNotifications";
 
 export function AttentionController() {
+  const { notifications } = useAppServices().nativeBridge;
   return (
     <SidebarRootOwner>
-      <OwnedAttentionController />
+      {"observe" in notifications ? <MainNativeAttention /> : <OwnedAttentionController />}
     </SidebarRootOwner>
   );
 }
@@ -36,11 +40,10 @@ function OwnedAttentionController() {
   const status = useStatusController();
   const roots = useOwnedSidebarRoots();
   const focused = useWindowFocus();
-  const picker = useFocusedChatPicker();
   const settings = useDesktopSettings();
   const navigation = useAppNavigation();
-  const inputs = useStableCallback(() => ({ focused, picker, delivery: settings.saved.notifications }));
-  const openSessionChat = useOpenAttentionSession(navigation.openSessionChat);
+  const inputs = useStableCallback(() => ({ focused, delivery: settings.saved.notifications }));
+  const openSessionChat = useStableCallback(navigation.openSessionChat);
   const description = useMemo(
     () =>
       createAttentionViewModel({
@@ -64,28 +67,34 @@ function OwnedAttentionController() {
   useAtomSuspense(model.inbox);
   useAtomSuspense(model.activation);
   useAtomSuspense(model.permission);
-  const focusChanged = useAtomSet(model.focusChanged);
-  useEffect(() => {
-    focusChanged(undefined);
-  }, [focused, picker, focusChanged]);
   return null;
 }
 
-function useFocusedChatPicker() {
-  const presence = useChatPromptPresence();
-  const { activeDestination } = useSidebarShell();
+function MainNativeAttention() {
+  const services = useAppServices();
+  const roots = useOwnedSidebarRoots();
+  const openSessionChat = useOpenAttentionSession(useAppNavigation().openSessionChat);
+  const activation = useMemo(
+    () => createNativeAttentionActivation({ services, roots, openSessionChat }),
+    [services, roots, openSessionChat],
+  );
+  const permission = useMemo(() => createAttentionPermission(services), [services]);
+  useAtomSuspense(activation.activate);
+  useAtomSuspense(activation.observation);
+  useAtomSuspense(permission);
+  return null;
+}
+
+export function RoutedNativeAttentionPicker() {
   const chatMatch = useMatch({ from: sessionChatRoutePath, shouldThrow: false });
   const newChatMatch = useMatch({ from: newChatRoutePath, shouldThrow: false });
   const historyState = useLocation({ select: (location) => location.state });
   const projectID = (chatMatch ?? newChatMatch)?.params.projectId;
-  const sessionID =
-    projectID === undefined
-      ? null
-      : resolveChatHistorySessionID(historyState, projectID, chatMatch?.params.sessionId ?? null);
-  return activeDestination === null &&
-    presence.target !== null &&
-    projectID === presence.target.projectID &&
-    sessionID === presence.target.sessionID
-    ? presence.target
-    : null;
+  const routeSessionID = chatMatch?.params.sessionId;
+  const sessionID = displayedChatSessionID(historyState, projectID, routeSessionID);
+  return (
+    <NativeAttentionPicker
+      chat={projectID !== undefined && sessionID !== null ? { projectID, sessionID } : null}
+    />
+  );
 }

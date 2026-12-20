@@ -15,8 +15,8 @@ import (
 	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/workflow"
+	"core/server/workflowconfig"
 	"core/server/workflowstore"
-	"core/server/workflowsvc"
 	"core/server/worktreeservice"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -36,17 +36,15 @@ func TestTaskStartReportsExplicitDefaultBranchFailureForNonGitSource(t *testing.
 		t.Fatalf("ResolveConfig: %v", err)
 	}
 	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(ctx, resolved.Config.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, resolved.Config.WorkspaceRoot)
+
 	appCore := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: metadataStore})
 	if err := appCore.MetadataStore().SetProjectKey(ctx, binding.ProjectID, "DBR"); err != nil {
 		t.Fatalf("SetProjectKey: %v", err)
 	}
 	store, err := workflowstore.New(
 		appCore.MetadataStore(),
-		workflowstore.WithRoleResolver(configRoleResolver{app: resolved.Config}),
+		workflowstore.WithRoleResolver(workflowconfig.Catalog{App: resolved.Config}),
 	)
 	if err != nil {
 		t.Fatalf("workflowstore.New: %v", err)
@@ -123,75 +121,58 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 		t.Fatalf("ResolveConfig: %v", err)
 	}
 	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(ctx, resolved.Config.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, resolved.Config.WorkspaceRoot)
+
 	appCore := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: metadataStore})
-	if err := appCore.bundles.Persistence.metadataStore.SetProjectKey(ctx, binding.ProjectID, "BRA"); err != nil {
+	if err := appCore.metadataStore.SetProjectKey(ctx, binding.ProjectID, "BRA"); err != nil {
 		t.Fatalf("SetProjectKey: %v", err)
 	}
 	store, err := workflowstore.New(
-		appCore.bundles.Persistence.metadataStore,
-		workflowstore.WithRoleResolver(configRoleResolver{app: resolved.Config}),
+		appCore.metadataStore,
+		workflowstore.WithRoleResolver(workflowconfig.Catalog{App: resolved.Config}),
 	)
 	if err != nil {
 		t.Fatalf("workflowstore.New: %v", err)
 	}
 	taskID := createCoreInitialBranchTask(t, store, binding.ProjectID)
-	git := worktree.NewGitInspector(nil)
-	worktreeService := appCore.bundles.Worktrees.worktrees.(*worktree.Service)
-	infrastructure := taskExecutionTargetInfrastructure{service: worktreeService, git: git}
+	worktreeService := appCore.worktrees.(*worktree.Service)
 	targetContext, err := store.GetTaskExecutionTargetContext(ctx, taskID)
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
 	branchA := *targetContext.Task.PendingInitialManagedBranchName
-	revision, err := git.ResolveHEAD(ctx, workspace)
+	snapshot, err := worktreeService.ResolveExecutionTarget(ctx, workspace, workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeHead})
 	if err != nil {
 		t.Fatalf("ResolveHEAD: %v", err)
 	}
-	preparedRoot, err := worktreeService.PrepareTaskExecutionRoot(
+	materialized, err := worktreeService.PrepareTaskExecutionRoot(
 		ctx,
 		worktree.TaskExecutionRootPreparationRequest{
-			TaskID: taskID, ManagedTarget: &revision,
-			SetupRequirement: worktreecontract.SetupRequirementRequired,
+			TaskID: taskID, Snapshot: snapshot,
 		},
 	)
 	if err != nil {
 		t.Fatalf("PrepareTaskExecutionRoot: %v", err)
 	}
-	materialized := preparedRoot.Materialization
-	if materialized == nil {
+	if materialized.Worktree == nil {
 		t.Fatal("managed Task preparation omitted its Worktree")
-	}
-	requestedRef := revision.RequestedRef
-	commitOID := revision.CommitOID
-	snapshot := workflowstore.ExecutionTargetSnapshot{
-		Mode: workflow.ExecutionTargetModeHead, RequestedRef: &requestedRef,
-		ResolvedRef: revision.CanonicalRef, CommitOID: &commitOID,
-		Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 	}
 	plan, err := store.PlanTaskStart(ctx, taskID, &workflowstore.ExecutionTargetCandidate{
 		Snapshot: snapshot,
-		Root:     preparedRoot.Root,
+		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: binding.WorkspaceID, SourceWorkspaceRoot: targetContext.SourceWorkspaceRoot, Managed: materialized.ManagedRoot()},
 	})
 	if err != nil {
 		t.Fatalf("PlanTaskStart: %v", err)
 	}
-	sessions := workflowfixture.PrepareCurrentNodeSessions(t, ctx, appCore.bundles.Persistence.metadataStore, plan.StartContexts())
+	sessions := workflowfixture.PrepareCurrentNodeSessions(t, ctx, appCore.metadataStore, plan.StartContexts())
 	if _, err := store.CommitTaskStart(ctx, plan, sessions); err != nil {
 		t.Fatalf("CommitTaskStart: %v", err)
 	}
-	if err := infrastructure.AssertInitialTaskBranch(ctx, workflowsvc.InitialTaskBranchAssertionRequest{
-		TaskID: taskID, BranchName: branchA,
-	}); err != nil {
+	if err := worktreeService.AssertInitialTaskBranch(ctx, taskID, branchA); err != nil {
 		t.Fatalf("AssertInitialTaskBranch exact assertion: %v", err)
 	}
 	branchB := "feature/other-branch"
-	err = infrastructure.AssertInitialTaskBranch(ctx, workflowsvc.InitialTaskBranchAssertionRequest{
-		TaskID: taskID, BranchName: branchB,
-	})
+	err = worktreeService.AssertInitialTaskBranch(ctx, taskID, branchB)
 	var mismatch *serverapi.WorkflowTaskInitialBranchError
 	if !errors.As(err, &mismatch) ||
 		mismatch.Reason != serverapi.WorkflowTaskInitialBranchErrorReasonPostCreationMismatch ||
@@ -200,12 +181,12 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 		*mismatch.ExistingBranchName != branchA {
 		t.Fatalf("AssertInitialTaskBranch error = %T %+v, want %q versus %q mismatch", err, err, branchB, branchA)
 	}
-	if err := infrastructure.RestoreExecutionTarget(ctx, workflow.ExecutionTargetRestoreRequest{
+	if err := worktreeService.RestoreExecutionTarget(ctx, workflow.ExecutionTargetRestoreRequest{
 		TaskID: taskID, InitialBranchAssertion: &branchA,
 	}); err != nil {
 		t.Fatalf("RestoreExecutionTarget exact assertion reuse: %v", err)
 	}
-	err = infrastructure.RestoreExecutionTarget(ctx, workflow.ExecutionTargetRestoreRequest{
+	err = worktreeService.RestoreExecutionTarget(ctx, workflow.ExecutionTargetRestoreRequest{
 		TaskID: taskID, InitialBranchAssertion: &branchB,
 	})
 	mismatch = nil
@@ -221,7 +202,7 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 		t.Fatalf("current Nodes = %+v: %v", currentNodes, err)
 	}
 	source := currentNodes[0].Reference
-	if _, err := workflowfixture.CompleteCurrentNode(t, ctx, appCore.bundles.Persistence.metadataStore, store, workflowstore.CurrentNodeCompletionRequest{Source: source, TransitionID: "done"}); err != nil {
+	if _, err := workflowfixture.CompleteCurrentNode(t, ctx, appCore.metadataStore, store, workflowstore.CurrentNodeCompletionRequest{Source: source, TransitionID: "done"}); err != nil {
 		t.Fatal(err)
 	}
 	workflowfixture.SaveStoreGraph(t, ctx, store, targetContext.Task.WorkflowID, func(_ workflow.Definition, request *workflowstore.WorkflowGraphSaveRequest) {
@@ -243,13 +224,13 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 	testsetup.RunGit(t, workspace, "worktree", "remove", originalRoot)
 	testsetup.RunGit(t, workspace, "branch", "-D", branchA)
 	request := &taskpb.MoveRequest{TaskId: string(taskID), TargetNodeId: string(source.NodeID)}
-	selection, err := appCore.bundles.Workflows.workflows.MoveWorkflowTask(ctx, request)
+	selection, err := appCore.workflows.MoveWorkflowTask(ctx, request)
 	if err != nil || selection.GetSelectionRequired() == nil || selection.GetSelectionRequired().GetOriginalTargetUnavailable() == nil {
 		t.Fatalf("missing original selection = %+v: %v", selection, err)
 	}
 	request.ExecutionTarget = &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD}
 	request.BranchName = &branchB
-	applied, err := appCore.bundles.Workflows.workflows.MoveWorkflowTask(ctx, request)
+	applied, err := appCore.workflows.MoveWorkflowTask(ctx, request)
 	if err != nil || applied.GetApplied() == nil {
 		t.Fatalf("real replacement Move = %+v: %v", applied, err)
 	}
@@ -258,7 +239,7 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 		*updated.Task.ManagedWorktreeID == materialized.Worktree.GetRegistered().GetKent().GetWorktreeId() {
 		t.Fatalf("replacement binding = %+v: %v", updated.Task, err)
 	}
-	replacement, err := appCore.bundles.Persistence.metadataStore.GetWorktreeRecordByID(ctx, *updated.Task.ManagedWorktreeID)
+	replacement, err := appCore.metadataStore.GetWorktreeRecordByID(ctx, *updated.Task.ManagedWorktreeID)
 	if err != nil {
 		t.Fatal(err)
 	}

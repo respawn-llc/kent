@@ -197,25 +197,21 @@ func beginGatewayPendingPrompt(t *testing.T, broker *attentionnotify.Broker, ses
 		kind = clientui.AttentionNotificationKindApproval
 	}
 	target := clientui.AttentionNotificationTarget{Kind: clientui.AttentionNotificationTargetSessionPrompt, ProjectID: "project-1", SessionID: sessionID}
-	scope := attentionnotify.RoutingScope{Kind: attentionnotify.RoutingSessionPrompt, SessionID: sessionID}
 	if request.AttentionTarget != nil && request.AttentionTarget.Kind == clientui.AttentionNotificationTargetWorkflowTask {
 		target = *request.AttentionTarget
-		scope = attentionnotify.RoutingScope{Kind: attentionnotify.RoutingWorkflowTask, TaskID: target.TaskID, SessionID: sessionID}
 	}
 	notification := clientui.AttentionNotification{
-		ID:   clientui.AttentionNotificationID{Kind: kind, UUID: request.ToolCallID},
-		Kind: kind, OccurredAt: time.Now().UTC(), Revision: 1, Target: target,
+		ID:         clientui.AttentionNotificationID{Kind: kind, UUID: string(request.ToolCallID)},
+		OccurredAt: time.Now().UTC(), Revision: 1, Target: target,
 	}
 	if kind == clientui.AttentionNotificationKindApproval {
 		notification.Approval = &clientui.AttentionNotificationApprovalState{Message: textutil.Value(request.Question)}
 	} else {
 		notification.Question = &clientui.AttentionNotificationQuestionState{
-			PreparedAskIDs: []string{request.ToolCallID}, MaterializedAskIDs: []string{request.ToolCallID},
-			CurrentUnresolvedAskIDs: []string{request.ToolCallID}, Preview: request.Question,
-			DisplayCount: 1, MaterializedCount: 1,
+			Preview: request.Question, DisplayCount: 1,
 		}
 	}
-	if err := broker.PublishPending(scope, notification); err != nil {
+	if err := broker.PublishPending(notification); err != nil {
 		t.Fatalf("publish pending prompt: %v", err)
 	}
 }
@@ -234,13 +230,13 @@ func gatewayTaskBatchAskRequest(askID string, projectID string, taskID string, s
 	currentNodeID := "node-" + taskID
 	workflowID := runtimeids.NewWorkflowID()
 	return askquestion.AskQuestionRequest{
-		ToolCallID: askID,
+		ToolCallID: runtimeids.ToolCallID(askID),
 		StepID:     gatewayAttentionStepID,
 		Question:   "Task question?",
 		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
 			Origin:              askquestion.AskQuestionOriginModelTool,
 			StepID:              gatewayAttentionStepID,
-			ToolCallID:          askID,
+			ToolCallID:          runtimeids.ToolCallID(askID),
 			BatchToolCallIDs:    []string{askID},
 			CandidateOrdinal:    0,
 			PreparedPromptCount: 1,

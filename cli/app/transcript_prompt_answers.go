@@ -29,7 +29,7 @@ type promptBatchAnswerer interface {
 type transcriptPromptKey struct {
 	sessionID  runtimeids.SessionID
 	stepID     runtimeids.StepID
-	toolCallID clientui.ToolCallID
+	toolCallID runtimeids.ToolCallID
 }
 
 type activePromptAnswerDelivery struct {
@@ -41,6 +41,7 @@ type activePromptAnswerDelivery struct {
 type promptAnswerDeliveryResultMsg struct {
 	key        transcriptPromptKey
 	generation uint64
+	outcome    promptpb.AnswerBatchOutcome
 	err        error
 }
 
@@ -95,14 +96,14 @@ func (a *transcriptPromptAnswerer) delivery(
 		return nil, nil, err
 	}
 	return active, func() tea.Msg {
-		err := context.Cause(deliveryCtx)
-		if err == nil {
-			err = submit(deliveryCtx)
+		result := promptAnswerDeliveryResultMsg{key: key, generation: generation, err: context.Cause(deliveryCtx)}
+		if result.err == nil {
+			result.outcome, result.err = submit(deliveryCtx)
 			if a.connectionOutcomeSink != nil {
-				a.connectionOutcomeSink(err)
+				a.connectionOutcomeSink(result.err)
 			}
 		}
-		return promptAnswerDeliveryResultMsg{key: key, generation: generation, err: err}
+		return result
 	}, nil
 }
 
@@ -110,7 +111,7 @@ func (a *transcriptPromptAnswerer) submitter(
 	prompt *transcriptpb.Prompt,
 	answer clientui.PromptAnswer,
 	answerErr error,
-) (func(context.Context) error, error) {
+) (func(context.Context) (promptpb.AnswerBatchOutcome, error), error) {
 	entry := &promptpb.AnswerBatchEntry{ToolCallId: transcriptPromptToolCallID(prompt)}
 	switch {
 	case answerErr != nil:
@@ -145,9 +146,12 @@ func (a *transcriptPromptAnswerer) submitter(
 		StepId:    transcriptPromptStepID(prompt),
 		Entries:   []*promptpb.AnswerBatchEntry{entry},
 	}
-	return func(ctx context.Context) error {
-		_, err := a.control.AnswerPromptBatch(ctx, request)
-		return err
+	return func(ctx context.Context) (promptpb.AnswerBatchOutcome, error) {
+		response, err := a.control.AnswerPromptBatch(ctx, request)
+		if err != nil {
+			return promptpb.AnswerBatchOutcome_ANSWER_BATCH_OUTCOME_UNSPECIFIED, err
+		}
+		return response.Results[0].Outcome, nil
 	}, nil
 }
 
@@ -167,7 +171,7 @@ func newTranscriptPromptKey(prompt *transcriptpb.Prompt) (transcriptPromptKey, e
 	return transcriptPromptKey{
 		sessionID:  sessionID,
 		stepID:     stepID,
-		toolCallID: clientui.ToolCallID(rawToolCallID),
+		toolCallID: runtimeids.ToolCallID(rawToolCallID),
 	}, nil
 }
 

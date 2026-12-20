@@ -8,11 +8,10 @@ import (
 	"core/shared/sessioncontract"
 )
 
-var registryTestPersistence = sessiontest.NewPersistence()
-
 func newRegistryTestSession(t *testing.T, containerDir, containerName, workspaceRoot string) *session.Store {
 	t.Helper()
-	store, err := session.Create(containerDir, containerName, workspaceRoot, sessioncontract.SessionCategoryMain, registryTestPersistence.Options()...)
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
+	store, err := session.Create(containerDir, containerName, workspaceRoot, sessioncontract.SessionCategoryMain, persistence.Options()...)
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}

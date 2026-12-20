@@ -21,27 +21,36 @@ const (
 
 type CurrentNodePreparation struct {
 	Session    *workflowstore.PlannedCurrentNodeSession
-	Assignment CurrentNodeAssignmentSteer
+	assignment CurrentNodeAssignment
 }
 
-type CurrentNodeAssignmentSteer interface {
-	Wait(context.Context) (session.CommitReceipt, error)
+func NewAgentPreparation(binding *workflowstore.PlannedCurrentNodeSession, deliver CurrentNodeAssignment) CurrentNodePreparation {
+	return CurrentNodePreparation{Session: binding, assignment: deliver}
 }
 
-type CurrentNodeAssignmentPreparation interface {
-	Prepare(context.Context) error
+// Ownership transfers from the preparing operation to a single admission
+// worker at enqueue. Completion and approval can deliver before that transfer.
+func (p *CurrentNodePreparation) Assignment(ctx context.Context) (AgentStart, error) {
+	if p.assignment == nil {
+		return nil, errors.New("Agent startup preparation is absent")
+	}
+	launch, err := p.assignment(ctx)
+	if launch == nil {
+		if err == nil {
+			err = errors.New("Agent assignment returned no launch")
+		}
+		return nil, err
+	}
+	p.assignment = func(context.Context) (AgentStart, error) { return launch, nil }
+	return launch, err
 }
 
-type CurrentNodeAgentRunner interface {
-	StartAgentCurrentNode(
-		context.Context,
-		workflow.CurrentNodeReference,
-		workflowruntime.TaskPromptDelivery,
-		CurrentNodeAssignmentSteer,
-		func(),
-		workflowruntime.Controller,
-	) (sessionruntime.ExecutionHandle, error)
-}
+// A non-nil launch represents a committed assignment, including a commit
+// accompanied by a diagnostic.
+type CurrentNodeAssignment func(context.Context) (AgentStart, error)
+
+// AgentStart runs after durable admission, using the delivery mode at dequeue.
+type AgentStart func(context.Context, workflowruntime.TaskPromptDelivery, func(), workflowruntime.Controller) (sessionruntime.ExecutionHandle, error)
 
 type CurrentNodeScriptPublicationPreparation interface {
 	PrepareScriptPublication(
@@ -52,13 +61,12 @@ type CurrentNodeScriptPublicationPreparation interface {
 }
 
 type CurrentNodePublicationRunner interface {
-	CurrentNodeAgentRunner
 	CurrentNodeScriptPublicationPreparation
 	PrepareCurrentNode(context.Context, workflowstore.CurrentNodeStartContext, workflowruntime.TaskPromptDelivery) (CurrentNodePreparation, error)
 }
 
 type CurrentNodeScriptPublication interface {
-	Publish(context.Context, func() error, func(sessionruntime.ExecutionHandle)) (sessionruntime.ExecutionHandle, func(), error)
+	Publish(context.Context, func() error) (sessionruntime.ExecutionHandle, func(), error)
 	Cancel()
 }
 
@@ -96,6 +104,7 @@ type currentNodeStore interface {
 	CommitPendingApproval(context.Context, workflowstore.PendingApprovalPlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.PendingApprovalApplyResult, error)
 	InterruptAdmittedCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
 	InterruptCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
+	PublishCurrentNodeInterruption(context.Context, workflow.CurrentNodeReference) error
 	ReconcileTaskResume(context.Context, workflow.TaskID) error
 	PlanCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionRequest) (workflowstore.CurrentNodeCompletionPlan, error)
 	CommitCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionPlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.CurrentNodeCompletionOutcome, error)
@@ -124,23 +133,20 @@ type CurrentNodeController struct {
 	admissionWG      sync.WaitGroup
 	operationWG      sync.WaitGroup
 
-	mu                    sync.Mutex
-	closed                bool
-	explicitQueue         []currentNodeQueuedStart
-	explicitQueued        map[workflow.CurrentNodeReferenceKey]struct{}
-	explicitReservations  map[workflow.CurrentNodeReferenceKey]currentNodeQueuedStart
-	automaticQueue        currentNodeAutomaticQueue
-	queued                map[workflow.CurrentNodeReferenceKey]struct{}
-	automaticReservations map[workflow.CurrentNodeReferenceKey]currentNodeQueuedStart
-	admissionWorkers      map[workflow.CurrentNodeReferenceKey]currentNodeQueuedStart
-	agentCapacityActive   int
-	interrupts            currentNodeInterruptState
-	workerErr             error
-	lastAutomaticTask     *workflow.TaskID
-	taskExecutionReads    atomic.Pointer[workflowTaskControllerReadSnapshot]
-	lifecycleBarrier      sync.RWMutex
-	closeMu               sync.Mutex
-	closing               bool
+	mu                  sync.Mutex
+	closed              bool
+	explicitQueue       []*currentNodeAdmission
+	explicitInFlight    int
+	automaticQueue      currentNodeAutomaticQueue
+	admissions          map[workflow.CurrentNodeReferenceKey]*currentNodeAdmission
+	agentCapacityActive int
+	interrupts          currentNodeInterruptState
+	workerErr           error
+	lastAutomaticTask   *workflow.TaskID
+	taskExecutionReads  atomic.Pointer[workflowTaskControllerReadSnapshot]
+	lifecycleBarrier    sync.RWMutex
+	closeMu             sync.Mutex
+	closing             bool
 }
 
 func NewCurrentNodeController(
@@ -167,22 +173,18 @@ func NewCurrentNodeController(
 	}
 	workerContext, workerCancel := context.WithCancel(context.Background())
 	controller := &CurrentNodeController{
-		store:                 store,
-		runner:                runner,
-		authority:             authority,
-		mutations:             mutations,
-		attention:             cfg.Attention,
-		executionTargets:      cfg.ExecutionTargets,
-		agentConcurrency:      cfg.AgentConcurrency,
-		workerContext:         workerContext,
-		workerCancel:          workerCancel,
-		workerWake:            make(chan struct{}, 1),
-		explicitQueued:        make(map[workflow.CurrentNodeReferenceKey]struct{}),
-		explicitReservations:  make(map[workflow.CurrentNodeReferenceKey]currentNodeQueuedStart),
-		queued:                make(map[workflow.CurrentNodeReferenceKey]struct{}),
-		automaticReservations: make(map[workflow.CurrentNodeReferenceKey]currentNodeQueuedStart),
-		admissionWorkers:      make(map[workflow.CurrentNodeReferenceKey]currentNodeQueuedStart),
-		interrupts:            newCurrentNodeInterruptState(),
+		store:            store,
+		runner:           runner,
+		authority:        authority,
+		mutations:        mutations,
+		attention:        cfg.Attention,
+		executionTargets: cfg.ExecutionTargets,
+		agentConcurrency: cfg.AgentConcurrency,
+		workerContext:    workerContext,
+		workerCancel:     workerCancel,
+		workerWake:       make(chan struct{}, 1),
+		admissions:       make(map[workflow.CurrentNodeReferenceKey]*currentNodeAdmission),
+		interrupts:       newCurrentNodeInterruptState(),
 	}
 	controller.taskExecutionReads.Store(&workflowTaskControllerReadSnapshot{
 		concurrencyQueued: map[workflow.TaskID][]workflow.CurrentNodeReference{},
@@ -297,8 +299,12 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 	if !workflowScoped {
 		return workflowruntime.CompletionResult{}, sessionruntime.ErrExecutionNoLongerLive
 	}
+	sourceKey, err := workflowRef.CurrentNode.Key()
+	if err != nil {
+		return workflowruntime.CompletionResult{}, err
+	}
 	var result workflowruntime.CompletionResult
-	err := c.RunTaskOperation(ctx, func(ctx context.Context) error {
+	err = c.RunTaskOperation(ctx, func(ctx context.Context) error {
 		return c.runTaskMutation(ctx, workflowRef.CurrentNode.TaskID, func(ctx context.Context) error {
 			plan, err := c.store.PlanCurrentNodeCompletion(ctx, workflowstore.CurrentNodeCompletionRequest{
 				Source: workflowRef.CurrentNode, TransitionID: transitionID,
@@ -315,12 +321,20 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 			if err != nil {
 				return err
 			}
+			continuation := &currentNodeCompletionContinuation{controller: c}
 			for index := range starts {
+				key, err := starts[index].reference.Key()
+				if err != nil {
+					return err
+				}
 				starts[index].scheduling = workflow.CurrentNodeSchedulingReady
 				starts[index].policy = currentNodeAdmissionAutomaticAgent
 				if starts[index].nodeKind == workflow.NodeKindScript {
 					starts[index].policy = currentNodeAdmissionAutomaticScript
 				}
+				continuation.admissions = append(continuation.admissions, &currentNodeAdmission{
+					key: key, start: starts[index], stage: currentNodeAdmissionAssigning,
+				})
 			}
 			committed, err := validateAndCommit(func() (workflowruntime.CompletionResult, error) {
 				c.mu.Lock()
@@ -345,7 +359,7 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 					State:           workflowruntime.CompletionStateApplied,
 					CommittedResult: outcome.CurrentNodeCompletionResult,
 					Diagnostic:      outcome.PostCommitDiagnostic,
-					Continuation:    &currentNodeCompletionContinuation{controller: c, starts: starts},
+					Continuation:    continuation,
 				}, nil
 			})
 			if err != nil {
@@ -354,6 +368,18 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 			if !committed.IsApplied() {
 				return errors.New("current node completion returned without an applied result")
 			}
+			c.mu.Lock()
+			// A fast scope can finish before its startup worker returns.
+			// Exact completion retires that admission so a self-loop can queue.
+			if admission := c.admissions[sourceKey]; admission != nil && admission.stage == currentNodeAdmissionStarting {
+				delete(c.admissions, sourceKey)
+			}
+			// Interrupt must see every committed successor before assignment
+			// delivery can let any sibling start.
+			for _, admission := range continuation.admissions {
+				c.admissions[admission.key] = admission
+			}
+			c.mu.Unlock()
 			result = committed
 			return nil
 		})
@@ -381,7 +407,7 @@ func (c *CurrentNodeController) restoreExecutionRoot(ctx context.Context, inputs
 
 type currentNodeCompletionContinuation struct {
 	controller *CurrentNodeController
-	starts     []currentNodeQueuedStart
+	admissions []*currentNodeAdmission
 }
 
 func (p *currentNodeCompletionContinuation) Continue(
@@ -389,20 +415,34 @@ func (p *currentNodeCompletionContinuation) Continue(
 	preparationErr error,
 ) error {
 	c := p.controller
-	starts := p.starts
-	if preparationErr != nil {
-		return errors.Join(preparationErr, c.recoverCurrentNodeStartFailures(ctx, starts, false, preparationErr))
-	}
-	if len(starts) == 0 {
+	ctx = context.WithoutCancel(ctx)
+	if len(p.admissions) == 0 {
 		c.wakeAdmissionWorker()
-		return nil
+		return preparationErr
 	}
-	starts, err := c.steerAndWaitStarts(ctx, starts)
-	if err != nil {
-		return err
+	if preparationErr != nil {
+		return c.failAssignments(ctx, p.admissions, preparationErr)
 	}
-	c.enqueueStarts(starts)
-	return nil
+	diagnostics := make([]error, len(p.admissions))
+	var branches sync.WaitGroup
+	branches.Add(len(p.admissions))
+	for i, admission := range p.admissions {
+		go func() {
+			defer branches.Done()
+			start := admission.start
+			if start.nodeKind == workflow.NodeKindAgent {
+				launch, err := start.assignment(ctx)
+				diagnostics[i] = err
+				if launch == nil {
+					diagnostics[i] = c.failAssignments(ctx, []*currentNodeAdmission{admission}, err)
+					return
+				}
+			}
+			c.enqueueAutomaticStart(admission)
+		}()
+	}
+	branches.Wait()
+	return errors.Join(diagnostics...)
 }
 
 func (c *CurrentNodeController) releaseAgentCapacity(lease *currentNodeAgentCapacityLease) {
@@ -460,7 +500,7 @@ func (c *CurrentNodeController) FailCurrentNodeScope(
 	}
 	reference := workflowRef.CurrentNode
 	if err := c.runTaskMutation(ctx, reference.TaskID, func(ctx context.Context) error {
-		return c.authority.WithExactExecutions([]sessionruntime.ExecutionHandle{handle}, func() error {
+		return c.authority.WithExactExecution(handle, func() error {
 			c.mu.Lock()
 			if c.closed {
 				c.mu.Unlock()
@@ -476,9 +516,8 @@ func (c *CurrentNodeController) FailCurrentNodeScope(
 	}); err != nil {
 		return err
 	}
-	c.publishPendingInterruptedCurrentNode(ctx, reference, reason)
 	handle.RequestStop()
-	return nil
+	return c.publishCurrentNodeInterruptions(context.WithoutCancel(ctx), []workflow.CurrentNodeReference{reference}, reason)
 }
 
 func (c *CurrentNodeController) Close() error {
@@ -499,18 +538,17 @@ func (c *CurrentNodeController) Close() error {
 	// lifecycle reads. Drain them before placing an exclusive barrier writer.
 	c.operationWG.Wait()
 	c.lifecycleBarrier.Lock()
-	var queuedStarts []currentNodeQueuedStart
 	c.mu.Lock()
 	c.closed = true
 	c.closing = false
-	queuedStarts = append([]currentNodeQueuedStart(nil), c.explicitQueue...)
-	c.explicitQueue = nil
-	c.explicitQueued = make(map[workflow.CurrentNodeReferenceKey]struct{})
-	c.automaticQueue.clear()
-	c.queued = make(map[workflow.CurrentNodeReferenceKey]struct{})
-	for _, start := range queuedStarts {
-		start.completion.resolve(nil, errors.New("current node workflow controller shut down before admission"))
+	for key, admission := range c.admissions {
+		if admission.stage == currentNodeAdmissionQueued || admission.stage == currentNodeAdmissionAssigning {
+			delete(c.admissions, key)
+			admission.start.completion.resolve(nil, errors.New("current node workflow controller shut down before admission"))
+		}
 	}
+	c.explicitQueue = nil
+	c.automaticQueue.clear()
 	c.mu.Unlock()
 	c.lifecycleBarrier.Unlock()
 

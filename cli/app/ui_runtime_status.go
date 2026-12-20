@@ -34,7 +34,6 @@ func (m *uiModel) applyRuntimeMainViewState(view *runtimepb.MainView) tea.Cmd {
 	m.questionsEnabled = status.QuestionsEnabled
 	m.fastModeAvailable = status.FastModeAvailable
 	m.fastModeEnabled = status.FastModeEnabled
-	m.conversationFreshness = status.ConversationFreshness
 	m.setRuntimeContextUsage(view.Session.SessionId, status.ContextUsage)
 	if view.Activity != nil {
 		if err := m.applyRuntimeActivityProjection(view.Activity); err != nil {
@@ -110,7 +109,7 @@ func (m *uiModel) statusLineLabel() string {
 	if m == nil {
 		return ""
 	}
-	if m.hasPendingInputAdmission() && !m.runtimeActivityBusy() {
+	if m.hasPendingInputAdmission() && !m.isBusy() {
 		return "sending"
 	}
 	if m.isCompacting() {
@@ -139,7 +138,17 @@ func (m *uiModel) statusLineSpinning() bool {
 		(m.eventDispatcher != nil && m.eventDispatcher.initialHistoryPending) {
 		return true
 	}
-	return m.runtimeActivityBusy() && m.activity != uiActivityQuestion
+	if m.turnStatus != nil {
+		if m.turnStatus.state == uiTurnWorking {
+			return true
+		}
+		if m.turnStatus.owningTurnID != nil {
+			return false
+		}
+	}
+	active := m.runtimeActivityProjection.GetActiveStep()
+	return (active == nil || active.OwningAgentTurnStepId == nil) &&
+		m.isBusy() && m.activity != uiActivityQuestion
 }
 
 func (m *uiModel) setRuntimeContextUsage(sessionID string, usage *runtimepb.ContextUsage) {
@@ -185,7 +194,6 @@ func (m *uiModel) localRuntimeStatus() *runtimepb.Status {
 		QuestionsEnabled:      m.questionsEnabled,
 		FastModeAvailable:     m.fastModeAvailable,
 		FastModeEnabled:       m.fastModeEnabled,
-		ConversationFreshness: m.conversationFreshness,
 		ThinkingLevel:         m.thinkingLevel,
 	}
 }

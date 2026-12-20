@@ -3,24 +3,33 @@ package runtime
 import (
 	"context"
 
+	"core/server/agentruntime/internal/eiq"
+	"core/server/agentruntime/internal/steering"
 	"core/server/sessionstore"
 )
 
-func (e *Engine) appendCommittedEntryWithCommitReceipt(ctx context.Context, entry storedLocalEntry) (session.CommitReceipt, error) {
-	return awaitEngineRuntimeOperation(
-		ctx,
-		e,
-		func(context.Context) (session.CommitReceipt, error) {
-			return e.appendCommittedEntryWithCommitReceiptRaw(entry)
-		},
-	)
+type OperatorFeedbackKind uint8
+
+const (
+	FeedbackCommandInfo OperatorFeedbackKind = iota + 1
+	FeedbackCommandError
+	FeedbackRuntimeError
+)
+
+type OperatorFeedback struct {
+	Kind     OperatorFeedbackKind
+	Text     string
+	NoticeID string
 }
 
-func (e *Engine) appendCommittedEntryWithCommitReceiptRaw(entry storedLocalEntry) (session.CommitReceipt, error) {
-	if entry.Role == "" || entry.Text == "" {
-		return session.CommitReceipt{}, nil
-	}
-	receipt, err := e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steerLocalEntryIntent(entry))
+func (e *Engine) ReportOperatorFeedback(ctx context.Context, feedback OperatorFeedback) error {
+	_, err := await(ctx, e, eiq.ClientFeedback[runtimeReducer](feedback))
+	return err
+}
+
+func (r runtimeReducer) ClientFeedback(_ context.Context, feedback OperatorFeedback) (session.CommitReceipt, error) {
+	e := r.engine
+	receipt, err := e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.ClientFeedback[*outputReducer](feedback))
 	if receipt.Committed {
 		e.runtimeWriteAccepted()
 	}

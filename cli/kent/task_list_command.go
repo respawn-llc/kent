@@ -21,7 +21,7 @@ const taskListDefaultLimit = 100
 
 func taskListSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task list", stderr, taskListUsage)
-	projectRef := fs.String("project", ".", "project id or path")
+	projectRef := fs.String("project", ".", "Project key, UUID, or path")
 	workflowID := fs.String("workflow", "", "workflow selector `<uuid>`")
 	offset := fs.Int("offset", 0, "zero-based task offset")
 	limit := fs.Int("limit", taskListDefaultLimit, "maximum tasks to print")
@@ -152,8 +152,13 @@ func taskListSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		}
 		resp, err := workflowTaskList(context.Background(), remote, request)
 		if err != nil {
+			var listErr *client.TaskListError
+			projectKey := *projectRef
+			if errors.As(err, &listErr) && listErr.Failure.GetScopeError() != nil {
+				projectKey = projectKeyForGuidance(context.Background(), remote, projectID, stderr)
+			}
 			writeTaskListError(stderr, err, taskListCommandContext{
-				ProjectRef:             *projectRef,
+				ProjectRef:             projectKey,
 				ResolvedProjectID:      projectID,
 				SelectedWorkflowID:     selectedWorkflowID,
 				ColumnKeys:             columnKeys,

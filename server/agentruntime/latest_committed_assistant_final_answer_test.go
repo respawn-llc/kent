@@ -16,7 +16,7 @@ func appendFinalAnswerTestRecord(
 ) {
 	t.Helper()
 	stepID := "step"
-	if _, _, err := eventLog.AppendRecord(&stepID, payload); err != nil {
+	if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(&stepID, payload); err != nil {
 		t.Fatalf("append %T: %v", payload, err)
 	}
 }
@@ -152,7 +152,7 @@ func TestLatestCommittedAssistantFinalAnswerReturnsAbsenceWithoutFinal(t *testin
 
 func TestLatestCommittedAssistantFinalAnswerFailsOnMalformedRelevantEvents(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eventLog := mustMaterializeTestEventLog(t, store)
 	appendFinalAnswerTestRecord(t, eventLog, finalAnswerMessageRecord(t, llm.Message{
 		Role:    llm.RoleAssistant,

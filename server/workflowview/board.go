@@ -21,32 +21,27 @@ import (
 )
 
 type Board struct {
-	metadata     *metadata.Store
-	queries      *sqlitegen.Queries
-	definitions  *DefinitionProjection
-	roleResolver workflow.RoleResolver
-	projection   *TaskStatusProjection
+	metadata    *metadata.Store
+	queries     *sqlitegen.Queries
+	definitions *DefinitionProjection
+	projection  *TaskStatusProjection
 }
 
-func NewBoard(metadataStore *metadata.Store, definitions *DefinitionProjection, roleResolver workflow.RoleResolver, projection *TaskStatusProjection) (*Board, error) {
+func NewBoard(metadataStore *metadata.Store, definitions *DefinitionProjection, projection *TaskStatusProjection) (*Board, error) {
 	if metadataStore == nil || metadataStore.Queries() == nil {
 		return nil, errors.New("metadata store is required")
 	}
 	if definitions == nil {
 		return nil, errors.New("definition projection is required")
 	}
-	if roleResolver == nil {
-		return nil, errors.New("role resolver is required")
-	}
 	if projection == nil {
 		return nil, errors.New("task status projection is required")
 	}
 	return &Board{
-		metadata:     metadataStore,
-		queries:      metadataStore.Queries(),
-		definitions:  definitions,
-		roleResolver: roleResolver,
-		projection:   projection,
+		metadata:    metadataStore,
+		queries:     metadataStore.Queries(),
+		definitions: definitions,
+		projection:  projection,
 	}, nil
 }
 
@@ -70,10 +65,9 @@ func (b *Board) Get(ctx context.Context, req *taskpb.BoardGetRequest) (*taskpb.B
 	selected := workflowBoardSelectorFromRequest(req).selectFrom(picker)
 	if selected == nil {
 		return &taskpb.Board{
-			ProjectId:   projectID,
-			Project:     project,
-			Workflows:   picker,
-			GeneratedAt: timestamppb.Now(),
+			ProjectId: projectID,
+			Project:   project,
+			Workflows: picker,
 		}, nil
 	}
 	selectedWorkflowID, err := runtimeids.WorkflowIDFromProto(selected.WorkflowId)
@@ -96,7 +90,6 @@ func (b *Board) Get(ctx context.Context, req *taskpb.BoardGetRequest) (*taskpb.B
 		Workflows:        picker,
 		Groups:           groups,
 		Columns:          columns,
-		GeneratedAt:      timestamppb.Now(),
 	}, nil
 }
 
@@ -109,7 +102,11 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 	if err != nil {
 		return nil, err
 	}
-	nodeID := strings.TrimSpace(req.NodeId)
+	nodeID := req.NodeId
+	nodeIDBlob, err := runtimeids.GraphEntityIDBlob(nodeID)
+	if err != nil {
+		return nil, err
+	}
 	project, err := projectWorkspaceFacts(ctx, b.queries, projectID)
 	if err != nil {
 		return nil, err
@@ -139,10 +136,10 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 	if _, ok := workflowNodesByID(definition.api)[nodeID]; !ok {
 		return nil, errors.New("node_id is invalid for workflow")
 	}
-	rows, err := b.queries.ListBoardNodeTasks(ctx, sqlitegen.ListBoardNodeTasksParams{
+	taskIDStrings, err := b.queries.ListBoardNodeTasks(ctx, sqlitegen.ListBoardNodeTasksParams{
 		ProjectID:            projectID,
 		WorkflowID:           workflowID,
-		NodeID:               nodeID,
+		NodeID:               nodeIDBlob,
 		LabelFilterKind:      labelFilterArgs.kind,
 		LabelFilterMode:      labelFilterArgs.mode,
 		LabelIdsJson:         labelFilterArgs.labelIDsJSON,
@@ -156,16 +153,15 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 	if err != nil {
 		return nil, err
 	}
-	dependencyProgressByTaskID, err := boardDependencyProgressByTaskID(rows)
+	hasExtra := len(taskIDStrings) > pageSize
+	if hasExtra {
+		taskIDStrings = taskIDStrings[:pageSize]
+	}
+	dependencyProgressByTaskID, err := taskDependencyProgress(ctx, b.queries, taskIDStrings)
 	if err != nil {
 		return nil, err
 	}
-	tasks := boardNodeTaskRecords(rows)
-	hasExtra := len(tasks) > pageSize
-	if hasExtra {
-		tasks = tasks[:pageSize]
-	}
-	projectTaskIDs := workflowTaskIDs(taskIDs(tasks))
+	projectTaskIDs := workflowTaskIDs(taskIDStrings)
 	observation, err := b.projection.Observe(projectTaskIDs)
 	if err != nil {
 		return nil, err
@@ -174,26 +170,26 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 	if err != nil {
 		return nil, err
 	}
-	labelsByTask, err := loadTaskLabelsByTask(ctx, b.queries, taskIDs(tasks))
+	labelsByTask, err := loadTaskLabelsByTask(ctx, b.queries, taskIDStrings)
 	if err != nil {
 		return nil, err
 	}
 	labelIDsByTask := taskLabelIDsByTask(labelsByTask)
-	cards := make([]*taskpb.BoardTaskCard, 0, len(tasks))
-	for _, task := range tasks {
-		projected, exists := projectedByTaskID[workflow.TaskID(task.ID)]
+	cards := make([]*taskpb.BoardTaskCard, 0, len(taskIDStrings))
+	for _, taskID := range taskIDStrings {
+		projected, exists := projectedByTaskID[workflow.TaskID(taskID)]
 		if !exists {
-			return nil, fmt.Errorf("task status projection omitted Task %q", task.ID)
+			return nil, fmt.Errorf("task status projection omitted Task %q", taskID)
 		}
-		source, err := taskSourceWorkspace(ctx, b.queries, task, project.DefaultWorkspaceId)
+		source, err := taskSourceWorkspace(ctx, b.queries, projected.Task, project.DefaultWorkspaceId)
 		if err != nil {
 			return nil, err
 		}
-		card, _ := b.card(
+		card := boardCard(
 			projected,
-			labelIDsByTask[task.ID],
+			labelIDsByTask[taskID],
 			source,
-			dependencyProgressByTaskID[task.ID],
+			dependencyProgressByTaskID[taskID],
 		)
 		cards = append(cards, card)
 	}
@@ -206,16 +202,15 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 		nextOffset = &next
 	}
 	return &taskpb.BoardNodeCardsListSuccess{
-		ProjectId:   projectID,
-		WorkflowId:  workflowID.String(),
-		NodeId:      nodeID,
-		Cards:       cards,
-		NextOffset:  nextOffset,
-		GeneratedAt: timestamppb.Now(),
+		ProjectId:  projectID,
+		WorkflowId: workflowID.String(),
+		NodeId:     nodeID,
+		Cards:      cards,
+		NextOffset: nextOffset,
 	}, nil
 }
 
-func (b *Board) card(projected TaskStatusProjectionResult, labelIDs []string, sourceWorkspace *taskpb.TaskSourceWorkspace, dependencyProgress *taskpb.DependencyProgress) (*taskpb.BoardTaskCard, bool) {
+func boardCard(projected TaskStatusProjectionResult, labelIDs []string, sourceWorkspace *taskpb.TaskSourceWorkspace, dependencyProgress *taskpb.DependencyProgress) *taskpb.BoardTaskCard {
 	task := projected.Task
 	return &taskpb.BoardTaskCard{
 		TaskId:             task.ID,
@@ -229,62 +224,9 @@ func (b *Board) card(projected TaskStatusProjectionResult, labelIDs []string, so
 		Actions:            projected.Actions,
 		LabelIds:           labelIDs,
 		DependencyProgress: dependencyProgress,
+		PrUrl:              metadata.OptionalString(task.PrUrl),
 		UpdatedAt:          timestamppb.New(time.UnixMilli(task.UpdatedAtUnixMs)),
-	}, projected.Done
-}
-
-type taskDependencyProgressRow struct {
-	taskID         string
-	satisfiedCount int64
-	totalCount     int64
-}
-
-func projectTaskDependencyProgress(rows []taskDependencyProgressRow) (map[string]*taskpb.DependencyProgress, error) {
-	progress := make(map[string]*taskpb.DependencyProgress)
-	for _, row := range rows {
-		if row.totalCount < 1 || row.satisfiedCount < 0 || row.satisfiedCount > row.totalCount {
-			return nil, fmt.Errorf("task %q dependency aggregate is invalid: satisfied=%d total=%d", row.taskID, row.satisfiedCount, row.totalCount)
-		}
-		satisfied, err := protoapi.Int32(int(row.satisfiedCount), "satisfied_count")
-		if err != nil {
-			return nil, err
-		}
-		total, err := protoapi.Int32(int(row.totalCount), "total_count")
-		if err != nil {
-			return nil, err
-		}
-		progress[row.taskID] = &taskpb.DependencyProgress{
-			SatisfiedCount: satisfied,
-			TotalCount:     total,
-		}
 	}
-	return progress, nil
-}
-
-func boardDependencyProgressByTaskID(rows []sqlitegen.ListBoardNodeTasksRow) (map[string]*taskpb.DependencyProgress, error) {
-	progressRows := make([]taskDependencyProgressRow, 0, len(rows))
-	for _, row := range rows {
-		if row.DependencySatisfiedCount.Valid != row.DependencyTotalCount.Valid {
-			return nil, fmt.Errorf("board task %q dependency aggregate has inconsistent absence", row.ID)
-		}
-		if !row.DependencyTotalCount.Valid {
-			continue
-		}
-		progressRows = append(progressRows, taskDependencyProgressRow{
-			taskID:         row.ID,
-			satisfiedCount: row.DependencySatisfiedCount.Int64,
-			totalCount:     row.DependencyTotalCount.Int64,
-		})
-	}
-	return projectTaskDependencyProgress(progressRows)
-}
-
-func taskIDs(tasks []sqlitegen.TaskRecord) []string {
-	ids := make([]string, 0, len(tasks))
-	for _, task := range tasks {
-		ids = append(ids, task.ID)
-	}
-	return ids
 }
 
 func workflowTaskIDs(taskIDs []string) []workflow.TaskID {
@@ -293,35 +235,6 @@ func workflowTaskIDs(taskIDs []string) []workflow.TaskID {
 		ids = append(ids, workflow.TaskID(taskID))
 	}
 	return ids
-}
-
-func boardNodeTaskRecords(rows []sqlitegen.ListBoardNodeTasksRow) []sqlitegen.TaskRecord {
-	tasks := make([]sqlitegen.TaskRecord, 0, len(rows))
-	for _, row := range rows {
-		tasks = append(tasks, sqlitegen.TaskRecord{
-			ID:                          row.ID,
-			ProjectID:                   row.ProjectID,
-			ProjectWorkflowLinkID:       row.ProjectWorkflowLinkID,
-			WorkflowID:                  row.WorkflowID,
-			WorkflowRevisionSeen:        row.WorkflowRevisionSeen,
-			TaskSeq:                     row.TaskSeq,
-			ShortID:                     row.ShortID,
-			Title:                       row.Title,
-			Body:                        row.Body,
-			SourceUrl:                   row.SourceUrl,
-			SourceWorkspaceID:           row.SourceWorkspaceID,
-			ManagedWorktreeID:           row.ManagedWorktreeID,
-			ExecutionTargetMode:         row.ExecutionTargetMode,
-			ExecutionTargetRequestedRef: row.ExecutionTargetRequestedRef,
-			ExecutionTargetResolvedRef:  row.ExecutionTargetResolvedRef,
-			ExecutionTargetCommitOid:    row.ExecutionTargetCommitOid,
-			ExecutionTargetProvenance:   row.ExecutionTargetProvenance,
-			CreatedAtUnixMs:             row.CreatedAtUnixMs,
-			UpdatedAtUnixMs:             row.UpdatedAtUnixMs,
-			MetadataJson:                row.MetadataJson,
-		})
-	}
-	return tasks
 }
 
 func (b *Board) selectionInputs(ctx context.Context, projectID string) (map[runtimeids.WorkflowID]definitionSnapshot, []*taskpb.WorkflowPickerItem, error) {
@@ -360,19 +273,17 @@ func (b *Board) selectionInputs(ctx context.Context, projectID string) (map[runt
 		if !linked {
 			return nil, nil, fmt.Errorf("workflow selection invariant violated: active link missing for project_id=%q workflow_id=%q", projectID, workflowID)
 		}
-		validation := definitionExecutionValidation(snapshot.domain, b.roleResolver)
-		diagnostics, err := ValidationErrors(&workflowID, validation.Errors)
+		diagnostics, err := ValidationErrors(&workflowID, snapshot.executionValidation.Errors)
 		if err != nil {
 			return nil, nil, err
 		}
 		picker = append(picker, &taskpb.WorkflowPickerItem{
-			WorkflowId:           workflowID.String(),
-			DisplayName:          snapshot.api.Workflow.Name,
-			Description:          snapshot.api.Workflow.Description,
-			Version:              snapshot.api.Workflow.Version,
-			IsProjectDefault:     link.IsDefault != 0,
-			ValidForTaskCreation: !validation.HasBlockingErrors(),
-			ValidationErrors:     diagnostics,
+			WorkflowId:       workflowID.String(),
+			DisplayName:      snapshot.api.Workflow.Name,
+			Description:      snapshot.api.Workflow.Description,
+			Version:          snapshot.api.Workflow.Version,
+			IsProjectDefault: link.IsDefault != 0,
+			ValidationErrors: diagnostics,
 		})
 	}
 	sort.SliceStable(picker, func(i, j int) bool {

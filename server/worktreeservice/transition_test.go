@@ -12,6 +12,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/metadata"
+	"core/server/operation"
 	"core/server/sessionruntime"
 	"core/server/sessionservice"
 	"core/server/sessionstore"
@@ -26,6 +27,7 @@ import (
 	"core/shared/worktreecontract"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 )
 
 type externalIndeterminateWorktreeError struct{ error }
@@ -44,24 +46,26 @@ type scheduledSessionRetargeterStub struct {
 	completion func(error)
 }
 
-func (s *scheduledSessionRetargeterStub) ScheduleWorkspaceRetargetResolutionWithCompletion(
-	_ context.Context,
+func (s *scheduledSessionRetargeterStub) RetargetWorkspace(
+	_ operation.OperationScope,
 	request metadata.SessionWorkspaceRetargetRequest,
 	origin *sessionlaunchpb.RuntimeStepOrigin,
 	operation worktreecontract.OperationID,
 	resolve func(context.Context) (metadata.SessionWorkspaceRetargetRequest, error),
+	scheduled func(*worktreepb.ScheduledAcknowledgement),
 	completion func(error),
-) (*worktreepb.ScheduledAcknowledgement, error) {
+) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
 	s.request = request
 	s.resolve = resolve
 	s.origin = origin
 	s.operation = operation
 	s.completion = completion
-	return &worktreepb.ScheduledAcknowledgement{OperationId: operation.String()}, nil
+	scheduled(&worktreepb.ScheduledAcknowledgement{OperationId: operation.String()})
+	return nil, nil
 }
 
 func TestEnterWorktreeSchedulesCrossWorkspaceResolutionBeforeSelectorExists(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	sourceSession := createNonGitSourceSession(t, env)
 	retargeter := &scheduledSessionRetargeterStub{}
 	env.service.sessionRetargeter = retargeter
@@ -102,7 +106,7 @@ func TestEnterWorktreeSchedulesCrossWorkspaceResolutionBeforeSelectorExists(t *t
 }
 
 func TestEnterWorktreeSchedulesCrossProjectRetargetFromNonGitWorkspace(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	next := mustCreateWorktree(t, env, "feature/scheduled-cross-project-enter")
 	sourceSession := createNonGitSourceSession(t, env)
 	retargeter := &scheduledSessionRetargeterStub{}
@@ -153,7 +157,7 @@ func TestEnterWorktreeSchedulesCrossProjectRetargetFromNonGitWorkspace(t *testin
 }
 
 func TestEnterWorktreeMovesDormantSessionFromNonGitWorkspaceAcrossProjects(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	next := mustCreateWorktree(t, env, "feature/cross-project-enter")
 	sourceSession := createNonGitSourceSession(t, env)
 	env.service.sessionRetargeter = sessionservice.NewSessionWorkspaceRetargeter(
@@ -239,29 +243,50 @@ func createNonGitSourceSession(t *testing.T, env *serviceTestEnv) *session.Store
 
 func TestWorktreeTransitionTerminalCases(t *testing.T) {
 	writeFailure, syncFailure, publicationFailure, rollbackFailure := errors.New("write target"), errors.New("synchronize target"), errors.New("publish Session identity"), errors.New("rollback target")
-	selectorFailure, publicationDiagnostic, rollbackDiagnostic := worktreecontract.NewSelectorError(worktreepb.SelectorErrorKind_WORKTREE_SELECTOR_ERROR_KIND_NOT_FOUND, "missing-worktree", nil), errors.New("publish session identity: "+publicationFailure.Error()), errors.Join(syncFailure, rollbackFailure)
+	selectorFailure := worktreecontract.NewSelectorError(worktreepb.SelectorErrorKind_WORKTREE_SELECTOR_ERROR_KIND_NOT_FOUND, "missing-worktree", nil)
 	failed, completed := clientui.WorktreeTransitionFailed, clientui.WorktreeTransitionCompleted
 	tests := []struct {
-		name                                                      string
-		dormant, selector                                         bool
-		write, finish, rollback, diagnostic, publication, surface error
-		outcome                                                   *clientui.WorktreeTransitionState
+		name                                             string
+		dormant, selector, linked                        bool
+		write, finish, rollback, diagnostic, publication error
+		outcome                                          *clientui.WorktreeTransitionState
 	}{
 		{name: "pre-write technical failure", write: writeFailure, outcome: &failed, diagnostic: writeFailure},
 		{name: "successful rollback after target-sync failure", finish: syncFailure, outcome: &failed, diagnostic: syncFailure},
+		{name: "active linked-to-linked rollback", linked: true, finish: syncFailure, outcome: &failed, diagnostic: syncFailure},
+		{name: "dormant linked-to-linked rollback", dormant: true, linked: true, finish: syncFailure, outcome: &failed, diagnostic: syncFailure},
 		{name: "selector user-correctable failure", selector: true, outcome: &failed, diagnostic: selectorFailure},
 		{name: "dormant selector user-correctable failure", dormant: true, selector: true, outcome: &failed, diagnostic: selectorFailure},
-		{name: "applied target then identity publication failure", outcome: &completed, publication: publicationFailure, surface: publicationDiagnostic},
-		{name: "active rollback failure", finish: syncFailure, rollback: rollbackFailure, surface: rollbackDiagnostic},
-		{name: "runtime target rollback failure", finish: &externalIndeterminateWorktreeError{syncFailure}, rollback: worktreeApplied(rollbackFailure), surface: rollbackDiagnostic},
-		{name: "dormant rollback failure", dormant: true, finish: syncFailure, rollback: rollbackFailure, diagnostic: rollbackDiagnostic},
+		{name: "applied target then identity publication failure", outcome: &completed, publication: publicationFailure},
+		{name: "active rollback failure", finish: syncFailure, rollback: rollbackFailure},
+		{name: "runtime target rollback failure", finish: &externalIndeterminateWorktreeError{syncFailure}, rollback: worktreeApplied(rollbackFailure)},
+		{name: "dormant rollback failure", dormant: true, finish: syncFailure, rollback: rollbackFailure},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			env := newServiceTestEnv(t)
+			env := newEmulatedServiceTestEnv(t)
 			operationID := clientui.NewWorktreeTransitionID()
 			next := mustCreateWorktree(t, env, "feature/terminal-"+operationID.String())
-			previous := mustResolveServiceTestTarget(t, env)
+			sessionID := env.session.Meta().SessionID
+			var previousReminder *session.WorktreeReminderState
+			if test.linked {
+				previous := mustCreateWorktree(t, env, "feature/previous-"+operationID.String())
+				_, err := env.service.EnterWorktree(t.Context(), &worktreepb.EnterRequest{
+					OperationId: clientui.NewWorktreeTransitionID().String(),
+					SessionId:   &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: sessionID}},
+					Selector:    previous.WorktreeID,
+					TargetWorkspace: &worktreepb.TransitionWorkspace{
+						WorkspaceId:   env.binding.WorkspaceID,
+						WorkspaceRoot: env.workspaceRoot,
+					},
+				})
+				requireTerminal(t, err == nil, "enter previous Worktree: %v", err)
+				previousReminder = readDeleteActivityReminder(t, env, sessionID)
+				requireTerminal(t, previousReminder != nil && previousReminder.WorktreePath == previous.CanonicalRoot,
+					"previous reminder = %+v, want Worktree %q", previousReminder, previous.CanonicalRoot)
+				env.publisher.outcomes = nil
+			}
+			previousTarget := mustResolveServiceTestTarget(t, env)
 			restored, unavailable := make(chan runtimeinput.PendingWorkTechnicalRestoration, 1), make(chan string, 1)
 			observe := func(event runtime.Event) {
 				if event.PendingWorkRestoration != nil {
@@ -276,7 +301,7 @@ func TestWorktreeTransitionTerminalCases(t *testing.T) {
 			var engine *runtime.Engine
 			var release func()
 			if !test.dormant {
-				plan := deleteActivityRuntimePlan(t, env, env.workspaceRoot, deleteActivityTestLLMClient{}, "off", nil, observe)
+				plan := deleteActivityRuntimePlan(t, env, previousTarget.EffectiveWorkdir, deleteActivityTestLLMClient{}, "off", nil, observe)
 				var err error
 				attachment, err = env.authority.OpenRuntime(t.Context(), sessionruntime.RuntimeOpenRequest{SessionID: openDeleteActivitySessionDescriptor(t, env.session.Meta().SessionID).SessionID(), Runtime: &plan})
 				requireTerminal(t, err == nil, "open Runtime: %v", err)
@@ -293,6 +318,7 @@ func TestWorktreeTransitionTerminalCases(t *testing.T) {
 			request := worktreeTransitionRequest{operationID: operationID, sessionID: env.session.Meta().SessionID, kind: clientui.WorktreeTransitionEnter, selector: next.WorktreeID}
 			var ack *worktreepb.ScheduledAcknowledgement
 			var runErr error
+			terminal := make(chan error, 1)
 			if test.selector {
 				ack, runErr = env.service.EnterWorktree(t.Context(), &worktreepb.EnterRequest{
 					OperationId: operationID.String(),
@@ -307,10 +333,23 @@ func TestWorktreeTransitionTerminalCases(t *testing.T) {
 				ack, runErr = env.service.runWorktreeTransition(t.Context(), request,
 					runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionEnter, Selector: &request.selector},
 					func(ctx context.Context, authority transitionAuthority, sync transitionTargetSync) error {
-						apply := func(applyCtx context.Context) error {
-							return runTerminalMutationCase(applyCtx, env, next.WorktreeID, previous, sync, test.write, test.finish, test.rollback, test.publication != nil)
+						if test.write != nil {
+							return authority(func(context.Context, *session.WorktreeReminderState) error {
+								return worktreeUnappliedTechnical(test.write)
+							})
 						}
-						return applyWorktreeTransition(ctx, authority, apply)
+						err := env.service.executeEnterWorktree(ctx, request.sessionID, next.WorktreeID, authority,
+							func(ctx context.Context, target *worktreepb.SessionExecutionTarget, reminder *session.WorktreeReminderState) error {
+								if sessionTargetWorktreeID(target) == next.WorktreeID && test.finish != nil {
+									return test.finish
+								}
+								if proto.Equal(target, previousTarget) && test.rollback != nil {
+									return test.rollback
+								}
+								return sync(ctx, target, reminder)
+							})
+						terminal <- err
+						return err
 					})
 			}
 			if !test.dormant {
@@ -326,18 +365,26 @@ func TestWorktreeTransitionTerminalCases(t *testing.T) {
 					err := engine.RunWhenIdle(t.Context(), runtime.ActiveKindRuntimeMaintenance, func() error { return nil })
 					requireTerminal(t, err == nil, "wait for terminal transition: %v", err)
 				}
-				if test.surface != nil {
+				if test.publication != nil || test.rollback != nil {
+					diagnostic := waitTerminal(t, terminal, "transition diagnostic")
+					if test.publication != nil {
+						requireTerminal(t, errors.Is(diagnostic, test.publication), "publication diagnostic = %v", diagnostic)
+					} else {
+						requireTerminal(t, errors.Is(diagnostic, test.finish) && errors.Is(diagnostic, test.rollback), "rollback diagnostic = %v", diagnostic)
+					}
 					var page runtime.TranscriptSegmentPage
 					var pageErr, retireErr error
 					testsetup.RequireUntil(t, time.Now().Add(5*time.Second), time.Millisecond, func() bool {
 						page, pageErr = engine.TranscriptNewestSegmentPage()
 						if test.rollback == nil {
-							return pageErr == nil && page.Snapshot.StreamingError == test.surface.Error()
+							return pageErr == nil && page.Snapshot.StreamingError == diagnostic.Error()
 						}
 						retireErr = env.authority.WithRuntime(t.Context(), attachment, func(context.Context, *runtime.Engine) error { return nil })
-						return pageErr == nil && page.Snapshot.StreamingError == test.surface.Error() && errors.Is(retireErr, serverapi.ErrRuntimeUnavailable)
-					}, "Runtime diagnostic/retirement = %q/%v/%v, want %q/unavailable", page.Snapshot.StreamingError, pageErr, retireErr, test.surface)
+						return pageErr == nil && page.Snapshot.StreamingError == diagnostic.Error() && errors.Is(retireErr, serverapi.ErrRuntimeUnavailable)
+					}, "Runtime diagnostic/retirement = %q/%v/%v, want %q/unavailable", page.Snapshot.StreamingError, pageErr, retireErr, diagnostic)
 				}
+			} else if test.rollback != nil {
+				requireTerminal(t, ack == nil && errors.Is(runErr, test.finish) && errors.Is(runErr, test.rollback), "dormant rollback result = %+v, %v", ack, runErr)
 			} else {
 				requireTerminal(t, ack == nil && runErr != nil && runErr.Error() == test.diagnostic.Error(), "dormant result = %+v, %v", ack, runErr)
 			}
@@ -354,8 +401,23 @@ func TestWorktreeTransitionTerminalCases(t *testing.T) {
 			if test.publication != nil {
 				target := mustResolveServiceTestTarget(t, env)
 				requireTerminal(t, sessionTargetWorktreeID(target) == next.WorktreeID, "persisted target = %+v", target)
+			} else if test.finish != nil {
+				target := mustResolveServiceTestTarget(t, env)
+				requireTerminal(t, proto.Equal(target, previousTarget), "rolled back target = %+v, want %+v", target, previousTarget)
+				if test.linked {
+					reminder := readDeleteActivityReminder(t, env, sessionID)
+					requireTerminal(t, reminder != nil && session.WorktreeReminderStateEqual(*reminder, *previousReminder),
+						"rolled back persisted reminder = %+v, want %+v", reminder, previousReminder)
+					if engine != nil {
+						reminder = engine.WorktreeReminderState()
+						requireTerminal(t, reminder != nil && session.WorktreeReminderStateEqual(*reminder, *previousReminder),
+							"rolled back Runtime reminder = %+v, want %+v", reminder, previousReminder)
+						requireTerminal(t, engine.TranscriptWorkingDir() == previousTarget.EffectiveWorkdir,
+							"rolled back Runtime working directory = %q, want %q", engine.TranscriptWorkingDir(), previousTarget.EffectiveWorkdir)
+					}
+				}
 			}
-			if failedOutcome && !test.selector {
+			if failedOutcome && !test.selector && !test.dormant {
 				requireTerminal(t, len(restored) == 1, "technical restoration count = %d", len(restored))
 				got := <-restored
 				requireTerminal(t, got.ItemID.String() == operationID.String() && got.Kind == runtimeinput.PendingWorkItemKindWorktreeTransition &&
@@ -366,36 +428,16 @@ func TestWorktreeTransitionTerminalCases(t *testing.T) {
 		})
 	}
 }
-func runTerminalMutationCase(ctx context.Context, env *serviceTestEnv, nextWorktreeID string, previous *worktreepb.SessionExecutionTarget, sync transitionTargetSync, writeFailure, syncFailure, rollbackFailure error, publicationFailure bool) error {
-	_, err := applyWorktreeTargetMutation(
-		func() error {
-			if writeFailure != nil {
-				return writeFailure
-			}
-			return env.store.UpdateSessionExecutionTarget(ctx, metadata.SessionExecutionTargetUpdate{SessionID: env.session.Meta().SessionID, Workspace: &metadata.SessionExecutionTargetUpdateWorkspace{ID: env.binding.WorkspaceID}, Worktree: &metadata.SessionExecutionTargetUpdateWorktree{ID: nextWorktreeID}, CwdRelpath: "."})
-		},
-		func() (*worktreepb.SessionExecutionTarget, error) {
-			target, err := env.store.ResolveSessionExecutionTarget(ctx, env.session.Meta().SessionID)
-			if err == nil {
-				err = syncFailure
-			}
-			if err == nil && publicationFailure {
-				err = sync(ctx, target, nil)
-			}
-			return target, worktreeUnappliedTechnicalUnlessClassified(err)
-		},
-		func() error {
-			if rollbackFailure != nil {
-				return rollbackFailure
-			}
-			return env.store.UpdateSessionExecutionTarget(ctx, metadata.SessionExecutionTargetUpdateFromReadModel(env.session.Meta().SessionID, previous))
-		},
-	)
-	return err
-}
 func waitTerminal[T any](t *testing.T, ready <-chan T, name string) T {
-	testsetup.RequireUntil(t, time.Now().Add(5*time.Second), time.Millisecond, func() bool { return len(ready) > 0 }, "timed out waiting for %s", name)
-	return <-ready
+	t.Helper()
+	select {
+	case value := <-ready:
+		return value
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", name)
+		var empty T
+		return empty
+	}
 }
 func requireTerminal(t *testing.T, ok bool, format string, args ...any) {
 	t.Helper()

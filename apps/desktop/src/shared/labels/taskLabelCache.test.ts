@@ -94,7 +94,6 @@ function boardCardsData(taskIDs: readonly string[]): InfiniteData<BoardNodeCards
         nodeID: "node-1",
         cards: taskIDs.map(boardCard),
         nextOffset: null,
-        generatedAt: 0,
       },
     ],
   };
@@ -118,7 +117,6 @@ function boardCard(id: string): BoardCard {
     },
     status: {
       kind: "backlog",
-      nativeState: "backlog",
       nodeIDs: [],
       attentionTypes: [],
     },
@@ -130,6 +128,7 @@ function boardCard(id: string): BoardCard {
     },
     labelIDs: [],
     dependencyProgress: null,
+    prURL: null,
     updatedAt: 0,
   };
 }

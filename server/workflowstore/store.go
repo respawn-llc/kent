@@ -112,14 +112,6 @@ func (s *Store) ListWorkflowTaskIDs(ctx context.Context, workflowID runtimeids.W
 	return taskIDs, nil
 }
 
-func (s *Store) incrementWorkflowVersion(ctx context.Context, q *sqlitegen.Queries, workflowID runtimeids.WorkflowID) (int64, error) {
-	revision, err := q.IncrementWorkflowVersion(ctx, sqlitegen.IncrementWorkflowVersionParams{ID: workflowID, UpdatedAtUnixMs: s.now().UnixMilli()})
-	if err != nil {
-		return 0, fmt.Errorf("increment workflow version: %w", err)
-	}
-	return revision, nil
-}
-
 type WorkflowRecord struct {
 	ID                    runtimeids.WorkflowID
 	Name                  string
@@ -140,7 +132,6 @@ type NodeRecord struct {
 	Kind               workflow.NodeKind
 	DisplayName        string
 	GroupID            *string
-	GroupKey           string
 	SubagentRole       string
 	CompletionMode     string
 	ScriptPath         string
@@ -255,6 +246,7 @@ type TaskRecord struct {
 	Title                           string
 	Body                            string
 	SourceURL                       string
+	PRURL                           *string
 	SourceWorkspaceID               string
 	ManagedWorktreeID               *string
 	PendingInitialManagedBranchName *string
@@ -271,6 +263,7 @@ type CurrentNodeStartContext struct {
 	Node                           NodeRecord
 	CurrentNode                    workflow.CurrentNode
 	EnteringEdge                   workflow.Edge
+	SourceNodeKind                 workflow.NodeKind
 	ContextMode                    workflow.ContextMode
 	SourceSessionID                *runtimeids.SessionID
 	PromptSessionID                *runtimeids.SessionID
@@ -386,10 +379,16 @@ func insertWorkflow(ctx context.Context, q *sqlitegen.Queries, now int64, req Cr
 	name := strings.TrimSpace(req.Name)
 	description := strings.TrimSpace(req.Description)
 	workflowID := runtimeids.NewWorkflowID()
-	startID := runtimeids.NewGraphEntityID()
-	doneID := runtimeids.NewGraphEntityID()
+	startID, err := runtimeids.GraphEntityIDBlob(runtimeids.NewGraphEntityID())
+	if err != nil {
+		return WorkflowRecord{}, err
+	}
+	doneID, err := runtimeids.GraphEntityIDBlob(runtimeids.NewGraphEntityID())
+	if err != nil {
+		return WorkflowRecord{}, err
+	}
 	policy := workflow.DefaultExecutionTargetPolicy()
-	if err := q.InsertWorkflow(ctx, sqlitegen.InsertWorkflowParams{
+	if inserted, err := q.InsertWorkflow(ctx, sqlitegen.InsertWorkflowParams{
 		ID:                    workflowID,
 		Name:                  name,
 		Description:           description,
@@ -399,11 +398,13 @@ func insertWorkflow(ctx context.Context, q *sqlitegen.Queries, now int64, req Cr
 		UpdatedAtUnixMs:       now,
 	}); err != nil {
 		return WorkflowRecord{}, fmt.Errorf("insert workflow: %w", err)
+	} else if inserted != 1 {
+		return WorkflowRecord{}, fmt.Errorf("workflow ID %s already exists", workflowID)
 	}
-	if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: startID, WorkflowID: workflowID, NodeKey: "backlog", Kind: string(workflow.NodeKindStart), DisplayName: "Backlog", JoinInputProvidersJson: "[]", SortOrder: 0}); err != nil {
+	if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: startID, WorkflowID: workflowID, NodeKey: "backlog", Kind: string(workflow.NodeKindStart), DisplayName: "Backlog", SortOrder: 0}); err != nil {
 		return WorkflowRecord{}, fmt.Errorf("insert backlog node: %w", err)
 	}
-	if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: doneID, WorkflowID: workflowID, NodeKey: "done", Kind: string(workflow.NodeKindTerminal), DisplayName: "Done", JoinInputProvidersJson: "[]", SortOrder: 1000}); err != nil {
+	if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: doneID, WorkflowID: workflowID, NodeKey: "done", Kind: string(workflow.NodeKindTerminal), DisplayName: "Done", SortOrder: 1000}); err != nil {
 		return WorkflowRecord{}, fmt.Errorf("insert done node: %w", err)
 	}
 	return WorkflowRecord{ID: workflowID, Name: name, Description: description, Version: 1, ExecutionTargetPolicy: policy}, nil
@@ -467,22 +468,6 @@ func (s *Store) ListWorkflows(ctx context.Context, req ListWorkflowsRequest) (Li
 		responseProjectID = &value
 	}
 	return ListWorkflowsResult{Workflows: out, ProjectID: responseProjectID, NextOffset: nextOffset}, nil
-}
-
-func validateNodeCompletionMode(kind workflow.NodeKind, mode string) error {
-	trimmed := strings.TrimSpace(mode)
-	if trimmed == "" {
-		return nil
-	}
-	if kind != workflow.NodeKindAgent {
-		return fmt.Errorf("workflow completion mode override is only valid for agent nodes")
-	}
-	switch trimmed {
-	case "auto", "structured_output", "tool", "shell_command", "unstructured_output":
-		return nil
-	default:
-		return fmt.Errorf("invalid workflow node completion mode %q", mode)
-	}
 }
 
 func nodeCompletionMode(node NodeRecord) string {
@@ -572,16 +557,7 @@ func workflowDefinitionFromQueries(ctx context.Context, q *sqlitegen.Queries, wo
 	if err != nil {
 		return workflow.Definition{}, WorkflowRecord{}, err
 	}
-	record := workflowRecordFromRow(workflowRecordRow{
-		ID:                       row.ID,
-		Name:                     row.Name,
-		Description:              row.Description,
-		Version:                  row.Version,
-		ExecutionTargetPolicy:    row.ExecutionTargetPolicy,
-		ExecutionTargetCustomRef: row.ExecutionTargetCustomRef,
-		CreatedAtUnixMs:          row.CreatedAtUnixMs,
-		UpdatedAtUnixMs:          row.UpdatedAtUnixMs,
-	})
+	record := workflowRecordFromGetWorkflow(row)
 	prepared, err := currentWorkflowGraphSavePrepared(ctx, q, workflowID)
 	if err != nil {
 		return workflow.Definition{}, WorkflowRecord{}, err
@@ -596,6 +572,19 @@ func workflowDefinitionFromQueries(ctx context.Context, q *sqlitegen.Queries, wo
 		return workflow.Definition{}, WorkflowRecord{}, err
 	}
 	return definition, record, nil
+}
+
+func workflowRecordFromGetWorkflow(row sqlitegen.Workflow) WorkflowRecord {
+	return workflowRecordFromRow(workflowRecordRow{
+		ID:                       row.ID,
+		Name:                     row.Name,
+		Description:              row.Description,
+		Version:                  row.Version,
+		ExecutionTargetPolicy:    row.ExecutionTargetPolicy,
+		ExecutionTargetCustomRef: row.ExecutionTargetCustomRef,
+		CreatedAtUnixMs:          row.CreatedAtUnixMs,
+		UpdatedAtUnixMs:          row.UpdatedAtUnixMs,
+	})
 }
 
 type workflowRecordRow struct {

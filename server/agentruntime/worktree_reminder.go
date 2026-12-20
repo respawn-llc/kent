@@ -6,10 +6,10 @@ import (
 	"strings"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/clientui"
-	"core/shared/textutil"
 )
 
 func (e *Engine) SteerWorktreeTransitionFailure(outcome clientui.WorktreeTransitionOutcome) error {
@@ -23,28 +23,35 @@ func (e *Engine) SteerWorktreeTransitionFailure(outcome clientui.WorktreeTransit
 	if selector := outcome.Failure.SelectorError; selector != nil {
 		diagnostic = fmt.Sprintf("selector %q did not resolve to one available Worktree; choose an exact Worktree ID or path", selector.Input)
 	}
-	return e.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
-		Role:        llm.RoleDeveloper,
-		MessageType: textutil.Value(llm.MessageTypeErrorFeedback),
-		Content: textutil.Value(fmt.Sprintf(
-			"Scheduled worktree %s transition %s failed: %s",
-			outcome.Transition,
-			outcome.OperationID.String(),
-			diagnostic,
-		)),
-	}}))
+	return e.steerRuntime(steering.ModelFeedback[*outputReducer](fmt.Sprintf(
+		"Scheduled worktree %s transition %s failed: %s",
+		outcome.Transition,
+		outcome.OperationID.String(),
+		diagnostic,
+	)))
 }
 
 func (e *Engine) materializePendingWorktreeReminder(stepID string) error {
-	messages, err := e.worktreeSwitchMessages()
+	state := e.store.Meta().WorktreeReminder
+	if state == nil {
+		return nil
+	}
+	activeItems := e.transcriptRuntimeState().SnapshotItems()
+	if state.Mode == session.WorktreeReminderModeExit {
+		// A new generation in the main workspace has no worktree context to exit.
+		if _, ok := latestActiveMetaContextForSlot(activeItems, metaContextKindWorktree); !ok {
+			return nil
+		}
+	}
+	messages, err := e.worktreeSwitchMessages(state)
 	if err != nil {
 		return err
 	}
-	return e.steerMetaContextIfChanged(stepID, messages)
+	_, err = e.steerNewMetaContext(stepID, messages, activeItems, nil)
+	return err
 }
 
-func (e *Engine) worktreeSwitchMessages() ([]llm.Message, error) {
-	state := session.CloneWorktreeReminderState(e.store.Meta().WorktreeReminder)
+func (e *Engine) worktreeSwitchMessages(state *session.WorktreeReminderState) ([]llm.Message, error) {
 	if state == nil {
 		return nil, nil
 	}
@@ -66,14 +73,13 @@ func worktreeTargetChanged(previous, current *session.WorktreeReminderState) boo
 }
 
 func (e *Engine) steerWorktreeTransitionRaw(previous *session.WorktreeReminderState) error {
-	if !worktreeTargetChanged(previous, e.store.Meta().WorktreeReminder) {
+	current := e.store.Meta().WorktreeReminder
+	if !worktreeTargetChanged(previous, current) {
 		return nil
 	}
-	messages, err := e.worktreeSwitchMessages()
+	messages, err := e.worktreeSwitchMessages(current)
 	if err == nil {
-		err = e.steerOrdered(sessionSteeringProvenance(), steerMessagesWithPersistenceIntent(
-			steeringPriorityRuntimeContext, steeringMessageEventDefault, true, messages,
-		))
+		err = e.steerOrdered(sessionSteeringProvenance(), contextIntents(messages, nil)...)
 	}
 	if err != nil {
 		return &worktreeTransitionDeliveryError{err}

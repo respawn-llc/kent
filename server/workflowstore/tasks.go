@@ -59,6 +59,11 @@ type UpdateTaskRequest struct {
 	Title             *string
 	Body              *string
 	SourceWorkspaceID string
+	PRURLChange       *TaskPRURLChange
+}
+
+type TaskPRURLChange struct {
+	URL *string
 }
 
 type StartTaskResult struct {
@@ -152,7 +157,7 @@ func (s *Store) CreateTask(ctx context.Context, req CreateTaskRequest) (TaskReco
 	}
 	prepared := preparedTaskCreate{
 		projectID: projectID, workflowID: workflowID, title: strings.TrimSpace(req.Title),
-		body: strings.TrimSpace(req.Body), sourceURL: strings.TrimSpace(req.SourceURL),
+		body: req.Body, sourceURL: strings.TrimSpace(req.SourceURL),
 		sourceWorkspaceID: strings.TrimSpace(req.SourceWorkspaceID), taskID: prefixedID("task"),
 		labelIDs: labelIDs, dependencyIntents: dependencyIntents, nowUnixMs: s.now().UnixMilli(),
 	}
@@ -266,6 +271,13 @@ func (s *Store) UpdateTask(ctx context.Context, req UpdateTaskRequest) (TaskReco
 		return TaskRecord{}, err
 	}
 	title, body := task.Title, task.Body
+	prURL := task.PrUrl
+	if req.PRURLChange != nil {
+		prURL = sql.NullString{}
+		if req.PRURLChange.URL != nil {
+			prURL = sql.NullString{String: *req.PRURLChange.URL, Valid: true}
+		}
+	}
 	if req.Title != nil {
 		title = strings.TrimSpace(*req.Title)
 	}
@@ -302,7 +314,7 @@ func (s *Store) UpdateTask(ctx context.Context, req UpdateTaskRequest) (TaskReco
 		}
 	}
 	updated, err := q.UpdateTaskEditableFields(ctx, sqlitegen.UpdateTaskEditableFieldsParams{
-		ID: task.ID, Title: title, Body: body, SourceWorkspaceID: nullableString(sourceWorkspaceID),
+		ID: task.ID, Title: title, Body: body, PrUrl: prURL, SourceWorkspaceID: nullableString(sourceWorkspaceID),
 		MetadataJson: metadataJSON, UpdatedAtUnixMs: s.now().UnixMilli(),
 	})
 	if err != nil {
@@ -392,6 +404,7 @@ func (s *Store) DeleteTask(ctx context.Context, taskID workflow.TaskID) (DeleteT
 
 func (s *Store) materializeTaskStart(ctx context.Context, prepared preparedTaskStart) ([]workflow.CurrentNode, error) {
 	targets := make([]workflow.CurrentNode, 0, len(prepared.targets))
+	wiring := workflow.DeriveWiringWithCatalog(prepared.definition, s.roleResolver)
 	noStartValues := func(workflow.ModelKey, workflow.ModelKey, string) (string, bool) {
 		return "", false
 	}
@@ -401,12 +414,13 @@ func (s *Store) materializeTaskStart(ctx context.Context, prepared preparedTaskS
 			value := workflow.TransitionBranchKey(strings.TrimSpace(string(target.Edge.Key)))
 			branchKey = &value
 		}
-		materialized, err := materializeTransitionTargetCurrentNode(ctx, s.queries, transitionTargetMaterializationRequest{
+		materialized, err := s.materializeTransitionTargetCurrentNode(ctx, transitionTargetMaterializationRequest{
 			Definition:          prepared.definition,
+			Wiring:              wiring,
+			TransitionKey:       workflow.ModelKey(prepared.transition.TransitionID),
 			Edge:                target.Edge,
 			Source:              prepared.start,
 			Target:              target.Node,
-			Catalog:             s.roleResolver,
 			ContextTaskID:       workflow.TaskID(prepared.task.ID),
 			PriorValues:         workflow.MaterializedPriorValues{},
 			Value:               noStartValues,
@@ -515,6 +529,7 @@ func taskRecordFromTask(row sqlitegen.TaskRecord) (TaskRecord, error) {
 		ID: workflow.TaskID(row.ID), ProjectID: row.ProjectID, WorkflowID: row.WorkflowID,
 		LinkID: row.ProjectWorkflowLinkID, ShortID: row.ShortID, Title: row.Title, Body: row.Body,
 		SourceURL: row.SourceUrl, SourceWorkspaceID: strings.TrimSpace(row.SourceWorkspaceID.String),
+		PRURL:                           metadata.OptionalString(row.PrUrl),
 		ManagedWorktreeID:               managedWorktreeID,
 		PendingInitialManagedBranchName: metadata.OptionalString(row.PendingInitialManagedBranchName),
 		ExecutionTarget:                 target,

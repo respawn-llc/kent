@@ -13,8 +13,10 @@ import (
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/metadata"
+	"core/server/operation"
 	sessionruntime "core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/shared/config"
@@ -39,7 +41,7 @@ func appendSessionMessage(t *testing.T, store *session.Store, stepID string, rol
 	}
 	step := stepID
 	message := content
-	record, receipt, err := eventLog.AppendRecord(&step, session.MessageRecord{
+	record, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(&step, session.MessageRecord{
 		Role:    role,
 		Content: &message,
 	})
@@ -80,13 +82,13 @@ func userMessageSeqAt(t *testing.T, store *session.Store, n int) int64 {
 	return 0
 }
 
-func newTestSessionLifecycleService(root string, owner *metadata.Store) *SessionLifecycleService {
+func newTestSessionLifecycleService(t *testing.T, root string, owner *metadata.Store) *SessionLifecycleService {
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               root,
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
 		ProjectWorkspaceContextReader: owner,
 		StoreOptions:                  owner.AuthoritativeSessionStoreOptions(),
 	})
-	return NewGlobalSessionLifecycleService(root, authority, owner)
+	return newTestGlobalSessionLifecycleService(t, root, authority, owner)
 }
 
 type sessionLifecycleRetargeterStub struct {
@@ -94,17 +96,6 @@ type sessionLifecycleRetargeterStub struct {
 	err       error
 	req       metadata.SessionWorkspaceRetargetRequest
 	scheduled bool
-}
-
-func (s *sessionLifecycleRetargeterStub) ScheduleWorkspaceRetarget(
-	_ context.Context,
-	req metadata.SessionWorkspaceRetargetRequest,
-	_ *sessionlaunchpb.RuntimeStepOrigin,
-	operationID worktreecontract.OperationID,
-) (*worktreepb.ScheduledAcknowledgement, error) {
-	s.req = req
-	s.scheduled = true
-	return &worktreepb.ScheduledAcknowledgement{OperationId: operationID.String()}, s.err
 }
 
 type sessionNavigationTargetResolverStub struct {
@@ -132,23 +123,41 @@ func (s *sessionNavigationTargetResolverStub) ResolveSessionNavigationBinding(ct
 	return s.target, s.err
 }
 
-func (s *sessionLifecycleRetargeterStub) RetargetWorkspace(_ context.Context, req metadata.SessionWorkspaceRetargetRequest) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
+func (s *sessionLifecycleRetargeterStub) RetargetWorkspace(
+	_ operation.OperationScope,
+	req metadata.SessionWorkspaceRetargetRequest,
+	origin *sessionlaunchpb.RuntimeStepOrigin,
+	operationID worktreecontract.OperationID,
+	_ func(context.Context) (metadata.SessionWorkspaceRetargetRequest, error),
+	scheduled func(*worktreepb.ScheduledAcknowledgement),
+	_ func(error),
+) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
 	s.req = req
 	if s.err != nil {
 		return nil, s.err
 	}
+	if origin != nil {
+		s.scheduled = true
+		scheduled(&worktreepb.ScheduledAcknowledgement{OperationId: operationID.String()})
+		return nil, nil
+	}
 	return completedWorkspaceRetargetResponse(s.result)
 }
 
-func createPersistedSession(t *testing.T) (string, string, *session.Store, *metadata.Store) {
+func newTestGlobalSessionLifecycleService(t *testing.T, root string, authority *sessionruntime.Authority, metadata SessionLifecycleMetadata) *SessionLifecycleService {
+	t.Helper()
+	owner := operation.NewOperationOwner()
+	t.Cleanup(func() { _ = owner.Close() })
+	return NewGlobalSessionLifecycleService(root, authority, metadata, owner)
+}
+
+func createPersistedSession(t *testing.T, openStore func(testing.TB, string) *metadata.Store) (string, string, *session.Store, *metadata.Store) {
 	t.Helper()
 	persistenceRoot := t.TempDir()
-	sessionServiceTestPersistence := testsetup.OpenStore(t, persistenceRoot)
+	sessionServiceTestPersistence := openStore(t, persistenceRoot)
 	workspace := t.TempDir()
-	binding, err := sessionServiceTestPersistence.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, sessionServiceTestPersistence, workspace)
+
 	containerDir := filepath.Join(persistenceRoot, "projects", binding.ProjectID, "sessions")
 	store, err := session.Create(containerDir, "workspace-x", workspace, sessioncontract.SessionCategoryMain, sessionServiceTestPersistence.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -162,10 +171,8 @@ func createAuthoritativeSessionLifecycleSession(t *testing.T, workspaceRoot stri
 	cfg := config.App{PersistenceRoot: t.TempDir(), WorkspaceRoot: workspaceRoot}
 	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, config.DefaultOnboardingSettings())
 	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	sess, err := session.Create(
 		filepath.Join(filepath.Join(cfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions"),
 		filepath.Base(cfg.WorkspaceRoot),
@@ -186,12 +193,12 @@ func createAuthoritativeSessionLifecycleSession(t *testing.T, workspaceRoot stri
 }
 
 func TestServiceGetInitialInputPrefersStoredDraft(t *testing.T) {
-	root, _, store, sessionServiceTestPersistence := createPersistedSession(t)
+	root, _, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
 	if err := store.SetInputDraft("draft from store", nil); err != nil {
 		t.Fatalf("set input draft: %v", err)
 	}
 
-	service := newTestSessionLifecycleService(root, sessionServiceTestPersistence)
+	service := newTestSessionLifecycleService(t, root, sessionServiceTestPersistence)
 	resp, err := service.GetInitialInput(context.Background(), &sessionlaunchpb.SessionInitialInputRequest{
 		SessionId:       proto.String(store.Meta().SessionID),
 		TransitionInput: "transition input",
@@ -221,11 +228,11 @@ func TestServiceGetInitialInputOverrideReturnsOnlyExactTransitionInput(t *testin
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			root, _, store, sessionServiceTestPersistence := createPersistedSession(t)
+			root, _, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
 			if err := store.SetName(textutil.Value("parent session")); err != nil {
 				t.Fatalf("persist parent session: %v", err)
 			}
-			service := newTestSessionLifecycleService(root, sessionServiceTestPersistence)
+			service := newTestSessionLifecycleService(t, root, sessionServiceTestPersistence)
 			_, err := service.PersistInputDraft(context.Background(), &sessionlaunchpb.SessionPersistInputDraftRequest{
 				SessionId: store.Meta().SessionID,
 				Input:     "conflicting parent draft",
@@ -251,7 +258,7 @@ func TestServiceGetInitialInputOverrideReturnsOnlyExactTransitionInput(t *testin
 
 func TestServiceGetInitialInputAllowsEmptySessionID(t *testing.T) {
 	sessionServiceTestPersistence := testsetup.OpenStore(t, t.TempDir())
-	service := newTestSessionLifecycleService(t.TempDir(), sessionServiceTestPersistence)
+	service := newTestSessionLifecycleService(t, t.TempDir(), sessionServiceTestPersistence)
 	resp, err := service.GetInitialInput(context.Background(), &sessionlaunchpb.SessionInitialInputRequest{
 		TransitionInput: "transition input",
 	})
@@ -264,12 +271,12 @@ func TestServiceGetInitialInputAllowsEmptySessionID(t *testing.T) {
 }
 
 func TestServicePersistInputDraftWritesBySessionID(t *testing.T) {
-	root, _, store, sessionServiceTestPersistence := createPersistedSession(t)
+	root, _, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenStore)
 	if err := store.SetName(textutil.Value("session name")); err != nil {
 		t.Fatalf("set session name: %v", err)
 	}
 
-	service := newTestSessionLifecycleService(root, sessionServiceTestPersistence)
+	service := newTestSessionLifecycleService(t, root, sessionServiceTestPersistence)
 	if _, err := service.PersistInputDraft(context.Background(), &sessionlaunchpb.SessionPersistInputDraftRequest{
 		SessionId: store.Meta().SessionID,
 		Input:     "saved by service",
@@ -293,12 +300,12 @@ func TestServicePersistInputDraftWritesBySessionID(t *testing.T) {
 }
 
 func TestPromoteDormantSubagentWithoutRuntime(t *testing.T) {
-	root, container, parent, persistence := createPersistedSession(t)
+	root, container, parent, persistence := createPersistedSession(t, testsetup.OpenStore)
 	child, err := session.Create(container, "child", parent.Meta().WorkspaceRoot, sessioncontract.SessionCategorySubagent, persistence.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := newTestSessionLifecycleService(root, persistence)
+	service := newTestSessionLifecycleService(t, root, persistence)
 	id, err := runtimeids.ParseSessionID(child.Meta().SessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -328,8 +335,8 @@ func TestPromoteDormantSubagentWithoutRuntime(t *testing.T) {
 }
 
 func TestServiceRestoresAndClearsProtectedDraft(t *testing.T) {
-	_, containerDir, store, sessionServiceTestPersistence := createPersistedSession(t)
-	service := newTestSessionLifecycleService(containerDir, sessionServiceTestPersistence)
+	_, containerDir, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
+	service := newTestSessionLifecycleService(t, containerDir, sessionServiceTestPersistence)
 	protected := "draft A"
 	request := &sessionlaunchpb.SessionPersistInputDraftRequest{
 		SessionId:      store.Meta().SessionID,
@@ -417,7 +424,7 @@ func TestServiceRetargetSessionWorkspacePreservesRuntimeOrigin(t *testing.T) {
 }
 
 func TestServiceRetargetSessionWorkspaceRequiresRetargeter(t *testing.T) {
-	service := NewGlobalSessionLifecycleService(t.TempDir(), nil, testsetup.OpenStore(t, t.TempDir()))
+	service := newTestGlobalSessionLifecycleService(t, t.TempDir(), nil, testsetup.OpenStore(t, t.TempDir()))
 	_, err := service.RetargetSessionWorkspace(context.Background(), &sessionlaunchpb.SessionRetargetWorkspaceRequest{
 		SessionId:     requestfixture.Selector(t, "33333333-3333-4333-8333-333333333333"),
 		WorkspaceRoot: t.TempDir(),
@@ -428,11 +435,11 @@ func TestServiceRetargetSessionWorkspaceRequiresRetargeter(t *testing.T) {
 }
 
 func TestServicePersistInputDraftPersistsAndDedupes(t *testing.T) {
-	root, _, store, sessionServiceTestPersistence := createPersistedSession(t)
+	root, _, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenStore)
 	if err := store.SetName(textutil.Value("session name")); err != nil {
 		t.Fatalf("set session name: %v", err)
 	}
-	service := newTestSessionLifecycleService(root, sessionServiceTestPersistence)
+	service := newTestSessionLifecycleService(t, root, sessionServiceTestPersistence)
 	req := &sessionlaunchpb.SessionPersistInputDraftRequest{
 		SessionId: store.Meta().SessionID,
 		Input:     "saved by service",
@@ -455,7 +462,7 @@ func TestServicePersistInputDraftPersistsAndDedupes(t *testing.T) {
 
 func TestServiceResolveTransitionOpenSessionRequiresTarget(t *testing.T) {
 	sessionServiceTestPersistence := testsetup.OpenStore(t, t.TempDir())
-	service := newTestSessionLifecycleService(t.TempDir(), sessionServiceTestPersistence)
+	service := newTestSessionLifecycleService(t, t.TempDir(), sessionServiceTestPersistence)
 	response, err := service.ResolveTransition(context.Background(), &sessionlaunchpb.SessionResolveTransitionRequest{
 		Transition: &sessionlaunchpb.SessionTransition{
 			Action: sessionlaunchpb.SessionTransitionAction_SESSION_TRANSITION_ACTION_OPEN_SESSION,
@@ -467,7 +474,7 @@ func TestServiceResolveTransitionOpenSessionRequiresTarget(t *testing.T) {
 }
 
 func TestServiceResolveTransitionOpenSessionAuthorizesProvenanceTargetAndReturnsBinding(t *testing.T) {
-	root, containerDir, parent, sessionServiceTestPersistence := createPersistedSession(t)
+	root, containerDir, parent, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
 	child, err := session.NewLazy(
 		containerDir,
 		"workspace-x",
@@ -494,7 +501,7 @@ func TestServiceResolveTransitionOpenSessionAuthorizesProvenanceTargetAndReturns
 		firstStarted: firstStarted,
 		releaseFirst: releaseFirst,
 	}
-	service := newTestSessionLifecycleService(root, sessionServiceTestPersistence).WithNavigationTargetResolver(resolver)
+	service := newTestSessionLifecycleService(t, root, sessionServiceTestPersistence).WithNavigationTargetResolver(resolver)
 
 	request := &sessionlaunchpb.SessionResolveTransitionRequest{
 		SessionId: proto.String(child.Meta().SessionID),
@@ -537,7 +544,7 @@ func TestServiceResolveTransitionOpenSessionAuthorizesProvenanceTargetAndReturns
 }
 
 func TestServiceResolveTransitionOpenSessionRejectsNonProvenanceTargetBeforeResolution(t *testing.T) {
-	root, containerDir, parent, sessionServiceTestPersistence := createPersistedSession(t)
+	root, containerDir, parent, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
 	child, err := session.NewLazy(
 		containerDir,
 		"workspace-x",
@@ -555,7 +562,7 @@ func TestServiceResolveTransitionOpenSessionRejectsNonProvenanceTargetBeforeReso
 		t.Fatalf("EnsureDurable child: %v", err)
 	}
 	resolver := &sessionNavigationTargetResolverStub{}
-	service := newTestSessionLifecycleService(root, sessionServiceTestPersistence).WithNavigationTargetResolver(resolver)
+	service := newTestSessionLifecycleService(t, root, sessionServiceTestPersistence).WithNavigationTargetResolver(resolver)
 
 	_, err = service.ResolveTransition(context.Background(), &sessionlaunchpb.SessionResolveTransitionRequest{
 		SessionId: proto.String(child.Meta().SessionID),
@@ -573,7 +580,16 @@ func TestServiceResolveTransitionOpenSessionRejectsNonProvenanceTargetBeforeReso
 }
 
 func TestServiceResolveTransitionForkRollbackCreatesFork(t *testing.T) {
-	cfg, metadataStore, _, store := createAuthoritativeSessionLifecycleSession(t, t.TempDir())
+	cfg, metadataStore, binding, store := createAuthoritativeSessionLifecycleSession(t, t.TempDir())
+	parentTarget, err := metadataStore.ResolveSessionExecutionTarget(t.Context(), store.Meta().SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherProject := testsetup.ProjectForWorkspace(t, metadataStore, t.TempDir())
+
+	if _, err := metadataStore.AttachWorkspaceToProject(t.Context(), otherProject.ProjectID, cfg.WorkspaceRoot); err != nil {
+		t.Fatal(err)
+	}
 	containerDir := filepath.Dir(store.Dir())
 	if err := store.SetWorkflowSnapshot(session.WorkflowSnapshot{CompletionMode: sessioncontract.WorkflowCompletionModeTool}); err != nil {
 		t.Fatal(err)
@@ -598,7 +614,7 @@ func TestServiceResolveTransitionForkRollbackCreatesFork(t *testing.T) {
 	appendSessionMessage(t, store, "step-2", session.MessageRoleUser, "u2")
 	appendSessionMessage(t, store, "step-2", session.MessageRoleAssistant, "a2")
 
-	service := newTestSessionLifecycleService(cfg.PersistenceRoot, metadataStore)
+	service := newTestSessionLifecycleService(t, cfg.PersistenceRoot, metadataStore)
 	resp, err := service.ResolveTransition(context.Background(), &sessionlaunchpb.SessionResolveTransitionRequest{
 		SessionId: proto.String(store.Meta().SessionID),
 		Transition: &sessionlaunchpb.SessionTransition{
@@ -614,6 +630,17 @@ func TestServiceResolveTransitionForkRollbackCreatesFork(t *testing.T) {
 	forkID, ok := intent.SessionID()
 	if !ok || forkID.String() == store.Meta().SessionID {
 		t.Fatalf("unexpected fork session id %q/%v", forkID.String(), ok)
+	}
+	childTarget, err := metadataStore.ResolveSessionExecutionTarget(t.Context(), forkID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	childProject, err := metadataStore.ResolveSessionProjectID(t.Context(), forkID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if childProject != binding.ProjectID || childTarget.GetWorkspaceId() != parentTarget.GetWorkspaceId() {
+		t.Fatalf("fork selected another Project: parent=%+v child=%+v", parentTarget, childTarget)
 	}
 	prompt := preparation.InitialPrompt
 	if prompt == nil || prompt.Text != "edited prompt" {
@@ -664,7 +691,7 @@ func TestServiceResolveTransitionForkRollbackUsesTargetToken(t *testing.T) {
 	appendSessionMessage(t, store, "step-2", session.MessageRoleUser, "u2")
 	appendSessionMessage(t, store, "step-2", session.MessageRoleAssistant, "a2")
 
-	service := newTestSessionLifecycleService(cfg.PersistenceRoot, metadataStore)
+	service := newTestSessionLifecycleService(t, cfg.PersistenceRoot, metadataStore)
 	resp, err := service.ResolveTransition(context.Background(), &sessionlaunchpb.SessionResolveTransitionRequest{
 		SessionId: proto.String(store.Meta().SessionID),
 		Transition: &sessionlaunchpb.SessionTransition{
@@ -727,7 +754,7 @@ func TestServiceForkAndCloneLeaveSourceBindingUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := log.AppendRecord(nil, session.ConfigurationUpdateRecord{Item: session.ProviderHistoryItem{
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.ConfigurationUpdateRecord{Item: session.ProviderHistoryItem{
 		Type: session.ProviderHistoryItemTypeConfigurationUpdate, ConfigurationEffort: new("low"),
 		Raw: []byte(`{"type":"configuration_update","reasoning":{"effort":"low"}}`),
 	}}); err != nil {
@@ -739,7 +766,8 @@ func TestServiceForkAndCloneLeaveSourceBindingUnchanged(t *testing.T) {
 		t.Fatalf("initial allocation = %s, %v", allocated, err)
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot, StoreOptions: metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 		ConnectionRotation: rotation,
 	})
 	t.Cleanup(func() {
@@ -747,7 +775,7 @@ func TestServiceForkAndCloneLeaveSourceBindingUnchanged(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	service := NewGlobalSessionLifecycleService(cfg.PersistenceRoot, authority, metadataStore).WithConnectionRotation(rotation)
+	service := newTestGlobalSessionLifecycleService(t, cfg.PersistenceRoot, authority, metadataStore).WithConnectionRotation(rotation)
 	directive, err := service.ResolveTransition(t.Context(), &sessionlaunchpb.SessionResolveTransitionRequest{
 		SessionId: new(source.Meta().SessionID),
 		Transition: &sessionlaunchpb.SessionTransition{
@@ -824,7 +852,7 @@ func TestServiceResolveTransitionForkRollbackPreservesExecutionTarget(t *testing
 		t.Fatalf("UpdateSessionExecutionTarget: %v", err)
 	}
 
-	service := newTestSessionLifecycleService(cfg.PersistenceRoot, metadataStore)
+	service := newTestSessionLifecycleService(t, cfg.PersistenceRoot, metadataStore)
 	resp, err := service.ResolveTransition(context.Background(), &sessionlaunchpb.SessionResolveTransitionRequest{
 		SessionId: proto.String(sess.Meta().SessionID),
 		Transition: &sessionlaunchpb.SessionTransition{
@@ -889,7 +917,7 @@ func TestServiceResolveTransitionForkRollbackActivatesChildInPreservedWorktree(t
 		t.Fatalf("UpdateSessionExecutionTarget: %v", err)
 	}
 
-	lifecycle := newTestSessionLifecycleService(cfg.PersistenceRoot, metadataStore)
+	lifecycle := newTestSessionLifecycleService(t, cfg.PersistenceRoot, metadataStore)
 	resolved, err := lifecycle.ResolveTransition(context.Background(), &sessionlaunchpb.SessionResolveTransitionRequest{
 		SessionId: proto.String(sess.Meta().SessionID),
 		Transition: &sessionlaunchpb.SessionTransition{
@@ -908,8 +936,8 @@ func TestServiceResolveTransitionForkRollbackActivatesChildInPreservedWorktree(t
 	}
 
 	runtimeAuthority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot,
-		StoreOptions:    metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
 		if err := runtimeAuthority.Close(context.Background()); err != nil {
@@ -923,11 +951,13 @@ func TestServiceResolveTransitionForkRollbackActivatesChildInPreservedWorktree(t
 	activateSettings.Reviewer.Frequency = "off"
 	activateSettings = testsetup.WithResponsesProvider(activateSettings, "http://127.0.0.1:1/v1")
 	activateSettings.Shell.PostprocessingMode = config.ShellPostprocessingModeBuiltin
-	err = runtimeService.ActivateSessionRuntime(context.Background(), serverapi.SessionRuntimeActivateRequest{
-		SessionID: requestfixture.SessionID(t, forkID.String()), SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{ActiveSettings: activateSettings,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Source:                config.SourceReport{}},
+	descriptor, err := session.NewOpenSessionDescriptor(forkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runtimeService.ActivateSessionRuntime(context.Background(), launch.SessionPlan{
+		Descriptor: descriptor, ActiveSettings: activateSettings,
+		QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
@@ -958,11 +988,11 @@ func TestServiceResolveTransitionForkRollbackActivatesChildInPreservedWorktree(t
 }
 
 func TestServiceResolveTransitionForkRollbackRejectsInvalidTargetToken(t *testing.T) {
-	root, _, store, sessionServiceTestPersistence := createPersistedSession(t)
+	root, _, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
 	appendSessionMessage(t, store, "step-1", session.MessageRoleUser, "u1")
 	appendSessionMessage(t, store, "step-1", session.MessageRoleAssistant, "a1")
 
-	service := newTestSessionLifecycleService(root, sessionServiceTestPersistence)
+	service := newTestSessionLifecycleService(t, root, sessionServiceTestPersistence)
 	_, err := service.ResolveTransition(context.Background(), &sessionlaunchpb.SessionResolveTransitionRequest{
 		SessionId: proto.String(store.Meta().SessionID),
 		Transition: &sessionlaunchpb.SessionTransition{
@@ -977,12 +1007,10 @@ func TestServiceResolveTransitionForkRollbackRejectsInvalidTargetToken(t *testin
 
 func TestServiceGetInitialInputResolvesSessionAcrossProjects(t *testing.T) {
 	root := t.TempDir()
-	sessionServiceTestPersistence := testsetup.OpenStore(t, root)
+	sessionServiceTestPersistence := testsetup.OpenMemoryRecordStore(t, root)
 	workspace := t.TempDir()
-	binding, err := sessionServiceTestPersistence.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, sessionServiceTestPersistence, workspace)
+
 	containerB := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	store, err := session.Create(
 		containerB,
@@ -998,7 +1026,7 @@ func TestServiceGetInitialInputResolvesSessionAcrossProjects(t *testing.T) {
 		t.Fatalf("set foreign input draft: %v", err)
 	}
 
-	service := newTestSessionLifecycleService(root, sessionServiceTestPersistence)
+	service := newTestSessionLifecycleService(t, root, sessionServiceTestPersistence)
 	response, err := service.GetInitialInput(context.Background(), &sessionlaunchpb.SessionInitialInputRequest{SessionId: proto.String(store.Meta().SessionID)})
 	if err != nil {
 		t.Fatalf("GetInitialInput: %v", err)
@@ -1010,12 +1038,10 @@ func TestServiceGetInitialInputResolvesSessionAcrossProjects(t *testing.T) {
 
 func TestServicePersistInputDraftResolvesSessionAcrossProjects(t *testing.T) {
 	root := t.TempDir()
-	sessionServiceTestPersistence := testsetup.OpenStore(t, root)
+	sessionServiceTestPersistence := testsetup.OpenMemoryRecordStore(t, root)
 	workspace := t.TempDir()
-	binding, err := sessionServiceTestPersistence.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, sessionServiceTestPersistence, workspace)
+
 	containerB := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	store, err := session.Create(
 		containerB,
@@ -1031,7 +1057,7 @@ func TestServicePersistInputDraftResolvesSessionAcrossProjects(t *testing.T) {
 		t.Fatalf("persist foreign session meta: %v", err)
 	}
 
-	service := newTestSessionLifecycleService(root, sessionServiceTestPersistence)
+	service := newTestSessionLifecycleService(t, root, sessionServiceTestPersistence)
 	_, err = service.PersistInputDraft(context.Background(), &sessionlaunchpb.SessionPersistInputDraftRequest{
 		SessionId: store.Meta().SessionID,
 		Input:     "updated draft",
@@ -1051,7 +1077,7 @@ func TestServicePersistInputDraftResolvesSessionAcrossProjects(t *testing.T) {
 func TestServiceResolveTransitionLogoutUsesSessionIDWithoutStoreLookup(t *testing.T) {
 	currentID := runtimeids.NewSessionID()
 
-	service := newTestSessionLifecycleService(t.TempDir(), testsetup.OpenStore(t, t.TempDir()))
+	service := newTestSessionLifecycleService(t, t.TempDir(), testsetup.OpenStore(t, t.TempDir()))
 
 	resp, err := service.ResolveTransition(context.Background(), &sessionlaunchpb.SessionResolveTransitionRequest{
 		SessionId: proto.String(currentID.String()),
@@ -1073,7 +1099,7 @@ func TestServiceResolveTransitionLogoutUsesSessionIDWithoutStoreLookup(t *testin
 }
 
 func TestServiceResolveTransitionLogoutReturnsStableDirective(t *testing.T) {
-	service := newTestSessionLifecycleService(t.TempDir(), testsetup.OpenStore(t, t.TempDir()))
+	service := newTestSessionLifecycleService(t, t.TempDir(), testsetup.OpenStore(t, t.TempDir()))
 	req := &sessionlaunchpb.SessionResolveTransitionRequest{
 		SessionId:  proto.String(runtimeids.NewSessionID().String()),
 		Transition: &sessionlaunchpb.SessionTransition{Action: sessionlaunchpb.SessionTransitionAction_SESSION_TRANSITION_ACTION_LOGOUT},

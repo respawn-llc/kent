@@ -20,17 +20,16 @@ func TestProviderUsageExcludesFailedTransportAndRetainsSuccessfulRetry(t *testin
 }
 
 func testProviderUsageExcludesFailedTransportAndRetainsSuccessfulRetry(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		errors:    []error{errors.New("temporary provider failure")},
 		responses: []llm.Response{providerUsageTestResponse(29)},
 	}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 
-	if _, err := generateTestActiveStep(
-		context.Background(),
+	if _, err := generateInActiveTestRun(
+		t, context.Background(),
 		engine,
-		"retry-usage",
 		client,
 		providerUsageTestRequest(store.Meta().SessionID, false),
 	); err != nil {
@@ -50,15 +49,14 @@ func TestProviderUsagePersistenceFailureDoesNotRetryProviderAndRetainsCommittedF
 	t.Parallel()
 	observerErr := errors.New("usage persistence observer failure")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(31)}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	gate.FailAfterCommit(observerErr)
 
-	_, err := generateTestActiveStep(
-		context.Background(),
+	_, err := generateInActiveTestRun(
+		t, context.Background(),
 		engine,
-		"persist-usage",
 		client,
 		providerUsageTestRequest(store.Meta().SessionID, false),
 	)

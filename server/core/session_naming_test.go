@@ -11,33 +11,37 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/chatfixture"
 	modelstub "core/internal/testharness/pty/blackbox"
-	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/metadata"
 	"core/shared/config"
 	"core/shared/protoapi"
-	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
+	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
-	"core/shared/serverapi"
-	"core/shared/textutil"
+
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestNamingContinuesAfterTurnAndCallerEnd(t *testing.T) {
-	testNamingAfterExecutionTargetChange(t, false)
+	testNamingAfterExecutionTargetChange(t, false, false)
 }
 
 func TestNamingOptOutAfterExecutionTargetChange(t *testing.T) {
-	testNamingAfterExecutionTargetChange(t, true)
+	testNamingAfterExecutionTargetChange(t, true, false)
 }
 
-func testNamingAfterExecutionTargetChange(t *testing.T, optOut bool) {
+func TestNamingFailurePublishesAttention(t *testing.T) {
+	testNamingAfterExecutionTargetChange(t, false, true)
+}
+
+func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool) {
 	t.Helper()
 	nanoStarted := make(chan struct{})
 	releaseNano := make(chan struct{})
@@ -54,7 +58,11 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut bool) {
 			close(nanoStarted)
 			select {
 			case <-releaseNano:
-				modelstub.WriteCompletedResponseStream(w, "Fix invoice totals", 10, 4)
+				if namingFails {
+					modelstub.WriteCompletedResponseStream(w, "", 10, 4)
+				} else {
+					modelstub.WriteCompletedResponseStream(w, "Fix invoice totals", 10, 4)
+				}
 			case <-r.Context().Done():
 				t.Error("naming was canceled by the completed Turn/caller")
 			}
@@ -73,10 +81,8 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut bool) {
 		t.Fatal(err)
 	}
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	worktree, worktreeID := filepath.Join(root, "worktrees", "naming"), uuid.NewString()
 	if err := meta.UpsertWorktreeRecord(t.Context(), metadata.WorktreeRecord{
 		ID: worktreeID, WorkspaceID: binding.WorkspaceID, CanonicalRoot: worktree, Managed: true,
@@ -93,11 +99,18 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut bool) {
 	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: meta})
 	store := createCoreSettingsSession(t, app, resolved.Config, binding.ProjectID)
 	id := store.Identity().ID.String()
-	subscription, err := app.ChatSettingsClient().SubscribeChatSettings(t.Context(), &chatsettingspb.SubscribeRequest{SessionId: id})
+	desktopAttention, err := app.AttentionNotificationClient().SubscribeAttentionNotifications(t.Context(), &emptypb.Empty{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer subscription.Close()
+	defer desktopAttention.Close()
+	sessionAttention, err := app.AttentionNotificationClient().SubscribeSessionAttentionNotifications(
+		t.Context(), &attentionpb.SubscribeRequest{SessionId: id},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sessionAttention.Close()
 	catalogChanges, err := app.WorkflowClient().SubscribeWorkflowProject(t.Context(), &workflowpb.ProjectSubscribeRequest{ProjectId: &binding.ProjectID})
 	if err != nil {
 		t.Fatal(err)
@@ -105,24 +118,7 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut bool) {
 	defer catalogChanges.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	wireSettings, err := protoapi.SessionSettingsToProto(resolved.Config.Settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clientSettings, err := protoapi.SessionSettingsFromProto(wireSettings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = app.SessionRuntimeClient().ActivateSessionRuntime(t.Context(), serverapi.SessionRuntimeActivateRequest{
-		SessionID: requestfixture.SessionID(t, id),
-		SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{
-			ActiveSettings: clientSettings, Source: resolved.Config.Source,
-			QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(false),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	chatfixture.OpenRuntime(t, app.ChatMutationClient(), app.SessionTranscriptClient(), id)
 	if err := meta.UpdateSessionExecutionTarget(t.Context(), metadata.SessionExecutionTargetUpdate{
 		SessionID: id, Workspace: &metadata.SessionExecutionTargetUpdateWorkspace{ID: binding.WorkspaceID},
 		Worktree: &metadata.SessionExecutionTargetUpdateWorktree{ID: worktreeID},
@@ -133,7 +129,7 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.bundles.Runtime.runtimeAuthority.SyncExecutionTarget(t.Context(), id, target, nil); err != nil {
+	if err := app.runtimeAuthority.SyncExecutionTarget(t.Context(), id, target, nil); err != nil {
 		t.Fatal(err)
 	}
 	input, err := protoapi.UserTurnInputToProto(runtimeinput.Text("Fix invoice totals"))
@@ -180,17 +176,36 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut bool) {
 	if preview := record.Meta.FirstPromptPreview; preview != "Fix invoice totals" {
 		t.Fatalf("initial user preview = %q", preview)
 	}
-	for {
-		snapshot, err := subscription.Next(ctx)
+	if namingFails {
+		desktopEvent, err := desktopAttention.Next(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if snapshot.SessionName != nil {
-			if *snapshot.SessionName != "Fix invoice totals" {
-				t.Fatalf("saved title = %q", *snapshot.SessionName)
-			}
-			break
+		sessionEvent, err := sessionAttention.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
+		desktopFailure := desktopEvent.GetSessionNamingFailure()
+		if desktopFailure == nil || desktopFailure.ProjectId != binding.ProjectID || desktopFailure.SessionId != id ||
+			desktopFailure.GetError().GetCause() == "" {
+			t.Fatalf("desktop naming failure attention = %+v", desktopEvent)
+		}
+		sessionFailure := sessionEvent.GetSessionNamingFailure()
+		if sessionFailure == nil || sessionFailure.ProjectId != binding.ProjectID || sessionFailure.SessionId != id ||
+			sessionFailure.GetError().GetCause() == "" {
+			t.Fatalf("Session naming failure attention = %+v", sessionEvent)
+		}
+		if desktopEvent.Sequence != sessionEvent.Sequence {
+			t.Fatalf("desktop/Session naming failure sequences = %d, %d", desktopEvent.Sequence, sessionEvent.Sequence)
+		}
+		record, err := meta.ResolvePersistedSession(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.Meta.Name != nil {
+			t.Fatalf("failed naming saved title %q", *record.Meta.Name)
+		}
+		return
 	}
 	change, err := catalogChanges.Next(ctx)
 	if err != nil {
@@ -198,5 +213,12 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut bool) {
 	}
 	if change.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
 		t.Fatalf("saved name did not invalidate Session catalog: %v", change.Resource)
+	}
+	record, err = meta.ResolvePersistedSession(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Meta.Name == nil || *record.Meta.Name != "Fix invoice totals" {
+		t.Fatalf("saved title = %v", record.Meta.Name)
 	}
 }

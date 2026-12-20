@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"core/shared/config"
 	"errors"
 	"net/http/httptest"
 	"os"
@@ -12,8 +13,10 @@ import (
 
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
 	"core/server/core"
 	"core/server/metadata"
+	"core/server/operation"
 	"core/server/sessionruntime"
 	"core/server/sessionservice"
 	"core/server/sessionstore"
@@ -175,10 +178,8 @@ func newSessionRemovalGatewayFixture(t *testing.T) sessionRemovalGatewayFixture 
 	persistenceRoot := t.TempDir()
 	workspaceRoot := t.TempDir()
 	metadataStore := testsetup.OpenStore(t, persistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspaceRoot)
+
 	persisted, err := session.Create(
 		filepath.Join(persistenceRoot, "projects", binding.ProjectID, "sessions"),
 		binding.WorkspaceName,
@@ -190,8 +191,8 @@ func newSessionRemovalGatewayFixture(t *testing.T) sessionRemovalGatewayFixture 
 		t.Fatalf("session.Create: %v", err)
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: persistenceRoot,
-		StoreOptions:    metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil, config.Loaders{}),
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	deleteGate := &blockingSessionRemovalMetadata{
@@ -199,13 +200,15 @@ func newSessionRemovalGatewayFixture(t *testing.T) sessionRemovalGatewayFixture 
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
-	service := sessionservice.NewGlobalSessionLifecycleService(persistenceRoot, authority, deleteGate)
+	operations := operation.NewOperationOwner()
+	t.Cleanup(func() { _ = operations.Close() })
+	service := sessionservice.NewGlobalSessionLifecycleService(persistenceRoot, authority, deleteGate, operations)
 	return sessionRemovalGatewayFixture{remote: newSessionRemovalGatewayRemote(t, service), authority: authority, metadata: metadataStore, session: persisted, deleteGate: deleteGate}
 }
 
 func newSessionRemovalGatewayRemote(t *testing.T, service apicontract.SessionLifecycleService) *client.Remote {
 	t.Helper()
-	appCore, _ := newGatewayTestCore(t, true, true)
+	appCore, _ := newFileGatewayTestCore(t, true, true)
 	gateway, err := NewGateway(&sessionRemovalGatewayDependencies{
 		Core:      appCore,
 		lifecycle: service,

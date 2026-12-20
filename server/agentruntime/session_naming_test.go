@@ -18,7 +18,7 @@ import (
 
 func TestNamingPreviewFailureRejectsWithoutPendingInput(t *testing.T) {
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{Model: "gpt-6-sol"})
 	gate.FailNext(errors.New("preview persistence failed"))
 	if _, err := engine.QueueUserMessage(t.Context(), "Original task"); err == nil {
@@ -42,7 +42,7 @@ func TestNamingAfterFullFirstStep(t *testing.T) {
 			ToolCalls: []llm.ToolCall{{ID: "call", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`)}}},
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("Fixed"), Phase: textutil.Value(llm.MessagePhaseFinal)}},
 	}}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client,
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client,
 		newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: concurrentSiblingTool{started: started, release: release}}),
 		Config{Model: "gpt-6-sol", SessionNaming: &SessionNamingConfig{MaxInputRunes: 1000, Submit: func(input SessionNamingInput) { submitted <- input }}})
 	done := make(chan error, 1)
@@ -75,7 +75,7 @@ func TestNamingSilentToolStep(t *testing.T) {
 			ToolCalls: []llm.ToolCall{{ID: "call", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`)}}},
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("Done"), Phase: textutil.Value(llm.MessagePhaseFinal)}},
 	}}
-	engine := mustNewFakeToolEngine(t, mustCreateTestSession(t), client,
+	engine := mustNewFakeToolEngine(t, mustCreateFileTestSession(t), client,
 		Config{Model: "gpt-6-sol", HeadlessMode: true, SessionNaming: &SessionNamingConfig{MaxInputRunes: 1000, Submit: func(input SessionNamingInput) { submitted <- input }}}, toolspec.ToolExecCommand)
 	if _, err := engine.SubmitUserMessage(t.Context(), "Fix invoices"); err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestNamingSubagentUsesAssignmentWithoutChangingSteer(t *testing.T) {
 			submitted := make(chan SessionNamingInput, 1)
 			var events []Event
 			client := &fakeClient{responses: []llm.Response{finalTextResponse(commentary)}}
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 				Model: "gpt-6-sol",
 				SessionNaming: &SessionNamingConfig{MaxInputRunes: 1000, Submit: func(input SessionNamingInput) {
 					submitted <- input
@@ -162,7 +162,7 @@ func TestNamingResumeAndGoalInput(t *testing.T) {
 			client := &fakeClient{responses: []llm.Response{{Assistant: llm.Message{
 				Role: llm.RoleAssistant, Content: textutil.Value("Done"), Phase: textutil.Value(llm.MessagePhaseFinal),
 			}}}}
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol", SessionNaming: naming, EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol", SessionNaming: naming, EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
 			select {
 			case <-submitted:
 				t.Fatal("opening a Runtime started naming")
@@ -192,7 +192,7 @@ func TestNamingWorkflowAgentExcludedButSubagentAllowed(t *testing.T) {
 			client := &fakeClient{responses: []llm.Response{{Assistant: llm.Message{
 				Role: llm.RoleAssistant, Content: textutil.Value("Done"), Phase: textutil.Value(llm.MessagePhaseFinal),
 			}}}}
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), settings)
 			if workflowAgent {
 				client.responses = []llm.Response{commentaryResponse("Complete",

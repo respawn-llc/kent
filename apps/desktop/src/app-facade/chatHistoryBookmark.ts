@@ -1,12 +1,12 @@
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { useLayoutEffect, useRef, useState } from "react";
-import { resolveChatHistorySessionID, sessionChatHistoryStateSchema } from "./sessionChatHistory";
+import { displayedChatSessionID, sessionChatHistoryStateSchema } from "./sessionChatHistory";
 
 export function useChatHistoryBookmark(projectID: string, routeSessionID: string | null) {
   const { history } = useRouter();
   const { state } = useLocation();
   const { __TSR_index: index, __TSR_key: key } = state;
-  const effectiveSession = resolveChatHistorySessionID(state, projectID, routeSessionID);
+  const effectiveSession = displayedChatSessionID(state, projectID, routeSessionID);
   const [opening, setOpening] = useState({
     index,
     effectiveSession,

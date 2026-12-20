@@ -19,12 +19,12 @@ A task is a durable user-facing unit of work moving through one workflow.
 - Structure worktree-based tasks so each task is independently shippable. Tasks do not share unmerged worktree changes. Keep coupled work in one task, create dependent tasks that can merge sequentially, or select a shared git worktree policy when starting the task.
 - You can inspect the workflow with `kent workflow list` + `kent workflow inspect` for context on what will actually be done for any given task. Adapt the level of detail and how you write requirements in tasks to the workflow you're working with. More info in the `kent-workflows` docs.
 - Task titles should be under 40 characters of plain text.
-- Task bodies should avoid excessive fancy formatting, tables, LaTeX, file trees, verbatim code blocks, and H1 task-level headers like "# Task Title" that duplicate the task title field. Task bodies are for **agents** first, and humans second, keep them on-point.
+- Task bodies should avoid excessive fancy formatting, LaTeX, file trees, verbatim code blocks, and H1 task-level headers like "# Task Title" that duplicate the task title field. Task bodies are for **agents** first, and humans second, keep them on-point.
   - Code samples are fine if they are small, but do not attempt to write the task's code in its body.
 - You do not know **when** tasks will be done - it might be in 10 minutes, or 6 months from now. Avoid including references to any information that can be lost in tasks, such as paths to files on the local user machine outside the workspace (~/Desktop etc.), `/tmp/`-based paths, or ephemeral files. 
 - Tasks are public to other users of the machine and not encrypted, so NEVER include sensitive info, PII, or credentials in tasks. Discuss with the user how the necessary credentials may be provided to agents that want them (`.env`? keychain? etc).
 - Be an effective project manager for agents that will work on the task. The agents will begin working with **zero** extra knowledge or memory beyond **only the task body, workflow node instructions, repo guidance, and worktree repo state**, as their context. Give them context into **why** something is being done, what is the DoD, how to verify completion, what are project and product requirements for the task, what are the completion criteria, what are the caveats to watch out for, what are the decisions made and background for this task. Ask the user questions to clarify anything that might be confusing, up to interpretation, double-edged, ambiguous, uncertain, or imply tradeoffs. Treat the user as the CPO and yourself as the PM. Being effective also implies **avoiding micromanaging** the agents: by default, don't dictate approaches to work, tools to use, filenames, code shapes, skills to use, files to read in the task, unless the user clarifies that's needed per their workflow.
-- Do not speculatively include or invent product behavior, completion criteria, features, requirements the user did not call for when creating tasks. Instead, mark anything tentative as TBD with the user, or ask upfront.
+- Do not speculatively include or invent product behavior, completion criteria, features, requirements, verification the user did not call for when creating tasks. Instead, mark anything tentative as TBD with the user, or ask upfront.
 - Proactively explore and assign task labels and dependencies if the meaning is clear.
 
 ## How to control tasks
@@ -35,8 +35,8 @@ Example: creating a task:
 ```bash
 kent workflow list --project . # pick a workflow
 kent task label list # pick labels
-kent task search "possible duplicates" # look for duplicates or deps
-kent task create --title "Fix flaky workflow tests" --body ".md content" --label "Bug" --label "P0"
+kent task search 'possible duplicates' # look for duplicates or deps
+kent task create --title 'Fix flaky workflow tests' --body '.md content' --label 'Bug' --label 'P0'
 kent task dep add --blocker <task> --blocked <task> [--project <project>] # add dependencies for task chains
 kent task start <short-id> # start only if the user asked to
 ```
@@ -51,12 +51,12 @@ kent task comments list <short-id> # read comments
 ```
 
 ## Comments
-Task comments are task-local notes mostly for **agents**. They are useful for design discussion, decision logs, cross-agent comms, notes or caveats that should not be committed into a worktree but need to be preserved beyond your memory. Good candidates are notes about the approaches taken, discussion between agents, possible followups, caveats, etc. that don't fit in the repository or project's existing documentation paradigms. Generally, feel free to comment under tasks as much as you want if there is no better explicit location specified for the info you're trying to save. Agents that work on the task may or may not read your comments.
+Task comments are task-local notes mostly for **agents**. They are useful for design discussion, decision logs, cross-agent comms, notes or caveats that should not be committed into a worktree but need to be preserved beyond your memory. Good candidates are notes about the approaches taken, discussion between agents, possible followups, caveats, etc. that don't fit in the repository or project's existing documentation paradigms. Generally, feel free to comment under tasks as much as you want if there is no better explicit location specified for the info you're trying to save. Agents that work on the task may or may not read your comments. Avoid documenting or logging your work in comments.
 
 ```bash
-kent task comment add [--project] <short-id-or-task-id> --body "Please prioritize the failing scheduler test."
+kent task comment add [--project] <short-id-or-task-id> --body 'Please prioritize the failing scheduler test.'
 kent task comment list [--project] <short-id-or-task-id>
-kent task comment replace <comment-id> --body "Updated note."
+kent task comment replace <comment-id> --body 'Updated note.'
 ```
 
 ## Approvals, Interruptions, Resumes and Starts
@@ -86,8 +86,8 @@ kent task move <task> <target-node-id> --execution-target none|head|default-bran
 ## Supervising tasks
 The user may ask you to "babysit", supervise or manage running tasks.
 You can learn what agent sessions are running/ran for a task using `kent task sessions` command.
-You can track task completion with `kent task watch` and `kent task wait` commands. 
-- `watch` will block and wait until the task needs any sort of attention - interruption, completion, **question**, approval or error. 
-- You can watch tasks as background shells to get notified about them, then take action, like answering questions with `kent question` command. 
+You can track task completion with `kent task watch` and `kent task wait` commands.
+- `watch` will block and wait until the task needs any sort of attention - interruption, completion, **question**, approval or error.
+- You can watch tasks as background shells to get notified about them, then take action, like answering questions with `kent question` command.
 - `wait` will block until the task completes or errors, excluding attention.
 - You can communicate with the agents working on a task using the `kent run steer` command. Avoid directly resuming task sessions with `kent run --continue`, that may confuse the agent or detach the session from the task.

@@ -41,6 +41,7 @@ import {
 import {
   createBrowserNativeNotifications,
   createTauriNativeNotifications,
+  type BrowserNotificationBridge,
   type NativeNotificationBridge,
 } from "./notifications";
 import { createBrowserWindowFocusControls, createTauriWindowFocusControls } from "./windowFocus";
@@ -48,7 +49,6 @@ import { createBrowserUpdates, createTauriUpdates, type NativeUpdateBridge } fro
 import { appendTauriLog, type NativeLogEntry } from "./logging";
 export { nativeObservation, type NativeOverflowReporter } from "./observation";
 export type { NativeDialogWindowOptions, NativeDialogOpenResult } from "./dialogs";
-export { nativeChatDialogLabel } from "./dialogs";
 export type { NativeLogEntry } from "./logging";
 
 export type {
@@ -57,6 +57,7 @@ export type {
   NativeFilePickerOptions,
   NativeFileSelection,
   NativeFileTarget,
+  NativeOutputFile,
 } from "./fileSystem";
 export type {
   DesktopSelfUpdate,
@@ -73,9 +74,7 @@ export {
   type NativeCapabilityState,
   type NativePlatform,
 } from "./capabilities";
-export { NativeNotificationIDMapper, type NativeNotificationBackendID } from "./notificationIds";
 export {
-  createUnavailableNativeNotifications,
   createBrowserNativeNotifications,
   createTauriNativeNotifications,
   validateNativeNotification,
@@ -84,13 +83,14 @@ export {
   type NativeNotificationApprovalFocus,
   type NativeNotificationPermission,
   type NativeNotificationQuestionFocus,
-  type NativeNotificationRemovalReason,
   type NativeNotificationTarget,
   type NativeNotificationTaskDetailTarget,
   type NativeNotificationSessionTarget,
   type SessionNotificationAction,
   type NativeNotificationBridge,
-  type TauriNativeNotificationOptions,
+  type BrowserNotificationBridge,
+  type TauriAttentionBridge,
+  type DisplayedChat,
 } from "./notifications";
 export {
   createBrowserWindowFocusControls,
@@ -128,7 +128,6 @@ export type NativeBridge = Readonly<{
     resolvePlatform(): Promise<NativePlatform>;
     resolveContext(): Promise<NativeContext>;
     isMainWindow(): boolean;
-    reloadHome(address: string): void;
   }>;
   window: Readonly<{
     setTitle(title: string): Promise<void>;
@@ -136,7 +135,7 @@ export type NativeBridge = Readonly<{
     closeCurrent(): Promise<void>;
     isFocused(): Promise<boolean>;
     focusMain(): Promise<void>;
-    requestMainNavigation(destination: NativeMainNavigation): Promise<void>;
+    requestMainNavigation(destination: NativeMainNavigationRequest): Promise<void>;
     mainNavigationRequests(
       reportOverflow: NativeOverflowReporter,
     ): Stream.Stream<NativeMainNavigation, Error>;
@@ -156,10 +155,12 @@ export type NativeWindowGlassTint = Readonly<{
   alpha: number;
 }>;
 
-export type NativeMainNavigation =
+export type NativeMainNavigationRequest =
   | Readonly<{ kind: "home" }>
   | Readonly<{ kind: "sessionChat"; projectID: string; sessionID: string }>
   | Readonly<{ kind: "taskDetail"; taskID: string }>;
+export type NativeMainNavigation =
+  NativeMainNavigationRequest | Readonly<{ kind: "sessionLink"; url: string }>;
 
 const mainNavigationEvent = "app://main-navigation";
 
@@ -182,7 +183,9 @@ export type BrowserNativeBridgeOptions = Readonly<{
   serverEndpoint?: string | undefined;
 }>;
 
-export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = {}): NativeBridge {
+export function createBrowserNativeBridge(
+  options: BrowserNativeBridgeOptions = {},
+): NativeBridge & Readonly<{ notifications: BrowserNotificationBridge }> {
   const capabilities = createBrowserCapabilities(options.platform ?? "browser");
   const browserWindowFocus = createBrowserWindowFocusControls();
   return {
@@ -214,11 +217,6 @@ export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = 
     settings: createBrowserSettings(options.serverEndpoint),
     app: {
       isMainWindow: () => !window.location.pathname.startsWith("/native-dialog/"),
-      reloadHome: (address) => {
-        const url = new URL("/", window.location.href);
-        url.searchParams.set("appRpcEndpoint", address);
-        window.location.assign(url);
-      },
       async resolvePlatform(): Promise<NativePlatform> {
         return capabilities.platform;
       },
@@ -291,9 +289,6 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
     settings: createTauriSettings(),
     app: {
       isMainWindow: () => getCurrentWindow().label === "main",
-      reloadHome: () => {
-        window.location.assign("/");
-      },
       async resolvePlatform(): Promise<NativePlatform> {
         return normalizeNativePlatform(await invoke<string>("resolve_native_platform"));
       },
@@ -313,7 +308,7 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
       },
       isFocused: tauriWindowFocus.isFocused,
       focusMain: tauriWindowFocus.focusMain,
-      async requestMainNavigation(destination: NativeMainNavigation): Promise<void> {
+      async requestMainNavigation(destination: NativeMainNavigationRequest): Promise<void> {
         await invoke("open_main_window", { destination });
       },
       mainNavigationRequests: (reportOverflow) =>
@@ -370,7 +365,7 @@ function isTauriRuntime(): boolean {
 
 function validateExternalUrl(url: string): string {
   const parsed = new URL(url);
-  if (!["http:", "https:", "mailto:"].includes(parsed.protocol)) {
+  if (!["http:", "https:", "mailto:", "kent:"].includes(parsed.protocol)) {
     throw new Error("External link protocol is not allowed.");
   }
   return parsed.toString();

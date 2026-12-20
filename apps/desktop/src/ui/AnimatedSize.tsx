@@ -16,23 +16,30 @@ export function AnimatedSize({
   contentClassName,
   reflowRef,
   transition,
+  growthOnly = false,
 }: Readonly<{
   children: ReactNode;
   className?: string;
   contentClassName?: string;
   reflowRef?: RefObject<HTMLElement | null>;
   transition?: Transition;
+  growthOnly?: boolean;
 }>) {
   const content = useRef<HTMLDivElement>(null);
   const height = useMotionValue<number | string>("auto");
+  const targetHeight = useRef<number | null>(null);
   const animation = useRef<AnimationPlaybackControls | null>(null);
   const reducedMotion = useReducedMotion();
   useEffect(() => {
     if (!reducedMotion) return;
     animation.current?.stop();
-    if (content.current !== null) height.set(content.current.offsetHeight);
+    if (targetHeight.current !== null) height.set(targetHeight.current);
   }, [reducedMotion, height]);
-  const resize = useEffectEvent((next: number, widthChanged: boolean) => {
+  const resize = useEffectEvent((measured: number, widthChanged: boolean) => {
+    const next =
+      growthOnly && !widthChanged ? Math.max(measured, targetHeight.current ?? measured) : measured;
+    if (next === targetHeight.current && !widthChanged) return;
+    targetHeight.current = next;
     animation.current?.stop();
     if (widthChanged) {
       height.set(next);
@@ -51,23 +58,22 @@ export function AnimatedSize({
     if (element === null) return;
     // Initialize the unscaled layout height without animating from "auto".
     // The popup owns entrance motion; only later content resizes animate here.
-    height.set(element.offsetHeight);
-  }, [height]);
+    animation.current?.stop();
+    targetHeight.current = element.offsetHeight;
+    height.set(targetHeight.current);
+  }, [growthOnly, height]);
   useEffect(() => {
     const element = content.current;
     if (element === null) return;
     // Ancestor refs attach after descendant layout effects.
     const reflowElement = reflowRef?.current ?? element;
-    let measuredHeight = element.offsetHeight;
     let measuredWidth = reflowElement.offsetWidth;
     const observer = new ResizeObserver(() => {
       const nextHeight = element.offsetHeight;
       const nextWidth = reflowElement.offsetWidth;
-      if (nextHeight === measuredHeight && nextWidth === measuredWidth) return;
       // Fit-content bubbles grow horizontally as text arrives. Only changes to
       // their available layout width should bypass the content-height animation.
       resize(nextHeight, nextWidth !== measuredWidth);
-      measuredHeight = nextHeight;
       measuredWidth = nextWidth;
     });
     observer.observe(element);

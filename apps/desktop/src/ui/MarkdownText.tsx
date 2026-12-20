@@ -18,6 +18,7 @@ import { markdownLinkTarget } from "./markdownLinkTarget";
 import { syntaxHighlightingLanguageHints } from "./syntaxHighlighting";
 import { SyntaxHighlightedCode } from "./SyntaxHighlightedCode";
 import { projectMarkdownText } from "./taskBodyMarkdownText";
+import { markdownStreamingFence } from "./markdownStreamingFence";
 import { MarkdownLinkContext } from "./MarkdownLinkContext";
 import "streamdown/styles.css";
 import "./MarkdownText.css";
@@ -31,7 +32,10 @@ export type StaticMarkdownProps = Readonly<{
   taskListItemToggleLabel?: (checked: boolean) => string;
   value: string;
 }>;
-export type StreamingMarkdownProps = Readonly<{ value: string; streaming?: boolean }>;
+export type StreamingMarkdownProps = Readonly<{
+  value: string;
+  streaming?: boolean;
+}>;
 export type TaskBodyMarkdownProps = Readonly<{ value: string }>;
 
 type MarkdownTaskListItemContextValue = Readonly<{
@@ -57,22 +61,23 @@ if (streamdownRaw === undefined || !Array.isArray(streamdownSanitize)) {
   throw new Error("Streamdown must supply its raw HTML and sanitizer configuration.");
 }
 const streamdownSanitizeParameters: readonly unknown[] = streamdownSanitize.slice(1);
-// Harden unconditionally blocks file: URLs. Keep the HTML/image sanitizer;
-// MarkdownExternalLink validates every anchor before making it interactive.
+// MarkdownExternalLink validates each anchor before making it interactive.
 const markdownRehypePlugins = [
   streamdownRaw,
-  [markdownFileSanitize, ...streamdownSanitizeParameters],
+  [markdownSanitize, ...streamdownSanitizeParameters],
 ] satisfies NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
+const streamingRemarkPlugins = [...markdownRemarkPlugins, markdownStreamingFence];
 
-function markdownFileSanitize(options: SanitizeOptions) {
+function markdownSanitize(options: SanitizeOptions) {
   return rehypeSanitize({
     ...options,
     protocols: {
       ...options.protocols,
-      href: [...(options.protocols?.href ?? []), "file"],
+      href: [...(options.protocols?.href ?? []), "file", "kent"],
     },
   });
 }
+
 const markdownAnimation = {
   animation: "blurIn",
   duration: 50,
@@ -140,9 +145,9 @@ function MarkdownCore({
         linkSafety={linkSafety}
         mode={animated ? "streaming" : "static"}
         plugins={markdownPlugins}
-        remarkPlugins={markdownRemarkPlugins}
+        remarkPlugins={animated ? streamingRemarkPlugins : markdownRemarkPlugins}
         rehypePlugins={markdownRehypePlugins}
-        urlTransform={markdownUrlTransform}
+        urlTransform={defaultUrlTransform}
         {...(onChange === undefined ? {} : { parseMarkdownIntoBlocksFn: singleMarkdownBlock })}
       >
         {value}
@@ -151,16 +156,7 @@ function MarkdownCore({
   );
 }
 
-const markdownUrlTransform: NonNullable<ComponentProps<typeof Streamdown>["urlTransform"]> = (
-  url,
-  key,
-  node,
-) => {
-  if (node.tagName === "a" && key === "href" && markdownLinkTarget(url) !== undefined) return url;
-  return defaultUrlTransform(url, key, node);
-};
-
-function MarkdownExternalLink({ children, href, className, title }: ComponentProps<"a">) {
+export function MarkdownExternalLink({ children, href, className, title }: ComponentProps<"a">) {
   const actions = useContext(MarkdownLinkContext);
   const target = markdownLinkTarget(href);
   if (target === undefined) return <span>{children}</span>;
@@ -171,7 +167,7 @@ function MarkdownExternalLink({ children, href, className, title }: ComponentPro
     if (event.button > 1) return;
     event.preventDefault();
     if (target.kind === "external") actions.openExternal(target.url);
-    else actions.openFile?.(target.path);
+    else actions.openFile?.(target);
   };
   return (
     <a

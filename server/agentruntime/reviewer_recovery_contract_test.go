@@ -10,24 +10,22 @@ import (
 )
 
 func TestReviewerSkippedWhenNoToolCalls(t *testing.T) {
-	pipeline := defaultReviewerPipeline{}
-	if pipeline.ShouldRunTurn("edits", newObservedModelClient(&fakeClient{}), false) {
+	client := &fakeClient{}
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{})
+	if engine.shouldRunReviewerTurn("edits", newObservedModelClient(client), false) {
 		t.Fatal("Reviewer ran for edits frequency without a patch edit")
 	}
 }
 
-func TestAppendCommittedEntryRecordDoesNotMutateChatOnAppendFailure(t *testing.T) {
-	store := mustCreateTestSession(t)
+func TestLocalEntryDoesNotMutateChatOnAppendFailure(t *testing.T) {
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 		Model:   "gpt-6-sol",
 		OnEvent: func(event Event) { events = append(events, event) },
 	})
 	blocker := mustBlockTestEventLogAppends(t, store)
-	if err := engine.steer(
-		runtimeTestStepID("entry"),
-		steerLocalEntryIntent(storedLocalEntry{Role: string(transcript.EntryRoleReviewerStatus), Text: "status"}),
-	); err == nil {
+	if err := seedStepLocal(engine, runtimeTestStepID("entry"), storedLocalEntry{Role: string(transcript.EntryRoleReviewerStatus), Text: "status"}); err == nil {
 		t.Fatal("local entry append failure was not surfaced")
 	}
 	if len(events) != 0 {

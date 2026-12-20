@@ -1,15 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { projectMarkdownText } from "@/ui";
-import { turnCompletionPresentation } from "./turnCompletionPresentation";
 import type { TFunction } from "i18next";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
-import type {
-  NativeNotificationRemovalReason,
-  NativeNotificationTarget,
-  SessionNotificationAction,
-} from "@app/native-bridge";
+import type { NativeNotificationActivation, NativeNotificationTarget } from "@app/native-bridge";
 import {
   errorMessage,
   type AttentionNotification,
@@ -19,10 +14,11 @@ import {
 import {
   queryKeys,
   type AppServices,
+  type AppNavigation,
   type SessionChatTarget,
+  type SessionNotificationAction,
   type SidebarRootController,
   type StatusController,
-  recoverOrThrowDebugFailure,
   type DesktopSettings,
 } from "@/app-facade";
 import {
@@ -30,22 +26,122 @@ import {
   attentionNotificationIDKey,
   attentionToastID,
   deliverPendingSurface,
+  deliverAttentionNotification,
   dismissSurface,
   notificationBody,
   notificationTitle,
   readCurrentPendingSurface,
   removeActiveNotification,
+  resolveWindowFocus,
   setSurface,
   taskDetailInitialFocus,
   type SurfaceRecord,
 } from "./attentionNotificationSurfaces";
-import { observeNativeNotificationActivations } from "./chatNotifications";
 
 type PresentationInputs = Readonly<{
   focused: boolean | null;
   delivery: DesktopSettings["notifications"];
-  picker: Readonly<{ projectID: string; sessionID: string }> | null;
 }>;
+
+type AttentionNavigation = Readonly<{
+  services: AppServices;
+  roots: SidebarRootController;
+  openSessionChat(target: SessionChatTarget, action?: SessionNotificationAction): Promise<void>;
+}>;
+
+function openAttentionTarget(
+  { services, roots, openSessionChat }: AttentionNavigation,
+  target: NativeNotificationTarget | AttentionNotificationTarget,
+) {
+  const { logger, nativeBridge: bridge } = services;
+  return Effect.gen(function* () {
+    yield* Effect.tryPromise(async () => bridge.window.focusMain()).pipe(
+      Effect.catch((error) =>
+        Effect.promise(async () =>
+          logger.append("warn", "Focusing the main window for attention failed.", {
+            error: errorMessage(error.cause),
+          }),
+        ),
+      ),
+    );
+    if (target.kind === "session_prompt") {
+      yield* Effect.tryPromise(async () =>
+        openSessionChat(
+          { projectID: target.projectID, sessionID: target.sessionID },
+          "action" in target ? target.action : undefined,
+        ),
+      );
+    } else {
+      const handle = roots.open({
+        kind: "taskDetail",
+        initialFocus: taskDetailInitialFocus(target.focus),
+        inboxNav: true,
+        mode: "overlay",
+        taskID: target.taskID,
+      });
+      yield* Effect.promise(async () => handle.lifecycle);
+    }
+  }).pipe(
+    Effect.as(true),
+    Effect.catch((error) =>
+      Effect.promise(async () =>
+        logger.append("warn", "Opening attention notification target failed.", {
+          error: errorMessage(error.cause),
+          targetKind: target.kind,
+          targetID: target.kind === "session_prompt" ? target.sessionID : target.taskID,
+        }),
+      ).pipe(Effect.as(false)),
+    ),
+  );
+}
+
+export function observeAttentionActivation(
+  { nativeBridge, logger }: AppServices,
+  activate: (value: NativeNotificationActivation) => void,
+) {
+  return nativeBridge.notifications
+    .activations(async () => logger.reportObservationOverflow("notification-activation"))
+    .pipe(
+      Stream.runForEach((value) =>
+        Effect.sync(() => {
+          activate(value);
+        }),
+      ),
+      Effect.catch((error) =>
+        Effect.promise(async () =>
+          logger.append("warn", "Listening for native attention notification activation failed.", {
+            error: errorMessage(error),
+          }),
+        ),
+      ),
+      Effect.as(null),
+    );
+}
+
+export function createNativeAttentionActivation(navigation: AttentionNavigation) {
+  const activate = Atom.fn<NativeNotificationTarget>()(
+    (target) => openAttentionTarget(navigation, target).pipe(Effect.as(null)),
+    { concurrent: true, initialValue: null },
+  );
+  const observation = Atom.make(
+    (get) =>
+      observeAttentionActivation(navigation.services, (value) => {
+        get.set(activate, value.target);
+      }),
+    { initialValue: null },
+  );
+  return { activate, observation };
+}
+
+export function createAttentionInboxInvalidation(client: QueryClient) {
+  return Atom.fn(
+    () =>
+      Effect.promise(async () =>
+        client.invalidateQueries({ queryKey: queryKeys.allAttention, refetchType: "active" }),
+      ).pipe(Effect.as(null)),
+    { concurrent: true, initialValue: null },
+  );
+}
 
 export function createAttentionViewModel({
   services,
@@ -61,20 +157,17 @@ export function createAttentionViewModel({
   t: TFunction;
   status: StatusController;
   roots: SidebarRootController;
-  openSessionChat(target: SessionChatTarget, action?: SessionNotificationAction): Promise<void>;
+  openSessionChat: AppNavigation["openSessionChat"];
   inputs: () => PresentationInputs;
 }>) {
   return Atom.make((get) => {
     const { logger, nativeBridge: bridge } = services;
+    const { notifications } = bridge;
+    if (!("notify" in notifications))
+      throw new Error("The fixture controller requires browser notifications.");
     const surfaces = Atom.make<ReadonlyMap<string, SurfaceRecord>>(new Map());
     get.mount(surfaces);
-    const refresh = Atom.fn(
-      () =>
-        Effect.promise(async () =>
-          client.invalidateQueries({ queryKey: queryKeys.allAttention, refetchType: "active" }),
-        ).pipe(Effect.as(null)),
-      { concurrent: true, initialValue: null },
-    );
+    const refresh = createAttentionInboxInvalidation(client);
     const reportFailure = Atom.fn<Error>()(
       (error) =>
         Effect.promise(async () =>
@@ -82,51 +175,13 @@ export function createAttentionViewModel({
         ).pipe(Effect.as(null)),
       { concurrent: true, initialValue: null },
     );
-    const remove = Atom.fn<Readonly<{ id: string; reason?: NativeNotificationRemovalReason }>>()(
-      ({ id, reason }) =>
-        removeActiveNotification(bridge.notifications, logger, id, reason).pipe(Effect.as(null)),
+    const remove = Atom.fn<string>()(
+      (id) => removeActiveNotification(notifications, logger, id).pipe(Effect.as(null)),
       {
         concurrent: true,
         initialValue: null,
       },
     );
-    const openTarget = Effect.fn("openAttentionTarget")(function* (
-      target: AttentionNotificationTarget | NativeNotificationTarget,
-    ) {
-      if (
-        target.kind === "session_prompt" &&
-        "action" in target &&
-        bridge.capabilities.platform === "macos"
-      ) {
-        yield* Effect.tryPromise(async () =>
-          openSessionChat({ projectID: target.projectID, sessionID: target.sessionID }, target.action),
-        );
-        return;
-      }
-      yield* Effect.tryPromise(async () => bridge.window.focusMain()).pipe(
-        Effect.catch((error) =>
-          Effect.promise(async () =>
-            logger.append("warn", "Focusing the main window for attention failed.", {
-              error: errorMessage(error.cause),
-            }),
-          ),
-        ),
-      );
-      if (target.kind === "session_prompt") {
-        yield* Effect.tryPromise(async () =>
-          openSessionChat({ projectID: target.projectID, sessionID: target.sessionID }),
-        );
-      } else {
-        const handle = roots.open({
-          kind: "taskDetail",
-          initialFocus: taskDetailInitialFocus(target.focus),
-          inboxNav: true,
-          mode: "overlay",
-          taskID: target.taskID,
-        });
-        yield* Effect.promise(async () => handle.lifecycle);
-      }
-    });
     const activate = Atom.fn<
       Readonly<{
         target: AttentionNotificationTarget | NativeNotificationTarget;
@@ -142,18 +197,7 @@ export function createAttentionViewModel({
             setSurface(get, surfaces, id, { notification, state: "activating" });
             status.dismiss(attentionToastID(id));
           }
-          const opened = yield* openTarget(target).pipe(
-            Effect.as(true),
-            Effect.catch((error) =>
-              Effect.promise(async () =>
-                logger.append("warn", "Opening attention notification target failed.", {
-                  error: errorMessage(error.cause),
-                  targetKind: target.kind,
-                  targetID: target.kind === "session_prompt" ? target.sessionID : target.taskID,
-                }),
-              ).pipe(Effect.as(false)),
-            ),
-          );
+          const opened = yield* openAttentionTarget({ services, openSessionChat, roots }, target);
           if (id !== null) {
             const current = get.once(surfaces).get(id);
             if (current?.state === "activating" && current.notification === notification) {
@@ -167,27 +211,7 @@ export function createAttentionViewModel({
         }),
       { concurrent: true, initialValue: null },
     );
-    const suppress = (
-      get: Atom.AtomContext,
-      notification: AttentionNotification,
-      reason?: NativeNotificationRemovalReason,
-    ): boolean => {
-      const { focused, picker } = inputs();
-      if (
-        notification.target.kind !== "session_prompt" ||
-        focused !== true ||
-        picker?.projectID !== notification.target.projectID ||
-        picker.sessionID !== notification.target.sessionID
-      )
-        return false;
-      const id = attentionNotificationIDKey(notification.id);
-      if (get.once(surfaces).get(id)?.state === "toast") status.dismiss(attentionToastID(id));
-      setSurface(get, surfaces, id, { notification, state: "dismissed" });
-      get.set(remove, reason === undefined ? { id } : { id, reason });
-      return true;
-    };
     const showToast = (get: Atom.AtomContext, notification: AttentionNotification) => {
-      if (suppress(get, notification)) return;
       const id = attentionNotificationIDKey(notification.id);
       setSurface(get, surfaces, id, { notification, state: "toast" });
       status.push({
@@ -227,7 +251,7 @@ export function createAttentionViewModel({
               hasNativeNotifications: bridge.capabilities.notifications.basic,
               logger,
               notification: pending.record.notification,
-              notifications: bridge.notifications,
+              notifications,
               showToast: (notification) => {
                 showToast(get, notification);
               },
@@ -239,15 +263,6 @@ export function createAttentionViewModel({
             });
             if (outcome.status !== "retry") return null;
           }
-        }),
-      { concurrent: true, initialValue: null },
-    );
-    const focusChanged = Atom.fn<undefined>()(
-      () =>
-        Effect.sync(() => {
-          const reason = bridge.capabilities.platform === "macos" ? "focus_changed" : undefined;
-          for (const record of get.once(surfaces).values()) suppress(get, record.notification, reason);
-          return null;
         }),
       { concurrent: true, initialValue: null },
     );
@@ -274,15 +289,14 @@ export function createAttentionViewModel({
       (event) =>
         Effect.gen(function* () {
           const completed = event.type === "session_turn_end";
+          const preview = completed ? projectMarkdownText(event.assistantContent) : null;
           const notification = completed
             ? {
                 id: `session-turn-end-${event.sequence.toString()}`,
-                ...turnCompletionPresentation({
-                  title: t("app.attention.sessionEnded", {
-                    name: event.sessionName ?? event.shortID?.toString() ?? event.target.sessionID,
-                  }),
-                  body: projectMarkdownText(event.assistantContent),
+                title: t("app.attention.sessionEnded", {
+                  name: event.sessionName ?? event.shortID?.toString() ?? event.target.sessionID,
                 }),
+                ...(preview === null || preview.length === 0 ? {} : { body: preview }),
                 target: event.target,
               }
             : {
@@ -291,7 +305,7 @@ export function createAttentionViewModel({
                 body: t("app.attention.sessionNamingFailureHelp"),
                 target: event.target,
               };
-          const showFailure = () => {
+          const showFeedback = () => {
             status.push({
               ...notification,
               tone: completed ? "info" : "danger",
@@ -300,32 +314,16 @@ export function createAttentionViewModel({
               },
             });
           };
-          if (inputs().focused === true || !bridge.capabilities.notifications.basic) {
-            showFailure();
-          } else {
-            yield* Effect.tryPromise(async () => {
-              if ((await bridge.notifications.permissionState()) !== "granted") {
-                showFailure();
-                return;
-              }
-              await bridge.notifications.notify({
-                ...notification,
-                target: { ...event.target, action: { kind: "latest" } },
-              });
-            }).pipe(
-              Effect.catch((error) =>
-                Effect.promise(async () =>
-                  recoverOrThrowDebugFailure({
-                    context: { sessionID: event.target.sessionID },
-                    error: error.cause,
-                    logger,
-                    message: "Delivering Session notification failed.",
-                    recover: showFailure,
-                  }),
-                ),
-              ),
-            );
-          }
+          const focused = yield* resolveWindowFocus(bridge.window, () => inputs().focused, logger);
+          yield* deliverAttentionNotification({
+            delivery: inputs().delivery,
+            focused,
+            hasNativeNotifications: bridge.capabilities.notifications.basic,
+            notification,
+            notifications,
+            logger,
+            inApp: Effect.sync(showFeedback),
+          });
           return null;
         }),
       { concurrent: true, initialValue: null },
@@ -351,7 +349,7 @@ export function createAttentionViewModel({
                   else {
                     const id = attentionNotificationIDKey(value.event.id);
                     dismissSurface(get, surfaces, status, id);
-                    get.set(remove, { id });
+                    get.set(remove, id);
                   }
                 } else if (value.kind === "error") {
                   get.set(reportFailure, value.error);
@@ -374,44 +372,8 @@ export function createAttentionViewModel({
       { initialValue: null },
     );
     const activation = Atom.make(
-      observeNativeNotificationActivations(services, (value) => {
+      observeAttentionActivation(services, (value) => {
         get.set(activate, { target: value.target, notification: null });
-      }),
-      { initialValue: null },
-    );
-    const permission = Atom.make(
-      Effect.gen(function* () {
-        if (!bridge.capabilities.notifications.basic) return null;
-        const permission = yield* Effect.tryPromise(async () => bridge.notifications.permissionState()).pipe(
-          Effect.catch((error) =>
-            Effect.promise(async () =>
-              logger.append("warn", "Reading native notification permission failed.", {
-                error: errorMessage(error.cause),
-              }),
-            ).pipe(Effect.as(null)),
-          ),
-        );
-        if (permission === null) return null;
-        yield* Effect.promise(async () =>
-          logger.append("info", "Native notification permission state resolved.", { permission }),
-        );
-        if (permission === "prompt") {
-          yield* Effect.tryPromise(async () => bridge.notifications.requestPermission()).pipe(
-            Effect.flatMap((permission) =>
-              Effect.promise(async () =>
-                logger.append("info", "Native notification permission request completed.", { permission }),
-              ),
-            ),
-            Effect.catch((error) =>
-              Effect.promise(async () =>
-                logger.append("warn", "Requesting native notification permission failed.", {
-                  error: errorMessage(error.cause),
-                }),
-              ),
-            ),
-          );
-        }
-        return null;
       }),
       { initialValue: null },
     );
@@ -419,13 +381,51 @@ export function createAttentionViewModel({
       surfaces: Atom.make((get) => get(surfaces)),
       inbox,
       activation,
-      permission,
+      permission: createAttentionPermission(services),
       activate,
       deliver,
       remove,
-      focusChanged,
       refresh,
       reportFailure,
     } as const;
   });
+}
+
+export function createAttentionPermission({ logger, nativeBridge: bridge }: AppServices) {
+  return Atom.make(
+    Effect.gen(function* () {
+      if (!bridge.capabilities.notifications.basic) return null;
+      const permission = yield* Effect.tryPromise(async () => bridge.notifications.permissionState()).pipe(
+        Effect.catch((error) =>
+          Effect.promise(async () =>
+            logger.append("warn", "Reading native notification permission failed.", {
+              error: errorMessage(error.cause),
+            }),
+          ).pipe(Effect.as(null)),
+        ),
+      );
+      if (permission === null) return null;
+      yield* Effect.promise(async () =>
+        logger.append("info", "Native notification permission state resolved.", { permission }),
+      );
+      if (permission === "prompt") {
+        yield* Effect.tryPromise(async () => bridge.notifications.requestPermission()).pipe(
+          Effect.flatMap((permission) =>
+            Effect.promise(async () =>
+              logger.append("info", "Native notification permission request completed.", { permission }),
+            ),
+          ),
+          Effect.catch((error) =>
+            Effect.promise(async () =>
+              logger.append("warn", "Requesting native notification permission failed.", {
+                error: errorMessage(error.cause),
+              }),
+            ),
+          ),
+        );
+      }
+      return null;
+    }),
+    { initialValue: null },
+  );
 }

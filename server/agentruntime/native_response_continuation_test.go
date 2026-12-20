@@ -100,7 +100,7 @@ func TestNativeMessageBoundaryPromotesNextSourceBeforeAcceptance(t *testing.T) {
 			switch event.Kind {
 			case EventToolCallStarted:
 				apply(&transcriptpb.Event{Payload: &transcriptpb.Event_ToolStart{ToolStart: &transcriptpb.ToolStart{
-					StepId: *event.StepID, ToolCallId: event.ToolCall.ID, ToolName: event.ToolCall.Name,
+					StepId: *event.StepID, ToolCallId: string(event.ToolCall.ID), ToolName: event.ToolCall.Name,
 				}}})
 			case EventAssistantDelta:
 				phase := transcriptpb.AssistantPhase_ASSISTANT_PHASE_COMMENTARY
@@ -251,7 +251,7 @@ func TestNativeThinkingStatusDoesNotBecomeTranscriptHistory(t *testing.T) {
 			}))
 			var statusDelivered bool
 			var committed []TranscriptCommittedRowFact
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
 				Model: "gpt-6-sol",
 				OnEvent: func(event Event) {
@@ -291,7 +291,7 @@ func TestNativeThinkingStatusDoesNotBecomeTranscriptHistory(t *testing.T) {
 			if err := engine.Close(); err != nil {
 				t.Fatal(err)
 			}
-			reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+			reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 			assertReasoning(mustNewestTranscriptFacts(t, reopened))
 		})
 	}
@@ -356,7 +356,7 @@ func TestAcceptedNativeAnswerContinuesWithoutReconstruction(t *testing.T) {
 		}
 		return []string{fmt.Sprintf(`{"type":"response.output_item.done","output_index":0,"item":%s}`, native), fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_native","status":"completed","output":[%s],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`, native)}
 	}))
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if _, err := engine.SubmitUserMessage(t.Context(), "first"); err != nil {
 		t.Fatal(err)
@@ -382,7 +382,7 @@ func TestAcceptedNativeAnswerContinuesWithoutReconstruction(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	assertNative(reopened)
 }
 
@@ -440,7 +440,7 @@ func TestAcceptedNativeReasoningToolOutputSurvivesResultsAndReload(t *testing.T)
 		}
 		return append(events, fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_native","status":"completed","output":[%s],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`, output))
 	}))
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	registry := newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}})
 	var startedCalls []llm.ToolCall
 	var streamedCommentary bool
@@ -499,7 +499,7 @@ func TestAcceptedNativeReasoningToolOutputSurvivesResultsAndReload(t *testing.T)
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, registry, cfg)
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, registry, cfg)
 	assertNative(reopened)
 }
 
@@ -546,7 +546,7 @@ func TestNativeCustomPatchExecutesOnceAndReplaysToGrokAfterReload(t *testing.T) 
 		}
 		return runtimeFinalAnswerEvents("done")
 	}))
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, client,
 		newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolPatch, Handler: patch}),
 		Config{Model: "gpt-6-sol", TranscriptWorkingDir: workspace, EnabledTools: []toolspec.ID{toolspec.ToolPatch}, OnEvent: func(event Event) {
@@ -627,7 +627,7 @@ func TestNativeCustomPatchExecutesOnceAndReplaysToGrokAfterReload(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), grokClient, newTestToolRegistry(t),
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), grokClient, newTestToolRegistry(t),
 		Config{Model: "grok-4.7", TranscriptWorkingDir: workspace, EnabledTools: []toolspec.ID{toolspec.ToolPatch}})
 	if _, err := reopened.SubmitUserMessage(t.Context(), "continue on Grok"); err != nil {
 		t.Fatal(err)
@@ -695,7 +695,7 @@ func TestNativeStreamOnlyReasoningRemainsReadableAfterReload(t *testing.T) {
 			fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_empty","status":"completed","output":[%s,%s]}}`, native, answer),
 		}
 	}))
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if _, err := engine.SubmitUserMessage(t.Context(), "first"); err != nil {
 		t.Fatal(err)
@@ -717,7 +717,7 @@ func TestNativeStreamOnlyReasoningRemainsReadableAfterReload(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	check(mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"}))
+	check(mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"}))
 }
 
 func TestNativeLeadingWhitespacePresentationSurvivesReload(t *testing.T) {
@@ -736,7 +736,7 @@ func TestNativeLeadingWhitespacePresentationSurvivesReload(t *testing.T) {
 			fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_whitespace","status":"completed","output":[%s]}}`, bytes.Join(nativeBytes(output), []byte(","))),
 		}
 	}))
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var streamed string
 	surface := ongoing.NewSurface(&bytes.Buffer{})
 	frame := ongoing.FrameInput{Size: ongoing.Size{Width: 80, Height: 24}}
@@ -795,7 +795,7 @@ func TestNativeLeadingWhitespacePresentationSurvivesReload(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	check(mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"}))
+	check(mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"}))
 }
 
 func TestNativeOutputPresentationKeepsInterleavedHostedCalls(t *testing.T) {
@@ -814,7 +814,7 @@ func TestNativeOutputPresentationKeepsInterleavedHostedCalls(t *testing.T) {
 		}
 		return append(events, fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_ordered","status":"completed","output":[%s],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`, bytes.Join(nativeBytes(output), []byte(","))))
 	}))
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	cfg := Config{Model: "gpt-6-sol", WebSearchMode: "native", EnabledTools: []toolspec.ID{toolspec.ToolWebSearch}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), cfg)
 	if _, err := engine.SubmitUserMessage(t.Context(), "search"); err != nil {
@@ -830,7 +830,7 @@ func TestNativeOutputPresentationKeepsInterleavedHostedCalls(t *testing.T) {
 			} else if entry.Role == "reasoning" {
 				actual = append(actual, "reasoning")
 			} else if entry.ToolCallID == "search_native" && entry.Role == "tool_call" {
-				actual = append(actual, entry.ToolCallID)
+				actual = append(actual, string(entry.ToolCallID))
 			}
 		}
 		if !reflect.DeepEqual(actual, []string{"before", "reasoning", "search_native", "after", "final"}) {
@@ -841,7 +841,7 @@ func TestNativeOutputPresentationKeepsInterleavedHostedCalls(t *testing.T) {
 			if row.Assistant != nil {
 				committedOrder = append(committedOrder, row.Assistant.Text)
 			} else if row.Tool != nil {
-				committedOrder = append(committedOrder, row.Tool.ToolCallID)
+				committedOrder = append(committedOrder, string(row.Tool.ToolCallID))
 			} else if row.ReasoningTrace != nil {
 				committedOrder = append(committedOrder, "reasoning")
 			}
@@ -864,7 +864,7 @@ func TestNativeOutputPresentationKeepsInterleavedHostedCalls(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), cfg)
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), cfg)
 	assertOrder(reopened)
 }
 
@@ -891,7 +891,7 @@ func TestAcceptedInvisibleNativeOutputContinuesWithoutVisibleRows(t *testing.T) 
 		}
 		return []string{fmt.Sprintf(`{"type":"response.output_item.done","output_index":0,"item":%s}`, output), fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_native","status":"completed","output":[%s],"end_turn":%t,"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`, output, turn > 1)}
 	}))
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if _, err := engine.SubmitUserMessage(t.Context(), "continue"); err != nil {
 		t.Fatal(err)
@@ -916,7 +916,7 @@ func TestAcceptedInvisibleNativeOutputContinuesWithoutVisibleRows(t *testing.T) 
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	assertInvisible(reopened)
 }
 
@@ -1059,7 +1059,7 @@ func TestNativeHostedSearchContinuesWithoutFunctionOutput(t *testing.T) {
 		}
 		return []string{fmt.Sprintf(`{"type":"response.output_item.done","output_index":0,"item":%s}`, final), `{"type":"response.completed","response":{"id":"hosted-final","output":[]}}`}
 	}))
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	config := Config{Model: "gpt-6-sol", WebSearchMode: "native", EnabledTools: []toolspec.ID{toolspec.ToolWebSearch, toolspec.ToolExecCommand}}
 	registry := newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}})
 	engine := mustNewTestEngine(t, store, client, registry, config)
@@ -1093,7 +1093,7 @@ func TestNativeHostedSearchContinuesWithoutFunctionOutput(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, registry, config)
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, registry, config)
 	check(reopened)
 	if _, err := reopened.SubmitUserMessage(t.Context(), "continue after reload"); err != nil {
 		t.Fatal(err)

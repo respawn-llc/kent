@@ -9,6 +9,7 @@ export const sessionChatHistoryStateSchema = z.looseObject({
     .object({
       catalogOrigin: sessionChatCatalogOriginSchema.nullable(),
       projectID: z.string().min(1),
+      openingID: z.uuid().optional(),
       deliveredSessionID: z.string().min(1).nullable().optional(),
     })
     .nullable()
@@ -18,11 +19,13 @@ export const sessionChatHistoryStateSchema = z.looseObject({
 export type SessionChatCatalogOrigin = z.output<typeof sessionChatCatalogOriginSchema>;
 export type SessionChatHistoryState = z.output<typeof sessionChatHistoryStateSchema>;
 
-export function resolveChatHistorySessionID(
-  state: unknown,
-  projectID: string,
-  routeSessionID: string | null,
+export function displayedChatSessionID(
+  historyState: unknown,
+  projectID: string | undefined,
+  routeSessionID: string | null | undefined,
 ): string | null {
-  const bookmark = sessionChatHistoryStateSchema.parse(state).sessionChat;
-  return bookmark?.projectID === projectID ? (bookmark.deliveredSessionID ?? routeSessionID) : routeSessionID;
+  const metadata = sessionChatHistoryStateSchema.parse(historyState).sessionChat;
+  return metadata?.projectID === projectID
+    ? (metadata?.deliveredSessionID ?? routeSessionID ?? null)
+    : (routeSessionID ?? null);
 }

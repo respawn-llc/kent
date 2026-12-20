@@ -47,7 +47,6 @@ type AttentionNotificationEvent struct {
 	Type                 AttentionNotificationEventType    `json:"type"`
 	Pending              *AttentionNotification            `json:"pending,omitempty"`
 	ID                   *AttentionNotificationID          `json:"id,omitempty"`
-	Kind                 AttentionNotificationKind         `json:"kind,omitempty"`
 	OccurredAt           *time.Time                        `json:"occurred_at,omitempty"`
 }
 
@@ -58,7 +57,6 @@ type AttentionNotificationID struct {
 
 type AttentionNotification struct {
 	ID                     AttentionNotificationID                           `json:"id"`
-	Kind                   AttentionNotificationKind                         `json:"kind"`
 	OccurredAt             time.Time                                         `json:"occurred_at"`
 	Revision               uint64                                            `json:"revision"`
 	Question               *AttentionNotificationQuestionState               `json:"question,omitempty"`
@@ -69,13 +67,8 @@ type AttentionNotification struct {
 }
 
 type AttentionNotificationQuestionState struct {
-	PreparedAskIDs          []string `json:"prepared_ask_ids"`
-	MaterializedAskIDs      []string `json:"materialized_ask_ids"`
-	CurrentUnresolvedAskIDs []string `json:"current_unresolved_ask_ids"`
-	SkippedAskIDs           []string `json:"skipped_ask_ids"`
-	Preview                 string   `json:"preview,omitempty"`
-	DisplayCount            int      `json:"display_count"`
-	MaterializedCount       int      `json:"materialized_count"`
+	Preview      string `json:"preview,omitempty"`
+	DisplayCount int    `json:"display_count"`
 }
 
 type AttentionNotificationApprovalState struct {
@@ -84,8 +77,7 @@ type AttentionNotificationApprovalState struct {
 }
 
 type AttentionNotificationWorkflowApprovalState struct {
-	ApprovalID string `json:"approval_id"`
-	Message    string `json:"message,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 type AttentionNotificationInterruptedCurrentNodeState struct {

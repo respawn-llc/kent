@@ -97,7 +97,7 @@ func forwardBackgroundEvents(t *testing.T, manager *shelltool.Manager, eng *Engi
 }
 
 func TestMultipleBackgroundShellNoticesFlushTogetherOnFirstAvailableSlot(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -226,8 +226,8 @@ func TestMultipleBackgroundShellNoticesFlushTogetherOnFirstAvailableSlot(t *test
 		if _, ok := immediateUpdates[evt.Background.ID]; !ok {
 			continue
 		}
-		if evt.CommittedEntryCount != 0 || evt.CommittedEntryStartSet {
-			t.Fatalf("background update should not claim committed transcript range, got %+v", evt)
+		if evt.CommittedTranscriptChanged || len(TranscriptCommittedRowFactsFromEvent(evt)) != 0 {
+			t.Fatalf("background update should be transient, got %+v", evt)
 		}
 		immediateUpdates[evt.Background.ID] = true
 	}
@@ -239,7 +239,7 @@ func TestMultipleBackgroundShellNoticesFlushTogetherOnFirstAvailableSlot(t *test
 }
 
 func TestCompletedWriteStdinPollConsumesPendingBackgroundNotice(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	fifoPath := filepath.Join(t.TempDir(), "release-command")
 	if err := unix.Mkfifo(fifoPath, 0o600); err != nil {
 		t.Fatal(err)
@@ -350,7 +350,7 @@ func TestCompletedWriteStdinPollConsumesPendingBackgroundNotice(t *testing.T) {
 }
 
 func TestSubmitUserShellCommandKeepsCompactHumanPresentation(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand, out: mustJSON("fixture output")}}), Config{Model: "gpt-6-sol"})
 
@@ -382,7 +382,7 @@ func TestParallelToolsReturnDeclaredOrder(t *testing.T) {
 }
 
 func testParallelToolsReturnDeclaredOrder(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -453,7 +453,7 @@ func TestParallelToolCompletionsStayPendingUntilResultGroupClose(t *testing.T) {
 }
 
 func testParallelToolCompletionsStayPendingUntilResultGroupClose(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	watchdog, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
@@ -543,7 +543,7 @@ func testParallelToolCompletionsStayPendingUntilResultGroupClose(t *testing.T) {
 	for len(completedIDs) < 2 {
 		select {
 		case completed := <-toolCompleted:
-			completedIDs = append(completedIDs, completed.CallID)
+			completedIDs = append(completedIDs, string(completed.CallID))
 		case <-watchdog.Done():
 			t.Fatalf("timed out waiting for grouped completions: %v", watchdog.Err())
 		}
@@ -562,7 +562,7 @@ func testParallelToolCompletionsStayPendingUntilResultGroupClose(t *testing.T) {
 }
 
 func TestAskQuestionToolCallsMaterializeConcurrentlyAndReturnDeclaredOrder(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	sequencer := &serialPairProbeTool{
 		firstID:       "call-ask-1",
 		secondID:      "call-ask-2",
@@ -573,8 +573,7 @@ func TestAskQuestionToolCallsMaterializeConcurrentlyAndReturnDeclaredOrder(t *te
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t,
 		tools.HandlerRegistration{ID: toolspec.ToolAskQuestion, Handler: sequencer},
 	), Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	stepID := runtimeTestStepID("sequential-ask-question-tools")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
 	done := make(chan struct {
@@ -619,7 +618,7 @@ func TestAskQuestionToolCallsMaterializeConcurrentlyAndReturnDeclaredOrder(t *te
 }
 
 func TestWorkflowPromptCapableToolCallsDoNotBlockAskQuestion(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	sequencer := &serialPairProbeTool{
 		firstID:       "call-patch",
 		secondID:      "call-ask",
@@ -635,8 +634,7 @@ func TestWorkflowPromptCapableToolCallsDoNotBlockAskQuestion(t *testing.T) {
 		EnabledTools: []toolspec.ID{toolspec.ToolPatch, toolspec.ToolAskQuestion},
 	})
 	publishTestWorkflowExecution(t, eng, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool))
-	stepID := runtimeTestStepID("workflow-prompt-capable-tools")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
 	done := make(chan error, 1)
@@ -672,7 +670,7 @@ func TestWorkflowPromptCapableToolCallsDoNotBlockAskQuestion(t *testing.T) {
 }
 
 func TestPersistedAssistantToolCallsContainNoUIDisplayMarkers(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -748,11 +746,10 @@ func TestExecuteToolCallsAppliesToolCompletionByCommitReceipt(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name+"/uncommitted", func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			eng := mustNewTestEngine(t, store, &fakeClient{}, tc.registry, Config{Model: "gpt-6-sol"})
 			mustBlockTestEventLogAppends(t, store)
-			stepID := runtimeTestStepID(tc.name + "/uncommitted")
-			restoreStep := setTestActiveStep(eng, stepID)
+			stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 			defer restoreStep()
 
 			_, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
@@ -770,11 +767,10 @@ func TestExecuteToolCallsAppliesToolCompletionByCommitReceipt(t *testing.T) {
 		t.Run(tc.name+"/committed_observer_error", func(t *testing.T) {
 			observerErr := errors.New("tool completion observer failed")
 			gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-			store := mustCreateNamedTestSession(t, "ws", t.TempDir(), session.WithPersistenceObserver(gate))
+			store := mustCreateNamedFileTestSession(t, "ws", t.TempDir(), session.WithPersistenceObserver(gate))
 			eng := mustNewTestEngine(t, store, &fakeClient{}, tc.registry, Config{Model: "gpt-6-sol"})
 			gate.FailAfterCommit(observerErr)
-			stepID := runtimeTestStepID(tc.name + "/committed-observer-error")
-			restoreStep := setTestActiveStep(eng, stepID)
+			stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 			defer restoreStep()
 
 			_, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{

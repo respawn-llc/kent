@@ -14,6 +14,7 @@ import (
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -69,9 +70,9 @@ func TestSessionWorkspaceRetargeterRejectsInvalidDestinationBeforeScheduling(t *
 				var err error
 				if scheduled {
 					active := engine.ActiveRun()
-					_, err = retargeter.ScheduleWorkspaceRetarget(t.Context(), req, &sessionlaunchpb.RuntimeStepOrigin{StepId: active.StepID}, worktreecontract.NewOperationID())
+					_, err = retargeter.scheduleWorkspaceRetarget(t, t.Context(), req, &sessionlaunchpb.RuntimeStepOrigin{StepId: active.StepID}, worktreecontract.NewOperationID())
 				} else {
-					_, err = retargeter.RetargetWorkspace(t.Context(), req)
+					_, err = retargeter.retargetWorkspace(t, t.Context(), req)
 				}
 				var failure *serverapi.SessionRetargetError
 				if !errors.As(err, &failure) || failure.Reason != serverapi.SessionRetargetWorkflowOwned ||
@@ -188,10 +189,8 @@ func newRealSessionRetargetFixture(t *testing.T, useBlockingObserver bool, sourc
 	if err := os.MkdirAll(retargetRoot, 0o755); err != nil {
 		t.Fatalf("MkdirAll retarget: %v", err)
 	}
-	sourceBinding, err := metadataStore.RegisterWorkspaceBinding(ctx, sourceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding source: %v", err)
-	}
+	sourceBinding := testsetup.ProjectForWorkspace(t, metadataStore, sourceRoot)
+
 	targetProject, err := metadataStore.CreateProjectForWorkspaceWithKey(ctx, targetRoot, "Target", "")
 	if err != nil {
 		t.Fatalf("CreateProjectForWorkspace target: %v", err)
@@ -239,7 +238,7 @@ func newRealSessionRetargetFixture(t *testing.T, useBlockingObserver bool, sourc
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
-		PersistenceRoot:               persistenceRoot,
+		ConnectionResolver:            authservice.NewConnectionResolver(persistenceRoot, nil, nil, config.Loaders{}),
 		StoreOptions:                  storeOptions,
 	})
 	t.Cleanup(func() {
@@ -270,7 +269,7 @@ func (f realSessionRetargetFixture) retargeter(metadataSource sessionRetargetMet
 func completeWorkspaceRetarget(t *testing.T, retargeter *SessionWorkspaceRetargeter, req metadata.SessionWorkspaceRetargetRequest) error {
 	t.Helper()
 	completed := make(chan error, 1)
-	_, err := retargeter.ScheduleWorkspaceRetargetResolutionWithCompletion(
+	_, err := retargeter.scheduleWorkspaceRetargetWithCompletion(t,
 		t.Context(), req, nil, worktreecontract.NewOperationID(),
 		func(context.Context) (metadata.SessionWorkspaceRetargetRequest, error) { return req, nil },
 		func(err error) { completed <- err },
@@ -294,27 +293,29 @@ func (f realSessionRetargetFixture) openRuntime(t *testing.T) {
 func (f realSessionRetargetFixture) runtimePlan(t *testing.T, client llm.Client, enabled ...toolspec.ID) sessionruntime.AgentRuntimePlan {
 	t.Helper()
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: f.sourceBinding.CanonicalRoot,
-		EnabledTools:      enabled,
-		Settings: testsetup.WriteProviderSettings(t, f.metadata.PersistenceRoot(), config.Settings{
-			Model:    "gpt-6-sol",
-			Reviewer: config.ReviewerSettings{Frequency: "off"},
-			Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		}),
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(f.sourceBinding.CanonicalRoot, f.sourceBinding.CanonicalRoot, f.sourceBinding.ProjectID)
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			context.ManagedWorktree, err = tools.NewManagedWorktreePathContext(f.managedBase, nil, nil)
-			if err != nil {
-				t.Fatalf("NewManagedWorktreePathContext: %v", err)
-			}
-			return context
-		}(),
-		Client: client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: f.sourceBinding.CanonicalRoot,
+			EnabledTools:      enabled,
+			Settings: testsetup.WriteProviderSettings(t, f.metadata.PersistenceRoot(), config.Settings{
+				Model:    "gpt-6-sol",
+				Reviewer: config.ReviewerSettings{Frequency: "off"},
+				Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+			}),
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(f.sourceBinding.CanonicalRoot, f.sourceBinding.CanonicalRoot, f.sourceBinding.ProjectID)
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				context.ManagedWorktree, err = tools.NewManagedWorktreePathContext(f.managedBase, nil, nil)
+				if err != nil {
+					t.Fatalf("NewManagedWorktreePathContext: %v", err)
+				}
+				return context
+			}(),
+			Client: client,
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewAgentRuntimePlan: %v", err)
@@ -594,7 +595,7 @@ func TestSessionWorkspaceRetargeterSchedulesSelfRebindAtStepBoundary(t *testing.
 			return errors.New("active Agent Step is required")
 		}
 		requestCtx, cancelRequest := context.WithCancel(t.Context())
-		_, err := retargeter.ScheduleWorkspaceRetargetResolutionWithCompletion(
+		_, err := retargeter.scheduleWorkspaceRetargetWithCompletion(t,
 			requestCtx,
 			request,
 			&sessionlaunchpb.RuntimeStepOrigin{StepId: active.StepID},
@@ -648,6 +649,18 @@ func TestSessionWorkspaceRetargeterSchedulesSelfRebindAtStepBoundary(t *testing.
 		return nil
 	}); err != nil {
 		t.Fatalf("inspect rebound runtime: %v", err)
+	}
+	if err := fixture.authority.RunSessionMaintenance(t.Context(), fixture.childID.String(), func(_ context.Context, _ *session.Store, active *sessionruntime.ActiveRuntimeMaintenance) error {
+		filesystem := active.PreviousFilesystemContext
+		managed := filesystem.ManagedWorktree
+		if filesystem.Access.ProjectID != targetProjectID || managed == nil ||
+			managed.IsForeignManagedWorktreePath(canonicalRetargetTestPath(t, targetWorktreeRoot)) ||
+			!managed.IsForeignManagedWorktreePath(filepath.Join(canonicalRetargetTestPath(t, fixture.managedBase), "sibling", "file.txt")) {
+			t.Errorf("rebound runtime must permit only the selected Worktree under the managed base: %+v", filesystem)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	reopened, err := session.OpenByID(
 		fixture.metadata.PersistenceRoot(),
@@ -721,7 +734,7 @@ func TestSessionWorkspaceRetargeterPublishesFailureBeforeQueuedModelWorkResumes(
 				if active == nil {
 					return errors.New("active Agent Step is required")
 				}
-				_, err := retargeter.ScheduleWorkspaceRetarget(
+				_, err := retargeter.scheduleWorkspaceRetarget(t,
 					t.Context(),
 					request, &sessionlaunchpb.RuntimeStepOrigin{StepId: active.StepID}, worktreecontract.NewOperationID(),
 				)
@@ -741,7 +754,7 @@ func TestSessionWorkspaceRetargeterPublishesFailureBeforeQueuedModelWorkResumes(
 			case <-time.After(3 * time.Second):
 				t.Fatal("self-rebind was not scheduled")
 			}
-			_, accepted, err := engine.QueueUserMessageForActiveRun(
+			_, _, accepted, err := engine.QueueUserMessageForActiveRun(
 				context.Background(), runtimeids.NewQueueItemID().String(), "continue after the failed move",
 				nil,
 			)
@@ -811,7 +824,7 @@ func TestSessionWorkspaceRetargeterMovesRealArtifactAndMetadataAcrossProjects(t 
 		t.Fatalf("PlanSessionWorkspaceRetarget: %v", err)
 	}
 
-	result, err := fixture.retargeter(fixture.metadata, retargetProcessSource{}).RetargetWorkspace(context.Background(), req)
+	result, err := fixture.retargeter(fixture.metadata, retargetProcessSource{}).retargetWorkspace(t, context.Background(), req)
 	if err != nil {
 		t.Fatalf("RetargetWorkspace: %v", err)
 	}
@@ -891,7 +904,7 @@ func TestSessionWorkspaceRetargeterTreatsCommittedIdentityPublicationFailureAsNo
 		retargetProcessSource{},
 	)
 
-	result, err := retargeter.RetargetWorkspace(context.Background(), req)
+	result, err := retargeter.retargetWorkspace(t, context.Background(), req)
 	if err != nil {
 		t.Fatalf("committed RetargetWorkspace reported notification failure: %v", err)
 	}
@@ -918,7 +931,7 @@ func TestSessionWorkspaceRetargeterRejectsBackgroundProcessWithoutMovingArtifact
 	}
 	for _, owner := range []string{req.SessionID, ""} {
 		process := shelltool.Snapshot{ID: "blocking-process", OwnerSessionID: owner, Running: true}
-		_, retargetErr := fixture.retargeter(fixture.metadata, retargetProcessSource{process}).RetargetWorkspace(context.Background(), req)
+		_, retargetErr := fixture.retargeter(fixture.metadata, retargetProcessSource{process}).retargetWorkspace(t, context.Background(), req)
 		var typed *serverapi.SessionRetargetError
 		if owner == "" && retargetErr == nil {
 			t.Fatal("RetargetWorkspace accepted a running process without owner identity")
@@ -956,7 +969,7 @@ func TestSessionRetargetSelectorFailureIdentity(t *testing.T) {
 	if err != nil || identity.ShortID == nil {
 		t.Fatalf("numbered fixture: %v", err)
 	}
-	service := NewGlobalSessionLifecycleService(t.TempDir(), f.authority, f.metadata).
+	service := newTestGlobalSessionLifecycleService(t, t.TempDir(), f.authority, f.metadata).
 		WithWorkspaceRetargeter(f.retargeter(f.metadata, retargetProcessSource{{ID: "blocking", OwnerSessionID: f.childID.String(), Running: true}}))
 	for _, numbered := range []bool{true, false} {
 		selectors := []runtimeids.SessionSelector{identity.ID}
@@ -1020,7 +1033,7 @@ func TestSessionWorkspaceRetargeterSharedRootRemainsPersistable(t *testing.T) {
 				req.ProjectID = &targetProjectID
 				wantProjectID = targetProjectID
 			}
-			result, err := fixture.retargeter(fixture.metadata, retargetProcessSource{}).RetargetWorkspace(context.Background(), req)
+			result, err := fixture.retargeter(fixture.metadata, retargetProcessSource{}).retargetWorkspace(t, context.Background(), req)
 			if err != nil {
 				t.Fatalf("RetargetWorkspace: %v", err)
 			}
@@ -1107,7 +1120,7 @@ func TestSessionWorkspaceRetargeterReconcilesOwnExistingArtifact(t *testing.T) {
 			if failCommit {
 				source = failingSessionRetargetCommit{Store: fixture.metadata, err: commitError}
 			}
-			_, err = fixture.retargeter(source, retargetProcessSource{}).RetargetWorkspace(t.Context(), req)
+			_, err = fixture.retargeter(source, retargetProcessSource{}).retargetWorkspace(t, t.Context(), req)
 			if failCommit {
 				if !errors.Is(err, commitError) {
 					t.Fatalf("retarget error = %v", err)
@@ -1158,7 +1171,7 @@ func TestSessionWorkspaceRetargeterRejectsUnrelatedOccupiedArtifact(t *testing.T
 	if err := os.WriteFile(marker, []byte("occupied"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = fixture.retargeter(fixture.metadata, retargetProcessSource{}).RetargetWorkspace(t.Context(), req)
+	_, err = fixture.retargeter(fixture.metadata, retargetProcessSource{}).retargetWorkspace(t, t.Context(), req)
 	if err == nil {
 		t.Fatal("unrelated occupied target accepted")
 	}
@@ -1191,7 +1204,7 @@ func TestSessionWorkspaceRetargeterMovesDormantSessionWithoutRuntimeRebind(t *te
 		t.Fatalf("PlanSessionWorkspaceRetarget: %v", err)
 	}
 
-	result, err := fixture.retargeter(fixture.metadata, retargetProcessSource{}).RetargetWorkspace(context.Background(), req)
+	result, err := fixture.retargeter(fixture.metadata, retargetProcessSource{}).retargetWorkspace(t, context.Background(), req)
 	if err != nil {
 		t.Fatalf("RetargetWorkspace: %v", err)
 	}
@@ -1250,7 +1263,7 @@ func TestSessionWorkspaceRetargeterStaleObserverCannotRestorePreviousTarget(t *t
 	}
 	retargetDone := make(chan retargetOutcome, 1)
 	go func() {
-		result, err := fixture.retargeter(fixture.metadata, retargetProcessSource{}).RetargetWorkspace(context.Background(), req)
+		result, err := fixture.retargeter(fixture.metadata, retargetProcessSource{}).retargetWorkspace(t, context.Background(), req)
 		retargetDone <- retargetOutcome{result: result, err: err}
 	}()
 	close(fixture.observer.release)

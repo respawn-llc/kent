@@ -2,17 +2,17 @@ package runtime
 
 import (
 	"context"
+
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	shelltool "core/server/tools/shell"
 	"core/server/workflowruntime"
-	"core/shared/clientui"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -87,15 +87,11 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 			callErrs[i] = fatal
 			break
 		}
-		started := Event{Kind: EventToolCallStarted, StepID: exactStepIDPointer(stepID), ToolCall: &transcriptCall, CommittedTranscriptChanged: true}
+		var batch *tools.AskQuestionBatchMetadata
 		if i == 0 {
-			started.PreparedQuestionBatch = questionBatch
+			batch = questionBatch
 		}
-		if start, ok := e.pendingToolCallStart(call.ID); ok {
-			started.CommittedEntryStart = start
-			started.CommittedEntryStartSet = true
-		}
-		if err := e.steer(stepID, steerEventIntent(started)); err != nil {
+		if err := e.steer(stepID, steering.ToolStarted[*outputReducer](transcriptCall, batch)); err != nil {
 			failure := fmt.Errorf(
 				"persist tool started (call_id=%s tool=%s): %w",
 				call.ID,
@@ -115,7 +111,6 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 		wg.Add(1)
 		go func(tc llm.ToolCall, toolID toolspec.ID, knownTool bool, inputErr error, askBatch *tools.AskQuestionBatchMetadata) {
 			defer wg.Done()
-			defer e.forgetPendingToolCallStart(tc.ID)
 
 			res, completed, callErr := e.executePreparedToolCall(executionCtx, stepID, tc, toolID, knownTool, inputErr, askBatch)
 			if fatal := collector.fatalSnapshot(); fatal != nil {
@@ -126,17 +121,13 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 				return
 			}
 			var outcome *resultGroupReportOutcome
-			report := steerResultGroupReportIntent(
+			report := steering.ResultGroupReport[*outputReducer](
 				collector,
 				tc.ID,
 				resultGroupUnit{result: res},
 				&outcome,
+				askBatch,
 			)
-			if askBatch != nil {
-				id := clientui.ToolCallID(tc.ID)
-				event := Event{Kind: EventQuestionCandidateFinished, StepID: exactStepIDPointer(stepID), FinishedQuestionCandidate: &id}
-				report.items = append([]steeringItem{{event: &event}}, report.items...)
-			}
 			if err := e.steer(stepID, report); err != nil {
 				if fatal := collector.fatalSnapshot(); fatal != nil {
 					cancelExecution()
@@ -198,9 +189,10 @@ func (t *defaultToolExecutor) resultGroupEffectBarrier(
 	cancel context.CancelFunc,
 ) tools.EffectBarrier {
 	return func(reason tools.EffectBarrierReason) error {
-		flushReason, err := resultGroupFlushReasonForEffect(reason)
-		if err != nil {
-			return err
+		switch reason {
+		case tools.EffectBarrierQuestion, tools.EffectBarrierApproval, tools.EffectBarrierCompleteNode:
+		default:
+			return fmt.Errorf("unknown tool effect barrier reason %d", reason)
 		}
 		return runResultGroupEffectBarrier(
 			ctx,
@@ -208,8 +200,7 @@ func (t *defaultToolExecutor) resultGroupEffectBarrier(
 			cancel,
 			func() error {
 				return t.engine.steer(
-					stepID,
-					steerResultGroupFlushIntent(collector, flushReason),
+					stepID, steering.ResultGroupFlush[*outputReducer](collector),
 				)
 			},
 		)
@@ -239,21 +230,6 @@ func runResultGroupEffectBarrier(
 	return nil
 }
 
-func resultGroupFlushReasonForEffect(
-	reason tools.EffectBarrierReason,
-) (ResultGroupFlushReason, error) {
-	switch reason {
-	case tools.EffectBarrierQuestion:
-		return ResultGroupFlushQuestion, nil
-	case tools.EffectBarrierApproval:
-		return ResultGroupFlushApproval, nil
-	case tools.EffectBarrierCompleteNode:
-		return ResultGroupFlushCompleteNode, nil
-	default:
-		return 0, fmt.Errorf("unknown tool effect barrier reason %d", reason)
-	}
-}
-
 func toolErrorResult(call tools.Call, message string) tools.Result {
 	if call.Name == toolspec.ToolExecCommand || call.Name == toolspec.ToolWriteStdin {
 		return shelltool.ErrorResult(call, message)
@@ -271,10 +247,11 @@ func (e *Engine) executePreparedToolCall(
 	askBatch *tools.AskQuestionBatchMetadata,
 ) (tools.Result, bool, error) {
 	ctx = tools.WithExecutionIdentity(ctx, tools.ExecutionIdentity{
-		StepID: stepID, ToolCallID: clientui.ToolCallID(call.ID),
+		StepID: stepID, ToolCallID: call.ID,
 		SessionShortID: e.store.Identity().ShortID,
 	})
-	ctx = tools.WithApprovalLifecycle(ctx, tools.NewApprovalLifecycle())
+	approvalLifecycle := tools.NewApprovalLifecycle()
+	ctx = tools.WithApprovalLifecycle(ctx, approvalLifecycle)
 	toolCall := tools.Call{
 		ID: call.ID, Name: toolID, Input: call.Input, StepID: stepID,
 		AskQuestionBatch: askBatch, OnAskQuestionBatchSkipped: e.cfg.AskQuestionBatchSkipped,
@@ -284,6 +261,7 @@ func (e *Engine) executePreparedToolCall(
 	}
 	if toolID == toolspec.ToolCompleteNode {
 		result, err := e.executeCompleteNodeTool(ctx, stepID, call)
+		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
 		return result, true, err
 	}
 	if inputErr != nil {
@@ -311,6 +289,9 @@ func (e *Engine) executePreparedToolCall(
 		if !toolResultHasCompletedOutcome(result) {
 			result = toolErrorResult(toolCall, err.Error())
 		}
+	}
+	if toolID != toolspec.ToolAskQuestion && approvalLifecycle.CountsAsToolActivity() {
+		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
 	}
 	result.CallID = call.ID
 	result.Name = toolID
@@ -344,10 +325,10 @@ func prepareExecutorToolCalls(engine *Engine, stepID string, workflowActive bool
 	registeredTools := registeredToolIDs(engine)
 	for i := range calls {
 		call := calls[i]
-		if strings.TrimSpace(call.ID) == "" {
+		if call.ID == "" {
 			return nil, fmt.Errorf("%w (tool=%s)", ErrMissingProviderToolCallID, call.Name)
 		}
-		if err := clientui.ToolCallID(call.ID).Validate(); err != nil {
+		if err := call.ID.Validate(); err != nil {
 			return nil, fmt.Errorf("invalid provider tool call id (tool=%s): %w", call.Name, err)
 		}
 		toolID, knownTool := toolspec.ResolveModelToolName(call.Name, registeredTools)
@@ -392,7 +373,7 @@ func prepareExecutorToolCalls(engine *Engine, stepID string, workflowActive bool
 			continue
 		}
 		askCandidateIndexes = append(askCandidateIndexes, len(prepared)-1)
-		askCandidateToolCallIDs = append(askCandidateToolCallIDs, executableCall.ID)
+		askCandidateToolCallIDs = append(askCandidateToolCallIDs, string(executableCall.ID))
 	}
 	if len(askCandidateIndexes) == 0 {
 		return prepared, nil

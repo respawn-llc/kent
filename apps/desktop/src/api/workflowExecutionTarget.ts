@@ -1,3 +1,5 @@
+import type { MovePreviewBlocker } from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
+
 export type WorkflowExecutionTargetMode =
   "none" | "head" | "default_branch" | "custom_ref" | "ask_on_first_execution";
 
@@ -67,21 +69,8 @@ export const defaultWorkflowExecutionTargetPolicy: WorkflowExecutionTargetPolicy
   customRef: null,
 };
 
-import type { TaskCurrentNode } from "./models";
-
-export type TaskStartApplied = Readonly<{ currentNodes: readonly TaskCurrentNode[] }>;
-export type TaskResumeApplied = Readonly<{ currentNodes: readonly TaskCurrentNode[] }>;
-
-export type TaskMoveApplied = Readonly<{ currentNodes: readonly TaskCurrentNode[] }>;
-export type TaskMoveNoOp = Readonly<{ currentNodes: readonly TaskCurrentNode[] }>;
-
-export type TaskApproveApplied = Readonly<{ taskID: string; currentNodes: readonly TaskCurrentNode[] }>;
-
-export type WorkflowExecutionTargetActionResponse<TApplied> =
-  | Readonly<{
-      outcome: "applied";
-      applied: TApplied;
-    }>
+export type WorkflowExecutionTargetActionResponse =
+  | Readonly<{ outcome: "applied" }>
   | Readonly<{
       outcome: "selection_required";
       selectionRequired: WorkflowExecutionTargetSelectionRequirement;
@@ -91,29 +80,16 @@ export type WorkflowExecutionTargetActionResponse<TApplied> =
       unsatisfiedDependencyCount: number;
     }>;
 
-export type TaskStartResponse = WorkflowExecutionTargetActionResponse<TaskStartApplied>;
+export type TaskStartResponse = WorkflowExecutionTargetActionResponse;
 export type TaskResumeResponse =
-  | Readonly<{ outcome: "applied"; applied: TaskResumeApplied }>
-  | Readonly<{ outcome: "no_op"; noOp: TaskResumeApplied }>
+  | Readonly<{ outcome: "applied" }>
+  | Readonly<{ outcome: "no_op" }>
   | Readonly<{
       outcome: "selection_required";
       selectionRequired: WorkflowExecutionTargetSelectionRequirement;
     }>;
-export type TaskMoveResponse =
-  WorkflowExecutionTargetActionResponse<TaskMoveApplied> | Readonly<{ outcome: "no_op"; noOp: TaskMoveNoOp }>;
-export type TaskApproveResponse = Readonly<{
-  outcome: "applied";
-  applied: TaskApproveApplied;
-}>;
-
-export type TaskMovePreviewBlocker =
-  | "invalid_workflow"
-  | "no_source_position"
-  | "unsupported_destination"
-  | "lifecycle_conflict"
-  | "context_session_unavailable"
-  | "no_usable_transition"
-  | "parallel_branch_requires_fan_out";
+export type TaskMoveResponse = WorkflowExecutionTargetActionResponse | Readonly<{ outcome: "no_op" }>;
+export type TaskApproveResponse = Readonly<{ outcome: "applied" }>;
 
 export type TaskMoveRequiredValue = Readonly<{
   nodeKey: string;
@@ -130,10 +106,10 @@ export type TaskMovePreviewChoice = Readonly<{
 }>;
 
 export type TaskMovePreviewResponse =
-  | Readonly<{ outcome: "no_op"; noOp: TaskMoveNoOp }>
-  | Readonly<{ outcome: "direct"; direct: Readonly<Record<string, never>> }>
+  | Readonly<{ outcome: "no_op" }>
+  | Readonly<{ outcome: "direct" }>
   | Readonly<{
       outcome: "transition";
       transition: Readonly<{ choices: readonly TaskMovePreviewChoice[] }>;
     }>
-  | Readonly<{ outcome: "blocked"; blocked: Readonly<{ reason: TaskMovePreviewBlocker }> }>;
+  | Readonly<{ outcome: "blocked"; blocked: Readonly<{ reason: MovePreviewBlocker }> }>;

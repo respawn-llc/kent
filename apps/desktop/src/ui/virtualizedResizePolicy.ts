@@ -11,6 +11,7 @@ export function resolveVirtualizedResizePolicy(
     // spans the fold. Later resizes must not drag a reader inside a growing row.
     (!endAnchored ||
       (instance.scrollOffset !== null &&
+        !instance.hasUnobservedScrollAwayFromEnd() &&
         (instance.itemSizeCache.has(item.key) ? item.end + delta : item.start) <=
           instance.scrollOffset + instance.scrollAdjustments));
 }

@@ -2,8 +2,10 @@ package workflowstore
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"core/server/metadata/sqlitegen"
 	"core/server/sessionstore"
@@ -20,7 +22,8 @@ func (p CurrentNodeCompletionPlan) StartContexts() []CurrentNodeStartContext {
 }
 
 type PendingApprovalPlan struct {
-	plan taskExecutionPlan
+	plan    taskExecutionPlan
+	handoff CompletionHandoff
 }
 
 func (p PendingApprovalPlan) StartContexts() []CurrentNodeStartContext {
@@ -60,7 +63,7 @@ func (s *Store) PlanCurrentNodeCompletion(ctx context.Context, request CurrentNo
 	if err != nil {
 		return plan, err
 	}
-	if _, pending, err := currentNodePendingApprovalID(ctx, s.queries, current.Reference); err != nil {
+	if pending, err := currentNodeHasPendingApproval(ctx, s.queries, current.Reference); err != nil {
 		return plan, err
 	} else if pending {
 		return plan, ErrCurrentNodePendingApproval
@@ -69,107 +72,146 @@ func (s *Store) PlanCurrentNodeCompletion(ctx context.Context, request CurrentNo
 	if err != nil {
 		return plan, err
 	}
-	issues, err := s.currentNodeCompletionOutputIssues(ctx, s.queries, definition, group, source, targets, current, req.OutputValues)
+	execution, result, err := s.planTransition(ctx, task, record, definition, source, current, group, targets, req.OutputValues, req.Commentary, nil)
 	if err != nil {
 		return plan, err
 	}
-	if len(issues) != 0 {
-		return plan, CompletionValidationError{Issues: issues}
-	}
-	var result CurrentNodeCompletionResult
-	var arrival *sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams
-	var joinBefore []sqlitegen.TaskActiveFanoutBranch
-	switch {
-	case len(targets) > 1:
-		result, err = planCurrentNodeFanout(ctx, s.queries, s.invariantPolicy, definition, source, current, targets,
-			req.Commentary, req.OutputValues, record.Version, group, s.roleResolver, s.resolveRetainedSessionSelection, s.now().UTC())
-	case targets[0].Node.Kind() == workflow.NodeKindJoin:
-		arrival = &sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams{}
-		joinBefore, err = s.queries.ListTaskActiveFanoutBranches(ctx, task.ID)
-		if err != nil {
-			return plan, err
-		}
-		result, err = planCurrentNodeJoinArrival(ctx, s.queries, s.invariantPolicy, definition, current, targets[0].Edge,
-			req.OutputValues, s.roleResolver, s.resolveRetainedSessionSelection, arrival, joinBefore)
-	default:
-		result, err = s.planSequentialCompletion(ctx, definition, record.Version, group, source, current, targets[0], req)
-	}
-	if err != nil {
-		return plan, err
-	}
-	handoffSource := source
-	destinationDisplayName := workflow.DisplayLabel(group.DisplayName, string(group.TransitionID))
-	if len(targets) == 1 {
-		handoffTarget := targets[0].Node
-		if handoffTarget.Kind() == workflow.NodeKindJoin && len(result.Mutation.Created) == 1 {
-			handoffSource = handoffTarget
-			handoffTarget, err = currentNodeDefinitionNode(definition, result.Mutation.Created[0].Reference.NodeID)
-			if err != nil {
-				return plan, err
-			}
-		}
-		destinationDisplayName = workflow.NodeDisplayLabel(handoffTarget)
-	}
-	result.Handoff = CompletionHandoff{
-		SourceNodeDisplayName:  workflow.NodeDisplayLabel(handoffSource),
-		DestinationDisplayName: destinationDisplayName,
-	}
-	result, err = completeCurrentNodePostTurnFacts(ctx, s.queries, definition, current, completionTargetEdges(targets), source.Kind() == workflow.NodeKindAgent, result)
-	if err != nil {
-		return plan, err
-	}
-	execution, err := s.planTaskExecution(ctx, task, record.Version, []workflow.CurrentNode{current}, result.Mutation.Created, nil)
-	if err != nil {
-		return plan, err
+	for _, input := range execution.contexts {
+		result.AutomaticIntents = append(result.AutomaticIntents, CurrentNodeAutomaticIntent{
+			CurrentNode: input.CurrentNode.Reference, NodeKind: input.Node.Kind,
+		})
 	}
 	execution.completion = &result
-	execution.joinArrival = arrival
-	execution.joinBefore = joinBefore
-	execution.legacyFallbacks = result.legacyFallbacks
 	return CurrentNodeCompletionPlan{plan: execution}, nil
 }
 
-func (s *Store) planSequentialCompletion(
-	ctx context.Context,
-	definition workflow.Definition,
-	version int64,
-	group workflow.TransitionGroup,
-	source workflow.Node,
-	current workflow.CurrentNode,
-	target currentNodeCompletionTarget,
-	req CurrentNodeCompletionRequest,
-) (CurrentNodeCompletionResult, error) {
-	materialized, err := materializeCompletionTargetCurrentNode(ctx, s.queries, s.invariantPolicy, definition, target.Edge, source, target.Node,
-		s.roleResolver, s.resolveRetainedSessionSelection, current, req.OutputValues, req.Commentary, currentNodeReferenceBranchKey(current.Reference))
+func (s *Store) planTransition(
+	ctx context.Context, task sqlitegen.TaskRecord, record WorkflowRecord, definition workflow.Definition,
+	source workflow.Node, current workflow.CurrentNode, group workflow.TransitionGroup,
+	targets []currentNodeCompletionTarget, values map[string]string, commentary string, approved *workflow.PendingApproval,
+) (taskExecutionPlan, CurrentNodeCompletionResult, error) {
+	var plan taskExecutionPlan
+	var result CurrentNodeCompletionResult
+	var joinWiring workflow.DerivedWiring
+	for _, target := range targets {
+		if source.Kind() == workflow.NodeKindJoin || target.Node.Kind() == workflow.NodeKindJoin {
+			joinWiring = workflow.DeriveWiring(definition)
+			break
+		}
+	}
+	issues, err := s.currentNodeCompletionOutputIssues(ctx, joinWiring, definition, group, source, targets, current, values)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+		return plan, result, err
 	}
-	result := CurrentNodeCompletionResult{}
-	if materialized.LegacyFallback != nil {
-		checkLegacyContinuationSourceBeforeMutation(s.invariantPolicy, *materialized.LegacyFallback)
-		result.legacyFallbacks = append(result.legacyFallbacks, *materialized.LegacyFallback)
+	if len(issues) != 0 {
+		return plan, result, CompletionValidationError{Issues: issues}
 	}
-	if target.Edge.RequiresApproval {
-		approval, err := newPendingApproval(current, version, group, workflow.NodeDisplayLabel(source), target.Edge, target.Node,
-			materialized.CurrentNode, req.Commentary, req.OutputValues, s.now().UTC())
+	var arrival *sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams
+	var before []sqlitegen.TaskActiveFanoutBranch
+	if len(targets) == 1 && targets[0].Node.Kind() == workflow.NodeKindJoin {
+		before, err = s.queries.ListTaskActiveFanoutBranches(ctx, string(current.Reference.TaskID))
 		if err != nil {
-			return CurrentNodeCompletionResult{}, err
+			return plan, result, err
+		}
+		arrival = &sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams{}
+		result, err = s.planCurrentNodeJoinArrival(ctx, definition, joinWiring, current, targets[0].Edge, values, arrival, before)
+	} else {
+		result, err = s.planTransitionTargets(ctx, definition, source, current, group, targets, values, commentary, approved)
+	}
+	if err != nil {
+		return plan, result, err
+	}
+	result.Handoff, err = completionHandoff(definition, group, source, targets, result.Mutation.Created)
+	if err != nil {
+		return plan, result, err
+	}
+	sources := []workflow.CurrentNode{current}
+	if approved == nil {
+		result, err = completeCurrentNodePostTurnFacts(ctx, s.queries, definition, current, completionTargetEdges(targets), source.Kind() == workflow.NodeKindAgent, result)
+		if err != nil {
+			return plan, result, err
+		}
+		plan, err = s.planTaskExecution(ctx, task, record.Version, definition, sources, result.Mutation.Created, nil)
+	} else {
+		plan, err = s.materializeTaskExecutionPlan(ctx, task, record, definition, sources, result.Mutation.Created, nil)
+	}
+	if err != nil {
+		return plan, result, err
+	}
+	plan.approval = approved
+	plan.joinArrival = arrival
+	plan.joinBefore = before
+	plan.legacyFallbacks = result.legacyFallbacks
+	return plan, result, nil
+}
+
+func (s *Store) planTransitionTargets(
+	ctx context.Context, definition workflow.Definition, source workflow.Node, current workflow.CurrentNode,
+	group workflow.TransitionGroup, targets []currentNodeCompletionTarget, values map[string]string,
+	commentary string, approved *workflow.PendingApproval,
+) (CurrentNodeCompletionResult, error) {
+	var result CurrentNodeCompletionResult
+	if len(targets) > 1 && current.Reference.IsBranchScoped() {
+		return result, errors.New("nested fan-out current node completion is not supported")
+	}
+	wiring := workflow.DeriveWiringWithCatalog(definition, s.roleResolver)
+	created := make([]workflow.CurrentNode, 0, len(targets))
+	requiresApproval := false
+	for i, target := range targets {
+		key := currentNodeReferenceBranchKey(current.Reference)
+		if approved != nil {
+			key = currentNodeReferenceBranchKey(approved.Branches[i].Target.Reference)
+		} else if len(targets) > 1 {
+			branch := workflow.TransitionBranchKey(strings.TrimSpace(string(target.Edge.Key)))
+			if branch == "" {
+				return result, errors.New("fan-out transition branch key is required")
+			}
+			key = &branch
+		}
+		materialized, err := s.materializeCompletionTargetCurrentNode(ctx, definition, wiring, source, group, target, current, values, commentary, key)
+		if err != nil {
+			return result, err
+		}
+		if approved == nil && materialized.LegacyFallback != nil {
+			checkLegacyContinuationSourceBeforeMutation(s.invariantPolicy, *materialized.LegacyFallback)
+			result.legacyFallbacks = append(result.legacyFallbacks, *materialized.LegacyFallback)
+		}
+		created = append(created, materialized.CurrentNode)
+		requiresApproval = requiresApproval || target.Edge.RequiresApproval
+	}
+	if approved == nil && requiresApproval {
+		branches := make([]workflow.PendingApprovalBranch, len(targets))
+		for i, target := range targets {
+			branches[i] = target.approvalBranch(created[i].Reference, len(targets))
+		}
+		approval, err := newPendingApprovalWithBranches(current, group, workflow.NodeDisplayLabel(source), commentary, values, branches, s.now().UTC())
+		if err != nil {
+			return result, err
 		}
 		result.PendingApproval = &approval
-		return result, nil
-	}
-	result.Mutation = workflow.CurrentNodeMutationResult{
-		Removed: []workflow.CurrentNodeReference{current.Reference},
-		Created: []workflow.CurrentNode{materialized.CurrentNode},
-	}
-	if executableNodeKind(target.Node.Kind()) {
-		intent, err := newCurrentNodeAutomaticIntent(materialized.CurrentNode.Reference, target.Node)
-		if err != nil {
-			return CurrentNodeCompletionResult{}, err
-		}
-		result.AutomaticIntents = []CurrentNodeAutomaticIntent{intent}
+	} else {
+		result.Mutation = workflow.CurrentNodeMutationResult{Removed: []workflow.CurrentNodeReference{current.Reference}, Created: created}
 	}
 	return result, nil
+}
+
+func completionHandoff(definition workflow.Definition, group workflow.TransitionGroup, source workflow.Node,
+	targets []currentNodeCompletionTarget, created []workflow.CurrentNode,
+) (CompletionHandoff, error) {
+	destination := workflow.DisplayLabel(group.DisplayName, string(group.TransitionID))
+	if len(targets) == 1 {
+		target := targets[0].Node
+		if target.Kind() == workflow.NodeKindJoin && len(created) == 1 {
+			source = target
+			var err error
+			target, err = currentNodeDefinitionNode(definition, created[0].Reference.NodeID)
+			if err != nil {
+				return CompletionHandoff{}, err
+			}
+		}
+		destination = workflow.NodeDisplayLabel(target)
+	}
+	return CompletionHandoff{SourceNodeDisplayName: workflow.NodeDisplayLabel(source), DestinationDisplayName: destination}, nil
 }
 
 func (s *Store) CommitCurrentNodeCompletion(ctx context.Context, prepared CurrentNodeCompletionPlan, sessions []PlannedCurrentNodeSession) (CurrentNodeCompletionOutcome, error) {
@@ -199,15 +241,22 @@ func (s *Store) CommitCurrentNodeCompletion(ctx context.Context, prepared Curren
 	return outcome, nil
 }
 
-func (s *Store) PlanPendingApproval(ctx context.Context, id workflow.ApprovalID) (PendingApprovalPlan, error) {
-	approval, err := s.PendingApproval(ctx, id)
+func (s *Store) PlanPendingApproval(ctx context.Context, id workflow.ApprovalID) (prepared PendingApprovalPlan, resultErr error) {
+	facts, err := pendingApprovalByID(ctx, s.queries, id)
 	if err != nil {
 		return PendingApprovalPlan{}, err
 	}
-	if err := s.requireTaskContextSelectionResolved(ctx, s.queries, approval.Source.TaskID); err != nil {
+	defer func() {
+		var validation CompletionValidationError
+		var unavailable workflow.RetainedTargetUnavailableError
+		if errors.As(resultErr, &validation) || errors.As(resultErr, &unavailable) || errors.Is(resultErr, sql.ErrNoRows) {
+			resultErr = fmt.Errorf("%w: %w", &TaskContextSelectionRequiredError{TaskID: facts.Source.TaskID}, resultErr)
+		}
+	}()
+	if err := s.requireTaskContextSelectionResolved(ctx, s.queries, facts.Source.TaskID); err != nil {
 		return PendingApprovalPlan{}, err
 	}
-	task, err := s.queries.GetTask(ctx, string(approval.Source.TaskID))
+	task, err := s.queries.GetTask(ctx, string(facts.Source.TaskID))
 	if err != nil {
 		return PendingApprovalPlan{}, err
 	}
@@ -215,40 +264,36 @@ func (s *Store) PlanPendingApproval(ctx context.Context, id workflow.ApprovalID)
 	if err != nil {
 		return PendingApprovalPlan{}, err
 	}
+	approval, selected, err := newPendingApprovalResolver(definition).resolve(facts)
+	if err != nil {
+		return PendingApprovalPlan{}, err
+	}
+	if !approval.ChoiceAvailable() {
+		return PendingApprovalPlan{}, &TaskContextSelectionRequiredError{TaskID: approval.Source.TaskID}
+	}
 	current, err := s.currentNodeForReference(ctx, s.queries, approval.Source)
 	if err != nil {
 		return PendingApprovalPlan{}, err
 	}
-	targets := make([]workflow.CurrentNode, 0, len(approval.Branches))
-	for _, branch := range approval.Branches {
-		targets = append(targets, branch.Target.CurrentNode)
+	source, err := currentNodeDefinitionNode(definition, current.Reference.NodeID)
+	if err != nil {
+		return PendingApprovalPlan{}, err
 	}
-	if len(targets) == 0 {
+	if len(selected) == 0 {
 		return PendingApprovalPlan{}, errors.New("pending approval has no target branches")
 	}
-	if len(targets) == 1 {
-		if err := validatePendingApprovalSequentialTarget(approval.Source, targets[0].Reference); err != nil {
+	if len(selected) == 1 {
+		if err := validatePendingApprovalSequentialTarget(approval.Source, approval.Branches[0].Target.Reference); err != nil {
 			return PendingApprovalPlan{}, err
 		}
 	} else if err := validatePendingApprovalFanoutTargets(approval.Source, approval.Branches); err != nil {
 		return PendingApprovalPlan{}, err
 	}
-	// The approved incoming Transition is frozen; subsequent outgoing choices
-	// and other Workflow facts are resolved from the current definition.
-	for index := range definition.Edges {
-		for _, branch := range approval.Branches {
-			if definition.Edges[index].ID == branch.EffectiveEdge.ID {
-				definition.Edges[index] = branch.EffectiveEdge
-				break
-			}
-		}
-	}
-	plan, err := s.materializeTaskExecutionPlan(ctx, task, record, definition, []workflow.CurrentNode{current}, targets, nil)
+	plan, result, err := s.planTransition(ctx, task, record, definition, source, current, *approval.Transition.Group, selected, approval.OutputValues, approval.Commentary, &approval)
 	if err != nil {
 		return PendingApprovalPlan{}, err
 	}
-	plan.approval = &approval
-	return PendingApprovalPlan{plan: plan}, nil
+	return PendingApprovalPlan{plan: plan, handoff: result.Handoff}, nil
 }
 
 func (s *Store) CommitPendingApproval(ctx context.Context, prepared PendingApprovalPlan, sessions []PlannedCurrentNodeSession) (PendingApprovalApplyResult, error) {
@@ -261,12 +306,10 @@ func (s *Store) CommitPendingApproval(ctx context.Context, prepared PendingAppro
 	}
 	result := PendingApprovalApplyResult{
 		Mutation: mutation, ResolvedApproval: *prepared.plan.approval,
-		Handoff: pendingApprovalHandoff(*prepared.plan.approval), TaskAttentionResolution: attention,
+		Handoff: prepared.handoff, TaskAttentionResolution: attention,
 	}
-	for _, target := range mutation.Created {
-		if target.Scheduling != nil {
-			result.AutomaticIntents = append(result.AutomaticIntents, target.Reference)
-		}
+	for _, detail := range prepared.plan.legacyFallbacks {
+		reportLegacyContinuationSourceAfterCommit(s.invariantPolicy, detail)
 	}
 	return result, nil
 }

@@ -20,7 +20,7 @@ type consumptionTransport struct {
 func (transport consumptionTransport) Generate(context.Context, llm.ResponsesRequest, llm.StreamCallbacks) (llm.ResponsesResponse, error) {
 	transport.cancelRequest()
 	return llm.ResponsesResponse{Usage: llm.Usage{InputTokens: textutil.Value(100), CachedInputTokens: textutil.Value(80), OutputTokens: textutil.Value(3)},
-		ServedModel: textutil.Value("gpt-5.6-luna"), ProviderPhase: llm.AbsentProviderPhase()}, nil
+		ProviderEvidence: modelcontract.ProviderUsageEvidence{ServedModel: textutil.Value("gpt-5.6-luna")}, ProviderPhase: llm.AbsentProviderPhase()}, nil
 }
 
 func (consumptionTransport) Compact(context.Context, llm.ResponsesRequest) (llm.ResponsesCompactionResponse, error) {
@@ -54,13 +54,15 @@ func TestConsumptionFollowsServingConnection(t *testing.T) {
 		clients[request.Connection.ID] = client
 		return client, nil
 	})
-	wiring, err := newTestRuntimeWiringWithBackground(t, sessionStore, materializedRuntimeWireEventLog(t, sessionStore),
-		settings, nil, nil, nil, nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-			Context:           t.Context(),
-			FilesystemContext: runtimeWireFilesystemContext(t, root), ClientFactory: factory,
-			RecordUsage: rotation.RecordUsage,
-		}))
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings:          settings,
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ClientFactory:     factory,
+	}, RuntimeDependencies{
+		Store:              sessionStore,
+		Context:            t.Context(),
+		ConnectionRotation: rotation,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

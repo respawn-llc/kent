@@ -14,22 +14,18 @@ type RegistrySnapshot struct {
 	Starting       bool
 }
 
-type PendingContinuationSnapshot struct {
-	Promoted bool
-}
-
 type ActiveStepSnapshot struct {
-	StepID     string
-	ActiveKind runtimepb.ActivityActiveKind
+	StepID                string
+	ActiveKind            runtimepb.ActivityActiveKind
+	OwningAgentTurnStepID *string
 }
 
 type ResolverSnapshot struct {
-	Registry            RegistrySnapshot
-	Active              *ActiveStepSnapshot
-	Reviewer            runtimepb.ReviewerActivity
-	LiveRunActive       bool
-	PromptWait          bool
-	PendingContinuation PendingContinuationSnapshot
+	Registry      RegistrySnapshot
+	Active        *ActiveStepSnapshot
+	Reviewer      runtimepb.ReviewerActivity
+	LiveRunActive bool
+	PromptWait    bool
 }
 
 func ResolveRuntimeActivity(snapshot ResolverSnapshot) (*runtimepb.Activity, error) {
@@ -57,13 +53,14 @@ func resolveRuntimeFeedActivity(snapshot ResolverSnapshot) (*runtimepb.Activity,
 			return &runtimepb.Activity{}, fmt.Errorf("parse runtime active step id: %w", err)
 		}
 		activity.ActiveStep = &runtimepb.ActiveStep{
-			StepId:     stepID.String(),
-			ActiveKind: snapshot.Active.ActiveKind,
+			StepId:                stepID.String(),
+			ActiveKind:            snapshot.Active.ActiveKind,
+			OwningAgentTurnStepId: snapshot.Active.OwningAgentTurnStepID,
 		}
 		activity.QueueAccepting = snapshot.Registry.QueueAccepting
 	} else if snapshot.LiveRunActive {
 		activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_DRAINING
-	} else if snapshot.Registry.Starting || snapshot.PendingContinuation.Promoted {
+	} else if snapshot.Registry.Starting {
 		activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_STARTING
 	} else {
 		activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE

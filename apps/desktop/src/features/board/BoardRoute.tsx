@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { hasSelectedWorkflow, type BoardColumn, type SelectedWorkflowBoard } from "@/api";
-import { errorMessage } from "@/api";
+import { errorMessage, MovePreviewBlocker } from "@/api";
 import { SidebarRootOwner } from "@/app-facade";
 import { useAppServices } from "@/app-facade";
 import { reportNonCancelledError, useStatusController } from "@/app-facade";
@@ -45,21 +45,18 @@ export type BoardRouteProps = Readonly<{
   selectedTaskId: string;
 }>;
 
-const manualMoveBlockerTranslationKeys = {
-  invalid_workflow: "board.moveBlockedInvalidWorkflow",
-  no_source_position: "board.moveBlockedNoSource",
-  unsupported_destination: "board.moveBlockedUnsupportedDestination",
-  lifecycle_conflict: "board.moveBlockedLifecycle",
-  context_session_unavailable: "board.moveBlockedContextSession",
-  no_usable_transition: "board.moveBlockedNoUsableTransition",
-  parallel_branch_requires_fan_out: "board.moveBlockedFanOut",
-} as const;
+const manualMoveBlockerTranslationKeys: Partial<Record<MovePreviewBlocker, string>> = {
+  [MovePreviewBlocker.INVALID_WORKFLOW]: "board.moveBlockedInvalidWorkflow",
+  [MovePreviewBlocker.NO_SOURCE_POSITION]: "board.moveBlockedNoSource",
+  [MovePreviewBlocker.UNSUPPORTED_DESTINATION]: "board.moveBlockedUnsupportedDestination",
+  [MovePreviewBlocker.LIFECYCLE_CONFLICT]: "board.moveBlockedLifecycle",
+  [MovePreviewBlocker.CONTEXT_SESSION_UNAVAILABLE]: "board.moveBlockedContextSession",
+  [MovePreviewBlocker.NO_USABLE_TRANSITION]: "board.moveBlockedNoUsableTransition",
+  [MovePreviewBlocker.PARALLEL_BRANCH_REQUIRES_FAN_OUT]: "board.moveBlockedFanOut",
+};
 
-function manualMoveBlockerCopy(reason: string, translate: (key: string) => string): string {
-  const key =
-    Object.entries(manualMoveBlockerTranslationKeys).find(([candidate]) => candidate === reason)?.[1] ??
-    "board.moveBlockedGeneric";
-  return translate(key);
+function manualMoveBlockerCopy(reason: MovePreviewBlocker, translate: (key: string) => string): string {
+  return translate(manualMoveBlockerTranslationKeys[reason] ?? "board.moveBlockedGeneric");
 }
 
 export function BoardRoute({ projectId, workflowId, selectedTaskId }: BoardRouteProps) {
@@ -229,7 +226,7 @@ function BoardContent({
     [reportActionError, t],
   );
   const reportMovePreviewBlocked = useCallback(
-    (reason: string) => {
+    (reason: MovePreviewBlocker) => {
       push({
         id: "board-move-preview-blocked",
         tone: "warning",
@@ -250,7 +247,7 @@ function BoardContent({
     resumeErrorTitle: t("board.resumeFailed"),
   });
   const manualMove = initiatingAction.pending?.kind === "move_preview" ? initiatingAction.pending : null;
-  const dragDisabled = !board.selectedWorkflow.validForTaskCreation;
+  const dragDisabled = !board.selectedWorkflow.validForExecution;
   const {
     activeDrag,
     pendingCardMove,
@@ -289,6 +286,7 @@ function BoardContent({
     openSession,
     openDependencies: openTaskDependencies,
     selectWorkflow,
+    editWorkflow,
     openTasks: openProjectTasks,
     openNewTask,
     openLinkWorkflow,
@@ -394,6 +392,7 @@ function BoardContent({
       <div className="flex shrink-0 items-center gap-[var(--space-2)] px-[var(--space-2)] pt-[var(--space-2)]">
         <BoardFilterRow
           activeWorkflow={board.selectedWorkflow}
+          onEditWorkflow={editWorkflow}
           onLinkWorkflow={openLinkWorkflow}
           onNewTask={openNewTask}
           onOpenTask={openTask}
@@ -503,7 +502,7 @@ function BoardWorkflowIssuesNotice({
 }: Readonly<{ workflow: SelectedWorkflowBoard["selectedWorkflow"] }>) {
   const { t } = useTranslation();
   const [collapsed, setCollapsed] = useState(false);
-  if (workflow.validForTaskCreation) {
+  if (workflow.validationErrors.length === 0) {
     return null;
   }
   return (

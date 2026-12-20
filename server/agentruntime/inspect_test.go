@@ -11,7 +11,7 @@ import (
 
 func TestPrepareInspectionRequestWithoutToolsUsesAutomaticChoice(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewWorkflowTestEngine(
 		t,
 		store,
@@ -41,7 +41,7 @@ func TestPrepareInspectionRequestWithoutToolsUsesAutomaticChoice(t *testing.T) {
 func TestPersistedWorkflowPromptCarriesTaskAwarenessWithoutLiveExecution(t *testing.T) {
 	t.Parallel()
 	want := workflowruntime.TaskAwareness{CommentCount: 4, UnsatisfiedDependencyCount: 2}
-	engine := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{}, Config{
+	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{
 		WorkflowPrompt: &workflowruntime.PromptContract{TaskAwareness: want},
 	})
 	got, err := engine.currentWorkflowTaskAwareness(context.Background())

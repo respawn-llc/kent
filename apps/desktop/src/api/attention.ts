@@ -1,5 +1,5 @@
 import type { ApprovalSnapshot, TaskCurrentNode } from "./models";
-import type { AttentionQuestionPrompt } from "./promptModels";
+import type { PendingPrompt } from "./promptModels";
 
 type AttentionItemBase = Readonly<{
   id: string;
@@ -16,8 +16,7 @@ export type QuestionAttentionItem = AttentionItemBase &
     kind: "question";
     currentNode: TaskCurrentNode;
     sessionName: string | null;
-    message: string | null;
-    question: AttentionQuestionPrompt;
+    question: PendingPrompt;
   }>;
 
 export type ApprovalAttentionItem = AttentionItemBase &
@@ -32,7 +31,6 @@ export type InterruptedCurrentNodeAttentionItem = AttentionItemBase &
   Readonly<{
     kind: "interrupted_current_node";
     currentNode: TaskCurrentNode;
-    sessionID: string | null;
     detailJSON: string | null;
     message: string | null;
   }>;

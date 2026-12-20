@@ -25,7 +25,7 @@ export { infiniteQueryReadActions, queryReadActions, queryAction, useQueryAction
 export { useProjectObservation, ProjectObservationFailure } from "./useProjectObservation";
 export * from "./formatters";
 export * from "./nativeHooks";
-export { nativeChatRoutePath, openNativeChat } from "./nativeChat";
+export { nativeChatRoutePath, openNativeChat, openNativeNewChat } from "./nativeChat";
 export type { SessionNotificationAction } from "@app/native-bridge";
 export { useNativeChatOpening } from "./nativeChatOpening";
 export * from "./navigation";
@@ -39,6 +39,7 @@ export * from "./services";
 export * from "./servicesContext";
 export * from "./SessionChatCatalogReturnProvider";
 export * from "./sessionChatCatalogReturn";
+export * from "./sessionLink";
 export * from "./sessionChatHistory";
 export * from "./chatHistoryBookmark";
 export * from "./sidebarContext";

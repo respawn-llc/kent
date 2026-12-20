@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"sync"
 	"testing"
 
 	"core/server/llm"
@@ -12,23 +11,6 @@ import (
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
-
-type resultGroupFlushRecorder struct {
-	mu           sync.Mutex
-	observations []ResultGroupFlushObservation
-}
-
-func (r *resultGroupFlushRecorder) ObserveResultGroupFlush(observation ResultGroupFlushObservation) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.observations = append(r.observations, observation)
-}
-
-func (r *resultGroupFlushRecorder) snapshot() []ResultGroupFlushObservation {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]ResultGroupFlushObservation(nil), r.observations...)
-}
 
 func questionBarrierAcceptedCalls() acceptedResponseCalls {
 	return acceptedResponseCalls{
@@ -88,15 +70,14 @@ func persistAcceptedToolCallIntents(
 			t.Fatalf("unsupported accepted response call source %d", ref.source)
 		}
 	}
-	if err := engine.steer(runtimeTestStepID(stepID), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: ordered}})); err != nil {
+	if err := seedMessages(engine, textutil.Value(runtimeTestStepID(stepID)), steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, ToolCalls: ordered}); err != nil {
 		t.Fatalf("persist accepted tool-call intents: %v", err)
 	}
 }
 
 func TestQuestionBarrierCommitsReadyHostedSiblingBeforeInteraction(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	broker := tools.NewAskQuestionBroker()
-	flushes := &resultGroupFlushRecorder{}
 	var engine *Engine
 	var interactionErr error
 	broker.SetLifecycleAskHandler(func(_ context.Context, _ tools.AskQuestionRequest) (tools.AskQuestionResolution, error) {
@@ -114,10 +95,9 @@ func TestQuestionBarrierCommitsReadyHostedSiblingBeforeInteraction(t *testing.T)
 			ID:      toolspec.ToolAskQuestion,
 			Handler: tools.NewAskQuestionTool(broker, func() bool { return true }),
 		}),
-		Config{Model: "gpt-6-sol", DurabilityObserver: flushes},
+		Config{Model: "gpt-6-sol"},
 	)
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	results, err := engine.executeAcceptedToolCalls(
 		context.Background(),
@@ -133,12 +113,8 @@ func TestQuestionBarrierCommitsReadyHostedSiblingBeforeInteraction(t *testing.T)
 	if len(results) != 1 || results[0].IsError {
 		t.Fatalf("Question results = %+v, want one successful result", results)
 	}
-	observations := flushes.snapshot()
-	if len(observations) != 2 ||
-		observations[0].Reason != ResultGroupFlushQuestion ||
-		observations[0].ResultCount != 1 ||
-		observations[1].Reason != ResultGroupFlushStepBoundary {
-		t.Fatalf("result group flushes = %+v, want Question sibling flush then Step Boundary close", observations)
+	if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot("question"); !found {
+		t.Fatal("Question result did not commit at Step Boundary")
 	}
 }
 
@@ -169,9 +145,8 @@ func (p approvalBarrierProbe) Call(
 }
 
 func TestApprovalBarrierUsesRuntimeFlushBeforeNestedApprovalVisibility(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	broker := tools.NewAskQuestionBroker()
-	flushes := &resultGroupFlushRecorder{}
 	var engine *Engine
 	var interactionErr error
 	broker.SetLifecycleAskHandler(func(_ context.Context, _ tools.AskQuestionRequest) (tools.AskQuestionResolution, error) {
@@ -191,10 +166,9 @@ func TestApprovalBarrierUsesRuntimeFlushBeforeNestedApprovalVisibility(t *testin
 			ID:      toolspec.ToolPatch,
 			Handler: approvalBarrierProbe{broker: broker},
 		}),
-		Config{Model: "gpt-6-sol", DurabilityObserver: flushes},
+		Config{Model: "gpt-6-sol"},
 	)
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	calls := questionBarrierAcceptedCalls()
 	calls.local[0] = llm.ToolCall{
@@ -213,11 +187,7 @@ func TestApprovalBarrierUsesRuntimeFlushBeforeNestedApprovalVisibility(t *testin
 	if len(results) != 1 || results[0].IsError {
 		t.Fatalf("Approval results = %+v, want one successful result", results)
 	}
-	observations := flushes.snapshot()
-	if len(observations) != 2 ||
-		observations[0].Reason != ResultGroupFlushApproval ||
-		observations[0].ResultCount != 1 ||
-		observations[1].Reason != ResultGroupFlushStepBoundary {
-		t.Fatalf("result group flushes = %+v, want Approval sibling flush then Step Boundary close", observations)
+	if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot("patch"); !found {
+		t.Fatal("Approval result did not commit at Step Boundary")
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"core/server/workflowruntime"
 	"core/shared/config"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -381,7 +382,7 @@ func testWorkflowConfig(controller workflowruntime.Controller, mode config.Workf
 }
 
 func completeNodeCall(id string, input json.RawMessage) llm.ToolCall {
-	return llm.ToolCall{ID: id, Name: string(toolspec.ToolCompleteNode), Input: input}
+	return llm.ToolCall{ID: runtimeids.ToolCallID(id), Name: string(toolspec.ToolCompleteNode), Input: input}
 }
 
 func structuredFinalResponse(content string) llm.Response {
@@ -699,7 +700,7 @@ func TestWorkflowModePromptInjectedWithoutHeadlessOrUserPrompt(t *testing.T) {
 
 func TestWorkflowModePromptResumedCurrentNodeMessageSkipsTaskAwarenessQueryAndRewrite(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	counter := &fakeTaskAwarenessSource{awareness: workflowruntime.TaskAwareness{CommentCount: 2, UnsatisfiedDependencyCount: 1}}
 	workflowCfg := testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool)
 	workflowCfg.TaskAwarenessSource = counter
@@ -737,7 +738,7 @@ func TestWorkflowModePromptResumedCurrentNodeMessageSkipsTaskAwarenessQueryAndRe
 
 func TestWorkflowModePromptResumeRestoresMissingCurrentNodeAssignmentBeforeModelRequest(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "seed", llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeAgentsMD),
@@ -811,7 +812,7 @@ func TestWorkflowModePromptResumeRetriesAssignmentPersistenceBeforeProvider(t *t
 	t.Parallel()
 	cause := errors.New("workflow assignment persistence failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	if _, _, err := appendTestEvent(t, store, "seed", llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeAgentsMD),
@@ -904,14 +905,12 @@ func TestWorkflowModeInitialAssignmentQueriesTaskAwarenessOnlyForNewInstructions
 	workflowCfg.TaskAwarenessSource = source
 	eng := mustNewWorkflowTestEngine(t, mustCreateTestSession(t), &fakeClient{}, workflowCfg, Config{})
 
-	initialStepID := runtimeTestStepID("initial")
-	if err := runTestActiveStep(eng, initialStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, initialStepID string) error {
 		return eng.steerWorkflowModeIfNeeded(context.Background(), initialStepID)
 	}); err != nil {
 		t.Fatalf("prepare initial assignment: %v", err)
 	}
-	followUpStepID := runtimeTestStepID("follow-up")
-	if err := runTestActiveStep(eng, followUpStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, followUpStepID string) error {
 		return eng.steerWorkflowModeIfNeeded(context.Background(), followUpStepID)
 	}); err != nil {
 		t.Fatalf("prepare same-assignment follow-up: %v", err)
@@ -992,8 +991,10 @@ func TestWorkflowShellAndUnstructuredModesOmitDynamicCompletionMetadata(t *testi
 			eng := mustNewWorkflowTestEngine(t, store, &fakeClient{}, workflowCfg, Config{
 				EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
 			})
-			stepID := runtimeTestStepID("step")
-			if err := runTestActiveStep(eng, stepID, func() error {
+			var stepID string
+			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, activeStepID string) error {
+				stepID = activeStepID
+
 				return eng.ensureMetaContextForRequest(context.Background(), stepID)
 			}); err != nil {
 				t.Fatalf("ensure meta context: %v", err)
@@ -1044,7 +1045,7 @@ func TestWorkflowMixedCompleteNodeRunsSideEffects(t *testing.T) {
 
 func TestWorkflowTerminalCompleteNodePersistsHostedToolResults(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("complete"), Phase: textutil.Value(llm.MessagePhaseFinal)},
@@ -1103,7 +1104,7 @@ func TestWorkflowTerminalCompleteNodePersistsHostedToolResults(t *testing.T) {
 
 func TestWorkflowDuplicateCompleteNodePreflightSkipsSideEffects(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		commentaryResponse("duplicated",
@@ -1134,10 +1135,10 @@ func TestWorkflowDuplicateCompleteNodePreflightSkipsSideEffects(t *testing.T) {
 		}
 		message := persistedMessageForTest(t, record)
 		for _, call := range message.ToolCalls {
-			persistedCalls[call.ID] = true
+			persistedCalls[string(call.ID)] = true
 		}
 		if message.Role == llm.RoleTool && message.ToolCallID != nil {
-			persistedResults[*message.ToolCallID] = true
+			persistedResults[string(*message.ToolCallID)] = true
 		}
 	}
 	for _, rejectedID := range []string{"call_complete_1", "call_complete_2"} {
@@ -1457,7 +1458,7 @@ func TestWorkflowTerminalCompletionFailsQueuedSteeringAtRunRelease(t *testing.T)
 	}
 	queueDone := make(chan queuedResult, 1)
 	go func() {
-		item, err := eng.QueueUserInput(t.Context(), plainQueuedUserInput("do not submit after run release"))
+		item, err := eng.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("do not submit after run release"), nil)
 		queueDone <- queuedResult{item: item, err: err}
 	}()
 	queuedSubmission := <-queueDone
@@ -1507,7 +1508,7 @@ func hookClientCallCount(client *hookClient) int {
 
 func TestWorkflowShellToolDurableCompletionStopsAfterToolResult(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	diagnostic := errors.New("completion observer failed")
 	controller := &fakeWorkflowController{completionDiagnostic: diagnostic}
 	shellTool := &externalCompletionTool{}
@@ -1766,7 +1767,7 @@ func assertDeveloperErrorFeedbackAfterAssistantFinalContains(t *testing.T, eng *
 func assertToolMessageWithCallID(t *testing.T, eng *Engine, callID string) {
 	t.Helper()
 	for _, msg := range eng.transcriptRuntimeState().SnapshotMessages() {
-		if msg.Role == llm.RoleTool && msg.ToolCallID != nil && *msg.ToolCallID == callID {
+		if msg.Role == llm.RoleTool && msg.ToolCallID != nil && *msg.ToolCallID == runtimeids.ToolCallID(callID) {
 			return
 		}
 	}

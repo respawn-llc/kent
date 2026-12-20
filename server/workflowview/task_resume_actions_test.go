@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"core/server/metadata/sqlitegen"
 	"core/server/sessionruntime"
 	"core/server/workflow"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -52,20 +51,16 @@ func TestTaskActionsOfferResumeForInterruptedSiblingOfRunningExecution(t *testin
 				sibling.Ref.CurrentNode = interrupted
 				live = append(live, sibling)
 			}
-			facts := NewTaskProjector().ProjectTaskFacts(TaskFactsInput{
-				Task: sqlitegen.TaskRecord{ID: string(taskID), ProjectID: projectID, WorkflowID: workflowID},
-				Status: workflowTaskStatusFact{
-					Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_RUNNING},
-					Done:   test.done,
-				},
-				CurrentNodes: []workflow.CurrentNode{
-					{Reference: running, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted}},
-					{Reference: interrupted, Scheduling: test.scheduling},
-				},
-				LiveExecutions: live,
-			})
-			if facts.Actions.CanResume != test.wantResume {
-				t.Fatalf("CanResume = %t, want %t", facts.Actions.CanResume, test.wantResume)
+			status := &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_RUNNING}
+			if test.done {
+				status.Kind = taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE
+			}
+			actions := taskActions(true, status, []workflow.CurrentNode{
+				{Reference: running, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted}},
+				{Reference: interrupted, Scheduling: test.scheduling},
+			}, live, nil, false)
+			if actions.CanResume != test.wantResume {
+				t.Fatalf("CanResume = %t, want %t", actions.CanResume, test.wantResume)
 			}
 		})
 	}

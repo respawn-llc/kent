@@ -4,6 +4,7 @@ import (
 	"context"
 	"core/internal/testharness/runtimewirefixture"
 	"core/internal/testharness/testsetup"
+	"core/shared/runtimeids"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -46,7 +47,7 @@ func newReadImageTestTool(t *testing.T, workspace string, supported bool, opts .
 func callReadImageTool(t *testing.T, tool *Tool, id string, input string) tools.Result {
 	t.Helper()
 	result, err := tool.Call(context.Background(), tools.Call{
-		ID:    id,
+		ID:    runtimeids.ToolCallID(id),
 		Name:  toolspec.ToolViewImage,
 		Input: json.RawMessage(input),
 	})
@@ -63,6 +64,15 @@ func readImagePathInput(path string) string {
 func writeReadImageTestFile(t *testing.T, workspace string, name string, data []byte) {
 	t.Helper()
 	writeReadImageTestPath(t, filepath.Join(workspace, name), data)
+}
+
+func writeZeroReadImageTestFile(t *testing.T, workspace, name string, size int64) {
+	t.Helper()
+	path := filepath.Join(workspace, name)
+	writeReadImageTestPath(t, path, nil)
+	if err := os.Truncate(path, size); err != nil {
+		t.Fatalf("size %s: %v", name, err)
+	}
 }
 
 func writeReadImageTestPath(t *testing.T, path string, data []byte) {
@@ -200,8 +210,7 @@ func TestCall_CancelledBlockedFileOpenReturnsToolError(t *testing.T) {
 
 func TestCall_OversizedFileReturnsCompressionGuidance(t *testing.T) {
 	workspace := t.TempDir()
-	oversized := make([]byte, int(maxFileSizeBytes)+1)
-	writeReadImageTestFile(t, workspace, "huge.pdf", oversized)
+	writeZeroReadImageTestFile(t, workspace, "huge.pdf", maxFileSizeBytes+1)
 
 	tool := newReadImageTestTool(t, workspace, true)
 	result := callReadImageTool(t, tool, "call-oversized", `{"path":"huge.pdf"}`)
@@ -219,8 +228,8 @@ func TestCall_OversizedFileReturnsCompressionGuidance(t *testing.T) {
 
 func TestCall_FileSizeBoundary(t *testing.T) {
 	workspace := t.TempDir()
-	writeReadImageTestFile(t, workspace, "exact.pdf", make([]byte, int(maxFileSizeBytes)))
-	writeReadImageTestFile(t, workspace, "oversized.pdf", make([]byte, int(maxFileSizeBytes)+1))
+	writeZeroReadImageTestFile(t, workspace, "exact.pdf", maxFileSizeBytes)
+	writeZeroReadImageTestFile(t, workspace, "oversized.pdf", maxFileSizeBytes+1)
 
 	tool := newReadImageTestTool(t, workspace, true)
 	exactResult := callReadImageTool(t, tool, "call-exact-size", `{"path":"exact.pdf"}`)

@@ -38,6 +38,9 @@ func (m *uiModel) View() string {
 		}
 		return ""
 	}
+	if m.surface() == uiSurfaceTranscriptDetail && !m.terminalGeometry.canRenderOwnedFrame() {
+		return ""
+	}
 	return m.layout().render()
 }
 

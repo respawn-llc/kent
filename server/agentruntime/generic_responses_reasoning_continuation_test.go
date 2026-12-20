@@ -210,7 +210,7 @@ func runGenericResponsesReasoningContinuation(t *testing.T, encryptedContent *st
 		ThinkingLevel: "high",
 		EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand},
 	}
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, client, registry, cfg)
 	for _, text := range []string{"initial tool turn", "continue the same Session"} {
 		answer, err := engine.SubmitUserMessage(t.Context(), text)
@@ -225,7 +225,7 @@ func runGenericResponsesReasoningContinuation(t *testing.T, encryptedContent *st
 		t.Fatalf("close Session runtime before reopen: %v", err)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, client, registry, cfg)
 	answer, err := reopened.SubmitUserMessage(t.Context(), "continue after reopening the Session")
 	if err != nil {

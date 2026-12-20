@@ -11,16 +11,56 @@ import (
 
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	"core/server/workflowruntime"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
+	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
 
+func TestLive400RepairsCallAbandonedBeforeDispatch(t *testing.T) {
+	t.Parallel()
+	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	failure := errors.New("failed to persist reasoning")
+	call := llm.ToolCall{ID: "abandoned", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}
+	client := &fakeClient{
+		errors: []error{nil, &llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(400), Code: llm.UnifiedErrorCodeUnknown}},
+		responses: []llm.Response{{
+			Assistant: llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary), Content: textutil.Value("checking")},
+			ToolCalls: []llm.ToolCall{call},
+			Reasoning: []llm.ReasoningEntry{{Role: textutil.Value("reasoning"), Text: "progress"}},
+			Usage:     llm.Usage{WindowTokens: 200000},
+		}, finalTextResponse("repaired")},
+	}
+	probe := &recoveryReplayProbe{}
+	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: probe}), Config{
+		Model: "gpt-6-sol",
+		OnEvent: func(event Event) {
+			if event.Kind == EventAssistantMessage && len(event.Message.ToolCalls) > 0 {
+				gate.FailNext(failure)
+			}
+		},
+	})
+	if _, err := engine.SubmitUserMessage(t.Context(), "inspect"); !errors.Is(err, failure) {
+		t.Fatalf("expected failure after committing the assistant call, got %v", err)
+	}
+	if _, err := engine.SubmitUserMessage(t.Context(), "continue"); err != nil {
+		t.Fatalf("resume after abandoned call: %v", err)
+	}
+	if probe.calls.Load() != 0 || len(client.calls) != 3 ||
+		!repairRequestHasToolCall(client.calls[1].Items, string(call.ID)) ||
+		repairRequestHasToolOutput(client.calls[1].Items, string(call.ID)) ||
+		!repairRequestHasToolOutput(client.calls[2].Items, string(call.ID)) {
+		t.Fatalf("expected repair on retry without executing abandoned call: tool calls=%d requests=%d", probe.calls.Load(), len(client.calls))
+	}
+}
+
 func TestMissingToolOutputRepairAppendsSyntheticOutputAndRetries(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		errors: []error{&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(400), Code: llm.UnifiedErrorCodeUnknown, Message: "tool call without output"}},
 		responses: []llm.Response{{
@@ -29,7 +69,7 @@ func TestMissingToolOutputRepairAppendsSyntheticOutputAndRetries(t *testing.T) {
 		}},
 	}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
+	seedDanglingToolCall(t, eng, llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
 
 	message, err := eng.SubmitUserMessage(context.Background(), "continue")
 	if err != nil {
@@ -76,7 +116,7 @@ func TestMissingToolOutputRepairAppendsSyntheticOutputAndRetries(t *testing.T) {
 	if completion == nil || !completion.IsError {
 		t.Fatalf("missing synthetic error completion: %+v", completion)
 	}
-	assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputInterruptedMessage)
+	assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputInterruptedMessage)
 	if warning == nil ||
 		warning.ToolOutputRepair == nil ||
 		warning.ToolOutputRepair.Kind != transcript.ToolOutputRepairLiveProviderRejection ||
@@ -86,12 +126,11 @@ func TestMissingToolOutputRepairAppendsSyntheticOutputAndRetries(t *testing.T) {
 	}
 }
 
-func TestNormalGenerationLive400RepairWaitsForMatchingStartThenRetriesOnce(t *testing.T) {
+func TestNormalGenerationLive400RepairsCustomCallAndRetriesOnce(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		errors: []error{
-			&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(400), Code: llm.UnifiedErrorCodeUnknown},
 			&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(400), Code: llm.UnifiedErrorCodeUnknown},
 		},
 		responses: []llm.Response{finalTextResponse("repaired")},
@@ -104,32 +143,15 @@ func TestNormalGenerationLive400RepairWaitsForMatchingStartThenRetriesOnce(t *te
 		Custom:      true,
 		CustomInput: &customInput,
 	}
-	originalStepID := runtimeTestStepID("normal-live-original-step")
-	steerDanglingToolCall(t, eng, originalStepID, call)
-	eng.rememberPendingToolCallStarts(map[string]int{call.ID: 1})
-
-	if _, err := eng.SubmitUserMessage(context.Background(), "blocked repair"); !llm.HasHTTPStatus(err, 400) {
-		t.Fatalf("generation with matching live start error = %v, want HTTP 400", err)
-	}
-	if len(client.calls) != 1 {
-		t.Fatalf("generation calls with matching live start = %d, want one and no retry", len(client.calls))
-	}
-	if repairRequestHasToolOutput(eng.transcriptRuntimeState().SnapshotItems(), call.ID) {
-		t.Fatal("normal generation repaired while the matching live start remained")
-	}
-	if warnings := typedLiveRepairWarnings(t, store); len(warnings) != 0 {
-		t.Fatalf("normal generation warnings while live start remained = %d, want none", len(warnings))
-	}
-
-	eng.forgetPendingToolCallStart(call.ID)
+	originalStepID := seedDanglingToolCall(t, eng, call)
 	if _, err := eng.SubmitUserMessage(context.Background(), "repair now"); err != nil {
-		t.Fatalf("normal generation after live start retirement: %v", err)
+		t.Fatalf("normal generation after interruption: %v", err)
 	}
-	if len(client.calls) != 3 {
-		t.Fatalf("normal generation calls = %d, want blocked send plus one repaired retry pair", len(client.calls))
+	if len(client.calls) != 2 {
+		t.Fatalf("normal generation calls = %d, want one repaired retry pair", len(client.calls))
 	}
-	firstRepairAttempt := client.calls[1]
-	retry := client.calls[2]
+	firstRepairAttempt := client.calls[0]
+	retry := client.calls[1]
 	firstMetadata := firstRepairAttempt
 	firstMetadata.Items = nil
 	retryMetadata := retry
@@ -141,22 +163,22 @@ func TestNormalGenerationLive400RepairWaitsForMatchingStartThenRetriesOnce(t *te
 			retryMetadata,
 		)
 	}
-	if !repairRequestHasToolCall(firstRepairAttempt.Items, call.ID) ||
-		repairRequestHasToolOutput(firstRepairAttempt.Items, call.ID) {
+	if !repairRequestHasToolCall(firstRepairAttempt.Items, string(call.ID)) ||
+		repairRequestHasToolOutput(firstRepairAttempt.Items, string(call.ID)) {
 		t.Fatal("normal generation first repair attempt did not retain the dangling custom call")
 	}
-	if !repairRequestHasToolCall(retry.Items, call.ID) ||
-		!repairRequestHasToolOutputType(retry.Items, call.ID, llm.ResponseItemTypeCustomToolOutput) {
+	if !repairRequestHasToolCall(retry.Items, string(call.ID)) ||
+		!repairRequestHasToolOutputType(retry.Items, string(call.ID), llm.ResponseItemTypeCustomToolOutput) {
 		t.Fatal("normal generation retry did not rebuild with the original custom call and custom output")
 	}
-	stepID, outputKind, completion := repairCompletionTypedFacts(t, store, call.ID)
+	stepID, outputKind, completion := repairCompletionTypedFacts(t, store, string(call.ID))
 	if stepID == nil || *stepID != originalStepID {
 		t.Fatalf("normal generation repair step = %v, want original %q", stepID, originalStepID)
 	}
 	if outputKind != session.ToolOutputKindCustom {
 		t.Fatalf("normal generation output kind = %q, want custom", outputKind)
 	}
-	assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputInterruptedMessage)
+	assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputInterruptedMessage)
 	if !completion.IsError {
 		t.Fatalf("normal generation live disposition = error:%t output:%s", completion.IsError, completion.Output)
 	}
@@ -167,7 +189,7 @@ func TestNormalGenerationLive400RepairWaitsForMatchingStartThenRetriesOnce(t *te
 
 func TestMissingToolOutputRepairRetryPreservesQueuedSteeringBoundary(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	queued := false
 	queueDone := make(chan error, 1)
@@ -188,7 +210,7 @@ func TestMissingToolOutputRepairRetryPreservesQueuedSteeringBoundary(t *testing.
 		},
 	}
 	eng = mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
+	seedDanglingToolCall(t, eng, llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
 
 	if _, err := eng.SubmitUserMessage(context.Background(), "continue"); err != nil {
 		t.Fatalf("submit user message: %v", err)
@@ -219,13 +241,12 @@ func TestMissingToolOutputRepairRetryPreservesQueuedSteeringBoundary(t *testing.
 }
 
 func TestLiveMissingToolOutputRepairWaitsForOutputSteeringBoundary(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	stepID := runtimeTestStepID("serialized-live-repair")
-	steerDanglingToolCall(t, engine, stepID, llm.ToolCall{
+	seedDanglingToolCall(t, engine, llm.ToolCall{
 		ID: "serialized-repair", Name: "exec_command", Input: json.RawMessage(`{}`),
 	})
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
 	type repairOutcome struct {
@@ -255,7 +276,7 @@ func TestLiveMissingToolOutputRepairWaitsForOutputSteeringBoundary(t *testing.T)
 
 func TestMissingToolOutputRepairLeavesUnrelated400Unrepaired(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		errors: []error{&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(400), Code: llm.UnifiedErrorCodeUnknown, Message: "malformed request"}},
 	}
@@ -271,7 +292,7 @@ func TestMissingToolOutputRepairLeavesUnrelated400Unrepaired(t *testing.T) {
 
 func TestRequiredToolChoiceRepairsDanglingOutputAndRebuildsRequest(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		errors: []error{
 			&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(400), Code: llm.UnifiedErrorCodeUnknown},
@@ -288,7 +309,7 @@ func TestRequiredToolChoiceRepairsDanglingOutputAndRebuildsRequest(t *testing.T)
 		},
 		Config{},
 	)
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
+	seedDanglingToolCall(t, eng, llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
 
 	if _, err := eng.SubmitUserMessage(context.Background(), "continue"); !llm.HasHTTPStatus(err, 401) {
 		t.Fatalf("submit error = %v, want unrepaired HTTP 401 after repaired retry", err)
@@ -325,7 +346,7 @@ func repairCompletionRecord(
 		if err != nil {
 			t.Fatalf("restore completion: %v", err)
 		}
-		if stored.CallID == callID {
+		if stored.CallID == runtimeids.ToolCallID(callID) {
 			return record, stored
 		}
 	}
@@ -333,24 +354,26 @@ func repairCompletionRecord(
 	return session.EventRecord{}, storedToolCompletion{}
 }
 
-func steerDanglingToolCall(t *testing.T, engine *Engine, stepID string, call llm.ToolCall) {
+func seedDanglingToolCall(t *testing.T, engine *Engine, call llm.ToolCall) string {
 	t.Helper()
-	restoreStep := setTestActiveStep(engine, stepID)
-	defer restoreStep()
-	if err := engine.steer(runtimeTestStepID(stepID), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}})); err != nil {
+	var originalStepID string
+	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		originalStepID = stepID
+		return seedMessages(engine, &stepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}})
+	}); err != nil {
 		t.Fatalf("append dangling tool call: %v", err)
 	}
+	return originalStepID
 }
 
 func TestRepairMissingToolOutputsPersistSyntheticErrorPresentation(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	stepID := runtimeTestStepID("synthetic-repair-presentation")
-	steerDanglingToolCall(t, eng, stepID, llm.ToolCall{
+	seedDanglingToolCall(t, eng, llm.ToolCall{
 		ID: "missing", Name: "exec_command", Input: json.RawMessage(`{"cmd":"true"}`),
 	})
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
 	if _, err := eng.repairMissingToolOutputsByAppending(textutil.Value(stepID), missingToolOutputRepairLiveProvider400); err != nil {
@@ -362,9 +385,42 @@ func TestRepairMissingToolOutputsPersistSyntheticErrorPresentation(t *testing.T)
 	}
 }
 
+func TestCompactionRequestedDuringToolExecutionSeesCompletedOutput(t *testing.T) {
+	t.Parallel()
+	tool := blockingTool{name: toolspec.ToolExecCommand, started: make(chan struct{}), release: make(chan struct{})}
+	client := &fakeCompactionClient{
+		responses: []llm.Response{{
+			Assistant: llm.Message{Role: llm.RoleAssistant},
+			ToolCalls: []llm.ToolCall{{ID: "running", Name: string(tool.name), Input: json.RawMessage(`{"command":"pwd"}`)}},
+		}, finalTextResponse("done")},
+		compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(100, 10, 200000)},
+	}
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client,
+		newTestToolRegistry(t, tools.HandlerRegistration{ID: tool.name, Handler: tool}), Config{Model: "gpt-6-sol"})
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.SubmitUserMessage(t.Context(), "run")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("turn ended before tool execution: %v", err)
+	case <-tool.started:
+	}
+	err := requestManualCompaction(engine, t.Context(), "")
+	close(tool.release)
+	if turnErr := <-done; turnErr != nil || err != nil {
+		t.Fatalf("turn: %v, compaction: %v", turnErr, err)
+	}
+	waitEngineLifecycleTasks(t, engine)
+	if len(client.compactionCalls) != 1 || !repairRequestHasToolOutput(client.compactionCalls[0].Items, "running") {
+		t.Fatalf("expected the first compaction request to contain the tool output, requests=%d", len(client.compactionCalls))
+	}
+}
+
 func TestCompactionMissingToolOutputRepairAppendsAndRetries(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeCompactionClient{
 		compactionErrors: []error{&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(400), Code: llm.UnifiedErrorCodeUnknown}, nil},
 		compactionResponses: []llm.CompactionResponse{{
@@ -372,13 +428,13 @@ func TestCompactionMissingToolOutputRepairAppendsAndRetries(t *testing.T) {
 		}},
 	}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
+	seedDanglingToolCall(t, eng, llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
 	err := withActiveTestRun(t, eng, ActiveKindCompaction, func(ctx context.Context, stepID string) error {
 		dispatchFactory, factoryErr := eng.activeDispatchRequestFactory(stepID, nil)
 		if factoryErr != nil {
 			return factoryErr
 		}
-		_, _, _, compactErr := eng.compactWithContextRepairRetry(ctx, stepID, eng.transcriptRuntimeState().SnapshotItems(), "", dispatchFactory, modelRequestSingleAttempt)
+		_, _, compactErr := eng.compactRemote(ctx, stepID, eng.transcriptRuntimeState().SnapshotItems(), "", dispatchFactory, modelRequestSingleAttempt)
 		return compactErr
 	})
 	if err != nil {
@@ -392,12 +448,12 @@ func TestCompactionMissingToolOutputRepairAppendsAndRetries(t *testing.T) {
 		t.Fatal("repaired compaction retry did not preserve the call with its synthetic output")
 	}
 	_, completion := repairCompletionRecord(t, store, "missing")
-	assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputInterruptedMessage)
+	assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputInterruptedMessage)
 }
 
 func TestCompactionCheckpointContractErrorReturnsExactRepairedInput(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	checkpointErr := &llm.CompactionCheckpointContractError{
 		Reason:           llm.CompactionCheckpointReasonZero,
 		CompactionCount:  0,
@@ -416,7 +472,7 @@ func TestCompactionCheckpointContractErrorReturnsExactRepairedInput(t *testing.T
 		},
 	}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
+	seedDanglingToolCall(t, eng, llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
 	request := llm.CompactionRequest{
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: llm.ToolChoiceModeAutomatic,
@@ -429,7 +485,7 @@ func TestCompactionCheckpointContractErrorReturnsExactRepairedInput(t *testing.T
 			return factoryErr
 		}
 		var compactErr error
-		_, sentInput, _, compactErr = eng.compactWithContextRepairRetry(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
+		_, sentInput, compactErr = eng.compactRemote(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
 		return compactErr
 	})
 	if !errors.Is(err, checkpointErr) {
@@ -448,7 +504,7 @@ func TestCompactionCheckpointContractErrorReturnsExactRepairedInput(t *testing.T
 
 func TestMalformedRemoteCompactionFallbackUsesMissingToolRepairedInput(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeCompactionClient{
 		responses: []llm.Response{{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("local summary")},
@@ -462,11 +518,11 @@ func TestMalformedRemoteCompactionFallbackUsesMissingToolRepairedInput(t *testin
 		Model:          "gpt-6-sol",
 		CompactionMode: "native",
 	})
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{
+	seedDanglingToolCall(t, eng, llm.ToolCall{
 		ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`),
 	})
 
-	if err := eng.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, eng)
@@ -483,7 +539,7 @@ func TestMalformedRemoteCompactionFallbackUsesMissingToolRepairedInput(t *testin
 
 func TestGenerationMissingToolOutputRebuildKeepsIdentityAndAllocatesFreshState(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		errors: []error{&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(400), Code: llm.UnifiedErrorCodeUnknown}, nil},
 		responses: []llm.Response{{
@@ -495,7 +551,7 @@ func TestGenerationMissingToolOutputRebuildKeepsIdentityAndAllocatesFreshState(t
 		}},
 	}
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
-	steerDanglingToolCall(t, engine, "seed", llm.ToolCall{
+	seedDanglingToolCall(t, engine, llm.ToolCall{
 		ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`),
 	})
 
@@ -526,7 +582,7 @@ func TestGenerationMissingToolOutputRebuildKeepsIdentityAndAllocatesFreshState(t
 
 func TestCompactionMissingOutputAfterCollapsePanics(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeCompactionClient{
 		compactionErrors: []error{
 			&llm.ProviderAPIError{
@@ -539,26 +595,26 @@ func TestCompactionMissingOutputAfterCollapsePanics(t *testing.T) {
 		},
 	}
 	eng := mustNewExecTestEngine(t, store, client, Config{Model: "gpt-6-sol"})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
 		ID:    "call-shell",
 		Name:  "exec_command",
 		Input: json.RawMessage(`{}`),
-	}}}})); err != nil {
+	}}}); err != nil {
 		t.Fatalf("append shell tool call: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{
 		Role:       llm.RoleTool,
-		ToolCallID: textutil.Value("call-shell"),
+		ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-shell")),
 		Name:       textutil.Value("exec_command"),
 		Content:    textutil.Value(`{"output":"` + strings.Repeat("x", 120_000) + `"}`),
-	}})); err != nil {
+	}); err != nil {
 		t.Fatalf("append shell tool output: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
 		ID:    "call-missing",
 		Name:  "exec_command",
 		Input: json.RawMessage(`{}`),
-	}}}})); err != nil {
+	}}}); err != nil {
 		t.Fatalf("append dangling tool call: %v", err)
 	}
 	request := llm.CompactionRequest{
@@ -578,7 +634,7 @@ func TestCompactionMissingOutputAfterCollapsePanics(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, _, _, compactErr := eng.compactWithContextRepairRetry(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
+		_, _, compactErr := eng.compactRemote(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
 		return compactErr
 	})
 }

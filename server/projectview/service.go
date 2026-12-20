@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"core/server/metadata"
+	"core/server/operation"
 	"core/server/sessionruntime"
 	"core/server/workflow"
 	"core/server/workflowexecution"
@@ -20,13 +20,11 @@ import (
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/serverapi"
-
-	"google.golang.org/protobuf/types/known/emptypb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type Service struct {
 	metadata          *metadata.Store
+	operations        *operation.OperationOwner
 	runtimeAuthority  *sessionruntime.Authority
 	taskMutations     *workflowexecution.TaskMutationCoordinator
 	workflowExecution interface {
@@ -45,11 +43,14 @@ const (
 	maxProjectHomePageSize     = 100
 )
 
-func NewMetadataService(metadataStore *metadata.Store) (*Service, error) {
+func NewMetadataService(metadataStore *metadata.Store, operations *operation.OperationOwner) (*Service, error) {
 	if metadataStore == nil {
 		return nil, errors.New("metadata store is required")
 	}
-	return &Service{metadata: metadataStore}, nil
+	if operations == nil {
+		return nil, errors.New("operation owner is required")
+	}
+	return &Service{metadata: metadataStore, operations: operations}, nil
 }
 
 func (s *Service) WithRuntimeAuthority(authority *sessionruntime.Authority) *Service {
@@ -72,23 +73,37 @@ func (s *Service) WithWorkflowExecution(taskMutations *workflowexecution.TaskMut
 	return s
 }
 
-func (s *Service) ListProjects(ctx context.Context, req *emptypb.Empty) (*projectpb.ProjectListSuccess, error) {
+func (s *Service) ListProjects(ctx context.Context, req *projectpb.ProjectListRequest) (*projectpb.ProjectListSuccess, error) {
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
-	projects, err := s.metadata.ListProjects(ctx)
+	if err := protoapi.Validate(req); err != nil {
+		return nil, err
+	}
+	offset, limit := int(req.Offset), int(req.Limit)
+	projects, err := s.metadata.ListProjectPage(ctx, offset, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	success := &projectpb.ProjectListSuccess{Projects: make([]*projectpb.ProjectSummary, 0, len(projects))}
-	for _, project := range projects {
-		generated, err := projectSummaryToGenerated(project)
+	success := &projectpb.ProjectListSuccess{}
+	if len(projects) > limit {
+		projects = projects[:limit]
+		next, err := nonNegativeInt32(offset+limit, "project next offset")
 		if err != nil {
 			return nil, err
 		}
-		success.Projects = append(success.Projects, generated)
+		success.NextOffset = &next
 	}
+	success.Projects = projectSummariesToGenerated(projects)
 	return success, nil
+}
+
+func projectSummariesToGenerated(projects []clientui.ProjectSummary) []*projectpb.ProjectSummary {
+	result := make([]*projectpb.ProjectSummary, 0, len(projects))
+	for _, project := range projects {
+		result = append(result, projectSummaryToGenerated(project))
+	}
+	return result
 }
 
 func (s *Service) ListProjectHome(ctx context.Context, req *projectpb.ProjectHomeListRequest) (*projectpb.ProjectHomeListSuccess, error) {
@@ -123,7 +138,6 @@ func (s *Service) ListProjectHome(ctx context.Context, req *projectpb.ProjectHom
 	success := &projectpb.ProjectHomeListSuccess{
 		Projects:      make([]*projectpb.ProjectHomeSummary, 0, len(summaries)),
 		NextPageToken: nextPageToken,
-		GeneratedAt:   timestamppb.New(time.Now().UTC()),
 	}
 	for _, summary := range summaries {
 		project, err := projectHomeSummaryToGenerated(summary)
@@ -135,11 +149,22 @@ func (s *Service) ListProjectHome(ctx context.Context, req *projectpb.ProjectHom
 	return success, nil
 }
 
+func (s *Service) ResolveProjectKey(ctx context.Context, req *projectpb.ResolveKeyRequest) (*projectpb.ResolveKeySuccess, error) {
+	if s == nil {
+		return nil, errors.New("project service is required")
+	}
+	id, err := s.metadata.ResolveProjectKey(ctx, req.GetProjectKey())
+	if err != nil {
+		return nil, err
+	}
+	return &projectpb.ResolveKeySuccess{ProjectId: id}, nil
+}
+
 func (s *Service) ResolveProjectPath(ctx context.Context, req *projectpb.ResolvePathRequest) (*projectpb.ResolvePathSuccess, error) {
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
-	canonicalRoot, binding, err := s.metadata.ResolveWorkspacePath(ctx, req.Path)
+	canonicalRoot, binding, err := s.resolveProjectPathBinding(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +180,32 @@ func (s *Service) ResolveProjectPath(ctx context.Context, req *projectpb.Resolve
 		}
 	}
 	return resp, nil
+}
+
+func (s *Service) resolveProjectPathBinding(ctx context.Context, req *projectpb.ResolvePathRequest) (string, *metadata.Binding, error) {
+	var resolution metadata.ProjectWorkspacePathResolution
+	var err error
+	switch selection := req.ProjectSelection.(type) {
+	case *projectpb.ResolvePathRequest_ProjectId:
+		resolution, err = s.metadata.ResolveProjectWorkspacePath(ctx, selection.ProjectId, req.Path)
+	case *projectpb.ResolvePathRequest_PreferredProjectId:
+		resolution, err = s.metadata.ResolveWorkspacePathPreferringProject(ctx, selection.PreferredProjectId, req.Path)
+	case nil:
+		return s.metadata.ResolveWorkspacePath(ctx, req.Path)
+	default:
+		return "", nil, errors.New("invalid Project path selection")
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	switch resolution.Kind {
+	case metadata.ProjectWorkspacePathUnregistered, metadata.ProjectWorkspacePathOtherProject:
+		return resolution.CanonicalRoot, nil, nil
+	case metadata.ProjectWorkspacePathWorkspace, metadata.ProjectWorkspacePathWorktree:
+		return resolution.CanonicalRoot, &resolution.Binding, nil
+	default:
+		return "", nil, fmt.Errorf("invalid Project Workspace path resolution kind %d", resolution.Kind)
+	}
 }
 
 func (s *Service) PlanWorkspaceBinding(ctx context.Context, req *projectpb.PlanWorkspaceBindingRequest) (*projectpb.PlanWorkspaceBindingSuccess, error) {
@@ -197,7 +248,7 @@ func (s *Service) PlanWorkspaceBinding(ctx context.Context, req *projectpb.PlanW
 					resp.Binding = generated
 					return resp, nil
 				}
-				projects, err := s.ListProjects(ctx, &emptypb.Empty{})
+				projects, err := s.metadata.ListProjects(ctx)
 				if err != nil {
 					return nil, err
 				}
@@ -206,9 +257,9 @@ func (s *Service) PlanWorkspaceBinding(ctx context.Context, req *projectpb.PlanW
 					matchingProjectIDs[projectID] = struct{}{}
 				}
 				resp.Projects = make([]*projectpb.ProjectSummary, 0, len(matchingProjectIDs))
-				for _, project := range projects.Projects {
-					if _, matches := matchingProjectIDs[project.ProjectId]; matches {
-						resp.Projects = append(resp.Projects, project)
+				for _, project := range projects {
+					if _, matches := matchingProjectIDs[project.ProjectID]; matches {
+						resp.Projects = append(resp.Projects, projectSummaryToGenerated(project))
 					}
 				}
 				if len(resp.Projects) == 0 {
@@ -236,11 +287,11 @@ func (s *Service) PlanWorkspaceBinding(ctx context.Context, req *projectpb.PlanW
 	}
 	switch req.Mode {
 	case projectpb.WorkspaceBindingPlanMode_WORKSPACE_BINDING_PLAN_MODE_INTERACTIVE:
-		projects, err := s.ListProjects(ctx, &emptypb.Empty{})
+		projects, err := s.metadata.ListProjects(ctx)
 		if err != nil {
 			return nil, err
 		}
-		resp.Projects = projects.Projects
+		resp.Projects = projectSummariesToGenerated(projects)
 		if resolved.PathAvailability == projectpb.ProjectAvailability_PROJECT_AVAILABILITY_MISSING ||
 			resolved.PathAvailability == projectpb.ProjectAvailability_PROJECT_AVAILABILITY_INACCESSIBLE {
 			resp.Kind = projectpb.WorkspaceBindingPlanKind_WORKSPACE_BINDING_PLAN_KIND_SERVER_WORKSPACE_SELECTION
@@ -273,6 +324,12 @@ func (s *Service) CreateProject(ctx context.Context, req *projectpb.CreateProjec
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
+	return operation.Run(ctx, s.operations, func(scope operation.OperationScope) (*projectpb.CreateProjectSuccess, error) {
+		return s.createProject(scope.Context(), req)
+	})
+}
+
+func (s *Service) createProject(ctx context.Context, req *projectpb.CreateProjectRequest) (*projectpb.CreateProjectSuccess, error) {
 	binding, err := s.metadata.CreateProjectForWorkspaceWithKey(ctx, req.WorkspaceRoot, req.DisplayName, req.GetProjectKey())
 	if err != nil {
 		return nil, projectMutationStorageError(err, req.GetProjectKey())
@@ -288,18 +345,16 @@ func (s *Service) UpdateProject(ctx context.Context, req *projectpb.UpdateProjec
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
+	return operation.Run(ctx, s.operations, func(scope operation.OperationScope) (*projectpb.UpdateProjectSuccess, error) {
+		return s.updateProject(scope.Context(), req)
+	})
+}
+
+func (s *Service) updateProject(ctx context.Context, req *projectpb.UpdateProjectRequest) (*projectpb.UpdateProjectSuccess, error) {
 	if err := s.metadata.UpdateProjectMetadata(ctx, req.ProjectId, req.DisplayName, req.GetProjectKey()); err != nil {
 		return nil, projectMutationStorageError(err, req.GetProjectKey())
 	}
-	project, err := s.metadata.GetProjectHomeSummary(ctx, req.ProjectId)
-	if err != nil {
-		return nil, err
-	}
-	generated, err := projectHomeSummaryToGenerated(project)
-	if err != nil {
-		return nil, err
-	}
-	return &projectpb.UpdateProjectSuccess{Project: generated}, nil
+	return &projectpb.UpdateProjectSuccess{}, nil
 }
 
 func (s *Service) GetProjectEdit(ctx context.Context, req *projectpb.ProjectEditGetRequest) (*projectpb.GetProjectEditSuccess, error) {
@@ -321,6 +376,12 @@ func (s *Service) DeleteProject(ctx context.Context, req *projectpb.DeleteProjec
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
+	return operation.Run(ctx, s.operations, func(scope operation.OperationScope) (*projectpb.DeleteProjectSuccess, error) {
+		return s.deleteProject(scope.Context(), req)
+	})
+}
+
+func (s *Service) deleteProject(ctx context.Context, req *projectpb.DeleteProjectRequest) (*projectpb.DeleteProjectSuccess, error) {
 	projectID := strings.TrimSpace(req.ProjectId)
 	if s.taskMutations == nil || s.workflowExecution == nil {
 		return nil, errors.New("workflow execution is required for project deletion")
@@ -339,9 +400,13 @@ func (s *Service) DeleteProject(ctx context.Context, req *projectpb.DeleteProjec
 		if s.workflowStore == nil {
 			return nil, errors.New("workflow store is required for project deletion")
 		}
-		sessionIDs, err := s.metadata.ListProjectSessionIDs(ctx, projectID)
+		sessionArtifacts, err := s.metadata.ListProjectSessionArtifacts(ctx, projectID)
 		if err != nil {
 			return nil, err
+		}
+		sessionIDs := make([]string, 0, len(sessionArtifacts))
+		for _, artifact := range sessionArtifacts {
+			sessionIDs = append(sessionIDs, artifact.SessionID)
 		}
 		runtimeBlockers, release, err := withRuntimeBlockers(
 			ctx,
@@ -362,6 +427,17 @@ func (s *Service) DeleteProject(ctx context.Context, req *projectpb.DeleteProjec
 		if !metadata.StringSetsEqual(taskIDs, currentTaskIDs) {
 			return nil, workflowstore.ErrProjectDeletePreparationInvalidated
 		}
+		persistenceRoot := s.metadata.PersistenceRoot()
+		projectSessionsRoot := filepath.Join(persistenceRoot, "projects", projectID, "sessions")
+		var otherSessionDirs []string
+		for _, artifact := range sessionArtifacts {
+			if filepath.Base(artifact.SessionDir) != artifact.SessionID {
+				return nil, fmt.Errorf("invalid artifact directory for session %q", artifact.SessionID)
+			}
+			if filepath.Dir(artifact.SessionDir) != projectSessionsRoot {
+				otherSessionDirs = append(otherSessionDirs, artifact.SessionDir)
+			}
+		}
 		blockers, err := s.workflowStore.DeleteProject(ctx, workflowstore.ProjectDeleteRequest{
 			ProjectID:          projectID,
 			ExpectedSessionIDs: sessionIDs,
@@ -369,7 +445,7 @@ func (s *Service) DeleteProject(ctx context.Context, req *projectpb.DeleteProjec
 		if err != nil || len(blockers) > 0 {
 			return blockers, err
 		}
-		if err := deleteProjectSessionArtifacts(s.metadata.PersistenceRoot(), projectID); err != nil {
+		if err := deleteProjectSessionArtifacts(persistenceRoot, projectID, otherSessionDirs...); err != nil {
 			return nil, fmt.Errorf("project %q was deleted, but session artifact cleanup failed: %w", projectID, err)
 		}
 		return nil, nil
@@ -409,15 +485,11 @@ func (s *Service) blockSessionStarts(ctx context.Context, sessionIDs []string) (
 	if err != nil || len(ids) == 0 {
 		return func() {}, err
 	}
-	release, err := s.runtimeAuthority.BlockSessionStarts(ctx, ids, sessionruntime.SessionStartBlockMaintenance)
+	release, err := s.runtimeAuthority.BlockSessionStarts(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	return func() {
-		if err := release.Close(context.Background()); err != nil {
-			panic(fmt.Sprintf("release project session start block: %v", err))
-		}
-	}, nil
+	return release.Release, nil
 }
 
 func withRuntimeBlockers[T any](
@@ -488,7 +560,7 @@ func (s *Service) countBlockingRuntimeActivity(ctx context.Context, sessionIDs [
 	return count, nil
 }
 
-func deleteProjectSessionArtifacts(persistenceRoot string, projectID string) error {
+func deleteProjectSessionArtifacts(persistenceRoot string, projectID string, otherSessionDirs ...string) error {
 	root, err := persistenceRootPath(persistenceRoot)
 	if err != nil {
 		return err
@@ -497,12 +569,19 @@ func deleteProjectSessionArtifacts(persistenceRoot string, projectID string) err
 	if projectID == "" || projectID == "." || projectID == ".." || filepath.Base(projectID) != projectID {
 		return fmt.Errorf("invalid project id %q", projectID)
 	}
-	sessionsRoot := filepath.Join(root, "projects", projectID, "sessions")
-	if err := rejectSymlinkComponents(root, sessionsRoot); err != nil {
-		return fmt.Errorf("validate project sessions root: %w", err)
-	}
-	if err := os.RemoveAll(sessionsRoot); err != nil {
-		return fmt.Errorf("remove project sessions root: %w", err)
+	dirs := append(otherSessionDirs, filepath.Join(persistenceRoot, "projects", projectID, "sessions"))
+	for _, dir := range dirs {
+		rel, err := filepath.Rel(persistenceRoot, dir)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(root, rel)
+		if err := rejectSymlinkComponents(root, target); err != nil {
+			return fmt.Errorf("validate project session artifacts: %w", err)
+		}
+		if err := os.RemoveAll(target); err != nil {
+			return fmt.Errorf("remove project session artifacts: %w", err)
+		}
 	}
 	return nil
 }
@@ -634,6 +713,12 @@ func (s *Service) AttachWorkspaceToProject(ctx context.Context, req *projectpb.A
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
+	return operation.Run(ctx, s.operations, func(scope operation.OperationScope) (*projectpb.AttachWorkspaceSuccess, error) {
+		return s.attachWorkspaceToProject(scope.Context(), req)
+	})
+}
+
+func (s *Service) attachWorkspaceToProject(ctx context.Context, req *projectpb.AttachWorkspaceRequest) (*projectpb.AttachWorkspaceSuccess, error) {
 	result, err := s.metadata.AttachWorkspaceToProjectWithResult(ctx, req.ProjectId, req.WorkspaceRoot)
 	if err != nil {
 		return nil, projectMutationStorageError(err, "")
@@ -653,6 +738,12 @@ func (s *Service) RebindWorkspace(ctx context.Context, req *projectpb.RebindWork
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
+	return operation.Run(ctx, s.operations, func(scope operation.OperationScope) (*projectpb.RebindWorkspaceSuccess, error) {
+		return s.rebindWorkspace(scope.Context(), req)
+	})
+}
+
+func (s *Service) rebindWorkspace(ctx context.Context, req *projectpb.RebindWorkspaceRequest) (*projectpb.RebindWorkspaceSuccess, error) {
 	prepared, err := s.metadata.PrepareWorkspaceRebind(ctx, req.OldWorkspaceRoot)
 	if err != nil {
 		return nil, projectMutationStorageError(err, "")

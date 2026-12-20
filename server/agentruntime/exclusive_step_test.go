@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"core/server/agentruntime/internal/eiq"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -19,86 +21,31 @@ import (
 	"github.com/google/uuid"
 )
 
-type stubExclusiveStepLifecycle struct {
-	mu                       sync.Mutex
-	busy                     bool
-	runCalls                 int
-	runFn                    func(ctx context.Context, options exclusiveStepOptions, fn func(stepCtx context.Context, stepID string) error) error
-	snapshot                 *RunSnapshot
-	snapshotFn               func() *RunSnapshot
-	activeStepID             string
-	turnStateLifetime        *llm.CodexTurnStateLifetime
-	turnStateLifetimeForStep func(string) (*llm.CodexTurnStateLifetime, bool)
-}
-
-type stubBackgroundNoticeScheduler struct {
-	scheduleIfIdle func()
-}
-
-type callbackStepLifecycleSink struct {
-	onTransition func(StepLifecycleTransition) error
-	mu           sync.Mutex
-	transitions  []StepLifecycleTransition
-}
-
-func (s *callbackStepLifecycleSink) StepBegan(context.Context, StepLifecycleSnapshot) error {
-	return s.record(StepLifecycleTransitionBegan)
-}
-
-func (s *callbackStepLifecycleSink) StepEnded(context.Context, StepLifecycleSnapshot) error {
-	return s.record(StepLifecycleTransitionEnded)
-}
-
-func (s *callbackStepLifecycleSink) record(transition StepLifecycleTransition) error {
-	s.mu.Lock()
-	s.transitions = append(s.transitions, transition)
-	s.mu.Unlock()
-	if s.onTransition != nil {
-		return s.onTransition(transition)
-	}
-	return nil
-}
-
-func (s *callbackStepLifecycleSink) seen(transition StepLifecycleTransition) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, item := range s.transitions {
-		if item == transition {
-			return true
-		}
-	}
-	return false
-}
-
 func TestBackgroundStepBoundaryDrainsAgentFIFOAndCompletesCompactionBookkeeping(t *testing.T) {
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	lifecycle := &defaultExclusiveStepLifecycle{engine: engine}
 	engine.stepLifecycle = lifecycle
-	engine.compactionRuntimeState().SetManualCompactionEligible(false)
-	operationStarted := make(chan struct{})
-	var deferred runtimeDeferred[struct{}]
+	engine.compaction.SetManualCompactionEligible(false)
+	var deferred eiq.Deferred[bool]
 
 	err := lifecycle.Run(
 		t.Context(),
 		exclusiveStepOptions{ActiveKind: ActiveKindBackground},
 		func(context.Context, string) error {
-			deferred = submitEngineRuntimeOperation(engine, func(context.Context) (struct{}, error) {
-				close(operationStarted)
-				return struct{}{}, nil
-			})
+			deferred, _ = sendIntent(engine, eiq.AutoCompaction[runtimeReducer](false))
 			select {
-			case <-operationStarted:
+			case <-deferred.Done():
 				return errors.New("background Agent Step did not pause the Runtime FIFO")
 			default:
 			}
 			if err := lifecycle.CompleteAgentStepBoundary(t.Context()); err != nil {
 				return err
 			}
-			if !engine.compactionRuntimeState().ManualCompactionEligible() {
+			if !engine.compaction.ManualCompactionEligible() {
 				return errors.New("background Agent Step boundary did not enable manual compaction")
 			}
 			select {
-			case <-operationStarted:
+			case <-deferred.Done():
 				return nil
 			default:
 				return errors.New("background Agent Step boundary did not drain the Runtime FIFO")
@@ -120,7 +67,7 @@ func TestExclusiveStepLifecycleEagerCompactsAfterSuccessfulFinalAtConsumedThresh
 			remoteCompactionReplacement(100, 10, 2_000),
 		},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 		Model:                         "gpt-6-sol",
 		ContextWindowTokens:           2_000,
 		AutoCompactTokenLimit:         1_900,
@@ -132,7 +79,7 @@ func TestExclusiveStepLifecycleEagerCompactsAfterSuccessfulFinalAtConsumedThresh
 		context.Background(),
 		exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn},
 		func(_ context.Context, stepID string) error {
-			if err := engine.steer(runtimeTestStepID(stepID), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+			if err := seedMessages(engine, textutil.Value(runtimeTestStepID(stepID)), steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 				return err
 			}
 			engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_650), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_650, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -161,7 +108,7 @@ func TestExclusiveStepLifecycleEagerCompactsEligibleAgentKinds(t *testing.T) {
 					remoteCompactionReplacement(100, 10, 2_000),
 				},
 			}
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 				Model:                 "gpt-6-sol",
 				ContextWindowTokens:   2_000,
 				AutoCompactTokenLimit: 1_900,
@@ -171,7 +118,7 @@ func TestExclusiveStepLifecycleEagerCompactsEligibleAgentKinds(t *testing.T) {
 				context.Background(),
 				exclusiveStepOptions{EmitRunState: true, ActiveKind: kind},
 				func(_ context.Context, stepID string) error {
-					if err := engine.steer(runtimeTestStepID(stepID), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleDeveloper, Content: textutil.Value("input")}})); err != nil {
+					if err := seedMessages(engine, textutil.Value(runtimeTestStepID(stepID)), steeringMessageEventNone, llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("input")}); err != nil {
 						return err
 					}
 					engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_760), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_760, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -208,7 +155,7 @@ func TestSubmitUserMessageEagerCompactsAfterSuccessfulFinal(t *testing.T) {
 			remoteCompactionReplacement(100, 10, 10_000),
 		},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 		Model:                 "gpt-6-sol",
 		ContextWindowTokens:   10_000,
 		AutoCompactTokenLimit: 9_500,
@@ -239,7 +186,7 @@ func TestSubmitAgentSteerEagerCompactsAfterSuccessfulFinal(t *testing.T) {
 			remoteCompactionReplacement(100, 10, 10_000),
 		},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 		Model:                 "gpt-6-sol",
 		ContextWindowTokens:   10_000,
 		AutoCompactTokenLimit: 9_500,
@@ -271,7 +218,7 @@ func TestExclusiveStepLifecycleEagerCompactionExcludesIneligibleResults(t *testi
 					remoteCompactionReplacement(100, 10, 2_000),
 				},
 			}
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 				Model:                 "gpt-6-sol",
 				ContextWindowTokens:   2_000,
 				AutoCompactTokenLimit: 1_900,
@@ -307,7 +254,7 @@ func TestExclusiveStepLifecycleEagerCompactionExcludesWorkflowBackgroundContinua
 			remoteCompactionReplacement(100, 10, 2_000),
 		},
 	}
-	engine := mustNewWorkflowTestEngine(t, mustCreateTestSession(t), client, testWorkflowConfig(&fakeWorkflowController{}, "tool"), Config{
+	engine := mustNewWorkflowTestEngine(t, mustCreateFileTestSession(t), client, testWorkflowConfig(&fakeWorkflowController{}, "tool"), Config{
 		Model:                 "gpt-6-sol",
 		ContextWindowTokens:   2_000,
 		AutoCompactTokenLimit: 1_900,
@@ -363,7 +310,7 @@ func TestExclusiveStepLifecycleEagerCompactionExcludesNoFinalAndInterruptedSteps
 					remoteCompactionReplacement(100, 10, 2_000),
 				},
 			}
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 				Model:                 "gpt-6-sol",
 				ContextWindowTokens:   2_000,
 				AutoCompactTokenLimit: 1_900,
@@ -398,7 +345,7 @@ func TestExclusiveStepLifecycleEagerCompactionDoesNotReserveAfterTerminalCleanup
 			remoteCompactionReplacement(100, 10, 2_000),
 		},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 		Model:                 "gpt-6-sol",
 		ContextWindowTokens:   2_000,
 		AutoCompactTokenLimit: 1_900,
@@ -429,7 +376,7 @@ func TestExclusiveStepLifecycleFailedEagerCompactionDoesNotRetry(t *testing.T) {
 	t.Parallel()
 	compactionErr := &llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeUnknown}
 	client := &fakeCompactionClient{compactionErrors: []error{compactionErr}}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 		Model:                 "gpt-6-sol",
 		ContextWindowTokens:   2_000,
 		AutoCompactTokenLimit: 1_900,
@@ -439,7 +386,7 @@ func TestExclusiveStepLifecycleFailedEagerCompactionDoesNotRetry(t *testing.T) {
 		context.Background(),
 		exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn},
 		func(_ context.Context, stepID string) error {
-			if err := engine.steer(runtimeTestStepID(stepID), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+			if err := seedMessages(engine, textutil.Value(runtimeTestStepID(stepID)), steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 				return err
 			}
 			engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_760), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_760, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -459,160 +406,9 @@ func TestExclusiveStepLifecycleFailedEagerCompactionDoesNotRetry(t *testing.T) {
 	}
 }
 
-func (s *stubBackgroundNoticeScheduler) HandleBackgroundShellUpdate(BackgroundShellEvent, bool) {}
-func (s *stubBackgroundNoticeScheduler) RecordBackgroundShellUpdate(BackgroundShellEvent) error {
-	return nil
-}
-func (s *stubBackgroundNoticeScheduler) QueueBackgroundShellContinuation(BackgroundShellEvent) {}
-func (s *stubBackgroundNoticeScheduler) RunBackgroundShellContinuation(context.Context, BackgroundShellEvent) error {
-	return nil
-}
-func (s *stubBackgroundNoticeScheduler) QueueDeveloperNotice(llm.Message)           {}
-func (s *stubBackgroundNoticeScheduler) flushPendingNotices(string) (int, error)    { return 0, nil }
-func (s *stubBackgroundNoticeScheduler) HasPendingNotices() bool                    { return false }
-func (s *stubBackgroundNoticeScheduler) ConsumePendingBackgroundNotice(string) bool { return false }
-func (s *stubBackgroundNoticeScheduler) ScheduleIfIdle() {
-	if s != nil && s.scheduleIfIdle != nil {
-		s.scheduleIfIdle()
-	}
-}
-
-func (s *stubExclusiveStepLifecycle) Run(ctx context.Context, options exclusiveStepOptions, fn func(stepCtx context.Context, stepID string) error) error {
-	s.mu.Lock()
-	s.runCalls++
-	s.mu.Unlock()
-	if s.runFn != nil {
-		return s.runFn(ctx, options, fn)
-	}
-	return fn(ctx, runtimeTestStepID("stub-step"))
-}
-
-func (s *stubExclusiveStepLifecycle) RunNext(ctx context.Context, options exclusiveStepOptions, fn func(stepCtx context.Context, stepID string) error) error {
-	return s.Run(ctx, options, fn)
-}
-
-func (s *stubExclusiveStepLifecycle) AcquireReservation(*exclusiveStepReservation) error {
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) ReleaseReservation(*exclusiveStepReservation) {}
-
-func (s *stubExclusiveStepLifecycle) Interrupt() error {
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) InterruptCurrent(func(*RunSnapshot)) (*RunSnapshot, error) {
-	return nil, nil
-}
-
-func (s *stubExclusiveStepLifecycle) IsBusy() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.busy
-}
-
-func (s *stubExclusiveStepLifecycle) Snapshot() *RunSnapshot {
-	s.mu.Lock()
-	snapshotFn := s.snapshotFn
-	snapshot := cloneRunSnapshot(s.snapshot)
-	s.mu.Unlock()
-	if snapshotFn != nil {
-		return snapshotFn()
-	}
-	return snapshot
-}
-
-func (s *stubExclusiveStepLifecycle) WithActiveStep(fn func(stepID string) error) (bool, error) {
-	s.mu.Lock()
-	stepID := s.activeStepID
-	s.mu.Unlock()
-	if stepID == "" || fn == nil {
-		return false, nil
-	}
-	return true, fn(runtimeTestStepID(stepID))
-}
-
-func (s *stubExclusiveStepLifecycle) TurnStateLifetimeForStep(stepID string) (*llm.CodexTurnStateLifetime, bool) {
-	s.mu.Lock()
-	resolve := s.turnStateLifetimeForStep
-	if resolve != nil {
-		s.mu.Unlock()
-		return resolve(stepID)
-	}
-	if s.activeStepID == "" || runtimeTestStepID(s.activeStepID) != stepID {
-		s.mu.Unlock()
-		return nil, false
-	}
-	if s.turnStateLifetime == nil {
-		s.turnStateLifetime = llm.NewCodexTurnStateLifetime()
-	}
-	lifetime := s.turnStateLifetime
-	s.mu.Unlock()
-	return lifetime, true
-}
-
-func (s *stubExclusiveStepLifecycle) ResolveActiveOutputStep(expectedStepID *string) (*string, error) {
-	s.mu.Lock()
-	stepID := s.activeStepID
-	s.mu.Unlock()
-	if stepID == "" {
-		return nil, nil
-	}
-	if expectedStepID != nil && stepID != *expectedStepID {
-		return nil, ErrActiveStepInactive
-	}
-	return &stepID, nil
-}
-
-func (s *stubExclusiveStepLifecycle) ApplyForActiveStep(stepID string, apply func() error) error {
-	s.mu.Lock()
-	activeStepID := s.activeStepID
-	s.mu.Unlock()
-	if activeStepID == "" || activeStepID != stepID || apply == nil {
-		return ErrActiveStepInactive
-	}
-	return apply()
-}
-
-func (s *stubExclusiveStepLifecycle) BeginAgentStepBoundary(context.Context) error {
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) CompleteAgentStepBoundary(context.Context) error {
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) DrainAgentStepBoundary(context.Context) error {
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) EndAgentStepBoundary() {}
-
-func (s *stubExclusiveStepLifecycle) ValidateExactOutput(stepID string, _ bool) error {
-	s.mu.Lock()
-	activeStepID := s.activeStepID
-	s.mu.Unlock()
-	if activeStepID == "" || activeStepID != stepID {
-		return ErrActiveStepInactive
-	}
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) setBusy(busy bool) {
-	s.mu.Lock()
-	s.busy = busy
-	s.mu.Unlock()
-}
-
-func (s *stubExclusiveStepLifecycle) calls() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.runCalls
-}
-
 func TestExclusiveStepLifecycleRejectsConcurrentRun(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 
 	lifecycle := &defaultExclusiveStepLifecycle{engine: eng}
@@ -652,7 +448,7 @@ func TestExclusiveStepLifecycleRejectsConcurrentRun(t *testing.T) {
 
 func TestExclusiveStepLifecycleRejectsCanceledContextBeforeActiveRun(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	lifecycle := &defaultExclusiveStepLifecycle{engine: eng}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -671,33 +467,27 @@ func TestExclusiveStepLifecycleRejectsCanceledContextBeforeActiveRun(t *testing.
 
 func TestExclusiveStepAuthorityRejectsInterruptedStepBeforeFinalDrain(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	lifecycle := &defaultExclusiveStepLifecycle{engine: eng}
 	eng.stepLifecycle = lifecycle
-	stepCtx, stepID, err := lifecycle.begin(context.Background(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn})
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	if stepCtx == nil || stepID == "" {
-		t.Fatalf("begin returned ctx=%v stepID=%q, want active step", stepCtx, stepID)
-	}
-	if _, err := lifecycle.InterruptCurrent(nil); err != nil {
-		t.Fatalf("InterruptCurrent: %v", err)
-	}
-	err = eng.ApplyForActiveStep(stepID, func() error {
-		t.Fatal("active-step callback ran after interruption")
-		return nil
+	err := lifecycle.Run(t.Context(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn}, func(_ context.Context, stepID string) error {
+		if _, err := lifecycle.InterruptCurrent(nil); err != nil {
+			return err
+		}
+		return eng.ApplyForActiveStep(stepID, func() error {
+			t.Fatal("active-step callback ran after interruption")
+			return nil
+		})
 	})
 	if !errors.Is(err, ErrActiveStepInactive) {
 		t.Fatalf("ApplyForActiveStep after interruption error = %v, want ErrActiveStepInactive", err)
 	}
-	lifecycle.end()
 }
 
 func TestExclusiveStepLifecycleSnapshotTracksActiveRun(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 
 	lifecycle := &defaultExclusiveStepLifecycle{engine: eng}
@@ -744,7 +534,7 @@ func TestExclusiveStepLifecycleSnapshotTracksActiveRun(t *testing.T) {
 
 func TestExclusiveStepLifecycleEmitsCompletedRunStatePayloads(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var (
 		mu     sync.Mutex
 		events []Event
@@ -772,14 +562,8 @@ func TestExclusiveStepLifecycleEmitsCompletedRunStatePayloads(t *testing.T) {
 	}
 	started := runEvents[0]
 	finished := runEvents[1]
-	if !started.Lifecycle.IsRunning() {
-		t.Fatalf("expected busy start event, got %+v", started)
-	}
 	if started.Status != RunStatusRunning || started.StartedAt.IsZero() || !started.FinishedAt.IsZero() {
 		t.Fatalf("unexpected start event payload: %+v", started)
-	}
-	if finished.Lifecycle.IsRunning() {
-		t.Fatalf("expected final run-state event to clear busy, got %+v", finished)
 	}
 	if stepIDs := collectRunStateStepIDs(events); len(stepIDs) != 2 || stepIDs[0] == "" || stepIDs[0] != stepIDs[1] {
 		t.Fatalf("run-state event Step IDs = %v, want one stable execution identity", stepIDs)
@@ -794,7 +578,7 @@ func TestExclusiveStepLifecycleEmitsCompletedRunStatePayloads(t *testing.T) {
 
 func TestExclusiveStepLifecycleEmitsInterruptedRunStatePayloads(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var (
 		mu     sync.Mutex
 		events []Event
@@ -826,10 +610,10 @@ func TestExclusiveStepLifecycleEmitsInterruptedRunStatePayloads(t *testing.T) {
 		t.Fatal("timed out waiting for interruptible step")
 	}
 
-	if err := lifecycle.Interrupt(); err != nil {
+	if _, err := lifecycle.InterruptCurrent(nil); err != nil {
 		t.Fatalf("interrupt: %v", err)
 	}
-	if err := lifecycle.Interrupt(); err != nil {
+	if _, err := lifecycle.InterruptCurrent(nil); err != nil {
 		t.Fatalf("interrupt replay: %v", err)
 	}
 	if err := <-done; !errors.Is(err, context.Canceled) {
@@ -848,7 +632,7 @@ func TestExclusiveStepLifecycleEmitsInterruptedRunStatePayloads(t *testing.T) {
 	if stepIDs := collectRunStateStepIDs(events); len(stepIDs) != 2 || stepIDs[0] == "" || stepIDs[0] != stepIDs[1] {
 		t.Fatalf("interrupted run-state event Step IDs = %v, want one stable execution identity", stepIDs)
 	}
-	if finished.Lifecycle.IsRunning() || finished.Status != RunStatusInterrupted {
+	if finished.Status != RunStatusInterrupted {
 		t.Fatalf("expected interrupted final state, got %+v", finished)
 	}
 	if finished.FinishedAt.IsZero() || finished.StartedAt.IsZero() {
@@ -873,13 +657,12 @@ func TestExclusiveStepLifecycleInterruptCancelsStoppableWork(t *testing.T) {
 		{name: string(ActiveKindRuntimeMaintenance), kind: ActiveKindRuntimeMaintenance},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 			canceled := false
 			lifecycle := &defaultExclusiveStepLifecycle{
 				engine: eng,
 				active: &exclusiveRunState{
-					sequence:   1,
 					activeKind: test.kind,
 					cancel:     func() { canceled = true },
 					stepID:     uuid.NewString(),
@@ -905,13 +688,12 @@ func TestExclusiveStepLifecycleInterruptCancelsStoppableWork(t *testing.T) {
 func TestExclusiveStepLifecycleInterruptCancelsDespitePersistenceFailure(t *testing.T) {
 	persistErr := errors.New("interruption persistence failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	canceled := false
 	lifecycle := &defaultExclusiveStepLifecycle{
 		engine: eng,
 		active: &exclusiveRunState{
-			sequence:   1,
 			activeKind: ActiveKindUserTurn,
 			cancel:     func() { canceled = true },
 			stepID:     uuid.NewString(),
@@ -934,7 +716,7 @@ func TestExclusiveStepLifecycleInterruptCancelsDespitePersistenceFailure(t *test
 
 func TestExclusiveStepLifecycleInterruptPreservesPendingRecoveryUntilTerminalCleanup(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 
 	lifecycle := &defaultExclusiveStepLifecycle{engine: eng}
@@ -954,7 +736,7 @@ func TestExclusiveStepLifecycleInterruptPreservesPendingRecoveryUntilTerminalCle
 		t.Fatal("timed out waiting for interruptible step")
 	}
 
-	if err := lifecycle.Interrupt(); err != nil {
+	if _, err := lifecycle.InterruptCurrent(nil); err != nil {
 		t.Fatalf("interrupt: %v", err)
 	}
 	if err := <-done; !errors.Is(err, context.Canceled) {
@@ -979,7 +761,7 @@ func TestExclusiveStepLifecycleInterruptPreservesPendingRecoveryUntilTerminalCle
 
 func TestExclusiveStepLifecycleDiscardsStreamingMessageOnInterrupt(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var (
 		mu     sync.Mutex
 		events []Event
@@ -999,7 +781,7 @@ func TestExclusiveStepLifecycleDiscardsStreamingMessageOnInterrupt(t *testing.T)
 	done := make(chan error, 1)
 	go func() {
 		done <- lifecycle.Run(context.Background(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn, EmitRunState: true}, func(stepCtx context.Context, stepID string) error {
-			_ = eng.steer(runtimeTestStepID(stepID), steerAssistantDeltaIntent(llm.AssistantDelta{Text: "partial streamed answer"}))
+			_ = eng.steer(runtimeTestStepID(stepID), steering.AssistantDelta[*outputReducer](llm.AssistantDelta{Text: "partial streamed answer"}))
 			close(started)
 			<-stepCtx.Done()
 			return stepCtx.Err()
@@ -1012,7 +794,7 @@ func TestExclusiveStepLifecycleDiscardsStreamingMessageOnInterrupt(t *testing.T)
 		t.Fatal("timed out waiting for streaming step")
 	}
 
-	if err := lifecycle.Interrupt(); err != nil {
+	if _, err := lifecycle.InterruptCurrent(nil); err != nil {
 		t.Fatalf("interrupt: %v", err)
 	}
 	if err := <-done; !errors.Is(err, context.Canceled) {
@@ -1035,7 +817,7 @@ func TestExclusiveStepLifecycleDiscardsStreamingMessageOnInterrupt(t *testing.T)
 
 func TestExclusiveStepLifecycleCanEmitRunStateWithoutPersistingDurableRun(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
 		Model: "gpt-6-sol",
@@ -1057,13 +839,12 @@ func TestExclusiveStepLifecycleCanEmitRunStateWithoutPersistingDurableRun(t *tes
 }
 
 func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *testing.T) {
-	stepLifecycle := &nonOverlappingStepLifecycleSink{}
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
-		Config{Model: "gpt-6-sol", StepLifecycle: stepLifecycle},
+		Config{Model: "gpt-6-sol", StepLifecycle: nonOverlappingStepLifecycle()},
 	)
 	lifecycle := &defaultExclusiveStepLifecycle{engine: engine}
 	engine.stepLifecycle = lifecycle
@@ -1088,13 +869,8 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 		t.Fatal("timed out waiting for outer Agent Step")
 	}
 
-	firstReservation := &exclusiveStepReservation{
-		Kind:      exclusiveStepReservationWorktreeTransition,
-		queueable: true,
-	}
-	if err := lifecycle.AcquireReservation(firstReservation); err != nil {
-		t.Fatalf("AcquireReservation first: %v", err)
-	}
+	firstReservation, err := lifecycle.reserve(nil)
+	pendingWorkTestNoError(t, err)
 	firstStarted := make(chan struct{})
 	releaseFirstBoundary := make(chan struct{})
 	firstBoundaryReturned := make(chan struct{})
@@ -1115,7 +891,7 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 				return nil
 			},
 		)
-		lifecycle.ReleaseReservation(firstReservation)
+		lifecycle.release(firstReservation)
 		firstDone <- err
 	}()
 	close(releaseOuterBoundary)
@@ -1125,14 +901,10 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 		t.Fatal("timed out waiting for first boundary reservation")
 	}
 
-	secondReservation := &exclusiveStepReservation{
-		Kind:      exclusiveStepReservationWorktreeTransition,
-		queueable: true,
-	}
-	if err := lifecycle.AcquireReservation(secondReservation); err != nil {
-		t.Fatalf("AcquireReservation second: %v", err)
-	}
+	secondReservation, err := lifecycle.reserve(nil)
+	pendingWorkTestNoError(t, err)
 	secondStarted := make(chan struct{})
+	releaseSecond := make(chan struct{})
 	secondDone := make(chan error, 1)
 	go func() {
 		err := lifecycle.RunNext(
@@ -1140,10 +912,11 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 			exclusiveStepOptions{ActiveKind: ActiveKindRuntimeMaintenance, Reservation: secondReservation},
 			func(context.Context, string) error {
 				close(secondStarted)
+				<-releaseSecond
 				return nil
 			},
 		)
-		lifecycle.ReleaseReservation(secondReservation)
+		lifecycle.release(secondReservation)
 		secondDone <- err
 	}()
 
@@ -1167,6 +940,7 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 	}
 	select {
 	case <-secondStarted:
+		close(releaseSecond)
 	case err := <-secondDone:
 		t.Fatalf("second boundary reservation failed before starting: %v", err)
 	case <-time.After(runtimeTestSynchronizationTimeout):
@@ -1180,41 +954,43 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 	}
 }
 
-func TestExclusiveStepOperationalReservationsReceiveAdmissionOrder(t *testing.T) {
-	engine := &Engine{}
-	lifecycle := &defaultExclusiveStepLifecycle{engine: engine}
-	first := &exclusiveStepReservation{
-		Kind:        exclusiveStepReservationManualCompaction,
-		queueable:   true,
-		pendingWork: &pendingOperationalWork{},
-	}
-	second := &exclusiveStepReservation{
-		Kind:        exclusiveStepReservationWorktreeTransition,
-		queueable:   true,
-		pendingWork: &pendingOperationalWork{},
-	}
-	if err := lifecycle.AcquireReservation(first); err != nil {
-		t.Fatalf("AcquireReservation first: %v", err)
-	}
-	if err := lifecycle.AcquireReservation(second); err != nil {
-		t.Fatalf("AcquireReservation second: %v", err)
-	}
-	pending := lifecycle.pendingOperationalWork()
-	if len(pending) != 2 || pending[0].order == 0 || pending[1].order != pending[0].order+1 {
-		t.Fatalf("operational admission order = %+v, want two consecutive nonzero values", pending)
+func TestFailedStepAdmissionPublishesFailureAndReleasesOwnership(t *testing.T) {
+	t.Parallel()
+	admissionErr := errors.New("admission rejected")
+	publicationErr := errors.New("terminal publication failed")
+	eng := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+		Model: "gpt-6-sol",
+		StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+			switch snapshot.Status {
+			case RunStatusRunning:
+				return admissionErr
+			case RunStatusFailed:
+				return publicationErr
+			default:
+				t.Fatalf("unexpected step status: %s", snapshot.Status)
+				return nil
+			}
+		},
+	})
+	err := eng.RunWhenIdle(t.Context(), ActiveKindRuntimeMaintenance, func() error {
+		t.Fatal("rejected step ran")
+		return nil
+	})
+	if !errors.Is(err, admissionErr) || !errors.Is(err, publicationErr) || eng.ActiveRun() != nil {
+		t.Fatalf("admission failure = %v, active step = %+v", err, eng.ActiveRun())
 	}
 }
 
 func TestExclusiveStepRuntimeAbortClosesAdmission(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	lifecycleErr := errors.New("step-ended publication failed")
-	stepLifecycle := &callbackStepLifecycleSink{onTransition: func(transition StepLifecycleTransition) error {
-		if transition == StepLifecycleTransitionEnded {
+	stepLifecycle := func(_ string, snapshot RunSnapshot) error {
+		if snapshot.Status != RunStatusRunning {
 			return lifecycleErr
 		}
 		return nil
-	}}
+	}
 	eng := mustNewTestEngine(
 		t,
 		store,
@@ -1281,20 +1057,20 @@ func collectRunStateStepIDs(events []Event) []string {
 	return stepIDs
 }
 
-func TestContextCompactorUsesExclusiveStepLifecycle(t *testing.T) {
+func TestManualCompactionReleasesActiveStep(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")},
 		Usage:     llm.Usage{WindowTokens: 200000},
 	}}}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol", CompactionMode: "local"})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 
-	eng.compactionRuntimeState().SetManualCompactionEligible(true)
-	if _, err := eng.compactionFlow.CompactContextWithAcceptance(context.Background(), "", nil, nil); err != nil {
+	eng.compaction.SetManualCompactionEligible(true)
+	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, eng)

@@ -10,7 +10,6 @@ import (
 	"core/server/metadata/sqlitegen"
 	"core/server/sessionstore"
 	"core/server/workflow"
-	"core/shared/invariant"
 	"core/shared/runtimeids"
 )
 
@@ -129,20 +128,6 @@ func cloneCurrentNodeOutputValues(values map[string]string) map[string]string {
 		cloned[key] = value
 	}
 	return cloned
-}
-
-func newCurrentNodeAutomaticIntent(reference workflow.CurrentNodeReference, node workflow.Node) (CurrentNodeAutomaticIntent, error) {
-	if err := reference.Validate(); err != nil {
-		return CurrentNodeAutomaticIntent{}, err
-	}
-	if node == nil {
-		return CurrentNodeAutomaticIntent{}, errors.New("automatic intent target node is required")
-	}
-	kind := node.Kind()
-	if !executableNodeKind(kind) {
-		return CurrentNodeAutomaticIntent{}, fmt.Errorf("automatic intent target node %q has non-executable kind %q", reference.NodeID, kind)
-	}
-	return CurrentNodeAutomaticIntent{CurrentNode: reference, NodeKind: kind}, nil
 }
 
 func sortedStringKeys(values map[string]string) []string {
@@ -272,18 +257,18 @@ func currentNodeCompletionTransition(definition workflow.Definition, source work
 type transitionTargetValueResolver func(providerNode workflow.ModelKey, transitionKey workflow.ModelKey, outputName string) (string, bool)
 
 type transitionTargetMaterializationRequest struct {
-	Definition                      workflow.Definition
-	Edge                            workflow.Edge
-	Source                          workflow.Node
-	Target                          workflow.Node
-	Catalog                         workflow.TargetAgentCatalog
-	ResolveRetainedSessionSelection func(context.Context, runtimeids.SessionID) (*workflow.AgentExecutionSelection, error)
-	ContextTaskID                   workflow.TaskID
-	ContextCurrentSource            *workflow.CurrentNode
-	ManualMoveContext               bool
-	PriorValues                     workflow.MaterializedPriorValues
-	Value                           transitionTargetValueResolver
-	TransitionBranchKey             *workflow.TransitionBranchKey
+	Definition           workflow.Definition
+	Wiring               workflow.DerivedWiring
+	TransitionKey        workflow.ModelKey
+	Edge                 workflow.Edge
+	Source               workflow.Node
+	Target               workflow.Node
+	ContextTaskID        workflow.TaskID
+	ContextCurrentSource *workflow.CurrentNode
+	ManualMoveContext    bool
+	PriorValues          workflow.MaterializedPriorValues
+	Value                transitionTargetValueResolver
+	TransitionBranchKey  *workflow.TransitionBranchKey
 }
 
 type transitionTargetMaterialization struct {
@@ -291,9 +276,8 @@ type transitionTargetMaterialization struct {
 	LegacyFallback *legacyContinuationSourceFallbackDetail
 }
 
-func materializeTransitionTargetCurrentNode(
+func (s *Store) materializeTransitionTargetCurrentNode(
 	ctx context.Context,
-	q *sqlitegen.Queries,
 	request transitionTargetMaterializationRequest,
 ) (transitionTargetMaterialization, error) {
 	definition := request.Definition
@@ -306,14 +290,53 @@ func materializeTransitionTargetCurrentNode(
 		}
 		return transitionTargetMaterialization{}, errors.New("current node completion requires task id")
 	}
-	transitionGroup, err := transitionGroupForEdge(definition, edge)
+	sourceTransitionKey := request.TransitionKey
+	contextResolution, err := resolveTransitionContext(
+		ctx,
+		s.queries,
+		definition,
+		edge,
+		request.ContextTaskID,
+		request.ContextCurrentSource,
+		request.TransitionBranchKey,
+		request.Source,
+		request.Target,
+		request.ManualMoveContext,
+	)
 	if err != nil {
 		return transitionTargetMaterialization{}, err
 	}
-	sourceTransitionKey := workflow.ModelKey(transitionGroup.TransitionID)
-	wiring := workflow.DeriveWiringWithCatalog(definition, request.Catalog)
+	sessionID := contextResolution.targetSessionID()
+	var retainedSessionSelection *workflow.AgentExecutionSelection
+	// Task Start prepares new Sessions. Completion and Manual Move can reuse a saved selection.
+	if sessionID != nil && (request.ContextCurrentSource != nil || request.ManualMoveContext) {
+		policy, err := workflow.ResolveAssigneeSessionPolicy(workflow.AssigneeSessionPolicyRequest{
+			ContextMode:           edge.ContextMode,
+			ContextSource:         edge.ContextSource,
+			TargetSessionResolved: true,
+			FanoutBranch:          request.TransitionBranchKey != nil,
+		})
+		if err != nil {
+			return transitionTargetMaterialization{}, err
+		}
+		if policy == workflow.AssigneeSessionPolicyPreserve {
+			retainedSessionSelection, err = s.resolveRetainedSessionSelection(ctx, *sessionID)
+			if err != nil {
+				return transitionTargetMaterialization{}, err
+			}
+		}
+	}
+	plan, err := s.planTransitionTargetSelection(request, retainedSessionSelection)
+	if err != nil {
+		return transitionTargetMaterialization{}, err
+	}
+	wiring := request.Wiring
 	currentInputValues := make(map[string]string)
 	for _, binding := range wiring.CurrentNodeInputBindingsForEdge(edge.ID) {
+		if parameter, exists := transitionParameterByKey(edge, binding.Field); exists &&
+			plan.Contract.Consumption.ForParameter(parameter) != workflow.ProtectedParameterConsumptionRequiredValidate {
+			continue
+		}
 		providerNode, err := transitionTargetInputProviderNodeKey(definition, wiring, source, binding.Field)
 		if err != nil {
 			return transitionTargetMaterialization{}, err
@@ -344,54 +367,13 @@ func materializeTransitionTargetCurrentNode(
 		}
 		priorValues.SetTransitionParameter(requirement.TransitionKey, requirement.ParameterName, value)
 	}
-	contextResolution, err := resolveTransitionContext(
-		ctx,
-		q,
-		definition,
-		edge,
-		request.ContextTaskID,
-		request.ContextCurrentSource,
-		request.TransitionBranchKey,
-		request.Source,
-		request.Target,
-		request.ManualMoveContext,
-	)
-	if err != nil {
-		return transitionTargetMaterialization{}, err
-	}
-	sessionID := contextResolution.targetSessionID()
-	var retainedSessionSelection *workflow.AgentExecutionSelection
-	if sessionID != nil && request.ResolveRetainedSessionSelection != nil {
-		policy, err := workflow.ResolveAssigneeSessionPolicy(workflow.AssigneeSessionPolicyRequest{
-			ContextMode:           edge.ContextMode,
-			ContextSource:         edge.ContextSource,
-			TargetSessionResolved: true,
-			FanoutBranch:          request.TransitionBranchKey != nil,
-		})
-		if err != nil {
-			return transitionTargetMaterialization{}, err
-		}
-		if policy == workflow.AssigneeSessionPolicyPreserve {
-			retainedSessionSelection, err = request.ResolveRetainedSessionSelection(ctx, *sessionID)
-			if err != nil {
-				return transitionTargetMaterialization{}, err
-			}
-		}
-	}
-	selection, err := materializeTargetAgentSelection(
-		request,
-		sourceTransitionKey,
-		retainedSessionSelection,
-	)
-	if err != nil {
-		return transitionTargetMaterialization{}, err
-	}
-	for _, parameter := range edge.Parameters {
+	for _, parameter := range plan.Contract.Parameters {
 		if workflow.CanonicalParameterPurpose(parameter.Purpose) == workflow.ParameterPurposeOrdinary {
 			continue
 		}
 		value, exists := request.Value(workflow.NodeKey(source), sourceTransitionKey, parameter.Key)
 		if exists {
+			currentInputValues[parameter.Key] = value
 			priorValues.SetTransitionParameter(sourceTransitionKey, parameter.Key, value)
 		}
 	}
@@ -404,7 +386,7 @@ func materializeTransitionTargetCurrentNode(
 		sessionID,
 		contextResolution.ActiveSource,
 		edge.ID,
-		selection,
+		plan.ExecutionSelection,
 	)
 	if err != nil {
 		return transitionTargetMaterialization{}, err
@@ -414,14 +396,10 @@ func materializeTransitionTargetCurrentNode(
 	return materialized, nil
 }
 
-func materializeTargetAgentSelection(
+func (s *Store) planTransitionTargetSelection(
 	request transitionTargetMaterializationRequest,
-	transitionKey workflow.ModelKey,
 	retainedSessionSelection *workflow.AgentExecutionSelection,
-) (*workflow.AgentExecutionSelection, error) {
-	if request.Target.Kind() != workflow.NodeKindAgent {
-		return nil, nil
-	}
+) (workflow.TransitionSelectionPlan, error) {
 	var submittedRole string
 	var submittedThinking string
 	var thinkingDescription string
@@ -431,7 +409,7 @@ func materializeTargetAgentSelection(
 			purpose != workflow.ParameterPurposeTargetThinking {
 			continue
 		}
-		value, exists := request.Value(workflow.NodeKey(request.Source), transitionKey, parameter.Key)
+		value, exists := request.Value(workflow.NodeKey(request.Source), request.TransitionKey, parameter.Key)
 		if exists {
 			switch purpose {
 			case workflow.ParameterPurposeTargetAssignee:
@@ -444,19 +422,29 @@ func materializeTargetAgentSelection(
 			thinkingDescription = parameter.Description
 		}
 	}
-	plan, err := workflow.PlanTransitionSelection(workflow.TransitionParameterContractRequest{
-		Edge:       request.Edge,
-		SourceKind: request.Source.Kind(),
-		TargetKind: request.Target.Kind(),
-		TargetRole: workflow.NodeSubagentRole(request.Target),
-		Catalog:    request.Catalog,
-		Materialization: &workflow.TransitionSelectionMaterializationRequest{
-			FallbackRole:        workflow.NodeSubagentRole(request.Target),
+	var materialization *workflow.TransitionSelectionMaterializationRequest
+	if request.Target.Kind() == workflow.NodeKindAgent {
+		materialization = &workflow.TransitionSelectionMaterializationRequest{
 			SubmittedRole:       submittedRole,
 			SubmittedThinking:   submittedThinking,
 			ThinkingDescription: thinkingDescription,
-			RetainedSession:     retainedSessionSelection,
-		},
+		}
+	}
+	edgeCount := 0
+	for _, edge := range request.Definition.Edges {
+		if edge.TransitionGroupID == request.Edge.TransitionGroupID {
+			edgeCount++
+		}
+	}
+	plan, err := workflow.PlanTransitionSelection(workflow.TransitionParameterContractRequest{
+		Edge:            request.Edge,
+		SourceKind:      request.Source.Kind(),
+		TargetKind:      request.Target.Kind(),
+		TargetRole:      workflow.NodeSubagentRole(request.Target),
+		Catalog:         s.roleResolver,
+		FanOut:          edgeCount > 1,
+		Materialization: materialization,
+		RetainedSession: retainedSessionSelection,
 	})
 	if err != nil {
 		var selectionErr workflow.TargetAgentSelectionError
@@ -465,17 +453,14 @@ func materializeTargetAgentSelection(
 			if selectionErr.Code == workflow.TargetAgentSelectionErrorNoSelectableRoles {
 				code = string(workflow.TargetAgentSelectionErrorUnavailableRole)
 			}
-			return nil, CompletionValidationError{Issues: []CompletionValidationIssue{{
+			return workflow.TransitionSelectionPlan{}, CompletionValidationError{Issues: []CompletionValidationIssue{{
 				Code:    code,
 				Message: selectionErr.Error(),
 			}}}
 		}
-		return nil, err
+		return workflow.TransitionSelectionPlan{}, err
 	}
-	if plan.ExecutionSelection == nil {
-		return nil, errors.New("transition selection planner omitted Agent execution selection")
-	}
-	return plan.ExecutionSelection, nil
+	return plan, nil
 }
 
 func transitionParameterByKey(edge workflow.Edge, key string) (workflow.Parameter, bool) {
@@ -487,36 +472,25 @@ func transitionParameterByKey(edge workflow.Edge, key string) (workflow.Paramete
 	return workflow.Parameter{}, false
 }
 
-func materializeCompletionTargetCurrentNode(
+func (s *Store) materializeCompletionTargetCurrentNode(
 	ctx context.Context,
-	q *sqlitegen.Queries,
-	policy invariant.Policy,
 	definition workflow.Definition,
-	edge workflow.Edge,
+	wiring workflow.DerivedWiring,
 	source workflow.Node,
-	target workflow.Node,
-	catalog workflow.TargetAgentCatalog,
-	resolveRetainedSessionSelection func(context.Context, runtimeids.SessionID) (*workflow.AgentExecutionSelection, error),
+	group workflow.TransitionGroup,
+	target currentNodeCompletionTarget,
 	currentSource workflow.CurrentNode,
 	outputValues map[string]string,
 	commentary string,
 	transitionBranchKey *workflow.TransitionBranchKey,
 ) (transitionTargetMaterialization, error) {
-	wiring := workflow.DeriveWiringWithCatalog(definition, catalog)
 	sourceKey := workflow.NodeKey(source)
-	var sourceTransitionKey workflow.ModelKey
-	for _, group := range definition.TransitionGroups {
-		if group.ID == edge.TransitionGroupID {
-			sourceTransitionKey = workflow.ModelKey(group.TransitionID)
-			break
-		}
+	if group.TransitionID == "" {
+		return transitionTargetMaterialization{}, fmt.Errorf("transition group %q is absent", target.Edge.TransitionGroupID)
 	}
-	if sourceTransitionKey == "" {
-		return transitionTargetMaterialization{}, fmt.Errorf("transition group %q is absent", edge.TransitionGroupID)
-	}
+	sourceTransitionKey := workflow.ModelKey(group.TransitionID)
 	value := func(providerNode, transitionKey workflow.ModelKey, outputName string) (string, bool) {
 		if transitionKey == sourceTransitionKey &&
-			sourceTransitionKey != "" &&
 			(providerNode == sourceKey || source.Kind() == workflow.NodeKindJoin) {
 			if outputName == workflow.RuntimePromptParameterCommentary {
 				return commentary, true
@@ -528,7 +502,7 @@ func materializeCompletionTargetCurrentNode(
 		if resolved, exists := currentSource.PriorValues.TransitionParameter(transitionKey, outputName); exists {
 			return resolved, true
 		}
-		for _, requirement := range wiring.PriorParameterRequirementsForNode(workflow.NodeIDOf(target)) {
+		for _, requirement := range wiring.PriorParameterRequirementsForNode(workflow.NodeIDOf(target.Node)) {
 			if requirement.ProviderNode != providerNode ||
 				requirement.TransitionKey != transitionKey ||
 				requirement.ParameterName != outputName {
@@ -544,18 +518,18 @@ func materializeCompletionTargetCurrentNode(
 		}
 		return "", false
 	}
-	materialized, err := materializeTransitionTargetCurrentNode(ctx, q, transitionTargetMaterializationRequest{
-		Definition:                      definition,
-		Edge:                            edge,
-		Source:                          source,
-		Target:                          target,
-		Catalog:                         catalog,
-		ResolveRetainedSessionSelection: resolveRetainedSessionSelection,
-		ContextTaskID:                   currentSource.Reference.TaskID,
-		ContextCurrentSource:            &currentSource,
-		PriorValues:                     currentSource.PriorValues,
-		Value:                           value,
-		TransitionBranchKey:             transitionBranchKey,
+	materialized, err := s.materializeTransitionTargetCurrentNode(ctx, transitionTargetMaterializationRequest{
+		Definition:           definition,
+		Wiring:               wiring,
+		TransitionKey:        sourceTransitionKey,
+		Edge:                 target.Edge,
+		Source:               source,
+		Target:               target.Node,
+		ContextTaskID:        currentSource.Reference.TaskID,
+		ContextCurrentSource: &currentSource,
+		PriorValues:          currentSource.PriorValues,
+		Value:                value,
+		TransitionBranchKey:  transitionBranchKey,
 	})
 	if err != nil {
 		return transitionTargetMaterialization{}, err

@@ -1,12 +1,10 @@
 package session
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"core/shared/rollbacktarget"
@@ -51,14 +49,14 @@ func appendForkTestRecords(
 ) {
 	t.Helper()
 	for i := 0; i < userMessages; i++ {
-		if _, _, err := log.AppendRecord(
+		if _, _, err := log.BorrowTranscriptWriter().AppendRecord(
 			forkStringPointer("step"),
 			forkUserMessageRecord("prompt"),
 		); err != nil {
 			t.Fatalf("append user message %d: %v", i, err)
 		}
 		for f := 0; f < perMessageFiller; f++ {
-			if _, _, err := log.AppendRecord(forkStringPointer("step"), LocalEntryRecord{
+			if _, _, err := log.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), LocalEntryRecord{
 				Visibility: EntryVisibilityHidden,
 				Role:       "test",
 				Text:       forkStringPointer("filler"),
@@ -81,71 +79,6 @@ func collectForkRecords(t *testing.T, log MaterializedEventLog) []EventRecord {
 	return records
 }
 
-type forkReplayCountingPersistence struct {
-	base         *testSessionMetadata
-	mu           sync.Mutex
-	parentID     string
-	appendCounts []int
-}
-
-func newForkReplayCountingPersistence() *forkReplayCountingPersistence {
-	return &forkReplayCountingPersistence{
-		base: &testSessionMetadata{records: map[string]PersistedSessionRecord{}},
-	}
-}
-
-func (p *forkReplayCountingPersistence) ObservePersistedStore(
-	ctx context.Context,
-	snapshot PersistedStoreSnapshot,
-) (CommitReceipt, error) {
-	return p.base.ObservePersistedStore(ctx, snapshot)
-}
-
-func (p *forkReplayCountingPersistence) ObserveEventLogReconciliation(
-	ctx context.Context,
-	reconciliation PersistedEventLogReconciliation,
-) error {
-	return p.base.ObserveEventLogReconciliation(ctx, reconciliation)
-}
-
-func (p *forkReplayCountingPersistence) ResolvePersistedSession(
-	ctx context.Context,
-	sessionID string,
-) (PersistedSessionRecord, error) {
-	return p.base.ResolvePersistedSession(ctx, sessionID)
-}
-
-func (p *forkReplayCountingPersistence) options() []StoreOption {
-	return []StoreOption{
-		WithPersistenceObserver(p),
-		WithPersistedSessionResolver(p),
-		WithDurabilityObserver(p),
-	}
-}
-
-func (p *forkReplayCountingPersistence) startChildCapture(parentID string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.parentID = parentID
-	p.appendCounts = nil
-}
-
-func (p *forkReplayCountingPersistence) ObserveEventLogAppend(observation EventLogAppendObservation) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.parentID != "" && observation.Succeeded {
-		p.appendCounts = append(p.appendCounts, observation.RecordCount)
-	}
-}
-
-func (p *forkReplayCountingPersistence) ObserveEventLogSync(EventLogSyncObservation) {}
-
-func (p *forkReplayCountingPersistence) childAppendCounts() []int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]int(nil), p.appendCounts...)
-}
-
 func TestCloneSessionStreamsLargeHistoryAcrossChunks(t *testing.T) {
 	parent := newSessionTestStore(t)
 	if err := parent.SetWorkflowSnapshot(WorkflowSnapshot{CompletionMode: sessioncontract.WorkflowCompletionModeTool}); err != nil {
@@ -154,7 +87,7 @@ func TestCloneSessionStreamsLargeHistoryAcrossChunks(t *testing.T) {
 	markSessionTestLocked(t, parent, sessionTestLockedContract())
 	parentLog := materializedForkEventLog(t, parent)
 	appendForkTestRecords(t, parentLog, 6, 4)
-	if _, _, err := parentLog.AppendRecord(forkStringPointer("step"), MessageRecord{
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), MessageRecord{
 		Role:        MessageRoleDeveloper,
 		MessageType: forkMessageTypePointer(MessageTypeHeadlessMode),
 		Content:     forkStringPointer("x"),
@@ -196,7 +129,7 @@ func TestCloneSessionDoesNotInheritGoal(t *testing.T) {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	parentLog := materializedForkEventLog(t, parent)
-	if _, _, err := parentLog.AppendRecord(forkStringPointer("step"), forkUserMessageRecord("source")); err != nil {
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), forkUserMessageRecord("source")); err != nil {
 		t.Fatalf("append source message: %v", err)
 	}
 
@@ -215,7 +148,7 @@ func TestStreamedForkAndCloneRequireAndPersistCategory(t *testing.T) {
 		t.Fatalf("create parent: %v", err)
 	}
 	parentLog := materializedForkEventLog(t, parent)
-	target, _, err := parentLog.AppendRecord(forkStringPointer("step"), forkUserMessageRecord("fork target"))
+	target, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), forkUserMessageRecord("fork target"))
 	if err != nil {
 		t.Fatalf("append fork target: %v", err)
 	}
@@ -292,86 +225,6 @@ func TestForkAtUserMessageOutOfRangeCleansUpChild(t *testing.T) {
 	assertOnlyForkParentSessionDir(t, root, parent)
 }
 
-func TestCloneSessionFlushesAtCountAndByteBudgets(t *testing.T) {
-	tests := []struct {
-		name            string
-		payloads        []EventRecordPayload
-		wantChildCounts []int
-	}{
-		{
-			name: "event count",
-			payloads: func() []EventRecordPayload {
-				payloads := make([]EventRecordPayload, forkReplayFlushEventCount+1)
-				for index := range payloads {
-					payloads[index] = LocalEntryRecord{
-						Visibility: EntryVisibilityHidden,
-						Role:       "test",
-						Text:       forkStringPointer("count bounded"),
-					}
-				}
-				return payloads
-			}(),
-			wantChildCounts: []int{
-				forkReplayFlushEventCount,
-				1,
-			},
-		},
-		{
-			name: "encoded bytes",
-			payloads: []EventRecordPayload{
-				largeForkLocalEntry(),
-				largeForkLocalEntry(),
-				largeForkLocalEntry(),
-			},
-			wantChildCounts: []int{1, 1, 1},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			persistence := newForkReplayCountingPersistence()
-			parent, err := Create(
-				t.TempDir(),
-				"workspace",
-				"/tmp/work",
-				testSessionCategory,
-				persistence.options()...,
-			)
-			if err != nil {
-				t.Fatalf("create parent: %v", err)
-			}
-			if err := parent.EnsureDurable(); err != nil {
-				t.Fatalf("persist parent: %v", err)
-			}
-			parentLog := materializedForkEventLog(t, parent)
-			stepID := "step"
-			if _, receipt, err := parentLog.AppendRecordsAtomic(
-				&stepID,
-				test.payloads,
-			); err != nil || !receipt.Committed {
-				t.Fatalf("append parent fixtures: receipt=%+v err=%v", receipt, err)
-			}
-			persistence.startChildCapture(parent.Meta().SessionID)
-
-			child, err := CloneSession(parentLog, new("clone"), testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
-			if err != nil {
-				t.Fatalf("clone session: %v", err)
-			}
-			if got := persistence.childAppendCounts(); !reflect.DeepEqual(
-				got,
-				test.wantChildCounts,
-			) {
-				t.Fatalf(
-					"child replay batch sizes = %v, want %v",
-					got,
-					test.wantChildCounts,
-				)
-			}
-			assertNoForkTemporaryArtifacts(t, parent.Dir())
-			assertNoForkTemporaryArtifacts(t, child.Dir())
-		})
-	}
-}
-
 func TestForkReplayBatchReportsDeterministicRetainedMaxima(t *testing.T) {
 	batch := newForkReplayBatch()
 	first := mustForkRecord(t, 1, largeForkLocalEntry())
@@ -412,6 +265,33 @@ func TestForkReplayBatchReportsDeterministicRetainedMaxima(t *testing.T) {
 	}
 }
 
+func TestForkReplayBatchFlushesAtCountBudget(t *testing.T) {
+	batch := newForkReplayBatch()
+	for index := range forkReplayFlushEventCount + 1 {
+		record := mustForkRecord(t, int64(index+1), LocalEntryRecord{
+			Visibility: EntryVisibilityHidden,
+			Role:       "test",
+			Text:       new("small"),
+		})
+		recordBytes, err := replayRecordByteSize(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shouldFlush := batch.shouldFlushBefore(recordBytes); shouldFlush != (index == forkReplayFlushEventCount) {
+			t.Fatalf("batch flush before record %d = %t, want count budget %d", index, shouldFlush, forkReplayFlushEventCount)
+		}
+		if index == forkReplayFlushEventCount {
+			batch.reset()
+			if batch.shouldFlushBefore(recordBytes) {
+				t.Fatal("drained batch still requires flush")
+			}
+		}
+		if err := batch.add(record, recordBytes); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func mustForkRecord(
 	t *testing.T,
 	sequence int64,
@@ -433,44 +313,25 @@ func largeForkLocalEntry() LocalEntryRecord {
 	}
 }
 
-func assertNoForkTemporaryArtifacts(t *testing.T, sessionDir string) {
-	t.Helper()
-	entries, err := os.ReadDir(sessionDir)
-	if err != nil {
-		t.Fatalf("read fork session directory %q: %v", sessionDir, err)
-	}
-	for _, entry := range entries {
-		switch entry.Name() {
-		case eventsFile, eventLogPersistenceLockFile:
-		default:
-			t.Fatalf(
-				"fork replay left unexpected temporary disk artifact %q in %q",
-				entry.Name(),
-				sessionDir,
-			)
-		}
-	}
-}
-
 func TestForkAtUserMessageRebasesTypedHistoryReplacementRollbackCandidate(t *testing.T) {
 	root := t.TempDir()
 	parent := newSessionTestStoreAt(t, root)
 	parentLog := materializedForkEventLog(t, parent)
-	first, _, err := parentLog.AppendRecord(
+	first, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(
 		forkStringPointer("step"),
 		forkUserMessageRecord("before compaction"),
 	)
 	if err != nil {
 		t.Fatalf("append first user message: %v", err)
 	}
-	if _, _, err := parentLog.AppendRecord(forkStringPointer("step"), MessageRecord{
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), MessageRecord{
 		Role:        MessageRoleDeveloper,
 		MessageType: forkMessageTypePointer(MessageTypeCompactionSoonReminder),
 		Content:     forkStringPointer("compact now"),
 	}); err != nil {
 		t.Fatalf("append compaction reminder: %v", err)
 	}
-	if _, _, err := parentLog.AppendHistoryReplacement(
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendHistoryReplacement(
 		forkStringPointer("step"),
 		HistoryReplacementRecord{
 			Engine: "local",
@@ -483,7 +344,7 @@ func TestForkAtUserMessageRebasesTypedHistoryReplacementRollbackCandidate(t *tes
 	); err != nil {
 		t.Fatalf("append history replacement: %v", err)
 	}
-	target, _, err := parentLog.AppendRecord(forkStringPointer("step"), forkUserMessageRecord("fork target"))
+	target, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), forkUserMessageRecord("fork target"))
 	if err != nil {
 		t.Fatalf("append fork target: %v", err)
 	}
@@ -547,7 +408,7 @@ func TestForkRebasesLatestCandidateAcrossMultipleCandidatesAndFiller(t *testing.
 		forkUserMessageRecord("fork target"),
 	}
 	stepID := "step"
-	appended, receipt, err := parentLog.AppendRecordsAtomic(&stepID, payloads)
+	appended, receipt, err := parentLog.BorrowTranscriptWriter().AppendRecordsAtomic(&stepID, payloads)
 	if err != nil || !receipt.Committed {
 		t.Fatalf("append fork fixtures: receipt=%+v err=%v", receipt, err)
 	}
@@ -622,7 +483,7 @@ func TestCloneSessionDerivesLatestHeadlessAndReminderState(t *testing.T) {
 		),
 	}
 	stepID := "step"
-	if _, receipt, err := parentLog.AppendRecordsAtomic(
+	if _, receipt, err := parentLog.BorrowTranscriptWriter().AppendRecordsAtomic(
 		&stepID,
 		payloads,
 	); err != nil || !receipt.Committed {

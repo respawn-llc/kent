@@ -2,7 +2,6 @@ import type {
   ChatSettings,
   ChatSettingsMutation,
   ChatSettingsRead,
-  ChatSettingsMutationResponse,
   ChatSettingsSessionFacts,
   ChatSettingsTarget,
   InitialChatSettings,
@@ -18,52 +17,38 @@ export type ReadySession = Readonly<{
   kind: "ready-session";
   settings: ChatSettings;
   session: ChatSettingsSessionFacts;
-  lastDelivered: ChatSettings;
 }>;
 export type SettingsState =
   | Readonly<{ kind: "loading-new-chat" | "loading-session" }>
   | Readonly<{ kind: "failed-new-chat" | "failed-session"; error: unknown }>
   | ReadyNewChat
   | ReadySession;
-export type SettingsAction =
-  | Readonly<{ kind: "loaded"; response: ChatSettingsRead }>
-  | Readonly<{ kind: "mutated"; response: ChatSettingsMutationResponse }>
-  | Readonly<{ kind: "mutation-failed" }>
-  | Readonly<{ kind: "activated"; operation: ChatSettingsMutation }>;
-
 export function loadingState(kind: ChatSettingsTarget["kind"]): SettingsState {
   return { kind: kind === "new_chat" ? "loading-new-chat" : "loading-session" };
 }
-export function loadedState(response: ChatSettingsRead): ReadyNewChat | ReadySession {
-  return response.kind === "session"
-    ? {
-        kind: "ready-session",
-        settings: response.settings,
-        session: response.session,
-        lastDelivered: response.settings,
-      }
-    : { kind: "ready-new-chat", catalog: response.catalog, initialSettings: response.initialSettings };
-}
-export function settingsReducer(state: SettingsState, action: SettingsAction): SettingsState {
-  switch (action.kind) {
-    case "loaded":
-      return loadedState(action.response);
-    case "mutated":
-      return loadedState({
-        kind: "session",
-        settings: action.response.settings,
-        session: action.response.session,
-      });
-    case "mutation-failed":
-      return state.kind === "ready-session" ? { ...state, settings: state.lastDelivered } : state;
-    case "activated": {
-      if (state.kind === "ready-session")
-        return { ...state, settings: activateSession(state.settings, action.operation) };
-      if (state.kind !== "ready-new-chat") return state;
-      const initialSettings = activateNewChat(state, action.operation);
-      return initialSettings === state.initialSettings ? state : { ...state, initialSettings };
-    }
+export function loadedState(
+  response: ChatSettingsRead,
+  initialAgentRole?: string,
+): ReadyNewChat | ReadySession {
+  if (response.kind === "session") {
+    return {
+      kind: "ready-session",
+      settings: response.settings,
+      session: response.session,
+    };
   }
+  const selected = response.catalog.choices.find(
+    (choice) => choice.agent.role === (initialAgentRole ?? response.catalog.initialAgentRole),
+  );
+  if (selected === undefined) throw new Error("Initial Agent is not in the New Chat catalog.");
+  return { kind: "ready-new-chat", catalog: response.catalog, initialSettings: selected.baseline };
+}
+export function activateSettings(state: SettingsState, operation: ChatSettingsMutation): SettingsState {
+  if (state.kind === "ready-session")
+    return { ...state, settings: activateSession(state.settings, operation) };
+  if (state.kind !== "ready-new-chat") return state;
+  const initialSettings = activateNewChat(state, operation);
+  return initialSettings === state.initialSettings ? state : { ...state, initialSettings };
 }
 function activateSession(current: ChatSettings, operation: ChatSettingsMutation): ChatSettings {
   switch (operation.kind) {

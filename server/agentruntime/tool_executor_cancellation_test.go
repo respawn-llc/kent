@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"core/server/llm"
 	"core/server/sessionstore"
@@ -17,7 +18,7 @@ import (
 
 func TestExecuteToolCallsPropagatesContextCancellation(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	started := make(chan struct{})
 	engine := mustNewTestEngine(
 		t,
@@ -34,8 +35,7 @@ func TestExecuteToolCallsPropagatesContextCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	done := make(chan error, 1)
 	go func() {
@@ -48,6 +48,7 @@ func TestExecuteToolCallsPropagatesContextCancellation(t *testing.T) {
 	}()
 
 	<-started
+	canceledAt := time.Now()
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("execute tool calls error = %v, want context cancellation", err)
@@ -59,11 +60,14 @@ func TestExecuteToolCallsPropagatesContextCancellation(t *testing.T) {
 	if !bytes.Equal(completion.Output, json.RawMessage(`{"error":"canceled"}`)) {
 		t.Fatalf("completed cancellation output = %s, want handler's honest result", completion.Output)
 	}
+	if activity := store.ContextFacts().LastAgentActivityAt; activity == nil || activity.Before(canceledAt) {
+		t.Fatalf("completed cancellation outcome activity = %v, want completion time", activity)
+	}
 }
 
 func TestExecuteToolCallsClosesCompletedAndInterruptedResultsInRosterOrder(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	started := make(chan struct{}, 3)
 	handler := &orderedCancellationTool{started: started}
 	engine := mustNewTestEngine(
@@ -82,8 +86,7 @@ func TestExecuteToolCallsClosesCompletedAndInterruptedResultsInRosterOrder(t *te
 		&fakeWorkflowController{},
 		config.WorkflowCompletionModeTool,
 	))
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

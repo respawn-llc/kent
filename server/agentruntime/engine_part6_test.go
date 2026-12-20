@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"core/shared/runtimeids"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -12,15 +13,15 @@ import (
 	"core/shared/transcriptmodel"
 )
 
-func TestAppendCommittedEntryEmitsRealtimeLocalEntryEvent(t *testing.T) {
-	store := mustCreateTestSession(t)
+func TestReviewerSuggestionsEmitRealtimeLocalEntryEvent(t *testing.T) {
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
 
-	restoreStep := setTestActiveStep(eng, "step-1")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 	entry := storedLocalEntry{
 		Visibility:    transcript.EntryVisibilityAuto,
@@ -28,7 +29,7 @@ func TestAppendCommittedEntryEmitsRealtimeLocalEntryEvent(t *testing.T) {
 		Text:          "Supervisor suggested:\n1. Add verification notes.",
 		CondensedText: textutil.Value("Supervisor made 1 suggestion."),
 	}
-	if err := eng.steer(runtimeTestStepID("step-1"), steerLocalEntryIntent(entry)); err != nil {
+	if err := seedStepLocal(eng, activeStepID, entry); err != nil {
 		t.Fatalf("append persisted local entry: %v", err)
 	}
 	if len(events) != 1 || events[0].Kind != EventLocalEntryAdded || events[0].LocalEntry == nil {
@@ -40,7 +41,7 @@ func TestAppendCommittedEntryEmitsRealtimeLocalEntryEvent(t *testing.T) {
 }
 
 func TestRestoreMessagesPreservesStoredLocalEntryNoticeID(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "step-1", storedLocalEntry{
 		Role:     "system",
 		Text:     "Mirrored notice",
@@ -61,12 +62,12 @@ func TestAppendPersistedLocalEntryRejectsInvalidRecords(t *testing.T) {
 	tests := []storedLocalEntry{
 		{Text: "feedback"},
 		{Role: "system"},
-		{Role: "system", Text: "feedback", AfterToolCallID: &blankCallID},
+		{Role: "system", Text: "feedback", AfterToolCallID: (*runtimeids.ToolCallID)(&blankCallID)},
 	}
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	for _, entry := range tests {
-		if err := eng.steer(runtimeTestStepID("step-1"), steerLocalEntryIntent(entry)); err == nil {
+		if err := seedStepLocal(eng, runtimeTestStepID("step-1"), entry); err == nil {
 			t.Fatalf("invalid local entry persistence succeeded: %+v", entry)
 		}
 		if snapshot := eng.ChatSnapshot(); len(snapshot.Entries) != 0 {
@@ -82,22 +83,24 @@ func TestAppendPersistedLocalEntryRejectsInvalidRecords(t *testing.T) {
 	}
 }
 
-func TestAppendCommittedEntryWithCondensedTextSkipsBlankEntries(t *testing.T) {
-	store := mustCreateTestSession(t)
+func TestUnknownOperatorFeedbackCannotPublishAChatEntry(t *testing.T) {
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 		Model:   "gpt-6-sol",
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
 
-	eng.AppendCommittedEntryWithCondensedText(t.Context(), "user", "   ", "ignored")
+	if err := eng.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: 255, Text: "invalid", NoticeID: "notice"}); err == nil {
+		t.Fatal("accepted unknown feedback kind")
+	}
 	if len(events) != 0 || len(eng.ChatSnapshot().Entries) != 0 {
-		t.Fatalf("blank local entry changed state: events=%+v snapshot=%+v", events, eng.ChatSnapshot())
+		t.Fatalf("invalid feedback changed state: events=%+v snapshot=%+v", events, eng.ChatSnapshot())
 	}
 }
 
 func TestRestoreMessagesKeepsStoredToolCallPresentationPayload(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	presentation := transcript.EncodeToolCallMeta(transcript.ToolCallMeta{
 		ToolName:       string(toolspec.ToolExecCommand),
 		Presentation:   transcript.ToolPresentationShell,
@@ -180,7 +183,7 @@ func TestBuildReviewerTranscriptMessagesIncludesConversationAndToolCalls(t *test
 			}},
 		},
 		{Role: llm.RoleAssistant, Content: textutil.Value("assistant response"), Phase: textutil.Value(llm.MessagePhaseFinal)},
-		{Role: llm.RoleTool, Name: textutil.Value("exec_command"), ToolCallID: textutil.Value("call-1"), Content: textutil.Value(`{"output":"ok"}`)},
+		{Role: llm.RoleTool, Name: textutil.Value("exec_command"), ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")), Content: textutil.Value(`{"output":"ok"}`)},
 		{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeEnvironment), Content: textutil.Value(environmentInjectedHeader + "\nOS: darwin")},
 	}
 

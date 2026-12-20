@@ -56,11 +56,10 @@ func TestSteeringDrainIncludesMessagesAcceptedDuringDrain(t *testing.T) {
 func TestQueuedInputBatchRemainsCommittedOnObserverFailure(t *testing.T) {
 	observerErr := errors.New("queued steer observer failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	metaStepID := runtimeTestStepID("queued-steer-meta")
-	restoreStep := setTestActiveStep(engine, metaStepID)
+	metaStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	if err := engine.ensureMetaContextForRequest(t.Context(), metaStepID); err != nil {
 		restoreStep()
 		t.Fatalf("prepare model context: %v", err)
@@ -106,13 +105,14 @@ func queueMessageLifecycleTestSteers(t *testing.T, engine *Engine, texts ...stri
 	queued := make([]QueuedUserMessage, 0, len(texts))
 	for _, text := range texts {
 		steer := NewAgentSteer(runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}, text)
-		item, err := engine.messageFlow.QueueUserMessageWithID(
+		admission := engine.nextPendingWorkSteerAdmission()
+		item, err := enqueueTestMessage(engine.messageFlow.queue,
 			QueuedUserMessage{
 				ID:                    runtimeids.NewQueueItemID().String(),
 				Message:               textutil.Value(steer.Message()),
 				CanonicalPresentation: text,
 			},
-			queuedUserMessageAssociation{steerAdmission: engine.nextPendingWorkSteerAdmission()},
+			queuedUserMessageAssociation{steerAdmission: admission},
 		)
 		if err != nil {
 			t.Fatalf("queue Agent Steer %q: %v", text, err)

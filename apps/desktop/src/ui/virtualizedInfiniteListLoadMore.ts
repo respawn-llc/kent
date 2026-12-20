@@ -1,4 +1,48 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+
+const verticalScrollKeys = new Map([
+  ["ArrowUp", -1],
+  ["PageUp", -1],
+  ["Home", -1],
+  ["ArrowDown", 1],
+  ["PageDown", 1],
+  ["End", 1],
+]);
+
+function keyboardScrollDelta(event: KeyboardEvent<HTMLDivElement>): number {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return 0;
+  const { key, target } = event;
+  if (!(target instanceof Element) || target.closest("input, textarea, select, [contenteditable]")) return 0;
+  if (key !== " ") return verticalScrollKeys.get(key) ?? 0;
+  if (target.closest("button, [role=button], summary")) return 0;
+  return event.shiftKey ? -1 : 1;
+}
+
+export function useHistoryPagingDirection(enabled: boolean, hasOlder: boolean, hasNewer: boolean) {
+  const [direction, setDirection] = useState<"older" | "newer">("older");
+  const touchY = useRef<number | null>(null);
+  const move = (delta: number) => {
+    if (enabled && delta !== 0) setDirection(delta < 0 ? "older" : "newer");
+  };
+  return {
+    older: hasOlder && (!enabled || direction === "older"),
+    newer: hasNewer && (!enabled || direction === "newer"),
+    wheel: move,
+    keyDown: enabled
+      ? (event: KeyboardEvent<HTMLDivElement>) => {
+          move(keyboardScrollDelta(event));
+        }
+      : undefined,
+    touchStart: (y: number | undefined) => {
+      touchY.current = y ?? null;
+    },
+    touchMove: (y: number | undefined) => {
+      if (y === undefined || touchY.current === null) return;
+      move(touchY.current - y);
+      touchY.current = y;
+    },
+  };
+}
 
 export type LoadMoreDecision = Readonly<{
   shouldLoad: boolean;
@@ -44,18 +88,21 @@ export function resolveLoadMore({
 }
 
 export function resolvePreviousLoadEdge<TItem>({
+  exactEdge,
   getItemKey,
   itemStartIndex,
   items,
   previousLoadItemKey,
   visibleIndexes,
 }: Readonly<{
+  exactEdge?: boolean | undefined;
   getItemKey: (item: TItem) => string;
   itemStartIndex: number;
   items: readonly TItem[];
   previousLoadItemKey: string | undefined;
   visibleIndexes: readonly number[];
 }>): boolean {
+  if (exactEdge !== undefined) return exactEdge;
   const firstVisibleIndex = visibleIndexes[0];
   if (previousLoadItemKey === undefined) {
     return firstVisibleIndex !== undefined && firstVisibleIndex <= itemStartIndex;
@@ -73,7 +120,9 @@ export function resolveNextLoadEdge(
   itemStartIndex: number,
   itemCount: number,
   visibleIndexes: readonly number[],
+  exactEdge?: boolean,
 ): boolean {
+  if (exactEdge !== undefined) return exactEdge;
   const lastVisibleIndex = visibleIndexes.at(-1);
   const lastDataIndex = itemStartIndex + itemCount - 1;
   return lastVisibleIndex !== undefined && lastVisibleIndex >= lastDataIndex;

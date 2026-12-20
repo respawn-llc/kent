@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/config"
@@ -29,13 +30,10 @@ func runReviewerPrompt(t *testing.T, eng *Engine) llm.Request {
 	if _, err := eng.ensureLocked(); err != nil {
 		t.Fatalf("ensure locked: %v", err)
 	}
-	stepID := runtimeTestStepID("review")
-	restoreStep := setTestActiveStep(eng, stepID)
-	defer restoreStep()
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(`{"suggestions":[]}`)},
 	}}}
-	if _, err := eng.runReviewerSuggestions(context.Background(), stepID, newObservedModelClient(client)); err != nil {
+	if _, err := runReviewerSuggestionsInActiveTestRun(t, t.Context(), eng, client); err != nil {
 		t.Fatalf("run reviewer suggestions: %v", err)
 	}
 	assertModelCallCount(t, client, 1)
@@ -47,7 +45,7 @@ func TestReviewerSystemPromptFileIsLazyLockedAndReused(t *testing.T) {
 	reviewerPromptPath := filepath.Join(dir, "reviewer-prompt.md")
 	writeTestFile(t, reviewerPromptPath, "custom reviewer prompt")
 
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), reviewerPromptConfig(reviewerPromptPath))
 	if got := runReviewerPrompt(t, eng).SystemPrompt; got != "custom reviewer prompt" {
 		t.Fatalf("reviewer system prompt = %q, want custom reviewer prompt", got)
@@ -60,7 +58,7 @@ func TestReviewerSystemPromptFileIsLazyLockedAndReused(t *testing.T) {
 	if err := eng.Close(); err != nil {
 		t.Fatalf("close engine: %v", err)
 	}
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	reopenedEngine := mustNewTestEngine(t, reopened, &fakeClient{}, tools.NewRegistry(), reviewerPromptConfig(reviewerPromptPath))
 	if got := runReviewerPrompt(t, reopenedEngine).SystemPrompt; got != "custom reviewer prompt" {
 		t.Fatalf("reopened reviewer system prompt = %q, want locked custom reviewer prompt", got)
@@ -72,7 +70,7 @@ func TestReviewerSystemPromptRefreshesIndependentlyAfterCompaction(t *testing.T)
 	reviewerPromptPath := filepath.Join(workspace, "reviewer.md")
 	writeTestFile(t, reviewerPromptPath, "reviewer A")
 	autoCompactionEnabled := false
-	store := mustCreateTestSession(t, workspace)
+	store := mustCreateFileTestSession(t, workspace)
 	mainClient := &fakeClient{responses: []llm.Response{
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok")}, Usage: llm.Usage{WindowTokens: 200000}},
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")}, Usage: llm.Usage{WindowTokens: 200000}},
@@ -125,7 +123,7 @@ func TestReviewerSystemPromptFileResolvesTilde(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Reviewer: ReviewerConfig{Model: "gpt-6-sol", SystemPromptFile: app.Settings.Reviewer.SystemPromptFile}})
 	if got := runReviewerPrompt(t, eng).SystemPrompt; got != "tilde reviewer prompt" {
 		t.Fatalf("reviewer system prompt = %q, want tilde reviewer prompt", got)
@@ -135,12 +133,15 @@ func TestReviewerSystemPromptFileResolvesTilde(t *testing.T) {
 func TestReviewerSystemPromptFileMissingFailsWithoutSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	missingPromptPath := filepath.Join(dir, "missing-reviewer-prompt.md")
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), reviewerPromptConfig(missingPromptPath))
 	if _, err := eng.ensureLocked(); err != nil {
 		t.Fatalf("ensure locked: %v", err)
 	}
-	_, err := eng.runReviewerSuggestions(context.Background(), runtimeTestStepID("missing-reviewer-prompt"), newObservedModelClient(&fakeClient{}))
+	err := withActiveTestRunContext(t, t.Context(), eng, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
+		_, err := eng.prepareReviewerRequest(ctx, stepID, newObservedModelClient(&fakeClient{}))
+		return err
+	})
 	if !errors.Is(err, errReadReviewerSystemPromptFile) {
 		t.Fatalf("expected errReadReviewerSystemPromptFile, got %v", err)
 	}
@@ -152,7 +153,7 @@ func TestReviewerSystemPromptFileMissingFailsWithoutSnapshot(t *testing.T) {
 func TestReviewerFrequencyOffDoesNotReadSystemPromptFile(t *testing.T) {
 	dir := t.TempDir()
 	missingPromptPath := filepath.Join(dir, "missing-reviewer-prompt.md")
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 	reviewerClient := &fakeClient{}
 	cfg := reviewerPromptConfig(missingPromptPath)
 	cfg.Reviewer.Frequency = "off"
@@ -168,7 +169,7 @@ func TestReviewerFrequencyOffDoesNotReadSystemPromptFile(t *testing.T) {
 }
 
 func TestReviewerSuggestionsRequestInheritsFastMode(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	mainClient := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done"), Phase: textutil.Value(llm.MessagePhaseFinal)},
@@ -215,7 +216,7 @@ func TestReviewerSuggestionsRequestInheritsFastMode(t *testing.T) {
 }
 
 func TestBlankFinalProjectionIsInvisibleAndSkipsReviewer(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	mainClient := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(""), Phase: textutil.Value(llm.MessagePhaseFinal)},
@@ -310,7 +311,7 @@ func TestBlankFinalProjectionIsInvisibleAndSkipsReviewer(t *testing.T) {
 }
 
 func TestReviewerRunsOnEditsFrequencyOnlyWhenPatchApplied(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	mainClient := &fakeClient{responses: []llm.Response{
 		{
@@ -352,7 +353,7 @@ func TestReviewerRunsOnEditsFrequencyOnlyWhenPatchApplied(t *testing.T) {
 }
 
 func TestReviewerBlankFinalKeepsOriginalAnswer(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	mainClient := &fakeClient{responses: []llm.Response{
 		{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("working"), Phase: textutil.Value(llm.MessagePhaseCommentary)},
@@ -430,7 +431,7 @@ func TestReviewerBlankFinalKeepsOriginalAnswer(t *testing.T) {
 }
 
 func TestSubmitUserMessageRejectedAfterClose(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{})
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close engine: %v", err)
@@ -438,7 +439,7 @@ func TestSubmitUserMessageRejectedAfterClose(t *testing.T) {
 	if _, err := engine.SubmitUserMessage(context.Background(), "stale turn"); !errors.Is(err, ErrEngineClosed) {
 		t.Fatalf("SubmitUserMessage after close err=%v, want ErrEngineClosed", err)
 	}
-	if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("stale append")}})); !errors.Is(err, ErrEngineClosed) {
+	if err := engine.steerRuntime(steering.Approval[*outputReducer]("stale append")); !errors.Is(err, ErrEngineClosed) {
 		t.Fatalf("steer after close err=%v, want ErrEngineClosed", err)
 	}
 }

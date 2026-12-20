@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "bun:test";
+import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
 import { SharedTextMotion } from "./SharedTextMotion";
 
 let restoreMatchMedia: (() => void) | undefined;
@@ -43,10 +44,24 @@ async function layoutSettled() {
   await new Promise(requestAnimationFrame);
 }
 
+function flightClock() {
+  vi.useFakeTimers();
+  const start = Date.now();
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => Date.now() - start);
+  return {
+    async advance(ms: number) {
+      vi.advanceTimersByTime(ms);
+      await Promise.resolve();
+    },
+    restore: () => {
+      clock.mockRestore();
+    },
+  };
+}
+
 it.each([50, 900])("keeps a tall-chat flight at 350ms with a %ims theme duration", async (duration) => {
   document.documentElement.style.setProperty("--motion-text-handoff", `${String(duration)}ms`);
-  let now = Math.ceil(performance.now());
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const clock = flightClock();
   const motion = new SharedTextMotion();
   try {
     const source = textElement(window.innerHeight - 60);
@@ -55,17 +70,14 @@ it.each([50, 900])("keeps a tall-chat flight at 350ms with a %ims theme duration
     source.remove();
     expect(motion.arrive(["first"], target)).toBe(true);
     expect(target).not.toBeVisible();
-    await layoutSettled();
-    now += 349;
-    await layoutSettled();
+    await clock.advance(349);
     expect(target).not.toBeVisible();
-    now += 1;
-    await layoutSettled();
+    await clock.advance(1);
     expect(target).toBeVisible();
     expect(document.body.children).toHaveLength(1);
   } finally {
     motion.dispose();
-    clock.mockRestore();
+    clock.restore();
   }
 });
 
@@ -161,8 +173,7 @@ it("keeps automatic scrolling independent of delivery and retires a consumed pen
 });
 
 it("reveals the live destination without freezing its opening layout", async () => {
-  let now = Math.ceil(performance.now());
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const clock = flightClock();
   const motion = new SharedTextMotion();
   try {
     const source = textElement(100);
@@ -170,17 +181,44 @@ it("reveals the live destination without freezing its opening layout", async () 
     motion.capture("first", source);
     expect(motion.arrive(["first"], target)).toBe(true);
     vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 100, 240, 30));
-    await layoutSettled();
     expect(target).not.toBeVisible();
     target.append(document.createTextNode(" with newly laid out content"));
-    now += 350;
-    await layoutSettled();
+    await clock.advance(350);
     expect(target).toBeVisible();
     expect(target).toHaveTextContent("A message with newly laid out content");
     expect(document.body.children).toHaveLength(2);
   } finally {
     motion.dispose();
-    clock.mockRestore();
+    clock.restore();
+  }
+});
+
+it("lands at the new position when earlier content grows during delivery", async () => {
+  const geometry = installVirtualizedScrollGeometry(600);
+  const motion = new SharedTextMotion();
+  try {
+    const origin = textElement(300);
+    motion.capture("first", origin);
+    origin.remove();
+    const earlier = textElement(0);
+    const target = textElement(100);
+    expect(motion.arrive(["first"], target)).toBe(true);
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 150, 240, 30));
+    geometry.resize(earlier, 150);
+    await layoutSettled();
+    const transforms = Array.from(document.body.querySelectorAll("*")).flatMap((element) =>
+      element
+        .getAnimations()
+        .flatMap((animation) =>
+          animation.effect instanceof KeyframeEffect
+            ? [animation.effect.getKeyframes().at(-1)?.transform]
+            : [],
+        ),
+    );
+    expect(transforms).toContain("translate(0px, -150px)");
+  } finally {
+    motion.dispose();
+    geometry.restore();
   }
 });
 
@@ -200,8 +238,7 @@ it("expires composer snapshots and bounds the retained source count", () => {
 });
 
 it("finishes a single flight at 350ms even when frames are sparse and its destination moves", async () => {
-  let now = Math.ceil(performance.now());
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const clock = flightClock();
   const motion = new SharedTextMotion();
   try {
     const composer = textElement(600);
@@ -209,24 +246,22 @@ it("finishes a single flight at 350ms even when frames are sparse and its destin
     motion.capture("input", composer);
     composer.remove();
     expect(motion.arrive(["input"], target)).toBe(true);
-    await layoutSettled();
-    now += 349;
+    await clock.advance(200);
     vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 200, 240, 30));
-    await layoutSettled();
+    window.dispatchEvent(new Event("scroll"));
+    await clock.advance(149);
     expect(target).not.toBeVisible();
-    now += 1;
-    await layoutSettled();
+    await clock.advance(1);
     expect(target).toBeVisible();
     expect(document.body.children).toHaveLength(1);
   } finally {
     motion.dispose();
-    clock.mockRestore();
+    clock.restore();
   }
 });
 
 it("starts a new delivery flight after text has settled in pending work", async () => {
-  let now = Math.ceil(performance.now());
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const clock = flightClock();
   const motion = new SharedTextMotion();
   try {
     const composer = textElement(600);
@@ -234,27 +269,23 @@ it("starts a new delivery flight after text has settled in pending work", async 
     motion.capture("input", composer);
     composer.remove();
     const unregister = motion.register("input", pending);
-    await layoutSettled();
-    now += 400;
-    await layoutSettled();
+    await clock.advance(400);
     expect(pending).toBeVisible();
 
     const bubble = textElement(20);
     expect(motion.arrive(["input"], bubble)).toBe(true);
     expect(bubble).not.toBeVisible();
-    now += 350;
-    await layoutSettled();
+    await clock.advance(350);
     expect(bubble).toBeVisible();
     unregister();
   } finally {
     motion.dispose();
-    clock.mockRestore();
+    clock.restore();
   }
 });
 
 it("keeps an interrupted pending flight within its original 350ms deadline", async () => {
-  let now = Math.ceil(performance.now());
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const clock = flightClock();
   const bounds = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockReturnValue(new DOMRect(20, 100, 240, 30));
@@ -265,31 +296,26 @@ it("keeps an interrupted pending flight within its original 350ms deadline", asy
     motion.capture("input", composer);
     composer.remove();
     const unregister = motion.register("input", pending);
-    await layoutSettled();
-    now += 100;
-    await layoutSettled();
+    await clock.advance(100);
     const bubble = textElement(20);
     expect(motion.arrive(["input"], bubble)).toBe(true);
     pending.remove();
     unregister();
     expect(bubble).not.toBeVisible();
-    now += 249;
-    await layoutSettled();
+    await clock.advance(249);
     expect(bubble).not.toBeVisible();
-    now += 1;
-    await layoutSettled();
+    await clock.advance(1);
     expect(bubble).toBeVisible();
     expect(document.body.children).toHaveLength(1);
   } finally {
     motion.dispose();
     bounds.mockRestore();
-    clock.mockRestore();
+    clock.restore();
   }
 });
 
 it("continues a rich-text flight through pending removal under deep CSS ancestry", async () => {
-  let now = Math.ceil(performance.now());
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const clock = flightClock();
   const bounds = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockReturnValue(new DOMRect(20, 100, 240, 30));
@@ -313,26 +339,22 @@ it("continues a rich-text flight through pending removal under deep CSS ancestry
     motion.capture("input", composer);
     composer.remove();
     const unregister = motion.register("input", pending);
-    await layoutSettled();
     expect(pending).not.toBeVisible();
-    now += 120;
-    await layoutSettled();
+    await clock.advance(120);
     expect(pending).not.toBeVisible();
     unregister();
     context.remove();
     const bubble = textElement(20);
     expect(motion.arrive(["input"], bubble)).toBe(true);
     expect(bubble).not.toBeVisible();
-    now += 229;
-    await layoutSettled();
+    await clock.advance(229);
     expect(bubble).not.toBeVisible();
-    now += 1;
-    await layoutSettled();
+    await clock.advance(1);
     expect(bubble).toBeVisible();
   } finally {
     motion.dispose();
     bounds.mockRestore();
-    clock.mockRestore();
+    clock.restore();
   }
 });
 

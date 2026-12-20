@@ -120,7 +120,7 @@ func (c uiInputController) handleSpinnerTick(msg spinnerTickMsg) (tea.Model, tea
 
 func (c uiInputController) handleCompactDone(msg compactDoneMsg) (tea.Model, tea.Cmd) {
 	m := c.model
-	serverActiveBeforeCompletion := m.runtimeActivityBusy()
+	serverActiveBeforeCompletion := m.isBusy()
 	m.observeRuntimeRequestResult(msg.err)
 	c.finishRuntimeOperationAffordance()
 	if msg.err != nil {
@@ -135,7 +135,7 @@ func (c uiInputController) handleCompactDone(msg compactDoneMsg) (tea.Model, tea
 		}
 		detailErr := runtimeattach.FormatSubmissionError(msg.err)
 		m.activity = uiActivityError
-		appendCmd := m.appendLocalEntryWithNoticeID(operatorErrorFeedbackRole, detailErr, "")
+		appendCmd := m.reportOperatorFeedback(feedbackRuntimeError, detailErr)
 		m.logf("compaction.error err=%q", detailErr)
 		m.layout().syncViewport()
 		return m, appendCmd

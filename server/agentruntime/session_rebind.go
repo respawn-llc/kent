@@ -4,11 +4,10 @@ import (
 	"errors"
 	"fmt"
 
-	"core/server/llm"
+	"core/server/agentruntime/internal/steering"
 	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/serverapi"
-	"core/shared/textutil"
 )
 
 func (e *Engine) SteerSessionRebindFailureDiagnostic(cause error) (session.CommitReceipt, error) {
@@ -16,19 +15,10 @@ func (e *Engine) SteerSessionRebindFailureDiagnostic(cause error) (session.Commi
 		return session.CommitReceipt{}, errors.New("Session rebind failure cause is required")
 	}
 	return e.steerRuntimeWithCommitReceipt(
-		steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventDefault,
-			true,
-			[]llm.Message{{
-				Role:        llm.RoleDeveloper,
-				MessageType: textutil.Value(llm.MessageTypeErrorFeedback),
-				Content: textutil.Value(fmt.Sprintf(
-					"Session move failed before its destination could be applied: %s\nThe Session remains in its previous Project and Working Directory.",
-					serverapi.SessionRetargetFailureText(config.Command, cause),
-				)),
-			}},
-		),
+		steering.ModelFeedback[*outputReducer](fmt.Sprintf(
+			"Session move failed before its destination could be applied: %s\nThe Session remains in its previous Project and Working Directory.",
+			serverapi.SessionRetargetFailureText(config.Command, cause),
+		)),
 	)
 }
 
@@ -45,12 +35,7 @@ func (e *Engine) SteerSessionRebindFailure(reminder session.SessionRebindReminde
 		return session.CommitReceipt{}, errors.New("failed Session rebind reminder produced no model context")
 	}
 	return e.steerRuntimeWithCommitReceipt(
-		steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventDefault,
-			true,
-			[]llm.Message{message},
-		),
+		steering.ModelFeedback[*outputReducer](*message.Content),
 	)
 }
 

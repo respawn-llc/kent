@@ -54,8 +54,7 @@ func TestAttentionProjectsPendingApprovalAndInterruptedCurrentNode(t *testing.T)
 		t.Fatalf("approval attention = %+v, want one approval", approvals.Items)
 	}
 	approval := approvals.Items[0]
-	if approval.Kind != taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_APPROVAL ||
-		approval.GetApproval() == nil ||
+	if approval.GetApproval() == nil ||
 		approval.GetApproval().ApprovalId != completed.PendingApproval.ID.String() ||
 		approval.GetApproval().ApprovalSnapshot == nil ||
 		approval.GetApproval().ApprovalSnapshot.GetCommentary() != "Ready to merge." {
@@ -80,12 +79,10 @@ func TestAttentionProjectsPendingApprovalAndInterruptedCurrentNode(t *testing.T)
 	if record.ShortID == nil || detail.CurrentNode.ShortId == nil || *detail.CurrentNode.ShortId != record.ShortID.Int64() {
 		t.Fatalf("interrupted Session number = %v, want %v", detail.CurrentNode.ShortId, record.ShortID)
 	}
-	if interrupted.Kind != taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_INTERRUPTED_CURRENT_NODE ||
-		interrupted.TaskId != string(interruptedStarted.task.ID) ||
+	if interrupted.TaskId != string(interruptedStarted.task.ID) ||
 		detail == nil || detail.CurrentNode == nil ||
 		detail.CurrentNode.NodeId != string(interruptedFixture.agentNodeID) ||
 		detail.CurrentNode.GetSessionId() != interruptedSessionID.String() ||
-		detail.GetSessionId() != interruptedSessionID.String() ||
 		detail.Details == nil || detail.Details.Code != "restart" {
 		t.Fatalf("interrupted attention item = %+v, want Current Node identity", interrupted)
 	}
@@ -103,8 +100,6 @@ func requireAttentionMessageOmitted(t *testing.T, item *taskpb.AttentionItem) {
 	t.Helper()
 	var message *string
 	switch detail := item.Detail.(type) {
-	case *taskpb.AttentionItem_Question:
-		message = detail.Question.Message
 	case *taskpb.AttentionItem_Approval:
 		message = detail.Approval.Message
 	case *taskpb.AttentionItem_InterruptedCurrentNode:
@@ -152,7 +147,7 @@ func TestAttentionPaginatesDurableCurrentStateAndScopesTaskQuery(t *testing.T) {
 		t.Fatalf("Attention.List first: %v", err)
 	}
 	if len(first.Items) != 2 ||
-		first.Items[0].Kind != taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_APPROVAL ||
+		first.Items[0].GetApproval() == nil ||
 		first.Items[1].TaskId != string(firstInterrupted.task.ID) ||
 		first.NextPageToken == nil {
 		t.Fatalf("first attention page = %+v token %v", first.Items, first.NextPageToken)
@@ -186,15 +181,103 @@ func TestAttentionPaginatesDurableCurrentStateAndScopesTaskQuery(t *testing.T) {
 	}
 }
 
+func TestAttentionProjectsUnavailableAndAvailableApprovalsOnTheSamePage(t *testing.T) {
+	fixture := newCurrentNodeViewFixture(t, true)
+	submit := func(task startedCurrentNodeViewTask, commentary string, createdAt int64) *workflow.PendingApproval {
+		t.Helper()
+		result, err := workflowfixture.CompleteCurrentNode(t, fixture.ctx, fixture.metadata, fixture.store, workflowstore.CurrentNodeCompletionRequest{
+			Source: task.currentNode, TransitionID: "done", Commentary: commentary,
+		})
+		if err != nil || result.PendingApproval == nil {
+			t.Fatalf("complete %s: approval=%+v err=%v", task.task.ID, result.PendingApproval, err)
+		}
+		fixture.setApprovalCreatedAt(t, result.PendingApproval.ID.String(), createdAt)
+		return result.PendingApproval
+	}
+	staleTask := fixture.startTask(t, "Original approval")
+	stale := submit(staleTask, "Original submission", 1_000)
+	const renamedSource, renamedTarget = "Updated source", "Updated target"
+	workflowfixture.SaveStoreGraph(t, fixture.ctx, fixture.store, fixture.workflowID, func(_ workflow.Definition, req *workflowstore.WorkflowGraphSaveRequest) {
+		for i := range req.Nodes {
+			switch req.Nodes[i].Kind {
+			case workflow.NodeKindAgent:
+				req.Nodes[i].DisplayName = renamedSource
+			case workflow.NodeKindTerminal:
+				req.Nodes[i].DisplayName = renamedTarget
+			}
+		}
+		alternateNode := workflow.NodeID(runtimeids.NewGraphEntityID())
+		req.Nodes = append(req.Nodes, workflowstore.NodeRecord{
+			ID: alternateNode, WorkflowID: fixture.workflowID, Key: "alternate",
+			Kind: workflow.NodeKindAgent, DisplayName: "Alternate", SubagentRole: "coder",
+		})
+		replacementGroup := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
+		alternateGroup := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
+		for i := range req.TransitionGroups {
+			group := req.TransitionGroups[i]
+			if group.ID == stale.Transition.ID {
+				req.TransitionGroups[i].SourceNodeID = alternateNode
+				req.TransitionGroups[i].TransitionID = "alternate_done"
+				group.ID = replacementGroup
+				req.TransitionGroups = append(req.TransitionGroups, group, workflowstore.TransitionGroupRecord{
+					ID: alternateGroup, WorkflowID: fixture.workflowID, SourceNodeID: fixture.agentNodeID,
+					TransitionID: "alternate", DisplayName: "Alternate",
+				})
+				break
+			}
+		}
+		for _, edge := range req.Edges {
+			if edge.ID != stale.Branches[0].EdgeID {
+				continue
+			}
+			edge.ID, edge.TransitionGroupID = workflow.EdgeID(runtimeids.NewGraphEntityID()), replacementGroup
+			alternate := edge
+			alternate.ID, alternate.TransitionGroupID = workflow.EdgeID(runtimeids.NewGraphEntityID()), alternateGroup
+			alternate.Key, alternate.TargetNodeID, alternate.PromptTemplate = "alternate", alternateNode, "Continue."
+			req.Edges = append(req.Edges, edge, alternate)
+			return
+		}
+		t.Fatal("original approval Branch missing")
+	})
+	currentTask := fixture.startTask(t, "Replacement approval")
+	current := submit(currentTask, "Replacement submission", 2_000)
+	attention := fixture.attention(t)
+
+	check := func(item *taskpb.AttentionItem, approval *workflow.PendingApproval, availability taskpb.ApprovalChoiceAvailability, targetNames ...string) {
+		t.Helper()
+		detail := item.GetApproval()
+		snapshot := detail.GetApprovalSnapshot()
+		if item.TaskId != string(approval.Source.TaskID) || detail.GetApprovalId() != approval.ID.String() ||
+			snapshot.GetChoiceAvailability() != availability || snapshot.GetCommentary() != approval.Commentary ||
+			snapshot.GetSourceNodeDisplayName() != renamedSource || len(snapshot.GetTargets()) != len(targetNames) {
+			t.Fatalf("approval attention = %+v; want %s (%v), %d targets", item, approval.ID, availability, len(targetNames))
+		}
+		for i, name := range targetNames {
+			if snapshot.Targets[i].DisplayName != name {
+				t.Errorf("target %d = %q; want current label %q", i, snapshot.Targets[i].DisplayName, name)
+			}
+		}
+	}
+	first, err := attention.List(fixture.ctx, &taskpb.AttentionListRequest{PageSize: 2})
+	if err != nil || len(first.GetItems()) != 2 {
+		t.Fatalf("inbox = %+v, %v; want both pending approvals", first, err)
+	}
+	check(first.Items[0], current, taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_AVAILABLE, renamedTarget)
+	check(first.Items[1], stale, taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_UNAVAILABLE)
+	scoped, err := attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{TaskId: string(staleTask.task.ID)})
+	if err != nil || len(scoped.GetItems()) != 1 {
+		t.Fatalf("task inbox = %+v, %v; want only the scoped approval", scoped, err)
+	}
+	check(scoped.Items[0], stale, taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_UNAVAILABLE)
+}
+
 func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 	fixture := newCurrentNodeViewFixture(t, false)
 	started := fixture.startTask(t, "Question")
 	unrelated := fixture.startTask(t, "Unrelated")
 	question := fixture.startCurrentNodeQuestion(t, started)
-	projector := NewTaskProjector()
 	questionProjection, err := NewTaskStatusProjection(
 		fixture.store,
-		projector,
 		&currentNodeViewStatusObservationSource{
 			authority: question.authority,
 			blocked:   fixture.quiescence.blocked,
@@ -229,23 +312,13 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 		listed.Tasks[0].Status.AttentionTypes[0] != taskpb.TaskAttentionKind_TASK_ATTENTION_KIND_QUESTION {
 		t.Fatalf("task list waiting-question projection = %+v", listed)
 	}
-	prompts := currentNodeViewPrompts{bySession: map[string][]PendingPromptSnapshot{
+	prompts := currentNodeViewPrompts{
 		question.sessionID.String(): {{
-			ToolCallID:             clientui.ToolCallID(question.request.ToolCallID),
-			SessionID:              question.sessionID,
-			StepID:                 mustWorkflowViewStepID(t, question.request.StepID),
-			CreatedAt:              time.UnixMilli(4_000).UTC(),
-			Question:               question.request.Question,
-			Suggestions:            question.request.Suggestions,
-			RecommendedOptionIndex: intPointer(question.request.RecommendedOptionIndex),
+			Request: question.request, ScopeID: question.handle.Scope().ID(), CreatedAt: time.UnixMilli(4_000),
 		}, {
-			ToolCallID:        clientui.ToolCallID("unrelated-approval"),
-			CreatedAt:         time.UnixMilli(4_001).UTC(),
-			Question:          "Approve unrelated action?",
-			Approval:          true,
-			ApprovalDecisions: []clientui.ApprovalDecision{clientui.ApprovalDecisionAllowOnce},
+			Request: workflowViewApprovalRequest(), ScopeID: question.handle.Scope().ID(), CreatedAt: time.UnixMilli(4_001),
 		}},
-	}}
+	}
 	attention, err := NewAttention(
 		fixture.metadata,
 		mustDefinitionProjection(t, fixture.store),
@@ -270,15 +343,15 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.ShortID == nil || prompt.Question.ShortId == nil || *prompt.Question.ShortId != record.ShortID.Int64() {
-		t.Fatalf("question Session number = %v, want %v", prompt.Question.ShortId, record.ShortID)
+	ask := prompt.Question.GetAsk()
+	if record.ShortID == nil || ask.ShortId == nil || *ask.ShortId != record.ShortID.Int64() {
+		t.Fatalf("question Session number = %v, want %v", ask.ShortId, record.ShortID)
 	}
-	if item.Kind != taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_QUESTION ||
-		prompt == nil || prompt.GetMessage() != question.request.Question ||
+	if prompt == nil || ask.Question != question.request.Question ||
 		prompt.GetSessionName() != "Current Node session" || prompt.Question == nil ||
-		prompt.Question.ToolCallId != question.request.ToolCallID ||
-		prompt.Question.SessionId != question.sessionID.String() ||
-		prompt.Question.StepId != mustWorkflowViewStepID(t, question.request.StepID).String() ||
+		ask.ToolCallId != string(question.request.ToolCallID) ||
+		ask.SessionId != question.sessionID.String() ||
+		ask.StepId != mustWorkflowViewStepID(t, question.request.StepID).String() ||
 		prompt.CurrentNode == nil || prompt.CurrentNode.SessionId != nil ||
 		prompt.CurrentNode.NodeId != string(fixture.agentNodeID) {
 		t.Fatalf("question attention = %+v", taskAttention.Items)
@@ -292,7 +365,19 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 	if len(unrelatedAttention.Items) != 0 {
 		t.Fatalf("unrelated task attention = %+v, want none", unrelatedAttention.Items)
 	}
-	dependencies, err := NewTaskDependencies(fixture.metadata, questionProjection, fixture.dependencyCounter)
+	pending := &prompts[question.sessionID.String()][0]
+	pending.Request.StepID = workflowViewApprovalRequest().StepID
+	stale, err := attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{TaskId: string(started.task.ID)})
+	if err != nil || len(stale.Items) != 0 {
+		t.Fatalf("prompt from another Step matched live call: %v, %v", stale, err)
+	}
+	pending.Request = question.request
+	pending.ScopeID = runtimeids.NewExecutionScopeID()
+	stale, err = attention.ListTask(fixture.ctx, &taskpb.TaskAttentionListRequest{TaskId: string(started.task.ID)})
+	if err != nil || len(stale.Items) != 0 {
+		t.Fatalf("prompt from another execution matched live call: %v, %v", stale, err)
+	}
+	dependencies, err := NewTaskDependencies(questionProjection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}
@@ -323,22 +408,13 @@ func TestAttentionProjectsLiveSessionApprovalFromExactScope(t *testing.T) {
 	started := fixture.startTask(t, "Live approval")
 	request := workflowViewApprovalRequest()
 	request.Question = ""
+	request.AccessTargets = []clientui.FileAccessTarget{{RequestedPath: "../outside.txt", ResolvedPath: "/outside.txt"}}
 	prompt := fixture.startCurrentNodePrompt(t, started, request)
-	prompts := currentNodeViewPrompts{bySession: map[string][]PendingPromptSnapshot{
+	prompts := currentNodeViewPrompts{
 		prompt.sessionID.String(): {{
-			ToolCallID:        clientui.ToolCallID(request.ToolCallID),
-			SessionID:         prompt.sessionID,
-			StepID:            mustWorkflowViewStepID(t, request.StepID),
-			CreatedAt:         time.UnixMilli(4_000).UTC(),
-			Question:          request.Question,
-			Approval:          true,
-			ApprovalDecisions: []clientui.ApprovalDecision{clientui.ApprovalDecisionAllowOnce, clientui.ApprovalDecisionDeny},
-			AccessTargets: []clientui.FileAccessTarget{{
-				RequestedPath: "../outside.txt",
-				ResolvedPath:  "/outside.txt",
-			}},
+			Request: request, ScopeID: prompt.handle.Scope().ID(), CreatedAt: time.UnixMilli(4_000),
 		}},
-	}}
+	}
 	attention, err := NewAttention(
 		fixture.metadata,
 		mustDefinitionProjection(t, fixture.store),
@@ -361,15 +437,13 @@ func TestAttentionProjectsLiveSessionApprovalFromExactScope(t *testing.T) {
 	if err := protoapi.Validate(response); err != nil {
 		t.Fatalf("validate structured approval attention: %v", err)
 	}
-	requireAttentionMessageOmitted(t, item)
 	question := item.GetQuestion()
-	if item.Kind != taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_QUESTION ||
-		question == nil || question.Question == nil ||
-		question.Question.ToolCallId != request.ToolCallID ||
-		question.Question.SessionId != prompt.sessionID.String() ||
-		question.Question.StepId != mustWorkflowViewStepID(t, request.StepID).String() ||
-		question.Question.Kind != taskpb.AttentionQuestionKind_ATTENTION_QUESTION_KIND_APPROVAL ||
-		question.Question.GetApproval() == nil ||
+	approval := question.Question.GetApproval()
+	if question == nil || question.Question == nil ||
+		approval.ToolCallId != string(request.ToolCallID) ||
+		approval.SessionId != prompt.sessionID.String() ||
+		approval.StepId != mustWorkflowViewStepID(t, request.StepID).String() ||
+		approval.Question != nil ||
 		len(question.Question.GetApproval().AccessTargets) != 1 ||
 		question.Question.GetApproval().AccessTargets[0].RequestedPath != "../outside.txt" ||
 		question.Question.GetApproval().AccessTargets[0].ResolvedPath != "/outside.txt" ||
@@ -393,7 +467,7 @@ func mustWorkflowViewStepID(t *testing.T, raw string) runtimeids.StepID {
 
 func TestMergeAttentionCandidatesPreservesQuestionStepIdentity(t *testing.T) {
 	sessionID := runtimeids.NewSessionID()
-	toolCallID := clientui.ToolCallID("shared-prompt")
+	toolCallID := runtimeids.ToolCallID("shared-prompt")
 	ids := []string{
 		liveQuestionAttentionID(sessionID, mustWorkflowViewStepID(t, "11111111-1111-4111-8111-111111111111"), toolCallID),
 		liveQuestionAttentionID(sessionID, mustWorkflowViewStepID(t, "22222222-2222-4222-8222-222222222222"), toolCallID),

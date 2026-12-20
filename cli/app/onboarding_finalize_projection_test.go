@@ -11,6 +11,7 @@ import (
 	"core/shared/config"
 	capabilitypb "core/shared/protoapi/gen/kent/api/capability"
 	onboardingpb "core/shared/protoapi/gen/kent/api/onboarding"
+	serverpb "core/shared/protoapi/gen/kent/api/server"
 	"core/shared/serverapi"
 	"core/shared/theme"
 	"core/shared/toolspec"
@@ -42,7 +43,6 @@ var _ apicontract.CapabilityFactsService = onboardingCapabilityFactsClientFunc(n
 
 func TestOnboardingDefaultsFinalizeThroughServerAPI(t *testing.T) {
 	finalizer := &recordingOnboardingFinalizer{response: &onboardingpb.FinalizeSuccess{
-		Completed:    true,
 		SettingsPath: "/server/.kent/config.toml",
 	}}
 	state := newOnboardingFinalizeProjectionState(t, func(cfg *config.App) {
@@ -147,7 +147,7 @@ func TestOnboardingFinalizationJoinsSubmittedResultAfterParentCancellation(t *te
 	finalizer := onboardingFinalizeClientFunc(func(context.Context, *onboardingpb.FinalizeRequest) (*onboardingpb.FinalizeSuccess, error) {
 		close(started)
 		<-release
-		return &onboardingpb.FinalizeSuccess{Completed: true, SettingsPath: "/server/config.toml"}, nil
+		return &onboardingpb.FinalizeSuccess{SettingsPath: "/server/config.toml"}, nil
 	})
 	finalization := newOnboardingFinalization(finalizer, parent)
 	request := &onboardingpb.FinalizeRequest{}
@@ -183,11 +183,13 @@ func TestOnboardingFinalizationJoinsSubmittedResultAfterParentCancellation(t *te
 }
 
 func TestOnboardingTerminalActivationFailureKeepsCommittedOutcomeContext(t *testing.T) {
-	activationFailure := serverapi.NewServerNotReadyError(
-		serverapi.ServerNotReadyActivationFailed,
-		serverapi.ServerNotReadyDetails{OnboardingCompleted: true},
-		errors.New("activation failed"),
-	)
+	activationFailure := &serverapi.ServerNotReadyError{
+		Details: &serverpb.ServerNotReadyDetails{
+			Reason:              serverpb.ServerNotReadyReason_SERVER_NOT_READY_REASON_ACTIVATION_FAILED,
+			OnboardingCompleted: true,
+		},
+		Cause: errors.New("activation failed"),
+	}
 	finalization := newOnboardingFinalization(
 		&recordingOnboardingFinalizer{err: activationFailure},
 		context.Background(),
@@ -492,11 +494,14 @@ func TestOnboardingFinalizeProjectionPreservesImportAndDisabledSkills(t *testing
 }
 
 func TestOnboardingRecoverableRetrySubmitsUnchangedRequest(t *testing.T) {
-	typedFailure := serverapi.NewOnboardingFinalizeError(
-		serverapi.OnboardingFinalizeConfigWriteFailed,
-		serverapi.OnboardingConfigWriteFailedDetails{SettingsPath: "/server/config.toml", Operation: "write"},
-		errors.New("write failed"),
-	)
+	typedFailure := &serverapi.OnboardingFinalizeError{Failure: &onboardingpb.FinalizeError{
+		Code: string(serverapi.ErrOnboardingFinalizeConfigWriteFailed),
+		Detail: &onboardingpb.FinalizeError_ConfigWriteFailed{
+			ConfigWriteFailed: &onboardingpb.ConfigWriteFailedDetails{
+				SettingsPath: "/server/config.toml", Operation: "write", Cause: "write failed",
+			},
+		},
+	}}
 	finalizer := &recordingOnboardingFinalizer{err: typedFailure}
 	state := newOnboardingFinalizeProjectionState(t, func(cfg *config.App) {
 		cfg.Settings.ThinkingLevel = "high"
@@ -512,7 +517,7 @@ func TestOnboardingRecoverableRetrySubmitsUnchangedRequest(t *testing.T) {
 		t.Fatal("typed finalization failure must be rendered in the wizard")
 	}
 	finalizer.err = nil
-	finalizer.response = &onboardingpb.FinalizeSuccess{Completed: true}
+	finalizer.response = &onboardingpb.FinalizeSuccess{SettingsPath: "/server/config.toml"}
 	second := model.finalizeCmd(false)().(onboardingFinalizeDoneMsg)
 	if second.err != nil {
 		t.Fatalf("retry finalization: %v", second.err)

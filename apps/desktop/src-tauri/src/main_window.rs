@@ -3,9 +3,16 @@ use tauri::{Emitter, EventTarget, Manager};
 
 use crate::AttentionNotificationActivation;
 
+#[derive(Clone, serde::Serialize)]
+#[serde(untagged)]
+enum Destination {
+    Ordinary(OrdinaryDestination),
+    SessionLink(SessionLinkDestination),
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind")]
-pub enum Destination {
+pub enum OrdinaryDestination {
     #[serde(rename = "home")]
     Home,
     #[serde(rename = "sessionChat", rename_all = "camelCase")]
@@ -17,6 +24,13 @@ pub enum Destination {
     TaskDetail { task_id: String },
 }
 
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind")]
+enum SessionLinkDestination {
+    #[serde(rename = "sessionLink", rename_all = "camelCase")]
+    SessionLink { url: String },
+}
+
 #[derive(Default)]
 pub struct State {
     opening: Mutex<()>,
@@ -26,6 +40,16 @@ pub struct State {
 }
 
 impl State {
+    pub fn initial() -> Self {
+        Self {
+            navigation: Mutex::new(Delivery {
+                pending: initial_session_link().map(os_session_link_destination),
+                ..Delivery::default()
+            }),
+            ..Self::default()
+        }
+    }
+
     pub fn closed(&self) {
         self.finish_startup();
         *self
@@ -51,9 +75,9 @@ impl State {
         }
     }
 
-    fn send_notification(
+    fn send_notification<R: tauri::Runtime>(
         &self,
-        app: &tauri::AppHandle,
+        app: &tauri::AppHandle<R>,
         label: &str,
         activation: AttentionNotificationActivation,
     ) -> Result<(), String> {
@@ -63,6 +87,19 @@ impl State {
             .entry(label.to_owned())
             .or_default()
             .send(app, label, NOTIFICATION, activation)
+    }
+
+    fn notification_ready<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        label: &str,
+    ) -> Result<(), String> {
+        self.notifications
+            .lock()
+            .map_err(|error| error.to_string())?
+            .entry(label.to_owned())
+            .or_default()
+            .set_ready(app, label, NOTIFICATION, true)
     }
 
     pub fn initial_startup(&self) -> bool {
@@ -108,6 +145,9 @@ impl State {
 pub fn complete_main_startup(window: tauri::WebviewWindow, state: tauri::State<'_, State>) {
     if window.label() == "main" {
         state.finish_startup();
+        window
+            .state::<crate::attention::Owner>()
+            .start(window.app_handle());
     }
 }
 
@@ -126,9 +166,9 @@ impl<T> Default for Delivery<T> {
 }
 
 impl<T: Clone + serde::Serialize> Delivery<T> {
-    fn send(
+    fn send<R: tauri::Runtime>(
         &mut self,
-        app: &tauri::AppHandle,
+        app: &tauri::AppHandle<R>,
         label: &str,
         event: &str,
         value: T,
@@ -143,9 +183,9 @@ impl<T: Clone + serde::Serialize> Delivery<T> {
         }
     }
 
-    fn set_ready(
+    fn set_ready<R: tauri::Runtime>(
         &mut self,
-        app: &tauri::AppHandle,
+        app: &tauri::AppHandle<R>,
         label: &str,
         event: &str,
         ready: bool,
@@ -166,8 +206,36 @@ impl<T: Clone + serde::Serialize> Delivery<T> {
 
 const NAVIGATION: &str = "app://main-navigation";
 const NOTIFICATION: &str = "app://attention-notification-activated";
+const MIN_WINDOW_WIDTH: f64 = 320.0;
+const MIN_WINDOW_HEIGHT: f64 = 213.0;
 
-pub fn create(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+#[tauri::command]
+pub fn native_chat_window_label(session_id: &str) -> String {
+    format!("native-dialog-chat-{session_id}")
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogWindowDefaults {
+    min_width: f64,
+    min_height: f64,
+    transparent: bool,
+}
+
+#[tauri::command]
+pub fn dialog_window_defaults(
+    launch: tauri::State<'_, crate::settings::DesktopLaunch>,
+) -> DialogWindowDefaults {
+    DialogWindowDefaults {
+        min_width: MIN_WINDOW_WIDTH,
+        min_height: MIN_WINDOW_HEIGHT,
+        transparent: launch.transparent(),
+    }
+}
+
+pub fn create<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<tauri::WebviewWindow<R>, String> {
     let config = app
         .config()
         .app
@@ -179,6 +247,7 @@ pub fn create(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     config.transparent = app.state::<crate::settings::DesktopLaunch>().transparent();
     let window = tauri::WebviewWindowBuilder::from_config(app, &config)
         .map_err(|error| error.to_string())?
+        .min_inner_size(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
         .build()
         .map_err(|error| error.to_string())?;
     #[cfg(any(target_os = "macos", windows))]
@@ -195,7 +264,7 @@ pub fn create(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     Ok(window)
 }
 
-fn show(window: &tauri::WebviewWindow) -> Result<(), String> {
+fn show<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), String> {
     window.unminimize().map_err(|error| error.to_string())?;
     window.show().map_err(|error| error.to_string())?;
     window.set_focus().map_err(|error| error.to_string())
@@ -204,9 +273,97 @@ fn show(window: &tauri::WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 pub async fn open_main_window(
     app: tauri::AppHandle,
-    destination: Option<Destination>,
+    destination: Option<OrdinaryDestination>,
 ) -> Result<(), String> {
-    open(&app, destination.map(Request::Navigation))
+    open(
+        &app,
+        destination
+            .map(Destination::Ordinary)
+            .map(Request::Navigation),
+    )
+}
+
+pub fn open_initial(app: &tauri::AppHandle) -> Result<(), String> {
+    open(app, None)
+}
+
+pub fn activate_from_os(app: &tauri::AppHandle, url: Option<String>) -> Result<(), String> {
+    let request = url.map(|url| Request::Navigation(os_session_link_destination(url)));
+    let state = app.state::<State>();
+    // A forwarded opener must not block initial UI-thread window creation.
+    if state.initial_startup() && app.get_webview_window("main").is_none() {
+        let Some(Request::Navigation(destination)) = request else {
+            return Ok(());
+        };
+        return state
+            .navigation
+            .lock()
+            .map_err(|error| error.to_string())?
+            .send(app, "main", NAVIGATION, destination);
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = open(&app, request) {
+            eprintln!("Open main window from OS activation failed: {error}");
+        }
+    });
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn session_link_argument(arguments: impl IntoIterator<Item = String>) -> Option<String> {
+    arguments
+        .into_iter()
+        .filter(|argument| {
+            argument
+                .split_once(':')
+                .map(|(scheme, _)| scheme.eq_ignore_ascii_case("kent"))
+                .unwrap_or(false)
+        })
+        .last()
+}
+
+fn initial_session_link() -> Option<String> {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        session_link_argument(std::env::args().skip(1))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn activate_from_arguments(app: &tauri::AppHandle, arguments: Vec<String>) {
+    let url = session_link_argument(arguments.into_iter().skip(1));
+    if let Err(error) = activate_from_os(app, url) {
+        eprintln!("Open main window from second launch failed: {error}");
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn install_single_instance_plugin(
+    builder: tauri::Builder<tauri::Wry>,
+) -> tauri::Builder<tauri::Wry> {
+    builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        activate_from_arguments(app, args)
+    }))
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_mac_session_link(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
+    let Some(url) = urls
+        .into_iter()
+        .filter(|url| url.scheme() == "kent")
+        .map(|url| url.to_string())
+        .next_back()
+    else {
+        return;
+    };
+    if let Err(error) = activate_from_os(app, Some(url)) {
+        eprintln!("Open Session link from macOS failed: {error}");
+    }
 }
 
 enum Request {
@@ -214,7 +371,14 @@ enum Request {
     Notification(AttentionNotificationActivation),
 }
 
-fn open(app: &tauri::AppHandle, request: Option<Request>) -> Result<(), String> {
+fn os_session_link_destination(url: String) -> Destination {
+    Destination::SessionLink(SessionLinkDestination::SessionLink { url })
+}
+
+fn open<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    request: Option<Request>,
+) -> Result<(), String> {
     let state = app.state::<State>();
     // Window creation dispatches to the UI thread. Its lifecycle callbacks must
     // remain free to reset delivery without waiting for creation to finish.
@@ -260,13 +424,7 @@ pub async fn main_window_ready(
             .map_err(|error| error.to_string())?
             .set_ready(&app, label, NAVIGATION, ready),
         Channel::Navigation => Err("Only the main window can register navigation delivery".into()),
-        Channel::Notification if ready => state
-            .notifications
-            .lock()
-            .map_err(|error| error.to_string())?
-            .entry(label.to_owned())
-            .or_default()
-            .set_ready(&app, label, NOTIFICATION, ready),
+        Channel::Notification if ready => state.notification_ready(&app, label),
         Channel::Notification => {
             state.loading(label);
             Ok(())
@@ -274,14 +432,13 @@ pub async fn main_window_ready(
     }
 }
 
-pub fn activate(app: &tauri::AppHandle, activation: AttentionNotificationActivation) {
-    #[cfg(target_os = "macos")]
-    if let crate::AttentionNotificationTarget::SessionPrompt {
-        window_label: Some(label),
-        ..
-    } = &activation.target
-    {
-        let label = label.clone();
+#[cfg(target_os = "macos")]
+pub fn activate_system<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    activation: AttentionNotificationActivation,
+) {
+    if let crate::attention::Target::SessionPrompt { chat, .. } = &activation.target {
+        let label = native_chat_window_label(&chat.session_id);
         let handle = app.clone();
         if let Err(error) =
             app.run_on_main_thread(move || show_session_notification(&handle, &label, activation))
@@ -290,17 +447,17 @@ pub fn activate(app: &tauri::AppHandle, activation: AttentionNotificationActivat
         }
         return;
     }
-    activate_main(app, activation);
+    activate(app, activation);
 }
 
 #[cfg(target_os = "macos")]
-fn show_session_notification(
-    app: &tauri::AppHandle,
+fn show_session_notification<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     label: &str,
     activation: AttentionNotificationActivation,
 ) {
     let Some(window) = app.get_webview_window(label) else {
-        activate_main(app, activation);
+        activate(app, activation);
         return;
     };
     // Choose and show the live window on the UI thread, alongside its lifecycle events.
@@ -314,11 +471,69 @@ fn show_session_notification(
     }
 }
 
-fn activate_main(app: &tauri::AppHandle, activation: AttentionNotificationActivation) {
+pub fn activate<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    activation: AttentionNotificationActivation,
+) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(error) = open(&app, Some(Request::Notification(activation))) {
             eprintln!("Open attention notification failed: {error}");
         }
     });
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::attention::{Chat, Target};
+    use std::{sync::mpsc, time::Duration};
+    use tauri::Listener;
+
+    #[test]
+    fn mac_system_click_targets_the_live_chat_window_and_other_clicks_use_main() {
+        let app = tauri::test::mock_app();
+        app.manage(State::default());
+        let state = app.state::<State>();
+        let (sender, received) = mpsc::channel();
+        let popup = native_chat_window_label("session");
+        for label in ["main", popup.as_str()] {
+            let window = tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .unwrap();
+            let sender = sender.clone();
+            let source = label.to_owned();
+            window.listen(NOTIFICATION, move |event| {
+                let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+                sender.send((source.clone(), payload)).unwrap();
+            });
+        }
+        let activation = |session: &str| {
+            let chat: Chat = serde_json::from_value(serde_json::json!({
+                "projectID": "project", "sessionID": session
+            }))
+            .unwrap();
+            AttentionNotificationActivation {
+                id: session.into(),
+                target: Target::latest(chat),
+            }
+        };
+        let next = || received.recv_timeout(Duration::from_secs(2)).unwrap();
+        state.notification_ready(app.handle(), "main").unwrap();
+        activate_system(app.handle(), activation("session"));
+        assert!(received.try_recv().is_err());
+        state.notification_ready(app.handle(), &popup).unwrap();
+        let (label, event) = next();
+        assert_eq!(label, popup);
+        assert_eq!(event["target"]["action"]["kind"], "latest");
+
+        activate_system(app.handle(), activation("another-session"));
+        let (label, event) = next();
+        assert_eq!(label, "main");
+        assert_eq!(event["target"]["sessionID"], "another-session");
+        activate(app.handle(), activation("session"));
+        let (label, event) = next();
+        assert_eq!(label, "main");
+        assert_eq!(event["target"]["sessionID"], "session");
+    }
 }

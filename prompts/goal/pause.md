@@ -1,2 +1,1 @@
-The user paused the active session goal.
-Do not start new goal-driven continuation work until the user resumes the goal.
+The user has paused the active session goal. If you're mid-work, proceed to the alternative task given, or ask about the next step and disposition of unfinished work.

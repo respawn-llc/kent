@@ -2,7 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { errorMessage, sessionDisplayID, type ChatSettingsSessionFacts as SessionFacts } from "@/api";
-import { useAppServices, useNativeChatOpening } from "@/app-facade";
+import { formatSessionLink, useAppServices, useNativeChatOpening } from "@/app-facade";
 import { writeClipboardText } from "@/shared/native-clipboard";
 import { showStatusToast, Spinner, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/ui";
 
@@ -28,9 +28,9 @@ export function ChatSettingsSessionFacts({
   const parentTooltip = nativeBridge.capabilities.dialogWindows
     ? t("app.shiftClickToOpenInNewWindow", { action: parentLabel })
     : parentLabel;
-  async function copySessionID() {
+  async function copySessionLink() {
     try {
-      await writeClipboardText(displayID, nativeBridge);
+      await writeClipboardText(formatSessionLink(sessionID), nativeBridge);
       showStatusToast({
         id: "chat-settings-copy",
         tone: "success",
@@ -103,17 +103,17 @@ export function ChatSettingsSessionFacts({
               <SettingsRow
                 as="button"
                 onActivate={() => {
-                  void copySessionID();
+                  void copySessionLink();
                 }}
                 reason={undefined}
               >
                 <span className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--color-muted)]">
-                  {displayID}
+                  {t("chatSettings.sessionID", { id: displayID })}
                 </span>
               </SettingsRow>
             </div>
           </TooltipTrigger>
-          <TooltipContent>{t("chatSettings.clickToCopy")}</TooltipContent>
+          <TooltipContent>{t("chatSettings.copySessionLink")}</TooltipContent>
         </Tooltip>
       </TooltipProvider>
     </div>

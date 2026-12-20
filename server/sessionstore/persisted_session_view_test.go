@@ -7,6 +7,15 @@ import (
 	"testing"
 )
 
+type filePersistedSessionViewSource struct {
+	stubPersistedSessionResolver
+	RecordStorage
+}
+
+func (s filePersistedSessionViewSource) OpenRecordSnapshot(location RecordLocation) (RecordSnapshot, error) {
+	return s.RecordStorage.OpenSnapshot(location)
+}
+
 func TestPersistedSessionViewCapturesMetadataAndEventLogIndependently(t *testing.T) {
 	sessionDir := filepath.Join(t.TempDir(), "550e8400-e29b-41d4-a716-446655440000")
 	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
@@ -37,10 +46,10 @@ func TestPersistedSessionViewCapturesMetadataAndEventLogIndependently(t *testing
 	meta := Meta{SessionID: "550e8400-e29b-41d4-a716-446655440000"}
 	view, err := ResolvePersistedSessionView(
 		context.Background(),
-		stubPersistedSessionResolver{record: PersistedSessionRecord{
+		filePersistedSessionViewSource{stubPersistedSessionResolver{record: PersistedSessionRecord{
 			SessionDir: sessionDir,
 			Meta:       &meta,
-		}},
+		}}, FileRecordStorage()},
 		meta.SessionID,
 	)
 	if err != nil {

@@ -1,4 +1,4 @@
-import { ContractError } from "@/api";
+import { ContractError, EntryVisibility } from "@/api";
 
 import {
   committedItem,
@@ -12,11 +12,21 @@ import type { CommittedRow, Hydration, ResidentSegments, TranscriptLiveFact } fr
 type Reasoning = Hydration["ActiveReasoningTraces"][number];
 
 function reasoningKey(stepID: string, identity: Reasoning["Identity"]): string {
-  const provider = identity.Provider;
-  const kent = identity.Kent;
-  return provider != null
-    ? JSON.stringify(["reasoning", stepID, "provider", provider.ItemID, provider.SummaryIndex])
-    : JSON.stringify(["reasoning", stepID, "kent", kent]);
+  const branch = identity.identity;
+  switch (branch.case) {
+    case "provider":
+      return JSON.stringify([
+        "reasoning",
+        stepID,
+        "provider",
+        branch.value.itemId,
+        String(branch.value.summaryIndex),
+      ]);
+    case "kentTraceId":
+      return JSON.stringify(["reasoning", stepID, "kent", branch.value]);
+    case undefined:
+      throw new ContractError("Reasoning trace identity is missing.");
+  }
 }
 
 function assistantKey(streamID: string): string {
@@ -28,22 +38,22 @@ function toolKey(toolCallID: string): string {
 }
 
 export function committedCorrelation(row: CommittedRow): string | null {
-  const item = committedItem(row);
-  switch (item.kind) {
+  const branch = row.row;
+  switch (branch.case) {
     case "assistant":
-      return item.value.StreamID != null ? assistantKey(item.value.StreamID) : null;
+      return branch.value.streamId === undefined ? null : assistantKey(branch.value.streamId);
     case "tool":
-      return item.value.ToolCallID === null ? null : toolKey(item.value.ToolCallID);
-    case "tool_call":
-      return toolKey(item.value.Call.ToolCallID);
-    case "reasoning_trace":
-      return item.value.ProvisionalIdentity != null
-        ? reasoningKey(item.value.StepID, item.value.ProvisionalIdentity)
+      return branch.value.toolCallId === undefined ? null : toolKey(branch.value.toolCallId);
+    case "toolCall":
+      return toolKey(branch.value.toolCallId);
+    case "reasoningTrace":
+      return branch.value.provisionalIdentity !== undefined
+        ? reasoningKey(branch.value.stepId, branch.value.provisionalIdentity)
         : null;
     case "user":
     case "notice":
-    case "reviewer_feedback":
-    case "reviewer_error":
+    case "reviewerFeedback":
+    case "reviewerError":
       return null;
   }
 }
@@ -53,7 +63,7 @@ function assistant(value: Hydration["ActiveAssistants"][number]): TranscriptProv
 }
 
 function tool(value: Hydration["InFlightTools"][number]): TranscriptProvisionalItem {
-  return { kind: "tool", state: "live", key: toolKey(value.ToolCallID), value };
+  return { kind: "tool", state: "live", key: toolKey(value.toolCallId), value };
 }
 
 function reasoning(value: Reasoning): TranscriptProvisionalItem {
@@ -99,9 +109,7 @@ export function reduceLive(
         (item) => item.kind !== "reasoning_trace" || item.value.StepID !== fact.payload.StepID,
       );
     case "step_state":
-      return fact.payload.Lifecycle === "finished"
-        ? items.filter((item) => item.value.StepID !== fact.payload.StepID)
-        : items;
+      return items.filter((item) => liveStep(item) !== fact.payload.stepId);
   }
   return updateLiveItem(items, next);
 }
@@ -127,7 +135,7 @@ function updateLiveItem(
 ): readonly TranscriptProvisionalItem[] {
   const previous = items.find((item) => item.key === next.key);
   if (previous === undefined) return orderProviderItems([...items, next]);
-  if (previous.value.StepID !== next.value.StepID) {
+  if (liveStep(previous) !== liveStep(next)) {
     throw new ContractError("Live correlation changed its owning Step.");
   }
   return items.map((item) => (item.key === next.key ? next : item));
@@ -137,12 +145,21 @@ function orderProviderItems(
   items: readonly TranscriptProvisionalItem[],
 ): readonly TranscriptProvisionalItem[] {
   return [...items].sort((a, b) => {
-    if (a.value.StepID !== b.value.StepID) return 0;
-    const left = a.value.OutputIndex;
-    const right = b.value.OutputIndex;
+    if (liveStep(a) !== liveStep(b)) return 0;
+    const left = liveOutputIndex(a);
+    const right = liveOutputIndex(b);
     if (left === undefined) return right === undefined ? 0 : -1;
     return right === undefined ? 1 : left - right;
   });
+}
+
+function liveStep(item: TranscriptProvisionalItem): string {
+  return item.kind === "tool" ? item.value.stepId : item.value.StepID;
+}
+
+function liveOutputIndex(item: TranscriptProvisionalItem): number | undefined {
+  if (item.kind !== "tool") return item.value.OutputIndex;
+  return item.value.outputIndex === undefined ? undefined : Number(item.value.outputIndex);
 }
 
 /** Presentation identity is retained only for resident rows and current provisional correlations. */
@@ -162,9 +179,6 @@ export function present(
   admitted: readonly CommittedRow[] = [],
 ): Readonly<{ items: readonly TranscriptRenderItem[]; provisional: readonly TranscriptProvisionalItem[] }> {
   const rows = showLive ? mergeRows(residentRows(segments), pool) : residentRows(segments);
-  const priorKeys = new Map(
-    previous.flatMap((item) => ("row" in item ? [[locatorKey(item.row), item.key]] : [])),
-  );
   const liveKeys = new Set(provisional.map((item) => item.key));
   const promotions = new Map<string, string>();
   const committedCorrelations = new Set<string>();
@@ -173,7 +187,7 @@ export function present(
     const key = committedCorrelation(row);
     if (key === null) continue;
     represented.add(key);
-    if (row.Kind !== "tool_call") committedCorrelations.add(key);
+    if (row.row.case !== "toolCall") committedCorrelations.add(key);
     if (liveKeys.has(key)) promotions.set(locatorKey(row), key);
   }
   const remaining = provisional.filter((item) => !committedCorrelations.has(item.key));
@@ -181,17 +195,32 @@ export function present(
     remaining.flatMap((item) => (item.kind === "tool" ? [[item.key, item.value] as const] : [])),
   );
   const items: TranscriptRenderItem[] = rows
-    .map((row) =>
-      committedItem(
-        row,
-        priorKeys.get(locatorKey(row)) ?? promotions.get(locatorKey(row)),
-        row.ToolCall === null ? null : (activities.get(toolKey(row.ToolCall.ToolCallID)) ?? null),
-      ),
-    )
-    .filter((item) => item.row.Visibility !== "hidden");
+    .filter((row) => row.visibility !== EntryVisibility.HIDDEN)
+    .map(projectCommittedRows(previous, promotions, activities));
   if (showLive) items.push(...remaining.filter((item) => !represented.has(item.key)));
   if (new Set(items.map((item) => item.key)).size !== items.length) {
     throw new ContractError("Transcript rows compete for one live presentation identity.");
   }
   return { items, provisional: remaining };
+}
+
+function projectCommittedRows(
+  previous: readonly TranscriptRenderItem[],
+  promotions: ReadonlyMap<string, string>,
+  activities: ReadonlyMap<string, Extract<TranscriptProvisionalItem, { kind: "tool" }>["value"]>,
+) {
+  const priorItems = new Map(
+    previous.flatMap((item) => ("row" in item ? [[locatorKey(item.row), item] as const] : [])),
+  );
+  return (row: CommittedRow) => {
+    const locator = locatorKey(row);
+    const prior = priorItems.get(locator);
+    const activity =
+      row.row.case === "toolCall" ? (activities.get(toolKey(row.row.value.toolCallId)) ?? null) : null;
+    // Keep unchanged history renderable by reference as new work arrives at the tail.
+    if (prior?.row === row && (prior.kind !== "tool_call" || prior.value.Activity === activity)) {
+      return prior;
+    }
+    return committedItem(row, prior?.key ?? promotions.get(locator), activity);
+  };
 }

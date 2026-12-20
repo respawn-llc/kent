@@ -12,7 +12,7 @@ import (
 func TestRuntimeMainViewCacheOwnsIndependentSnapshots(t *testing.T) {
 	runtimeClient := newTestSessionRuntimeClient(&countingSessionViewClient{})
 	incoming := runtimeTupleTestView(10, runtimeTupleTestRunningActivity())
-	incoming.Status.Goal = runtimeClientTestRuntimeGoal(runtimeClientTestGoal("goal-1", "ship", runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE), false)
+	incoming.Status.Goal = runtimeClientTestRuntimeGoal(runtimeClientTestGoal("goal-1", "ship", runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE))
 	incoming.Session.SessionName = proto.String("session")
 	expected := proto.Clone(incoming).(*runtimepb.MainView)
 	stored := runtimeClient.storeMainView(incoming)
@@ -77,10 +77,10 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 		runtimeTupleTestIdleActivity(),
 	)
 	tests := []struct {
-		name        string
-		incoming    *runtimepb.ReadModelUpdate
-		wantErr     bool
-		wantProject bool
+		name         string
+		incoming     *runtimepb.ReadModelUpdate
+		wantErr      bool
+		wantDecision runtimeTupleDecision
 	}{
 		{
 			name: "exact current tuple is accepted",
@@ -88,23 +88,21 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 				Version:  current.Version,
 				Activity: current.Activity,
 			},
-			wantProject: true,
+			wantDecision: runtimeTupleMatch,
 		},
 		{
-			name: "lower sequence is developer error",
+			name: "lower sequence keeps current Activity",
 			incoming: &runtimepb.ReadModelUpdate{
 				Version:  &runtimepb.ReadModelVersion{Epoch: current.Version.Epoch, Generation: current.Version.Generation, Sequence: 10},
 				Activity: current.Activity,
 			},
-			wantErr: true,
 		},
 		{
-			name: "older generation is developer error",
+			name: "older generation keeps current Activity",
 			incoming: &runtimepb.ReadModelUpdate{
 				Version:  &runtimepb.ReadModelVersion{Epoch: current.Version.Epoch, Generation: current.Version.Generation - 1, Sequence: 99},
 				Activity: current.Activity,
 			},
-			wantErr: true,
 		},
 		{
 			name: "same version conflict is developer error",
@@ -119,7 +117,7 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &sessionRuntimeClient{
 				sessionID:   "session-1",
-				mainView:    current,
+				mainView:    proto.CloneOf(current),
 				hasMainView: true,
 			}
 			message := ongoingHydrationMessage(1)
@@ -130,11 +128,13 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("admission error = %v, wantErr=%t", err, tt.wantErr)
 			}
-			if result.project != tt.wantProject {
-				t.Fatalf("project = %t, want %t", result.project, tt.wantProject)
+			if result.decision != tt.wantDecision {
+				t.Fatalf("Activity decision = %v, want %v", result.decision, tt.wantDecision)
 			}
 			if tt.wantErr {
 				assertUnchanged(t, "cache after rejected hydration", client.mainView, current)
+			} else {
+				assertRuntimeTupleView(t, result.view, current)
 			}
 		})
 	}

@@ -20,6 +20,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/config"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -82,23 +83,23 @@ func TestSpeculativeRemoteCompactionRetries413OverflowByCollapsingToolOutput(t *
 		CompactionMode:      "native",
 		ContextWindowTokens: 2_500,
 	})
-	restoreStep := setTestActiveStep(engine, "input")
-	if err := engine.steer(runtimeTestStepID("input"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
-	if err := engine.steer(runtimeTestStepID("input"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
 		ID:    "call-1",
 		Name:  string(toolspec.ToolExecCommand),
 		Input: json.RawMessage(`{"command":"pwd"}`),
-	}}}})); err != nil {
+	}}}); err != nil {
 		t.Fatalf("persist tool call: %v", err)
 	}
-	if err := engine.steer(runtimeTestStepID("input"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{
 		Role:       llm.RoleTool,
-		ToolCallID: textutil.Value("call-1"),
+		ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")),
 		Name:       textutil.Value(string(toolspec.ToolExecCommand)),
 		Content:    textutil.Value(`{"output":"` + strings.Repeat("x", 4_000) + `"}`),
-	}})); err != nil {
+	}); err != nil {
 		t.Fatalf("persist tool output: %v", err)
 	}
 	restoreStep()
@@ -143,41 +144,26 @@ func TestMalformedRemoteCompactionFallbackUsesOverflowRepairedInput(t *testing.T
 		CompactionMode:      "native",
 		ContextWindowTokens: 2_500,
 	})
-	if err := steerTestActiveStep(engine, "overflow-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
-	if err := steerTestActiveStep(engine, "overflow-tool-call", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
-			ID:    "call-1",
-			Name:  string(toolspec.ToolExecCommand),
-			Input: json.RawMessage(`{"command":"pwd"}`),
-		}}}},
-	)); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
+		ID:    "call-1",
+		Name:  string(toolspec.ToolExecCommand),
+		Input: json.RawMessage(`{"command":"pwd"}`),
+	}}}); err != nil {
 		t.Fatalf("persist tool call: %v", err)
 	}
-	if err := steerTestActiveStep(engine, "overflow-tool-output", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{
-			Role:       llm.RoleTool,
-			ToolCallID: textutil.Value("call-1"),
-			Name:       textutil.Value(string(toolspec.ToolExecCommand)),
-			Content:    textutil.Value(`{"output":"` + strings.Repeat("x", 4_000) + `"}`),
-		}},
-	)); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{
+		Role:       llm.RoleTool,
+		ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")),
+		Name:       textutil.Value(string(toolspec.ToolExecCommand)),
+		Content:    textutil.Value(`{"output":"` + strings.Repeat("x", 4_000) + `"}`),
+	}); err != nil {
 		t.Fatalf("persist tool output: %v", err)
 	}
 
-	if err := engine.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -229,22 +215,17 @@ func TestMalformedRemoteCompactionCombinesRemoteAndLocalOverflowRepairFacts(t *t
 		ContextWindowTokens: 2_500,
 	})
 	for _, callID := range []string{"call-1", "call-2"} {
-		steerDanglingToolCall(t, engine, "step", llm.ToolCall{
-			ID:    callID,
+		seedDanglingToolCall(t, engine, llm.ToolCall{
+			ID:    runtimeids.ToolCallID(callID),
 			Name:  string(toolspec.ToolExecCommand),
 			Input: json.RawMessage(`{"command":"pwd"}`),
 		})
-		if err := steerTestActiveStep(engine, "combined-overflow-tool-output", steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventNone,
-			true,
-			[]llm.Message{{
-				Role:       llm.RoleTool,
-				ToolCallID: textutil.Value(callID),
-				Name:       textutil.Value(string(toolspec.ToolExecCommand)),
-				Content:    textutil.Value(`{"output":"` + strings.Repeat("x", 4_000) + `"}`),
-			}},
-		)); err != nil {
+		if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{
+			Role:       llm.RoleTool,
+			ToolCallID: (*runtimeids.ToolCallID)(textutil.Value(callID)),
+			Name:       textutil.Value(string(toolspec.ToolExecCommand)),
+			Content:    textutil.Value(`{"output":"` + strings.Repeat("x", 4_000) + `"}`),
+		}); err != nil {
 			t.Fatalf("persist tool output %s: %v", callID, err)
 		}
 	}
@@ -337,10 +318,7 @@ func testGrokCompactionCacheDispatch(t *testing.T, protocol config.ConnectionPro
 		Model: "grok-4.7", ThinkingLevel: "high", CompactionMode: "native", FastModeEnabled: true,
 		EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
 	})
-	if err := steerTestActiveStep(engine, "input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal, steeringMessageEventNone, true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact")}); err != nil {
 		t.Fatal(err)
 	}
 	scheduleManualCompactionAndWait(t, engine)
@@ -401,16 +379,11 @@ func testRemoteCompactionInheritsEffectiveFastMode(t *testing.T) {
 		CompactionMode:  "native",
 		FastModeEnabled: true,
 	})
-	if err := steerTestActiveStep(engine, "fast-mode-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
-	if err := engine.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -434,16 +407,11 @@ func TestRemoteCompactionPreservesNativeWebSearchDeclaration(t *testing.T) {
 		WebSearchMode:  "native",
 		EnabledTools:   []toolspec.ID{toolspec.ToolWebSearch},
 	})
-	if err := steerTestActiveStep(engine, "native-web-search-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
-	if err := engine.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -469,16 +437,11 @@ func TestRemoteCompactionTransientRetryReusesUnchangedDispatchState(t *testing.T
 		Model:          "gpt-6-sol",
 		CompactionMode: "native",
 	})
-	if err := steerTestActiveStep(engine, "transient-retry-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
-	if err := engine.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -517,7 +480,7 @@ func TestStandaloneCompactionUsesItsOwnCodexTurnIdentity(t *testing.T) {
 	}
 	ordinaryTurnID := codexTurnIDForDispatch(t, client.calls[0].CodexDispatch)
 
-	if err := engine.CompactContext(t.Context(), ""); err != nil {
+	if err := requestManualCompaction(engine, t.Context(), ""); err != nil {
 		t.Fatalf("standalone compaction: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -541,7 +504,7 @@ func TestRemoteCompactionFailureAndCheckpointFallback(t *testing.T) {
 		engine.cfg.OnEvent = func(event Event) {
 			events = append(events, event)
 		}
-		if err := engine.CompactContext(context.Background(), ""); err != nil {
+		if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 			t.Fatalf("schedule compaction: %v", err)
 		}
 		waitEngineLifecycleTasks(t, engine)
@@ -564,7 +527,7 @@ func TestRemoteCompactionFailureAndCheckpointFallback(t *testing.T) {
 		engine.cfg.OnEvent = func(event Event) {
 			events = append(events, event)
 		}
-		if err := engine.CompactContext(context.Background(), ""); err != nil {
+		if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 			t.Fatalf("schedule compaction: %v", err)
 		}
 		waitEngineLifecycleTasks(t, engine)
@@ -573,7 +536,7 @@ func TestRemoteCompactionFailureAndCheckpointFallback(t *testing.T) {
 
 	t.Run("missing checkpoint falls back to local", func(t *testing.T) {
 		_, client, engine := newRemoteCompactionFixture(t, malformedCompactionProviderError())
-		if err := engine.CompactContext(context.Background(), ""); err != nil {
+		if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 			t.Fatalf("schedule compaction: %v", err)
 		}
 		waitEngineLifecycleTasks(t, engine)
@@ -653,9 +616,8 @@ func TestRemoteCompactionOrdinaryProviderFailuresDoNotFallbackToLocal(t *testing
 			_, client, engine := newRemoteCompactionFixture(t, test.err)
 			client.compactionErrors = nil
 			client.compactionErr = test.err
-			stepID := runtimeTestStepID("ordinary-provider-failure-" + test.name)
-			err := runTestActiveStep(engine, stepID, func() error {
-				_, _, compactErr := engine.compactNow(test.ctx(), stepID, compactionModeManual, compactionInstructionsInput{}, true)
+			err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+				_, _, compactErr := engine.compactNow(test.ctx(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
 				return compactErr
 			})
 			if err == nil {
@@ -695,9 +657,8 @@ func TestMalformedRemoteCompactionPanicsInDebugBeforeLocalFallback(t *testing.T)
 		}
 	}()
 
-	stepID := runtimeTestStepID("debug-malformed-checkpoint")
-	_ = runTestActiveStep(engine, stepID, func() error {
-		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, true)
+	_ = withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
 		return compactErr
 	})
 }
@@ -709,7 +670,7 @@ func TestMalformedRemoteCompactionLogsSafeDiagnosticAndFallsBackOnce(t *testing.
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("local summary")},
 	}}
 
-	if err := engine.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -768,9 +729,8 @@ func TestMalformedRemoteCompactionJoinsLocalFailureAndKeepsOneDiagnostic(t *test
 	_, client, engine := newRemoteCompactionFixture(t, malformedCompactionProviderError())
 	client.responses = []llm.Response{{ToolCalls: []llm.ToolCall{{ID: "local-failure", Name: "exec_command"}}}}
 
-	stepID := runtimeTestStepID("compact")
-	err := runTestActiveStep(engine, stepID, func() error {
-		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, false)
+	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
 		return compactErr
 	})
 	var checkpointErr *llm.CompactionCheckpointContractError
@@ -791,17 +751,31 @@ func TestMalformedRemoteCompactionJoinsLocalDispatchFailure(t *testing.T) {
 		compactionErrors: []error{malformedCompactionProviderError()},
 	}
 	client := &compactionCallbackClient{fakeCompactionClient: base}
+	localDispatchErr := errors.New("local model connection unavailable")
+	remoteDispatched := false
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
 		Model:          "gpt-6-sol",
 		CompactionMode: "native",
+		ConnectionID:   textutil.Value(config.ConnectionID("test")),
+		ResolveConnection: func(context.Context, ConnectionSelectionRequest) (*PreparedConnection, error) {
+			if remoteDispatched {
+				return nil, localDispatchErr
+			}
+			return nil, nil
+		},
 	})
-	client.onCompact = func() {
-		engine.stepLifecycle = &stubExclusiveStepLifecycle{}
+	client.onCompact = func() { remoteDispatched = true }
+	err := withActiveTestRun(t, engine, ActiveKindCompaction, func(ctx context.Context, stepID string) error {
+		if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
+			return err
+		}
+		_, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
+		return err
+	})
+	var checkpointErr *llm.CompactionCheckpointContractError
+	if !errors.Is(err, localDispatchErr) || !errors.As(err, &checkpointErr) {
+		t.Fatalf("compaction failure = %v, want checkpoint and local dispatch failures", err)
 	}
-	if err := engine.CompactContext(context.Background(), ""); err != nil {
-		t.Fatalf("schedule compaction: %v", err)
-	}
-	waitEngineLifecycleTasks(t, engine)
 	if len(base.compactionCalls) != 1 || len(base.calls) != 0 {
 		t.Fatalf("remote/local compaction calls = %d/%d, want one/zero", len(base.compactionCalls), len(base.calls))
 	}
@@ -834,8 +808,8 @@ func newRemoteCompactionFixture(
 		Model:          "gpt-6-sol",
 		CompactionMode: "native",
 	})
-	restoreStep := setTestActiveStep(engine, "input")
-	if err := engine.steer(runtimeTestStepID("input"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	restoreStep()

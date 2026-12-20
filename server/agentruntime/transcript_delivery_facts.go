@@ -47,25 +47,23 @@ type TranscriptCommittedRowFact struct {
 }
 
 type TranscriptUserRowFact struct {
-	QueueItemIDs      []string
-	Text              string
-	CondensedText     string
-	RollbackTargetID  *string
-	CommittedAtUnixMs *transcript.CommittedAtUnixMs
+	QueueItemIDs     []string
+	Text             string
+	CondensedText    string
+	RollbackTargetID *string
 }
 
 type TranscriptAssistantRowFact struct {
-	SourceState       AssistantSourceState
-	Text              string
-	CondensedText     string
-	Phase             llm.MessagePhase
-	StreamID          *uuid.UUID
-	CommittedAtUnixMs *transcript.CommittedAtUnixMs
+	SourceState   AssistantSourceState
+	Text          string
+	CondensedText string
+	Phase         llm.MessagePhase
+	StreamID      *uuid.UUID
 }
 
 type TranscriptToolRowFact struct {
 	ViewedImageKind     *transcript.ViewedImageKind
-	ToolCallID          string
+	ToolCallID          runtimeids.ToolCallID
 	ToolName            string
 	Text                string
 	IsError             bool
@@ -78,7 +76,7 @@ type TranscriptToolRowFact struct {
 }
 
 type TranscriptToolCallRowFact struct {
-	ToolCallID   string
+	ToolCallID   runtimeids.ToolCallID
 	ToolName     string
 	Presentation *transcript.ToolCallMeta
 }
@@ -142,11 +140,7 @@ func TranscriptCommittedRowFactsFromEvent(evt Event) []TranscriptCommittedRowFac
 	var facts []TranscriptCommittedRowFact
 	switch evt.Kind {
 	case EventConversationUpdated, EventAssistantMessage:
-		facts = transcriptCommittedRowFactsFromMessage(
-			evt.Message,
-			evt.AssistantStreamCorrelations,
-			transcriptMessageProjectionContext{Provenance: evt.CommittedProvenance},
-		)
+		facts = transcriptCommittedRowFactsFromMessage(evt.Message, evt.AssistantStreamCorrelations)
 	case EventUserMessageFlushed:
 		if strings.TrimSpace(evt.UserMessage) == "" {
 			return nil
@@ -166,55 +160,30 @@ func TranscriptCommittedRowFactsFromEvent(evt Event) []TranscriptCommittedRowFac
 		if evt.LocalEntry == nil {
 			return nil
 		}
-		if evt.LocalEntryProjected {
-			if fact, ok := transcriptCommittedRowFactFromChatEntry(*evt.LocalEntry); ok {
-				if fact.Kind == TranscriptCommittedRowFactReasoningTrace && fact.ReasoningTrace != nil {
-					fact.ReasoningTrace.ProvisionalIdentity = cloneTranscriptReasoningTraceIdentity(evt.ReasoningTraceIdentity)
-				}
-				facts = []TranscriptCommittedRowFact{fact}
-				break
-			}
+		project := transcriptNoticeRowFactFromChatEntry
+		if evt.LocalEntryProjected || strings.TrimSpace(evt.LocalEntry.Role) == string(transcript.EntryRoleReasoning) {
+			project = transcriptCommittedRowFactFromChatEntry
+		}
+		fact, ok := project(*evt.LocalEntry)
+		if !ok {
 			return nil
 		}
-		if strings.TrimSpace(evt.LocalEntry.Role) == string(transcript.EntryRoleReasoning) {
-			if fact, ok := transcriptCommittedRowFactFromChatEntry(*evt.LocalEntry); ok {
-				if fact.ReasoningTrace != nil {
-					fact.ReasoningTrace.ProvisionalIdentity = cloneTranscriptReasoningTraceIdentity(evt.ReasoningTraceIdentity)
-				}
-				facts = []TranscriptCommittedRowFact{fact}
-				break
-			}
-			return nil
+		if fact.ReasoningTrace != nil {
+			fact.ReasoningTrace.ProvisionalIdentity = cloneTranscriptReasoningTraceIdentity(evt.ReasoningTraceIdentity)
 		}
-		if fact, ok := transcriptNoticeRowFactFromChatEntry(*evt.LocalEntry); ok {
-			facts = []TranscriptCommittedRowFact{fact}
-			break
-		}
-		return nil
-	case EventInFlightClearFailed:
-		return nil
-	case EventBackgroundUpdated:
-		return nil
+		facts = []TranscriptCommittedRowFact{fact}
 	default:
 		return nil
 	}
 	for index := range facts {
 		if evt.CommittedProvenance != nil {
 			facts[index].Provenance = cloneTranscriptCommittedRowProvenance(evt.CommittedProvenance)
-		} else if facts[index].Provenance == nil {
-			facts[index].Provenance = cloneTranscriptCommittedRowProvenance(evt.CommittedProvenance)
-		}
-		if facts[index].User != nil && facts[index].Provenance != nil {
-			facts[index].User.CommittedAtUnixMs = textutil.Pointer(facts[index].Provenance.CommittedAtUnixMs)
 		}
 		if facts[index].User != nil &&
 			evt.CommittedProvenance != nil &&
 			evt.CommittedProvenance.EventSequence > 0 {
 			targetID := rollbacktarget.EncodeUserMessageSeq(evt.CommittedProvenance.EventSequence)
 			facts[index].User.RollbackTargetID = &targetID
-		}
-		if facts[index].Assistant != nil && facts[index].Provenance != nil {
-			facts[index].Assistant.CommittedAtUnixMs = textutil.Pointer(facts[index].Provenance.CommittedAtUnixMs)
 		}
 	}
 	facts = transcriptCommittedRowFactsForStep(evt.StepID, facts)
@@ -316,7 +285,7 @@ func TranscriptToolStartFactsFromEventChecked(evt Event) ([]TranscriptLiveToolSt
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(start.ToolCallID) == "" {
+		if start.ToolCallID == "" {
 			return nil, nil
 		}
 		return []TranscriptLiveToolStart{start}, nil
@@ -325,54 +294,32 @@ func TranscriptToolStartFactsFromEventChecked(evt Event) ([]TranscriptLiveToolSt
 	}
 }
 
-type transcriptMessageProjectionContext struct {
-	Provenance *TranscriptCommittedRowProvenance
-}
-
-func transcriptCommittedRowFactsFromMessage(
-	msg llm.Message,
-	correlations []AssistantStreamCorrelation,
-	contexts ...transcriptMessageProjectionContext,
-) []TranscriptCommittedRowFact {
-	facts := transcriptCommittedRowFactsFromMessageUnlocated(msg, correlations)
-	var provenance *TranscriptCommittedRowProvenance
-	if len(contexts) > 0 {
-		provenance = contexts[0].Provenance
+func transcriptCommittedRowFactsFromMessage(msg llm.Message, correlations []AssistantStreamCorrelation) []TranscriptCommittedRowFact {
+	if msg.NativeResponse == nil {
+		return transcriptGenericMessageRowFacts(msg, assistantStreamForOutput(correlations, nil))
 	}
-	for index := range facts {
-		facts[index].Provenance = cloneTranscriptCommittedRowProvenance(provenance)
-		if facts[index].User != nil && provenance != nil {
-			facts[index].User.CommittedAtUnixMs = textutil.Pointer(provenance.CommittedAtUnixMs)
+	var facts []TranscriptCommittedRowFact
+	for _, projected := range nativeResponseEntries(msg, nil) {
+		fact, ok := transcriptCommittedRowFactFromChatEntry(projected.Entry)
+		if !ok {
+			continue
 		}
-		if facts[index].Assistant != nil && provenance != nil {
-			facts[index].Assistant.CommittedAtUnixMs = textutil.Pointer(provenance.CommittedAtUnixMs)
+		if fact.ReasoningTrace != nil {
+			fact.ReasoningTrace.ProvisionalIdentity = projected.ReasoningIdentity
 		}
+		if fact.Assistant != nil {
+			fact.Assistant.correlate(assistantStreamForOutput(correlations, &projected.OutputIndex))
+		}
+		facts = append(facts, fact)
 	}
 	return facts
 }
 
-func transcriptCommittedRowFactsFromMessageUnlocated(msg llm.Message, correlations []AssistantStreamCorrelation) []TranscriptCommittedRowFact {
-	if msg.NativeResponse != nil {
-		var facts []TranscriptCommittedRowFact
-		for _, projected := range nativeResponseMessages(msg) {
-			if projected.Reasoning != nil {
-				if fact, ok := transcriptCommittedRowFactFromChatEntry(*projected.Reasoning); ok {
-					fact.ReasoningTrace.ProvisionalIdentity = projected.ReasoningIdentity
-					facts = append(facts, fact)
-				}
-				continue
-			}
-			if len(projected.Message.ToolCalls) > 0 {
-				for _, call := range projected.Message.ToolCalls {
-					facts = append(facts, transcriptAcceptedToolCallFact(acceptedNativeToolCallEntry(call)))
-				}
-				continue
-			}
-			facts = append(facts, transcriptGenericMessageRowFacts(projected.Message, assistantStreamForOutput(correlations, &projected.OutputIndex))...)
-		}
-		return facts
+func (row *TranscriptAssistantRowFact) correlate(correlation *AssistantStreamCorrelation) {
+	if correlation != nil {
+		row.StreamID = cloneTranscriptStreamID(&correlation.StreamID)
+		row.SourceState = correlation.SourceState
 	}
-	return transcriptGenericMessageRowFacts(msg, assistantStreamForOutput(correlations, nil))
 }
 
 func assistantStreamForOutput(correlations []AssistantStreamCorrelation, outputIndex *int64) *AssistantStreamCorrelation {
@@ -385,80 +332,45 @@ func assistantStreamForOutput(correlations []AssistantStreamCorrelation, outputI
 }
 
 func transcriptGenericMessageRowFacts(msg llm.Message, correlation *AssistantStreamCorrelation) []TranscriptCommittedRowFact {
+	if (msg.Role == llm.RoleUser || msg.Role == llm.RoleDeveloper) && msg.MessageType != nil &&
+		*msg.MessageType == llm.MessageTypeCompactionSummary {
+		detail, _ := textutil.OptionalExact(msg.Content)
+		return []TranscriptCommittedRowFact{transcriptCompactionNoticeFact(
+			nil,
+			messageTypeTranscriptVisibility(msg.MessageType),
+			nil,
+			detail,
+		)}
+	}
+	var entry ChatEntry
+	var visible bool
 	switch msg.Role {
 	case llm.RoleUser:
-		if msg.MessageType != nil &&
-			*msg.MessageType == llm.MessageTypeCompactionSummary {
-			detail, _ := textutil.OptionalExact(msg.Content)
-			return []TranscriptCommittedRowFact{transcriptCompactionNoticeFact(
-				nil,
-				messageTypeTranscriptVisibility(msg.MessageType),
-				nil,
-				detail,
-			)}
-		}
-		entry, visible := visibleUserTranscriptEntry(msg)
-		if !visible {
-			return nil
-		}
-		fact, visible := transcriptCommittedRowFactFromChatEntry(entry)
-		if !visible {
-			return nil
-		}
-		return []TranscriptCommittedRowFact{fact}
+		entry, visible = visibleUserTranscriptEntry(msg)
 	case llm.RoleAssistant:
-		var streamID *uuid.UUID
-		var sourceState AssistantSourceState
-		if correlation != nil {
-			streamID = &correlation.StreamID
-			sourceState = correlation.SourceState
-		}
-		out := make([]TranscriptCommittedRowFact, 0, 1+len(msg.ToolCalls))
-		if msg.Content != nil && strings.TrimSpace(*msg.Content) != "" && !isBlankFinalAnswer(msg) {
-			phase, _ := textutil.OptionalValue(msg.Phase)
-			out = append(out, TranscriptCommittedRowFact{Kind: TranscriptCommittedRowFactAssistant, Visibility: assistantTranscriptVisibility(phase), Assistant: &TranscriptAssistantRowFact{
-				Text:        *msg.Content,
-				Phase:       phase,
-				StreamID:    cloneTranscriptStreamID(streamID),
-				SourceState: sourceState,
-			}})
-		}
-		return out
+		entry, visible = visibleAssistantEntry(msg)
 	case llm.RoleTool:
 		return []TranscriptCommittedRowFact{transcriptToolRowFactFromResult(resolvedToolResultForMessage(msg, nil))}
 	case llm.RoleDeveloper:
-		if msg.MessageType != nil &&
-			*msg.MessageType == llm.MessageTypeCompactionSummary {
-			detail, _ := textutil.OptionalExact(msg.Content)
-			return []TranscriptCommittedRowFact{transcriptCompactionNoticeFact(
-				nil,
-				messageTypeTranscriptVisibility(msg.MessageType),
-				nil,
-				detail,
-			)}
-		}
-		if msg.MessageType != nil &&
-			*msg.MessageType == llm.MessageTypeReviewerFeedback {
-			return nil
-		}
 		if msg.Content == nil || strings.TrimSpace(*msg.Content) == "" {
 			if isUnknownDeveloperMessageType(msg.MessageType) {
 				return []TranscriptCommittedRowFact{emptyDeveloperMessageDiagnosticFact(msg)}
 			}
 			return nil
 		}
-		entry, visible := visibleDeveloperChatEntry(msg)
-		if !visible {
-			return nil
-		}
-		fact, visible := transcriptCommittedRowFactFromChatEntry(entry)
-		if !visible {
-			return nil
-		}
-		return []TranscriptCommittedRowFact{fact}
-	default:
+		entry, visible = visibleDeveloperChatEntry(msg)
+	}
+	if !visible {
 		return nil
 	}
+	fact, ok := transcriptCommittedRowFactFromChatEntry(entry)
+	if !ok {
+		return nil
+	}
+	if fact.Assistant != nil {
+		fact.Assistant.correlate(correlation)
+	}
+	return []TranscriptCommittedRowFact{fact}
 }
 
 func transcriptCommittedRowFactFromChatEntry(entry ChatEntry) (TranscriptCommittedRowFact, bool) {
@@ -471,10 +383,6 @@ func transcriptCommittedRowFactFromChatEntry(entry ChatEntry) (TranscriptCommitt
 }
 
 func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (TranscriptCommittedRowFact, bool) {
-	var committedAtUnixMs *transcript.CommittedAtUnixMs
-	if entry.CommittedProvenance != nil {
-		committedAtUnixMs = entry.CommittedProvenance.CommittedAtUnixMs
-	}
 	visibility := normalizeRuntimeEntryVisibility(entry.Visibility)
 	if visibility == transcript.EntryVisibilityHidden {
 		return TranscriptCommittedRowFact{}, false
@@ -514,10 +422,9 @@ func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (Transcri
 			StepID: entry.StepID,
 			Kind:   TranscriptCommittedRowFactUser,
 			User: &TranscriptUserRowFact{
-				Text:              text,
-				CondensedText:     entry.CondensedText,
-				RollbackTargetID:  textutil.Pointer(entry.RollbackTargetID),
-				CommittedAtUnixMs: textutil.Pointer(committedAtUnixMs),
+				Text:             text,
+				CondensedText:    entry.CondensedText,
+				RollbackTargetID: textutil.Pointer(entry.RollbackTargetID),
 			},
 			Visibility: transcriptVisibilityForIntegrity(resolveTranscriptVisibility(visibility, transcript.EntryVisibilityOngoing), integrity),
 			Integrity:  integrity,
@@ -532,10 +439,9 @@ func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (Transcri
 			StepID: entry.StepID,
 			Kind:   TranscriptCommittedRowFactAssistant,
 			Assistant: &TranscriptAssistantRowFact{
-				Text:              text,
-				CondensedText:     entry.CondensedText,
-				Phase:             entry.Phase,
-				CommittedAtUnixMs: textutil.Pointer(committedAtUnixMs),
+				Text:          text,
+				CondensedText: entry.CondensedText,
+				Phase:         entry.Phase,
 			},
 			Visibility: transcriptVisibilityForIntegrity(resolveTranscriptVisibility(visibility, transcript.EntryVisibilityOngoing), integrity),
 			Integrity:  integrity,
@@ -561,7 +467,7 @@ func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (Transcri
 	case "tool_call":
 		return TranscriptCommittedRowFact{}, false
 	case "tool_result_ok", "tool_result_error":
-		if strings.TrimSpace(entry.ToolCallID) == "" {
+		if entry.ToolCallID == "" {
 			return transcriptNoticeRowFactFromChatEntry(entry)
 		}
 		integrity := transcriptToolEntryIntegrity(entry)
@@ -575,7 +481,7 @@ func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (Transcri
 			Visibility: transcriptVisibilityForIntegrity(resolveTranscriptVisibility(visibility, transcript.EntryVisibilityOngoingCollapsed), integrity),
 			Integrity:  integrity,
 			Tool: &TranscriptToolRowFact{
-				ToolCallID:          strings.TrimSpace(entry.ToolCallID),
+				ToolCallID:          entry.ToolCallID,
 				ToolName:            toolName,
 				Text:                entry.Text,
 				IsError:             role == "tool_result_error",
@@ -934,16 +840,25 @@ func transcriptAcceptedToolCallFact(entry ChatEntry) TranscriptCommittedRowFact 
 }
 
 func transcriptToolRowFactFromResult(result tools.Result) TranscriptCommittedRowFact {
-	if strings.TrimSpace(result.CallID) == "" {
+	if result.CallID == "" {
 		entry := toolResultChatEntry(result)
 		fact, _ := transcriptNoticeRowFactFromChatEntry(entry)
 		return fact
 	}
+	return TranscriptCommittedRowFact{
+		Kind: TranscriptCommittedRowFactTool, Visibility: transcript.EntryVisibilityOngoingCollapsed,
+		Tool: projectToolResultRow(result),
+	}
+}
+
+// Both saved-history and live adapters consume the same completed outcome.
+// Provider output items remain separate inputs to the model-history projection.
+func projectToolResultRow(result tools.Result) *TranscriptToolRowFact {
 	resultSummary, _ := textutil.OptionalTrimmed(result.Summary)
 	condensedText, _ := textutil.OptionalTrimmed(result.CondensedText)
 	content := projectToolResultContent(result)
-	return TranscriptCommittedRowFact{Kind: TranscriptCommittedRowFactTool, Visibility: transcript.EntryVisibilityOngoingCollapsed, Tool: &TranscriptToolRowFact{
-		ToolCallID:          strings.TrimSpace(result.CallID),
+	return &TranscriptToolRowFact{
+		ToolCallID:          result.CallID,
 		ToolName:            strings.TrimSpace(string(result.Name)),
 		Text:                content.text,
 		IsError:             content.isError,
@@ -954,7 +869,7 @@ func transcriptToolRowFactFromResult(result tools.Result) TranscriptCommittedRow
 		Presentation:        cloneTranscriptToolCallMeta(result.Presentation),
 		QuestionAnswer:      cloneAskQuestionAnswer(result.QuestionAnswer),
 		AnsweredBySessionID: cloneOptionalRuntimeSessionID(result.AnsweredBySessionID),
-	}}
+	}
 }
 
 func cloneAskQuestionAnswer(answer *tools.AskQuestionAnswer) *tools.AskQuestionAnswer {

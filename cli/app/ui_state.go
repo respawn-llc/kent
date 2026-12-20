@@ -6,6 +6,7 @@ import runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"core/cli/app/commands"
@@ -27,6 +28,8 @@ type uiModel struct {
 	drafts             *uiDraftPersistence
 	presentationTarget uiPresentationTarget
 	eventDispatcher    *uiEventDispatcher
+	programStatus      *programStatusEmitter
+	turnStatus         *uiTurnPresentation
 	uiRuntimeFeatureState
 	uiInputFeatureState
 	uiPresentationFeatureState
@@ -87,21 +90,17 @@ type uiInputFeatureState struct {
 	promptHistorySelection *int
 	promptHistoryDraft     *tuiinput.EditorSnapshot
 	activity               uiActivity
-	runtimeLifecycle       uiRuntimeLifecycle
 	reviewerEnabled        bool
 	reviewerMode           string
 	autoCompactionEnabled  bool
 	questionsEnabled       bool
-	conversationFreshness  runtimepb.ConversationFreshness
 	localConversationTurn  bool
 	runtimeControlToken    uint64
 	runtimeControlTokens   map[runtimeControlOperation]uint64
 	runtimeControlPending  map[runtimeControlOperation]runtimeControlPendingState
 
-	injectedQueue      []*injectedRuntimeQueueItem
-	interruptLifecycle uiInterruptLifecycle
-	currentStepID      string
-	interruptStepID    string
+	injectedQueue    []*injectedRuntimeQueueItem
+	pendingInterrupt *uiPendingInterrupt
 
 	modelName                 string
 	configuredModelName       *string
@@ -177,20 +176,19 @@ type uiSessionTransitionFeatureState struct {
 }
 
 type uiStatusFeatureState struct {
-	processList                 uiProcessListState
-	reasoningStatusHeader       string
-	turnQueueHook               turnQueueHook
-	statusConfig                uiStatusConfig
-	statusCollector             uiStatusCollector
-	statusRepository            uiStatusRepository
-	status                      uiStatusOverlayState
-	goal                        uiGoalOverlayState
-	goalRuntimeToken            uint64
-	goalRuntimeMutationSerial   uint64
-	goalRuntimePending          goalRuntimePendingState
-	statusGitBackgroundInFlight bool
-	clipboardPaster             uiClipboardPaster
-	clipboardTextCopier         uiClipboardTextCopier
+	processList               uiProcessListState
+	reasoningStatusHeader     string
+	turnQueueHook             turnQueueHook
+	statusConfig              uiStatusConfig
+	statusCollector           uiStatusCollector
+	statusRepository          uiStatusRepository
+	status                    uiStatusOverlayState
+	goal                      uiGoalOverlayState
+	goalRuntimeToken          uint64
+	goalRuntimeMutationSerial uint64
+	goalRuntimePending        goalRuntimePendingState
+	clipboardPaster           uiClipboardPaster
+	clipboardTextCopier       uiClipboardTextCopier
 
 	transientStatus              string
 	transientStatusKind          uiStatusNoticeKind
@@ -204,13 +202,13 @@ type uiStatusFeatureState struct {
 }
 
 type uiTranscriptFeatureState struct {
-	runtimeConnection         clientui.RuntimeConnectionLifecycle
-	pendingWorkRefresh        pendingWorkRefreshOwner
-	runtimeMainViewToken      uint64
-	runtimeMainViewBusy       bool
-	runtimeMainViewPendingSet bool
-	detailTranscript          uiDetailTranscriptWindow
-	pendingDetailTranscript   *uiPendingDetailTranscriptRequest
+	runtimeConnection       clientui.RuntimeConnectionLifecycle
+	pendingWorkRefresh      pendingWorkRefreshOwner
+	runtimeMainViewToken    uint64
+	runtimeMainViewInFlight *atomic.Pointer[error]
+	runtimeMainViewPending  *runtimeMainViewRequest
+	detailTranscript        uiDetailTranscriptWindow
+	pendingDetailTranscript *uiPendingDetailTranscriptRequest
 }
 
 type uiKeyboardFeatureState struct {

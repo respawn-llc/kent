@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/toolspec"
@@ -37,27 +38,20 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 	t.Parallel()
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},
 	)
-	engine.stepLifecycle = &stubExclusiveStepLifecycle{
-		activeStepID: "step",
-		snapshot:     &RunSnapshot{StepID: "step"},
-	}
+	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer finish()
 	calls := []llm.ToolCall{
 		{ID: "already-complete", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 		{ID: "needs-interruption", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 	}
 	for _, call := range calls {
 		normalized := normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
-		if err := engine.steer(runtimeTestStepID("step"), steerEventIntent(Event{
-			Kind:                       EventToolCallStarted,
-			StepID:                     exactStepIDPointer(runtimeTestStepID("step")),
-			ToolCall:                   &normalized,
-			CommittedTranscriptChanged: true,
-		})); err != nil {
+		if err := engine.steer(stepID, steering.ToolStarted[*outputReducer](normalized, nil)); err != nil {
 			t.Fatalf("start tool %q: %v", call.ID, err)
 		}
 	}
@@ -74,7 +68,7 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 		Output: json.RawMessage(`{"ok":true}`),
 	}
 	var outcome *resultGroupReportOutcome
-	if err := engine.steer(runtimeTestStepID("step"), steerResultGroupReportIntent(
+	if err := engine.steer(stepID, steerResultGroupReportIntent(
 		collector,
 		first.CallID,
 		resultGroupUnit{result: first},
@@ -84,7 +78,7 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 	}
 
 	postJoin, err := engine.coordinateAcceptedResponsePostJoin(
-		runtimeTestStepID("step"),
+		stepID,
 		[]executorToolCall{
 			{call: calls[0], toolID: toolspec.ToolExecCommand, knownTool: true},
 			{call: calls[1], toolID: toolspec.ToolExecCommand, knownTool: true},
@@ -125,7 +119,7 @@ func TestSemanticCloseSteeringFailureAbortsResultGroupWithoutPanicking(t *testin
 	t.Parallel()
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},

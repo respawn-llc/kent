@@ -29,7 +29,6 @@ import { workflowValidationError } from "./clientWorkflowProjection";
 import type { TaskListPage, ProjectTaskGroupCounts } from "./workflowLabels";
 import {
   taskStatusKind,
-  taskNativeState,
   taskAttentionKind,
   taskCardinality,
   projectTaskGroup,
@@ -50,7 +49,6 @@ import type {
 export function taskStatus(value: pb.TaskStatus): TaskStatus {
   return {
     kind: taskStatusKind.decode(value.kind),
-    nativeState: taskNativeState.decode(value.nativeState),
     nodeIDs: value.nodeIds,
     attentionTypes: value.attentionTypes.map(taskAttentionKind.decode),
   };
@@ -67,7 +65,6 @@ export function taskListPage(value: pb.ListSuccessValid): TaskListPage {
     scope: { projectID: value.scope.projectId, workflowID: value.scope.workflowId ?? null },
     matchingWorkflowCardinality: taskCardinality.decode(value.matchingWorkflowCardinality),
     nextOffset: value.nextOffset ?? null,
-    generatedAt: timestampMillis(value.generatedAt),
     tasks: value.tasks.map((task) => {
       return {
         id: task.taskId,
@@ -95,7 +92,6 @@ export function projectTaskGroupCounts(value: pb.ProjectTaskGroupCountsSuccessVa
       statusKinds: definition.statusKinds.map(taskStatusKind.decode),
     })),
     counts: { active: value.counts.active, backlog: value.counts.backlog, done: value.counts.done },
-    generatedAt: timestampMillis(value.generatedAt),
   };
 }
 
@@ -126,7 +122,7 @@ function workflowPickerItem(value: pb.WorkflowPickerItem): WorkflowPickerItem {
     description: value.description,
     version: Number(value.version),
     isProjectDefault: value.isProjectDefault,
-    validForTaskCreation: value.validForTaskCreation,
+    validForExecution: !value.validationErrors.some((error) => error.blocksContext),
     validationErrors: value.validationErrors.map(workflowValidationError),
   };
 }
@@ -172,7 +168,6 @@ export function workflowBoard(value: pb.BoardValid): WorkflowBoard {
       }))
       .filter((group) => group.nodeIDs.length > 0),
     columns,
-    generatedAt: timestampMillis(value.generatedAt),
   };
 }
 
@@ -182,9 +177,9 @@ export function boardNodeCardsPage(value: pb.BoardNodeCardsListSuccessValid): Bo
     workflowID: value.workflowId,
     nodeID: value.nodeId,
     nextOffset: value.nextOffset ?? null,
-    generatedAt: timestampMillis(value.generatedAt),
     cards: value.cards.map((card) => {
       return {
+        prURL: card.prUrl ?? null,
         id: card.taskId,
         shortID: card.shortId,
         title: card.title,
@@ -215,7 +210,6 @@ export function taskCurrentNode(value: AttentionCurrentNode): TaskCurrentNode {
 export function taskComment(value: GeneratedComment): TaskComment {
   return {
     id: value.id,
-    taskID: value.taskId,
     body: value.body,
     authorKind: taskCommentAuthor.decode(value.author),
     authorID: value.authorId ?? null,
@@ -229,7 +223,6 @@ export function taskActivity(value: GeneratedActivity): ActivityItem {
     id: value.activityId,
     taskID: value.taskId,
     occurredAt: timestampMillis(value.occurredAt),
-    updatedAt: timestampMillis(value.updatedAt),
   };
   switch (value.activity.case) {
     case "comment":
@@ -346,6 +339,7 @@ export function taskDetail(value: pb.TaskDetailValid): TaskDetail {
     title: value.summary.title,
     body: value.body,
     sourceURL: value.sourceUrl ?? null,
+    prURL: value.prUrl ?? null,
     sourceWorkspace: taskSourceWorkspace(value.sourceWorkspace),
     status: taskStatus(value.status),
     actions: taskActions(value.actions),

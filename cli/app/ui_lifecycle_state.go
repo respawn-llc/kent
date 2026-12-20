@@ -1,31 +1,33 @@
 package app
 
-import runtimepb "core/shared/protoapi/gen/kent/api/runtime"
-
 import (
-	"strings"
-
-	"core/shared/clientui"
 	"core/shared/protoapi"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
+	"core/shared/runtimeids"
 )
 
-type uiRuntimeLifecycle struct {
-	Run clientui.RunLifecycle
+type uiPendingInterrupt struct {
+	sessionID runtimeids.SessionID
+	stepID    *runtimeids.StepID
 }
-
-type uiInterruptLifecycle string
-
-const (
-	uiInterruptIdle    uiInterruptLifecycle = "idle"
-	uiInterruptPending uiInterruptLifecycle = "pending"
-)
 
 func (m *uiModel) isBusy() bool {
-	return m != nil && m.runtimeLifecycle.Run.IsRunning()
+	if m == nil {
+		return false
+	}
+	switch m.runtimeActivityProjection.GetState() {
+	case runtimepb.ActivityState_RUNTIME_ACTIVITY_RUNNING, runtimepb.ActivityState_RUNTIME_ACTIVITY_AWAITING_PROMPT:
+		return true
+	default:
+		return false
+	}
 }
 
-func (m *uiModel) runtimeActivityBusy() bool {
-	return m != nil && m.runtimeLifecycle.Run.IsRunning()
+func (m *uiModel) runtimeControlStep() *runtimepb.ActiveStep {
+	if m == nil || !protoapi.RuntimeActivityActiveForControl(m.runtimeActivityProjection) {
+		return nil
+	}
+	return m.runtimeActivityProjection.GetActiveStep()
 }
 
 func (m *uiModel) runtimeActivityBlocksInput() bool {
@@ -45,34 +47,15 @@ func (m *uiModel) applyRuntimeActivityProjection(activity *runtimepb.Activity) e
 	m.runtimeActivityProjection = activity
 	m.reconcileMissingPromptRecoveryScope()
 	if !protoapi.RuntimeActivityActiveForControl(activity) {
-		m.runtimeLifecycle.Run = clientui.IdleRunLifecycle()
 		m.activity = uiActivityIdle
-		m.currentStepID = ""
 		return nil
-	}
-	if activity.State == runtimepb.ActivityState_RUNTIME_ACTIVITY_RUNNING || activity.State == runtimepb.ActivityState_RUNTIME_ACTIVITY_AWAITING_PROMPT {
-		m.runtimeLifecycle.Run = clientui.MustRunLifecycle(clientui.RunLifecycleRunning, runtimeRunModeFromActivityKind(activity.ActiveStep.ActiveKind))
-	} else {
-		m.runtimeLifecycle.Run = clientui.IdleRunLifecycle()
 	}
 	if activity.State == runtimepb.ActivityState_RUNTIME_ACTIVITY_AWAITING_PROMPT {
 		m.activity = uiActivityQuestion
 	} else {
 		m.activity = uiActivityRunning
 	}
-	if activity.ActiveStep != nil {
-		m.currentStepID = activity.ActiveStep.StepId
-	} else {
-		m.currentStepID = ""
-	}
 	return nil
-}
-
-func runtimeRunModeFromActivityKind(kind runtimepb.ActivityActiveKind) clientui.RunMode {
-	if kind == runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_GOAL_LOOP {
-		return clientui.RunModeGoalLoop
-	}
-	return clientui.RunModeTurn
 }
 
 func (m *uiModel) isCompacting() bool {
@@ -101,22 +84,9 @@ func (m *uiModel) isReviewerActive() bool {
 }
 
 func (m *uiModel) hasPendingInterrupt() bool {
-	return m != nil && m.interruptLifecycle == uiInterruptPending
+	return m != nil && m.pendingInterrupt != nil
 }
 
 func (m *uiModel) blocksRuntimeInput() bool {
 	return m != nil && (m.finalAnswerOperation != nil || m.isBusy() || m.runtimeActivityBlocksInput())
-}
-
-func (m *uiModel) setPendingInterrupt(pending bool) {
-	if m == nil {
-		return
-	}
-	if pending {
-		m.interruptLifecycle = uiInterruptPending
-		m.interruptStepID = strings.TrimSpace(m.currentStepID)
-		return
-	}
-	m.interruptLifecycle = uiInterruptIdle
-	m.interruptStepID = ""
 }

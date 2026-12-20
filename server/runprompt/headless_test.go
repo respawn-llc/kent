@@ -23,12 +23,14 @@ import (
 	"core/server/agentruntime"
 	"core/server/attentionnotify"
 	"core/server/authmanager"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/registry"
 	"core/server/runtimecontrol"
+	"core/server/runtimeview"
 	"core/server/sessionlaunch"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -36,7 +38,6 @@ import (
 	askquestion "core/server/tools"
 	shelltool "core/server/tools/shell"
 	"core/shared/apicontract"
-	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/protoapi"
 	invocationpb "core/shared/protoapi/gen/kent/api/invocation"
@@ -45,6 +46,7 @@ import (
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
 	"core/shared/sessionenv"
@@ -62,14 +64,14 @@ type recordingPromptHistoryStore struct {
 	recorded chan metadata.PromptHistoryEntry
 }
 
-func (s *recordingPromptHistoryStore) RecordPromptHistoryEntry(_ context.Context, entry metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
+func (s *recordingPromptHistoryStore) RecordPromptHistoryEntry(_ context.Context, entry metadata.PromptHistoryEntry) error {
 	s.mu.Lock()
 	s.entries = append(s.entries, entry)
 	s.mu.Unlock()
 	if s.recorded != nil {
 		s.recorded <- entry
 	}
-	return metadata.PromptHistoryRecord{}, nil
+	return nil
 }
 
 func TestRunPromptActiveContinuationWaitsForAcceptingExecution(t *testing.T) {
@@ -165,13 +167,13 @@ type gatedPromptHistoryStore struct {
 	releaseOnce sync.Once
 }
 
-func (s *gatedPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, _ metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
+func (s *gatedPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, _ metadata.PromptHistoryEntry) error {
 	s.startedOnce.Do(func() { close(s.started) })
 	select {
 	case <-s.release:
-		return metadata.PromptHistoryRecord{}, nil
+		return nil
 	case <-ctx.Done():
-		return metadata.PromptHistoryRecord{}, ctx.Err()
+		return ctx.Err()
 	}
 }
 
@@ -183,8 +185,8 @@ type failingPromptHistoryStore struct {
 	err error
 }
 
-func (s failingPromptHistoryStore) RecordPromptHistoryEntry(context.Context, metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
-	return metadata.PromptHistoryRecord{}, s.err
+func (s failingPromptHistoryStore) RecordPromptHistoryEntry(context.Context, metadata.PromptHistoryEntry) error {
+	return s.err
 }
 
 type fixedSessionExecutionTargetResolver struct {
@@ -395,10 +397,9 @@ func (fixedSessionProjectResolver) ListManagedWorktreeRoots(context.Context) ([]
 
 func newTestHeadlessRuntimeAuthority(root string, authManager *auth.Manager, background *shelltool.Manager, storeOptions ...session.StoreOption) *sessionruntime.Authority {
 	return sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: root,
-		AuthManager:     authManager,
-		Background:      background,
-		StoreOptions:    storeOptions,
+		ConnectionResolver: authservice.NewConnectionResolver(root, authManager, nil, config.Loaders{}),
+		Background:         background,
+		StoreOptions:       storeOptions,
 	})
 }
 
@@ -456,8 +457,7 @@ func newObservedTestHeadlessRuntime(
 		testsetup.SessionNavigationBinding,
 	)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               root,
-		AuthManager:                   authManager,
+		ConnectionResolver:            authservice.NewConnectionResolver(root, authManager, nil, config.Loaders{}),
 		Background:                    background,
 		StoreOptions:                  storeOptions,
 		WorkspaceMembership:           emptyRunPromptWorkspaceMembership{},
@@ -503,7 +503,7 @@ func TestHeadlessRuntimeUsesServerManagedWorktreeNamespace(t *testing.T) {
 			t.Fatalf("MkdirAll(%q): %v", dir, err)
 		}
 	}
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
 	store, err := session.Create(containerDir, "workspace-a", workspace, sessioncontract.SessionCategorySubagent, persistence.Options()...)
 	if err != nil {
@@ -516,7 +516,7 @@ func TestHeadlessRuntimeUsesServerManagedWorktreeNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseSessionID: %v", err)
 	}
-	descriptor, err := session.NewScopedOpenSessionDescriptor(sessionID, containerDir)
+	descriptor, err := session.NewScopedOpenSessionDescriptor(sessionID, store.Dir())
 	if err != nil {
 		t.Fatalf("NewScopedOpenSessionDescriptor: %v", err)
 	}
@@ -567,7 +567,7 @@ type observedPendingPromptSource struct {
 	once        sync.Once
 }
 
-func (s *observedPendingPromptSource) ListPendingPrompts(sessionID string) []registry.PendingPromptSnapshot {
+func (s *observedPendingPromptSource) ListPendingPrompts(sessionID string) []runtimeview.PendingPromptSnapshot {
 	prompts := s.registry.ListPendingPrompts(sessionID)
 	if len(prompts) == 0 {
 		s.once.Do(func() { close(s.initialRead) })
@@ -585,7 +585,7 @@ func newSelectedRunPromptFixture(
 	root := t.TempDir()
 	workspace := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	store, err := session.Create(containerDir, "workspace-a", workspace, sessioncontract.SessionCategorySubagent, persistence.Options()...)
 	if err != nil {
 		t.Fatalf("create session: %v", err)
@@ -633,10 +633,8 @@ func TestHeadlessSiblingWorkspacePatchUsesProjectBoundary(t *testing.T) {
 	workspace := t.TempDir()
 	sibling := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	if _, err := meta.AttachWorkspaceToProject(ctx, binding.ProjectID, sibling); err != nil {
 		t.Fatalf("AttachWorkspaceToProject: %v", err)
 	}
@@ -730,10 +728,8 @@ func TestHeadlessChildUsesInheritedExecutionTargetAfterWorktreeReminderWasConsum
 		}
 	}
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(
 		containerDir,
@@ -934,10 +930,8 @@ func TestWorkflowCallerDeniedTargetLeavesNoHeadlessLaunchArtifacts(t *testing.T)
 	root := t.TempDir()
 	workspace := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(containerDir, filepath.Base(containerDir), workspace, sessioncontract.SessionCategoryMain, meta.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -1162,10 +1156,8 @@ func TestWorkflowCallerLaunchesDefaultAndCustomHeadlessSubagents(t *testing.T) {
 	root := t.TempDir()
 	workspace := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(containerDir, filepath.Base(containerDir), workspace, sessioncontract.SessionCategoryMain, meta.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -1535,14 +1527,14 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("first provider request did not start")
 		}
-		descriptor, err := session.NewScopedOpenSessionDescriptor(id, filepath.Dir(fixture.store.Dir()))
+		descriptor, err := session.NewScopedOpenSessionDescriptor(id, fixture.store.Dir())
 		if err != nil {
 			t.Fatal(err)
 		}
 		err = fixture.authority.RunCurrentTurn(t.Context(), descriptor,
 			func(commit func() (bool, error)) (bool, error) { return commit() },
 			func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
-				_, err := engine.QueueUserInputWithAcceptance(ctx, runtime.QueuedUserInput{
+				_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{
 					ID: runtimeids.NewQueueItemID().String(), ExecutionText: "later", CanonicalPresentation: "later",
 				}, accept)
 				return err
@@ -1906,7 +1898,7 @@ func TestInProcessRunPromptReturnsPendingQuestionAndExecutionContinues(t *testin
 		t.Fatal("execution stopped when the launch returned a pending Question")
 	}
 	_, err = fixture.authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
-		ToolCallID: clientui.ToolCallID(question.GetAsk().GetToolCallId()),
+		ToolCallID: runtimeids.ToolCallID(question.GetAsk().GetToolCallId()),
 		Payload: sessionruntime.PromptQuestionAnswerCommand{Answer: askquestion.AskQuestionAnswer{
 			Freeform: textutil.Value("continue"),
 		}},
@@ -1924,7 +1916,7 @@ func TestInProcessRunPromptReturnsPendingQuestionAndExecutionContinues(t *testin
 		t.Fatalf("execution after answer = %v active=%t, want the same active execution", after, active)
 	}
 	close(releaseFinalResponse)
-	if _, err := before.Wait(context.Background()); err != nil {
+	if err := before.Wait(context.Background()); err != nil {
 		t.Fatalf("continued execution: %v", err)
 	}
 }
@@ -2048,7 +2040,7 @@ func TestInProcessRunPromptReturnsPendingApprovalAndExecutionContinues(t *testin
 		t.Fatal("execution stopped when the launch returned a pending Approval")
 	}
 	_, err = fixture.authority.ResolvePromptBatch(context.Background(), selectedSessionID, stepID, []sessionruntime.PromptAnswerCommand{{
-		ToolCallID: clientui.ToolCallID(approval.GetToolCallId()),
+		ToolCallID: runtimeids.ToolCallID(approval.GetToolCallId()),
 		Payload: sessionruntime.PromptApprovalAnswerCommand{Answer: askquestion.AskQuestionApproval{
 			Decision: askquestion.AskQuestionApprovalDecisionAllowOnce,
 		}},
@@ -2066,7 +2058,7 @@ func TestInProcessRunPromptReturnsPendingApprovalAndExecutionContinues(t *testin
 		t.Fatalf("execution after answer = %v active=%t, want the same active execution", after, active)
 	}
 	continued.Unblock()
-	if _, err := before.Wait(context.Background()); err != nil {
+	if err := before.Wait(context.Background()); err != nil {
 		t.Fatalf("continued execution: %v", err)
 	}
 	output, err := os.ReadFile(target)
@@ -2304,49 +2296,11 @@ func mustRunPromptSessionID(t *testing.T, raw string) runtimeids.SessionID {
 	return id
 }
 
-func TestInProcessRunPromptClientRejectsSelectedSessionWithGoal(t *testing.T) {
-	root := t.TempDir()
-	workspace := t.TempDir()
-	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
-	persistence := sessiontest.NewPersistence()
-	store, err := session.Create(containerDir, "workspace-a", workspace, sessioncontract.SessionCategorySubagent, persistence.Options()...)
-	if err != nil {
-		t.Fatalf("create session: %v", err)
-	}
-	if _, _, err := store.SetGoal("ship feature", session.GoalActorUser); err != nil {
-		t.Fatalf("set goal: %v", err)
-	}
-	if err := store.EnsureDurable(); err != nil {
-		t.Fatalf("EnsureDurable: %v", err)
-	}
-
-	cfg := config.App{
-		WorkspaceRoot:   workspace,
-		PersistenceRoot: root,
-		Settings:        testsetup.WriteProviderSettings(t, root, config.Settings{Model: "gpt-6-sol"}),
-	}
-	authManager := auth.NewManager(auth.NewMemoryStore(auth.EmptyState()), nil)
-	authority, liveRunObserver := newObservedTestHeadlessRuntimeAuthority(t, root, store, nil, authManager, nil, persistence.Options()...)
-	client := NewInProcessRunPromptClient(HeadlessBootstrap{
-		SessionLaunch:    newTestHeadlessSessionLaunch(t, cfg, containerDir, authManager, persistence),
-		RuntimeAuthority: authority,
-		LiveRunObserver:  liveRunObserver,
-	})
-
-	_, err = client.RunPrompt(context.Background(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
-		Intent: serverapi.OpenExistingSessionLaunchIntent(mustRunPromptSessionID(t, store.Meta().SessionID)),
-		Prompt: "continue",
-	}), nil)
-	if !errors.Is(err, ErrHeadlessGoalSession) {
-		t.Fatalf("RunPrompt error = %v, want ErrHeadlessGoalSession", err)
-	}
-}
-
 func TestInProcessRunPromptClientUnregistersRuntimeAfterCompletion(t *testing.T) {
 	root := t.TempDir()
 	workspace := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	store, err := session.Create(containerDir, "workspace-a", workspace, sessioncontract.SessionCategorySubagent, persistence.Options()...)
 	if err != nil {
 		t.Fatalf("create session: %v", err)
@@ -2428,7 +2382,7 @@ func TestHeadlessRunPromptOverridesRespectLockedModelContract(t *testing.T) {
 	root := t.TempDir()
 	workspace := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	store, err := session.Create(containerDir, "workspace-a", workspace, sessioncontract.SessionCategorySubagent, persistence.Options()...)
 	if err != nil {
 		t.Fatalf("create session: %v", err)

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"core/prompts"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -69,48 +68,71 @@ func TestBuildReviewerRequest_ReopenPreservesPromptCachePrefix(t *testing.T) {
 	assertPromptCacheChunksEqual(t, originalReq, reloadedReq)
 }
 
-func TestHeadlessToInteractiveReopenPreservesPromptCachePrefix(t *testing.T) {
-	prevHeadlessPrompt := prompts.HeadlessModePrompt
-	prevExitPrompt := prompts.HeadlessModeExitPrompt
-	prompts.HeadlessModePrompt = "headless mode instructions"
-	prompts.HeadlessModeExitPrompt = "interactive mode instructions"
-	defer func() {
-		prompts.HeadlessModePrompt = prevHeadlessPrompt
-		prompts.HeadlessModeExitPrompt = prevExitPrompt
-	}()
+func TestFirstRunSelectsEmptySessionPromptModeUntilCompaction(t *testing.T) {
+	for _, initial := range []bool{false, true} {
+		t.Run(map[bool]string{true: "headless", false: "interactive"}[initial], func(t *testing.T) {
+			store := mustCreateFileTestSession(t)
+			open := func(headless bool, client *fakeClient) *Engine {
+				t.Helper()
+				return mustNewExecTestEngine(t, store, client, Config{
+					Model: "gpt-6-sol", HeadlessMode: headless, ToolPreambles: true,
+					CompactionMode: "local", EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
+				})
+			}
+			reopen := func(engine *Engine) {
+				t.Helper()
+				if err := engine.Close(); err != nil {
+					t.Fatal(err)
+				}
+				store = mustOpenFileTestSession(t, store.Dir())
+			}
+			run := func(headless bool) llm.Request {
+				t.Helper()
+				client := &fakeClient{responses: []llm.Response{finalOutputItemResponse("done")}}
+				engine := open(headless, client)
+				if _, err := engine.SubmitUserMessage(context.Background(), "continue"); err != nil {
+					t.Fatal(err)
+				}
+				reopen(engine)
+				assertModelCallCount(t, client, 1)
+				return client.calls[0]
+			}
+			// Open the empty Session interactively before the first Run.
+			reopen(open(false, &fakeClient{}))
+			first := run(initial)
+			assertPromptMode(t, first, initial)
+			second := run(!initial)
+			assertPromptCacheChunkPrefix(t, first, second)
+			assertPromptMode(t, second, initial)
+			compactor := open(initial, &fakeClient{responses: []llm.Response{finalOutputItemResponse("summary")}})
+			scheduleManualCompactionAndWait(t, compactor)
+			reopen(compactor)
+			third := run(initial)
+			assertPromptMode(t, third, !initial)
+			if first.SystemPrompt == third.SystemPrompt {
+				t.Fatal("compaction failed to resnapshot response guidance for the last run")
+			}
+		})
+	}
+}
 
-	store := mustCreateTestSession(t)
-	registry := newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}})
-	headlessResponse := finalOutputItemResponse("headless-ok")
-	headlessResponse.Usage.CachedInputTokens = textutil.Value(4096)
-	headlessClient := &fakeClient{responses: []llm.Response{headlessResponse}}
-	headlessEngine := mustNewTestEngine(t, store, headlessClient, registry, Config{
-		HeadlessMode:  true,
-		EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand},
-		ToolPreambles: false,
-	})
-	if _, err := headlessEngine.SubmitUserMessage(context.Background(), "run headless"); err != nil {
-		t.Fatalf("headless submit: %v", err)
+func assertPromptMode(t *testing.T, request llm.Request, headless bool) {
+	t.Helper()
+	count := 0
+	for _, message := range requestMessages(request) {
+		if message.MessageType == nil {
+			continue
+		}
+		switch *message.MessageType {
+		case llm.MessageTypeHeadlessMode:
+			count++
+		case llm.MessageTypeHeadlessModeExit:
+			t.Fatal("unexpected interactive transition")
+		}
 	}
-	assertModelCallCount(t, headlessClient, 1)
-	lastHeadlessRequest := headlessClient.calls[0]
-	if err := headlessEngine.Close(); err != nil {
-		t.Fatalf("close headless engine: %v", err)
+	if count > 1 || (count == 1) != headless {
+		t.Fatalf("got %d headless reminders, want headless=%v", count, headless)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
-	interactiveResponse := finalOutputItemResponse("interactive-ok")
-	interactiveResponse.Usage.CachedInputTokens = textutil.Value(4096)
-	interactiveClient := &fakeClient{responses: []llm.Response{interactiveResponse}}
-	interactiveEngine := mustNewTestEngine(t, reopenedStore, interactiveClient, registry, Config{
-		EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand},
-		ToolPreambles: false,
-	})
-	if _, err := interactiveEngine.SubmitUserMessage(context.Background(), "continue interactively"); err != nil {
-		t.Fatalf("interactive submit: %v", err)
-	}
-	assertModelCallCount(t, interactiveClient, 1)
-
-	assertPromptCacheChunkPrefix(t, lastHeadlessRequest, interactiveClient.calls[0])
 }
 
 func TestSkillsPolicyChangesOnlyAtMainContextReconstruction(t *testing.T) {
@@ -131,7 +153,7 @@ func TestSkillsPolicyChangesOnlyAtMainContextReconstruction(t *testing.T) {
 	t.Setenv("HOME", home)
 	writeTestFile(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "cache-skill", "SKILL.md"), skillFixtureMarkdown("cache-skill", "cache skill"))
 
-	store := mustCreateNamedTestSessionAt(t, persistence, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, persistence, "ws", workspace)
 	caps := llm.ProviderCapabilities{
 		ProviderID:               "openai",
 		SupportsResponsesAPI:     true,
@@ -162,7 +184,7 @@ func TestSkillsPolicyChangesOnlyAtMainContextReconstruction(t *testing.T) {
 		t.Fatalf("close enabled engine: %v", err)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	disabledPolicy := brand.ResolveSkillPolicy(brand.Settings{SkillToggles: map[string]bool{"cache-skill": false}})
 	disabledClient := &fakeCompactionClient{
 		caps:      caps,
@@ -233,7 +255,7 @@ func TestLiveReloadedSkillsPolicyAppliesOnlyAtCompaction(t *testing.T) {
 	writeTestFile(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "allowed", "SKILL.md"), skillFixtureMarkdown("allowed", "allowed skill"))
 	writeTestFile(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "blocked", "SKILL.md"), skillFixtureMarkdown("blocked", "blocked skill"))
 
-	store := mustCreateNamedTestSessionAt(t, persistence, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, persistence, "ws", workspace)
 	reloader := &mutablePromptFacingSnapshotReloader{settings: brand.Settings{}}
 	client := &fakeCompactionClient{
 		responses: []llm.Response{finalOutputItemResponse("enabled response")},
@@ -296,7 +318,7 @@ func TestLiveReloadedSkillsPolicyAppliesOnlyAtCompaction(t *testing.T) {
 
 func TestBuildRequest_ReopenPreservesShellStringToolOutputPayload(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary), ToolCalls: []llm.ToolCall{
@@ -322,7 +344,7 @@ func TestBuildRequest_ReopenPreservesShellStringToolOutputPayload(t *testing.T) 
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close engine: %v", err)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, client, registry, Config{
 		EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand},
 		ToolPreambles: false,
@@ -391,7 +413,7 @@ func newPromptCacheContinuityFixture(t *testing.T) *promptCacheContinuityFixture
 	writeTestFile(t, filepath.Join(home, brand.ConfigDirName, "skills", "global-cache-skill", "SKILL.md"), skillFixtureMarkdown("global-cache-skill", "Global prompt-cache continuity skill."))
 	writeTestFile(t, filepath.Join(workspaceRoot, brand.ConfigDirName, "skills", "workspace-cache-skill", "SKILL.md"), skillFixtureMarkdown("workspace-cache-skill", "Workspace prompt-cache continuity skill."))
 
-	store := mustCreateNamedTestSessionAt(t, persistenceRoot, "ws", workspaceRoot)
+	store := mustCreateNamedFileTestSessionAt(t, persistenceRoot, "ws", workspaceRoot)
 	clientCaps := llm.ProviderCapabilities{
 		ProviderID:                    "openai",
 		SupportsResponsesAPI:          true,
@@ -431,7 +453,7 @@ func (f *promptCacheContinuityFixture) reopen(t *testing.T) (*Engine, *session.S
 	if err := f.engine.Close(); err != nil {
 		t.Fatalf("close original engine: %v", err)
 	}
-	reopenedStore := mustOpenTestSession(t, f.store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, f.store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, f.client, f.registry, f.cfg)
 	return reopened, reopenedStore
 }
@@ -446,17 +468,16 @@ func (f *promptCacheContinuityFixture) assertPersistedProjectionParity(t *testin
 
 func seedPromptCacheContinuityConversation(t *testing.T, engine *Engine) {
 	t.Helper()
-	stepID := runtimeTestStepID("seed-meta")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	if err := engine.steerBaseMetaContextIfNeeded(stepID); err != nil {
 		t.Fatalf("inject agents: %v", err)
 	}
 	restoreStep()
-	restoreStep = setTestActiveStep(engine, "turn-1")
-	if err := engine.steer(runtimeTestStepID("turn-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("Need a prompt cache continuity test that survives a server restart.")}})); err != nil {
+	turnStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	if err := seedMessages(engine, &turnStepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("Need a prompt cache continuity test that survives a server restart.")}); err != nil {
 		t.Fatalf("append first user message: %v", err)
 	}
-	if err := engine.steer(runtimeTestStepID("turn-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary), Content: textutil.Value("I am reconstructing the live runtime state before comparing serialized OpenAI payloads.")}})); err != nil {
+	if err := seedMessages(engine, &turnStepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary), Content: textutil.Value("I am reconstructing the live runtime state before comparing serialized OpenAI payloads.")}); err != nil {
 		t.Fatalf("append assistant commentary: %v", err)
 	}
 	toolCall := llm.ToolCall{
@@ -467,9 +488,10 @@ func seedPromptCacheContinuityConversation(t *testing.T, engine *Engine) {
 			"workdir": ".",
 		}),
 	}
-	if err := engine.steer(runtimeTestStepID("turn-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary), ToolCalls: []llm.ToolCall{toolCall}}})); err != nil {
+	if err := seedMessages(engine, &turnStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary), ToolCalls: []llm.ToolCall{toolCall}}); err != nil {
 		t.Fatalf("append tool call: %v", err)
 	}
+	recordResultGroupTestCallStart(t, engine, turnStepID, toolCall)
 	toolResult := tools.Result{
 		CallID: toolCall.ID,
 		Name:   toolspec.ToolExecCommand,
@@ -478,28 +500,25 @@ func seedPromptCacheContinuityConversation(t *testing.T, engine *Engine) {
 			"exit_code": 0,
 		}),
 	}
-	if err := engine.steer(runtimeTestStepID("turn-1"), steerToolCompletionIntent(toolResult)); err != nil {
+	if err := reportAndFlushSingleResult(t, engine, turnStepID, toolCall, toolResult); err != nil {
 		t.Fatalf("persist tool completion: %v", err)
 	}
-	if err := engine.steer(runtimeTestStepID("turn-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleTool, ToolCallID: textutil.Value(toolResult.CallID), Name: textutil.Value(string(toolResult.Name)), Content: textutil.Value(string(toolResult.Output))}})); err != nil {
-		t.Fatalf("append tool result message: %v", err)
-	}
-	if err := engine.steer(runtimeTestStepID("turn-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, Content: textutil.Value("Keep the persisted transcript byte-stable across hydrate and restart before sending the next model request.")}})); err != nil {
+	if err := seedMessages(engine, &turnStepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("Keep the persisted transcript byte-stable across hydrate and restart before sending the next model request.")}); err != nil {
 		t.Fatalf("append developer entry: %v", err)
 	}
-	if err := engine.steer(runtimeTestStepID("turn-1"), steerLocalEntryIntent(storedLocalEntry{
+	if err := seedStepLocal(engine, turnStepID, storedLocalEntry{
 		Visibility:    transcript.EntryVisibilityAuto,
 		Role:          "warning",
 		Text:          "Prompt cache continuity probe is still running.",
 		CondensedText: textutil.Value("Prompt cache continuity probe is still running."),
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("append local entry: %v", err)
 	}
-	if err := engine.steer(runtimeTestStepID("turn-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("The runtime state is seeded. I only need the post-restart payload comparison now.")}})); err != nil {
+	if err := seedMessages(engine, &turnStepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("The runtime state is seeded. I only need the post-restart payload comparison now.")}); err != nil {
 		t.Fatalf("append assistant final answer: %v", err)
 	}
 	restoreStep()
-	if err := steerTestActiveStep(engine, "turn-2", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("Continue after restart and compare the exact OpenAI payload bytes.")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("Continue after restart and compare the exact OpenAI payload bytes.")}); err != nil {
 		t.Fatalf("append second user message: %v", err)
 	}
 }
@@ -748,9 +767,9 @@ func seq21To28ShapeRequest(t testing.TB, thirdCallInput json.RawMessage) llm.Req
 				},
 				ReasoningItems: []llm.ReasoningItem{{ID: "rs-seq21", EncryptedContent: "encrypted-seq21"}},
 			},
-			{Role: llm.RoleTool, ToolCallID: textutil.Value("call-lines"), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"42 docs/dev/specs/README.md"`)},
-			{Role: llm.RoleTool, ToolCallID: textutil.Value("call-search"), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"docs/dev/specs/README.md:1:# Product Specs"`)},
-			{Role: llm.RoleTool, ToolCallID: textutil.Value("call-status"), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"M\tdocs/dev/specs/README.md"`)},
+			{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-lines")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"42 docs/dev/specs/README.md"`)},
+			{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-search")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"docs/dev/specs/README.md:1:# Product Specs"`)},
+			{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-status")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"M\tdocs/dev/specs/README.md"`)},
 		}),
 		Tools: []llm.Tool{{Name: string(toolspec.ToolExecCommand), Description: "execute command", Schema: mustTestFunctionSchema(t)}}, ReasoningEffort: "high",
 	}

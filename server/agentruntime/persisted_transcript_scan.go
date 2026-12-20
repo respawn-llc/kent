@@ -51,6 +51,7 @@ func clonePersistedToolCallMeta(meta *transcript.ToolCallMeta) *transcript.ToolC
 		return nil
 	}
 	copyMeta := *meta
+	copyMeta.ShellExitCode = textutil.Pointer(meta.ShellExitCode)
 	if len(meta.Suggestions) > 0 {
 		copyMeta.Suggestions = append([]string(nil), meta.Suggestions...)
 	}
@@ -75,7 +76,7 @@ func formatPersistedToolCall(call llm.ToolCall) ChatEntry {
 		Visibility: transcript.EntryVisibilityOngoingCollapsed,
 		Role:       "tool_call",
 		Text:       text,
-		ToolCallID: strings.TrimSpace(call.ID),
+		ToolCallID: call.ID,
 		ToolCall:   meta,
 	}
 }

@@ -5,11 +5,65 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/server/agentruntime"
 	"core/server/llm"
+	"core/shared/runtimeids"
 )
+
+func TestReplacementLetsAdmittedMaintenanceFinish(t *testing.T) {
+	duringReplacement(t, func(ctx context.Context, a *Authority, id runtimeids.SessionID) error {
+		block, err := a.BlockSessionStarts(ctx, []runtimeids.SessionID{id})
+		if err == nil {
+			block.Release()
+		}
+		return err
+	})
+}
+
+func TestIdleStopDuringReplacementReleasesTheSelectedGeneration(t *testing.T) {
+	duringReplacement(t, func(ctx context.Context, a *Authority, id runtimeids.SessionID) error {
+		interrupted, err := a.InterruptSession(ctx, id)
+		if interrupted {
+			return errors.New("Stop targeted the successor")
+		}
+		return err
+	})
+}
+
+func duringReplacement(t *testing.T, operation func(context.Context, *Authority, runtimeids.SessionID) error) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newSessionRuntimeFixture(t)
+		authority := fixture.authority
+		id := lifecycleSessionID(t, fixture)
+		plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+		ref := openLifecycleRuntime(t, authority, id, &plan)
+		descriptor := mustOpenSessionDescriptor(t, id)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		started := make(chan error, 1)
+		err := authority.WithRuntime(ctx, ref, func(context.Context, *runtime.Engine) error {
+			go func() {
+				handle, err := authority.StartAgentExecution(ctx, AgentExecutionRequest{
+					Descriptor: descriptor, Resource: ReplaceAgentResource{}, Runtime: &plan,
+					Runner: func(context.Context, ExecutionScope, AgentRuntimeBridge) error { return nil },
+				})
+				if err == nil {
+					err = handle.Wait(ctx)
+				}
+				started <- err
+			}()
+			synctest.Wait()
+			return operation(ctx, authority, id)
+		})
+		if startErr := <-started; startErr != nil || err != nil {
+			t.Fatalf("replacement = %v, operation = %v", startErr, err)
+		}
+	})
+}
 
 type interruptReplacementLLMClient struct {
 	entered chan context.Context
@@ -50,7 +104,7 @@ func TestInterruptSessionDoesNotCancelSuccessorStep(t *testing.T) {
 
 	// Pause the existing cancellation boundary so A can finish while Stop
 	// still has its captured execution and has not yet interrupted the engine.
-	execution := original.(executionHandle).execution
+	execution := original.(*execution)
 	cancel := execution.cancel
 	canceled := make(chan struct{})
 	release := make(chan struct{})
@@ -116,7 +170,7 @@ func TestInterruptSessionDoesNotCancelSuccessorStep(t *testing.T) {
 	if err := <-interruptDone; err != nil {
 		t.Fatalf("interrupt original execution: %v", err)
 	}
-	if _, err := original.Wait(t.Context()); !errors.Is(err, context.Canceled) {
+	if err := original.Wait(t.Context()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("original execution outcome = %v, want cancellation", err)
 	}
 	successor := <-successorDone

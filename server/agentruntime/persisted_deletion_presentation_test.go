@@ -8,7 +8,9 @@ import (
 
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/tools"
 	"core/shared/textutil"
+	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 	patchformat "core/shared/transcriptmodel/patchformat"
 )
@@ -81,8 +83,8 @@ func restoredDeletionPresentation(t *testing.T, presentation any) *transcript.To
 				Presentation: rawPresentation,
 			}},
 		}),
-		mustPersistedScanEvent(t, "tool_completed", storedToolCompletion{
-			CallID: callID, Name: "patch", Output: json.RawMessage(`{"ok":true}`),
+		mustPersistedScanEvent(t, "tool_completed", tools.Result{
+			CallID: callID, Name: toolspec.ToolPatch, Output: json.RawMessage(`{"ok":true}`),
 			Presentation: func() *transcript.ToolCallMeta {
 				result := transcript.DecodeToolCallMeta(rawPresentation)
 				if result.Kind != transcript.ToolCallMetaDecodeLegacyNormalized ||

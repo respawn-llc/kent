@@ -9,7 +9,5 @@ import (
 func (c *Remote) GetChatContext(ctx context.Context, request *contextpb.GetRequest) (*contextpb.GetSuccess, error) {
 	return callGeneratedBinary(c, ctx,
 		bootstrapMethod(contextpb.File_kent_api_chat_context_chat_context_proto, "ChatContextService", "Get"),
-		request, &contextpb.GetResult{}, func(failure *contextpb.GetError) error {
-			return generatedOperationFailure(failure.Code)
-		})
+		request, &contextpb.GetResult{}, operationCodeError)
 }

@@ -6,6 +6,7 @@ import { chatGoalEnglish } from "./chatGoalEn";
 import { executionTargetEnglish } from "./executionTargetEn";
 import { speechEnglish } from "./speechEn";
 import { subscriptionUsageEnglish } from "./subscriptionUsageEn";
+import attentionEnglish from "./attentionEn.json";
 
 export const englishResources = {
   translation: {
@@ -80,7 +81,10 @@ export const englishResources = {
       popOut: "Open in new window",
       popOutError: "Could not open the pop-out window",
       shiftClickToOpenInNewWindow: "{{action}} · Shift-click to open in new window",
+      copied: "Copied",
       fileOpenFailed: "Could not open the file",
+      filePathCopyFailed: "Could not copy the file path",
+      filePreviewFailed: "Could not preview the file",
       inboxPrevious: "Previous inbox item",
       inboxNext: "Next inbox item",
       invalidNativeDialogTitle: "Invalid window",
@@ -91,24 +95,15 @@ export const englishResources = {
       continue: "Continue",
       confirm: "Confirm",
       retry: "Try again",
+      sessionLink: {
+        invalid: "This Session link is malformed.",
+        opening: "Opening Session…",
+        openFailed: "Could not verify this Session link with the server. Try activating it again.",
+        unavailable: "Session not found or unavailable",
+      },
       collapse: "Collapse",
       expand: "Expand",
-      attention: {
-        sessionEnded: "Session ended: {{name}}",
-        sessionNamingFailed: "Session naming failed",
-        sessionNamingFailureHelp: "You can name this session manually. Check the server logs for details.",
-        listenerFailed: "Live attention updates stopped",
-        open: "Open",
-        questionTitle: "Question",
-        approvalTitle: "Action required",
-        interruptedCurrentNodeTitle: "Current Node interrupted",
-        questionFallback: "question from agent",
-        approvalFallback: "action required",
-        interruptedCurrentNodeFallback: "current node interrupted",
-        interruptedCurrentNodeScriptFailed: "The workflow script did not complete successfully.",
-        interruptedCurrentNodeRuntimeFailed: "The workflow execution stopped unexpectedly.",
-        interruptedCurrentNodeProtocolCap: "The workflow execution exceeded its safety limit.",
-      },
+      attention: attentionEnglish,
     },
     chatTranscript: {
       thinking: "Thinking...",
@@ -118,7 +113,6 @@ export const englishResources = {
       reviewing: "Reviewing…",
       thoughtDuration: "Thought for {{seconds}} seconds",
       copy: "Copy",
-      copied: "Copied",
       copyFailed: "Could not copy transcript content.",
       answeredByAgent: "Answered by agent",
       copyAnswererSessionID: "Copy answering agent Session ID",
@@ -127,11 +121,10 @@ export const englishResources = {
       edit: "Edit in a new Session",
       editFailed: "Could not create an edited Session.",
       editUnknownFailure: "Could not create an edited Session ({{code}}).",
-      editFailureRecovery:
-        "Your draft is unchanged. Try Edit again. If it keeps failing, report these details:\n\n{{diagnostic}}",
       reviewerSuggestions_one: "Supervisor made {{count}} suggestion",
       reviewerSuggestions_other: "Supervisor made {{count}} suggestions",
       notice: {
+        idleResumeReminder: "Resumed session reminder",
         thinkingSet: "Thinking set: {{effort}}",
         cacheMiss: "Cache miss: {{reason}}",
         cacheMissWithTokens: "Cache miss: {{reason}}, -{{tokens}} tokens",
@@ -214,13 +207,19 @@ export const englishResources = {
       moreHits_other: "{{count}} more hits",
     },
     startup: {
-      readyTitle: "Kent service ready",
       errorTitle: "Startup blocked",
       updateTitle: "Update Kent",
-      unknownTitle: "Unexpected startup failure",
-      unknownBody: "Check local GUI logs and retry after the service is healthy.",
-      unknownFailure: "Unknown startup failure",
-      readinessFailed: "Readiness check failed.",
+      setupPending: "The server is still waiting for onboarding.",
+      onboardingTitle: "Kent onboarding is not completed",
+      onboardingHelp:
+        "Open a terminal on the server and run <command>kent</command> to complete onboarding before using Kent Desktop.",
+      checkSetup: "Check setup status",
+      activationTitle: "Kent could not start",
+      activationHelp: "Check the server logs, correct the startup error and restart the Kent server.",
+      authTitle: "Sign in to Kent",
+      authHelp: "Open Kent in a terminal on the server and sign in, then check setup status.",
+      readinessFailed:
+        "The Kent server is not ready. Check its logs for startup errors or connect to another server.",
       readFailureHelp:
         "Kent could not check whether the server is ready. Try again. If it keeps failing, check the server logs and include the details below when reporting the problem.",
       clientProtocol: "Client protocol {{protocol}}.",
@@ -324,6 +323,24 @@ export const englishResources = {
       projectSaved: "Project saved.",
       defaultWorkspaceSaved: "Default workspace saved.",
       workspaceUnlinkBlocked: "Workspace cannot be unlinked yet.",
+      workspaceUnlinkBlockers: {
+        defaultWorkspace:
+          "This is the Project's default Workspace. Set another attached Workspace as default, then retry.",
+        activeSessions:
+          "Active Sessions use this Workspace ({{count}}). Stop active runs or rebind the Sessions to another Workspace, then retry.",
+        nonTerminalTasks:
+          "Non-terminal Tasks use this Workspace ({{count}}). Move editable Backlog Tasks to another source Workspace; complete, manually move, or delete dependent Tasks, then retry.",
+        executableCurrentNodes:
+          "Tasks with executable Current Nodes use this Workspace ({{count}}). Stop execution, then move, complete, or delete those Tasks before retrying.",
+        managedOwnedWorktrees:
+          "Managed Worktrees depend on this Workspace ({{count}}). Delete the Worktrees or their owning quiescent Tasks, then retry.",
+        missingHistorySnapshot:
+          "Historical references without saved Workspace details remain ({{count}}). Re-save an editable Task's source Workspace; if that history cannot be edited, keep this Workspace attached and report the issue.",
+        unknown:
+          "Workspace unlink is blocked by an unfamiliar reason ({{code}}). Update Desktop and server together, then retry.",
+        unknownCount:
+          "Workspace unlink is blocked by an unfamiliar reason ({{code}}; reported count {{count}}). Update Desktop and server together, then retry.",
+      },
       unlinkWorkspace: "Unlink {{path}}",
       unlinkTitle: "Unlink workspace?",
       unlinkBody:
@@ -454,7 +471,7 @@ export const englishResources = {
     processes: {
       activeCount_one: "{{count}} shell",
       activeCount_other: "{{count}} shells",
-      sessionRequired: "Create a Session before opening its processes.",
+      projectTitle: "Project processes",
       title: "Processes",
       loadFailed: "Processes could not be loaded",
       emptyTitle: "No background processes",
@@ -464,8 +481,8 @@ export const englishResources = {
       stopping: "Stopping",
     },
     task: {
-      contextSelectionRequired:
-        "Move this Task and choose its context to continue. Move replaces all parallel positions and Join progress; existing conversations and files are preserved.",
+      approvalChoiceUnavailable: "The selected transition is unavailable. Move this Task to continue.",
+      contextSelectionRequired: attentionEnglish.interruptionCopy.contextSelectionRequired,
       accessApprovalIntro: "Agent wants to access a batch of files, but {{count}} are outside workspace dir:",
       accessApprovalSingle: "Agent wants to access a file {{path}}.",
       accessApprovalSingleQuestion: "Allow?",
@@ -530,6 +547,9 @@ export const englishResources = {
       workspace: "Workspace",
       workflow: "Workflow",
       source: "Source",
+      sourceURL: "Source URL",
+      sourceURLPlaceholder: "Full URL of the original issue or task",
+      pullRequest: "Pull request / merge request",
       currentNodeAssignee: "Node {{nodeName}} effective assignee",
       currentNodeThinking: "Node {{nodeName}} effective thinking",
       sourceWorkspaceLocked: "Source workspace locked after start.",
@@ -569,6 +589,7 @@ export const englishResources = {
       submitAnswer: "Submit",
       submittingAnswer: "Submitting…",
       optionNumber: "Option number",
+      selectOptionShortcut: "Select option ({{shortcut}})",
       recommended: "Recommended",
       recommendedByAgent: "Recommended by the agent",
       neitherOption: "Neither",
@@ -582,14 +603,11 @@ export const englishResources = {
       approvalSnapshot: "Approval snapshot",
       unavailableSnapshot: "Approval snapshot fields unavailable from server.",
       outputValues: "Output values",
-      copyOutputValue: "Copy {{name}}",
-      outputValueCopied: "Copied {{name}} to clipboard",
+      copyOutputValue: "Copy value to clipboard",
       outputValueCopyFailed: "Could not copy {{name}}",
       targetUnavailable: "Target unavailable",
       targetNodes: "Target nodes",
       commentary: "Commentary",
-      staleApproval: "Stale",
-      staleApprovalBody: "Workflow changed since this approval was prepared.",
       status: "Status",
       statusKinds: {
         done: "Done",

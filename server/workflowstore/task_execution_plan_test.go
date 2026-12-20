@@ -253,17 +253,11 @@ func plannedSessionArtifactsForStoreTest(t *testing.T, ctx context.Context, stor
 			assignment.SessionID = *input.CurrentNode.SessionID
 		} else {
 			id := runtimeids.NewSessionID()
-			descriptor, err := session.NewCreateSessionDescriptor(
-				id,
-				filepath.Join(store.metadata.PersistenceRoot(), "projects", input.Task.ProjectID, "sessions"),
-				"workspace",
-				input.ExecutionRoot.SourceWorkspaceRoot,
-				sessioncontract.SessionCategoryMain,
-			)
-			if err != nil {
-				t.Fatal(err)
+			creationTarget := session.CreationTarget{
+				SessionID: id, ContainerDir: filepath.Join(store.metadata.PersistenceRoot(), "projects", input.Task.ProjectID, "sessions"), ContainerName: "workspace",
+				WorkspaceRoot: input.ExecutionRoot.SourceWorkspaceRoot, Category: sessioncontract.SessionCategoryMain,
 			}
-			creation, err := session.PrepareCreation(session.CreationRequest{Descriptor: descriptor})
+			creation, err := session.PrepareCreation(session.CreationRequest{Target: creationTarget})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -582,7 +576,7 @@ func TestTaskResumeRejectsReplacedSessionAfterPreparation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(ctx, `UPDATE task_current_nodes SET session_id = ? WHERE task_id = ? AND node_id = ?`, replacement.String(), string(current.Reference.TaskID), string(current.Reference.NodeID)); err != nil {
+	if _, err := store.db.ExecContext(ctx, `UPDATE task_current_nodes SET session_id = ? WHERE task_id = ? AND node_id = ?`, replacement.String(), string(current.Reference.TaskID), testGraphEntityIDBlob(t, string(current.Reference.NodeID))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CommitTaskResume(ctx, plan, plannedSessionsForStoreTest(t, ctx, store, plan.StartContexts())); err == nil {

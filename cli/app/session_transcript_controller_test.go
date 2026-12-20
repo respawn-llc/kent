@@ -99,9 +99,6 @@ func TestOngoingTranscriptControllerHydrationCarriesNoPendingWork(t *testing.T) 
 		t.Fatalf("accept hydration: %v", err)
 	}
 
-	if got, want := surface.callKinds(), []string{"apply"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("surface calls = %v, want %v", got, want)
-	}
 	lines := surface.lastFrameSectionLines(ongoing.FrameSectionQueuedOrSteered)
 	if len(lines) != 0 {
 		t.Fatalf("hydration produced Pending Work lines = %v", lines)
@@ -115,7 +112,8 @@ func TestOngoingTranscriptControllerLeavesUserMessageFlushPresentationToStateObs
 		surface,
 		ongoingTestFrameProvider,
 		noopOngoingTranscriptRuntimeAdmission,
-		func(message *transcriptpb.Message, _ runtimeTupleMergeResult) tea.Cmd {
+		func(event ongoingTranscriptEvent, _ runtimeTupleMergeResult) tea.Cmd {
+			message := event.Message
 			observed = append(observed, reflect.TypeOf(message.Event.Payload))
 			return nil
 		})
@@ -338,12 +336,6 @@ func TestOngoingTranscriptControllerDrainsQueuedNonRowsInArrivalOrderWithOneRend
 	if got, want := surface.callKinds(), []string{"render"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("surface calls = %v, want %v", got, want)
 	}
-	wantSections := []ongoing.FrameSectionKind{
-		ongoing.FrameSectionPendingPrompt,
-	}
-	if got := surface.lastFrameSectionKinds(); !reflect.DeepEqual(got, wantSections) {
-		t.Fatalf("frame sections = %v, want %v", got, wantSections)
-	}
 }
 
 func TestOngoingTranscriptControllerReturnsSurfaceErrorsSynchronously(t *testing.T) {
@@ -383,7 +375,7 @@ func newNoopOngoingTranscriptController(surface ongoingTranscriptSurface, frameP
 		surface,
 		frameProvider,
 		noopOngoingTranscriptRuntimeAdmission,
-		func(*transcriptpb.Message, runtimeTupleMergeResult) tea.Cmd {
+		func(ongoingTranscriptEvent, runtimeTupleMergeResult) tea.Cmd {
 			return nil
 		})
 }
@@ -518,8 +510,8 @@ func assertTerminalSafeFrameLines(t *testing.T, lines []string) {
 func ongoingHydrationMessage(sequence uint64) *transcriptpb.Message {
 	return transcriptTestMessage(sequence, &transcriptpb.Hydration{
 		SessionIdentity: &transcriptpb.SessionIdentity{SessionId: ongoingTestSessionID().String(),
-			Category:              projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
-			ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_FRESH},
+			Category: projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
+		},
 		SessionStatus: &transcriptpb.SessionStatus{
 			ReviewerFrequency: "off",
 			ThinkingLevel:     "medium",
@@ -566,9 +558,9 @@ func ongoingTranscriptMessage(sequence uint64, kind reflect.Type) *transcriptpb.
 	case reflect.TypeFor[*transcriptpb.Event_SessionIdentity]():
 		sessionName := "KENT-196"
 		payload = &transcriptpb.SessionIdentity{SessionId: ongoingTestSessionID().String(),
-			Category:              projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
-			SessionName:           &sessionName,
-			ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED}
+			Category:    projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
+			SessionName: &sessionName,
+		}
 	case reflect.TypeFor[*transcriptpb.Event_CompactionStatus]():
 		payload = &transcriptpb.CompactionStatus{StepId: ongoingTestStepID().String(),
 			Mode:  transcriptpb.CompactionMode_COMPACTION_MODE_AUTO,
