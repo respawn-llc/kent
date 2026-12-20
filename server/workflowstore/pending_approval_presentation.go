@@ -114,7 +114,11 @@ func pendingApprovalPresentationFromRows(
 			DisplayName:  row.CurrentTransitionName.String, Description: row.CurrentTransitionDescription.String,
 		}
 	}
-	approval := facts.presentation(workflow.DisplayLabel(row.SourceName.String, row.SourceKey.String), group)
+	approval := facts.presentation(
+		workflow.DisplayLabel(row.SourceName.String, row.SourceKey.String),
+		row.SourceKey.String,
+		group,
+	)
 	approval.Branches = make([]workflow.PendingApprovalBranch, 0, len(branches))
 	for _, row := range branches {
 		branch, err := pendingApprovalBranchFromRow(row.TransitionBranchKey, row.EdgeID)
@@ -132,7 +136,7 @@ func pendingApprovalPresentationFromRows(
 			}
 			choice.Target, err = branch.target(
 				facts.Source, len(branches), workflow.NodeID(targetNodeID), workflow.NodeKind(row.TargetKind.String),
-				workflow.DisplayLabel(row.TargetName.String, row.TargetKey.String),
+				workflow.DisplayLabel(row.TargetName.String, row.TargetKey.String), row.TargetKey.String,
 			)
 			if err != nil {
 				return workflow.PendingApproval{}, err

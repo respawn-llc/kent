@@ -77,6 +77,7 @@ func planCurrentNodeFanout(
 			Target: &workflow.PendingApprovalTarget{
 				Reference:   targetCurrentNode.Reference,
 				DisplayName: workflow.NodeDisplayLabel(target.Node),
+				Key:         string(workflow.NodeKey(target.Node)),
 				NodeKind:    target.Node.Kind(),
 			},
 			EdgeID: target.Edge.ID,
@@ -87,7 +88,7 @@ func planCurrentNodeFanout(
 		approval, err := newPendingApprovalWithBranches(
 			currentSource,
 			group,
-			workflow.NodeDisplayLabel(source),
+			source,
 			commentary,
 			outputValues,
 			approvalBranches,

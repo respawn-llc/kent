@@ -80,20 +80,21 @@ func validatePendingApprovalFanoutTargets(source workflow.CurrentNodeReference, 
 func newPendingApproval(
 	source workflow.CurrentNode,
 	group workflow.TransitionGroup,
-	sourceDisplayName string,
+	sourceNode workflow.Node,
 	edge workflow.Edge,
 	target workflow.Node,
-	targetCurrentNode workflow.CurrentNode,
+	targetReference workflow.CurrentNodeReference,
 	commentary string,
 	outputValues map[string]string,
 	createdAt time.Time,
 ) (workflow.PendingApproval, error) {
-	return newPendingApprovalWithBranches(source, group, sourceDisplayName, commentary, outputValues,
+	return newPendingApprovalWithBranches(source, group, sourceNode, commentary, outputValues,
 		[]workflow.PendingApprovalBranch{{
 			TransitionBranchKey: workflow.TransitionBranchKey(edge.Key),
 			EdgeID:              edge.ID,
 			Target: &workflow.PendingApprovalTarget{
-				Reference: targetCurrentNode.Reference, DisplayName: workflow.NodeDisplayLabel(target), NodeKind: target.Kind(),
+				Reference: targetReference, DisplayName: workflow.NodeDisplayLabel(target),
+				Key: string(workflow.NodeKey(target)), NodeKind: target.Kind(),
 			},
 		}}, createdAt)
 }
@@ -101,7 +102,8 @@ func newPendingApproval(
 func newPendingApprovalWithBranches(
 	source workflow.CurrentNode,
 	group workflow.TransitionGroup,
-	sourceDisplayName, commentary string,
+	sourceNode workflow.Node,
+	commentary string,
 	outputValues map[string]string,
 	branches []workflow.PendingApprovalBranch,
 	createdAt time.Time,
@@ -109,7 +111,7 @@ func newPendingApprovalWithBranches(
 	if err := source.Reference.Validate(); err != nil {
 		return workflow.PendingApproval{}, err
 	}
-	if group.ID == "" || len(branches) == 0 || createdAt.IsZero() {
+	if sourceNode == nil || group.ID == "" || len(branches) == 0 || createdAt.IsZero() {
 		return workflow.PendingApproval{}, errors.New("pending approval choice and creation time are required")
 	}
 	seen := make(map[workflow.EdgeID]bool, len(branches))
@@ -124,7 +126,10 @@ func newPendingApprovalWithBranches(
 	}
 	return workflow.PendingApproval{
 		ID: workflow.NewApprovalID(), Source: source.Reference, SourceSessionID: source.SessionID,
-		Transition: workflow.PendingApprovalTransition{ID: group.ID, Group: &group, SourceDisplayName: sourceDisplayName},
+		Transition: workflow.PendingApprovalTransition{
+			ID: group.ID, Group: &group, SourceDisplayName: workflow.NodeDisplayLabel(sourceNode),
+			SourceNodeKey: string(workflow.NodeKey(sourceNode)),
+		},
 		Commentary: commentary, OutputValues: cloneCurrentNodeOutputValues(outputValues),
 		Branches:  append([]workflow.PendingApprovalBranch(nil), branches...),
 		CreatedAt: createdAt.UTC().Truncate(time.Millisecond),
@@ -220,10 +225,17 @@ func pendingApprovalBranchFromRow(branchKey string, edge []byte) (pendingApprova
 	return pendingApprovalBranchFacts{TransitionBranchKey: workflow.TransitionBranchKey(branchKey), EdgeID: workflow.EdgeID(edgeID)}, err
 }
 
-func (facts pendingApprovalFacts) presentation(sourceDisplayName string, group *workflow.TransitionGroup) workflow.PendingApproval {
+func (facts pendingApprovalFacts) presentation(
+	sourceDisplayName string,
+	sourceNodeKey string,
+	group *workflow.TransitionGroup,
+) workflow.PendingApproval {
 	return workflow.PendingApproval{
 		ID: facts.ID, Source: facts.Source, SourceSessionID: facts.SourceSessionID,
-		Transition: workflow.PendingApprovalTransition{ID: facts.TransitionID, Group: group, SourceDisplayName: sourceDisplayName},
+		Transition: workflow.PendingApprovalTransition{
+			ID: facts.TransitionID, Group: group, SourceDisplayName: sourceDisplayName,
+			SourceNodeKey: sourceNodeKey,
+		},
 		Commentary: facts.Commentary, OutputValues: facts.OutputValues, CreatedAt: facts.CreatedAt,
 	}
 }
@@ -233,17 +245,24 @@ func (branch pendingApprovalBranchFacts) choice() workflow.PendingApprovalBranch
 }
 
 func (branch pendingApprovalBranchFacts) target(
-	source workflow.CurrentNodeReference, branchCount int, targetNodeID workflow.NodeID, targetKind workflow.NodeKind, targetLabel string,
+	source workflow.CurrentNodeReference,
+	branchCount int,
+	targetNodeID workflow.NodeID,
+	targetKind workflow.NodeKind,
+	targetLabel string,
+	targetKey string,
 ) (*workflow.PendingApprovalTarget, error) {
-	targetKey := currentNodeReferenceBranchKey(source)
+	branchKey := currentNodeReferenceBranchKey(source)
 	if branchCount > 1 {
-		targetKey = &branch.TransitionBranchKey
+		branchKey = &branch.TransitionBranchKey
 	}
-	reference, err := workflow.NewCurrentNodeReference(source.TaskID, targetNodeID, targetKey)
+	reference, err := workflow.NewCurrentNodeReference(source.TaskID, targetNodeID, branchKey)
 	if err != nil {
 		return nil, err
 	}
-	return &workflow.PendingApprovalTarget{Reference: reference, DisplayName: targetLabel, NodeKind: targetKind}, nil
+	return &workflow.PendingApprovalTarget{
+		Reference: reference, DisplayName: targetLabel, Key: targetKey, NodeKind: targetKind,
+	}, nil
 }
 
 type pendingApprovalResolver struct {
@@ -275,7 +294,7 @@ func (r pendingApprovalResolver) resolve(facts pendingApprovalFacts) (workflow.P
 	if !ok {
 		return workflow.PendingApproval{}, nil, errors.New("pending approval source node is missing")
 	}
-	approval := facts.presentation(workflow.NodeDisplayLabel(source), nil)
+	approval := facts.presentation(workflow.NodeDisplayLabel(source), string(workflow.NodeKey(source)), nil)
 	group, groupAvailable := r.groups[facts.TransitionID]
 	if !groupAvailable || group.SourceNodeID != facts.Source.NodeID {
 		return approval, nil, nil
@@ -290,7 +309,10 @@ func (r pendingApprovalResolver) resolve(facts pendingApprovalFacts) (workflow.P
 		}
 		branch := pendingApprovalBranchFacts{EdgeID: edge.ID, TransitionBranchKey: workflow.TransitionBranchKey(edge.Key)}
 		choice := branch.choice()
-		resolvedTarget, err := branch.target(facts.Source, len(edges), edge.TargetNodeID, target.Kind(), workflow.NodeDisplayLabel(target))
+		resolvedTarget, err := branch.target(
+			facts.Source, len(edges), edge.TargetNodeID, target.Kind(),
+			workflow.NodeDisplayLabel(target), string(workflow.NodeKey(target)),
+		)
 		if err != nil {
 			return workflow.PendingApproval{}, nil, err
 		}

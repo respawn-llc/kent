@@ -472,6 +472,12 @@ func (c *Remote) ApproveWorkflowTask(ctx context.Context, req *taskpb.ApproveReq
 			if detail := failure.GetContextSelectionRequired(); detail != nil {
 				return &serverapi.WorkflowTaskContextSelectionRequiredError{TaskID: detail.TaskId}
 			}
+			if detail := failure.GetApprovalSelection(); detail != nil {
+				return &serverapi.WorkflowTaskApprovalSelectionError{Details: detail}
+			}
+			if detail := failure.GetTaskNotFound(); detail != nil {
+				return serverapi.ErrWorkflowTaskNotFound
+			}
 			return taskExecutionGeneratedError(failure)
 		})
 }

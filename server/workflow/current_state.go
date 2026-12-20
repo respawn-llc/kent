@@ -509,6 +509,7 @@ type PendingApprovalTransition struct {
 	ID                TransitionGroupID
 	Group             *TransitionGroup
 	SourceDisplayName string
+	SourceNodeKey     string
 }
 
 type PendingApprovalBranch struct {
@@ -520,6 +521,7 @@ type PendingApprovalBranch struct {
 type PendingApprovalTarget struct {
 	Reference   CurrentNodeReference
 	DisplayName string
+	Key         string
 	NodeKind    NodeKind
 }
 

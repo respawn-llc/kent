@@ -111,20 +111,39 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 		}
 	}
 
-	if req.Mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
-		attention, err := s.readModels.Attention.ListTask(ctx, &taskpb.TaskAttentionListRequest{TaskId: req.TaskId})
+	includeQuestions := req.Mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH
+	includeApprovals := req.ApprovalPolicy == taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_REPORT
+	if includeQuestions || includeApprovals {
+		var approvals []workflow.PendingApproval
+		if includeApprovals {
+			approvals, err = s.store.ListPendingApprovals(ctx, workflow.TaskID(req.TaskId))
+			if err != nil {
+				return nil, false, normalizeTaskObservationError(err)
+			}
+		}
+		attention, err := s.readModels.Attention.ListTaskForObservation(
+			ctx, req.TaskId, approvals, includeQuestions,
+		)
 		if err != nil {
 			return nil, false, normalizeTaskObservationError(err)
 		}
-		for _, item := range attention.Items {
-			if _, ok := item.GetDetail().(*taskpb.AttentionItem_Question); !ok {
-				continue
+		for _, item := range attention {
+			switch item.GetDetail().(type) {
+			case *taskpb.AttentionItem_Question:
+				outcome, err := taskQuestion(item, nodeKeys)
+				if err != nil {
+					return nil, false, err
+				}
+				response.Outcomes = append(response.Outcomes, outcome)
+			case *taskpb.AttentionItem_Approval:
+				response.Outcomes = append(response.Outcomes, &taskpb.ObserveOutcome{
+					Outcome: &taskpb.ObserveOutcome_WorkflowTransitionApproval{
+						WorkflowTransitionApproval: &taskpb.ObserveWorkflowTransitionApproval{
+							ApprovalSnapshot: item.GetApproval().GetApprovalSnapshot(),
+						},
+					},
+				})
 			}
-			outcome, err := taskQuestion(item, nodeKeys)
-			if err != nil {
-				return nil, false, err
-			}
-			response.Outcomes = append(response.Outcomes, outcome)
 		}
 	}
 	return response, len(response.Outcomes) > 0, nil

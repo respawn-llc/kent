@@ -162,8 +162,16 @@ func binaryTaskExecutionFailure[Request interface{ GetTaskId() string }](request
 }
 
 func binaryTaskApproveFailure(request *taskpb.ApproveRequest, err error) proto.Message {
+	var selection *serverapi.WorkflowTaskApprovalSelectionError
+	if errors.As(err, &selection) {
+		return selection.Details
+	}
 	if detail := binaryTaskExecutionDetail(err); detail != nil {
 		return detail
+	}
+	if request.GetTask() != nil && errors.Is(err, sql.ErrNoRows) {
+		taskID := request.GetTask().TaskId
+		return &taskpb.TaskNotFoundDetails{TaskId: &taskID}
 	}
 	return binaryWorkflowCreateFailure(request, err)
 }

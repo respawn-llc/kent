@@ -137,7 +137,7 @@ describe("task lifecycle client", () => {
     expect(transport.descriptorCalls[2]).toMatchObject({
       descriptor: lifecycle.TaskLifecycleService.method.approve,
       request: create(lifecycle.ApproveRequestSchema, {
-        approvalId: "11111111-1111-4111-8111-111111111111",
+        target: { case: "approvalId", value: "11111111-1111-4111-8111-111111111111" },
       }),
       options: { timeoutMs: null },
     });

@@ -1,10 +1,13 @@
 package protoapi_test
 
 import (
+	"errors"
 	"testing"
 
+	"buf.build/go/protovalidate"
 	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestWorkflowApprovalIdentityBoundary(t *testing.T) {
@@ -20,7 +23,9 @@ func TestWorkflowApprovalIdentityBoundary(t *testing.T) {
 		{id: "11111111-1111-1111-8111-111111111111"},
 	} {
 		t.Run(test.id, func(t *testing.T) {
-			encoded, err := protoapi.Marshal(&taskpb.ApproveRequest{ApprovalId: test.id})
+			encoded, err := protoapi.Marshal(&taskpb.ApproveRequest{
+				Target: &taskpb.ApproveRequest_ApprovalId{ApprovalId: test.id},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -28,6 +33,62 @@ func TestWorkflowApprovalIdentityBoundary(t *testing.T) {
 			if (err == nil) != test.accepted {
 				t.Errorf("approval identity acceptance = %v, want %t", err, test.accepted)
 			}
+		})
+	}
+}
+
+func TestWorkflowApprovalTaskTargetValidatesWorkflowSelectors(t *testing.T) {
+	valid := &taskpb.ApproveRequest{
+		Target: &taskpb.ApproveRequest_Task{Task: &taskpb.ApproveTaskTarget{
+			TaskId: "task-1", TransitionKey: proto.String("plan_review"), SourceNodeKey: proto.String("plan"),
+		}},
+	}
+	if err := protoapi.Validate(valid); err != nil {
+		t.Fatalf("valid approval selectors: %v", err)
+	}
+
+	for _, test := range []struct {
+		field string
+		build func() *taskpb.ApproveRequest
+	}{
+		{
+			field: "transition_key",
+			build: func() *taskpb.ApproveRequest {
+				return &taskpb.ApproveRequest{
+					Target: &taskpb.ApproveRequest_Task{Task: &taskpb.ApproveTaskTarget{
+						TaskId: "task-1", TransitionKey: proto.String("Plan Review"),
+					}},
+				}
+			},
+		},
+		{
+			field: "source_node_key",
+			build: func() *taskpb.ApproveRequest {
+				return &taskpb.ApproveRequest{
+					Target: &taskpb.ApproveRequest_Task{Task: &taskpb.ApproveTaskTarget{
+						TaskId: "task-1", SourceNodeKey: proto.String("Plan Review"),
+					}},
+				}
+			},
+		},
+	} {
+		t.Run(test.field, func(t *testing.T) {
+			err := protoapi.Validate(test.build())
+			var validation *protovalidate.ValidationError
+			if err == nil || !errors.As(err, &validation) {
+				t.Fatalf("approval selector validation = %v, want a Protobuf validation failure", err)
+			}
+			for _, violation := range validation.Violations {
+				if violation.Proto.GetField() == nil {
+					continue
+				}
+				for _, element := range violation.Proto.GetField().GetElements() {
+					if element.GetFieldName() == test.field {
+						return
+					}
+				}
+			}
+			t.Fatalf("validation did not identify selector field %q: %v", test.field, err)
 		})
 	}
 }

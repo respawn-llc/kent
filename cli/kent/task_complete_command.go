@@ -98,9 +98,9 @@ func taskCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 		completion := resp.GetAgentCompletion()
 		if parsed.JSONPayloadSet || parsed.JSONFileSet {
 			return writeCommandJSON(stdout, stderr, taskCompleteJSONResponse{
-				TaskID:            completion.TaskId,
-				CurrentNodes:      completion.CurrentNodes,
-				PendingApprovalID: completion.PendingApprovalId,
+				TaskID:          completion.TaskId,
+				CurrentNodes:    completion.CurrentNodes,
+				PendingApproval: completion.PendingApproval,
 			})
 		}
 		writeTaskCompleteResult(stdout, completion)
@@ -509,15 +509,15 @@ func writeTaskCompleteUsage(stderr io.Writer) {
 }
 
 func writeTaskCompleteResult(stdout io.Writer, resp *taskpb.AgentCompletion) {
-	if resp.PendingApprovalId != nil {
-		fmt.Fprintf(stdout, "Completion is awaiting approval %s.\n", *resp.PendingApprovalId)
+	if resp.GetPendingApproval() {
+		fmt.Fprintln(stdout, "Completion is awaiting approval.")
 		return
 	}
 	fmt.Fprintf(stdout, "Completion scheduled. The transition %s → %s will execute now. Your next agent turn will begin with the next workflow instructions.\n", resp.Handoff.SourceNodeDisplayName, resp.Handoff.DestinationDisplayName)
 }
 
 type taskCompleteJSONResponse struct {
-	TaskID            string                         `json:"task_id"`
-	CurrentNodes      []*taskpb.AttentionCurrentNode `json:"current_nodes"`
-	PendingApprovalID *string                        `json:"pending_approval_id,omitempty"`
+	TaskID          string                         `json:"task_id"`
+	CurrentNodes    []*taskpb.AttentionCurrentNode `json:"current_nodes"`
+	PendingApproval bool                           `json:"pending_approval,omitempty"`
 }

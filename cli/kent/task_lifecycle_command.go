@@ -745,13 +745,23 @@ func taskInterruptSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 
 func taskApproveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task approve", stderr, taskApproveUsage)
-	positionals, flagArgs := takeLeadingPositionals(args, 1)
-	if ok, exitCode := parseCommandFlags(fs, flagArgs); !ok {
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
+	transitionKey := fs.String("transition", "", "Workflow Transition key to select an approval")
+	sourceNodeKey := fs.String("from", "", "source Node key to select an approval")
+	positionals, ok, exitCode := parseInterspersedPositionals(fs, args)
+	if !ok {
 		return exitCode
 	}
-	positionals = append(positionals, fs.Args()...)
 	if len(positionals) != 1 {
-		fmt.Fprintln(stderr, "task approve requires <approval-id>")
+		fmt.Fprintln(stderr, "task approve requires <short-id-or-task-id>")
+		return 2
+	}
+	if flagExplicit(fs, "transition") && strings.TrimSpace(*transitionKey) == "" {
+		fmt.Fprintln(stderr, "--transition requires a non-blank Workflow Transition key")
+		return 2
+	}
+	if flagExplicit(fs, "from") && strings.TrimSpace(*sourceNodeKey) == "" {
+		fmt.Fprintln(stderr, "--from requires a non-blank source Node key")
 		return 2
 	}
 	invokingSessionID, err := workflowTaskInvokingSessionID()
@@ -759,15 +769,30 @@ func taskApproveSubcommand(args []string, stdout io.Writer, stderr io.Writer) in
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	return runWorkflowCommandSession(stderr, func(_ config.Connection, remote *client.Remote) int {
+	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
 		ctx, cancel := context.WithTimeout(context.Background(), workflowCommandTimeout)
 		defer cancel()
+		task, err := resolveWorkflowTask(ctx, cfg, remote, remote, *projectRef, positionals[0])
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		target := &taskpb.ApproveTaskTarget{TaskId: task.Summary.Id}
+		if flagExplicit(fs, "transition") {
+			target.TransitionKey = transitionKey
+		}
+		if flagExplicit(fs, "from") {
+			target.SourceNodeKey = sourceNodeKey
+		}
 		resp, err := remote.ApproveWorkflowTask(ctx, &taskpb.ApproveRequest{
-			ApprovalId:        positionals[0],
+			Target:            &taskpb.ApproveRequest_Task{Task: target},
 			InvokingSessionId: invokingSessionID,
 		})
 		if err != nil {
-			if !writeWorkflowTaskContextSelectionError(stderr, err) && !writeWorkflowTaskMutationSelfTargetError(stderr, err) {
+			if !writeWorkflowTaskApprovalSelectionError(stderr, err) &&
+				!writeWorkflowTaskApprovalSelectorValidationError(stderr, err) &&
+				!writeWorkflowTaskContextSelectionError(stderr, err) &&
+				!writeWorkflowTaskMutationSelfTargetError(stderr, err) {
 				fmt.Fprintln(stderr, err)
 			}
 			return 1
@@ -775,7 +800,7 @@ func taskApproveSubcommand(args []string, stdout io.Writer, stderr io.Writer) in
 		applied := resp.GetApplied()
 		detail, err := getWorkflowTaskByID(context.Background(), remote, applied.TaskId)
 		if err != nil {
-			fmt.Fprintf(stderr, "approved workflow change %s but failed to load task detail for output: %v\n", positionals[0], err)
+			fmt.Fprintf(stderr, "approved workflow change for task %s but failed to load task detail for output: %v\n", positionals[0], err)
 			return 1
 		}
 		writeTaskLifecycleResult(stdout, "Approved", detail)

@@ -6,7 +6,12 @@ describe("Workflow Approval identity boundary", () => {
   it("accepts only canonical UUID-v4 request identities", () => {
     const canonical = "11111111-1111-4111-8111-111111111111";
     expect(() =>
-      validate(ApproveRequestSchema, create(ApproveRequestSchema, { approvalId: canonical })),
+      validate(
+        ApproveRequestSchema,
+        create(ApproveRequestSchema, {
+          target: { case: "approvalId", value: canonical },
+        }),
+      ),
     ).not.toThrow();
     for (const approvalId of [
       "",
@@ -15,7 +20,14 @@ describe("Workflow Approval identity boundary", () => {
       `${canonical}\t`,
       "11111111-1111-1111-8111-111111111111",
     ]) {
-      expect(() => validate(ApproveRequestSchema, create(ApproveRequestSchema, { approvalId }))).toThrow();
+      expect(() =>
+        validate(
+          ApproveRequestSchema,
+          create(ApproveRequestSchema, {
+            target: { case: "approvalId", value: approvalId },
+          }),
+        ),
+      ).toThrow();
     }
   });
 });

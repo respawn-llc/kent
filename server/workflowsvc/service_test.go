@@ -3095,7 +3095,7 @@ func TestServiceWorkflowGraphSaveRejectsStaleNoop(t *testing.T) {
 }
 
 func TestServiceWorkflowGraphSaveResolvesNodeGroupKeyWhenIDIsAbsent(t *testing.T) {
-	ctx, service, workflowID := newWorkflowGraphAtomicFanOutFixture(t)
+	ctx, service, workflowID, _ := newWorkflowGraphAtomicFanOutFixture(t)
 	current, groupID := addWorkflowGraphAtomicParallelNodeGroup(t, ctx, service, workflowID)
 	graph := protoapi.WorkflowGraphDraftFromDefinition(current)
 	for index := range graph.Nodes {
@@ -3124,7 +3124,7 @@ func TestServiceWorkflowGraphSaveResolvesNodeGroupKeyWhenIDIsAbsent(t *testing.T
 }
 
 func TestServiceWorkflowGraphSaveAllowsRemovingNodeGroupWithoutConfirmation(t *testing.T) {
-	ctx, service, workflowID := newWorkflowGraphAtomicFanOutFixture(t)
+	ctx, service, workflowID, _ := newWorkflowGraphAtomicFanOutFixture(t)
 	current, removedGroupID := addWorkflowGraphAtomicParallelNodeGroup(t, ctx, service, workflowID)
 	graph := protoapi.WorkflowGraphDraftFromDefinition(current)
 	graph.NodeGroups = slices.DeleteFunc(graph.NodeGroups, func(group *pb.GraphDraftNodeGroup) bool {

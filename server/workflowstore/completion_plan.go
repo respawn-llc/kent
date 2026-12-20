@@ -164,8 +164,8 @@ func (s *Store) planSequentialCompletion(
 		result.legacyFallbacks = append(result.legacyFallbacks, *materialized.LegacyFallback)
 	}
 	if target.Edge.RequiresApproval {
-		approval, err := newPendingApproval(current, group, workflow.NodeDisplayLabel(source), target.Edge, target.Node,
-			materialized.CurrentNode, req.Commentary, req.OutputValues, s.now().UTC())
+		approval, err := newPendingApproval(current, group, source, target.Edge, target.Node,
+			materialized.CurrentNode.Reference, req.Commentary, req.OutputValues, s.now().UTC())
 		if err != nil {
 			return CurrentNodeCompletionResult{}, err
 		}
@@ -200,7 +200,7 @@ func (s *Store) CommitCurrentNodeCompletion(ctx context.Context, prepared Curren
 	for _, detail := range result.legacyFallbacks {
 		reportLegacyContinuationSourceAfterCommit(s.invariantPolicy, detail)
 	}
-	if len(mutation.Removed) != 0 {
+	if len(mutation.Removed) != 0 || result.PendingApproval != nil {
 		event := workflowcontract.Event{
 			ProjectID: &prepared.plan.task.ProjectID, WorkflowID: &prepared.plan.task.WorkflowID,
 			Resource: workflowcontract.EventResourceTask, Action: workflowcontract.EventActionCompleted,
@@ -216,6 +216,9 @@ func (s *Store) CommitCurrentNodeCompletion(ctx context.Context, prepared Curren
 func (s *Store) PlanPendingApproval(ctx context.Context, id workflow.ApprovalID) (prepared PendingApprovalPlan, resultErr error) {
 	facts, err := pendingApprovalByID(ctx, s.queries, id)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return PendingApprovalPlan{}, ErrPendingApprovalNotFound
+		}
 		return PendingApprovalPlan{}, err
 	}
 	defer func() {
