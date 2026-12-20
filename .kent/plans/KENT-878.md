@@ -111,6 +111,9 @@
    - [x] Cover metadata-free attached Workspace membership with the existing Windows case-alias behavior; compile the Windows test, with runtime execution assigned to separate QA.
    - [x] Restore `filepath.Rel` component containment for ordinary roots while retaining exact cache-root matching.
    - [x] Run focused tools/runtimewire tests, the full server suite, server lint, native Go build, Windows test-binary cross-compile, and diff checks.
+15. [x] Consolidate ordinary root containment before the metadata fallback.
+   - [x] Compute the ordinary lexical containment result once for every root.
+   - [x] Run focused tools/runtimewire tests, server lint, native Go build, Windows test-binary cross-compile, and diff checks.
 
 ## Testing
 
