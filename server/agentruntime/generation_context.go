@@ -149,9 +149,6 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 		priority: steeringPriorityNormal,
 		items:    []steeringItem{{generationContext: &record}},
 	})
-	if receipt.Committed && !e.workflowPromptActive() && e.store.Meta().HeadlessActive != e.cfg.HeadlessMode {
-		err = errors.Join(err, e.store.SetHeadlessActive(e.cfg.HeadlessMode))
-	}
 	if err != nil {
 		return receipt, err
 	}
