@@ -50,10 +50,17 @@ func registerRuntimeLiveGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 			apicontract.RuntimeLiveControlService.LiveWatch,
 			func(_ *promptpb.LiveWatchRequest, err error) proto.Message {
 				switch {
-				case errors.Is(err, serverapi.ErrRuntimeNoActiveRun):
+				case errors.Is(err, serverapi.ErrRuntimeWatchPromptsExcluded),
+					errors.Is(err, serverapi.ErrRuntimeNoActiveRun):
 					identity, identityErr := protoapi.SessionTargetErrorIdentity(err)
 					if identityErr != nil {
 						return binaryInternalFailure(errors.Join(err, identityErr))
+					}
+					if errors.Is(err, serverapi.ErrRuntimeWatchPromptsExcluded) {
+						return &promptpb.LiveWatchError{
+							Code:   "prompts_excluded",
+							Detail: &promptpb.LiveWatchError_PromptsExcluded{PromptsExcluded: identity},
+						}
 					}
 					return &promptpb.LiveWatchError{Code: "no_active_run", Detail: &promptpb.LiveWatchError_NoActiveRun{NoActiveRun: identity}}
 				case errors.Is(err, serverapi.ErrStreamFailed):
