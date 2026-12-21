@@ -1,44 +1,44 @@
+import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
+
 plugins {
-    alias(libs.plugins.kotlin.multiplatform)
-    alias(libs.plugins.android.kmp.library)
-    id("com.android.lint")
-    alias(libs.plugins.compose)
-    alias(libs.plugins.compose.compiler)
+    id("mobile.compose")
     alias(libs.plugins.metro)
-    id("mobile.android")
+    alias(libs.plugins.serialization)
 }
 
 kotlin {
-    android {
-        withHostTest {}
+    targets.withType<KotlinMultiplatformAndroidLibraryTarget>().configureEach {
+        androidResources.enable = true
     }
-
-    listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
-        target.binaries.framework {
+    targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>().configureEach {
+        binaries.framework {
             baseName = "KentShared"
+            export(projects.infra.navigation)
         }
     }
 
     sourceSets.commonMain.dependencies {
+        implementation(projects.arch)
+        implementation(projects.domain)
+        implementation(libs.serialization.json)
+        implementation(libs.coroutines)
+        implementation(libs.kermit)
+        implementation(projects.feature.settings)
+        api(projects.infra.navigation)
+        implementation(projects.ui)
+        implementation(projects.infra.network)
+        implementation(projects.infra.local)
+        implementation(projects.infra.database)
+        implementation(projects.data.settings)
         api(libs.compose.runtime)
         implementation(libs.compose.foundation)
         implementation(libs.compose.material3)
         implementation(libs.compose.resources)
     }
-
-    sourceSets.named("androidHostTest") {
-        dependencies {
-            implementation(libs.kotest.runner)
-            runtimeOnly(libs.junit.platform.launcher)
-        }
-    }
+    sourceSets.androidMain.dependencies { api(projects.arch) }
 }
 
 compose.resources {
     packageOfResClass = "sh.kent.mobile.resources"
     generateResClass = always
-}
-
-tasks.withType<Test>().configureEach {
-    useJUnitPlatform()
 }

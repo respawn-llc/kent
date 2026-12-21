@@ -9,7 +9,7 @@
 | Form validation          | KMP Utils `inputforms` for fast checks of user-entered values.                                               |
 | API                      | Square Wire generates Kotlin DTOs from Kent’s Protobuf schemas into `commonMain`.                            |
 | Networking               | Ktor Client with OkHttp on Android and Darwin on iOS. Use Kent’s binary WebSocket protocol for API messages. |
-| Navigation               | Decompose                                                                                                    |
+| Navigation               | Decompose; use `disableInputDuringAnimation` for page stack transitions.                                     |
 | Local storage            | SQLDelight with SQLite for features that need relational storage. Draft storage is a separate decision.      |
 | Background notifications | Official builds use FCM via Kent’s closed-source relay. Self-built iOS apps can use direct APNs.             |
 | Crash reporting          | Firebase Crashlytics, enabled by default with an opt-out setting.                                            |
@@ -23,14 +23,25 @@ Kent mobile uses one Kotlin Multiplatform build under `apps/mobile`, with shared
 - Data modules implement domain contracts and coordinate data sources.
 - Infrastructure modules own platform APIs, network transport, and storage. The composition root binds implementations to contracts.
 - Feature modules own FlowMVI containers and their Compose Multiplatform screens. Keep shared logic and containers independent of Compose so a future Swift UI can use them. Use Material 3 for the shared UI.
+- Name typed FlowMVI intents for user actions, such as editing an address or tapping Connect. Send them from the subscribed screen scope with `Intent.send()`. Pass immutable values and callbacks to rendering functions.
 
 ## API and storage
 
 Read operation metadata from the generated Protobuf descriptor set. Follow the [server API contract](specs/server-api-contract.md) when decoding responses and events. For fast feedback on user input, use KMP Utils and small Kotlin validators for checks such as UUID or URL syntax.
 
+Do not run Go or Buf from the mobile build. The server API contract defines the temporary Settings Connect exception until KENT-844.
+
 Use ApiResult for structured recoverable errors. Use SQLDelight over SQLite when a feature requires relational storage.
 
+Keep `PrivateSettings` to one small preferences record, separate from regular preferences. Android stores it in one encrypted DataStore file. On iOS, Keychain `SecItem` operations read and write one whole `CFData` value, not a stream. Stream serialization where the storage API permits and avoid extra copies. Settings updates commit a whole value, so do not put lists, maps, or other fields that grow with use in settings models. Put usage history in the database and document this boundary beside each settings model.
+
 ## Contributor tools
+
+### Brand palette source
+
+`BrandColors.kt` uses `material-color-utilities` 0.2.6 (Python), `Variant.EXPRESSIVE`, and contrast level `0.0`. Build light and dark schemes from blue `#3185FC`. Keep its surface and neutral roles, including dark surface `#12131A`. For each secondary, tertiary, and error role, take the corresponding **primary** role from an Expressive scheme generated with the family seed: `#F96824` for secondary and tertiary, `#DC2E3C` for error.
+
+For each accent-family role, including its fixed and “on” roles, set the final color to the sampled role's HCT tone in `TonalPalette(Hct(seed).hue, Hct(seed).chroma)`. Apply this step to `surfaceTint` with the primary seed. Set `primary` and `primaryContainer` to Kent blue, `secondary` and `tertiary` to orange, `error` to the error seed, and `onPrimary`, `onPrimaryContainer`, `onSecondary`, and `onTertiary` to `#12100E` in both schemes. Use `onSurface` for `onBackground`. Export the color roles except `shadow` in Material utility order.
 
 Use KSRC for Kotlin dependency source inspection. Write unit tests with Kotest without mocks.
 

@@ -5,15 +5,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import sh.kent.mobile.App
-import sh.kent.mobile.createAppGraph
+import sh.kent.mobile.navigation.retainedNavigation
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val graph = createAppGraph()
-        setContent { App(graph) }
+        val host = application
+        check(host is KentApplication) { "MainActivity requires KentApplication" }
+        val navigation = retainedNavigation(host.app.navigation)
+        setContent { host.app.Content(navigation = navigation) }
     }
 }

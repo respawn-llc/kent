@@ -1,3 +1,20 @@
+kent-mobile:
+  includes:
+  - "**/src/**/*.kt"
+  ForbiddenMobileSyntax:
+    active: true
+  ForbiddenMobileApiReference:
+    active: true
+  ForbiddenMobileApiUsage:
+    active: true
+  DecomposeBoundary:
+    active: true
+    excludes:
+    - "**/infra/navigation/**"
+  ImplicitUnitExpressionBody:
+    active: true
+  SealedWhenTypeBranch:
+    active: true
 config:
   validation: true
   warningsAsErrors: true

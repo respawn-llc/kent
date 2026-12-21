@@ -1,0 +1,26 @@
+<resources>
+    <string name="settings">Settings</string>
+    <string name="settings_error">Settings couldn’t be loaded</string>
+    <string name="appearance">Appearance</string>
+    <string name="theme">Theme</string>
+    <string name="system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="clock_format">Clock format</string>
+    <string name="clock_hours_12">12-hour</string>
+    <string name="clock_hours_24">24-hour</string>
+    <string name="device_colors">Device colors</string>
+    <string name="server">Server</string>
+    <string name="server_address">Server address</string>
+    <string name="address_invalid">Enter a complete server address, such as wss://example.com:8443/rpc.</string>
+    <string name="address_rejected">Enter a host and optional port, such as example.com:8443, with or without /rpc. Use wss:// when available. ws:// is also accepted.</string>
+    <string name="connect">Connect</string>
+    <string name="retry">Retry</string>
+    <string name="connection_success">Connection verified · %1$s</string>
+    <string name="connection_version_mismatch">The server requires protocol %1$s</string>
+    <string name="connection_unreachable">Couldn’t reach this server</string>
+    <string name="connection_invalid_response">The server sent an invalid handshake response</string>
+    <string name="connection_rejected">The server rejected the connection</string>
+    <string name="connection_encryption_required">Enter a secure WebSocket address that starts with wss://</string>
+    <string name="connection_platform_blocked">Your device blocked this connection. Try a secure WebSocket address that starts with wss://.</string>
+</resources>
