@@ -2,7 +2,6 @@ package shell
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"core/server/commandenv"
@@ -22,7 +21,7 @@ func TestPrepareManagedShellKeepsExplicitNonLoginShellChoices(t *testing.T) {
 	} {
 		prepared, err := prepareManagedShell(managedShellInvocation{
 			shell: stringPointer(test.shell), command: "command",
-		}, environment)
+		}, commandenv.ManagedCommandEnvironment(environment))
 		if err != nil {
 			t.Fatalf("%s: %v", test.shell, err)
 		}
@@ -39,7 +38,7 @@ func TestPrepareManagedShellUsesSharedLoginConvention(t *testing.T) {
 	}
 	prepared, err := prepareManagedShell(managedShellInvocation{
 		shell: stringPointer("/bin/tcsh"), command: "command", login: true,
-	}, environment)
+	}, commandenv.ManagedCommandEnvironment(environment))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,63 +47,32 @@ func TestPrepareManagedShellUsesSharedLoginConvention(t *testing.T) {
 	}
 }
 
-func TestPrepareManagedShellStagesSelectedBASHENVOutsideWrapperEnvironment(t *testing.T) {
-	for _, test := range []struct {
-		name  string
-		value *string
-	}{
-		{name: "absent"},
-		{name: "empty", value: stringPointer("")},
-		{name: "set", value: stringPointer("/developer/bashrc")},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			entries := []string{"PATH=/developer/bin"}
-			if test.value != nil {
-				entries = append(entries, "BASH_ENV="+*test.value)
-			}
-			environment, err := commandenv.NewEnvironment(entries)
-			if err != nil {
-				t.Fatal(err)
-			}
+func TestPrepareManagedShellPreservesBASHENVForOtherShellFamilies(t *testing.T) {
+	value := "/developer/bash\nstartup"
+	environment, err := commandenv.NewEnvironment([]string{
+		"PATH=/developer/bin",
+		"BASH_ENV=" + value,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range []string{"/bin/tcsh", "/usr/bin/fish", "/usr/bin/nu", "/bin/sh"} {
+		t.Run(shell, func(t *testing.T) {
 			prepared, err := prepareManagedShell(managedShellInvocation{
-				shell: stringPointer("/bin/bash-3.2"), command: "command",
-			}, environment)
+				shell: stringPointer(shell), command: "command",
+			}, commandenv.ManagedCommandEnvironment(environment))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if test.value == nil {
-				if _, present := prepared.environment.Lookup("BASH_ENV"); present {
-					t.Fatal("BASH_ENV was added when it was absent")
-				}
-				if len(prepared.environment.Entries()) != 1 ||
-					!slices.Equal(prepared.command, []string{"/bin/bash-3.2", "-c", "command"}) {
-					t.Fatal("wrapper added a BASH_ENV transfer when the variable was absent")
-				}
-				return
+			preparedEnvironment, managed := prepared.environment.ManagedEnvironment()
+			if !managed {
+				t.Fatal("prepared command lost its managed environment")
 			}
-			if value, present := prepared.environment.Lookup("BASH_ENV"); !present || value != "/dev/null" {
-				t.Fatalf("wrapper BASH_ENV = %q, present %t; want startup suppression", value, present)
+			if got, present := preparedEnvironment.Lookup("BASH_ENV"); !present || got != value {
+				t.Fatalf("selected BASH_ENV = %q, present %t; want the captured value", got, present)
 			}
-			var transferKey string
-			for _, entry := range prepared.environment.Entries() {
-				key, value, ok := strings.Cut(entry, "=")
-				if ok && strings.HasPrefix(key, "KENT_INTERNAL_BASH_ENV_") {
-					if transferKey != "" || value != *test.value {
-						t.Fatalf("unexpected transferred environment entry %q", entry)
-					}
-					transferKey = key
-				}
-			}
-			if transferKey == "" {
-				t.Fatalf("BASH_ENV was not safely staged for the submitted command: %#v", prepared.command)
-			}
-			wantCommand := []string{
-				"/bin/bash-3.2",
-				"-c",
-				`export BASH_ENV="$` + transferKey + `"` + "\nunset " + transferKey + "\ncommand",
-			}
-			if !slices.Equal(prepared.command, wantCommand) {
-				t.Fatalf("managed Bash invocation = %#v, want staged BASH_ENV restored before command", prepared.command)
+			if prepared.command[len(prepared.command)-1] != "command" {
+				t.Fatalf("submitted command changed for %s: %#v", shell, prepared.command)
 			}
 		})
 	}

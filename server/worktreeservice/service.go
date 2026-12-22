@@ -2401,11 +2401,13 @@ func (s *Service) runSetupScript(ctx context.Context, scriptPath string, payload
 		return &setupScriptError{Message: fmt.Sprintf("marshal setup payload: %v", err)}
 	}
 	baseEnvironment := os.Environ()
+	commandEnvironment := commandenv.NativeCommandEnvironment(baseEnvironment)
 	if s.serviceEnvironment != nil {
 		childEnvironment, environmentErr := s.serviceEnvironment.ChildEnvironment(s.persistenceRoot, false)
 		if environmentErr != nil {
 			return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", environmentErr), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
 		}
+		commandEnvironment = commandenv.ManagedCommandEnvironment(childEnvironment)
 		baseEnvironment = childEnvironment.Entries()
 	}
 	environment, err := buildSetupEnvironment(baseEnvironment, payload, platformSetupEnvironmentKeyCanonicalizer)
@@ -2415,13 +2417,9 @@ func (s *Service) runSetupScript(ctx context.Context, scriptPath string, payload
 	if err != nil {
 		return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", err), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
 	}
-	commandEnvironment := commandenv.CommandEnvironment{Native: environment}
-	if s.serviceEnvironment != nil {
-		values, err := commandenv.NewEnvironment(environment)
-		if err != nil {
-			return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", err), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
-		}
-		commandEnvironment = commandenv.CommandEnvironment{Managed: &values}
+	commandEnvironment, err = commandEnvironment.WithEntries(environment)
+	if err != nil {
+		return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", err), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
 	}
 	cmd, err := commandenv.CommandContext(
 		setupCtx,

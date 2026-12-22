@@ -72,7 +72,7 @@ func (r *Resolver) Capture(ctx context.Context) (Environment, error) {
 		With("PATH", bootstrapSearchPath)
 	invocation := BuildShellInvocation(
 		current.shell,
-		captureScript(filepath.Base(current.shell), markers.start, markers.end),
+		captureScript(ConfiguredShellFamily(current.shell), markers.start, markers.end),
 		true,
 		false,
 	)
@@ -157,14 +157,14 @@ func captureMarkers() (captureFrame, error) {
 	}, nil
 }
 
-func captureScript(shellName string, start, end []byte) string {
+func captureScript(shellFamily ShellFamily, start, end []byte) string {
 	startMarker := string(start)
 	endMarker := string(end)
 	var script strings.Builder
-	switch shellName {
-	case "bash":
+	switch shellFamily {
+	case ShellFamilyBash:
 		script.WriteString(`if [ -z "${BASH_ENV-}" ] && [ -n "${HOME-}" ] && [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi`)
-	case "zsh":
+	case ShellFamilyZsh:
 		script.WriteString(`if [[ -n "${ZDOTDIR-}" ]]; then rc="$ZDOTDIR/.zshrc"; elif [[ -n "${HOME-}" ]]; then rc="$HOME/.zshrc"; else rc=; fi; [[ -r "$rc" ]] && . "$rc"`)
 	}
 	if script.Len() > 0 {

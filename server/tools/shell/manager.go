@@ -192,13 +192,15 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 	ownerSessionID := strings.TrimSpace(req.OwnerSessionID)
 	ownerStepID := strings.TrimSpace(req.OwnerStepID)
 	baseEnvironment := os.Environ()
-	hookEnvironment := commandenv.CommandEnvironment{Native: baseEnvironment}
+	commandEnvironment := commandenv.NativeCommandEnvironment(baseEnvironment)
+	hookEnvironment := commandEnvironment
 	if m.serviceEnvironment != nil {
 		childEnvironment, environmentErr := m.serviceEnvironment.EnvironmentForCommand(ctx, m.persistenceRoot, true)
 		if environmentErr != nil {
 			return processResult{}, fmt.Errorf("prepare shell environment: %w", environmentErr)
 		}
-		hookEnvironment = commandenv.CommandEnvironment{Managed: &childEnvironment}
+		commandEnvironment = commandenv.ManagedCommandEnvironment(childEnvironment)
+		hookEnvironment = commandEnvironment
 		baseEnvironment = childEnvironment.Entries()
 	}
 	environment := tools.EnrichShellEnvForInvocation(baseEnvironment, ownerSessionID, ownerStepID)
@@ -206,31 +208,20 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 	if err != nil {
 		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
 	}
-	commandEnvironment := commandenv.CommandEnvironment{
-		Native: environment,
-	}
-	var selectedEnvironment *commandenv.Environment
-	if m.serviceEnvironment != nil {
-		values, err := commandenv.NewEnvironment(environment)
-		if err != nil {
-			return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
-		}
-		selectedEnvironment = &values
-		commandEnvironment = commandenv.CommandEnvironment{Managed: selectedEnvironment}
+	commandEnvironment, err = commandEnvironment.WithEntries(environment)
+	if err != nil {
+		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
 	}
 	commandArgs := req.Command
 	argv0 := ""
 	if req.managedShell != nil {
-		if selectedEnvironment == nil {
-			return processResult{}, errors.New("managed shell command requires a managed service environment")
-		}
-		prepared, prepareErr := prepareManagedShell(*req.managedShell, *selectedEnvironment)
+		prepared, prepareErr := prepareManagedShell(*req.managedShell, commandEnvironment)
 		if prepareErr != nil {
 			return processResult{}, fmt.Errorf("prepare managed shell command: %w", prepareErr)
 		}
 		commandArgs = prepared.command
 		argv0 = prepared.argv0
-		commandEnvironment = commandenv.CommandEnvironment{Managed: &prepared.environment}
+		commandEnvironment = prepared.environment
 	}
 	cmd, err := commandenv.CommandContext(context.Background(), commandEnvironment, commandArgs[0], commandArgs[1:]...)
 	if err != nil {

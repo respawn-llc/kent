@@ -3,6 +3,7 @@ package commandenv
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 
@@ -13,10 +14,66 @@ type Environment struct {
 	values map[string]string
 }
 
-// CommandEnvironment carries ordered native exports or managed exports with PATH lookup.
+type commandEnvironmentKind uint8
+
+const (
+	nativeCommandEnvironment commandEnvironmentKind = iota + 1
+	managedCommandEnvironment
+)
+
+// CommandEnvironment is a native ordered export list or a managed environment with PATH lookup.
 type CommandEnvironment struct {
-	Native  []string
-	Managed *Environment
+	kind    commandEnvironmentKind
+	native  []string
+	managed Environment
+}
+
+func NativeCommandEnvironment(entries []string) CommandEnvironment {
+	return CommandEnvironment{kind: nativeCommandEnvironment, native: slices.Clone(entries)}
+}
+
+func ManagedCommandEnvironment(environment Environment) CommandEnvironment {
+	return CommandEnvironment{kind: managedCommandEnvironment, managed: environment}
+}
+
+func (e CommandEnvironment) WithEntries(entries []string) (CommandEnvironment, error) {
+	switch e.kind {
+	case nativeCommandEnvironment:
+		return NativeCommandEnvironment(entries), nil
+	case managedCommandEnvironment:
+		environment, err := NewEnvironment(entries)
+		if err != nil {
+			return CommandEnvironment{}, err
+		}
+		return ManagedCommandEnvironment(environment), nil
+	default:
+		return CommandEnvironment{}, errors.New("command environment mode is required")
+	}
+}
+
+func (e CommandEnvironment) Entries() ([]string, error) {
+	switch e.kind {
+	case nativeCommandEnvironment:
+		return slices.Clone(e.native), nil
+	case managedCommandEnvironment:
+		return e.managed.Entries(), nil
+	default:
+		return nil, errors.New("command environment mode is required")
+	}
+}
+
+func (e CommandEnvironment) ManagedEnvironment() (Environment, bool) {
+	if e.kind != managedCommandEnvironment {
+		return Environment{}, false
+	}
+	return e.managed, true
+}
+
+func (e CommandEnvironment) WithManagedEnvironment(environment Environment) (CommandEnvironment, error) {
+	if e.kind != managedCommandEnvironment {
+		return CommandEnvironment{}, errors.New("managed command environment is required")
+	}
+	return ManagedCommandEnvironment(environment), nil
 }
 
 func NewEnvironment(entries []string) (Environment, error) {

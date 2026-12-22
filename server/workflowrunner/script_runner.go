@@ -80,11 +80,13 @@ func currentNodeScriptCommand(
 		return sessionruntime.ScriptCommand{}, err
 	}
 	baseEnvironment := os.Environ()
+	commandEnvironment := commandenv.NativeCommandEnvironment(baseEnvironment)
 	if serviceEnvironment != nil {
 		childEnvironment, err := serviceEnvironment.ChildEnvironment(persistenceRoot, true)
 		if err != nil {
 			return sessionruntime.ScriptCommand{}, fmt.Errorf("prepare Workflow Script environment: %w", err)
 		}
+		commandEnvironment = commandenv.ManagedCommandEnvironment(childEnvironment)
 		baseEnvironment = childEnvironment.Entries()
 	}
 	env := tools.EnrichShellEnv(baseEnvironment)
@@ -101,13 +103,9 @@ func currentNodeScriptCommand(
 	if err != nil {
 		return sessionruntime.ScriptCommand{}, fmt.Errorf("prepare Workflow Script environment: %w", err)
 	}
-	commandEnvironment := commandenv.CommandEnvironment{Native: env}
-	if serviceEnvironment != nil {
-		values, err := commandenv.NewEnvironment(env)
-		if err != nil {
-			return sessionruntime.ScriptCommand{}, fmt.Errorf("prepare Workflow Script environment: %w", err)
-		}
-		commandEnvironment = commandenv.CommandEnvironment{Managed: &values}
+	commandEnvironment, err = commandEnvironment.WithEntries(env)
+	if err != nil {
+		return sessionruntime.ScriptCommand{}, fmt.Errorf("prepare Workflow Script environment: %w", err)
 	}
 	return sessionruntime.ScriptCommand{
 		Path: resolvedPath, Workdir: stringPointer(executionRoot.EffectiveRoot()),

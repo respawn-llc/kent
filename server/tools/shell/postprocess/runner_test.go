@@ -54,7 +54,8 @@ func testStringPointer(value string) *string {
 }
 
 func withNativeEnvironment(req Request) Request {
-	req.Environment = &commandenv.CommandEnvironment{Native: os.Environ()}
+	environment := commandenv.NativeCommandEnvironment(os.Environ())
+	req.Environment = &environment
 	return req
 }
 

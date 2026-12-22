@@ -41,6 +41,14 @@ func TestBuildShellInvocationKeepsExplicitNonLoginShells(t *testing.T) {
 	}
 }
 
+func TestConfiguredShellFamilyRecognizesVersionedBash(t *testing.T) {
+	for _, shell := range []string{"/bin/bash", "/bin/bash-3.2", "/opt/bin/bash-5.2"} {
+		if family := ConfiguredShellFamily(shell); family != ShellFamilyBash {
+			t.Errorf("shell family for %q = %d, want Bash", shell, family)
+		}
+	}
+}
+
 func TestBuildShellInvocationSuppressesManagedUserStartupByFamily(t *testing.T) {
 	for _, test := range []struct {
 		shell     string

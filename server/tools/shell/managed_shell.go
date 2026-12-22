@@ -3,7 +3,6 @@ package shell
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"core/server/commandenv"
@@ -18,11 +17,18 @@ type managedShellInvocation struct {
 
 type preparedManagedShell struct {
 	command     []string
-	environment commandenv.Environment
+	environment commandenv.CommandEnvironment
 	argv0       string
 }
 
-func prepareManagedShell(invocation managedShellInvocation, selectedEnvironment commandenv.Environment) (preparedManagedShell, error) {
+func prepareManagedShell(
+	invocation managedShellInvocation,
+	selectedCommandEnvironment commandenv.CommandEnvironment,
+) (preparedManagedShell, error) {
+	selectedEnvironment, managed := selectedCommandEnvironment.ManagedEnvironment()
+	if !managed {
+		return preparedManagedShell{}, errors.New("managed shell command requires a managed environment")
+	}
 	shell := ""
 	if invocation.shell != nil {
 		shell = strings.TrimSpace(*invocation.shell)
@@ -34,34 +40,30 @@ func prepareManagedShell(invocation managedShellInvocation, selectedEnvironment 
 		return preparedManagedShell{}, errors.New("managed shell command has no configured account shell")
 	}
 	script := invocation.command
-	if !invocation.login {
+	if !invocation.login && commandenv.ConfiguredShellFamily(shell) == commandenv.ShellFamilyBash {
 		var err error
-		script, selectedEnvironment, err = prepareManagedCommand(shell, script, selectedEnvironment)
+		script, selectedEnvironment, err = prepareManagedBash(script, selectedEnvironment)
 		if err != nil {
 			return preparedManagedShell{}, err
 		}
 	}
 	shellInvocation := commandenv.BuildShellInvocation(shell, script, invocation.login, !invocation.login)
 	command := append([]string{shell}, shellInvocation.Arguments...)
-	return preparedManagedShell{command: command, environment: selectedEnvironment, argv0: shellInvocation.Argv0}, nil
+	preparedEnvironment, err := selectedCommandEnvironment.WithManagedEnvironment(selectedEnvironment)
+	if err != nil {
+		return preparedManagedShell{}, err
+	}
+	return preparedManagedShell{command: command, environment: preparedEnvironment, argv0: shellInvocation.Argv0}, nil
 }
 
-func prepareManagedCommand(shell, userCommand string, environment commandenv.Environment) (string, commandenv.Environment, error) {
+func prepareManagedBash(userCommand string, environment commandenv.Environment) (string, commandenv.Environment, error) {
 	if value, present := environment.Lookup("BASH_ENV"); present {
 		key, err := bashEnvironmentTransferKey(environment)
 		if err != nil {
 			return "", commandenv.Environment{}, err
 		}
 		environment = environment.With("BASH_ENV", "/dev/null").With(key, value)
-		var prelude string
-		switch filepath.Base(shell) {
-		case "fish":
-			prelude = `set -gx BASH_ENV "$` + key + `"` + "\nset -e " + key + "\n"
-		case "csh", "tcsh":
-			prelude = `setenv BASH_ENV "$` + key + `"` + "\nunsetenv " + key + "\n"
-		default:
-			prelude = `export BASH_ENV="$` + key + `"` + "\nunset " + key + "\n"
-		}
+		prelude := `export BASH_ENV="$` + key + `"` + "\nunset " + key + "\n"
 		return prelude + userCommand, environment, nil
 	}
 	return userCommand, environment, nil

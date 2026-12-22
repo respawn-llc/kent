@@ -49,13 +49,13 @@ func loginToken(
 	serviceEnvironment *commandenv.ServiceEnvironment,
 	persistenceRoot string,
 ) (*string, error) {
-	commandEnvironment := commandenv.CommandEnvironment{Native: os.Environ()}
+	commandEnvironment := commandenv.NativeCommandEnvironment(os.Environ())
 	if serviceEnvironment != nil {
 		values, err := serviceEnvironment.ChildEnvironment(persistenceRoot, false)
 		if err != nil {
 			return nil, err
 		}
-		commandEnvironment = commandenv.CommandEnvironment{Managed: &values}
+		commandEnvironment = commandenv.ManagedCommandEnvironment(values)
 	}
 	return githubcredentials.LoginToken(ctx, func(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
 		return commandenv.CommandContext(ctx, commandEnvironment, name, args...)
