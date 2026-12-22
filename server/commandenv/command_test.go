@@ -3,6 +3,7 @@ package commandenv
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -43,8 +44,40 @@ func TestCommandContextKeepsManagedEnvironmentAfterEntryOverlays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"JAVA_HOME=/turn/java", "PATH=/turn/bin", "TERM=dumb"}
-	if !reflect.DeepEqual(command.Env, want) {
-		t.Fatalf("managed command environment = %#v, want %#v", command.Env, want)
+	got := make(map[string]string, len(command.Env))
+	for _, entry := range command.Env {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			t.Fatalf("managed command export has no separator: %q", entry)
+		}
+		got[key] = value
+	}
+	want := map[string]string{
+		"JAVA_HOME": "/turn/java",
+		"PATH":      "/turn/bin",
+		"TERM":      "dumb",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("managed command exports = %#v, want %#v", got, want)
+	}
+}
+
+func TestCommandContextTreatsZeroValueAsNativeInheritance(t *testing.T) {
+	command, err := CommandContext(context.Background(), CommandEnvironment{}, "/absolute/tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command.Env != nil {
+		t.Fatalf("zero-value command environment = %#v, want inherited process environment", command.Env)
+	}
+}
+
+func TestCommandContextPreservesExplicitEmptyNativeEnvironment(t *testing.T) {
+	command, err := CommandContext(context.Background(), NativeCommandEnvironment([]string{}), "/absolute/tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command.Env == nil || len(command.Env) != 0 {
+		t.Fatalf("explicit empty command environment = %#v, want a non-nil empty list", command.Env)
 	}
 }

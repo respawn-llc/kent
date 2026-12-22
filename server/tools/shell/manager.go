@@ -191,18 +191,17 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 
 	ownerSessionID := strings.TrimSpace(req.OwnerSessionID)
 	ownerStepID := strings.TrimSpace(req.OwnerStepID)
-	baseEnvironment := os.Environ()
-	commandEnvironment := commandenv.NativeCommandEnvironment(baseEnvironment)
-	hookEnvironment := commandEnvironment
-	if m.serviceEnvironment != nil {
-		childEnvironment, environmentErr := m.serviceEnvironment.EnvironmentForCommand(ctx, m.persistenceRoot, true)
-		if environmentErr != nil {
-			return processResult{}, fmt.Errorf("prepare shell environment: %w", environmentErr)
-		}
-		commandEnvironment = commandenv.ManagedCommandEnvironment(childEnvironment)
-		hookEnvironment = commandEnvironment
-		baseEnvironment = childEnvironment.Entries()
+	commandEnvironment, environmentErr := m.serviceEnvironment.CommandEnvironmentForCommand(
+		ctx,
+		os.Environ(),
+		m.persistenceRoot,
+		true,
+	)
+	if environmentErr != nil {
+		return processResult{}, fmt.Errorf("prepare shell environment: %w", environmentErr)
 	}
+	hookEnvironment := commandEnvironment
+	baseEnvironment := commandEnvironment.Entries()
 	environment := tools.EnrichShellEnvForInvocation(baseEnvironment, ownerSessionID, ownerStepID)
 	environment, err := tools.FilterCredentialEnvironment(m.persistenceRoot, environment)
 	if err != nil {

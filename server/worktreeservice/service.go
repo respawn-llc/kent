@@ -2400,16 +2400,11 @@ func (s *Service) runSetupScript(ctx context.Context, scriptPath string, payload
 	if err != nil {
 		return &setupScriptError{Message: fmt.Sprintf("marshal setup payload: %v", err)}
 	}
-	baseEnvironment := os.Environ()
-	commandEnvironment := commandenv.NativeCommandEnvironment(baseEnvironment)
-	if s.serviceEnvironment != nil {
-		childEnvironment, environmentErr := s.serviceEnvironment.ChildEnvironment(s.persistenceRoot, false)
-		if environmentErr != nil {
-			return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", environmentErr), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
-		}
-		commandEnvironment = commandenv.ManagedCommandEnvironment(childEnvironment)
-		baseEnvironment = childEnvironment.Entries()
+	commandEnvironment, environmentErr := s.serviceEnvironment.ChildCommandEnvironment(os.Environ(), s.persistenceRoot, false)
+	if environmentErr != nil {
+		return &setupScriptError{Message: fmt.Sprintf("build setup environment: %v", environmentErr), ScriptPath: scriptPath, WorktreeRoot: payload.WorktreeRoot}
 	}
+	baseEnvironment := commandEnvironment.Entries()
 	environment, err := buildSetupEnvironment(baseEnvironment, payload, platformSetupEnvironmentKeyCanonicalizer)
 	if err == nil {
 		environment, err = tools.FilterCredentialEnvironment(s.persistenceRoot, environment)

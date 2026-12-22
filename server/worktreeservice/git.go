@@ -1219,18 +1219,13 @@ func (r execGitCommandRunner) Output(ctx context.Context, dir string, args ...st
 
 func (r execGitCommandRunner) Run(ctx context.Context, dir string, args ...string) ([]byte, int, error) {
 	argv := append([]string(nil), args...)
-	environment := os.Environ()
-	commandEnvironment := commandenv.NativeCommandEnvironment(environment)
-	if r.serviceEnvironment != nil {
-		childEnvironment, err := r.serviceEnvironment.ChildEnvironment(r.persistenceRoot, false)
-		if err != nil {
-			return nil, -1, err
-		}
-		commandEnvironment = commandenv.ManagedCommandEnvironment(childEnvironment)
-		environment = childEnvironment.Entries()
+	commandEnvironment, err := r.serviceEnvironment.ChildCommandEnvironment(os.Environ(), r.persistenceRoot, false)
+	if err != nil {
+		return nil, -1, err
 	}
+	environment := commandEnvironment.Entries()
 	environment = gitenv.WithoutRepositoryOverrides(environment)
-	commandEnvironment, err := commandEnvironment.WithEntries(environment)
+	commandEnvironment, err = commandEnvironment.WithEntries(environment)
 	if err != nil {
 		return nil, -1, err
 	}

@@ -49,13 +49,9 @@ func loginToken(
 	serviceEnvironment *commandenv.ServiceEnvironment,
 	persistenceRoot string,
 ) (*string, error) {
-	commandEnvironment := commandenv.NativeCommandEnvironment(os.Environ())
-	if serviceEnvironment != nil {
-		values, err := serviceEnvironment.ChildEnvironment(persistenceRoot, false)
-		if err != nil {
-			return nil, err
-		}
-		commandEnvironment = commandenv.ManagedCommandEnvironment(values)
+	commandEnvironment, err := serviceEnvironment.ChildCommandEnvironment(os.Environ(), persistenceRoot, false)
+	if err != nil {
+		return nil, err
 	}
 	return githubcredentials.LoginToken(ctx, func(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
 		return commandenv.CommandContext(ctx, commandEnvironment, name, args...)

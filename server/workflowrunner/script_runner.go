@@ -79,16 +79,11 @@ func currentNodeScriptCommand(
 	if err != nil {
 		return sessionruntime.ScriptCommand{}, err
 	}
-	baseEnvironment := os.Environ()
-	commandEnvironment := commandenv.NativeCommandEnvironment(baseEnvironment)
-	if serviceEnvironment != nil {
-		childEnvironment, err := serviceEnvironment.ChildEnvironment(persistenceRoot, true)
-		if err != nil {
-			return sessionruntime.ScriptCommand{}, fmt.Errorf("prepare Workflow Script environment: %w", err)
-		}
-		commandEnvironment = commandenv.ManagedCommandEnvironment(childEnvironment)
-		baseEnvironment = childEnvironment.Entries()
+	commandEnvironment, err := serviceEnvironment.ChildCommandEnvironment(os.Environ(), persistenceRoot, true)
+	if err != nil {
+		return sessionruntime.ScriptCommand{}, fmt.Errorf("prepare Workflow Script environment: %w", err)
 	}
+	baseEnvironment := commandEnvironment.Entries()
 	env := tools.EnrichShellEnv(baseEnvironment)
 	env = append(env,
 		"KENT_WORKFLOW_TASK_ID="+string(input.Task.ID),

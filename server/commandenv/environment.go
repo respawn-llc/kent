@@ -14,66 +14,94 @@ type Environment struct {
 	values map[string]string
 }
 
-type commandEnvironmentKind uint8
-
-const (
-	nativeCommandEnvironment commandEnvironmentKind = iota + 1
-	managedCommandEnvironment
-)
-
 // CommandEnvironment is a native ordered export list or a managed environment with PATH lookup.
+// Its zero value inherits the process environment.
 type CommandEnvironment struct {
-	kind    commandEnvironmentKind
 	native  []string
-	managed Environment
+	managed *Environment
 }
 
+// NativeCommandEnvironment preserves the supplied export order and nil-versus-empty state.
 func NativeCommandEnvironment(entries []string) CommandEnvironment {
-	return CommandEnvironment{kind: nativeCommandEnvironment, native: slices.Clone(entries)}
+	return CommandEnvironment{native: slices.Clone(entries)}
 }
 
+// ManagedCommandEnvironment enables executable lookup through the typed environment PATH.
 func ManagedCommandEnvironment(environment Environment) CommandEnvironment {
-	return CommandEnvironment{kind: managedCommandEnvironment, managed: environment}
+	return CommandEnvironment{managed: &environment}
 }
 
+// WithEntries replaces exports while preserving the selected native or managed behavior.
 func (e CommandEnvironment) WithEntries(entries []string) (CommandEnvironment, error) {
-	switch e.kind {
-	case nativeCommandEnvironment:
+	if e.managed == nil {
 		return NativeCommandEnvironment(entries), nil
-	case managedCommandEnvironment:
-		environment, err := NewEnvironment(entries)
-		if err != nil {
-			return CommandEnvironment{}, err
-		}
-		return ManagedCommandEnvironment(environment), nil
-	default:
-		return CommandEnvironment{}, errors.New("command environment mode is required")
 	}
+	environment, err := NewEnvironment(entries)
+	if err != nil {
+		return CommandEnvironment{}, err
+	}
+	return ManagedCommandEnvironment(environment), nil
 }
 
-func (e CommandEnvironment) Entries() ([]string, error) {
-	switch e.kind {
-	case nativeCommandEnvironment:
-		return slices.Clone(e.native), nil
-	case managedCommandEnvironment:
-		return e.managed.Entries(), nil
-	default:
-		return nil, errors.New("command environment mode is required")
+// Entries returns the exports ready to pass to a child process.
+func (e CommandEnvironment) Entries() []string {
+	if e.managed != nil {
+		return e.managed.Entries()
 	}
+	return slices.Clone(e.native)
 }
 
+// ManagedEnvironment reports the typed environment when executable lookup is enabled.
 func (e CommandEnvironment) ManagedEnvironment() (Environment, bool) {
-	if e.kind != managedCommandEnvironment {
+	if e.managed == nil {
 		return Environment{}, false
 	}
-	return e.managed, true
+	return *e.managed, true
 }
 
+// WithManagedEnvironment replaces values without changing a managed command environment.
 func (e CommandEnvironment) WithManagedEnvironment(environment Environment) (CommandEnvironment, error) {
-	if e.kind != managedCommandEnvironment {
+	if e.managed == nil {
 		return CommandEnvironment{}, errors.New("managed command environment is required")
 	}
 	return ManagedCommandEnvironment(environment), nil
+}
+
+func (e *ServiceEnvironment) commandEnvironment(
+	nativeEntries []string,
+	selectManaged func(*ServiceEnvironment) (Environment, error),
+) (CommandEnvironment, error) {
+	if e == nil {
+		return NativeCommandEnvironment(nativeEntries), nil
+	}
+	environment, err := selectManaged(e)
+	if err != nil {
+		return CommandEnvironment{}, err
+	}
+	return ManagedCommandEnvironment(environment), nil
+}
+
+// ChildCommandEnvironment selects the startup snapshot or preserves native inheritance.
+func (e *ServiceEnvironment) ChildCommandEnvironment(
+	nativeEntries []string,
+	persistenceRoot string,
+	preserveLaunchCI bool,
+) (CommandEnvironment, error) {
+	return e.commandEnvironment(nativeEntries, func(service *ServiceEnvironment) (Environment, error) {
+		return service.ChildEnvironment(persistenceRoot, preserveLaunchCI)
+	})
+}
+
+// CommandEnvironmentForCommand selects the active Turn or idle capture for commands.
+func (e *ServiceEnvironment) CommandEnvironmentForCommand(
+	ctx context.Context,
+	nativeEntries []string,
+	persistenceRoot string,
+	preserveLaunchCI bool,
+) (CommandEnvironment, error) {
+	return e.commandEnvironment(nativeEntries, func(service *ServiceEnvironment) (Environment, error) {
+		return service.EnvironmentForCommand(ctx, persistenceRoot, preserveLaunchCI)
+	})
 }
 
 func NewEnvironment(entries []string) (Environment, error) {

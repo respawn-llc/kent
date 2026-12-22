@@ -3,6 +3,7 @@ package commandenv
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"core/shared/config"
@@ -75,6 +76,45 @@ func TestChildEnvironmentPreservesKentRoutingAndLaunchCI(t *testing.T) {
 		if _, present := child.Lookup(key); present {
 			t.Errorf("%s was inherited from the captured environment", key)
 		}
+	}
+}
+
+func TestServiceEnvironmentSelectsNativeOrManagedCommandEnvironment(t *testing.T) {
+	nativeEntries := []string{"=C:=C:\\work", "PATH=/launch/bin", "term=lowercase", "TERM=dumb"}
+	var noService *ServiceEnvironment
+	native, err := noService.ChildCommandEnvironment(nativeEntries, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := native.Entries(); !reflect.DeepEqual(got, nativeEntries) {
+		t.Fatalf("native child exports = %#v, want %#v", got, nativeEntries)
+	}
+
+	launch, err := NewEnvironment([]string{"PATH=/usr/bin", "CI=launch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startup, err := NewEnvironment([]string{"PATH=/developer/bin", "JAVA_HOME=/developer/java"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewServiceEnvironment(&inMemoryEnvironmentCapturer{launch: launch}, startup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed, err := service.ChildCommandEnvironment(nil, "/kent/config", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, isManaged := managed.ManagedEnvironment()
+	if !isManaged {
+		t.Fatal("service child environment lost managed PATH lookup")
+	}
+	if path, present := selected.Lookup("PATH"); !present || path != "/developer/bin" {
+		t.Fatalf("managed child PATH = %q, present %t", path, present)
+	}
+	if javaHome, present := selected.Lookup("JAVA_HOME"); !present || javaHome != "/developer/java" {
+		t.Fatalf("managed child JAVA_HOME = %q, present %t", javaHome, present)
 	}
 }
 

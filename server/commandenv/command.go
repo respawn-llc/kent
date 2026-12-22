@@ -20,24 +20,16 @@ func CommandContext(
 		return nil, errors.New("command executable is required")
 	}
 	executable := name
-	switch environment.kind {
-	case nativeCommandEnvironment:
-	case managedCommandEnvironment:
-		resolved, err := resolveExecutable(name, environment.managed)
+	if environment.managed != nil {
+		resolved, err := resolveExecutable(name, *environment.managed)
 		if err != nil {
 			return nil, err
 		}
 		executable = resolved
-	default:
-		return nil, errors.New("command environment mode is required")
-	}
-	entries, err := environment.Entries()
-	if err != nil {
-		return nil, err
 	}
 	command := exec.CommandContext(ctx, executable, args...)
 	command.Args[0] = name
-	command.Env = entries
+	command.Env = environment.Entries()
 	return command, nil
 }
 
