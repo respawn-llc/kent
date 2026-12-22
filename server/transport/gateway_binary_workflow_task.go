@@ -9,6 +9,7 @@ import (
 	"core/server/workflowview"
 	"core/shared/apicontract"
 	"core/shared/protoapi"
+	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	definitionpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
@@ -29,7 +30,7 @@ func registerWorkflowTaskGatewayBinaryBindings(bindings map[string]gatewayBinary
 	return errors.Join(
 		registerWorkflowUnary(bindings, observation, "Observe",
 			func() *taskpb.ObserveRequest { return &taskpb.ObserveRequest{} },
-			apicontract.WorkflowService.ObserveWorkflowTask, binaryTaskEntityFailure[*taskpb.ObserveRequest]),
+			apicontract.WorkflowService.ObserveWorkflowTask, binaryTaskObservationFailure),
 		registerWorkflowUnary(bindings, attention, "List",
 			func() *taskpb.AttentionListRequest { return &taskpb.AttentionListRequest{} },
 			apicontract.WorkflowService.ListWorkflowAttention, binaryTaskAttentionFailure[*taskpb.AttentionListRequest]),
@@ -227,6 +228,14 @@ func binaryTaskExecutionDetail(err error) proto.Message {
 func binaryTaskDeleteFailure(request *taskpb.DeleteRequest, err error) proto.Message {
 	if errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 		return worktreeDeletionFailure(request, err)
+	}
+	return binaryTaskEntityFailure(request, err)
+}
+
+func binaryTaskObservationFailure(request *taskpb.ObserveRequest, err error) proto.Message {
+	if err == serverapi.ErrStreamFailed {
+		// The approval-read path logs its cause before returning this bare sentinel.
+		return &sharedpb.InternalFailureDetails{}
 	}
 	return binaryTaskEntityFailure(request, err)
 }
