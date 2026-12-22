@@ -14,6 +14,7 @@ import (
 type GenerationRetrySchedule struct {
 	Failures     []time.Duration
 	StreamStalls []time.Duration
+	LongRetries  []time.Duration
 }
 
 func DefaultGenerationRetrySchedule() GenerationRetrySchedule {
@@ -38,7 +39,8 @@ type GenerationRetryOptions struct {
 // and streaming presentation around each provider attempt.
 func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options GenerationRetryOptions) (Response, error) {
 	var lastErr error
-	for i := 0; ; i++ {
+	ordinaryRetries, longRetries := 0, 0
+	for {
 		var emitted, reasoningEmitted bool
 		var done atomic.Bool
 		callbacks := options.Callbacks
@@ -122,10 +124,18 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		if llmerrors.IsMessageLimitError(err) {
 			delays = delays[:min(len(delays), 3)]
 		}
-		if i >= len(delays) {
+		index := ordinaryRetries
+		if len(options.Schedule.LongRetries) > 0 && IsLongRetryError(err) {
+			delays = options.Schedule.LongRetries
+			index = longRetries
+			longRetries++
+		} else {
+			ordinaryRetries++
+		}
+		if index >= len(delays) {
 			break
 		}
-		if err := rpcwire.WaitForRetry(ctx, delays[i]); err != nil {
+		if err := rpcwire.WaitForRetry(ctx, delays[index]); err != nil {
 			return Response{}, err
 		}
 	}
