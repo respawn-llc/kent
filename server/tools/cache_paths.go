@@ -74,7 +74,7 @@ func resolveNativeCacheDirectory(path string) (FilesystemRoot, bool) {
 	if err != nil {
 		return FilesystemRoot{}, false
 	}
-	info, established := nativeCachePathEstablished(realPath, "", false)
+	info, established := nativeCachePathEstablished(realPath, nil)
 	if !established || info == nil || !info.IsDir() {
 		return FilesystemRoot{}, false
 	}
@@ -125,31 +125,26 @@ func nativeCachePathWithinRoots(identity string, cacheRoots []FilesystemRoot) bo
 		if !filesystemRootLexicallyContains(root.RealPath, identity) {
 			continue
 		}
-		if nativeCacheTargetEstablished(root.RealPath, identity) {
+		if _, established := nativeCachePathEstablished(identity, &root.RealPath); established {
 			return true
 		}
 	}
 	return false
 }
 
-func nativeCacheTargetEstablished(root string, identity string) bool {
-	_, established := nativeCachePathEstablished(identity, root, true)
-	return established
-}
-
-func nativeCachePathEstablished(path string, boundary string, allowMissingTail bool) (os.FileInfo, bool) {
+func nativeCachePathEstablished(path string, boundary *string) (os.FileInfo, bool) {
 	path = filepath.Clean(path)
-	if boundary != "" {
-		boundary = filepath.Clean(boundary)
+	if boundary != nil && (!filepath.IsAbs(*boundary) || *boundary == "") {
+		return nil, false
 	}
 	var pathInfo os.FileInfo
 	current := path
 	for {
-		if boundary != "" && current == boundary {
+		if boundary != nil && current == *boundary {
 			return pathInfo, true
 		}
 		info, err := os.Lstat(current)
-		if errors.Is(err, os.ErrNotExist) && allowMissingTail {
+		if errors.Is(err, os.ErrNotExist) && boundary != nil {
 			parent := filepath.Dir(current)
 			if parent == current {
 				return nil, false
@@ -166,12 +161,12 @@ func nativeCachePathEstablished(path string, boundary string, allowMissingTail b
 		if current != path && !info.IsDir() {
 			return nil, false
 		}
-		if boundary != "" && isFilesystemVolumeRoot(current) {
+		if boundary != nil && isFilesystemVolumeRoot(current) {
 			return nil, false
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return pathInfo, boundary == "" && pathInfo != nil
+			return pathInfo, boundary == nil && pathInfo != nil
 		}
 		current = parent
 	}
