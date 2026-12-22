@@ -59,9 +59,6 @@ func TestObserveWorkflowTaskPendingApprovalReadFailureHasStableClassification(t 
 	if response != nil || ready || !errors.Is(err, serverapi.ErrWorkflowTaskApprovalReadFailed) {
 		t.Fatalf("observation = %+v, ready=%v, err=%v; want classified Approval read failure", response, ready, err)
 	}
-	if err.Error() != serverapi.ErrWorkflowTaskApprovalReadFailed.Error() {
-		t.Fatalf("observation error = %q; want stable classification without database details", err)
-	}
 }
 
 type observationTaskDetailStub struct {

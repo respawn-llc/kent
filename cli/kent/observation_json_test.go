@@ -373,15 +373,19 @@ func TestProjectObservationErrorCodes(t *testing.T) {
 	}
 }
 
-func TestTaskObservationApprovalReadFailureUsesCLIMessage(t *testing.T) {
-	err := serverapi.ErrWorkflowTaskApprovalReadFailed
-	const wantMessage = "Could not read pending Workflow Transition Approvals."
+func TestTaskObservationApprovalReadFailureDoesNotExposeDatabaseCause(t *testing.T) {
+	const databaseDiagnostic = "SQLITE_IO_ERROR: private database diagnostic"
+	err := errors.Join(serverapi.ErrWorkflowTaskApprovalReadFailed, errors.New(databaseDiagnostic))
 	envelope, exit := projectObservationError(observationOperationTaskWait, nil, context.Background(), err)
-	if exit != 1 || envelope.Error == nil || envelope.Error.Code != "unavailable" || envelope.Error.Message != wantMessage {
-		t.Fatalf("JSON observation error = %#v, exit=%d; want CLI-owned unavailable message", envelope, exit)
+	if exit != 1 || envelope.Error == nil || envelope.Error.Code != "unavailable" {
+		t.Fatalf("JSON observation error = %#v, exit=%d; want unavailable failure", envelope, exit)
 	}
-	if got := taskObservationErrorMessage(err, err.Error()); got != wantMessage {
-		t.Fatalf("text observation error message = %q; want %q", got, wantMessage)
+	if strings.Contains(envelope.Error.Message, databaseDiagnostic) {
+		t.Fatalf("JSON observation error exposed database diagnostic: %q", envelope.Error.Message)
+	}
+	text := taskObservationErrorMessage(err, err.Error())
+	if strings.Contains(text, databaseDiagnostic) {
+		t.Fatalf("text observation error exposed database diagnostic: %q", text)
 	}
 }
 

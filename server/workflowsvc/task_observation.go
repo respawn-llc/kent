@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -121,7 +122,8 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					return nil, false, normalizeTaskObservationError(err)
 				}
-				return nil, false, serverapi.NewWorkflowTaskApprovalReadError(err)
+				slog.ErrorContext(ctx, "pending workflow approvals read failed", "task_id", req.TaskId, "error", err)
+				return nil, false, serverapi.ErrWorkflowTaskApprovalReadFailed
 			}
 		}
 		attention, err := s.readModels.Attention.ListTaskForObservation(
