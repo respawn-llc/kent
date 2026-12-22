@@ -107,7 +107,7 @@ func TestFileAccessPolicyAllowsCacheCreationTargetUnderExistingCache(t *testing.
 	assertFileAccessPolicyAllowsWithoutApproval(t, target)
 }
 
-func TestPreparedCacheTargetFallsBackToOrdinaryApprovalWhenCacheDisappears(t *testing.T) {
+func TestPreparedCacheTargetRequiresFreshCallApprovalWhenCacheDisappears(t *testing.T) {
 	home := nonTemporaryDirectoryForTest(t)
 	setUserHomeForFileAccessTest(t, home)
 	cacheRoot := filepath.Join(home, ".cache")
@@ -142,14 +142,17 @@ func TestPreparedCacheTargetFallsBackToOrdinaryApprovalWhenCacheDisappears(t *te
 		t.Fatalf("remove cache root fixture: %v", err)
 	}
 
-	if outcome := call.Authorize(context.Background(), target, target); !outcome.IsAllowed() {
+	if outcome := call.Authorize(context.Background(), target, target); outcome.Kind != FileAccessDeniedOutsideWorkspace {
 		t.Fatalf("authorize target after cache removal = %+v", outcome)
 	}
-	if outcome := call.Authorize(context.Background(), target, target); !outcome.IsAllowed() {
-		t.Fatalf("authorize previously approved target again = %+v", outcome)
+	if approvalCalls != 0 {
+		t.Fatalf("stale call approval calls = %d, want 0", approvalCalls)
+	}
+	if outcome := policy.BeginCall().Authorize(context.Background(), target, target); !outcome.IsAllowed() {
+		t.Fatalf("authorize target in fresh call = %+v", outcome)
 	}
 	if approvalCalls != 1 {
-		t.Fatalf("use-time approval calls = %d, want 1", approvalCalls)
+		t.Fatalf("fresh call approval calls = %d, want 1", approvalCalls)
 	}
 }
 

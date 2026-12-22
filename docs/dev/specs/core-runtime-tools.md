@@ -206,6 +206,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
   - On Windows, Kent must also recognize `pip\Cache` and `D3DSCache` under LocalAppData. Only those two trees within LocalAppData may qualify for the cache allowance, regardless of the requested path. No location qualifies merely by having `Cache` in its name.
   - The cache allowance must not cover the server user's entire home directory, any ancestor of that directory, a whole filesystem volume, or all of LocalAppData.
   - Kent need not recognize a redirected cache root.
+  - If a native file target loses its cache exemption after preflight, the Tool Call must fail visibly without another Approval. A fresh Tool Call follows the ordinary access rules.
 - An edit that targets another Kent-managed Worktree is forbidden even when that Worktree belongs to a Workspace attached to the same Project.
 - `patch` and `edit` deny every target under the Worktree Base Dir loaded at server startup unless the target is inside the Session's current Worktree. This denial applies to a sibling Worktree created after the Session starts, and it occurs before any outside-Workspace approval.
 - `view_image` resolves absolute canonical paths before checking access. Workspace checks must happen after symlink resolution, so a symlink escape must be checked against its resolved target. Image reads must use the same learned permissions and approval policy as edits.
