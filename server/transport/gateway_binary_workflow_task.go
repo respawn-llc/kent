@@ -29,7 +29,7 @@ func registerWorkflowTaskGatewayBinaryBindings(bindings map[string]gatewayBinary
 	return errors.Join(
 		registerWorkflowUnary(bindings, observation, "Observe",
 			func() *taskpb.ObserveRequest { return &taskpb.ObserveRequest{} },
-			apicontract.WorkflowService.ObserveWorkflowTask, binaryTaskObservationFailure),
+			apicontract.WorkflowService.ObserveWorkflowTask, binaryTaskEntityFailure[*taskpb.ObserveRequest]),
 		registerWorkflowUnary(bindings, attention, "List",
 			func() *taskpb.AttentionListRequest { return &taskpb.AttentionListRequest{} },
 			apicontract.WorkflowService.ListWorkflowAttention, binaryTaskAttentionFailure[*taskpb.AttentionListRequest]),
@@ -227,13 +227,6 @@ func binaryTaskExecutionDetail(err error) proto.Message {
 func binaryTaskDeleteFailure(request *taskpb.DeleteRequest, err error) proto.Message {
 	if errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 		return worktreeDeletionFailure(request, err)
-	}
-	return binaryTaskEntityFailure(request, err)
-}
-
-func binaryTaskObservationFailure(request *taskpb.ObserveRequest, err error) proto.Message {
-	if errors.Is(err, serverapi.ErrWorkflowTaskApprovalReadFailed) {
-		return &taskpb.ApprovalReadFailedDetails{}
 	}
 	return binaryTaskEntityFailure(request, err)
 }

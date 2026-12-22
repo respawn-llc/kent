@@ -102,7 +102,7 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 			ApprovalPolicy: approvalPolicy,
 		})
 		if err != nil {
-			fmt.Fprintln(stderr, taskObservationErrorMessage(err, err.Error()))
+			fmt.Fprintln(stderr, err)
 			if errors.Is(err, context.Canceled) {
 				return 130
 			}

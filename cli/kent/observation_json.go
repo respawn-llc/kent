@@ -340,7 +340,7 @@ func projectObservationError(operation observationOperation, target observationJ
 		code = "invalid_response"
 	case errors.Is(err, serverapi.ErrStreamUnavailable), errors.Is(err, serverapi.ErrStreamFailed),
 		errors.Is(err, serverapi.ErrStreamGap), errors.Is(err, serverapi.ErrRuntimeUnavailable),
-		errors.Is(err, serverapi.ErrProjectUnavailable), errors.Is(err, serverapi.ErrWorkflowTaskApprovalReadFailed):
+		errors.Is(err, serverapi.ErrProjectUnavailable):
 		code = "unavailable"
 	case caller != nil && caller.Err() != nil && errors.Is(caller.Err(), context.Canceled):
 		code = "interrupted"
@@ -364,17 +364,9 @@ func projectObservationError(operation observationOperation, target observationJ
 	}
 	return observationJSONEnvelope{
 		Status: "error", Target: target,
-		Error: &observationJSONError{Code: code, Message: taskObservationErrorMessage(err, runErrorMessage(err))},
+		Error: &observationJSONError{Code: code, Message: runErrorMessage(err)},
 	}, exitCode
 }
-
-func taskObservationErrorMessage(err error, fallback string) string {
-	if errors.Is(err, serverapi.ErrWorkflowTaskApprovalReadFailed) {
-		return "Could not read pending Workflow Transition Approvals."
-	}
-	return fallback
-}
-
 func emitObservationError(w io.Writer, operation observationOperation, target observationJSONTarget, caller context.Context, err error, warnings []string, closeFn func() error) int {
 	envelope, code := projectObservationError(operation, target, caller, err)
 	return emitObservationJSONWithCleanup(w, envelope, code, warnings, closeFn)

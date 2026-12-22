@@ -643,7 +643,7 @@ func (c *Remote) GetWorkflowTask(ctx context.Context, req *taskpb.GetRequest) (*
 
 func (c *Remote) ObserveWorkflowTask(ctx context.Context, req *taskpb.ObserveRequest) (*taskpb.ObserveSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskObservationService").Methods().ByName("Observe")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.ObserveResult{}, taskObservationGeneratedError[*taskpb.ObserveError])
+	return callGeneratedBinary(c, ctx, method, req, &taskpb.ObserveResult{}, taskEntityGeneratedError[*taskpb.ObserveError])
 }
 
 func (c *Remote) ReadChatSettings(
