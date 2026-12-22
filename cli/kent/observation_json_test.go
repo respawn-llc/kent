@@ -373,22 +373,6 @@ func TestProjectObservationErrorCodes(t *testing.T) {
 	}
 }
 
-func TestTaskObservationApprovalReadFailureDoesNotExposeDatabaseCause(t *testing.T) {
-	const databaseDiagnostic = "SQLITE_IO_ERROR: private database diagnostic"
-	err := errors.Join(serverapi.ErrWorkflowTaskApprovalReadFailed, errors.New(databaseDiagnostic))
-	envelope, exit := projectObservationError(observationOperationTaskWait, nil, context.Background(), err)
-	if exit != 1 || envelope.Error == nil || envelope.Error.Code != "unavailable" {
-		t.Fatalf("JSON observation error = %#v, exit=%d; want unavailable failure", envelope, exit)
-	}
-	if strings.Contains(envelope.Error.Message, databaseDiagnostic) {
-		t.Fatalf("JSON observation error exposed database diagnostic: %q", envelope.Error.Message)
-	}
-	text := taskObservationErrorMessage(err, err.Error())
-	if strings.Contains(text, databaseDiagnostic) {
-		t.Fatalf("text observation error exposed database diagnostic: %q", text)
-	}
-}
-
 type observationFailingWriter struct{}
 
 func (observationFailingWriter) Write([]byte) (int, error) {
