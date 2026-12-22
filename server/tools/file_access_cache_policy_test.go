@@ -107,6 +107,52 @@ func TestFileAccessPolicyAllowsCacheCreationTargetUnderExistingCache(t *testing.
 	assertFileAccessPolicyAllowsWithoutApproval(t, target)
 }
 
+func TestPreparedCacheTargetFallsBackToOrdinaryApprovalWhenCacheDisappears(t *testing.T) {
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	cacheRoot := filepath.Join(home, ".cache")
+	if err := os.Mkdir(cacheRoot, 0o755); err != nil {
+		t.Fatalf("create cache root: %v", err)
+	}
+	target := filepath.Join(cacheRoot, "new-run", "created.md")
+	approvalCalls := 0
+	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+		Context: filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
+		Mode:    FileAccessMutation,
+		Approver: testFileAccessApprover(func(_ context.Context, request FileAccessApprovalRequest) (FileAccessApproval, error) {
+			approvalCalls++
+			if len(request.Targets) != 1 || request.Targets[0].ResolvedPath != target {
+				t.Fatalf("approval targets = %+v", request.Targets)
+			}
+			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
+		}),
+	})
+
+	call := policy.BeginCall()
+	if outcome := call.Prepare(context.Background(), []FileAccessTarget{{
+		RequestedPath: target,
+		ResolvedPath:  target,
+	}}); !outcome.IsAllowed() {
+		t.Fatalf("prepare cache target = %+v", outcome)
+	}
+	if approvalCalls != 0 {
+		t.Fatalf("preparation approval calls = %d, want 0", approvalCalls)
+	}
+	if err := os.Remove(cacheRoot); err != nil {
+		t.Fatalf("remove cache root fixture: %v", err)
+	}
+
+	if outcome := call.Authorize(context.Background(), target, target); !outcome.IsAllowed() {
+		t.Fatalf("authorize target after cache removal = %+v", outcome)
+	}
+	if outcome := call.Authorize(context.Background(), target, target); !outcome.IsAllowed() {
+		t.Fatalf("authorize previously approved target again = %+v", outcome)
+	}
+	if approvalCalls != 1 {
+		t.Fatalf("use-time approval calls = %d, want 1", approvalCalls)
+	}
+}
+
 func TestFileAccessPolicyAllowsMacOSUserCacheWithoutApproval(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS cache path")

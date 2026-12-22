@@ -263,7 +263,7 @@ func (c *FileAccessCall) Authorize(ctx context.Context, requestedPath string, re
 			ResolvedPath:  resolvedPath,
 		}})
 	}
-	return c.authorizePrepared(requestedPath, resolvedPath)
+	return c.authorizePrepared(ctx, requestedPath, resolvedPath)
 }
 
 // Prepare freezes the complete path set for one tool call and presents at most
@@ -364,52 +364,19 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 
 	first := ordered[0]
 	if len(outside) == 0 {
-		return c.authorizePrepared(first.RequestedPath, first.ResolvedPath)
+		return c.authorizePrepared(ctx, first.RequestedPath, first.ResolvedPath)
 	}
-	req := p.approvalRequest(outside)
-	if p.approver == nil {
-		return FileAccessOutcome{
-			Kind:    FileAccessDeniedOutsideWorkspace,
-			Request: p.request(outside[0].RequestedPath, outside[0].ResolvedPath),
-		}
+	outcome := p.requestApproval(ctx, outside)
+	if !outcome.IsAllowed() {
+		return outcome
 	}
-	approval, err := p.approver.Approve(ctx, req)
-	if err != nil {
-		return FileAccessOutcome{
-			Kind:    FileAccessApprovalFailed,
-			Request: p.request(outside[0].RequestedPath, outside[0].ResolvedPath),
-			Cause:   err,
-		}
+	for _, target := range outside {
+		c.authorized[disclosures[target.RequestedPath].identity] = struct{}{}
 	}
-	outcomeRequest := p.request(outside[0].RequestedPath, outside[0].ResolvedPath)
-	switch approval.Kind {
-	case FileAccessApprovalAllowOnce, FileAccessApprovalAllowSession, FileAccessApprovalSessionCached:
-		for _, target := range outside {
-			c.authorized[disclosures[target.RequestedPath].identity] = struct{}{}
-		}
-		reason := FileAccessReasonAllowOnce
-		if approval.Kind == FileAccessApprovalAllowSession {
-			reason = FileAccessReasonAllowSession
-		} else if approval.Kind == FileAccessApprovalSessionCached {
-			reason = FileAccessReasonSessionAllow
-		}
-		return FileAccessOutcome{Kind: FileAccessAllowed, Request: outcomeRequest, Reason: reason}
-	case FileAccessApprovalDeny:
-		return FileAccessOutcome{
-			Kind:       FileAccessDeniedByUser,
-			Request:    outcomeRequest,
-			Commentary: cloneOptionalString(approval.Commentary),
-		}
-	default:
-		return FileAccessOutcome{
-			Kind:    FileAccessPolicyFailed,
-			Request: outcomeRequest,
-			Cause:   fmt.Errorf("unsupported file access approval kind %d", approval.Kind),
-		}
-	}
+	return outcome
 }
 
-func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath string) FileAccessOutcome {
+func (c *FileAccessCall) authorizePrepared(ctx context.Context, requestedPath string, resolvedPath string) FileAccessOutcome {
 	p := c.policy
 	req := p.request(requestedPath, resolvedPath)
 	if p.mode == FileAccessMutation {
@@ -449,13 +416,45 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 		return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: *reason}
 	}
 	if _, ok := c.authorized[identity]; !ok {
+		outcome := p.requestApproval(ctx, []FileAccessTarget{prepared.target})
+		if outcome.IsAllowed() {
+			c.authorized[identity] = struct{}{}
+		}
+		return outcome
+	}
+	return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: FileAccessReasonCallAllow}
+}
+
+func (p *FileAccessPolicy) requestApproval(ctx context.Context, targets []FileAccessTarget) FileAccessOutcome {
+	first := targets[0]
+	req := p.request(first.RequestedPath, first.ResolvedPath)
+	if p.approver == nil {
+		return FileAccessOutcome{Kind: FileAccessDeniedOutsideWorkspace, Request: req}
+	}
+	approval, err := p.approver.Approve(ctx, p.approvalRequest(targets))
+	if err != nil {
+		return FileAccessOutcome{Kind: FileAccessApprovalFailed, Request: req, Cause: err}
+	}
+	switch approval.Kind {
+	case FileAccessApprovalAllowOnce:
+		return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: FileAccessReasonAllowOnce}
+	case FileAccessApprovalAllowSession:
+		return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: FileAccessReasonAllowSession}
+	case FileAccessApprovalSessionCached:
+		return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: FileAccessReasonSessionAllow}
+	case FileAccessApprovalDeny:
+		return FileAccessOutcome{
+			Kind:       FileAccessDeniedByUser,
+			Request:    req,
+			Commentary: cloneOptionalString(approval.Commentary),
+		}
+	default:
 		return FileAccessOutcome{
 			Kind:    FileAccessPolicyFailed,
 			Request: req,
-			Cause:   fmt.Errorf("file access target %q is outside the prepared authorization set", requestedPath),
+			Cause:   fmt.Errorf("unsupported file access approval kind %d", approval.Kind),
 		}
 	}
-	return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: FileAccessReasonCallAllow}
 }
 
 func (c *FileAccessCall) authorizationReason(
