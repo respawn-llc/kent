@@ -7,6 +7,7 @@ import (
 )
 
 var generateRetryDelays = llm.DefaultGenerationRetrySchedule().Failures
+var longRetryDelays = []time.Duration{3 * time.Minute}
 var idleStallRetryDelays = llm.DefaultGenerationRetrySchedule().StreamStalls
 var compactionRetryDelays = []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second}
 

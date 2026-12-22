@@ -48,6 +48,36 @@ func TestGenerationRetryBudgets(t *testing.T) {
 	}
 }
 
+func TestOverloadRetryRecoveryAndCancellation(t *testing.T) {
+	for _, interrupt := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if interrupt {
+				time.AfterFunc(time.Second, cancel)
+			}
+			calls := 0
+			start := time.Now()
+			schedule := DefaultGenerationRetrySchedule()
+			schedule.LongRetries = []time.Duration{3 * time.Minute}
+			_, err := GenerateWithRetry(ctx, func(context.Context, StreamCallbacks, func()) (Response, error) {
+				calls++
+				if calls == 1 {
+					return Response{}, &ProviderAPIError{Code: UnifiedErrorCodeProviderOverload}
+				}
+				return Response{}, nil
+			}, GenerationRetryOptions{Schedule: schedule})
+			if interrupt {
+				if !errors.Is(err, context.Canceled) || calls != 1 || time.Since(start) != time.Second {
+					t.Fatalf("interrupted after %s, calls=%d err=%v", time.Since(start), calls, err)
+				}
+			} else if err != nil || calls != 2 || time.Since(start) != 3*time.Minute {
+				t.Fatalf("recovery after %s, calls=%d err=%v", time.Since(start), calls, err)
+			}
+		})
+	}
+}
+
 func TestGenerationMessageLimitRetryCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
