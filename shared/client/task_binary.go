@@ -23,6 +23,17 @@ func taskEntityGeneratedError[Failure interface {
 	return generatedOperationFailure(failure.GetCode())
 }
 
+func taskObservationGeneratedError[Failure interface {
+	GetCode() string
+	GetTaskNotFound() *taskpb.TaskNotFoundDetails
+	GetApprovalReadFailed() *taskpb.ApprovalReadFailedDetails
+}](failure Failure) error {
+	if failure.GetApprovalReadFailed() != nil {
+		return serverapi.ErrWorkflowTaskApprovalReadFailed
+	}
+	return taskEntityGeneratedError(failure)
+}
+
 type taskMutationFailure interface {
 	worktreeFailure
 	GetTaskNotFound() *taskpb.TaskNotFoundDetails

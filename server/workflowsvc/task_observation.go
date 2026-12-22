@@ -118,7 +118,10 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 		if includeApprovals {
 			approvals, err = s.store.ListPendingApprovals(ctx, workflow.TaskID(req.TaskId))
 			if err != nil {
-				return nil, false, normalizeTaskObservationError(err)
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return nil, false, normalizeTaskObservationError(err)
+				}
+				return nil, false, serverapi.NewWorkflowTaskApprovalReadError(err)
 			}
 		}
 		attention, err := s.readModels.Attention.ListTaskForObservation(

@@ -29,6 +29,41 @@ func TestNormalizeTaskObservationErrorClassifiesClosedEventStream(t *testing.T) 
 	}
 }
 
+func TestObserveWorkflowTaskPendingApprovalReadFailureHasStableClassification(t *testing.T) {
+	_, service, binding, metadataStore := newWorkflowServiceTestContextWithMetadata(t)
+	service.readModels = ReadModels{
+		Definitions: observationDefinitionStub{},
+		TaskDetail: observationTaskDetailStub{detail: &taskpb.TaskDetail{
+			Summary: &taskpb.TaskSummary{
+				Id: "task-1", ProjectId: binding.ProjectID, WorkflowId: runtimeids.NewWorkflowID().String(),
+			},
+			Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_APPROVAL},
+		}},
+	}
+	request := &taskpb.ObserveRequest{
+		TaskId: "task-1", ProjectId: binding.ProjectID,
+		Mode:           taskpb.ObservationMode_OBSERVATION_MODE_WAIT,
+		ApprovalPolicy: taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_REPORT,
+	}
+	canceledContext, cancel := context.WithCancel(t.Context())
+	cancel()
+	response, ready, err := service.observeWorkflowTask(canceledContext, request)
+	if response != nil || ready || !errors.Is(err, context.Canceled) || errors.Is(err, serverapi.ErrWorkflowTaskApprovalReadFailed) {
+		t.Fatalf("canceled observation = %+v, ready=%v, err=%v; want request cancellation", response, ready, err)
+	}
+	if err := metadataStore.DB().Close(); err != nil {
+		t.Fatalf("close workflow database: %v", err)
+	}
+
+	response, ready, err = service.observeWorkflowTask(t.Context(), request)
+	if response != nil || ready || !errors.Is(err, serverapi.ErrWorkflowTaskApprovalReadFailed) {
+		t.Fatalf("observation = %+v, ready=%v, err=%v; want classified Approval read failure", response, ready, err)
+	}
+	if err.Error() != serverapi.ErrWorkflowTaskApprovalReadFailed.Error() {
+		t.Fatalf("observation error = %q; want stable classification without database details", err)
+	}
+}
+
 type observationTaskDetailStub struct {
 	detail *taskpb.TaskDetail
 	nodes  []workflow.CurrentNode

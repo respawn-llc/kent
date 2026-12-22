@@ -359,6 +359,7 @@ func TestProjectObservationErrorCodes(t *testing.T) {
 		{"no active", serverapi.ErrRuntimeNoActiveRun, "no_active_execution", 1},
 		{"timeout", context.DeadlineExceeded, "timeout", 1},
 		{"unavailable", serverapi.ErrStreamUnavailable, "unavailable", 1},
+		{"approval read failed", serverapi.ErrWorkflowTaskApprovalReadFailed, "unavailable", 1},
 		{"project unavailable", serverapi.ErrProjectUnavailable, "unavailable", 1},
 		{"runtime", errors.New("failed"), "runtime", 1},
 	}
@@ -369,6 +370,18 @@ func TestProjectObservationErrorCodes(t *testing.T) {
 				t.Fatalf("projection = %#v, code=%d", envelope, code)
 			}
 		})
+	}
+}
+
+func TestTaskObservationApprovalReadFailureUsesCLIMessage(t *testing.T) {
+	err := serverapi.ErrWorkflowTaskApprovalReadFailed
+	const wantMessage = "Could not read pending Workflow Transition Approvals."
+	envelope, exit := projectObservationError(observationOperationTaskWait, nil, context.Background(), err)
+	if exit != 1 || envelope.Error == nil || envelope.Error.Code != "unavailable" || envelope.Error.Message != wantMessage {
+		t.Fatalf("JSON observation error = %#v, exit=%d; want CLI-owned unavailable message", envelope, exit)
+	}
+	if got := taskObservationErrorMessage(err, err.Error()); got != wantMessage {
+		t.Fatalf("text observation error message = %q; want %q", got, wantMessage)
 	}
 }
 
