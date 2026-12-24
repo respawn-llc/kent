@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync/atomic"
 	"text/template"
 	"time"
 
@@ -62,7 +61,6 @@ type Starter struct {
 	runtimeClientFactory runtimewire.RuntimeClientFactory
 	taskAwarenessSource  workflowruntime.TaskAwarenessSource
 	serviceEnvironment   *commandenv.ServiceEnvironment
-	closed               atomic.Bool
 }
 
 type StarterOptions struct {
