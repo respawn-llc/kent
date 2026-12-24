@@ -1135,14 +1135,14 @@ func generateWithRetryClient(
 	onAttemptFinished func(),
 ) (llm.Response, error) {
 	schedule := llm.GenerationRetrySchedule{
-		Failures:     retryPolicy.delays(generateRetryDelays),
-		StreamStalls: retryPolicy.delays(idleStallRetryDelays),
+		Failures:     generateRetryDelays,
+		StreamStalls: idleStallRetryDelays,
 	}
-	generationRetryPolicy := llm.GenerationRetryOrdinary
+	generationRetryPolicy := llm.OrdinaryGenerationRetryPolicy()
 	if retryPolicy == modelRequestSingleAttempt {
-		generationRetryPolicy = llm.GenerationRetrySingleAttempt
+		generationRetryPolicy = llm.SingleAttemptGenerationRetryPolicy()
 	} else if observed.request.Purpose != nil && *observed.request.Purpose == modelcontract.ProviderOperationPurposeGeneration {
-		generationRetryPolicy = llm.GenerationRetryAgentStep
+		generationRetryPolicy = llm.AgentStepGenerationRetryPolicy()
 	}
 	return llm.GenerateWithRetry(ctx,
 		func(ctx context.Context, callbacks llm.StreamCallbacks, finished func()) (llm.Response, error) {
