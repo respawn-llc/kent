@@ -40,15 +40,12 @@ func nativeFileCacheRoots() []FilesystemRoot {
 	case "windows":
 		localAppDataPath, err := os.UserCacheDir()
 		homeCachePath := filepath.Join(home.RealPath, ".cache")
-		if err != nil {
+		if err != nil || !filepath.IsAbs(localAppDataPath) {
 			return appendNativeCacheRoot(roots, homeCache, hasHomeCache, homeCachePath, home)
-		}
-		if !filepath.IsAbs(localAppDataPath) {
-			return roots
 		}
 		localAppData, exists := resolveNativeCacheDirectory(localAppDataPath)
 		if !exists {
-			return roots
+			return appendNativeCacheRoot(roots, homeCache, hasHomeCache, homeCachePath, home)
 		}
 
 		for _, relative := range []string{

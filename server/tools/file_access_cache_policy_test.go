@@ -398,6 +398,44 @@ func TestFileAccessPolicyAllowsOnlySelectedWindowsCacheRoots(t *testing.T) {
 	assertFileAccessPolicyRequestsApproval(t, ordinaryFile)
 }
 
+func TestFileAccessPolicyAllowsHomeCacheWhenLocalAppDataIsUnavailable(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows cache paths")
+	}
+	missingLocalAppData := filepath.Join(nonTemporaryDirectoryForTest(t), "missing")
+	for _, test := range []struct {
+		name         string
+		localAppData string
+	}{
+		{name: "missing directory", localAppData: missingLocalAppData},
+		{name: "relative path", localAppData: "relative-local-app-data"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := nonTemporaryDirectoryForTest(t)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("LOCALAPPDATA", test.localAppData)
+
+			cacheFile := filepath.Join(home, ".cache", "fixture.md")
+			if err := os.MkdirAll(filepath.Dir(cacheFile), 0o755); err != nil {
+				t.Fatalf("create home cache fixture: %v", err)
+			}
+			if err := os.WriteFile(cacheFile, []byte("fixture"), 0o644); err != nil {
+				t.Fatalf("write home cache fixture: %v", err)
+			}
+			assertFileAccessPolicyAllowsWithoutApproval(t, cacheFile)
+
+			ordinaryFile := filepath.Join(home, "ordinary", "fixture.md")
+			if err := os.MkdirAll(filepath.Dir(ordinaryFile), 0o755); err != nil {
+				t.Fatalf("create ordinary home fixture: %v", err)
+			}
+			if err := os.WriteFile(ordinaryFile, []byte("fixture"), 0o644); err != nil {
+				t.Fatalf("write ordinary home fixture: %v", err)
+			}
+			assertFileAccessPolicyRequestsApproval(t, ordinaryFile)
+		})
+	}
+}
+
 func TestFileAccessPolicyResolvedCacheEscapeIntoOtherLocalAppDataTreeRequiresApproval(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows cache paths")
