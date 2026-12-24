@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	captureTimeout      = 5 * time.Second
-	maxCaptureBytes     = 4 << 20
-	bootstrapSearchPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+	// DefaultCaptureTimeout is the shared service login-shell environment capture budget.
+	DefaultCaptureTimeout = 5 * time.Second
+	maxCaptureBytes       = 4 << 20
+	bootstrapSearchPath   = "/usr/bin:/bin:/usr/sbin:/sbin"
 )
 
 type Resolver struct {
@@ -48,7 +49,7 @@ func (r *Resolver) Capture(ctx context.Context) (Environment, error) {
 	if r == nil {
 		return Environment{}, errors.New("environment resolver is required")
 	}
-	captureCtx, cancel := context.WithTimeout(ctx, captureTimeout)
+	captureCtx, cancel := context.WithTimeout(ctx, DefaultCaptureTimeout)
 	defer cancel()
 
 	current, err := currentAccount(captureCtx)
@@ -165,7 +166,7 @@ func captureScript(shellFamily ShellFamily, start, end []byte) string {
 	case ShellFamilyBash:
 		script.WriteString(`if [ -z "${BASH_ENV-}" ] && [ -n "${HOME-}" ] && [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi`)
 	case ShellFamilyZsh:
-		script.WriteString(`if [[ -n "${ZDOTDIR-}" ]]; then rc="$ZDOTDIR/.zshrc"; elif [[ -n "${HOME-}" ]]; then rc="$HOME/.zshrc"; else rc=; fi; [[ -r "$rc" ]] && . "$rc"`)
+		script.WriteString(`if [[ -n "${ZDOTDIR-}" ]]; then [[ -r "$ZDOTDIR/.zshrc" ]] && . "$ZDOTDIR/.zshrc"; elif [[ -n "${HOME-}" ]]; then [[ -r "$HOME/.zshrc" ]] && . "$HOME/.zshrc"; fi`)
 	}
 	if script.Len() > 0 {
 		script.WriteByte('\n')

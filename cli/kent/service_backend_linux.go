@@ -95,41 +95,29 @@ func (systemdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 }
 
 func waitForSystemdServiceStartup(ctx context.Context, spec serviceSpec) error {
-	if ctx == nil {
-		return errors.New("service startup context is required")
-	}
-	readinessCtx, cancel := context.WithTimeout(ctx, serviceStartupReadinessTimeout)
-	defer cancel()
-	var lastErr error
-	for {
+	observation, err := waitForServiceStartupReadiness(ctx, func(readinessCtx context.Context) serviceReadinessObservation {
 		runtime, runtimeErr := loadSystemdRuntime(readinessCtx)
-		if runtimeErr == nil {
-			healthStatus, healthPID := probeServiceHealth(readinessCtx, spec)
-			if runtime.LoadState == "loaded" && runtime.ActiveState == "active" && runtime.MainPID > 0 &&
-				healthStatus == protocol.HealthStatusOK && healthPID == runtime.MainPID {
-				return nil
-			}
-			lastErr = fmt.Errorf(
+		if runtimeErr != nil {
+			return serviceReadinessObservation{cause: runtimeErr}
+		}
+		healthStatus, healthPID := probeServiceHealth(readinessCtx, spec)
+		return serviceReadinessObservation{
+			ready: runtime.LoadState == "loaded" && runtime.ActiveState == "active" && runtime.MainPID > 0 &&
+				healthStatus == protocol.HealthStatusOK && healthPID == runtime.MainPID,
+			cause: fmt.Errorf(
 				"systemd loaded=%t running=%t main_pid=%d health=%s health_pid=%d",
 				runtime.LoadState == "loaded",
 				runtime.ActiveState == "active",
 				runtime.MainPID,
 				healthStatus,
 				healthPID,
-			)
-		} else {
-			lastErr = runtimeErr
+			),
 		}
-		if err := readinessCtx.Err(); err != nil {
-			return fmt.Errorf("systemd service did not become healthy within the startup readiness window: %w", errors.Join(err, lastErr))
-		}
-		timer := time.NewTimer(100 * time.Millisecond)
-		select {
-		case <-readinessCtx.Done():
-			timer.Stop()
-		case <-timer.C:
-		}
+	})
+	if err != nil {
+		return fmt.Errorf("systemd service did not become healthy within the startup readiness window: %w", errors.Join(err, observation.cause))
 	}
+	return nil
 }
 
 func (systemdServiceBackend) Uninstall(ctx context.Context, spec serviceSpec, stop bool) error {

@@ -281,28 +281,18 @@ func waitForLaunchdServiceProcessExit(ctx context.Context, pid int) error {
 }
 
 func waitForLaunchdServiceStartup(ctx context.Context, spec serviceSpec) error {
-	readinessCtx, cancel := context.WithTimeout(ctx, serviceStartupReadinessTimeout)
-	defer cancel()
-	interval := launchdServiceShutdownPollInterval
-	if interval <= 0 {
-		interval = 100 * time.Millisecond
-	}
-	lastDetail := ""
-	for {
+	observation, err := waitForServiceStartupReadiness(ctx, func(readinessCtx context.Context) serviceReadinessObservation {
 		loaded, output := launchdLoaded(readinessCtx)
 		launchdPID := launchdPID(output)
 		loadedCommand := parseLaunchdPrintProgramArguments(output)
 		healthStatus, healthPID := probeServiceHealth(readinessCtx, spec)
 		healthOwnedByLaunchd := healthStatus == "ok" && launchdPID > 0 && healthPID == launchdPID
 		commandVerified := commandArgsEqual(loadedCommand, serviceCommand(spec))
-		if loaded && launchdPID > 0 && healthOwnedByLaunchd && commandVerified {
-			return nil
-		}
 		commandDetail := commandString(loadedCommand)
 		if len(loadedCommand) == 0 {
 			commandDetail = "<missing>"
 		}
-		lastDetail = fmt.Sprintf(
+		detail := fmt.Sprintf(
 			"launchd loaded=%t pid=%d state=%s command=%s expected_command=%s health=%s health_pid=%d",
 			loaded,
 			launchdPID,
@@ -312,17 +302,15 @@ func waitForLaunchdServiceStartup(ctx context.Context, spec serviceSpec) error {
 			healthStatus,
 			healthPID,
 		)
-		if err := readinessCtx.Err(); err != nil {
-			return fmt.Errorf("%w: %s: %w", errLaunchdServerNotHealthy, lastDetail, err)
+		return serviceReadinessObservation{
+			ready:  loaded && launchdPID > 0 && healthOwnedByLaunchd && commandVerified,
+			detail: detail,
 		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-readinessCtx.Done():
-			timer.Stop()
-			return fmt.Errorf("%w: %s: %w", errLaunchdServerNotHealthy, lastDetail, readinessCtx.Err())
-		case <-timer.C:
-		}
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", errLaunchdServerNotHealthy, observation.detail, err)
 	}
+	return nil
 }
 
 func waitForLaunchdServiceShutdown(ctx context.Context, spec serviceSpec) error {

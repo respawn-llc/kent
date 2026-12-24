@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"core/server/commandenv"
 	"core/shared/config"
 	"core/shared/protocol"
 	"core/shared/serverapi"
@@ -18,15 +19,16 @@ import (
 )
 
 const (
-	serviceDisplayName             = config.ServiceDisplayName
-	serviceLaunchdLabel            = config.ServiceLaunchdLabel
-	serviceSystemdUnitName         = config.ServiceSystemdUnitName
-	serviceWindowsServiceName      = config.ServiceWindowsServiceName
-	serviceLogDirName              = "logs"
-	serviceStdoutLogName           = "server.log"
-	serviceStderrLogName           = "server.err.log"
-	// Startup readiness covers the five-second capture budget plus the existing Core allowance.
-	serviceStartupReadinessTimeout = 10 * time.Second
+	serviceDisplayName                  = config.ServiceDisplayName
+	serviceLaunchdLabel                 = config.ServiceLaunchdLabel
+	serviceSystemdUnitName              = config.ServiceSystemdUnitName
+	serviceWindowsServiceName           = config.ServiceWindowsServiceName
+	serviceLogDirName                   = "logs"
+	serviceStdoutLogName                = "server.log"
+	serviceStderrLogName                = "server.err.log"
+	serviceCoreReadinessAllowance       = 5 * time.Second
+	serviceStartupReadinessTimeout      = commandenv.DefaultCaptureTimeout + serviceCoreReadinessAllowance
+	serviceStartupReadinessPollInterval = 100 * time.Millisecond
 )
 const serviceNoRestartExitStatus uint32 = 2
 
@@ -107,6 +109,45 @@ type serviceStatus struct {
 	Hints        []string `json:"hints,omitempty"`
 	HealthStatus string   `json:"health_status,omitempty"`
 	HealthPID    int      `json:"health_pid,omitempty"`
+}
+
+type serviceReadinessObservation struct {
+	ready  bool
+	detail string
+	cause  error
+}
+
+func waitForServiceStartupReadiness(
+	ctx context.Context,
+	observe func(context.Context) serviceReadinessObservation,
+) (serviceReadinessObservation, error) {
+	if ctx == nil {
+		return serviceReadinessObservation{}, errors.New("service startup context is required")
+	}
+	readinessCtx, cancel := context.WithTimeout(ctx, serviceStartupReadinessTimeout)
+	defer cancel()
+	var last serviceReadinessObservation
+	for {
+		if err := readinessCtx.Err(); err != nil {
+			return last, err
+		}
+		observation := observe(readinessCtx)
+		if observation.ready {
+			return observation, nil
+		}
+		if err := readinessCtx.Err(); err != nil {
+			// Keep the previous completed probe if cancellation interrupted this one.
+			return last, err
+		}
+		last = observation
+		timer := time.NewTimer(serviceStartupReadinessPollInterval)
+		select {
+		case <-readinessCtx.Done():
+			timer.Stop()
+			return last, readinessCtx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 type systemdRuntimeState struct {

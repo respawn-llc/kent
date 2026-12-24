@@ -80,7 +80,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	core := &Core{cfg: cfg, serviceEnvironment: opts.ServiceEnvironment}
+	core := &Core{cfg: cfg}
 	// Core owns a lock it acquires immediately. A caller's lease transfers
 	// only after successful activation.
 	if opts.RootLease == nil {

@@ -7,7 +7,6 @@ import (
 	"core/server/authservice"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/chatcontext"
-	"core/server/commandenv"
 	"core/server/launch"
 	"core/server/metadata"
 	"core/server/operation"
@@ -55,15 +54,14 @@ type Core struct {
 	imports       apicontract.TaskImportService
 	worktrees     apicontract.WorktreeService
 
-	operations         *operation.OperationOwner
-	sleep              *sleepguard.Manager
-	controller         *workflowexecution.CurrentNodeController
-	updates            *serverstatus.UpdateStatusService
-	background         *shelltool.Manager
-	serviceEnvironment *commandenv.ServiceEnvironment
-	rootLease          *RootLockLease
-	closeOnce          sync.Once
-	closeErr           error
+	operations *operation.OperationOwner
+	sleep      *sleepguard.Manager
+	controller *workflowexecution.CurrentNodeController
+	updates    *serverstatus.UpdateStatusService
+	background *shelltool.Manager
+	rootLease  *RootLockLease
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 func bindConnections(authSupport serverbootstrap.AuthSupport, persistenceRoot string) (*authservice.ConnectionResolver, error) {
