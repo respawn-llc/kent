@@ -25,6 +25,20 @@ const (
 
 func ConfiguredShellFamily(shellPath string) ShellFamily {
 	name := filepath.Base(shellPath)
+	if family := shellFamilyForName(name); family != ShellFamilyOther {
+		return family
+	}
+	if !strings.ContainsRune(shellPath, filepath.Separator) {
+		return ShellFamilyOther
+	}
+	target, err := filepath.EvalSymlinks(shellPath)
+	if err != nil {
+		return ShellFamilyOther
+	}
+	return shellFamilyForName(filepath.Base(target))
+}
+
+func shellFamilyForName(name string) ShellFamily {
 	switch name {
 	case "bash":
 		return ShellFamilyBash

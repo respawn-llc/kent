@@ -82,7 +82,8 @@ func (r *Resolver) Capture(ctx context.Context) (Environment, error) {
 	command.Dir = current.home
 	command.Env = seed.Entries()
 	command.Stdin = bytes.NewReader(nil)
-	command.Stderr = io.Discard
+	// Leave stderr nil so os/exec discards it without a copy pipe that a
+	// startup child could keep open after the login shell exits.
 	configureCaptureProcess(command)
 
 	output, err := runCaptureCommand(captureCtx, command)
@@ -246,7 +247,7 @@ func bootstrapEnvironmentLookup(path string) (string, error) {
 	for _, directory := range filepath.SplitList(bootstrapSearchPath) {
 		candidate := filepath.Join(directory, path)
 		info, err := os.Stat(candidate)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		if err != nil || !info.Mode().IsRegular() || !canExecute(candidate) {
 			continue
 		}
 		return candidate, nil
