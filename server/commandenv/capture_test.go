@@ -2,23 +2,9 @@ package commandenv
 
 import (
 	"bytes"
-	"errors"
 	"path/filepath"
 	"testing"
 )
-
-type frameEndReader struct {
-	output []byte
-	reads  int
-}
-
-func (r *frameEndReader) Read(buffer []byte) (int, error) {
-	r.reads++
-	if r.reads > 1 {
-		return 0, errors.New("reader was read past the frame end")
-	}
-	return copy(buffer, r.output), nil
-}
 
 func TestCapturedEnvironmentUsesTrustedAccountIdentity(t *testing.T) {
 	captured, err := NewEnvironment([]string{
@@ -47,21 +33,41 @@ func TestCapturedEnvironmentUsesTrustedAccountIdentity(t *testing.T) {
 	}
 }
 
-func TestReadCaptureOutputStopsAtFrameEndWithoutEOF(t *testing.T) {
-	reader := &frameEndReader{output: []byte("startup output STARTPATH=/usr/bin\x00ENDbackground output")}
+func TestCaptureOutputBufferPreservesPostFrameBytes(t *testing.T) {
+	frame := []byte("capture-end")
+	tail := bytes.Repeat([]byte("x"), 262144)
+	expected := append(bytes.Clone(frame), tail...)
+	output := &captureOutputBuffer{}
 
-	output, tooLarge, err := readCaptureOutput(reader, []byte("END"))
-	if err != nil {
-		t.Fatal(err)
+	if n, err := output.Write(expected); err != nil || n != len(expected) {
+		t.Fatalf("write post-frame output = %d, %v; want %d, nil", n, err, len(expected))
 	}
-	if tooLarge {
-		t.Fatal("capture output was reported as too large")
+	if output.tooLarge {
+		t.Fatal("post-frame output exceeded the capture bound")
 	}
-	if reader.reads != 1 {
-		t.Fatalf("reader calls = %d; want one read through the frame end", reader.reads)
+	if !bytes.Equal(output.Bytes(), expected) {
+		t.Fatalf("captured output size = %d, want %d", output.Len(), len(expected))
 	}
-	if want := reader.output; !bytes.Equal(output, want) {
-		t.Fatalf("capture output = %q, want %q", output, want)
+}
+
+func TestCaptureOutputBufferBoundsAndCancelsOnce(t *testing.T) {
+	cancelCalls := 0
+	output := &captureOutputBuffer{cancel: func() error {
+		cancelCalls++
+		return nil
+	}}
+	withinLimit := bytes.Repeat([]byte("x"), maxCaptureBytes)
+	if n, err := output.Write(withinLimit); err != nil || n != len(withinLimit) {
+		t.Fatalf("write within limit = %d, %v; want %d, nil", n, err, len(withinLimit))
+	}
+	if output.tooLarge {
+		t.Fatal("output at the capture limit was rejected")
+	}
+	if n, err := output.Write([]byte("overflow")); err != nil || n != len("overflow") {
+		t.Fatalf("write over limit = %d, %v; want %d, nil", n, err, len("overflow"))
+	}
+	if !output.tooLarge || cancelCalls != 1 || output.Len() != maxCaptureBytes {
+		t.Fatalf("overflow state = tooLarge %t, cancel calls %d, captured bytes %d", output.tooLarge, cancelCalls, output.Len())
 	}
 }
 

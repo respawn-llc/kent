@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,7 +85,7 @@ func (r *Resolver) Capture(ctx context.Context) (Environment, error) {
 	// startup child could keep open after the login shell exits.
 	configureCaptureProcess(command)
 
-	output, err := runCaptureCommand(captureCtx, command, markers.end)
+	output, err := runCaptureCommand(captureCtx, command)
 	if err != nil {
 		return Environment{}, err
 	}
@@ -180,48 +179,30 @@ func captureScript(shellFamily ShellFamily, start, end []byte) string {
 	return script.String()
 }
 
-func runCaptureCommand(ctx context.Context, command *exec.Cmd, endMarker []byte) ([]byte, error) {
-	stdout, err := command.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("open login-shell capture output: %w", err)
-	}
+func runCaptureCommand(ctx context.Context, command *exec.Cmd) ([]byte, error) {
+	output := &captureOutputBuffer{cancel: command.Cancel}
+	command.Stdout = output
 	if err := command.Start(); err != nil {
 		return nil, fmt.Errorf("start the configured account login shell: %w", err)
 	}
 
-	readDone := make(chan struct{})
-	defer close(readDone)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = stdout.Close()
-		case <-readDone:
-		}
-	}()
-	output, tooLarge, readErr := readCaptureOutput(stdout, endMarker)
-	if tooLarge {
-		cancelErr := command.Cancel()
-		waitErr := command.Wait()
+	waitErr := command.Wait()
+	if output.tooLarge {
 		return nil, errors.Join(
 			errors.New("login-shell environment capture exceeded its output limit"),
-			captureProcessError(cancelErr),
+			captureProcessError(output.cancelErr),
 			captureProcessError(waitErr),
 		)
 	}
-	if readErr != nil {
-		cancelErr := command.Cancel()
-		waitErr := command.Wait()
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("login-shell environment capture timed out or was canceled: %w", errors.Join(ctx.Err(), captureProcessError(cancelErr), captureProcessError(waitErr)))
-		}
-		return nil, errors.Join(
-			errors.New("read login-shell environment capture"),
-			captureProcessError(readErr),
-			captureProcessError(cancelErr),
-			captureProcessError(waitErr),
-		)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("login-shell environment capture timed out or was canceled: %w", err)
 	}
-	if err := command.Wait(); err != nil {
+	if errors.Is(waitErr, exec.ErrWaitDelay) && command.ProcessState != nil && command.ProcessState.ExitCode() == 0 {
+		// A descendant may keep stdout open after the shell exits. The complete
+		// frame is validated by Capture; WaitDelay bounds this post-exit drain.
+		waitErr = nil
+	}
+	if waitErr != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("login-shell environment capture timed out or was canceled: %w", ctx.Err())
 		}
@@ -233,27 +214,32 @@ func runCaptureCommand(ctx context.Context, command *exec.Cmd, endMarker []byte)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("login-shell environment capture timed out or was canceled: %w", err)
 	}
-	return output, nil
+	return output.Bytes(), nil
 }
 
-func readCaptureOutput(reader io.Reader, endMarker []byte) ([]byte, bool, error) {
-	var output bytes.Buffer
-	chunk := make([]byte, 32*1024)
-	for {
-		size, err := reader.Read(chunk)
-		if size > 0 {
-			if output.Len()+size > maxCaptureBytes {
-				return nil, true, nil
-			}
-			_, _ = output.Write(chunk[:size])
-			if bytes.Contains(output.Bytes(), endMarker) {
-				return output.Bytes(), false, nil
-			}
-		}
-		if err != nil {
-			return nil, false, err
-		}
+type captureOutputBuffer struct {
+	bytes.Buffer
+	cancel    func() error
+	cancelErr error
+	tooLarge  bool
+}
+
+func (output *captureOutputBuffer) Write(chunk []byte) (int, error) {
+	if output.tooLarge {
+		return len(chunk), nil
 	}
+	remaining := maxCaptureBytes - output.Len()
+	if len(chunk) > remaining {
+		if remaining > 0 {
+			_, _ = output.Buffer.Write(chunk[:remaining])
+		}
+		output.tooLarge = true
+		if output.cancel != nil {
+			output.cancelErr = output.cancel()
+		}
+		return len(chunk), nil
+	}
+	return output.Buffer.Write(chunk)
 }
 
 func captureProcessError(err error) error {
