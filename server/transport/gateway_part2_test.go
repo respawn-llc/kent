@@ -560,6 +560,9 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 
 	appCore, server, background := newGatewayTestServerForConfigOptions(t, resolvedA.Config, metadataStore, core.Options{})
 	background.SetMinimumExecToBgTime(time.Millisecond)
+	ownSessionShortID := testsetup.ShellLogSessionShortID(t)
+	foreignSessionShortID := testsetup.ShellLogSessionShortID(t)
+	t.Cleanup(func() { _ = background.Close() })
 
 	storeA := createGatewayAuthoritativeSession(t, appCore)
 	storeB, err := session.Create(
@@ -575,7 +578,7 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 	}
 
 	ownResult, err := background.Start(context.Background(), shelltool.ExecRequest{
-		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
+		OwnerSessionShortID: ownSessionShortID,
 		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
 		Command:             []string{"/bin/sh", "-lc", "printf own\\n; sleep 1"},
 		DisplayCommand:      "printf own; sleep 1",
@@ -588,7 +591,7 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 		t.Fatalf("start own process: %v", err)
 	}
 	foreignResult, err := background.Start(context.Background(), shelltool.ExecRequest{
-		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
+		OwnerSessionShortID: foreignSessionShortID,
 		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
 		Command:             []string{"/bin/sh", "-lc", "printf foreign\\n; sleep 1"},
 		DisplayCommand:      "printf foreign; sleep 1",
