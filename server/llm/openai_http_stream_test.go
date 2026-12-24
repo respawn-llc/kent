@@ -624,7 +624,7 @@ func TestGenerateWithRetryRetriesStructuredHTTP400Overload(t *testing.T) {
 				ToolChoiceMode:  ToolChoiceModeAutomatic,
 				ReasoningEffort: "high",
 			}, callbacks)
-		}, GenerationRetryOptions{Schedule: GenerationRetrySchedule{RetryProviderOverload: true}})
+		}, GenerationRetryOptions{Policy: GenerationRetryAgentStep})
 		if !IsLongRetryError(err) || requestCount.Load() != 2 || time.Since(start) != 3*time.Minute {
 			t.Fatalf("error=%v requests=%d elapsed=%s, want one retry after three minutes", err, requestCount.Load(), time.Since(start))
 		}

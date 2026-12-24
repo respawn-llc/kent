@@ -1137,17 +1137,20 @@ func generateWithRetryClient(
 	schedule := llm.GenerationRetrySchedule{
 		Failures:     retryPolicy.delays(generateRetryDelays),
 		StreamStalls: retryPolicy.delays(idleStallRetryDelays),
-		RetryProviderOverload: retryPolicy == modelRequestRetriesAllowed &&
-			observed.request.Purpose != nil &&
-			*observed.request.Purpose == modelcontract.ProviderOperationPurposeGeneration,
+	}
+	generationRetryPolicy := llm.GenerationRetryOrdinary
+	if retryPolicy == modelRequestSingleAttempt {
+		generationRetryPolicy = llm.GenerationRetrySingleAttempt
+	} else if observed.request.Purpose != nil && *observed.request.Purpose == modelcontract.ProviderOperationPurposeGeneration {
+		generationRetryPolicy = llm.GenerationRetryAgentStep
 	}
 	return llm.GenerateWithRetry(ctx,
 		func(ctx context.Context, callbacks llm.StreamCallbacks, finished func()) (llm.Response, error) {
 			return client.generateObserved(ctx, observed, callbacks, finished)
 		},
 		llm.GenerationRetryOptions{
-			Schedule:      schedule,
-			SingleAttempt: retryPolicy == modelRequestSingleAttempt,
+			Schedule: schedule,
+			Policy:   generationRetryPolicy,
 			NonRetryable: func(err error) bool {
 				var observationErr *cacheObservationDispatchError
 				return errors.As(err, &observationErr)

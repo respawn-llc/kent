@@ -12,12 +12,19 @@ import (
 )
 
 type GenerationRetrySchedule struct {
-	Failures              []time.Duration
-	StreamStalls          []time.Duration
-	RetryProviderOverload bool
+	Failures     []time.Duration
+	StreamStalls []time.Duration
 }
 
 const providerOverloadRetryDelay = 3 * time.Minute
+
+type GenerationRetryPolicy uint8
+
+const (
+	GenerationRetryOrdinary GenerationRetryPolicy = iota
+	GenerationRetrySingleAttempt
+	GenerationRetryAgentStep
+)
 
 func DefaultGenerationRetrySchedule() GenerationRetrySchedule {
 	return GenerationRetrySchedule{
@@ -30,7 +37,7 @@ type GenerationAttempt func(context.Context, StreamCallbacks, func()) (Response,
 
 type GenerationRetryOptions struct {
 	Schedule          GenerationRetrySchedule
-	SingleAttempt     bool
+	Policy            GenerationRetryPolicy
 	NonRetryable      func(error) bool
 	Callbacks         StreamCallbacks
 	OnAttemptReset    func()
@@ -40,6 +47,9 @@ type GenerationRetryOptions struct {
 // GenerateWithRetry owns generation-attempt policy; callers retain observation
 // and streaming presentation around each provider attempt.
 func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options GenerationRetryOptions) (Response, error) {
+	if options.Policy > GenerationRetryAgentStep {
+		panic("invalid generation retry policy")
+	}
 	var lastErr error
 	ordinaryRetries := 0
 	providerOverloadRetried := false
@@ -109,9 +119,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 			reset()
 			return Response{}, err
 		}
-		providerOverloadRetry := options.Schedule.RetryProviderOverload &&
-			!options.SingleAttempt &&
-			IsLongRetryError(err)
+		providerOverloadRetry := options.Policy == GenerationRetryAgentStep && IsLongRetryError(err)
 		if !providerOverloadRetry && (IsNonRetriableModelError(err) || IsContextLengthOverflowError(err)) {
 			if !HasHTTPStatus(err, 400) {
 				reset()
@@ -120,7 +128,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		}
 		reset()
 		lastErr = err
-		if options.SingleAttempt {
+		if options.Policy == GenerationRetrySingleAttempt {
 			return Response{}, err
 		}
 		var delay time.Duration
