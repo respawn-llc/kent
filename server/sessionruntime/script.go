@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"core/server/commandenv"
-	"core/server/workflow"
 	"core/shared/boundedio"
 	"core/shared/runtimeids"
 )

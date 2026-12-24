@@ -17,7 +17,6 @@ import (
 
 type systemdServiceBackend struct{}
 
-const serviceRollbackTimeout = 5 * time.Second
 const systemdManagerQueryTimeout = 2 * time.Second
 const systemdManagerExecutable = "/usr/bin/systemctl"
 
@@ -72,9 +71,7 @@ func (systemdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("remove rejected systemd unit: %w", err))
 			}
 		}
-		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceRollbackTimeout)
-		defer cancel()
-		if _, err := runServiceCommand(rollbackCtx, "systemctl", "--user", "daemon-reload"); err != nil {
+		if _, err := runServiceCommand(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
 			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("reload systemd after restoring the unit: %w", err))
 		}
 		resultErr = errors.Join(resultErr, rollbackErr)
@@ -101,11 +98,13 @@ func waitForSystemdServiceStartup(ctx context.Context, spec serviceSpec) error {
 	if ctx == nil {
 		return errors.New("service startup context is required")
 	}
+	readinessCtx, cancel := context.WithTimeout(ctx, serviceStartupReadinessTimeout)
+	defer cancel()
 	var lastErr error
 	for {
-		runtime, runtimeErr := loadSystemdRuntime(ctx)
+		runtime, runtimeErr := loadSystemdRuntime(readinessCtx)
 		if runtimeErr == nil {
-			healthStatus, healthPID := probeServiceHealth(ctx, spec)
+			healthStatus, healthPID := probeServiceHealth(readinessCtx, spec)
 			if runtime.LoadState == "loaded" && runtime.ActiveState == "active" && runtime.MainPID > 0 &&
 				healthStatus == protocol.HealthStatusOK && healthPID == runtime.MainPID {
 				return nil
@@ -121,12 +120,12 @@ func waitForSystemdServiceStartup(ctx context.Context, spec serviceSpec) error {
 		} else {
 			lastErr = runtimeErr
 		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("systemd service did not become healthy before the service action deadline: %w", errors.Join(err, lastErr))
+		if err := readinessCtx.Err(); err != nil {
+			return fmt.Errorf("systemd service did not become healthy within the startup readiness window: %w", errors.Join(err, lastErr))
 		}
 		timer := time.NewTimer(100 * time.Millisecond)
 		select {
-		case <-ctx.Done():
+		case <-readinessCtx.Done():
 			timer.Stop()
 		case <-timer.C:
 		}

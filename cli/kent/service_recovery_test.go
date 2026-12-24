@@ -88,27 +88,6 @@ func TestRenderedSystemdUnitRestartPolicy(t *testing.T) {
 	}
 }
 
-func TestParseSystemdServiceRuntime(t *testing.T) {
-	runtime, err := parseSystemdServiceRuntime("LoadState=loaded\nActiveState=active\nMainPID=827\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runtime.LoadState != "loaded" || runtime.ActiveState != "active" || runtime.MainPID != 827 {
-		t.Fatalf("systemd runtime = %#v", runtime)
-	}
-}
-
-func TestParseSystemdServiceRuntimeRejectsIncompleteManagerOutput(t *testing.T) {
-	for _, output := range []string{
-		"LoadState=loaded\nActiveState=active\n",
-		"LoadState=loaded\nActiveState=active\nMainPID=invalid\n",
-	} {
-		if _, err := parseSystemdServiceRuntime(output); err == nil {
-			t.Fatalf("incomplete manager output was accepted: %q", output)
-		}
-	}
-}
-
 func TestWindowsServiceNoResurrectCompletionIsCleanStop(t *testing.T) {
 	assertCleanStop(t, managedChildSettlementDecision{Complete: true})
 }

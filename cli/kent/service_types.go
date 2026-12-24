@@ -18,13 +18,15 @@ import (
 )
 
 const (
-	serviceDisplayName        = config.ServiceDisplayName
-	serviceLaunchdLabel       = config.ServiceLaunchdLabel
-	serviceSystemdUnitName    = config.ServiceSystemdUnitName
-	serviceWindowsServiceName = config.ServiceWindowsServiceName
-	serviceLogDirName         = "logs"
-	serviceStdoutLogName      = "server.log"
-	serviceStderrLogName      = "server.err.log"
+	serviceDisplayName             = config.ServiceDisplayName
+	serviceLaunchdLabel            = config.ServiceLaunchdLabel
+	serviceSystemdUnitName         = config.ServiceSystemdUnitName
+	serviceWindowsServiceName      = config.ServiceWindowsServiceName
+	serviceLogDirName              = "logs"
+	serviceStdoutLogName           = "server.log"
+	serviceStderrLogName           = "server.err.log"
+	// Startup readiness covers the five-second capture budget plus the existing Core allowance.
+	serviceStartupReadinessTimeout = 10 * time.Second
 )
 const serviceNoRestartExitStatus uint32 = 2
 

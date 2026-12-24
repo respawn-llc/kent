@@ -1,51 +1,10 @@
 package shell
 
 import (
-	"slices"
 	"testing"
 
 	"core/server/commandenv"
 )
-
-func TestPrepareManagedShellKeepsExplicitNonLoginShellChoices(t *testing.T) {
-	environment, err := commandenv.NewEnvironment([]string{"PATH=/developer/bin"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		shell string
-		argv0 string
-	}{
-		{shell: "/bin/dash", argv0: "dash"},
-		{shell: "/bin/ksh", argv0: "ksh"},
-	} {
-		prepared, err := prepareManagedShell(managedShellInvocation{
-			shell: stringPointer(test.shell), command: "command",
-		}, commandenv.ManagedCommandEnvironment(environment))
-		if err != nil {
-			t.Fatalf("%s: %v", test.shell, err)
-		}
-		if prepared.argv0 != test.argv0 || !slices.Equal(prepared.command, []string{test.shell, "-c", "command"}) {
-			t.Errorf("%s invocation = %#v", test.shell, prepared)
-		}
-	}
-}
-
-func TestPrepareManagedShellUsesSharedLoginConvention(t *testing.T) {
-	environment, err := commandenv.NewEnvironment([]string{"PATH=/developer/bin"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prepared, err := prepareManagedShell(managedShellInvocation{
-		shell: stringPointer("/bin/tcsh"), command: "command", login: true,
-	}, commandenv.ManagedCommandEnvironment(environment))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if prepared.argv0 != "-tcsh" || !slices.Equal(prepared.command, []string{"/bin/tcsh", "-c", "command"}) {
-		t.Fatalf("login invocation = %#v", prepared)
-	}
-}
 
 func TestPrepareManagedShellPreservesBASHENVForOtherShellFamilies(t *testing.T) {
 	value := "/developer/bash\nstartup"

@@ -80,7 +80,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	core := &Core{cfg: cfg}
+	core := &Core{cfg: cfg, serviceEnvironment: opts.ServiceEnvironment}
 	// Core owns a lock it acquires immediately. A caller's lease transfers
 	// only after successful activation.
 	if opts.RootLease == nil {
@@ -355,47 +355,34 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		importer: taskimport.New(metadataStore, workflowService, gitInspector, http.DefaultClient, authSupport.LookupEnv, opts.ServiceEnvironment),
 		owner:    workflowController,
 	}
-	core := &Core{connectionRotation: connectionRotation, bundles: composeBundles(bundleCompositionInput{
-		settingsChanges: sessionlaunch.NewSettingsBroadcaster(func(id runtimeids.SessionID) error {
-			projectID, err := metadataStore.ResolveSessionProjectID(context.Background(), id.String())
-			if err != nil {
-				return err
-			}
-			return workflowStore.PublishWorkflowEvent(context.Background(), workflowcontract.Event{
-				ProjectID: &projectID, Resource: workflowcontract.EventResourceSessionCatalog,
-				Action: workflowcontract.EventActionUpdated, PrimaryEntityID: projectID,
-			})
-		}),
-		cfg:                     cfg,
-		workspaceConfigResolver: workspaceConfigResolver,
-		capabilityFactsService:  capabilityFactsService,
-		speechService:           speechService,
-		background:              background,
-		rootLease:               opts.RootLease,
-		metadataStore:           metadataStore,
-		runtimeRegistry:         runtimeRegistry,
-		runtimeAuthority:        runtimeAuthority,
-		projectViews:            projectViews,
-		authBootstrapService:    authBootstrapService,
-		authStatusService:       authStatusService,
-		askService:              askService,
-		approvalService:         approvalService,
-		processService:          processService,
-		promptControlService:    promptControlService,
-		attentionService:        runtimeRegistry,
-		runtimeControlService:   runtimeControlService,
-		serverStatusService:     serverStatusService,
-		sessionViewService:      sessionViewService,
-		sessionLifecycleService: sessionLifecycleService,
-		updateStatusService:     updateStatusService,
-		workflowService:         workflowService,
-		taskImports:             imports,
-		workflowController:      workflowController,
-		workflowRuntimeStarter:  workflowRuntimeStarter,
-		worktreeService:         worktreeService,
-		sleepManager:            sleepManager,
-		operationOwner:          operationOwner,
-	}), serviceEnvironment: opts.ServiceEnvironment}
+	core.settingsChanges = sessionlaunch.NewSettingsBroadcaster(func(id runtimeids.SessionID) error {
+		projectID, err := metadataStore.ResolveSessionProjectID(context.Background(), id.String())
+		if err != nil {
+			return err
+		}
+		return workflowStore.PublishWorkflowEvent(context.Background(), workflowcontract.Event{
+			ProjectID: &projectID, Resource: workflowcontract.EventResourceSessionCatalog,
+			Action: workflowcontract.EventActionUpdated, PrimaryEntityID: projectID,
+		})
+	})
+	core.connectionRotation = connectionRotation
+	core.freshWorkspace = workspaceConfigResolver
+	core.capability = capabilityFactsService
+	core.speech = speechService
+	core.runtimeRegistry = runtimeRegistry
+	core.projectViews = projectService
+	core.authBootstrap = authBootstrapService
+	core.authStatus = authStatusService
+	core.promptViews = promptViews
+	core.processes = processService
+	core.promptControl = promptControlService
+	core.runtimeControls = runtimeControlService
+	core.serverStatus = serverStatusService
+	core.sessionViews = sessionViewService
+	core.sessionLifecycle = sessionLifecycleService
+	core.workflows = workflowService
+	core.imports = imports
+	core.worktrees = worktreeService
 	runtimeControlService.WithSessionSettingsPublisher(chatSettingsService{core: core})
 	namingConsumer = sessionnaming.NewService(nanoInference, runtimeAuthority, workspaceConfigResolver.Resolve, chatSettingsService{core: core}.PublishSessionSettings,
 		func(ctx context.Context, id string, cause error) {

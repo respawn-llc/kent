@@ -96,7 +96,7 @@ func startServeTestServer(t *testing.T, request Request) *ServeServer {
 
 func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Store) *ServeServer {
 	t.Helper()
-	req := serverbootstrap.Request(request)
+	req := buildRequest(request)
 	root, origin, err := config.ResolvePersistenceRootWithOrigin(req.LoadOptions.ConfigRoot)
 	if err != nil {
 		t.Fatal(err)

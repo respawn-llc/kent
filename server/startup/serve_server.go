@@ -17,7 +17,6 @@ import (
 	"core/server/authservice"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/capabilityfacts"
-	"core/server/chatcontext"
 	"core/server/commandenv"
 	"core/server/core"
 	"core/server/onboardingservice"

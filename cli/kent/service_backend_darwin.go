@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	brand "core/shared/config"
-	"howett.net/plist"
 )
 
 const (
@@ -31,8 +31,6 @@ var (
 )
 
 type launchdServiceBackend struct{}
-
-type launchdRegistration map[string]any
 
 var launchdServiceShutdownTimeout = 5 * time.Second
 var launchdServiceShutdownPollInterval = 100 * time.Millisecond
@@ -91,10 +89,7 @@ func (launchdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 }
 
 func writeLaunchdServicePlist(spec serviceSpec, force bool) (string, error) {
-	rendered, err := renderLaunchdPlist(spec)
-	if err != nil {
-		return "", fmt.Errorf("encode launchd plist: %w", err)
-	}
+	rendered := []byte(renderLaunchdPlist(spec))
 	if err := ensureServiceLogDir(spec); err != nil {
 		return "", err
 	}
@@ -190,9 +185,9 @@ func (launchdServiceBackend) Status(ctx context.Context, spec serviceSpec) (serv
 	}
 	loaded, output := launchdLoaded(ctx)
 	pid := launchdPID(output)
-	command := parseLaunchdPrintProgramArguments(output)
-	if len(command) == 0 {
-		command = readLaunchdRegisteredCommand(path)
+	command := readLaunchdRegisteredCommand(path)
+	if loadedCommand := parseLaunchdPrintProgramArguments(output); len(loadedCommand) > 0 {
+		command = loadedCommand
 	}
 	return serviceStatus{
 		Backend:     "launchd",
@@ -286,20 +281,18 @@ func waitForLaunchdServiceProcessExit(ctx context.Context, pid int) error {
 }
 
 func waitForLaunchdServiceStartup(ctx context.Context, spec serviceSpec) error {
+	readinessCtx, cancel := context.WithTimeout(ctx, serviceStartupReadinessTimeout)
+	defer cancel()
 	interval := launchdServiceShutdownPollInterval
 	if interval <= 0 {
 		interval = 100 * time.Millisecond
 	}
-	deadline, hasDeadline := ctx.Deadline()
-	if !hasDeadline {
-		deadline = time.Now().Add(30 * time.Second)
-	}
 	lastDetail := ""
 	for {
-		loaded, output := launchdLoaded(ctx)
+		loaded, output := launchdLoaded(readinessCtx)
 		launchdPID := launchdPID(output)
 		loadedCommand := parseLaunchdPrintProgramArguments(output)
-		healthStatus, healthPID := probeServiceHealth(ctx, spec)
+		healthStatus, healthPID := probeServiceHealth(readinessCtx, spec)
 		healthOwnedByLaunchd := healthStatus == "ok" && launchdPID > 0 && healthPID == launchdPID
 		commandVerified := commandArgsEqual(loadedCommand, serviceCommand(spec))
 		if loaded && launchdPID > 0 && healthOwnedByLaunchd && commandVerified {
@@ -319,14 +312,14 @@ func waitForLaunchdServiceStartup(ctx context.Context, spec serviceSpec) error {
 			healthStatus,
 			healthPID,
 		)
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%w: %s", errLaunchdServerNotHealthy, lastDetail)
+		if err := readinessCtx.Err(); err != nil {
+			return fmt.Errorf("%w: %s: %w", errLaunchdServerNotHealthy, lastDetail, err)
 		}
 		timer := time.NewTimer(interval)
 		select {
-		case <-ctx.Done():
+		case <-readinessCtx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return fmt.Errorf("%w: %s: %w", errLaunchdServerNotHealthy, lastDetail, readinessCtx.Err())
 		case <-timer.C:
 		}
 	}
@@ -429,43 +422,62 @@ func replaceStaleLaunchdService(ctx context.Context, spec serviceSpec, path stri
 }
 
 func readLaunchdRegisteredCommand(path string) []string {
-	registration, err := readLaunchdRegistrationDocument(path)
-	if err != nil {
-		return nil
-	}
-	return launchdCommandArguments(registration)
-}
-
-func launchdCommandArguments(registration launchdRegistration) []string {
-	rawArguments, ok := registration["ProgramArguments"].([]any)
-	if !ok {
-		return nil
-	}
-	arguments := make([]string, 0, len(rawArguments))
-	for _, rawArgument := range rawArguments {
-		argument, ok := rawArgument.(string)
-		if !ok {
-			return nil
-		}
-		arguments = append(arguments, argument)
-	}
-	return arguments
-}
-
-func readLaunchdRegistrationDocument(path string) (launchdRegistration, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil
 	}
-	return decodeLaunchdRegistrationDocument(data)
+	return parseLaunchdProgramArguments(data)
 }
 
-func decodeLaunchdRegistrationDocument(data []byte) (launchdRegistration, error) {
-	var registration launchdRegistration
-	if _, err := plist.Unmarshal(data, &registration); err != nil {
-		return nil, fmt.Errorf("decode launchd plist: %w", err)
+func parseLaunchdProgramArguments(data []byte) []string {
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	lastKey := ""
+	inProgramArguments := false
+	args := []string{}
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return args
+		}
+		switch typed := token.(type) {
+		case xml.StartElement:
+			switch typed.Name.Local {
+			case "key":
+				lastKey = strings.TrimSpace(readXMLText(decoder, "key"))
+			case "array":
+				if lastKey == "ProgramArguments" {
+					inProgramArguments = true
+				}
+			case "string":
+				text := readXMLText(decoder, "string")
+				if inProgramArguments {
+					args = append(args, text)
+				}
+			}
+		case xml.EndElement:
+			if typed.Name.Local == "array" && inProgramArguments {
+				return args
+			}
+		}
 	}
-	return registration, nil
+}
+
+func readXMLText(decoder *xml.Decoder, endElement string) string {
+	var builder strings.Builder
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return builder.String()
+		}
+		switch typed := token.(type) {
+		case xml.CharData:
+			builder.Write([]byte(typed))
+		case xml.EndElement:
+			if typed.Name.Local == endElement {
+				return builder.String()
+			}
+		}
+	}
 }
 
 func launchdPlistPath() (string, error) {
@@ -527,14 +539,42 @@ func parseLaunchdPrintProgramArguments(output string) []string {
 	return nil
 }
 
-func renderLaunchdPlist(spec serviceSpec) ([]byte, error) {
-	registration := launchdRegistration{
-		"Label":             serviceLaunchdLabel,
-		"ProgramArguments":  serviceCommand(spec),
-		"RunAtLoad":         true,
-		"KeepAlive":         true,
-		"StandardOutPath":   spec.StdoutLogPath,
-		"StandardErrorPath": spec.StderrLogPath,
+func renderLaunchdPlist(spec serviceSpec) string {
+	var builder strings.Builder
+	builder.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
+	builder.WriteString(`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">` + "\n")
+	builder.WriteString("<plist version=\"1.0\">\n<dict>\n")
+	writeLaunchdString(&builder, "Label", serviceLaunchdLabel)
+	builder.WriteString("\t<key>ProgramArguments</key>\n\t<array>\n")
+	for _, arg := range serviceCommand(spec) {
+		builder.WriteString("\t\t<string>")
+		_ = xml.EscapeText(&builder, []byte(arg))
+		builder.WriteString("</string>\n")
 	}
-	return plist.Marshal(registration, plist.XMLFormat)
+	builder.WriteString("\t</array>\n")
+	writeLaunchdBool(&builder, "RunAtLoad", true)
+	writeLaunchdBool(&builder, "KeepAlive", true)
+	writeLaunchdString(&builder, "StandardOutPath", spec.StdoutLogPath)
+	writeLaunchdString(&builder, "StandardErrorPath", spec.StderrLogPath)
+	builder.WriteString("</dict>\n</plist>\n")
+	return builder.String()
+}
+
+func writeLaunchdString(builder *strings.Builder, key string, value string) {
+	builder.WriteString("\t<key>")
+	_ = xml.EscapeText(builder, []byte(key))
+	builder.WriteString("</key>\n\t<string>")
+	_ = xml.EscapeText(builder, []byte(value))
+	builder.WriteString("</string>\n")
+}
+
+func writeLaunchdBool(builder *strings.Builder, key string, value bool) {
+	builder.WriteString("\t<key>")
+	_ = xml.EscapeText(builder, []byte(key))
+	builder.WriteString("</key>\n")
+	if value {
+		builder.WriteString("\t<true/>\n")
+	} else {
+		builder.WriteString("\t<false/>\n")
+	}
 }
