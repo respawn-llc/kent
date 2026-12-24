@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"core/shared/textutil"
 )
 
 func TestGenerationRetryBudgets(t *testing.T) {
@@ -59,11 +61,11 @@ func TestOverloadRetryRecoveryAndCancellation(t *testing.T) {
 			calls := 0
 			start := time.Now()
 			schedule := DefaultGenerationRetrySchedule()
-			schedule.LongRetries = []time.Duration{3 * time.Minute}
+			schedule.ProviderOverloadRetryDelay = 3 * time.Minute
 			_, err := GenerateWithRetry(ctx, func(context.Context, StreamCallbacks, func()) (Response, error) {
 				calls++
 				if calls == 1 {
-					return Response{}, &ProviderAPIError{Code: UnifiedErrorCodeProviderOverload}
+					return Response{}, &ProviderAPIError{StatusCode: textutil.Value(400), Code: UnifiedErrorCodeProviderOverload}
 				}
 				return Response{}, nil
 			}, GenerationRetryOptions{Schedule: schedule})
@@ -75,6 +77,23 @@ func TestOverloadRetryRecoveryAndCancellation(t *testing.T) {
 				t.Fatalf("recovery after %s, calls=%d err=%v", time.Since(start), calls, err)
 			}
 		})
+	}
+}
+
+func TestOrdinaryHTTP400KeepsImmediateFailureWithOverloadRetryEnabled(t *testing.T) {
+	calls := 0
+	_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
+		calls++
+		return Response{}, &ProviderAPIError{
+			StatusCode: textutil.Value(400),
+			Code:       UnifiedErrorCodeUnknown,
+		}
+	}, GenerationRetryOptions{Schedule: GenerationRetrySchedule{
+		Failures:                   []time.Duration{time.Nanosecond},
+		ProviderOverloadRetryDelay: 3 * time.Minute,
+	}})
+	if calls != 1 || !HasHTTPStatus(err, 400) {
+		t.Fatalf("calls=%d error=%v, want one immediate HTTP 400 failure", calls, err)
 	}
 }
 
