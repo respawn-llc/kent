@@ -281,7 +281,7 @@ func waitForLaunchdServiceProcessExit(ctx context.Context, pid int) error {
 }
 
 func waitForLaunchdServiceStartup(ctx context.Context, spec serviceSpec) error {
-	observation, err := waitForServiceStartupReadiness(ctx, func(readinessCtx context.Context) serviceReadinessObservation {
+	err := waitForServiceStartupReadiness(ctx, func(readinessCtx context.Context) error {
 		loaded, output := launchdLoaded(readinessCtx)
 		launchdPID := launchdPID(output)
 		loadedCommand := parseLaunchdPrintProgramArguments(output)
@@ -302,13 +302,13 @@ func waitForLaunchdServiceStartup(ctx context.Context, spec serviceSpec) error {
 			healthStatus,
 			healthPID,
 		)
-		return serviceReadinessObservation{
-			ready:  loaded && launchdPID > 0 && healthOwnedByLaunchd && commandVerified,
-			detail: detail,
+		if loaded && launchdPID > 0 && healthOwnedByLaunchd && commandVerified {
+			return nil
 		}
+		return errors.New(detail)
 	})
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w", errLaunchdServerNotHealthy, observation.detail, err)
+		return fmt.Errorf("%w: %w", errLaunchdServerNotHealthy, err)
 	}
 	return nil
 }

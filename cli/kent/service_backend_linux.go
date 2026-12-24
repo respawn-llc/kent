@@ -95,27 +95,27 @@ func (systemdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 }
 
 func waitForSystemdServiceStartup(ctx context.Context, spec serviceSpec) error {
-	observation, err := waitForServiceStartupReadiness(ctx, func(readinessCtx context.Context) serviceReadinessObservation {
+	err := waitForServiceStartupReadiness(ctx, func(readinessCtx context.Context) error {
 		runtime, runtimeErr := loadSystemdRuntime(readinessCtx)
 		if runtimeErr != nil {
-			return serviceReadinessObservation{cause: runtimeErr}
+			return fmt.Errorf("query systemd service readiness: %w", runtimeErr)
 		}
 		healthStatus, healthPID := probeServiceHealth(readinessCtx, spec)
-		return serviceReadinessObservation{
-			ready: runtime.LoadState == "loaded" && runtime.ActiveState == "active" && runtime.MainPID > 0 &&
-				healthStatus == protocol.HealthStatusOK && healthPID == runtime.MainPID,
-			cause: fmt.Errorf(
-				"systemd loaded=%t running=%t main_pid=%d health=%s health_pid=%d",
-				runtime.LoadState == "loaded",
-				runtime.ActiveState == "active",
-				runtime.MainPID,
-				healthStatus,
-				healthPID,
-			),
+		if runtime.LoadState == "loaded" && runtime.ActiveState == "active" && runtime.MainPID > 0 &&
+			healthStatus == protocol.HealthStatusOK && healthPID == runtime.MainPID {
+			return nil
 		}
+		return fmt.Errorf(
+			"systemd loaded=%t running=%t main_pid=%d health=%s health_pid=%d",
+			runtime.LoadState == "loaded",
+			runtime.ActiveState == "active",
+			runtime.MainPID,
+			healthStatus,
+			healthPID,
+		)
 	})
 	if err != nil {
-		return fmt.Errorf("systemd service did not become healthy within the startup readiness window: %w", errors.Join(err, observation.cause))
+		return fmt.Errorf("systemd service did not become healthy within the startup readiness window: %w", err)
 	}
 	return nil
 }

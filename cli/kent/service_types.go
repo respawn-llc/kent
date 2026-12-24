@@ -111,40 +111,34 @@ type serviceStatus struct {
 	HealthPID    int      `json:"health_pid,omitempty"`
 }
 
-type serviceReadinessObservation struct {
-	ready  bool
-	detail string
-	cause  error
-}
-
 func waitForServiceStartupReadiness(
 	ctx context.Context,
-	observe func(context.Context) serviceReadinessObservation,
-) (serviceReadinessObservation, error) {
+	probe func(context.Context) error,
+) error {
 	if ctx == nil {
-		return serviceReadinessObservation{}, errors.New("service startup context is required")
+		return errors.New("service startup context is required")
 	}
 	readinessCtx, cancel := context.WithTimeout(ctx, serviceStartupReadinessTimeout)
 	defer cancel()
-	var last serviceReadinessObservation
+	var lastReason error
 	for {
 		if err := readinessCtx.Err(); err != nil {
-			return last, err
+			return errors.Join(lastReason, err)
 		}
-		observation := observe(readinessCtx)
-		if observation.ready {
-			return observation, nil
+		reason := probe(readinessCtx)
+		if reason == nil {
+			return nil
 		}
 		if err := readinessCtx.Err(); err != nil {
 			// Keep the previous completed probe if cancellation interrupted this one.
-			return last, err
+			return errors.Join(lastReason, err)
 		}
-		last = observation
+		lastReason = reason
 		timer := time.NewTimer(serviceStartupReadinessPollInterval)
 		select {
 		case <-readinessCtx.Done():
 			timer.Stop()
-			return last, readinessCtx.Err()
+			return errors.Join(lastReason, readinessCtx.Err())
 		case <-timer.C:
 		}
 	}
