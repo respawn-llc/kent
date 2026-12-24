@@ -17,9 +17,30 @@ func EnvironmentToken(lookup func(string) (string, bool)) *string {
 	return nil
 }
 
+// CommandPreparer builds a command while leaving GitHub login operation details to this package.
+type CommandPreparer func(context.Context, string, ...string) (*exec.Cmd, error)
+
 // LoginToken discovers an existing login only. stdout is secret, including on failure.
-func LoginToken(ctx context.Context) (*string, error) {
-	command := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com")
+func LoginToken(ctx context.Context, prepare CommandPreparer) (*string, error) {
+	if prepare == nil {
+		return nil, errors.New("GitHub login discovery command preparer is required")
+	}
+	command, err := prepare(ctx, "gh", "auth", "token", "--hostname", "github.com")
+	if errors.Is(err, exec.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("GitHub login discovery: %w", err)
+	}
+	return loginTokenFromCommand(command)
+}
+
+// loginTokenFromCommand reads an existing GitHub login token from a prepared
+// command. stdout is secret, including on failure.
+func loginTokenFromCommand(command *exec.Cmd) (*string, error) {
+	if command == nil {
+		return nil, errors.New("GitHub login discovery command is required")
+	}
 	output, err := command.Output()
 	if errors.Is(err, exec.ErrNotFound) {
 		return nil, nil

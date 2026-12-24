@@ -18,11 +18,11 @@ else
 fi
 `)
 	runner := mustNewRunner(t, Settings{Mode: config.ShellPostprocessingModeUser, HookPath: testStringPointer(hookPath)})
-	result, err := runner.Apply(context.Background(), Request{
+	result, err := runner.Apply(context.Background(), withNativeEnvironment(Request{
 		ToolName:    toolspec.ToolExecCommand,
 		CommandText: "printf color",
 		Output:      "\x1b[31mcolor\x1b[0m",
-	})
+	}))
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}

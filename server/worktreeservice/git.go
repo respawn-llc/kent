@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"core/server/commandenv"
 	"core/shared/config"
 	"core/shared/gitenv"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
@@ -356,6 +357,13 @@ func NewGitInspector(runner gitCommandRunner) *GitInspector {
 		runner = execGitCommandRunner{}
 	}
 	return &GitInspector{runner: runner}
+}
+
+func NewServiceGitInspector(serviceEnvironment *commandenv.ServiceEnvironment, persistenceRoot string) *GitInspector {
+	return NewGitInspector(execGitCommandRunner{
+		serviceEnvironment: serviceEnvironment,
+		persistenceRoot:    persistenceRoot,
+	})
 }
 
 func (i *GitInspector) ResolveHEAD(ctx context.Context, workspaceRoot string) (GitRevision, error) {
@@ -1196,21 +1204,36 @@ func normalizeCreateSpec(spec CreateSpec) CreateSpec {
 	}
 }
 
-type execGitCommandRunner struct{}
+type execGitCommandRunner struct {
+	serviceEnvironment *commandenv.ServiceEnvironment
+	persistenceRoot    string
+}
 
-func (execGitCommandRunner) Output(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	output, exitCode, err := execGitCommandRunner{}.Run(ctx, dir, args...)
+func (r execGitCommandRunner) Output(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	output, exitCode, err := r.Run(ctx, dir, args...)
 	if err != nil {
 		return nil, formatGitRunError(exitCode, err, output, args...)
 	}
 	return output, nil
 }
 
-func (execGitCommandRunner) Run(ctx context.Context, dir string, args ...string) ([]byte, int, error) {
+func (r execGitCommandRunner) Run(ctx context.Context, dir string, args ...string) ([]byte, int, error) {
 	argv := append([]string(nil), args...)
-	cmd := exec.CommandContext(ctx, "git", argv...)
+	commandEnvironment, err := r.serviceEnvironment.ChildCommandEnvironment(os.Environ(), r.persistenceRoot, false)
+	if err != nil {
+		return nil, -1, err
+	}
+	environment := commandEnvironment.Entries()
+	environment = gitenv.WithoutRepositoryOverrides(environment)
+	commandEnvironment, err = commandEnvironment.WithEntries(environment)
+	if err != nil {
+		return nil, -1, err
+	}
+	cmd, err := commandenv.CommandContext(ctx, commandEnvironment, "git", argv...)
+	if err != nil {
+		return nil, -1, err
+	}
 	cmd.Dir = strings.TrimSpace(dir)
-	cmd.Env = gitenv.WithoutRepositoryOverrides(os.Environ())
 	output, err := cmd.CombinedOutput()
 	if err == nil {
 		return output, 0, nil

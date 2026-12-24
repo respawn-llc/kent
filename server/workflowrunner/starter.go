@@ -13,6 +13,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/authservice"
 	"core/server/chatcontext"
+	"core/server/commandenv"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
@@ -59,6 +60,7 @@ type Starter struct {
 	storeOptions         []session.StoreOption
 	runtimeClientFactory runtimewire.RuntimeClientFactory
 	taskAwarenessSource  workflowruntime.TaskAwarenessSource
+	serviceEnvironment   *commandenv.ServiceEnvironment
 }
 
 type StarterOptions struct {
@@ -66,6 +68,7 @@ type StarterOptions struct {
 	WorkspaceConfig      chatcontext.FixedRootWorkspaceResolver
 	RuntimeClientFactory runtimewire.RuntimeClientFactory
 	RuntimeAuthority     *sessionruntime.Authority
+	ServiceEnvironment   *commandenv.ServiceEnvironment
 	TaskDependencies     TaskDependencyCounter
 }
 
@@ -89,6 +92,7 @@ func NewStarter(settings config.Settings, metadataStore *metadata.Store, store R
 		storeOptions:         metadataStore.AuthoritativeSessionStoreOptions(),
 		runtimeClientFactory: opts.RuntimeClientFactory,
 		taskAwarenessSource:  taskAwarenessSource,
+		serviceEnvironment:   opts.ServiceEnvironment,
 	}, nil
 }
 

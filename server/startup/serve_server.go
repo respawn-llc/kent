@@ -17,6 +17,7 @@ import (
 	"core/server/authservice"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/capabilityfacts"
+	"core/server/commandenv"
 	"core/server/core"
 	"core/server/onboardingservice"
 	"core/server/serverstatus"
@@ -52,7 +53,7 @@ func loadLeasedConfig(req *serverbootstrap.Request, root string, origin config.O
 }
 
 func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
-	bootstrapReq := serverbootstrap.Request(req)
+	bootstrapReq := buildRequest(req)
 	root, origin, err := config.ResolvePersistenceRootWithOrigin(bootstrapReq.LoadOptions.ConfigRoot)
 	if err != nil {
 		return nil, err
@@ -71,6 +72,18 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 			_ = rootLease.Close()
 		}
 	}()
+	var serviceEnvironment *commandenv.ServiceEnvironment
+	if req.UserService {
+		resolver, err := commandenv.NewResolver(os.Environ())
+		if err != nil {
+			return nil, fmt.Errorf("capture the server account developer environment: %w", err)
+		}
+		captured, captureErr := resolver.Capture(ctx)
+		serviceEnvironment, err = serviceEnvironmentAfterCapture(resolver, captured, captureErr)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := serverbootstrap.ConvertProviderConfiguration(ctx, root); err != nil {
 		return nil, err
 	}
@@ -101,7 +114,7 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 		return nil, err
 	}
 	if cfg.Source.SettingsFileExists() {
-		appCore, err := startCore(ctx, cfg, authSupport, coreOptionsForBootstrap(bootstrapReq, rootLease))
+		appCore, err := startCore(ctx, cfg, authSupport, coreOptionsForBootstrap(bootstrapReq, rootLease, serviceEnvironment))
 		if err != nil {
 			return nil, err
 		}
@@ -119,7 +132,7 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	deps := newStartupGatewayDependencies(ctx, cfg, bootstrapReq, authSupport, rootLease, finalizer)
+	deps := newStartupGatewayDependencies(ctx, cfg, bootstrapReq, authSupport, rootLease, finalizer, serviceEnvironment)
 	transferred = true
 	return &ServeServer{deps: deps, cancelSignIn: cancelSignIn}, nil
 }
@@ -336,12 +349,13 @@ func writeStatusJSON(w http.ResponseWriter, status int, body map[string]any) {
 }
 
 type startupGatewayDependencies struct {
-	mu          sync.Mutex
-	bootstrap   serverbootstrap.Request
-	authSupport serverbootstrap.AuthSupport
-	rootLease   *core.RootLockLease
-	finalizer   apicontract.OnboardingFinalizeService
-	snapshot    atomic.Pointer[startupDependencySnapshot]
+	mu                 sync.Mutex
+	bootstrap          serverbootstrap.Request
+	authSupport        serverbootstrap.AuthSupport
+	rootLease          *core.RootLockLease
+	serviceEnvironment *commandenv.ServiceEnvironment
+	finalizer          apicontract.OnboardingFinalizeService
+	snapshot           atomic.Pointer[startupDependencySnapshot]
 }
 
 type startupDependencySnapshot struct {
@@ -350,11 +364,11 @@ type startupDependencySnapshot struct {
 	activation *serverapi.ServerNotReadyError
 }
 
-func newStartupGatewayDependencies(ctx context.Context, cfg config.App, bootstrapReq serverbootstrap.Request, authSupport serverbootstrap.AuthSupport, rootLease *core.RootLockLease, finalizer *onboarding.Finalizer) *startupGatewayDependencies {
+func newStartupGatewayDependencies(ctx context.Context, cfg config.App, bootstrapReq serverbootstrap.Request, authSupport serverbootstrap.AuthSupport, rootLease *core.RootLockLease, finalizer *onboarding.Finalizer, serviceEnvironment *commandenv.ServiceEnvironment) *startupGatewayDependencies {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	deps := &startupGatewayDependencies{bootstrap: bootstrapReq, authSupport: authSupport, rootLease: rootLease}
+	deps := &startupGatewayDependencies{bootstrap: bootstrapReq, authSupport: authSupport, rootLease: rootLease, serviceEnvironment: serviceEnvironment}
 	deps.snapshot.Store(&startupDependencySnapshot{cfg: cfg})
 	deps.finalizer = startupFinalizeService{service: finalizer, activate: deps.activate, activationContext: ctx}
 	return deps
@@ -393,7 +407,7 @@ func (d *startupGatewayDependencies) activate(ctx context.Context, resp *onboard
 		ctx,
 		refreshed.Config,
 		d.authSupport,
-		coreOptionsForBootstrap(d.bootstrap, d.rootLease),
+		coreOptionsForBootstrap(d.bootstrap, d.rootLease, d.serviceEnvironment),
 	)
 	if err != nil {
 		return d.activationError(resp, err)
@@ -401,6 +415,21 @@ func (d *startupGatewayDependencies) activate(ctx context.Context, resp *onboard
 	d.rootLease = nil
 	d.snapshot.Store(&startupDependencySnapshot{cfg: refreshed.Config, core: appCore})
 	return nil
+}
+
+func serviceEnvironmentAfterCapture(
+	resolver *commandenv.Resolver,
+	captured commandenv.Environment,
+	captureErr error,
+) (*commandenv.ServiceEnvironment, error) {
+	if captureErr != nil {
+		return nil, fmt.Errorf("capture the server account developer environment; correct the account's shell configuration and restart the service: %w", captureErr)
+	}
+	serviceEnvironment, err := commandenv.NewServiceEnvironment(resolver, captured)
+	if err != nil {
+		return nil, fmt.Errorf("prepare the server account developer environment: %w", err)
+	}
+	return &serviceEnvironment, nil
 }
 
 func (d *startupGatewayDependencies) activationError(resp *onboardingpb.FinalizeSuccess, err error) error {

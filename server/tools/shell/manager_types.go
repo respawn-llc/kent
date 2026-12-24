@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"core/server/commandenv"
 	"core/server/tools/shell/postprocess"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
@@ -215,6 +216,7 @@ type ExecRequest struct {
 	KeepStdinOpen        bool
 	Raw                  bool
 	Postprocessor        *postprocess.Runner
+	managedShell         *managedShellInvocation
 }
 
 type ExecResult struct {
@@ -287,6 +289,7 @@ type processEntry struct {
 	executionCorrelation  *runtimeids.ExecutionCorrelation
 	command               string
 	workdir               string
+	environment           *commandenv.CommandEnvironment
 	raw                   bool
 	postprocessor         *postprocess.Runner
 	preserveOutput        bool

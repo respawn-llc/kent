@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"core/server/commandenv"
 	"core/server/tools"
 	"core/shared/config"
 	"core/shared/toolspec"
@@ -26,6 +27,7 @@ type Request struct {
 	CommandName     string
 	Workdir         string
 	OwnerSessionID  string
+	Environment     *commandenv.CommandEnvironment
 	ExitCode        *int
 	Raw             bool
 	Output          string
@@ -266,7 +268,9 @@ func (r *Runner) Apply(ctx context.Context, req Request) (Result, error) {
 	if mode == config.ShellPostprocessingModeUser || mode == config.ShellPostprocessingModeAll {
 		hookProcessor := r.hookProcessor
 		if hookProcessor == nil {
-			hookProcessor = userHookProcessor{hookPath: r.hookPath, persistenceRoot: r.persistenceRoot}
+			hookProcessor = userHookProcessor{
+				hookPath: r.hookPath, persistenceRoot: r.persistenceRoot,
+			}
 		}
 		hook, err := Chain{IDValue: "user", Processors: []Processor{hookProcessor}}.Process(ctx, envelope)
 		if err != nil {

@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"core/server/commandenv"
 	"core/server/tools"
 	"core/shared/config"
 	"core/shared/runtimeids"
@@ -22,6 +22,7 @@ import (
 
 type Manager struct {
 	persistenceRoot        string
+	serviceEnvironment     *commandenv.ServiceEnvironment
 	mu                     sync.Mutex
 	nextID                 int
 	entries                sync.Map
@@ -39,6 +40,10 @@ type Manager struct {
 }
 
 type ManagerOption func(*Manager)
+
+func WithServiceEnvironment(environment *commandenv.ServiceEnvironment) ManagerOption {
+	return func(m *Manager) { m.serviceEnvironment = environment }
+}
 
 func WithMaxConcurrent(value int) ManagerOption {
 	return func(m *Manager) { m.maxConcurrent = value }
@@ -162,7 +167,7 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 }
 
 func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, error) {
-	if len(req.Command) == 0 {
+	if len(req.Command) == 0 && req.managedShell == nil {
 		return processResult{}, errors.New("command is required")
 	}
 	workdir := strings.TrimSpace(req.Workdir)
@@ -184,6 +189,49 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 		return processResult{}, errors.New("shell process postprocessor is required")
 	}
 
+	ownerSessionID := strings.TrimSpace(req.OwnerSessionID)
+	ownerStepID := strings.TrimSpace(req.OwnerStepID)
+	commandEnvironment, environmentErr := m.serviceEnvironment.CommandEnvironmentForCommand(
+		ctx,
+		os.Environ(),
+		m.persistenceRoot,
+		true,
+	)
+	if environmentErr != nil {
+		return processResult{}, fmt.Errorf("prepare shell environment: %w", environmentErr)
+	}
+	hookEnvironment := commandEnvironment
+	baseEnvironment := commandEnvironment.Entries()
+	environment := tools.EnrichShellEnvForInvocation(baseEnvironment, ownerSessionID, ownerStepID)
+	environment, err := tools.FilterCredentialEnvironment(m.persistenceRoot, environment)
+	if err != nil {
+		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
+	}
+	commandEnvironment, err = commandEnvironment.WithEntries(environment)
+	if err != nil {
+		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
+	}
+	commandArgs := req.Command
+	argv0 := ""
+	if req.managedShell != nil {
+		prepared, prepareErr := prepareManagedShell(*req.managedShell, commandEnvironment)
+		if prepareErr != nil {
+			return processResult{}, fmt.Errorf("prepare managed shell command: %w", prepareErr)
+		}
+		commandArgs = prepared.command
+		argv0 = prepared.argv0
+		commandEnvironment = prepared.environment
+	}
+	cmd, err := commandenv.CommandContext(context.Background(), commandEnvironment, commandArgs[0], commandArgs[1:]...)
+	if err != nil {
+		return processResult{}, fmt.Errorf("prepare shell command: %w", err)
+	}
+	if argv0 != "" {
+		cmd.Args[0] = argv0
+	}
+	cmd.Dir = workdir
+	prepareManagedExec(cmd)
+
 	id, capture, err := m.allocateProcessSlot(req.OwnerSessionID, req.OwnerSessionShortID)
 	if err != nil {
 		return processResult{}, err
@@ -198,16 +246,6 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 			m.releaseProcessSlot()
 		}
 	}()
-	cmd := exec.CommandContext(context.Background(), req.Command[0], req.Command[1:]...)
-	cmd.Dir = workdir
-	ownerSessionID := strings.TrimSpace(req.OwnerSessionID)
-	ownerStepID := strings.TrimSpace(req.OwnerStepID)
-	cmd.Env = tools.EnrichShellEnvForInvocation(os.Environ(), ownerSessionID, ownerStepID)
-	cmd.Env, err = tools.FilterCredentialEnvironment(m.persistenceRoot, cmd.Env)
-	if err != nil {
-		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
-	}
-	prepareManagedExec(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return processResult{}, fmt.Errorf("open stdin pipe: %w", err)
@@ -220,6 +258,7 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 		executionCorrelation: cloneExecutionCorrelation(req.ExecutionCorrelation),
 		command:              strings.TrimSpace(req.DisplayCommand),
 		workdir:              workdir,
+		environment:          &hookEnvironment,
 		raw:                  req.Raw,
 		postprocessor:        runner,
 		preserveOutput:       runner.PreservesRawOutput(req.Raw),

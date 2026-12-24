@@ -12,6 +12,7 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/commandenv"
 	"core/server/launch"
 	"core/server/runlog"
 	"core/server/runtimewire"
@@ -36,6 +37,7 @@ type AuthorityOptions struct {
 	ProjectWorkspaceContextReader runtime.ProjectWorkspaceContextReader
 	Debug                         bool
 	Background                    *shelltool.Manager
+	ServiceEnvironment            *commandenv.ServiceEnvironment
 	StoreOptions                  []session.StoreOption
 	EventFeed                     AgentResourceEventFeed
 	ResourceLifecycle             AgentResourceLifecycle

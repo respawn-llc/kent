@@ -10,6 +10,7 @@ import (
 	"core/server/authmanager"
 	"core/server/authservice"
 	"core/server/chatcontext"
+	"core/server/commandenv"
 	"core/server/launch"
 	"core/server/llm"
 	shelltool "core/server/tools/shell"
@@ -92,10 +93,18 @@ func BuildAuthSupport(ctx context.Context, root string, store auth.Store, lookup
 	}, nil
 }
 
-func BuildShellManager(cfg config.App) (*shelltool.Manager, error) {
+func BuildShellManager(cfg config.App, serviceEnvironments ...*commandenv.ServiceEnvironment) (*shelltool.Manager, error) {
+	if len(serviceEnvironments) > 1 {
+		return nil, errors.New("only one service environment can be supplied")
+	}
+	var serviceEnvironment *commandenv.ServiceEnvironment
+	if len(serviceEnvironments) == 1 {
+		serviceEnvironment = serviceEnvironments[0]
+	}
 	return shelltool.NewManager(cfg.PersistenceRoot,
 		shelltool.WithMaxConcurrent(cfg.Settings.Shell.MaxConcurrent),
 		shelltool.WithMinimumExecToBgTime(time.Duration(cfg.Settings.MinimumExecToBgSeconds)*time.Second),
+		shelltool.WithServiceEnvironment(serviceEnvironment),
 	)
 }
 

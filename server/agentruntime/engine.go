@@ -13,6 +13,7 @@ import (
 	"core/server/agentruntime/internal/eiq"
 	"core/server/agentruntime/internal/steering"
 	"core/server/chatcontext"
+	"core/server/commandenv"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -113,6 +114,7 @@ type Config struct {
 	WorkflowPrompt                  *workflowruntime.PromptContract
 	ProjectWorkspaceContextReader   ProjectWorkspaceContextReader
 	BackgroundShellManager          *shelltool.Manager
+	ServiceEnvironment              *commandenv.ServiceEnvironment
 	AskQuestionBatchSkipped         func(tools.AskQuestionBatchMetadata)
 	TranscriptWorkingDir            string
 	// GlobalConfigDir is the absolute persistence root that owns model-visible
@@ -928,6 +930,10 @@ func (e *Engine) runStepLoop(ctx context.Context, stepID string) (llm.Message, e
 }
 
 func (e *Engine) runAgentTurn(ctx context.Context, stepID string, onQueuedUserFlushCommitted func(userInjectionCommitResult), queued *queuedUserMessage) (stepLoopResult, error) {
+	if e.cfg.ServiceEnvironment != nil {
+		environment, captureErr := e.cfg.ServiceEnvironment.CaptureChildEnvironment(ctx, e.cfg.GlobalConfigDir, true)
+		ctx = commandenv.WithTurnEnvironment(ctx, commandenv.NewTurnEnvironment(environment, captureErr))
+	}
 	result, err := e.stepFlow.RunStepLoopWithOptions(ctx, stepID, stepLoopOptions{
 		OnQueuedUserFlushCommitted: onQueuedUserFlushCommitted,
 		QueuedInput:                queued,

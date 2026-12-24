@@ -7,7 +7,7 @@ import (
 )
 
 const SessionIDEnv = brand.SessionIDEnv
-const StepIDEnv = brand.EnvPrefix + "STEP_ID"
+const StepIDEnv = brand.SessionStepIDEnv
 
 func LookupSessionID(lookup func(string) (string, bool)) (string, bool) {
 	return lookupTrimmed(lookup, SessionIDEnv)

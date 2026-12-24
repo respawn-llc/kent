@@ -37,7 +37,7 @@ func (s *Starter) PrepareCurrentNode(
 	delivery workflowruntime.TaskPromptDelivery,
 ) (workflowexecution.CurrentNodePreparation, error) {
 	if input.Node.Kind == workflow.NodeKindScript {
-		_, err := currentNodeScriptCommand(input, s.connectionResolver.PersistenceRoot())
+		_, err := currentNodeScriptCommand(input, s.connectionResolver.PersistenceRoot(), s.serviceEnvironment)
 		return workflowexecution.CurrentNodePreparation{}, err
 	}
 	if input.Node.Kind != workflow.NodeKindAgent {

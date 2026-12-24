@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"strings"
 	"time"
 
+	"core/server/commandenv"
 	"core/server/tools"
 	"core/shared/boundedio"
 	"core/shared/textutil"
@@ -76,9 +76,24 @@ func (p userHookProcessor) Process(ctx context.Context, envelope Envelope) (Deci
 	timeoutCtx, cancel := context.WithTimeout(ctx, hookTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(timeoutCtx, hookPath)
-	cmd.Env = tools.EnrichShellEnvForSession(os.Environ(), req.OwnerSessionID)
-	cmd.Env, err = tools.FilterCredentialEnvironment(p.persistenceRoot, cmd.Env)
+	if req.Environment == nil {
+		return Decision{}, ProcessorError{
+			Severity: FailureUnrecoverable,
+			Message:  "command postprocess environment snapshot is missing",
+			Err:      errors.New("command postprocess environment snapshot is missing"),
+		}
+	}
+	baseEnvironment := req.Environment.Entries()
+	environment := tools.EnrichShellEnvForSession(baseEnvironment, req.OwnerSessionID)
+	environment, err = tools.FilterCredentialEnvironment(p.persistenceRoot, environment)
+	if err != nil {
+		return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: err}
+	}
+	commandEnvironment, err := req.Environment.WithEntries(environment)
+	if err != nil {
+		return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: err}
+	}
+	cmd, err := commandenv.CommandContext(timeoutCtx, commandEnvironment, hookPath)
 	if err != nil {
 		return Decision{}, ProcessorError{Severity: FailureRecoverable, Message: "prepare command postprocess environment", Err: err}
 	}

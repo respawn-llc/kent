@@ -17,6 +17,10 @@ import (
 	brand "core/shared/config"
 )
 
+const (
+	launchctlExecutable = "/bin/launchctl"
+)
+
 // Sentinel launchd reload/restart errors. Dynamic diagnostic detail (pids,
 // endpoints, launchd state) is attached via %w so callers can match the
 // failure mode with errors.Is without comparing rendered message text.
@@ -64,7 +68,14 @@ func (launchdServiceBackend) Name() string {
 	return "launchd"
 }
 
-func (launchdServiceBackend) Install(ctx context.Context, spec serviceSpec, force bool, start bool) error {
+func (launchdServiceBackend) Install(ctx context.Context, spec serviceSpec, force bool, start bool) (resultErr error) {
+	if start {
+		defer func() {
+			if resultErr != nil {
+				resultErr = serviceStartupFailure(spec, resultErr)
+			}
+		}()
+	}
 	path, err := writeLaunchdServicePlist(spec, force)
 	if err != nil {
 		return err
@@ -78,6 +89,7 @@ func (launchdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 }
 
 func writeLaunchdServicePlist(spec serviceSpec, force bool) (string, error) {
+	rendered := []byte(renderLaunchdPlist(spec))
 	if err := ensureServiceLogDir(spec); err != nil {
 		return "", err
 	}
@@ -88,12 +100,11 @@ func writeLaunchdServicePlist(spec serviceSpec, force bool) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", fmt.Errorf("create LaunchAgents dir: %w", err)
 	}
-	rendered := []byte(renderLaunchdPlist(spec))
 	if !force {
-		existing, err := os.ReadFile(path)
+		existingData, err := os.ReadFile(path)
 		switch {
 		case err == nil:
-			if !bytes.Equal(existing, rendered) {
+			if !bytes.Equal(existingData, rendered) {
 				return "", fmt.Errorf(brand.ServiceDisplayName+" is already installed at %s; use --force to rewrite it", path)
 			}
 		case errors.Is(err, os.ErrNotExist):
@@ -135,7 +146,7 @@ func (launchdServiceBackend) Start(ctx context.Context, spec serviceSpec) error 
 	if loaded, _ := launchdLoaded(ctx); !loaded {
 		return bootstrapLaunchdService(ctx, spec, path)
 	}
-	_, err = runServiceCommand(ctx, "launchctl", "kickstart", "-k", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
+	_, err = runServiceCommand(ctx, launchctlExecutable, "kickstart", "-k", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
 	return err
 }
 
@@ -143,7 +154,7 @@ func (launchdServiceBackend) Stop(ctx context.Context, spec serviceSpec) error {
 	if loaded, _ := launchdLoaded(ctx); !loaded {
 		return nil
 	}
-	_, err := runServiceCommand(ctx, "launchctl", "bootout", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
+	_, err := runServiceCommand(ctx, launchctlExecutable, "bootout", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
 	return err
 }
 
@@ -158,11 +169,7 @@ func (launchdServiceBackend) Restart(ctx context.Context, spec serviceSpec) erro
 		}
 		return fmt.Errorf("stat launchd plist: %w", err)
 	}
-	path, err = writeLaunchdServicePlist(spec, true)
-	if err != nil {
-		return err
-	}
-	return reloadLaunchdService(ctx, spec, path)
+	return launchdServiceBackend{}.Install(ctx, spec, true, true)
 }
 
 func (launchdServiceBackend) Status(ctx context.Context, spec serviceSpec) (serviceStatus, error) {
@@ -197,7 +204,7 @@ func (launchdServiceBackend) Status(ctx context.Context, spec serviceSpec) (serv
 
 func reloadLaunchdService(ctx context.Context, spec serviceSpec, path string) error {
 	if loaded, _ := launchdLoaded(ctx); loaded {
-		if _, err := runServiceCommand(ctx, "launchctl", "bootout", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel); err != nil {
+		if _, err := runServiceCommand(ctx, launchctlExecutable, "bootout", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel); err != nil {
 			return err
 		}
 		if err := waitForLaunchdServiceShutdown(ctx, spec); err != nil {
@@ -274,31 +281,18 @@ func waitForLaunchdServiceProcessExit(ctx context.Context, pid int) error {
 }
 
 func waitForLaunchdServiceStartup(ctx context.Context, spec serviceSpec) error {
-	timeout := launchdServiceShutdownTimeout
-	if timeout <= 0 {
-		timeout = 5 * time.Second
-	}
-	interval := launchdServiceShutdownPollInterval
-	if interval <= 0 {
-		interval = 100 * time.Millisecond
-	}
-	deadline := time.Now().Add(timeout)
-	lastDetail := ""
-	for {
-		loaded, output := launchdLoaded(ctx)
+	err := waitForServiceStartupReadiness(ctx, func(readinessCtx context.Context) error {
+		loaded, output := launchdLoaded(readinessCtx)
 		launchdPID := launchdPID(output)
 		loadedCommand := parseLaunchdPrintProgramArguments(output)
-		healthStatus, healthPID := probeServiceHealth(ctx, spec)
+		healthStatus, healthPID := probeServiceHealth(readinessCtx, spec)
 		healthOwnedByLaunchd := healthStatus == "ok" && launchdPID > 0 && healthPID == launchdPID
 		commandVerified := commandArgsEqual(loadedCommand, serviceCommand(spec))
-		if loaded && launchdPID > 0 && healthOwnedByLaunchd && commandVerified {
-			return nil
-		}
 		commandDetail := commandString(loadedCommand)
 		if len(loadedCommand) == 0 {
 			commandDetail = "<missing>"
 		}
-		lastDetail = fmt.Sprintf(
+		detail := fmt.Sprintf(
 			"launchd loaded=%t pid=%d state=%s command=%s expected_command=%s health=%s health_pid=%d",
 			loaded,
 			launchdPID,
@@ -308,17 +302,15 @@ func waitForLaunchdServiceStartup(ctx context.Context, spec serviceSpec) error {
 			healthStatus,
 			healthPID,
 		)
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%w: %s", errLaunchdServerNotHealthy, lastDetail)
+		if loaded && launchdPID > 0 && healthOwnedByLaunchd && commandVerified {
+			return nil
 		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
+		return errors.New(detail)
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %w", errLaunchdServerNotHealthy, err)
 	}
+	return nil
 }
 
 func waitForLaunchdServiceShutdown(ctx context.Context, spec serviceSpec) error {
@@ -374,7 +366,7 @@ func launchdShutdownBlockDetail(spec serviceSpec, healthStatus string, healthPID
 }
 
 func bootstrapLaunchdService(ctx context.Context, spec serviceSpec, path string) error {
-	if _, err := runServiceCommand(ctx, "launchctl", "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), path); err != nil {
+	if _, err := runServiceCommand(ctx, launchctlExecutable, "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), path); err != nil {
 		if !isTransientLaunchdBootstrapError(err) {
 			return err
 		}
@@ -388,7 +380,7 @@ func isTransientLaunchdBootstrapError(err error) bool {
 	if !errors.As(err, &commandErr) {
 		return false
 	}
-	return commandErr.Name == "launchctl" && commandErr.Result.Code == 5
+	return commandErr.Name == launchctlExecutable && commandErr.Result.Code == 5
 }
 
 // isLaunchdServiceAbsentError reports whether a launchctl command failed because
@@ -400,18 +392,18 @@ func isLaunchdServiceAbsentError(err error) bool {
 	if !errors.As(err, &commandErr) {
 		return false
 	}
-	return commandErr.Name == "launchctl" && commandErr.Result.Code == 3
+	return commandErr.Name == launchctlExecutable && commandErr.Result.Code == 3
 }
 
 func replaceStaleLaunchdService(ctx context.Context, spec serviceSpec, path string, cause error) error {
 	target := fmt.Sprintf("gui/%d", os.Getuid()) + "/" + serviceLaunchdLabel
-	if _, err := runServiceCommand(ctx, "launchctl", "bootout", target); err != nil && !isLaunchdServiceAbsentError(err) {
+	if _, err := runServiceCommand(ctx, launchctlExecutable, "bootout", target); err != nil && !isLaunchdServiceAbsentError(err) {
 		return errors.Join(cause, err)
 	}
 	if err := waitForLaunchdServiceShutdown(ctx, spec); err != nil {
 		return errors.Join(cause, err)
 	}
-	if _, err := runServiceCommand(ctx, "launchctl", "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), path); err != nil {
+	if _, err := runServiceCommand(ctx, launchctlExecutable, "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), path); err != nil {
 		return errors.Join(cause, err)
 	}
 	return nil
@@ -485,7 +477,7 @@ func launchdPlistPath() (string, error) {
 }
 
 func launchdLoaded(ctx context.Context) (bool, string) {
-	result, err := runServiceCommand(ctx, "launchctl", "print", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
+	result, err := runServiceCommand(ctx, launchctlExecutable, "print", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
 	if err != nil {
 		return false, strings.TrimSpace(strings.Join([]string{result.Stdout, result.Stderr}, "\n"))
 	}

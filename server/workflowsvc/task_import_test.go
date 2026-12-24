@@ -62,7 +62,7 @@ func TestImportCreatesSourceLinkedTask(t *testing.T) {
 	}))
 	defer server.Close()
 	target, _ := url.Parse(server.URL)
-	importer := taskimport.New(metadataStore, service, worktree.NewGitInspector(nil), &http.Client{Transport: httpclient.NewURLRewriteTransport(target, http.DefaultTransport, "")}, func(string) (string, bool) { return "", false })
+	importer := taskimport.New(metadataStore, service, worktree.NewGitInspector(nil), &http.Client{Transport: httpclient.NewURLRewriteTransport(target, http.DefaultTransport, "")}, func(string) (string, bool) { return "", false }, nil)
 	t.Setenv("PATH", t.TempDir())
 	var items []*taskimportpb.Item
 	var accounts []*taskimportpb.Account
@@ -224,7 +224,7 @@ func TestImportPreservesWorkflowSelection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			importer := taskimport.New(store, service, worktree.NewGitInspector(nil), &http.Client{Transport: httpclient.NewURLRewriteTransport(target, http.DefaultTransport, "")}, func(string) (string, bool) { return "", false })
+			importer := taskimport.New(store, service, worktree.NewGitInspector(nil), &http.Client{Transport: httpclient.NewURLRewriteTransport(target, http.DefaultTransport, "")}, func(string) (string, bool) { return "", false }, nil)
 			t.Setenv("PATH", t.TempDir())
 			var item *taskimportpb.Item
 			result, err := importer.ImportTasks(ctx, request, serverapi.TaskImportProgressFunc(func(event *taskimportpb.ProgressEvent) { item = event.GetItem() }))

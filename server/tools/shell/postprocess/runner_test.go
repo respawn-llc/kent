@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/testsetup"
+	"core/server/commandenv"
 	"core/shared/config"
 	"core/shared/sessionenv"
 	"core/shared/toolspec"
@@ -50,6 +51,12 @@ func assertBuiltinFileRead(t *testing.T, runner *Runner, command string, output 
 func testStringPointer(value string) *string {
 	copy := value
 	return &copy
+}
+
+func withNativeEnvironment(req Request) Request {
+	environment := commandenv.NativeCommandEnvironment(os.Environ())
+	req.Environment = &environment
+	return req
 }
 
 func TestWarningRejectsBlankMessageAndMergesImmutably(t *testing.T) {
@@ -379,12 +386,12 @@ func TestRunnerUserHookInheritsOwnerSessionID(t *testing.T) {
 printf '{"processed":true,"replaced_output":"%s"}' "$`+sessionenv.SessionIDEnv+`"
 `)
 	runner := mustNewRunner(t, Settings{Mode: config.ShellPostprocessingModeUser, HookPath: testStringPointer(hookPath)})
-	result, err := runner.Apply(context.Background(), Request{
+	result, err := runner.Apply(context.Background(), withNativeEnvironment(Request{
 		ToolName:       toolspec.ToolExecCommand,
 		CommandText:    "printf hi",
 		OwnerSessionID: "session-hook-123",
 		Output:         "hi",
-	})
+	}))
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -400,12 +407,12 @@ func TestRunnerAllModeFallsBackToBuiltinWhenHookFails(t *testing.T) {
 	hookPath := writeHookScript(t, "#!/bin/sh\nprintf 'not-json\n'")
 	runner := mustNewRunner(t, Settings{Mode: config.ShellPostprocessingModeAll, HookPath: testStringPointer(hookPath)})
 	exitCode := 0
-	result, err := runner.Apply(context.Background(), Request{
+	result, err := runner.Apply(context.Background(), withNativeEnvironment(Request{
 		ToolName:    toolspec.ToolExecCommand,
 		CommandText: "go test ./...",
 		ExitCode:    &exitCode,
 		Output:      "PASS\nok\texample.com/postprocess\t0.123s\n",
-	})
+	}))
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -420,11 +427,11 @@ func TestRunnerAllModeFallsBackToBuiltinWhenHookFails(t *testing.T) {
 func TestRunnerUserModeBrokenHookFallsBackToOriginal(t *testing.T) {
 	hookPath := writeHookScript(t, "#!/bin/sh\nprintf 'not-json\n'")
 	runner := mustNewRunner(t, Settings{Mode: config.ShellPostprocessingModeUser, HookPath: testStringPointer(hookPath)})
-	result, err := runner.Apply(context.Background(), Request{
+	result, err := runner.Apply(context.Background(), withNativeEnvironment(Request{
 		ToolName:    toolspec.ToolExecCommand,
 		CommandText: "printf hi",
 		Output:      "hi",
-	})
+	}))
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -442,11 +449,11 @@ func TestRunnerUserHookCancellationPropagates(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := runner.Apply(ctx, Request{
+	_, err := runner.Apply(ctx, withNativeEnvironment(Request{
 		ToolName:    toolspec.ToolExecCommand,
 		CommandText: "printf hi",
 		Output:      "hi",
-	})
+	}))
 	if err == nil {
 		t.Fatal("expected canceled context to propagate")
 	}
@@ -458,11 +465,11 @@ func TestRunnerUserHookCancellationPropagates(t *testing.T) {
 func TestRunnerUserHookFailureWarningTruncatesStderr(t *testing.T) {
 	hookPath := writeHookScript(t, "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 5000 ]; do\n  printf 'xxxxxxxxxx' 1>&2\n  i=$((i + 1))\ndone\nexit 1\n")
 	runner := mustNewRunner(t, Settings{Mode: config.ShellPostprocessingModeUser, HookPath: testStringPointer(hookPath)})
-	result, err := runner.Apply(context.Background(), Request{
+	result, err := runner.Apply(context.Background(), withNativeEnvironment(Request{
 		ToolName:    toolspec.ToolExecCommand,
 		CommandText: "printf hi",
 		Output:      "hi",
-	})
+	}))
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -522,11 +529,11 @@ func TestRunnerAllModeAccumulatesWarnings(t *testing.T) {
 	missingHookPath := filepath.Join(t.TempDir(), "missing-hook")
 	runner := mustNewRunner(t, Settings{Mode: config.ShellPostprocessingModeAll, HookPath: testStringPointer(missingHookPath)})
 	runner.processors = []Processor{warningProcessor{}}
-	result, err := runner.Apply(context.Background(), Request{
+	result, err := runner.Apply(context.Background(), withNativeEnvironment(Request{
 		ToolName:    toolspec.ToolExecCommand,
 		CommandText: "printf hi",
 		Output:      "hi",
-	})
+	}))
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
