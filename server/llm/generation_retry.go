@@ -12,9 +12,9 @@ import (
 )
 
 type GenerationRetrySchedule struct {
-	Failures     []time.Duration
-	StreamStalls []time.Duration
-	LongRetries  []time.Duration
+	Failures                   []time.Duration
+	StreamStalls               []time.Duration
+	ProviderOverloadRetryDelay time.Duration
 }
 
 func DefaultGenerationRetrySchedule() GenerationRetrySchedule {
@@ -39,7 +39,8 @@ type GenerationRetryOptions struct {
 // and streaming presentation around each provider attempt.
 func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options GenerationRetryOptions) (Response, error) {
 	var lastErr error
-	ordinaryRetries, longRetries := 0, 0
+	ordinaryRetries := 0
+	providerOverloadRetried := false
 	for {
 		var emitted, reasoningEmitted bool
 		var done atomic.Bool
@@ -106,7 +107,10 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 			reset()
 			return Response{}, err
 		}
-		if IsNonRetriableModelError(err) || IsContextLengthOverflowError(err) {
+		providerOverloadRetry := !options.SingleAttempt &&
+			IsLongRetryError(err) &&
+			options.Schedule.ProviderOverloadRetryDelay > 0
+		if !providerOverloadRetry && (IsNonRetriableModelError(err) || IsContextLengthOverflowError(err)) {
 			if !HasHTTPStatus(err, 400) {
 				reset()
 			}
@@ -117,6 +121,16 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		if options.SingleAttempt {
 			return Response{}, err
 		}
+		if providerOverloadRetry {
+			if providerOverloadRetried {
+				break
+			}
+			providerOverloadRetried = true
+			if err := rpcwire.WaitForRetry(ctx, options.Schedule.ProviderOverloadRetryDelay); err != nil {
+				return Response{}, err
+			}
+			continue
+		}
 		delays := options.Schedule.Failures
 		if errors.Is(err, ErrModelStreamStalled) {
 			delays = options.Schedule.StreamStalls
@@ -125,13 +139,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 			delays = delays[:min(len(delays), 3)]
 		}
 		index := ordinaryRetries
-		if len(options.Schedule.LongRetries) > 0 && IsLongRetryError(err) {
-			delays = options.Schedule.LongRetries
-			index = longRetries
-			longRetries++
-		} else {
-			ordinaryRetries++
-		}
+		ordinaryRetries++
 		if index >= len(delays) {
 			break
 		}

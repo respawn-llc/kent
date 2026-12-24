@@ -599,6 +599,41 @@ func TestGenerateWithRetryRetriesWrappedEOFBeforeResponseCompletion(t *testing.T
 	}
 }
 
+func TestGenerateWithRetryRetriesStructuredHTTP400Overload(t *testing.T) {
+	transport := newTestHTTPTransport(t, staticAuthHeader{}, testConnectionRegistration(t, config.ProviderConnection{
+		Protocol: config.ConnectionResponses,
+		Endpoint: textutil.Value("https://compatible.example/v1"),
+	}))
+	var requestCount atomic.Int32
+	transport.Client = &http.Client{Transport: httpclient.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		requestCount.Add(1)
+		headers.Set("Content-Type", "application/json")
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     headers,
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"server_error","code":"server_is_overloaded","message":"busy"}}`)),
+			Request:    request,
+		}, nil
+	})}
+	client := NewResponsesClient(transport, nil)
+	_, err := GenerateWithRetry(t.Context(), func(ctx context.Context, callbacks StreamCallbacks, _ func()) (Response, error) {
+		return client.Generate(ctx, Request{
+			Model:           "gpt-6-sol",
+			SessionID:       textutil.Value("test-session"),
+			ToolChoiceMode:  ToolChoiceModeAutomatic,
+			ReasoningEffort: "high",
+		}, callbacks)
+	}, GenerationRetryOptions{Schedule: GenerationRetrySchedule{ProviderOverloadRetryDelay: time.Nanosecond}})
+	var providerErr *ProviderAPIError
+	if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
+		t.Fatalf("generation error = %v, want final provider overload", err)
+	}
+	if got := requestCount.Load(); got != 2 {
+		t.Fatalf("provider requests = %d, want one retry after the overload response", got)
+	}
+}
+
 func TestGenerateWithRetryRetriesNormallyClosedStreamBeforeResponseCompletion(t *testing.T) {
 	client, requestCount := newPrematureSocketClient(t, true)
 	response, err := generateWithResponsesClientRetry(context.Background(), client, GenerationRetrySchedule{Failures: []time.Duration{0}})

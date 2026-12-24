@@ -1137,7 +1137,7 @@ func generateWithRetryClient(
 		StreamStalls: retryPolicy.delays(idleStallRetryDelays),
 	}
 	if observed.request.Purpose != nil && *observed.request.Purpose == modelcontract.ProviderOperationPurposeGeneration {
-		schedule.LongRetries = retryPolicy.delays(longRetryDelays)
+		schedule.ProviderOverloadRetryDelay = providerOverloadRetryDelay
 	}
 	return llm.GenerateWithRetry(ctx,
 		func(ctx context.Context, callbacks llm.StreamCallbacks, finished func()) (llm.Response, error) {
