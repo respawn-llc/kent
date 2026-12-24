@@ -86,7 +86,7 @@ func (r *Resolver) Capture(ctx context.Context) (Environment, error) {
 	// startup child could keep open after the login shell exits.
 	configureCaptureProcess(command)
 
-	output, err := runCaptureCommand(captureCtx, command)
+	output, err := runCaptureCommand(captureCtx, command, markers.end)
 	if err != nil {
 		return Environment{}, err
 	}
@@ -180,7 +180,7 @@ func captureScript(shellFamily ShellFamily, start, end []byte) string {
 	return script.String()
 }
 
-func runCaptureCommand(ctx context.Context, command *exec.Cmd) ([]byte, error) {
+func runCaptureCommand(ctx context.Context, command *exec.Cmd, endMarker []byte) ([]byte, error) {
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return nil, fmt.Errorf("open login-shell capture output: %w", err)
@@ -198,8 +198,8 @@ func runCaptureCommand(ctx context.Context, command *exec.Cmd) ([]byte, error) {
 		case <-readDone:
 		}
 	}()
-	output, readErr := io.ReadAll(io.LimitReader(stdout, maxCaptureBytes+1))
-	if len(output) > maxCaptureBytes {
+	output, tooLarge, readErr := readCaptureOutput(stdout, endMarker)
+	if tooLarge {
 		cancelErr := command.Cancel()
 		waitErr := command.Wait()
 		return nil, errors.Join(
@@ -234,6 +234,26 @@ func runCaptureCommand(ctx context.Context, command *exec.Cmd) ([]byte, error) {
 		return nil, fmt.Errorf("login-shell environment capture timed out or was canceled: %w", err)
 	}
 	return output, nil
+}
+
+func readCaptureOutput(reader io.Reader, endMarker []byte) ([]byte, bool, error) {
+	var output bytes.Buffer
+	chunk := make([]byte, 32*1024)
+	for {
+		size, err := reader.Read(chunk)
+		if size > 0 {
+			if output.Len()+size > maxCaptureBytes {
+				return nil, true, nil
+			}
+			_, _ = output.Write(chunk[:size])
+			if bytes.Contains(output.Bytes(), endMarker) {
+				return output.Bytes(), false, nil
+			}
+		}
+		if err != nil {
+			return nil, false, err
+		}
+	}
 }
 
 func captureProcessError(err error) error {

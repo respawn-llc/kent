@@ -1,9 +1,24 @@
 package commandenv
 
 import (
+	"bytes"
+	"errors"
 	"path/filepath"
 	"testing"
 )
+
+type frameEndReader struct {
+	output []byte
+	reads  int
+}
+
+func (r *frameEndReader) Read(buffer []byte) (int, error) {
+	r.reads++
+	if r.reads > 1 {
+		return 0, errors.New("reader was read past the frame end")
+	}
+	return copy(buffer, r.output), nil
+}
 
 func TestCapturedEnvironmentUsesTrustedAccountIdentity(t *testing.T) {
 	captured, err := NewEnvironment([]string{
@@ -29,6 +44,24 @@ func TestCapturedEnvironmentUsesTrustedAccountIdentity(t *testing.T) {
 		if value, present := got.Lookup(key); !present || value != want {
 			t.Errorf("%s = %q, present %t; want %q", key, value, present, want)
 		}
+	}
+}
+
+func TestReadCaptureOutputStopsAtFrameEndWithoutEOF(t *testing.T) {
+	reader := &frameEndReader{output: []byte("startup output STARTPATH=/usr/bin\x00ENDbackground output")}
+
+	output, tooLarge, err := readCaptureOutput(reader, []byte("END"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tooLarge {
+		t.Fatal("capture output was reported as too large")
+	}
+	if reader.reads != 1 {
+		t.Fatalf("reader calls = %d; want one read through the frame end", reader.reads)
+	}
+	if want := reader.output; !bytes.Equal(output, want) {
+		t.Fatalf("capture output = %q, want %q", output, want)
 	}
 }
 
