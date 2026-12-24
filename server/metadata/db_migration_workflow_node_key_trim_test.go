@@ -7,7 +7,7 @@ import (
 )
 
 func TestWorkflowNodeKeyMigrationTrimsSavedKeysAndContextSources(t *testing.T) {
-	db, err := openDatabaseAtVersionForTest(t, 110)
+	db, err := openDatabaseAtVersionForTest(t, 111)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ WHERE id = ?`, padded, edgeID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.UpTo(t.Context(), 111); err != nil {
+	if _, err := provider.UpTo(t.Context(), 112); err != nil {
 		t.Fatalf("normalize saved Node keys: %v", err)
 	}
 
@@ -57,7 +57,7 @@ WHERE id = ?`, padded, edgeID)
 }
 
 func TestWorkflowNodeKeyMigrationRejectsCollisionsWithoutChangingData(t *testing.T) {
-	db, err := openDatabaseAtVersionForTest(t, 110)
+	db, err := openDatabaseAtVersionForTest(t, 111)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ WHERE id = ?`, workflowGraphSeedID(t, db, "node-agent"))
 		t.Fatalf("failed migration changed Node keys: %v -> %v", before, after)
 	}
 	var version int64
-	if err := db.QueryRow(`SELECT max(version_id) FROM goose_db_version WHERE is_applied = 1`).Scan(&version); err != nil || version != 110 {
-		t.Fatalf("failed migration advanced version: %d, %v", version, err)
+	if err := db.QueryRow(`SELECT max(version_id) FROM goose_db_version WHERE is_applied = 1`).Scan(&version); err != nil || version != 111 {
+		t.Fatalf("failed migration changed the applied version: %d, %v", version, err)
 	}
 }
