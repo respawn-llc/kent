@@ -14,9 +14,8 @@ import { createChatMessageEditViewModel, useChatMessageEditActions } from "./Cha
 import type { ChatUserMessageItem } from "./ChatUserMessage";
 
 function userItem(rollbackTargetID: string | null = "rollback-token"): ChatUserMessageItem {
-  const committed = row(1);
-  const value = { Text: "**Original**\n", RollbackTargetID: rollbackTargetID, QueueItemIDs: [] };
-  return { kind: "user", state: "committed", key: "1:1", row: { ...committed, User: value }, value };
+  const committed = row(1, { text: "**Original**\n", rollbackTargetId: rollbackTargetID ?? undefined });
+  return { kind: "user", state: "committed", key: "1:1", row: committed, value: committed.row.value };
 }
 
 function setup() {
@@ -97,8 +96,8 @@ it.each(["", " \n ", "Keep **this** draft\n"])(
       view.result.current.activate({ item, draft, onSuccess: view.onSuccess });
     });
     expect(view.fork).toHaveBeenCalledWith(target, {
-      rollbackTargetID: item.value.RollbackTargetID,
-      initialInput: draft === "" ? item.value.Text : `${item.value.Text}\n\n${draft}`,
+      rollbackTargetID: item.value.rollbackTargetId,
+      initialInput: draft === "" ? item.value.text : `${item.value.text}\n\n${draft}`,
     });
     await act(async () => {
       view.response.resolve("child-session");

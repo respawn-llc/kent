@@ -5,11 +5,13 @@ import (
 	"errors"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -89,7 +91,6 @@ type currentNodeTestRunner interface {
 		context.Context,
 		workflow.CurrentNodeReference,
 		workflowruntime.TaskPromptDelivery,
-		CurrentNodeAssignmentSteer,
 		workflowExecutionStart,
 		workflowruntime.Controller,
 	) error
@@ -130,14 +131,31 @@ type currentNodeTestPublicationRunner struct {
 }
 
 func (r currentNodeTestPublicationRunner) PrepareCurrentNode(ctx context.Context, input workflowstore.CurrentNodeStartContext, _ workflowruntime.TaskPromptDelivery) (CurrentNodePreparation, error) {
-	prepared, err := r.store.queueFixture.prepare(ctx, input)
+	if input.Node.Kind == workflow.NodeKindScript {
+		return CurrentNodePreparation{}, nil
+	}
+	planned, err := r.store.queueFixture.prepareSession(ctx, input)
 	if err != nil {
 		return CurrentNodePreparation{}, err
 	}
-	if r.store.assignment != nil && input.Node.Kind == workflow.NodeKindAgent {
-		prepared.Assignment, err = r.store.assignment.SteerCurrentNodeAssignment(ctx, input.CurrentNode.Reference)
+	assignment := r.store.assignment
+	if assignment != nil && assignment.prepareErr != nil {
+		return CurrentNodePreparation{}, assignment.prepareErr
 	}
-	return prepared, err
+	reference := input.CurrentNode.Reference
+	start := func(ctx context.Context, delivery workflowruntime.TaskPromptDelivery, onRetire func(), controller workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
+		return r.startAgent(ctx, reference, delivery, onRetire, controller)
+	}
+	return NewAgentPreparation(planned, func(context.Context) (AgentStart, error) {
+		if assignment != nil {
+			committed, err := assignment.deliver(reference)
+			if !committed {
+				return nil, err
+			}
+			return start, err
+		}
+		return start, nil
+	}), nil
 }
 
 func (r currentNodeTestPublicationRunner) nodeKind(reference workflow.CurrentNodeReference) workflow.NodeKind {
@@ -173,11 +191,10 @@ func (r currentNodeTestPublicationRunner) PrepareScriptPublication(
 	return nil, nil
 }
 
-func (r currentNodeTestPublicationRunner) StartAgentCurrentNode(
+func (r currentNodeTestPublicationRunner) startAgent(
 	ctx context.Context,
 	reference workflow.CurrentNodeReference,
 	delivery workflowruntime.TaskPromptDelivery,
-	assignment CurrentNodeAssignmentSteer,
 	onRetire func(),
 	controller workflowruntime.Controller,
 ) (sessionruntime.ExecutionHandle, error) {
@@ -194,7 +211,6 @@ func (r currentNodeTestPublicationRunner) StartAgentCurrentNode(
 		ctx,
 		reference,
 		delivery,
-		assignment,
 		workflowExecutionStart{state: state},
 		controller,
 	); err != nil {
@@ -238,7 +254,7 @@ func (p *currentNodeTestScriptPublication) Publish(
 		reference: p.reference,
 	}
 	if err := p.runner.PublishCurrentNode(
-		context.Background(), p.reference, workflowruntime.TaskPromptDeliveryAssignment, nil,
+		context.Background(), p.reference, workflowruntime.TaskPromptDeliveryAssignment,
 		workflowExecutionStart{state: state}, p.controller,
 	); err != nil {
 		return nil, nil, err
@@ -299,41 +315,27 @@ func startLiveTestWorkflowScript(
 	return handle
 }
 
-type completedCurrentNodeAssignmentSteer struct {
-	receipt session.CommitReceipt
-	err     error
+type currentNodeAssignmentRecorder struct {
+	mu         sync.Mutex
+	delivered  []workflow.CurrentNodeReference
+	prepareErr error
+	outcome    func(workflow.CurrentNodeReference) (bool, error)
 }
 
-func (s completedCurrentNodeAssignmentSteer) Wait(context.Context) (session.CommitReceipt, error) {
-	return s.receipt, s.err
+func (s *currentNodeAssignmentRecorder) deliver(reference workflow.CurrentNodeReference) (bool, error) {
+	s.mu.Lock()
+	s.delivered = append(s.delivered, reference)
+	s.mu.Unlock()
+	if s.outcome != nil {
+		return s.outcome(reference)
+	}
+	return true, nil
 }
 
-type recordingCurrentNodeAssignmentSteerer struct {
-	mu          sync.Mutex
-	steered     []workflow.CurrentNodeReference
-	err         error
-	waitReceipt session.CommitReceipt
-	waitErr     error
-}
-
-func (s *recordingCurrentNodeAssignmentSteerer) SteerCurrentNodeAssignment(_ context.Context, reference workflow.CurrentNodeReference) (CurrentNodeAssignmentSteer, error) {
+func (s *currentNodeAssignmentRecorder) references() []workflow.CurrentNodeReference {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.steered = append(s.steered, reference)
-	if s.err != nil {
-		return nil, s.err
-	}
-	receipt := s.waitReceipt
-	if s.waitErr == nil {
-		receipt.Committed = true
-	}
-	return completedCurrentNodeAssignmentSteer{receipt: receipt, err: s.waitErr}, nil
-}
-
-func (s *recordingCurrentNodeAssignmentSteerer) references() []workflow.CurrentNodeReference {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]workflow.CurrentNodeReference(nil), s.steered...)
+	return append([]workflow.CurrentNodeReference(nil), s.delivered...)
 }
 
 func currentNodeReferenceForControllerTest(t *testing.T, taskID string, nodeID string) workflow.CurrentNodeReference {
@@ -392,10 +394,8 @@ var currentNodeControllerTestWorkflowID = func() runtimeids.WorkflowID {
 
 type currentNodeControllerStore struct {
 	*workflowstore.Store
-	queueFixture *controllerQueueFixture
-	assignment   interface {
-		SteerCurrentNodeAssignment(context.Context, workflow.CurrentNodeReference) (CurrentNodeAssignmentSteer, error)
-	}
+	queueFixture          *controllerQueueFixture
+	assignment            *currentNodeAssignmentRecorder
 	mu                    sync.Mutex
 	interrupted           []workflow.CurrentNode
 	currentNodes          []workflow.CurrentNode
@@ -541,6 +541,13 @@ func (s *currentNodeControllerStore) InterruptCurrentNode(ctx context.Context, r
 		}
 	}
 	return s.InterruptAdmittedCurrentNode(ctx, reference, reason, detail)
+}
+
+func (s *currentNodeControllerStore) PublishCurrentNodeInterruption(ctx context.Context, reference workflow.CurrentNodeReference) error {
+	if s.Store != nil {
+		return s.Store.PublishCurrentNodeInterruption(ctx, reference)
+	}
+	return nil
 }
 
 func (s *currentNodeControllerStore) ReconcileTaskResume(ctx context.Context, taskID workflow.TaskID) error {
@@ -752,16 +759,12 @@ func newCurrentNodeQuestionFixtureWithPromptFeed(
 	t.Setenv("HOME", home)
 	appCfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, config.ConfigDirName), workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	metadataStore := testsetup.OpenMemoryRecordStore(t, appCfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), appCfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, appCfg.WorkspaceRoot)
 	store := &currentNodeControllerStore{}
 	var controller *CurrentNodeController
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(appCfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(appCfg)),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               appCfg.PersistenceRoot,
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(appCfg),
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  metadataStore.AuthoritativeSessionStoreOptions(),
 		PromptFeed:                    promptFeed,
@@ -854,18 +857,20 @@ func (f currentNodeQuestionFixture) startAgentExecutionForSession(
 	settings.ModelContextWindow = 200_000
 	settings.Reviewer.Frequency = "off"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     f.cfg.WorkspaceRoot,
-		Settings:              settings,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() askquestion.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(f.cfg.WorkspaceRoot, f.cfg.WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client: client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     f.cfg.WorkspaceRoot,
+			Settings:              settings,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() askquestion.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(f.cfg.WorkspaceRoot, f.cfg.WorkspaceRoot, "test")
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				return context
+			}(),
+			Client: client,
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewAgentRuntimePlan: %v", err)
@@ -926,10 +931,8 @@ func (f currentNodeQuestionFixture) pendingPromptCount(taskID workflow.TaskID, t
 	}
 	count := 0
 	for _, execution := range snapshot.Executions {
-		for _, pending := range execution.PendingPrompts {
-			if string(pending.ToolCallID) == toolCallID {
-				count++
-			}
+		if _, pending := execution.PendingPrompts[runtimeids.ToolCallID(toolCallID)]; pending {
+			count++
 		}
 	}
 	return count
@@ -1001,7 +1004,6 @@ func (r *controlledScriptRunner) PublishCurrentNode(
 	context.Context,
 	workflow.CurrentNodeReference,
 	workflowruntime.TaskPromptDelivery,
-	CurrentNodeAssignmentSteer,
 	workflowExecutionStart,
 	workflowruntime.Controller,
 ) error {
@@ -1016,7 +1018,7 @@ func (r failingCurrentNodeRunner) PrepareCurrentNode(context.Context, workflow.C
 	return r.cause
 }
 
-func (r failingCurrentNodeRunner) PublishCurrentNode(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery, CurrentNodeAssignmentSteer, workflowExecutionStart, workflowruntime.Controller) error {
+func (r failingCurrentNodeRunner) PublishCurrentNode(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery, workflowExecutionStart, workflowruntime.Controller) error {
 	return nil
 }
 
@@ -1027,7 +1029,7 @@ type blockingCurrentNodeRunner struct {
 	cause   error
 }
 
-func (r *blockingCurrentNodeRunner) PublishCurrentNode(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery, CurrentNodeAssignmentSteer, workflowExecutionStart, workflowruntime.Controller) error {
+func (r *blockingCurrentNodeRunner) PublishCurrentNode(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery, workflowExecutionStart, workflowruntime.Controller) error {
 	return nil
 }
 
@@ -1048,7 +1050,7 @@ type countingCurrentNodeRunner struct {
 	deliveries []workflowruntime.TaskPromptDelivery
 }
 
-func (r *countingCurrentNodeRunner) PublishCurrentNode(_ context.Context, _ workflow.CurrentNodeReference, delivery workflowruntime.TaskPromptDelivery, _ CurrentNodeAssignmentSteer, _ workflowExecutionStart, _ workflowruntime.Controller) error {
+func (*countingCurrentNodeRunner) PublishCurrentNode(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery, workflowExecutionStart, workflowruntime.Controller) error {
 	return nil
 }
 
@@ -1077,11 +1079,11 @@ type recordingScriptRunner struct {
 	command   sessionruntime.ScriptCommand
 	started   chan workflow.CurrentNodeReference
 	scripts   map[workflow.CurrentNodeReference]struct{}
-	agents    map[workflow.CurrentNodeReference]struct{}
+	agents    []workflow.CurrentNodeReference
 }
 
 func (r *recordingScriptRunner) UsesScriptPublication(reference workflow.CurrentNodeReference) bool {
-	if _, ok := r.agents[reference]; ok {
+	if slices.ContainsFunc(r.agents, reference.Equal) {
 		return false
 	}
 	if len(r.scripts) == 0 {
@@ -1123,7 +1125,6 @@ func (r *boundedExplicitAdmissionRunner) PublishCurrentNode(
 	_ context.Context,
 	reference workflow.CurrentNodeReference,
 	_ workflowruntime.TaskPromptDelivery,
-	_ CurrentNodeAssignmentSteer,
 	_ workflowExecutionStart,
 	_ workflowruntime.Controller,
 ) error {
@@ -1138,18 +1139,6 @@ func (r *boundedExplicitAdmissionRunner) PrepareCurrentNode(
 	r.entered <- reference
 	<-r.release
 	return errors.New("explicit admission setup released")
-}
-
-type runningAndQueuedGateRunner struct {
-	authority      *sessionruntime.Authority
-	shellPath      string
-	running        workflow.CurrentNodeReference
-	runningStarted chan struct{}
-	runningOnce    sync.Once
-}
-
-func (*runningAndQueuedGateRunner) UsesScriptPublication(workflow.CurrentNodeReference) bool {
-	return false
 }
 
 type runningAndFinalizingScriptRunner struct {
@@ -1175,7 +1164,6 @@ func (r *runningAndFinalizingScriptRunner) PublishCurrentNode(
 	_ context.Context,
 	reference workflow.CurrentNodeReference,
 	_ workflowruntime.TaskPromptDelivery,
-	_ CurrentNodeAssignmentSteer,
 	lease workflowExecutionStart,
 	controller workflowruntime.Controller,
 ) error {
@@ -1246,37 +1234,10 @@ func (r *runningAndFinalizingScriptRunner) PublishCurrentNode(
 	}
 }
 
-func (r *runningAndQueuedGateRunner) PublishCurrentNode(
-	_ context.Context,
-	reference workflow.CurrentNodeReference,
-	_ workflowruntime.TaskPromptDelivery,
-	_ CurrentNodeAssignmentSteer,
-	lease workflowExecutionStart,
-	_ workflowruntime.Controller,
-) error {
-	_, err := startTestWorkflowScript(r.authority, lease, sessionruntime.DetachedScriptExecutionRequest{
-
-		Command: sessionruntime.ScriptCommand{
-			Path: r.shellPath,
-			Args: []string{"-c", "while :; do sleep 1; done"},
-		},
-	})
-	if err != nil {
-		return err
-	}
-	if reference.Equal(r.running) {
-		r.runningOnce.Do(func() {
-			close(r.runningStarted)
-		})
-	}
-	return nil
-}
-
 func (r *parallelExplicitRunner) PublishCurrentNode(
 	_ context.Context,
 	reference workflow.CurrentNodeReference,
 	_ workflowruntime.TaskPromptDelivery,
-	_ CurrentNodeAssignmentSteer,
 	lease workflowExecutionStart,
 	_ workflowruntime.Controller,
 ) error {
@@ -1307,7 +1268,7 @@ func (r *parallelExplicitRunner) PrepareCurrentNode(
 	return nil
 }
 
-func (r *firstAdmissionBlockingScriptRunner) PublishCurrentNode(_ context.Context, reference workflow.CurrentNodeReference, _ workflowruntime.TaskPromptDelivery, _ CurrentNodeAssignmentSteer, lease workflowExecutionStart, _ workflowruntime.Controller) error {
+func (r *firstAdmissionBlockingScriptRunner) PublishCurrentNode(_ context.Context, reference workflow.CurrentNodeReference, _ workflowruntime.TaskPromptDelivery, lease workflowExecutionStart, _ workflowruntime.Controller) error {
 	_, err := startTestWorkflowScript(r.authority, lease, sessionruntime.DetachedScriptExecutionRequest{
 
 		Command: sessionruntime.ScriptCommand{Path: r.shellPath, Args: []string{"-c", "while :; do sleep 1; done"}},
@@ -1321,7 +1282,7 @@ func (r *firstAdmissionBlockingScriptRunner) PrepareCurrentNode(_ context.Contex
 	return nil
 }
 
-func (r *recordingScriptRunner) PublishCurrentNode(_ context.Context, reference workflow.CurrentNodeReference, _ workflowruntime.TaskPromptDelivery, _ CurrentNodeAssignmentSteer, lease workflowExecutionStart, _ workflowruntime.Controller) error {
+func (r *recordingScriptRunner) PublishCurrentNode(_ context.Context, reference workflow.CurrentNodeReference, _ workflowruntime.TaskPromptDelivery, lease workflowExecutionStart, _ workflowruntime.Controller) error {
 	_, err := startTestWorkflowScript(r.authority, lease, sessionruntime.DetachedScriptExecutionRequest{
 
 		Command: r.command,

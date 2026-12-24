@@ -70,7 +70,7 @@ func persistAcceptedToolCallIntents(
 			t.Fatalf("unsupported accepted response call source %d", ref.source)
 		}
 	}
-	if err := engine.steer(runtimeTestStepID(stepID), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: ordered}})); err != nil {
+	if err := seedMessages(engine, textutil.Value(runtimeTestStepID(stepID)), steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, ToolCalls: ordered}); err != nil {
 		t.Fatalf("persist accepted tool-call intents: %v", err)
 	}
 }
@@ -97,8 +97,7 @@ func TestQuestionBarrierCommitsReadyHostedSiblingBeforeInteraction(t *testing.T)
 		}),
 		Config{Model: "gpt-6-sol"},
 	)
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	results, err := engine.executeAcceptedToolCalls(
 		context.Background(),
@@ -169,8 +168,7 @@ func TestApprovalBarrierUsesRuntimeFlushBeforeNestedApprovalVisibility(t *testin
 		}),
 		Config{Model: "gpt-6-sol"},
 	)
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	calls := questionBarrierAcceptedCalls()
 	calls.local[0] = llm.ToolCall{

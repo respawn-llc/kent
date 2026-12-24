@@ -39,15 +39,7 @@ type derivedPriorParameterRequirement struct {
 }
 
 func DeriveWiring(def Definition) DerivedWiring {
-	priorReferencesByEdge := make(map[EdgeID][]PromptPriorParameterReference, len(def.Edges))
-	for _, edge := range def.Edges {
-		refs, err := ExtractPromptTemplateReferences(edge.PromptTemplate)
-		if err != nil {
-			continue
-		}
-		priorReferencesByEdge[edge.ID] = append([]PromptPriorParameterReference(nil), refs.PriorParams...)
-	}
-	return DeriveWiringWithPriorParameterReferences(def, priorReferencesByEdge)
+	return DeriveWiringWithCatalog(def, nil)
 }
 
 // DeriveWiringWithPriorParameterReferences derives the canonical wiring graph
@@ -68,7 +60,7 @@ func DeriveWiringWithCatalog(def Definition, catalog TargetAgentCatalog) Derived
 		if err != nil {
 			continue
 		}
-		priorReferencesByEdge[edge.ID] = append([]PromptPriorParameterReference(nil), refs.PriorParams...)
+		priorReferencesByEdge[edge.ID] = refs.PriorParams
 	}
 	return deriveWiring(def, catalog, priorReferencesByEdge)
 }
@@ -91,34 +83,22 @@ func deriveWiring(
 		priorParameterRequirementsByNode: map[NodeID][]PriorTransitionParameterRequirement{},
 		selectorApplicabilityByEdge:      map[EdgeID]EdgeSelectorApplicability{},
 	}
-	nodesByID := make(map[NodeID]Node, len(def.Nodes))
-	groupsByID := make(map[TransitionGroupID]TransitionGroup, len(def.TransitionGroups))
-	incomingByNode := make(map[NodeID][]Edge, len(def.Edges))
-	outgoingByNode := make(map[NodeID][]Edge, len(def.Edges))
-	for _, node := range def.Nodes {
-		if strings.TrimSpace(string(NodeIDOf(node))) != "" {
-			nodesByID[NodeIDOf(node)] = node
-		}
-	}
-	for _, group := range def.TransitionGroups {
-		if strings.TrimSpace(string(group.ID)) != "" {
-			groupsByID[group.ID] = group
-		}
-	}
+	topology := newWiringTopology(def)
 	for _, edge := range def.Edges {
-		incomingByNode[edge.TargetNodeID] = append(incomingByNode[edge.TargetNodeID], edge)
-		if group, ok := groupsByID[edge.TransitionGroupID]; ok {
-			outgoingByNode[group.SourceNodeID] = append(outgoingByNode[group.SourceNodeID], edge)
-		}
 		derived.parameterDependencyEdgesByEdge[edge.ID] = []EdgeID{edge.ID}
-	}
-	for _, edge := range def.Edges {
-		group, groupExists := groupsByID[edge.TransitionGroupID]
+		group, groupExists := topology.groupsByID[edge.TransitionGroupID]
 		if !groupExists {
 			continue
 		}
-		source, sourceExists := nodesByID[group.SourceNodeID]
-		target, targetExists := nodesByID[edge.TargetNodeID]
+		source, sourceExists := topology.nodesByID[group.SourceNodeID]
+		target, targetExists := topology.nodesByID[edge.TargetNodeID]
+		fanOut := len(topology.edgesByGroup[edge.TransitionGroupID]) > 1
+		var targetKind NodeKind
+		var targetRole string
+		if targetExists {
+			targetKind = target.Kind()
+			targetRole = NodeSubagentRole(target)
+		}
 		selector := EdgeSelectorApplicability{
 			Assignee: SelectorApplicability{Reason: SelectorApplicabilityTopology},
 			Thinking: SelectorApplicability{Reason: SelectorApplicabilityTopology},
@@ -127,40 +107,23 @@ func deriveWiring(
 			selector = ResolveEdgeSelectorApplicability(
 				edge,
 				source.Kind(),
-				target.Kind(),
-				len(edgesForTransitionGroup(def.Edges, edge.TransitionGroupID)) > 1,
+				targetKind,
+				fanOut,
 				catalog,
-				NodeSubagentRole(target),
+				targetRole,
 			)
 		}
 		derived.selectorApplicabilityByEdge[edge.ID] = selector
-	}
-	for _, edge := range def.Edges {
-		group, groupExists := groupsByID[edge.TransitionGroupID]
-		if !groupExists {
-			continue
-		}
-		source, sourceExists := nodesByID[group.SourceNodeID]
-		if !sourceExists {
-			continue
-		}
-		if source.Kind() == NodeKindStart || source.Kind() == NodeKindJoin {
+		if !sourceExists || source.Kind() == NodeKindStart || source.Kind() == NodeKindJoin {
 			continue
 		}
 		requiredFields := edgeParameterFields(edge)
-		target, targetExists := nodesByID[edge.TargetNodeID]
-		targetKind := NodeKind("")
-		targetRole := ""
-		if targetExists {
-			targetKind = target.Kind()
-			targetRole = NodeSubagentRole(target)
-		}
 		requiredFields = filterProtectedParameterFields(edge, requiredFields, protectedParameterConsumptionForEdge(
 			edge,
 			source.Kind(),
 			targetKind,
 			targetRole,
-			len(edgesForTransitionGroup(def.Edges, edge.TransitionGroupID)) > 1,
+			fanOut,
 			catalog,
 		))
 		if len(requiredFields) == 0 {
@@ -182,11 +145,11 @@ func deriveWiring(
 	}
 	for _, node := range def.Nodes {
 		if node.Kind() == NodeKindJoin {
-			derived.deriveJoinAggregateParameters(node, incomingByNode, nodesByID, groupsByID, catalog)
+			derived.deriveJoinAggregateParameters(node, topology.incomingByNode, topology.nodesByID, topology.groupsByID, catalog)
 		}
 	}
-	derived.deriveParameterDependencies(incomingByNode, outgoingByNode)
-	derived.deriveCurrentNodeValueEnvironment(def, nodesByID, groupsByID, outgoingByNode, priorReferencesByEdge)
+	derived.deriveParameterDependencies(topology.incomingByNode, topology.outgoingByNode)
+	derived.deriveCurrentNodeValueEnvironment(def, topology, priorReferencesByEdge)
 	return derived
 }
 
@@ -218,16 +181,6 @@ func (w DerivedWiring) SelectorApplicabilityForEdge(edgeID EdgeID) EdgeSelectorA
 	return w.selectorApplicabilityByEdge[edgeID]
 }
 
-func edgesForTransitionGroup(edges []Edge, groupID TransitionGroupID) []Edge {
-	out := make([]Edge, 0, len(edges))
-	for _, edge := range edges {
-		if edge.TransitionGroupID == groupID {
-			out = append(out, edge)
-		}
-	}
-	return out
-}
-
 func (w DerivedWiring) CurrentNodeInputBindingsForEdge(edgeID EdgeID) []InputBinding {
 	return append([]InputBinding(nil), w.currentNodeInputBindingsByEdge[edgeID]...)
 }
@@ -255,24 +208,14 @@ func (w DerivedWiring) TransitionOutputFieldsForEdge(edge Edge, source Node) []O
 }
 
 func TransitionOutputFieldsForTargetNode(def Definition, derived DerivedWiring, targetNodeID NodeID) []OutputField {
-	nodesByID := make(map[NodeID]Node, len(def.Nodes))
-	groupsByID := make(map[TransitionGroupID]TransitionGroup, len(def.TransitionGroups))
-	for _, node := range def.Nodes {
-		nodesByID[NodeIDOf(node)] = node
-	}
-	for _, group := range def.TransitionGroups {
-		groupsByID[group.ID] = group
-	}
+	topology := newDefinitionTopology(def)
 	fields := []OutputField{}
-	for _, edge := range def.Edges {
-		if edge.TargetNodeID != targetNodeID {
-			continue
-		}
-		group, groupExists := groupsByID[edge.TransitionGroupID]
+	for _, edge := range topology.incomingByNode[targetNodeID] {
+		group, groupExists := topology.groupsByID[edge.TransitionGroupID]
 		if !groupExists {
 			continue
 		}
-		source, sourceExists := nodesByID[group.SourceNodeID]
+		source, sourceExists := topology.nodesByID[group.SourceNodeID]
 		if !sourceExists {
 			continue
 		}
@@ -459,58 +402,54 @@ func AppendUniqueEdgeIDs(existing []EdgeID, additions ...[]EdgeID) []EdgeID {
 
 func (w *DerivedWiring) deriveCurrentNodeValueEnvironment(
 	def Definition,
-	nodesByID map[NodeID]Node,
-	groupsByID map[TransitionGroupID]TransitionGroup,
-	outgoingByNode map[NodeID][]Edge,
+	topology definitionTopology,
 	priorReferencesByEdge map[EdgeID][]PromptPriorParameterReference,
 ) {
 	startNodeID, hasSingleStart := singleStartNodeID(def.Nodes)
-	priorRequirementsByPromptNode := make(map[NodeID][]derivedPriorParameterRequirement, len(nodesByID))
+	dominance := transitionGroupDominance{start: startNodeID, outgoingByNode: topology.outgoingByNode}
+	var groupsByKey map[ModelKey][]TransitionGroup
+	priorRequirementsByPromptNode := map[NodeID][]derivedPriorParameterRequirement{}
 	for _, edge := range def.Edges {
-		_, targetExists := nodesByID[edge.TargetNodeID]
+		_, targetExists := topology.nodesByID[edge.TargetNodeID]
 		if !targetExists {
 			continue
 		}
-		consumerGroup, consumerGroupExists := groupsByID[edge.TransitionGroupID]
-		if consumerGroupExists {
-			source, sourceExists := nodesByID[consumerGroup.SourceNodeID]
-			if sourceExists {
-				currentFields := w.TransitionOutputFieldsForEdge(edge, source)
-				w.currentNodeInputBindingsByEdge[edge.ID] = appendUniqueInputBindings(
-					w.currentNodeInputBindingsByEdge[edge.ID],
-					inputBindingsForFields(currentFields),
-				)
-				for _, field := range currentFields {
-					w.addCurrentNodeOutputField(consumerGroup.ID, field)
-				}
-			}
-		}
+		consumerGroup, consumerGroupExists := topology.groupsByID[edge.TransitionGroupID]
 		if !consumerGroupExists {
 			continue
+		}
+		if source, sourceExists := topology.nodesByID[consumerGroup.SourceNodeID]; sourceExists {
+			currentFields := w.TransitionOutputFieldsForEdge(edge, source)
+			w.currentNodeInputBindingsByEdge[edge.ID] = appendUniqueInputBindings(
+				w.currentNodeInputBindingsByEdge[edge.ID],
+				inputBindingsForFields(currentFields),
+			)
+			for _, field := range currentFields {
+				w.addCurrentNodeOutputField(consumerGroup.ID, field)
+			}
 		}
 		if !hasSingleStart {
 			continue
 		}
 		for _, priorParam := range priorReferencesByEdge[edge.ID] {
-			transitionKey := ModelKey(strings.TrimSpace(string(priorParam.TransitionKey)))
+			transitionKey := normalizedTransitionKey(priorParam.TransitionKey)
 			outputName := strings.TrimSpace(priorParam.ParameterKey)
-			if transitionKey == "" || outputName == "" {
+			if transitionKey == "" || outputName == "" || outputName == RuntimePromptParameterSessionID {
 				continue
 			}
-			if outputName == RuntimePromptParameterSessionID {
-				continue
+			if groupsByKey == nil {
+				groupsByKey = make(map[ModelKey][]TransitionGroup, len(def.TransitionGroups))
+				for _, group := range def.TransitionGroups {
+					key := normalizedTransitionKey(ModelKey(group.TransitionID))
+					groupsByKey[key] = append(groupsByKey[key], group)
+				}
 			}
-			resolution := resolvePriorParameterTransitionGroups(
-				def.TransitionGroups,
-				transitionKey,
-				consumerGroup.SourceNodeID,
-				startNodeID,
-				outgoingByNode,
-			)
+			resolution := dominance.resolve(groupsByKey[transitionKey], consumerGroup.SourceNodeID)
 			if len(resolution.Guaranteed) != 1 {
 				continue
 			}
-			provider, providerExists := nodesByID[resolution.Guaranteed[0].SourceNodeID]
+			providerGroup := resolution.Guaranteed[0]
+			provider, providerExists := topology.nodesByID[providerGroup.SourceNodeID]
 			if !providerExists {
 				continue
 			}
@@ -518,30 +457,37 @@ func (w *DerivedWiring) deriveCurrentNodeValueEnvironment(
 			if providerNodeKey == "" {
 				continue
 			}
-			priorRequirementsByPromptNode[edge.TargetNodeID] = appendUniqueDerivedPriorParameterRequirements(
-				priorRequirementsByPromptNode[edge.TargetNodeID],
-				[]derivedPriorParameterRequirement{{
-					value: PriorTransitionParameterRequirement{
-						ProviderNode:  providerNodeKey,
-						TransitionKey: transitionKey,
-						ParameterName: outputName,
-					},
-					providerTransitionGroupID: resolution.Guaranteed[0].ID,
-				}},
-			)
-		}
-	}
-	for nodeID := range nodesByID {
-		requirements := []PriorTransitionParameterRequirement{}
-		for reachableNodeID := range reachableNodeIDs(nodeID, outgoingByNode) {
-			for _, requirement := range priorRequirementsByPromptNode[reachableNodeID] {
-				if !transitionGroupDominates(startNodeID, requirement.providerTransitionGroupID, nodeID, outgoingByNode) {
-					continue
-				}
-				requirements = appendUniquePriorParameterRequirements(requirements, []PriorTransitionParameterRequirement{requirement.value})
+			requirement := derivedPriorParameterRequirement{
+				value: PriorTransitionParameterRequirement{
+					ProviderNode:  providerNodeKey,
+					TransitionKey: transitionKey,
+					ParameterName: outputName,
+				},
+				providerTransitionGroupID: providerGroup.ID,
+			}
+			if existing := priorRequirementsByPromptNode[edge.TargetNodeID]; !slices.Contains(existing, requirement) {
+				priorRequirementsByPromptNode[edge.TargetNodeID] = append(existing, requirement)
 			}
 		}
-		w.priorParameterRequirementsByNode[nodeID] = requirements
+	}
+	// A requirement applies to ancestors of the prompt whose paths from Start
+	// all pass through the providing group.
+	for promptNodeID, requirements := range priorRequirementsByPromptNode {
+		ancestors := walkReachableNodeIDs(promptNodeID, topology.incomingByNode, func(edge Edge) (NodeID, bool) {
+			group, exists := topology.groupsByID[edge.TransitionGroupID]
+			return group.SourceNodeID, exists
+		})
+		for _, requirement := range requirements {
+			for nodeID := range ancestors {
+				if _, exists := topology.nodesByID[nodeID]; !exists || !dominance.dominates(requirement.providerTransitionGroupID, nodeID) {
+					continue
+				}
+				existing := w.priorParameterRequirementsByNode[nodeID]
+				if !slices.Contains(existing, requirement.value) {
+					w.priorParameterRequirementsByNode[nodeID] = append(existing, requirement.value)
+				}
+			}
+		}
 	}
 }
 
@@ -566,75 +512,60 @@ func resolvePriorParameterTransitionGroups(
 	startNodeID NodeID,
 	outgoingByNode map[NodeID][]Edge,
 ) PriorTransitionReferenceResolution {
-	resolution := PriorTransitionReferenceResolution{}
+	var matching []TransitionGroup
+	transitionKey = normalizedTransitionKey(transitionKey)
 	for _, group := range groups {
-		if strings.TrimSpace(string(group.TransitionID)) != strings.TrimSpace(string(transitionKey)) {
-			continue
+		if normalizedTransitionKey(ModelKey(group.TransitionID)) == transitionKey {
+			matching = append(matching, group)
 		}
-		resolution.Matched++
-		if transitionGroupDominates(startNodeID, group.ID, consumerSourceNodeID, outgoingByNode) {
+	}
+	dominance := transitionGroupDominance{start: startNodeID, outgoingByNode: outgoingByNode}
+	return dominance.resolve(matching, consumerSourceNodeID)
+}
+
+func normalizedTransitionKey(key ModelKey) ModelKey {
+	return ModelKey(strings.TrimSpace(string(key)))
+}
+
+type transitionGroupDominance struct {
+	start          NodeID
+	outgoingByNode map[NodeID][]Edge
+	reachable      map[NodeID]bool
+	excludedGroup  TransitionGroupID
+	withoutGroup   map[NodeID]bool
+}
+
+func (d *transitionGroupDominance) resolve(groups []TransitionGroup, consumerSourceNodeID NodeID) PriorTransitionReferenceResolution {
+	resolution := PriorTransitionReferenceResolution{Matched: len(groups)}
+	for _, group := range groups {
+		if d.dominates(group.ID, consumerSourceNodeID) {
 			resolution.Guaranteed = append(resolution.Guaranteed, group)
 		}
 	}
 	return resolution
 }
 
-// ResolvePriorTransitionGroups returns the transition groups identified by a
-// prior-transition prompt reference and the groups guaranteed to precede the
-// prompt's source node.
-func ResolvePriorTransitionGroups(
-	def Definition,
-	transitionKey ModelKey,
-	consumerSourceNodeID NodeID,
-) PriorTransitionReferenceResolution {
-	topology := newFanoutTopology(def)
-	startNodeID, hasSingleStart := singleStartNodeID(def.Nodes)
-	if !hasSingleStart {
-		return PriorTransitionReferenceResolution{}
-	}
-	return resolvePriorParameterTransitionGroups(
-		def.TransitionGroups,
-		transitionKey,
-		consumerSourceNodeID,
-		startNodeID,
-		topology.outgoingByNode,
-	)
-}
-
-func transitionGroupDominates(
-	startNodeID NodeID,
-	groupID TransitionGroupID,
-	targetNodeID NodeID,
-	outgoingByNode map[NodeID][]Edge,
-) bool {
-	if startNodeID == "" {
+func (d *transitionGroupDominance) dominates(groupID TransitionGroupID, target NodeID) bool {
+	if d.start == "" {
 		return false
 	}
-	if _, reachable := reachableNodeIDs(startNodeID, outgoingByNode)[targetNodeID]; !reachable {
+	if d.reachable == nil {
+		d.reachable = reachableNodeIDs(d.start, d.outgoingByNode)
+	}
+	if !d.reachable[target] {
 		return false
 	}
-	visited := map[NodeID]bool{}
-	stack := []NodeID{startNodeID}
-	for len(stack) > 0 {
-		nodeID := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if visited[nodeID] {
-			continue
+	if d.withoutGroup == nil || d.excludedGroup != groupID {
+		if d.withoutGroup == nil {
+			d.withoutGroup = make(map[NodeID]bool, len(d.reachable))
 		}
-		if nodeID == targetNodeID {
-			return false
-		}
-		visited[nodeID] = true
-		for _, edge := range outgoingByNode[nodeID] {
-			if edge.TransitionGroupID == groupID {
-				continue
-			}
-			if !visited[edge.TargetNodeID] {
-				stack = append(stack, edge.TargetNodeID)
-			}
-		}
+		clear(d.withoutGroup)
+		collectReachableNodeIDs(d.start, d.outgoingByNode, func(edge Edge) (NodeID, bool) {
+			return edge.TargetNodeID, edge.TransitionGroupID != groupID
+		}, d.withoutGroup)
+		d.excludedGroup = groupID
 	}
-	return true
+	return !d.withoutGroup[target]
 }
 
 func nodeDominatesFromStart(
@@ -646,31 +577,16 @@ func nodeDominatesFromStart(
 	if candidateNodeID == targetNodeID {
 		return true
 	}
-	if startNodeID == "" {
+	if startNodeID == "" || !reachableNodeIDs(startNodeID, outgoingByNode)[targetNodeID] {
 		return false
 	}
-	if _, reachable := reachableNodeIDs(startNodeID, outgoingByNode)[targetNodeID]; !reachable {
-		return false
-	}
-	visited := map[NodeID]bool{}
 	if startNodeID == candidateNodeID {
 		return true
 	}
-	stack := []NodeID{startNodeID}
-	for len(stack) > 0 {
-		nodeID := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if visited[nodeID] || nodeID == candidateNodeID {
-			continue
-		}
-		visited[nodeID] = true
-		for _, edge := range outgoingByNode[nodeID] {
-			if !visited[edge.TargetNodeID] && edge.TargetNodeID != candidateNodeID {
-				stack = append(stack, edge.TargetNodeID)
-			}
-		}
-	}
-	return !visited[targetNodeID]
+	without := walkReachableNodeIDs(startNodeID, outgoingByNode, func(edge Edge) (NodeID, bool) {
+		return edge.TargetNodeID, edge.TargetNodeID != candidateNodeID
+	})
+	return !without[targetNodeID]
 }
 
 func (w *DerivedWiring) addCurrentNodeOutputField(groupID TransitionGroupID, field OutputField) {
@@ -689,23 +605,31 @@ func outputFieldByName(fields []OutputField, name string) (OutputField, bool) {
 	return OutputField{}, false
 }
 
-func reachableNodeIDs(start NodeID, outgoingByNode map[NodeID][]Edge) map[NodeID]struct{} {
-	visited := map[NodeID]struct{}{}
+func reachableNodeIDs(start NodeID, outgoingByNode map[NodeID][]Edge) map[NodeID]bool {
+	return walkReachableNodeIDs(start, outgoingByNode, func(edge Edge) (NodeID, bool) {
+		return edge.TargetNodeID, true
+	})
+}
+
+func walkReachableNodeIDs(start NodeID, edgesByNode map[NodeID][]Edge, nextNode func(Edge) (NodeID, bool)) map[NodeID]bool {
+	visited := map[NodeID]bool{}
+	collectReachableNodeIDs(start, edgesByNode, nextNode, visited)
+	return visited
+}
+
+func collectReachableNodeIDs(start NodeID, edgesByNode map[NodeID][]Edge, nextNode func(Edge) (NodeID, bool), visited map[NodeID]bool) {
+	visited[start] = true
 	stack := []NodeID{start}
 	for len(stack) > 0 {
 		nodeID := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if _, seen := visited[nodeID]; seen {
-			continue
-		}
-		visited[nodeID] = struct{}{}
-		for _, edge := range outgoingByNode[nodeID] {
-			if _, seen := visited[edge.TargetNodeID]; !seen {
-				stack = append(stack, edge.TargetNodeID)
+		for _, edge := range edgesByNode[nodeID] {
+			if next, ok := nextNode(edge); ok && !visited[next] {
+				visited[next] = true
+				stack = append(stack, next)
 			}
 		}
 	}
-	return visited
 }
 
 func appendUniqueInputBindings(existing []InputBinding, additions []InputBinding) []InputBinding {
@@ -720,26 +644,6 @@ func appendUniqueInputBindings(existing []InputBinding, additions []InputBinding
 		}
 		seen[binding.Name] = struct{}{}
 		out = append(out, binding)
-	}
-	return out
-}
-
-func appendUniquePriorParameterRequirements(existing []PriorTransitionParameterRequirement, additions []PriorTransitionParameterRequirement) []PriorTransitionParameterRequirement {
-	out := append([]PriorTransitionParameterRequirement(nil), existing...)
-	for _, requirement := range additions {
-		if !slices.Contains(out, requirement) {
-			out = append(out, requirement)
-		}
-	}
-	return out
-}
-
-func appendUniqueDerivedPriorParameterRequirements(existing []derivedPriorParameterRequirement, additions []derivedPriorParameterRequirement) []derivedPriorParameterRequirement {
-	out := append([]derivedPriorParameterRequirement(nil), existing...)
-	for _, addition := range additions {
-		if !slices.Contains(out, addition) {
-			out = append(out, addition)
-		}
 	}
 	return out
 }

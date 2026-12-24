@@ -962,7 +962,7 @@ func TestWorkflowGraphSaveRoundTripsExecutionTargetPolicy(t *testing.T) {
 		ExecutionTargetPolicy: &workflow.ExecutionTargetPolicy{Mode: workflow.ExecutionTargetModeCustomRef},
 	}
 	incompletePreview := f.preview(t, incomplete)
-	if !incompletePreview.CanSave || !hasWorkflowValidationCode(incompletePreview.ValidationErrors, workflow.CodeExecutionTargetCustomRefRequired) {
+	if !incompletePreview.CanSave || !hasWorkflowValidationCode(incompletePreview.ValidationResults[workflow.ValidationContextDraft].Errors, workflow.CodeExecutionTargetCustomRefRequired) {
 		t.Fatalf("incomplete custom ref preview = %+v, want saveable semantic validation", incompletePreview)
 	}
 	incompleteSaved := f.save(t, incomplete)
@@ -1012,8 +1012,9 @@ func TestWorkflowGraphSaveRejectsNodeKeysThatCollideAfterTrimming(t *testing.T) 
 	workflowGraphSaveNodeRecord(t, req.Nodes, agentID).Key = " done "
 
 	preview := f.preview(t, req)
-	if !hasWorkflowValidationCode(preview.ValidationErrors, workflow.CodeDuplicateNodeKey) {
-		t.Fatalf("graph save validation = %+v, want duplicate Node key after trimming", preview.ValidationErrors)
+	validation := preview.ValidationResults[workflow.ValidationContextDraft]
+	if !hasWorkflowValidationCode(validation.Errors, workflow.CodeDuplicateNodeKey) {
+		t.Fatalf("graph save validation = %+v, want duplicate Node key after trimming", validation.Errors)
 	}
 	result := f.save(t, req)
 	if result.Saved {
@@ -1139,7 +1140,7 @@ func TestWorkflowGraphSavePersistsSemanticallyInapplicableSelectorForDraftFixup(
 		t.Fatalf("semantically inapplicable selector save = %+v, want saved draft", saved)
 	}
 	foundDiagnostic := false
-	for _, diagnostic := range saved.ValidationErrors {
+	for _, diagnostic := range saved.ValidationResults[workflow.ValidationContextDraft].Errors {
 		if diagnostic.Code == workflow.CodeAssigneeSelectionInapplicable {
 			foundDiagnostic = true
 			if diagnostic.BlocksContext {
@@ -1148,7 +1149,7 @@ func TestWorkflowGraphSavePersistsSemanticallyInapplicableSelectorForDraftFixup(
 		}
 	}
 	if !foundDiagnostic {
-		t.Fatalf("save diagnostics = %+v, want Assignee applicability diagnostic", saved.ValidationErrors)
+		t.Fatalf("save diagnostics = %+v, want Assignee applicability diagnostic", saved.ValidationResults[workflow.ValidationContextDraft].Errors)
 	}
 	updated, _ := f.current(t)
 	edge := edgeByKey(t, updated, "done")
@@ -1326,7 +1327,7 @@ func TestWorkflowGraphSaveRejectsTerminalOutgoingTransition(t *testing.T) {
 	result := f.save(t, req)
 	if result.Saved ||
 		workflowGraphSaveBlockerCount(result.Blockers, "validation_failed") == 0 ||
-		!hasWorkflowValidationCode(result.ValidationErrors, workflow.CodeTerminalHasOutgoingEdge) {
+		!hasWorkflowValidationCode(result.ValidationResults[workflow.ValidationContextDraft].Errors, workflow.CodeTerminalHasOutgoingEdge) {
 		t.Fatalf("terminal-outgoing graph save = %+v, want terminal-sink validation blocker", result)
 	}
 }

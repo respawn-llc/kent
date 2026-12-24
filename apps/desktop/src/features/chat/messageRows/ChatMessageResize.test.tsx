@@ -4,7 +4,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import type { TranscriptRenderItem } from "@/app-facade";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 import { installAnimatedHeightGeometry } from "@/test-support/resize-observer";
-import { row } from "@/test-support/transcript-window";
+import { AssistantPhase } from "@/api";
+import { committed, row } from "@/test-support/transcript-window";
 
 import { ChatAssistantMessage } from "./ChatAssistantMessage";
 import { ChatUserMessage } from "./ChatUserMessage";
@@ -273,16 +274,12 @@ it.each(["user", "assistant"] as const)(
   async (kind) => {
     const geometry = installAnimatedHeightGeometry(160);
     const services = createTestServices([]);
-    const committed = row(1);
     const text = "A completed message that wraps onto multiple lines.";
-    const assistant = {
-      StepID: "step",
-      StreamID: "stream",
-      Phase: "commentary" as const,
-      Text: text,
-      CondensedText: null,
-      committed_at_unix_ms: null,
-    };
+    const user = row(1, { text });
+    const assistant = committed(1, {
+      case: "assistant",
+      value: { stepId: "step", streamId: "stream", phase: AssistantPhase.COMMENTARY, text },
+    });
     const view = render(
       <TestAppProviders services={services}>
         {kind === "user" ? (
@@ -292,8 +289,8 @@ it.each(["user", "assistant"] as const)(
                 kind,
                 state: "committed",
                 key: "1:1",
-                row: committed,
-                value: { Text: text, QueueItemIDs: [] },
+                row: user,
+                value: user.row.value,
               }}
               edit={{ onEdit: vi.fn() }}
             />
@@ -304,8 +301,8 @@ it.each(["user", "assistant"] as const)(
               kind,
               state: "committed",
               key: "1:1",
-              row: { ...committed, Kind: kind, User: null, Assistant: assistant },
-              value: assistant,
+              row: assistant,
+              value: assistant.row.value,
             }}
           />
         )}

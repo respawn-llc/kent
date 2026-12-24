@@ -56,7 +56,6 @@ func (m *uiModel) applyPreparedTranscriptState(
 		return m.applyTranscriptHumanInputInterrupted(message.Event.GetHumanInputInterrupted())
 	case *transcriptpb.Event_StepState:
 		step := message.Event.GetStepState()
-		m.applyTranscriptStepState(step)
 		m.applyTurnFinish(step, event.Previews.finish)
 	case *transcriptpb.Event_RuntimeReadModelUpdate:
 		cmd := m.applyTranscriptRuntimeReadModelUpdate(admission)
@@ -141,9 +140,6 @@ func (m *uiModel) applyPreparedTranscriptHydration(
 	m.reasoningStatusHeader = ""
 	if hydration.ActiveThinkingStatus != nil {
 		m.applyTranscriptThinkingStatusUpdate(hydration.ActiveThinkingStatus)
-	}
-	if hydration.ActiveStep != nil {
-		m.applyTranscriptStepState(hydration.ActiveStep)
 	}
 
 	cmds = append(cmds, m.reconcilePreparedTranscriptPrompts(hydration.PendingPrompts, previews))
@@ -253,13 +249,6 @@ func (m *uiModel) applyTranscriptRuntimeControls(view *runtimepb.MainView) tea.C
 		cmd = m.acknowledgePendingInterrupt()
 	}
 	return tea.Batch(cmd, m.drainPendingRuntimeMainViewRefresh())
-}
-
-func (m *uiModel) applyTranscriptStepState(state *transcriptpb.StepState) {
-	if state.Lifecycle == transcriptpb.StepLifecycle_STEP_LIFECYCLE_STARTED {
-		return
-	}
-	m.reasoningStatusHeader = ""
 }
 
 func (m *uiModel) applyTranscriptThinkingStatusUpdate(update *transcriptpb.ThinkingStatusUpdate) {

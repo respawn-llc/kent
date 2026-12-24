@@ -125,7 +125,7 @@ func pendingApprovalPresentationFromRows(
 		if err != nil {
 			return workflow.PendingApproval{}, err
 		}
-		choice := branch.choice()
+		var target *workflow.PendingApprovalTarget
 		if group != nil && row.TargetNodeID != nil {
 			if !row.TargetKey.Valid {
 				return workflow.PendingApproval{}, errors.New("pending approval target node is missing")
@@ -134,7 +134,7 @@ func pendingApprovalPresentationFromRows(
 			if err != nil {
 				return workflow.PendingApproval{}, err
 			}
-			choice.Target, err = branch.target(
+			target, err = branch.target(
 				facts.Source, len(branches), workflow.NodeID(targetNodeID), workflow.NodeKind(row.TargetKind.String),
 				workflow.DisplayLabel(row.TargetName.String, row.TargetKey.String), row.TargetKey.String,
 			)
@@ -142,7 +142,7 @@ func pendingApprovalPresentationFromRows(
 				return workflow.PendingApproval{}, err
 			}
 		}
-		approval.Branches = append(approval.Branches, choice)
+		approval.Branches = append(approval.Branches, branch.choice(len(branches), target))
 	}
 	return approval, nil
 }

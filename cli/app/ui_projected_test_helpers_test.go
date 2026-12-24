@@ -4,6 +4,7 @@ import (
 	"context"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/registry"
 	"core/server/runtimeview"
@@ -289,27 +290,29 @@ func newProjectedAuthorityRuntime(
 		settings.ModelContextWindow = cfg.ContextWindowTokens
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-		Settings:              settings,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client: client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
+			Settings:              settings,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				return context
+			}(),
+			Client: client,
+		},
 	})
 	if err != nil {
 		t.Fatalf("new projected runtime plan: %v", err)
 	}
 	activity := registry.NewRuntimeRegistry(nil)
+	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               root,
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow)),
 		StoreOptions:                  persistence.Options(),
 		ProjectWorkspaceContextReader: metadataStore,
 		ResourceLifecycle:             activity,

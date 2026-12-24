@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/metadata"
 	"core/server/registry"
@@ -130,10 +131,19 @@ func TestDeletedSessionBindingAllocatesNextMember(t *testing.T) {
 	if !reflect.DeepEqual(replacement.Plan.ActiveSettings.Connection, config.SingleConnection("b")) {
 		t.Fatalf("replacement = %v; want next member b", replacement.Plan.ActiveSettings.Connection)
 	}
-	notice, err := launch.BindSessionConnection(store, &replacement.Plan.ActiveSettings, replacement.Plan.Source.Sources, replacement.Plan.ConnectionScope)
+	next := func(want config.ConnectionID) {
+		t.Helper()
+		got, err := service.planner.Rotation.Prepare(t.Context(), cfg.Settings, true)
+		if err != nil || got != want {
+			t.Fatalf("next assignment = %q, %v; want %q", got, err, want)
+		}
+	}
+	next("a")
+	notice, err := service.planner.Rotation.BindPreparedSessionConnection(t.Context(), store, &replacement.Plan.ActiveSettings, replacement.Plan.Source.Sources, replacement.Plan.ConnectionScope)
 	if err != nil || notice == nil || notice.Previous != "removed" || notice.Current != "b" || *store.Meta().ConnectionID != "b" {
 		t.Fatalf("persisted replacement = %v, %v", notice, err)
 	}
+	next("b")
 }
 
 func TestPreviousSessionChildrenAllocateFreshConnectionsAndResumeSticky(t *testing.T) {
@@ -265,7 +275,7 @@ func TestExplicitUnchangedAgentReplacesDeletedBindingOnce(t *testing.T) {
 	if !reflect.DeepEqual(result.Plan.ActiveSettings.Connection, config.SingleConnection("b")) || result.Plan.ActiveSettings.Model != "gpt-6-luna" {
 		t.Fatalf("replacement settings = %+v", result.Plan.ActiveSettings)
 	}
-	if _, err := launch.BindSessionConnection(store, &result.Plan.ActiveSettings, result.Plan.Source.Sources, result.Plan.ConnectionScope); err != nil {
+	if _, err := service.planner.Rotation.BindPreparedSessionConnection(t.Context(), store, &result.Plan.ActiveSettings, result.Plan.Source.Sources, result.Plan.ConnectionScope); err != nil {
 		t.Fatal(err)
 	}
 	if *store.Meta().ConnectionID != "b" || *store.Meta().Continuation.AgentRole != "worker" {
@@ -542,10 +552,8 @@ func TestPlanLaunchSessionMakesInitialChatVisibleWithoutDraft(t *testing.T) {
 	cfg := loadSessionLaunchTestConfig(t, workspace, persistenceRoot)
 	cfg.Settings.Model = "gpt-6-sol"
 	metadataStore := testsetup.OpenStore(t, persistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 	containerDir := filepath.Join(persistenceRoot, "projects", binding.ProjectID, "sessions")
 	if err := os.MkdirAll(containerDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll Session container: %v", err)
@@ -843,10 +851,8 @@ func TestPlanLaunchSessionUsesResolvedCallerWorkflowOrigin(t *testing.T) {
 	persistenceRoot := t.TempDir()
 	workspace := t.TempDir()
 	meta := testsetup.OpenStore(t, persistenceRoot)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(persistenceRoot, "projects", binding.ProjectID, "sessions")
 	workflowCaller, err := session.Create(containerDir, filepath.Base(containerDir), workspace, sessioncontract.SessionCategoryMain, meta.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -914,7 +920,8 @@ func TestPlanLaunchSessionUsesResolvedCallerWorkflowOrigin(t *testing.T) {
 	blocked.AgentCallable = false
 	cfg.Settings.Subagents["worker"] = blocked
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: persistenceRoot, StoreOptions: meta.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil, config.Loaders{}),
+		StoreOptions:       meta.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	settingsOwner := ChatSettingsOwner{Authority: authority, Registry: registry.NewRuntimeRegistry(nil)}
@@ -1111,10 +1118,8 @@ type sessionLaunchDepthFixture struct {
 func newSessionLaunchDepthFixture(t *testing.T, cfg config.App) sessionLaunchDepthFixture {
 	t.Helper()
 	db := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := db.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, db, cfg.WorkspaceRoot)
+
 	containerDir := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions")
 	service := NewService(launch.Planner{
 		Config: cfg, ContainerDir: containerDir, StoreOptions: db.AuthoritativeSessionStoreOptions(),

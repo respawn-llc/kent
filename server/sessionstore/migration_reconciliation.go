@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -62,30 +63,29 @@ func (s *Store) commitLegacyEventLogConversion(log *currentEventLog) error {
 	if s.meta.UsageState != nil && current.latestCompactionSequence != nil && *current.latestCompactionSequence > sequence {
 		usageState = UsageStateReconciliationInvalidate
 	}
-	observation := &eventLogReconciliationObservation{
-		reconciliation: PersistedEventLogReconciliation{
-			SessionID:               s.meta.SessionID,
-			ObservedLastSequence:    sequence,
-			LastSequence:            current.lastSequence,
-			ConversationEstablished: current.conversationEstablished,
-			UpdatedAt:               storeTimestamp(s.options),
-			UsageState:              usageState,
-		},
-		version: s.metadataVersion + 1,
+	reconciliation := PersistedEventLogReconciliation{
+		SessionID:               s.meta.SessionID,
+		ObservedLastSequence:    sequence,
+		LastSequence:            current.lastSequence,
+		ConversationEstablished: current.conversationEstablished,
+		UpdatedAt:               storeTimestamp(s.options),
+		UsageState:              usageState,
 	}
 	s.mu.Unlock()
-	if err := s.observeEventLogReconciliation(observation); err != nil {
+	if s.options.reconciler == nil {
+		return s.wrapCurrentEventLogReconciliationError(errEventLogReconcilerRequired)
+	}
+	if err := s.options.reconciler.ObserveEventLogReconciliation(context.Background(), reconciliation); err != nil {
 		return s.wrapCurrentEventLogReconciliationError(err)
 	}
 	s.mu.Lock()
 	s.meta.LastSequence = current.lastSequence
 	s.meta.ConversationEstablished = current.conversationEstablished
-	s.meta.UpdatedAt = observation.reconciliation.UpdatedAt
+	s.meta.UpdatedAt = reconciliation.UpdatedAt
 	if usageState == UsageStateReconciliationInvalidate {
 		s.meta.UsageState = nil
 	}
-	s.metadataVersion = observation.version
-	s.persistedMetaVersion = observation.version
+	s.persistence = storeCommitted
 	s.mu.Unlock()
 	return nil
 }

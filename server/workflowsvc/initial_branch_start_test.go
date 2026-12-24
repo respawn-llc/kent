@@ -1,6 +1,7 @@
 package workflowsvc
 
 import (
+	"core/server/worktreeservice"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -39,27 +40,27 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 			CommitOID: &commitOID, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		},
 	}
-	targets.materialize = func(taskID workflow.TaskID) (ExecutionTargetMaterialization, error) {
+	targets.materialize = func(taskID workflow.TaskID) (worktree.TaskWorktreeMaterialization, error) {
 		targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, taskID)
 		if err != nil {
-			return ExecutionTargetMaterialization{}, err
+			return worktree.TaskWorktreeMaterialization{}, err
 		}
 		materializedBranch = *targetContext.Task.PendingInitialManagedBranchName
 		if err := metadataStore.UpsertWorktreeRecord(ctx, metadata.WorktreeRecord{
 			ID: worktreeID, WorkspaceID: binding.WorkspaceID,
 			CanonicalRoot: worktreeRoot, Managed: true, CreatedBranch: true,
 		}); err != nil {
-			return ExecutionTargetMaterialization{}, err
+			return worktree.TaskWorktreeMaterialization{}, err
 		}
 		updated, err := metadataStore.Queries().BindInitialTaskManagedWorktree(ctx, sqlitegen.BindInitialTaskManagedWorktreeParams{
 			ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
 			UpdatedAtUnixMs:   time.Now().UTC().UnixMilli(), TaskID: string(taskID),
 		})
 		if err != nil || updated != 1 {
-			return ExecutionTargetMaterialization{}, errors.Join(err, errors.New("initial Worktree bind failed"))
+			return worktree.TaskWorktreeMaterialization{}, errors.Join(err, errors.New("initial Worktree bind failed"))
 		}
 		root := workflowstore.ManagedExecutionRoot{WorktreeID: worktreeID, Root: worktreeRoot}
-		return ExecutionTargetMaterialization{RetainedRoot: &root}, nil
+		return testMaterialization(root.WorktreeID, root.Root), nil
 	}
 	service.executionTargets = targets
 
@@ -75,9 +76,9 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 	if materializedBranch != branchB {
 		t.Fatalf("materialized branch = %q, want latest task-scoped branch %q", materializedBranch, branchB)
 	}
-	if targets.materializeRequest.InitialBranchAssertion == nil ||
-		*targets.materializeRequest.InitialBranchAssertion != branchB {
-		t.Fatalf("materialization assertion = %v, want originating request %q", targets.materializeRequest.InitialBranchAssertion, branchB)
+	if targets.materializeRequest.BranchName == nil ||
+		*targets.materializeRequest.BranchName != branchB {
+		t.Fatalf("materialization assertion = %v, want originating request %q", targets.materializeRequest.BranchName, branchB)
 	}
 	targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, workflow.TaskID(task.Task.Id))
 	if err != nil {

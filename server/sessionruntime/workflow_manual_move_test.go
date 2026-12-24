@@ -56,10 +56,10 @@ func TestAuthorityManualMoveSelectionCancelsPendingQuestionsAndClosesPromptAdmis
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	exact := handle.(executionHandle)
+	exact := handle.(*execution)
 	pendingErr := make(chan error, 1)
 	go func() {
-		_, promptErr := exact.execution.prompts.Await(context.Background(), askquestion.AskQuestionRequest{
+		_, promptErr := exact.prompts.Await(context.Background(), askquestion.AskQuestionRequest{
 			ToolCallID: "manual-move-pending-question",
 			StepID:     uuid.NewString(),
 			Question:   "Cancel me",
@@ -67,7 +67,7 @@ func TestAuthorityManualMoveSelectionCancelsPendingQuestionsAndClosesPromptAdmis
 		pendingErr <- promptErr
 	}()
 	deadline = time.Now().Add(3 * time.Second)
-	for !exact.execution.prompts.hasPending() {
+	for !exact.prompts.hasPending() {
 		if time.Now().After(deadline) {
 			t.Fatal("manual-move Question did not become pending")
 		}
@@ -80,7 +80,7 @@ func TestAuthorityManualMoveSelectionCancelsPendingQuestionsAndClosesPromptAdmis
 			return errors.New("want one interruptible workflow scope")
 		}
 		go func() {
-			_, promptErr := exact.execution.prompts.Await(context.Background(), askquestion.AskQuestionRequest{
+			_, promptErr := exact.prompts.Await(context.Background(), askquestion.AskQuestionRequest{
 				ToolCallID: "manual-move-admission-race",
 				StepID:     uuid.NewString(),
 				Question:   "Must be rejected",
@@ -137,10 +137,10 @@ func TestAuthorityManualMoveSelectionClassifiesPendingApproval(t *testing.T) {
 		_ = handle.Wait(context.Background())
 		_ = authority.Close(context.Background())
 	})
-	exact := handle.(executionHandle)
+	exact := handle.(*execution)
 	awaitErr := make(chan error, 1)
 	go func() {
-		_, promptErr := exact.execution.prompts.Await(context.Background(), askquestion.AskQuestionRequest{
+		_, promptErr := exact.prompts.Await(context.Background(), askquestion.AskQuestionRequest{
 			ToolCallID: "manual-move-approval-race",
 			StepID:     uuid.NewString(),
 			Approval:   true,
@@ -149,7 +149,7 @@ func TestAuthorityManualMoveSelectionClassifiesPendingApproval(t *testing.T) {
 		awaitErr <- promptErr
 	}()
 	deadline := time.Now().Add(3 * time.Second)
-	for !exact.execution.prompts.hasPending() {
+	for !exact.prompts.hasPending() {
 		if time.Now().After(deadline) {
 			t.Fatal("session approval did not become pending")
 		}

@@ -38,6 +38,16 @@ func LoadGlobal(opts LoadOptions) (App, error) {
 	return loaded.App, err
 }
 
+func ReadGlobalSettings(opts LoadOptions) (App, error) {
+	loaded, err := resolveSettings(nil, opts)
+	return loaded.App, err
+}
+
+func ReadWorkspaceSettings(sharedRoot, mainRoot string, opts LoadOptions) (App, error) {
+	loaded, err := resolveSettings(&workspaceConfigRoots{Shared: sharedRoot, Main: &mainRoot}, opts)
+	return loaded.App, err
+}
+
 func LoadInteractive(sharedRoot, mainWorkspaceRoot string, opts LoadOptions) (App, ClientSettings, error) {
 	if strings.TrimSpace(mainWorkspaceRoot) == "" {
 		return App{}, ClientSettings{}, errors.New("Main Workspace root is required")
@@ -57,11 +67,17 @@ type loadedConfig struct {
 // ResolvePersistenceRoot resolves the config+data root using the production
 // precedence: an explicit flag, KENT_PERSISTENCE_ROOT, then ~/.kent.
 func ResolvePersistenceRoot(explicitRoot string) (string, error) {
-	root, _ := resolveConfigRoot(LoadOptions{ConfigRoot: explicitRoot})
+	root, _, err := ResolvePersistenceRootWithOrigin(explicitRoot)
+	return root, err
+}
+
+func ResolvePersistenceRootWithOrigin(explicitRoot string) (string, Origin, error) {
+	root, origin := resolveConfigRoot(LoadOptions{ConfigRoot: explicitRoot})
 	if root == "" {
 		root = DefaultPersistence
 	}
-	return NormalizePersistenceRoot(root)
+	path, err := NormalizePersistenceRoot(root)
+	return path, origin, err
 }
 
 func loadAll(roots *workspaceConfigRoots, opts LoadOptions) (loadedConfig, error) {

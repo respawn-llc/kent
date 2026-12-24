@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"core/shared/fileinstall"
 	"core/shared/textutil"
 )
 
@@ -102,52 +103,6 @@ type invalidEventLogMigrationWorkspaceError struct {
 
 func (e invalidEventLogMigrationWorkspaceError) Error() string {
 	return fmt.Sprintf("invalid event-log migration workspace: %s", e.Reason)
-}
-
-// prepareEventLogMaterialization establishes the durable source state needed
-// by the authoritative legacy transformer. It deliberately does not transform
-// a nonempty legacy source or reconcile metadata; those operations belong to
-// later ordered slices.
-func (s *Store) prepareEventLogMaterialization() (eventLogPreparationResult, error) {
-	if s == nil {
-		return eventLogPreparationResult{}, errors.New("session store is required")
-	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	return s.prepareEventLogMaterializationWithMutationHeld()
-}
-
-func (s *Store) prepareEventLogMaterializationWithMutationHeld() (
-	result eventLogPreparationResult,
-	resultErr error,
-) {
-	s.mu.Lock()
-	if !s.persisted {
-		s.mu.Unlock()
-		return eventLogPreparationResult{}, errors.New(
-			"event-log materialization preparation requires durable session metadata",
-		)
-	}
-	sessionDir := s.sessionDir
-	s.mu.Unlock()
-
-	lock, lockPath, err := acquireEventLogPersistenceLock(sessionDir)
-	if err != nil {
-		return eventLogPreparationResult{}, wrapEventLogPreparationError(false, err)
-	}
-	committed := false
-	defer func() {
-		if closeErr := releaseEventLogPersistenceLock(lock, lockPath); closeErr != nil {
-			resultErr = errors.Join(
-				resultErr,
-				closeErr,
-			)
-		}
-		resultErr = wrapEventLogPreparationError(committed, resultErr)
-	}()
-
-	result, committed, resultErr = s.prepareEventLogMaterializationWithStableLockHeld()
-	return result, resultErr
 }
 
 func (s *Store) prepareEventLogMaterializationWithStableLockHeld() (
@@ -472,23 +427,9 @@ func installCurrentEventLog(
 	if err != nil {
 		return fmt.Errorf("create staged event log %s: %w", stagePath, err)
 	}
-	defer func() {
-		if stage != nil {
-			if closeErr := stage.Close(); closeErr != nil {
-				resultErr = errors.Join(resultErr, fmt.Errorf("close staged event log: %w", closeErr))
-			}
-		}
-	}()
-	if err := writeStaged(stage); err != nil {
-		return err
+	if err := (fileinstall.Options{Sync: true}).Finish(stage, writeStaged); err != nil {
+		return fmt.Errorf("stage event log: %w", err)
 	}
-	if err := stage.Sync(); err != nil {
-		return fmt.Errorf("sync staged event log: %w", err)
-	}
-	if err := stage.Close(); err != nil {
-		return fmt.Errorf("close staged event log: %w", err)
-	}
-	stage = nil
 	stagedLog, err := openCurrentEventLog(stagePath, currentEventLogReadOnly)
 	if err != nil {
 		return fmt.Errorf("validate staged event log: %w", err)
@@ -498,7 +439,7 @@ func installCurrentEventLog(
 			return err
 		}
 	}
-	if err := atomicallyReplaceEventLog(stagePath, eventsPath); err != nil {
+	if err := fileinstall.Publish(stagePath, eventsPath, fileinstall.Replace); err != nil {
 		return err
 	}
 	onCommitted()

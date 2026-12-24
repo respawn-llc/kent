@@ -26,37 +26,31 @@ func registerSessionStreamsGatewayBinaryBindings(bindings map[string]gatewayBina
 	return errors.Join(
 		registerSessionBinarySubscription(bindings,
 			chatsettingspb.File_kent_api_chat_settings_chat_settings_proto.Services().ByName("ChatSettingsService"), "Subscribe",
-			func() *chatsettingspb.SubscribeRequest { return &chatsettingspb.SubscribeRequest{} },
 			func(g *Gateway, ctx context.Context, request *chatsettingspb.SubscribeRequest) (apicontract.ChatSettingsSubscription, error) {
 				return g.deps.ChatSettingsClient().SubscribeChatSettings(ctx, request)
 			}),
 		registerSessionBinarySubscription(bindings,
 			transcriptpb.File_kent_api_transcript_transcript_proto.Services().ByName("StreamService"), "Subscribe",
-			func() *transcriptpb.SubscribeRequest { return &transcriptpb.SubscribeRequest{} },
 			func(g *Gateway, ctx context.Context, request *transcriptpb.SubscribeRequest) (serverapi.TranscriptSubscription, error) {
 				return g.deps.SessionTranscriptClient().SubscribeSessionTranscript(ctx, request)
 			}),
 		registerSessionBinarySubscription(bindings,
 			sessionpb.File_kent_api_session_session_proto.Services().ByName("QuestionHistoryService"), "Subscribe",
-			func() *sessionpb.QuestionHistorySubscribeRequest { return &sessionpb.QuestionHistorySubscribeRequest{} },
 			func(g *Gateway, ctx context.Context, request *sessionpb.QuestionHistorySubscribeRequest) (serverapi.QuestionHistorySubscription, error) {
 				return g.deps.SessionViewClient().SubscribeQuestionHistory(ctx, request)
 			}),
 		registerSessionBinarySubscription(bindings,
 			promptpb.File_kent_api_prompt_prompt_proto.Services().ByName("FollowUpService"), "Watch",
-			func() *promptpb.FollowUpWatchRequest { return &promptpb.FollowUpWatchRequest{} },
 			func(g *Gateway, ctx context.Context, request *promptpb.FollowUpWatchRequest) (serverapi.PromptFollowUpSubscription, error) {
 				return g.deps.PromptControlClient().SubscribeFollowUp(ctx, request)
 			}),
 		registerSessionBinarySubscription(bindings,
 			attentionpb.File_kent_api_attention_attention_proto.Services().ByName("SessionService"), "Subscribe",
-			func() *attentionpb.SubscribeRequest { return &attentionpb.SubscribeRequest{} },
 			func(g *Gateway, ctx context.Context, request *attentionpb.SubscribeRequest) (serverapi.SessionAttentionNotificationSubscription, error) {
 				return g.deps.AttentionNotificationClient().SubscribeSessionAttentionNotifications(ctx, request)
 			}),
 		registerSessionBinarySubscription(bindings,
 			runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("GoalService"), "Observe",
-			func() *runtimepb.GoalObserveRequest { return &runtimepb.GoalObserveRequest{} },
 			func(g *Gateway, ctx context.Context, request *runtimepb.GoalObserveRequest) (serverapi.GoalObservationSubscription, error) {
 				return g.deps.GoalObservationClient().SubscribeGoalObservation(ctx, request)
 			}),
@@ -65,29 +59,25 @@ func registerSessionStreamsGatewayBinaryBindings(bindings map[string]gatewayBina
 
 func registerSessionBinarySubscription[
 	Target runtimeControlTarget,
-	Request interface {
-		proto.Message
-		GetSessionId() Target
-	},
-	Event proto.Message, Sub gatewaySubscription[Event],
+	Request sessionRequest[Target, Payload],
+	Event proto.Message, Sub gatewaySubscription[Event], Payload any,
 ](
 	bindings map[string]gatewayBinaryBinding, service protoreflect.ServiceDescriptor, methodName protoreflect.Name,
-	newRequest func() Request, subscribe func(*Gateway, context.Context, Request) (Sub, error),
+	subscribe func(*Gateway, context.Context, Request) (Sub, error),
 ) error {
-	return registerGatewayBinarySubscription(bindings, service, methodName, newRequest,
-		func(request Request) (routeScopeParams, error) {
-			return runtimeControlScope(request.GetSessionId()), nil
-		},
+	return registerGatewayBinarySubscription(bindings, service, methodName, binaryStreamCompletion,
+		sessionRequestScope[Request, Target, Payload],
 		subscribe,
 		func(_ Request, err error) proto.Message { return binaryAuthReadinessFailure(err) })
 }
 
 func registerGatewayBinarySubscription[
-	Request proto.Message,
-	Event proto.Message, Sub gatewaySubscription[Event],
+	Request gatewayRequest[Payload],
+	Event proto.Message, Sub gatewaySubscription[Event], Payload any,
 ](
 	bindings map[string]gatewayBinaryBinding, service protoreflect.ServiceDescriptor, methodName protoreflect.Name,
-	newRequest func() Request, scope func(Request) (routeScopeParams, error),
+	complete func(error) proto.Message,
+	scope func(Request) (routeScopeParams, error),
 	subscribe func(*Gateway, context.Context, Request) (Sub, error),
 	failure func(Request, error) proto.Message,
 ) error {
@@ -103,42 +93,25 @@ func registerGatewayBinarySubscription[
 	if err != nil {
 		return err
 	}
-	bindings[associated.Subscribe.Name] = gatewayBinaryBinding{
-		operation: associated.Subscribe, associated: &associated, policy: gatewayBinaryCoreActiveOrdinary,
-		request: func() proto.Message { return newRequest() },
-		scope: func(message proto.Message) (routeScopeParams, error) {
-			request, ok := message.(Request)
-			if !ok {
-				return routeScopeParams{}, fmt.Errorf("%s request type is invalid", associated.Subscribe.Name)
-			}
-			if scope == nil {
-				return routeScopeParams{}, nil
-			}
-			return scope(request)
-		},
-		subscribe: func(g *Gateway, ctx context.Context, _ *connectionState, message proto.Message) (gatewayBinarySubscriber, error) {
-			request, ok := message.(Request)
-			if !ok {
-				return nil, fmt.Errorf("%s request type is invalid", associated.Subscribe.Name)
-			}
-			sub, err := subscribe(g, ctx, request)
-			if err != nil {
-				return nil, err
-			}
-			return gatewayBinaryStreamSubscriber[Event]{sub}, nil
-		},
-		failure: func(_ *Gateway, _ *connectionState, message proto.Message, err error) proto.Message {
-			if details, ok := binaryServerNotReadyDetails(err); ok {
-				return gatewayBinaryFailureResult(method, details)
-			}
-			var request Request
-			if message != nil {
-				request = message.(Request)
-			}
-			return gatewayBinaryFailureResult(method, failure(request, err))
-		},
-		start: start, complete: binaryStreamCompletion,
+	binding := newGatewayBinding(associated.Subscribe, gatewayBinaryCoreActiveOrdinary, scope,
+		func(_ *Gateway, _ *connectionState, request Request, err error) proto.Message {
+			return failure(request, err)
+		})
+	binding.associated = &associated
+	binding.start = start
+	binding.complete = complete
+	binding.subscribe = func(g *Gateway, ctx context.Context, _ *connectionState, message proto.Message) (gatewayBinarySubscriber, error) {
+		request, ok := message.(Request)
+		if !ok {
+			return nil, fmt.Errorf("%s request type is invalid", associated.Subscribe.Name)
+		}
+		sub, err := subscribe(g, ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		return gatewayBinaryStreamSubscriber[Event]{sub}, nil
 	}
+	bindings[associated.Subscribe.Name] = binding
 	return nil
 }
 

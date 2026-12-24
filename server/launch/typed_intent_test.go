@@ -17,7 +17,7 @@ import (
 func TestPlannerCreateNewIntentCreatesWithAndWithoutValidatedParent(t *testing.T) {
 	t.Run("without parent", func(t *testing.T) {
 		planner, containerDir, _ := newTypedIntentPlanner(t)
-		plan, err := planner.PlanSession(context.Background(), SessionRequest{
+		plan, err := planNewTestSession(context.Background(), planner, SessionRequest{
 			Mode:   ModeInteractive,
 			Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
 		})
@@ -41,7 +41,7 @@ func TestPlannerCreateNewIntentCreatesWithAndWithoutValidatedParent(t *testing.T
 		parent := createTypedIntentSession(t, containerDir, sessioncontract.SessionCategoryMain, persistence)
 		parentID := mustTypedIntentSessionID(t, parent.Meta().SessionID)
 
-		plan, err := planner.PlanSession(context.Background(), SessionRequest{
+		plan, err := planNewTestSession(context.Background(), planner, SessionRequest{
 			Mode:   ModeInteractive,
 			Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.PreviousSessionCreateOrigin(parentID)),
 		})
@@ -60,7 +60,7 @@ func TestPlannerOpenExistingIntentOpensTheRequestedSession(t *testing.T) {
 	target := createTypedIntentSession(t, containerDir, sessioncontract.SessionCategoryMain, persistence)
 	targetID := mustTypedIntentSessionID(t, target.Meta().SessionID)
 
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{
+	plan, err := planExistingTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: serverapi.OpenExistingSessionLaunchIntent(targetID),
 	})
@@ -80,7 +80,7 @@ func TestNavigationOnlyCreationUsesFreshSettingsAndWorkspace(t *testing.T) {
 	}
 	id := mustTypedIntentSessionID(t, source.Meta().SessionID)
 	planner.Config.WorkspaceRoot = "/tmp/fresh-workspace"
-	plan, err := planner.PlanSession(t.Context(), SessionRequest{
+	plan, err := planNewTestSession(t.Context(), planner, SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.NavigationOnlySessionCreateOrigin(id)),
 		InitialChat: &session.ChatDraftState{

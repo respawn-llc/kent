@@ -13,6 +13,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/metadata"
 	"core/server/operation"
@@ -67,9 +68,15 @@ func TestChatSettingsRefreshOnlyWhenAppliedToLiveRuntime(t *testing.T) {
 		settings := cfg.Settings
 		settings.Connection = config.SingleConnection("a")
 		plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-			MainWorkspaceRoot: cfg.WorkspaceRoot, Settings: settings, Sources: cfg.Source.Sources,
-			FilesystemContext: filesystem, Client: sessionLaunchRuntimeClient{},
-			QuestionsEnabled: textutil.Value(false), AutoCompactionEnabled: textutil.Value(true),
+			RuntimeInputs: runtimewire.RuntimeInputs{
+				MainWorkspaceRoot:     cfg.WorkspaceRoot,
+				Settings:              settings,
+				Sources:               cfg.Source.Sources,
+				FilesystemContext:     filesystem,
+				Client:                sessionLaunchRuntimeClient{},
+				QuestionsEnabled:      textutil.Value(false),
+				AutoCompactionEnabled: textutil.Value(true),
+			},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -113,13 +120,12 @@ func agentReplacementFixture(t *testing.T) (config.App, *Service, *metadata.Stor
 	}
 	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
 	db := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := db.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, db, cfg.WorkspaceRoot)
+
 	rotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot, StoreOptions: db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
+		StoreOptions:       db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
 	})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	changes := NewSettingsBroadcaster(func(runtimeids.SessionID) error { return nil })
@@ -158,9 +164,15 @@ func replaceAgentDuringStop(t *testing.T, cfg config.App, service *Service, id r
 	settings := cfg.Settings
 	settings.Connection = config.SingleConnection("a")
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: cfg.WorkspaceRoot, Settings: settings, Sources: cfg.Source.Sources,
-		FilesystemContext: filesystem, Client: sessionLaunchRuntimeClient{},
-		QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(true),
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     cfg.WorkspaceRoot,
+			Settings:              settings,
+			Sources:               cfg.Source.Sources,
+			FilesystemContext:     filesystem,
+			Client:                sessionLaunchRuntimeClient{},
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

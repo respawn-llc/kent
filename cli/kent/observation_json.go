@@ -357,6 +357,8 @@ func projectObservationError(operation observationOperation, target observationJ
 		code = "target_not_found"
 	case errors.Is(err, serverapi.ErrRuntimeNoActiveRun):
 		code = "no_active_execution"
+	case operation == observationOperationRunWatch && errors.Is(err, serverapi.ErrRuntimeWatchPromptsExcluded):
+		code = "prompts_excluded"
 	}
 	exitCode := 1
 	if code == "interrupted" {

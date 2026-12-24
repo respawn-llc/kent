@@ -9,6 +9,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/registry"
 	"core/server/runtimewire"
@@ -79,27 +80,28 @@ func newSessionViewRuntimeFixture(t *testing.T, store *session.Store, client llm
 	settings.Reviewer.Frequency = "off"
 	cfg := testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow)
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-		Settings:              cfg.Settings,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client: client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
+			Settings:              cfg.Settings,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				return context
+			}(),
+			Client: client,
+		},
 	})
 	if err != nil {
 		t.Fatalf("new runtime plan: %v", err)
 	}
 	activity := registry.NewRuntimeRegistry(nil)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, testsetup.StaticConfigLoaders(cfg)),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               root,
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(cfg),
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  sessionViewTestPersistence.Options(),
 		ResourceLifecycle:             activity,
@@ -172,7 +174,7 @@ func appendSessionViewRecord(
 		t.Fatalf("materialize event log: %v", err)
 	}
 	step := stepID
-	record, receipt, err := eventLog.AppendRecord(&step, payload)
+	record, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(&step, payload)
 	if err != nil || !receipt.Committed {
 		t.Fatalf("append typed event: receipt=%+v error=%v", receipt, err)
 	}
@@ -194,7 +196,7 @@ func appendSessionViewRecordWithCursor(
 		t.Fatalf("materialize event log: %v", err)
 	}
 	step := stepID
-	result, err := eventLog.AppendRecordWithEndByteCursor(&step, payload)
+	result, err := eventLog.BorrowTranscriptWriter().AppendRecordWithEndByteCursor(&step, payload)
 	if err != nil || !result.Committed {
 		t.Fatalf("append typed event with cursor: result=%+v error=%v", result, err)
 	}

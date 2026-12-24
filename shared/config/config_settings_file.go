@@ -2,9 +2,11 @@ package config
 
 import (
 	"bytes"
+	"core/shared/fileinstall"
 	"errors"
 	"fmt"
 	"github.com/BurntSushi/toml"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -125,44 +127,19 @@ func installSettingsFile(path string, contents string, replace bool) (bool, erro
 	if err := ensureSettingsDir(path); err != nil {
 		return false, err
 	}
-	dir := filepath.Dir(path)
-	temp, err := os.CreateTemp(dir, ".config.toml.tmp-*")
-	if err != nil {
-		return false, fmt.Errorf("create settings temp file: %w", err)
-	}
-	tempPath := temp.Name()
-	cleanupTemp := true
-	defer func() {
-		if cleanupTemp {
-			_ = os.Remove(tempPath)
-		}
-	}()
-	if _, err := temp.WriteString(contents); err != nil {
-		_ = temp.Close()
-		return false, fmt.Errorf("write settings temp file: %w", err)
-	}
-	if err := temp.Sync(); err != nil {
-		_ = temp.Close()
-		return false, fmt.Errorf("sync settings temp file: %w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return false, fmt.Errorf("close settings temp file: %w", err)
-	}
+	mode := fileinstall.Create
 	if replace {
-		if err := os.Rename(tempPath, path); err != nil {
-			return false, fmt.Errorf("replace settings file: %w", err)
-		}
-		cleanupTemp = false
+		mode = fileinstall.Rename
+	}
+	installed, err := (fileinstall.Options{Sync: true}).Write(path, []byte(contents), mode, nil)
+	if installed && err != nil {
+		slog.Warn("clean up staged settings file", "error", err)
 		return true, nil
 	}
-	if err := os.Link(tempPath, path); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("install settings file: %w", err)
+	if !replace && errors.Is(err, os.ErrExist) {
+		return false, nil
 	}
-	cleanupTemp = true
-	return true, nil
+	return installed, err
 }
 
 func WriteSettingsFileForOnboarding(settings Settings) (string, error) {

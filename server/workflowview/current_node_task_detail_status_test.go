@@ -26,7 +26,6 @@ func TestTaskDetailDependenciesUseOneStatusObservation(t *testing.T) {
 	calls := 0
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		countingTaskStatusLiveObservationSource{
 			source: fixture.quiescence,
 			calls:  &calls,
@@ -35,7 +34,7 @@ func TestTaskDetailDependenciesUseOneStatusObservation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTaskStatusProjection: %v", err)
 	}
-	dependencies, err := NewTaskDependencies(fixture.metadata, projection, fixture.dependencyCounter)
+	dependencies, err := NewTaskDependencies(projection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}
@@ -273,15 +272,10 @@ func TestTaskDetailProjectsLiveAgentStates(t *testing.T) {
 				Queued: test.queued,
 			}
 			if test.approval {
-				execution.PendingPrompts = []sessionruntime.PendingPromptReference{{
-					ToolCallID: "approval",
-					Kind:       sessionruntime.PendingPromptKindSessionApproval,
-				}}
+				execution.PendingPrompts = sessionruntime.PendingPromptReferences{"approval": {Kind: sessionruntime.PendingPromptKindSessionApproval}}
 			}
 			if test.question {
-				execution.PendingPrompts = []sessionruntime.PendingPromptReference{{
-					ToolCallID: "question", Kind: sessionruntime.PendingPromptKindQuestion,
-				}}
+				execution.PendingPrompts = sessionruntime.PendingPromptReferences{"question": {Kind: sessionruntime.PendingPromptKindQuestion}}
 			}
 			detail := taskDetailWithObservation(t, fixture, workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
@@ -313,13 +307,12 @@ func taskDetailWithObservation(
 	t.Helper()
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		staticTaskStatusLiveObservationSource{observation: observation},
 	)
 	if err != nil {
 		t.Fatalf("NewTaskStatusProjection: %v", err)
 	}
-	dependencies, err := NewTaskDependencies(fixture.metadata, projection, fixture.dependencyCounter)
+	dependencies, err := NewTaskDependencies(projection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}
@@ -641,7 +634,6 @@ func TestTaskListPreservesAllLiveAttentionThroughCanonicalStatus(t *testing.T) {
 	sessionID := fixture.bindCurrentNodeSession(t, started)
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
@@ -653,9 +645,9 @@ func TestTaskListPreservesAllLiveAttentionThroughCanonicalStatus(t *testing.T) {
 								CurrentNode: started.currentNode,
 							},
 							Agent: &sessionruntime.TaskAgentExecutionTarget{SessionID: sessionID},
-							PendingPrompts: []sessionruntime.PendingPromptReference{
-								{ToolCallID: "question", Kind: sessionruntime.PendingPromptKindQuestion},
-								{ToolCallID: "approval", Kind: sessionruntime.PendingPromptKindSessionApproval},
+							PendingPrompts: sessionruntime.PendingPromptReferences{
+								"question": {Kind: sessionruntime.PendingPromptKindQuestion},
+								"approval": {Kind: sessionruntime.PendingPromptKindSessionApproval},
 							},
 						}},
 					},
@@ -717,7 +709,6 @@ func TestTaskListProjectsDurableDoneRunningAndQueued(t *testing.T) {
 	}
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{

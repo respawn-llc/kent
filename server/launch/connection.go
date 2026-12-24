@@ -63,11 +63,18 @@ func (r *ConnectionRotation) CoolingDown(id config.ConnectionID) bool {
 }
 
 func (r *ConnectionRotation) SelectReplacement(ctx context.Context, settings config.Settings, scope config.ConnectionScope, visited map[config.ConnectionID]struct{}) (config.ConnectionID, error) {
+	if err := useReplacementSelection(&settings, scope); err != nil {
+		return "", err
+	}
+	return r.prepare(ctx, settings, true, visited)
+}
+
+func useReplacementSelection(settings *config.Settings, scope config.ConnectionScope) error {
 	if scope.UnavailableRole != nil {
-		return "", fmt.Errorf("configured Agent role %q is unavailable; restore it before replacing its connection", *scope.UnavailableRole)
+		return fmt.Errorf("configured Agent role %q is unavailable; restore it before replacing its connection", *scope.UnavailableRole)
 	}
 	settings.Connection = scope.Selection
-	return r.prepare(ctx, settings, true, visited)
+	return nil
 }
 
 func (r *ConnectionRotation) RecordExhaustion(id config.ConnectionID) {
@@ -215,8 +222,7 @@ func (p RunPromptPreparationContext) prepareConnection(ctx context.Context, sett
 	if err != nil {
 		return err
 	}
-	settings.Connection = config.SingleConnection(id)
-	return projectSessionConnection(settings, source, session.Meta{ConnectionID: &id, Locked: p.ModelLock})
+	return applySelectedConnection(settings, source, id, p.LockedContract)
 }
 
 // ResolveSessionConnection projects a binding without changing Session metadata.
@@ -243,7 +249,7 @@ func (r *ConnectionRotation) ResolveSessionConnection(
 	}
 	candidates := settings
 	if allocate || saved != nil {
-		candidates, _, _ = sessionConnectionCandidates(settings, source, scope)
+		candidates = sessionConnectionCandidates(settings, source, scope)
 	}
 	selected, err := r.Prepare(ctx, candidates, allocate)
 	if err != nil {
@@ -255,62 +261,57 @@ func (r *ConnectionRotation) ResolveSessionConnection(
 	return selected, &config.ConnectionReplacement{Previous: *saved, Current: selected}, nil
 }
 
-func BindSessionConnection(store *session.Store, settings *config.Settings, sources map[string]config.Origin, scope config.ConnectionScope) (*config.ConnectionReplacement, error) {
-	return (*ConnectionRotation)(nil).BindSessionConnection(context.Background(), store, settings, sources, scope)
+func (r *ConnectionRotation) ApplyPreparedSessionConnection(ctx context.Context, meta session.Meta, settings *config.Settings, sources map[string]config.Origin, scope config.ConnectionScope) (config.ConnectionID, *config.ConnectionReplacement, error) {
+	source := config.SourceReport{Sources: sources}
+	selected, replacement, err := r.resolvePreparedConnection(ctx, *settings, source, scope, meta.ConnectionID)
+	if err != nil {
+		return "", nil, err
+	}
+	return selected, replacement, applySelectedConnection(settings, source, selected, meta.Locked)
 }
 
-func (r *ConnectionRotation) BindSessionConnection(ctx context.Context, store *session.Store, settings *config.Settings, sources map[string]config.Origin, scope config.ConnectionScope) (*config.ConnectionReplacement, error) {
-	saved := store.Meta().ConnectionID
-	source := config.SourceReport{Sources: sources}
-	_, _, fallback := sessionConnectionCandidates(*settings, source, scope)
-	var selected config.ConnectionID
-	var replacement *config.ConnectionReplacement
-	selectedResolved := false
-	if fallback {
-		if planned, err := settings.Connection.ConcreteID(); err == nil {
-			_, plannedDefined := settings.Connections[*planned]
-			savedDefined := false
-			if saved != nil {
-				_, savedDefined = settings.Connections[*saved]
-			}
-			if plannedDefined && !savedDefined {
-				// Session planning already selected this connection. Bind that
-				// result rather than allocating from the fallback candidates again.
-				selected = *planned
-				if saved != nil {
-					replacement = &config.ConnectionReplacement{Previous: *saved, Current: selected}
-				}
-				selectedResolved = true
-			}
-		}
+func (r *ConnectionRotation) BindPreparedSessionConnection(ctx context.Context, store *session.Store, settings *config.Settings, sources map[string]config.Origin, scope config.ConnectionScope) (*config.ConnectionReplacement, error) {
+	meta := store.Meta()
+	selected, replacement, err := r.ApplyPreparedSessionConnection(ctx, meta, settings, sources, scope)
+	if err != nil {
+		return nil, err
 	}
-	if !selectedResolved {
-		var err error
-		selected, replacement, err = r.ResolveSessionConnection(ctx, *settings, source, scope, saved, true)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if saved == nil || *saved != selected {
+	if meta.ConnectionID == nil || *meta.ConnectionID != selected {
 		if err := store.SetConnectionID(selected); err != nil {
 			return nil, err
 		}
 	}
-	if err := projectSessionConnection(settings, config.SourceReport{Sources: sources}, store.Meta()); err != nil {
-		return nil, err
-	}
 	return replacement, nil
 }
-func projectSessionConnection(settings *config.Settings, source config.SourceReport, meta session.Meta) error {
-	selected, _, err := ResolveSessionConnection(
-		*settings, source, config.ConnectionScope{Selection: settings.Connection}, meta.ConnectionID,
-	)
-	if err != nil {
-		return err
+
+// Planning charges assignment order. Activation can allocate again only when
+// the refreshed catalog has lost the prepared member.
+func (r *ConnectionRotation) resolvePreparedConnection(ctx context.Context, settings config.Settings, source config.SourceReport, scope config.ConnectionScope, saved *config.ConnectionID) (config.ConnectionID, *config.ConnectionReplacement, error) {
+	if saved != nil {
+		if _, present := settings.Connections[*saved]; present {
+			return *saved, nil, nil
+		}
 	}
+	planned, err := settings.Connection.ConcreteID()
+	if err != nil {
+		return "", nil, err
+	}
+	if _, present := settings.Connections[*planned]; present {
+		if saved == nil {
+			return *planned, nil, nil
+		}
+		return *planned, &config.ConnectionReplacement{Previous: *saved, Current: *planned}, nil
+	}
+	if err := useReplacementSelection(&settings, scope); err != nil {
+		return "", nil, err
+	}
+	return r.ResolveSessionConnection(ctx, settings, source, scope, saved, true)
+}
+
+func applySelectedConnection(settings *config.Settings, source config.SourceReport, selected config.ConnectionID, locked *session.LockedContract) error {
 	settings.Connection = config.SingleConnection(selected)
 	defaultSources := maps.Clone(source.Sources)
-	if meta.Locked != nil {
+	if locked != nil {
 		if defaultSources == nil {
 			defaultSources = map[string]config.Origin{}
 		}
@@ -327,17 +328,17 @@ func sessionConnectionCandidates(
 	settings config.Settings,
 	source config.SourceReport,
 	scope config.ConnectionScope,
-) (config.Settings, config.ConnectionID, bool) {
+) config.Settings {
 	if scope.UnavailableRole != nil || scope.Selection == nil || len(*scope.Selection) != 1 {
-		return settings, "", false
+		return settings
 	}
 	origin, present := source.Sources["connection"]
 	if !present || origin.Property.Role != nil {
-		return settings, "", false
+		return settings
 	}
 	defaultID := (*scope.Selection)[0]
 	if _, present := settings.Connections[defaultID]; present {
-		return settings, "", false
+		return settings
 	}
 	members := make(config.ConnectionSelection, 0, len(settings.Connections))
 	for _, id := range settings.ConnectionOrder {
@@ -346,11 +347,11 @@ func sessionConnectionCandidates(
 		}
 	}
 	if len(members) == 0 {
-		return settings, "", false
+		return settings
 	}
 	candidates := settings
 	candidates.Connection = &members
-	return candidates, defaultID, true
+	return candidates
 }
 
 func subagentConnectionSource(source config.SourceReport, role config.SubagentRole) config.SourceReport {

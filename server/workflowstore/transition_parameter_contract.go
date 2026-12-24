@@ -138,11 +138,3 @@ func transitionContractTargetSessionPolicyModeForEdge(edge workflow.Edge) transi
 	}
 	return transitionContractTargetSessionPolicyNotNeeded
 }
-
-func transitionBranchKeyForCurrentNode(reference workflow.CurrentNodeReference) *workflow.TransitionBranchKey {
-	branchKey, ok := reference.TransitionBranchKey()
-	if !ok {
-		return nil
-	}
-	return &branchKey
-}

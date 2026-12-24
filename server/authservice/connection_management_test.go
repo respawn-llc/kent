@@ -25,6 +25,29 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
+func TestAddConnectionChecksConfiguredCatalog(t *testing.T) {
+	resolver := NewConnectionResolver(t.TempDir(), nil, nil, config.Loaders{
+		Global: func(config.LoadOptions) (config.App, error) {
+			return config.App{
+				Source: config.SourceReport{Files: []config.ConfigFileReport{{Exists: true}}},
+				Settings: config.Settings{Connections: map[config.ConnectionID]config.ProviderConnection{
+					"personal": {Protocol: config.ConnectionChatGPT},
+				}},
+			}, nil
+		},
+	})
+	service := NewBootstrapService(t.Context(), resolver, auth.OpenAIOAuthOptions{})
+	_, err := service.GetBootstrapStatus(t.Context(), &authpb.GetBootstrapStatusRequest{
+		Target: &authpb.ConnectionTarget{Target: &authpb.ConnectionTarget_AddConnection{
+			AddConnection: &authpb.ConnectionDefinition{Id: "personal", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT},
+		}},
+	})
+	var duplicate *config.ConnectionAlreadyExistsError
+	if !errors.As(err, &duplicate) || duplicate.ID != "personal" {
+		t.Fatalf("expected duplicate connection error, got %v", err)
+	}
+}
+
 func TestConnectionCatalogPreservesConfiguredSetsAndDefaultEdit(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
 	db := databaseseed.OpenEmptyMetadataDatabase(t)

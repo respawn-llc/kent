@@ -5,7 +5,7 @@ import {
   type QueryClient,
   type QueryObserverResult,
 } from "@tanstack/react-query";
-import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useAtomSet } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -25,7 +25,7 @@ import { useAppServices, useStatusController, type StatusController } from "@/ap
 import type { ServerReadiness } from "@/api";
 import { ProtocolMismatchError, TransportError, errorMessage } from "@/api";
 
-type StartupState =
+export type StartupState =
   | Readonly<{ kind: "loading" }>
   | Readonly<{ kind: "ready"; readiness: ServerReadiness }>
   | Readonly<{ kind: "server-missing"; detail: string }>
@@ -38,7 +38,15 @@ type StartupState =
       action: "update" | "retry" | "check";
     }>;
 
-export type StartupViewModel = ReturnType<typeof useStartup>;
+export type StartupViewModel = Readonly<{
+  state: Atom.Atom<StartupState>;
+  checking: Atom.Atom<boolean>;
+  connecting: Atom.Atom<boolean>;
+  retry: () => void;
+  connect: (address: string) => Promise<void>;
+  target: () => AppServices;
+}>;
+export type StartupStatus = StartupState["kind"];
 
 export type EndpointFactory = (services: AppServices, address: string) => AppServices;
 
@@ -48,12 +56,8 @@ export function useStartup(servicesForEndpoint: EndpointFactory) {
   const { t } = useTranslation();
   const status = useStatusController();
   const [model] = useState(() => createStartupModel(services, client, { t, status }, servicesForEndpoint));
-  const state = useAtomValue(model.state);
-  const checking = useAtomValue(model.checking);
-  const connecting = useAtomValue(model.connecting);
   const retry = useAtomSet(model.retry);
-  if (state.kind === "ready") return { ...state, services: model.target() };
-  return state.kind === "loading" ? state : { ...state, retry, checking, connecting, connect: model.connect };
+  return { ...model, retry };
 }
 
 function createStartupModel(

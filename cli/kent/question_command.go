@@ -151,6 +151,8 @@ func (c questionCommand) answerSubcommand(args []string, stdout io.Writer, stder
 	persistenceRoot := fs.String("persistence-root", "", persistenceRootFlagUsage)
 	var sessionFlag *string
 	registerOptionalStringFlag(fs, "session", "session whose pending question to answer", &sessionFlag)
+	var questionID *string
+	registerOptionalStringFlag(fs, "question-id", "exact pending question or access request to answer", &questionID)
 	var taskFlag *string
 	registerOptionalStringFlag(fs, "task", "workflow task whose pending question to answer", &taskFlag)
 	projectFlag := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
@@ -173,6 +175,10 @@ func (c questionCommand) answerSubcommand(args []string, stdout io.Writer, stder
 		}
 		commentary = &trimmedCommentary
 	}
+	if questionID != nil && (strings.TrimSpace(*questionID) == "" || strings.TrimSpace(*questionID) != *questionID) {
+		fmt.Fprintln(stderr, "question answer requires a non-blank, unpadded --question-id")
+		return 2
+	}
 	if option == nil && commentary == nil {
 		fmt.Fprintln(stderr, "question answer requires --option or non-blank --commentary")
 		return 2
@@ -188,26 +194,44 @@ func (c questionCommand) answerSubcommand(args []string, stdout io.Writer, stder
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if questionID != nil && selector.SessionID == nil {
+		fmt.Fprintln(stderr, "question answer --question-id requires --session")
+		return 2
+	}
 	if selector.SessionID != nil {
-		return c.answerSessionQuestion(selector.SessionID, option, commentary, stdout, stderr)
+		return c.answerSessionQuestion(selector.SessionID, questionID, option, commentary, stdout, stderr)
 	}
 	return c.answerTaskQuestion(selector, option, commentary, stdout, stderr)
 }
 
 func (c questionCommand) answerSessionQuestion(
 	sessionID runtimeids.SessionSelector,
+	questionID *string,
 	option *int,
 	commentary *string,
 	stdout io.Writer,
 	stderr io.Writer,
 ) int {
 	return c.withRemote(stderr, sessionID, func(remote questionCommandRemote) int {
-		question, ok, err := listPendingSessionPrompt(context.Background(), remote, sessionID)
+		var question questionCommandPendingQuestion
+		var ok bool
+		var err error
+		if questionID == nil {
+			question, ok, err = listPendingSessionPrompt(context.Background(), remote, sessionID)
+		} else {
+			question, ok, err = listPendingSessionPromptByID(
+				context.Background(), remote, sessionID, *questionID,
+			)
+		}
 		if err != nil {
 			return questionOperationFailure(stderr, config.Command+" question answer", err)
 		}
 		if !ok {
-			fmt.Fprintln(stderr, noPendingQuestionAnswerText)
+			if questionID == nil {
+				fmt.Fprintln(stderr, noPendingQuestionAnswerText)
+			} else {
+				fmt.Fprintf(stderr, "No pending prompt with question ID %q in that session\n", *questionID)
+			}
 			return 1
 		}
 		return answerQuestionThroughBatch(
@@ -535,11 +559,44 @@ func listPendingSessionPrompt(
 	if err != nil {
 		return questionCommandPendingQuestion{}, false, err
 	}
-	prompt, ok := serverapi.FirstPendingPromptObservation(asks, approvals)
-	if !ok {
+	var first *serverapi.ObservationQuestion
+	for i := range asks {
+		first = serverapi.ObservationQuestion{Ask: &asks[i]}.Earliest(first)
+	}
+	for i := range approvals {
+		first = serverapi.ObservationQuestion{Approval: &approvals[i]}.Earliest(first)
+	}
+	if first == nil {
 		return questionCommandPendingQuestion{}, false, nil
 	}
-	return pendingQuestionFromObservation(prompt.Question)
+	return pendingQuestionFromObservation(*first)
+}
+
+func listPendingSessionPromptByID(
+	ctx context.Context,
+	remote questionCommandRemote,
+	sessionID runtimeids.SessionSelector,
+	questionID string,
+) (questionCommandPendingQuestion, bool, error) {
+	asks, err := listPendingSessionQuestions(ctx, remote, sessionID)
+	if err != nil {
+		return questionCommandPendingQuestion{}, false, err
+	}
+	for _, ask := range asks {
+		if string(ask.ToolCallID) == questionID {
+			return pendingSessionQuestion(ask), true, nil
+		}
+	}
+	approvals, err := listPendingSessionApprovals(ctx, remote, sessionID)
+	if err != nil {
+		return questionCommandPendingQuestion{}, false, err
+	}
+	for _, approval := range approvals {
+		if string(approval.ToolCallID) == questionID {
+			return pendingSessionApproval(approval), true, nil
+		}
+	}
+	return questionCommandPendingQuestion{}, false, nil
 }
 
 func pendingQuestionFromObservation(

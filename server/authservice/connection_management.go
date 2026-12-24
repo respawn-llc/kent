@@ -28,7 +28,7 @@ type pendingConnection struct {
 }
 
 func (s *BootstrapService) GetConnections(_ context.Context, req *authpb.GetConnectionsRequest) (*authpb.ConnectionCatalog, error) {
-	app, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: s.connections.root})
+	app, err := s.connections.globalConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +45,7 @@ func (s *BootstrapService) GetConnections(_ context.Context, req *authpb.GetConn
 		if err != nil {
 			return nil, err
 		}
-		workspace, resolveErr := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Loaders{}).Resolve(*req.WorkspaceRoot)
+		workspace, resolveErr := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, s.connections.LoadWorkspace).Resolve(*req.WorkspaceRoot)
 		err = errors.Join(resolveErr, store.Close())
 		if err != nil {
 			return nil, err
@@ -232,7 +232,7 @@ func (s *BootstrapService) targetSnapshot(ctx context.Context, target *authpb.Co
 }
 
 func (s *BootstrapService) requireUnusedID(id config.ConnectionID) error {
-	app, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: s.connections.root})
+	app, err := s.connections.globalConfig()
 	if err != nil {
 		return err
 	}

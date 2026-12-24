@@ -117,13 +117,13 @@ func TestPersistedWorktreeContextRejectsDuplicateSourcePath(t *testing.T) {
 		"/tmp/worktree",
 	))
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{})
-	err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{
 		Role:            llm.RoleDeveloper,
 		MessageType:     textutil.Value(llm.MessageTypeWorktreeMode),
 		SourcePath:      textutil.Value(target.EffectiveCwd),
 		WorktreeContext: &target.WorktreeContext,
 		Content:         textutil.Value("typed worktree context"),
-	}}))
+	})
 	if err == nil {
 		t.Fatal("expected duplicate worktree source path to be rejected")
 	}
@@ -329,7 +329,7 @@ func TestRunStepLoopCountsPendingWorktreeReminderBeforeAutoCompaction(t *testing
 		AutoCompactTokenLimit: 10_000,
 		CompactionMode:        "native",
 	})
-	if err := steerTestActiveStep(eng, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append seed: %v", err)
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(9_999), WindowTokens: 20_000, ContextUsage: &llm.ContextUsage{Tokens: 9_999, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -384,7 +384,7 @@ func TestManualCompactionReinjectsWorktreeReminderExactlyOnce(t *testing.T) {
 	if _, err := eng.SubmitUserMessage(context.Background(), "start"); err != nil {
 		t.Fatalf("submit before compaction: %v", err)
 	}
-	if err := eng.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
 	select {
@@ -464,7 +464,7 @@ func TestWorktreeSwitchAfterManualCompactionUsesSwitchTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertLatestWorktreeContext(t, requestMessages(client.calls[0]), initial)
-	if err := engine.CompactContext(t.Context(), ""); err != nil {
+	if err := requestManualCompaction(engine, t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -476,7 +476,7 @@ func TestWorktreeSwitchAfterManualCompactionUsesSwitchTemplate(t *testing.T) {
 		"/tmp/worktree-after-compaction", "/tmp/workspace", "/tmp/worktree-after-compaction",
 	)
 	if err := engine.RunExecutionTargetTransition(t.Context(), nil, func() error {
-		return engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context) error {
+		return engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
 			return engine.SetWorktreeReminderState(&target)
 		})
 	}); err != nil {
@@ -522,13 +522,10 @@ func TestResumePreparesCompactedWorktreeContextOnce(t *testing.T) {
 			engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
 				Model: "gpt-6-sol", CompactionMode: mode,
 			})
-			if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(
-				steeringPriorityNormal, steeringMessageEventNone, true,
-				[]llm.Message{{Role: llm.RoleUser, Content: new("seed")}},
-			)); err != nil {
+			if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: new("seed")}); err != nil {
 				t.Fatal(err)
 			}
-			if err := engine.CompactContext(t.Context(), ""); err != nil {
+			if err := requestManualCompaction(engine, t.Context(), ""); err != nil {
 				t.Fatal(err)
 			}
 			waitEngineLifecycleTasks(t, engine)
@@ -909,7 +906,7 @@ func TestCompactionInMainWorkspaceDoesNotRepeatWorktreeExit(t *testing.T) {
 		session.WorktreeReminderModeExit, "feature/exit", "/tmp/wt-exit", "/tmp/workspace", "/tmp/workspace",
 	)
 	if err := eng.RunExecutionTargetTransition(t.Context(), nil, func() error {
-		return eng.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context) error {
+		return eng.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
 			return eng.SetWorktreeReminderState(&target)
 		})
 	}); err != nil {
@@ -919,7 +916,7 @@ func TestCompactionInMainWorkspaceDoesNotRepeatWorktreeExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertLatestWorktreeContext(t, requestMessages(client.calls[1]), *store.Meta().WorktreeReminder)
-	if err := eng.CompactContext(t.Context(), ""); err != nil {
+	if err := requestManualCompaction(eng, t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
 	waitEngineLifecycleTasks(t, eng)

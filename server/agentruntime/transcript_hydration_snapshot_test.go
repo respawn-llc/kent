@@ -1,9 +1,13 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -20,32 +24,43 @@ func TestTranscriptHydrationUpdatesPendingWebSearchTarget(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := newTranscriptHydrationSnapshotTestEngine(t, &fakeClient{})
-			stepID := runtimeTestStepID("web-search-target")
-			defer setTestActiveStep(engine, stepID)()
-			run := &RunSnapshot{StepID: stepID, Status: RunStatusRunning, ActiveKind: ActiveKindUserTurn}
-			engine.liveRun.beginStep(run)
-			publish := func(raw string) {
-				t.Helper()
-				if err := engine.steerProviderOutputItem(stepID, llm.ResponseItem{
-					Type: llm.ResponseItemTypeOther, Raw: json.RawMessage(raw),
-				}); err != nil {
-					t.Fatal(err)
+			var handle *LiveRunWaitHandle
+			err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{
+				ActiveKind: ActiveKindUserTurn, EmitRunState: true,
+			}, func(_ context.Context, stepID string) error {
+				var err error
+				handle, err = engine.CaptureActiveRunResult()
+				if err != nil {
+					return err
 				}
+				publish := func(raw string) error {
+					return engine.steerProviderOutputItem(stepID, llm.ResponseItem{
+						Type: llm.ResponseItemTypeOther, Raw: json.RawMessage(raw),
+					})
+				}
+				if err := publish(`{"type":"web_search_call","id":"ws_target","status":"in_progress","action":` + tc.initialAction + `}`); err != nil {
+					return err
+				}
+				starts := hydrationSnapshot(t, engine).InFlightTools
+				if len(starts) != 1 || starts[0].Presentation == nil || starts[0].Presentation.Command != "" {
+					return fmt.Errorf("search without a target = %+v", starts)
+				}
+				if err := publish(`{"type":"web_search_call","id":"ws_target","status":"completed","action":` + tc.action + `}`); err != nil {
+					return err
+				}
+				updated := hydrationSnapshot(t, engine).InFlightTools
+				if len(updated) != 1 || updated[0].ToolCallID != starts[0].ToolCallID ||
+					updated[0].Presentation == nil || updated[0].Presentation.Command != tc.target {
+					return fmt.Errorf("search with target %q = %+v", tc.target, updated)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-			publish(`{"type":"web_search_call","id":"ws_target","status":"in_progress","action":` + tc.initialAction + `}`)
-			starts := hydrationSnapshot(t, engine).InFlightTools
-			if len(starts) != 1 || starts[0].Presentation == nil || starts[0].Presentation.Command != "" {
-				t.Fatalf("search without a target = %+v", starts)
-			}
-			publish(`{"type":"web_search_call","id":"ws_target","status":"completed","action":` + tc.action + `}`)
-			updated := hydrationSnapshot(t, engine).InFlightTools
-			if len(updated) != 1 || updated[0].ToolCallID != starts[0].ToolCallID ||
-				updated[0].Presentation == nil || updated[0].Presentation.Command != tc.target {
-				t.Fatalf("search with target %q = %+v", tc.target, updated)
-			}
-			_, result := engine.liveRun.finishStepDeferred(run, RunStatusCompleted, nil, false)
-			if result == nil || result.WorkPerformed {
-				t.Fatalf("one search with a target update yielded %+v", result)
+			result, err := handle.Wait(t.Context())
+			if !errors.Is(err, ErrLiveRunNoFinalAnswer) || result.Status != RunStatusCompleted || result.WorkPerformed {
+				t.Fatalf("one search with a target update yielded %+v, %v", result, err)
 			}
 		})
 	}
@@ -70,8 +85,7 @@ func hydrationSnapshot(t *testing.T, engine *Engine) TranscriptHydrationSnapshot
 
 func TestTranscriptHydrationSnapshotProjectsLiveAssistantStream(t *testing.T) {
 	engine := newTranscriptHydrationSnapshotTestEngine(t, &fakeClient{})
-	stepID := runtimeTestStepID("streaming-assistant")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
 	engine.transcriptRuntimeState().AppendStreamingDelta(
@@ -94,11 +108,10 @@ func TestTranscriptHydrationSnapshotProjectsLiveAssistantStream(t *testing.T) {
 
 func TestTranscriptHydrationSnapshotProjectsAndResetsOwnerLiveFacts(t *testing.T) {
 	engine := newTranscriptHydrationSnapshotTestEngine(t, &fakeClient{})
-	stepID := runtimeTestStepID("step-current")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	outputIndex, partIndex := int64(0), int64(0)
-	if err := engine.steer(stepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: &llm.ReasoningSourceCoordinate{OutputIndex: &outputIndex, PartIndex: &partIndex},
 		Text:             "inspect the repository", CurrentStatus: &llm.ReasoningStatus{Text: "Planning"},
 	})); err != nil {
@@ -120,7 +133,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsOwnerLiveFacts(t *testing.T
 		snapshot.InFlightTools[1].ToolCallID != "call-2" {
 		t.Fatalf("owner facts = tools %+v", snapshot.InFlightTools)
 	}
-	if err := engine.steer(stepID, steerClearStreamingStateIntent(), steerResetReasoningStateIntent()); err != nil {
+	if err := engine.steer(stepID, steering.ClearStreamingState[*outputReducer](), steering.ResetReasoningState[*outputReducer]()); err != nil {
 		t.Fatalf("reset reasoning: %v", err)
 	}
 	afterReset := hydrationSnapshot(t, engine)
@@ -134,13 +147,11 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsOwnerLiveFacts(t *testing.T
 
 func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T) {
 	engine := newTranscriptHydrationSnapshotTestEngine(t, &fakeClient{})
-	stepID := runtimeTestStepID("step-owner")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindCompaction)
 	defer restoreStep()
-	engine.compactionRuntimeState().SetCount(7)
-	if err := engine.steer(stepID,
-		steerCompactionActivityIntent(true, "remote", 8, ActiveKindCompaction),
-		steerEventIntent(Event{Kind: EventCompactionStarted, StepID: exactStepIDPointer(stepID), Compaction: &CompactionStatus{Mode: "remote", Count: 8}}),
+	engine.compaction.SetCount(7)
+	if err := engine.steer(stepID, steering.CompactionActivity[*outputReducer](compactionModeManual, 8),
+		steering.CompactionStarted[*outputReducer](compactionModeManual, "openai"),
 	); err != nil {
 		t.Fatalf("steer active owner events: %v", err)
 	}
@@ -162,9 +173,8 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 		t.Fatalf("goal = %+v", snapshot.Goal)
 	}
 
-	if err := engine.steer(stepID,
-		steerCompactionActivityIntent(false, "", 0, ActiveKindCompaction),
-		steerEventIntent(Event{Kind: EventCompactionCompleted, StepID: exactStepIDPointer(stepID)}),
+	if err := engine.steer(stepID, steering.CompactionFinished[*outputReducer](),
+		steering.CompactionCompleted[*outputReducer](compactionModeManual, "local", "openai", 8),
 	); err != nil {
 		t.Fatalf("steer terminal owner events: %v", err)
 	}

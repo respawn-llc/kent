@@ -32,10 +32,11 @@ func TestGrokEstimatorUsesUTF8FloorForEveryActualVariant(t *testing.T) {
 		if protocol == config.ConnectionGrokAPIKey {
 			connection.EnvironmentVariable = textutil.Value("GROK_KEY")
 		}
-		estimator, err := llm.ResolveConnectionTokenEstimator(connection)
+		resolved, err := llm.ResolveProviderConnection(connection)
 		if err != nil {
 			t.Fatal(err)
 		}
+		estimator := resolved.TokenEstimator
 		if got := estimator.EstimateText("éabc"); got != 1 {
 			t.Fatalf("%s text estimate = %d, want floor 1", protocol, got)
 		}
@@ -121,13 +122,18 @@ func TestConnectionEstimatorUsesActualTransport(t *testing.T) {
 			settings := config.Settings{Connection: config.SingleConnection(id), Model: "claude-model-alias",
 				Connections: map[config.ConnectionID]config.ProviderConnection{id: test.connection}}
 			locked := &session.LockedContract{ProviderContract: session.LockedProviderCapabilities{ProviderID: "anthropic"}}
-			if _, err := llm.ResolveEffectiveProviderCapabilities(locked, settings); err != nil {
-				t.Fatal(err)
-			}
-			estimator, err := llm.ResolveConnectionTokenEstimator(test.connection)
+			provider, err := llm.ResolveProviderConnection(test.connection)
 			if err != nil {
 				t.Fatal(err)
 			}
+			effective, err := llm.ResolveEffectiveProviderCapabilities(locked, settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if effective.ProviderID != "anthropic" {
+				t.Fatalf("locked provider contract = %q, want anthropic", effective.ProviderID)
+			}
+			estimator := provider.TokenEstimator
 			if got := estimator.EstimateItem(item); got != test.want {
 				t.Fatalf("actual transport estimate = %d, want %d", got, test.want)
 			}

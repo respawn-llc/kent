@@ -354,29 +354,25 @@ func TestListPendingApprovalsKeepsParallelSourcesIndependent(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := store.queries.WithTx(tx)
-	approvalA, err := newPendingApproval(
+	approvalA, err := newPendingApprovalWithBranches(
 		sourceA,
 		groups[joinAEdge.TransitionGroupID],
 		implementationA,
-		joinAEdge,
-		join,
-		targetA.Reference,
 		"Branch A is ready.",
 		map[string]string{"joined": "A"},
+		[]workflow.PendingApprovalBranch{currentNodeCompletionTarget{Edge: joinAEdge, Node: join}.approvalBranch(targetA.Reference, 1)},
 		time.UnixMilli(1_700_000_000_001).UTC(),
 	)
 	if err != nil {
 		t.Fatalf("newPendingApproval branch A: %v", err)
 	}
-	approvalB, err := newPendingApproval(
+	approvalB, err := newPendingApprovalWithBranches(
 		sourceB,
 		groups[joinBEdge.TransitionGroupID],
 		implementationB,
-		joinBEdge,
-		join,
-		targetB.Reference,
 		"Branch B is ready.",
 		map[string]string{"joined": "B"},
+		[]workflow.PendingApprovalBranch{currentNodeCompletionTarget{Edge: joinBEdge, Node: join}.approvalBranch(targetB.Reference, 1)},
 		time.UnixMilli(1_700_000_000_002).UTC(),
 	)
 	if err != nil {

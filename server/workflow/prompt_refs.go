@@ -235,36 +235,41 @@ func filterPromptSessionReferenceCandidates(
 	return filtered
 }
 
-func promptSessionFanoutGroupsForCurrentNode(
-	topology fanoutTopology,
-	currentNodeID NodeID,
-	currentBranch TransitionBranchKey,
-) map[TransitionGroupID]struct{} {
-	groups := map[TransitionGroupID]struct{}{}
+// BranchSessionScopes returns selectable Nodes for just the affected Fan-Out branches.
+func BranchSessionScopes(def Definition, affected map[BranchKey]bool) map[BranchKey][]NodeID {
+	result := map[BranchKey][]NodeID{}
+	for _, member := range newDefinitionTopology(def).sessionMemberships(affected) {
+		for id := range member.nodes {
+			result[member.key] = append(result[member.key], id)
+		}
+	}
+	return result
+}
+
+type branchMembership struct {
+	group TransitionGroupID
+	key   BranchKey
+	nodes map[NodeID]bool
+}
+
+func (topology definitionTopology) sessionMemberships(affected map[BranchKey]bool) []branchMembership {
+	var members []branchMembership
 	for groupID, edges := range topology.edgesByGroup {
 		if len(edges) < 2 {
 			continue
 		}
 		for _, edge := range edges {
-			if TransitionBranchKey(strings.TrimSpace(string(edge.Key))) != currentBranch {
+			key := BranchKey{Transition: ModelKey(topology.groupsByID[groupID].TransitionID), Branch: ModelKey(branchKeyForEdge(edge))}
+			if key.Branch == "" || affected != nil && !affected[key] {
 				continue
 			}
-			traversal, ok := fanoutBranchTraversal(
-				topology.nodesByID,
-				topology.groupsBySource,
-				topology.edgesByGroup,
-				topology.outgoingByNode,
-				edge.TargetNodeID,
-			)
-			if !ok {
-				continue
-			}
-			if _, exists := traversal.pathNodes[currentNodeID]; exists {
-				groups[groupID] = struct{}{}
+			traversal, ok := topology.branch(edge.TargetNodeID)
+			if ok {
+				members = append(members, branchMembership{groupID, key, traversal.pathNodes})
 			}
 		}
 	}
-	return groups
+	return members
 }
 
 func ResolvePromptSessionNodeScope(
@@ -273,48 +278,26 @@ func ResolvePromptSessionNodeScope(
 	currentNodeID NodeID,
 	currentBranch *TransitionBranchKey,
 ) PromptSessionNodeScope {
-	topology := newFanoutTopology(def)
+	return newDefinitionTopology(def).sessionNodeScope(nodeID, currentNodeID, currentBranch)
+}
+
+func (topology definitionTopology) sessionNodeScope(nodeID, currentNodeID NodeID, currentBranch *TransitionBranchKey) PromptSessionNodeScope {
 	candidates := []promptSessionReferenceCandidate{}
-	for _, group := range def.TransitionGroups {
-		edges := topology.edgesByGroup[group.ID]
-		if len(edges) < 2 {
-			continue
+	currentFanoutGroups := map[TransitionGroupID]struct{}{}
+	for _, member := range topology.sessionMemberships(nil) {
+		branchKey := TransitionBranchKey(member.key.Branch)
+		if currentBranch != nil && branchKey == *currentBranch && member.nodes[currentNodeID] {
+			currentFanoutGroups[member.group] = struct{}{}
 		}
-		for _, edge := range edges {
-			traversal, ok := fanoutBranchTraversal(
-				topology.nodesByID,
-				topology.groupsBySource,
-				topology.edgesByGroup,
-				topology.outgoingByNode,
-				edge.TargetNodeID,
-			)
-			if !ok {
-				continue
-			}
-			if _, exists := traversal.pathNodes[nodeID]; !exists {
-				continue
-			}
-			branchKey := TransitionBranchKey(strings.TrimSpace(string(edge.Key)))
-			if branchKey == "" {
-				continue
-			}
+		if member.nodes[nodeID] {
 			candidates = append(candidates, promptSessionReferenceCandidate{
-				fanoutGroupID: group.ID,
+				fanoutGroupID: member.group,
 				branchKey:     branchKey,
 			})
 		}
 	}
 	if currentBranch != nil {
-		currentFanoutGroups := promptSessionFanoutGroupsForCurrentNode(topology, currentNodeID, *currentBranch)
-		matching := filterPromptSessionReferenceCandidates(candidates, currentFanoutGroups, *currentBranch)
-		if len(matching) == 1 {
-			branchKey := matching[0].branchKey
-			return PromptSessionNodeScope{BranchKey: &branchKey}
-		}
-		if len(matching) > 1 {
-			return PromptSessionNodeScope{Ambiguous: true}
-		}
-		return PromptSessionNodeScope{}
+		candidates = filterPromptSessionReferenceCandidates(candidates, currentFanoutGroups, *currentBranch)
 	}
 	if len(candidates) == 0 {
 		return PromptSessionNodeScope{}
@@ -333,14 +316,19 @@ func ResolvePromptSessionReference(
 	currentNodeID NodeID,
 	currentBranch *TransitionBranchKey,
 ) PromptSessionReferenceResolution {
-	prior := ResolvePriorTransitionGroups(def, transitionKey, consumerSourceNodeID)
+	startNodeID, hasSingleStart := singleStartNodeID(def.Nodes)
+	if !hasSingleStart {
+		return PromptSessionReferenceResolution{}
+	}
+	topology := newDefinitionTopology(def)
+	prior := resolvePriorParameterTransitionGroups(def.TransitionGroups, transitionKey, consumerSourceNodeID, startNodeID, topology.outgoingByNode)
 	resolution := PromptSessionReferenceResolution{
 		Matched:    prior.Matched,
 		Guaranteed: append([]TransitionGroup(nil), prior.Guaranteed...),
 	}
 	if len(prior.Guaranteed) == 1 {
 		resolution.SourceNodeID = prior.Guaranteed[0].SourceNodeID
-		scope := ResolvePromptSessionNodeScope(def, resolution.SourceNodeID, currentNodeID, currentBranch)
+		scope := topology.sessionNodeScope(resolution.SourceNodeID, currentNodeID, currentBranch)
 		resolution.BranchKey = scope.BranchKey
 		resolution.BranchScopeAmbiguous = scope.Ambiguous
 		return resolution
@@ -349,12 +337,8 @@ func ResolvePromptSessionReference(
 		return resolution
 	}
 
-	startNodeID, hasSingleStart := singleStartNodeID(def.Nodes)
-	if !hasSingleStart {
-		return resolution
-	}
-	topology := newFanoutTopology(def)
 	candidates := []promptSessionReferenceCandidate{}
+	currentFanoutGroups := map[TransitionGroupID]struct{}{}
 	for _, group := range def.TransitionGroups {
 		if strings.TrimSpace(string(group.TransitionID)) != strings.TrimSpace(string(transitionKey)) {
 			continue
@@ -366,45 +350,34 @@ func ResolvePromptSessionReference(
 			}
 			branchKeys := make([]TransitionBranchKey, 0, len(fanoutEdges))
 			for _, edge := range fanoutEdges {
-				branchKeys = append(branchKeys, TransitionBranchKey(strings.TrimSpace(string(edge.Key))))
+				branchKeys = append(branchKeys, branchKeyForEdge(edge))
 			}
-			join, ok := ResolveFanoutJoin(def, branchKeys)
+			branches, ok := topology.resolveFanoutJoin(def, branchKeys)
 			if !ok {
 				continue
 			}
-			joinID := NodeIDOf(join.Join)
+			joinID := branches[0].arrival.TargetNodeID
 			if consumerSourceNodeID != joinID &&
 				!nodeDominatesFromStart(startNodeID, joinID, consumerSourceNodeID, topology.outgoingByNode) {
 				continue
 			}
-			for _, edge := range fanoutEdges {
-				traversal, ok := fanoutBranchTraversal(
-					topology.nodesByID,
-					topology.groupsBySource,
-					topology.edgesByGroup,
-					topology.outgoingByNode,
-					edge.TargetNodeID,
-				)
-				if !ok {
-					continue
+			for _, branch := range branches {
+				key := branchKeyForEdge(branch.initial)
+				if currentBranch != nil && key == *currentBranch && branch.pathNodes[currentNodeID] {
+					currentFanoutGroups[fanoutGroup.ID] = struct{}{}
 				}
-				if _, exists := traversal.pathNodes[group.SourceNodeID]; !exists {
-					continue
-				}
-				branchKey := TransitionBranchKey(strings.TrimSpace(string(edge.Key)))
-				if branchKey == "" {
+				if !branch.pathNodes[group.SourceNodeID] {
 					continue
 				}
 				candidates = append(candidates, promptSessionReferenceCandidate{
 					group:         group,
 					fanoutGroupID: fanoutGroup.ID,
-					branchKey:     branchKey,
+					branchKey:     key,
 				})
 			}
 		}
 	}
 	if currentBranch != nil {
-		currentFanoutGroups := promptSessionFanoutGroupsForCurrentNode(topology, currentNodeID, *currentBranch)
 		candidates = filterPromptSessionReferenceCandidates(candidates, currentFanoutGroups, *currentBranch)
 	}
 	if len(candidates) == 0 {

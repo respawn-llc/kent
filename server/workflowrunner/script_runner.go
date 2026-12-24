@@ -29,9 +29,6 @@ func (s *Starter) PrepareScriptPublication(
 	reference workflow.CurrentNodeReference,
 	controller workflowruntime.Controller,
 ) (workflowexecution.CurrentNodeScriptPublication, error) {
-	if s.closed.Load() {
-		return nil, errors.New("workflow runtime starter closed")
-	}
 	input, err := s.store.ResolveCurrentNodeStartContext(ctx, reference)
 	if err != nil {
 		return nil, err
@@ -39,7 +36,7 @@ func (s *Starter) PrepareScriptPublication(
 	if input.Node.Kind != workflow.NodeKindScript {
 		return nil, nil
 	}
-	command, err := currentNodeScriptCommand(input, s.cfg.PersistenceRoot)
+	command, err := currentNodeScriptCommand(input, s.connectionResolver.PersistenceRoot())
 	if err != nil {
 		return nil, err
 	}

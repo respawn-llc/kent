@@ -629,7 +629,6 @@ describe("ProjectTasksSurface", () => {
       task("active-1", "KNT-1", "Interrupted task", {
         status: {
           kind: "interrupted",
-          nativeState: "interrupted",
           nodeIDs: [],
           attentionTypes: [],
         },
@@ -782,7 +781,7 @@ function withQueryClient(children: React.ReactNode) {
   });
   vi.spyOn(services.api, "resumeTask").mockImplementation(async () => {
     fixture.resumeRequests += 1;
-    return { outcome: "applied", applied: { currentNodes: [] } };
+    return { outcome: "applied" };
   });
   recordProjectObservers(
     services.transport,
@@ -918,7 +917,7 @@ function task(
     createdAt: 1,
     updatedAt: 1,
     columnKeys: null,
-    status: { kind: "active", nativeState: "active", nodeIDs: [], attentionTypes: [] },
+    status: { kind: "active", nodeIDs: [], attentionTypes: [] },
     labels: [],
     dependencyProgress: null,
     ...overrides,

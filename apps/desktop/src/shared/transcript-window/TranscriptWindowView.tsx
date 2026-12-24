@@ -63,7 +63,7 @@ const transcriptContentClassName = "mx-auto w-full max-w-[var(--chat-content-max
 const noLocalMessages: NonNullable<TranscriptWindowViewProps["localMessages"]> = [];
 
 function presentationKey(item: ViewItem): string {
-  const id = item.kind === "user" ? item.value.QueueItemIDs[0] : undefined;
+  const id = item.kind === "user" ? item.value.queueItemIds[0] : undefined;
   return id === undefined ? item.key : `input:${id}`;
 }
 
@@ -325,7 +325,7 @@ function transcriptViewItems(
   localMessages: NonNullable<TranscriptWindowViewProps["localMessages"]>,
 ): readonly TranscriptSourceItem[] {
   const committedIDs = new Set(
-    snapshot?.items.flatMap((item) => (item.kind === "user" ? item.value.QueueItemIDs : [])) ?? [],
+    snapshot?.items.flatMap((item) => (item.kind === "user" ? item.value.queueItemIds : [])) ?? [],
   );
   const previews: readonly TranscriptSourceItem[] =
     snapshot?.newer.cursor != null
@@ -401,7 +401,7 @@ function groupAdjacentReasoningMembers(
     while (nextIndex < items.length) {
       const next = items[nextIndex];
       if (next === undefined) throw new Error("Transcript view item disappeared during grouping.");
-      if (next.kind !== "reasoning_trace" || next.value.StepID !== item.value.StepID) break;
+      if (next.kind !== "reasoning_trace" || reasoningStep(next) !== reasoningStep(item)) break;
       members.push(next);
       nextIndex += 1;
     }
@@ -419,6 +419,10 @@ function indexPreviousGroupMembers(
     for (const key of group.memberKeys) indexed.set(key, group);
   }
   return indexed;
+}
+
+function reasoningStep(item: ReasoningTraceItem): string {
+  return item.state === "committed" ? item.value.stepId : item.value.StepID;
 }
 
 function indexCurrentReasoningGroups(items: readonly GroupableTranscriptItem[]): ReadonlyMap<string, number> {

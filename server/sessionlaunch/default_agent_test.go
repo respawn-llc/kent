@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/registry"
 	"core/server/sessionruntime"
@@ -37,13 +38,12 @@ func TestChatAgentMutationAllocatesActualMemberAndPreservesUnchangedBinding(t *t
 		Sources:  map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}},
 	}
 	db := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := db.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, db, cfg.WorkspaceRoot)
+
 	rotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot, StoreOptions: db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
+		StoreOptions:       db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
 	})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	changes := NewSettingsBroadcaster(func(runtimeids.SessionID) error { return nil })
@@ -456,10 +456,8 @@ func TestDefaultAgentCallabilityRestrictsCreationNotContinuation(t *testing.T) {
 		AgentCallable: false, Sources: map[string]config.Origin{"agent_callable": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "agent_callable"}}},
 	}
 	db := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := db.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, db, cfg.WorkspaceRoot)
+
 	containerDir := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions")
 	caller, err := session.Create(containerDir, "caller", cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, db.AuthoritativeSessionStoreOptions()...)
 	if err != nil {

@@ -20,10 +20,8 @@ func newNumberedRuntimeControlFixture(t *testing.T) (*session.Store, *Service) {
 	t.Helper()
 	root, workspace := t.TempDir(), t.TempDir()
 	store := testsetup.OpenStore(t, root)
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, workspace)
+
 	sess, err := session.Create(filepath.Join(root, "projects", binding.ProjectID, "sessions"), binding.WorkspaceName, workspace, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
 		t.Fatal(err)

@@ -25,10 +25,7 @@ it.each([
         });
         vi.spyOn(services.api.chat, "getCommandCatalog").mockResolvedValue([]);
         vi.spyOn(services.api.chat, "steer").mockImplementation(async (_, __, id) => {
-          committed = {
-            ...row(1),
-            User: { Text: "First message", QueueItemIDs: [id.toJSONValue()] },
-          };
+          committed = row(1, { text: "First message", queueItemIds: [id.toJSONValue()] });
           return {
             sessionID: target.sessionID,
             outcome: { kind: "accepted", queueItemID: id, diagnostic: null, disposition: "started_turn" },

@@ -7,7 +7,6 @@ import (
 
 	"core/shared/apicontract"
 	sessionpb "core/shared/protoapi/gen/kent/api/session"
-	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/protocol"
 
@@ -21,19 +20,14 @@ func registerSessionViewGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 	return errors.Join(
 		registerViewedImageOriginalSource(bindings, sessionService),
 		registerSessionViewUnary(bindings, sessionService, "GetIdentityLocation",
-			func() *sessionpb.IdentityLocationRequest { return &sessionpb.IdentityLocationRequest{} },
 			apicontract.SessionViewService.GetSessionIdentityLocation),
 		registerSessionViewUnary(bindings, sessionService, "GetPromptHistory",
-			func() *sessionpb.PromptHistoryRequest { return &sessionpb.PromptHistoryRequest{} },
 			apicontract.SessionViewService.GetPromptHistory),
 		registerSessionViewUnary(bindings, sessionService, "GetMainView",
-			func() *sessionpb.MainViewRequest { return &sessionpb.MainViewRequest{} },
 			apicontract.SessionViewService.GetSessionMainView),
 		registerSessionViewUnary(bindings, transcriptService, "GetPage",
-			func() *transcriptpb.PageRequest { return &transcriptpb.PageRequest{} },
 			apicontract.SessionViewService.GetSessionTranscriptPage),
 		registerSessionViewUnary(bindings, transcriptService, "GetLatestFinalAnswer",
-			func() *transcriptpb.LatestFinalAnswerRequest { return &transcriptpb.LatestFinalAnswerRequest{} },
 			apicontract.SessionViewService.GetLatestCommittedAssistantFinalAnswer),
 	)
 }
@@ -47,12 +41,7 @@ func registerViewedImageOriginalSource(
 		service,
 		"ResolveViewedImageOriginalSource",
 		gatewayBinaryCoreActiveOrdinary,
-		func() *sessionpb.ViewedImageOriginalSourceRequest {
-			return &sessionpb.ViewedImageOriginalSourceRequest{}
-		},
-		func(request *sessionpb.ViewedImageOriginalSourceRequest) (routeScopeParams, error) {
-			return routeScopeParams{sessionID: request.SessionId}, nil
-		},
+		sessionRequestScope[*sessionpb.ViewedImageOriginalSourceRequest],
 		func(
 			g *Gateway,
 			ctx context.Context,
@@ -85,26 +74,18 @@ func registerViewedImageOriginalSource(
 }
 
 func registerSessionViewUnary[
-	Target interface {
-		string | *sharedpb.SessionSelector
-	},
-	Request interface {
-		proto.Message
-		GetSessionId() Target
-	},
-	Success proto.Message,
+	Target runtimeControlTarget,
+	Request sessionRequest[Target, Payload],
+	Success proto.Message, Payload any,
 ](
 	bindings map[string]gatewayBinaryBinding,
 	service protoreflect.ServiceDescriptor,
 	method protoreflect.Name,
-	newRequest func() Request,
 	invoke func(apicontract.SessionViewService, context.Context, Request) (Success, error),
 ) error {
 	return registerGatewayBinaryUnary(
-		bindings, service, method, gatewayBinaryCoreActiveOrdinary, newRequest,
-		func(request Request) (routeScopeParams, error) {
-			return runtimeControlScope(request.GetSessionId()), nil
-		},
+		bindings, service, method, gatewayBinaryCoreActiveOrdinary,
+		sessionRequestScope[Request, Target, Payload],
 		func(g *Gateway, ctx context.Context, _ *connectionState, request Request) (Success, error) {
 			client := g.deps.SessionViewClient()
 			if client == nil {

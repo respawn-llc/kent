@@ -459,7 +459,6 @@ describe("ApiClient workflow labels", () => {
                   columnKeys: { values: ["implement"] },
                   status: {
                     kind: taskRead.TaskStatusKind.ACTIVE,
-                    nativeState: taskRead.TaskNativeState.ACTIVE,
                     nodeIds: ["node-1"],
                   },
                   labels: [{ id: priorityID, name: "Priority" }],

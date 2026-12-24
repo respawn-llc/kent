@@ -309,8 +309,7 @@ func TestSubagentCatalogUsesSamePolicyOnBaseInjectionAndCompaction(t *testing.T)
 			if tt.workflow {
 				publishTestWorkflowExecution(t, eng, testWorkflowConfig(nil, config.WorkflowCompletionModeTool))
 			}
-			stepID := runtimeTestStepID("base")
-			if err := runTestActiveStep(eng, stepID, func() error {
+			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 				return eng.steerBaseMetaContextIfNeeded(stepID)
 			}); err != nil {
 				t.Fatalf("steer base meta context: %v", err)
@@ -372,8 +371,7 @@ func TestSubagentCatalogEnforcesCallerDepth(t *testing.T) {
 				EnabledTools:    []toolspec.ID{toolspec.ToolExecCommand},
 				SubagentCatalog: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 			})
-			stepID := runtimeTestStepID("base")
-			if err := runTestActiveStep(eng, stepID, func() error {
+			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 				return eng.steerBaseMetaContextIfNeeded(stepID)
 			}); err != nil {
 				t.Fatalf("steer base meta context: %v", err)
@@ -424,8 +422,7 @@ func TestSubagentCatalogIgnoresPersistedCallerTargetPolicyInBaseAndCompaction(t 
 		EnabledTools:    []toolspec.ID{toolspec.ToolExecCommand},
 		SubagentCatalog: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 	})
-	stepID := runtimeTestStepID("base")
-	if err := runTestActiveStep(eng, stepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		return eng.steerBaseMetaContextIfNeeded(stepID)
 	}); err != nil {
 		t.Fatalf("steer base meta context: %v", err)
@@ -626,7 +623,7 @@ func TestManualCompactionPersistsSubagentCatalogInCanonicalTranscript(t *testing
 		Usage:     llm.Usage{InputTokens: textutil.Value(1000), OutputTokens: textutil.Value(100), WindowTokens: 200000, ContextUsage: &llm.ContextUsage{Tokens: 1000, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), cfg)
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
 
@@ -696,7 +693,7 @@ func TestReviewerPromptIncludesSubagentsMetaContext(t *testing.T) {
 		{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeSubagents), Content: textutil.Value("Available subagent roles:\n- worker: specialist")},
 		{Role: llm.RoleUser, Content: textutil.Value("request")},
 	}
-	got, err := buildReviewerRequestItemsWithBuilder(reviewerItemsFromMessages(messages), newMetaContextBuilder(t.TempDir(), "gpt-6-sol", "medium", config.SkillPolicy{}, time.Unix(0, 0)), false)
+	got, err := buildReviewerRequestItemsWithBuilder(reviewerItemsFromMessages(messages), newMetaContextBuilder(t.TempDir(), "gpt-6-sol", "medium", config.SkillPolicy{}, time.Unix(0, 0)))
 	if err != nil {
 		t.Fatalf("buildReviewerRequestItemsWithBuilder: %v", err)
 	}

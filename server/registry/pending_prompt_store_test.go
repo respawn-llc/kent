@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/runtimeview"
 	askquestion "core/server/tools"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
@@ -14,7 +15,7 @@ import (
 func TestPendingPromptStepGroupsAreChronological(t *testing.T) {
 	oldStep := "ffffffff-ffff-4fff-8fff-ffffffffffff"
 	newStep := "11111111-1111-4111-8111-111111111111"
-	pending := map[string]PendingPromptSnapshot{
+	pending := map[string]runtimeview.PendingPromptSnapshot{
 		"old": {Request: askquestion.AskQuestionRequest{StepID: oldStep, ToolCallID: "old"}, CreatedAt: time.Unix(1, 0)},
 		"new": {Request: askquestion.AskQuestionRequest{StepID: newStep, ToolCallID: "new"}, CreatedAt: time.Unix(2, 0)},
 	}
@@ -25,11 +26,10 @@ func TestPendingPromptStepGroupsAreChronological(t *testing.T) {
 }
 
 func TestPendingPromptsRetainOriginalBatchReadinessAcrossExternalAnswers(t *testing.T) {
-	store := &pendingPromptStore{}
-	resource := registryTestResourceRef("22222222-2222-4222-8222-222222222222")
+	store := &authorityRuntimeEntry{ref: registryTestResourceRef("22222222-2222-4222-8222-222222222222")}
 	scope := runtimeids.NewExecutionScopeID()
 	ids := []string{"first", "second", "third", "fourth", "fifth"}
-	if err := store.Prepare(resource, registryTestStepID, ids); err != nil {
+	if err := store.prepareBatch(registryTestStepID, ids); err != nil {
 		t.Fatal(err)
 	}
 	request := func(index int) askquestion.AskQuestionRequest {
@@ -44,27 +44,27 @@ func TestPendingPromptsRetainOriginalBatchReadinessAcrossExternalAnswers(t *test
 	}
 	check := func(want uint32) {
 		t.Helper()
-		for _, prompt := range store.List("22222222-2222-4222-8222-222222222222") {
+		for _, prompt := range listPendingPrompts(store.prompts()) {
 			if prompt.Batch == nil || prompt.Batch.UnmaterializedCount != want || !slices.Equal(prompt.Batch.ToolCallIDs, ids) {
 				t.Fatalf("batch = %+v, want original IDs %v and %d unmaterialized", prompt.Batch, ids, want)
 			}
 		}
 	}
-	store.Begin("22222222-2222-4222-8222-222222222222", resource, scope, askquestion.AskQuestionRequest{
+	store.beginPrompt(scope, askquestion.AskQuestionRequest{
 		ToolCallID: "approval", StepID: registryTestStepID, Approval: true,
 	}, time.Now())
 	check(5)
-	store.Begin("22222222-2222-4222-8222-222222222222", resource, scope, request(0), time.Now())
+	store.beginPrompt(scope, request(0), time.Now())
 	check(4)
-	store.Complete("22222222-2222-4222-8222-222222222222", resource, scope, ids[0])
+	store.completePrompt(scope, ids[0])
 	check(4)
 	for index := 1; index < len(ids); index++ {
-		store.Begin("22222222-2222-4222-8222-222222222222", resource, scope, request(index), time.Now().Add(-time.Duration(index)*time.Second))
+		store.beginPrompt(scope, request(index), time.Now().Add(-time.Duration(index)*time.Second))
 		check(uint32(len(ids) - index - 1))
-		store.Complete("22222222-2222-4222-8222-222222222222", resource, scope, ids[index])
+		store.completePrompt(scope, ids[index])
 		check(uint32(len(ids) - index - 1))
 	}
-	pending := store.List("22222222-2222-4222-8222-222222222222")
+	pending := listPendingPrompts(store.prompts())
 	if len(pending) != 1 || pending[0].Request.ToolCallID != "approval" {
 		t.Fatalf("pending = %+v, want only Approval", pending)
 	}
@@ -80,7 +80,7 @@ func TestQuestionBatchReadinessUpdatesExistingPendingPromptSubscriptions(t *test
 	t.Cleanup(func() { closeRuntime(registry, engine.SessionID(), engine) })
 	resource := registryTestResourceRef(engine.SessionID())
 	entry := registry.authorityEntryByRef(resource)
-	sub, err := entry.sessionFeed.broker.Subscribe(transcriptBrokerHydration(t))
+	sub, err := entry.sessionFeed.Subscribe(transcriptBrokerHydration(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestQuestionBatchReadinessUpdatesExistingPendingPromptSubscriptions(t *test
 		t.Fatal(err)
 	}
 	scope := runtimeids.NewExecutionScopeID()
-	snapshot, admitted := registry.pendingPrompts.Begin(engine.SessionID(), resource, scope, askquestion.AskQuestionRequest{
+	snapshot, admitted := entry.beginPrompt(scope, askquestion.AskQuestionRequest{
 		ToolCallID: "first", StepID: stepID, Question: "Proceed?", QuestionBatch: batch,
 	}, time.Now())
 	if !admitted {
@@ -130,20 +130,19 @@ func TestQuestionBatchReadinessUpdatesExistingPendingPromptSubscriptions(t *test
 }
 
 func TestPendingPromptsOrderQuestionsByOriginalCallsNotRegistrationTime(t *testing.T) {
-	store := &pendingPromptStore{}
-	resource := registryTestResourceRef("22222222-2222-4222-8222-222222222222")
+	store := &authorityRuntimeEntry{ref: registryTestResourceRef("22222222-2222-4222-8222-222222222222")}
 	scope := runtimeids.NewExecutionScopeID()
 	ids := []string{"first", "second", "third"}
-	if err := store.Prepare(resource, registryTestStepID, ids); err != nil {
+	if err := store.prepareBatch(registryTestStepID, ids); err != nil {
 		t.Fatal(err)
 	}
 	for index := len(ids) - 1; index >= 0; index-- {
-		store.Begin("22222222-2222-4222-8222-222222222222", resource, scope, askquestion.AskQuestionRequest{
+		store.beginPrompt(scope, askquestion.AskQuestionRequest{
 			ToolCallID: runtimeids.ToolCallID(ids[index]), StepID: registryTestStepID,
 			QuestionBatch: &askquestion.AskQuestionBatchMetadata{BatchToolCallIDs: ids, CandidateOrdinal: index},
 		}, time.Now())
 	}
-	for index, pending := range store.List("22222222-2222-4222-8222-222222222222") {
+	for index, pending := range listPendingPrompts(store.prompts()) {
 		if pending.Request.ToolCallID != runtimeids.ToolCallID(ids[index]) {
 			t.Fatalf("Question %d = %s, want %s", index, pending.Request.ToolCallID, ids[index])
 		}
@@ -151,33 +150,32 @@ func TestPendingPromptsOrderQuestionsByOriginalCallsNotRegistrationTime(t *testi
 }
 
 func TestPendingQuestionBatchCompletesSkippedCandidatesWithoutWaitingForPrompts(t *testing.T) {
-	store := &pendingPromptStore{}
-	resource := registryTestResourceRef("22222222-2222-4222-8222-222222222222")
+	store := &authorityRuntimeEntry{ref: registryTestResourceRef("22222222-2222-4222-8222-222222222222")}
 	scope := runtimeids.NewExecutionScopeID()
 	ids := []string{"skipped", "pending"}
-	if err := store.Prepare(resource, registryTestStepID, ids); err != nil {
+	if err := store.prepareBatch(registryTestStepID, ids); err != nil {
 		t.Fatal(err)
 	}
-	store.Begin("22222222-2222-4222-8222-222222222222", resource, scope, askquestion.AskQuestionRequest{
+	store.beginPrompt(scope, askquestion.AskQuestionRequest{
 		ToolCallID: "approval", StepID: registryTestStepID, Approval: true,
 	}, time.Now())
 	ids[0] = "mutated"
-	if !store.Finished(resource, registryTestStepID, "skipped") {
+	if !store.finishCandidate(registryTestStepID, "skipped") {
 		t.Fatal("skipped candidate was not recognized as no longer future")
 	}
-	first := store.List("22222222-2222-4222-8222-222222222222")[0]
+	first := listPendingPrompts(store.prompts())[0]
 	if first.Batch.UnmaterializedCount != 1 || first.Batch.ToolCallIDs[0] != "skipped" {
 		t.Fatalf("batch after skipped candidate = %+v", first.Batch)
 	}
-	if store.Finished(resource, registryTestStepID, "skipped") {
+	if store.finishCandidate(registryTestStepID, "skipped") {
 		t.Fatal("duplicate completion changed readiness")
 	}
-	store.Finished(resource, registryTestStepID, "pending")
-	if got := store.List("22222222-2222-4222-8222-222222222222")[0].Batch.UnmaterializedCount; got != 0 {
+	store.finishCandidate(registryTestStepID, "pending")
+	if got := listPendingPrompts(store.prompts())[0].Batch.UnmaterializedCount; got != 0 {
 		t.Fatalf("unmaterialized count = %d, want 0", got)
 	}
 	first.Batch.ToolCallIDs[0] = "mutated snapshot"
-	if got := store.List("22222222-2222-4222-8222-222222222222")[0].Batch.ToolCallIDs[0]; got != "skipped" {
+	if got := listPendingPrompts(store.prompts())[0].Batch.ToolCallIDs[0]; got != "skipped" {
 		t.Fatalf("snapshot mutation changed original batch: %s", got)
 	}
 }

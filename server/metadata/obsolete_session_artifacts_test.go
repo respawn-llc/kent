@@ -20,7 +20,7 @@ func TestMetadataMigrationIgnoresObsoleteSessionJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
+	binding, err := store.CreateProjectForWorkspaceWithKey(t.Context(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestMetadataMigrationIgnoresObsoleteSessionJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := "committed history"
-	if _, _, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content}); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content}); err != nil {
 		t.Fatal(err)
 	}
 	sequence := chat.Meta().LastSequence

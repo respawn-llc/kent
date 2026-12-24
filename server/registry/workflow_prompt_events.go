@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"core/server/runtimeview"
 	"core/server/sessionruntime"
 	"core/shared/clientui"
 	"core/shared/workflowcontract"
@@ -19,7 +20,7 @@ func (r *RuntimeRegistry) WithWorkflowEventPublisher(publisher func(context.Cont
 	return r
 }
 
-func (r *RuntimeRegistry) publishTaskQuestionWaitingForScope(scope sessionruntime.ExecutionScope, snapshot PendingPromptSnapshot) error {
+func (r *RuntimeRegistry) publishTaskQuestionWaitingForScope(scope sessionruntime.ExecutionScope, snapshot runtimeview.PendingPromptSnapshot) error {
 	if r == nil || r.workflowEventPublisher == nil {
 		return nil
 	}
@@ -56,7 +57,7 @@ func (r *RuntimeRegistry) publishTaskQuestionWaitingForScope(scope sessionruntim
 	return nil
 }
 
-func (r *RuntimeRegistry) publishTaskQuestionCleared(sessionID string, snapshot PendingPromptSnapshot) error {
+func (r *RuntimeRegistry) publishTaskQuestionCleared(sessionID string, snapshot runtimeview.PendingPromptSnapshot) error {
 	if r == nil || r.workflowEventPublisher == nil {
 		return nil
 	}

@@ -20,6 +20,7 @@
 
 - The global Desktop attention stream must use the generated Protobuf contract and binary transport.
 - Its Session prompt target must include the owning Project identity and Session identity supplied by the server.
+- The native Desktop attention listener must rely on the server to enforce the Protobuf field and message constraints on responses and notifications for its dedicated connection, including establishment. The listener must enforce the same protocol-version, framing, decoding, and operation-result contracts as other clients.
 - Session-scoped operations, including Session attention, pending Question and Approval reads, batch answers, transcript hydration and events, and attached-Session descriptors, must use only their generated Protobuf contracts.
 - The global Desktop attention stream must not introduce a parallel transport or fallback decoding for any operation.
 
@@ -39,7 +40,7 @@
 - Notifications and events must not carry connection-local correlation values.
 - Every unary method must declare either multiplexed or dedicated connection policy. An unspecified policy is invalid.
 - Server Update Status, Workflow Task Search, Runtime Submit User Turn, Runtime Compact Context, Runtime Live Stop, Runtime Live Wait, and Runtime Live Watch use dedicated unary connections.
-- Interactive Session opening must promote a Subagent Session through an explicit Session mutation without loading a Runtime. Session planning is data-only.
+- Interactive Session opening must promote a Subagent Session through an explicit Session mutation without loading a Runtime, except when Desktop opens a [Session link](desktop-chat.md#session-links). Opening a Session link in Desktop must not promote a Subagent Session. Session planning is data-only.
 - Subscription, progress, and notification connection behavior derives from operation kind.
 - A dedicated unary call owns one WebSocket and performs the applicable handshake, authentication, and attachment steps on that connection.
 - Caller cancellation closes a dedicated unary connection and stops that caller's waiting and delivery.
@@ -117,7 +118,7 @@
 
 - External request values must be validated once at the earliest server request boundary before downstream server logic consumes them.
 - A shared authority, such as a database constraint used by several writers, must own its validation.
-- Clients other than mobile must run generated Protobuf constraints on server responses and events. The mobile MVP must rely on the server for these field and message constraints without running them again on the device. Mobile must enforce the same transport framing, decoding, and operation-result contracts as other clients.
+- Clients must run generated Protobuf constraints on server responses and events except for the [native Desktop attention listener](#global-desktop-attention-stream) and the mobile MVP. The mobile MVP must rely on the server for these field and message constraints without running them again on the device. Mobile must enforce the same transport framing, decoding, and operation-result contracts as other clients.
 - Platforms must centralize generated validation at their transport boundary.
 - Runtime Activity must retain one calculation-time contract check before publishing its read model. Update Status must retain its calculation-time contract check before caching the result, including its existing debug failure and production check-failed outcome.
 - Generated clients must carry unknown Protobuf fields unchanged.

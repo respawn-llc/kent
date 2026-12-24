@@ -12,6 +12,7 @@ import (
 	checkpoint "core/internal/testharness/pty/analyzer"
 	"core/internal/testharness/pty/appfixture"
 	"core/internal/testharness/requestfixture"
+	"core/server/sessionstore"
 	serverstartup "core/server/startup"
 	"core/shared/config"
 	"core/shared/runtimeids"
@@ -71,7 +72,7 @@ func runPTYFixtureProcess(t *testing.T, ctx context.Context, processConfig appfi
 	fixture := startConfiguredDaemonFixture(t, processConfig.WorkspaceRoot, serverStartupRequest(
 		t, processConfig.WorkspaceRoot, processConfig.PersistenceRoot,
 	), nil)
-	sessionID, err := runtime.SeedSession(ctx, fixture.daemon.MetadataStore(), processConfig.WorkspaceRoot)
+	sessionID, err := runtime.SeedSession(ctx, fixture.daemon.MetadataStore(), processConfig.WorkspaceRoot, session.MaterializedEventLog.BorrowTranscriptWriter)
 	if err != nil {
 		return err
 	}

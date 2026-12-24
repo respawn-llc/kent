@@ -16,7 +16,6 @@ type PendingApprovalApplyResult struct {
 	Mutation         workflow.CurrentNodeMutationResult
 	ResolvedApproval workflow.PendingApproval
 	Handoff          CompletionHandoff
-	AutomaticIntents []workflow.CurrentNodeReference
 	TaskAttentionResolution
 }
 
@@ -80,26 +79,12 @@ func validatePendingApprovalFanoutTargets(source workflow.CurrentNodeReference, 
 	return nil
 }
 
-func newPendingApproval(
-	source workflow.CurrentNode,
-	group workflow.TransitionGroup,
-	sourceNode workflow.Node,
-	edge workflow.Edge,
-	target workflow.Node,
-	targetReference workflow.CurrentNodeReference,
-	commentary string,
-	outputValues map[string]string,
-	createdAt time.Time,
-) (workflow.PendingApproval, error) {
-	return newPendingApprovalWithBranches(source, group, sourceNode, commentary, outputValues,
-		[]workflow.PendingApprovalBranch{{
-			TransitionBranchKey: workflow.TransitionBranchKey(edge.Key),
-			EdgeID:              edge.ID,
-			Target: &workflow.PendingApprovalTarget{
-				Reference: targetReference, DisplayName: workflow.NodeDisplayLabel(target),
-				Key: string(workflow.NodeKey(target)), NodeKind: target.Kind(),
-			},
-		}}, createdAt)
+func (target currentNodeCompletionTarget) approvalBranch(ref workflow.CurrentNodeReference, count int) workflow.PendingApprovalBranch {
+	branch := pendingApprovalBranchFacts{EdgeID: target.Edge.ID, TransitionBranchKey: workflow.TransitionBranchKey(target.Edge.Key)}
+	return branch.choice(count, &workflow.PendingApprovalTarget{
+		Reference: ref, DisplayName: workflow.NodeDisplayLabel(target.Node),
+		Key: string(workflow.NodeKey(target.Node)), NodeKind: target.Node.Kind(),
+	})
 }
 
 func newPendingApprovalWithBranches(
@@ -243,8 +228,12 @@ func (facts pendingApprovalFacts) presentation(
 	}
 }
 
-func (branch pendingApprovalBranchFacts) choice() workflow.PendingApprovalBranch {
-	return workflow.PendingApprovalBranch{EdgeID: branch.EdgeID, TransitionBranchKey: branch.TransitionBranchKey}
+func (branch pendingApprovalBranchFacts) choice(count int, target *workflow.PendingApprovalTarget) workflow.PendingApprovalBranch {
+	key := branch.TransitionBranchKey
+	if count > 1 && target != nil {
+		key, _ = target.Reference.TransitionBranchKey()
+	}
+	return workflow.PendingApprovalBranch{EdgeID: branch.EdgeID, TransitionBranchKey: key, Target: target}
 }
 
 func (branch pendingApprovalBranchFacts) target(
@@ -311,7 +300,6 @@ func (r pendingApprovalResolver) resolve(facts pendingApprovalFacts) (workflow.P
 			return workflow.PendingApproval{}, nil, errors.New("pending approval target node is missing")
 		}
 		branch := pendingApprovalBranchFacts{EdgeID: edge.ID, TransitionBranchKey: workflow.TransitionBranchKey(edge.Key)}
-		choice := branch.choice()
 		resolvedTarget, err := branch.target(
 			facts.Source, len(edges), edge.TargetNodeID, target.Kind(),
 			workflow.NodeDisplayLabel(target), string(workflow.NodeKey(target)),
@@ -319,9 +307,8 @@ func (r pendingApprovalResolver) resolve(facts pendingApprovalFacts) (workflow.P
 		if err != nil {
 			return workflow.PendingApproval{}, nil, err
 		}
-		choice.Target = resolvedTarget
 		selected = append(selected, currentNodeCompletionTarget{Edge: edge, Node: target})
-		approval.Branches = append(approval.Branches, choice)
+		approval.Branches = append(approval.Branches, branch.choice(len(edges), resolvedTarget))
 	}
 	return approval, selected, nil
 }

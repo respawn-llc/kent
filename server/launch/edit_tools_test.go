@@ -1,10 +1,10 @@
 package launch
 
 import (
-	"core/internal/testharness/testsetup"
 	"errors"
 	"testing"
 
+	"core/internal/testharness/testsetup"
 	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/serverapi"
@@ -117,7 +117,7 @@ func TestApplyRunPromptOverridesSubagentExplicitEditToolWins(t *testing.T) {
 		Source:         app.Source,
 	}, store)
 
-	updated, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
+	updated, _, err := applyTestRunPromptOverrides(t.Context(), plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")}, RunPromptOverrideOptions{})
 	if err != nil {
 		t.Fatalf("ApplyRunPromptOverrides: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestApplyRunPromptOverridesSubagentToolSourceSurvivesModelOverride(t *testi
 		Source:         app.Source,
 	}, store)
 
-	updated, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker"), Model: "gpt-6-sol"})
+	updated, _, err := applyTestRunPromptOverrides(t.Context(), plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker"), Model: "gpt-6-sol"}, RunPromptOverrideOptions{})
 	if err != nil {
 		t.Fatalf("ApplyRunPromptOverrides: %v", err)
 	}

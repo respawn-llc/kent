@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/promptcommands"
@@ -39,6 +40,7 @@ import (
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+	"core/shared/transcriptmodel"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -68,6 +70,38 @@ func TestRejectedRuntimeCompactionPreservesIdleLifetime(t *testing.T) {
 	})
 }
 
+func TestOperatorFeedbackPreservesCategoryAndNoticeIdentity(t *testing.T) {
+	var entries []runtime.Event
+	store, _, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{
+		OnEvent: func(event runtime.Event) {
+			if event.Kind == runtime.EventLocalEntryAdded {
+				entries = append(entries, event)
+			}
+		},
+	})
+	for i, tc := range []struct {
+		kind transcriptpb.OperatorFeedbackKind
+		role string
+	}{
+		{transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO, string(transcript.EntryRoleSystem)},
+		{transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_ERROR, "error"},
+		{transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_RUNTIME_ERROR, string(transcript.EntryRoleDeveloperErrorFeedback)},
+	} {
+		req := &transcriptpb.ReportOperatorFeedbackRequest{
+			SessionId: store.Meta().SessionID, Kind: tc.kind, Text: "feedback", NoticeId: fmt.Sprintf("notice-%d", i),
+		}
+		if err := service.ReportOperatorFeedback(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != i+1 || entries[i].LocalEntry == nil {
+			t.Fatalf("feedback for %v: %+v", tc.kind, entries)
+		}
+		if entry := entries[i].LocalEntry; entry.Role != tc.role || entry.NoticeID != req.NoticeId || entry.Text != req.Text {
+			t.Fatalf("feedback for %v: %+v", tc.kind, entry)
+		}
+	}
+}
+
 func TestCommittedRuntimeWriteRefreshesIdleLifetime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store, _, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{})
@@ -76,8 +110,8 @@ func TestCommittedRuntimeWriteRefreshesIdleLifetime(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(2 * time.Minute)
-		if err := service.AppendCommittedEntry(t.Context(), &transcriptpb.AppendCommittedEntryRequest{
-			SessionId: sessionID.String(), Role: "system", Text: "accepted",
+		if err := service.ReportOperatorFeedback(t.Context(), &transcriptpb.ReportOperatorFeedbackRequest{
+			SessionId: sessionID.String(), Kind: transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO, Text: "accepted", NoticeId: "notice",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +273,7 @@ func mustQueueRuntimeControlMessage(t *testing.T, engine *runtime.Engine, text s
 
 type runtimeControlPromptHistoryStore struct {
 	mu            sync.Mutex
-	records       []metadata.PromptHistoryRecord
+	records       []metadata.PromptHistoryEntry
 	recordErr     error
 	recordCtxErr  error
 	recordEntered chan struct{}
@@ -253,14 +287,14 @@ func newRuntimeControlPromptHistoryStore(sessionID string) *runtimeControlPrompt
 	return store
 }
 
-func (s *runtimeControlPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
+func (s *runtimeControlPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.recordErr != nil {
-		return metadata.PromptHistoryRecord{}, s.recordErr
+		return s.recordErr
 	}
 	if s.recordCtxErr != nil && ctx.Err() != nil {
-		return metadata.PromptHistoryRecord{}, s.recordCtxErr
+		return s.recordCtxErr
 	}
 	if s.recordEntered != nil {
 		close(s.recordEntered)
@@ -269,16 +303,10 @@ func (s *runtimeControlPromptHistoryStore) RecordPromptHistoryEntry(ctx context.
 	if s.recordRelease != nil {
 		<-s.recordRelease
 	}
-	record := metadata.PromptHistoryRecord{
-		Sequence:  int64(len(s.records) + 1),
-		SessionID: entry.SessionID,
-		Text:      entry.Text,
-		CreatedAt: entry.CreatedAt,
-	}
-	s.records = append(s.records, record)
+	s.records = append(s.records, entry)
 	close(s.changed)
 	s.changed = make(chan struct{})
-	return record, nil
+	return nil
 }
 
 func (s *runtimeControlPromptHistoryStore) SetRecordError(err error) {
@@ -352,10 +380,12 @@ func waitForRuntimeControlIdle(t *testing.T, engine *runtime.Engine) {
 	if err := engine.WaitForGoalLoop(t.Context()); err != nil {
 		t.Fatalf("wait for Goal loop: %v", err)
 	}
-	if engine.HasActiveLiveRunGroup() {
-		if _, err := engine.WaitForActiveRunResult(t.Context()); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, runtime.ErrNoActiveLiveRun) {
-			t.Fatalf("wait for active run: %v", err)
-		}
+	handle, err := engine.CaptureActiveRunResult()
+	if err == nil {
+		_, err = handle.Wait(t.Context())
+	}
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, runtime.ErrNoActiveLiveRun) {
+		t.Fatalf("wait for active run: %v", err)
 	}
 	value, ok := runtimeControlEventSignals.Load(engine)
 	if !ok {
@@ -800,30 +830,32 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 		})
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-		Settings:              settings,
-		EnabledTools:          enabledTools,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client:                       client,
-		ReviewerClientFactory:        reviewerClientFactory,
-		ProviderCapabilitiesOverride: cfg.ProviderCapabilitiesOverride,
-		OnEvent:                      cfg.OnEvent,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
+			Settings:              settings,
+			EnabledTools:          enabledTools,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				return context
+			}(),
+			Client:                       client,
+			ReviewerClientFactory:        reviewerClientFactory,
+			ProviderCapabilitiesOverride: cfg.ProviderCapabilitiesOverride,
+		},
+		OnEvent: cfg.OnEvent,
 	})
 	if err != nil {
 		t.Fatalf("new authority runtime plan: %v", err)
 	}
+	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               root,
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow)),
 		ProjectWorkspaceContextReader: cfg.ProjectWorkspaceContextReader,
 		StoreOptions:                  append(persistence.Options(), opts...),
 		EventFeed:                     eventFeed,
@@ -1228,16 +1260,26 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, handle, accepted, err := service.SubmitLiveSteer(t.Context(), runtimeids.NewQueueItemID().String(), prepared, engine, t.Context(), nil)
+			history := runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID)
+			history.SetRecordContextError(context.Canceled)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			_, handle, accepted, err := service.SubmitLiveSteer(ctx, runtimeids.NewQueueItemID().String(), prepared, engine, func(commit func() (bool, error)) (bool, error) {
+				committed, err := commit()
+				stop()
+				return committed, err
+			})
 			if err != nil || !accepted || handle == nil {
 				t.Fatalf("acceptance = %t, handle=%v, err=%v", accepted, handle, err)
 			}
 			close(client.release)
-			outcome, err := handle.Wait()
+			outcome, err := handle.Wait(t.Context())
 			if err != nil || outcome.Status != runtime.RunStatusCompleted {
 				t.Fatalf("outcome = %+v, err=%v", outcome, err)
 			}
-			waitForRuntimeControlPromptHistoryCount(t, runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID), prepared.HistoryText(), 1)
+			if count := history.CountText(prepared.HistoryText()); count != 1 {
+				t.Fatalf("accepted history count = %d", count)
+			}
 		})
 	}
 }
@@ -2154,11 +2196,11 @@ func TestServiceCommittedGoalStartsLoopAfterCallerDisconnects(t *testing.T) {
 	}
 }
 
-func TestServiceAppendCommittedEntryCallerCancellationStopsOnlyWait(t *testing.T) {
-	synctest.Test(t, testServiceAppendCommittedEntryCallerCancellationStopsOnlyWait)
+func TestServiceReportOperatorFeedbackCallerCancellationStopsOnlyWait(t *testing.T) {
+	synctest.Test(t, testServiceReportOperatorFeedbackCallerCancellationStopsOnlyWait)
 }
 
-func testServiceAppendCommittedEntryCallerCancellationStopsOnlyWait(t *testing.T) {
+func testServiceReportOperatorFeedbackCallerCancellationStopsOnlyWait(t *testing.T) {
 	store, engine, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{})
 	stepStarted := make(chan struct{})
 	releaseStep := make(chan struct{})
@@ -2175,9 +2217,10 @@ func testServiceAppendCommittedEntryCallerCancellationStopsOnlyWait(t *testing.T
 	caller, cancel := context.WithCancel(t.Context())
 	appendDone := make(chan error, 1)
 	go func() {
-		appendDone <- service.AppendCommittedEntry(caller, &transcriptpb.AppendCommittedEntryRequest{
+		appendDone <- service.ReportOperatorFeedback(caller, &transcriptpb.ReportOperatorFeedbackRequest{
 			SessionId: store.Meta().SessionID,
-			Role:      "system",
+			Kind:      transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO,
+			NoticeId:  "notice",
 			Text:      "accepted after cancellation",
 		})
 	}()
@@ -2738,12 +2781,12 @@ func TestServiceAdmitQueuedPromptCommandUsesExpandedExecutionAndCanonicalPresent
 		t.Fatal(err)
 	}
 	prepared.QueueItemID = request.QueueItemId
-	result, err := service.AdmitChatQueuedUserInput(t.Context(), request.SessionId, prepared)
+	result, err := service.AdmitChatUserTurn(t.Context(), request.SessionId, runtimeinput.PendingWorkLaneQueue, prepared)
 	if err != nil {
-		t.Fatalf("AdmitChatQueuedUserInput: %v", err)
+		t.Fatal(err)
 	}
 	if !result.Accepted || result.QueueItemID.IsZero() {
-		t.Fatalf("AdmitChatQueuedUserInput = %+v, want accepted Queue Item", result)
+		t.Fatalf("queue admission = %+v, want accepted Queue Item", result)
 	}
 	status := waitForRuntimeControlQueuedStatus(t, statuses, result.QueueItemID.String(), runtime.QueuedUserMessageAccepted)
 	if status.Text != "/review src" {
@@ -2772,15 +2815,8 @@ func TestServiceAdmitQueuedPromptCommandUsesExpandedExecutionAndCanonicalPresent
 }
 
 func TestServiceChatAdmissionsPreservePromptHistoryFailureAfterAcceptance(t *testing.T) {
-	tests := []struct {
-		name string
-		run  func(*Service, context.Context, string, PreparedUserTurn) (serverapi.ChatInputAdmissionResult, error)
-	}{
-		{name: "Steer", run: (*Service).AdmitChatUserTurn},
-		{name: "Queue", run: (*Service).AdmitChatQueuedUserInput},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
+	for _, lane := range []runtimeinput.PendingWorkLane{runtimeinput.PendingWorkLaneSteer, runtimeinput.PendingWorkLaneQueue} {
+		t.Run(string(lane), func(t *testing.T) {
 			store, engine, service := newRuntimeControlTestService(t, finalResponseRuntimeControlClient(), nil, runtime.Config{})
 			historyErr := errors.New("prompt history unavailable")
 			runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID).SetRecordError(historyErr)
@@ -2790,17 +2826,12 @@ func TestServiceChatAdmissionsPreservePromptHistoryFailureAfterAcceptance(t *tes
 				t.Fatal(err)
 			}
 			prepared.QueueItemID = runtimeids.NewQueueItemID().String()
-			result, err := test.run(
-				service,
-				t.Context(),
-				store.Meta().SessionID,
-				prepared,
-			)
+			result, err := service.AdmitChatUserTurn(t.Context(), store.Meta().SessionID, lane, prepared)
 			if err != nil {
-				t.Fatalf("%s admission: %v", test.name, err)
+				t.Fatalf("%s admission: %v", lane, err)
 			}
 			if !result.Accepted || result.QueueItemID.IsZero() {
-				t.Fatalf("%s result = %+v, want accepted Queue Item", test.name, result)
+				t.Fatalf("%s result = %+v, want accepted Queue Item", lane, result)
 			}
 			if !errors.Is(result.PromptHistoryFailure, historyErr) {
 				t.Fatalf("prompt-history failure = %v, want %v", result.PromptHistoryFailure, historyErr)
@@ -2975,8 +3006,8 @@ func TestServiceQueuedSteeringDrainsAtNextSafeBoundary(t *testing.T) {
 			t.Fatalf("Send during model generation: %v", result.err)
 		}
 		steered := result.response
-		if steered.GetQueued() == nil || !steered.GetQueued().GetSteered() || steered.GetQueued().GetQueueItemId() == "" {
-			t.Fatalf("Send = %+v, want steering acceptance", steered)
+		if steered.GetQueued() == nil || steered.GetQueued().GetQueueItemId() == "" {
+			t.Fatalf("Send = %+v, want queued acceptance", steered)
 		}
 		waitForRuntimeControlQueuedStatus(t, queuedStatuses, steered.GetQueued().GetQueueItemId(), runtime.QueuedUserMessageAccepted)
 	}
@@ -3052,8 +3083,8 @@ func TestServiceSubmitUserTurnPromptCommandResolvesBeforeActiveRunQueueAdmission
 		t.Fatalf("SubmitUserTurn prompt command while model was thinking: %v", steeringResult.err)
 	}
 	steered := steeringResult.response
-	if steered.GetQueued() == nil || !steered.GetQueued().GetSteered() || steered.GetQueued().GetQueueItemId() == "" {
-		t.Fatalf("SubmitUserTurn prompt command while model was thinking = %+v, want accepted steering", steered)
+	if steered.GetQueued() == nil || steered.GetQueued().GetQueueItemId() == "" {
+		t.Fatalf("SubmitUserTurn prompt command while model was thinking = %+v, want queued acceptance", steered)
 	}
 	status := waitForRuntimeControlQueuedStatus(t, queuedStatuses, steered.GetQueued().GetQueueItemId(), runtime.QueuedUserMessageAccepted)
 	if status.Text != "/review src" {

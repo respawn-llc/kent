@@ -1,15 +1,13 @@
+import type {
+  CommittedRowValid,
+  ReasoningTraceIdentityValid,
+  StepState,
+  ToolStartValid,
+} from "@app/server-api-contract/gen/kent/api/transcript/transcript_pb";
+
 import type { PromptUpdate } from "./promptModels";
 import type { SessionCategory } from "./models";
 import type { SessionSettingFeedback } from "@app/server-api-contract/gen/kent/api/transcript/transcript_pb";
-export type ChatWebSearchDetail = Readonly<{
-  action:
-    | Readonly<{ kind: "search"; queries: readonly string[] }>
-    | Readonly<{ kind: "open-page"; url: string | null }>
-    | Readonly<{ kind: "find-in-page"; url: string | null; pattern: string | null }>;
-  results: readonly Readonly<{ kind: "link" | "image"; title: string | null; destination: string | null }>[];
-  sources: readonly string[];
-}>;
-
 export type ChatDiagnostic = Readonly<{ Code: string; Detail: string }>;
 export type ChatExecutionFacts = Readonly<{
   WorkspaceID: string | null;
@@ -34,7 +32,6 @@ export type ChatActivityFacts = Readonly<{
   ActiveStep: Readonly<{ StepID: string; ActiveKind: ChatActiveKind }> | null;
   Reviewer: "inactive" | "invoking" | "addressing_feedback";
   QueueAccepting: boolean;
-  DiagnosticRecovery: boolean;
 }>;
 export type ChatGoalFacts = Readonly<{
   Goal: Readonly<{
@@ -46,170 +43,12 @@ export type ChatGoalFacts = Readonly<{
   }> | null;
   Availability: "available" | "agent_capability_missing" | null;
 }>;
-export type ChatPatchPath = Readonly<{ Absolute: string; Relative: string }>;
-export type ChatPatchGroup = Readonly<{
-  Lines: readonly Readonly<{ Kind: "added" | "removed"; Content: string }>[];
-}>;
-export type ChatPatchDeletion = Readonly<{
-  id: Readonly<{ hunk_ordinal: number }>;
-  disposition: Readonly<{
-    physical_group: Readonly<{ first_operation: Readonly<{ hunk_ordinal: number }> }>;
-    removed: number;
-  }> | null;
-}>;
-export type ChatPatchOperation =
-  | Readonly<{ Kind: "add" | "update"; Source: null; Groups: readonly ChatPatchGroup[]; Deletion: null }>
-  | Readonly<{ Kind: "move"; Source: ChatPatchPath; Groups: readonly ChatPatchGroup[]; Deletion: null }>
-  | Readonly<{
-      Kind: "delete";
-      Source: null;
-      Groups: readonly ChatPatchGroup[];
-      Deletion: ChatPatchDeletion;
-    }>;
-export type ChatPatchPresentation =
-  | Readonly<{ Variant: "invalid_input"; InvalidInput: Readonly<{ InputDetail: string }> }>
-  | Readonly<{
-      Variant: "changes";
-      InvalidInput: null;
-      Files: readonly Readonly<{
-        Path: ChatPatchPath;
-        Added: number;
-        Removed: number | null;
-        Operations: readonly ChatPatchOperation[];
-      }>[];
-    }>;
-export type ChatToolPresentation = Readonly<{
-  ToolName: string;
-  Presentation: "default" | "shell" | "ask_question" | "web_search";
-  RenderBehavior: "default" | "shell" | "ask_question";
-  IsShell: boolean;
-  UserInitiated: boolean;
-  Command: string;
-  CompactText: string;
-  InlineMeta: string;
-  TimeoutLabel: string;
-  PatchPresentation: ChatPatchPresentation | null;
-  RenderHint?: Readonly<{ Kind: string; Path: string; ResultOnly: boolean; ShellDialect: string }> | null;
-  Question: string;
-  Suggestions: readonly string[];
-  RecommendedOptionIndex: number;
-  OmitSuccessfulResult: boolean;
-  RawOutputRequested: boolean;
-  OutputTruncated: boolean;
-  MovedToBackground: boolean;
-  ShellExitCode?: number | null;
-}>;
-export type ChatReasoningIdentity = Readonly<{
-  Provider?: Readonly<{ ItemID: string; SummaryIndex: number }> | null;
-  Kent?: string | null;
-}>;
-export type ChatNotice = Readonly<{
-  StepID?: string | null;
-  Reason:
-    | "cache_warning"
-    | "compaction"
-    | "legacy_untyped_notice"
-    | "runtime_diagnostic"
-    | "tool_output_repair"
-    | "provider_model_mismatch"
-    | "reasoning_omission"
-    | "connection_fallback"
-    | "connections_unavailable"
-    | "thinking_update";
-  Severity: "info" | "warning" | "error";
-  MessageType?: string | null;
-  LegacyText?: string | null;
-  ThinkingEffort?: string | null;
-  NoticeID?: string | null;
-  SourcePath?: string | null;
-  Worktree?: Readonly<{
-    Branch?: string | null;
-    WorktreePath: string;
-    WorkspaceRoot: string;
-    EffectiveCwd: string;
-  }> | null;
-  CacheWarning?: Readonly<{
-    Scope: string;
-    Reason: string;
-    LostInputTokens?: number | null;
-    Visibility: string;
-  }> | null;
-  Compaction?: Readonly<{ Count?: number | null; Detail?: string | null }> | null;
-  ToolOutputRepair?: Readonly<{ kind: "fresh_resource" | "live_provider_rejection"; count: number }> | null;
-  ProviderModelMismatch?: Readonly<{ requested_model: string; served_model: string }> | null;
-  ReasoningOmission?: Readonly<{ count: number }> | null;
-  ConnectionFallback?: Readonly<{ previous_id: string; current_id: string }> | null;
-  ConnectionsUnavailable?: Readonly<{
-    members: readonly Readonly<{ id: string; available_at: number | null }>[];
-    diagnostics: readonly string[];
-  }> | null;
-  Diagnostic?: ChatDiagnostic | null;
-  Background?: Readonly<{ ActivityID: string; ProcessID: string; ExitCode?: number | null }> | null;
-  CondensedText?: string | null;
-  CompactLabel?: string | null;
-}>;
-export type ChatCommittedRow = Readonly<{
-  Visibility: "ongoing" | "ongoing_collapsed" | "detail" | "hidden";
-  Integrity: 0 | 1 | 2;
-  Kind:
-    | "user"
-    | "assistant"
-    | "tool"
-    | "tool_call"
-    | "reasoning_trace"
-    | "notice"
-    | "reviewer_feedback"
-    | "reviewer_error";
-  Locator: Readonly<{ event_sequence: number; row_ordinal: number }>;
-  User: Readonly<{
-    StepID?: string | null;
-    Text: string;
-    CondensedText?: string | null;
-    RollbackTargetID?: string | null;
-    QueueItemIDs: readonly string[];
-    committed_at_unix_ms?: number | null;
-  }> | null;
-  Assistant: Readonly<{
-    StepID: string;
-    StreamID?: string | null;
-    Text: string;
-    CondensedText?: string | null;
-    Phase: "commentary" | "final_answer";
-    SourceState?: "streaming" | "complete";
-    committed_at_unix_ms?: number | null;
-  }> | null;
-  Tool: Readonly<{
-    ViewedImageKind: "raster" | "pdf" | null;
-    StepID?: string | null;
-    ToolCallID: string | null;
-    ToolName: string | null;
-    Text: string;
-    IsError: boolean;
-    ResultSummary?: string | null;
-    CondensedText?: string | null;
-    Presentation?: ChatToolPresentation | null;
-    QuestionAnswer?: Readonly<{ SelectedOptionNumber?: number | null; Freeform?: string | null }> | null;
-    AnsweredBySessionID: string | null;
-    AnsweredBySessionShortID: bigint | null;
-    WebSearch?: ChatWebSearchDetail | null;
-  }> | null;
-  ToolCall: ChatTranscriptPayloadByKind["tool_start"] | null;
-  ReasoningTrace: Readonly<{
-    StepID: string;
-    CompactText: string;
-    Text: string;
-    duration_ms?: number | null;
-    ProvisionalIdentity?: ChatReasoningIdentity | null;
-  }> | null;
-  Notice: ChatNotice | null;
-  ReviewerFeedback: Readonly<{
-    ID: string;
-    StepID: string;
-    Suggestions: readonly string[];
-    SuggestionCount: number;
-  }> | null;
-  ReviewerError: Readonly<{ ID: string; StepID: string; Detail: string }> | null;
-}>;
+type CommittedBranch = Exclude<CommittedRowValid["row"], { case: undefined }>;
+export type ChatCommittedRow = Readonly<CommittedRowValid & { row: CommittedBranch }>;
+export type ChatCommittedValue<Case extends CommittedBranch["case"]> = Readonly<
+  Extract<CommittedBranch, { case: Case }>["value"]
+>;
+
 type AssistantFacts = Readonly<{
   StepID: string;
   StreamID: string;
@@ -231,7 +70,6 @@ export interface ChatTranscriptPayloadByKind {
       Readonly<{ Text: string; SourceState: "streaming" | "complete" }>)[];
     ActiveThinkingStatus: ChatTranscriptPayloadByKind["thinking_status_update"] | null;
     ActiveReasoningTraces: readonly ChatTranscriptPayloadByKind["reasoning_trace_update"][];
-    ActiveStep: ChatTranscriptPayloadByKind["step_state"] | null;
     ActiveCompaction: ChatTranscriptPayloadByKind["compaction_status"] | null;
     InFlightTools: readonly ChatTranscriptPayloadByKind["tool_start"][];
     PendingPrompts: readonly ChatTranscriptPayloadByKind["prompt"][];
@@ -253,18 +91,12 @@ export interface ChatTranscriptPayloadByKind {
   reasoning_trace_update: Readonly<{
     OutputIndex?: number;
     StepID: string;
-    Identity: ChatReasoningIdentity;
+    Identity: ReasoningTraceIdentityValid;
     CompactText: string;
     Text: string;
   }>;
   reasoning_trace_reset: Readonly<{ StepID: string }>;
-  tool_start: Readonly<{
-    OutputIndex?: number;
-    StepID: string;
-    ToolCallID: string;
-    ToolName: string;
-    Presentation?: ChatToolPresentation | null;
-  }>;
+  tool_start: Readonly<ToolStartValid>;
   tool_abort: Readonly<{
     StepID: string;
     ToolCallID: string;
@@ -287,30 +119,15 @@ export interface ChatTranscriptPayloadByKind {
     Value: Exclude<SessionSettingFeedback["value"], { case: undefined }>;
   }>;
   human_input_interrupted: Readonly<{ Items: readonly Readonly<{ QueueItemID: string; Text: string }>[] }>;
-  step_state: Readonly<{
-    StepID: string;
-    Lifecycle: "started" | "finished";
-    ActiveKind: ChatActiveKind;
-    Status: "running" | "completed" | "interrupted" | "failed";
-  }>;
+  step_state: Readonly<Pick<StepState, "stepId" | "status">>;
   runtime_read_model_update: Readonly<{
     Version: Readonly<{ Epoch: string; Generation: number; Sequence: number }>;
     Activity: ChatActivityFacts;
   }>;
   session_status: Readonly<{
-    ReviewerFrequency: string;
-    ReviewerEnabled: boolean;
     AutoCompactionEnabled: boolean;
-    QuestionsEnabled: boolean;
-    FastModeAvailable: boolean;
-    FastModeEnabled: boolean;
-    ThinkingLevel: string;
     CompactionMode: string;
     CompactionCount: number;
-    PreviousSessionID?: string | null;
-    ParentAgentSessionID?: string | null;
-    NavigationTargetSessionID?: string | null;
-    Workflow: Readonly<{ TaskID: string; WorkflowID: string }> | null;
   }>;
   session_identity: Readonly<{
     Category: SessionCategory;

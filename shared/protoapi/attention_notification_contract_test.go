@@ -57,7 +57,7 @@ func TestAttentionNotificationKeyMustBeNonblank(t *testing.T) {
 	}
 }
 
-func TestAttentionNotificationIdentityMustMatchState(t *testing.T) {
+func TestAttentionNotificationStateRequiresMatchingIdentityAndTarget(t *testing.T) {
 	sessionTarget := &taskpb.AttentionNotificationTarget{
 		Target: &taskpb.AttentionNotificationTarget_SessionPrompt{SessionPrompt: &taskpb.SessionPromptAttentionTarget{
 			SessionId: "11111111-1111-4111-8111-111111111111", ProjectId: "project-1",
@@ -71,9 +71,13 @@ func TestAttentionNotificationIdentityMustMatchState(t *testing.T) {
 			}},
 		}
 	}
+	questionTarget := workflowTarget(&taskpb.AttentionNotificationTaskFocus{
+		Focus: &taskpb.AttentionNotificationTaskFocus_Question{Question: &taskpb.QuestionFocus{AskIds: []string{"ask-1"}}},
+	})
 	variants := []struct {
-		kind    taskpb.AttentionNotificationKind
-		message *taskpb.AttentionNotification
+		kind           taskpb.AttentionNotificationKind
+		message        *taskpb.AttentionNotification
+		invalidTargets []*taskpb.AttentionNotificationTarget
 	}{
 		{
 			kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION,
@@ -88,15 +92,17 @@ func TestAttentionNotificationIdentityMustMatchState(t *testing.T) {
 				State:  &taskpb.AttentionNotification_Approval{Approval: &attentionpb.ApprovalState{Message: proto.String("Approve access")}},
 				Target: sessionTarget,
 			},
+			invalidTargets: []*taskpb.AttentionNotificationTarget{questionTarget},
 		},
 		{
 			kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL,
 			message: &taskpb.AttentionNotification{
-				State: &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{ApprovalId: "approval-1"}},
+				State: &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{}},
 				Target: workflowTarget(&taskpb.AttentionNotificationTaskFocus{
 					Focus: &taskpb.AttentionNotificationTaskFocus_Approval{Approval: &taskpb.ApprovalFocus{ApprovalId: "approval-1"}},
 				}),
 			},
+			invalidTargets: []*taskpb.AttentionNotificationTarget{sessionTarget, questionTarget},
 		},
 		{
 			kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_INTERRUPTED_CURRENT_NODE,
@@ -109,13 +115,21 @@ func TestAttentionNotificationIdentityMustMatchState(t *testing.T) {
 		},
 	}
 	for _, variant := range variants {
+		message := proto.Clone(variant.message).(*taskpb.AttentionNotification)
+		message.Id = &taskpb.AttentionNotificationID{Uuid: "notification-1"}
+		message.OccurredAt = timestamppb.Now()
+		message.Revision = 1
 		for _, identity := range variants {
-			message := proto.Clone(variant.message).(*taskpb.AttentionNotification)
-			message.Id = &taskpb.AttentionNotificationID{Kind: identity.kind, Uuid: "notification-1"}
-			message.OccurredAt = timestamppb.Now()
-			message.Revision = 1
+			message.Id.Kind = identity.kind
 			if err := protoapi.Validate(message); (err == nil) != (variant.kind == identity.kind) {
 				t.Errorf("state %v with identity %v acceptance = %v", variant.kind, identity.kind, err)
+			}
+		}
+		message.Id.Kind = variant.kind
+		for _, target := range variant.invalidTargets {
+			message.Target = target
+			if err := protoapi.Validate(message); err == nil {
+				t.Errorf("state %v accepted invalid target %v", variant.kind, target)
 			}
 		}
 	}
@@ -131,7 +145,7 @@ func TestAttentionNotificationRejectsGoZeroOccurrenceTime(t *testing.T) {
 			&taskpb.ResolvedAttentionNotification{Id: id, OccurredAt: timestamppb.New(occurredAt)},
 			&taskpb.AttentionNotification{
 				Id: id, OccurredAt: timestamppb.New(occurredAt), Revision: 1,
-				State: &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{ApprovalId: "approval-key"}},
+				State: &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{}},
 				Target: &taskpb.AttentionNotificationTarget{
 					Target: &taskpb.AttentionNotificationTarget_WorkflowTask{WorkflowTask: &taskpb.WorkflowTaskAttentionTarget{
 						TaskId: "task-1", WorkflowId: "22222222-2222-4222-8222-222222222222",
@@ -150,9 +164,9 @@ func TestAttentionNotificationRejectsGoZeroOccurrenceTime(t *testing.T) {
 	}
 }
 
-func TestAttentionWorkflowApprovalIdentityMustBeNonblank(t *testing.T) {
+func TestAttentionApprovalFocusIdentityMustBeNonblank(t *testing.T) {
 	for _, value := range []string{" \t ", "approval-key"} {
-		message := &taskpb.WorkflowApprovalState{ApprovalId: value}
+		message := &taskpb.ApprovalFocus{ApprovalId: value}
 		if err := protoapi.Validate(message); (err == nil) != (value == "approval-key") {
 			t.Errorf("approval identity %q acceptance = %v", value, err)
 		}

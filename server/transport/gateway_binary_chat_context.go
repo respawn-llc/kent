@@ -12,7 +12,6 @@ func registerChatContextGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 	return registerGatewayBinaryUnary(bindings,
 		contextpb.File_kent_api_chat_context_chat_context_proto.Services().ByName("ChatContextService"), "Get",
 		gatewayBinaryCoreActiveOrdinary,
-		func() *contextpb.GetRequest { return &contextpb.GetRequest{} },
 		func(request *contextpb.GetRequest) (routeScopeParams, error) {
 			return routeScopeParams{sessionSelector: request.Target.GetSession().SessionId}, nil
 		},

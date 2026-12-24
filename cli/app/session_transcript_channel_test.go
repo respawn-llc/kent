@@ -19,12 +19,11 @@ import (
 func TestTranscriptWorkerPreparesVisibleQuestionAndFinalBeforeDelivery(t *testing.T) {
 	comment := "<!--" + strings.Repeat("hidden", 1200) + "-->\n\n"
 	question := testQuestionPrompt("prepared", comment+"**Question**\n\n𐍈")
-	finish := programStatusFinishState(ongoingTestStepID().String(),
-		runtimeTupleTestRunningActivity().ActiveStep.ActiveKind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
+	kind := runtimeTupleTestRunningActivity().ActiveStep.ActiveKind
+	finish := programStatusFinishState(ongoingTestStepID().String(), kind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
 	final := comment + "**Answer**\n\n𐍈"
 	finish.FinishDetail = &transcriptpb.StepState_AssistantFinal{AssistantFinal: final}
-	empty := programStatusFinishState(ongoingTestStepID().String(),
-		finish.ActiveKind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
+	empty := programStatusFinishState(ongoingTestStepID().String(), kind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
 	empty.FinishDetail = &transcriptpb.StepState_AssistantFinal{AssistantFinal: comment}
 	sub := &recordingTranscriptSubscriber{subs: []*scriptedTranscriptSubscription{{messages: []*transcriptpb.Message{
 		transcriptTestMessage(1, &transcriptpb.Hydration{PendingPrompts: []*transcriptpb.Prompt{question}}),

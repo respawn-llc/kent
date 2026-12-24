@@ -4,12 +4,11 @@ import { useRef, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import { TaskSearchGlobalTrigger, TaskSearchHost, TaskSearchProvider } from "@/features/board";
-import { AttentionController } from "./AttentionController";
+import { AttentionController, RoutedNativeAttentionPicker } from "./AttentionController";
 import { AppUpdateChip } from "./AppUpdateChip";
 import { AppSubscriptionUsage } from "./AppSubscriptionUsage";
 import { useDesktopUpdate, type DesktopUpdateState } from "./useDesktopUpdate";
 import { WindowChromeFrame } from "./WindowChromeFrame";
-import { MainWindowNavigation } from "./MainWindowNavigation";
 import { SessionChatCatalogReturnProvider, useAppNavigation, useNavigationStackState } from "@/app-facade";
 import { SidebarHost } from "./sidebar";
 import { SidebarProvider } from "./sidebarProvider";
@@ -93,12 +92,8 @@ function AppChromeContent({
     >
       <TaskSearchHost />
       <MainNewSessionShortcuts />
-      {nativeBridge.app.isMainWindow() ? (
-        <>
-          <MainWindowNavigation />
-          <AttentionController />
-        </>
-      ) : null}
+      {"reportPicker" in nativeBridge.notifications ? <RoutedNativeAttentionPicker /> : null}
+      {nativeBridge.app.isMainWindow() ? <AttentionController /> : null}
       <div
         className="min-h-0 min-w-0 flex-1 overflow-visible"
         data-testid="app-main-content"

@@ -24,26 +24,11 @@ func TestServiceTaskResumeEligibilityRejectsExplicitBranchBeforePendingMutation(
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
 	taskID := workflow.TaskID(task.Task.Id)
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
-	controller, err := workflowexecution.NewCurrentNodeController(service.store, initialBranchControllerRunner{}, authority, service.taskMutations, workflowexecution.CurrentNodeControllerConfig{
-		AgentConcurrency: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := controller.Close(); err != nil {
-			t.Error(err)
-		}
-		if err := authority.Close(context.Background()); err != nil {
-			t.Error(err)
-		}
-	})
-	service.currentNodeExecution = controller
+	installInitialBranchResumeController(t, service)
 	targets := &recordingExecutionTargetInfrastructure{}
 	service.executionTargets = targets
 	branchName := "feature/ineligible-resume"
-	_, err = service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
+	_, err := service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
 		TaskId: task.Task.Id, SetupOperationId: worktreecontract.NewSetupOperationID().String(), BranchName: &branchName,
 	})
 	var conflict *workflowexecution.TaskResumeConflictError
@@ -86,6 +71,7 @@ func TestServiceTaskResumeRequiresSelectionForMissingLockedWorktree(t *testing.T
 	if err := service.store.InterruptCurrentNode(ctx, started.Mutation.Created[0].Reference, workflow.CurrentNodeInterruptionReasonUserInterrupt, workflow.NewCurrentNodeInterruptionDetail(string(workflow.CurrentNodeInterruptionReasonUserInterrupt), nil)); err != nil {
 		t.Fatal(err)
 	}
+	installInitialBranchResumeController(t, service)
 	requestedBranch, existingBranch := "feature/attempted-rename", task.Task.ShortId
 	expected := &serverapi.WorkflowTaskInitialBranchError{
 		Reason:     serverapi.WorkflowTaskInitialBranchErrorReasonPostCreationMismatch,
@@ -114,4 +100,24 @@ func TestServiceTaskResumeRequiresSelectionForMissingLockedWorktree(t *testing.T
 	if err != nil || len(nodes) != 1 || nodes[0].Scheduling == nil || nodes[0].Scheduling.State != workflow.CurrentNodeSchedulingInterrupted {
 		t.Fatalf("failed Resume changed interrupted execution: %+v, %v", nodes, err)
 	}
+}
+
+func installInitialBranchResumeController(t *testing.T, service *Service) {
+	t.Helper()
+	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
+	controller, err := workflowexecution.NewCurrentNodeController(service.store, initialBranchControllerRunner{}, authority, service.taskMutations, workflowexecution.CurrentNodeControllerConfig{
+		AgentConcurrency: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := controller.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := authority.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	service.currentNodeExecution = controller
 }

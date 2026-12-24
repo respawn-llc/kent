@@ -1,13 +1,15 @@
 package runtime
 
 import (
+	"context"
 	"reflect"
 	"testing"
 
+	"core/server/llm"
 	"core/server/tools"
 	"core/shared/config"
+	"core/shared/modelcontract"
 	"core/shared/textutil"
-	"core/shared/transcriptmodel"
 )
 
 func TestCacheWarningStepIdentitySurvivesLiveSnapshotAndReopen(t *testing.T) {
@@ -22,14 +24,15 @@ func TestCacheWarningStepIdentitySurvivesLiveSnapshotAndReopen(t *testing.T) {
 		},
 	}
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), cfg)
-	stepID := runtimeTestStepID("cache-step")
-	if err := steerTestActiveStep(engine, stepID, steerCacheWarningIntent(
-		transcript.CacheWarning{
-			Scope: transcript.CacheWarningScopeConversation, Reason: transcript.CacheWarningReasonReuseDropped,
-		},
-		transcript.EntryVisibilityOngoing,
-		true,
-	)); err != nil {
+	var stepID string
+	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(ctx context.Context, activeStepID string) error {
+		stepID = activeStepID
+		observed, err := prepareCacheReuseDropResponse(ctx, engine, stepID)
+		if err != nil {
+			return err
+		}
+		return observed.complete(modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if len(events) != 1 {

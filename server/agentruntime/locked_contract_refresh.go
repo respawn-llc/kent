@@ -126,7 +126,11 @@ func (e *Engine) reconstructionSkillPolicy(ctx context.Context) (config.SkillPol
 }
 
 func (e *Engine) toolPreamblesEnabled(enabled bool) bool {
-	return enabled && !e.cfg.HeadlessMode && !e.workflowPromptActive()
+	headless := e.cfg.HeadlessMode
+	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {
+		headless = e.store.Meta().HeadlessActive
+	}
+	return enabled && !headless && !e.workflowPromptActive()
 }
 
 func (e *Engine) lockedToolIDsFromConfigFallback() []toolspec.ID {

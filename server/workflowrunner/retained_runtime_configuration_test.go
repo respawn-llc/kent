@@ -38,8 +38,8 @@ func runRetainedRuntimeConfiguration(t *testing.T, mode workflow.ContextMode, re
 		steps...,
 	)
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	configureCompactionThinking(t, f)
 	workflowID := createCurrentNodeTwoStepWorkflowWithTransition(
 		t, f.store, "Retained runtime role boundary",
@@ -92,10 +92,10 @@ func runRetainedRuntimeConfiguration(t *testing.T, mode workflow.ContextMode, re
 		t.Fatalf("retained Session changed its Connection: %v", meta.ConnectionID)
 	}
 	if resume {
-		role := f.starter.cfg.Settings.Subagents["reviewer"]
+		role := f.cfg.Settings.Subagents["reviewer"]
 		role.Settings.Model = "changed-reviewer"
-		f.starter.cfg.Settings.Subagents["reviewer"] = role
-		f.changeConfig(t, f.starter.cfg)
+		f.cfg.Settings.Subagents["reviewer"] = role
+		f.changeConfig(t, f.cfg)
 		if _, err := f.controller.ResumeTask(context.Background(), task.ID, nil); err != nil {
 			t.Fatalf("resume interrupted target: %v", err)
 		}

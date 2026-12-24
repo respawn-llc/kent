@@ -149,7 +149,7 @@ func TestDormantWorkflowAssignmentPersistsThinkingMutation(t *testing.T) {
 			t.Fatal(err)
 		}
 		log := mustMaterializeTestEventLog(t, store)
-		if _, _, err := log.AppendRecord(nil, session.MessageRecord{
+		if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{
 			Role: session.MessageRoleUser, Content: textutil.Value("existing input"),
 		}); err != nil {
 			t.Fatal(err)
@@ -261,7 +261,21 @@ func workflowModeRecordCount(t *testing.T, store *session.Store) int {
 	return count
 }
 
-func TestWorkflowThinkingSetterAcceptsStandardMaxAndCustomValues(t *testing.T) {
+func applyAssignmentThinking(t *testing.T, engine *Engine, mutation workflow.ThinkingMutation) error {
+	t.Helper()
+	snapshot, err := NewWorkflowAssignmentSnapshot(workflowAssignmentForCompactionTest())
+	if err != nil {
+		return err
+	}
+	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot.WithThinkingMutation(mutation))
+	if err != nil {
+		return err
+	}
+	_, err = steer.Wait(t.Context())
+	return err
+}
+
+func TestWorkflowAssignmentAcceptsStandardMaxAndCustomThinking(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"high", "max", "provider-custom"} {
 		t.Run(value, func(t *testing.T) {
@@ -273,8 +287,8 @@ func TestWorkflowThinkingSetterAcceptsStandardMaxAndCustomValues(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewThinkingValue: %v", err)
 			}
-			if err := engine.SetWorkflowThinkingValue(thinking); err != nil {
-				t.Fatalf("SetWorkflowThinkingValue: %v", err)
+			if err := applyAssignmentThinking(t, engine, workflow.SetThinking(thinking)); err != nil {
+				t.Fatal(err)
 			}
 			if got := engine.ThinkingLevel(); got != value {
 				t.Fatalf("ThinkingLevel = %q, want %q", got, value)
@@ -319,15 +333,15 @@ func TestWorkflowThinkingProviderRejectionPropagates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewThinkingValue: %v", err)
 	}
-	if err := engine.SetWorkflowThinkingValue(thinking); err != nil {
-		t.Fatalf("SetWorkflowThinkingValue: %v", err)
+	if err := applyAssignmentThinking(t, engine, workflow.SetThinking(thinking)); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := engine.SubmitUserMessage(context.Background(), "run"); err == nil || !llm.IsNonRetriableModelError(err) {
 		t.Fatalf("SubmitUserMessage error = %v, want non-retriable provider rejection", err)
 	}
 }
 
-func TestWorkflowThinkingSetterPreservesCacheAndContractBoundaries(t *testing.T) {
+func TestWorkflowThinkingSetPreservesCacheAndContractBoundaries(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSessionAt(t, t.TempDir(), sessiontest.NewPersistence().Options()...)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{
@@ -346,8 +360,8 @@ func TestWorkflowThinkingSetterPreservesCacheAndContractBoundaries(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewThinkingValue: %v", err)
 	}
-	if err := engine.SetWorkflowThinkingValue(thinking); err != nil {
-		t.Fatalf("SetWorkflowThinkingValue: %v", err)
+	if err := applyAssignmentThinking(t, engine, workflow.SetThinking(thinking)); err != nil {
+		t.Fatal(err)
 	}
 	after := store.Meta()
 	if after.Locked == nil || !reflect.DeepEqual(after.Locked, before.Locked) {
@@ -370,8 +384,8 @@ func TestWorkflowThinkingClearPreservesCacheAndContractBoundaries(t *testing.T) 
 	if before.Locked == nil {
 		t.Fatal("seed did not establish locked contract")
 	}
-	if err := engine.ClearWorkflowThinkingValue(); err != nil {
-		t.Fatalf("ClearWorkflowThinkingValue: %v", err)
+	if err := applyAssignmentThinking(t, engine, workflow.ClearThinking()); err != nil {
+		t.Fatal(err)
 	}
 	if got := engine.ThinkingLevel(); got != config.DefaultOnboardingSettings().ThinkingLevel {
 		t.Fatalf("ThinkingLevel = %q, want configured default", got)

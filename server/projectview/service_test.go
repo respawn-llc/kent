@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -882,10 +883,8 @@ func TestMetadataServiceResolveProjectPathMapsRegisteredWorktreeRootToProject(t 
 	if err != nil || exact.Result != projectpb.ProjectWorkspaceGetResult_PROJECT_WORKSPACE_GET_RESULT_NOT_ATTACHED || exact.Workspace != nil {
 		t.Fatalf("exact lookup of unrecorded Workspace alias = %+v, error = %v", exact, err)
 	}
-	other, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := testsetup.ProjectForWorkspace(t, store, t.TempDir())
+
 	attached, err := store.AttachWorkspaceToProject(t.Context(), other.ProjectID, worktreeRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -1175,11 +1174,11 @@ func newProjectViewRuntimeAuthority(
 	if err != nil {
 		t.Fatalf("parse session ID: %v", err)
 	}
+	loaders := testsetup.StaticConfigLoaders(cfg)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               cfg.PersistenceRoot,
+		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, loaders),
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(cfg),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 	})
 	t.Cleanup(func() {
@@ -1193,18 +1192,20 @@ func newProjectViewRuntimeAuthority(
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     sessionStore.Meta().WorkspaceRoot,
-		Settings:              settings,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, contextErr := runtimewire.NewFilesystemContext(sessionStore.Meta().WorkspaceRoot, sessionStore.Meta().WorkspaceRoot, "test")
-			if contextErr != nil {
-				t.Fatalf("NewFilesystemContext: %v", contextErr)
-			}
-			return context
-		}(),
-		Client: projectViewTestLLMClient{},
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     sessionStore.Meta().WorkspaceRoot,
+			Settings:              settings,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, contextErr := runtimewire.NewFilesystemContext(sessionStore.Meta().WorkspaceRoot, sessionStore.Meta().WorkspaceRoot, "test")
+				if contextErr != nil {
+					t.Fatalf("NewFilesystemContext: %v", contextErr)
+				}
+				return context
+			}(),
+			Client: projectViewTestLLMClient{},
+		},
 	})
 	if err != nil {
 		t.Fatalf("new runtime plan: %v", err)
@@ -1235,10 +1236,8 @@ func openProjectViewMetadataFixture(t testing.TB, workspace string, openStore fu
 	t.Helper()
 	cfg := testsetup.ProgrammaticConfigAt(t.TempDir(), workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	store := openStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	return store, cfg, binding
 }
 

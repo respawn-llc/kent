@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
+	"core/server/agentruntime/internal/eiq"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
-	"core/server/workflow"
 	"core/shared/config"
 	"core/shared/rollbacktarget"
 	"core/shared/runtimeids"
@@ -161,7 +163,7 @@ func (e *Engine) CommittedTranscriptEntryCount() int {
 }
 
 func (e *Engine) ActiveRun() *RunSnapshot {
-	if e == nil || e.stepLifecycle == nil {
+	if e == nil {
 		return nil
 	}
 	return e.stepLifecycle.Snapshot()
@@ -172,21 +174,17 @@ func (e *Engine) ActiveStepSnapshot() *RunSnapshot {
 	if snapshot == nil {
 		return nil
 	}
-	stepID, activeKind, active := e.compactionRuntimeState().ActiveKindSnapshot()
-	if !active {
-		return snapshot
+	if active := e.compaction.ActiveSnapshot(); active != nil {
+		snapshot.StepID = active.StepID
+		snapshot.ActiveKind = ActiveKindCompaction
 	}
-	projected := *snapshot
-	projected.StepID = stepID
-	projected.ActiveKind = activeKind
-	projected.GoalLoop = false
-	return &projected
+	return snapshot
 }
 
 var ErrActiveStepInactive = errors.New("originating model step is no longer active")
 
 func (e *Engine) ApplyForActiveStep(stepID string, apply func() error) error {
-	if e == nil || e.stepLifecycle == nil {
+	if e == nil {
 		return ErrActiveStepInactive
 	}
 	return e.stepLifecycle.ApplyForActiveStep(stepID, apply)
@@ -215,8 +213,8 @@ func messagePreservesLastCommittedAssistantFinalAnswer(message llm.Message) bool
 }
 
 func (e *Engine) ContextUsage() ContextUsage {
-	window := e.compactionPlannerState().contextWindowTokens(e.compactionPlanningSnapshot())
-	used := e.currentTokenUsage()
+	window := int(e.contextPolicy.ContextWindowTokens)
+	used := e.estimatedCurrentTokenUsage()
 	cacheHitPercent, hasCacheHitPercentage := e.usageTrackingState().CacheHitSnapshot()
 	if used < 0 {
 		used = 0
@@ -232,45 +230,8 @@ func (e *Engine) ContextUsage() ContextUsage {
 	}
 }
 
-func (e *Engine) AppendCommittedEntry(ctx context.Context, role, text string) error {
-	return e.AppendCommittedEntryWithCondensedText(ctx, role, text, "")
-}
-
-func (e *Engine) AppendCommittedEntryWithVisibility(ctx context.Context, role, text string, visibility transcript.EntryVisibility) error {
-	return e.appendCommittedEntry(ctx, storedLocalEntry{
-		Visibility: normalizeRuntimeEntryVisibility(visibility),
-		Role:       strings.TrimSpace(role),
-		Text:       strings.TrimSpace(text),
-	})
-}
-
-func (e *Engine) AppendCommittedEntryWithNoticeID(ctx context.Context, role, text, noticeID string) error {
-	return e.appendCommittedEntry(ctx, storedLocalEntry{
-		Visibility: transcript.EntryVisibilityAuto,
-		Role:       strings.TrimSpace(role),
-		Text:       strings.TrimSpace(text),
-		NoticeID:   textutil.OptionalTrimmedString(noticeID),
-	})
-}
-
-func (e *Engine) AppendCommittedEntryWithCondensedText(ctx context.Context, role, text, condensedText string) error {
-	return e.appendCommittedEntry(ctx, storedLocalEntry{
-		Visibility:    transcript.EntryVisibilityAuto,
-		Role:          strings.TrimSpace(role),
-		Text:          strings.TrimSpace(text),
-		CondensedText: textutil.OptionalTrimmedString(condensedText),
-	})
-}
-
-func (e *Engine) appendCommittedEntry(ctx context.Context, entry storedLocalEntry) error {
-	_, err := e.appendCommittedEntryWithCommitReceipt(ctx, entry)
-	return err
-}
-
 func (e *Engine) SetStreamingError(text string) {
-	e.applyStreamingStateMutation(func(state *transcriptRuntimeState) {
-		state.SetStreamingError(text)
-	})
+	_ = e.steerRuntime(steering.StreamingErrorUpdated[*outputReducer](&text))
 }
 
 func (e *Engine) ReportPromptHistoryPersistError(reason string) {
@@ -281,46 +242,11 @@ func (e *Engine) ReportPromptHistoryPersistError(reason string) {
 	if reason == "" {
 		return
 	}
-	_ = e.steerRuntime(steerEventIntent(Event{Kind: EventPromptHistoryPersistFailed, Error: reason}))
+	_ = e.steerRuntime(steering.PromptHistoryPersistFailed[*outputReducer](reason))
 }
 
 func (e *Engine) ClearStreamingError() {
-	e.applyStreamingStateMutation(func(state *transcriptRuntimeState) {
-		state.ClearStreamingError()
-	})
-}
-
-func (e *Engine) applyStreamingStateMutation(mutate func(*transcriptRuntimeState)) {
-	if mutate == nil {
-		return
-	}
-	_, _ = awaitEngineRuntimeOperation(context.Background(), e, func(context.Context) (struct{}, error) {
-		return struct{}{}, e.applyStreamingStateMutationRaw(mutate)
-	})
-}
-
-func (e *Engine) applyStreamingStateMutationRaw(mutate func(*transcriptRuntimeState)) error {
-	if mutate == nil {
-		return nil
-	}
-	e.outputMutationMu.Lock()
-	defer e.outputMutationMu.Unlock()
-	mutate(e.transcriptRuntimeState())
-	return e.steerOrderedRaw(sessionSteeringProvenance(), steerEventIntent(Event{Kind: EventStreamingErrorUpdated}))
-}
-
-func (e *Engine) applyStreamingStateMutationForStep(stepID string, mutate func(*transcriptRuntimeState)) error {
-	if mutate == nil {
-		return nil
-	}
-	provenance, err := exactSteeringProvenance(stepID)
-	if err != nil {
-		return err
-	}
-	e.outputMutationMu.Lock()
-	defer e.outputMutationMu.Unlock()
-	mutate(e.transcriptRuntimeState())
-	return e.steerOrderedRaw(provenance, steerEventIntent(Event{Kind: EventStreamingErrorUpdated}))
+	_ = e.steerRuntime(steering.StreamingErrorUpdated[*outputReducer](nil))
 }
 
 func (e *Engine) SetThinkingLevel(ctx context.Context, level string) error {
@@ -328,38 +254,26 @@ func (e *Engine) SetThinkingLevel(ctx context.Context, level string) error {
 	if normalized == "" {
 		return errors.New("thinking level is required")
 	}
-	_, err := awaitEngineRuntimeOperation(ctx, e, func(context.Context) (struct{}, error) {
-		e.mu.Lock()
-		model := e.cfg.Model
-		e.mu.Unlock()
-		if err := llm.ValidateModelReasoningEffort(model, normalized); err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, e.setThinkingValue(normalized)
-	})
+	_, err := await(ctx, e, eiq.Thinking[runtimeReducer](normalized))
 	return err
+}
+
+func (r runtimeReducer) Thinking(_ context.Context, normalized string) (struct{}, error) {
+	e := r.engine
+	e.mu.Lock()
+	model := e.cfg.Model
+	e.mu.Unlock()
+	if err := llm.ValidateModelReasoningEffort(model, normalized); err != nil {
+		return struct{}{}, err
+	}
+	return struct{}{}, e.setThinkingValue(normalized)
 }
 
 // AcceptPreparedChatSettings accepts one ordered update for the exact live
 // runtime after Chat Settings has completed all fallible preparation and
 // persistence.
 func (e *Engine) AcceptPreparedChatSettings(settings session.ChatSettings) error {
-	_, accepted := trySubmitEngineRuntimeOperation(e, func(context.Context) (struct{}, error) {
-		e.mu.Lock()
-		e.cfg.ThinkingLevel = strings.TrimSpace(settings.Thinking)
-		e.cfg.FastModeEnabled = settings.Fast
-		e.cfg.Reviewer.Frequency = settings.Supervisor
-		if e.cfg.QuestionsEnabled == nil {
-			e.cfg.QuestionsEnabled = new(bool)
-		}
-		*e.cfg.QuestionsEnabled = settings.Questions
-		if e.cfg.AutoCompactionEnabled == nil {
-			e.cfg.AutoCompactionEnabled = new(bool)
-		}
-		*e.cfg.AutoCompactionEnabled = settings.AutoCompaction
-		e.mu.Unlock()
-		return struct{}{}, nil
-	})
+	_, accepted := sendIntent(e, eiq.ChatSettings[runtimeReducer](settings))
 	if !accepted {
 		return ErrEngineClosed
 	}
@@ -367,25 +281,22 @@ func (e *Engine) AcceptPreparedChatSettings(settings session.ChatSettings) error
 	return nil
 }
 
-// SetWorkflowThinkingValue applies a workflow-owned thinking value through the
-// same ordered Runtime mutation owner as operator settings.
-func (e *Engine) SetWorkflowThinkingValue(value workflow.ThinkingValue) error {
-	if err := value.Validate(); err != nil {
-		return err
+func (r runtimeReducer) ChatSettings(_ context.Context, settings session.ChatSettings) (struct{}, error) {
+	e := r.engine
+	e.mu.Lock()
+	e.cfg.ThinkingLevel = strings.TrimSpace(settings.Thinking)
+	e.cfg.FastModeEnabled = settings.Fast
+	e.cfg.Reviewer.Frequency = settings.Supervisor
+	if e.cfg.QuestionsEnabled == nil {
+		e.cfg.QuestionsEnabled = new(bool)
 	}
-	_, err := awaitEngineRuntimeOperation(context.Background(), e, func(context.Context) (struct{}, error) {
-		return struct{}{}, e.setThinkingValue(string(value))
-	})
-	return err
-}
-
-// ClearWorkflowThinkingValue removes a workflow-owned thinking override while
-// preserving the current prompt-cache lineage and contract generation.
-func (e *Engine) ClearWorkflowThinkingValue() error {
-	_, err := awaitEngineRuntimeOperation(context.Background(), e, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, e.clearThinkingValue(ctx)
-	})
-	return err
+	*e.cfg.QuestionsEnabled = settings.Questions
+	if e.cfg.AutoCompactionEnabled == nil {
+		e.cfg.AutoCompactionEnabled = new(bool)
+	}
+	*e.cfg.AutoCompactionEnabled = settings.AutoCompaction
+	e.mu.Unlock()
+	return struct{}{}, nil
 }
 
 func (e *Engine) clearThinkingValue(ctx context.Context) error {
@@ -416,60 +327,38 @@ func (e *Engine) SetFastModeEnabled(enabled bool) (bool, error) {
 	if enabled && !e.FastModeAvailable() {
 		return false, errors.New("fast mode is unavailable for the selected provider connection")
 	}
-	return awaitEngineRuntimeOperation(context.Background(), e, func(context.Context) (bool, error) {
-		changed := e.localFastModeEnabledChange(enabled)
-		e.applyFastModeEnabled(enabled)
-		return changed, nil
-	})
+	return await(context.Background(), e, eiq.FastMode[runtimeReducer](enabled))
 }
 
-func (e *Engine) localFastModeEnabledChange(enabled bool) bool {
+func (r runtimeReducer) FastMode(_ context.Context, enabled bool) (bool, error) {
+	e := r.engine
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.cfg.FastModeEnabled != enabled
-}
-
-func (e *Engine) applyFastModeEnabled(enabled bool) bool {
-	e.mu.Lock()
-	changed := false
-	if e.cfg.FastModeEnabled != enabled {
-		e.cfg.FastModeEnabled = enabled
-		changed = true
-	}
-	e.mu.Unlock()
-	if changed {
-	}
-	return changed
+	changed := e.cfg.FastModeEnabled != enabled
+	e.cfg.FastModeEnabled = enabled
+	return changed, nil
 }
 
 func (e *Engine) SetAutoCompactionEnabled(ctx context.Context, enabled bool) (bool, bool, error) {
-	current := e.AutoCompactionEnabled()
-	if current == enabled {
-		return false, current, nil
-	}
-	result, err := awaitEngineRuntimeOperation(ctx, e, func(context.Context) (struct {
-		changed bool
-		enabled bool
-	}, error) {
-		e.applyAutoCompactionEnabled(enabled)
-		return struct {
-			changed bool
-			enabled bool
-		}{changed: true, enabled: enabled}, nil
-	})
+	changed, err := await(ctx, e, eiq.AutoCompaction[runtimeReducer](enabled))
 	if err != nil {
 		return false, e.AutoCompactionEnabled(), err
 	}
-	return result.changed, result.enabled, nil
+	return changed, enabled, nil
 }
 
-func (e *Engine) applyAutoCompactionEnabled(enabled bool) {
+func (r runtimeReducer) AutoCompaction(_ context.Context, enabled bool) (bool, error) {
+	e := r.engine
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.autoCompactionEnabledLocked() == enabled {
+		return false, nil
+	}
 	if e.cfg.AutoCompactionEnabled == nil {
 		e.cfg.AutoCompactionEnabled = new(bool)
 	}
 	*e.cfg.AutoCompactionEnabled = enabled
+	return true, nil
 }
 
 func (e *Engine) QuestionsEnabled() bool {
@@ -482,72 +371,45 @@ func (e *Engine) QuestionsEnabled() bool {
 }
 
 func (e *Engine) SetQuestionsEnabled(enabled bool) (bool, bool) {
-	result, err := awaitEngineRuntimeOperation(context.Background(), e, func(context.Context) (struct {
-		changed bool
-		enabled bool
-	}, error) {
-		changed, current := e.questionsEnabledChange(enabled)
-		if changed {
-			e.applyQuestionsEnabled(enabled)
-			current = enabled
-		}
-		return struct {
-			changed bool
-			enabled bool
-		}{changed: changed, enabled: current}, nil
-	})
+	changed, err := await(context.Background(), e, eiq.Questions[runtimeReducer](enabled))
 	if err != nil {
 		return false, e.QuestionsEnabled()
 	}
-	return result.changed, result.enabled
+	return changed, enabled
 }
 
-func (e *Engine) questionsEnabledChange(enabled bool) (bool, bool) {
+func (r runtimeReducer) Questions(_ context.Context, enabled bool) (bool, error) {
+	e := r.engine
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	current := true
-	if e.cfg.QuestionsEnabled != nil {
-		current = *e.cfg.QuestionsEnabled
-	}
-	return current != enabled, current
-}
-
-func (e *Engine) applyQuestionsEnabled(enabled bool) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	current := true
-	if e.cfg.QuestionsEnabled != nil {
-		current = *e.cfg.QuestionsEnabled
-	}
+	current := e.cfg.QuestionsEnabled == nil || *e.cfg.QuestionsEnabled
 	if current == enabled {
-		return false
+		return false, nil
 	}
 	if e.cfg.QuestionsEnabled == nil {
 		e.cfg.QuestionsEnabled = new(bool)
 	}
 	*e.cfg.QuestionsEnabled = enabled
-	return true
+	return true, nil
 }
 
 func (e *Engine) SetReviewerEnabled(enabled bool) (bool, string, error) {
-	result, err := awaitEngineRuntimeOperation(context.Background(), e, func(context.Context) (struct {
-		changed bool
-		mode    string
-	}, error) {
-		changed, mode, err := e.reviewerEnabledChange(enabled)
-		if err != nil {
-			return struct {
-				changed bool
-				mode    string
-			}{mode: mode}, err
-		}
-		e.applyReviewerEnabled(enabled, mode)
-		return struct {
-			changed bool
-			mode    string
-		}{changed: changed, mode: mode}, nil
-	})
+	result, err := await(context.Background(), e, eiq.ReviewerEnabled[runtimeReducer](enabled))
 	return result.changed, result.mode, err
+}
+
+type reviewerChange struct {
+	changed bool
+	mode    string
+}
+
+func (r runtimeReducer) ReviewerEnabled(_ context.Context, enabled bool) (reviewerChange, error) {
+	e := r.engine
+	changed, mode, err := e.reviewerEnabledChange(enabled)
+	if err == nil {
+		e.applyReviewerEnabled(enabled, mode)
+	}
+	return reviewerChange{changed, mode}, err
 }
 
 func (e *Engine) PrepareReviewerFrequency(frequency string) (string, error) {
@@ -563,7 +425,13 @@ func (e *Engine) PrepareReviewerFrequency(frequency string) (string, error) {
 	return normalized, nil
 }
 
-func (e *Engine) setReviewerFrequency(frequency string) bool {
+func (e *Engine) SetReviewerFrequency(frequency string) bool {
+	changed, err := await(context.Background(), e, eiq.ReviewerFrequency[runtimeReducer](frequency))
+	return err == nil && changed
+}
+
+func (r runtimeReducer) ReviewerFrequency(_ context.Context, frequency string) (bool, error) {
+	e := r.engine
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	current, ok := NormalizeReviewerFrequency(e.cfg.Reviewer.Frequency)
@@ -571,17 +439,10 @@ func (e *Engine) setReviewerFrequency(frequency string) bool {
 		current = "off"
 	}
 	if current == frequency {
-		return false
+		return false, nil
 	}
 	e.cfg.Reviewer.Frequency = frequency
-	return true
-}
-
-func (e *Engine) SetReviewerFrequency(frequency string) bool {
-	changed, err := awaitEngineRuntimeOperation(context.Background(), e, func(context.Context) (bool, error) {
-		return e.setReviewerFrequency(frequency), nil
-	})
-	return err == nil && changed
+	return true, nil
 }
 
 func (e *Engine) reviewerEnabledChange(enabled bool) (bool, string, error) {
@@ -684,6 +545,10 @@ func (e *Engine) ReviewerEnabled() bool {
 func (e *Engine) AutoCompactionEnabled() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.autoCompactionEnabledLocked()
+}
+
+func (e *Engine) autoCompactionEnabledLocked() bool {
 	if e.cfg.AutoCompactionEnabled == nil {
 		return true
 	}
@@ -691,7 +556,7 @@ func (e *Engine) AutoCompactionEnabled() bool {
 }
 
 func (e *Engine) CompactionMode() string {
-	return e.compactionPlannerState().mode(e.contextPolicy)
+	return string(e.contextPolicy.Mode())
 }
 
 func (e *Engine) initReviewerClient() error {
@@ -971,7 +836,7 @@ func (e *Engine) transcriptRuntimeState() *transcriptRuntimeState {
 	defer e.mu.Unlock()
 	if e.transcriptState == nil {
 		e.transcriptState = newTranscriptRuntimeState(transcriptWorkingDir(e.cfg.TranscriptWorkingDir, e.store.Meta().WorkspaceRoot))
-		e.transcriptState.chatProjection().bindTokenEstimator(e.connection.estimator)
+		e.transcriptState.bindTokenEstimator(e.connection.estimator)
 	}
 	return e.transcriptState
 }
@@ -995,38 +860,13 @@ func (e *Engine) modelRequests() *modelRequestRuntimeState {
 }
 
 func (e *Engine) emitRaw(evt Event) error {
-	revision, err := e.TranscriptRevision()
-	if err != nil {
+	// Fail publication when the materialized log is unavailable or inconsistent.
+	if _, err := e.TranscriptRevision(); err != nil {
 		return err
-	}
-	return e.emitRawAtRevision(evt, revision)
-}
-
-func (e *Engine) emitRawAtRevision(evt Event, revision int64) error {
-	evt.TranscriptRevision = revision
-	carriesCommittedRange := eventShouldCarryCommittedEntryCount(evt)
-	if !carriesCommittedRange {
-		evt.CommittedEntryCount = 0
-		evt.CommittedEntryStart = 0
-		evt.CommittedEntryStartSet = false
-	}
-	if evt.CommittedEntryCount == 0 && carriesCommittedRange {
-		evt.CommittedEntryCount = e.CommittedTranscriptEntryCount()
 	}
 	if evt.ContextUsage == nil && eventShouldCarryContextUsage(evt) {
 		usage := e.ContextUsage()
 		evt.ContextUsage = &usage
-	}
-	if !evt.CommittedEntryStartSet && eventMayInferCommittedEntryStart(evt.Kind) {
-		entries := TranscriptEntriesFromEvent(evt)
-		if len(entries) > 0 {
-			start := evt.CommittedEntryCount - len(entries)
-			if start < 0 {
-				start = 0
-			}
-			evt.CommittedEntryStart = start
-			evt.CommittedEntryStartSet = true
-		}
 	}
 	e.transcriptRuntimeState().correlateNativeToolEvent(&evt)
 	if e.cfg.OnEvent != nil {
@@ -1045,12 +885,9 @@ func (e *Engine) publishLiveRunFinished(result LiveRunResult) {
 	if result.Status == RunStatusInterrupted || errors.Is(result.Error, context.Canceled) {
 		return
 	}
-	copyResult := result
-	e.emitRaw(Event{
-		Kind:          EventLiveRunFinished,
-		StepID:        textutil.Value(result.StepID.String()),
-		LiveRunResult: &copyResult,
-	})
+	if err := e.steerOrdered(steeringProvenance{exactStep: &result.StepID}, steering.LiveRunFinished[*outputReducer](result)); err != nil {
+		slog.Error("publish live run completion", "step", result.StepID, "error", err)
+	}
 }
 
 func eventShouldCarryContextUsage(evt Event) bool {
@@ -1062,61 +899,4 @@ func eventShouldCarryContextUsage(evt Event) bool {
 	default:
 		return false
 	}
-}
-
-func eventShouldCarryCommittedEntryCount(evt Event) bool {
-	switch evt.Kind {
-	case EventBackgroundUpdated, EventQuestionCandidateFinished:
-		return false
-	default:
-		return true
-	}
-}
-
-func eventMayInferCommittedEntryStart(kind EventKind) bool {
-	switch kind {
-	case EventCompactionCompleted, EventCompactionFailed, EventBackgroundUpdated:
-		return false
-	default:
-		return true
-	}
-}
-
-func (e *Engine) rememberPendingToolCallStarts(starts map[runtimeids.ToolCallID]int) {
-	if e == nil {
-		return
-	}
-	e.pendingToolCallStartStore().Remember(starts)
-}
-
-func (e *Engine) pendingToolCallStart(callID runtimeids.ToolCallID) (int, bool) {
-	if e == nil {
-		return 0, false
-	}
-	return e.pendingToolCallStartStore().Lookup(callID)
-}
-
-func (e *Engine) forgetPendingToolCallStart(callID runtimeids.ToolCallID) {
-	if e == nil {
-		return
-	}
-	e.pendingToolCallStartStore().Forget(callID)
-}
-
-func (e *Engine) pendingToolCallStartStore() *pendingToolCallStartStore {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.toolCallStarts == nil {
-		e.toolCallStarts = newPendingToolCallStartStore()
-	}
-	return e.toolCallStarts
-}
-
-func (e *Engine) compactionRuntimeState() *compactionRuntimeState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.compactionState == nil {
-		e.compactionState = newCompactionRuntimeState()
-	}
-	return e.compactionState
 }
