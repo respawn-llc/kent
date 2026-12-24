@@ -66,7 +66,7 @@ func TestOverloadRetryRecoveryAndCancellation(t *testing.T) {
 					return Response{}, &ProviderAPIError{StatusCode: textutil.Value(400), Code: UnifiedErrorCodeProviderOverload}
 				}
 				return Response{}, nil
-			}, GenerationRetryOptions{Policy: GenerationRetryAgentStep})
+			}, GenerationRetryOptions{Policy: AgentStepGenerationRetryPolicy()})
 			if interrupt {
 				if !errors.Is(err, context.Canceled) || calls != 1 || time.Since(start) != time.Second {
 					t.Fatalf("interrupted after %s, calls=%d err=%v", time.Since(start), calls, err)
@@ -88,7 +88,7 @@ func TestOrdinaryHTTP400KeepsImmediateFailureWithOverloadRetryEnabled(t *testing
 		}
 	}, GenerationRetryOptions{Schedule: GenerationRetrySchedule{
 		Failures: []time.Duration{time.Nanosecond},
-	}, Policy: GenerationRetryAgentStep})
+	}, Policy: AgentStepGenerationRetryPolicy()})
 	if calls != 1 || !HasHTTPStatus(err, 400) {
 		t.Fatalf("calls=%d error=%v, want one immediate HTTP 400 failure", calls, err)
 	}

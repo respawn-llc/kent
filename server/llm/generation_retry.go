@@ -18,13 +18,33 @@ type GenerationRetrySchedule struct {
 
 const providerOverloadRetryDelay = 3 * time.Minute
 
-type GenerationRetryPolicy uint8
+// GenerationRetryPolicy selects one mutually exclusive generation retry mode.
+type GenerationRetryPolicy struct {
+	kind generationRetryPolicyKind
+}
+
+type generationRetryPolicyKind uint8
 
 const (
-	GenerationRetryOrdinary GenerationRetryPolicy = iota
-	GenerationRetrySingleAttempt
-	GenerationRetryAgentStep
+	generationRetryOrdinary generationRetryPolicyKind = iota
+	generationRetrySingleAttempt
+	generationRetryAgentStep
 )
+
+// OrdinaryGenerationRetryPolicy selects the standard retry schedule.
+func OrdinaryGenerationRetryPolicy() GenerationRetryPolicy {
+	return GenerationRetryPolicy{kind: generationRetryOrdinary}
+}
+
+// SingleAttemptGenerationRetryPolicy selects one provider dispatch.
+func SingleAttemptGenerationRetryPolicy() GenerationRetryPolicy {
+	return GenerationRetryPolicy{kind: generationRetrySingleAttempt}
+}
+
+// AgentStepGenerationRetryPolicy selects ordinary retries and one provider-overload retry.
+func AgentStepGenerationRetryPolicy() GenerationRetryPolicy {
+	return GenerationRetryPolicy{kind: generationRetryAgentStep}
+}
 
 func DefaultGenerationRetrySchedule() GenerationRetrySchedule {
 	return GenerationRetrySchedule{
@@ -47,9 +67,6 @@ type GenerationRetryOptions struct {
 // GenerateWithRetry owns generation-attempt policy; callers retain observation
 // and streaming presentation around each provider attempt.
 func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options GenerationRetryOptions) (Response, error) {
-	if options.Policy > GenerationRetryAgentStep {
-		panic("invalid generation retry policy")
-	}
 	var lastErr error
 	ordinaryRetries := 0
 	providerOverloadRetried := false
@@ -119,7 +136,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 			reset()
 			return Response{}, err
 		}
-		providerOverloadRetry := options.Policy == GenerationRetryAgentStep && IsLongRetryError(err)
+		providerOverloadRetry := options.Policy.kind == generationRetryAgentStep && IsLongRetryError(err)
 		if !providerOverloadRetry && (IsNonRetriableModelError(err) || IsContextLengthOverflowError(err)) {
 			if !HasHTTPStatus(err, 400) {
 				reset()
@@ -128,7 +145,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		}
 		reset()
 		lastErr = err
-		if options.Policy == GenerationRetrySingleAttempt {
+		if options.Policy.kind == generationRetrySingleAttempt {
 			return Response{}, err
 		}
 		var delay time.Duration
