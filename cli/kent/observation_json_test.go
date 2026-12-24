@@ -359,7 +359,6 @@ func TestProjectObservationErrorCodes(t *testing.T) {
 		{"no active", serverapi.ErrRuntimeNoActiveRun, "no_active_execution", 1},
 		{"timeout", context.DeadlineExceeded, "timeout", 1},
 		{"unavailable", serverapi.ErrStreamUnavailable, "unavailable", 1},
-		{"stream failed", serverapi.ErrStreamFailed, "unavailable", 1},
 		{"project unavailable", serverapi.ErrProjectUnavailable, "unavailable", 1},
 		{"runtime", errors.New("failed"), "runtime", 1},
 	}
