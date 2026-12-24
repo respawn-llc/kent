@@ -10,8 +10,6 @@ var generateRetryDelays = llm.DefaultGenerationRetrySchedule().Failures
 var idleStallRetryDelays = llm.DefaultGenerationRetrySchedule().StreamStalls
 var compactionRetryDelays = []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second}
 
-const providerOverloadRetryDelay = 3 * time.Minute
-
 type modelRequestRetryPolicy uint8
 
 const (

@@ -1061,7 +1061,9 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 		if err == nil {
 			return candidate, nil
 		}
-		if !llm.HasHTTPStatus(err, 400) || llm.IsUsageExhaustionError(err) {
+		if !llm.HasHTTPStatus(err, 400) ||
+			llm.IsUsageExhaustionError(err) ||
+			llm.IsLongRetryError(err) {
 			return successfulRequestCandidate{}, err
 		}
 		if emitted.Load() && onAttemptReset != nil {
@@ -1135,9 +1137,9 @@ func generateWithRetryClient(
 	schedule := llm.GenerationRetrySchedule{
 		Failures:     retryPolicy.delays(generateRetryDelays),
 		StreamStalls: retryPolicy.delays(idleStallRetryDelays),
-	}
-	if observed.request.Purpose != nil && *observed.request.Purpose == modelcontract.ProviderOperationPurposeGeneration {
-		schedule.ProviderOverloadRetryDelay = providerOverloadRetryDelay
+		RetryProviderOverload: retryPolicy == modelRequestRetriesAllowed &&
+			observed.request.Purpose != nil &&
+			*observed.request.Purpose == modelcontract.ProviderOperationPurposeGeneration,
 	}
 	return llm.GenerateWithRetry(ctx,
 		func(ctx context.Context, callbacks llm.StreamCallbacks, finished func()) (llm.Response, error) {

@@ -12,10 +12,12 @@ import (
 )
 
 type GenerationRetrySchedule struct {
-	Failures                   []time.Duration
-	StreamStalls               []time.Duration
-	ProviderOverloadRetryDelay time.Duration
+	Failures              []time.Duration
+	StreamStalls          []time.Duration
+	RetryProviderOverload bool
 }
+
+const providerOverloadRetryDelay = 3 * time.Minute
 
 func DefaultGenerationRetrySchedule() GenerationRetrySchedule {
 	return GenerationRetrySchedule{
@@ -107,9 +109,9 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 			reset()
 			return Response{}, err
 		}
-		providerOverloadRetry := !options.SingleAttempt &&
-			IsLongRetryError(err) &&
-			options.Schedule.ProviderOverloadRetryDelay > 0
+		providerOverloadRetry := options.Schedule.RetryProviderOverload &&
+			!options.SingleAttempt &&
+			IsLongRetryError(err)
 		if !providerOverloadRetry && (IsNonRetriableModelError(err) || IsContextLengthOverflowError(err)) {
 			if !HasHTTPStatus(err, 400) {
 				reset()
@@ -121,29 +123,29 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		if options.SingleAttempt {
 			return Response{}, err
 		}
+		var delay time.Duration
 		if providerOverloadRetry {
 			if providerOverloadRetried {
 				break
 			}
 			providerOverloadRetried = true
-			if err := rpcwire.WaitForRetry(ctx, options.Schedule.ProviderOverloadRetryDelay); err != nil {
-				return Response{}, err
+			delay = providerOverloadRetryDelay
+		} else {
+			delays := options.Schedule.Failures
+			if errors.Is(err, ErrModelStreamStalled) {
+				delays = options.Schedule.StreamStalls
 			}
-			continue
+			if llmerrors.IsMessageLimitError(err) {
+				delays = delays[:min(len(delays), 3)]
+			}
+			index := ordinaryRetries
+			ordinaryRetries++
+			if index >= len(delays) {
+				break
+			}
+			delay = delays[index]
 		}
-		delays := options.Schedule.Failures
-		if errors.Is(err, ErrModelStreamStalled) {
-			delays = options.Schedule.StreamStalls
-		}
-		if llmerrors.IsMessageLimitError(err) {
-			delays = delays[:min(len(delays), 3)]
-		}
-		index := ordinaryRetries
-		ordinaryRetries++
-		if index >= len(delays) {
-			break
-		}
-		if err := rpcwire.WaitForRetry(ctx, delays[index]); err != nil {
+		if err := rpcwire.WaitForRetry(ctx, delay); err != nil {
 			return Response{}, err
 		}
 	}

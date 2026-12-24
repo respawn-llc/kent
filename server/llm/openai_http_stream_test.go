@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/shared/config"
@@ -606,32 +607,28 @@ func TestGenerateWithRetryRetriesStructuredHTTP400Overload(t *testing.T) {
 	}))
 	var requestCount atomic.Int32
 	transport.Client = &http.Client{Transport: httpclient.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
-		headers := make(http.Header)
 		requestCount.Add(1)
-		headers.Set("Content-Type", "application/json")
 		return &http.Response{
 			StatusCode: http.StatusBadRequest,
-			Header:     headers,
 			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"server_error","code":"server_is_overloaded","message":"busy"}}`)),
 			Request:    request,
 		}, nil
 	})}
 	client := NewResponsesClient(transport, nil)
-	_, err := GenerateWithRetry(t.Context(), func(ctx context.Context, callbacks StreamCallbacks, _ func()) (Response, error) {
-		return client.Generate(ctx, Request{
-			Model:           "gpt-6-sol",
-			SessionID:       textutil.Value("test-session"),
-			ToolChoiceMode:  ToolChoiceModeAutomatic,
-			ReasoningEffort: "high",
-		}, callbacks)
-	}, GenerationRetryOptions{Schedule: GenerationRetrySchedule{ProviderOverloadRetryDelay: time.Nanosecond}})
-	var providerErr *ProviderAPIError
-	if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
-		t.Fatalf("generation error = %v, want final provider overload", err)
-	}
-	if got := requestCount.Load(); got != 2 {
-		t.Fatalf("provider requests = %d, want one retry after the overload response", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, err := GenerateWithRetry(t.Context(), func(ctx context.Context, callbacks StreamCallbacks, _ func()) (Response, error) {
+			return client.Generate(ctx, Request{
+				Model:           "gpt-6-sol",
+				SessionID:       textutil.Value("test-session"),
+				ToolChoiceMode:  ToolChoiceModeAutomatic,
+				ReasoningEffort: "high",
+			}, callbacks)
+		}, GenerationRetryOptions{Schedule: GenerationRetrySchedule{RetryProviderOverload: true}})
+		if !IsLongRetryError(err) || requestCount.Load() != 2 || time.Since(start) != 3*time.Minute {
+			t.Fatalf("error=%v requests=%d elapsed=%s, want one retry after three minutes", err, requestCount.Load(), time.Since(start))
+		}
+	})
 }
 
 func TestGenerateWithRetryRetriesNormallyClosedStreamBeforeResponseCompletion(t *testing.T) {
