@@ -335,10 +335,16 @@ func (s *ResponsesStub) serveRoute(route Route) http.HandlerFunc {
 			http.Error(writer, "unexpected model operation", http.StatusBadRequest)
 			return
 		}
-		if operation != nil {
-			defer s.completeRequired()
+		requiredFinished := false
+		completeRequired := func() {
+			if requiredFinished {
+				return
+			}
+			requiredFinished = true
+			s.completeRequired()
 		}
-		s.writeOperationResponse(ctx, writer, requestRoute, operation)
+		defer completeRequired()
+		s.writeOperationResponse(ctx, writer, requestRoute, operation, completeRequired)
 	}
 }
 
@@ -410,7 +416,13 @@ func (s *ResponsesStub) completeRequired() {
 	s.notify()
 }
 
-func (s *ResponsesStub) writeOperationResponse(ctx context.Context, writer http.ResponseWriter, route Route, operation *RequiredOperation) {
+func (s *ResponsesStub) writeOperationResponse(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	route Route,
+	operation *RequiredOperation,
+	completeRequired func(),
+) {
 	if operation != nil && operation.Release != nil {
 		select {
 		case <-ctx.Done():
@@ -423,12 +435,13 @@ func (s *ResponsesStub) writeOperationResponse(ctx context.Context, writer http.
 		if operation.FailureHTTPStatus != nil {
 			status = *operation.FailureHTTPStatus
 		}
+		completeRequired()
 		http.Error(writer, "declared provider failure", status)
 		return
 	}
 	switch route {
 	case RouteResponses:
-		s.writeResponse(ctx, writer, operation)
+		s.writeResponse(ctx, writer, operation, completeRequired)
 	case RouteCompact:
 		writer.Header().Set("Content-Type", "text/event-stream")
 		if operation != nil && operation.Outcome == OutcomeHoldSSE {
@@ -436,7 +449,7 @@ func (s *ResponsesStub) writeOperationResponse(ctx context.Context, writer http.
 			return
 		}
 		checkpoint := map[string]any{"type": "compaction", "id": "cmp_stub", "encrypted_content": "encrypted_stub_checkpoint"}
-		if !s.writeResponseCompleted(writer, "", []any{checkpoint}, llm.Usage{}) {
+		if !s.writeResponseCompleted(writer, "", []any{checkpoint}, llm.Usage{}, completeRequired) {
 			return
 		}
 		s.writeResponseDone(writer)
@@ -445,7 +458,12 @@ func (s *ResponsesStub) writeOperationResponse(ctx context.Context, writer http.
 	}
 }
 
-func (s *ResponsesStub) writeResponse(ctx context.Context, writer http.ResponseWriter, operation *RequiredOperation) {
+func (s *ResponsesStub) writeResponse(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	operation *RequiredOperation,
+	completeRequired func(),
+) {
 	if operation == nil {
 		http.Error(writer, "response operation is not declared", http.StatusBadRequest)
 		return
@@ -466,7 +484,7 @@ func (s *ResponsesStub) writeResponse(ctx context.Context, writer http.ResponseW
 				return
 			}
 		}
-		if !s.writeResponseCompleted(writer, "", responseOutput(operation.Output, operation.ResponsePhase), llm.Usage{}) {
+		if !s.writeResponseCompleted(writer, "", responseOutput(operation.Output, operation.ResponsePhase), llm.Usage{}, completeRequired) {
 			return
 		}
 		s.writeResponseDone(writer)
@@ -481,6 +499,7 @@ func (s *ResponsesStub) writeResponse(ctx context.Context, writer http.ResponseW
 		return
 	default:
 	}
+	completeRequired()
 	if err := writeJSON(writer, http.StatusOK, map[string]any{"output": responseOutput(operation.Output, operation.ResponsePhase)}); err != nil {
 		s.recordFailure(fmt.Errorf("write JSON response: %w", err))
 	}
@@ -515,7 +534,13 @@ func (s *ResponsesStub) writeResponseAssistantDelta(writer http.ResponseWriter, 
 	return s.writeResponseEvent(writer, map[string]any{"type": "response.output_text.delta", "output_index": index, "delta": delta.Text})
 }
 
-func (s *ResponsesStub) writeResponseCompleted(writer http.ResponseWriter, model string, output []any, usage llm.Usage) bool {
+func (s *ResponsesStub) writeResponseCompleted(
+	writer http.ResponseWriter,
+	model string,
+	output []any,
+	usage llm.Usage,
+	completeRequired func(),
+) bool {
 	for index, item := range output {
 		if !s.writeResponseEvent(writer, map[string]any{"type": "response.output_item.done", "output_index": index, "item": item}) {
 			return false
@@ -525,6 +550,11 @@ func (s *ResponsesStub) writeResponseCompleted(writer http.ResponseWriter, model
 	counts := map[string]any{"input_tokens": usage.InputTokens, "output_tokens": usage.OutputTokens}
 	if usage.InputTokens != nil && usage.OutputTokens != nil {
 		counts["total_tokens"] = *usage.InputTokens + *usage.OutputTokens
+	}
+	if completeRequired != nil {
+		// The client can start its next request as soon as it reads this event,
+		// while this handler is still finishing the stream.
+		completeRequired()
 	}
 	return s.writeResponseEvent(writer, map[string]any{
 		"type": "response.completed",

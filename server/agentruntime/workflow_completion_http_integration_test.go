@@ -75,7 +75,7 @@ func TestWorkflowCompatibleResponsesHTTPBlackBoxGatesUnphasedAnswer(t *testing.T
 	)
 
 	if _, err := eng.SubmitUserMessage(context.Background(), "run"); err != nil {
-		t.Fatalf("submit workflow turn: %v", err)
+		t.Fatalf("submit workflow turn: %v (Responses stub failure: %v)", err, stub.Snapshot().Failure)
 	}
 	if got := controller.violations.Load(); got != 1 {
 		t.Fatalf("violations = %d, want 1", got)
