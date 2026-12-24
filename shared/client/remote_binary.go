@@ -13,7 +13,6 @@ import (
 	connectionpb "core/shared/protoapi/gen/kent/api/connection"
 	serverpb "core/shared/protoapi/gen/kent/api/server"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
-	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -108,13 +107,6 @@ func generatedPlatformFailure[Failure comparableProtoMessage](failure Failure) (
 	}
 	if typed, ok := any(failure).(generatedServerNotReadyFailure); ok && typed.GetServerNotReady() != nil {
 		return protoapi.ServerNotReadyFromProto(typed.GetServerNotReady()), true
-	}
-	if typed, ok := any(failure).(*taskpb.ObserveError); ok {
-		detail := typed.GetInternalFailure()
-		if detail != nil && detail.Cause == nil && detail.Operation == nil && detail.SessionTarget == nil {
-			// Cause-free Observe failures use the existing stream-failure classification.
-			return serverapi.ErrStreamFailed, true
-		}
 	}
 	if typed, ok := any(failure).(generatedInternalFailure); ok && typed.GetInternalFailure() != nil {
 		return protoapi.InternalFailureFromProto(typed.GetInternalFailure()), true
