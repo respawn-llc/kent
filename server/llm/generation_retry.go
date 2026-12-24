@@ -16,6 +16,36 @@ type GenerationRetrySchedule struct {
 	StreamStalls []time.Duration
 }
 
+const providerOverloadRetryDelay = 3 * time.Minute
+
+// GenerationRetryPolicy selects one mutually exclusive generation retry mode.
+type GenerationRetryPolicy struct {
+	kind generationRetryPolicyKind
+}
+
+type generationRetryPolicyKind uint8
+
+const (
+	generationRetryOrdinary generationRetryPolicyKind = iota
+	generationRetrySingleAttempt
+	generationRetryAgentStep
+)
+
+// OrdinaryGenerationRetryPolicy selects the standard retry schedule.
+func OrdinaryGenerationRetryPolicy() GenerationRetryPolicy {
+	return GenerationRetryPolicy{kind: generationRetryOrdinary}
+}
+
+// SingleAttemptGenerationRetryPolicy selects one provider dispatch.
+func SingleAttemptGenerationRetryPolicy() GenerationRetryPolicy {
+	return GenerationRetryPolicy{kind: generationRetrySingleAttempt}
+}
+
+// AgentStepGenerationRetryPolicy selects ordinary retries and one provider-overload retry.
+func AgentStepGenerationRetryPolicy() GenerationRetryPolicy {
+	return GenerationRetryPolicy{kind: generationRetryAgentStep}
+}
+
 func DefaultGenerationRetrySchedule() GenerationRetrySchedule {
 	return GenerationRetrySchedule{
 		Failures:     []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second},
@@ -27,7 +57,7 @@ type GenerationAttempt func(context.Context, StreamCallbacks, func()) (Response,
 
 type GenerationRetryOptions struct {
 	Schedule          GenerationRetrySchedule
-	SingleAttempt     bool
+	Policy            GenerationRetryPolicy
 	NonRetryable      func(error) bool
 	Callbacks         StreamCallbacks
 	OnAttemptReset    func()
@@ -38,7 +68,9 @@ type GenerationRetryOptions struct {
 // and streaming presentation around each provider attempt.
 func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options GenerationRetryOptions) (Response, error) {
 	var lastErr error
-	for i := 0; ; i++ {
+	ordinaryRetries := 0
+	providerOverloadRetried := false
+	for {
 		var emitted, reasoningEmitted bool
 		var done atomic.Bool
 		callbacks := options.Callbacks
@@ -104,7 +136,8 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 			reset()
 			return Response{}, err
 		}
-		if IsNonRetriableModelError(err) || IsContextLengthOverflowError(err) {
+		providerOverloadRetry := options.Policy.kind == generationRetryAgentStep && IsLongRetryError(err)
+		if !providerOverloadRetry && (IsNonRetriableModelError(err) || IsContextLengthOverflowError(err)) {
 			if !HasHTTPStatus(err, 400) {
 				reset()
 			}
@@ -112,20 +145,32 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		}
 		reset()
 		lastErr = err
-		if options.SingleAttempt {
+		if options.Policy.kind == generationRetrySingleAttempt {
 			return Response{}, err
 		}
-		delays := options.Schedule.Failures
-		if errors.Is(err, ErrModelStreamStalled) {
-			delays = options.Schedule.StreamStalls
+		var delay time.Duration
+		if providerOverloadRetry {
+			if providerOverloadRetried {
+				break
+			}
+			providerOverloadRetried = true
+			delay = providerOverloadRetryDelay
+		} else {
+			delays := options.Schedule.Failures
+			if errors.Is(err, ErrModelStreamStalled) {
+				delays = options.Schedule.StreamStalls
+			}
+			if llmerrors.IsMessageLimitError(err) {
+				delays = delays[:min(len(delays), 3)]
+			}
+			index := ordinaryRetries
+			ordinaryRetries++
+			if index >= len(delays) {
+				break
+			}
+			delay = delays[index]
 		}
-		if llmerrors.IsMessageLimitError(err) {
-			delays = delays[:min(len(delays), 3)]
-		}
-		if i >= len(delays) {
-			break
-		}
-		if err := rpcwire.WaitForRetry(ctx, delays[i]); err != nil {
+		if err := rpcwire.WaitForRetry(ctx, delay); err != nil {
 			return Response{}, err
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/shared/config"
@@ -597,6 +598,37 @@ func TestGenerateWithRetryRetriesWrappedEOFBeforeResponseCompletion(t *testing.T
 	if response.Assistant.Content == nil || *response.Assistant.Content != "recovered" {
 		t.Fatalf("assistant response = %+v, want recovered response", response.Assistant)
 	}
+}
+
+func TestGenerateWithRetryRetriesStructuredHTTP400Overload(t *testing.T) {
+	transport := newTestHTTPTransport(t, staticAuthHeader{}, testConnectionRegistration(t, config.ProviderConnection{
+		Protocol: config.ConnectionResponses,
+		Endpoint: textutil.Value("https://compatible.example/v1"),
+	}))
+	var requestCount atomic.Int32
+	transport.Client = &http.Client{Transport: httpclient.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requestCount.Add(1)
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"server_error","code":"server_is_overloaded","message":"busy"}}`)),
+			Request:    request,
+		}, nil
+	})}
+	client := NewResponsesClient(transport, nil)
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, err := GenerateWithRetry(t.Context(), func(ctx context.Context, callbacks StreamCallbacks, _ func()) (Response, error) {
+			return client.Generate(ctx, Request{
+				Model:           "gpt-6-sol",
+				SessionID:       textutil.Value("test-session"),
+				ToolChoiceMode:  ToolChoiceModeAutomatic,
+				ReasoningEffort: "high",
+			}, callbacks)
+		}, GenerationRetryOptions{Policy: AgentStepGenerationRetryPolicy()})
+		if !IsLongRetryError(err) || requestCount.Load() != 2 || time.Since(start) != 3*time.Minute {
+			t.Fatalf("error=%v requests=%d elapsed=%s, want one retry after three minutes", err, requestCount.Load(), time.Since(start))
+		}
+	})
 }
 
 func TestGenerateWithRetryRetriesNormallyClosedStreamBeforeResponseCompletion(t *testing.T) {

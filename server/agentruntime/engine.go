@@ -1061,7 +1061,9 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 		if err == nil {
 			return candidate, nil
 		}
-		if !llm.HasHTTPStatus(err, 400) || llm.IsUsageExhaustionError(err) {
+		if !llm.HasHTTPStatus(err, 400) ||
+			llm.IsUsageExhaustionError(err) ||
+			llm.IsLongRetryError(err) {
 			return successfulRequestCandidate{}, err
 		}
 		if emitted.Load() && onAttemptReset != nil {
@@ -1132,15 +1134,23 @@ func generateWithRetryClient(
 	onAttemptReset func(),
 	onAttemptFinished func(),
 ) (llm.Response, error) {
+	schedule := llm.GenerationRetrySchedule{
+		Failures:     generateRetryDelays,
+		StreamStalls: idleStallRetryDelays,
+	}
+	generationRetryPolicy := llm.OrdinaryGenerationRetryPolicy()
+	if retryPolicy == modelRequestSingleAttempt {
+		generationRetryPolicy = llm.SingleAttemptGenerationRetryPolicy()
+	} else if observed.request.Purpose != nil && *observed.request.Purpose == modelcontract.ProviderOperationPurposeGeneration {
+		generationRetryPolicy = llm.AgentStepGenerationRetryPolicy()
+	}
 	return llm.GenerateWithRetry(ctx,
 		func(ctx context.Context, callbacks llm.StreamCallbacks, finished func()) (llm.Response, error) {
 			return client.generateObserved(ctx, observed, callbacks, finished)
 		},
 		llm.GenerationRetryOptions{
-			Schedule: llm.GenerationRetrySchedule{
-				Failures: retryPolicy.delays(generateRetryDelays), StreamStalls: retryPolicy.delays(idleStallRetryDelays),
-			},
-			SingleAttempt: retryPolicy == modelRequestSingleAttempt,
+			Schedule: schedule,
+			Policy:   generationRetryPolicy,
 			NonRetryable: func(err error) bool {
 				var observationErr *cacheObservationDispatchError
 				return errors.As(err, &observationErr)
