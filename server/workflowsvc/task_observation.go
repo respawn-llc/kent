@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -112,23 +113,46 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 		}
 	}
 
-	if req.Mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
-		attention, err := s.readModels.Attention.ListTask(ctx, &taskpb.TaskAttentionListRequest{TaskId: req.TaskId})
+	includeQuestions := req.Mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH
+	includeApprovals := req.ApprovalPolicy == taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_REPORT
+	if includeQuestions || includeApprovals {
+		var approvals []workflow.PendingApproval
+		if includeApprovals {
+			approvals, err = s.store.ListPendingApprovals(ctx, workflow.TaskID(req.TaskId))
+			if err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return nil, false, normalizeTaskObservationError(err)
+				}
+				slog.ErrorContext(ctx, "pending workflow approvals read failed", "task_id", req.TaskId, "error", err)
+				return nil, false, serverapi.ErrStreamFailed
+			}
+		}
+		attention, err := s.readModels.Attention.ListTaskForObservation(
+			ctx, req.TaskId, approvals, includeQuestions,
+		)
 		if err != nil {
 			return nil, false, normalizeTaskObservationError(err)
 		}
-		for _, item := range attention.Items {
-			if _, ok := item.GetDetail().(*taskpb.AttentionItem_Question); !ok {
-				continue
+		for _, item := range attention {
+			switch item.GetDetail().(type) {
+			case *taskpb.AttentionItem_Question:
+				outcome, kind, err := taskQuestion(item, nodeKeys)
+				if err != nil {
+					return nil, false, err
+				}
+				if slices.Contains(req.ExcludedPromptKinds, kind) {
+					continue
+				}
+				response.Outcomes = append(response.Outcomes, outcome)
+			case *taskpb.AttentionItem_Approval:
+				response.Outcomes = append(response.Outcomes, &taskpb.ObserveOutcome{
+					Outcome: &taskpb.ObserveOutcome_WorkflowTransitionApproval{
+						WorkflowTransitionApproval: &taskpb.ObserveWorkflowTransitionApproval{
+							ApprovalSnapshot: item.GetApproval().GetApprovalSnapshot(),
+						},
+					},
+				})
 			}
-			outcome, kind, err := taskQuestion(item, nodeKeys)
-			if err != nil {
-				return nil, false, err
-			}
-			if slices.Contains(req.ExcludedPromptKinds, kind) {
-				continue
-			}
-			response.Outcomes = append(response.Outcomes, outcome)
 		}
 	}
 	return response, len(response.Outcomes) > 0, nil

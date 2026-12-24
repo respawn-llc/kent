@@ -130,7 +130,7 @@ func TestServiceCreatesValidatesLinksAndStartsDefaultWorkflowTask(t *testing.T) 
 		Id: agentID, Key: "agent", Kind: pb.NodeKind_WORKFLOW_NODE_KIND_AGENT, DisplayName: "Agent", SubagentRole: proto.String("coder"),
 	})
 	graph.TransitionGroups = append(graph.TransitionGroups, &pb.GraphDraftTransitionGroup{Id: startGroupID, SourceNodeId: startID, TransitionId: "start", DisplayName: "Start"}, &pb.GraphDraftTransitionGroup{Id: doneGroupID, SourceNodeId: agentID, TransitionId: "done", DisplayName: "Done"})
-	graph.Edges = append(graph.Edges, &pb.GraphDraftEdge{Id: startEdgeID, TransitionGroupId: startGroupID, Key: "start", TargetNodeId: agentID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, PromptTemplate: "Do work.", ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}}, &pb.GraphDraftEdge{Id: doneEdgeID, TransitionGroupId: doneGroupID, Key: "done", TargetNodeId: doneID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}})
+	graph.Edges = append(graph.Edges, &pb.GraphDraftEdge{Id: startEdgeID, TransitionGroupId: startGroupID, Key: "start", TargetNodeId: agentID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, PromptTemplate: "Do work.", ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}}, &pb.GraphDraftEdge{Id: doneEdgeID, TransitionGroupId: doneGroupID, Key: "done", TargetNodeId: doneID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}})
 	saved, err := service.SaveWorkflowGraph(ctx, &pb.GraphSaveRequest{
 		WorkflowId: created.Workflow.Id, ExpectedVersion: def.Definition.Workflow.Version, Graph: graph,
 	})
@@ -2621,6 +2621,184 @@ func TestServiceWorkflowDeletePreviewsBlocksAndPublishesDeletion(t *testing.T) {
 	}
 }
 
+func TestValidateWorkflowGraphDraftNormalizesNodeKeysBeforeValidation(t *testing.T) {
+	ctx, service, _ := newWorkflowServiceTestContext(t)
+	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
+	current, err := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
+	if err != nil {
+		t.Fatalf("GetWorkflow: %v", err)
+	}
+	graph := protoapi.WorkflowGraphDraftFromDefinition(current.Definition)
+	agentID := workflowServiceNodeIDByKey(t, current.Definition, "agent")
+	doneID := workflowServiceNodeIDByKey(t, current.Definition, "done")
+	doneEdgeID := ""
+	for _, node := range graph.Nodes {
+		switch node.Id {
+		case agentID:
+			node.Key = " agent "
+		}
+	}
+	for _, edge := range graph.Edges {
+		if edge.TargetNodeId == doneID {
+			doneEdgeID = edge.Id
+			edge.ContextMode = pb.ContextMode_WORKFLOW_CONTEXT_MODE_CONTINUE_SESSION
+			edge.ContextSource = &pb.GraphDraftContextSource{
+				Kind:    pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_SELECTED_NODE,
+				NodeKey: proto.String(" agent "),
+			}
+		}
+	}
+
+	request := &pb.GraphValidateDraftRequest{
+		WorkflowId: workflowID.String(),
+		Graph:      graph,
+		Modes:      []pb.ValidationMode{pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT},
+	}
+	if err := protoapi.Validate(request); err != nil {
+		t.Fatalf("validate request contract: %v", err)
+	}
+	validated, err := service.ValidateWorkflowGraphDraft(ctx, request)
+	if err != nil {
+		t.Fatalf("ValidateWorkflowGraphDraft: %v", err)
+	}
+	draftResult := workflowServiceValidation(t, validated.Results, pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT)
+	if !draftResult.Valid {
+		t.Fatalf("draft validation = %+v, want a padded selected Node key to resolve after trimming", draftResult)
+	}
+	if workflowValidationHasCode(draftResult.Errors, "workflow.validation.invalid_context_source") {
+		t.Fatalf("draft validation = %+v, want padded Context Source to resolve to its normalized Node key", draftResult)
+	}
+
+	previewRequest := &pb.GraphSavePreviewRequest{
+		WorkflowId:      workflowID.String(),
+		ExpectedVersion: current.Definition.Workflow.Version,
+		Graph:           graph,
+	}
+	if err := protoapi.Validate(previewRequest); err != nil {
+		t.Fatalf("validate padded-key save preview request: %v", err)
+	}
+	preview, err := service.PreviewWorkflowGraphSave(ctx, previewRequest)
+	if err != nil || !preview.CanSave {
+		t.Fatalf("PreviewWorkflowGraphSave padded key = %+v, %v; want saveable", preview, err)
+	}
+	saveRequest := &pb.GraphSaveRequest{
+		WorkflowId:      workflowID.String(),
+		ExpectedVersion: current.Definition.Workflow.Version,
+		Graph:           graph,
+	}
+	if err := protoapi.Validate(saveRequest); err != nil {
+		t.Fatalf("validate padded-key save request: %v", err)
+	}
+	saved, err := service.SaveWorkflowGraph(ctx, saveRequest)
+	if err != nil || !saved.Saved || saved.Definition == nil {
+		t.Fatalf("SaveWorkflowGraph padded key = %+v, %v; want saved definition", saved, err)
+	}
+	if node := workflowServiceNodeByID(t, saved.Definition, agentID); node.Key != "agent" {
+		t.Fatalf("saved padded Node key = %q, want canonical key", node.Key)
+	}
+	if edge := workflowServiceEdgeByID(t, saved.Definition, doneEdgeID); edge.ContextSource.GetNodeKey() != "agent" {
+		t.Fatalf("saved selected Context Source = %q, want normalized Node key", edge.ContextSource.GetNodeKey())
+	}
+
+	for _, invalidKey := range []string{"bad-key", "  "} {
+		invalidGraph := proto.CloneOf(graph)
+		for _, edge := range invalidGraph.Edges {
+			if edge.TargetNodeId == doneID {
+				edge.ContextSource.NodeKey = proto.String(invalidKey)
+			}
+		}
+		invalidRequest := &pb.GraphValidateDraftRequest{
+			WorkflowId: workflowID.String(),
+			Graph:      invalidGraph,
+			Modes:      []pb.ValidationMode{pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT},
+		}
+		if err := protoapi.Validate(invalidRequest); err != nil {
+			t.Fatalf("validate malformed selected-key request contract: %v", err)
+		}
+		invalidValidation, err := service.ValidateWorkflowGraphDraft(ctx, invalidRequest)
+		if err != nil {
+			t.Fatalf("ValidateWorkflowGraphDraft malformed key %q: %v", invalidKey, err)
+		}
+		invalidResult := workflowServiceValidation(t, invalidValidation.Results, pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT)
+		if invalidResult.Valid || !workflowValidationHasCode(invalidResult.Errors, "workflow.validation.invalid_context_source") {
+			t.Fatalf("draft validation for malformed selected key %q = %+v, want blocking invalid Context Source", invalidKey, invalidResult)
+		}
+
+		invalidPreviewRequest := &pb.GraphSavePreviewRequest{
+			WorkflowId:      workflowID.String(),
+			ExpectedVersion: saved.Definition.Workflow.Version,
+			Graph:           invalidGraph,
+		}
+		if err := protoapi.Validate(invalidPreviewRequest); err != nil {
+			t.Fatalf("validate malformed save-preview request contract: %v", err)
+		}
+		invalidPreview, err := service.PreviewWorkflowGraphSave(ctx, invalidPreviewRequest)
+		if err != nil || invalidPreview.CanSave {
+			t.Fatalf("PreviewWorkflowGraphSave malformed key %q = %+v, %v; want blocked", invalidKey, invalidPreview, err)
+		}
+
+		invalidSaveRequest := &pb.GraphSaveRequest{
+			WorkflowId:      workflowID.String(),
+			ExpectedVersion: saved.Definition.Workflow.Version,
+			Graph:           invalidGraph,
+		}
+		if err := protoapi.Validate(invalidSaveRequest); err != nil {
+			t.Fatalf("validate malformed save request contract: %v", err)
+		}
+		invalidSave, err := service.SaveWorkflowGraph(ctx, invalidSaveRequest)
+		afterInvalidSave, readErr := service.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
+		if readErr != nil {
+			t.Fatalf("GetWorkflow after malformed selected key %q: %v", invalidKey, readErr)
+		}
+		if err != nil || invalidSave.Saved || invalidSave.CurrentVersion != saved.Definition.Workflow.Version ||
+			afterInvalidSave.Definition.Workflow.Version != saved.Definition.Workflow.Version ||
+			workflowServiceNodeByID(t, afterInvalidSave.Definition, agentID).Key != "agent" ||
+			workflowServiceEdgeByID(t, afterInvalidSave.Definition, doneEdgeID).ContextSource.GetNodeKey() != "agent" {
+			t.Fatalf("SaveWorkflowGraph malformed key %q = %+v, %v; Workflow after save = %+v; want unchanged", invalidKey, invalidSave, err, afterInvalidSave.Definition)
+		}
+	}
+
+	duplicateGraph := proto.CloneOf(graph)
+	for _, node := range duplicateGraph.Nodes {
+		if node.Id == doneID {
+			node.Key = "agent"
+		}
+	}
+	duplicateRequest := &pb.GraphValidateDraftRequest{
+		WorkflowId: workflowID.String(),
+		Graph:      duplicateGraph,
+		Modes:      []pb.ValidationMode{pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT},
+	}
+	if err := protoapi.Validate(duplicateRequest); err != nil {
+		t.Fatalf("validate duplicate request contract: %v", err)
+	}
+	duplicateValidation, err := service.ValidateWorkflowGraphDraft(ctx, duplicateRequest)
+	if err != nil {
+		t.Fatalf("ValidateWorkflowGraphDraft duplicate: %v", err)
+	}
+	duplicateResult := workflowServiceValidation(t, duplicateValidation.Results, pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT)
+	if duplicateResult.Valid || !workflowValidationHasCode(duplicateResult.Errors, "workflow.validation.duplicate_node_key") {
+		t.Fatalf("draft validation = %+v, want duplicate Node keys after trimming", duplicateResult)
+	}
+
+	duplicatePreviewRequest := &pb.GraphSavePreviewRequest{
+		WorkflowId:      workflowID.String(),
+		ExpectedVersion: saved.Definition.Workflow.Version,
+		Graph:           duplicateGraph,
+	}
+	if err := protoapi.Validate(duplicatePreviewRequest); err != nil {
+		t.Fatalf("validate duplicate preview request contract: %v", err)
+	}
+	preview, err = service.PreviewWorkflowGraphSave(ctx, duplicatePreviewRequest)
+	if err != nil {
+		t.Fatalf("PreviewWorkflowGraphSave: %v", err)
+	}
+	previewResult := workflowServiceValidation(t, preview.ValidationResults, pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT)
+	if !workflowValidationHasCode(previewResult.Errors, "workflow.validation.duplicate_node_key") {
+		t.Fatalf("save preview validation = %+v, want duplicate Node keys after trimming", previewResult)
+	}
+}
+
 func hasWorkflowUnlinkBlocker(blockers []*pb.UnlinkProjectBlocker, code string, count int32) bool {
 	for _, blocker := range blockers {
 		if blocker.Code == code && blocker.Count == count {
@@ -2842,7 +3020,7 @@ func TestServiceWorkflowGraphValidationParityForUnavailableAssigneeAndInvalidScr
 		DisplayName: "Script",
 	})
 	graph.TransitionGroups = append(graph.TransitionGroups, &pb.GraphDraftTransitionGroup{Id: scriptTransitionID, SourceNodeId: agentID, TransitionId: "script", DisplayName: "Script"}, &pb.GraphDraftTransitionGroup{Id: scriptDoneTransitionID, SourceNodeId: scriptID, TransitionId: "script_done", DisplayName: "Done"})
-	graph.Edges = append(graph.Edges, &pb.GraphDraftEdge{Id: workflowServiceGraphEntityID("edge-agent-script-" + workflowID.String()), TransitionGroupId: scriptTransitionID, Key: "script", TargetNodeId: scriptID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}}, &pb.GraphDraftEdge{Id: workflowServiceGraphEntityID("edge-script-done-" + workflowID.String()), TransitionGroupId: scriptDoneTransitionID, Key: "done", TargetNodeId: doneID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}})
+	graph.Edges = append(graph.Edges, &pb.GraphDraftEdge{Id: workflowServiceGraphEntityID("edge-agent-script-" + workflowID.String()), TransitionGroupId: scriptTransitionID, Key: "script", TargetNodeId: scriptID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}}, &pb.GraphDraftEdge{Id: workflowServiceGraphEntityID("edge-script-done-" + workflowID.String()), TransitionGroupId: scriptDoneTransitionID, Key: "done", TargetNodeId: doneID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}})
 	savedScript, err := service.SaveWorkflowGraph(ctx, &pb.GraphSaveRequest{
 		WorkflowId:      workflowID.String(),
 		ExpectedVersion: source.Definition.Workflow.Version,
@@ -2945,7 +3123,7 @@ func TestServiceWorkflowGraphSaveProjectsRemovedTransitionBranchImpactDeterminis
 		AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED,
 		ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED,
 		ContextMode:       pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION,
-		ContextSource:     &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+		ContextSource:     &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 	})
 	added, err := service.SaveWorkflowGraph(ctx, &pb.GraphSaveRequest{
 		WorkflowId:      workflowID.String(),
@@ -3088,7 +3266,7 @@ func TestServiceWorkflowGraphSaveRejectsStaleNoop(t *testing.T) {
 }
 
 func TestServiceWorkflowGraphSaveResolvesNodeGroupKeyWhenIDIsAbsent(t *testing.T) {
-	ctx, service, workflowID := newWorkflowGraphAtomicFanOutFixture(t)
+	ctx, service, workflowID, _ := newWorkflowGraphAtomicFanOutFixture(t)
 	current, groupID := addWorkflowGraphAtomicParallelNodeGroup(t, ctx, service, workflowID)
 	graph := protoapi.WorkflowGraphDraftFromDefinition(current)
 	for index := range graph.Nodes {
@@ -3117,7 +3295,7 @@ func TestServiceWorkflowGraphSaveResolvesNodeGroupKeyWhenIDIsAbsent(t *testing.T
 }
 
 func TestServiceWorkflowGraphSaveAllowsRemovingNodeGroupWithoutConfirmation(t *testing.T) {
-	ctx, service, workflowID := newWorkflowGraphAtomicFanOutFixture(t)
+	ctx, service, workflowID, _ := newWorkflowGraphAtomicFanOutFixture(t)
 	current, removedGroupID := addWorkflowGraphAtomicParallelNodeGroup(t, ctx, service, workflowID)
 	graph := protoapi.WorkflowGraphDraftFromDefinition(current)
 	graph.NodeGroups = slices.DeleteFunc(graph.NodeGroups, func(group *pb.GraphDraftNodeGroup) bool {
@@ -3634,7 +3812,7 @@ func createWorkflowServiceValidWorkflow(t *testing.T, ctx context.Context, servi
 		Id: agentID, Key: "agent", Kind: pb.NodeKind_WORKFLOW_NODE_KIND_AGENT, DisplayName: "Agent", SubagentRole: proto.String("coder"),
 	})
 	graph.TransitionGroups = append(graph.TransitionGroups, &pb.GraphDraftTransitionGroup{Id: startGroupID, SourceNodeId: startID, TransitionId: "start", DisplayName: "Start"}, &pb.GraphDraftTransitionGroup{Id: doneGroupID, SourceNodeId: agentID, TransitionId: "done", DisplayName: "Done"})
-	graph.Edges = append(graph.Edges, &pb.GraphDraftEdge{Id: startEdgeID, TransitionGroupId: startGroupID, Key: "start", TargetNodeId: agentID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, PromptTemplate: "Do work.", ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}}, &pb.GraphDraftEdge{Id: doneEdgeID, TransitionGroupId: doneGroupID, Key: "done", TargetNodeId: doneID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}})
+	graph.Edges = append(graph.Edges, &pb.GraphDraftEdge{Id: startEdgeID, TransitionGroupId: startGroupID, Key: "start", TargetNodeId: agentID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, PromptTemplate: "Do work.", ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}}, &pb.GraphDraftEdge{Id: doneEdgeID, TransitionGroupId: doneGroupID, Key: "done", TargetNodeId: doneID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}})
 	saved, err := service.SaveWorkflowGraph(ctx, &pb.GraphSaveRequest{
 		WorkflowId: created.Workflow.Id, ExpectedVersion: def.Definition.Workflow.Version, Graph: graph,
 	})
@@ -3687,7 +3865,7 @@ func createWorkflowServiceChainedWorkflow(t *testing.T, ctx context.Context, ser
 	graph := protoapi.WorkflowGraphDraftFromDefinition(def.Definition)
 	graph.Nodes = append(graph.Nodes, &pb.GraphDraftNode{Id: planID, Key: "plan", Kind: pb.NodeKind_WORKFLOW_NODE_KIND_AGENT, DisplayName: "Plan", SubagentRole: proto.String("coder")}, &pb.GraphDraftNode{Id: implementID, Key: "implement", Kind: pb.NodeKind_WORKFLOW_NODE_KIND_AGENT, DisplayName: "Implement", SubagentRole: proto.String("coder")})
 	graph.TransitionGroups = append(graph.TransitionGroups, &pb.GraphDraftTransitionGroup{Id: startGroup, SourceNodeId: startID, TransitionId: "start", DisplayName: "Start"}, &pb.GraphDraftTransitionGroup{Id: nextGroup, SourceNodeId: planID, TransitionId: "next", DisplayName: "Next"}, &pb.GraphDraftTransitionGroup{Id: doneGroup, SourceNodeId: implementID, TransitionId: "done", DisplayName: "Done"})
-	graph.Edges = append(graph.Edges, &pb.GraphDraftEdge{Id: workflowServiceGraphEntityID("edge-start-" + workflowServiceID(t, created.Workflow.Id).String()), TransitionGroupId: startGroup, Key: "start", TargetNodeId: planID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, PromptTemplate: "Plan work.", ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}}, &pb.GraphDraftEdge{Id: workflowServiceGraphEntityID("edge-next-" + workflowServiceID(t, created.Workflow.Id).String()), TransitionGroupId: nextGroup, Key: "next", TargetNodeId: implementID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, PromptTemplate: "Implement {{.Params.prior_summary}}.", Parameters: []*pb.Parameter{{Key: "prior_summary", Description: "Prior summary.", Purpose: pb.ParameterPurpose_WORKFLOW_PARAMETER_PURPOSE_ORDINARY}}, ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}}, &pb.GraphDraftEdge{Id: workflowServiceGraphEntityID("edge-done-" + workflowServiceID(t, created.Workflow.Id).String()), TransitionGroupId: doneGroup, Key: "done", TargetNodeId: doneID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}})
+	graph.Edges = append(graph.Edges, &pb.GraphDraftEdge{Id: workflowServiceGraphEntityID("edge-start-" + workflowServiceID(t, created.Workflow.Id).String()), TransitionGroupId: startGroup, Key: "start", TargetNodeId: planID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, PromptTemplate: "Plan work.", ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}}, &pb.GraphDraftEdge{Id: workflowServiceGraphEntityID("edge-next-" + workflowServiceID(t, created.Workflow.Id).String()), TransitionGroupId: nextGroup, Key: "next", TargetNodeId: implementID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, PromptTemplate: "Implement {{.Params.prior_summary}}.", Parameters: []*pb.Parameter{{Key: "prior_summary", Description: "Prior summary.", Purpose: pb.ParameterPurpose_WORKFLOW_PARAMETER_PURPOSE_ORDINARY}}, ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}}, &pb.GraphDraftEdge{Id: workflowServiceGraphEntityID("edge-done-" + workflowServiceID(t, created.Workflow.Id).String()), TransitionGroupId: doneGroup, Key: "done", TargetNodeId: doneID, AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED, ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE}})
 	saved, err := service.SaveWorkflowGraph(ctx, &pb.GraphSaveRequest{
 		WorkflowId: created.Workflow.Id, ExpectedVersion: def.Definition.Workflow.Version, Graph: graph,
 	})

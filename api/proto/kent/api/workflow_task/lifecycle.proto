@@ -68,6 +68,12 @@ enum ObservationMode {
   OBSERVATION_MODE_WATCH = 2;
 }
 
+enum ApprovalObservationPolicy {
+  APPROVAL_OBSERVATION_POLICY_UNSPECIFIED = 0;
+  APPROVAL_OBSERVATION_POLICY_REPORT = 1;
+  APPROVAL_OBSERVATION_POLICY_IGNORE = 2;
+}
+
 enum CreateSelectionReason {
   CREATE_SELECTION_REASON_UNSPECIFIED = 0;
   CREATE_SELECTION_REASON_NO_LINKED_WORKFLOWS = 1;
@@ -300,17 +306,27 @@ message ResumeSuccess {
   }
 }
 
+message ApproveTaskTarget {
+  string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  optional string transition_key = 2 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
+  optional string source_node_key = 3 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
+}
+
 message ApproveRequest {
-  string approval_id = 1 [
-    (buf.validate.field).string.uuid = true,
-    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
-  ];
+  oneof target {
+    option (buf.validate.oneof).required = true;
+    string approval_id = 1 [
+      (buf.validate.field).string.uuid = true,
+      (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+    ];
+    ApproveTaskTarget task = 3;
+  }
   optional string invoking_session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
 }
 
 message ApproveApplied {
   string task_id = 1 [(buf.validate.field).string.min_len = 1];
-  repeated AttentionCurrentNode current_nodes = 2 [(buf.validate.field).repeated.min_items = 1];
+  repeated AttentionCurrentNode current_nodes = 2;
 }
 
 message ApproveSuccess {
@@ -318,6 +334,30 @@ message ApproveSuccess {
     option (buf.validate.oneof).required = true;
     ApproveApplied applied = 1;
   }
+}
+
+enum ApprovalSelectionReason {
+  APPROVAL_SELECTION_REASON_UNSPECIFIED = 0;
+  APPROVAL_SELECTION_REASON_NO_PENDING = 1;
+  APPROVAL_SELECTION_REASON_NO_MATCH = 2;
+  APPROVAL_SELECTION_REASON_AMBIGUOUS = 3;
+  APPROVAL_SELECTION_REASON_NO_LONGER_PENDING = 4;
+}
+
+message ApprovalSelectionCandidate {
+  optional string transition_key = 1 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
+  optional string source_node_key = 2 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
+}
+
+message ApprovalSelectionDetails {
+  ApprovalSelectionReason reason = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  optional string task_id = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  optional string transition_key = 3 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
+  optional string source_node_key = 4 [(buf.validate.field).string.(kent.api.shared.workflow_key) = true];
+  repeated ApprovalSelectionCandidate candidates = 5 [(buf.validate.field).repeated.items.required = true];
 }
 
 message MovePreviewRequest {
@@ -483,8 +523,8 @@ message CompletionHandoff {
 message AgentCompletion {
   string task_id = 1 [(buf.validate.field).string.min_len = 1];
   repeated AttentionCurrentNode current_nodes = 2;
-  optional string pending_approval_id = 3 [(buf.validate.field).string.min_len = 1];
   CompletionHandoff handoff = 4 [(buf.validate.field).required = true];
+  bool pending_approval = 5;
 }
 
 message ForcedCompletionMove {
@@ -700,6 +740,10 @@ message ObserveRequest {
         defined_only: true
         not_in: [0]
       }];
+  ApprovalObservationPolicy approval_policy = 5 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
 }
 
 message ObserveQuestion {
@@ -721,6 +765,11 @@ message ObserveFailure {
   kent.api.prompt.LiveWatchFailure failure = 4 [(buf.validate.field).required = true];
 }
 
+// A pending Workflow Transition Approval projected for Task observation.
+message ObserveWorkflowTransitionApproval {
+  ApprovalSnapshot approval_snapshot = 1 [(buf.validate.field).required = true];
+}
+
 message ObserveOutcome {
   oneof outcome {
     option (buf.validate.oneof).required = true;
@@ -728,6 +777,7 @@ message ObserveOutcome {
     ObserveQuestion question = 2;
     ObserveFailure execution_error = 3;
     ObserveFailure interrupted = 4;
+    ObserveWorkflowTransitionApproval workflow_transition_approval = 5;
   }
 }
 
@@ -982,6 +1032,7 @@ message ApproveError {
     ExecutionTargetResolutionDetails execution_target_resolution = 5 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "execution_target_resolution"}];
     LockedExecutionTargetDetails locked_execution_target = 6 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "locked_execution_target"}];
     kent.api.shared.InternalFailureDetails internal_failure = 7 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "internal_failure"}];
+    ApprovalSelectionDetails approval_selection = 11 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "approval_selection"}];
   }
 }
 

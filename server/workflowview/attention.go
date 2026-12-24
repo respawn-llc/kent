@@ -112,6 +112,40 @@ func (a *Attention) ListTask(ctx context.Context, req *taskpb.TaskAttentionListR
 	}, nil
 }
 
+func (a *Attention) ListTaskForObservation(
+	ctx context.Context,
+	taskID string,
+	approvals []workflow.PendingApproval,
+	includeQuestions bool,
+) ([]*taskpb.AttentionItem, error) {
+	if a == nil {
+		return nil, errors.New("attention read model is required")
+	}
+	taskID = strings.TrimSpace(taskID)
+	task, err := a.queries.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+
+	durable := make([]attentionCandidate, 0, len(approvals))
+	for _, approval := range approvals {
+		// Observation uses the raw Approval UUID for internal deduplication and ordering; the feed uses the SQL cursor ID.
+		durable = append(durable, attentionCandidate{item: approvalAttentionItem(
+			approval.ID.String(),
+			task.ProjectID, task.WorkflowID.String(), task.ID, task.ShortID, task.Title,
+			approval, approval.CreatedAt,
+		)})
+	}
+	var live []attentionCandidate
+	if includeQuestions {
+		live, err = a.liveQuestionCandidates(ctx, &task)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return mergeAttentionCandidates(attentionPageCursor{}, durable, live), nil
+}
+
 type attentionPageCursor struct {
 	occurredAtUnixMs int64
 	itemID           string
@@ -177,19 +211,11 @@ func durableCandidate(row sqlitegen.ListWorkflowDurableAttentionCandidatesRow, a
 		if !ok || approval.Source.TaskID != workflow.TaskID(row.TaskID) {
 			return nil, fmt.Errorf("approval attention candidate %q is no longer pending for task %q", approvalID, row.TaskID)
 		}
-		snapshot := approvalAttentionSnapshot(approval)
-		return &taskpb.AttentionItem{
-			Id:          row.ID,
-			ProjectId:   row.ProjectID,
-			WorkflowId:  row.WorkflowID.String(),
-			TaskId:      row.TaskID,
-			TaskShortId: row.ShortID,
-			TaskTitle:   row.Title,
-			Detail: &taskpb.AttentionItem_Approval{Approval: &taskpb.ApprovalAttention{
-				ApprovalId: approvalID, ApprovalSnapshot: snapshot,
-			}},
-			OccurredAt: timestamppb.New(time.UnixMilli(row.OccurredAtUnixMs)),
-		}, nil
+		return approvalAttentionItem(
+			row.ID,
+			row.ProjectID, row.WorkflowID.String(), row.TaskID, row.ShortID, row.Title,
+			approval, time.UnixMilli(row.OccurredAtUnixMs),
+		), nil
 	case "interrupted":
 		reference, err := currentNodeReferenceFromAttentionCandidate(row)
 		if err != nil {
@@ -227,24 +253,57 @@ func durableCandidate(row sqlitegen.ListWorkflowDurableAttentionCandidatesRow, a
 	}
 }
 
-func approvalAttentionSnapshot(approval workflow.PendingApproval) *taskpb.ApprovalSnapshot {
+func approvalAttentionItem(
+	itemID string,
+	projectID string,
+	workflowID string,
+	taskID string,
+	taskShortID string,
+	taskTitle string,
+	approval workflow.PendingApproval,
+	occurredAt time.Time,
+) *taskpb.AttentionItem {
+	approvalID := approval.ID.String()
+	return &taskpb.AttentionItem{
+		Id:          itemID,
+		ProjectId:   projectID,
+		WorkflowId:  workflowID,
+		TaskId:      taskID,
+		TaskShortId: taskShortID,
+		TaskTitle:   taskTitle,
+		Detail: &taskpb.AttentionItem_Approval{Approval: &taskpb.ApprovalAttention{
+			ApprovalId: approvalID, ApprovalSnapshot: ProjectApprovalSnapshot(approval),
+		}},
+		OccurredAt: timestamppb.New(occurredAt),
+	}
+}
+
+func ProjectApprovalSnapshot(approval workflow.PendingApproval) *taskpb.ApprovalSnapshot {
 	targets := make([]*taskpb.ApprovalTarget, 0, len(approval.Branches))
 	for _, branch := range approval.Branches {
 		if branch.Target != nil {
-			targets = append(targets, &taskpb.ApprovalTarget{DisplayName: branch.Target.DisplayName})
+			targets = append(targets, &taskpb.ApprovalTarget{
+				DisplayName: branch.Target.DisplayName, Key: &branch.Target.Key,
+			})
 		}
 	}
 	availability := taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_UNAVAILABLE
 	if approval.ChoiceAvailable() {
 		availability = taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_AVAILABLE
 	}
-	return &taskpb.ApprovalSnapshot{
+	snapshot := &taskpb.ApprovalSnapshot{
 		SourceNodeDisplayName: approval.Transition.SourceDisplayName,
+		SourceNodeKey:         &approval.Transition.SourceNodeKey,
 		Targets:               targets,
 		Commentary:            textutil.OptionalExactString(approval.Commentary),
 		OutputValues:          attentionOutputValues(approval.OutputValues),
 		ChoiceAvailability:    availability,
 	}
+	if transitionKey := approval.CurrentTransitionKey(); transitionKey != nil {
+		value := string(*transitionKey)
+		snapshot.TransitionKey = &value
+	}
+	return snapshot
 }
 
 func attentionOutputValues(values map[string]string) []*taskpb.OutputValue {

@@ -795,6 +795,10 @@ func canonicalAgentRoleIdentity(raw string) (agentRoleIdentity, bool) {
 
 func (s *validationState) validateContextSource(edge Edge, source Node, sourceExists bool, target Node, targetExists bool, ref ValidationError) (ContextSource, bool) {
 	contextSource := CanonicalContextSource(edge.ContextSource)
+	if contextSource.Kind == ContextSourceSelectedNode && !workflowkey.Valid(string(contextSource.NodeKey)) {
+		s.addHard(CodeInvalidContextSource, "selected context source node key is invalid", ref)
+		return contextSource, false
+	}
 	if contextSource.Kind != ContextSourceImmediateSource && sourceExists && source.Kind() == NodeKindStart {
 		s.addSemantic(CodeInvalidContextSource, "start transitions require immediate context source", ref)
 		return contextSource, false
@@ -816,7 +820,7 @@ func (s *validationState) validateContextSource(edge Edge, source Node, sourceEx
 			s.addSemantic(CodeInvalidContextSource, "selected context source node key is invalid", ref)
 			return contextSource, false
 		}
-		selectedID, exists := s.nodeIDsByKey[contextSource.NodeKey]
+		selectedID, exists := s.nodeIDsByKey[ModelKey(nodeKey)]
 		if !exists {
 			s.addSemantic(CodeInvalidContextSource, "selected context source node does not exist", ref)
 			return contextSource, false

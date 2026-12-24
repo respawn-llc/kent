@@ -431,12 +431,18 @@ func (s *Store) commitTaskExecution(
 	}
 	if plan.approval != nil {
 		projection, found, err := pendingApprovalAttentionProjection(ctx, q, plan.approval.ID)
-		if err != nil || !found {
-			return empty, attention, errors.Join(err, errors.New("pending approval disappeared before cutover"))
+		if err != nil {
+			return empty, attention, err
+		}
+		if !found {
+			return empty, attention, ErrPendingApprovalNotFound
 		}
 		removed, err := q.DeleteTaskPendingApproval(ctx, plan.approval.ID.String())
-		if err != nil || removed != 1 {
-			return empty, attention, errors.Join(err, errors.New("pending approval changed before cutover"))
+		if err != nil {
+			return empty, attention, err
+		}
+		if removed != 1 {
+			return empty, attention, ErrPendingApprovalNotFound
 		}
 		attention.Approvals = append(attention.Approvals, projection)
 	}

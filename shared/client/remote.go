@@ -385,7 +385,7 @@ func (c *Remote) ResumeWorkflowTask(ctx context.Context, req *taskpb.ResumeReque
 
 func (c *Remote) ApproveWorkflowTask(ctx context.Context, req *taskpb.ApproveRequest) (*taskpb.ApproveSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("Approve")
-	return callDetailedBinary(c, ctx, method, req, &taskpb.ApproveResult{}, taskEntityGeneratedError)
+	return callDetailedBinary(c, ctx, method, req, &taskpb.ApproveResult{}, taskApproveGeneratedError)
 }
 
 func (c *Remote) PreviewWorkflowTaskMove(ctx context.Context, req *taskpb.MovePreviewRequest) (*taskpb.MovePreviewSuccess, error) {

@@ -181,9 +181,15 @@ export async function approveApproval(
   approvalID: string,
 ): Promise<TaskApproveResponse> {
   const method = TaskLifecycleService.method.approve;
-  const result = await transport.callDescriptor(method, create(method.input, { approvalId: approvalID }), {
-    timeoutMs: null,
-  });
+  const result = await transport.callDescriptor(
+    method,
+    create(method.input, {
+      target: { case: "approvalId", value: approvalID },
+    }),
+    {
+      timeoutMs: null,
+    },
+  );
   throwTaskExecutionFailure(method, result.outcome);
   const response = requireUnarySuccess(method, result);
   switch (response.outcome.case) {

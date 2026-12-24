@@ -509,6 +509,7 @@ type PendingApprovalTransition struct {
 	ID                TransitionGroupID
 	Group             *TransitionGroup
 	SourceDisplayName string
+	SourceNodeKey     string
 }
 
 type PendingApprovalBranch struct {
@@ -520,7 +521,17 @@ type PendingApprovalBranch struct {
 type PendingApprovalTarget struct {
 	Reference   CurrentNodeReference
 	DisplayName string
+	Key         string
 	NodeKind    NodeKind
+}
+
+func (approval PendingApproval) CurrentTransitionKey() *TransitionID {
+	group := approval.Transition.Group
+	if group == nil {
+		return nil
+	}
+	key := group.TransitionID
+	return &key
 }
 
 func (approval PendingApproval) ChoiceAvailable() bool {

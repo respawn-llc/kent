@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/workflowfixture"
 	"core/server/workflow"
+	"core/server/workflowstore"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -81,6 +83,71 @@ func (s observationAttentionStub) ListTask(context.Context, *taskpb.TaskAttentio
 	return &taskpb.TaskAttentionListSuccess{Items: s.items}, nil
 }
 
+func (s observationAttentionStub) ListTaskForObservation(
+	_ context.Context,
+	_ string,
+	_ []workflow.PendingApproval,
+	includeQuestions bool,
+) ([]*taskpb.AttentionItem, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if !includeQuestions {
+		return nil, nil
+	}
+	var items []*taskpb.AttentionItem
+	for _, item := range s.items {
+		if _, ok := item.GetDetail().(*taskpb.AttentionItem_Question); ok {
+			items = append(items, item)
+		}
+	}
+	return items, nil
+}
+
+type observationProjectionSignal struct {
+	WorkflowAttentionReadModel
+	emptyProjection chan struct{}
+}
+
+func (s observationProjectionSignal) ListTaskForObservation(
+	ctx context.Context,
+	taskID string,
+	approvals []workflow.PendingApproval,
+	includeQuestions bool,
+) ([]*taskpb.AttentionItem, error) {
+	items, err := s.WorkflowAttentionReadModel.ListTaskForObservation(
+		ctx, taskID, approvals, includeQuestions,
+	)
+	if err == nil && len(items) == 0 {
+		select {
+		case s.emptyProjection <- struct{}{}:
+		default:
+		}
+	}
+	return items, err
+}
+
+func assertObservedWorkflowTransitionApproval(t *testing.T, response *taskpb.ObserveSuccess) {
+	t.Helper()
+	if len(response.Outcomes) != 1 {
+		t.Fatalf("outcomes = %+v, want one pending Approval", response.Outcomes)
+	}
+	snapshot := response.Outcomes[0].GetWorkflowTransitionApproval().GetApprovalSnapshot()
+	if snapshot == nil ||
+		snapshot.GetSourceNodeDisplayName() != "Plan" ||
+		snapshot.GetSourceNodeKey() != "plan" ||
+		snapshot.GetTransitionKey() != "next" ||
+		snapshot.GetChoiceAvailability() != taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_AVAILABLE ||
+		len(snapshot.Targets) != 1 ||
+		snapshot.Targets[0].GetDisplayName() != "Implement" ||
+		snapshot.Targets[0].GetKey() != "implement" ||
+		len(snapshot.OutputValues) != 1 ||
+		snapshot.OutputValues[0].GetName() != "prior_summary" ||
+		snapshot.OutputValues[0].GetValue() != "ready" {
+		t.Fatalf("approval snapshot = %+v", snapshot)
+	}
+}
+
 type sequencedObservationAttention struct {
 	mu    sync.RWMutex
 	items []*taskpb.AttentionItem
@@ -97,6 +164,22 @@ func (s *sequencedObservationAttention) ListTask(context.Context, *taskpb.TaskAt
 	s.mu.RUnlock()
 	s.reads <- struct{}{}
 	return &taskpb.TaskAttentionListSuccess{Items: items}, nil
+}
+
+func (s *sequencedObservationAttention) ListTaskForObservation(
+	_ context.Context,
+	_ string,
+	_ []workflow.PendingApproval,
+	includeQuestions bool,
+) ([]*taskpb.AttentionItem, error) {
+	s.mu.RLock()
+	items := slices.Clone(s.items)
+	s.mu.RUnlock()
+	s.reads <- struct{}{}
+	if !includeQuestions {
+		return nil, nil
+	}
+	return items, nil
 }
 
 func (s *sequencedObservationAttention) setItems(items []*taskpb.AttentionItem) {
@@ -280,10 +363,11 @@ func TestObserveWorkflowTaskWaitReturnsCurrentWorkFailuresWhenAttentionUnavailab
 }
 
 func TestObserveWorkflowTaskWatchReturnsAttentionFailure(t *testing.T) {
+	_, service, _ := newWorkflowServiceTestContext(t)
 	taskID := "task-1"
 	projectID := "project-1"
 	promptErr := errors.New("prompt source unavailable")
-	service := &Service{readModels: ReadModels{
+	service.readModels = ReadModels{
 		Definitions: observationDefinitionStub{},
 		TaskDetail: observationTaskDetailStub{detail: &taskpb.TaskDetail{
 			Summary: &taskpb.TaskSummary{
@@ -292,7 +376,7 @@ func TestObserveWorkflowTaskWatchReturnsAttentionFailure(t *testing.T) {
 			Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION},
 		}},
 		Attention: observationAttentionStub{err: promptErr},
-	}}
+	}
 	service.events = newWorkflowProjectEventBroker()
 
 	response, err := service.ObserveWorkflowTask(t.Context(), &taskpb.ObserveRequest{
@@ -339,6 +423,7 @@ func TestTaskCurrentNodeFailureUsesDefinitionIdentityAndDiagnostic(t *testing.T)
 }
 
 func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
+	ctx, service, _ := newWorkflowServiceTestContext(t)
 	sessionID := runtimeids.NewSessionID()
 	stepID, err := runtimeids.ParseStepID("55555555-5555-4555-8555-555555555555")
 	if err != nil {
@@ -404,7 +489,7 @@ func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
 			CurrentNode: &taskpb.AttentionCurrentNode{NodeId: "node-2"},
 		}}},
 	)
-	service := &Service{readModels: ReadModels{
+	service.readModels = ReadModels{
 		Definitions: observationDefinitionStub{definition: &pb.WorkflowDefinition{
 			Nodes: []*pb.WorkflowNode{{Id: "node-1", Key: "implement"}},
 		}},
@@ -415,10 +500,10 @@ func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
 			Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION},
 		}},
 		Attention: observationAttentionStub{items: items},
-	}}
+	}
 	// Only the completed attention result is available; no live prompt source is needed.
 	service.events = newWorkflowProjectEventBroker()
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	response, err := service.ObserveWorkflowTask(ctx, &taskpb.ObserveRequest{
 		TaskId: "task-1", ProjectId: "project-1", Mode: taskpb.ObservationMode_OBSERVATION_MODE_WATCH,
@@ -434,7 +519,88 @@ func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
 		}
 	}
 }
+func TestObserveWorkflowTaskWatchReturnsPendingApprovalAtInitialProjection(t *testing.T) {
+	ctx, service, binding, metadataStore := newWorkflowServiceTestContextWithMetadata(t)
+	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
+	requireWorkflowServiceEdgeApproval(t, ctx, service, workflowID, "next")
+	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
+	task := createWorkflowServiceTask(t, ctx, service, &taskpb.CreateRequest{
+		ProjectId: binding.ProjectID, WorkflowId: proto.String(workflowID.String()), Title: "Observe pending Approval", LabelIds: []string{},
+	})
+	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	source := workflowServiceCurrentNodeReference(t, workflow.TaskID(task.Task.Id), started.CurrentNodes[0])
+	completed, err := workflowfixture.CompleteCurrentNode(t, ctx, metadataStore, service.store, workflowstore.CurrentNodeCompletionRequest{
+		Source: source, TransitionID: "next", OutputValues: map[string]string{"prior_summary": "ready"},
+	})
+	if err != nil || completed.PendingApproval == nil {
+		t.Fatalf("CompleteCurrentNode = %+v, err = %v; want pending Approval", completed, err)
+	}
 
+	observeContext, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	response, err := service.ObserveWorkflowTask(observeContext, &taskpb.ObserveRequest{
+		TaskId: task.Task.Id, ProjectId: binding.ProjectID,
+		Mode:           taskpb.ObservationMode_OBSERVATION_MODE_WATCH,
+		ApprovalPolicy: taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_REPORT,
+	})
+	if err != nil {
+		t.Fatalf("ObserveWorkflowTask: %v", err)
+	}
+	assertObservedWorkflowTransitionApproval(t, response)
+}
+
+func TestObserveWorkflowTaskWatchReturnsApprovalAfterCompletionEvent(t *testing.T) {
+	ctx, service, binding, metadataStore := newWorkflowServiceTestContextWithMetadata(t)
+	workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
+	requireWorkflowServiceEdgeApproval(t, ctx, service, workflowID, "next")
+	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
+	task := createWorkflowServiceTask(t, ctx, service, &taskpb.CreateRequest{
+		ProjectId: binding.ProjectID, WorkflowId: proto.String(workflowID.String()), Title: "Observe arriving Approval", LabelIds: []string{},
+	})
+	started := startWorkflowServiceTask(t, ctx, service, task.Task.Id)
+	source := workflowServiceCurrentNodeReference(t, workflow.TaskID(task.Task.Id), started.CurrentNodes[0])
+	emptyProjection := make(chan struct{}, 1)
+	service.readModels.Attention = observationProjectionSignal{
+		WorkflowAttentionReadModel: service.readModels.Attention,
+		emptyProjection:            emptyProjection,
+	}
+	observeContext, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	type observationResult struct {
+		response *taskpb.ObserveSuccess
+		err      error
+	}
+	result := make(chan observationResult, 1)
+	go func() {
+		response, err := service.ObserveWorkflowTask(observeContext, &taskpb.ObserveRequest{
+			TaskId: task.Task.Id, ProjectId: binding.ProjectID,
+			Mode:           taskpb.ObservationMode_OBSERVATION_MODE_WATCH,
+			ApprovalPolicy: taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_REPORT,
+		})
+		result <- observationResult{response: response, err: err}
+	}()
+	select {
+	case <-emptyProjection:
+	case <-observeContext.Done():
+		t.Fatalf("watch did not reach its initial empty projection: %v", observeContext.Err())
+	}
+
+	completed, err := workflowfixture.CompleteCurrentNode(t, ctx, metadataStore, service.store, workflowstore.CurrentNodeCompletionRequest{
+		Source: source, TransitionID: "next", OutputValues: map[string]string{"prior_summary": "ready"},
+	})
+	if err != nil || completed.PendingApproval == nil {
+		t.Fatalf("CompleteCurrentNode = %+v, err = %v; want pending Approval", completed, err)
+	}
+	select {
+	case observed := <-result:
+		if observed.err != nil {
+			t.Fatalf("ObserveWorkflowTask: %v", observed.err)
+		}
+		assertObservedWorkflowTransitionApproval(t, observed.response)
+	case <-observeContext.Done():
+		t.Fatalf("watch did not observe the committed Approval: %v", observeContext.Err())
+	}
+}
 func TestObserveWorkflowTaskWatchFiltersMixedPendingPrompts(t *testing.T) {
 	sessionID := runtimeids.NewSessionID().String()
 	items := []*taskpb.AttentionItem{

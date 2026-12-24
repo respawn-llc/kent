@@ -9,6 +9,7 @@ import (
 	"core/server/workflowview"
 	"core/shared/apicontract"
 	"core/shared/protoapi"
+	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	definitionpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
@@ -28,7 +29,7 @@ func registerWorkflowTaskGatewayBinaryBindings(bindings map[string]gatewayBinary
 	observation := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskObservationService")
 	return errors.Join(
 		registerWorkflowUnary(bindings, observation, "Observe",
-			apicontract.WorkflowService.ObserveWorkflowTask, binaryTaskEntityFailure[*taskpb.ObserveRequest]),
+			apicontract.WorkflowService.ObserveWorkflowTask, binaryTaskObservationFailure),
 		registerWorkflowUnary(bindings, attention, "List",
 			apicontract.WorkflowService.ListWorkflowAttention, binaryTaskAttentionFailure[*taskpb.AttentionListRequest]),
 		registerWorkflowUnary(bindings, attention, "ListTask",
@@ -134,8 +135,16 @@ func binaryTaskExecutionFailure[Request interface{ GetTaskId() string }](request
 }
 
 func binaryTaskApproveFailure(request *taskpb.ApproveRequest, err error) proto.Message {
+	var selection *serverapi.WorkflowTaskApprovalSelectionError
+	if errors.As(err, &selection) {
+		return selection.Details
+	}
 	if detail := binaryTaskExecutionDetail(err); detail != nil {
 		return detail
+	}
+	if request.GetTask() != nil && errors.Is(err, serverapi.ErrWorkflowTaskNotFound) {
+		taskID := request.GetTask().TaskId
+		return &taskpb.TaskNotFoundDetails{TaskId: &taskID}
 	}
 	return binaryWorkflowCreateFailure(request, err)
 }
@@ -191,6 +200,14 @@ func binaryTaskExecutionDetail(err error) proto.Message {
 func binaryTaskDeleteFailure(request *taskpb.DeleteRequest, err error) proto.Message {
 	if errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 		return worktreeDeletionFailure(request, err)
+	}
+	return binaryTaskEntityFailure(request, err)
+}
+
+func binaryTaskObservationFailure(request *taskpb.ObserveRequest, err error) proto.Message {
+	if err == serverapi.ErrStreamFailed {
+		// The approval-read path logs its cause before returning this bare sentinel.
+		return &sharedpb.InternalFailureDetails{}
 	}
 	return binaryTaskEntityFailure(request, err)
 }

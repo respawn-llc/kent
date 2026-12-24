@@ -117,7 +117,7 @@ func (s *ResponsesStub) serveScripted(
 	if model := outcome.Response.ProviderEvidence.ServedModel; model != nil && strings.TrimSpace(*model) != "" {
 		servedModel = strings.TrimSpace(*model)
 	}
-	if !s.writeResponseCompleted(writer, servedModel, output, outcome.Response.Usage) || !s.writeResponseDone(writer) {
+	if !s.writeResponseCompleted(writer, servedModel, output, outcome.Response.Usage, nil) || !s.writeResponseDone(writer) {
 		return outcome.Admission, errors.New("write scripted Responses stream")
 	}
 	return outcome.Admission, nil

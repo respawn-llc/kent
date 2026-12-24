@@ -31,22 +31,23 @@ func taskObservationUsage(mode taskpb.ObservationMode) commandUsage {
 	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
 		return leafCommandUsage(
 			config.Command+" task watch [--project <project>] [--json] [--ignore-questions] [--ignore-approvals] <task>",
-			"Print pending questions and access requests as soon as they appear.",
+			"Report pending questions and workflow transition approvals as soon as they appear.",
 			"Otherwise, wait until the task finishes, fails, or is interrupted.",
-			"Ignored prompts stay pending. Watch skips workflow transition approvals.",
+			"Ignored prompts stay pending. Workflow transition approvals are reported by default.",
 			"",
 			"Example: "+config.Command+" task watch KENT-123 --ignore-approvals",
 			"",
 			"To select an option for a prompt reported by --json:",
 			"  "+config.Command+" question answer --session <answer_target.session_id> --question-id <question_id> --option <number>",
-			"If watch only reports prompts, it exits 0.",
+			"If watch only reports pending questions or approvals, it exits 0.",
 			"To skip all prompts, use "+config.Command+" task wait. See "+config.Command+" task wait --help for exit codes.",
 		)
 	}
 	return leafCommandUsage(
-		config.Command+" task wait [--project <project>] [--json] <task>",
+		config.Command+" task wait [--project <project>] [--json] [--include-approvals] <task>",
 		"Wait until the task finishes, fails, or is interrupted.",
 		"This command ignores questions and access requests.",
+		"Workflow transition approvals are ignored by default. Use --include-approvals to report one.",
 		"To handle them yourself, use "+config.Command+" task watch.",
 		"",
 		"Example: "+config.Command+" task wait KENT-123 --json",
@@ -59,12 +60,19 @@ func taskObservationUsage(mode taskpb.ObservationMode) commandUsage {
 func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer, mode taskpb.ObservationMode) int {
 	var diagnostics bytes.Buffer
 	modeName := protoapi.TaskObservationMode.FromProto(mode)
+	var includeApprovals, ignoreApprovals *bool
 	fs := newCommandFlagSet(config.Command+" task "+modeName, &diagnostics, taskObservationUsage(mode))
 	project := fs.String("project", ".", "Project key, UUID, or path")
-	jsonOut := fs.Bool("json", false, "print the outcome as JSON")
+	jsonOut := fs.Bool("json", false, "write a stable JSON envelope")
 	filters := &observationPromptFilters{}
 	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
-		filters = registerObservationPromptFilterFlags(fs)
+		filters = registerObservationQuestionFilterFlags(fs)
+	}
+	switch mode {
+	case taskpb.ObservationMode_OBSERVATION_MODE_WAIT:
+		includeApprovals = fs.Bool("include-approvals", false, "return pending Workflow Transition Approvals")
+	case taskpb.ObservationMode_OBSERVATION_MODE_WATCH:
+		ignoreApprovals = fs.Bool("ignore-approvals", false, "ignore pending Workflow Transition Approvals")
 	}
 	positionals, ok, code := parseInterspersedPositionals(fs, args)
 	if !ok {
@@ -78,6 +86,15 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 		_, _ = io.Copy(stderr, &diagnostics)
 		return code
 	}
+	approvalPolicy := taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_REPORT
+	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WAIT {
+		approvalPolicy = taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_IGNORE
+		if *includeApprovals {
+			approvalPolicy = taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_REPORT
+		}
+	} else if *ignoreApprovals {
+		approvalPolicy = taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_IGNORE
+	}
 	if len(positionals) != 1 {
 		if *jsonOut {
 			return writeObservationUsage(stdout, "task reference is required")
@@ -89,10 +106,12 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *jsonOut {
-		return taskObservationJSON(ctx, stdout, mode, *project, positionals[0], excludedPromptKinds)
+		return taskObservationJSON(ctx, stdout, mode, approvalPolicy, *project, positionals[0], excludedPromptKinds)
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		detail, response, err := observeWorkflowTask(ctx, cfg, remote, *project, positionals[0], mode, excludedPromptKinds)
+		detail, response, err := observeWorkflowTask(
+			ctx, cfg, remote, *project, positionals[0], mode, approvalPolicy, excludedPromptKinds,
+		)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			if detail != nil && errors.Is(err, context.Canceled) {
@@ -108,6 +127,7 @@ func taskObservationJSON(
 	ctx context.Context,
 	stdout io.Writer,
 	mode taskpb.ObservationMode,
+	approvalPolicy taskpb.ApprovalObservationPolicy,
 	projectRef string,
 	ref string,
 	excludedPromptKinds []promptpb.ObservationPromptKind,
@@ -124,7 +144,9 @@ func taskObservationJSON(
 	if err != nil {
 		return emitObservationError(stdout, operation, nil, ctx, err, nil, closeFn)
 	}
-	detail, response, err := observeWorkflowTask(ctx, cfg, remote, projectRef, ref, mode, excludedPromptKinds)
+	detail, response, err := observeWorkflowTask(
+		ctx, cfg, remote, projectRef, ref, mode, approvalPolicy, excludedPromptKinds,
+	)
 	var target observationJSONTarget
 	if detail != nil {
 		target = observationTargetTask(detail.Summary.Id)
@@ -155,6 +177,7 @@ func observeWorkflowTask(
 	projectRef string,
 	ref string,
 	mode taskpb.ObservationMode,
+	approvalPolicy taskpb.ApprovalObservationPolicy,
 	excludedPromptKinds []promptpb.ObservationPromptKind,
 ) (*taskpb.TaskDetail, *taskpb.ObserveSuccess, error) {
 	detail, err := resolveWorkflowTask(ctx, cfg, remote, remote, projectRef, ref)
@@ -163,6 +186,7 @@ func observeWorkflowTask(
 	}
 	response, err := remote.ObserveWorkflowTask(ctx, &taskpb.ObserveRequest{
 		TaskId: detail.Summary.Id, ProjectId: detail.Summary.ProjectId, Mode: mode,
+		ApprovalPolicy:      approvalPolicy,
 		ExcludedPromptKinds: excludedPromptKinds,
 	})
 	if err != nil {
@@ -236,12 +260,60 @@ func writeTaskObservation(
 			if exitCode == 0 {
 				exitCode = 130
 			}
+		case *taskpb.ObserveOutcome_WorkflowTransitionApproval:
+			snapshot := selected.WorkflowTransitionApproval.GetApprovalSnapshot()
+			if snapshot == nil {
+				fmt.Fprintln(stderr, "invalid task observation response: missing workflow transition approval snapshot")
+				return 1
+			}
+			writeTaskWorkflowTransitionApproval(stdout, snapshot)
 		default:
 			fmt.Fprintln(stderr, "invalid task observation response: missing outcome")
 			return 1
 		}
 	}
 	return exitCode
+}
+
+func writeTaskWorkflowTransitionApproval(stdout io.Writer, snapshot *taskpb.ApprovalSnapshot) {
+	source := workflowNodeOutputLabel(snapshot.SourceNodeDisplayName, snapshot.SourceNodeKey)
+	if snapshot.ChoiceAvailability == taskpb.ApprovalChoiceAvailability_APPROVAL_CHOICE_AVAILABILITY_UNAVAILABLE {
+		fmt.Fprintf(stdout, "Transition %s [choice unavailable]:\n", source)
+	} else {
+		targets := make([]string, 0, len(snapshot.Targets))
+		for _, target := range snapshot.Targets {
+			targets = append(targets, workflowNodeOutputLabel(target.DisplayName, target.Key))
+		}
+		fmt.Fprintf(stdout, "Transition %s -> %s:\n", source, strings.Join(targets, ", "))
+	}
+	fmt.Fprintln(stdout, "Outputs:")
+	for index, output := range snapshot.OutputValues {
+		if index > 0 {
+			fmt.Fprintln(stdout, "---")
+		}
+		fmt.Fprintf(stdout, "- %s:\n", output.Name)
+		fmt.Fprint(stdout, output.Value)
+		if !strings.HasSuffix(output.Value, "\n") {
+			fmt.Fprintln(stdout)
+		}
+	}
+	if snapshot.Commentary != nil {
+		if len(snapshot.OutputValues) > 0 {
+			fmt.Fprintln(stdout, "---")
+		}
+		fmt.Fprintln(stdout, "- commentary:")
+		fmt.Fprint(stdout, *snapshot.Commentary)
+		if !strings.HasSuffix(*snapshot.Commentary, "\n") {
+			fmt.Fprintln(stdout)
+		}
+	}
+}
+
+func workflowNodeOutputLabel(name string, key *string) string {
+	if key == nil {
+		return name
+	}
+	return fmt.Sprintf("%s (%s)", name, *key)
 }
 
 func writeTaskObservationFailure(stdout io.Writer, detail *taskpb.ObserveFailure) error {

@@ -40,6 +40,13 @@ func taskEntityGeneratedError(code string, detail proto.Message) error {
 	}
 }
 
+func taskApproveGeneratedError(code string, detail proto.Message) error {
+	if selection, ok := detail.(*taskpb.ApprovalSelectionDetails); ok {
+		return &serverapi.WorkflowTaskApprovalSelectionError{Details: selection}
+	}
+	return taskEntityGeneratedError(code, detail)
+}
+
 func taskExecutionResolutionGeneratedError(detail *taskpb.ExecutionTargetResolutionDetails) error {
 	code := protoapi.TaskExecutionResolutionCode.FromProto(detail.Code)
 	var target serverapi.WorkflowExecutionTargetResolutionTarget

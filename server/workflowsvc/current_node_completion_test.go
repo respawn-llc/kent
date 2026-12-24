@@ -57,8 +57,8 @@ func TestCompleteWorkflowTaskReturnsPendingApprovalWithoutReplacingCurrentNode(t
 	if completion.TaskId != string(source.TaskID) {
 		t.Fatalf("task id = %q, want %q", completion.TaskId, source.TaskID)
 	}
-	if completion.PendingApprovalId == nil || *completion.PendingApprovalId != approvalID.String() {
-		t.Fatalf("pending approval id = %v, want %q", completion.PendingApprovalId, approvalID)
+	if !completion.GetPendingApproval() {
+		t.Fatal("pending approval = false, want true")
 	}
 	if len(completion.CurrentNodes) != 0 {
 		t.Fatalf("current nodes = %+v, want none while source remains pending approval", completion.CurrentNodes)

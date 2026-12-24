@@ -27,6 +27,19 @@ type taskSelectorCapture struct {
 	target *sharedpb.SessionSelector
 }
 
+type taskApprovalSelectorCapture struct {
+	apicontract.WorkflowService
+	request *taskpb.ApproveRequest
+}
+
+func (s *taskApprovalSelectorCapture) ApproveWorkflowTask(
+	ctx context.Context,
+	req *taskpb.ApproveRequest,
+) (*taskpb.ApproveSuccess, error) {
+	s.request = proto.Clone(req).(*taskpb.ApproveRequest)
+	return s.WorkflowService.ApproveWorkflowTask(ctx, req)
+}
+
 func (s *taskSelectorCapture) InterruptWorkflowTask(ctx context.Context, req *taskpb.InterruptRequest) (*emptypb.Empty, error) {
 	s.target = req.SessionId
 	return s.WorkflowService.InterruptWorkflowTask(ctx, req)
@@ -133,14 +146,14 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 		AssigneeSelection: workflowpb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED,
 		ThinkingSelection: workflowpb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED,
 		ContextMode:       workflowpb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, PromptTemplate: "Work",
-		ContextSource: &workflowpb.ContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+		ContextSource: &workflowpb.GraphDraftContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 	})
 	graph.Edges = append(graph.Edges, &workflowpb.GraphDraftEdge{
 		Id: uuid.NewString(), TransitionGroupId: groupID, Key: "done", TargetNodeId: terminalID,
 		AssigneeSelection: workflowpb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED,
 		ThinkingSelection: workflowpb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED,
 		ContextMode:       workflowpb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION,
-		ContextSource:     &workflowpb.ContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+		ContextSource:     &workflowpb.GraphDraftContextSource{Kind: workflowpb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 	})
 	saved, err := service.SaveWorkflowGraph(t.Context(), &workflowpb.GraphSaveRequest{
 		WorkflowId: created.Workflow.Id, ExpectedVersion: definition.Definition.Workflow.Version, Graph: graph,
@@ -177,5 +190,54 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := taskCompleteSubcommand([]string{"--force", "--transition", "done", "--session", "000" + record.ShortID.String()}, &stdout, &stderr); code != 0 {
 		t.Fatalf("valid completion after rejected whitespace: exit %d, stderr %s", code, stderr.String())
+	}
+}
+
+func TestTaskApproveTrimsWorkflowKeySelectorsBeforeSending(t *testing.T) {
+	fixture := newWorktreeCommandFixture(t)
+	service := fixture.core.WorkflowClient()
+	created, err := service.CreateAndLinkWorkflowToProject(t.Context(), &workflowpb.CreateAndLinkProjectRequest{
+		ProjectId: fixture.a.ProjectID, Name: "Approval selectors",
+		DefaultPolicy: workflowpb.ProjectLinkDefaultMode_WORKFLOW_PROJECT_LINK_DEFAULT_MODE_ALWAYS.Enum(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := service.CreateWorkflowTask(t.Context(), &taskpb.CreateRequest{
+		ProjectId: fixture.a.ProjectID, WorkflowId: proto.String(created.Workflow.Id), Title: "Selector target",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := &taskApprovalSelectorCapture{WorkflowService: service}
+	gateway, err := transport.NewGateway(resumeNoOpGateway{GatewayDependencies: fixture.core, workflows: capture}, protocol.ServerIdentity{
+		ProtocolVersion: protocol.Version, ServerID: "approval-selector-test", PID: os.Getpid(),
+		PersistenceRootID: config.PersistenceRootHash(fixture.core.Config().PersistenceRoot),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(gateway.Handler())
+	t.Cleanup(server.Close)
+	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KENT_SERVER_HOST", host)
+	t.Setenv("KENT_SERVER_PORT", port)
+
+	var stdout, stderr bytes.Buffer
+	code := taskApproveSubcommand(
+		[]string{task.Task.Id, "--transition", " review_ready ", "--from", " review "},
+		&stdout,
+		&stderr,
+	)
+	if code != 1 || capture.request == nil {
+		t.Fatalf("approve exit=%d request=%+v stdout=%q stderr=%q", code, capture.request, stdout.String(), stderr.String())
+	}
+	target := capture.request.GetTask()
+	if target == nil || target.TransitionKey == nil || *target.TransitionKey != "review_ready" ||
+		target.SourceNodeKey == nil || *target.SourceNodeKey != "review" {
+		t.Fatalf("approval selectors = %+v, want trimmed Transition and source Node keys", target)
 	}
 }

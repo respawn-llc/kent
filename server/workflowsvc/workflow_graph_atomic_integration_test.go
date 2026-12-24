@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/workflowfixture"
+	"core/server/metadata"
 	"core/server/workflow"
 	"core/server/workflowstore"
 	protoapi "core/shared/protoapi"
@@ -70,7 +71,7 @@ func TestServiceWorkflowGraphSaveRejectsNonV4BeforeChangingWorkflow(t *testing.T
 }
 
 func TestServiceWorkflowGraphSaveAtomicallyDeletesFanOutTransitionBranch(t *testing.T) {
-	ctx, service, workflowID := newWorkflowGraphAtomicFanOutFixture(t)
+	ctx, service, workflowID, _ := newWorkflowGraphAtomicFanOutFixture(t)
 	before := getWorkflowGraphAtomicDefinition(t, ctx, service, workflowID)
 	graph := protoapi.WorkflowGraphDraftFromDefinition(before)
 	graph.Edges = slices.DeleteFunc(graph.Edges, func(edge *pb.GraphDraftEdge) bool {
@@ -92,7 +93,7 @@ func TestServiceWorkflowGraphSaveAtomicallyDeletesNodeAndTransitionGroup(t *test
 }
 
 func TestServiceWorkflowGraphSaveAtomicallyChangesFanOutSource(t *testing.T) {
-	ctx, service, workflowID := newWorkflowGraphAtomicFanOutFixture(t)
+	ctx, service, workflowID, _ := newWorkflowGraphAtomicFanOutFixture(t)
 	before := getWorkflowGraphAtomicDefinition(t, ctx, service, workflowID)
 	graph := protoapi.WorkflowGraphDraftFromDefinition(before)
 	for index := range graph.TransitionGroups {
@@ -282,9 +283,9 @@ func workflowServiceNodeByIDForGraphTest(definition *pb.WorkflowDefinition, node
 	panic("Workflow graph test replacement Node is missing: " + nodeID)
 }
 
-func newWorkflowGraphAtomicFanOutFixture(t *testing.T) (context.Context, *Service, runtimeids.WorkflowID) {
+func newWorkflowGraphAtomicFanOutFixture(t *testing.T) (context.Context, *Service, runtimeids.WorkflowID, metadata.Binding) {
 	t.Helper()
-	ctx, service, _ := newWorkflowServiceTestContext(t)
+	ctx, service, binding := newWorkflowServiceTestContext(t)
 	created, err := service.CreateWorkflow(ctx, &pb.CreateRequest{Name: "Fan-Out Workflow"})
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
@@ -325,14 +326,14 @@ func newWorkflowGraphAtomicFanOutFixture(t *testing.T) (context.Context, *Servic
 	if !response.Saved || !response.Changed {
 		t.Fatalf("seed graph = %+v", response)
 	}
-	return ctx, service, workflowID
+	return ctx, service, workflowID, binding
 }
 
 func workflowGraphAtomicEdge(id, groupID, key, targetID, prompt string) *pb.GraphDraftEdge {
 	return &pb.GraphDraftEdge{
 		Id: id, TransitionGroupId: groupID, Key: key, TargetNodeId: targetID,
 		AssigneeSelection: pb.AssigneeSelection_WORKFLOW_ASSIGNEE_SELECTION_CONFIGURED, ThinkingSelection: pb.ThinkingSelection_WORKFLOW_THINKING_SELECTION_CONFIGURED,
-		ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.ContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
+		ContextMode: pb.ContextMode_WORKFLOW_CONTEXT_MODE_NEW_SESSION, ContextSource: &pb.GraphDraftContextSource{Kind: pb.ContextSourceKind_WORKFLOW_CONTEXT_SOURCE_KIND_IMMEDIATE_SOURCE},
 		PromptTemplate: prompt,
 	}
 }

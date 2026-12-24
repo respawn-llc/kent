@@ -12,9 +12,14 @@ type observationPromptFilters struct {
 }
 
 func registerObservationPromptFilterFlags(fs *flag.FlagSet) *observationPromptFilters {
+	filters := registerObservationQuestionFilterFlags(fs)
+	fs.BoolVar(&filters.ignoreApprovals, "ignore-approvals", false, "skip access requests without approving or denying them")
+	return filters
+}
+
+func registerObservationQuestionFilterFlags(fs *flag.FlagSet) *observationPromptFilters {
 	filters := &observationPromptFilters{}
 	fs.BoolVar(&filters.ignoreQuestions, "ignore-questions", false, "skip questions without answering them")
-	fs.BoolVar(&filters.ignoreApprovals, "ignore-approvals", false, "skip access requests without approving or denying them")
 	return filters
 }
 

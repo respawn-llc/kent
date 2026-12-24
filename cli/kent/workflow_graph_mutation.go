@@ -131,7 +131,7 @@ type workflowEdgeUpdateDraftMutation struct {
 	EdgeKey                 *string
 	TargetNodeKey           *string
 	ContextMode             *string
-	ContextSource           *pb.ContextSource
+	ContextSource           *pb.GraphDraftContextSource
 	RequiresApproval        *bool
 	PromptTemplate          workflowStringMutation
 	AssigneeSelection       *string

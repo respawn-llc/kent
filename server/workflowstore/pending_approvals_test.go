@@ -357,7 +357,7 @@ func TestListPendingApprovalsKeepsParallelSourcesIndependent(t *testing.T) {
 	approvalA, err := newPendingApprovalWithBranches(
 		sourceA,
 		groups[joinAEdge.TransitionGroupID],
-		workflow.NodeDisplayName(implementationA),
+		implementationA,
 		"Branch A is ready.",
 		map[string]string{"joined": "A"},
 		[]workflow.PendingApprovalBranch{currentNodeCompletionTarget{Edge: joinAEdge, Node: join}.approvalBranch(targetA.Reference, 1)},
@@ -369,7 +369,7 @@ func TestListPendingApprovalsKeepsParallelSourcesIndependent(t *testing.T) {
 	approvalB, err := newPendingApprovalWithBranches(
 		sourceB,
 		groups[joinBEdge.TransitionGroupID],
-		workflow.NodeDisplayName(implementationB),
+		implementationB,
 		"Branch B is ready.",
 		map[string]string{"joined": "B"},
 		[]workflow.PendingApprovalBranch{currentNodeCompletionTarget{Edge: joinBEdge, Node: join}.approvalBranch(targetB.Reference, 1)},

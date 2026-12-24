@@ -184,7 +184,7 @@ func (s *Store) planTransitionTargets(
 		for i, target := range targets {
 			branches[i] = target.approvalBranch(created[i].Reference, len(targets))
 		}
-		approval, err := newPendingApprovalWithBranches(current, group, workflow.NodeDisplayLabel(source), commentary, values, branches, s.now().UTC())
+		approval, err := newPendingApprovalWithBranches(current, group, source, commentary, values, branches, s.now().UTC())
 		if err != nil {
 			return result, err
 		}
@@ -228,7 +228,7 @@ func (s *Store) CommitCurrentNodeCompletion(ctx context.Context, prepared Curren
 	for _, detail := range result.legacyFallbacks {
 		reportLegacyContinuationSourceAfterCommit(s.invariantPolicy, detail)
 	}
-	if len(mutation.Removed) != 0 {
+	if len(mutation.Removed) != 0 || result.PendingApproval != nil {
 		event := workflowcontract.Event{
 			ProjectID: &prepared.plan.task.ProjectID, WorkflowID: &prepared.plan.task.WorkflowID,
 			Resource: workflowcontract.EventResourceTask, Action: workflowcontract.EventActionCompleted,

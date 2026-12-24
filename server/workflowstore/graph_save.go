@@ -17,6 +17,7 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/workflowcontract"
+	"core/shared/workflowkey"
 )
 
 type WorkflowGraphSaveRequest struct {
@@ -429,6 +430,7 @@ func prepareWorkflowGraphSave(workflowID runtimeids.WorkflowID, displayName stri
 	}
 
 	for i, node := range prepared.nodes {
+		node.Key = workflow.ModelKey(workflowkey.Canonical(string(node.Key)))
 		if node.GroupID != nil {
 			trimmed := strings.TrimSpace(*node.GroupID)
 			node.GroupID = &trimmed

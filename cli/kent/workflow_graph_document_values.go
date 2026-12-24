@@ -79,7 +79,7 @@ func workflowDocumentEdgeToProto(edge workflowGraphDocumentEdge) (*pb.GraphDraft
 	return &pb.GraphDraftEdge{
 		Id: edge.ID, TransitionGroupId: edge.TransitionGroupID, Key: edge.Key, TargetNodeId: edge.TargetNodeID,
 		AssigneeSelection: assignee, ThinkingSelection: thinking, RequiresApproval: edge.RequiresApproval,
-		ContextMode: mode, ContextSource: &pb.ContextSource{Kind: source, NodeKey: textutil.OptionalExactString(edge.ContextSource.NodeKey)},
+		ContextMode: mode, ContextSource: &pb.GraphDraftContextSource{Kind: source, NodeKey: textutil.OptionalExactString(edge.ContextSource.NodeKey)},
 		PromptTemplate: edge.PromptTemplate, Parameters: parameters,
 	}, nil
 }
