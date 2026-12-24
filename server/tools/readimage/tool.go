@@ -255,8 +255,7 @@ func (t *Tool) resolvePathTarget(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve path %q: %w", path, err)
 	}
-	real = filepath.Clean(real)
-	return real, nil
+	return filepath.Clean(real), nil
 }
 
 func (t *Tool) logOutsideWorkspaceApproval(outcome tools.FileAccessOutcome) {
