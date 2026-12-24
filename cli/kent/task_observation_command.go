@@ -66,7 +66,7 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 	jsonOut := fs.Bool("json", false, "write a stable JSON envelope")
 	filters := &observationPromptFilters{}
 	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
-		filters = registerObservationPromptFilterFlags(fs)
+		filters = registerObservationQuestionFilterFlags(fs)
 	}
 	switch mode {
 	case taskpb.ObservationMode_OBSERVATION_MODE_WAIT:
