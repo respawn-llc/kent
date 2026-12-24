@@ -107,41 +107,32 @@ func TestFileAccessPolicyAllowsCacheCreationTargetUnderExistingCache(t *testing.
 	assertFileAccessPolicyAllowsWithoutApproval(t, target)
 }
 
-func TestPreparedCacheTargetsUseOrdinaryApprovalWhenCacheDisappears(t *testing.T) {
+func TestPreparedCacheTargetRetainsAuthorizationAfterCacheDisappears(t *testing.T) {
 	home := nonTemporaryDirectoryForTest(t)
 	setUserHomeForFileAccessTest(t, home)
 	cacheRoot := filepath.Join(home, ".cache")
 	if err := os.Mkdir(cacheRoot, 0o755); err != nil {
 		t.Fatalf("create cache root: %v", err)
 	}
-	targets := []string{
-		filepath.Join(cacheRoot, "new-run", "created.md"),
-		filepath.Join(cacheRoot, "other-run", "created.md"),
-	}
+	target := filepath.Join(cacheRoot, "new-run", "created.md")
 	approvalCalls := 0
 	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
 		Mode:    FileAccessMutation,
 		Approver: testFileAccessApprover(func(_ context.Context, request FileAccessApprovalRequest) (FileAccessApproval, error) {
 			approvalCalls++
-			if len(request.Targets) != len(targets) {
+			if len(request.Targets) != 1 || request.Targets[0].ResolvedPath != target {
 				t.Fatalf("approval targets = %+v", request.Targets)
-			}
-			for index, target := range targets {
-				if request.Targets[index].ResolvedPath != target {
-					t.Fatalf("approval target %d = %+v, want %q", index, request.Targets[index], target)
-				}
 			}
 			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
 		}),
 	})
 
 	call := policy.BeginCall()
-	preparedTargets := []FileAccessTarget{
-		{RequestedPath: targets[0], ResolvedPath: targets[0]},
-		{RequestedPath: targets[1], ResolvedPath: targets[1]},
-	}
-	if outcome := call.Prepare(context.Background(), preparedTargets); !outcome.IsAllowed() {
+	if outcome := call.Prepare(context.Background(), []FileAccessTarget{{
+		RequestedPath: target,
+		ResolvedPath:  target,
+	}}); !outcome.IsAllowed() {
 		t.Fatalf("prepare cache target = %+v", outcome)
 	}
 	if approvalCalls != 0 {
@@ -151,18 +142,21 @@ func TestPreparedCacheTargetsUseOrdinaryApprovalWhenCacheDisappears(t *testing.T
 		t.Fatalf("remove cache root fixture: %v", err)
 	}
 
-	if outcome := call.Authorize(context.Background(), targets[0], targets[0]); !outcome.IsAllowed() {
-		t.Fatalf("authorize first target after cache removal = %+v", outcome)
+	if outcome := call.Authorize(context.Background(), target, target); !outcome.IsAllowed() {
+		t.Fatalf("authorize target after cache removal = %+v", outcome)
 	}
-	if outcome := call.Authorize(context.Background(), targets[1], targets[1]); !outcome.IsAllowed() {
-		t.Fatalf("authorize second target after cache removal = %+v", outcome)
+	if approvalCalls != 0 {
+		t.Fatalf("prepared call approval calls = %d, want 0", approvalCalls)
+	}
+	if outcome := policy.BeginCall().Authorize(context.Background(), target, target); !outcome.IsAllowed() {
+		t.Fatalf("authorize target in fresh call = %+v", outcome)
 	}
 	if approvalCalls != 1 {
-		t.Fatalf("approval calls after cache removal = %d, want 1", approvalCalls)
+		t.Fatalf("fresh call approval calls = %d, want 1", approvalCalls)
 	}
 }
 
-func TestPreparedCacheTargetDoesNotPromptAgainAfterExistingApproval(t *testing.T) {
+func TestPreparedCacheGrantRemainsUsableAfterApprovalForOtherTarget(t *testing.T) {
 	home := nonTemporaryDirectoryForTest(t)
 	setUserHomeForFileAccessTest(t, home)
 	cacheRoot := filepath.Join(home, ".cache")
@@ -185,16 +179,19 @@ func TestPreparedCacheTargetDoesNotPromptAgainAfterExistingApproval(t *testing.T
 	})
 	call := policy.BeginCall()
 	if outcome := call.Prepare(context.Background(), []FileAccessTarget{
-		{RequestedPath: outsideTarget, ResolvedPath: outsideTarget},
 		{RequestedPath: cacheTarget, ResolvedPath: cacheTarget},
+		{RequestedPath: outsideTarget, ResolvedPath: outsideTarget},
 	}); !outcome.IsAllowed() {
 		t.Fatalf("prepare targets = %+v", outcome)
+	}
+	if approvalCalls != 1 {
+		t.Fatalf("preparation approval calls = %d, want 1", approvalCalls)
 	}
 	if err := os.Remove(cacheRoot); err != nil {
 		t.Fatalf("remove cache root fixture: %v", err)
 	}
-	if outcome := call.Authorize(context.Background(), cacheTarget, cacheTarget); outcome.Kind != FileAccessDeniedOutsideWorkspace {
-		t.Fatalf("authorize cache target after existing Approval = %+v", outcome)
+	if outcome := call.Authorize(context.Background(), cacheTarget, cacheTarget); !outcome.IsAllowed() {
+		t.Fatalf("authorize prepared cache target after Approval = %+v", outcome)
 	}
 	if approvalCalls != 1 {
 		t.Fatalf("approval calls after cache removal = %d, want 1", approvalCalls)
