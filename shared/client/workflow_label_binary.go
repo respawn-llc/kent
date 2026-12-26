@@ -42,6 +42,9 @@ func (e *WorkflowLabelError) Error() string {
 }
 
 func workflowLabelError(code string, detail proto.Message) error {
+	if _, invalid := detail.(*pb.RequestValidationDetails); invalid {
+		return generatedOperationFailure(code)
+	}
 	return &WorkflowLabelError{Detail: detail, reason: code}
 }
 

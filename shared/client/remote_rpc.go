@@ -62,22 +62,26 @@ type remoteDialPlan struct {
 }
 
 // RemoteTarget selects the endpoint independently of the Project or Session attachment.
-type RemoteTarget interface {
-	dialPlan() (remoteDialPlan, error)
+type RemoteTarget struct {
+	dialPlan func() (remoteDialPlan, error)
 }
 
 // ConfiguredTarget applies Kent's configured TCP and local socket preferences.
-type ConfiguredTarget config.Connection
+func ConfiguredTarget(cfg config.Connection) RemoteTarget {
+	return RemoteTarget{dialPlan: func() (remoteDialPlan, error) {
+		return configuredRemoteDialPlan(cfg)
+	}}
+}
 
 // WebSocketTarget is an explicit ws:// or wss:// URL, including its RPC path.
-type WebSocketTarget string
-
-func (target WebSocketTarget) dialPlan() (remoteDialPlan, error) {
-	endpoint, err := rpcwire.ParseWebSocketEndpoint(string(target))
-	if err != nil {
-		return remoteDialPlan{}, err
-	}
-	return remoteDialPlan{endpoints: []rpcwire.Endpoint{endpoint}}, nil
+func WebSocketTarget(url string) RemoteTarget {
+	return RemoteTarget{dialPlan: func() (remoteDialPlan, error) {
+		endpoint, err := rpcwire.ParseWebSocketEndpoint(url)
+		if err != nil {
+			return remoteDialPlan{}, err
+		}
+		return remoteDialPlan{endpoints: []rpcwire.Endpoint{endpoint}}, nil
+	}}
 }
 
 type remoteControlConn struct {
@@ -99,8 +103,7 @@ type remoteSessionControl struct {
 	initialControl *remoteControlConn
 }
 
-func (target ConfiguredTarget) dialPlan() (remoteDialPlan, error) {
-	cfg := config.Connection(target)
+func configuredRemoteDialPlan(cfg config.Connection) (remoteDialPlan, error) {
 	tcpEndpoint, err := rpcwire.ParseWebSocketEndpoint(cfg.RPCURL())
 	if err != nil {
 		return remoteDialPlan{}, err
@@ -139,7 +142,7 @@ func shouldPreferConfiguredLocalSocket(cfg config.Connection) bool {
 }
 
 func dialRemote(ctx context.Context, target RemoteTarget, intent *remoteAttachmentIntent) (*Remote, error) {
-	if target == nil {
+	if target.dialPlan == nil {
 		return nil, errors.New("remote target is required")
 	}
 	plan, err := target.dialPlan()

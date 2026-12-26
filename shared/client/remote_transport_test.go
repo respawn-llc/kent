@@ -91,9 +91,9 @@ func TestDialRemoteUnavailablePreservesAddressAndCause(t *testing.T) {
 func TestDialRemoteCancellationIsNotServerUnavailable(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := DialRemote(ctx, ConfiguredTarget{
+	_, err := DialRemote(ctx, ConfiguredTarget(config.Connection{
 		PersistenceRoot: t.TempDir(), ServerHost: "127.0.0.1", ServerPort: 1,
-	})
+	}))
 	var unavailable *ServerUnavailableError
 	if !errors.Is(err, context.Canceled) || errors.As(err, &unavailable) {
 		t.Fatalf("cancellation was classified as a missing server: %v", err)
