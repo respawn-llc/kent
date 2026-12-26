@@ -543,13 +543,7 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 		if err != nil {
 			return llm.Request{}, err
 		}
-		request, rebuild, err := s.prepareActiveTurnRequest(
-			ctx,
-			stepID,
-			options,
-			mismatchWarningCommitted,
-			claim,
-		)
+		request, rebuild, err := s.prepareActiveTurnRequest(ctx, stepID, options, mismatchWarningCommitted, claim)
 		if err != nil || !rebuild {
 			return request, err
 		}
@@ -559,13 +553,7 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 	}
 }
 
-func (s *defaultStepExecutor) prepareActiveTurnRequest(
-	ctx context.Context,
-	stepID string,
-	options stepLoopOptions,
-	mismatchWarningCommitted *bool,
-	claim *queuedUserMessageClaim,
-) (llm.Request, bool, error) {
+func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, stepID string, options stepLoopOptions, mismatchWarningCommitted *bool, claim *queuedUserMessageClaim) (llm.Request, bool, error) {
 	e := s.engine
 	defer e.messageFlow.ReleasePendingInputClaim(claim)
 	prepared := e.messageFlow.PreparePendingUserInjections(claim)
@@ -995,7 +983,10 @@ func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID strin
 		return err
 	}
 	if handoffCompacted {
-		return s.finishModelTurnPreparation(stepID)
+		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
+			return err
+		}
+		return e.maybeAppendCompactionReminder(stepID)
 	}
 	if handoffRequestPending {
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
@@ -1005,11 +996,6 @@ func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID strin
 	if err := e.autoCompactIfNeeded(ctx, stepID, preview...); err != nil {
 		return err
 	}
-	return s.finishModelTurnPreparation(stepID)
-}
-
-func (s *defaultStepExecutor) finishModelTurnPreparation(stepID string) error {
-	e := s.engine
 	if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 		return err
 	}
