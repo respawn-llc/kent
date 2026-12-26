@@ -425,6 +425,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		sourceSessionLaunch,
 		sessionRuntimeAPI,
 	)
+	runtimeControlService.WithRuntimeOpeningService(chatRuntimes)
 	core.mutations = chatmutation.NewService(
 		operationOwner,
 		chatTargets,
