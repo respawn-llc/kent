@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	"core/shared/client"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
@@ -19,7 +20,7 @@ func TestLiveControlErrorsRetainNumericTargetIdentityOverGateway(t *testing.T) {
 	sess := createGatewayAuthoritativeSession(t, app)
 	identity := sess.Identity()
 	activateGatewayController(t, app, identity.ID.String())
-	remote, err := client.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := client.DialRemote(t.Context(), client.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}

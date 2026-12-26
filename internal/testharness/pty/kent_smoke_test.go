@@ -142,7 +142,7 @@ resizing:
 	ctx, cancel := context.WithTimeout(t.Context(), smokeEventWait)
 	defer cancel()
 	rpcURL := "ws://" + net.JoinHostPort(environment.Host, strconv.Itoa(environment.Port)) + "/rpc"
-	remote, err := client.DialRemoteURL(ctx, rpcURL)
+	remote, err := client.DialRemote(ctx, client.WebSocketTarget(rpcURL))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ resizing:
 	if decoder.Reports[5] != (programstatus.Report{State: "working", App: "kent"}) {
 		t.Fatalf("new turn did not replace failed result: %+v", decoder.Reports)
 	}
-	scoped, err := client.DialRemoteURLForProjectWorkspace(ctx, rpcURL, binding.Binding.ProjectId, environment.Workspace)
+	scoped, err := client.DialRemoteForProjectWorkspace(ctx, client.WebSocketTarget(rpcURL), binding.Binding.ProjectId, environment.Workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +434,7 @@ func prepareSmokeSession(t *testing.T, environment *memorySmokeEnvironment) stri
 	ctx, cancel := context.WithTimeout(t.Context(), smokeEventWait)
 	defer cancel()
 	rpcURL := "ws://" + net.JoinHostPort(environment.Host, strconv.Itoa(environment.Port)) + "/rpc"
-	remote, err := client.DialRemoteURL(ctx, rpcURL)
+	remote, err := client.DialRemote(ctx, client.WebSocketTarget(rpcURL))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +445,7 @@ func prepareSmokeSession(t *testing.T, environment *memorySmokeEnvironment) stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	scoped, err := client.DialRemoteURLForProjectWorkspace(ctx, rpcURL, binding.Binding.ProjectId, environment.Workspace)
+	scoped, err := client.DialRemoteForProjectWorkspace(ctx, client.WebSocketTarget(rpcURL), binding.Binding.ProjectId, environment.Workspace)
 	if err != nil {
 		t.Fatal(err)
 	}

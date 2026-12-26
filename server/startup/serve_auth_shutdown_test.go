@@ -77,7 +77,7 @@ func TestServeShutdownCancelsSignInBeforeDraining(t *testing.T) {
 			go func() { served <- server.Serve(serveCtx) }()
 			response := waitForServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(server.listenConfig())+protocol.HealthPath)
 			_ = response.Body.Close()
-			remote, err := client.DialRemoteURL(t.Context(), config.ServerRPCURL(server.listenConfig()))
+			remote, err := client.DialRemote(t.Context(), client.WebSocketTarget(config.ServerRPCURL(server.listenConfig())))
 			if err != nil {
 				t.Fatal(err)
 			}

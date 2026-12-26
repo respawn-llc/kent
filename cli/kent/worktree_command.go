@@ -658,7 +658,7 @@ func openWorktreeCommandRemote(ctx context.Context, sessionID runtimeids.Session
 func dialWorktreeSessionRemote(ctx context.Context, cfg config.Connection, sessionID runtimeids.SessionSelector) (*client.Remote, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, worktreeCommandTimeout)
 	defer cancel()
-	remote, err := client.DialConfiguredRemoteForSession(dialCtx, cfg, sessionID.String())
+	remote, err := client.DialRemoteForSession(dialCtx, client.ConfiguredTarget(cfg), sessionID.String())
 	if err != nil {
 		return nil, err
 	}
@@ -747,9 +747,9 @@ func openWorktreeManagementRemote(ctx context.Context, selection worktreeSelecti
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, worktreeCommandTimeout)
 	defer cancel()
-	remote, err := client.DialConfiguredRemoteForProjectWorkspaceID(
+	remote, err := client.DialRemoteForProjectWorkspaceID(
 		dialCtx,
-		cfg,
+		client.ConfiguredTarget(cfg),
 		strings.TrimSpace(binding.ProjectID),
 		strings.TrimSpace(binding.WorkspaceID),
 	)
