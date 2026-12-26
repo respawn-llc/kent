@@ -34,6 +34,7 @@ func taskObservationUsage(mode taskpb.ObservationMode) commandUsage {
 			"Report pending questions and workflow transition approvals as soon as they appear.",
 			"Otherwise, wait until the task finishes, fails, or is interrupted.",
 			"Ignored prompts stay pending. Workflow transition approvals are reported by default.",
+			"--ignore-approvals skips Workflow Transition Approvals and Session access requests.",
 			"",
 			"Example: "+config.Command+" task watch KENT-123 --ignore-approvals",
 			"",
@@ -60,19 +61,17 @@ func taskObservationUsage(mode taskpb.ObservationMode) commandUsage {
 func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer, mode taskpb.ObservationMode) int {
 	var diagnostics bytes.Buffer
 	modeName := protoapi.TaskObservationMode.FromProto(mode)
-	var includeApprovals, ignoreApprovals *bool
+	var includeApprovals *bool
 	fs := newCommandFlagSet(config.Command+" task "+modeName, &diagnostics, taskObservationUsage(mode))
 	project := fs.String("project", ".", "Project key, UUID, or path")
 	jsonOut := fs.Bool("json", false, "write a stable JSON envelope")
 	filters := &observationPromptFilters{}
 	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
-		filters = registerObservationQuestionFilterFlags(fs)
+		filters = registerObservationPromptFilterFlags(fs)
 	}
 	switch mode {
 	case taskpb.ObservationMode_OBSERVATION_MODE_WAIT:
 		includeApprovals = fs.Bool("include-approvals", false, "return pending Workflow Transition Approvals")
-	case taskpb.ObservationMode_OBSERVATION_MODE_WATCH:
-		ignoreApprovals = fs.Bool("ignore-approvals", false, "ignore pending Workflow Transition Approvals")
 	}
 	positionals, ok, code := parseInterspersedPositionals(fs, args)
 	if !ok {
@@ -92,7 +91,7 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 		if *includeApprovals {
 			approvalPolicy = taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_REPORT
 		}
-	} else if *ignoreApprovals {
+	} else if filters.ignoreApprovals {
 		approvalPolicy = taskpb.ApprovalObservationPolicy_APPROVAL_OBSERVATION_POLICY_IGNORE
 	}
 	if len(positionals) != 1 {

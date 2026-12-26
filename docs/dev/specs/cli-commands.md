@@ -438,7 +438,7 @@
 - A transient Question, access request, Interrupted outcome, or Execution error that disappears before projection is not guaranteed to be returned.
 - Task watch returns when a projection reports that the Task is done.
 - Task watch must return a Workflow Transition Approval if its initial Task projection or a later Task projection contains the pending Approval. A new watch must not report an Approval that has already been applied.
-- With `--ignore-approvals`, Task watch must ignore Workflow Transition Approvals without changing how it handles Questions or access requests.
+- With `--ignore-approvals`, Task watch must ignore Workflow Transition Approvals and Session access requests without changing how it handles Questions.
 - Task watch ignores successful intermediate Node completion.
 - Typed stream, cancellation, and observation failures must be reported as failures.
 - Without JSON mode, Task observation uses the human output and exit behavior specified above.
