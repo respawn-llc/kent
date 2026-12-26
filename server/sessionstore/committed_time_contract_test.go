@@ -216,13 +216,7 @@ func TestReplayPreservesPresentTimeThroughForkCloneAndReplacementRebase(t *testi
 		t.Fatalf("clone source records: %v", err)
 	}
 	for name, store := range map[string]*Store{"fork": forked, "clone": cloned} {
-		var records []EventRecord
-		if err := mustMaterializeSessionTestEventLog(t, store).WalkRecords(func(record EventRecord) error {
-			records = append(records, record)
-			return nil
-		}); err != nil {
-			t.Fatalf("%s walk: %v", name, err)
-		}
+		records := collectForkRecords(t, mustMaterializeSessionTestEventLog(t, store))
 		if len(records) < forkReplayFlushEventCount {
 			t.Fatalf("%s records=%d", name, len(records))
 		}

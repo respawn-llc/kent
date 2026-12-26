@@ -267,7 +267,7 @@ func (s *SessionLifecycleService) removeSessionUnderAdmission(
 	if err != nil {
 		return err
 	}
-	schedule, err := session.PreflightSessionArtifactRemoval(record.SessionDir)
+	schedule, err := session.PreflightSessionArtifactRemoval(record.SessionDir, record.Meta.ImageStorageLayout)
 	if err != nil {
 		return err
 	}

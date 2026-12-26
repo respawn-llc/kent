@@ -190,14 +190,19 @@ func llmMessageFromSessionRecord(record session.MessageRecord) (llm.Message, err
 	return message, nil
 }
 
+type externalWebPCompletion struct {
+	file session.WebPArtifact
+	kind session.ToolOutputKind
+}
+
 func sessionToolCompletionRecordFromRuntime(
 	result tools.Result,
 	providerItems []llm.ResponseItem,
-	webp *session.WebPArtifact,
+	webp *externalWebPCompletion,
 ) (session.ToolCompletionRecord, error) {
 	outputKind := session.ToolOutputKindProviderItemOnly
 	if webp != nil {
-		outputKind = session.ToolOutputKindFunction
+		outputKind = webp.kind
 	} else if !result.ProviderItemOnly {
 		var err error
 		outputKind, err = sessionToolOutputKind(providerItems)
@@ -234,7 +239,7 @@ func sessionToolCompletionRecordFromRuntime(
 		record.Presentation = presentation
 	}
 	if webp != nil {
-		record.WebP = &session.WebPAttachment{File: webp}
+		record.WebP = &session.WebPAttachment{File: &webp.file}
 	}
 	if len(providerItems) > 0 {
 		record.ProviderItems = make([]session.ToolCompletionProviderItem, 0, len(providerItems))

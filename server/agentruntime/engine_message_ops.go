@@ -14,6 +14,7 @@ import (
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
+	"core/server/tools/readimage"
 	shelltool "core/server/tools/shell"
 	"core/shared/rollbacktarget"
 	"core/shared/runtimeids"
@@ -38,13 +39,17 @@ type appliedFinalizedToolCompletion struct {
 
 func (e *Engine) prepareFinalizedToolCompletion(
 	completion finalizedToolCompletion,
-	webp *session.WebPArtifact,
+	webp *externalWebPCompletion,
 ) (preparedFinalizedToolCompletion, error) {
 	result := completion.Result
 	preparedWebP := result.WebP
 	result.WebP = nil
-	if webp != nil {
-		result.Output = nil
+	if preparedWebP != nil && webp == nil {
+		var err error
+		result.Output, err = readimage.WebPOutput(preparedWebP.Bytes, preparedWebP.Detail)
+		if err != nil {
+			return preparedFinalizedToolCompletion{}, err
+		}
 	}
 	stored, backgroundSessionID, hasBackgroundSession, err := e.prepareStoredToolCompletion(result)
 	if err != nil {

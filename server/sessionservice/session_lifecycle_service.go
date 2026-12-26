@@ -225,13 +225,15 @@ func (s *SessionLifecycleService) resolveTransitionOnce(ctx context.Context, req
 		)
 	}
 	if req.Transition.Action == sessionlaunchpb.SessionTransitionAction_SESSION_TRANSITION_ACTION_FORK_ROLLBACK {
-		var resolved *sessionlaunchpb.SessionDirective
-		err := s.withStore(ctx, req.GetSessionId(), func(runCtx context.Context, store *session.Store) error {
-			var err error
-			resolved, err = s.resolveForkRollbackTransition(runCtx, req, store)
-			return err
+		return operation.Run(ctx, s.operations, func(scope operation.OperationScope) (*sessionlaunchpb.SessionDirective, error) {
+			var resolved *sessionlaunchpb.SessionDirective
+			err := s.withStore(scope.Context(), req.GetSessionId(), func(runCtx context.Context, store *session.Store) error {
+				var err error
+				resolved, err = s.resolveForkRollbackTransition(runCtx, req, store)
+				return err
+			})
+			return resolved, err
 		})
-		return resolved, err
 	}
 	if req.Transition.Action == sessionlaunchpb.SessionTransitionAction_SESSION_TRANSITION_ACTION_OPEN_SESSION {
 		resolved, err := resolveSessionTransition(ctx, sessionTransitionResolveRequest{Transition: sessionTransition{

@@ -52,14 +52,13 @@ func (s *Store) UsesExternalWebP() bool {
 }
 
 func (s *Store) StageWebP(data []byte, originalPath string, raw bool, detail string) (WebPArtifact, error) {
-	digest := sha256.Sum256(data)
 	artifact := WebPArtifact{
-		ID: uuid.New(), OriginalPath: originalPath, Raw: raw, Detail: detail, Digest: hex.EncodeToString(digest[:]),
+		ID: uuid.New(), OriginalPath: originalPath, Raw: raw, Detail: detail, Digest: WebPDigest(data),
 	}
 	if err := artifact.validate(); err != nil {
 		return WebPArtifact{}, err
 	}
-	if err := installWebP(s.Dir(), artifact.ID, data); err != nil {
+	if err := installWebP(s.Dir(), artifact.ID, data, fileinstall.Create); err != nil {
 		return WebPArtifact{}, fmt.Errorf("save Session WebP %s: %w", artifact.ID, err)
 	}
 	return artifact, nil
@@ -69,7 +68,7 @@ func webpArtifactPath(sessionDir string, id uuid.UUID) string {
 	return filepath.Join(sessionDir, webpArtifactDirectory, id.String()+webpArtifactExtension)
 }
 
-func installWebP(sessionDir string, id uuid.UUID, data []byte) error {
+func installWebP(sessionDir string, id uuid.UUID, data []byte, mode fileinstall.Mode) error {
 	dir := filepath.Join(sessionDir, webpArtifactDirectory)
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
@@ -82,7 +81,10 @@ func installWebP(sessionDir string, id uuid.UUID, data []byte) error {
 		return fmt.Errorf("WebP artifact directory is not a directory: %s", dir)
 	}
 	path := webpArtifactPath(sessionDir, id)
-	published, err := (fileinstall.Options{}).Write(path, data, fileinstall.Create, nil)
+	published, err := (fileinstall.Options{Sync: true}).Write(path, data, mode, nil)
+	if err == nil {
+		err = errors.Join(syncSessionDirectory(dir), syncSessionDirectory(sessionDir))
+	}
 	if published && err != nil {
 		return errors.Join(err, fileinstall.Cleanup(path))
 	}
@@ -136,8 +138,12 @@ func readWebP(sessionDir string, artifact WebPArtifact) ([]byte, error) {
 }
 
 func (a WebPArtifact) Matches(data []byte) bool {
+	return WebPDigest(data) == a.Digest
+}
+
+func WebPDigest(data []byte) string {
 	digest := sha256.Sum256(data)
-	return hex.EncodeToString(digest[:]) == a.Digest
+	return hex.EncodeToString(digest[:])
 }
 
 func eventWebPArtifact(record EventRecord) (*WebPArtifact, error) {
@@ -174,7 +180,9 @@ func copyWebPArtifact(sourceDir, destinationDir string, file WebPArtifact) error
 	if err != nil {
 		return fmt.Errorf("read source Session WebP %s: %w", file.ID, err)
 	}
-	if err := installWebP(destinationDir, file.ID, data); err != nil {
+	// A resumed, unstarted clone can already contain the same copied file.
+	// The source digest fixes the bytes for this identity.
+	if err := installWebP(destinationDir, file.ID, data, fileinstall.Replace); err != nil {
 		return fmt.Errorf("copy Session WebP %s: %w", file.ID, err)
 	}
 	return nil

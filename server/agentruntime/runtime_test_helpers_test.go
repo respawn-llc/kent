@@ -601,13 +601,27 @@ func collectTestEventRecords(store *session.Store) ([]testPersistedEvent, error)
 		return nil, err
 	}
 	records := make([]testPersistedEvent, 0)
-	err = eventLog.WalkRecords(func(record session.EventRecord) error {
+	err = walkFixtureRecords(eventLog, func(record session.EventRecord) error {
 		records = append(records, testPersistedEvent{
 			Kind: string(mustSessionEventKind(record)), Record: record,
 		})
 		return nil
 	})
+
 	return records, err
+}
+
+func walkFixtureRecords(log session.MaterializedEventLog, visit func(session.EventRecord) error) error {
+	window, err := log.ReadSegmentForward(0, nil)
+	if err != nil {
+		return err
+	}
+	for _, record := range window.Records {
+		if err := visit(record); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func persistedMessageForTest(t *testing.T, event testPersistedEvent) llm.Message {

@@ -203,6 +203,11 @@ func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte,
 	if raw && t.rawImageOriginalDetail != nil && t.rawImageOriginalDetail() {
 		detail = "original"
 	}
+	if contentMIME == "image/webp" {
+		return tools.Result{CallID: c.ID, Name: c.Name, WebP: &tools.PreparedWebP{
+			Bytes: contentData, OriginalPath: resolvedPath, Raw: raw, Detail: detail,
+		}}, nil
+	}
 	items, buildErr := buildContentItemsForFile(resolvedPath, contentMIME, contentData, detail)
 	if buildErr != nil {
 		return tools.ErrorResult(c, buildErr.Error()), nil
@@ -212,13 +217,7 @@ func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte,
 		return tools.Result{}, marshalErr
 	}
 
-	result := tools.Result{CallID: c.ID, Name: c.Name, Output: body}
-	if contentMIME == "image/webp" && items[0].Type == "input_image" {
-		result.WebP = &tools.PreparedWebP{
-			Bytes: contentData, OriginalPath: resolvedPath, Raw: raw, Detail: detail,
-		}
-	}
-	return result, nil
+	return tools.Result{CallID: c.ID, Name: c.Name, Output: body}, nil
 }
 
 func prepareAttachmentContent(path string, data []byte, raw bool) ([]byte, string, error) {
@@ -457,9 +456,8 @@ func rasterContent(mimeType string, data []byte, detail string) []contentItem {
 }
 
 const (
-	dataURLScheme     = "data:"
-	dataURLBase64     = ";base64,"
-	WebPDataURLPrefix = dataURLScheme + "image/webp" + dataURLBase64
+	dataURLScheme = "data:"
+	dataURLBase64 = ";base64,"
 )
 
 func WebPOutput(data []byte, detail string) (json.RawMessage, error) {

@@ -202,22 +202,18 @@ func (s *chatStore) AppendMessage(stepID *string, msg llm.Message) error {
 	if err := s.validateMessageLocked(stepID, msg); err != nil {
 		return err
 	}
-	var providerItems []llm.ResponseItem
-	deriveFromMessage := true
+	providerItemOnly := false
 	if msg.Role == llm.RoleTool && msg.ToolCallID != nil {
 		if call := s.calls[*msg.ToolCallID]; call != nil && call.completion != nil {
 			if call.completion.WebP != nil {
-				providerItems = llm.CloneResponseItems(call.completion.ProviderItems)
-				deriveFromMessage = false
-			} else if call.completion.ProviderItemOnly {
-				deriveFromMessage = false
+				msg.Content = textutil.Value(string(call.completion.Output))
 			}
+			providerItemOnly = call.completion.ProviderItemOnly
 		}
 	}
-	if deriveFromMessage {
-		providerItems = llm.ItemsFromMessages([]llm.Message{msg})
+	if !providerItemOnly {
+		s.providerItems = append(s.providerItems, llm.ItemsFromMessages([]llm.Message{msg})...)
 	}
-	s.providerItems = append(s.providerItems, providerItems...)
 	s.applyMessageStatsLocked(stepID, msg)
 	s.providerTokenEstimateDirty = true
 	return nil

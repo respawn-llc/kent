@@ -10,7 +10,7 @@ func (e *Engine) DangerouslyWalkEntireHugeEventLog(cacheWarningMode config.Cache
 	if e == nil || e.store == nil {
 		return scan
 	}
-	if err := e.eventLog.WalkRecords(func(evt session.EventRecord) error {
+	if err := walkFixtureRecords(e.eventLog, func(evt session.EventRecord) error {
 		return scan.ApplyPersistedEvent(evt)
 	}); err != nil {
 		return newStreamingTranscriptScan(cacheWarningMode)

@@ -185,7 +185,7 @@ func streamChildFromParent(
 		return nil, 0, err
 	}
 	childDir := child.Dir()
-	replay, err := prepareSessionReplay(parentLog, &targetSeq, &childDir)
+	replay, err := prepareSessionReplay(parentLog, &targetSeq, childDir)
 	if err != nil {
 		return nil, 0, err
 	}

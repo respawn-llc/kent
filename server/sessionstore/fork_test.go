@@ -69,14 +69,11 @@ func appendForkTestRecords(
 
 func collectForkRecords(t *testing.T, log MaterializedEventLog) []EventRecord {
 	t.Helper()
-	var records []EventRecord
-	if err := log.WalkRecords(func(record EventRecord) error {
-		records = append(records, record)
-		return nil
-	}); err != nil {
+	window, err := log.ReadSegmentForward(0, nil)
+	if err != nil {
 		t.Fatalf("walk typed records: %v", err)
 	}
-	return records
+	return window.Records
 }
 
 func TestCloneSessionStreamsLargeHistoryAcrossChunks(t *testing.T) {

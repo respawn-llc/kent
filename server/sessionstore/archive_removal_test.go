@@ -77,7 +77,7 @@ func TestArchiveAndRemoveSessionArtifactsPreserveUnknownContent(t *testing.T) {
 			t.Fatalf("archive entry %q = %#v, %t; want %#v", name, got, ok, wantEntry)
 		}
 	}
-	schedule, err := PreflightSessionArtifactRemoval(sessionAlias)
+	schedule, err := PreflightSessionArtifactRemoval(sessionAlias, nil)
 	if err != nil {
 		t.Fatalf("PreflightSessionArtifactRemoval: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestPreflightSessionArtifactRemovalLeavesArtifactsOnFailure(t *testing.T) {
 	eventsPath := filepath.Join(sessionDir, eventsFile)
 	writeArchiveFixtureFile(t, eventsPath, "events")
 	requireUnwritableDirectory(t, sessionDir)
-	_, err := PreflightSessionArtifactRemoval(sessionDir)
+	_, err := PreflightSessionArtifactRemoval(sessionDir, nil)
 	var preflightErr *SessionArtifactPreflightError
 	if !errors.As(err, &preflightErr) || preflightErr.Path != eventsPath {
 		t.Fatalf("PreflightSessionArtifactRemoval error = %v, want failure for %q", err, eventsPath)
@@ -122,7 +122,7 @@ func TestRemovePreflightedSessionArtifactsReportsExactRemainingPath(t *testing.T
 	sessionDir := t.TempDir()
 	eventsPath := filepath.Join(sessionDir, eventsFile)
 	writeArchiveFixtureFile(t, eventsPath, "events")
-	schedule, err := PreflightSessionArtifactRemoval(sessionDir)
+	schedule, err := PreflightSessionArtifactRemoval(sessionDir, nil)
 	if err != nil {
 		t.Fatalf("PreflightSessionArtifactRemoval: %v", err)
 	}

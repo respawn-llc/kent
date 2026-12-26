@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 
+	"core/shared/fileinstall"
+
 	"github.com/google/uuid"
 )
 
@@ -24,7 +26,7 @@ type sessionReplay struct {
 func prepareSessionReplay(
 	log MaterializedEventLog,
 	targetSeq *int64,
-	destinationDir *string,
+	destinationDir string,
 ) (prepared *sessionReplay, resultErr error) {
 	parent, err := materializedForkParent(log)
 	if err != nil {
@@ -43,7 +45,7 @@ func prepareSessionReplay(
 	}
 	var cursor RecordCursor
 	defer func() {
-		if resultErr == nil && targetSeq == nil && destinationDir != nil {
+		if resultErr == nil && targetSeq == nil {
 			// Clone output replay runs in the existing source mutation scope.
 			prepared.release = releaseSource
 			return
@@ -75,13 +77,13 @@ func prepareSessionReplay(
 	activeStart := first
 	if targetSeq != nil {
 		activeStart, err = replay.findCut(*targetSeq)
-	} else if destinationDir != nil && meta.ImageStorageLayout != nil {
+	} else if meta.ImageStorageLayout != nil {
 		activeStart, err = replay.scanActiveBackward(nil)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if destinationDir == nil || meta.ImageStorageLayout == nil {
+	if meta.ImageStorageLayout == nil {
 		return replay, nil
 	}
 
@@ -96,12 +98,12 @@ func prepareSessionReplay(
 		}
 		if seen == nil {
 			seen = make(map[uuid.UUID]struct{})
-			if err := os.MkdirAll(*destinationDir, 0o755); err != nil {
+			if err := os.MkdirAll(destinationDir, 0o755); err != nil {
 				return err
 			}
 		}
 		seen[file.ID] = struct{}{}
-		err = copyWebPArtifact(location.Dir, *destinationDir, *file)
+		err = copyWebPArtifact(location.Dir, destinationDir, *file)
 		var missing *missingSourceWebPError
 		if targetSeq == nil || !errors.As(err, &missing) {
 			return err
@@ -151,7 +153,7 @@ func (r *sessionReplay) recoverWebPs(destinationDir string, recoverWebP ForkWebP
 			slog.Debug("fork WebP differs from saved attachment", "artifact_id", id)
 			continue
 		}
-		if err := installWebP(destinationDir, id, data); err != nil {
+		if err := installWebP(destinationDir, id, data, fileinstall.Create); err != nil {
 			return fmt.Errorf("save recovered fork WebP %s: %w", id, err)
 		}
 		delete(r.expired, id)

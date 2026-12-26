@@ -492,14 +492,14 @@ func (e *Engine) prepareResultGroupProjection(
 		if unit.result.CallID != slot.call.CallID {
 			return plan, fmt.Errorf("result group unit call %q does not match slot %q at ordinal %d", unit.result.CallID, slot.call.CallID, slot.ordinal)
 		}
-		var webp *session.WebPArtifact
+		var webp *externalWebPCompletion
 		if prepared := unit.result.WebP; prepared != nil && e.store.UsesExternalWebP() {
 			artifact, err := e.store.StageWebP(prepared.Bytes, prepared.OriginalPath, prepared.Raw, prepared.Detail)
 			if err != nil {
 				return plan, err
 			}
 			plan.webps = append(plan.webps, artifact)
-			webp = &artifact
+			webp = &externalWebPCompletion{file: artifact, kind: slot.call.OutputKind}
 		}
 		completion, err := e.prepareFinalizedToolCompletion(e.finalizeLiveToolCompletion(unit.result), webp)
 		if err != nil {
@@ -510,13 +510,12 @@ func (e *Engine) prepareResultGroupProjection(
 		result := completion.storedCompletion.Result
 		output := llm.Message{
 			Role:        llm.RoleTool,
-			Content:     textutil.Value(string(result.Output)),
 			ToolCallID:  textutil.Value(result.CallID),
 			Name:        textutil.Value(string(result.Name)),
 			MessageType: llm.ToolOutputMessageType(slot.call.OutputKind == session.ToolOutputKindCustom),
 		}
-		if webp != nil {
-			output.Content = nil
+		if webp == nil {
+			output.Content = textutil.Value(string(result.Output))
 		}
 		preparedOutput, err := e.prepareMessageProjection(textutil.OptionalExactString(stepID), output)
 		if err != nil {

@@ -674,11 +674,6 @@ func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacem
 	if adaptErr != nil {
 		return session.CommitReceipt{}, fmt.Errorf("adapt history replacement record: %w", adaptErr)
 	}
-	if e.store.UsesExternalWebP() && record.Engine == string(session.CompactionEngineRemote) {
-		if err := validateCompactionWebPReplacement(record, webps); err != nil {
-			return session.CommitReceipt{}, err
-		}
-	}
 	appended, receipt, appendErr := e.writer.AppendHistoryReplacement(
 		textutil.OptionalExactString(stepID),
 		record,

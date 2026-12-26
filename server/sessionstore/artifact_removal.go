@@ -51,7 +51,7 @@ func (e *SessionArtifactRemovalError) Unwrap() error {
 	return e.Err
 }
 
-func PreflightSessionArtifactRemoval(sessionDir string) (SessionArtifactRemovalSchedule, error) {
+func PreflightSessionArtifactRemoval(sessionDir string, layout *ImageStorageLayout) (SessionArtifactRemovalSchedule, error) {
 	if sessionDir == "" {
 		return SessionArtifactRemovalSchedule{}, errors.New("Session directory is required")
 	}
@@ -60,9 +60,13 @@ func PreflightSessionArtifactRemoval(sessionDir string) (SessionArtifactRemovalS
 	}
 	sessionDir = filepath.Clean(sessionDir)
 	migrationDir := filepath.Join(sessionDir, eventLogMigrationWorkspaceDir)
-	webps, err := scheduleWebPArtifactRemoval(sessionDir)
-	if err != nil {
-		return SessionArtifactRemovalSchedule{}, err
+	var webps []scheduledSessionArtifact
+	if layout != nil && *layout == ImageStorageExternalWebP {
+		var err error
+		webps, err = scheduleWebPArtifactRemoval(sessionDir)
+		if err != nil {
+			return SessionArtifactRemovalSchedule{}, err
+		}
 	}
 	schedule := SessionArtifactRemovalSchedule{
 		artifacts: append(webps,

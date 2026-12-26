@@ -204,7 +204,8 @@ func normalizeToolCompletionFallbackFields(record ToolCompletionRecord) (ToolCom
 		return ToolCompletionRecord{}, fmt.Errorf("call identity is required")
 	}
 	if record.WebP != nil {
-		if record.Name != "view_image" || record.IsError || record.OutputKind != ToolOutputKindFunction ||
+		if record.Name != "view_image" || record.IsError ||
+			(record.OutputKind != ToolOutputKindFunction && record.OutputKind != ToolOutputKindCustom) ||
 			len(record.Output) != 0 || len(record.ProviderItems) != 0 {
 			return ToolCompletionRecord{}, fmt.Errorf("WebP attachment requires a successful view_image completion without inline output")
 		}
