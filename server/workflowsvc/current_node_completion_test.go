@@ -11,6 +11,7 @@ import (
 
 	"core/internal/testharness/scriptedllm"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -23,7 +24,7 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"core/shared/textutil"
+
 	"google.golang.org/protobuf/proto"
 )
 
@@ -153,12 +154,14 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	settings.Reviewer.Frequency = "off"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
-			Settings:              settings,
-			FilesystemContext:     filesystemContext,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Client:                scriptedllm.NewClient(scriptedllm.Script{}),
+			MainWorkspaceRoot: filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
+			FilesystemContext: filesystemContext,
+			Client:            scriptedllm.NewClient(scriptedllm.Script{}),
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {

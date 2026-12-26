@@ -318,7 +318,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 		WorkspaceConfig:    chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, loadOptions, connectionResolver.LoadWorkspace),
 		RuntimeAuthority:   fixture.authority,
 		TaskDependencies:   dependencyCounter,
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			fixture.mu.Lock()
 			fixture.clientRequests = append(fixture.clientRequests, request)
 			err := fixture.clientErr
@@ -327,7 +327,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 				return nil, err
 			}
 			return fixture.client, nil
-		}),
+		},
 	})
 	if err != nil {
 		t.Fatalf("new starter: %v", err)
@@ -565,7 +565,7 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 		WorkspaceConfig:  chatcontext.NewFixedRootWorkspaceResolver(f.metadata, f.cfg.WorkspaceRoot, config.LoadOptions{}, connectionResolver.LoadWorkspace),
 		RuntimeAuthority: f.authority,
 		TaskDependencies: dependencyCounter,
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			f.mu.Lock()
 			f.clientRequests = append(f.clientRequests, request)
 			clientErr := f.clientErr
@@ -574,7 +574,7 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 				return nil, clientErr
 			}
 			return f.client, nil
-		}),
+		},
 	})
 	if err != nil {
 		t.Fatalf("new restarted Workflow starter: %v", err)
@@ -757,14 +757,16 @@ func (f *currentNodeRunnerFixture) openRetainedRuntime(
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     f.workspace,
-			Settings:              prepared.ActiveSettings,
-			EnabledTools:          prepared.EnabledTools,
-			FilesystemContext:     askquestion.FilesystemContext{Access: filesystemContext.Access},
-			Sources:               prepared.Sources,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Client:                f.client,
+			MainWorkspaceRoot: f.workspace,
+			FilesystemContext: askquestion.FilesystemContext{Access: filesystemContext.Access},
+			Client:            f.client,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        prepared.ActiveSettings,
+				EnabledTools:          prepared.EnabledTools,
+				Source:                config.SourceReport{Sources: prepared.Sources},
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {
@@ -2690,14 +2692,16 @@ func TestCompletedReplacementSynchronizesRetainedResidentSessionTools(t *testing
 			first := f.runtimeRequests()[0]
 			plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 				RuntimeInputs: runtimewire.RuntimeInputs{
-					MainWorkspaceRoot:     f.workspace,
-					Settings:              first.ActiveSettings,
-					EnabledTools:          first.EnabledTools,
-					FilesystemContext:     filesystem,
-					Sources:               first.Sources,
-					QuestionsEnabled:      textutil.Value(true),
-					AutoCompactionEnabled: textutil.Value(true),
-					Client:                f.client,
+					MainWorkspaceRoot: f.workspace,
+					FilesystemContext: filesystem,
+					Client:            f.client,
+					RuntimeSettings: launch.RuntimeSettings{
+						ActiveSettings:        first.ActiveSettings,
+						EnabledTools:          first.EnabledTools,
+						Source:                config.SourceReport{Sources: first.Sources},
+						QuestionsEnabled:      true,
+						AutoCompactionEnabled: true,
+					},
 				},
 			})
 			if err != nil {
@@ -2837,14 +2841,16 @@ func TestResumeRetainsEstablishedSessionContractAndAttachedRuntime(t *testing.T)
 		}
 		interactivePlan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 			RuntimeInputs: runtimewire.RuntimeInputs{
-				MainWorkspaceRoot:     f.workspace,
-				Settings:              initialRuntime.ActiveSettings,
-				EnabledTools:          initialRuntime.EnabledTools,
-				FilesystemContext:     interactiveFilesystemContext,
-				Sources:               initialRuntime.Sources,
-				QuestionsEnabled:      textutil.Value(true),
-				AutoCompactionEnabled: textutil.Value(true),
-				Client:                f.client,
+				MainWorkspaceRoot: f.workspace,
+				FilesystemContext: interactiveFilesystemContext,
+				Client:            f.client,
+				RuntimeSettings: launch.RuntimeSettings{
+					ActiveSettings:        initialRuntime.ActiveSettings,
+					EnabledTools:          initialRuntime.EnabledTools,
+					Source:                config.SourceReport{Sources: initialRuntime.Sources},
+					QuestionsEnabled:      true,
+					AutoCompactionEnabled: true,
+				},
 			},
 		})
 		if err != nil {

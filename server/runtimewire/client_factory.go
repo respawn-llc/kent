@@ -38,15 +38,7 @@ type RuntimeClientRequest struct {
 	RequestCapabilities llm.ProviderCapabilities
 }
 
-type RuntimeClientFactory interface {
-	NewRuntimeClient(context.Context, RuntimeClientRequest) (llm.Client, error)
-}
-
-type RuntimeClientFactoryFunc func(context.Context, RuntimeClientRequest) (llm.Client, error)
-
-func (f RuntimeClientFactoryFunc) NewRuntimeClient(ctx context.Context, req RuntimeClientRequest) (llm.Client, error) {
-	return f(ctx, req)
-}
+type RuntimeClientFactory func(context.Context, RuntimeClientRequest) (llm.Client, error)
 
 // PreparedRuntimeClient carries a preflight-built client with its Connection.
 // Runtime construction can reuse it only after binding the same definition.
@@ -82,8 +74,6 @@ func (p *PreparedRuntimeClient) takeIfBound(id config.ConnectionID, definition c
 // NewRuntimeClient keeps the same resolved connection on both construction
 // paths, including Workflow and Supervisor clients.
 func NewRuntimeClient(ctx context.Context, factory RuntimeClientFactory, rotation *launch.ConnectionRotation, request RuntimeClientRequest) (llm.Client, error) {
-	request.EnabledTools = append([]toolspec.ID(nil), request.EnabledTools...)
-	request.Sources = maps.Clone(request.Sources)
 	if rotation != nil {
 		connectionID := request.Connection.ID
 		request.UsageObserver = func(_ context.Context, model string, usage llm.Usage) {
@@ -92,7 +82,9 @@ func NewRuntimeClient(ctx context.Context, factory RuntimeClientFactory, rotatio
 		}
 	}
 	if factory != nil {
-		client, err := factory.NewRuntimeClient(ctx, request)
+		request.EnabledTools = append([]toolspec.ID(nil), request.EnabledTools...)
+		request.Sources = maps.Clone(request.Sources)
+		client, err := factory(ctx, request)
 		if err != nil {
 			return nil, err
 		}
@@ -125,8 +117,4 @@ func NewRuntimeClient(ctx context.Context, factory RuntimeClientFactory, rotatio
 		RequestCapabilities: &request.RequestCapabilities,
 		UsageObserver:       request.UsageObserver,
 	})
-}
-
-func cloneSources(sources map[string]config.Origin) map[string]config.Origin {
-	return maps.Clone(sources)
 }

@@ -12,6 +12,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -24,7 +25,6 @@ import (
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 )
 
 func newCurrentNodeControllerForTest(
@@ -858,10 +858,7 @@ func (f currentNodeQuestionFixture) startAgentExecutionForSession(
 	settings.Reviewer.Frequency = "off"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     f.cfg.WorkspaceRoot,
-			Settings:              settings,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
+			MainWorkspaceRoot: f.cfg.WorkspaceRoot,
 			FilesystemContext: func() askquestion.FilesystemContext {
 				context, err := runtimewire.NewFilesystemContext(f.cfg.WorkspaceRoot, f.cfg.WorkspaceRoot, "test")
 				if err != nil {
@@ -870,6 +867,11 @@ func (f currentNodeQuestionFixture) startAgentExecutionForSession(
 				return context
 			}(),
 			Client: client,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {

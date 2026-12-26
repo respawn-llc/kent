@@ -10,6 +10,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/operation"
 	"core/server/promptcontrol"
@@ -126,13 +127,15 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 			}
 			plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 				RuntimeInputs: runtimewire.RuntimeInputs{
-					MainWorkspaceRoot:     cfg.WorkspaceRoot,
-					Settings:              cfg.Settings,
-					EnabledTools:          []toolspec.ID{toolspec.ToolAskQuestion},
-					FilesystemContext:     filesystem,
-					Client:                model,
-					QuestionsEnabled:      textutil.Value(true),
-					AutoCompactionEnabled: textutil.Value(false),
+					MainWorkspaceRoot: cfg.WorkspaceRoot,
+					FilesystemContext: filesystem,
+					Client:            model,
+					RuntimeSettings: launch.RuntimeSettings{
+						ActiveSettings:        cfg.Settings,
+						EnabledTools:          []toolspec.ID{toolspec.ToolAskQuestion},
+						QuestionsEnabled:      true,
+						AutoCompactionEnabled: false,
+					},
 				},
 				OnEvent: func(event runtime.Event) {
 					if scenario.stopAtBoundary && event.RunState != nil && event.RunState.ActiveKind == runtime.ActiveKindGoalLoop && event.RunState.Status == runtime.RunStatusCompleted {

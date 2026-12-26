@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
@@ -92,12 +93,14 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
-			Settings:              settings,
-			FilesystemContext:     filesystemContext,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Client:                exactScopeTaskWakeClient{},
+			MainWorkspaceRoot: filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
+			FilesystemContext: filesystemContext,
+			Client:            exactScopeTaskWakeClient{},
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {

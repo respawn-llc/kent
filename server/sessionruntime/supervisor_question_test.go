@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/runtimewire"
 	"core/shared/textutil"
@@ -84,16 +85,18 @@ func TestSupervisorQuestionAfterOriginalExecutionRetires(t *testing.T) {
 	settings.Reviewer.Frequency = "all"
 	plan, err := NewAgentRuntimePlan(AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			Settings:              settings,
-			Client:                mainModel,
-			EnabledTools:          []toolspec.ID{toolspec.ToolAskQuestion},
-			MainWorkspaceRoot:     fixture.config.WorkspaceRoot,
-			FilesystemContext:     runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			ReviewerClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+			Client:            mainModel,
+			MainWorkspaceRoot: fixture.config.WorkspaceRoot,
+			FilesystemContext: runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
+			ReviewerClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 				return reviewer, nil
-			}),
+			},
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				EnabledTools:          []toolspec.ID{toolspec.ToolAskQuestion},
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {

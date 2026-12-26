@@ -103,9 +103,9 @@ func newTaskRecoveryFixtureWithResumeSteps(
 	client := scriptedllm.NewClient(scriptedllm.Script{Steps: steps})
 	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(),
 
-		Options{MetadataStore: metadataStore, RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		Options{MetadataStore: metadataStore, RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return client, nil
-		})})
+		}})
 	if err := app.MetadataStore().SetProjectKey(ctx, binding.ProjectID, "REC"); err != nil {
 		t.Fatal(err)
 	}

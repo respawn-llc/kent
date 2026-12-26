@@ -8,6 +8,7 @@ import (
 
 	"core/internal/testharness/pty/blackbox"
 	"core/server/agentruntime"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/config"
@@ -22,24 +23,28 @@ func TestRuntimeClientFactoryCreatesMainAndReviewerClients(t *testing.T) {
 	store := newRuntimeWireSession(t, root, "factory")
 	var purposes []RuntimeClientPurpose
 	var providerIdentifiers []string
-	factory := RuntimeClientFactoryFunc(func(_ context.Context, req RuntimeClientRequest) (llm.Client, error) {
+	factory := func(_ context.Context, req RuntimeClientRequest) (llm.Client, error) {
 		purposes = append(purposes, req.Purpose)
 		providerIdentifiers = append(providerIdentifiers, req.ActiveSettings.ProviderIdentifier)
 		return &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}}, nil
-	})
+	}
 
 	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
-		Settings: config.Settings{
-			Model:              "gpt-6-sol",
-			ProviderIdentifier: "factory-agent",
-			ModelContextWindow: 200000,
-			Reviewer:           config.ReviewerSettings{Frequency: "all", Model: "gpt-6-sol"},
-			Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
-			Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		},
-		EnabledTools:      []toolspec.ID{toolspec.ToolExecCommand},
 		FilesystemContext: runtimeWireFilesystemContext(t, root),
 		ClientFactory:     factory,
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings: config.Settings{
+				Model:              "gpt-6-sol",
+				ProviderIdentifier: "factory-agent",
+				ModelContextWindow: 200000,
+				Reviewer:           config.ReviewerSettings{Frequency: "all", Model: "gpt-6-sol"},
+				Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
+				Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+			},
+			EnabledTools:          []toolspec.ID{toolspec.ToolExecCommand},
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+		},
 	}, RuntimeDependencies{Store: store})
 
 	if err != nil {
@@ -58,10 +63,10 @@ func TestRuntimeClientFactoryRejectsDirectClientOverride(t *testing.T) {
 	root := t.TempDir()
 	store := newRuntimeWireSession(t, root, "factory-conflict")
 	_, err := newTestRuntimeWiring(t, RuntimeInputs{
-		Settings:          config.Settings{Model: "gpt-6-sol", ModelContextWindow: 200000, Timeouts: config.Timeouts{ModelRequestSeconds: 1}},
 		FilesystemContext: runtimeWireFilesystemContext(t, root),
 		Client:            &runtimewireCaptureClient{},
-		ClientFactory:     RuntimeClientFactoryFunc(func(context.Context, RuntimeClientRequest) (llm.Client, error) { return nil, nil }),
+		ClientFactory:     func(context.Context, RuntimeClientRequest) (llm.Client, error) { return nil, nil },
+		RuntimeSettings:   runtimeWireSettings(config.Settings{Model: "gpt-6-sol", ModelContextWindow: 200000, Timeouts: config.Timeouts{ModelRequestSeconds: 1}}),
 	}, RuntimeDependencies{Store: store})
 
 	if !errors.Is(err, ErrRuntimeClientFactoryConflict) {
@@ -73,25 +78,25 @@ func TestReviewerRuntimeClientFactoryCanPairWithDirectMainClient(t *testing.T) {
 	root := t.TempDir()
 	store := newRuntimeWireSession(t, root, "reviewer-factory")
 	reviewerCalls := 0
-	factory := RuntimeClientFactoryFunc(func(_ context.Context, req RuntimeClientRequest) (llm.Client, error) {
+	factory := func(_ context.Context, req RuntimeClientRequest) (llm.Client, error) {
 		reviewerCalls++
 		if req.Purpose != RuntimeClientPurposeReviewer {
 			t.Fatalf("factory purpose = %v, want reviewer", req.Purpose)
 		}
 		return &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("review"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}}, nil
-	})
+	}
 
 	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
-		Settings: config.Settings{
+		FilesystemContext:     runtimeWireFilesystemContext(t, root),
+		Client:                &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}},
+		ReviewerClientFactory: factory,
+		RuntimeSettings: runtimeWireSettings(config.Settings{
 			Model:              "gpt-6-sol",
 			ModelContextWindow: 200000,
 			Reviewer:           config.ReviewerSettings{Frequency: "all", Model: "gpt-6-sol"},
 			Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
 			Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		},
-		FilesystemContext:     runtimeWireFilesystemContext(t, root),
-		Client:                &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}},
-		ReviewerClientFactory: factory,
+		}),
 	}, RuntimeDependencies{Store: store})
 
 	if err != nil {
@@ -108,23 +113,23 @@ func TestRuntimeClientFactoryReceivesActivationContext(t *testing.T) {
 	store := newRuntimeWireSession(t, root, "factory-context")
 	type contextKey struct{}
 	ctx := context.WithValue(context.Background(), contextKey{}, "activation")
-	factory := RuntimeClientFactoryFunc(func(got context.Context, req RuntimeClientRequest) (llm.Client, error) {
+	factory := func(got context.Context, req RuntimeClientRequest) (llm.Client, error) {
 		if got.Value(contextKey{}) != "activation" {
 			t.Fatalf("factory context value = %v, want activation", got.Value(contextKey{}))
 		}
 		return &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}}, nil
-	})
+	}
 
 	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
-		Settings: config.Settings{
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ClientFactory:     factory,
+		RuntimeSettings: runtimeWireSettings(config.Settings{
 			Model:              "gpt-6-sol",
 			ModelContextWindow: 200000,
 			Reviewer:           config.ReviewerSettings{Frequency: "off"},
 			Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
 			Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		},
-		FilesystemContext: runtimeWireFilesystemContext(t, root),
-		ClientFactory:     factory,
+		}),
 	}, RuntimeDependencies{
 		Store:   store,
 		Context: ctx,
@@ -142,16 +147,16 @@ func TestRuntimeClientFactoryErrorDoesNotFallBackToProvider(t *testing.T) {
 	wantErr := errors.New("factory failed")
 	calls := 0
 	_, err := newTestRuntimeWiring(t, RuntimeInputs{
-		Settings: config.Settings{
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ClientFactory: func(context.Context, RuntimeClientRequest) (llm.Client, error) {
+			calls++
+			return nil, wantErr
+		},
+		RuntimeSettings: runtimeWireSettings(config.Settings{
 			Model:              "",
 			ModelContextWindow: 200000,
 			Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
 			Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		},
-		FilesystemContext: runtimeWireFilesystemContext(t, root),
-		ClientFactory: RuntimeClientFactoryFunc(func(context.Context, RuntimeClientRequest) (llm.Client, error) {
-			calls++
-			return nil, wantErr
 		}),
 	}, RuntimeDependencies{Store: store})
 
@@ -191,7 +196,7 @@ func TestResumedMainClientPreservesLockedGenerationCapabilities(t *testing.T) {
 	t.Cleanup(func() { _ = recorder.Stop() })
 
 	var mainClient llm.Client
-	factory := RuntimeClientFactoryFunc(func(ctx context.Context, req RuntimeClientRequest) (llm.Client, error) {
+	factory := func(ctx context.Context, req RuntimeClientRequest) (llm.Client, error) {
 		if req.Purpose != RuntimeClientPurposeMain {
 			t.Fatalf("factory purpose = %v, want main", req.Purpose)
 		}
@@ -201,10 +206,12 @@ func TestResumedMainClientPreservesLockedGenerationCapabilities(t *testing.T) {
 		}
 		mainClient = client
 		return client, nil
-	})
+	}
 
 	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
-		Settings: config.Settings{
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ClientFactory:     factory,
+		RuntimeSettings: runtimeWireSettings(config.Settings{
 			Model:      "operator-alias",
 			Connection: config.SingleConnection("local"),
 			Connections: map[config.ConnectionID]config.ProviderConnection{
@@ -215,9 +222,7 @@ func TestResumedMainClientPreservesLockedGenerationCapabilities(t *testing.T) {
 			Reviewer:           config.ReviewerSettings{Frequency: "off"},
 			Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
 			Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		},
-		FilesystemContext: runtimeWireFilesystemContext(t, root),
-		ClientFactory:     factory,
+		}),
 	}, RuntimeDependencies{Store: store})
 
 	if err != nil {

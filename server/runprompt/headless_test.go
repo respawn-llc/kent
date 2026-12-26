@@ -529,22 +529,26 @@ func TestHeadlessRuntimeUsesServerManagedWorktreeNamespace(t *testing.T) {
 	}}
 	runtimePlan, err := launcher.prepareRuntime(context.Background(), launch.SessionPlan{
 		Descriptor: descriptor,
-		ActiveSettings: testsetup.WriteProviderSettings(t, root, testsetup.WithResponsesProvider(config.Settings{
-			Model: "gpt-6-sol",
-			Shell: config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		}, "http://127.0.0.1:1")),
 		BaseSettings: config.Settings{
 			Worktrees: config.WorktreeSettings{BaseDir: projectManagedBase},
 		},
-		ExecutionTarget: &worktreepb.SessionExecutionTarget{
-			WorkspaceRoot:    workspace,
-			EffectiveWorkdir: workdir,
-			Worktree: &worktreepb.SessionExecutionWorktreeTarget{
-				Root: currentWorktree,
+		PreparedExecutionContext: launch.PreparedExecutionContext{
+			ExecutionTarget: &worktreepb.SessionExecutionTarget{
+				WorkspaceRoot:    workspace,
+				EffectiveWorkdir: workdir,
+				Worktree: &worktreepb.SessionExecutionWorktreeTarget{
+					Root: currentWorktree,
+				},
 			},
+			ProjectID:            "project-a",
+			ManagedWorktreeRoots: []string{currentWorktree},
 		},
-		ProjectID:            "project-a",
-		ManagedWorktreeRoots: []string{currentWorktree},
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings: testsetup.WriteProviderSettings(t, root, testsetup.WithResponsesProvider(config.Settings{
+				Model: "gpt-6-sol",
+				Shell: config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+			}, "http://127.0.0.1:1")),
+		},
 	}, nil, nil)
 	if err != nil {
 		t.Fatalf("prepareRuntime: %v", err)

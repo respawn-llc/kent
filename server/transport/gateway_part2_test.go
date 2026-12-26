@@ -152,9 +152,9 @@ func TestGatewayProjectRemoteContinuesAfterActiveStepScheduledCrossProjectMove(t
 
 	modelClient := &gatewaySelfRebindLLMClient{}
 	appCore, server, _ := newGatewayTestServerForConfigOptions(t, sourceConfig.Config, metadataStore, core.Options{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return modelClient, nil
-		}),
+		},
 	})
 	movedSession := createGatewayAuthoritativeSession(t, appCore)
 	activateGatewayController(t, appCore, movedSession.Meta().SessionID)

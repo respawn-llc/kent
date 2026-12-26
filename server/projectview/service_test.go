@@ -11,6 +11,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -27,7 +28,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 )
 
 func TestServiceUpdateProjectPersistsMetadataForSubsequentReads(t *testing.T) {
@@ -1193,10 +1193,7 @@ func newProjectViewRuntimeAuthority(
 	settings.Reviewer.Frequency = "off"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     sessionStore.Meta().WorkspaceRoot,
-			Settings:              settings,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
+			MainWorkspaceRoot: sessionStore.Meta().WorkspaceRoot,
 			FilesystemContext: func() tools.FilesystemContext {
 				context, contextErr := runtimewire.NewFilesystemContext(sessionStore.Meta().WorkspaceRoot, sessionStore.Meta().WorkspaceRoot, "test")
 				if contextErr != nil {
@@ -1205,6 +1202,11 @@ func newProjectViewRuntimeAuthority(
 				return context
 			}(),
 			Client: projectViewTestLLMClient{},
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {

@@ -46,7 +46,6 @@ import (
 	"core/server/workflowstore"
 	"core/server/workflowview"
 	"core/shared/config"
-	"core/shared/textutil"
 )
 
 func main() {
@@ -221,15 +220,11 @@ func captureSessionRequest(
 	headless := meta.HeadlessActive || workflowPrompt != nil
 	wiring, err := runtimewire.NewRuntimeWiring(
 		runtimewire.RuntimeInputs{
-			Settings:                            activeSettings,
-			EnabledTools:                        resolved.EnabledTools,
+			RuntimeSettings:                     resolved.RuntimeSettings,
 			MainWorkspaceRoot:                   *bootstrap.MainWorkspaceRoot,
-			QuestionsEnabled:                    textutil.Value(resolved.QuestionsEnabled),
-			AutoCompactionEnabled:               textutil.Value(resolved.AutoCompactionEnabled),
 			FilesystemContext:                   filesystemContext,
 			Client:                              inspectionCapabilityClient{capabilities: caps},
 			Headless:                            headless,
-			Sources:                             resolved.Source.Sources,
 			SkipContinuationAgentRoleValidation: resolved.SkipContinuationAgentRoleValidation,
 			ProviderCapabilitiesOverride:        providerCapabilitiesOverride,
 		},
