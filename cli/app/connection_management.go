@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"core/shared/apicontract"
@@ -22,7 +23,7 @@ func (s *remoteAppServer) EnsureConnectionSetup(ctx context.Context) error {
 		return err
 	}
 	for _, definition := range catalog.Connections {
-		if !protoapi.SupportsGeneration(definition) {
+		if !definition.GetGenerationEligible() {
 			continue
 		}
 		status, err := s.remote.GetBootstrapStatus(ctx, &authpb.GetBootstrapStatusRequest{
@@ -35,7 +36,7 @@ func (s *remoteAppServer) EnsureConnectionSetup(ctx context.Context) error {
 			return nil
 		}
 	}
-	return s.manageConnections(ctx, catalog, protoapi.SupportsGeneration)
+	return s.manageConnections(ctx, catalog, (*authpb.ConnectionDefinition).GetGenerationEligible)
 }
 
 func (s *remoteAppServer) manageConnections(ctx context.Context, catalog *authpb.ConnectionCatalog, eligible func(*authpb.ConnectionDefinition) bool) error {
@@ -82,12 +83,12 @@ func (s *remoteAppServer) manageConnectionSelection(ctx context.Context, catalog
 			return err
 		}
 		err = runConnectionForm(ctx, model, func() error {
-			selected = protoapi.ConnectionToProto(form.id, form.definition)
+			draft := protoapi.ConnectionToProto(form.id, form.definition)
 			if form.definition.Protocol.IsSubscription() {
-				return signInConnection(ctx, s.remote, selectedTheme, &authpb.ConnectionTarget{Target: &authpb.ConnectionTarget_AddConnection{AddConnection: selected}}, false, form.authenticationMethod())
+				return signInConnection(ctx, s.remote, selectedTheme, &authpb.ConnectionTarget{Target: &authpb.ConnectionTarget_AddConnection{AddConnection: draft}}, false, form.authenticationMethod())
 			}
-			_, err = runConnectionOperation(ctx, selectedTheme, func() (*emptypb.Empty, error) {
-				return s.remote.ConfigureConnection(ctx, &authpb.ConfigureConnectionRequest{Change: &authpb.ConfigureConnectionRequest_Add{Add: selected}})
+			_, err := runConnectionOperation(ctx, selectedTheme, func() (*emptypb.Empty, error) {
+				return s.remote.ConfigureConnection(ctx, &authpb.ConfigureConnectionRequest{Change: &authpb.ConfigureConnectionRequest_Add{Add: draft}})
 			})
 			return err
 		})
@@ -100,6 +101,13 @@ func (s *remoteAppServer) manageConnectionSelection(ctx context.Context, catalog
 		if err != nil {
 			return err
 		}
+		index := slices.IndexFunc(catalog.Connections, func(entry *authpb.ConnectionDefinition) bool {
+			return entry.GetId() == string(form.id)
+		})
+		if index < 0 {
+			return fmt.Errorf("added connection %q is missing from the catalog", form.id)
+		}
+		selected = catalog.Connections[index]
 	} else {
 		selected = existing[choice]
 		if selected == nil {
@@ -129,7 +137,7 @@ func (s *remoteAppServer) manageConnectionSelection(ctx context.Context, catalog
 	if err != nil {
 		return err
 	}
-	if !protoapi.SupportsGeneration(selected) {
+	if !selected.GetGenerationEligible() {
 		return ErrAuthBack
 	}
 	if catalog.DefaultSelection != nil && len(catalog.DefaultSelection.Ids) == 1 && catalog.DefaultSelection.Ids[0] == selected.Id {

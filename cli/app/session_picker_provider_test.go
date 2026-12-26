@@ -31,7 +31,8 @@ func TestSessionPickerProviderStatusUsesExactSingleConnectionWithoutUsage(t *tes
 			connections := pickerConnectionCatalogClient{catalog: &authpb.ConnectionCatalog{
 				Connections: []*authpb.ConnectionDefinition{
 					{Id: "decision", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_SYSTEM_ONE},
-					{Id: "sole-provider", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_RESPONSES},
+					{Id: "ineligible", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_RESPONSES},
+					{Id: "sole-provider", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_RESPONSES, GenerationEligible: true},
 				},
 			}}
 			info, err := loadSessionPickerProviderInfo(t.Context(), connections, auth)
@@ -55,7 +56,10 @@ func TestSessionPickerProviderStatusUsesExactSingleConnectionWithoutUsage(t *tes
 func TestSessionPickerMultipleConnectionsSkipAuthRead(t *testing.T) {
 	auth := &staticAuthStatusClient{err: errors.New("must not request one provider for a multiple-connection display")}
 	connections := pickerConnectionCatalogClient{catalog: &authpb.ConnectionCatalog{
-		Connections: []*authpb.ConnectionDefinition{{Id: "one", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT}, {Id: "two", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT}},
+		Connections: []*authpb.ConnectionDefinition{
+			{Id: "one", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT, GenerationEligible: true},
+			{Id: "two", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT, GenerationEligible: true},
+		},
 	}}
 	info, err := loadSessionPickerProviderInfo(t.Context(), connections, auth)
 	count, ok := info.(sessionPickerConnectionCount)
@@ -68,7 +72,7 @@ func TestSessionPickerProviderReadFailuresRemainRetryable(t *testing.T) {
 	failure := errors.New("connection metadata unavailable")
 	for _, connections := range []pickerConnectionCatalogClient{
 		{err: failure},
-		{catalog: &authpb.ConnectionCatalog{Connections: []*authpb.ConnectionDefinition{{Id: "one", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT}}}},
+		{catalog: &authpb.ConnectionCatalog{Connections: []*authpb.ConnectionDefinition{{Id: "one", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT, GenerationEligible: true}}}},
 	} {
 		_, err := loadSessionPickerProviderInfo(t.Context(), connections, &staticAuthStatusClient{err: failure})
 		if !errors.Is(err, failure) {
@@ -86,7 +90,7 @@ func TestSessionPickerTypedUnavailableAuthRemainsDisplayable(t *testing.T) {
 		},
 	}}
 	connections := pickerConnectionCatalogClient{catalog: &authpb.ConnectionCatalog{
-		Connections: []*authpb.ConnectionDefinition{{Id: "one", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT}},
+		Connections: []*authpb.ConnectionDefinition{{Id: "one", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT, GenerationEligible: true}},
 	}}
 	info, err := loadSessionPickerProviderInfo(t.Context(), connections, auth)
 	single, ok := info.(sessionPickerSingleConnection)

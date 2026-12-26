@@ -549,6 +549,8 @@ message ConnectionDefinition {
       expression: "this.trim() != ''"
     }
   ];
+  // Server-reported for configured entries in ConnectionCatalog.connections.
+  bool generation_eligible = 7;
   option (buf.validate.message).cel = {
     id: "kent.auth.connection.protocol_fields"
     message: "Connection fields must match the selected protocol"

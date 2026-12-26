@@ -8,7 +8,6 @@ import (
 	"core/cli/app/internal/status"
 	"core/cli/internal/pathdisplay"
 	"core/shared/apicontract"
-	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 	"core/shared/textutil"
 
@@ -43,7 +42,7 @@ func loadSessionPickerProviderInfo(ctx context.Context, connections apicontract.
 	}
 	var eligible []*authpb.ConnectionDefinition
 	for _, definition := range catalog.Connections {
-		if protoapi.SupportsGeneration(definition) {
+		if definition.GetGenerationEligible() {
 			eligible = append(eligible, definition)
 		}
 	}
