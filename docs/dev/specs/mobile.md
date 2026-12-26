@@ -21,6 +21,7 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 
 - The mobile app must connect to one already configured and operational Kent server.
 - Users must be able to enter the server address manually and change it in Settings.
+- Settings must restore the saved server address draft when reopened, including after an app restart. Restoring the draft must leave Connect idle.
 - In Settings, users enter a server address and select Connect. Settings must show green success feedback only after the WebSocket opens and the Kent handshake succeeds on that socket. The app must close the socket after the exchange. This action must not save a configured server, open a Session, or subscribe to updates.
 - When the user submits an address, Settings must ignore surrounding whitespace and accept the address with or without the `/rpc` path. Settings must connect to `/rpc` in either case.
 - Settings must use `wss://` for an address without a scheme. All build variants must honor explicit `ws://` and `wss://`. The app must permit cleartext WebSocket connections in its platform network policies. When the platform identifies a policy block, Settings must report that refusal.
@@ -47,7 +48,7 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - When users open Settings from the app root, Settings must open beside the root in a two-pane layout and full screen in a single-pane layout.
 - Mobile must use the motion behavior provided by the platform and its UI components. The app must not override that behavior for Reduced Motion or Low Power.
 - Pages must block input during navigation stack animations. Resizing, configuration changes, and folding must accept input normally.
-- On platforms that provide a progressive Back gesture, mobile navigation must preserve the gesture's progress, cancellation, and completion.
+- On platforms that provide a progressive Back gesture, mobile navigation must follow the gesture’s progress, cancellation, and completion.
 - On wide windows, modal sheets must use Material’s centered placement with a pane-width cap.
 - A full-screen destination must use the whole content area with its ordinary layout across the crease.
 - When the layout narrows to one pane with a secondary destination open, the app must show that destination full screen. Back must close it and reveal the destination that was on the primary pane.
@@ -87,3 +88,4 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - Tapping a notification for a resolved Task Question must open the current Task Detail without an answer form for that Question.
 - Notification content and tap destinations must match the [Desktop attention contract](desktop-gui.md#inbox-questions-approvals-and-notifications).
 - Crash reporting must default to enabled and offer an opt-out setting.
+- Debug builds must enable full logging without redaction. Release builds must disable logging except for crash reporting.

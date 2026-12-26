@@ -1,7 +1,6 @@
 package sh.kent.mobile
 
 import androidx.compose.ui.window.ComposeUIViewController
-import co.touchlab.kermit.Logger
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.DependencyGraph
 import dev.zacsweers.metro.Provides
@@ -14,13 +13,9 @@ import kotlin.experimental.ExperimentalNativeApi
 import kotlin.native.Platform
 
 @OptIn(ExperimentalNativeApi::class)
-internal val iosBuildFlags = BuildFlags(Platform.isDebugBinary)
+internal val iosBuildFlags = BuildFlags(Platform.isDebugBinary).apply { configureLogging() }
 
 class IosApp {
-    init {
-        Logger.setTag("Kent")
-    }
-
     private val graph = createGraphFactory<IosAppGraph.Factory>().create(iosBuildFlags)
     private val appearance = graph.appearance()
 

@@ -7,4 +7,6 @@ interface SettingsManager<T> {
     suspend fun update(transform: (T) -> T)
 }
 
-class SettingsStorageFailure(cause: Throwable) : Exception(cause)
+class SettingsStorageFailure(cause: Throwable, val reason: Reason = Reason.Access) : Exception(cause) {
+    enum class Reason { Access, Read, Write, Corrupt }
+}

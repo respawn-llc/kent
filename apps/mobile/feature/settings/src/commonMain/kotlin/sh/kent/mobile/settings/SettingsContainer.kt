@@ -1,6 +1,5 @@
 package sh.kent.mobile.settings
 
-import com.arkivanov.essenty.statekeeper.StateKeeper
 import dev.zacsweers.metro.Assisted
 import dev.zacsweers.metro.AssistedFactory
 import dev.zacsweers.metro.AssistedInject
@@ -15,17 +14,17 @@ import pro.respawn.flowmvi.api.MVIState
 import pro.respawn.flowmvi.dsl.store
 import pro.respawn.flowmvi.dsl.updateState
 import pro.respawn.flowmvi.dsl.withState
-import pro.respawn.flowmvi.essenty.plugins.keepState
-import pro.respawn.flowmvi.plugins.asyncInit
 import pro.respawn.flowmvi.plugins.recover
 import pro.respawn.flowmvi.plugins.reduce
+import pro.respawn.flowmvi.plugins.whileSubscribed
+import pro.respawn.flowmvi.savedstate.api.Saver
 import pro.respawn.kmmutils.inputforms.Input
 import pro.respawn.kmmutils.inputforms.Rule
 import pro.respawn.kmmutils.inputforms.ValidationError
 import pro.respawn.kmmutils.inputforms.dsl.empty
 import pro.respawn.kmmutils.inputforms.dsl.emptyInput
 import pro.respawn.kmmutils.inputforms.dsl.validate
-import sh.kent.mobile.arch.StoreConfiguration
+import sh.kent.mobile.arch.BuildFlags
 import sh.kent.mobile.arch.configure
 import sh.kent.mobile.domain.AddressDraft
 import sh.kent.mobile.domain.ConnectionException
@@ -49,7 +48,7 @@ sealed interface ConnectionStatus {
 sealed interface AppearanceState {
     data object Loading : AppearanceState
     data class Content(val preferences: UISettings) : AppearanceState
-    data object Error : AppearanceState
+    data class Error(val exception: SettingsStorageFailure) : AppearanceState
 }
 
 @Serializable
@@ -75,27 +74,26 @@ sealed interface SettingsIntent : MVIIntent {
 @AssistedInject
 class SettingsContainer(
     @Assisted scope: CoroutineScope,
-    @Assisted stateKeeper: StateKeeper,
+    saver: Saver<SettingsState>,
     repository: ConnectionRepository,
-    configuration: StoreConfiguration,
+    flags: BuildFlags,
     preferences: SettingsManager<UISettings>,
 ) : Container<SettingsState, SettingsIntent, Nothing> {
     @AssistedFactory
     fun interface Factory {
-        fun create(scope: CoroutineScope, stateKeeper: StateKeeper): SettingsContainer
+        fun create(scope: CoroutineScope): SettingsContainer
     }
 
     override val store = store<SettingsState, SettingsIntent, Nothing>(SettingsState(), scope) {
-        configure(configuration, name = "Settings")
+        configure(flags, name = "Settings", saver = saver)
         // Connect must validate the last edit delivered before the click.
         configure { parallelIntents = false }
-        keepState(stateKeeper, SettingsState.serializer())
         recover {
             if (it !is SettingsStorageFailure) return@recover it
-            updateState { copy(appearance = AppearanceState.Error) }
+            updateState { copy(appearance = AppearanceState.Error(it)) }
             null
         }
-        asyncInit {
+        whileSubscribed {
             preferences.data.collect { saved ->
                 updateState { if (appearance is AppearanceState.Error) this else copy(appearance = AppearanceState.Content(saved)) }
             }

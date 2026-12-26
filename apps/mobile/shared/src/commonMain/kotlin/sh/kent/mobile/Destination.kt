@@ -29,7 +29,7 @@ internal sealed class Destination(val paneEligible: Boolean) {
                 Text(text = stringResource(Res.string.kent))
             }
         }
-        is Settings -> settings.create(entry.scope, entry.stateKeeper).let { container ->
+        is Settings -> settings.create(entry.scope).let { container ->
             { supportsColors -> entry.Content { SettingsScreen(container, supportsColors) } }
         }
     }

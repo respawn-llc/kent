@@ -26,6 +26,7 @@ import sh.kent.mobile.domain.ConnectionFailure
 import sh.kent.mobile.domain.Endpoint
 import sh.kent.mobile.domain.settings.Brightness
 import sh.kent.mobile.domain.settings.ClockFormat
+import sh.kent.mobile.domain.settings.SettingsStorageFailure.Reason
 import sh.kent.mobile.domain.settings.UISettings
 import sh.kent.mobile.settings.resources.Res
 import sh.kent.mobile.settings.resources.address_invalid
@@ -46,7 +47,10 @@ import sh.kent.mobile.settings.resources.retry
 import sh.kent.mobile.settings.resources.server
 import sh.kent.mobile.settings.resources.server_address
 import sh.kent.mobile.settings.resources.settings
-import sh.kent.mobile.settings.resources.settings_error
+import sh.kent.mobile.settings.resources.settings_access_error
+import sh.kent.mobile.settings.resources.settings_corrupt_error
+import sh.kent.mobile.settings.resources.settings_read_error
+import sh.kent.mobile.settings.resources.settings_write_error
 import sh.kent.mobile.settings.resources.system
 import sh.kent.mobile.settings.resources.theme
 import sh.kent.mobile.settings.resources.theme_dark
@@ -63,15 +67,19 @@ import sh.kent.mobile.ui.validationMessage
 @Composable
 fun SettingsScreen(container: SettingsContainer, supportsColors: Boolean): Unit = with(container.store) {
     val state by subscribe()
-    SettingsContent(state = state, supportsColors = supportsColors)
+    when (val appearance = state.appearance) {
+        is AppearanceState.Error -> DestinationError(appearance.exception.reason.message())
+        is AppearanceState.Loading -> DestinationProgress()
+        is AppearanceState.Content -> SettingsForm(state = state, appearance = appearance.preferences, supportsColors = supportsColors)
+    }
 }
 
 @Composable
-context(_: IntentReceiver<SettingsIntent>)
-private fun SettingsContent(state: SettingsState, supportsColors: Boolean): Unit = when (val appearance = state.appearance) {
-    is AppearanceState.Error -> DestinationError(message = stringResource(Res.string.settings_error))
-    is AppearanceState.Loading -> DestinationProgress()
-    is AppearanceState.Content -> SettingsForm(state = state, appearance = appearance.preferences, supportsColors = supportsColors)
+private fun Reason.message(): String = when (this) {
+    Reason.Access -> stringResource(Res.string.settings_access_error)
+    Reason.Read -> stringResource(Res.string.settings_read_error)
+    Reason.Write -> stringResource(Res.string.settings_write_error)
+    Reason.Corrupt -> stringResource(Res.string.settings_corrupt_error)
 }
 
 @Composable

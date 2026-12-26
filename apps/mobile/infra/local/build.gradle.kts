@@ -6,6 +6,7 @@ plugins {
 kotlin {
     sourceSets.commonMain.dependencies {
         api(projects.domain)
+        api(libs.flow.savedstate)
         implementation(libs.coroutines)
         implementation(libs.datastore.okio)
         implementation(libs.kermit)
