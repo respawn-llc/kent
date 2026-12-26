@@ -132,8 +132,8 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fork, _, err := session.ForkAtUserMessage(reopenedLog, target.Seq(), "fork",
-				sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+			fork, _, err := session.ForkAtUserMessage(reopenedLog, target.Seq(), "fork", sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
+
 			if err != nil {
 				t.Fatal(err)
 			}

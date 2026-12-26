@@ -402,7 +402,11 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 			return errPersistenceObserverRequired
 		}
 		staged := cloneMeta(*record.Meta)
-		derived, _, err := streamReplay(*source, version, func(records []EventRecord) (recordAppendOutcome, error) {
+		replay, err := prepareSessionReplay(*source, nil, &stagingDir)
+		if err != nil {
+			return err
+		}
+		derived, err := streamReplay(replay, version, func(records []EventRecord) (recordAppendOutcome, error) {
 			inputs, err := replayRecordInputs(records)
 			if err != nil {
 				return recordAppendOutcome{}, err
@@ -416,8 +420,8 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 			}
 			end, err := log.appendRecords(projected)
 			return recordAppendOutcome{records: projected, endByteCursor: &end}, err
-		}, 0, plan.clone.thinking.PreserveNativeUpdates)
-		if err != nil {
+		}, plan.clone.thinking.PreserveNativeUpdates)
+		if err := errors.Join(err, replay.close()); err != nil {
 			return err
 		}
 		staged.LastSequence = log.lastSequence
@@ -425,9 +429,23 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 		staged.CompactionSoonReminderIssued = derived.reminderIssued
 		cloneSnapshot = &PersistedStoreSnapshot{SessionDir: record.SessionDir, Meta: staged, ContextFacts: record.ContextFacts}
 	}
+	stagedWebPs := filepath.Join(stagingDir, webpArtifactDirectory)
+	destinationWebPs := filepath.Join(record.SessionDir, webpArtifactDirectory)
+	webpsInstalled := false
+	if _, err := os.Lstat(stagedWebPs); err == nil {
+		if err := os.Rename(stagedWebPs, destinationWebPs); err != nil {
+			return fmt.Errorf("publish cloned Session WebPs: %w", err)
+		}
+		webpsInstalled = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	// Link installs the completed file atomically without replacing anything
 	// another writer may have created. The staging link is then disposable.
 	if err := fileinstall.Publish(stagedPath, eventsPath, fileinstall.Create); err != nil {
+		if webpsInstalled {
+			err = errors.Join(err, os.Rename(destinationWebPs, stagedWebPs))
+		}
 		return fmt.Errorf("publish created Session event log: %w", err)
 	}
 	if cloneSnapshot != nil {

@@ -87,7 +87,7 @@ func TestForkDetachesOwnershipWhileClonePreservesParentAgentAncestry(t *testing.
 		t.Fatalf("append fork target: %v", err)
 	}
 
-	forked, _, err := ForkAtUserMessage(sourceLog, target.Seq(), "forked", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+	forked, _, err := ForkAtUserMessage(sourceLog, target.Seq(), "forked", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
 	if err != nil {
 		t.Fatalf("ForkAtUserMessage: %v", err)
 	}

@@ -732,7 +732,7 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 		reopenedLog,
 		forkTargetSeq,
 		"fork",
-		sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+		sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
 
 	if err != nil {
 		t.Fatalf("fork compacted session: %v", err)

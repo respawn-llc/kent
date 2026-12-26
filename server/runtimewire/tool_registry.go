@@ -310,7 +310,7 @@ func NewLocalToolRegistryBinding(opts LocalToolRegistryOptions) (*LocalToolRegis
 		return nil, nil, nil, fmt.Errorf("create local static tool registry: %w", err)
 	}
 	ctx := LocalToolRuntimeContext{
-		WorkspacePermissions:         tools.NewWorkspacePermissions(workspaceRootLookup(opts.WorkspaceMembership, opts.Debug)),
+		WorkspacePermissions:         NewWorkspacePermissions(opts.WorkspaceMembership, opts.Debug),
 		FilesystemContext:            opts.FilesystemContext.Clone(),
 		OwnerSessionID:               opts.OwnerSessionID,
 		ExecutionCorrelation:         opts.ExecutionCorrelation,

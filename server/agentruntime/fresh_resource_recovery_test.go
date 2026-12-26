@@ -82,8 +82,8 @@ func TestFreshResourceRepairIsCauseIndependentAndDoesNotReplayTools(t *testing.T
 						Name:   textutil.Value(string(toolspec.ToolWebSearch)),
 						CallID: textutil.Value("committed-prefix"),
 						Output: json.RawMessage(`{"ok":true}`),
-					}},
-				)
+					}}, nil)
+
 				if err != nil {
 					t.Fatalf("prepare committed prefix: %v", err)
 				}

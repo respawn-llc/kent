@@ -455,7 +455,7 @@ func runtimeCatalogStoreForPath(t *testing.T, path string) *session.Store {
 		return mustCreateCatalogDerivedStore(t, root, source, session.SessionCreationSourcePreviousSession)
 	case "rollback-fork":
 		target := mustAppendTestEvent(t, source, "step", llm.Message{Role: llm.RoleUser, Content: textutil.Value("fork target")})
-		forked, _, err := session.ForkAtUserMessage(mustMaterializeTestEventLog(t, source), target.Seq(), "rollback fork", sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+		forked, _, err := session.ForkAtUserMessage(mustMaterializeTestEventLog(t, source), target.Seq(), "rollback fork", sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
 		if err != nil {
 			t.Fatalf("ForkAtUserMessage: %v", err)
 		}

@@ -207,7 +207,7 @@ func TestReplayPreservesPresentTimeThroughForkCloneAndReplacementRebase(t *testi
 	if err != nil {
 		t.Fatalf("append target: %v", err)
 	}
-	forked, _, err := ForkAtUserMessage(log, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+	forked, _, err := ForkAtUserMessage(log, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
 	if err != nil {
 		t.Fatalf("fork source records: %v", err)
 	}

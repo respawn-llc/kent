@@ -83,6 +83,7 @@ type Store struct {
 }
 
 type sessionMetadataDocument struct {
+	ImageStorageLayout              *session.ImageStorageLayout            `json:"image_storage_layout,omitempty"`
 	WorkflowSnapshot                *session.WorkflowSnapshot              `json:"workflow_snapshot,omitempty"`
 	ConnectionID                    *config.ConnectionID                   `json:"connection_id"`
 	WorkspaceRoot                   string                                 `json:"workspace_root"`
@@ -2311,6 +2312,7 @@ func (s *Store) serializeSessionSnapshot(snapshot session.PersistedStoreSnapshot
 		return sqlitegen.UpsertSessionParams{}, err
 	}
 	metadataJSON, err := marshalJSON(sessionMetadataDocument{
+		ImageStorageLayout:              snapshot.Meta.ImageStorageLayout,
 		WorkflowSnapshot:                snapshot.Meta.WorkflowSnapshot,
 		ConnectionID:                    snapshot.Meta.ConnectionID,
 		WorkspaceRoot:                   snapshot.Meta.WorkspaceRoot,
@@ -2561,6 +2563,7 @@ func sessionMetaFromRecordRow(row sqlitegen.GetSessionRecordByIDRow) (session.Me
 		Goal:                            metadataPayload.Goal,
 		ActiveWorkflowAssignment:        metadataPayload.ActiveWorkflowAssignment,
 		ActiveWorkflowAssignmentState:   metadataPayload.ActiveWorkflowAssignmentState,
+		ImageStorageLayout:              metadataPayload.ImageStorageLayout,
 		UsageState:                      usageState,
 		Locked:                          locked,
 	}, nil

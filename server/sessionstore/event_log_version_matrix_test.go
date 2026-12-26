@@ -332,7 +332,7 @@ func TestEventLogVersionMatrixForkCloneAndDiagnosticCopyPreserveSourceVersion(t 
 			}
 			parent := mustMaterializeSessionTestEventLog(t, store)
 
-			forked, _, err := ForkAtUserMessage(parent, 2, "fork", sessioncontract.SessionCategoryMain, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+			forked, _, err := ForkAtUserMessage(parent, 2, "fork", sessioncontract.SessionCategoryMain, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
 			if err != nil {
 				t.Fatalf("fork v%d Session: %v", version, err)
 			}

@@ -150,7 +150,7 @@ func (e *outputReducer) repairMissingToolOutputsByAppendingRaw(
 		if index == len(dangling)-1 {
 			finalized.OperatorFeedback = &warning
 		}
-		completion, err := e.prepareFinalizedToolCompletion(finalized)
+		completion, err := e.prepareFinalizedToolCompletion(finalized, nil)
 		if err != nil {
 			return 0, fmt.Errorf("prepare dangling tool call %q repair: %w", call.callID, err)
 		}

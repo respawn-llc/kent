@@ -49,6 +49,7 @@ type ToolCompletionRecord struct {
 	OutputKind          ToolOutputKind               `json:"output_kind"`
 	IsError             bool                         `json:"is_error"`
 	Output              json.RawMessage              `json:"output"`
+	WebP                *WebPAttachment              `json:"webp,omitempty"`
 	Summary             *string                      `json:"summary,omitempty"`
 	CondensedText       *string                      `json:"condensed_text,omitempty"`
 	Presentation        json.RawMessage              `json:"presentation,omitempty"`
@@ -68,11 +69,24 @@ type toolCompletionRecordV1Wire struct {
 	OutputKind          ToolOutputKind               `json:"output_kind"`
 	IsError             *bool                        `json:"is_error"`
 	Output              json.RawMessage              `json:"output"`
+	WebP                *WebPAttachment              `json:"webp,omitempty"`
 	Summary             *string                      `json:"summary,omitempty"`
 	CondensedText       *string                      `json:"condensed_text,omitempty"`
 	Presentation        json.RawMessage              `json:"presentation,omitempty"`
 	ProviderItems       []ToolCompletionProviderItem `json:"provider_items,omitempty"`
 	AnsweredBySessionID *runtimeids.SessionID        `json:"answered_by_session_id,omitempty"`
+}
+
+func (wire toolCompletionRecordV1Wire) record() (ToolCompletionRecord, error) {
+	if wire.IsError == nil {
+		return ToolCompletionRecord{}, fmt.Errorf("is_error is required")
+	}
+	return ToolCompletionRecord{
+		CallID: wire.CallID, Name: wire.Name, OutputKind: wire.OutputKind,
+		IsError: *wire.IsError, Output: wire.Output, WebP: wire.WebP, Summary: wire.Summary,
+		CondensedText: wire.CondensedText, Presentation: wire.Presentation,
+		ProviderItems: wire.ProviderItems, AnsweredBySessionID: wire.AnsweredBySessionID,
+	}, nil
 }
 
 var ErrToolCompletionProviderItem = errors.New("invalid tool completion provider item")
@@ -189,10 +203,26 @@ func normalizeToolCompletionFallbackFields(record ToolCompletionRecord) (ToolCom
 	if record.CallID == "" {
 		return ToolCompletionRecord{}, fmt.Errorf("call identity is required")
 	}
-	if err := validateJSONValue("output", record.Output); err != nil {
-		return ToolCompletionRecord{}, err
+	if record.WebP != nil {
+		if record.Name != "view_image" || record.IsError || record.OutputKind != ToolOutputKindFunction ||
+			len(record.Output) != 0 || len(record.ProviderItems) != 0 {
+			return ToolCompletionRecord{}, fmt.Errorf("WebP attachment requires a successful view_image completion without inline output")
+		}
+		webp := *record.WebP
+		if webp.File != nil {
+			if err := webp.File.validate(); err != nil {
+				return ToolCompletionRecord{}, err
+			}
+			file := *webp.File
+			webp.File = &file
+		}
+		record.WebP = &webp
+	} else {
+		if err := validateJSONValue("output", record.Output); err != nil {
+			return ToolCompletionRecord{}, err
+		}
+		record.Output = append(json.RawMessage(nil), record.Output...)
 	}
-	record.Output = append(json.RawMessage(nil), record.Output...)
 	var err error
 	if record.Summary, err = normalizeOptionalEventText("summary", record.Summary); err != nil {
 		return ToolCompletionRecord{}, err
@@ -314,11 +344,17 @@ func encodeToolCompletionRecordV1(record ToolCompletionRecord) ([]byte, error) {
 		{"name", record.Name},
 		{"output_kind", record.OutputKind},
 		{"is_error", record.IsError},
-		{"output", record.Output},
 	} {
 		if err := writeMarshaledJSONField(&buffer, field.name, field.value, index > 0); err != nil {
 			return nil, err
 		}
+	}
+	if record.WebP != nil {
+		if err := writeMarshaledJSONField(&buffer, "webp", record.WebP, true); err != nil {
+			return nil, err
+		}
+	} else if err := writeMarshaledJSONField(&buffer, "output", record.Output, true); err != nil {
+		return nil, err
 	}
 	if record.Summary != nil {
 		if err := writeMarshaledJSONField(&buffer, "summary", record.Summary, true); err != nil {

@@ -60,18 +60,22 @@ func PreflightSessionArtifactRemoval(sessionDir string) (SessionArtifactRemovalS
 	}
 	sessionDir = filepath.Clean(sessionDir)
 	migrationDir := filepath.Join(sessionDir, eventLogMigrationWorkspaceDir)
+	webps, err := scheduleWebPArtifactRemoval(sessionDir)
+	if err != nil {
+		return SessionArtifactRemovalSchedule{}, err
+	}
 	schedule := SessionArtifactRemovalSchedule{
-		artifacts: []scheduledSessionArtifact{
-			{path: filepath.Join(sessionDir, eventsFile), kind: scheduledSessionFile},
-			{path: filepath.Join(sessionDir, eventLogPersistenceLockFile), kind: scheduledSessionFile},
-			{path: filepath.Join(sessionDir, appendRecoveryFile), kind: scheduledSessionFile},
-			{path: RunLogPath(sessionDir), kind: scheduledSessionFile},
-			{path: filepath.Join(migrationDir, eventLogMigrationWorkspaceMarkerFile), kind: scheduledSessionFile},
-			{path: filepath.Join(migrationDir, eventLogMigrationStagedLogFile), kind: scheduledSessionFile},
-			{path: filepath.Join(migrationDir, eventLogMigrationReadyMarkerFile), kind: scheduledSessionFile},
-			{path: migrationDir, kind: scheduledSessionDirectory},
-			{path: sessionDir, kind: scheduledSessionDirectory},
-		},
+		artifacts: append(webps,
+			scheduledSessionArtifact{path: filepath.Join(sessionDir, eventsFile), kind: scheduledSessionFile},
+			scheduledSessionArtifact{path: filepath.Join(sessionDir, eventLogPersistenceLockFile), kind: scheduledSessionFile},
+			scheduledSessionArtifact{path: filepath.Join(sessionDir, appendRecoveryFile), kind: scheduledSessionFile},
+			scheduledSessionArtifact{path: RunLogPath(sessionDir), kind: scheduledSessionFile},
+			scheduledSessionArtifact{path: filepath.Join(migrationDir, eventLogMigrationWorkspaceMarkerFile), kind: scheduledSessionFile},
+			scheduledSessionArtifact{path: filepath.Join(migrationDir, eventLogMigrationStagedLogFile), kind: scheduledSessionFile},
+			scheduledSessionArtifact{path: filepath.Join(migrationDir, eventLogMigrationReadyMarkerFile), kind: scheduledSessionFile},
+			scheduledSessionArtifact{path: migrationDir, kind: scheduledSessionDirectory},
+			scheduledSessionArtifact{path: sessionDir, kind: scheduledSessionDirectory},
+		),
 	}
 	for _, artifact := range schedule.artifacts {
 		if err := preflightScheduledSessionArtifact(artifact); err != nil {

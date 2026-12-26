@@ -36,6 +36,8 @@ type AskQuestionBatchMetadata struct {
 }
 
 type Result struct {
+	WebP                *PreparedWebP            `json:"-"`
+	WebPOutcome         *WebPOutcome             `json:"-"`
 	CallID              runtimeids.ToolCallID    `json:"call_id"`
 	Name                toolspec.ID              `json:"name"`
 	Output              json.RawMessage          `json:"output"`
@@ -56,6 +58,22 @@ type Result struct {
 	// by runtime orchestration before the result is persisted.
 	CompletedBackgroundSessionID *int `json:"-"`
 }
+
+type PreparedWebP struct {
+	Bytes        []byte
+	OriginalPath string
+	Raw          bool
+	Detail       string
+}
+
+type WebPOutcome uint8
+
+const (
+	WebPSaved WebPOutcome = iota + 1
+	WebPUnavailable
+)
+
+const UnavailableImageMessage = "Image unavailable: the original WebP could not be recovered."
 
 type Definition struct {
 	ID          toolspec.ID

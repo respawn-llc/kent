@@ -157,7 +157,7 @@ func TestStreamedForkAndCloneRequireAndPersistCategory(t *testing.T) {
 		parentLog,
 		target.Seq(),
 		"interactive fork",
-		sessioncontract.SessionCategoryMain, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+		sessioncontract.SessionCategoryMain, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
 
 	if err != nil {
 		t.Fatalf("fork session: %v", err)
@@ -199,7 +199,7 @@ func TestForkAtUserMessageStreamsPrefixAcrossChunks(t *testing.T) {
 		}
 		expected = append(expected, record)
 	}
-	child, ordinal, err := ForkAtUserMessage(parentLog, forkSeq, "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+	child, ordinal, err := ForkAtUserMessage(parentLog, forkSeq, "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
 	if err != nil {
 		t.Fatalf("fork at user message: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestForkAtUserMessageOutOfRangeCleansUpChild(t *testing.T) {
 	parentLog := materializedForkEventLog(t, parent)
 	appendForkTestRecords(t, parentLog, 2, 4)
 
-	if _, _, err := ForkAtUserMessage(parentLog, 999999, "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}); err == nil {
+	if _, _, err := ForkAtUserMessage(parentLog, 999999, "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil); err == nil {
 		t.Fatal("expected out-of-range fork to fail")
 	}
 	assertOnlyForkParentSessionDir(t, root, parent)
@@ -349,7 +349,7 @@ func TestForkAtUserMessageRebasesTypedHistoryReplacementRollbackCandidate(t *tes
 		t.Fatalf("append fork target: %v", err)
 	}
 
-	child, _, err := ForkAtUserMessage(parentLog, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+	child, _, err := ForkAtUserMessage(parentLog, target.Seq(), "fork", testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
 	if err != nil {
 		t.Fatalf("fork session: %v", err)
 	}
@@ -417,7 +417,7 @@ func TestForkRebasesLatestCandidateAcrossMultipleCandidatesAndFiller(t *testing.
 		parentLog,
 		appended[len(appended)-1].Seq(),
 		"fork",
-		testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+		testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true}, nil)
 
 	if err != nil {
 		t.Fatalf("fork session: %v", err)

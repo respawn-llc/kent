@@ -62,8 +62,8 @@ func TestThinkingForkPortability(t *testing.T) {
 					t.Fatal(err)
 				}
 				before := parent.Meta()
-				child, _, err := session.ForkAtUserMessage(log, target.Seq(), "child", sessioncontract.SessionCategoryMain,
-					session.ForkThinking{Desired: "low", PreserveNativeUpdates: supported})
+				child, _, err := session.ForkAtUserMessage(log, target.Seq(), "child", sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "low", PreserveNativeUpdates: supported}, nil)
+
 				if err != nil {
 					t.Fatal(err)
 				}

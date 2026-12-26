@@ -10,8 +10,10 @@ import (
 	"core/server/metadata"
 	"core/server/operation"
 	"core/server/projectview"
+	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
+	"core/server/tools/readimage"
 	"core/shared/config"
 	"core/shared/protoapi"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
@@ -41,6 +43,7 @@ type SessionLifecycleService struct {
 
 type SessionLifecycleMetadata interface {
 	session.PersistedSessionResolver
+	runtimewire.WorkspaceMembership
 	ResolveSessionProjectID(context.Context, string) (string, error)
 	ProjectSessionStoreOptions(string) []session.StoreOption
 	SessionIdentity(context.Context, runtimeids.SessionID) (runtimeids.SessionIdentity, error)
@@ -280,6 +283,7 @@ func (s *SessionLifecycleService) resolveForkRollbackTransition(ctx context.Cont
 		Store:            store,
 		Transition:       transition,
 		ForkTarget:       targetSettings,
+		ForkWebPRecovery: s.forkWebPRecovery(ctx, target, projectID, app.Settings.AllowNonCwdEdits),
 		ForkStoreOptions: s.metadata.ProjectSessionStoreOptions(projectID),
 	})
 	if err != nil {
@@ -292,6 +296,26 @@ func (s *SessionLifecycleService) resolveForkRollbackTransition(ctx context.Cont
 	return resolved, nil
 }
 
+func (s *SessionLifecycleService) forkWebPRecovery(ctx context.Context, target *worktreepb.SessionExecutionTarget, projectID string, allowOutsideWorkspace bool) session.ForkWebPRecovery {
+	var read func(context.Context, string, bool) ([]byte, error)
+	return func(file session.WebPArtifact) ([]byte, error) {
+		if read == nil {
+			root := target.WorkspaceRoot
+			if target.Worktree != nil {
+				root = target.Worktree.Root
+			}
+			filesystem, err := runtimewire.NewFilesystemContext(target.EffectiveWorkdir, root, projectID)
+			if err != nil {
+				return nil, err
+			}
+			read, err = readimage.NewWebPRecovery(filesystem, runtimewire.NewWorkspacePermissions(s.metadata, s.debug), allowOutsideWorkspace)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return read(ctx, file.OriginalPath, file.Raw)
+	}
+}
 func (s *SessionLifecycleService) authorizeNavigationTransition(ctx context.Context, current session.Meta, resolved *sessionlaunchpb.SessionDirective) (*sessionlaunchpb.SessionDirective, error) {
 	requestedTarget := runtimeids.SessionIDFromProto(resolved.GetLaunch().GetIntent().GetOpenExistingSessionId())
 	authorizedTarget := session.NavigationTargetSessionID(current)

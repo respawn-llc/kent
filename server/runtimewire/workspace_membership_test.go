@@ -26,7 +26,7 @@ func TestWorkspaceAuthorityFailureUsesDiagnosticPolicy(t *testing.T) {
 			policy, err := tools.NewFileAccessPolicy(tools.FileAccessPolicyConfig{
 				Context: filesystem, Mode: tools.FileAccessMutation,
 				Approver:    NewOutsideWorkspaceApprover(tools.NewAskQuestionBroker()),
-				Permissions: tools.NewWorkspacePermissions(workspaceRootLookup(store, debug)),
+				Permissions: NewWorkspacePermissions(store, debug),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -63,7 +63,7 @@ func TestWorkspaceAuthorityPoolWaitCanBeCanceledWithoutApproval(t *testing.T) {
 	policy, err := tools.NewFileAccessPolicy(tools.FileAccessPolicyConfig{
 		Context: filesystem, Mode: tools.FileAccessMutation,
 		Approver:    NewOutsideWorkspaceApprover(tools.NewAskQuestionBroker()),
-		Permissions: tools.NewWorkspacePermissions(workspaceRootLookup(store, true)),
+		Permissions: NewWorkspacePermissions(store, true),
 	})
 	if err != nil {
 		t.Fatal(err)

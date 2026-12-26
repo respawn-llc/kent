@@ -362,6 +362,15 @@ type resultGroupPreparedUnit struct {
 type resultGroupProjectionPlan struct {
 	payloads []session.EventRecordPayload
 	units    []resultGroupPreparedUnit
+	webps    []session.WebPArtifact
+}
+
+func (plan resultGroupProjectionPlan) discardWebPs(store *session.Store) error {
+	var err error
+	for _, webp := range plan.webps {
+		err = errors.Join(err, store.ReleaseWebP(webp))
+	}
+	return err
 }
 
 func resultGroupRosterFromAcceptedCalls(calls acceptedResponseCalls) []resultGroupCallIdentity {
@@ -401,7 +410,7 @@ func (e *outputReducer) flushResultGroup(
 	}
 	plan, err := e.prepareResultGroupProjection(stepID, collector, ready)
 	if err != nil {
-		collector.abort(resultGroupFatal{Committed: false, Cause: err})
+		collector.abort(resultGroupFatal{Committed: false, Cause: errors.Join(err, plan.discardWebPs(e.store))})
 		return collector.fatalSnapshot()
 	}
 	records, receipt, appendErr := e.writer.AppendRecordsAtomic(
@@ -412,6 +421,10 @@ func (e *outputReducer) flushResultGroup(
 		fatal := resultGroupFatal{Committed: false, Cause: appendErr}
 		if fatal.Cause == nil {
 			fatal.Cause = errors.New("result group append did not commit")
+		}
+		var indeterminate *session.IndeterminatePersistenceError
+		if !errors.As(appendErr, &indeterminate) {
+			fatal.Cause = errors.Join(fatal.Cause, plan.discardWebPs(e.store))
 		}
 		collector.abort(fatal)
 		return collector.fatalSnapshot()
@@ -473,15 +486,24 @@ func (e *Engine) prepareResultGroupProjection(
 	for index, unit := range units {
 		slotIndex := collector.cursor + index
 		if slotIndex >= len(collector.slots) {
-			return resultGroupProjectionPlan{}, fmt.Errorf("result group projection slot %d exceeds roster %d", slotIndex, len(collector.slots))
+			return plan, fmt.Errorf("result group projection slot %d exceeds roster %d", slotIndex, len(collector.slots))
 		}
 		slot := collector.slots[slotIndex]
 		if unit.result.CallID != slot.call.CallID {
-			return resultGroupProjectionPlan{}, fmt.Errorf("result group unit call %q does not match slot %q at ordinal %d", unit.result.CallID, slot.call.CallID, slot.ordinal)
+			return plan, fmt.Errorf("result group unit call %q does not match slot %q at ordinal %d", unit.result.CallID, slot.call.CallID, slot.ordinal)
 		}
-		completion, err := e.prepareFinalizedToolCompletion(e.finalizeLiveToolCompletion(unit.result))
+		var webp *session.WebPArtifact
+		if prepared := unit.result.WebP; prepared != nil && e.store.UsesExternalWebP() {
+			artifact, err := e.store.StageWebP(prepared.Bytes, prepared.OriginalPath, prepared.Raw, prepared.Detail)
+			if err != nil {
+				return plan, err
+			}
+			plan.webps = append(plan.webps, artifact)
+			webp = &artifact
+		}
+		completion, err := e.prepareFinalizedToolCompletion(e.finalizeLiveToolCompletion(unit.result), webp)
 		if err != nil {
-			return resultGroupProjectionPlan{}, fmt.Errorf("prepare result group completion %q: %w", slot.call.CallID, err)
+			return plan, fmt.Errorf("prepare result group completion %q: %w", slot.call.CallID, err)
 		}
 		prepared := resultGroupPreparedUnit{completion: completion, completionStart: len(plan.payloads)}
 		plan.payloads = append(plan.payloads, completion.records...)
@@ -493,9 +515,12 @@ func (e *Engine) prepareResultGroupProjection(
 			Name:        textutil.Value(string(result.Name)),
 			MessageType: llm.ToolOutputMessageType(slot.call.OutputKind == session.ToolOutputKindCustom),
 		}
+		if webp != nil {
+			output.Content = nil
+		}
 		preparedOutput, err := e.prepareMessageProjection(textutil.OptionalExactString(stepID), output)
 		if err != nil {
-			return resultGroupProjectionPlan{}, fmt.Errorf("prepare result group output %q: %w", slot.call.CallID, err)
+			return plan, fmt.Errorf("prepare result group output %q: %w", slot.call.CallID, err)
 		}
 		prepared.output = preparedOutput
 		prepared.outputRecordIndex = len(plan.payloads)

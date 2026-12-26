@@ -89,7 +89,8 @@ type AssistantStreamSnapshot struct {
 
 type storedToolCompletion struct {
 	tools.Result
-	ProviderItems []llm.ResponseItem `json:"provider_items,omitempty"`
+	ProviderItems []llm.ResponseItem      `json:"provider_items,omitempty"`
+	WebP          *session.WebPAttachment `json:"-"`
 }
 
 // A completion can arrive before its assistant message during replay. Once
@@ -201,11 +202,20 @@ func (s *chatStore) AppendMessage(stepID *string, msg llm.Message) error {
 	if err := s.validateMessageLocked(stepID, msg); err != nil {
 		return err
 	}
-	providerItems := llm.ItemsFromMessages([]llm.Message{msg})
+	var providerItems []llm.ResponseItem
+	deriveFromMessage := true
 	if msg.Role == llm.RoleTool && msg.ToolCallID != nil {
-		if call := s.calls[*msg.ToolCallID]; call != nil && call.completion != nil && call.completion.ProviderItemOnly {
-			providerItems = nil
+		if call := s.calls[*msg.ToolCallID]; call != nil && call.completion != nil {
+			if call.completion.WebP != nil {
+				providerItems = llm.CloneResponseItems(call.completion.ProviderItems)
+				deriveFromMessage = false
+			} else if call.completion.ProviderItemOnly {
+				deriveFromMessage = false
+			}
 		}
+	}
+	if deriveFromMessage {
+		providerItems = llm.ItemsFromMessages([]llm.Message{msg})
 	}
 	s.providerItems = append(s.providerItems, providerItems...)
 	s.applyMessageStatsLocked(stepID, msg)
@@ -349,15 +359,6 @@ func toolCallSnapshotFromItems(items []llm.ResponseItem, callID runtimeids.ToolC
 		return call, true
 	}
 	return llm.ToolCall{}, false
-}
-
-func (s *chatStore) RestoreToolCompletionRecord(record session.ToolCompletionRecord) error {
-	completion, err := storedToolCompletionFromSessionRecord(record)
-	if err != nil {
-		return fmt.Errorf("restore session tool completion record: %w", err)
-	}
-	s.RecordStoredToolCompletion(completion)
-	return nil
 }
 
 func (s *chatStore) RecordStoredToolCompletion(completion storedToolCompletion) {
@@ -537,6 +538,18 @@ func (s *chatStore) CommittedEntryCount() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.transcriptEntryCount
+}
+
+func (s *chatStore) activeWebPArtifacts() []session.WebPArtifact {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var files []session.WebPArtifact
+	for _, call := range s.calls {
+		if completion := call.completion; completion != nil && completion.WebP != nil && completion.WebP.File != nil {
+			files = append(files, *completion.WebP.File)
+		}
+	}
+	return files
 }
 
 func (s *chatStore) LastCommittedAssistantFinalAnswer() *string {

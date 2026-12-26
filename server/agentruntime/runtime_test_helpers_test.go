@@ -723,7 +723,7 @@ func appendTestEvent(
 		}
 		record = adapted
 	case storedToolCompletion:
-		adapted, err := sessionToolCompletionRecordFromRuntime(value.Result, value.ProviderItems)
+		adapted, err := sessionToolCompletionRecordFromRuntime(value.Result, value.ProviderItems, nil)
 		if err != nil {
 			return session.EventRecord{}, session.CommitReceipt{}, err
 		}

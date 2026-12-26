@@ -323,7 +323,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if cut == nil {
 			t.Fatal("missing rollback user message")
 		}
-		child, _, err := session.ForkAtUserMessage(log, *cut, "tools fork", sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium"})
+		child, _, err := session.ForkAtUserMessage(log, *cut, "tools fork", sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -195,7 +195,7 @@ func TestSessionToolCompletionRecordAdapterRoundTrip(t *testing.T) {
 		Output: result.Output,
 	}})
 
-	record, err := sessionToolCompletionRecordFromRuntime(result, providerItems)
+	record, err := sessionToolCompletionRecordFromRuntime(result, providerItems, nil)
 	if err != nil {
 		t.Fatalf("adapt completion to session record: %v", err)
 	}
@@ -219,7 +219,8 @@ func TestSessionToolCompletionRecordAdapterRoundTrip(t *testing.T) {
 		Name:    toolspec.ToolExecCommand,
 		Output:  json.RawMessage(`"done"`),
 		Summary: textutil.Value(" \t"),
-	}, nil)
+	}, nil, nil)
+
 	if err == nil {
 		t.Fatal("tool-completion adapter accepted a present blank summary")
 	}
@@ -277,7 +278,7 @@ func TestSessionQuestionCompletionAdapterCarriesTypedAnswer(t *testing.T) {
 			Name:   textutil.Value(string(result.Name)),
 			Output: result.Output,
 		}})
-		record, err := sessionToolCompletionRecordFromRuntime(result, providerItems)
+		record, err := sessionToolCompletionRecordFromRuntime(result, providerItems, nil)
 		if err != nil {
 			t.Fatalf("adapt typed Question completion: %v", err)
 		}
@@ -331,9 +332,11 @@ func TestChatStoreRestoresTypedQuestionAnswer(t *testing.T) {
 		QuestionAnswer: answer,
 	}
 	store := newChatStore()
-	if err := store.RestoreToolCompletionRecord(record); err != nil {
+	completion, err := storedToolCompletionFromSessionRecord(record)
+	if err != nil {
 		t.Fatalf("restore typed Question completion into chat store: %v", err)
 	}
+	store.RecordStoredToolCompletion(completion)
 	restored, ok := store.ToolCompletionSnapshot(runtimeids.ToolCallID(record.CallID))
 	if !ok || restored.QuestionAnswer == nil ||
 		!textutil.EqualOptional(
@@ -714,7 +717,7 @@ func TestSessionToolCompletionRecordAdaptersPreserveProviderPaths(t *testing.T) 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			providerItems := test.providerItems(test.result)
-			record, err := sessionToolCompletionRecordFromRuntime(test.result, providerItems)
+			record, err := sessionToolCompletionRecordFromRuntime(test.result, providerItems, nil)
 			if err != nil {
 				t.Fatalf("adapt completion: %v", err)
 			}
@@ -762,7 +765,8 @@ func TestSessionToolCompletionRecordAdapterRejectsUnsupportedProviderItems(t *te
 				Type:   itemType,
 				CallID: textutil.Value("call-1"),
 				Raw:    json.RawMessage(`{"type":"opaque"}`),
-			}})
+			}}, nil)
+
 			if !errors.Is(err, ErrUnsupportedSessionProviderItem) {
 				t.Fatalf("error = %v, want unsupported provider item", err)
 			}

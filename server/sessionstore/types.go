@@ -192,7 +192,12 @@ type GoalState struct {
 	UpdatedAt time.Time  `json:"updated_at"`
 }
 
+type ImageStorageLayout string
+
+const ImageStorageExternalWebP ImageStorageLayout = "external_webp"
+
 type Meta struct {
+	ImageStorageLayout              *ImageStorageLayout              `json:"image_storage_layout,omitempty"`
 	ConnectionID                    *config.ConnectionID             `json:"connection_id"`
 	SessionID                       string                           `json:"session_id"`
 	Category                        *sessioncontract.SessionCategory `json:"category,omitempty"`

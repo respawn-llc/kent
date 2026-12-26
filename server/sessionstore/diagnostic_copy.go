@@ -138,11 +138,7 @@ func copyDiagnosticSessionEvents(
 	record PersistedSessionRecord,
 	destinationDir string,
 ) error {
-	if err := copyDiagnosticEventLog(
-		filepath.Join(record.SessionDir, eventsFile),
-		filepath.Join(destinationDir, eventsFile),
-		record.Meta.LastSequence,
-	); err != nil {
+	if err := copyDiagnosticEventLog(record, destinationDir); err != nil {
 		return err
 	}
 	if err := initializeEventLogPersistenceLock(destinationDir); err != nil {
@@ -151,7 +147,9 @@ func copyDiagnosticSessionEvents(
 	return nil
 }
 
-func copyDiagnosticEventLog(sourcePath, destinationPath string, sequence int64) (resultErr error) {
+func copyDiagnosticEventLog(record PersistedSessionRecord, destinationDir string) (resultErr error) {
+	sourcePath := filepath.Join(record.SessionDir, eventsFile)
+	destinationPath := filepath.Join(destinationDir, eventsFile)
 	classification, err := classifyEventLogSource(sourcePath)
 	if err != nil {
 		return fmt.Errorf("classify source event log for diagnostic copy: %w", err)
@@ -171,13 +169,26 @@ func copyDiagnosticEventLog(sourcePath, destinationPath string, sequence int64) 
 			classification.source,
 		)
 	}
-	log, err := openCommittedEventLog(sourcePath, currentEventLogReadOnly, sequence)
+	log, err := openCommittedEventLog(sourcePath, currentEventLogReadOnly, record.Meta.LastSequence)
 	if err != nil {
 		return fmt.Errorf("open source event log for diagnostic copy: %w", err)
 	}
 	window, err := log.readActiveSegment()
 	if err != nil {
 		return fmt.Errorf("read active event-log segment for diagnostic copy: %w", err)
+	}
+	if record.Meta.ImageStorageLayout != nil {
+		for _, row := range window.Records {
+			file, err := eventWebPArtifact(row)
+			if err != nil {
+				return err
+			}
+			if file != nil {
+				if err := copyWebPArtifact(record.SessionDir, destinationDir, *file); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	source, err := openSessionFileReadOnly(sourcePath)
 	if err != nil {

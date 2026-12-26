@@ -193,9 +193,12 @@ func llmMessageFromSessionRecord(record session.MessageRecord) (llm.Message, err
 func sessionToolCompletionRecordFromRuntime(
 	result tools.Result,
 	providerItems []llm.ResponseItem,
+	webp *session.WebPArtifact,
 ) (session.ToolCompletionRecord, error) {
 	outputKind := session.ToolOutputKindProviderItemOnly
-	if !result.ProviderItemOnly {
+	if webp != nil {
+		outputKind = session.ToolOutputKindFunction
+	} else if !result.ProviderItemOnly {
 		var err error
 		outputKind, err = sessionToolOutputKind(providerItems)
 		if err != nil {
@@ -229,6 +232,9 @@ func sessionToolCompletionRecordFromRuntime(
 			)
 		}
 		record.Presentation = presentation
+	}
+	if webp != nil {
+		record.WebP = &session.WebPAttachment{File: webp}
 	}
 	if len(providerItems) > 0 {
 		record.ProviderItems = make([]session.ToolCompletionProviderItem, 0, len(providerItems))
@@ -301,6 +307,7 @@ func storedToolCompletionFromSessionRecord(
 	}
 	return storedToolCompletion{
 		Result: tools.Result{
+			WebPOutcome:         webpPresentationOutcome(record.WebP),
 			CallID:              runtimeids.ToolCallID(record.CallID),
 			Name:                toolspec.ID(record.Name),
 			IsError:             record.IsError,
@@ -313,6 +320,7 @@ func storedToolCompletionFromSessionRecord(
 			AnsweredBySessionID: cloneOptionalRuntimeSessionID(record.AnsweredBySessionID),
 		},
 		ProviderItems: providerItems,
+		WebP:          record.WebP,
 	}, nil
 }
 
