@@ -291,6 +291,9 @@ func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, preview
 	if _, _, err := e.compactNow(ctx, stepID, compactionModeAuto, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
 		return fmt.Errorf("auto compaction failed: %w", err)
 	}
+	if e.compactionBudget(projected...).forced() {
+		return errors.New("auto compaction did not reduce context below threshold")
+	}
 	return nil
 }
 

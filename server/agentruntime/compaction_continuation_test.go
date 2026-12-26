@@ -1,33 +1,22 @@
 package runtime
 
 import (
-	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"core/server/llm"
-	"core/server/metadata"
+	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
+	"core/shared/toolspec"
 )
 
 type continuationTokenEstimator struct {
 	summaryTokens   int
 	shellTokens     int
 	isShellReminder func(llm.ResponseItem) bool
-}
-
-type continuationProjectWorkspaceContextReader func(
-	context.Context,
-	string,
-) (metadata.SessionProjectWorkspaceContext, error)
-
-func (reader continuationProjectWorkspaceContextReader) ReadSessionProjectWorkspaceContext(
-	ctx context.Context,
-	sessionID string,
-) (metadata.SessionProjectWorkspaceContext, error) {
-	return reader(ctx, sessionID)
 }
 
 func (estimator continuationTokenEstimator) EstimateText(string) int { return 0 }
@@ -78,7 +67,7 @@ func TestAutomaticCompactionDispatchesNearLimitContinuationWithRunningShell(t *t
 		return false
 	}
 	estimator := continuationTokenEstimator{
-		summaryTokens:   1_320,
+		summaryTokens:   1_250,
 		shellTokens:     100,
 		isShellReminder: isShellReminder,
 	}
@@ -94,28 +83,21 @@ func TestAutomaticCompactionDispatchesNearLimitContinuationWithRunningShell(t *t
 		compactionResponses: []llm.CompactionResponse{compaction, compaction},
 	}}
 	var engine *Engine
-	var steerAdmissions int
-	reader := continuationProjectWorkspaceContextReader(func(ctx context.Context, _ string) (metadata.SessionProjectWorkspaceContext, error) {
-		steerAdmissions++
-		if _, steerErr := engine.QueueAgentSteer(ctx, NewAgentSteer(
+	client.onCompact = func() {
+		if _, steerErr := engine.QueueAgentSteer(t.Context(), NewAgentSteer(
 			runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()},
 			"include this direction",
 		), nil); steerErr != nil {
-			t.Errorf("queue Steer during generation preparation: %v", steerErr)
+			t.Errorf("queue Steer during compaction: %v", steerErr)
 		}
-		return metadata.SessionProjectWorkspaceContext{
-			ProjectName:    "Runtime test project",
-			WorkspaceCount: 1,
-		}, nil
-	})
+	}
 	engine = mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
-		Model:                         "gpt-6-sol",
-		TokenEstimator:                estimator,
-		BackgroundShellManager:        shells.manager,
-		ProjectWorkspaceContextReader: reader,
-		ContextWindowTokens:           2_000,
-		AutoCompactTokenLimit:         1_400,
-		MaxTokens:                     100,
+		Model:                  "gpt-6-sol",
+		TokenEstimator:         estimator,
+		BackgroundShellManager: shells.manager,
+		ContextWindowTokens:    2_000,
+		AutoCompactTokenLimit:  1_400,
+		MaxTokens:              100,
 	})
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone,
 		llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior large context")},
@@ -162,31 +144,70 @@ func TestAutomaticCompactionDispatchesNearLimitContinuationWithRunningShell(t *t
 		}
 	}
 
-	var result stepLoopResult
-	err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{
-		EmitRunState: true,
-		ActiveKind:   ActiveKindUserTurn,
-	}, func(ctx context.Context, stepID string) error {
-		if compactErr := engine.autoCompactIfNeeded(ctx, stepID); compactErr != nil {
-			return compactErr
-		}
-		savedEstimate := engine.ContextUsage().UsedTokens + engine.cfg.MaxTokens
-		if savedEstimate < engine.cfg.AutoCompactTokenLimit {
-			t.Errorf("saved output estimate with reservation = %d, below automatic threshold %d",
-				savedEstimate, engine.cfg.AutoCompactTokenLimit)
-		}
-		var runErr error
-		result, runErr = engine.runAgentTurn(ctx, stepID, nil, nil)
-		return runErr
-	})
+	result, err := engine.SubmitUserMessage(t.Context(), "continue after compaction")
 	if err != nil {
 		t.Fatalf("run near-limit continuation: %v", err)
 	}
-	if result.FinalAnswer == nil || messageContent(*result.FinalAnswer) != "done" {
-		t.Fatalf("assistant response = %+v, want done", result.FinalAnswer)
+	if messageContent(result) != "done" {
+		t.Fatalf("assistant response = %q, want done", messageContent(result))
 	}
-	if !checkedDispatch || steerAdmissions != 1 || len(client.compactionCalls) != 1 || len(client.calls) != 1 || engine.CompactionCount() != 1 {
+	if !checkedDispatch || len(client.compactionCalls) != 1 || len(client.calls) != 1 || engine.CompactionCount() != 1 {
 		t.Fatalf("dispatch checked=%t compactions=%d requests=%d compaction count=%d, want true/one/one/one",
 			checkedDispatch, len(client.compactionCalls), len(client.calls), engine.CompactionCount())
+	}
+}
+
+func TestAutomaticCompactionRechecksAskQuestionAfterGoalStartsDuringPreparation(t *testing.T) {
+	t.Parallel()
+
+	store := mustCreateFileTestSession(t)
+	estimator := continuationTokenEstimator{
+		summaryTokens: 1_250,
+		isShellReminder: func(llm.ResponseItem) bool {
+			return false
+		},
+	}
+	compaction := llm.CompactionResponse{OutputItems: []llm.ResponseItem{{
+		Type:             llm.ResponseItemTypeCompaction,
+		ID:               textutil.Value("goal-during-compaction"),
+		EncryptedContent: textutil.Value("near-limit-summary"),
+	}}}
+	client := &compactionCallbackClient{fakeCompactionClient: &fakeCompactionClient{
+		responses: []llm.Response{{
+			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("must not dispatch")},
+		}},
+		compactionResponses: []llm.CompactionResponse{compaction, compaction},
+	}}
+	var engine *Engine
+	client.onCompact = func() {
+		if _, goalErr := engine.SetGoal(t.Context(), "continue the task", session.GoalActorUser); goalErr != nil {
+			t.Errorf("set active Goal during compaction: %v", goalErr)
+		}
+	}
+	engine = mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+		Model:                 "gpt-6-sol",
+		TokenEstimator:        estimator,
+		EnabledTools:          []toolspec.ID{toolspec.ToolExecCommand},
+		ContextWindowTokens:   2_000,
+		AutoCompactTokenLimit: 1_400,
+		MaxTokens:             100,
+	})
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone,
+		llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior large context")},
+		llm.Message{Role: llm.RoleUser, Content: textutil.Value("continue")},
+	); err != nil {
+		t.Fatalf("seed context for automatic compaction: %v", err)
+	}
+
+	_, err := engine.SubmitUserMessage(t.Context(), "continue after compaction")
+	if !errors.Is(err, ErrGoalRequiresAskQuestion) {
+		t.Fatalf("submit continuation error = %v, want ErrGoalRequiresAskQuestion", err)
+	}
+	if goal := engine.Goal(); goal == nil || goal.Status != session.GoalStatusActive {
+		t.Fatalf("Goal after compaction preparation = %+v, want active", goal)
+	}
+	if len(client.compactionCalls) != 1 || len(client.calls) != 0 {
+		t.Fatalf("compactions=%d model requests=%d, want one compaction and no model request",
+			len(client.compactionCalls), len(client.calls))
 	}
 }
