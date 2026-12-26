@@ -7,6 +7,7 @@ Area specs:
 - `developer-tooling.md`: test execution, executable reuse, and full-project test disk-write requirements.
 - `speech-input.md`: Desktop speech capture, provider selection, final insertion, and recording recovery.
 - `core-runtime-tools.md`: product scope, sessions, authentication, configuration, tools, runtime control, and compaction.
+- `shared-resource-leases.md`: server-wide resource claims, ownership, waits, completion, reminders, and Task reacquisition.
 - `idle-resume-reminder.md`: idle timing, reminder eligibility, configuration, and conversation placement.
 - `provider-connections.md`: named provider access, connection selection, credentials, Session binding, terminal login, and configuration cutover.
 - `nano-inference.md`: small-model inference configuration, invocation, concurrency, and feature switches.
@@ -24,6 +25,7 @@ Area specs:
 - `tui-ask-prompts.md`: agent question/approval prompt UI — lifecycle, prompt kinds, keys.
 - `workflow-orchestration.md`: Workflow behavior, Task lifecycle, execution, concurrency, and worktrees.
 - `desktop-gui.md`: desktop navigation, projects, workflow boards, task detail, connection loss, and native capabilities.
+- `desktop-onboarding.md`: Desktop first-run setup, Provider Connection management, defaults, and replay.
 - `mobile.md`: mobile connection setup, adaptive layouts, attention notifications, and crash reporting.
 - `workflow-editor.md`: workflow editor, draft editing, library/linking, sidebar, and save/conflict decisions.
 - `declarative-workflows.md`: Workflow files, discovery, Project attachment, schema compatibility, editing, and explicit Apply.

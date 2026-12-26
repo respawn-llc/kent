@@ -9,6 +9,10 @@
 - Workflow and Task commands report remote-close failures to stderr after command work finishes. A close failure must not change a successful exit code. An operation failure has a nonzero exit code.
 - JSON mode for every TUI command prints exactly one final JSON object to stdout and uses quiet progress behavior.
 
+## Shared resources
+
+- `kent resource` must follow the [Shared Resource Lease contract](shared-resource-leases.md#cli-and-scripted-use) for claims, inspection, release and cancellation.
+
 ## Project And Workspace Commands
 
 ### Project selection
@@ -295,6 +299,7 @@
 - After successful Goal completion, the CLI must print `Goal marked as completed, changes will come into effect in a few seconds. After that you may end your turn normally.`
 - Goal CLI never mutates Session storage directly. It submits Goal commands to the server.
 - Any `kent service` command that affects server state detects invocation by Kent itself and refuses to run because it is human-only.
+- On macOS, `kent service install` must capture the user's login-shell `PATH` in the LaunchAgent's `EnvironmentVariables.PATH` when installing or replacing the service. It must preserve executable lookup order for the server and its subprocesses without copying unrelated shell variables. Reinstalling the service must refresh that path under the [service replacement rules](release-distribution.md).
 
 ## Headless Run And Shared Control
 
@@ -378,7 +383,7 @@
 - Human Run wait and watch use the no-final-result presentation and exit code 1.
 - Run watch prints authoritative reason and diagnostic text for Execution error and Interrupted outcomes.
 - Human Run watch exits 0 after a Question or Final answer, 1 after an Execution error, and 130 after an Interrupted outcome or explicit stop.
-- Run control commands accept only `--persistence-root`, plus `--output-mode=json` for wait and watch and the [Observation Prompt Filters](#observation-prompt-filters) for watch.
+- Run control commands accept only `--persistence-root`, plus `--output-mode=json` and the [possible-cycle override](shared-resource-leases.md#possible-deadlocks) `--force` for wait and watch, and the [Observation Prompt Filters](#observation-prompt-filters) for watch.
 - Run control commands reject workspace, model, provider, agent, timeout, tools, and progress flags.
 - Headless stdin is not a steering channel.
 - `kent worktree list`, `create`, and `delete` must accept `--project <project>` and `--workspace <workspace-id>`.
@@ -427,6 +432,7 @@
 ## Task Observation
 
 - `kent task wait <task>` and `kent task watch <task>` resolve a Project-scoped Task and observe it through server-owned event notification.
+- Both commands must accept `--force` for the [possible-cycle override](shared-resource-leases.md#possible-deadlocks).
 - Task observation never polls read commands or mutates the Task.
 - Task wait ignores Questions, access requests, Workflow Transition Approvals, and successful intermediate Node completion.
 - Task wait returns for a current-work Interrupted outcome, a current Session or Script Execution error, or Task done.
