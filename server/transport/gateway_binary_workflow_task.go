@@ -13,11 +13,14 @@ import (
 	definitionpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
+	"core/shared/textutil"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
+
+const workflowTaskInitialBranchDiagnosticMaxRunes = 4_096
 
 func registerWorkflowTaskGatewayBinaryBindings(bindings map[string]gatewayBinaryBinding) error {
 	read := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskReadService")
@@ -178,7 +181,10 @@ func binaryTaskExecutionDetail(err error) proto.Message {
 		}
 		var diagnostic *string
 		if branch.Cause != nil {
-			value := strings.ToValidUTF8(branch.Cause.Error(), "\uFFFD")
+			value := strings.ToValidUTF8(
+				textutil.MiddleTruncate(branch.Cause.Error(), workflowTaskInitialBranchDiagnosticMaxRunes),
+				"\uFFFD",
+			)
 			diagnostic = &value
 		}
 		return &taskpb.InitialBranchDetails{

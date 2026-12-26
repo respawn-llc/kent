@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"core/internal/testharness/httpclient"
 	"core/internal/testharness/testsetup"
@@ -207,12 +209,13 @@ func TestTaskStartDefaultBranchResolutionFailureRoundTrip(t *testing.T) {
 
 func TestTaskStartPreservesGitCheckoutDiagnostic(t *testing.T) {
 	const branchName = "feature/task-start-git-cause"
-	const injectedDiagnostic = "git-lfs filter-process: git-lfs: command not found \xff"
-	const diagnostic = "git-lfs filter-process: git-lfs: command not found \uFFFD"
+	const injectedDiagnosticTail = "git-lfs filter-process: git-lfs: command not found \xff"
+	const diagnosticTail = "git-lfs filter-process: git-lfs: command not found \uFFFD"
+	injectedDiagnostic := append(bytes.Repeat([]byte{'x'}, 16<<20), []byte(injectedDiagnosticTail)...)
 	runner := &taskStartGitFailureRunner{
 		delegate:   testsetup.NewGitEmulator(),
 		branchName: branchName,
-		addOutput:  []byte(injectedDiagnostic),
+		addOutput:  injectedDiagnostic,
 	}
 	app, _ := newGatewayTestCoreWithGitInspectorFactory(
 		t,
@@ -260,8 +263,21 @@ func TestTaskStartPreservesGitCheckoutDiagnostic(t *testing.T) {
 		t.Fatalf("StartWorkflowTask = %+v, %T %v; want local collision for %q", result, err, err, branchName)
 	}
 	cause := errors.Unwrap(branchErr)
-	if cause == nil || cause.Error() != diagnostic {
-		t.Fatalf("StartWorkflowTask cause = %v, want injected Git diagnostic %q", cause, diagnostic)
+	if cause == nil {
+		t.Fatal("StartWorkflowTask lost the Git diagnostic cause")
+	}
+	projectedDiagnostic := cause.Error()
+	if !utf8.ValidString(projectedDiagnostic) ||
+		utf8.RuneCountInString(projectedDiagnostic) > 4096 ||
+		!strings.HasPrefix(projectedDiagnostic, "xxxxxxxx") ||
+		!strings.HasSuffix(projectedDiagnostic, diagnosticTail) {
+		t.Fatalf(
+			"StartWorkflowTask diagnostic is valid=%t, runeCount=%d, prefixPreserved=%t, suffixPreserved=%t",
+			utf8.ValidString(projectedDiagnostic),
+			utf8.RuneCountInString(projectedDiagnostic),
+			strings.HasPrefix(projectedDiagnostic, "xxxxxxxx"),
+			strings.HasSuffix(projectedDiagnostic, diagnosticTail),
+		)
 	}
 
 	detail, err := remote.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: proto.String(task.Id)})
