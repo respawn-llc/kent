@@ -57,15 +57,18 @@ func TestTypedReviewerErrorRendersExpandedDiagnostic(t *testing.T) {
 		Row: &transcriptpb.CommittedRow_ReviewerError{ReviewerError: &transcriptpb.ReviewerErrorRow{
 			Id:     runtimeids.NewReviewerErrorID().String(),
 			StepId: mustReviewerStepID(t).String(),
-			Detail: "raw failure detail",
+			Detail: "HTTP 429",
 		}},
 	}
 	rendered := RenderCommittedRow(row, 80, "dark", ModeOngoing)
 	if len(rendered.Lines) == 0 || rendered.Group != GroupReviewerError {
 		t.Fatalf("typed Reviewer error presentation = %+v", rendered)
 	}
+	if len(rendered.Lines) < 2 || len(rendered.Lines[0].Spans) == 0 {
+		t.Fatal("missing Reviewer context before the provider diagnostic")
+	}
 	var renderedDetail string
-	for _, span := range rendered.Lines[0].Spans {
+	for _, span := range rendered.Lines[1].Spans {
 		renderedDetail += span.Text
 	}
 	if strings.TrimSpace(renderedDetail) != strings.TrimSpace(row.GetReviewerError().Detail) {

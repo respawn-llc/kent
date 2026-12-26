@@ -175,7 +175,9 @@ func renderCommittedRow(
 		}
 		return Row{Group: GroupReviewerFeedback, Lines: renderMarkdownTextBlock(StyleRoleNoticeReviewer, text, width, mode, toolMeta{}, textBlockOptions{}, linkPresentation)}
 	case *transcriptpb.CommittedRow_ReviewerError:
-		return Row{Group: GroupReviewerError, Lines: renderTextBlock(StyleRoleError, row.GetReviewerError().Detail, width, mode)}
+		context := renderTextBlock(StyleRoleNoticeReviewer, "Reviewer failed. If the agent is idle, send a follow-up to continue.", width, mode)
+		diagnostic := renderTextBlock(StyleRoleError, row.GetReviewerError().Detail, width, mode)
+		return Row{Group: GroupReviewerError, Lines: append(context, diagnostic...)}
 	default:
 		return Row{Group: GroupNotice, Lines: renderTextBlock(StyleRoleNotice, "unknown transcript row", width, mode)}
 	}
