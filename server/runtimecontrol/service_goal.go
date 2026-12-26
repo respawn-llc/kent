@@ -162,10 +162,18 @@ func (s *Service) mutateGoal(
 	if err != nil {
 		return runtime.GoalCommandResult{}, err
 	}
-	var dormant runtime.GoalCommandResult
+	var dormant *runtime.GoalCommandResult
 	var dormantErr error
 	admission, err := s.authority.WithDormantSessionStore(ctx, descriptor, func(_ context.Context, store *session.Store) error {
-		dormant, dormantErr = applyDormantGoalMutation(store, mutation)
+		if mutation.kind == goalMutationStatus && mutation.Status == session.GoalStatusActive {
+			if goal := store.Meta().Goal; goal != nil && goal.Status == session.GoalStatusPaused {
+				// Opening takes the same Session lock. Defer the transition
+				// to the live engine so a failed launch leaves the Goal paused.
+				return nil
+			}
+		}
+		result, err := applyDormantGoalMutation(store, mutation)
+		dormant, dormantErr = &result, err
 		if dormant.Accepted() {
 			return nil
 		}
@@ -174,8 +182,16 @@ func (s *Service) mutateGoal(
 	if err != nil {
 		return runtime.GoalCommandResult{}, goalMutationError(err)
 	}
+	if dormant != nil {
+		return *dormant, goalMutationError(dormantErr)
+	}
 	if !admission.RuntimeAvailable {
-		return dormant, goalMutationError(dormantErr)
+		if s.runtimes == nil {
+			return runtime.GoalCommandResult{}, errors.New("Session runtime opener is required to resume a paused Goal")
+		}
+		if err := s.runtimes.Open(ctx, sessionID, nil); err != nil {
+			return runtime.GoalCommandResult{}, err
+		}
 	}
 	result, err := s.applyLiveGoalMutation(ctx, sessionID, mutation)
 	return result, goalMutationError(err)
