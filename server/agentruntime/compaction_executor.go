@@ -47,7 +47,7 @@ func (e *Engine) compactRemote(ctx context.Context, stepID string, input []llm.R
 				}
 				switch config.ConnectionProtocol(connection.transportCapabilities.ProviderID) {
 				case config.ConnectionGrokOAuthAPI, config.ConnectionGrokAPIKey:
-					err = validateCompactionWebPReplacement(response.OutputItems, e.transcriptRuntimeState().activeWebPArtifacts())
+					err = validateCompactionWebPReplacement(req.Items, response.OutputItems, e.transcriptRuntimeState().activeWebPArtifacts())
 				}
 				return response, err
 			})

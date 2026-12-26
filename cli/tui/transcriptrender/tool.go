@@ -28,6 +28,9 @@ func renderToolRowWithLinkPresentation(
 	meta.syntax = syntax
 	meta.IsError = row.IsError || shellExitFailed(meta)
 	role := toolRole(meta)
+	if row.GetViewedImageKind() == transcriptpb.ViewedImageKind_VIEWED_IMAGE_KIND_UNAVAILABLE {
+		return renderTextBlockWithInlineMeta(role, "Image unavailable", "", width, mode, meta)
+	}
 	if lines, ok := renderAnsweredQuestion(row, meta, width, mode, linkPresentation); ok {
 		return lines
 	}

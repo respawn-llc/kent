@@ -14,6 +14,7 @@ type ViewedImageKind uint8
 const (
 	ViewedImageRaster ViewedImageKind = iota + 1
 	ViewedImagePDF
+	ViewedImageUnavailable
 )
 
 type ToolPresentationKind string

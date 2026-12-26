@@ -25,7 +25,7 @@ func webpPresentationOutcome(attachment *session.WebPAttachment) *tools.WebPOutc
 	return textutil.Value(tools.WebPUnavailable)
 }
 
-func validateCompactionWebPReplacement(items []llm.ResponseItem, files map[runtimeids.ToolCallID]session.WebPArtifact) error {
+func validateCompactionWebPReplacement(input, output []llm.ResponseItem, files map[runtimeids.ToolCallID]session.WebPArtifact) error {
 	if len(files) == 0 {
 		return nil
 	}
@@ -41,17 +41,23 @@ func validateCompactionWebPReplacement(items []llm.ResponseItem, files map[runti
 		_, ok := digests[session.WebPDigest(data)]
 		return ok
 	}
-	for _, item := range items {
+	imageCalls := make(map[string]struct{})
+	for _, item := range input {
+		if item.CallID != nil && isGrokCompactionViewImageCall(item) {
+			imageCalls[*item.CallID] = struct{}{}
+		}
+	}
+	for _, item := range output {
 		if isToolCallItem(item.Type) {
-			if item.Name != nil {
-				if tool, ok := toolspec.ResolveModelToolName(*item.Name, nil); ok && tool == toolspec.ToolViewImage {
-					return errors.New("Grok compaction requested view_image while a saved WebP was active")
-				}
-			}
+			retainedImageCall := false
 			if item.CallID != nil {
 				if _, retained := files[runtimeids.ToolCallID(*item.CallID)]; retained {
 					return fmt.Errorf("Grok compaction returned view_image call %q with a saved WebP", *item.CallID)
 				}
+				_, retainedImageCall = imageCalls[*item.CallID]
+			}
+			if !retainedImageCall && isGrokCompactionViewImageCall(item) {
+				return errors.New("Grok compaction requested view_image while a saved WebP was active")
 			}
 		}
 		if len(item.Raw) == 0 {
@@ -66,6 +72,14 @@ func validateCompactionWebPReplacement(items []llm.ResponseItem, files map[runti
 		}
 	}
 	return nil
+}
+
+func isGrokCompactionViewImageCall(item llm.ResponseItem) bool {
+	if !isToolCallItem(item.Type) || item.Name == nil {
+		return false
+	}
+	tool, ok := toolspec.ResolveModelToolName(*item.Name, nil)
+	return ok && tool == toolspec.ToolViewImage
 }
 
 func grokCompactionWireValues(raw json.RawMessage) (map[string]any, error) {

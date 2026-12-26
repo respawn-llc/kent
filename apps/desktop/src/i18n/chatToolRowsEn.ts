@@ -18,6 +18,7 @@ export const chatToolRowsEnglish = {
   searchingWeb: "Searching the web",
   image: "image",
   viewedImage: "Viewed image at {{path}}",
+  imageUnavailable: "Image unavailable",
   imageReadFailed: "Image loading failed: {{error}}",
   imageLoadFailed: "The image could not be loaded.",
   openPDF: "Open",

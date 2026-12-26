@@ -115,6 +115,7 @@ export type ToolPresentationStrings = Readonly<{
   webActivity: string;
   searchingWeb: string;
   viewedImage(path: string): string;
+  imageUnavailable: string;
   formatPath(path: string): string;
 }>;
 
@@ -200,6 +201,13 @@ export function resolveToolPresentation(
   strings: ToolPresentationStrings,
 ): ToolPresentation {
   const context = resolutionContext(item);
+  if (context.committed?.viewedImageKind === ViewedImageKind.UNAVAILABLE) {
+    return {
+      ...resolveGeneric({ ...context, output: strings.imageUnavailable }),
+      compact: strings.imageUnavailable,
+      copyPayload: undefined,
+    };
+  }
   if (context.meta?.presentation === ToolPresentationKind.WEB_SEARCH) {
     return resolveWebSearch(context, strings);
   }

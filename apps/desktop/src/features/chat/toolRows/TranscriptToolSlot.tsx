@@ -49,6 +49,7 @@ export function TranscriptToolSlot({
     webActivity: t("chat.toolRows.webActivity"),
     searchingWeb: t("chat.toolRows.searchingWeb"),
     viewedImage: (path) => t("chat.toolRows.viewedImage", { path }),
+    imageUnavailable: t("chat.toolRows.imageUnavailable"),
     formatPath,
   });
   switch (presentation.kind) {

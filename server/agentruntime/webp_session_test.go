@@ -20,6 +20,7 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
 	"core/shared/toolspec"
+	"core/shared/transcriptmodel"
 
 	webpencoder "github.com/deepteams/webp"
 )
@@ -151,7 +152,7 @@ func TestForkRecoversExpiredWebP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := continueWebPSession(t, child)
+			req := continueWebPSession(t, child, name != "unchanged")
 			if name == "unchanged" {
 				got := modelWebP(t, req)
 				if got.detail != want.detail || !bytes.Equal(got.bytes, want.bytes) {
@@ -167,7 +168,7 @@ func TestForkRecoversExpiredWebP(t *testing.T) {
 				if err := os.WriteFile(original, data, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				assertUnavailableWebP(t, continueWebPSession(t, child))
+				assertUnavailableWebP(t, continueWebPSession(t, child, true))
 			}
 			after, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(before, after) {
@@ -177,10 +178,17 @@ func TestForkRecoversExpiredWebP(t *testing.T) {
 	}
 }
 
-func continueWebPSession(t *testing.T, store *session.Store) llm.Request {
+func continueWebPSession(t *testing.T, store *session.Store, unavailable bool) llm.Request {
 	t.Helper()
 	client := &fakeClient{responses: []llm.Response{finalOutputItemResponse("Done")}}
 	engine := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-luna"})
+	if unavailable {
+		page := mustEngineNewestSegmentPage(t, engine)
+		fact := findToolFact(t, TranscriptCommittedRowFactsFromSnapshot(page.Snapshot), "view-call")
+		if kind := fact.Tool.ViewedImageKind; kind == nil || *kind != transcript.ViewedImageUnavailable || fact.Tool.Text != "" {
+			t.Fatal("unavailable image must be typed transcript data without model-facing text")
+		}
+	}
 	if _, err := engine.SubmitUserMessage(t.Context(), "continue"); err != nil {
 		t.Fatal(err)
 	}

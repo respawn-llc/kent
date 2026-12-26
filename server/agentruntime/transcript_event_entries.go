@@ -131,7 +131,7 @@ type toolResultContent struct {
 func projectToolResultContent(result tools.Result) toolResultContent {
 	if result.WebPOutcome != nil {
 		if *result.WebPOutcome == tools.WebPUnavailable {
-			return toolResultContent{text: tools.UnavailableImageMessage}
+			return toolResultContent{viewedImageKind: textutil.Value(transcript.ViewedImageUnavailable)}
 		}
 		text, kind := tools.ViewedRasterImage()
 		return toolResultContent{text: text, viewedImageKind: kind}
