@@ -12,6 +12,7 @@ import (
 	"core/server/tools/readimage"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
+	"core/shared/toolspec"
 )
 
 func webpPresentationOutcome(attachment *session.WebPAttachment) *tools.WebPOutcome {
@@ -41,9 +42,14 @@ func validateCompactionWebPReplacement(items []llm.ResponseItem, files map[runti
 		return ok
 	}
 	for _, item := range items {
-		if isToolCallItem(item.Type) && item.CallID != nil {
-			if _, retained := files[runtimeids.ToolCallID(*item.CallID)]; retained {
-				return fmt.Errorf("Grok compaction returned view_image call %q with a saved WebP", *item.CallID)
+		if isToolCallItem(item.Type) {
+			if item.Name != nil && *item.Name == string(toolspec.ToolViewImage) {
+				return errors.New("Grok compaction requested view_image while a saved WebP was active")
+			}
+			if item.CallID != nil {
+				if _, retained := files[runtimeids.ToolCallID(*item.CallID)]; retained {
+					return fmt.Errorf("Grok compaction returned view_image call %q with a saved WebP", *item.CallID)
+				}
 			}
 		}
 		if len(item.Raw) == 0 {
