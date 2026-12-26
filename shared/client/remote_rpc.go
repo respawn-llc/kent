@@ -257,7 +257,8 @@ func (c *Remote) sessionSubscriptionTarget(ctx context.Context, selector runtime
 	c.mu.Lock()
 	attachment, current := c.attachment, c.draftHandoff
 	c.mu.Unlock()
-	if session := attachment.GetSession(); session != nil && session.SessionId == selector.String() {
+	// Other streams authorize the requested target through their own server operation.
+	if session := attachment.GetSession(); session != nil && (!transcript || session.SessionId == selector.String()) {
 		return subscriptionTarget{remote: c}, nil
 	}
 	intent := sessionAttachmentIntent(selector)
