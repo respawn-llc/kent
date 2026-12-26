@@ -87,6 +87,30 @@ func TestOverloadRetryRecoveryAndCancellation(t *testing.T) {
 	}
 }
 
+func TestOverloadRetryWindowIncludesAttemptReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		overload := &ProviderAPIError{StatusCode: textutil.Value(400), Code: UnifiedErrorCodeProviderOverload}
+		attempts, resets := 0, 0
+		_, err := GenerateWithRetry(t.Context(), func(_ context.Context, callbacks StreamCallbacks, _ func()) (Response, error) {
+			attempts++
+			callbacks.OnAssistantDelta(AssistantDelta{Text: "partial"})
+			return Response{}, overload
+		}, GenerationRetryOptions{
+			Policy:    AgentStepGenerationRetryPolicy(),
+			Callbacks: StreamCallbacks{OnAssistantDelta: func(AssistantDelta) {}},
+			OnAttemptReset: func() {
+				resets++
+				if resets == 1 {
+					time.Sleep(overloadRetryWindow + time.Second)
+				}
+			},
+		})
+		if attempts != 1 || resets != 1 || !errors.Is(err, overload) {
+			t.Fatalf("attempts=%d resets=%d error=%v, want cutoff after reset finishes", attempts, resets, err)
+		}
+	})
+}
+
 func TestOrdinaryHTTP400KeepsImmediateFailureWithOverloadRetryEnabled(t *testing.T) {
 	calls := 0
 	_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
