@@ -60,6 +60,7 @@ message ToolPresentation {
   optional int64 shell_exit_code = 16;
   optional ToolRenderHint render_hint = 17;
   optional PatchPresentation patch_presentation = 18;
+  optional string shell_input = 19 [(buf.validate.field).string.min_len = 1];
   option (buf.validate.message).cel = {
     id: "kent.transcript.tool_question_recommendation"
     message: "Ask Question recommendation must identify an offered suggestion"

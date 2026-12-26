@@ -56,13 +56,17 @@ type ToolRenderHint struct {
 }
 
 type ToolCallMeta struct {
-	ToolName               string
-	Presentation           ToolPresentationKind
-	RenderBehavior         ToolCallRenderBehavior
-	IsShell                bool
-	UserInitiated          bool
-	Command                string
-	CompactText            string
+	ToolName       string
+	Presentation   ToolPresentationKind
+	RenderBehavior ToolCallRenderBehavior
+	IsShell        bool
+	UserInitiated  bool
+	Command        string
+	CompactText    string
+	// ShellInput is derived from the accepted executable input for live presentation.
+	ShellInput *string `json:"-"`
+	// ShellInputField preserves the accepted original spelling when best-ranked aliases conflict.
+	ShellInputField        *string `json:"-"`
 	InlineMeta             string
 	TimeoutLabel           string
 	PatchPresentation      *patchformat.Presentation
@@ -220,6 +224,19 @@ func (m *ToolCallMeta) Valid() bool {
 	case "", ToolCallRenderBehaviorDefault, ToolCallRenderBehaviorShell, ToolCallRenderBehaviorAskQuestion:
 	default:
 		return false
+	}
+	if m.ShellInput != nil &&
+		(m.ToolName != string(toolspec.ToolWriteStdin) || *m.ShellInput == "") {
+		return false
+	}
+	if m.ShellInputField != nil {
+		canonical, _, matched := toolspec.MatchModelParameterName(
+			toolspec.ToolWriteStdin,
+			*m.ShellInputField,
+		)
+		if m.ToolName != string(toolspec.ToolWriteStdin) || !matched || canonical != "chars" {
+			return false
+		}
 	}
 	if patchFamily && !m.PatchPresentation.Valid() {
 		return false

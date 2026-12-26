@@ -96,8 +96,10 @@ func shellToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMessage
 			command = defaultToolCallFallback
 		}
 		renderHint := detectShellRenderHint(ctx, toolID, raw, command)
+		var shellInput *string
 		if toolID == toolspec.ToolWriteStdin {
 			renderHint = nil
+			shellInput = WriteStdinInputFromCanonical(raw)
 		}
 		return transcript.ToolCallMeta{
 			ToolName:           string(toolID),
@@ -105,12 +107,65 @@ func shellToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMessage
 			UserInitiated:      ParseShellToolCallUserInitiated(raw),
 			Command:            command,
 			CompactText:        command,
+			ShellInput:         shellInput,
 			InlineMeta:         inlineMeta,
 			TimeoutLabel:       inlineMeta,
 			RenderHint:         renderHint,
 			RawOutputRequested: parseShellToolCallRawOutputRequested(raw),
 		}
 	}
+}
+
+// WriteStdinInputFromCanonical extracts nonempty exact input from resolved executable arguments.
+func WriteStdinInputFromCanonical(raw json.RawMessage) *string {
+	payload, err := jsoncontract.DecodeValue(raw)
+	if err != nil {
+		return nil
+	}
+	return exactWriteStdinInputField(payload, "chars")
+}
+
+// WriteStdinInputFromSavedCall resolves an original argument field by the
+// acceptance reference or by an unambiguous highest-priority model spelling.
+func WriteStdinInputFromSavedCall(raw json.RawMessage, selectedField *string) *string {
+	payload, err := jsoncontract.DecodeValue(raw)
+	if err != nil {
+		return nil
+	}
+	if canonical, present := payload.Field("chars"); present {
+		value, isString := canonical.String()
+		if !isString || value == "" {
+			return nil
+		}
+		return &value
+	}
+	if selectedField != nil {
+		return exactWriteStdinInputField(payload, *selectedField)
+	}
+	canonicalField := "chars"
+	_, selection, err := payload.ProjectObjectWithMatcher(
+		[]string{"chars"},
+		func(name string) (string, int, bool) {
+			canonical, priority, ok := toolspec.MatchModelParameterName(toolspec.ToolWriteStdin, name)
+			return canonical, priority, ok && canonical == "chars"
+		},
+		&canonicalField,
+	)
+	if err != nil {
+		return nil
+	}
+	if selection == nil || selection.Conflicting {
+		return nil
+	}
+	return exactWriteStdinInputField(payload, selection.SourceName)
+}
+
+func exactWriteStdinInputField(payload jsoncontract.Value, fieldName string) *string {
+	value, present := exactStringField(payload, fieldName)
+	if !present || value == "" {
+		return nil
+	}
+	return &value
 }
 
 func askQuestionToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMessage) transcript.ToolCallMeta {
@@ -787,7 +842,7 @@ func formatToolInput(toolID toolspec.ID, raw json.RawMessage) (string, string) {
 	}
 	if toolID == toolspec.ToolWriteStdin {
 		sessionID, _ := intField(payload, "session_id")
-		chars, _ := stringField(payload, "chars")
+		chars, _ := exactStringField(payload, "chars")
 		if chars == "" {
 			if yieldTimeMS, ok := intField(payload, "yield_time_ms"); ok && yieldTimeMS > 0 {
 				pollDuration := time.Duration(yieldTimeMS) * time.Millisecond

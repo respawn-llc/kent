@@ -67,7 +67,7 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 		toolID := prepared.toolID
 		knownTool := prepared.knownTool
 		executableCall := prepared.executableCall
-		transcriptCall, normalizeErr := normalizeToolCallForTranscriptChecked(
+		transcriptCall, normalizeErr := normalizeToolStartCallForTranscriptChecked(
 			executableCall,
 			e.transcriptWorkingDir(),
 		)
@@ -314,6 +314,7 @@ type executorToolCall struct {
 	executableCall   llm.ToolCall
 	toolID           toolspec.ID
 	knownTool        bool
+	shellInputField  *string
 	inputErr         error
 	askQuestionBatch *tools.AskQuestionBatchMetadata
 }
@@ -341,6 +342,7 @@ func prepareExecutorToolCalls(engine *Engine, stepID string, workflowActive bool
 			executableCall.Input = executorInputForCustomTool(toolID, customInput)
 		}
 		var inputErr error
+		var shellInputField *string
 		if knownTool && toolID != toolspec.ToolCompleteNode && engine != nil && engine.registry != nil {
 			if _, registered := engine.registry.Get(toolID); registered {
 				rawInput := append(json.RawMessage(nil), executableCall.Input...)
@@ -353,15 +355,19 @@ func prepareExecutorToolCalls(engine *Engine, stepID string, workflowActive bool
 					if input.ValidationError != nil {
 						inputErr = fmt.Errorf("prepare %q input: %w", toolID, input.ValidationError)
 					}
+					if toolID == toolspec.ToolWriteStdin {
+						shellInputField = input.ShellInputField
+					}
 				}
 			}
 		}
 		prepared = append(prepared, executorToolCall{
-			call:           call,
-			executableCall: executableCall,
-			toolID:         toolID,
-			knownTool:      knownTool,
-			inputErr:       inputErr,
+			call:            call,
+			executableCall:  executableCall,
+			toolID:          toolID,
+			knownTool:       knownTool,
+			shellInputField: shellInputField,
+			inputErr:        inputErr,
 		})
 		if !knownTool || toolID != toolspec.ToolAskQuestion || !askQuestionMaterializable(engine) {
 			continue

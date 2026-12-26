@@ -13,6 +13,7 @@ import (
 	"core/shared/config"
 	"core/shared/rollbacktarget"
 	"core/shared/textutil"
+	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
 
@@ -242,7 +243,16 @@ func (turn *turnBuffer) ownsCall(callID runtimeids.ToolCallID) bool {
 }
 
 func (s *streamingTranscriptScan) applyMessage(msg llm.Message, provenance *TranscriptCommittedRowProvenance, stepID *string) {
-	entries := visibleChatEntriesFromMessage(msg, s.results)
+	s.applyMessageWithToolCallPresentations(msg, provenance, stepID, nil)
+}
+
+func (s *streamingTranscriptScan) applyMessageWithToolCallPresentations(
+	msg llm.Message,
+	provenance *TranscriptCommittedRowProvenance,
+	stepID *string,
+	presentations map[runtimeids.ToolCallID]*transcript.ToolCallMeta,
+) {
+	entries := visibleChatEntriesFromMessageWithToolCallPresentations(msg, s.results, presentations)
 	for index := range entries {
 		entry := &entries[index]
 		if strings.TrimSpace(entry.Role) == "user" && provenance != nil && provenance.EventSequence > 0 {
@@ -299,7 +309,21 @@ func (s *streamingTranscriptScan) closeTurn() {
 	sort.SliceStable(outputs, func(left, right int) bool {
 		return transcriptCommittedProvenanceBefore(outputs[left].provenance, outputs[right].provenance)
 	})
-	s.applyMessage(assistant.message, assistant.provenance, assistant.stepID)
+	callPresentations := make(map[runtimeids.ToolCallID]*transcript.ToolCallMeta)
+	for _, call := range assistant.message.ToolCalls {
+		if toolID, matched := toolspec.ResolveModelToolName(
+			call.Name,
+			[]toolspec.ID{toolspec.ToolWriteStdin},
+		); matched && toolID == toolspec.ToolWriteStdin {
+			callPresentations[call.ID] = persistedTranscriptToolCallMeta(call)
+		}
+	}
+	s.applyMessageWithToolCallPresentations(
+		assistant.message,
+		assistant.provenance,
+		assistant.stepID,
+		callPresentations,
+	)
 	for _, feedback := range s.turn.feedback {
 		if !s.results[feedback.callID].materialized {
 			s.appendEntry(feedback.entry)
@@ -307,7 +331,12 @@ func (s *streamingTranscriptScan) closeTurn() {
 	}
 	for _, output := range outputs {
 		if !native {
-			s.applyMessage(output.message, output.provenance, output.stepID)
+			s.applyMessageWithToolCallPresentations(
+				output.message,
+				output.provenance,
+				output.stepID,
+				callPresentations,
+			)
 		}
 		for _, feedback := range s.turn.feedback {
 			if feedback.callID == *output.message.ToolCallID {

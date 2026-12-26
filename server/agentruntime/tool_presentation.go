@@ -3,6 +3,7 @@ package runtime
 import (
 	"core/server/llm"
 	"core/server/tools"
+	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 	"fmt"
 	"os"
@@ -63,11 +64,41 @@ func normalizeToolCallForTranscript(call llm.ToolCall, workingDir string) llm.To
 }
 
 func normalizeToolCallForTranscriptChecked(call llm.ToolCall, workingDir string) (llm.ToolCall, error) {
-	normalized := call
 	meta, err := transcriptToolCallMetaChecked(call, workingDir)
 	if err != nil {
 		return llm.ToolCall{}, err
 	}
+	return normalizeToolCallWithMeta(call, meta)
+}
+
+func normalizeAcceptedNativeToolCallForTranscriptChecked(
+	call llm.ToolCall,
+	workingDir string,
+	shellInputField *string,
+) (llm.ToolCall, error) {
+	meta, err := transcriptToolCallMetaChecked(call, workingDir)
+	if err != nil {
+		return llm.ToolCall{}, err
+	}
+	if meta != nil {
+		meta.ShellInputField = shellInputField
+	}
+	return normalizeToolCallWithMeta(call, meta)
+}
+
+func normalizeToolStartCallForTranscriptChecked(call llm.ToolCall, workingDir string) (llm.ToolCall, error) {
+	meta, err := transcriptToolCallMetaChecked(call, workingDir)
+	if err != nil {
+		return llm.ToolCall{}, err
+	}
+	if meta != nil {
+		meta.ShellInputField = nil
+	}
+	return normalizeToolCallWithMeta(call, meta)
+}
+
+func normalizeToolCallWithMeta(call llm.ToolCall, meta *transcript.ToolCallMeta) (llm.ToolCall, error) {
+	normalized := call
 	if meta == nil {
 		return normalized, nil
 	}
@@ -102,7 +133,7 @@ func transcriptToolCallMetaChecked(call llm.ToolCall, workingDir string) (*trans
 				decoded.Kind,
 			)
 		}
-		return decoded.Meta, nil
+		return liveToolCallMeta(call, decoded.Meta), nil
 	case transcript.ToolCallMetaDecodeAbsent, transcript.ToolCallMetaDecodeInvalid:
 	default:
 		return nil, fmt.Errorf(
@@ -111,7 +142,35 @@ func transcriptToolCallMetaChecked(call llm.ToolCall, workingDir string) (*trans
 			decoded.Kind,
 		)
 	}
-	return buildToolCallMeta(call, workingDir), nil
+	meta := buildToolCallMeta(call, workingDir)
+	return liveToolCallMeta(call, meta), nil
+}
+
+func liveToolCallMeta(call llm.ToolCall, meta *transcript.ToolCallMeta) *transcript.ToolCallMeta {
+	if meta == nil {
+		return nil
+	}
+	if meta.ToolName == string(toolspec.ToolWriteStdin) {
+		meta.ShellInput = tools.WriteStdinInputFromCanonical(call.Input)
+	}
+	return meta
+}
+
+func acceptedToolCallPresentationSnapshot(
+	call llm.ToolCall,
+	workingDir string,
+) (*transcript.ToolCallMeta, error) {
+	meta, err := transcriptToolCallMetaChecked(call, workingDir)
+	if err != nil || meta == nil {
+		return meta, err
+	}
+	if meta.ToolName == string(toolspec.ToolWriteStdin) {
+		if meta.ShellInput == nil {
+			meta.ShellInput = tools.WriteStdinInputFromSavedCall(call.Input, meta.ShellInputField)
+		}
+		meta.ShellInputField = nil
+	}
+	return meta, nil
 }
 
 func buildToolCallMeta(call llm.ToolCall, workingDir string) *transcript.ToolCallMeta {

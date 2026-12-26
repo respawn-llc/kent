@@ -4,7 +4,6 @@ import (
 	"core/shared/runtimeids"
 	"fmt"
 
-	"core/server/llm"
 	"core/server/tools"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
@@ -43,7 +42,7 @@ func (e *Engine) finalizeLiveToolCompletion(result tools.Result) finalizedToolCo
 			result.Name,
 		))
 	}
-	call, ok, snapshotErr := e.transcriptRuntimeState().ToolCallSnapshot(result.CallID)
+	callMeta, ok, snapshotErr := e.transcriptRuntimeState().ToolCallPresentationSnapshot(result.CallID)
 	if snapshotErr != nil {
 		panic(fmt.Sprintf(
 			"tool result presentation invariant violated: authoritative call presentation is invalid (call_id=%q tool=%q): %v",
@@ -59,10 +58,16 @@ func (e *Engine) finalizeLiveToolCompletion(result tools.Result) finalizedToolCo
 			result.Name,
 		))
 	}
+	if callMeta == nil {
+		panic(fmt.Sprintf(
+			"tool result presentation invariant violated: authoritative call presentation is unavailable at completion boundary (call_id=%q tool=%q)",
+			result.CallID,
+			result.Name,
+		))
+	}
 	finalized, mismatch := toolResultWithTranscriptPresentation(
 		result,
-		call,
-		e.transcriptWorkingDir(),
+		callMeta,
 	)
 	if mismatch == nil {
 		return finalizedToolCompletion{Result: finalized}
@@ -76,14 +81,6 @@ func (e *Engine) finalizeLiveToolCompletion(result tools.Result) finalizedToolCo
 		panic(failure)
 	}
 
-	callMeta := transcriptToolCallMeta(call, e.transcriptWorkingDir())
-	if callMeta == nil {
-		panic(fmt.Sprintf(
-			"tool result presentation invariant violated: call metadata is unavailable for release fallback (call_id=%q tool=%q)",
-			result.CallID,
-			result.Name,
-		))
-	}
 	result.PresentationDelta = nil
 	fallback := transcript.NormalizeToolCallMeta(*callMeta)
 	result.Presentation = &fallback
@@ -107,10 +104,8 @@ func (e *Engine) finalizeLiveToolCompletion(result tools.Result) finalizedToolCo
 
 func toolResultWithTranscriptPresentation(
 	result tools.Result,
-	call llm.ToolCall,
-	workingDir string,
+	callMeta *transcript.ToolCallMeta,
 ) (tools.Result, *patchformat.WholeFileDeletionFactMismatch) {
-	callMeta := transcriptToolCallMeta(call, workingDir)
 	if callMeta == nil {
 		panic(fmt.Sprintf(
 			"tool result presentation invariant violated: call metadata is unavailable (call_id=%q tool=%q)",

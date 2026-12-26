@@ -6,6 +6,7 @@ import (
 
 	"core/server/llm"
 	"core/server/tools"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
@@ -16,8 +17,16 @@ func VisibleChatEntriesFromMessage(msg llm.Message) []ChatEntry {
 }
 
 func visibleChatEntriesFromMessage(msg llm.Message, completions transcriptResults) []ChatEntry {
+	return visibleChatEntriesFromMessageWithToolCallPresentations(msg, completions, nil)
+}
+
+func visibleChatEntriesFromMessageWithToolCallPresentations(
+	msg llm.Message,
+	completions transcriptResults,
+	presentations map[runtimeids.ToolCallID]*transcript.ToolCallMeta,
+) []ChatEntry {
 	if msg.NativeResponse != nil {
-		projected := nativeResponseEntries(msg, completions)
+		projected := nativeResponseEntries(msg, completions, presentations)
 		entries := make([]ChatEntry, len(projected))
 		for i, row := range projected {
 			entries[i] = row.Entry
@@ -35,19 +44,54 @@ func visibleChatEntriesFromMessage(msg llm.Message, completions transcriptResult
 			entries = append(entries, entry)
 		}
 		for _, call := range msg.ToolCalls {
-			entries = append(entries, formatPersistedToolCall(call))
+			callPresentation := toolCallPresentation(call, presentations)
+			entries = append(entries, formatPersistedToolCallWithMeta(call, callPresentation))
 			if completion := completions[call.ID]; completion.result != nil && !completion.materialized {
-				entries = append(entries, toolResultChatEntry(*completion.result))
+				entries = append(entries, toolResultChatEntry(
+					toolResultWithCallPresentation(*completion.result, callPresentation),
+				))
 			}
 		}
 	case llm.RoleTool:
-		entries = append(entries, toolResultChatEntry(resolvedToolResultForMessage(msg, completions)))
+		result := resolvedToolResultForMessage(msg, completions)
+		callID, _ := textutil.OptionalValue(msg.ToolCallID)
+		entries = append(entries, toolResultChatEntry(
+			toolResultWithCallPresentation(result, presentations[callID]),
+		))
 	case llm.RoleDeveloper:
 		if entry, ok := visibleDeveloperChatEntry(msg); ok {
 			entries = append(entries, entry)
 		}
 	}
 	return entries
+}
+
+func toolCallPresentation(
+	call llm.ToolCall,
+	presentations map[runtimeids.ToolCallID]*transcript.ToolCallMeta,
+) *transcript.ToolCallMeta {
+	if presentation, exists := presentations[call.ID]; exists {
+		return presentation
+	}
+	return persistedTranscriptToolCallMeta(call)
+}
+
+func toolResultWithCallPresentation(
+	result tools.Result,
+	callPresentation *transcript.ToolCallMeta,
+) tools.Result {
+	if callPresentation == nil || callPresentation.ShellInput == nil {
+		return result
+	}
+	result = cloneToolResult(result)
+	if result.Presentation == nil {
+		result.Presentation = clonePersistedToolCallMeta(callPresentation)
+		result.Presentation.ShellInputField = nil
+		return result
+	}
+	result.Presentation.ShellInput = textutil.Pointer(callPresentation.ShellInput)
+	result.Presentation.ShellInputField = nil
+	return result
 }
 
 func visibleAssistantEntry(msg llm.Message) (ChatEntry, bool) {
@@ -58,8 +102,11 @@ func visibleAssistantEntry(msg llm.Message) (ChatEntry, bool) {
 	return ChatEntry{Visibility: assistantTranscriptVisibility(phase), Role: "assistant", Text: *msg.Content, Phase: phase}, true
 }
 
-func acceptedNativeToolCallEntry(call llm.ToolCall) ChatEntry {
-	entry := formatPersistedToolCall(call)
+func acceptedNativeToolCallEntryWithMeta(
+	call llm.ToolCall,
+	presentation *transcript.ToolCallMeta,
+) ChatEntry {
+	entry := formatPersistedToolCallWithMeta(call, presentation)
 	entry.Role = string(transcript.EntryRoleAcceptedToolCall)
 	return entry
 }

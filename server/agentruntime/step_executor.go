@@ -672,10 +672,21 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		return preparedCompletedResponse{}, err
 	}
 	for index := range preparedLocalCalls {
-		normalized, normalizeErr := normalizeToolCallForTranscriptChecked(
-			preparedLocalCalls[index].executableCall,
-			e.transcriptWorkingDir(),
-		)
+		preparedCall := preparedLocalCalls[index]
+		var normalized llm.ToolCall
+		var normalizeErr error
+		if assistantMsg.NativeResponse != nil {
+			normalized, normalizeErr = normalizeAcceptedNativeToolCallForTranscriptChecked(
+				preparedCall.executableCall,
+				e.transcriptWorkingDir(),
+				preparedCall.shellInputField,
+			)
+		} else {
+			normalized, normalizeErr = normalizeToolCallForTranscriptChecked(
+				preparedCall.executableCall,
+				e.transcriptWorkingDir(),
+			)
+		}
 		if normalizeErr != nil {
 			return preparedCompletedResponse{}, fmt.Errorf(
 				"normalize accepted tool call presentation: %w",

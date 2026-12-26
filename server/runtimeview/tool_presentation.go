@@ -60,6 +60,10 @@ func ToolPresentationToProto(meta *transcript.ToolCallMeta) (*transcriptpb.ToolP
 			*field.target = &value
 		}
 	}
+	if normalized.ShellInput != nil {
+		input := *normalized.ShellInput
+		out.ShellInput = &input
+	}
 	if normalized.RecommendedOptionIndex != 0 {
 		index, err := protoapi.Int32(normalized.RecommendedOptionIndex, "tool recommended option index")
 		if err != nil {

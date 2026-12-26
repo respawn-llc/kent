@@ -34,6 +34,7 @@ type toolCallMetaWireCommon struct {
 	UserInitiated          bool
 	Command                string
 	CompactText            string
+	ShellInputField        *string
 	InlineMeta             string
 	TimeoutLabel           string
 	RenderHint             *ToolRenderHint
@@ -194,6 +195,7 @@ func (wire toolCallMetaWireCommon) meta() ToolCallMeta {
 		UserInitiated:          wire.UserInitiated,
 		Command:                wire.Command,
 		CompactText:            wire.CompactText,
+		ShellInputField:        wire.ShellInputField,
 		InlineMeta:             wire.InlineMeta,
 		TimeoutLabel:           wire.TimeoutLabel,
 		RenderHint:             wire.RenderHint,
@@ -508,6 +510,7 @@ func toolCallMetaWireCommonFromMeta(meta ToolCallMeta) toolCallMetaWireCommon {
 		UserInitiated:          meta.UserInitiated,
 		Command:                meta.Command,
 		CompactText:            meta.CompactText,
+		ShellInputField:        meta.ShellInputField,
 		InlineMeta:             meta.InlineMeta,
 		TimeoutLabel:           meta.TimeoutLabel,
 		RenderHint:             meta.RenderHint,

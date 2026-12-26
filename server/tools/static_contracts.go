@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"core/shared/jsoncontract"
+	"core/shared/textutil"
 	"core/shared/toolspec"
 
 	invjsonschema "github.com/invopop/jsonschema"
@@ -101,6 +102,7 @@ func (c StaticToolContracts) definition(id toolspec.ID) (Definition, bool) {
 
 type PreparedInput struct {
 	Canonical       []byte
+	ShellInputField *string
 	ValidationError error
 }
 
@@ -124,7 +126,11 @@ func (c StaticToolContracts) prepareInputOutcome(id toolspec.ID, raw []byte) (Pr
 	if err != nil {
 		return PreparedInput{}, err
 	}
-	projected, err := value.ProjectObjectWithMatcher(contract.fields, func(name string) (string, int, bool) {
+	var selectedCanonicalField *string
+	if id == toolspec.ToolWriteStdin {
+		selectedCanonicalField = textutil.Value("chars")
+	}
+	projected, selection, err := value.ProjectObjectWithMatcher(contract.fields, func(name string) (string, int, bool) {
 		if canonical, priority, ok := toolspec.MatchModelParameterName(id, name); ok {
 			return canonical, priority, true
 		}
@@ -134,9 +140,13 @@ func (c StaticToolContracts) prepareInputOutcome(id toolspec.ID, raw []byte) (Pr
 			}
 		}
 		return "", 0, false
-	})
+	}, selectedCanonicalField)
 	if err != nil {
 		return PreparedInput{}, err
+	}
+	var shellInputField *string
+	if selection != nil && selection.Conflicting {
+		shellInputField = textutil.Value(selection.SourceName)
 	}
 	canonical, err := projected.CompactJSON()
 	if err != nil {
@@ -144,11 +154,11 @@ func (c StaticToolContracts) prepareInputOutcome(id toolspec.ID, raw []byte) (Pr
 	}
 	validated, err := contract.schema.ValidateValue(canonical)
 	if err != nil {
-		return PreparedInput{Canonical: canonical, ValidationError: err}, nil
+		return PreparedInput{Canonical: canonical, ShellInputField: shellInputField, ValidationError: err}, nil
 	}
 	validatedJSON, err := validated.CompactJSON()
 	if err != nil {
 		return PreparedInput{}, err
 	}
-	return PreparedInput{Canonical: validatedJSON}, nil
+	return PreparedInput{Canonical: validatedJSON, ShellInputField: shellInputField}, nil
 }

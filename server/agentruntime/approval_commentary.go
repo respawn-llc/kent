@@ -55,7 +55,7 @@ func (e *Engine) validateExactApprovalCommentary(identity tools.ExecutionIdentit
 	if snapshot == nil || snapshot.StepID != identity.StepID {
 		return ErrActiveStepInactive
 	}
-	_, exists, err := e.transcriptRuntimeState().ToolCallSnapshot(identity.ToolCallID)
+	_, exists, err := e.transcriptRuntimeState().ToolCallPresentationSnapshot(identity.ToolCallID)
 	if err != nil {
 		return fmt.Errorf("snapshot Approval commentary Tool Call %q: %w", identity.ToolCallID, err)
 	}

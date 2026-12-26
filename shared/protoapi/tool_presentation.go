@@ -30,6 +30,10 @@ func ToolPresentationFromProto(toolName string, presentation *transcriptpb.ToolP
 		OutputTruncated:        presentation.OutputTruncated,
 		MovedToBackground:      presentation.MovedToBackground,
 	}
+	if presentation.ShellInput != nil {
+		input := *presentation.ShellInput
+		out.ShellInput = &input
+	}
 	switch presentation.Presentation {
 	case transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_DEFAULT:
 		out.Presentation = transcript.ToolPresentationDefault

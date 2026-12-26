@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { BroomSparkles, Copy, Globe, PenLine, Terminal, Wrench } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import { useTranslation } from "react-i18next";
@@ -48,6 +49,8 @@ export function TranscriptToolSlot({
     foundInWebPage: (url, pattern) => t("chat.toolRows.foundInWebPage", { url, pattern }),
     webActivity: t("chat.toolRows.webActivity"),
     searchingWeb: t("chat.toolRows.searchingWeb"),
+    input: t("chat.toolRows.input"),
+    output: t("chat.toolRows.output"),
     viewedImage: (path) => t("chat.toolRows.viewedImage", { path }),
     formatPath,
   });
@@ -410,19 +413,22 @@ function ShellCommandDetails({
 function ToolTextSections({ sections }: Readonly<{ sections: readonly ToolTextSection[] }>) {
   return (
     <div className="transcript-tool-sections">
-      {sections.map((section) =>
-        section.kind === "source" ? (
-          <SyntaxHighlightedCode
-            code={section.content}
-            key={section.id}
-            languageHint={section.languageHint}
-          />
+      {sections.map((section) => {
+        const content =
+          section.kind === "source" ? (
+            <SyntaxHighlightedCode code={section.content} languageHint={section.languageHint} />
+          ) : (
+            <pre className="transcript-tool-plain-text">{section.content}</pre>
+          );
+        return section.label === undefined ? (
+          <Fragment key={section.id}>{content}</Fragment>
         ) : (
-          <pre className="transcript-tool-plain-text" key={section.id}>
-            {section.content}
-          </pre>
-        ),
-      )}
+          <section className="grid min-w-0 gap-[var(--space-1)]" key={section.id}>
+            <div className="text-xs text-[var(--color-muted)]">{section.label}</div>
+            {content}
+          </section>
+        );
+      })}
     </div>
   );
 }

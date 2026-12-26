@@ -30,7 +30,11 @@ func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) e
 	return nil
 }
 
-func nativeResponseEntries(message llm.Message, results transcriptResults) []nativeResponseEntry {
+func nativeResponseEntries(
+	message llm.Message,
+	results transcriptResults,
+	presentations map[runtimeids.ToolCallID]*transcript.ToolCallMeta,
+) []nativeResponseEntry {
 	calls := make(map[runtimeids.ToolCallID]llm.ToolCall, len(message.ToolCalls))
 	for _, call := range message.ToolCalls {
 		calls[call.ID] = call
@@ -78,13 +82,23 @@ func nativeResponseEntries(message llm.Message, results transcriptResults) []nat
 		}
 		if id != nil {
 			if call, exists := calls[runtimeids.ToolCallID(*id)]; exists {
+				callPresentation := toolCallPresentation(call, presentations)
+				callEntry := formatPersistedToolCallWithMeta(call, callPresentation)
 				if result := results[call.ID].result; result != nil {
 					projected = append(projected,
-						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: formatPersistedToolCall(call)},
-						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: toolResultChatEntry(*result)},
+						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: callEntry},
+						nativeResponseEntry{
+							OutputIndex: item.OutputIndex,
+							Entry: toolResultChatEntry(
+								toolResultWithCallPresentation(*result, callPresentation),
+							),
+						},
 					)
 				} else {
-					projected = append(projected, nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: acceptedNativeToolCallEntry(call)})
+					projected = append(projected, nativeResponseEntry{
+						OutputIndex: item.OutputIndex,
+						Entry:       acceptedNativeToolCallEntryWithMeta(call, callPresentation),
+					})
 				}
 			}
 		}

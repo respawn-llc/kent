@@ -132,23 +132,28 @@ func (s *transcriptRuntimeState) SeedLiveTools(starts []TranscriptLiveToolStart)
 	s.liveTools.Seed(starts)
 }
 
-func (s *transcriptRuntimeState) ToolCallSnapshot(callID runtimeids.ToolCallID) (llm.ToolCall, bool, error) {
-	if start, ok := s.liveTools.Lookup(callID); ok && start.Presentation != nil {
-		presentation, err := transcript.TryEncodeToolCallMeta(*start.Presentation)
-		if err != nil {
-			return llm.ToolCall{}, false, fmt.Errorf(
-				"encode live tool call presentation snapshot: %w",
-				err,
-			)
+func (s *transcriptRuntimeState) ToolCallPresentationSnapshot(
+	callID runtimeids.ToolCallID,
+) (*transcript.ToolCallMeta, bool, error) {
+	if s == nil {
+		return nil, false, nil
+	}
+	if start, ok := s.liveTools.Lookup(callID); ok {
+		presentation := cloneTranscriptToolCallMeta(start.Presentation)
+		if presentation != nil {
+			presentation.ShellInputField = nil
 		}
-		return llm.ToolCall{
-			ID:           start.ToolCallID,
-			Name:         start.ToolName,
-			Presentation: presentation,
-		}, true, nil
+		return presentation, true, nil
 	}
 	call, ok := s.toolCallSnapshot(callID)
-	return call, ok, nil
+	if !ok {
+		return nil, false, nil
+	}
+	presentation, err := acceptedToolCallPresentationSnapshot(call, s.WorkingDir())
+	if err != nil {
+		return nil, false, fmt.Errorf("project accepted tool call presentation snapshot: %w", err)
+	}
+	return presentation, true, nil
 }
 
 func (s *transcriptRuntimeState) LiveToolSnapshot() []TranscriptLiveToolStart {

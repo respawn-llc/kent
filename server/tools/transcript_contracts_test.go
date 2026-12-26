@@ -18,6 +18,42 @@ func TestMalformedWebSearchDisplaysInput(t *testing.T) {
 	}
 }
 
+func TestSavedShellInputUsesAcceptedEmptyFieldWithoutFallingThrough(t *testing.T) {
+	selectedField := "input"
+	input := WriteStdinInputFromSavedCall(
+		json.RawMessage(`{"session_id":12,"input":"","stdin":"text"}`),
+		&selectedField,
+	)
+	if input != nil {
+		t.Fatalf("saved Shell input = %q, want absent for selected empty field", *input)
+	}
+}
+
+func TestWhitespaceShellInputUsesWriteSummary(t *testing.T) {
+	whitespace := BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"chars":" \t\n "}`),
+	)
+	text := BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"chars":"text"}`),
+	)
+	poll := BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"yield_time_ms":1000}`),
+	)
+	if whitespace.ShellInput == nil || *whitespace.ShellInput != " \t\n " {
+		t.Fatalf("whitespace Shell input = %v", whitespace.ShellInput)
+	}
+	if whitespace.Command != text.Command || whitespace.Command == poll.Command {
+		t.Fatalf("whitespace write summary = %q, text write summary = %q, poll summary = %q",
+			whitespace.Command, text.Command, poll.Command)
+	}
+}
+
 func TestHostedWebActivityWithoutActionDoesNotInventQuery(t *testing.T) {
 	raw := json.RawMessage(`{"type":"web_search_call","id":"ws_pending","status":"in_progress"}`)
 	executions := HostedExecutionsFromOutputs(

@@ -6,7 +6,9 @@ import (
 
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/tools"
 	"core/shared/textutil"
+	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 	patchformat "core/shared/transcriptmodel/patchformat"
 )
@@ -52,6 +54,8 @@ func clonePersistedToolCallMeta(meta *transcript.ToolCallMeta) *transcript.ToolC
 	}
 	copyMeta := *meta
 	copyMeta.ShellExitCode = textutil.Pointer(meta.ShellExitCode)
+	copyMeta.ShellInput = textutil.Pointer(meta.ShellInput)
+	copyMeta.ShellInputField = textutil.Pointer(meta.ShellInputField)
 	if len(meta.Suggestions) > 0 {
 		copyMeta.Suggestions = append([]string(nil), meta.Suggestions...)
 	}
@@ -64,10 +68,17 @@ func clonePersistedToolCallMeta(meta *transcript.ToolCallMeta) *transcript.ToolC
 }
 
 func formatPersistedToolCall(call llm.ToolCall) ChatEntry {
-	meta := persistedTranscriptToolCallMeta(call)
+	return formatPersistedToolCallWithMeta(call, persistedTranscriptToolCallMeta(call))
+}
+
+func formatPersistedToolCallWithMeta(call llm.ToolCall, meta *transcript.ToolCallMeta) ChatEntry {
+	presentation := clonePersistedToolCallMeta(meta)
+	if presentation != nil {
+		presentation.ShellInputField = nil
+	}
 	text := "tool call"
-	if meta != nil {
-		text = strings.TrimSpace(meta.Command)
+	if presentation != nil {
+		text = strings.TrimSpace(presentation.Command)
 	}
 	if text == "" {
 		text = "tool call"
@@ -77,12 +88,13 @@ func formatPersistedToolCall(call llm.ToolCall) ChatEntry {
 		Role:       "tool_call",
 		Text:       text,
 		ToolCallID: call.ID,
-		ToolCall:   meta,
+		ToolCall:   presentation,
 	}
 }
 
 func persistedTranscriptToolCallMeta(call llm.ToolCall) *transcript.ToolCallMeta {
 	decoded := transcript.DecodeToolCallMeta(call.Presentation)
+	var meta *transcript.ToolCallMeta
 	switch decoded.Kind {
 	case transcript.ToolCallMetaDecodeCurrent, transcript.ToolCallMetaDecodeLegacyNormalized:
 		if decoded.Meta == nil {
@@ -92,7 +104,7 @@ func persistedTranscriptToolCallMeta(call llm.ToolCall) *transcript.ToolCallMeta
 				decoded.Kind,
 			))
 		}
-		return decoded.Meta
+		meta = decoded.Meta
 	case transcript.ToolCallMetaDecodeInvalid:
 	case transcript.ToolCallMetaDecodeAbsent:
 	default:
@@ -102,5 +114,11 @@ func persistedTranscriptToolCallMeta(call llm.ToolCall) *transcript.ToolCallMeta
 			decoded.Kind,
 		))
 	}
-	return buildToolCallMeta(call, "")
+	if meta == nil {
+		meta = buildToolCallMeta(call, "")
+	}
+	if meta.ToolName == string(toolspec.ToolWriteStdin) {
+		meta.ShellInput = tools.WriteStdinInputFromSavedCall(call.Input, meta.ShellInputField)
+	}
+	return meta
 }

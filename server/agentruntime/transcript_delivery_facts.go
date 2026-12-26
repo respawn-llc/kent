@@ -299,7 +299,7 @@ func transcriptCommittedRowFactsFromMessage(msg llm.Message, correlations []Assi
 		return transcriptGenericMessageRowFacts(msg, assistantStreamForOutput(correlations, nil))
 	}
 	var facts []TranscriptCommittedRowFact
-	for _, projected := range nativeResponseEntries(msg, nil) {
+	for _, projected := range nativeResponseEntries(msg, nil, nil) {
 		fact, ok := transcriptCommittedRowFactFromChatEntry(projected.Entry)
 		if !ok {
 			continue
