@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/testsetup"
 	"core/server/core"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -440,6 +441,39 @@ func requireMissingCustomRefDiagnostic(t *testing.T, results []*pb.ModeValidatio
 		}
 	}
 	t.Fatalf("missing custom-ref diagnostic: %v", results)
+}
+
+func TestWorkflowTaskListReportsExcludedLabelIdentity(t *testing.T) {
+	app, server := newGatewayTestServer(t)
+	defer server.Close()
+	defer func() { _ = app.Close() }()
+	createGatewaySearchableTask(t, app)
+	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	other := testsetup.ProjectForWorkspace(t, app.MetadataStore(), t.TempDir())
+	foreign, err := remote.CreateWorkflowProjectLabel(t.Context(), &pb.ProjectLabelCreateRequest{ProjectId: other.ProjectID, Name: "Review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const missing = "00000000-0000-4000-8000-000000000001"
+	for id, want := range map[string]proto.Message{
+		missing:          &taskpb.LabelNotFoundDetails{ProjectId: app.ProjectID(), LabelId: missing},
+		foreign.Label.Id: &taskpb.WrongProjectDetails{ProjectId: app.ProjectID(), LabelId: foreign.Label.Id},
+	} {
+		_, err := remote.ListWorkflowTasks(t.Context(), &taskpb.ListRequest{
+			ProjectId: proto.String(app.ProjectID()),
+			LabelFilter: &taskpb.LabelFilter{Filter: &taskpb.LabelFilter_Named{Named: &taskpb.NamedLabelFilter{
+				Mode: taskpb.NamedLabelFilterMode_NAMED_LABEL_FILTER_MODE_ANY, ExcludedLabelIds: []string{id},
+			}}},
+		})
+		var failure *remoteclient.WorkflowLabelError
+		if !errors.As(err, &failure) || !proto.Equal(failure.Detail, want) {
+			t.Fatalf("excluded label %s: got %+v (%v), want %v", id, failure, err, want)
+		}
+	}
 }
 
 func TestWorkflowBinaryLabelsInteroperateWithTaskDetails(t *testing.T) {
