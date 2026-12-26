@@ -104,7 +104,7 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 
 	mainPurpose := RuntimeClientPurposeMain
 	if opts.PreparedClient != nil {
-		mainPurpose = opts.PreparedClient.purpose
+		mainPurpose = RuntimeClientPurposeWorkflow
 	}
 	preparedConnection, err := deps.materializeConnection(opts, mainPurpose)
 	if err != nil {

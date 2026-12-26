@@ -6,28 +6,20 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/launch"
-	"core/server/llm"
 	"core/server/workflowruntime"
 	"core/shared/config"
 )
 
 func (deps *RuntimeDependencies) materializeConnection(opts RuntimeInputs, purpose RuntimeClientPurpose) (*runtime.PreparedConnection, error) {
-	connection, err := deps.ConnectionResolver.Resolve(opts.ActiveSettings)
-	if err != nil {
-		return nil, err
-	}
-	provider, err := llm.ResolveProviderConnection(connection.Definition)
-	if err != nil {
-		return nil, err
-	}
 	meta := deps.Store.Meta()
+	request, provider, err := resolveSessionClient(deps.ConnectionResolver, opts.RuntimeSettings, meta.SessionID, purpose, meta.Locked, opts.ProviderCapabilitiesOverride)
+	if err != nil {
+		return nil, err
+	}
+	connection := request.Connection
 	if snapshot := meta.WorkflowSnapshot; purpose == RuntimeClientPurposeWorkflow && snapshot != nil &&
 		snapshot.CompletionMode == workflowruntime.CompletionModeStructuredOutput && !workflowruntime.ProviderSupportsStructuredOutput(provider.Capabilities) {
 		return nil, workflowruntime.ErrStructuredOutputUnsupported
-	}
-	capabilities := provider.Capabilities
-	if purpose != RuntimeClientPurposeReviewer {
-		capabilities = provider.RequestCapabilities(meta.Locked, opts.ProviderCapabilitiesOverride)
 	}
 	client := opts.Client
 	if opts.PreparedClient != nil {
@@ -37,18 +29,14 @@ func (deps *RuntimeDependencies) materializeConnection(opts RuntimeInputs, purpo
 		}
 	}
 	if client == nil {
-		client, err = NewRuntimeClient(deps.Context, opts.ClientFactory, deps.ConnectionRotation, RuntimeClientRequest{
-			Purpose: purpose, SessionID: meta.SessionID, ActiveSettings: opts.ActiveSettings,
-			EnabledTools: opts.EnabledTools, Sources: opts.Source.Sources, Connection: connection,
-			RequestCapabilities: capabilities,
-		})
+		client, err = NewRuntimeClient(deps.Context, opts.ClientFactory, deps.ConnectionRotation, request)
 		if err != nil {
 			return nil, err
 		}
 	}
 	return &runtime.PreparedConnection{
 		ID: &connection.ID, Client: client, TokenEstimator: provider.TokenEstimator,
-		RequestCapabilities: capabilities, TransportCapabilities: provider.Capabilities,
+		RequestCapabilities: request.RequestCapabilities, TransportCapabilities: provider.Capabilities,
 		RawImageOriginalDetail: provider.Registration.Variant.Capabilities.IsOpenAIFirstParty,
 	}, nil
 }

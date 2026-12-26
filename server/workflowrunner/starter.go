@@ -678,22 +678,7 @@ func workflowCompletionModeNeedsProviderCapabilities(selection workflowruntime.C
 }
 
 func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.SessionPlan) (*runtimewire.PreparedRuntimeClient, error) {
-	active := plan.ActiveSettings
-	connection, err := s.connectionResolver.Resolve(active)
-	if err != nil {
-		return nil, err
-	}
-	capabilities, err := llm.ResolveEffectiveProviderCapabilities(plan.Locked, active)
-	if err != nil {
-		return nil, err
-	}
-	request := runtimewire.RuntimeClientRequest{
-		Purpose: runtimewire.RuntimeClientPurposeWorkflow, SessionID: plan.Descriptor.SessionID().String(),
-		ActiveSettings: active, EnabledTools: plan.EnabledTools,
-		Sources: plan.Source.Sources, Connection: connection,
-		RequestCapabilities: capabilities,
-	}
-	return runtimewire.PrepareRuntimeClient(ctx, s.runtimeClientFactory, s.connectionRotation, request)
+	return runtimewire.PrepareWorkflowClient(ctx, s.runtimeClientFactory, s.connectionRotation, s.connectionResolver, plan)
 }
 
 func workflowPromptOverrides(role string) serverapi.RunPromptOverrides {

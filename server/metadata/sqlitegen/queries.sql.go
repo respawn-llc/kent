@@ -7772,11 +7772,7 @@ requested_task_ids AS (
     FROM json_each(?1)
 ),
 approvals AS (
-    SELECT source_task_id, COUNT(*) AS pending_count,
-        -- Unicode White_Space, matching strings.TrimSpace on approval IDs.
-        COUNT(NULLIF(trim(id, char(9,10,11,12,13,32,133,160,5760,
-            8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,
-            8232,8233,8239,8287,12288)), '')) AS valid_count
+    SELECT source_task_id, COUNT(*) AS pending_count
     FROM task_pending_approvals
     WHERE source_task_id IN (SELECT task_id FROM requested_task_ids)
     GROUP BY source_task_id
@@ -7843,8 +7839,7 @@ SELECT
     CAST(status.kind AS TEXT) AS kind,
     CAST(status.node_ids_json AS TEXT) AS node_ids_json,
     CAST(status.attention_types_json AS TEXT) AS attention_types_json,
-    CAST(COALESCE(approvals.pending_count, 0) AS INTEGER) AS pending_count,
-    CAST(COALESCE(approvals.valid_count, 0) AS INTEGER) AS valid_count
+    CAST(COALESCE(approvals.pending_count, 0) AS INTEGER) AS pending_count
 FROM requested_task_ids requested
 JOIN task_records task ON task.id = requested.task_id
 JOIN effective_status status ON status.task_id = task.id
@@ -7863,7 +7858,6 @@ type ListWorkflowTaskStatusProjectionByTasksRow struct {
 	NodeIdsJson        string
 	AttentionTypesJson string
 	PendingCount       int64
-	ValidCount         int64
 }
 
 func (q *Queries) ListWorkflowTaskStatusProjectionByTasks(ctx context.Context, arg ListWorkflowTaskStatusProjectionByTasksParams) ([]ListWorkflowTaskStatusProjectionByTasksRow, error) {
@@ -7903,7 +7897,6 @@ func (q *Queries) ListWorkflowTaskStatusProjectionByTasks(ctx context.Context, a
 			&i.NodeIdsJson,
 			&i.AttentionTypesJson,
 			&i.PendingCount,
-			&i.ValidCount,
 		), listWorkflowTaskStatusProjectionByTasks, 2); err != nil {
 			return nil, err
 		}

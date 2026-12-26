@@ -155,9 +155,6 @@ func (p *TaskStatusProjection) project(
 		if task.ID != string(taskID) {
 			return nil, fmt.Errorf("workflow projection returned task %q for %q", task.ID, taskID)
 		}
-		if row.PendingCount != row.ValidCount {
-			return nil, fmt.Errorf("workflow Task %q has a blank pending Transition Approval ID", taskID)
-		}
 		status, err := decodeStatus(taskStatusInput{TaskID: task.ID, Kind: row.Kind,
 			NodeIDsJSON: row.NodeIdsJson, AttentionTypesJSON: row.AttentionTypesJson})
 		if err != nil {

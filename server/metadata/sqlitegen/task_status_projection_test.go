@@ -49,7 +49,7 @@ FROM workflow_task_status_records;
 CREATE TABLE task_pending_approvals (id TEXT PRIMARY KEY, source_task_id TEXT NOT NULL);
 INSERT INTO task_pending_approvals VALUES
 	('first', 'approval-durable'), ('second', 'approval-durable'),
-	(char(9, 8195), 'approval-live'), ('unrelated', 'other');
+	('third', 'approval-live'), ('unrelated', 'other');
 `); err != nil {
 		t.Fatalf("create status projection fixture: %v", err)
 	}
@@ -73,8 +73,7 @@ INSERT INTO task_pending_approvals VALUES
 		t.Fatalf("status projection rows = %d, want 11: %+v", len(rows), rows)
 	}
 	if rows[0].TaskRecord.ID != "running" || rows[0].PendingCount != 0 ||
-		rows[1].PendingCount != 2 || rows[1].ValidCount != 2 ||
-		rows[2].PendingCount != 1 || rows[2].ValidCount != 0 {
+		rows[1].PendingCount != 2 || rows[2].PendingCount != 1 {
 		t.Fatalf("unexpected projection order or approval counts: %+v", rows[:3])
 	}
 	byTask := make(map[string]ListWorkflowTaskStatusProjectionByTasksRow, len(rows))

@@ -11,6 +11,7 @@ import (
 	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
+	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -45,15 +46,38 @@ type RuntimeClientFactory func(context.Context, RuntimeClientRequest) (llm.Clien
 type PreparedRuntimeClient struct {
 	client     llm.Client
 	connection authservice.ResolvedConnection
-	purpose    RuntimeClientPurpose
 }
 
-func PrepareRuntimeClient(ctx context.Context, factory RuntimeClientFactory, rotation *launch.ConnectionRotation, request RuntimeClientRequest) (*PreparedRuntimeClient, error) {
+func resolveSessionClient(resolver *authservice.ConnectionResolver, settings launch.RuntimeSettings, id string, purpose RuntimeClientPurpose, locked *session.LockedContract, override *llm.ProviderCapabilities) (RuntimeClientRequest, llm.ResolvedProvider, error) {
+	connection, err := resolver.Resolve(settings.ActiveSettings)
+	if err != nil {
+		return RuntimeClientRequest{}, llm.ResolvedProvider{}, err
+	}
+	provider, err := llm.ResolveProviderConnection(connection.Definition)
+	if err != nil {
+		return RuntimeClientRequest{}, llm.ResolvedProvider{}, err
+	}
+	capabilities := provider.Capabilities
+	if purpose != RuntimeClientPurposeReviewer {
+		capabilities = provider.RequestCapabilities(locked, override)
+	}
+	return RuntimeClientRequest{
+		Purpose: purpose, SessionID: id, ActiveSettings: settings.ActiveSettings,
+		EnabledTools: settings.EnabledTools, Sources: settings.Source.Sources,
+		Connection: connection, RequestCapabilities: capabilities,
+	}, provider, nil
+}
+
+func PrepareWorkflowClient(ctx context.Context, factory RuntimeClientFactory, rotation *launch.ConnectionRotation, resolver *authservice.ConnectionResolver, plan launch.SessionPlan) (*PreparedRuntimeClient, error) {
+	request, _, err := resolveSessionClient(resolver, plan.RuntimeSettings, plan.Descriptor.SessionID().String(), RuntimeClientPurposeWorkflow, plan.Locked, nil)
+	if err != nil {
+		return nil, err
+	}
 	client, err := NewRuntimeClient(ctx, factory, rotation, request)
 	if err != nil {
 		return nil, err
 	}
-	return &PreparedRuntimeClient{client: client, connection: request.Connection, purpose: request.Purpose}, nil
+	return &PreparedRuntimeClient{client: client, connection: request.Connection}, nil
 }
 
 func (p *PreparedRuntimeClient) takeIfBound(id config.ConnectionID, definition config.ProviderConnection) (llm.Client, error) {
