@@ -320,7 +320,7 @@ func TestEnsureSessionExecutionReturnsAdmissionFailure(t *testing.T) {
 	controller := f.controller(t, controllerTaskRunner{fixture: f, start: func(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery) (sessionruntime.ExecutionHandle, error) {
 		return nil, cause
 	}})
-	if _, err := controller.EnsureSessionExecution(t.Context(), *nodes[0].SessionID); !errors.Is(err, cause) {
+	if _, err := controller.EnsureSessionExecution(t.Context(), *nodes[0].SessionID, nil); !errors.Is(err, cause) {
 		t.Fatalf("reactivation failure = %v", err)
 	}
 	after, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
@@ -370,9 +370,13 @@ func TestEnsureSessionExecutionReturnsOwnQueuedStartHandle(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	handle, err := controller.EnsureSessionExecution(t.Context(), sessionID)
+	execution, err := controller.EnsureSessionExecution(t.Context(), sessionID, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	handle := execution.Handle
+	if !execution.Resumed {
+		t.Fatal("the exact Current Node publication lost the applied Resume outcome")
 	}
 	t.Cleanup(func() {
 		handle.RequestStop()
@@ -436,7 +440,7 @@ func TestEnsureSessionExecutionRejectsPublicationForAnotherSession(t *testing.T)
 			t.Error(err)
 		}
 	})
-	if _, err := controller.EnsureSessionExecution(t.Context(), *selected.SessionID); err == nil {
+	if _, err := controller.EnsureSessionExecution(t.Context(), *selected.SessionID, nil); err == nil {
 		t.Fatal("accepted a prepared execution for a different Session")
 	}
 	if _, active := live.authority.SessionExecution(*selected.SessionID); active {

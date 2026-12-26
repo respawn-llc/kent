@@ -17,6 +17,7 @@ import (
 	"core/prompts"
 	"core/shared/config"
 	"core/shared/imagefileio"
+	"core/shared/protoapi"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -533,9 +534,10 @@ func liveControlPositionals(verb string, args []string) ([]string, bool) {
 func runLiveSteerSubcommand(args []string) int {
 	fs := newCommandFlagSet(config.Command+" run steer", os.Stderr, leafCommandUsage(
 		config.Command+" run steer [--persistence-root <root>] <session-id> <message...>",
-		"Queue a message for an active run.",
+		"Send a message to a Session and return once it is accepted.",
 		"",
-		"Use `run --continue` when the session is idle.",
+		"Use `run --continue` to send and wait for a result or Question.",
+		"Use `run watch <id>` to observe a run that is still active.",
 	))
 	persistenceRoot := fs.String("persistence-root", "", persistenceRootFlagUsage)
 	if err := fs.Parse(args); err != nil {
@@ -566,18 +568,30 @@ func runLiveSteerSubcommand(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if _, err := runLiveSteerApp(ctx, app.Options{ConfigRoot: strings.TrimSpace(*persistenceRoot)}, sessionID, message); err != nil {
+	receipt, err := runLiveSteerApp(ctx, app.Options{ConfigRoot: strings.TrimSpace(*persistenceRoot)}, sessionID, message)
+	if err != nil {
 		if code, denied := emitLiveSelfTargetUsage(runOutputModeFinalText, "kent run steer "+strings.Join(args, " "), err, nil); denied {
 			return code
 		}
 		fmt.Fprintln(os.Stderr, runErrorMessage(err))
-		if errors.Is(err, serverapi.ErrRuntimeNoActiveRun) {
-			fmt.Fprintln(os.Stderr)
-			fmt.Fprintf(os.Stderr, "To continue this session instead, execute `%s`.\n", prompts.ContinueRunCommandWithRoot(liveErrorSelector(sessionID, err), continueCommandPersistenceRoot(*persistenceRoot)))
+		var resume *serverapi.WorkflowSteerResumeRequired
+		if errors.As(err, &resume) {
+			fmt.Fprintf(os.Stderr, "Resume the Task with `%s`.\n", commandString([]string{config.Command, "task", "resume", resume.TaskID}))
 		}
 		return 1
 	}
-	fmt.Fprintln(os.Stdout, "ok")
+	switch receipt.GetDisposition() {
+	case runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STEERED:
+		fmt.Fprintln(os.Stdout, "sent")
+	case runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STARTED:
+		target := receipt.GetSession()
+		identity := protoapi.SessionIdentityFromProto(target.GetSessionId(), target.ShortId)
+		emitWarnings(os.Stderr, []string{fmt.Sprintf("Warning: started a new run in the same Session (%s).", identity.String())})
+		fmt.Fprintf(os.Stdout, "Resumed %s and sent\n", identity.String())
+	default:
+		fmt.Fprintln(os.Stderr, "The server did not confirm how the message was accepted.")
+		return 1
+	}
 	return 0
 }
 

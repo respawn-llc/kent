@@ -403,11 +403,15 @@ type ActiveContinuation struct {
 	Descriptor session.SessionDescriptor
 	Resource   runtimeids.SessionResourceRef
 	Join       func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error
+	Steer      *SteerContinuation
 }
 
 func (ActiveContinuation) continuationCandidate() {}
 
-type IdleContinuation struct{ Request AgentExecutionRequest }
+type IdleContinuation struct {
+	Request AgentExecutionRequest
+	Steer   *SteerContinuation
+}
 
 func (IdleContinuation) continuationCandidate() {}
 
@@ -418,11 +422,14 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 	var request AgentExecutionRequest
 	var preparedResource *runtimeids.SessionResourceRef
 	var join turnOperation
+	var steer *SteerContinuation
 	switch candidate := candidate.(type) {
 	case ActiveContinuation:
 		request.Descriptor, preparedResource, join = candidate.Descriptor, &candidate.Resource, candidate.Join
+		steer = candidate.Steer
 	case IdleContinuation:
 		request = candidate.Request
+		steer = candidate.Steer
 	default:
 		return nil, false, errors.New("continuation candidate is required")
 	}
@@ -439,10 +446,54 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 	} else if request.Resource == nil || request.Runner == nil {
 		return nil, false, errors.New("idle continuation execution request is required")
 	}
+	id := request.Descriptor.SessionID()
+	prepare := a.prepareSessionExecution
+	var selected ExecutionHandle
+	if steer != nil {
+		prepare = nil
+		selected = steer.workflow.Handle
+	}
+	commit := func(commit func() (bool, error)) (bool, error) { return commit() }
+	if selected != nil {
+		perform := join
+		join = func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
+			return perform(ctx, engine, func(commit func() (bool, error)) (accepted bool, err error) {
+				err = a.WithExactExecution(selected, func() error {
+					current := selected.(*execution)
+					current.prompts.mu.RLock()
+					closed := current.prompts.closed
+					current.prompts.mu.RUnlock()
+					if closed || context.Cause(current.ctx) != nil || engine.WorkflowTerminalState().Completed {
+						return ErrExecutionNoLongerLive
+					}
+					accepted, err = accept(commit)
+					return err
+				})
+				return accepted, err
+			})
+		}
+	}
 	for {
-		admission, err := a.admitAgentTurn(ctx, request.Descriptor.SessionID(), a.prepareSessionExecution)
+		var admission *turnAdmission
+		var err error
+		if selected != nil {
+			admission, err = a.admitCurrentTurn(ctx, id)
+		} else {
+			admission, err = a.admitAgentTurn(ctx, id, prepare)
+		}
 		if err != nil {
 			return nil, false, err
+		}
+		if selected != nil && (admission.current == nil || admission.current.scope.ID() != selected.Scope().ID()) {
+			admission.release()
+			ref, _ := selected.Scope().Workflow()
+			return nil, false, a.rejectSelectedWorkflowSteer(ctx, id, steer.caller, ref.CurrentNode)
+		}
+		if steer != nil && selected == nil && admission.current != nil {
+			if _, scoped := admission.current.scope.Workflow(); scoped {
+				admission.release()
+				return nil, true, nil
+			}
 		}
 		if admission.current == nil {
 			if preparedResource != nil {
@@ -463,15 +514,22 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 			admission.release()
 			return nil, true, nil
 		}
-		result := admission.submit(ctx, func(commit func() (bool, error)) (bool, error) { return commit() }, join)
+		result := admission.submit(ctx, commit, join)
 		if result.accepted {
 			return result.owner, false, result.err
+		}
+		if selected != nil && errors.Is(result.err, ErrExecutionNoLongerLive) {
+			ref, _ := selected.Scope().Workflow()
+			return nil, false, a.rejectSelectedWorkflowSteer(ctx, id, steer.caller, ref.CurrentNode)
 		}
 		if retry, err := result.retry(ctx); !retry || err != nil {
 			if err == nil {
 				return nil, false, errors.New("continuation returned without accepting input")
 			}
 			return nil, false, err
+		}
+		if steer != nil && selected == nil {
+			return nil, true, nil
 		}
 	}
 }

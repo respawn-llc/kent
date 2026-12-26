@@ -62,8 +62,13 @@ type Authority struct {
 // WorkflowSessionExecutionOwner resolves durable Current Node ownership before
 // input admission. A nil handle means the Session is not a Current Node.
 type WorkflowSessionExecutionOwner interface {
-	ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNodeReference, error)
-	EnsureSessionExecution(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
+	ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNode, error)
+	EnsureSessionExecution(context.Context, runtimeids.SessionID, *workflow.CurrentNodeReference) (WorkflowSessionExecution, error)
+}
+
+type WorkflowSessionExecution struct {
+	Handle  ExecutionHandle
+	Resumed bool
 }
 
 func (a *Authority) SetWorkflowSessionExecutionOwner(owner WorkflowSessionExecutionOwner) {

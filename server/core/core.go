@@ -228,14 +228,19 @@ func (s *Core) newSessionLaunchService(projectCtx projectContext) *sessionlaunch
 }
 
 func (s *Core) runPromptClientForProjectContext(projectCtx projectContext) apicontract.RunPromptService {
-	return runprompt.NewInProcessRunPromptClient(runprompt.HeadlessBootstrap{
+	boot := s.headlessBootstrap()
+	boot.SessionLaunch = s.newSessionLaunchService(projectCtx)
+	return runprompt.NewInProcessRunPromptClient(boot)
+}
+
+func (s *Core) headlessBootstrap() runprompt.HeadlessBootstrap {
+	return runprompt.HeadlessBootstrap{
 		Metadata:               s.metadataStore,
-		SessionLaunch:          s.newSessionLaunchService(projectCtx),
 		PromptHistory:          s.metadataStore,
 		RuntimeAuthority:       s.runtimeAuthority,
 		LiveRunObserver:        s.runtimeControls,
 		ManagedWorktreeBaseDir: s.cfg.Settings.Worktrees.BaseDir,
-	})
+	}
 }
 
 func (s *Core) Config() config.App {
@@ -418,7 +423,7 @@ func (s *Core) RuntimeLiveControlClient() apicontract.RuntimeLiveControlService 
 	if s == nil || s.runtimeControls == nil {
 		return nil
 	}
-	return s.runtimeControls
+	return liveControlService{Service: s.runtimeControls, core: s}
 }
 
 func (s *Core) ServerStatusClient() apicontract.ServerStatusService {

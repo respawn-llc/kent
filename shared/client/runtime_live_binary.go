@@ -14,9 +14,18 @@ import (
 )
 
 func (c *Remote) LiveSteer(ctx context.Context, request *runtimepb.LiveSteerRequest) (*runtimepb.LiveSteerSuccess, error) {
-	return callDetailedBinary(c, ctx,
+	response, err := callDetailedBinary(c, ctx,
 		bootstrapMethod(runtimepb.File_kent_api_runtime_runtime_proto, "LiveService", "Steer"),
 		request, &runtimepb.LiveSteerResult{}, runtimeLiveGeneratedError)
+	if err != nil {
+		return nil, err
+	}
+	if selected, ok := request.SessionId.Value.(*sharedpb.SessionSelector_SessionId); ok {
+		if err := validateRuntimeLiveResponseSession("runtime live steer", selected.SessionId, response.Session.SessionId); err != nil {
+			return nil, err
+		}
+	}
+	return response, nil
 }
 
 func (c *Remote) LiveStop(ctx context.Context, request *runtimepb.LiveStopRequest) (*runtimepb.LiveStopSuccess, error) {
@@ -65,7 +74,11 @@ func runtimeLiveGeneratedError(code string, detail proto.Message) error {
 			return protoapi.SessionTargetErrorFromProto(typed, serverapi.ErrRuntimeNoFinalAnswer)
 		case "prompts_excluded":
 			return protoapi.SessionTargetErrorFromProto(typed, serverapi.ErrRuntimeWatchPromptsExcluded)
+		case "workflow_scope_closed":
+			return protoapi.SessionTargetErrorFromProto(typed, serverapi.ErrWorkflowSteerScopeClosed)
 		}
+	case *runtimepb.WorkflowSteerResumeRequiredDetails:
+		return protoapi.SessionTargetErrorFromProto(typed.Session, &serverapi.WorkflowSteerResumeRequired{TaskID: typed.TaskId})
 	case *sharedpb.InternalFailureDetails:
 		return errors.Join(serverapi.ErrStreamFailed, protoapi.InternalFailureFromProto(typed))
 	}

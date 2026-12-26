@@ -10,7 +10,6 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/sessionstore"
-	servicecontract "core/shared/apicontract"
 	"core/shared/protoapi"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
@@ -21,8 +20,6 @@ import (
 	"core/shared/textutil"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
-
-var _ servicecontract.RuntimeLiveControlService = (*Service)(nil)
 
 func retainLiveTargetFailure(identity runtimeids.SessionIdentity, err *error) {
 	if *err != nil {
@@ -65,32 +62,6 @@ func (s *Service) withLiveExecutionRuntime(ctx context.Context, id runtimeids.Se
 		return errors.New("session runtime authority is required")
 	}
 	return s.authority.WithLiveExecutionRuntime(ctx, id, fn)
-}
-
-func (s *Service) LiveSteer(ctx context.Context, req *runtimepb.LiveSteerRequest) (resp *runtimepb.LiveSteerSuccess, err error) {
-	prepared, err := s.PrepareLiveSteer(ctx, req.SessionId, req.CallerSessionId, req.Text)
-	if err != nil {
-		return nil, err
-	}
-	defer retainLiveTargetFailure(prepared.Identity, &err)
-	err = s.withLiveExecutionRuntime(ctx, prepared.Identity.ID, func(callbackCtx context.Context, engine *runtime.Engine) error {
-		item, _, accepted, submitErr := s.SubmitLiveSteer(callbackCtx, req.QueueItemId, prepared, engine, nil)
-		err = submitErr
-		if errors.Is(err, runtime.ErrNoActiveLiveRun) {
-			return serverapi.ErrRuntimeNoActiveRun
-		}
-		if err != nil {
-			return err
-		}
-		if !accepted {
-			return serverapi.ErrRuntimeNoActiveRun
-		}
-		resp = &runtimepb.LiveSteerSuccess{
-			QueueItemId: item.ID,
-		}
-		return nil
-	})
-	return resp, err
 }
 
 type PreparedLiveSteer struct {

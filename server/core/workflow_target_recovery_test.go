@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,15 +35,16 @@ import (
 )
 
 type taskRecoveryFixture struct {
-	app           *Core
-	store         *workflowstore.Store
-	binding       metadata.Binding
-	task          workflowstore.TaskRecord
-	original      metadata.WorktreeRecord
-	first, second *testsetup.StartBarrier
-	client        *scriptedllm.Client
-	moveTarget    workflow.NodeID
-	stoppedTarget chan *string
+	app               *Core
+	store             *workflowstore.Store
+	binding           metadata.Binding
+	task              workflowstore.TaskRecord
+	original          metadata.WorktreeRecord
+	first, second     *testsetup.StartBarrier
+	client            *scriptedllm.Client
+	moveTarget        workflow.NodeID
+	stoppedTarget     chan *string
+	beforePublication atomic.Pointer[testsetup.StartBarrier]
 }
 
 func newTaskRecoveryFixture(t *testing.T) *taskRecoveryFixture {
@@ -103,7 +105,12 @@ func newTaskRecoveryFixtureWithResumeSteps(
 	client := scriptedllm.NewClient(scriptedllm.Script{Steps: steps})
 	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(),
 
-		Options{MetadataStore: metadataStore, RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		Options{MetadataStore: metadataStore, RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(ctx context.Context, req runtimewire.RuntimeClientRequest) (llm.Client, error) {
+			if gate := f.beforePublication.Load(); gate != nil && req.Purpose == runtimewire.RuntimeClientPurposeWorkflow {
+				if err := gate.ArriveAndWait(ctx); err != nil {
+					return nil, err
+				}
+			}
 			return client, nil
 		})})
 	if err := app.MetadataStore().SetProjectKey(ctx, binding.ProjectID, "REC"); err != nil {
@@ -156,16 +163,20 @@ func newTaskRecoveryFixtureWithResumeSteps(
 
 func (f *taskRecoveryFixture) interruptAndDelete(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
-	if _, err := f.app.WorkflowClient().InterruptWorkflowTask(ctx, &taskpb.InterruptRequest{
+	f.interrupt(t)
+	// Simulate the external checkout loss this recovery fixture exercises.
+	// Kent-managed deletion has separate live-Runtime safety checks.
+	testsetup.RunGit(t, f.binding.CanonicalRoot, "worktree", "remove", f.original.CanonicalRoot)
+}
+
+func (f *taskRecoveryFixture) interrupt(t *testing.T) workflow.CurrentNode {
+	t.Helper()
+	if _, err := f.app.WorkflowClient().InterruptWorkflowTask(t.Context(), &taskpb.InterruptRequest{
 		TaskId: string(f.task.ID), Reason: textutil.Value("user_interrupt"),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.waitInterrupted(t)
-	// Simulate the external checkout loss this recovery fixture exercises.
-	// Kent-managed deletion has separate live-Runtime safety checks.
-	testsetup.RunGit(t, f.binding.CanonicalRoot, "worktree", "remove", f.original.CanonicalRoot)
+	return f.waitInterrupted(t)
 }
 
 func (f *taskRecoveryFixture) resume(t *testing.T, selection *taskpb.ExecutionTargetSelection, branch *string) *taskpb.ResumeSuccess {

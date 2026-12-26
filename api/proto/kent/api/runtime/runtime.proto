@@ -352,11 +352,22 @@ message LiveSteerRequest {
   ];
 }
 
+enum LiveSteerDisposition {
+  LIVE_STEER_DISPOSITION_UNSPECIFIED = 0;
+  LIVE_STEER_DISPOSITION_STEERED = 1;
+  LIVE_STEER_DISPOSITION_STARTED = 2;
+}
+
 message LiveSteerSuccess {
   string queue_item_id = 1 [
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
+  kent.api.shared.SessionIdentity session = 2 [(buf.validate.field).required = true];
+  LiveSteerDisposition disposition = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
 }
 
 message LiveStopRequest {
@@ -936,6 +947,11 @@ message CompactContextError {
   }
 }
 
+message WorkflowSteerResumeRequiredDetails {
+  kent.api.shared.SessionIdentity session = 1 [(buf.validate.field).required = true];
+  string task_id = 2 [(buf.validate.field).string.min_len = 1];
+}
+
 message LiveSteerError {
   string code = 1 [
     (buf.validate.field).string.min_len = 1,
@@ -950,9 +966,13 @@ message LiveSteerError {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "runtime_unavailable"
     }];
-    kent.api.shared.SessionIdentity no_active_run = 3 [(kent.api.shared.kent_result_field) = {
+    WorkflowSteerResumeRequiredDetails workflow_resume_required = 8 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "no_active_run"
+      error_code: "workflow_resume_required"
+    }];
+    kent.api.shared.SessionIdentity workflow_scope_closed = 9 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "workflow_scope_closed"
     }];
     kent.api.shared.InternalFailureDetails internal_failure = 4 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL

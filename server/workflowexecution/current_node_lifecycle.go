@@ -139,24 +139,25 @@ func (c *CurrentNodeController) sessionExecutionNode(ctx context.Context, sessio
 	return node, nil
 }
 
-func (c *CurrentNodeController) ResolveSessionWorkflow(ctx context.Context, sessionID runtimeids.SessionID) (*workflow.CurrentNodeReference, error) {
-	node, err := c.sessionExecutionNode(ctx, sessionID)
-	if err != nil || node == nil {
-		return nil, err
-	}
-	return &node.Reference, nil
+func (c *CurrentNodeController) ResolveSessionWorkflow(ctx context.Context, sessionID runtimeids.SessionID) (*workflow.CurrentNode, error) {
+	return c.sessionExecutionNode(ctx, sessionID)
 }
 
 func (c *CurrentNodeController) EnsureSessionExecution(
 	ctx context.Context,
 	sessionID runtimeids.SessionID,
-) (sessionruntime.ExecutionHandle, error) {
+	selected *workflow.CurrentNodeReference,
+) (sessionruntime.WorkflowSessionExecution, error) {
 	node, err := c.sessionExecutionNode(ctx, sessionID)
+	if err == nil && selected != nil && (node == nil || !node.Reference.Equal(*selected)) {
+		err = sessionruntime.ErrExecutionNoLongerLive
+	}
 	if err != nil || node == nil {
-		return nil, err
+		return sessionruntime.WorkflowSessionExecution{}, err
 	}
 	if handle, live := c.authority.SessionExecution(sessionID); live {
-		return c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
+		handle, err := c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
+		return sessionruntime.WorkflowSessionExecution{Handle: handle}, err
 	}
 	result, completion, err := c.resumeTask(
 		ctx,
@@ -165,23 +166,25 @@ func (c *CurrentNodeController) EnsureSessionExecution(
 		&node.Reference,
 	)
 	if err != nil {
-		return nil, err
+		return sessionruntime.WorkflowSessionExecution{}, err
 	}
 	if result.Outcome != TaskResumeApplied && result.Outcome != TaskResumeNoOp {
-		return nil, fmt.Errorf("workflow Session reactivation returned invalid Resume outcome %q", result.Outcome)
+		return sessionruntime.WorkflowSessionExecution{}, fmt.Errorf("workflow Session reactivation returned invalid Resume outcome %q", result.Outcome)
 	}
 	if completion != nil {
 		handle, waitErr := completion.wait(ctx)
 		if waitErr != nil {
-			return nil, fmt.Errorf("reactivate workflow Session %s: %w", sessionID, waitErr)
+			return sessionruntime.WorkflowSessionExecution{}, fmt.Errorf("reactivate workflow Session %s: %w", sessionID, waitErr)
 		}
-		return c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
+		handle, err = c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
+		return sessionruntime.WorkflowSessionExecution{Handle: handle, Resumed: err == nil && result.Outcome == TaskResumeApplied}, err
 	}
 	handle, live := c.authority.SessionExecution(sessionID)
 	if !live {
-		return nil, sessionruntime.ErrExecutionNoLongerLive
+		return sessionruntime.WorkflowSessionExecution{}, sessionruntime.ErrExecutionNoLongerLive
 	}
-	return c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
+	handle, err = c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
+	return sessionruntime.WorkflowSessionExecution{Handle: handle}, err
 }
 
 func (c *CurrentNodeController) currentNodeAdmissionLocked(

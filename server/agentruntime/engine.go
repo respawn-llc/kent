@@ -557,7 +557,11 @@ func (i QueuedUserInput) Validate() error {
 }
 
 func plainQueuedUserInput(text string) QueuedUserInput {
-	return QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: text, CanonicalPresentation: text}
+	return queuedUserText(runtimeids.NewQueueItemID(), text)
+}
+
+func queuedUserText(id runtimeids.QueueItemID, text string) QueuedUserInput {
+	return QueuedUserInput{ID: id.String(), ExecutionText: text, CanonicalPresentation: text}
 }
 
 func (e *Engine) QueueUserMessage(ctx context.Context, text string) (QueuedUserMessage, error) {
@@ -590,10 +594,10 @@ func (e *Engine) queueUserInput(
 }
 
 func (e *Engine) QueueAgentSteer(ctx context.Context, steer AgentSteer, accept CommandAcceptance) (QueuedUserMessage, error) {
-	return e.queueAgentSteer(ctx, steer, true, accept)
+	return e.queueAgentSteer(ctx, nil, steer, true, accept)
 }
 
-func (e *Engine) queueAgentSteer(ctx context.Context, steer AgentSteer, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
+func (e *Engine) queueAgentSteer(ctx context.Context, id *runtimeids.QueueItemID, steer AgentSteer, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
 	message := steer.Message()
 	if message.Content == nil {
 		return QueuedUserMessage{}, errInvalidQueuedUserMessage
@@ -603,8 +607,11 @@ func (e *Engine) queueAgentSteer(ctx context.Context, steer AgentSteer, autoStar
 			return QueuedUserMessage{}, err
 		}
 	}
+	if id == nil {
+		id = new(runtimeids.NewQueueItemID())
+	}
 	return e.queueAction(ctx, runtimeinput.PendingWorkLaneSteer, QueuedUserMessage{
-		ID: runtimeids.NewQueueItemID().String(), Message: &message, CanonicalPresentation: *message.Content,
+		ID: id.String(), Message: &message, CanonicalPresentation: *message.Content,
 	}, steer.initialPrompt, autoStart, accept)
 }
 
@@ -805,6 +812,22 @@ func (e *Engine) SubmitUserMessageWithOutcomeWithHooks(ctx context.Context, text
 }
 
 func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer, onActive func(), onFlushed func()) (assistant llm.Message, err error) {
+	return e.submitAgentSteer(ctx, nil, steer, onActive, onFlushed, nil)
+}
+
+// RunInitialSteer delivers a prepared input as the first turn of this execution.
+func (e *Engine) RunInitialSteer(ctx context.Context, id runtimeids.QueueItemID, text string, steer *AgentSteer, onAccepted func(QueuedUserMessage)) error {
+	if steer != nil {
+		_, err := e.submitAgentSteer(ctx, &id, *steer, nil, nil, onAccepted)
+		return err
+	}
+	_, err := e.runUserInput(ctx, text, &id, nil, nil, acceptInitialSteer, onAccepted)
+	return err
+}
+
+func acceptInitialSteer(commit func() (bool, error)) (bool, error) { return commit() }
+
+func (e *Engine) submitAgentSteer(ctx context.Context, id *runtimeids.QueueItemID, steer AgentSteer, onActive func(), onFlushed func(), onAccepted func(QueuedUserMessage)) (assistant llm.Message, err error) {
 	if e.closed.Load() {
 		return llm.Message{}, ErrEngineClosed
 	}
@@ -815,9 +838,16 @@ func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer
 		if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 			return err
 		}
-		item, err := e.queueAgentSteer(stepCtx, steer, false, nil)
+		var accept CommandAcceptance
+		if id != nil {
+			accept = acceptInitialSteer
+		}
+		item, err := e.queueAgentSteer(stepCtx, id, steer, false, accept)
 		if err != nil {
 			return err
+		}
+		if onAccepted != nil {
+			onAccepted(item)
 		}
 		result, runErr := e.runAgentTurn(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), nil)
 		if result.FinalAnswer != nil {
@@ -838,6 +868,10 @@ func (e *Engine) submitUserMessage(ctx context.Context, text string, onActive fu
 }
 
 func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, onActive func(), onFlushed func(), accept CommandAcceptance) (outcome UserTurnResult, err error) {
+	return e.runUserInput(ctx, text, nil, onActive, onFlushed, accept, nil)
+}
+
+func (e *Engine) runUserInput(ctx context.Context, text string, id *runtimeids.QueueItemID, onActive func(), onFlushed func(), accept CommandAcceptance, onAccepted func(QueuedUserMessage)) (outcome UserTurnResult, err error) {
 	if text == "" {
 		return UserTurnResult{}, errors.New("empty message")
 	}
@@ -852,9 +886,18 @@ func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, 
 		if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 			return err
 		}
-		item, err := e.queueUserInput(stepCtx, runtimeinput.PendingWorkLaneSteer, plainQueuedUserInput(text), false, accept)
+		var input QueuedUserInput
+		if id == nil {
+			input = plainQueuedUserInput(text)
+		} else {
+			input = queuedUserText(*id, text)
+		}
+		item, err := e.queueUserInput(stepCtx, runtimeinput.PendingWorkLaneSteer, input, false, accept)
 		if err != nil {
 			return err
+		}
+		if onAccepted != nil {
+			onAccepted(item)
 		}
 		result, runErr := e.runAgentTurn(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), nil)
 		outcome = userTurnResultFromStepLoop(result)

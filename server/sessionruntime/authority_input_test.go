@@ -10,12 +10,13 @@ import (
 	"core/server/workflow"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
+	"core/shared/serverapi"
 	"core/shared/textutil"
 )
 
 type preparedWorkflowSession struct {
-	reference workflow.CurrentNodeReference
-	ensure    func(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
+	node   *workflow.CurrentNode
+	ensure func(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
 }
 
 func TestTurnReturnsIndependentCancellation(t *testing.T) {
@@ -63,12 +64,13 @@ func TestInputStoppedBeforeCommitStartsFreshExecution(t *testing.T) {
 	}
 }
 
-func (s preparedWorkflowSession) ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNodeReference, error) {
-	return &s.reference, nil
+func (s preparedWorkflowSession) ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNode, error) {
+	return s.node, nil
 }
 
-func (s preparedWorkflowSession) EnsureSessionExecution(ctx context.Context, id runtimeids.SessionID) (ExecutionHandle, error) {
-	return s.ensure(ctx, id)
+func (s preparedWorkflowSession) EnsureSessionExecution(ctx context.Context, id runtimeids.SessionID, _ *workflow.CurrentNodeReference) (WorkflowSessionExecution, error) {
+	handle, err := s.ensure(ctx, id)
+	return WorkflowSessionExecution{Handle: handle}, err
 }
 
 func TestAgentInputResolvesOwnershipAgainAfterPreparedExecutionRetires(t *testing.T) {
@@ -101,7 +103,7 @@ func TestAgentInputResolvesOwnershipAgainAfterPreparedExecutionRetires(t *testin
 		return context.Cause(ctx)
 	}
 	fixture.authority.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{
-		reference: reference.CurrentNode,
+		node: &workflow.CurrentNode{Reference: reference.CurrentNode},
 		ensure: func(ctx context.Context, selected runtimeids.SessionID) (ExecutionHandle, error) {
 			if selected != id {
 				t.Fatalf("resolved Session = %s, want %s", selected, id)
@@ -130,5 +132,58 @@ func TestAgentInputResolvesOwnershipAgainAfterPreparedExecutionRetires(t *testin
 	owner, scoped := current.Scope().Workflow()
 	if !scoped || !owner.CurrentNode.Equal(reference.CurrentNode) || current.Scope().ID() == retired.Scope().ID() {
 		t.Fatal("input used the retired scope or an ordinary execution")
+	}
+}
+
+func TestWorkflowSteerDoesNotFollowSuccessorInSameSession(t *testing.T) {
+	fixture := newSessionRuntimeFixture(t)
+	a := fixture.authority
+	id := lifecycleSessionID(t, fixture)
+	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+	resource := openLifecycleRuntime(t, a, id, &plan)
+	original := workflowExecutionRefForTest(t, "steer-task", "original-node", nil)
+	successor := workflowExecutionRefForTest(t, "steer-task", "successor-node", nil)
+	node := &workflow.CurrentNode{Reference: original.CurrentNode, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted}}
+	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{node: node})
+	descriptor := mustOpenSessionDescriptor(t, id)
+	start := func(reference WorkflowExecutionRef) ExecutionHandle {
+		t.Helper()
+		handle, err := a.StartAgentExecution(t.Context(), AgentExecutionRequest{
+			Descriptor: descriptor, Resource: CurrentAgentResource{},
+			Workflow: &WorkflowAgentExecution{Reference: reference},
+			Runner: func(ctx context.Context, _ ExecutionScope, _ AgentRuntimeBridge) error {
+				<-ctx.Done()
+				return context.Cause(ctx)
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = handle.Stop(context.Background()) })
+		return handle
+	}
+	first := start(original)
+	prepared, err := a.PrepareSteerContinuation(t.Context(), id, AgentLiveSteer)
+	if err != nil || prepared.WorkflowExecution().Handle != first {
+		t.Fatalf("selected original Workflow execution: %v", err)
+	}
+	if err := first.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	node.Reference = successor.CurrentNode
+	next := start(successor)
+	nextResource, _ := next.Scope().Resource()
+	if nextResource != resource {
+		t.Fatal("successor did not reuse the original Runtime")
+	}
+	handle, changed, err := a.ContinueAgentExecution(t.Context(), ActiveContinuation{
+		Descriptor: descriptor, Resource: resource, Steer: prepared,
+		Join: func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
+			t.Fatal("steer reached the successor")
+			return nil
+		},
+	})
+	if handle != nil || changed || !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
+		t.Fatalf("closed-scope steer = %v, %t, %v", handle, changed, err)
 	}
 }
