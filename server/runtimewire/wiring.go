@@ -133,11 +133,6 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		settings.ModelCapabilities = active.Reviewer.ModelCapabilities
 		settings.Timeouts.ModelRequestSeconds = active.Reviewer.TimeoutSeconds
 		settings.Store = false
-		capabilities, err := llm.ResolveRuntimeProviderCapabilities(*settings)
-		if err != nil {
-			return nil, err
-		}
-		reviewer.ProviderCapabilitiesOverride = &capabilities
 		prepared, err := deps.materializeConnection(reviewer, RuntimeClientPurposeReviewer)
 		if err != nil {
 			return nil, err
