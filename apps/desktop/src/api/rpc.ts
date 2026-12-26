@@ -6,7 +6,7 @@ import {
   descriptorResponseCorrelation,
   encodeDescriptorCall,
 } from "./descriptorRpc";
-import { TransportError } from "./errors";
+import { RequestTransportError, TransportError } from "./errors";
 import {
   classifyResultFailure,
   unaryConnectionPolicy,
@@ -293,7 +293,7 @@ class RpcWebSocketTransport implements RpcTransport {
               if (!this.#pending.delete(id)) {
                 return;
               }
-              reject(new TransportError(`${operation} request timed out.`));
+              reject(new RequestTransportError("reply_deadline", `${operation} request timed out.`));
             }, timeoutMs);
       this.#pending.set(id, {
         label: operation,

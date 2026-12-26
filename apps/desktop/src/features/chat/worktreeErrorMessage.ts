@@ -1,19 +1,22 @@
 import type { TFunction } from "i18next";
 
-import { errorMessage, SelectorErrorKind, WorktreeError } from "@/api";
+import { SelectorErrorKind, WorktreeError } from "@/api";
+import { requestFailureMessage } from "@/app-facade";
 
 export function worktreeErrorMessage(error: unknown, t: TFunction): string {
-  if (!(error instanceof WorktreeError)) return errorMessage(error);
+  if (!(error instanceof WorktreeError)) {
+    return requestFailureMessage(error, t, t("chat.worktree.internalFailure"));
+  }
   const detail = error.detail;
   switch (detail.kind) {
     case "internal":
-      return detail.cause ?? t("chat.worktree.internalFailure");
+      return t("chat.worktree.internalFailure");
     case "delete_partial":
       return partialDeletionMessage(detail.details, t);
     case "create":
       return t("chat.worktree.createFailed");
     case "setup_retained":
-      return detail.details.diagnostic;
+      return t("chat.worktree.setupRetained", { scriptPath: detail.details.scriptPath });
     case "selector":
       return selectorMessage(detail.details, t);
     case "blocked":
@@ -31,7 +34,7 @@ function partialDeletionMessage(
 ): string {
   return [
     t("chat.worktree.deletePartial", { sessionCount: details.retargetedSessions.toString() }),
-    details.blocked?.activeSessions === undefined ? details.diagnostic : blockedMessage(details.blocked, t),
+    ...(details.blocked === undefined ? [] : [blockedMessage(details.blocked, t)]),
   ].join("\n");
 }
 

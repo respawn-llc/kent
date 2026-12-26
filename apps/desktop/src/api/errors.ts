@@ -242,6 +242,16 @@ export class TransportError extends Error {
   }
 }
 
+export class RequestTransportError extends TransportError {
+  constructor(
+    readonly kind: "connection_open" | "reply_deadline" | "peer_rejection",
+    message: string,
+  ) {
+    super(message);
+    this.name = "RequestTransportError";
+  }
+}
+
 export type ContractIssueDiagnostic = Readonly<{
   code: string;
   path: readonly string[];
@@ -263,6 +273,13 @@ export class ContractError extends Error {
     this.name = "ContractError";
     this.diagnostics = retainedDiagnostics;
     this.totalDiagnosticCount = completeDiagnosticCount;
+  }
+}
+
+export class InvalidResponseError extends ContractError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, [], 0, options);
+    this.name = "InvalidResponseError";
   }
 }
 

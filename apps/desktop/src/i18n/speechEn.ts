@@ -16,6 +16,7 @@ export const speechEnglish = {
     unavailable: "No speech-capable default connection is available.",
     recording: "Microphone recording failed.",
     transfer: "Unable to transfer the recording to Kent.",
+    transcription: "Kent could not transcribe the recording. Check the speech connection.",
   },
   record: "Record speech",
   stop: "Stop recording",

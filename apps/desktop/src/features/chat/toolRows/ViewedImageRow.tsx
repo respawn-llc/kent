@@ -192,10 +192,11 @@ function ViewedPDFRow({
             variant="ghost"
             onClick={() => {
               void nativeBridge.files.openDefault(fileTarget).catch((cause: unknown) => {
+                void logger.append("warn", "Viewed PDF could not be opened.", { error: errorMessage(cause) });
                 showStatusToast({
                   id: "viewed-pdf-open-failed",
                   title: t("chat.toolRows.pdfOpenFailed"),
-                  body: errorMessage(cause),
+                  body: t("app.checkFileAvailability"),
                   tone: "danger",
                 });
               });

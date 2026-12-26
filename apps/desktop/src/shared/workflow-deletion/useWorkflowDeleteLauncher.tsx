@@ -4,8 +4,8 @@ import { useId, useLayoutEffect, useMemo, useState } from "react";
 import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { errorMessage } from "@/api";
-import { useAppNavigation, useAppServices, useStatusController } from "@/app-facade";
+import { RequestTransportError } from "@/api";
+import { requestFailureMessage, useAppNavigation, useAppServices, useStatusController } from "@/app-facade";
 import { Dialog, useStableCallback } from "@/ui";
 import { WorkflowDeleteConfirmationContent } from "./WorkflowDeleteConfirmationContent";
 import { workflowDeleteBlockersMessage, workflowDeleteDialogWidth } from "./workflowDeleteShared";
@@ -19,12 +19,12 @@ export function useWorkflowDeleteLauncher(workflowID: string, onDeleted?: () => 
   const matchRoute = useMatchRoute();
   const { push, dismiss } = useStatusController();
   const noticeID = useId();
-  const onCompletionError = useStableCallback((error: unknown) => {
+  const onCompletionError = useStableCallback(() => {
     push({
       id: "workflow-delete-committed-notify-error",
       tone: "warning",
       title: t("workflowEditor.workflowDeleteTitle"),
-      body: t("workflowEditor.workflowDeleteCommittedNotifyError", { message: errorMessage(error) }),
+      body: t("workflowEditor.workflowDeleteCommittedNotifyError"),
     });
   });
   const model = useMemo(
@@ -74,7 +74,9 @@ export function useWorkflowDeleteLauncher(workflowID: string, onDeleted?: () => 
   };
   const committed = deletion.data?.deleted === true;
   const actionError = deletion.isError
-    ? errorMessage(deletion.error)
+    ? deletion.error instanceof RequestTransportError && deletion.error.kind === "reply_deadline"
+      ? t("workflowEditor.workflowDeleteReplyDeadline")
+      : requestFailureMessage(deletion.error, t, t("workflowEditor.workflowDeleteFailed"))
     : deletion.data !== undefined && !deletion.data.deleted
       ? workflowDeleteBlockersMessage(deletion.data.blockers, t("workflowEditor.workflowDeleteBlocked"))
       : undefined;
@@ -91,8 +93,8 @@ export function useWorkflowDeleteLauncher(workflowID: string, onDeleted?: () => 
           push({
             id: noticeID,
             tone: "danger",
-            title: t("workflowEditor.workflowDeleteTitle"),
-            body: errorMessage(error),
+            title: t("workflowEditor.workflowDeletePreviewFailed"),
+            body: requestFailureMessage(error, t, t("app.requestFailure.generic")),
             actionLabel: t("app.retry"),
             onAction: retry,
           });

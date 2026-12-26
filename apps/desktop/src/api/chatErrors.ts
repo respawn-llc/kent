@@ -1,4 +1,5 @@
 import type { DescMethod, Message, MessageValidType } from "@app/server-api-contract";
+import { classifyResultFailure } from "@app/server-api-contract";
 import type { ChatOperationError as WireChatOperationError } from "@app/server-api-contract/gen/kent/api/chat/chat_pb";
 import { AgentPreparationCategory } from "@app/server-api-contract/gen/kent/api/chat_settings/chat_settings_pb";
 import type { ReadError } from "@app/server-api-contract/gen/kent/api/chat_settings/chat_settings_pb";
@@ -34,6 +35,7 @@ export type ChatError =
   | Readonly<{ kind: "auth_required" }>
   | Readonly<{ kind: "server_not_ready" }>
   | Readonly<{ kind: "runtime_unavailable"; sessionID: string | null }>
+  | Readonly<{ kind: "pending_work_not_pending" }>
   | Readonly<{ kind: "internal_failure"; operation: string | null; cause: string | null }>
   | Readonly<{
       kind: "unknown";
@@ -103,6 +105,9 @@ export function chatOperationError(method: DescMethod, failure: ChatWireError): 
   if (method === GoalService.method.set) {
     return goalSetOperationError(generic, failure);
   }
+  if (classifyResultFailure(method.output, failure).kind === "generic") {
+    return new ChatOperationError(generic, { kind: "unknown", code: failure.code, knownDetail: null });
+  }
   return standardChatOperationError(generic, failure);
 }
 
@@ -144,14 +149,11 @@ type PromptCommandWireDetail = Extract<
   }
 >;
 
-type UnmappedChatWireDetail = Extract<
-  ChatWireError["detail"],
-  { case: "selfTarget" | "pendingWorkNotPending" | undefined }
->;
+type UnmappedChatWireDetail = Extract<ChatWireError["detail"], { case: "selfTarget" | undefined }>;
 
 function chatErrorDetailFromWire(failure: ChatWireError): KnownChatError | null {
   const detail = failure.detail;
-  if (detail.case === undefined || detail.case === "selfTarget" || detail.case === "pendingWorkNotPending") {
+  if (detail.case === undefined || detail.case === "selfTarget") {
     return null;
   }
   if (detail.case === "catalogRead" || detail.case === "commandNotFound" || detail.case === "commandRead") {
@@ -199,6 +201,8 @@ function standardChatErrorDetail(
         kind: "runtime_unavailable",
         sessionID: capturedSessionID(detail.value.sessionTarget),
       };
+    case "pendingWorkNotPending":
+      return { kind: "pending_work_not_pending" };
     case "internalFailure":
       return {
         kind: "internal_failure",

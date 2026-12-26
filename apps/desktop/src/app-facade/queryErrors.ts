@@ -1,4 +1,24 @@
 import { CancelledError } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
+import {
+  InvalidResponseError,
+  RequestTransportError,
+  RpcError,
+  isProjectMissingError,
+  isTaskMissingError,
+} from "@/api";
+
+export function requestFailureMessage(error: unknown, t: TFunction, fallback: string): string {
+  if (error instanceof InvalidResponseError) return t("app.requestFailure.invalidResponseReport");
+  if (error instanceof RequestTransportError) return t(`app.requestFailure.${error.kind}`);
+  if (isProjectMissingError(error)) return t("app.requestFailure.projectMissing");
+  if (isTaskMissingError(error)) return t("app.requestFailure.taskMissing");
+  if (error instanceof RpcError) {
+    if (error.code === "workflow_not_found") return t("app.requestFailure.workflowMissing");
+    if (error.code === "auth_required") return t("startup.authHelp");
+  }
+  return fallback;
+}
 
 export async function awaitAllQueryOperations(operations: readonly Promise<unknown>[]): Promise<void> {
   const results = await Promise.allSettled(operations);

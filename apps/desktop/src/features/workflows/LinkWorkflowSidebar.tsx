@@ -4,8 +4,8 @@ import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useTranslation } from "react-i18next";
 
 import type { ProjectWorkflowLink, WorkflowRecord } from "@/api";
-import { errorMessage, isProjectMissingError } from "@/api";
-import { useQueryAction, useStatusController } from "@/app-facade";
+import { isProjectMissingError } from "@/api";
+import { requestFailureMessage, useQueryAction, useStatusController } from "@/app-facade";
 import type { SidebarPageNavigator } from "@/app-facade";
 import { useAppServices } from "@/app-facade";
 import { useSidebarBackWhen } from "@/app-facade";
@@ -92,7 +92,7 @@ function LinkWorkflowPicker({
   if (workflowsQuery.isError) {
     return (
       <ErrorState
-        body={errorMessage(workflowsQuery.error)}
+        body={requestFailureMessage(workflowsQuery.error, t, t("app.requestFailure.generic"))}
         fullPage={false}
         onRetry={() => {
           workflowsQuery.refetch();
@@ -105,7 +105,7 @@ function LinkWorkflowPicker({
   if (linksQuery.isError) {
     return (
       <ErrorState
-        body={errorMessage(linksQuery.error)}
+        body={requestFailureMessage(linksQuery.error, t, t("app.requestFailure.generic"))}
         fullPage={false}
         onRetry={() => {
           retryLinks();

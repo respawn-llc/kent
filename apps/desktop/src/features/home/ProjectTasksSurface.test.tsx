@@ -578,13 +578,12 @@ describe("ProjectTasksSurface", () => {
   });
 
   it("replaces the complete Tasks surface when initial exact counts fail", () => {
-    const countsError = new Error("Counts unavailable");
-    fixture.countsError = countsError;
+    fixture.countsError = new Error("Counts unavailable");
     fixture.countsEstablished = false;
 
     renderSurface();
 
-    expect(screen.getByRole("alert")).toHaveTextContent(countsError.message);
+    expect(screen.getByRole("alert")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: appI18n.t("app.retry") })).toBeInTheDocument();
     expect(
       screen.queryByRole("grid", { name: appI18n.t("home.prototype.projectTasksGrid") }),

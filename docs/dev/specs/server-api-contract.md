@@ -113,7 +113,7 @@
 - Onboarding rollback errors use one typed primary failure plus structured rollback facts containing operation and cause.
 - Session workspace retargeting exposes its background-process blocker through the public `background_process_active` error.
 - Clients must not stringify errors or depend on server-authored human-readable messages.
-- When Task Start returns `internal_failure` with a cause, clients may display that cause as the API error message. Without a cause, clients must use the generic Start failure message.
+- When Task Start returns `internal_failure`, Desktop must use the generic Start failure message and keep safe diagnostics secondary. Terminal clients may display the cause as the API error message when it is present and must use the generic Start failure message otherwise.
 
 ### User-facing errors
 

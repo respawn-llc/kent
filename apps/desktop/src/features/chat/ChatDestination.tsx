@@ -2,7 +2,6 @@ import { useMemo, type ReactNode } from "react";
 import { PictureInPicture } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useBlocker } from "@tanstack/react-router";
-import { errorMessage } from "@/api";
 import type { ChatDestinationOpening } from "./ChatDestinationViewModel";
 import {
   ChatRuntimeProvider,
@@ -232,7 +231,6 @@ function chatReadState(
   const readFailure = (error: unknown, onRetry: () => void): ChatShellState => ({
     kind: "error",
     diagnostic: chatOperationFailureMessage(t, error, "opening"),
-    details: errorMessage(error),
     onRetry,
   });
   const { settings, composer } = destination;

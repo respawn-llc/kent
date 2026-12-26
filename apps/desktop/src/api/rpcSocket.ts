@@ -19,7 +19,13 @@ import {
   descriptorResponseFromEnvelope,
   encodeDescriptorCall,
 } from "./descriptorRpc";
-import { ContractError, ProtocolMismatchError, ServerRootMismatchError, TransportError } from "./errors";
+import {
+  ContractError,
+  ProtocolMismatchError,
+  RequestTransportError,
+  ServerRootMismatchError,
+  TransportError,
+} from "./errors";
 import { protobufRpcError } from "./protobufRpc";
 import { requireProjectAttachment } from "./chatAttachment";
 import { handleDescriptorSubscriptionFailure, InvalidTranscriptEventError } from "./subscriptionErrors";
@@ -50,7 +56,7 @@ export async function openSocket(
     const socket = new WebSocket(endpoint);
     socket.binaryType = "arraybuffer";
     const timeout = setTimeout(() => {
-      fail(new TransportError(`Connection to ${endpoint} timed out.`));
+      fail(new RequestTransportError("connection_open", `Connection to ${endpoint} timed out.`));
     }, timeoutMilliseconds);
     const cleanup = () => {
       clearTimeout(timeout);
@@ -69,10 +75,10 @@ export async function openSocket(
       resolve(socket);
     };
     const error = () => {
-      fail(new TransportError(`Unable to connect to ${endpoint}.`));
+      fail(new RequestTransportError("connection_open", `Unable to connect to ${endpoint}.`));
     };
     const close = () => {
-      fail(new TransportError(`Connection to ${endpoint} closed before opening.`));
+      fail(new RequestTransportError("connection_open", `Connection to ${endpoint} closed before opening.`));
     };
     const abort = () => {
       fail(new TransportError(`Connection to ${endpoint} was canceled.`));

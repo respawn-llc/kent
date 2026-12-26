@@ -7,8 +7,9 @@ import * as Clock from "effect/Clock";
 import { RotateCw } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import { useTranslation } from "react-i18next";
-import { errorMessage, type SubscriptionUsage, type SubscriptionWindow } from "@/api";
-import { formatDuration } from "@/app-facade";
+import type { TFunction } from "i18next";
+import { SubscriptionReadError, type SubscriptionUsage, type SubscriptionWindow } from "@/api";
+import { formatDuration, requestFailureMessage } from "@/app-facade";
 import {
   AnimatedChipSummary,
   AnimatedReveal,
@@ -61,7 +62,7 @@ export function UsageContent({
           ) : null}
         </header>
         {state.error !== null ? (
-          <ErrorState surface="plain" fullPage={false} body={errorMessage(state.error)} />
+          <ErrorState surface="plain" fullPage={false} body={usageFailureMessage(state.error, t)} />
         ) : virtualized ? (
           <div className="subscription-usage-viewport" style={viewportStyle}>
             <VirtualizedInfiniteList
@@ -87,6 +88,8 @@ export function UsageContent({
 type UsageRow = Readonly<{ id: string; data: SubscriptionUsage | null | undefined; error: unknown }>;
 
 function ConnectionUsage({ row }: Readonly<{ row: UsageRow }>) {
+  const { t } = useTranslation();
+  const failure = row.error === null ? null : usageFailureMessage(row.error, t);
   return (
     <AnimatedReveal>
       <AnimatedSize contentClassName="subscription-usage-connection">
@@ -99,15 +102,15 @@ function ConnectionUsage({ row }: Readonly<{ row: UsageRow }>) {
           )}
         </div>
         {row.data !== undefined && row.data !== null && <UsageWindows usage={row.data} />}
-        {row.error !== null && (
+        {failure !== null && (
           <div className="grid">
             <AnimatePresence>
               <AnimatedReveal
-                key={errorMessage(row.error)}
+                key={failure}
                 className="subscription-usage-error col-start-1 row-start-1"
                 variant="fade"
               >
-                {errorMessage(row.error)}
+                {failure}
               </AnimatedReveal>
             </AnimatePresence>
           </div>
@@ -115,6 +118,11 @@ function ConnectionUsage({ row }: Readonly<{ row: UsageRow }>) {
       </AnimatedSize>
     </AnimatedReveal>
   );
+}
+
+function usageFailureMessage(error: unknown, t: TFunction): string {
+  if (error instanceof SubscriptionReadError) return t(`subscriptionUsage.errors.${error.kind}`);
+  return requestFailureMessage(error, t, t("subscriptionUsage.errors.quota"));
 }
 
 function UsageWindows({ usage }: Readonly<{ usage: SubscriptionUsage }>) {

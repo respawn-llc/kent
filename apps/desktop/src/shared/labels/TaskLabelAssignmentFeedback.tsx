@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 
-import { errorMessage } from "@/api";
 import { Button } from "@/ui";
+import { labelMutationErrorMessage } from "./labelChooserActions";
 import { useTaskLabelAssignment } from "./taskLabelAssignmentContext";
 import type { TaskLabelAssignmentData } from "./taskLabelAssignmentData";
 
@@ -52,7 +52,7 @@ function FailureRow({ error, onRetry, title }: Readonly<{ error: unknown; onRetr
       role="alert"
     >
       <span>{title}</span>
-      <span className="min-w-0">{errorMessage(error)}</span>
+      <span className="min-w-0">{labelMutationErrorMessage(error, t)}</span>
       <Button onClick={onRetry} variant="primary">
         {t("app.retry")}
       </Button>

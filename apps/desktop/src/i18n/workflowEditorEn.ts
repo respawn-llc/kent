@@ -2,6 +2,15 @@ export const workflowEditorEnglish = {
   title: "Workflow editor",
   linkLoadFailed: "Workflow links failed to load",
   loadFailed: "Workflow editor failed to load",
+  refreshFailed: "Could not refresh the Workflow",
+  observationFailed: "Live Workflow editor updates were interrupted",
+  saveReplyDeadline:
+    "The server did not reply to Workflow Save in time. Check the saved Workflow before submitting again.",
+  request: {
+    validation: "Workflow draft validation",
+    preview: "Workflow Save preview",
+    save: "Workflow Save",
+  },
   unlinkedTitle: "Workflow is not linked to this project",
   unlinkedBody: "Return to the board and choose a workflow linked to this project.",
   placeholderBody: "Revision {{revision}} · {{nodeCount}} nodes · {{edgeCount}} branches",
@@ -246,7 +255,11 @@ export const workflowEditorEnglish = {
   workflowDeleteBlocked: "Workflow cannot be deleted yet.",
   workflowDeleteNavigationError: "Workflow Library navigation did not complete.",
   workflowDeleteCommittedNotifyError:
-    "Workflow was deleted, but the main window could not be updated: {{message}}",
+    "The Workflow was deleted. Open the Workflow Library to refresh the list.",
+  workflowDeletePreviewFailed: "Could not load the Workflow deletion preview",
+  workflowDeleteFailed: "Could not delete the Workflow.",
+  workflowDeleteReplyDeadline:
+    "The server did not reply to Workflow Delete in time. Check the Workflow Library before submitting again.",
   workflowDeleted: "Workflow deleted",
   startNodeDeleteBlocked: "The initial node cannot be deleted.",
   lastTerminalDeleteBlocked: "At least one Terminal node must remain in the workflow.",

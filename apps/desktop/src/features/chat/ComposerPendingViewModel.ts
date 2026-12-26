@@ -4,7 +4,6 @@ import * as Atom from "effect/reactivity/Atom";
 import type { TFunction } from "i18next";
 
 import {
-  errorMessage,
   type ChatSessionTarget,
   type ChatSettingsTarget,
   type PendingWork,
@@ -12,6 +11,7 @@ import {
 } from "@/api";
 import { mutationPendingAtom, queryAtom, type AppServices } from "@/app-facade";
 import { showStatusToast } from "@/ui";
+import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import {
   composerReadOptions,
   composerRequestOptions,
@@ -39,12 +39,12 @@ export function createComposerPendingViewModel({
 }>) {
   const owner = crypto.randomUUID();
   const scope = Atom.make<string>(crypto.randomUUID());
-  const report = (error: unknown) => {
+  const report = (action: "stop" | "discard", error: unknown) => {
     showStatusToast({
       id: "chat-pending-work",
       tone: "danger",
-      title: t("chatComposer.pendingFailed"),
-      body: errorMessage(error),
+      title: t(action === "stop" ? "chatComposer.stopRequestFailed" : "chatComposer.discardRequestFailed"),
+      body: chatOperationFailureMessage(t, error, "input"),
     });
   };
   const current = Atom.make((get) => {
@@ -87,7 +87,9 @@ export function createComposerPendingViewModel({
     ...composerRequestOptions,
     mutationKey: stopKey,
     mutationFn: async (session: ChatSessionTarget) => services.api.chat.stop(session),
-    onError: report,
+    onError: (error) => {
+      report("stop", error);
+    },
   });
   const stopping = queryAtom(stopObserver);
   const stopPending = mutationPendingAtom(client, { mutationKey: stopKey });
@@ -115,7 +117,9 @@ export function createComposerPendingViewModel({
       input.restore({ text: restoration.canonicalInput, direction: "append" });
       input.refresh();
     },
-    onError: report,
+    onError: (error: unknown) => {
+      report("discard", error);
+    },
   };
   const discardObserver = new MutationObserver(client, discardOptions);
   const discarding = queryAtom(discardObserver);

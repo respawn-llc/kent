@@ -13,7 +13,7 @@ import {
 
 import { timestampMillis } from "./clientTime";
 import { safeNumber } from "./chatWire";
-import { requireUnarySuccess, streamCompletionFailure } from "./protobufRpc";
+import { requireUnarySuccess } from "./protobufRpc";
 import { ProcessObservationError, type DesktopProcess, type ProcessScope } from "./processes";
 import type { RpcTransport } from "./transport";
 
@@ -51,9 +51,8 @@ export function observeProcesses(
                   }
                 },
                 onComplete: (completion) => {
-                  const cause = streamCompletionFailure(completion);
-                  const error = new ProcessObservationError(cause?.message ?? "Process observation ended.", {
-                    cause,
+                  const error = new ProcessObservationError("Process observation ended.", {
+                    completion,
                   });
                   Queue.failCauseUnsafe(queue, Cause.fail(error));
                   return error;

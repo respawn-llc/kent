@@ -2,15 +2,13 @@ import type { TFunction } from "i18next";
 
 import {
   ChatOperationError,
-  RpcError,
-  TransportError,
-  errorMessage,
   type ChatError,
   type ChatSettings,
   type ChatSettingsAutoCompaction,
   type ChatSettingsEditability,
   type ChatSettingsMutation,
 } from "@/api";
+import { requestFailureMessage } from "@/app-facade";
 
 import type { ReadyChatSettings } from "./useChatSettings";
 
@@ -89,18 +87,15 @@ export function chatOperationFailureMessage(
   error: unknown,
   operation: keyof typeof operationFailureLabels,
 ): string {
-  if (
-    operation === "opening" &&
-    (error instanceof TransportError || (error instanceof RpcError && !(error instanceof ChatOperationError)))
-  )
-    return t("chat.openingFailed");
-  if (!(error instanceof ChatOperationError)) return errorMessage(error);
-  return typedChatOperationFailureMessage(t, error.detail, operationFailureLabels[operation]);
+  const labels = operationFailureLabels[operation];
+  if (!(error instanceof ChatOperationError)) return requestFailureMessage(error, t, t(labels.internal));
+  if (error.detail.kind === "pending_work_not_pending") return t("chatComposer.workNoLongerPending");
+  return typedChatOperationFailureMessage(t, error.detail, labels);
 }
 
 function typedChatOperationFailureMessage(
   t: TFunction,
-  detail: ChatError,
+  detail: Exclude<ChatError, { kind: "pending_work_not_pending" }>,
   labels: (typeof operationFailureLabels)[keyof typeof operationFailureLabels],
 ): string {
   switch (detail.kind) {
@@ -121,7 +116,7 @@ function typedChatOperationFailureMessage(
     case "runtime_unavailable":
       return t("chatSettings.errors.runtimeUnavailable");
     case "internal_failure":
-      return internalFailureMessage(t, detail, t(labels.internal));
+      return t(labels.internal);
     case "unknown":
       return t(labels.unknown, { code: detail.code });
   }
@@ -139,18 +134,4 @@ function agentPreparationFailureMessage(
     case "internal_preparation":
       return t("chatSettings.errors.agentInternalPreparation", { agent: detail.agent });
   }
-}
-
-function internalFailureMessage(
-  t: TFunction,
-  detail: Extract<ChatError, { kind: "internal_failure" }>,
-  internalFailureLabel: string,
-): string {
-  return [
-    internalFailureLabel,
-    detail.operation === null ? null : t("chatSettings.errors.operation", { operation: detail.operation }),
-    detail.cause === null ? null : t("chatSettings.errors.cause", { cause: detail.cause }),
-  ]
-    .filter((line): line is string => line !== null)
-    .join("\n");
 }

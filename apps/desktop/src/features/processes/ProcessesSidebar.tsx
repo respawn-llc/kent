@@ -3,9 +3,16 @@ import { useMemo, type ReactElement } from "react";
 import { useAtomMount, useAtomValue, useAtomSet } from "@effect/atom-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 
-import { errorMessage, type ProcessScope, type DesktopProcess } from "@/api";
-import { useAppServices, useStatusController } from "@/app-facade";
+import {
+  ProcessObservationError,
+  RequestTransportError,
+  StreamFailureCode,
+  type ProcessScope,
+  type DesktopProcess,
+} from "@/api";
+import { requestFailureMessage, useAppServices, useStatusController } from "@/app-facade";
 import {
   ActionableListRow,
   EmptyState,
@@ -50,7 +57,7 @@ export function ProcessesSidebar({ target }: Readonly<{ target: ProcessScope }>)
       <ErrorState
         inset
         surface="plain"
-        body={errorMessage(data.error)}
+        body={processObservationFailureMessage(data.error, t)}
         onRetry={() => {
           retry(undefined);
         }}
@@ -104,10 +111,13 @@ function ProcessRow({
         client,
         processID,
         onError: (error) => {
+          const noReply = error instanceof RequestTransportError && error.kind === "reply_deadline";
           push({
-            body: errorMessage(error),
+            body: noReply
+              ? t("processes.terminateCheck")
+              : requestFailureMessage(error, t, t("app.requestFailure.generic")),
             id: `process-terminate-error-${processID}`,
-            title: t("processes.terminateFailed"),
+            title: t(noReply ? "processes.terminateNoReply" : "processes.terminateFailed"),
             tone: "danger",
           });
         },
@@ -175,6 +185,22 @@ function ProcessRow({
       }
     />
   );
+}
+
+function processObservationFailureMessage(error: unknown, t: TFunction): string {
+  if (!(error instanceof ProcessObservationError) || error.completion === null) {
+    return requestFailureMessage(
+      error instanceof ProcessObservationError ? error.cause : error,
+      t,
+      t("processes.observationFailed"),
+    );
+  }
+  const code = error.completion.code;
+  if (code === StreamFailureCode.PROJECT_NOT_FOUND) return t("processes.observationProjectMissing");
+  if (code === StreamFailureCode.PROJECT_UNAVAILABLE) return t("processes.observationProjectUnavailable");
+  if (code === StreamFailureCode.AUTH_REQUIRED) return t("startup.authHelp");
+  if (code === StreamFailureCode.STREAM_GAP) return t("processes.observationGap");
+  return t("processes.observationEnded");
 }
 
 function ProcessStateIcon({

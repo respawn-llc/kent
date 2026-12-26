@@ -317,6 +317,8 @@ const attentionFailureSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.enum([
       "start",
+      "onboarding_required",
+      "activation_failed",
       "handshake",
       "transport",
       "closed",

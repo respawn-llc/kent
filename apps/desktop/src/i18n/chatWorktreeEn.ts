@@ -9,6 +9,9 @@ export const chatWorktreeEnglish = {
   commandUsage:
     "Usage: /worktree [status | new | create | switch <target> | leave | delete [target] | remove [target] | rm [target]]",
   refresh: "Refresh worktrees",
+  listFailed: "Could not load the Worktrees",
+  resolveFailed: "Could not check the Worktree target",
+  setupRetained: "Setup did not finish. Kent kept the Worktree. Check the setup script at {{scriptPath}}.",
   create: "Create worktree",
   switch: "Switch",
   switchPending: "Waiting for Switch acknowledgement",

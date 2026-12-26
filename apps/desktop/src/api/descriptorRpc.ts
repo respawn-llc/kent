@@ -12,7 +12,7 @@ import {
 } from "@app/server-api-contract";
 import type { Result, TransportFailure } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
 
-import { ContractError, TransportError } from "./errors";
+import { InvalidResponseError, RequestTransportError, TransportError } from "./errors";
 
 export type DescriptorResponse = Readonly<
   | { kind: "result"; correlation: string; result: Result }
@@ -87,22 +87,23 @@ export function completeDescriptorResponse<Method extends DescMethod>(
     throw new TransportError(`${operation} response correlation does not match its request.`);
   }
   if (response.kind === "transport_failure") {
-    throw new TransportError(
+    throw new RequestTransportError(
+      "peer_rejection",
       `${operation} failed at the binary transport boundary with code ${response.failure.code.toString()}.`,
     );
   }
   if (response.result.operation !== operation) {
-    throw new TransportError(`${operation} received a result for ${response.result.operation}.`);
+    throw new InvalidResponseError(`${operation} received a result for ${response.result.operation}.`);
   }
   if (response.result.payload === undefined) {
-    throw new TransportError(`${operation} result payload is required.`);
+    throw new InvalidResponseError(`${operation} result payload is required.`);
   }
   try {
     const result = decode<Method["output"]>(method.output, response.result.payload);
     validateResultErrorDetail(method.output, result);
     return result;
   } catch (cause) {
-    throw new ContractError(`${operation} response did not match GUI contract.`, [], 0, { cause });
+    throw new InvalidResponseError(`${operation} response did not match GUI contract.`, { cause });
   }
 }
 

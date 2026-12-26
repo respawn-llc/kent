@@ -16,6 +16,7 @@ import {
   queryAtom,
   mutationPendingAtom,
   queryKeys,
+  requestFailureMessage,
   desktopSettingsOptions,
   type AppServices,
   type QuerySnapshot,
@@ -23,7 +24,7 @@ import {
 } from "@/app-facade";
 import { useAppServices, useStatusController, type StatusController } from "@/app-facade";
 import type { ServerReadiness } from "@/api";
-import { ProtocolMismatchError, TransportError, errorMessage } from "@/api";
+import { ProtocolMismatchError, RequestTransportError } from "@/api";
 
 export type StartupState =
   | Readonly<{ kind: "loading" }>
@@ -129,31 +130,28 @@ function projectStartup(
     return { kind: "loading" };
   }
   if (readiness.isError) {
-    if (readiness.error instanceof ProtocolMismatchError) {
+    const error = readiness.error;
+    if (error instanceof ProtocolMismatchError) {
       return startupError(
         "startup.updateTitle",
-        t("startup.updateSameBuild"),
+        protocolMismatchBody(
+          t("startup.clientProtocol", { protocol: error.clientProtocolVersion }),
+          t("startup.serverProtocol", { protocol: error.requiredProtocolVersion }),
+          t("startup.updateSameBuild"),
+        ),
         "update",
-        errorMessage(readiness.error),
       );
     }
-    if (readiness.error instanceof TransportError) {
-      // The loopback Kent server is unreachable — the desktop is a thin client and the
-      // server is a separate install, so guide first-run setup instead of erroring.
+    if (error instanceof RequestTransportError && error.kind === "connection_open") {
       return {
         kind: "server-missing",
-        detail: errorMessage(readiness.error),
+        detail: requestFailureMessage(error, t, t("startup.readFailureHelp")),
       };
     }
-    // The server is reachable but the readiness handshake failed (bad config, a
-    // persistence-root mismatch, or an RPC/contract error). Surface it as a startup
-    // error with retry rather than the first-run setup guide, which would be misleading
-    // when the fix is to start or connect to the correct server.
     return startupError(
-      "startup.errorTitle",
-      t("startup.readFailureHelp"),
+      "startup.readinessCheckFailed",
+      requestFailureMessage(error, t, t("startup.readFailureHelp")),
       "retry",
-      errorMessage(readiness.error),
     );
   }
   if (readiness.data.protocolVersion !== protocolVersion) {
@@ -181,21 +179,11 @@ function blockedStartup(readiness: ServerReadiness, t: TFunction): StartupState 
   if (!cause) return startupError("startup.errorTitle", t("startup.readinessFailed"), "check");
   switch (cause.code) {
     case "activation_failed":
-      return startupError(
-        "startup.activationTitle",
-        t("startup.activationHelp"),
-        "check",
-        cause.diagnosticID,
-      );
+      return startupError("startup.activationTitle", t("startup.activationHelp"), "check");
     case "unauthenticated":
       return startupError("startup.authTitle", t("startup.authHelp"), "check");
     default:
-      return startupError(
-        "startup.errorTitle",
-        [cause.summary, cause.nextAction].filter(Boolean).join(" ") || t("startup.readinessFailed"),
-        "check",
-        cause.diagnosticID,
-      );
+      return startupError("startup.errorTitle", t("startup.readinessFailed"), "check");
   }
 }
 
