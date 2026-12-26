@@ -18,14 +18,19 @@ import (
 	"github.com/google/uuid"
 )
 
-func TestRuntimeClientFactoryCreatesMainAndReviewerClients(t *testing.T) {
+func TestRuntimeClientFactoryKeepsReviewerIndependentOfMainContract(t *testing.T) {
 	root := t.TempDir()
 	store := newRuntimeWireSession(t, root, "factory")
-	var purposes []RuntimeClientPurpose
-	var providerIdentifiers []string
+	const lockedProvider = "locked-main"
+	if err := store.MarkModelDispatchLocked(session.LockedContract{
+		Model:            "gpt-6-sol",
+		ProviderContract: session.LockedProviderCapabilities{ProviderID: lockedProvider, SupportsResponsesAPI: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requests := make(map[RuntimeClientPurpose]RuntimeClientRequest)
 	factory := func(_ context.Context, req RuntimeClientRequest) (llm.Client, error) {
-		purposes = append(purposes, req.Purpose)
-		providerIdentifiers = append(providerIdentifiers, req.ActiveSettings.ProviderIdentifier)
+		requests[req.Purpose] = req
 		return &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}}, nil
 	}
 
@@ -51,11 +56,18 @@ func TestRuntimeClientFactoryCreatesMainAndReviewerClients(t *testing.T) {
 		t.Fatalf("NewRuntimeWiring: %v", err)
 	}
 	t.Cleanup(func() { _ = wiring.Close() })
-	if len(purposes) != 2 || purposes[0] != RuntimeClientPurposeMain || purposes[1] != RuntimeClientPurposeReviewer {
-		t.Fatalf("factory purposes = %#v, want main then reviewer", purposes)
+	main, reviewer := requests[RuntimeClientPurposeMain], requests[RuntimeClientPurposeReviewer]
+	if main.ActiveSettings.ProviderIdentifier != "factory-agent" || reviewer.ActiveSettings.ProviderIdentifier != "factory-agent" {
+		t.Fatal("expected both clients to receive the configured provider identifier")
 	}
-	if len(providerIdentifiers) != 2 || providerIdentifiers[0] != "factory-agent" || providerIdentifiers[1] != "factory-agent" {
-		t.Fatalf("factory provider identifiers = %#v, want shared configured identifier", providerIdentifiers)
+	want, err := llm.ResolveProviderConnection(reviewer.Connection.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if main.RequestCapabilities.ProviderID != lockedProvider || want.Capabilities.ProviderID == lockedProvider ||
+		reviewer.RequestCapabilities.ProviderID != want.Capabilities.ProviderID ||
+		reviewer.RequestCapabilities.SupportsProviderVerbosity != want.Capabilities.SupportsProviderVerbosity {
+		t.Fatalf("main = %+v, reviewer = %+v, want reviewer connection capabilities %+v", main.RequestCapabilities, reviewer.RequestCapabilities, want.Capabilities)
 	}
 }
 

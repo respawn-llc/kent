@@ -10,7 +10,6 @@ import (
 	"core/server/agentruntime"
 	"core/server/launch"
 	"core/server/llm"
-	"core/server/runtimewire"
 	"core/server/sessionlaunch"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -61,27 +60,12 @@ func TestRunPromptTimerStopsPostFinalQueuedExecution(t *testing.T) {
 			t.Fatal(err)
 		}
 		client := &queuedDeadlineClient{make(chan struct{}), make(chan struct{}), make(chan struct{})}
-		filesystem, err := runtimewire.NewFilesystemContext(
-			planned.Plan.ExecutionTarget.EffectiveWorkdir, planned.Plan.ExecutionTarget.WorkspaceRoot, planned.Plan.ProjectID,
-		)
+		options, err := sessionruntime.SessionRuntimeOptions(planned.Plan, launcher.boot.ManagedWorktreeBaseDir, launch.ModeHeadless)
 		if err != nil {
 			t.Fatal(err)
 		}
-		plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-			RuntimeInputs: runtimewire.RuntimeInputs{
-				MainWorkspaceRoot: planned.Plan.ExecutionTarget.WorkspaceRoot,
-				FilesystemContext: filesystem,
-				Headless:          true,
-				Client:            client,
-				RuntimeSettings: launch.RuntimeSettings{
-					ConnectionScope:       planned.Plan.ConnectionScope,
-					ActiveSettings:        planned.Plan.ActiveSettings,
-					EnabledTools:          planned.Plan.EnabledTools,
-					QuestionsEnabled:      planned.Plan.QuestionsEnabled,
-					AutoCompactionEnabled: planned.Plan.AutoCompactionEnabled,
-				},
-			},
-		})
+		options.Client = client
+		plan, err := sessionruntime.NewAgentRuntimePlan(options)
 		if err != nil {
 			t.Fatal(err)
 		}

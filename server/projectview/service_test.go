@@ -2,6 +2,7 @@ package projectview
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,10 +17,8 @@ import (
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/operation"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
-	"core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
@@ -1175,43 +1174,20 @@ func newProjectViewRuntimeAuthority(
 		t.Fatalf("parse session ID: %v", err)
 	}
 	loaders := testsetup.StaticConfigLoaders(cfg)
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
 		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, loaders),
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-	})
-	t.Cleanup(func() {
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close runtime authority: %v", err)
-		}
 	})
 
 	settings := cfg.Settings
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot: sessionStore.Meta().WorkspaceRoot,
-			FilesystemContext: func() tools.FilesystemContext {
-				context, contextErr := runtimewire.NewFilesystemContext(sessionStore.Meta().WorkspaceRoot, sessionStore.Meta().WorkspaceRoot, "test")
-				if contextErr != nil {
-					t.Fatalf("NewFilesystemContext: %v", contextErr)
-				}
-				return context
-			}(),
-			Client: projectViewTestLLMClient{},
-			RuntimeSettings: launch.RuntimeSettings{
-				ActiveSettings:        settings,
-				QuestionsEnabled:      true,
-				AutoCompactionEnabled: true,
-			},
-		},
+	plan := sessionfixture.WorkspacePlan(t, sessionStore.Meta().WorkspaceRoot, "test", projectViewTestLLMClient{}, launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("new runtime plan: %v", err)
-	}
 	return authority, sessionID, plan
 }
 

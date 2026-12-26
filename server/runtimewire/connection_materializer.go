@@ -25,7 +25,10 @@ func (deps *RuntimeDependencies) materializeConnection(opts RuntimeInputs, purpo
 		snapshot.CompletionMode == workflowruntime.CompletionModeStructuredOutput && !workflowruntime.ProviderSupportsStructuredOutput(provider.Capabilities) {
 		return nil, workflowruntime.ErrStructuredOutputUnsupported
 	}
-	capabilities := provider.RequestCapabilities(meta.Locked, opts.ProviderCapabilitiesOverride)
+	capabilities := provider.Capabilities
+	if purpose != RuntimeClientPurposeReviewer {
+		capabilities = provider.RequestCapabilities(meta.Locked, opts.ProviderCapabilitiesOverride)
+	}
 	client := opts.Client
 	if opts.PreparedClient != nil {
 		client, err = opts.PreparedClient.takeIfBound(connection.ID, connection.Definition)

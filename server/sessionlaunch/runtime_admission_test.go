@@ -2,6 +2,7 @@ package sessionlaunch
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"testing"
 	"time"
@@ -10,7 +11,6 @@ import (
 	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/shared/config"
@@ -44,50 +44,27 @@ func TestServiceOpenExistingSessionDoesNotWaitForActiveRuntime(t *testing.T) {
 		t.Fatalf("create session: %v", err)
 	}
 	sessionID := mustSessionLaunchIntentID(t, store.Meta().SessionID)
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
 		ConnectionResolver: authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
 		StoreOptions:       persistence.Options(),
-	})
-	t.Cleanup(func() {
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close runtime authority: %v", err)
-		}
 	})
 	service := newSessionLaunchTestService(persistence, config.App{
 		WorkspaceRoot:   workspace,
 		PersistenceRoot: root,
 		Settings:        config.Settings{Model: "gpt-6-sol"},
 	}, containerDir)
-	filesystemContext, err := runtimewire.NewFilesystemContext(
-		workspace,
-		workspace,
-		"test",
-	)
-	if err != nil {
-		t.Fatalf("NewFilesystemContext: %v", err)
-	}
-	runtimePlan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot: workspace,
-			FilesystemContext: filesystemContext,
-			Client:            sessionLaunchRuntimeClient{},
-			RuntimeSettings: launch.RuntimeSettings{
-				ActiveSettings: testsetup.WriteProviderSettings(t, root, config.Settings{
-					Model:              "gpt-6-sol",
-					ModelContextWindow: 200_000,
-					Reviewer:           config.ReviewerSettings{Frequency: "off"},
-					Shell: config.ShellSettings{
-						PostprocessingMode: config.ShellPostprocessingModeNone,
-					},
-				}),
-				QuestionsEnabled:      true,
-				AutoCompactionEnabled: true,
+	runtimePlan := sessionfixture.WorkspacePlan(t, workspace, "test", sessionLaunchRuntimeClient{}, launch.RuntimeSettings{
+		ActiveSettings: testsetup.WriteProviderSettings(t, root, config.Settings{
+			Model:              "gpt-6-sol",
+			ModelContextWindow: 200_000,
+			Reviewer:           config.ReviewerSettings{Frequency: "off"},
+			Shell: config.ShellSettings{
+				PostprocessingMode: config.ShellPostprocessingModeNone,
 			},
-		},
+		}),
+		QuestionsEnabled:      true,
+		AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("create runtime plan: %v", err)
-	}
 	attachment, err := authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
 		SessionID: sessionID,
 

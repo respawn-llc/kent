@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/launch"
@@ -21,7 +22,6 @@ import (
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
-	"core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/clientui"
@@ -186,77 +186,26 @@ func (c *deleteActivityReviewerClient) Release() {
 }
 
 func deleteActivityTestRuntimePlan(t *testing.T, env *serviceTestEnv, workdir string) sessionruntime.AgentRuntimePlan {
-	return deleteActivityRuntimePlan(t, env, workdir, deleteActivityTestLLMClient{}, "off", nil)
+	return sessionfixture.Plan(t, deleteActivityOptions(t, env, workdir, deleteActivityTestLLMClient{}))
 }
 
-func deleteActivityRuntimePlan(
+func deleteActivityOptions(
 	t *testing.T,
 	env *serviceTestEnv,
 	workdir string,
 	client llm.Client,
-	reviewerFrequency string,
-	reviewerClientFactory runtimewire.RuntimeClientFactory,
-	onEvent ...func(runtime.Event),
-) sessionruntime.AgentRuntimePlan {
-	t.Helper()
-	var eventObserver func(runtime.Event)
-	if len(onEvent) > 0 {
-		eventObserver = onEvent[0]
-	}
-	return deleteActivityRuntimePlanWithTools(
-		t,
-		env,
-		workdir,
-		client,
-		reviewerFrequency,
-		reviewerClientFactory,
-		nil,
-		eventObserver,
-	)
-}
-
-func deleteActivityRuntimePlanWithTools(
-	t *testing.T,
-	env *serviceTestEnv,
-	workdir string,
-	client llm.Client,
-	reviewerFrequency string,
-	reviewerClientFactory runtimewire.RuntimeClientFactory,
-	enabledTools []toolspec.ID,
-	eventObserver func(runtime.Event),
-) sessionruntime.AgentRuntimePlan {
+) sessionruntime.AgentRuntimePlanOptions {
 	t.Helper()
 	settings := env.cfg.Settings
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200000
-	settings.Reviewer.Frequency = reviewerFrequency
+	settings.Reviewer.Frequency = "off"
 	settings.Reviewer.Model = "gpt-6-sol"
 	settings.Reviewer.ThinkingLevel = "low"
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot: workdir,
-			FilesystemContext: func() tools.FilesystemContext {
-				context, err := runtimewire.NewFilesystemContext(workdir, workdir, "test")
-				if err != nil {
-					t.Fatalf("NewFilesystemContext: %v", err)
-				}
-				return context
-			}(),
-			Client:                client,
-			ReviewerClientFactory: reviewerClientFactory,
-			RuntimeSettings: launch.RuntimeSettings{
-				ActiveSettings:        settings,
-				EnabledTools:          enabledTools,
-				QuestionsEnabled:      true,
-				AutoCompactionEnabled: true,
-			},
-		},
-		OnEvent: eventObserver,
+	return sessionfixture.WorkspaceOptions(t, workdir, "test", client, launch.RuntimeSettings{
+		ActiveSettings:   settings,
+		QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("NewAgentRuntimePlan: %v", err)
-	}
-	return plan
 }
 
 type deleteTargetState struct {
@@ -491,7 +440,7 @@ func openDeleteActivityRuntime(
 ) (runtimeids.SessionResourceRef, *runtime.Engine) {
 	t.Helper()
 	descriptor := openDeleteActivitySessionDescriptor(t, sessionID)
-	plan := deleteActivityRuntimePlan(t, env, target.CanonicalRoot, client, "off", nil)
+	plan := sessionfixture.Plan(t, deleteActivityOptions(t, env, target.CanonicalRoot, client))
 	attachment, err := env.authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
 		SessionID: descriptor.SessionID(),
 
@@ -683,16 +632,12 @@ func TestDeleteWorktreeRejectsRunningReviewer(t *testing.T) {
 	descriptor := openDeleteActivitySessionDescriptor(t, sessionID)
 	reviewer := newDeleteActivityReviewerClient()
 	t.Cleanup(reviewer.Release)
-	plan := deleteActivityRuntimePlan(
-		t,
-		env,
-		busy.CanonicalRoot,
-		deleteActivityTestLLMClient{},
-		"all",
-		func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
-			return reviewer, nil
-		},
-	)
+	options := deleteActivityOptions(t, env, busy.CanonicalRoot, deleteActivityTestLLMClient{})
+	options.ActiveSettings.Reviewer.Frequency = "all"
+	options.ReviewerClientFactory = func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		return reviewer, nil
+	}
+	plan := sessionfixture.Plan(t, options)
 	_, err := env.authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
 		SessionID: descriptor.SessionID(),
 
