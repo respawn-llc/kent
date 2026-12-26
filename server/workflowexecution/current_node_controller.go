@@ -586,40 +586,6 @@ func (c *CurrentNodeController) runTaskMutation(
 	})
 }
 
-func (c *CurrentNodeController) runTaskMutations(
-	ctx context.Context,
-	taskIDs []workflow.TaskID,
-	operation func(context.Context) error,
-) error {
-	if c == nil {
-		return errors.New("current node workflow controller is required")
-	}
-	unique := make([]workflow.TaskID, 0, len(taskIDs))
-	seen := make(map[workflow.TaskID]struct{}, len(taskIDs))
-	for _, taskID := range taskIDs {
-		if _, exists := seen[taskID]; exists {
-			continue
-		}
-		seen[taskID] = struct{}{}
-		unique = append(unique, taskID)
-	}
-	active, _ := ctx.Value(currentNodeLifecycleContextKey{}).(*CurrentNodeController)
-	if active == c {
-		return c.mutations.RunMany(ctx, unique, operation)
-	}
-	c.lifecycleBarrier.RLock()
-	defer c.lifecycleBarrier.RUnlock()
-	c.mu.Lock()
-	closed := c.closed || c.closing
-	c.mu.Unlock()
-	if closed {
-		return errors.New("current node workflow controller is closed")
-	}
-	return c.mutations.RunMany(ctx, unique, func(ctx context.Context) error {
-		return operation(context.WithValue(ctx, currentNodeLifecycleContextKey{}, c))
-	})
-}
-
 type currentNodeLifecycleContextKey struct{}
 
 func runCurrentNodeTaskMutation[T any](

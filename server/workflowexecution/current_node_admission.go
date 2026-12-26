@@ -574,7 +574,7 @@ func (c *CurrentNodeController) handleAdmissionFailure(start currentNodeQueuedSt
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), interruptCleanupTimeout)
 	defer cancel()
-	diagnostic, err := c.recoverCurrentNodeStartFailures(cleanupCtx, []currentNodeQueuedStart{start}, admitted, cause)
+	diagnostic, err := c.recoverCurrentNodeStartFailures(cleanupCtx, start.reference.TaskID, []currentNodeQueuedStart{start}, admitted, cause)
 	if err == nil {
 		return diagnostic
 	}
@@ -590,19 +590,13 @@ func (c *CurrentNodeController) handleAdmissionFailure(start currentNodeQueuedSt
 
 func (c *CurrentNodeController) recoverCurrentNodeStartFailures(
 	ctx context.Context,
+	taskID workflow.TaskID,
 	starts []currentNodeQueuedStart,
 	admitted bool,
 	cause error,
 ) (diagnostic error, persistenceErr error) {
-	taskIDs := make([]workflow.TaskID, 0, len(starts))
-	for _, start := range starts {
-		taskIDs = append(taskIDs, start.reference.TaskID)
-	}
-	var interrupted []workflow.CurrentNodeReference
-	persistenceErr = c.runTaskMutations(ctx, taskIDs, func(ctx context.Context) error {
-		var err error
-		interrupted, err = c.interruptCurrentNodeStartFailures(ctx, starts, admitted, cause)
-		return err
+	interrupted, persistenceErr := runCurrentNodeTaskMutation(ctx, c, taskID, func(ctx context.Context) ([]workflow.CurrentNodeReference, error) {
+		return c.interruptCurrentNodeStartFailures(ctx, starts, admitted, cause)
 	})
 	return c.publishCurrentNodeInterruptions(ctx, interrupted, reasonCurrentNodeRuntimeStartFailed), persistenceErr
 }
