@@ -500,6 +500,7 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 - Kent's current-context estimate must use the local estimation behavior owned by the resolved [Provider Connection](provider-connections.md#ownership-and-selection). Provider-specific estimates must not change compaction policy or the precedence of provider-reported usage.
 - Kent must distinguish provider-reported context occupancy from billable token categories. Missing provider counts and context occupancy must be nullable. Reported zero context occupancy must take precedence over estimates.
 - Compaction selection compares current usage with the configured thresholds.
+- After successful automatic compaction, Kent must not reject the first request using the saved output solely because that request's context still meets or exceeds the automatic-compaction threshold. That request must still use ordinary request preparation and provider error handling.
 - Kent must not predict future token growth from earlier turns or maintain a separate adaptive compaction policy.
 
 ## Historical Provider Usage
