@@ -29,7 +29,6 @@ kotlin {
         implementation(projects.infra.network)
         implementation(projects.infra.local)
         implementation(projects.infra.database)
-        implementation(projects.data.settings)
         api(libs.compose.runtime)
         implementation(libs.compose.foundation)
         implementation(libs.compose.material3)

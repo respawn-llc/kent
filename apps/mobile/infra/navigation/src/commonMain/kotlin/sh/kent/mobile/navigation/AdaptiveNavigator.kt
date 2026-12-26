@@ -8,7 +8,6 @@ import com.arkivanov.decompose.router.slot.dismiss
 import com.arkivanov.decompose.router.stack.StackNavigation
 import com.arkivanov.decompose.router.stack.childStack
 import com.arkivanov.decompose.router.stack.navigate
-import com.arkivanov.decompose.router.stack.pop
 import kotlinx.serialization.KSerializer
 
 internal class PaneStack<R : Any, T : Any>(context: ComponentContext, initial: R, serializer: KSerializer<R>, factory: (R, ComponentContext) -> T) {
@@ -27,7 +26,8 @@ class AdaptiveNavigator<R : Any, T : Any>(
     private val childFactory = { route: R, child: ComponentContext -> factory(route, NavigationComponent(child)) }
     internal val primary = PaneStack(context, initial, serializer, childFactory)
     private val slot = SlotNavigation<R>()
-    internal val secondary = context.childSlot(slot, serializer, key = "secondary", handleBackButton = true) { route, child ->
+    internal val backHandler = context.backHandler
+    internal val secondary = context.childSlot(slot, serializer, key = "secondary") { route, child ->
         PaneStack(child, route, serializer, childFactory)
     }
 
@@ -46,13 +46,8 @@ class AdaptiveNavigator<R : Any, T : Any>(
         }
     }
 
-    fun goBack(wide: Boolean) {
-        val active = secondary.value.child?.instance
-        when {
-            active == null -> primary.navigation.pop()
-            wide && active.children.value.backStack.isNotEmpty() -> active.navigation.pop()
-            else -> slot.dismiss()
-        }
+    internal fun dismissSecondary(owner: PaneStack<R, T>) {
+        if (secondary.value.child?.instance === owner) slot.dismiss()
     }
 
     private fun PaneStack<R, T>.select(route: R) = navigation.navigate { stack ->

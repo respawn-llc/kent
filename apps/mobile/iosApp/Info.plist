@@ -4,13 +4,11 @@
 <dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to a Kent server on your local network.</string>
-#ifdef DEBUG
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
-#endif
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 </dict>

@@ -1,33 +1,43 @@
 package sh.kent.mobile.settings
 
+import com.arkivanov.essenty.statekeeper.StateKeeper
 import dev.zacsweers.metro.Assisted
 import dev.zacsweers.metro.AssistedFactory
 import dev.zacsweers.metro.AssistedInject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import pro.respawn.apiresult.fold
 import pro.respawn.flowmvi.api.Container
-import pro.respawn.flowmvi.api.DelicateStoreApi
 import pro.respawn.flowmvi.api.MVIIntent
 import pro.respawn.flowmvi.api.MVIState
-import pro.respawn.flowmvi.dsl.state
 import pro.respawn.flowmvi.dsl.store
 import pro.respawn.flowmvi.dsl.updateState
 import pro.respawn.flowmvi.dsl.withState
+import pro.respawn.flowmvi.essenty.plugins.keepState
 import pro.respawn.flowmvi.plugins.asyncInit
 import pro.respawn.flowmvi.plugins.recover
 import pro.respawn.flowmvi.plugins.reduce
+import pro.respawn.kmmutils.inputforms.Input
+import pro.respawn.kmmutils.inputforms.Rule
+import pro.respawn.kmmutils.inputforms.ValidationError
+import pro.respawn.kmmutils.inputforms.dsl.empty
+import pro.respawn.kmmutils.inputforms.dsl.emptyInput
+import pro.respawn.kmmutils.inputforms.dsl.validate
 import sh.kent.mobile.arch.StoreConfiguration
 import sh.kent.mobile.arch.configure
 import sh.kent.mobile.domain.AddressDraft
 import sh.kent.mobile.domain.ConnectionException
 import sh.kent.mobile.domain.ConnectionFailure
 import sh.kent.mobile.domain.ConnectionRepository
+import sh.kent.mobile.domain.Endpoint
 import sh.kent.mobile.domain.settings.Brightness
 import sh.kent.mobile.domain.settings.ClockFormat
 import sh.kent.mobile.domain.settings.SettingsManager
 import sh.kent.mobile.domain.settings.SettingsStorageFailure
 import sh.kent.mobile.domain.settings.UISettings
+import sh.kent.mobile.domain.validation.Validations
 
 sealed interface ConnectionStatus {
     data object Idle : ConnectionStatus
@@ -42,10 +52,11 @@ sealed interface AppearanceState {
     data object Error : AppearanceState
 }
 
+@Serializable
 data class SettingsState(
-    val address: AddressEditor,
-    val appearance: AppearanceState = AppearanceState.Loading,
-    val connection: ConnectionStatus = ConnectionStatus.Idle,
+    @Serializable(with = InputSerializer::class) val address: Input = empty(),
+    @Transient val appearance: AppearanceState = AppearanceState.Loading,
+    @Transient val connection: ConnectionStatus = ConnectionStatus.Idle,
 ) : MVIState {
     val connecting: Boolean get() = connection is ConnectionStatus.Connecting
 }
@@ -64,19 +75,21 @@ sealed interface SettingsIntent : MVIIntent {
 @AssistedInject
 class SettingsContainer(
     @Assisted scope: CoroutineScope,
-    @Assisted checkpoint: SettingsCheckpoint?,
+    @Assisted stateKeeper: StateKeeper,
     repository: ConnectionRepository,
     configuration: StoreConfiguration,
     preferences: SettingsManager<UISettings>,
 ) : Container<SettingsState, SettingsIntent, Nothing> {
     @AssistedFactory
     fun interface Factory {
-        fun create(scope: CoroutineScope, checkpoint: SettingsCheckpoint?): SettingsContainer
+        fun create(scope: CoroutineScope, stateKeeper: StateKeeper): SettingsContainer
     }
 
-    override val store = store<SettingsState, SettingsIntent, Nothing>(SettingsState(checkpoint?.restore() ?: AddressEditor.Accepted()), scope) {
+    override val store = store<SettingsState, SettingsIntent, Nothing>(SettingsState(), scope) {
         configure(configuration, name = "Settings")
+        // Connect must validate the last edit delivered before the click.
         configure { parallelIntents = false }
+        keepState(stateKeeper, SettingsState.serializer())
         recover {
             if (it !is SettingsStorageFailure) return@recover it
             updateState { copy(appearance = AppearanceState.Error) }
@@ -98,17 +111,18 @@ class SettingsContainer(
                         if (connecting) return@updateState this
                         val edited = when (intent) {
                             is SettingsIntent.AddressEdited.Admitted -> {
-                                if (address is AddressEditor.Accepted && intent.draft.text == address.text) return@updateState this
-                                AddressEditor.Accepted(intent.draft)
+                                if (!address.hasRejectedEdit && intent.draft.text == address.value) return@updateState this
+                                intent.draft.text.emptyInput()
                             }
-                            is SettingsIntent.AddressEdited.Rejected -> AddressEditor.Rejected(address.draft)
+                            is SettingsIntent.AddressEdited.Rejected -> address.value.validate(rejectedAddressEdit)
                         }
                         copy(address = edited, connection = ConnectionStatus.Idle)
                     }
                     is SettingsIntent.ConnectClicked -> {
-                        if (connecting || address !is AddressEditor.Accepted) return@withState
-                        val validated = address.validate()
-                        val endpoint = validated.draft?.endpoint
+                        if (connecting || address.hasRejectedEdit) return@withState
+                        val draft = Endpoint.classifyDraft(address.value)
+                        val validated = Validations.serverAddress(draft)
+                        val endpoint = draft?.endpoint
                         updateState {
                             copy(address = validated, connection = if (endpoint == null) ConnectionStatus.Idle else ConnectionStatus.Connecting)
                         }
@@ -125,7 +139,10 @@ class SettingsContainer(
             }
         }
     }
-
-    @OptIn(DelicateStoreApi::class)
-    fun checkpoint(): SettingsCheckpoint = store.state.address.checkpoint()
 }
+
+internal class RejectedAddressEdit(value: String) : ValidationError.Generic(value)
+
+private val rejectedAddressEdit = Rule { sequenceOf(RejectedAddressEdit(it)) }
+
+internal val Input.hasRejectedEdit: Boolean get() = this is Input.Invalid && errors.any { it is RejectedAddressEdit }

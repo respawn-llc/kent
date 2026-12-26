@@ -8,7 +8,13 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.BindingContainer
 import dev.zacsweers.metro.Provides
 import dev.zacsweers.metro.SingleIn
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import okio.FileSystem
 import pro.respawn.apiresult.ApiResult
 import pro.respawn.apiresult.mapError
@@ -22,19 +28,22 @@ import sh.kent.mobile.domain.settings.UISettings
 object LocalBindings {
     @Provides
     @SingleIn(AppScope::class)
-    fun uiSettings(storage: AppStorage): SettingsManager<UISettings> = DataStoreSettingsManager(
+    fun uiSettings(storage: AppStorage): SettingsManager<UISettings> = DataStoreSettingsManager {
         DataStoreFactory.create(
             storage = OkioStorage(FileSystem.SYSTEM, JsonSettingsSerializer(UISettings(), UISettings.serializer())) {
                 storage.appearanceFile
             },
-        ),
-    )
+        )
+    }
 }
 
-internal class DataStoreSettingsManager<T>(private val store: DataStore<T>) : SettingsManager<T> {
-    override val data = store.data.catch { throw if (it is Exception) it.classifyStorageFailure() else it }
+internal class DataStoreSettingsManager<T>(private val worker: CoroutineDispatcher = Dispatchers.IO, create: () -> DataStore<T>) : SettingsManager<T> {
+    private val store = lazy(create)
+    private suspend fun getStore() = if (store.isInitialized()) store.value else withContext(worker) { store.value }
 
-    override suspend fun update(transform: (T) -> T): Unit = ApiResult { store.updateData(transform) }.unit()
+    override val data = flow { emitAll(getStore().data) }.catch { throw if (it is Exception) it.classifyStorageFailure() else it }
+
+    override suspend fun update(transform: (T) -> T): Unit = ApiResult { getStore().updateData(transform) }.unit()
         .mapError { it.classifyStorageFailure() }
         .orThrow()
 }

@@ -35,7 +35,6 @@ import sh.kent.mobile.settings.resources.clock_format
 import sh.kent.mobile.settings.resources.clock_hours_12
 import sh.kent.mobile.settings.resources.clock_hours_24
 import sh.kent.mobile.settings.resources.connect
-import sh.kent.mobile.settings.resources.connection_encryption_required
 import sh.kent.mobile.settings.resources.connection_invalid_response
 import sh.kent.mobile.settings.resources.connection_platform_blocked
 import sh.kent.mobile.settings.resources.connection_rejected
@@ -57,7 +56,6 @@ import sh.kent.mobile.ui.DestinationProgress
 import sh.kent.mobile.ui.FormField
 import sh.kent.mobile.ui.KentButton
 import sh.kent.mobile.ui.KentSelector
-import sh.kent.mobile.ui.LocalizedError
 import sh.kent.mobile.ui.SectionHeading
 import sh.kent.mobile.ui.success
 import sh.kent.mobile.ui.validationMessage
@@ -71,7 +69,7 @@ fun SettingsScreen(container: SettingsContainer, supportsColors: Boolean): Unit 
 @Composable
 context(_: IntentReceiver<SettingsIntent>)
 private fun SettingsContent(state: SettingsState, supportsColors: Boolean): Unit = when (val appearance = state.appearance) {
-    is AppearanceState.Error -> DestinationError(message = LocalizedError(Res.string.settings_error).message())
+    is AppearanceState.Error -> DestinationError(message = stringResource(Res.string.settings_error))
     is AppearanceState.Loading -> DestinationProgress()
     is AppearanceState.Content -> SettingsForm(state = state, appearance = appearance.preferences, supportsColors = supportsColors)
 }
@@ -93,17 +91,19 @@ context(_: IntentReceiver<SettingsIntent>)
 private fun ServerControls(state: SettingsState) {
     val connection = state.connection
     val address = state.address
+    val rejectedAddressMessage = stringResource(Res.string.address_rejected)
+    val invalidAddressMessage = stringResource(Res.string.address_invalid)
     SectionHeading(label = stringResource(resource = Res.string.server))
     FormField(
         label = stringResource(resource = Res.string.server_address),
-        value = address.text,
+        value = address.value,
         enabled = !state.connecting,
-        error = when (address) {
-            is AddressEditor.Rejected -> LocalizedError(Res.string.address_rejected).message()
-            is AddressEditor.Accepted -> address.input.validationMessage { Res.string.address_invalid }
+        error = address.validationMessage { error ->
+            if (error is RejectedAddressEdit) rejectedAddressMessage else invalidAddressMessage
         },
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
         change = { text ->
+            // Rejected text can contain credentials; keep it out of the intent stream.
             when (val draft = Endpoint.classifyDraft(text)) {
                 null -> SettingsIntent.AddressEdited.Rejected.send()
                 else -> SettingsIntent.AddressEdited.Admitted(draft).send()
@@ -112,30 +112,30 @@ private fun ServerControls(state: SettingsState) {
     )
     KentButton(
         label = stringResource(resource = if (connection is ConnectionStatus.Failed) Res.string.retry else Res.string.connect),
-        enabled = address is AddressEditor.Accepted,
+        enabled = !address.hasRejectedEdit,
         loading = state.connecting,
         onClick = { SettingsIntent.ConnectClicked.send() },
     )
     when (connection) {
         is ConnectionStatus.Idle, is ConnectionStatus.Connecting -> Unit
         is ConnectionStatus.Connected -> Text(
-            text = stringResource(resource = Res.string.connection_success, formatArgs = arrayOf(connection.version)),
+            text = stringResource(Res.string.connection_success, connection.version),
             color = MaterialTheme.colorScheme.success,
         )
         is ConnectionStatus.Failed -> Text(
-            text = connection.failure.localizedError().message(),
+            text = connection.failure.message(),
             color = MaterialTheme.colorScheme.error,
         )
     }
 }
 
-private fun ConnectionFailure.localizedError(): LocalizedError = when (this) {
-    is ConnectionFailure.VersionMismatch -> LocalizedError(Res.string.connection_version_mismatch, required)
-    is ConnectionFailure.Unreachable -> LocalizedError(Res.string.connection_unreachable)
-    is ConnectionFailure.InvalidResponse -> LocalizedError(Res.string.connection_invalid_response)
-    is ConnectionFailure.Server -> LocalizedError(Res.string.connection_rejected)
-    is ConnectionFailure.EncryptionRequired -> LocalizedError(Res.string.connection_encryption_required)
-    is ConnectionFailure.PlatformBlocked -> LocalizedError(Res.string.connection_platform_blocked)
+@Composable
+private fun ConnectionFailure.message(): String = when (this) {
+    is ConnectionFailure.VersionMismatch -> stringResource(Res.string.connection_version_mismatch, required)
+    is ConnectionFailure.Unreachable -> stringResource(Res.string.connection_unreachable)
+    is ConnectionFailure.InvalidResponse -> stringResource(Res.string.connection_invalid_response)
+    is ConnectionFailure.Server -> stringResource(Res.string.connection_rejected)
+    is ConnectionFailure.PlatformBlocked -> stringResource(Res.string.connection_platform_blocked)
 }
 
 @Composable

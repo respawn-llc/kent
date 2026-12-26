@@ -14,7 +14,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val host = application
         check(host is KentApplication) { "MainActivity requires KentApplication" }
-        val navigation = retainedNavigation(host.app.navigation)
+        val navigation = retainedNavigation(host.app.createNavigation)
         setContent { host.app.Content(navigation = navigation) }
     }
 }

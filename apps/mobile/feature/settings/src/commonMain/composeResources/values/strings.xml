@@ -21,6 +21,5 @@
     <string name="connection_unreachable">Couldn’t reach this server</string>
     <string name="connection_invalid_response">The server sent an invalid handshake response</string>
     <string name="connection_rejected">The server rejected the connection</string>
-    <string name="connection_encryption_required">Enter a secure WebSocket address that starts with wss://</string>
     <string name="connection_platform_blocked">Your device blocked this connection. Try a secure WebSocket address that starts with wss://.</string>
 </resources>

@@ -14,10 +14,9 @@ import platform.Foundation.currentLocale
 import pro.respawn.apiresult.ApiResult
 import pro.respawn.apiresult.orThrow
 import pro.respawn.apiresult.recover
-import sh.kent.mobile.arch.BuildFlags
 
 private fun system24Hour(): Boolean = ApiResult { hourCycleUses24Hours() }.recover<IllegalStateException, _> { cause ->
-    if (BuildFlags.Current.isDebug) throw cause
+    if (iosBuildFlags.isDebug) throw cause
     Logger.e(cause) { "Could not resolve the system hour cycle" }
     ApiResult.Success(false)
 }.orThrow()

@@ -6,7 +6,11 @@ import pro.respawn.flowmvi.api.ActionShareBehavior
 import pro.respawn.flowmvi.api.MVIAction
 import pro.respawn.flowmvi.api.MVIIntent
 import pro.respawn.flowmvi.api.MVIState
+import pro.respawn.flowmvi.debugger.plugin.enableRemoteDebugging
 import pro.respawn.flowmvi.dsl.StoreBuilder
+import pro.respawn.flowmvi.dsl.plugin
+import pro.respawn.flowmvi.logging.loge
+import pro.respawn.flowmvi.plugins.enableLogging
 
 class StoreConfiguration(private val buildFlags: BuildFlags) {
     @OptIn(ExperimentalFlowMVIAPI::class)
@@ -19,7 +23,16 @@ class StoreConfiguration(private val buildFlags: BuildFlags) {
             parallelIntents = true
             allowIdleSubscriptions = true
         }
-        buildFlags.configureDiagnostics(this)
+        if (buildFlags.isDebug) {
+            enableLogging()
+            enableRemoteDebugging()
+        } else {
+            install(
+                plugin {
+                    onException { exception -> exception.also { loge(it) } }
+                },
+            )
+        }
     }
 }
 

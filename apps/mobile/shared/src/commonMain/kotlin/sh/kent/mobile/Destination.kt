@@ -1,11 +1,19 @@
 package sh.kent.mobile
 
-import com.arkivanov.essenty.lifecycle.doOnDestroy
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import kotlinx.serialization.Serializable
+import org.jetbrains.compose.resources.stringResource
 import sh.kent.mobile.navigation.ModalContent
 import sh.kent.mobile.navigation.NavigationComponent
-import sh.kent.mobile.settings.SettingsCheckpoint
+import sh.kent.mobile.resources.Res
+import sh.kent.mobile.resources.kent
 import sh.kent.mobile.settings.SettingsContainer
+import sh.kent.mobile.settings.SettingsScreen
 
 @Serializable
 internal sealed class Destination(val paneEligible: Boolean) {
@@ -15,37 +23,19 @@ internal sealed class Destination(val paneEligible: Boolean) {
     @Serializable
     data object Settings : Destination(true)
 
-    fun create(entry: NavigationComponent, settings: SettingsContainer.Factory): DestinationChild = when (this) {
-        is Kent -> DestinationChild.Kent(entry)
-        is Settings -> {
-            val key = "settings"
-            val serializer = SettingsCheckpoint.serializer()
-            val container = settings.create(entry.scope, entry.stateKeeper.consume(key, serializer))
-            // Essenty saves the admitted draft from the live entry when it snapshots navigation.
-            entry.stateKeeper.register(key, serializer, container::checkpoint)
-            entry.lifecycle.doOnDestroy { entry.stateKeeper.unregister(key) }
-            DestinationChild.Settings(entry, container)
+    fun create(entry: NavigationComponent, settings: SettingsContainer.Factory): @Composable (Boolean) -> Unit = when (this) {
+        is Kent -> { _ ->
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(text = stringResource(Res.string.kent))
+            }
+        }
+        is Settings -> settings.create(entry.scope, entry.stateKeeper).let { container ->
+            { supportsColors -> entry.Content { SettingsScreen(container, supportsColors) } }
         }
     }
-}
-
-internal sealed interface DestinationChild {
-    val entry: NavigationComponent
-    data class Kent(override val entry: NavigationComponent) : DestinationChild
-    data class Settings(override val entry: NavigationComponent, val container: SettingsContainer) : DestinationChild
 }
 
 @Serializable
 internal sealed interface ModalDestination {
     fun create(entry: NavigationComponent): ModalContent
-
-    @Serializable
-    sealed interface Dialog : ModalDestination {
-        override fun create(entry: NavigationComponent): ModalContent.Dialog
-    }
-
-    @Serializable
-    sealed interface Sheet : ModalDestination {
-        override fun create(entry: NavigationComponent): ModalContent.Sheet
-    }
 }

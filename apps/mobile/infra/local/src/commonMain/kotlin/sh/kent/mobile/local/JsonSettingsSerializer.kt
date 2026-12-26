@@ -19,11 +19,12 @@ import pro.respawn.apiresult.orThrow
 internal class JsonSettingsSerializer<T>(override val defaultValue: T, private val serializer: KSerializer<T>) : OkioSerializer<T> {
     override suspend fun readFrom(source: BufferedSource): T = ApiResult {
         Json.decodeFromBufferedSource(serializer, source)
-    }.mapError<SerializationException, _>(::invalidSettings)
-        .mapError<EOFException, _>(::invalidSettings)
-        .orThrow()
+    }.mapError {
+        when (it) {
+            is SerializationException, is EOFException -> CorruptionException("Invalid settings data", it)
+            else -> it
+        }
+    }.orThrow()
 
     override suspend fun writeTo(t: T, sink: BufferedSink) = Json.encodeToBufferedSink(serializer, t, sink)
 }
-
-private fun invalidSettings(cause: Exception) = CorruptionException("Invalid settings data", cause)

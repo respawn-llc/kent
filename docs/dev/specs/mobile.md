@@ -23,7 +23,7 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - Users must be able to enter the server address manually and change it in Settings.
 - In Settings, users enter a server address and select Connect. Settings must show green success feedback only after the WebSocket opens and the Kent handshake succeeds on that socket. The app must close the socket after the exchange. This action must not save a configured server, open a Session, or subscribe to updates.
 - When the user submits an address, Settings must ignore surrounding whitespace and accept the address with or without the `/rpc` path. Settings must connect to `/rpc` in either case.
-- Settings must use `wss://` for an address without a scheme. All build variants must honor explicit `ws://` and `wss://` where the platform permits the connection. When the platform identifies a policy block, Settings must report that refusal.
+- Settings must use `wss://` for an address without a scheme. All build variants must honor explicit `ws://` and `wss://`. The app must permit cleartext WebSocket connections in its platform network policies. When the platform identifies a policy block, Settings must report that refusal.
 - If an encrypted Settings Connect attempt fails, the app must not retry it over unencrypted WebSocket.
 - If the server is unreachable or its protocol version differs from the app's, the connection screen must explain the failure, let the user edit the address, and offer Retry.
 - Connection recovery may retry opening the socket. Once a socket opens, the app must send its handshake once. The app must not automatically replay non-idempotent operations.
@@ -39,6 +39,8 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 ## Layout
 
 - Android and iOS must use one adaptive interface for phones, tablets, and foldables.
+- Each window must own its navigation and open forms independently. Navigating or closing one window must leave other windows on their current pages with their edits intact.
+- Each window must present at most one modal at a time. Replacing a modal must transition its content without dropping the scrim or returning focus to the page behind it.
 - On iOS, portrait windows must show one pane. In landscape, when a secondary page is open, the two panes must divide the available content width equally. Full-screen pages must use the whole content area. The layout must be independent of fold posture and hinge and camera geometry.
 - On Android, the app must support two panes when space permits. When a vertical hinge separates the panes, the app must place one pane on each side.
 - On both platforms, the secondary pane must accept only pages designed for it. Each secondary pane must have its own navigation stack.

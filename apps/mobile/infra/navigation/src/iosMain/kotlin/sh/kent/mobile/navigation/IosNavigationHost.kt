@@ -4,6 +4,7 @@ import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.adaptive.layout.PaneScaffoldDirective
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.window.core.layout.WindowSizeClass
 import com.arkivanov.decompose.DefaultComponentContext
@@ -14,11 +15,15 @@ import com.arkivanov.essenty.lifecycle.ApplicationLifecycle
 
 class IosNavigationHost {
     private val backDispatcher = BackDispatcher()
-    val context = NavigationComponent(DefaultComponentContext(ApplicationLifecycle(), backHandler = backDispatcher))
+    private val lifecycle = ApplicationLifecycle()
+    val context = NavigationComponent(DefaultComponentContext(lifecycle, backHandler = backDispatcher))
 
     @OptIn(ExperimentalDecomposeApi::class)
     @Composable
     fun Content(content: @Composable () -> Unit) {
+        DisposableEffect(this) {
+            onDispose(lifecycle::destroy)
+        }
         PredictiveBackGestureOverlay(
             backDispatcher = backDispatcher,
             backIcon = null,

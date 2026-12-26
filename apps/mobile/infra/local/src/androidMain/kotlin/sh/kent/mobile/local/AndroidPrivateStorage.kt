@@ -16,11 +16,6 @@ import com.google.crypto.tink.TinkProtoKeysetFormat
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.aead.PredefinedAeadParameters
 import com.google.crypto.tink.integration.android.AndroidKeystoreKmsClient
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.withContext
 import okio.Path
 import okio.buffer
 import okio.sink
@@ -45,17 +40,8 @@ import java.security.KeyStore
 import java.security.ProviderException
 import javax.crypto.KeyGenerator
 
-internal actual fun AppStorage.privateSettings(defaultValue: PrivateSettings): SettingsManager<PrivateSettings> = AndroidPrivateSettings(this, defaultValue)
-
-private class AndroidPrivateSettings(storage: AppStorage, defaultValue: PrivateSettings, private val keyDispatcher: CoroutineDispatcher = Dispatchers.IO) :
-    SettingsManager<PrivateSettings> {
-    private val delegate = lazy { DataStoreSettingsManager(privateData(storage.filesDirectory, defaultValue)) }
-    override val data = flow { emitAll(store().data) }
-
-    override suspend fun update(transform: (PrivateSettings) -> PrivateSettings) = store().update(transform)
-
-    private suspend fun store() = if (delegate.isInitialized()) delegate.value else withContext(keyDispatcher) { delegate.value }
-}
+internal actual fun AppStorage.privateSettings(defaultValue: PrivateSettings): SettingsManager<PrivateSettings> =
+    DataStoreSettingsManager { privateData(filesDirectory, defaultValue) }
 
 private fun privateData(dir: Path, defaultValue: PrivateSettings): DataStore<PrivateSettings> {
     val name = "kent-private-$PrivateSettingsAccount"

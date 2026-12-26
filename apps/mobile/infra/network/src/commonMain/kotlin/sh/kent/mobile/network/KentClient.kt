@@ -20,6 +20,7 @@ import pro.respawn.apiresult.flatMap
 import pro.respawn.apiresult.mapError
 import sh.kent.mobile.domain.ConnectionException
 import sh.kent.mobile.domain.ConnectionFailure
+import sh.kent.mobile.domain.ConnectionRepository
 import sh.kent.mobile.domain.Endpoint
 import sh.kent.mobile.domain.PeerIdentity
 import kotlin.uuid.Uuid
@@ -29,13 +30,13 @@ internal expect fun Exception.isPlatformBlock(url: Url): Boolean
 
 @Inject
 @SingleIn(AppScope::class)
-class KentClient {
+class KentClient : ConnectionRepository {
     private val client = HttpClient(platformEngine) {
         followRedirects = false
         install(WebSockets)
     }
 
-    suspend fun connect(endpoint: Endpoint): ApiResult<PeerIdentity> {
+    override suspend fun connect(endpoint: Endpoint): ApiResult<PeerIdentity> {
         val correlation = Uuid.random().toString()
         val call = HandshakeBinding.encodeCall(correlation, ProtocolVersion)
         return ApiResult {

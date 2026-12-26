@@ -14,9 +14,9 @@ kotlin {
         api(projects.arch)
         implementation(projects.ui)
         implementation(libs.compose.resources)
-        implementation(libs.flow.essenty)
+        api(libs.flow.essenty)
         implementation(libs.coroutines)
-        implementation(libs.kermit)
+        implementation(libs.serialization.json)
         api(libs.inputforms)
     }
 }

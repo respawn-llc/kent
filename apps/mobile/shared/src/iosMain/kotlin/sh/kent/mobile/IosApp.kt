@@ -1,6 +1,7 @@
 package sh.kent.mobile
 
 import androidx.compose.ui.window.ComposeUIViewController
+import co.touchlab.kermit.Logger
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.DependencyGraph
 import dev.zacsweers.metro.Provides
@@ -9,16 +10,28 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import platform.UIKit.UIViewController
 import sh.kent.mobile.arch.BuildFlags
 import sh.kent.mobile.navigation.IosNavigationHost
+import kotlin.experimental.ExperimentalNativeApi
+import kotlin.native.Platform
+
+@OptIn(ExperimentalNativeApi::class)
+internal val iosBuildFlags = BuildFlags(Platform.isDebugBinary)
 
 class IosApp {
-    private val graph = createGraphFactory<IosAppGraph.Factory>().create(BuildFlags.Current)
-    private val host = IosNavigationHost()
-    private val navigation = graph.navigationFactory().create(host.context)
+    init {
+        Logger.setTag("Kent")
+    }
+
+    private val graph = createGraphFactory<IosAppGraph.Factory>().create(iosBuildFlags)
+    private val appearance = graph.appearance()
 
     @OptIn(ExperimentalForeignApi::class)
-    fun viewController(): UIViewController = ComposeUIViewController {
-        host.Content {
-            App(navigation = navigation, preferences = graph.uiSettings)
+    fun viewController(): UIViewController {
+        val host = IosNavigationHost()
+        val navigation = graph.navigation.create(host.context)
+        return ComposeUIViewController {
+            host.Content {
+                App(navigation = navigation, preferences = appearance)
+            }
         }
     }
 }

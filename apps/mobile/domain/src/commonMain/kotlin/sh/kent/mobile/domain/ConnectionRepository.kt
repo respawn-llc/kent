@@ -9,7 +9,6 @@ sealed interface ConnectionFailure {
     data object Unreachable : ConnectionFailure
     data object InvalidResponse : ConnectionFailure
     data object Server : ConnectionFailure
-    data object EncryptionRequired : ConnectionFailure
     data object PlatformBlocked : ConnectionFailure
 }
 
