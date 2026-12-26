@@ -43,8 +43,10 @@ func validateCompactionWebPReplacement(items []llm.ResponseItem, files map[runti
 	}
 	for _, item := range items {
 		if isToolCallItem(item.Type) {
-			if item.Name != nil && *item.Name == string(toolspec.ToolViewImage) {
-				return errors.New("Grok compaction requested view_image while a saved WebP was active")
+			if item.Name != nil {
+				if tool, ok := toolspec.ResolveModelToolName(*item.Name, nil); ok && tool == toolspec.ToolViewImage {
+					return errors.New("Grok compaction requested view_image while a saved WebP was active")
+				}
 			}
 			if item.CallID != nil {
 				if _, retained := files[runtimeids.ToolCallID(*item.CallID)]; retained {
