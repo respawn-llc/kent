@@ -11,6 +11,38 @@ import { TranscriptNoticeRow } from "./TranscriptNoticeRow";
 
 beforeAll(initializeI18n);
 
+it("gives the released preserved message a descriptive summary and keeps its saved text", async () => {
+  const user = userEvent.setup();
+  const detail = "Last user message before handoff\n\ncarry **this** forward";
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: {
+        reason: NoticeReason.RUNTIME_DIAGNOSTIC,
+        severity: NoticeSeverity.INFO,
+        messageType: NoticeMessageType.COMPACTION_PRESERVED_USER_MESSAGE,
+        diagnostic: { code: "manual_compaction_carryover", detail },
+      },
+    },
+    { visibility: EntryVisibility.DETAIL },
+  );
+  const view = render(
+    <TestAppProviders skipAnimations services={createTestServices([])}>
+      <TranscriptNoticeRow row={row} />
+    </TestAppProviders>,
+  );
+  expect(view.container.textContent).toBe(appI18n.t("chatTranscript.notice.preservedUserMessage"));
+  await user.click(screen.getByRole("button", { name: appI18n.t("app.expand") }));
+  await waitFor(() => {
+    expect(screen.getByText(detail, { normalizer: (text) => text })).toBeVisible();
+  });
+  await user.click(screen.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
+  await waitFor(async () => {
+    expect(await navigator.clipboard.readText()).toBe(detail);
+  });
+});
+
 it.each(
   [
     [],

@@ -198,7 +198,8 @@ function noticeCompactText(notice: TranscriptNotice, { compact, sourcePath }: Tr
     notice.reason === NoticeReason.PRESERVED_INSTRUCTIONS ||
     notice.messageType === NoticeMessageType.AGENT_STEER ||
     notice.messageType === NoticeMessageType.WORKSPACES ||
-    notice.messageType === NoticeMessageType.IDLE_RESUME_REMINDER
+    notice.messageType === NoticeMessageType.IDLE_RESUME_REMINDER ||
+    notice.messageType === NoticeMessageType.COMPACTION_PRESERVED_USER_MESSAGE
   )
     return compact;
   const typedText = firstPresent(notice.compactLabel, notice.condensedText, notice.legacyText, sourcePath);

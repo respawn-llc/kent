@@ -3,6 +3,7 @@ package transcript
 import (
 	"core/shared/config"
 	"core/shared/llmerrors"
+	"core/shared/textutil"
 	"errors"
 	"strings"
 )
@@ -36,6 +37,15 @@ const (
 type DecisionNotice struct {
 	Reason     DecisionNoticeReason `json:"reason"`
 	Connection config.ConnectionID  `json:"connection"`
+}
+
+type LocalNoticePayload struct {
+	Decision *DecisionNotice `json:"decision,omitempty"`
+}
+
+func (p LocalNoticePayload) Clone() LocalNoticePayload {
+	p.Decision = textutil.Pointer(p.Decision)
+	return p
 }
 
 func (d DecisionNotice) Valid() bool {

@@ -712,13 +712,13 @@ type storedLocalEntry struct {
 	NoticeID               *string                                  `json:"notice_id,omitempty"`
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice       `json:"tool_output_repair,omitempty"`
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice  `json:"provider_model_mismatch,omitempty"`
-	Decision               *transcript.DecisionNotice               `json:"decision,omitempty"`
 	ReasoningOmission      *transcript.ReasoningOmissionNotice      `json:"reasoning_omission,omitempty"`
 	ConnectionFallback     *config.ConnectionReplacement            `json:"connection_fallback,omitempty"`
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice `json:"connections_unavailable,omitempty"`
 	// AfterToolCallID keeps atomically persisted operator feedback visually
 	// attached after the tool result that caused it.
 	AfterToolCallID *runtimeids.ToolCallID `json:"after_tool_call_id,omitempty"`
+	transcript.LocalNoticePayload
 }
 
 type historyReplacementPayload struct {

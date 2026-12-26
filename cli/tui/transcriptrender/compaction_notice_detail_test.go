@@ -1,11 +1,41 @@
 package transcriptrender
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 )
+
+func TestPreservedUserMessageHasDescriptiveSummaryAndKeepsSavedText(t *testing.T) {
+	messageType := transcriptpb.NoticeMessageType_NOTICE_MESSAGE_TYPE_COMPACTION_PRESERVED_USER_MESSAGE
+	saved := []string{"Last user message before handoff", "", "carry **this** forward"}
+	row := &transcriptpb.CommittedRow{
+		Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_DETAIL,
+		Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
+		Row: &transcriptpb.CommittedRow_Notice{Notice: &transcriptpb.NoticeRow{
+			Reason:      transcriptpb.NoticeReason_NOTICE_REASON_RUNTIME_DIAGNOSTIC,
+			Severity:    transcriptpb.NoticeSeverity_NOTICE_SEVERITY_INFO,
+			MessageType: &messageType,
+			Diagnostic:  &transcriptpb.Diagnostic{Code: "manual_compaction_carryover", Detail: strings.Join(saved, "\n")},
+		}},
+	}
+	detail := RenderDetailPresentation(row, 80, "dark")
+	if !detail.Expandable || len(detail.Collapsed) != 1 || strings.Contains(detail.Collapsed[0].Plain(), saved[0]) {
+		t.Fatalf("expected a descriptive summary and expandable saved text: %q", PlainLines(detail.Collapsed))
+	}
+	content := PlainLines(detail.Expanded)
+	if len(content) != len(saved) {
+		t.Fatalf("expanded content = %q, want %d lines", content, len(saved))
+	}
+	for i, line := range saved {
+		if !strings.HasSuffix(content[i], line) {
+			t.Fatalf("expanded line %d = %q, want saved line %q", i+1, content[i], line)
+		}
+	}
+}
 
 func TestPreservedInstructionsRenderInOriginalOrder(t *testing.T) {
 	for _, instructions := range [][]string{nil, {"Use the approved fixture.\n\n---\n\nCheck its output."}, {"Use the approved fixture.", "Keep **this text** literal.\nCheck the final output."}} {
@@ -28,6 +58,10 @@ func TestPreservedInstructionsRenderInOriginalOrder(t *testing.T) {
 		}
 		if !detail.Expandable || len(detail.Collapsed) != 1 || !detailLinesEqual(detail.Collapsed, ongoing.Lines) {
 			t.Fatalf("expected the same summary in detail and ongoing, expandable in detail: %+v, %+v", detail, ongoing)
+		}
+		summary := detail.Collapsed[0].Plain()
+		if !slices.Contains(strings.Fields(summary), strconv.Itoa(len(instructions))) {
+			t.Fatalf("summary %q does not show the instruction count %d", summary, len(instructions))
 		}
 		content := PlainLines(detail.Expanded)
 		wantLines := strings.Split(strings.Join(instructions, "\n\n"), "\n")

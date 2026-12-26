@@ -137,6 +137,7 @@ export const englishResources = {
         cacheReasonUnknown: "{{reason}}",
         compaction: "Context compacted",
         compactionCount: "Context compacted for the {{ordinal}} time.",
+        preservedUserMessage: "Last user message preserved for compaction",
         preservedInstructions_one: "Preserved {{count}} user instruction",
         preservedInstructions_other: "Preserved {{count}} user instructions",
         repairFreshResource: "Closed {{count}} {{noun}} with no committed output while restoring the session",

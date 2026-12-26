@@ -261,7 +261,7 @@ func localEntryChatEntry(entry storedLocalEntry) *ChatEntry {
 		NoticeID:               noticeID,
 		ToolOutputRepair:       textutil.Pointer(entry.ToolOutputRepair),
 		ProviderModelMismatch:  textutil.Pointer(entry.ProviderModelMismatch),
-		Decision:               textutil.Pointer(entry.Decision),
+		LocalNoticePayload:     entry.LocalNoticePayload.Clone(),
 		ReasoningOmission:      textutil.Pointer(entry.ReasoningOmission),
 		ConnectionFallback:     textutil.Pointer(entry.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(entry.ConnectionsUnavailable),

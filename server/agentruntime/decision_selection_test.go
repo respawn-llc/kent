@@ -129,7 +129,7 @@ func TestSelectedMessagesFitReplacement(t *testing.T) {
 	}
 }
 
-func TestCompactionCommitsWhenReminderEstimateFails(t *testing.T) {
+func TestCompactionOmitsReminderWhenEstimateCannotBuildContinuationRequest(t *testing.T) {
 	diagnostics := make(chan error, 1)
 	previousLogger := slog.Default()
 	slog.SetDefault(slog.New(compactionEstimateDiagnostics{
@@ -143,8 +143,8 @@ func TestCompactionCommitsWhenReminderEstimateFails(t *testing.T) {
 	var warnings []TranscriptCommittedRowFact
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{
 		Decision: decision, Model: "gpt-6-sol", CompactionMode: "native",
-		// Native compaction can run without tools; the continuation shape
-		// requires a tool in shell-command mode.
+		// Native compaction accepts an empty tool set. The continuation
+		// request built for estimation rejects it in shell-command mode.
 		WorkflowPrompt: &workflowruntime.PromptContract{CompletionMode: workflowruntime.CompletionModeShellCommand},
 		OnEvent: func(event Event) {
 			for _, row := range TranscriptCommittedRowFactsFromEvent(event) {
@@ -188,7 +188,7 @@ type compactionEstimateDiagnostics struct {
 func (h compactionEstimateDiagnostics) Handle(ctx context.Context, record slog.Record) error {
 	if record.Level == slog.LevelWarn {
 		record.Attrs(func(attr slog.Attr) bool {
-			if err, ok := attr.Value.Any().(error); attr.Key == "error" && ok && errors.Is(err, llm.ErrInvalidRequest) {
+			if err, ok := attr.Value.Any().(error); attr.Key == "error" && ok {
 				select {
 				case h.errors <- err:
 				default:

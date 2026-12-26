@@ -545,6 +545,34 @@ func TestEventLogV1TypedRepairNoticePersistsNullText(t *testing.T) {
 	}
 }
 
+func TestEventLogV2PreservesSavedDecisionWarning(t *testing.T) {
+	saved := []byte(`{"seq":1,"kind":"local_entry","payload":{"visibility":"ongoing","role":"warning","text":null,"decision":{"reason":"decision_authentication","connection":"nano"}}}`)
+	record, err := decodeEventRecordV2(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := mustEventRecordPayload(record).(LocalEntryRecord)
+	expected := transcript.DecisionNotice{Reason: transcript.DecisionAuthentication, Connection: "nano"}
+	if entry.Decision == nil || *entry.Decision != expected {
+		t.Fatalf("saved Decision warning = %+v, want %+v", entry.Decision, expected)
+	}
+	encoded, err := encodeEventRecordV2(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(data []byte) map[string]any {
+		t.Helper()
+		var object map[string]any
+		if err := json.Unmarshal(data, &object); err != nil {
+			t.Fatal(err)
+		}
+		return object
+	}
+	if !reflect.DeepEqual(decode(saved), decode(encoded)) {
+		t.Fatalf("Decision warning record changed on round-trip:\nsaved: %s\nencoded: %s", saved, encoded)
+	}
+}
+
 func TestEventLogV1LocalEntryRejectsMultipleTypedNoticeFacts(t *testing.T) {
 	_, err := NewEventRecord(1, nil, LocalEntryRecord{
 		Visibility: EntryVisibilityDetail, Role: "warning",

@@ -138,6 +138,9 @@ function compactNoticeText(
   if (notice.messageType === NoticeMessageType.IDLE_RESUME_REMINDER) {
     return t("chatTranscript.notice.idleResumeReminder");
   }
+  if (notice.messageType === NoticeMessageType.COMPACTION_PRESERVED_USER_MESSAGE) {
+    return t("chatTranscript.notice.preservedUserMessage");
+  }
   return structuredNoticeText(notice, t, false, formatPath);
 }
 

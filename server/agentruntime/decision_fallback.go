@@ -92,8 +92,8 @@ func (e *Engine) decisionWarning(step string, reason transcript.DecisionNoticeRe
 
 func (out *outputReducer) DecisionNotice(notice transcript.DecisionNotice) error {
 	return out.local(storedLocalEntry{
-		Visibility: transcript.EntryVisibilityOngoing,
-		Role:       string(transcript.EntryRoleWarning),
-		Decision:   &notice,
+		Visibility:         transcript.EntryVisibilityOngoing,
+		Role:               string(transcript.EntryRoleWarning),
+		LocalNoticePayload: transcript.LocalNoticePayload{Decision: &notice},
 	})
 }

@@ -46,7 +46,6 @@ type ChatEntry struct {
 	CacheWarning           *transcript.CacheWarning
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice
-	Decision               *transcript.DecisionNotice
 	PreservedInstructions  []string
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
@@ -56,6 +55,7 @@ type ChatEntry struct {
 	CommittedProvenance    *TranscriptCommittedRowProvenance
 	ReviewerFeedback       *ReviewerFeedbackChatEntry
 	ReviewerError          *ReviewerErrorChatEntry
+	transcript.LocalNoticePayload
 }
 
 type ReviewerFeedbackChatEntry struct {

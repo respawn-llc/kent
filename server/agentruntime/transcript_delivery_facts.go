@@ -108,12 +108,12 @@ type TranscriptNoticeRowFact struct {
 	Compaction             *TranscriptCompactionNoticeFact
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice
-	Decision               *transcript.DecisionNotice
 	PreservedInstructions  []string
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
 	ThinkingEffort         *string
+	transcript.LocalNoticePayload
 }
 
 type TranscriptReviewerFeedbackRowFact struct {
@@ -785,10 +785,10 @@ func localEntryNoticeFact(entry ChatEntry) TranscriptCommittedRowFact {
 			},
 		}
 	}
-	if d := entry.Decision; d != nil {
+	if entry.Decision != nil {
 		return TranscriptCommittedRowFact{
 			Kind: TranscriptCommittedRowFactNotice, Visibility: entry.Visibility,
-			Notice: &TranscriptNoticeRowFact{Decision: d},
+			Notice: &TranscriptNoticeRowFact{LocalNoticePayload: entry.LocalNoticePayload},
 		}
 	}
 	if entry.ConnectionsUnavailable != nil {
