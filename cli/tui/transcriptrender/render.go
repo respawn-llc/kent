@@ -110,9 +110,6 @@ func renderCommittedRow(
 		}
 	case *transcriptpb.CommittedRow_Notice:
 		notice := row.GetNotice()
-		if notice.Reason == transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS && len(notice.PreservedInstructions) == 0 {
-			return Row{Group: GroupNotice}
-		}
 		thinkingUpdate := notice.Reason == transcriptpb.NoticeReason_NOTICE_REASON_THINKING_UPDATE
 		if thinkingUpdate {
 			if mode != ModeDetailCollapsed && mode != ModeDetailExpanded {

@@ -38,7 +38,7 @@ func TestPreservedUserMessageHasDescriptiveSummaryAndKeepsSavedText(t *testing.T
 }
 
 func TestPreservedInstructionsRenderInOriginalOrder(t *testing.T) {
-	for _, instructions := range [][]string{nil, {"Use the approved fixture.\n\n---\n\nCheck its output."}, {"Use the approved fixture.", "Keep **this text** literal.\nCheck the final output."}} {
+	for _, instructions := range [][]string{{"Use the approved fixture.\n\n---\n\nCheck its output."}, {"Use the approved fixture.", "Keep **this text** literal.\nCheck the final output."}} {
 		row := &transcriptpb.CommittedRow{
 			Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING_COLLAPSED,
 			Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
@@ -50,12 +50,6 @@ func TestPreservedInstructionsRenderInOriginalOrder(t *testing.T) {
 		}
 		detail := RenderDetailPresentation(row, 80, "dark")
 		ongoing := RenderCommittedRow(row, 80, "dark", ModeOngoing)
-		if len(instructions) == 0 {
-			if detail.Expandable || len(detail.Collapsed)+len(detail.Expanded)+len(ongoing.Lines) != 0 {
-				t.Fatalf("empty preserved instructions rendered: %+v, %+v", detail, ongoing)
-			}
-			continue
-		}
 		if !detail.Expandable || len(detail.Collapsed) != 1 || !detailLinesEqual(detail.Collapsed, ongoing.Lines) {
 			t.Fatalf("expected the same summary in detail and ongoing, expandable in detail: %+v, %+v", detail, ongoing)
 		}

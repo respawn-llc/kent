@@ -134,7 +134,6 @@ export function projectNotice(
 
 function shouldOmitNotice(visibility: EntryVisibility, notice: TranscriptNotice): boolean {
   if (visibility === EntryVisibility.HIDDEN) return true;
-  if (notice.reason === NoticeReason.PRESERVED_INSTRUCTIONS) return notice.preservedInstructions.length === 0;
   const messageType = notice.messageType ?? null;
   if (messageType === NoticeMessageType.INTERRUPTION || notice.diagnostic?.code === "reviewer_status")
     return true;
