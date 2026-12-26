@@ -1127,55 +1127,38 @@ SET project_workflow_link_id = sqlc.arg(project_workflow_link_id),
     workflow_revision_seen = sqlc.arg(workflow_revision_seen)
 WHERE id = sqlc.arg(id);
 
--- name: ListTasksByIDs :many
-SELECT
-    id,
-    project_id,
-    project_workflow_link_id,
-    workflow_id,
-    workflow_revision_seen,
-    task_seq,
-    short_id,
-    title,
-    body,
-    source_url,
-    pr_url,
-    source_workspace_id,
-    managed_worktree_id,
-    pending_initial_managed_branch_name,
-    execution_target_mode,
-    execution_target_requested_ref,
-    execution_target_resolved_ref,
-    execution_target_commit_oid,
-    execution_target_provenance,
-    created_at_unix_ms,
-    updated_at_unix_ms,
-    metadata_json
-FROM task_records
-WHERE id IN (
-    SELECT CAST(value AS TEXT)
-    FROM json_each(sqlc.arg(task_ids_json))
-)
-ORDER BY id ASC;
-
 -- name: ListWorkflowTaskStatusProjectionByTasks :many
 WITH
 requested_task_ids AS (
-    SELECT CAST(value AS TEXT) AS task_id
+    SELECT CAST(key AS INTEGER) AS position, CAST(value AS TEXT) AS task_id
     FROM json_each(sqlc.arg(task_ids_json))
+),
+approvals AS (
+    SELECT source_task_id, COUNT(*) AS pending_count,
+        -- Unicode White_Space, matching strings.TrimSpace on approval IDs.
+        COUNT(NULLIF(trim(id, char(9,10,11,12,13,32,133,160,5760,
+            8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,
+            8232,8233,8239,8287,12288)), '')) AS valid_count
+    FROM task_pending_approvals
+    WHERE source_task_id IN (SELECT task_id FROM requested_task_ids)
+    GROUP BY source_task_id
 ),
 args AS (
     SELECT CAST(sqlc.arg(live_task_states_json) AS TEXT) AS live_task_states_json
 ),
 {{taskStatusProjection "" "(SELECT live_task_states_json FROM args)" ""}}
 SELECT
-    task_id,
-    CAST(kind AS TEXT) AS kind,
-    CAST(node_ids_json AS TEXT) AS node_ids_json,
-    CAST(attention_types_json AS TEXT) AS attention_types_json
-FROM effective_status
-WHERE task_id IN (SELECT task_id FROM requested_task_ids)
-ORDER BY task_id ASC;
+    sqlc.embed(task),
+    CAST(status.kind AS TEXT) AS kind,
+    CAST(status.node_ids_json AS TEXT) AS node_ids_json,
+    CAST(status.attention_types_json AS TEXT) AS attention_types_json,
+    CAST(COALESCE(approvals.pending_count, 0) AS INTEGER) AS pending_count,
+    CAST(COALESCE(approvals.valid_count, 0) AS INTEGER) AS valid_count
+FROM requested_task_ids requested
+JOIN task_records task ON task.id = requested.task_id
+JOIN effective_status status ON status.task_id = task.id
+LEFT JOIN approvals ON approvals.source_task_id = task.id
+ORDER BY requested.position;
 
 -- name: GetTaskIDByProjectShortID :one
 SELECT id
@@ -3173,16 +3156,6 @@ FROM task_pending_approvals
 WHERE source_task_id = sqlc.arg(task_id)
 ORDER BY created_at_unix_ms, id;
 
--- name: ListTaskPendingApprovalsByTasks :many
-SELECT
-    id,
-    source_task_id
-FROM task_pending_approvals
-WHERE source_task_id IN (
-    SELECT CAST(value AS TEXT)
-    FROM json_each(sqlc.arg(task_ids_json))
-);
-
 -- name: GetTaskPendingApproval :one
 SELECT
     id,
@@ -3240,27 +3213,42 @@ WHERE blocker_task_id = sqlc.arg(blocker_task_id)
 
 
 -- name: ListTaskDependencyProjectionRows :many
-SELECT
-    CAST(
-        CASE
+WITH
+args AS (
+    SELECT CAST(sqlc.arg(live_task_states_json) AS TEXT) AS live_task_states_json
+),
+{{taskStatusProjection "" "(SELECT live_task_states_json FROM args)" ","}}
+neighbors AS (
+    SELECT
+        CAST(CASE
             WHEN td.blocked_task_id = sqlc.arg(task_id) THEN 'blocked-by'
             ELSE 'blocks'
-        END AS TEXT
-    ) AS direction,
-    related.id AS task_id,
-    related.short_id,
-    related.title,
-    related.workflow_id
-FROM task_dependencies td
-JOIN task_records related
-  ON related.id = CASE
-      WHEN td.blocked_task_id = sqlc.arg(task_id) THEN td.blocker_task_id
-      ELSE td.blocked_task_id
-  END
-WHERE td.blocker_task_id = sqlc.arg(task_id)
-   OR td.blocked_task_id = sqlc.arg(task_id)
-ORDER BY direction ASC, related.short_id ASC, related.id ASC
-LIMIT 101;
+        END AS TEXT) AS direction,
+        CAST(CASE
+            WHEN td.blocked_task_id = sqlc.arg(task_id) THEN td.blocker_task_id
+            ELSE td.blocked_task_id
+        END AS TEXT) AS task_id
+    FROM task_dependencies td
+    WHERE td.blocker_task_id = sqlc.arg(task_id)
+       OR td.blocked_task_id = sqlc.arg(task_id)
+    LIMIT 101
+),
+related AS (
+    SELECT task.id, task.short_id, task.title, task.workflow_id,
+           status.kind, status.node_ids_json, status.attention_types_json
+    FROM task_records task
+    JOIN effective_status status ON status.task_id = task.id
+    WHERE task.id IN (SELECT task_id FROM neighbors)
+)
+SELECT
+    neighbors.direction, neighbors.task_id,
+    related.short_id, related.title, related.workflow_id,
+    CAST(related.kind AS TEXT) AS kind,
+    CAST(related.node_ids_json AS TEXT) AS node_ids_json,
+    CAST(related.attention_types_json AS TEXT) AS attention_types_json
+FROM neighbors
+LEFT JOIN related ON related.id = neighbors.task_id
+ORDER BY neighbors.direction, related.short_id, neighbors.task_id;
 
 
 -- name: ListTaskDependencyNeighborIDs :many

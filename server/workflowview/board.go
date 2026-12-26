@@ -166,7 +166,7 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 	if err != nil {
 		return nil, err
 	}
-	projectedByTaskID, err := b.projection.Project(ctx, observation, b.queries, projectTaskIDs)
+	projections, err := b.projection.project(ctx, observation, b.queries, projectTaskIDs, &definition)
 	if err != nil {
 		return nil, err
 	}
@@ -176,11 +176,8 @@ func (b *Board) ListNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsLis
 	}
 	labelIDsByTask := taskLabelIDsByTask(labelsByTask)
 	cards := make([]*taskpb.BoardTaskCard, 0, len(taskIDStrings))
-	for _, taskID := range taskIDStrings {
-		projected, exists := projectedByTaskID[workflow.TaskID(taskID)]
-		if !exists {
-			return nil, fmt.Errorf("task status projection omitted Task %q", taskID)
-		}
+	for _, projected := range projections {
+		taskID := projected.Task.ID
 		source, err := taskSourceWorkspace(ctx, b.queries, projected.Task, project.DefaultWorkspaceId)
 		if err != nil {
 			return nil, err
