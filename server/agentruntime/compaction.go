@@ -487,8 +487,7 @@ func (e *Engine) compactNow(
 				return compactionResult{}, session.CommitReceipt{}, ctx.Err()
 			}
 			output.preservedInstructions = nil
-			e.decisionWarning(stepID, transcript.DecisionFitFailure, e.cfg.Decision.Target.ID)
-			slog.WarnContext(ctx, "estimate compaction Decision carryover", "error", err)
+			slog.WarnContext(ctx, "estimate compaction Decision carryover", "step_id", stepID, "error", err)
 		}
 	}
 	replacementReceipt, replacementErr := e.replaceCompactedHistory(stepID, result.engine, mode, output)

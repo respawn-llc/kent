@@ -23,15 +23,18 @@ import (
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/nano"
+	"core/server/runtimeview"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/shared/config"
+	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
+	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeinput"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
-	"core/shared/transcriptmodel"
+	"google.golang.org/protobuf/proto"
 )
 
 var decisionTestInstructions = []string{"first instruction", "second instruction", "third instruction"}
@@ -89,29 +92,29 @@ func TestRepeatedManualCompactionAfterDecisionSelection(t *testing.T) {
 }
 
 func TestDecisionCompactionDeliversAuthenticationAndFallbackWarnings(t *testing.T) {
-	decisionAuth := transcript.DecisionNotice{Reason: transcript.DecisionAuthentication, Connection: "decision"}
-	nanoFallback := transcript.DecisionNotice{Reason: transcript.DecisionFallback, Connection: "decision"}
+	decisionAuth := deliveredDecisionWarning{transcriptpb.NoticeReason_NOTICE_REASON_DECISION_AUTHENTICATION, "decision"}
+	nanoFallback := deliveredDecisionWarning{transcriptpb.NoticeReason_NOTICE_REASON_DECISION_FALLBACK, "decision"}
 	for _, tc := range []struct {
 		name         string
 		remove       bool
 		nativeStatus int
-		warnings     []transcript.DecisionNotice
+		warnings     []deliveredDecisionWarning
 		selected     bool
 	}{
 		{
 			name: "removed Decision is identified after Nano recovery", remove: true, nativeStatus: http.StatusOK, selected: true,
-			warnings: []transcript.DecisionNotice{decisionAuth, nanoFallback},
+			warnings: []deliveredDecisionWarning{decisionAuth, nanoFallback},
 		},
 		{
 			name: "native credentials rejected before Nano recovery", nativeStatus: http.StatusUnauthorized, selected: true,
-			warnings: []transcript.DecisionNotice{decisionAuth, nanoFallback},
+			warnings: []deliveredDecisionWarning{decisionAuth, nanoFallback},
 		},
 		{
 			name: "Nano credentials rejected after invalid native result", nativeStatus: http.StatusOK,
-			warnings: []transcript.DecisionNotice{
+			warnings: []deliveredDecisionWarning{
 				nanoFallback,
-				{Reason: transcript.DecisionAuthentication, Connection: "nano"},
-				{Reason: transcript.DecisionSelectionFailure, Connection: "decision"},
+				{transcriptpb.NoticeReason_NOTICE_REASON_DECISION_AUTHENTICATION, "nano"},
+				{transcriptpb.NoticeReason_NOTICE_REASON_DECISION_SELECTION_FAILURE, "decision"},
 			},
 		},
 	} {
@@ -143,6 +146,10 @@ func TestDecisionCompactionDeliversAuthenticationAndFallbackWarnings(t *testing.
 			compactDecisionSession(t, wiring)
 			delivery.assertWarnings(t, tc.warnings)
 			assertDecisionReminder(t, wiring, client, tc.selected)
+			if err := wiring.Close(); err != nil {
+				t.Fatal(err)
+			}
+			delivery.assertReopenedWarnings(t)
 			wantNative := int32(1)
 			if tc.remove {
 				wantNative = 0
@@ -175,9 +182,9 @@ func TestNanoDecisionOverflowDoesNotSplitNativeBatch(t *testing.T) {
 	if native, nano := nativeCalls.Load(), nanoCalls.Load(); native != 1 || nano != 1 {
 		t.Errorf("Decision requests after Nano overflow: native=%d Nano=%d, want one each", native, nano)
 	}
-	delivery.assertWarnings(t, []transcript.DecisionNotice{
-		{Reason: transcript.DecisionFallback, Connection: "decision"},
-		{Reason: transcript.DecisionSelectionFailure, Connection: "decision"},
+	delivery.assertWarnings(t, []deliveredDecisionWarning{
+		{transcriptpb.NoticeReason_NOTICE_REASON_DECISION_FALLBACK, "decision"},
+		{transcriptpb.NoticeReason_NOTICE_REASON_DECISION_SELECTION_FAILURE, "decision"},
 	})
 }
 
@@ -207,30 +214,90 @@ func compactDecisionSession(t *testing.T, wiring *runtimewire.RuntimeWiring) {
 }
 
 type decisionWarningDelivery struct {
-	mu   sync.Mutex
-	rows []runtime.TranscriptCommittedRowFact
+	mu     sync.Mutex
+	live   []*transcriptpb.CommittedRow
+	err    error
+	reopen func() (*session.Store, error)
 }
 
 func (d *decisionWarningDelivery) onEvent(event runtime.Event) {
+	if event.LocalEntry == nil || event.LocalEntry.Decision == nil {
+		return
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for _, row := range runtime.TranscriptCommittedRowFactsFromEvent(event) {
-		if row.Notice != nil && row.Notice.Decision != nil {
-			d.rows = append(d.rows, row)
+	messages, err := runtimeview.PrepareTranscriptEvent(event).Messages(nil)
+	if err != nil {
+		d.err = err
+		return
+	}
+	for _, message := range messages {
+		if row := message.GetCommittedRow(); row.GetNotice() != nil {
+			d.live = append(d.live, row)
 		}
 	}
 }
 
-func (d *decisionWarningDelivery) assertWarnings(t *testing.T, want []transcript.DecisionNotice) {
+func (d *decisionWarningDelivery) assertReopenedWarnings(t *testing.T) {
 	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var got []transcript.DecisionNotice
-	for _, row := range d.rows {
-		if row.Visibility != transcript.EntryVisibilityOngoing {
-			t.Errorf("Decision warning %s visibility = %s, want ongoing", row.Notice.Decision.Reason, row.Visibility)
+	store, err := d.reopen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := store.MaterializeEventLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest, err := runtime.TranscriptNewestSegmentPageFromEventLog(log, config.CacheWarningModeDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, err := runtime.TranscriptSegmentPageFromEventLog(log, newest.OlderCursor, config.CacheWarningModeDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := runtimeview.PrepareTranscriptSegment(older).Page(store.Meta().SessionID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted []*transcriptpb.CommittedRow
+	for _, row := range page.Entries {
+		if notice := row.GetNotice(); notice != nil && notice.DecisionConnectionId != nil {
+			persisted = append(persisted, row)
 		}
-		got = append(got, *row.Notice.Decision)
+	}
+	if !slices.EqualFunc(d.live, persisted, func(a, b *transcriptpb.CommittedRow) bool { return proto.Equal(a, b) }) {
+		t.Fatalf("Decision warnings changed after reopening: live=%v paged=%v", d.live, persisted)
+	}
+	for _, row := range persisted {
+		if err := protoapi.Validate(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+type deliveredDecisionWarning struct {
+	reason     transcriptpb.NoticeReason
+	connection string
+}
+
+func (d *decisionWarningDelivery) assertWarnings(t *testing.T, want []deliveredDecisionWarning) {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.err != nil {
+		t.Fatal(d.err)
+	}
+	var got []deliveredDecisionWarning
+	for _, row := range d.live {
+		notice := row.GetNotice()
+		if row.Visibility != transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING ||
+			notice.Severity != transcriptpb.NoticeSeverity_NOTICE_SEVERITY_WARNING {
+			t.Errorf("Decision notice %s: visibility=%s severity=%s, want ongoing warning", notice.Reason, row.Visibility, notice.Severity)
+		}
+		got = append(got, deliveredDecisionWarning{notice.Reason, notice.GetDecisionConnectionId()})
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("transcript Decision warnings = %+v, want %+v", got, want)
@@ -333,7 +400,9 @@ model_context_window = 16000
 		}
 		admit = service.Admit
 	}
-	delivery := &decisionWarningDelivery{}
+	delivery := &decisionWarningDelivery{reopen: func() (*session.Store, error) {
+		return session.Open(store.Dir(), persistence.Options()...)
+	}}
 	wiring, err := runtimewire.NewRuntimeWiring(runtimewire.RuntimeInputs{
 		Settings: app.Settings, FilesystemContext: runtimewirefixture.FilesystemContext(t, root), MainWorkspaceRoot: root,
 		Client: client, Sources: app.Source.Sources,

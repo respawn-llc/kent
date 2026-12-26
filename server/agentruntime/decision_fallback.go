@@ -84,7 +84,7 @@ func logDecisionBatchFailure(ctx context.Context, step, operation string, connec
 	slog.LogAttrs(ctx, slog.LevelWarn, "compaction Decision batch failed", attrs...)
 }
 
-func (e *Engine) decisionWarning(step, reason string, connection config.ConnectionID) {
+func (e *Engine) decisionWarning(step string, reason transcript.DecisionNoticeReason, connection config.ConnectionID) {
 	if err := e.steer(step, steering.DecisionNotice[*outputReducer](transcript.DecisionNotice{Reason: reason, Connection: connection})); err != nil {
 		slog.Error("publish compaction decision warning", "error", err)
 	}

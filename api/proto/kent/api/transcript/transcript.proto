@@ -147,7 +147,6 @@ enum NoticeReason {
   NOTICE_REASON_DECISION_FALLBACK = 11;
   NOTICE_REASON_DECISION_SELECTION_FAILURE = 12;
   NOTICE_REASON_DECISION_AUTHENTICATION = 13;
-  NOTICE_REASON_DECISION_FIT_FAILURE = 14;
   NOTICE_REASON_PRESERVED_INSTRUCTIONS = 15;
 }
 
@@ -541,7 +540,7 @@ message NoticeRow {
   option (buf.validate.message).cel = {
     id: "kent.transcript.decision_connection"
     message: "Decision warnings require the serving connection"
-    expression: "has(this.decision_connection_id) == (this.reason in [11, 12, 13, 14])"
+    expression: "has(this.decision_connection_id) == (this.reason in [11, 12, 13])"
   };
   optional string thinking_effort = 18 [
     (buf.validate.field).string.min_len = 1,

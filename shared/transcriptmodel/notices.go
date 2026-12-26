@@ -8,10 +8,6 @@ import (
 )
 
 const (
-	DecisionFallback                   = "decision_fallback"
-	DecisionSelectionFailure           = "decision_selection_failure"
-	DecisionAuthentication             = "decision_authentication"
-	DecisionFitFailure                 = "decision_fit_failure"
 	NoticeReasonCacheWarning           = "cache_warning"
 	NoticeReasonCompaction             = "compaction"
 	NoticeReasonLegacyUntypedNotice    = "legacy_untyped_notice"
@@ -29,14 +25,22 @@ const (
 	NoticeSeverityError   = "error"
 )
 
+type DecisionNoticeReason string
+
+const (
+	DecisionFallback         DecisionNoticeReason = "decision_fallback"
+	DecisionSelectionFailure DecisionNoticeReason = "decision_selection_failure"
+	DecisionAuthentication   DecisionNoticeReason = "decision_authentication"
+)
+
 type DecisionNotice struct {
-	Reason     string              `json:"reason"`
-	Connection config.ConnectionID `json:"connection"`
+	Reason     DecisionNoticeReason `json:"reason"`
+	Connection config.ConnectionID  `json:"connection"`
 }
 
 func (d DecisionNotice) Valid() bool {
 	switch d.Reason {
-	case DecisionFallback, DecisionAuthentication, DecisionSelectionFailure, DecisionFitFailure:
+	case DecisionFallback, DecisionAuthentication, DecisionSelectionFailure:
 		_, err := config.ParseConnectionID(string(d.Connection))
 		return err == nil
 	}

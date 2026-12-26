@@ -786,7 +786,10 @@ func localEntryNoticeFact(entry ChatEntry) TranscriptCommittedRowFact {
 		}
 	}
 	if d := entry.Decision; d != nil {
-		return TranscriptCommittedRowFact{Kind: TranscriptCommittedRowFactNotice, Visibility: entry.Visibility, Notice: &TranscriptNoticeRowFact{Reason: d.Reason, Severity: transcript.NoticeSeverityWarning, Decision: d}}
+		return TranscriptCommittedRowFact{
+			Kind: TranscriptCommittedRowFactNotice, Visibility: entry.Visibility,
+			Notice: &TranscriptNoticeRowFact{Decision: d},
+		}
 	}
 	if entry.ConnectionsUnavailable != nil {
 		return TranscriptCommittedRowFact{

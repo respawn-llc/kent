@@ -32,7 +32,6 @@ export const decisionNoticeKeys = {
   [NoticeReason.DECISION_AUTHENTICATION]: "chatTranscript.notice.decision_authentication",
   [NoticeReason.DECISION_FALLBACK]: "chatTranscript.notice.decision_fallback",
   [NoticeReason.DECISION_SELECTION_FAILURE]: "chatTranscript.notice.decision_selection_failure",
-  [NoticeReason.DECISION_FIT_FAILURE]: "chatTranscript.notice.decision_fit_failure",
 } as const;
 
 export function decisionNoticeReason(reason: NoticeReason): reason is keyof typeof decisionNoticeKeys {

@@ -953,6 +953,25 @@ func transcriptReasoningTraceIdentityProjection(identity *runtime.TranscriptReas
 }
 
 func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowFact) (*transcriptpb.NoticeRow, error) {
+	if decision := fact.Decision; decision != nil {
+		var reason transcriptpb.NoticeReason
+		switch decision.Reason {
+		case transcript.DecisionFallback:
+			reason = transcriptpb.NoticeReason_NOTICE_REASON_DECISION_FALLBACK
+		case transcript.DecisionSelectionFailure:
+			reason = transcriptpb.NoticeReason_NOTICE_REASON_DECISION_SELECTION_FAILURE
+		case transcript.DecisionAuthentication:
+			reason = transcriptpb.NoticeReason_NOTICE_REASON_DECISION_AUTHENTICATION
+		default:
+			return nil, fmt.Errorf("unsupported Decision warning reason %q", decision.Reason)
+		}
+		return &transcriptpb.NoticeRow{
+			Reason:               reason,
+			Severity:             transcriptpb.NoticeSeverity_NOTICE_SEVERITY_WARNING,
+			StepId:               textutil.Pointer(stepID),
+			DecisionConnectionId: textutil.Value(string(decision.Connection)),
+		}, nil
+	}
 	reasons := map[string]transcriptpb.NoticeReason{
 		transcript.NoticeReasonCacheWarning:           transcriptpb.NoticeReason_NOTICE_REASON_CACHE_WARNING,
 		transcript.NoticeReasonCompaction:             transcriptpb.NoticeReason_NOTICE_REASON_COMPACTION,
@@ -962,10 +981,6 @@ func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowF
 		transcript.NoticeReasonProviderModelMismatch:  transcriptpb.NoticeReason_NOTICE_REASON_PROVIDER_MODEL_MISMATCH,
 		transcript.NoticeReasonThinkingUpdate:         transcriptpb.NoticeReason_NOTICE_REASON_THINKING_UPDATE,
 		transcript.NoticeReasonReasoningOmission:      transcriptpb.NoticeReason_NOTICE_REASON_REASONING_OMISSION,
-		transcript.DecisionFallback:                   transcriptpb.NoticeReason_NOTICE_REASON_DECISION_FALLBACK,
-		transcript.DecisionSelectionFailure:           transcriptpb.NoticeReason_NOTICE_REASON_DECISION_SELECTION_FAILURE,
-		transcript.DecisionAuthentication:             transcriptpb.NoticeReason_NOTICE_REASON_DECISION_AUTHENTICATION,
-		transcript.DecisionFitFailure:                 transcriptpb.NoticeReason_NOTICE_REASON_DECISION_FIT_FAILURE,
 		transcript.NoticeReasonConnectionFallback:     transcriptpb.NoticeReason_NOTICE_REASON_CONNECTION_FALLBACK,
 		transcript.NoticeReasonConnectionsUnavailable: transcriptpb.NoticeReason_NOTICE_REASON_CONNECTIONS_UNAVAILABLE,
 		transcript.NoticeReasonPreservedInstructions:  transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS,
@@ -1052,10 +1067,6 @@ func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowF
 			return nil, err
 		}
 		notice.ReasoningOmission = &transcriptpb.ReasoningOmission{Count: count}
-	}
-	if fact.Decision != nil {
-		id := string(fact.Decision.Connection)
-		notice.DecisionConnectionId = &id
 	}
 	if fact.ConnectionFallback != nil {
 		notice.ConnectionFallback = &transcriptpb.ConnectionReplacement{

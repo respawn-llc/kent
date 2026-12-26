@@ -157,7 +157,6 @@ export const englishResources = {
         decision_fallback: "Decision connection {{connection}} failed. Trying Nano.",
         decision_selection_failure:
           "Decision selection failed. Compaction will try to carry forward any previously selected user messages.",
-        decision_fit_failure: "Compaction could not estimate space for selected user messages.",
         worktreeEnter: "Switched worktree to {{name}}{{cwd}}",
         worktreeEnterCwd: "Switched worktree to {{name}}: {{cwd}}",
         worktreeExit: "Switched worktree to main workspace{{cwd}}",

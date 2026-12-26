@@ -3,12 +3,16 @@ package runtime
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"core/server/llm"
+	"core/server/tools"
+	"core/server/workflowruntime"
 	"core/shared/config"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
@@ -123,6 +127,77 @@ func TestSelectedMessagesFitReplacement(t *testing.T) {
 	if len(batches) != 2 || !slices.Equal(batches[0], input) || !slices.Equal(batches[1], []string{"first", "third", "fourth"}) {
 		t.Fatal("next compaction did not use only saved survivors and new input")
 	}
+}
+
+func TestCompactionCommitsWhenReminderEstimateFails(t *testing.T) {
+	diagnostics := make(chan error, 1)
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(compactionEstimateDiagnostics{
+		Handler: slog.NewTextHandler(io.Discard, nil),
+		errors:  diagnostics,
+	}))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+	decision := testCompactionDecision()
+	setDecisionTestTarget(decision)
+	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(100, 1, 16000)}}
+	var warnings []TranscriptCommittedRowFact
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{
+		Decision: decision, Model: "gpt-6-sol", CompactionMode: "native",
+		// Native compaction can run without tools; the continuation shape
+		// requires a tool in shell-command mode.
+		WorkflowPrompt: &workflowruntime.PromptContract{CompletionMode: workflowruntime.CompletionModeShellCommand},
+		OnEvent: func(event Event) {
+			for _, row := range TranscriptCommittedRowFactsFromEvent(event) {
+				if row.Notice != nil && row.Notice.Decision != nil {
+					warnings = append(warnings, row)
+				}
+			}
+		},
+	})
+	if err := seedMessages(engine, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("keep this instruction")}); err != nil {
+		t.Fatal(err)
+	}
+	completeManualEligibilityAgentStep(t, engine)
+	scheduleManualCompactionAndWait(t, engine)
+	if engine.CompactionCount() != 1 {
+		t.Fatal("ordinary compaction did not commit")
+	}
+	for _, row := range TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, engine).Snapshot) {
+		if row.Notice != nil && len(row.Notice.PreservedInstructions) != 0 {
+			t.Fatalf("paged transcript contains an unestimated reminder: %+v", row.Notice)
+		}
+	}
+	select {
+	case err := <-diagnostics:
+		if !errors.Is(err, llm.ErrInvalidRequest) {
+			t.Fatalf("estimation diagnostic = %v, want invalid request", err)
+		}
+	default:
+		t.Fatal("missing estimation diagnostic")
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("live transcript contains %d Decision warnings after estimate failure", len(warnings))
+	}
+}
+
+type compactionEstimateDiagnostics struct {
+	slog.Handler
+	errors chan<- error
+}
+
+func (h compactionEstimateDiagnostics) Handle(ctx context.Context, record slog.Record) error {
+	if record.Level == slog.LevelWarn {
+		record.Attrs(func(attr slog.Attr) bool {
+			if err, ok := attr.Value.Any().(error); attr.Key == "error" && ok && errors.Is(err, llm.ErrInvalidRequest) {
+				select {
+				case h.errors <- err:
+				default:
+				}
+			}
+			return true
+		})
+	}
+	return h.Handler.Handle(ctx, record)
 }
 
 func TestDecisionRetriesThenUsesConfiguredNano(t *testing.T) {
