@@ -21,11 +21,23 @@ type WorkflowTaskInitialBranchError struct {
 	Ref                *string
 	Remote             *string
 	ExistingBranchName *string
+	Cause              error
 }
 
 func (e *WorkflowTaskInitialBranchError) Error() string {
 	if e == nil {
 		return "workflow task initial branch failed"
 	}
-	return fmt.Sprintf("workflow task initial branch %q failed: %s", e.BranchName, e.Reason)
+	message := fmt.Sprintf("workflow task initial branch %q failed: %s", e.BranchName, e.Reason)
+	if e.Cause != nil {
+		return message + ": " + e.Cause.Error()
+	}
+	return message
+}
+
+func (e *WorkflowTaskInitialBranchError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
 }

@@ -3,6 +3,7 @@ package transport
 import (
 	"database/sql"
 	"errors"
+	"strings"
 
 	"core/server/workflow"
 	"core/server/workflowstore"
@@ -175,9 +176,14 @@ func binaryTaskExecutionDetail(err error) proto.Message {
 		if conversionErr != nil {
 			return binaryInternalFailure(conversionErr)
 		}
+		var diagnostic *string
+		if branch.Cause != nil {
+			value := strings.ToValidUTF8(branch.Cause.Error(), "\uFFFD")
+			diagnostic = &value
+		}
 		return &taskpb.InitialBranchDetails{
 			Reason: reason, BranchName: branch.BranchName, Ref: branch.Ref, Remote: branch.Remote,
-			ExistingBranchName: branch.ExistingBranchName,
+			ExistingBranchName: branch.ExistingBranchName, Diagnostic: diagnostic,
 		}
 	case errors.As(err, &contextSelection):
 		return &taskpb.ContextSelectionRequiredDetails{TaskId: contextSelection.TaskID}

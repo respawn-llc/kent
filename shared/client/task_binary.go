@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 
 	"core/shared/protoapi"
@@ -58,9 +59,14 @@ func taskExecutionResolutionGeneratedError(detail *taskpb.ExecutionTargetResolut
 
 func taskInitialBranchGeneratedError(detail *taskpb.InitialBranchDetails) error {
 	reason := protoapi.TaskInitialBranchReason.FromProto(detail.Reason)
+	var cause error
+	if detail.Diagnostic != nil {
+		cause = errors.New(*detail.Diagnostic)
+	}
 	return &serverapi.WorkflowTaskInitialBranchError{
 		Reason: serverapi.WorkflowTaskInitialBranchErrorReason(reason), BranchName: detail.BranchName,
 		Ref: detail.Ref, Remote: detail.Remote, ExistingBranchName: detail.ExistingBranchName,
+		Cause: cause,
 	}
 }
 
