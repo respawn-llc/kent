@@ -1052,7 +1052,8 @@ func (f *currentNodeRunnerFixture) runHeadlessOrdinaryContinuation(
 	liveRunObserver := runtimecontrol.NewService(f.authority, f.metadata).
 		WithLiveWatchPromptSources(f.runtimes, f.runtimes)
 	headless := runprompt.NewInProcessRunPromptClient(runprompt.HeadlessBootstrap{
-		Metadata: f.metadata,
+		Operations: sessionfixture.Operations(t),
+		Metadata:   f.metadata,
 		SessionLaunch: sessionlaunch.NewService(launch.Planner{
 			Config:            f.cfg,
 			ContainerDir:      filepath.Join(f.cfg.PersistenceRoot, "projects", f.projectID, "sessions"),

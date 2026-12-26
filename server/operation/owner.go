@@ -46,11 +46,12 @@ func Run[T any](callerCtx context.Context, owner *OperationOwner, run func(Opera
 	if err != nil {
 		return result, err
 	}
-	if err := operation.Await(callerCtx); err != nil {
+	completed, err := operation.await(callerCtx)
+	if !completed {
 		var empty T
 		return empty, err
 	}
-	return result, nil
+	return result, err
 }
 
 func (o *OperationOwner) Start(
@@ -101,17 +102,22 @@ func (o *OperationOwner) Start(
 }
 
 func (o *Operation) Await(ctx context.Context) error {
+	_, err := o.await(ctx)
+	return err
+}
+
+func (o *Operation) await(ctx context.Context) (bool, error) {
 	if o == nil {
-		return errors.New("operation is required")
+		return false, errors.New("operation is required")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	select {
 	case err := <-o.done:
-		return err
+		return true, err
 	case <-ctx.Done():
-		return context.Cause(ctx)
+		return false, context.Cause(ctx)
 	}
 }
 
