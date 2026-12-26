@@ -114,6 +114,14 @@
 - Clients must not stringify errors or depend on server-authored human-readable messages.
 - When Task Start returns `internal_failure` with a cause, clients may display that cause as the API error message. Without a cause, clients must use the generic Start failure message.
 
+### User-facing errors
+
+- Desktop, mobile, CLI and TUI must classify every Kent failure shown to a person, including local failures. They must explain the failed action, its cause when known and what the user can do to fix it.
+- Clients must derive the explanation from typed facts. The server must retain relevant underlying causes. A general error category must not imply a more specific cause without evidence.
+- An RPC method, code, exception, raw diagnostic or stack trace must not substitute for a readable explanation. Clients must keep useful diagnostic details available separately without revealing secrets. This rule must not rewrite user content or command output.
+- Clients must reserve the generic unknown error for genuinely unrecognized failures. When only a change to Kent can resolve a failure, including an internal defect or unknown failure with no user remedy, the message must ask the user to file a bug and include [the GitHub issue link](https://github.com/respawn-llc/kent/issues/new). Plain-text output must include the address.
+- Recovery actions must address the actual failure. Clients must offer Retry only when repeating the operation could resolve it. When the user must change something first, explain the change and offer the applicable action or status check. A check must give visible feedback even when the state has not changed.
+
 ## Validation And Decoding
 
 - External request values must be validated once at the earliest server request boundary before downstream server logic consumes them.
