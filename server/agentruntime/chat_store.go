@@ -536,13 +536,13 @@ func (s *chatStore) CommittedEntryCount() int {
 	return s.transcriptEntryCount
 }
 
-func (s *chatStore) activeWebPArtifacts() []session.WebPArtifact {
+func (s *chatStore) activeWebPArtifacts() map[runtimeids.ToolCallID]session.WebPArtifact {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var files []session.WebPArtifact
-	for _, call := range s.calls {
+	files := make(map[runtimeids.ToolCallID]session.WebPArtifact)
+	for id, call := range s.calls {
 		if completion := call.completion; completion != nil && completion.WebP != nil && completion.WebP.File != nil {
-			files = append(files, *completion.WebP.File)
+			files[id] = *completion.WebP.File
 		}
 	}
 	return files
