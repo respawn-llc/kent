@@ -61,6 +61,25 @@ type remoteDialPlan struct {
 	endpoints []rpcwire.Endpoint
 }
 
+// RemoteTarget selects the endpoint independently of the Project or Session attachment.
+type RemoteTarget interface {
+	dialPlan() (remoteDialPlan, error)
+}
+
+// ConfiguredTarget applies Kent's configured TCP and local socket preferences.
+type ConfiguredTarget config.Connection
+
+// WebSocketTarget is an explicit ws:// or wss:// URL, including its RPC path.
+type WebSocketTarget string
+
+func (target WebSocketTarget) dialPlan() (remoteDialPlan, error) {
+	endpoint, err := rpcwire.ParseWebSocketEndpoint(string(target))
+	if err != nil {
+		return remoteDialPlan{}, err
+	}
+	return remoteDialPlan{endpoints: []rpcwire.Endpoint{endpoint}}, nil
+}
+
 type remoteControlConn struct {
 	conn      rpcwire.Conn
 	mu        sync.Mutex
@@ -80,7 +99,8 @@ type remoteSessionControl struct {
 	initialControl *remoteControlConn
 }
 
-func configuredRemoteDialPlan(cfg config.Connection) (remoteDialPlan, error) {
+func (target ConfiguredTarget) dialPlan() (remoteDialPlan, error) {
+	cfg := config.Connection(target)
 	tcpEndpoint, err := rpcwire.ParseWebSocketEndpoint(cfg.RPCURL())
 	if err != nil {
 		return remoteDialPlan{}, err
@@ -106,7 +126,8 @@ func configuredRemoteDialPlan(cfg config.Connection) (remoteDialPlan, error) {
 func shouldPreferConfiguredLocalSocket(cfg config.Connection) bool {
 	// Explicit TCP target overrides must stay authoritative; the derived unix socket
 	// is only a default local optimization for the standard local attach target.
-	if hasExplicitTCPServerTarget(cfg) {
+	sources := cfg.Source.Sources
+	if sources["server_host"].Configured() || sources["server_port"].Configured() {
 		return false
 	}
 	host := strings.TrimSpace(cfg.ServerHost)
@@ -117,42 +138,45 @@ func shouldPreferConfiguredLocalSocket(cfg config.Connection) bool {
 	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
-func hasExplicitTCPServerTarget(cfg config.Connection) bool {
-	sources := cfg.Source.Sources
-	if len(sources) == 0 {
-		return false
+func dialRemote(ctx context.Context, target RemoteTarget, intent *remoteAttachmentIntent) (*Remote, error) {
+	if target == nil {
+		return nil, errors.New("remote target is required")
 	}
-	return sources["server_host"].Configured() || sources["server_port"].Configured()
-}
-
-func dialRemoteWithTransport(ctx context.Context, plan remoteDialPlan, transport rpcwire.ClientTransport, attachIntent *remoteAttachmentIntent) (*Remote, error) {
-	conn, err := plan.dial(ctx, transport)
+	plan, err := target.dialPlan()
 	if err != nil {
 		return nil, err
 	}
-	setup := remoteConnectionSetup{attach: attachIntent}
-	state, err := setup.run(ctx, conn)
+	conn, state, err := plan.open(ctx, remoteConnectionSetup{attach: intent})
 	if err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
-	return state.remote(plan, transport, conn), nil
+	return state.remote(plan, conn), nil
 }
 
-func (state remoteConnectionState) remote(plan remoteDialPlan, transport rpcwire.ClientTransport, conn rpcwire.Conn) *Remote {
+func (state remoteConnectionState) remote(plan remoteDialPlan, conn rpcwire.Conn) *Remote {
 	return &Remote{
 		plan:       plan,
-		transport:  transport,
 		control:    newRemoteControlConn(conn),
 		identity:   state.identity,
 		attachment: state.attachment,
 	}
 }
 
-func (p remoteDialPlan) dial(ctx context.Context, transport rpcwire.ClientTransport) (rpcwire.Conn, error) {
-	if len(p.endpoints) == 0 {
-		return nil, errors.New("remote rpc endpoint is required")
+func (p remoteDialPlan) open(ctx context.Context, setup remoteConnectionSetup) (rpcwire.Conn, remoteConnectionState, error) {
+	conn, err := p.dial(ctx)
+	if err != nil {
+		return nil, remoteConnectionState{}, err
 	}
+	state, err := setup.run(ctx, conn)
+	if err != nil {
+		_ = conn.Close()
+		return nil, remoteConnectionState{}, err
+	}
+	return conn, state, nil
+}
+
+func (p remoteDialPlan) dial(ctx context.Context) (rpcwire.Conn, error) {
+	transport := rpcwire.NewWebSocketTransport()
 	var dialErr error
 	for i, endpoint := range p.endpoints {
 		dialCtx, cancel := endpointDialContext(ctx, endpoint, i < len(p.endpoints)-1)
@@ -233,18 +257,12 @@ func (c *Remote) openSetupRPCConnForAttachment(
 	if err := c.ensureOpen(); err != nil {
 		return nil, nil, remoteConnectionState{}, err
 	}
-	conn, err := c.plan.dial(ctx, c.transport)
-	if err != nil {
-		return nil, nil, remoteConnectionState{}, err
-	}
-	cleanup := func() { _ = conn.Close() }
 	setup := remoteConnectionSetup{rootID: c.expectedRootID.Load(), previous: attachment, attach: additionalAttachmentIntent}
-	state, err := setup.run(ctx, conn)
+	conn, state, err := c.plan.open(ctx, setup)
 	if err != nil {
-		cleanup()
 		return nil, nil, remoteConnectionState{}, err
 	}
-	return conn, cleanup, state, nil
+	return conn, func() { _ = conn.Close() }, state, nil
 }
 
 type subscriptionTarget struct {
@@ -281,7 +299,7 @@ func (c *Remote) sessionSubscriptionTarget(ctx context.Context, selector runtime
 		cleanup()
 		return subscriptionTarget{}, errors.New("Session handoff attachment is required")
 	}
-	handoffRemote := state.remote(c.plan, c.transport, conn)
+	handoffRemote := state.remote(c.plan, conn)
 	handoffRemote.expectedRootID.Store(c.expectedRootID.Load())
 	candidate := &remoteSessionControl{
 		sessionID:      state.attachment.GetSession().SessionId,

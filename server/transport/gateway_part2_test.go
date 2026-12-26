@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/postprocessfixture"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
@@ -172,13 +173,13 @@ func TestGatewayProjectRemoteContinuesAfterActiveStepScheduledCrossProjectMove(t
 		t.Fatalf("EnsureDurable foreign: %v", err)
 	}
 
-	remote, err := remoteclient.DialRemoteURLForProject(
+	remote, err := remoteclient.DialRemoteForProject(
 		context.Background(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		sourceBinding.ProjectID,
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	transcript, err := remote.SubscribeSessionTranscript(context.Background(), &transcriptpb.SubscribeRequest{
@@ -601,9 +602,9 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 		t.Fatalf("start foreign process: %v", err)
 	}
 
-	remote, err := remoteclient.DialRemoteURLForProject(context.Background(), "ws"+server.URL[len("http"):], bindingA.ProjectID)
+	remote, err := remoteclient.DialRemoteForProject(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), bindingA.ProjectID)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -616,9 +617,9 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 	if len(listed.Processes) != 1 || listed.Processes[0].Id != ownResult.SessionID {
 		t.Fatalf("expected only own project process, got %+v", listed.Processes)
 	}
-	unbound, err := remoteclient.DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	unbound, err := remoteclient.DialRemote(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = unbound.Close() }()
 	for name, client := range map[string]*remoteclient.Remote{"unbound": unbound, "unrelated Project": remote} {
@@ -668,9 +669,9 @@ func TestGatewayProcessAccessWithoutProviderCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start process: %v", err)
 	}
-	remote, err := remoteclient.DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	if _, err := remote.GetProcess(context.Background(), &processpb.GetRequest{ProcessId: started.SessionID}); err != nil {
@@ -688,7 +689,7 @@ func TestGatewayRemoteResolveWorktreeCreateTarget(t *testing.T) {
 
 	store := createGatewayAuthoritativeSession(t, appCore)
 
-	remote, err := remoteclient.DialRemoteURLForProject(context.Background(), "ws"+server.URL[len("http"):], appCore.ProjectID())
+	remote, err := remoteclient.DialRemoteForProject(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), appCore.ProjectID())
 	if err != nil {
 		t.Fatalf("DialRemote: %v", err)
 	}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/testsetup"
 	"core/server/core"
 	"core/server/metadata"
@@ -116,7 +117,7 @@ func TestTaskCreateSerializationConflictRoundTrip(t *testing.T) {
 	}
 	server := httptest.NewServer(gateway.Handler())
 	defer server.Close()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +153,7 @@ func TestTaskStartDefaultBranchResolutionFailureRoundTrip(t *testing.T) {
 	}
 	server := httptest.NewServer(gateway.Handler())
 	defer server.Close()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +182,7 @@ func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 	app, server := newGatewayTestServer(t)
 	defer server.Close()
 	defer func() { _ = app.Close() }()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +283,7 @@ func TestTaskDeleteBranchCleanupRoundTrip(t *testing.T) {
 					runGatewayGit(t, facts.CanonicalRoot, "commit", "--allow-empty", "-m", "unmerged task work")
 				}
 			}
-			remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+			remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -351,7 +352,7 @@ func TestTaskDeleteBlockedWorktreeRoundTrip(t *testing.T) {
 			t.Fatalf("bind managed Worktree: rows=%d error=%v", updated, err)
 		}
 	}
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +379,7 @@ func TestWorkflowBinaryMissingCustomRefDraftRoundTrip(t *testing.T) {
 	app, server := newGatewayTestServer(t)
 	defer server.Close()
 	defer func() { _ = app.Close() }()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +449,7 @@ func TestWorkflowTaskListReportsExcludedLabelIdentity(t *testing.T) {
 	defer server.Close()
 	defer func() { _ = app.Close() }()
 	createGatewaySearchableTask(t, app)
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +482,7 @@ func TestWorkflowBinaryLabelsInteroperateWithTaskDetails(t *testing.T) {
 	defer server.Close()
 	defer func() { _ = app.Close() }()
 	task := createGatewaySearchableTask(t, app)
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +592,7 @@ func TestWorkflowBinaryAuthenticationAndReadiness(t *testing.T) {
 			}
 			server := httptest.NewServer(gateway.Handler())
 			defer server.Close()
-			remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+			remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 			if err != nil {
 				t.Fatal(err)
 			}

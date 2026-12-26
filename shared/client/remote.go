@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 
 	"core/shared/apicontract"
-	"core/shared/config"
 	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
@@ -18,7 +17,6 @@ import (
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/protocol"
-	"core/shared/rpcwire"
 	"core/shared/serverapi"
 
 	"google.golang.org/protobuf/proto"
@@ -50,7 +48,6 @@ func validateRuntimeLiveResponseSession(operation string, requestedSessionID str
 
 type Remote struct {
 	plan           remoteDialPlan
-	transport      rpcwire.ClientTransport
 	mu             sync.Mutex
 	control        *remoteControlConn
 	draftHandoff   *remoteSessionControl
@@ -60,60 +57,40 @@ type Remote struct {
 	closed         atomic.Bool
 }
 
-func DialRemoteURL(ctx context.Context, rpcURL string) (*Remote, error) {
-	return dialRemoteURL(ctx, rpcURL, nil)
+func DialRemote(ctx context.Context, target RemoteTarget) (*Remote, error) {
+	return dialRemote(ctx, target, nil)
 }
 
-func DialRemoteURLForProject(ctx context.Context, rpcURL string, projectID string) (*Remote, error) {
+func DialRemoteForProject(ctx context.Context, target RemoteTarget, projectID string) (*Remote, error) {
 	intent, err := newRemoteDefaultProjectAttachmentIntent(projectID)
 	if err != nil {
 		return nil, err
 	}
-	return dialRemoteURL(ctx, rpcURL, intent)
+	return dialRemote(ctx, target, intent)
 }
 
-func DialRemoteURLForProjectWorkspace(ctx context.Context, rpcURL string, projectID string, workspaceRoot string) (*Remote, error) {
+func DialRemoteForProjectWorkspace(ctx context.Context, target RemoteTarget, projectID string, workspaceRoot string) (*Remote, error) {
 	intent, err := newRemoteProjectWorkspaceRootAttachmentIntent(projectID, workspaceRoot)
 	if err != nil {
 		return nil, err
 	}
-	return dialRemoteURL(ctx, rpcURL, intent)
+	return dialRemote(ctx, target, intent)
 }
 
-func DialRemoteURLForSession(ctx context.Context, rpcURL string, sessionID string) (*Remote, error) {
-	intent, err := newRemoteSessionAttachmentIntent(sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return dialRemoteURL(ctx, rpcURL, intent)
-}
-
-func DialConfiguredRemote(ctx context.Context, cfg config.Connection) (*Remote, error) {
-	return dialConfiguredRemote(ctx, cfg, nil)
-}
-
-func DialConfiguredRemoteForProjectWorkspace(ctx context.Context, cfg config.Connection, projectID string, workspaceRoot string) (*Remote, error) {
-	intent, err := newRemoteProjectWorkspaceRootAttachmentIntent(projectID, workspaceRoot)
-	if err != nil {
-		return nil, err
-	}
-	return dialConfiguredRemote(ctx, cfg, intent)
-}
-
-func DialConfiguredRemoteForProjectWorkspaceID(ctx context.Context, cfg config.Connection, projectID string, workspaceID string) (*Remote, error) {
+func DialRemoteForProjectWorkspaceID(ctx context.Context, target RemoteTarget, projectID string, workspaceID string) (*Remote, error) {
 	intent, err := newRemoteProjectWorkspaceIDAttachmentIntent(projectID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	return dialConfiguredRemote(ctx, cfg, intent)
+	return dialRemote(ctx, target, intent)
 }
 
-func DialConfiguredRemoteForSession(ctx context.Context, cfg config.Connection, sessionID string) (*Remote, error) {
+func DialRemoteForSession(ctx context.Context, target RemoteTarget, sessionID string) (*Remote, error) {
 	intent, err := newRemoteSessionAttachmentIntent(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	return dialConfiguredRemote(ctx, cfg, intent)
+	return dialRemote(ctx, target, intent)
 }
 
 func (c *Remote) Close() error {
@@ -594,22 +571,6 @@ func (c *Remote) ensureControl(ctx context.Context) (*remoteControlConn, error) 
 	c.identity = state.identity
 	c.attachment = state.attachment
 	return control, nil
-}
-
-func dialRemoteURL(ctx context.Context, rpcURL string, intent *remoteAttachmentIntent) (*Remote, error) {
-	endpoint, err := rpcwire.ParseWebSocketEndpoint(strings.TrimSpace(rpcURL))
-	if err != nil {
-		return nil, err
-	}
-	return dialRemoteWithTransport(ctx, remoteDialPlan{endpoints: []rpcwire.Endpoint{endpoint}}, rpcwire.NewWebSocketTransport(), intent)
-}
-
-func dialConfiguredRemote(ctx context.Context, cfg config.Connection, intent *remoteAttachmentIntent) (*Remote, error) {
-	plan, err := configuredRemoteDialPlan(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return dialRemoteWithTransport(ctx, plan, rpcwire.NewWebSocketTransport(), intent)
 }
 
 var _ apicontract.ProjectViewService = (*Remote)(nil)

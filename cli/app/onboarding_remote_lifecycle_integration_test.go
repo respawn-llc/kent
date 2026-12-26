@@ -68,7 +68,7 @@ func runOnboardingRemoteLifecycleHelper(configPath string) error {
 		}
 		go cancelOnboardingLifecycleWhenFileExists(ctx, cancel, *processConfig.CancelPath)
 	}
-	remote, err := client.DialRemoteURL(ctx, processConfig.Endpoint)
+	remote, err := client.DialRemote(ctx, client.WebSocketTarget(processConfig.Endpoint))
 	if err != nil {
 		return fmt.Errorf("dial onboarding lifecycle remote: %w", err)
 	}
@@ -422,7 +422,7 @@ func runOnboardingLifecycleTerminal(binary, processConfigPath string, inputs []o
 
 func TestOnboardingFinalizationRemoteDeadlineIsIndeterminateUntilCallerClosesRemote(t *testing.T) {
 	server := newGatedOnboardingServer(t)
-	remote, err := client.DialRemoteURL(context.Background(), server.endpoint())
+	remote, err := client.DialRemote(context.Background(), client.WebSocketTarget(server.endpoint()))
 	if err != nil {
 		t.Fatalf("dial gated remote: %v", err)
 	}
