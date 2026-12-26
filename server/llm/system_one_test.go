@@ -142,48 +142,85 @@ func TestSystemOneRejectsIncompleteAnswersAfterRecordingUsage(t *testing.T) {
 	}
 }
 
-func TestSystemOneReturnsNamedZero(t *testing.T) {
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		var body struct {
-			Model     string
-			Questions map[string]struct{ Type string }
-			Truncate  *bool
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		if r.Method != "POST" || r.URL.Path != "/v1/systemone" || r.Header.Get("Authorization") != "Bearer fixture" || body.Truncate != nil || body.Model != "alias" || body.Questions["a"].Type != "noul" {
-			t.Error("unexpected System One dispatch")
-		}
-		_, _ = w.Write([]byte(`{"model":"served","usage":{"input_tokens":7,"output_tokens":0},"answers":{"a":{"type":"noul","noul":0}}}`))
-	}))
-	defer server.Close()
-	base := server.URL + "/v1"
-	response, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &base}, "alias", &DispatchAuth{Header: "Bearer fixture"}, time.Second, DecisionBatch{
-		State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
-	}, nil, nil)
-	value, ok := response.Answers["a"]
-	if err != nil || calls != 1 || !ok || value != 0 || response.ServedModel == nil || *response.ServedModel != "served" {
-		t.Fatalf("result=%+v calls=%d err=%v", response, calls, err)
+func TestSystemOneStandardRequestReturnsNamedZero(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		basePath string
+		auth     *DispatchAuth
+	}{
+		{name: "local versioned base", basePath: "/v1"},
+		{name: "authenticated root base", auth: &DispatchAuth{Header: "Bearer fixture"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				authHeaders := r.Header.Values("Authorization")
+				validAuth := tc.auth == nil && len(authHeaders) == 0 ||
+					tc.auth != nil && len(authHeaders) == 1 && authHeaders[0] == tc.auth.Header
+				var body struct {
+					Model string
+					State []struct {
+						Name string
+						Text string
+					}
+					Questions map[string]struct {
+						Type         string
+						Instructions string
+					}
+				}
+				decoder := json.NewDecoder(r.Body)
+				decoder.DisallowUnknownFields()
+				if err := decoder.Decode(&body); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				question := body.Questions["a"]
+				if r.Method != http.MethodPost || r.URL.Path != tc.basePath+"/systemone" ||
+					r.Header.Get("Content-Type") != "application/json" || !validAuth || body.Model != "alias" ||
+					len(body.State) != 1 || body.State[0].Name != "a" || body.State[0].Text != "example" ||
+					len(body.Questions) != 1 || question.Type != "noul" || question.Instructions != "keep?" {
+					t.Errorf("unexpected System One dispatch: %s %s, body=%+v", r.Method, r.URL.Path, body)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = w.Write([]byte(`{"model":"served","usage":{"input_tokens":7,"output_tokens":0},"answers":{"a":{"type":"noul","noul":0}}}`))
+			}))
+			defer server.Close()
+			base := server.URL + tc.basePath
+			definition := config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &base}
+			response, err := RequestDecision(t.Context(), definition, "alias", tc.auth, time.Second, DecisionBatch{
+				State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
+			}, nil, nil)
+			value, ok := response.Answers["a"]
+			if err != nil || calls.Load() != 1 || !ok || value != 0 || response.ServedModel == nil || *response.ServedModel != "served" {
+				t.Fatalf("result=%+v calls=%d err=%v", response, calls.Load(), err)
+			}
+		})
 	}
 }
 
 func TestSystemOneReportsTypedOverflow(t *testing.T) {
-	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body struct{ Truncate *bool }
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Truncate == nil || *body.Truncate {
-				t.Error("expected explicit strict overflow request")
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{status: http.StatusBadRequest, body: `{"detail":{"code":"max_tokens_exceeded"}}`},
+		{status: http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			_, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}, "model", nil, time.Second, DecisionBatch{
+				State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
+			}, nil, nil)
+			if !IsContextLengthOverflowError(err) {
+				t.Fatalf("status=%d err=%v", tc.status, err)
 			}
-			w.WriteHeader(status)
-			_, _ = w.Write([]byte(`{"detail":{"code":"max_tokens_exceeded"}}`))
-		}))
-		_, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL, OMLXStrictOverflow: true}, "model", nil, time.Second, DecisionBatch{State: []DecisionCandidate{{"a", "example"}}, Questions: map[string]string{"a": "keep?"}}, nil, nil)
-		server.Close()
-		if !IsContextLengthOverflowError(err) {
-			t.Fatalf("status=%d err=%v", status, err)
-		}
+		})
 	}
 }

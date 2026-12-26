@@ -68,7 +68,6 @@ func (p *PreparedRuntimeClient) takeIfBound(id config.ConnectionID, definition c
 	candidate := p.connection.Definition
 	if p.connection.ID == id && candidate.Protocol == definition.Protocol &&
 		candidate.Capabilities == definition.Capabilities &&
-		candidate.OMLXStrictOverflow == definition.OMLXStrictOverflow &&
 		textutil.EqualOptional(candidate.Endpoint, definition.Endpoint) &&
 		textutil.EqualOptional(candidate.EnvironmentVariable, definition.EnvironmentVariable) &&
 		textutil.EqualOptional(candidate.SpeechToTextModel, definition.SpeechToTextModel) {
