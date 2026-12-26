@@ -145,31 +145,17 @@ func (s *SessionLifecycleService) RetargetSessionWorkspace(ctx context.Context, 
 	if s.metadata == nil {
 		return nil, errors.New("Session metadata is required")
 	}
-	type reply struct {
-		response *sessionlaunchpb.SessionRetargetWorkspaceSuccess
-		err      error
-	}
-	result := make(chan reply, 1)
-	_, err := s.operations.Start(ctx, func(scope operation.OperationScope) error {
-		scheduled := false
-		response, runErr := s.retargetSessionWorkspace(scope, req, func(ack *worktreepb.ScheduledAcknowledgement) {
-			scheduled = true
-			result <- reply{response: &sessionlaunchpb.SessionRetargetWorkspaceSuccess{Scheduled: ack}}
-		})
-		if !scheduled {
-			result <- reply{response: response, err: runErr}
-		}
-		return runErr
+	return runRetarget(ctx, s.operations, func(scope operation.OperationScope, scheduled func(*worktreepb.ScheduledAcknowledgement)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
+		return s.retargetSessionWorkspace(scope, req, scheduled)
 	})
-	if err != nil {
-		return nil, err
-	}
-	select {
-	case outcome := <-result:
-		return outcome.response, outcome.err
-	case <-ctx.Done():
-		return nil, context.Cause(ctx)
-	}
+}
+
+func runRetarget(ctx context.Context, owner *operation.OperationOwner, run func(operation.OperationScope, func(*worktreepb.ScheduledAcknowledgement)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
+	return operation.RunScheduled(ctx, owner, func(scope operation.OperationScope, scheduled func(*sessionlaunchpb.SessionRetargetWorkspaceSuccess)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
+		return run(scope, func(ack *worktreepb.ScheduledAcknowledgement) {
+			scheduled(&sessionlaunchpb.SessionRetargetWorkspaceSuccess{Scheduled: ack})
+		})
+	})
 }
 
 func (s *SessionLifecycleService) retargetSessionWorkspace(scope operation.OperationScope, req *sessionlaunchpb.SessionRetargetWorkspaceRequest, scheduled func(*worktreepb.ScheduledAcknowledgement)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {

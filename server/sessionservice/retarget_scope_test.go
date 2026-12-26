@@ -222,32 +222,9 @@ func (s *SessionWorkspaceRetargeter) observeRetarget(
 	t.Helper()
 	owner := operation.NewOperationOwner()
 	t.Cleanup(func() { _ = owner.Close() })
-	type outcome struct {
-		response *sessionlaunchpb.SessionRetargetWorkspaceSuccess
-		err      error
-	}
-	reply := make(chan outcome, 1)
-	_, err := owner.Start(ctx, func(scope operation.OperationScope) error {
-		scheduled := false
-		response, runErr := s.RetargetWorkspace(scope, request, origin, id, resolve,
-			func(ack *worktreepb.ScheduledAcknowledgement) {
-				scheduled = true
-				reply <- outcome{response: &sessionlaunchpb.SessionRetargetWorkspaceSuccess{Scheduled: ack}}
-			}, completion)
-		if !scheduled {
-			reply <- outcome{response: response, err: runErr}
-		}
-		return runErr
+	return runRetarget(ctx, owner, func(scope operation.OperationScope, scheduled func(*worktreepb.ScheduledAcknowledgement)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
+		return s.RetargetWorkspace(scope, request, origin, id, resolve, scheduled, completion)
 	})
-	if err != nil {
-		return nil, err
-	}
-	select {
-	case result := <-reply:
-		return result.response, result.err
-	case <-ctx.Done():
-		return nil, context.Cause(ctx)
-	}
 }
 
 func (s *SessionWorkspaceRetargeter) retargetWorkspace(t *testing.T, ctx context.Context, request metadata.SessionWorkspaceRetargetRequest) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
