@@ -26,8 +26,7 @@ func (e *Engine) fitCompactionInstructions(ctx context.Context, out *compactionO
 	collector := newMetaContextCollector(nil)
 	collector.addMessages(meta)
 	projection := collector.result().Projection()
-	known := append(continuationPrefix(engine, projection), e.compactionRunningShellReminder()...)
-	known = append(known, projection.Environment...)
+	known := append(continuationPrefix(engine, projection), projection.Environment...)
 	request.Items = append(llm.ItemsFromMessages(known), preview...)
 	budget := int(e.contextPolicy.ContextWindowTokens) - request.MaxTokens
 	return out.fitSelectedMessages(e.connectionSnapshot().estimator, request, budget)
