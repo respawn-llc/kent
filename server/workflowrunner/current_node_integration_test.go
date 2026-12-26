@@ -21,6 +21,7 @@ import (
 
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/requestfixture"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
 	"core/prompts"
@@ -39,7 +40,6 @@ import (
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
-	askquestion "core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowruntime"
@@ -751,32 +751,19 @@ func (f *currentNodeRunnerFixture) openRetainedRuntime(
 	if prepared == nil {
 		t.Fatalf("runtime client was never prepared for Session %s", sessionID)
 	}
-	filesystemContext, err := runtimewire.NewFilesystemContext(f.workspace, f.workspace, f.projectID)
-	if err != nil {
-		t.Fatalf("create retained runtime filesystem context: %v", err)
-	}
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot: f.workspace,
-			FilesystemContext: askquestion.FilesystemContext{Access: filesystemContext.Access},
-			Client:            f.client,
-			RuntimeSettings: launch.RuntimeSettings{
-				ActiveSettings:        prepared.ActiveSettings,
-				EnabledTools:          prepared.EnabledTools,
-				Source:                config.SourceReport{Sources: prepared.Sources},
-				QuestionsEnabled:      true,
-				AutoCompactionEnabled: true,
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("build retained runtime plan: %v", err)
-	}
-	attachment, err := f.authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
-		SessionID: sessionID,
+	return f.openPreparedRuntime(t, context.Background(), sessionID, f.workspace, *prepared)
+}
 
-		Runtime: &plan,
+func (f *currentNodeRunnerFixture) openPreparedRuntime(t *testing.T, ctx context.Context, sessionID runtimeids.SessionID, root string, prepared runtimewire.RuntimeClientRequest) runtimeids.SessionResourceRef {
+	t.Helper()
+	options := sessionfixture.WorkspaceOptions(t, root, f.projectID, f.client, launch.RuntimeSettings{
+		ActiveSettings: prepared.ActiveSettings, EnabledTools: prepared.EnabledTools,
+		Source:           config.SourceReport{Sources: prepared.Sources},
+		QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
+	options.MainWorkspaceRoot = f.workspace
+	plan := sessionfixture.Plan(t, options)
+	attachment, err := f.authority.OpenRuntime(ctx, sessionruntime.RuntimeOpenRequest{SessionID: sessionID, Runtime: &plan})
 	if err != nil {
 		t.Fatalf("open retained runtime: %v", err)
 	}
@@ -2685,38 +2672,11 @@ func TestCompletedReplacementSynchronizesRetainedResidentSessionTools(t *testing
 			if _, err := f.commitCurrentNode(ctx, workflowstore.CurrentNodeCompletionRequest{Source: source, TransitionID: "done"}); err != nil {
 				t.Fatal(err)
 			}
-			filesystem, err := runtimewire.NewFilesystemContext(original.Root, original.Root, f.projectID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			first := f.runtimeRequests()[0]
-			plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-				RuntimeInputs: runtimewire.RuntimeInputs{
-					MainWorkspaceRoot: f.workspace,
-					FilesystemContext: filesystem,
-					Client:            f.client,
-					RuntimeSettings: launch.RuntimeSettings{
-						ActiveSettings:        first.ActiveSettings,
-						EnabledTools:          first.EnabledTools,
-						Source:                config.SourceReport{Sources: first.Sources},
-						QuestionsEnabled:      true,
-						AutoCompactionEnabled: true,
-					},
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
 			sessionID, err := runtimeids.ParseSessionID(meta.SessionID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			attachment, err := f.authority.OpenRuntime(ctx, sessionruntime.RuntimeOpenRequest{
-				SessionID: sessionID, Runtime: &plan,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			attachment := f.openPreparedRuntime(t, ctx, sessionID, original.Root, f.runtimeRequests()[0])
 
 			replacement := &workflowstore.ExecutionTargetCandidate{
 				Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
@@ -2835,35 +2795,7 @@ func TestResumeRetainsEstablishedSessionContractAndAttachedRuntime(t *testing.T)
 		if _, err := f.metadata.AttachWorkspaceToProject(context.Background(), f.projectID, canonicalSiblingWorkspace); err != nil {
 			t.Fatalf("AttachWorkspaceToProject sibling: %v", err)
 		}
-		interactiveFilesystemContext, err := runtimewire.NewFilesystemContext(f.workspace, f.workspace, f.projectID)
-		if err != nil {
-			t.Fatalf("NewFilesystemContext: %v", err)
-		}
-		interactivePlan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-			RuntimeInputs: runtimewire.RuntimeInputs{
-				MainWorkspaceRoot: f.workspace,
-				FilesystemContext: interactiveFilesystemContext,
-				Client:            f.client,
-				RuntimeSettings: launch.RuntimeSettings{
-					ActiveSettings:        initialRuntime.ActiveSettings,
-					EnabledTools:          initialRuntime.EnabledTools,
-					Source:                config.SourceReport{Sources: initialRuntime.Sources},
-					QuestionsEnabled:      true,
-					AutoCompactionEnabled: true,
-				},
-			},
-		})
-		if err != nil {
-			t.Fatalf("build attached Session runtime: %v", err)
-		}
-		_, err = f.authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
-			SessionID: sessionID,
-
-			Runtime: &interactivePlan,
-		})
-		if err != nil {
-			t.Fatalf("attach Session runtime: %v", err)
-		}
+		f.openPreparedRuntime(t, context.Background(), sessionID, f.workspace, initialRuntime)
 
 		subscription, err := f.runtimes.SubscribeSessionTranscript(
 			context.Background(),

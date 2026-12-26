@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"errors"
 	"sync"
@@ -11,7 +12,6 @@ import (
 	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -83,29 +83,9 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	settings := config.DefaultOnboardingSettings()
 	settings.Model = "gpt-6-sol"
 	settings = testsetup.ProviderSettings(settings)
-	filesystemContext, err := runtimewire.NewFilesystemContext(
-		workspaceRoot,
-		workspaceRoot,
-		"exact-scope-test",
-	)
-	if err != nil {
-		t.Fatalf("new filesystem context: %v", err)
-	}
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot: filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
-			FilesystemContext: filesystemContext,
-			Client:            exactScopeTaskWakeClient{},
-			RuntimeSettings: launch.RuntimeSettings{
-				ActiveSettings:        settings,
-				QuestionsEnabled:      true,
-				AutoCompactionEnabled: true,
-			},
-		},
+	plan := sessionfixture.WorkspacePlan(t, workspaceRoot, "exact-scope-test", exactScopeTaskWakeClient{}, launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("new runtime plan: %v", err)
-	}
 	events := &exactScopeTaskWakeEvents{}
 	wakeFailure := errors.New("Workflow notification failed")
 	registry := NewRuntimeRegistry(nil).WithWorkflowEventPublisher(func(ctx context.Context, event workflowcontract.Event) error {
@@ -115,16 +95,11 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		return events.publish(ctx, event)
 	})
 	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(persistenceRoot, workspaceRoot, settings, testsetup.OmitReviewerContextWindow))
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
 		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil, loaders),
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
 		ResourceLifecycle:  registry,
 		StoreOptions:       persistence.Options(),
-	})
-	t.Cleanup(func() {
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close authority: %v", err)
-		}
 	})
 	_, err = authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
 		SessionID: sessionID,

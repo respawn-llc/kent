@@ -2,6 +2,7 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"errors"
 	"reflect"
@@ -12,7 +13,6 @@ import (
 	"core/internal/testharness/scriptedllm"
 	"core/server/authservice"
 	"core/server/launch"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -139,34 +139,14 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	filesystemContext, err := runtimewire.NewFilesystemContext(
-		binding.CanonicalRoot,
-		binding.CanonicalRoot,
-		binding.ProjectID,
-	)
-	if err != nil {
-		t.Fatalf("NewFilesystemContext: %v", err)
-	}
 	settings := appCfg.Settings
 	settings = testsetup.WriteProviderSettings(t, metadataStore.PersistenceRoot(), settings)
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200_000
 	settings.Reviewer.Frequency = "off"
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot: filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
-			FilesystemContext: filesystemContext,
-			Client:            scriptedllm.NewClient(scriptedllm.Script{}),
-			RuntimeSettings: launch.RuntimeSettings{
-				ActiveSettings:        settings,
-				QuestionsEnabled:      true,
-				AutoCompactionEnabled: true,
-			},
-		},
+	plan := sessionfixture.WorkspacePlan(t, binding.CanonicalRoot, binding.ProjectID, scriptedllm.NewClient(scriptedllm.Script{}), launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("NewAgentRuntimePlan: %v", err)
-	}
 	stepID := *currentNodeCompletionStepID(t)
 	request := tools.AskQuestionRequest{
 		ToolCallID: "force-complete-pending-approval", StepID: stepID.String(), Question: "Allow access?", Approval: true,

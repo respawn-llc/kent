@@ -2,6 +2,7 @@ package workflowexecution
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"errors"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +16,6 @@ import (
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	askquestion "core/server/tools"
@@ -856,27 +856,9 @@ func (f currentNodeQuestionFixture) startAgentExecutionForSession(
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200_000
 	settings.Reviewer.Frequency = "off"
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot: f.cfg.WorkspaceRoot,
-			FilesystemContext: func() askquestion.FilesystemContext {
-				context, err := runtimewire.NewFilesystemContext(f.cfg.WorkspaceRoot, f.cfg.WorkspaceRoot, "test")
-				if err != nil {
-					t.Fatalf("NewFilesystemContext: %v", err)
-				}
-				return context
-			}(),
-			Client: client,
-			RuntimeSettings: launch.RuntimeSettings{
-				ActiveSettings:        settings,
-				QuestionsEnabled:      true,
-				AutoCompactionEnabled: true,
-			},
-		},
+	plan := sessionfixture.WorkspacePlan(t, f.cfg.WorkspaceRoot, "test", client, launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("NewAgentRuntimePlan: %v", err)
-	}
 	handle, err := f.authority.StartAgentExecution(context.Background(), sessionruntime.AgentExecutionRequest{
 		Descriptor: descriptor,
 		Runtime:    &plan,
