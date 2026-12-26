@@ -17,6 +17,7 @@ type GenerationRetrySchedule struct {
 }
 
 const providerOverloadRetryDelay = 3 * time.Minute
+const overloadRetryWindow = 30 * time.Minute
 
 // GenerationRetryPolicy selects one mutually exclusive generation retry mode.
 type GenerationRetryPolicy struct {
@@ -70,6 +71,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 	var lastErr error
 	ordinaryRetries := 0
 	providerOverloadRetried := false
+	var providerOverloadStartedAt time.Time
 	for {
 		var emitted, reasoningEmitted bool
 		var done atomic.Bool
@@ -153,8 +155,18 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 			if providerOverloadRetried {
 				break
 			}
-			providerOverloadRetried = true
+			if providerOverloadStartedAt.IsZero() {
+				providerOverloadStartedAt = time.Now()
+			}
 			delay = providerOverloadRetryDelay
+			var providerErr *ProviderAPIError
+			if errors.As(err, &providerErr) && providerErr.RetryAfterMinimum != nil && *providerErr.RetryAfterMinimum > delay {
+				delay = *providerErr.RetryAfterMinimum
+			}
+			if !time.Now().Add(delay).Before(providerOverloadStartedAt.Add(overloadRetryWindow)) {
+				return Response{}, err
+			}
+			providerOverloadRetried = true
 		} else {
 			delays := options.Schedule.Failures
 			if errors.Is(err, ErrModelStreamStalled) {

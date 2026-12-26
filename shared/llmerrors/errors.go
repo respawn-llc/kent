@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"core/shared/authmodel"
 	"core/shared/config"
@@ -41,6 +42,7 @@ type ProviderAPIError struct {
 	ProviderParam           string
 	ProviderRequestID       *string
 	AuthorizationDiagnostic *string
+	RetryAfterMinimum       *time.Duration
 	Message                 string
 	Raw                     string
 	Err                     error
