@@ -21,6 +21,7 @@ type WorkflowSourceResolution struct {
 	Location       WorkflowLocation
 	ValidationRoot *string
 	AppliedHash    []byte
+	Relocated      bool
 }
 type SourceConflictReason string
 
@@ -70,6 +71,7 @@ type WorkflowSourcePhase uint8
 const (
 	PrepareWorkflowSource WorkflowSourcePhase = iota
 	PublishWorkflowSource
+	LocateWorkflowSource
 )
 
 // ResolveWorkflowSource accepts the already resolved physical path, allowing
@@ -79,23 +81,7 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 	if err != nil {
 		return result, err
 	}
-	type suffix struct {
-		Root string `json:"root"`
-		Path string `json:"path"`
-	}
-	locations := make([]suffix, 0, len(roots))
-	for _, root := range roots {
-		p, err := filepath.Rel(root, path)
-		if err != nil {
-			return result, err
-		}
-		locations = append(locations, suffix{root, p})
-	}
-	encoded, err := json.Marshal(locations)
-	if err != nil {
-		return result, err
-	}
-	matches, err := q.WorkflowSourcesAtPath(ctx, sqlitegen.WorkflowSourcesAtPathParams{Path: path, LocationsJson: string(encoded)})
+	matches, err := workflowSourcesAtPath(ctx, q, path, roots)
 	if err != nil {
 		return result, err
 	}
@@ -113,6 +99,10 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 		known, err := q.GetWorkflowSource(ctx, id)
 		switch {
 		case err == nil:
+			if phase == LocateWorkflowSource {
+				result.AppliedHash, result.Relocated = known.AppliedHash, true
+				break
+			}
 			p := known.Path
 			if known.WorkspaceID.Valid {
 				w, err := q.GetWorkspaceByID(ctx, known.WorkspaceID.String)
@@ -152,6 +142,35 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 		result.Location.Path, err = filepath.Rel(anchor.CanonicalRootPath, path)
 	}
 	return result, err
+}
+
+func (s *Store) WorkflowSourcePathClaimed(ctx context.Context, path string) (bool, error) {
+	roots, err := ancestorPaths(path)
+	if err != nil {
+		return false, err
+	}
+	matches, err := workflowSourcesAtPath(ctx, s.queries, path, roots)
+	return len(matches) != 0, err
+}
+
+func workflowSourcesAtPath(ctx context.Context, q *sqlitegen.Queries, path string, roots []string) ([]sqlitegen.WorkflowSource, error) {
+	type suffix struct {
+		Root string `json:"root"`
+		Path string `json:"path"`
+	}
+	locations := make([]suffix, 0, len(roots))
+	for _, root := range roots {
+		p, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil, err
+		}
+		locations = append(locations, suffix{root, p})
+	}
+	encoded, err := json.Marshal(locations)
+	if err != nil {
+		return nil, err
+	}
+	return q.WorkflowSourcesAtPath(ctx, sqlitegen.WorkflowSourcesAtPathParams{Path: path, LocationsJson: string(encoded)})
 }
 
 func (s *Store) WorkflowValidationRoot(ctx context.Context, path string, selectedWorkspace *string) (*string, error) {

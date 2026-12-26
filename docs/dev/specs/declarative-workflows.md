@@ -46,7 +46,7 @@
 - The Workflow file must own its name, description, Execution Target Policy, and applicable custom Git ref.
 - The Workflow file must own its complete authored Nodes, Node Groups, Transitions, Transition Branches, prompts, Parameters, Assignee names, thinking-selection rules, Approval settings, continuation settings, Join settings, and Script paths.
 - Schema version 1 must use YAML maps keyed by readable graph keys for `nodes`, `groups`, and `transitions`. Each Transition must contain its keyed `branches` map. Collections whose order matters, including Parameters, must use YAML lists.
-- A Parameter with a missing, null, or empty key must open for repair. Saving an unrelated edit must preserve the authored form. All three forms block Apply with the same invalid-key diagnostic.
+- A Parameter with a missing, null, or empty key must open for repair. Kent must allow an unrelated edit to save, including a graph edit, if it leaves the existing invalid key unchanged. Save must preserve the authored form. All three forms must block Apply with the same invalid-key diagnostic.
 - Kent must derive Transition input bindings and output requirements from the authored Workflow. The file schema must not define fields for those computed lists.
 - Project links and defaults, remembered file locations, Recent files, Tasks, Sessions, pending answers and Approvals, worktree locations, and local activity dates must belong to local Kent state.
 - Role definitions, role system prompts, Provider Connections, credentials, and executable scripts must be external to the Workflow file.
@@ -111,6 +111,7 @@
 - Project-originated creation must default to the default workspace's `.kent/workflows` directory.
 - Global Library creation must default to the active Kent persistence root's `workflows` directory.
 - Users must be able to choose another location.
+- New Workflow creation must reject a path that still belongs to an existing Workflow before writing a file, even if that file is missing. Kent must keep the creation form open so the operator can choose another path.
 - Project-originated creation must save and attach the file. It must make the Workflow the Project default only when that Project has no default.
 - Save copy must create a new Workflow UUID at definition revision 1 and leave existing links unchanged.
 - Save copy must open the system location picker with a prefilled location and filename.
@@ -119,18 +120,22 @@
 ## Deletion
 
 - Workflow deletion confirmation must offer Cancel, Delete tasks only, and Delete tasks and the file.
-- A missing Workflow file must not delete its Tasks.
+- A missing Workflow file must not delete its Tasks on its own. If the operator confirms Delete tasks and the file when the file is already missing, Kent must delete this Project's Tasks and unlink the Workflow without reporting a file-removal failure.
 - Deletion from a Project board must delete only that Project's Tasks for the selected attachment.
 - Delete tasks only must leave the file and Project link available.
 - Delete tasks and the file must warn about other Projects attached to that file and leave their Tasks untouched.
 - Delete tasks and the file must unlink the Workflow from the current Project.
-- Other linked Projects must keep their applied execution and use the ordinary missing-source warning.
+- If a different Workflow occupies the selected source path, the same confirmation must explicitly warn that the replacement file will be kept and let the operator delete this Project's Tasks and unlink the Workflow without deleting the replacement file.
+- If a file exists at the selected source path but Kent cannot verify its Workflow identity, the confirmation must warn that the file's identity could not be verified and let the operator delete it along with this Project's Tasks and link.
+- Other linked Projects must keep their applied execution. If the file is gone, Kent must show them the ordinary missing-source warning.
 - Workflow deletion must be available only in Project context. The global Library must offer Remove from Recent, not Workflow deletion.
 - If Task deletion succeeds but file deletion fails, Kent must report the partial completion through an error Toast without rolling back Task deletion.
 
 ## Listing and opening
 
 - Recent files queries must use remembered metadata without accessing the files.
+- A successful editor open, Create, or Save copy must put the file at the top of Recent files. An editor open counts even when the file opens for repair.
+- Failed opens, passive checks, and background use must not change Recent files. Linking, applying, or locating a file must not change Recent files unless the action opens the file in the editor.
 - Project attachment lists must use remembered metadata without accessing Workflow files.
 - Global and workspace discovery must enumerate only the selected Workflow directory and show filenames and paths without parsing each file.
 - Discovery may use a remembered display name when available.

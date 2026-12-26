@@ -1,0 +1,365 @@
+syntax = "proto3";
+
+package kent.api.workflow_definition;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/struct.proto";
+import "kent/api/workflow_definition/workflow_definition.proto";
+
+option go_package = "core/shared/protoapi/gen/kent/api/workflow_definition;workflowdefinitionpb";
+
+message FileSelection {
+  string path = 1 [(buf.validate.field).string.min_len = 1];
+  optional string workspace_id = 2;
+}
+
+message FileDraftBase {
+  bytes authored_bytes = 1;
+  bytes fingerprint = 2 [(buf.validate.field).bytes.len = 32];
+}
+
+// Scoped keys are file keys. Invalid authored Parameter keys are editable;
+// the opaque base retains the difference between missing and explicit null.
+message FileDraft {
+  message Group { optional string name = 1; }
+  message Node {
+    string kind = 1;
+    optional string name = 2;
+    optional string group = 3;
+    optional string subagent_role = 4;
+    optional string completion_mode = 5;
+    optional string script_path = 6;
+    repeated JoinInput join_inputs = 7;
+  }
+  message JoinInput {
+    string input_name = 1;
+    FileBranchKey provider = 2;
+  }
+  message Transition {
+    string source = 1;
+    optional string name = 2;
+    optional string description = 3;
+    map<string, Branch> branches = 4;
+  }
+  message Branch {
+    string target = 1;
+    string assignee_selection = 2;
+    string thinking_selection = 3;
+    string context_mode = 4;
+    Context context_source = 5;
+    bool requires_approval = 6;
+    optional string prompt_text = 7;
+    repeated Parameter parameters = 8;
+  }
+  message Context {
+    string kind = 1;
+    optional string node_key = 2;
+  }
+  message Parameter {
+    optional string key = 1;
+    string description = 2;
+    string purpose = 3;
+  }
+  message ExecutionTarget {
+    string mode = 1;
+    optional string custom_ref = 2;
+  }
+  string workflow_id = 1;
+  string name = 2;
+  string description = 3;
+  ExecutionTarget execution_target = 4;
+  map<string, Group> groups = 5;
+  map<string, Node> nodes = 6;
+  map<string, Transition> transitions = 7;
+}
+
+message FileBranchKey {
+  string transition = 1;
+  string branch = 2;
+}
+
+message FileDraftEdits {
+  message BranchRename {
+    FileBranchKey original = 1;
+    FileBranchKey edited = 2;
+  }
+  message ParameterList {
+    FileBranchKey original = 1;
+    FileBranchKey edited = 2;
+    map<uint32, uint32> positions = 3;
+  }
+  message Field {
+    repeated string parent = 1;
+    string field = 2;
+    google.protobuf.Value value = 3;
+  }
+  message JoinInputChange {
+    uint32 position = 1;
+    Field field = 2;
+  }
+  message JoinInputs {
+    string original = 1;
+    repeated JoinInputChange changes = 2;
+  }
+  map<string, string> nodes = 1;
+  map<string, string> groups = 2;
+  map<string, string> transitions = 3;
+  repeated BranchRename branches = 4;
+  repeated ParameterList parameter_lists = 5;
+  repeated JoinInputs join_inputs = 6;
+  repeated Field fields = 7;
+}
+
+message FileDraftEdit {
+  FileDraftBase base = 1 [(buf.validate.field).required = true];
+  FileDraft draft = 2 [(buf.validate.field).required = true];
+  FileDraftEdits edits = 3;
+}
+
+enum FileSourceOutcome {
+  FILE_SOURCE_OUTCOME_UNSPECIFIED = 0;
+  FILE_SOURCE_OUTCOME_READ = 1;
+  FILE_SOURCE_OUTCOME_UNAPPLIED = 2;
+  FILE_SOURCE_OUTCOME_MATCHING = 3;
+  FILE_SOURCE_OUTCOME_AVAILABLE = 4;
+  FILE_SOURCE_OUTCOME_INELIGIBLE = 5;
+  FILE_SOURCE_OUTCOME_MISSING = 6;
+  FILE_SOURCE_OUTCOME_UNREADABLE = 7;
+  FILE_SOURCE_OUTCOME_MALFORMED = 8;
+  FILE_SOURCE_OUTCOME_UNSUPPORTED = 9;
+  FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT = 10;
+}
+
+message FileSourceStatus {
+  string path = 1;
+  FileSourceOutcome outcome = 2;
+  optional int64 revision = 3;
+  optional int64 applied_revision = 4;
+  optional string diagnostic = 5;
+}
+
+message FileOpenResponse {
+  FileSelection selection = 1;
+  FileDraftEdit edit = 2;
+  FileSourceStatus source = 4;
+  optional string validation_root = 5;
+  repeated ModeValidationResult validation_results = 6;
+  optional string candidate_diagnostic = 7;
+}
+
+message FileSaveRequest {
+  FileSelection selection = 1 [(buf.validate.field).required = true];
+  FileDraftEdit edit = 2 [(buf.validate.field).required = true];
+  bool overwrite = 3;
+  GraphSaveConfirmation confirmation = 4;
+}
+
+message FileCopyRequest {
+  FileSelection destination = 1 [(buf.validate.field).required = true];
+  FileDraftEdit edit = 2 [(buf.validate.field).required = true];
+}
+
+message FileCreateRequest {
+  FileSelection destination = 1 [(buf.validate.field).required = true];
+  string name = 2;
+  optional string project_id = 3;
+}
+
+message FileApplyRequest {
+  FileSelection selection = 1 [(buf.validate.field).required = true];
+  GraphSaveConfirmation confirmation = 2;
+}
+
+message FileAttachRequest {
+  FileSelection selection = 1 [(buf.validate.field).required = true];
+  string project_id = 2;
+}
+
+message FileLocateRequest {
+  FileSelection selection = 1 [(buf.validate.field).required = true];
+  string workflow_id = 2;
+}
+
+enum FileApplyOutcome {
+  FILE_APPLY_OUTCOME_UNSPECIFIED = 0;
+  FILE_APPLY_OUTCOME_APPLIED = 1;
+  FILE_APPLY_OUTCOME_ATTACHED = 2;
+  FILE_APPLY_OUTCOME_ALREADY_APPLIED = 3;
+  FILE_APPLY_OUTCOME_INELIGIBLE = 4;
+  FILE_APPLY_OUTCOME_BLOCKED = 5;
+  FILE_APPLY_OUTCOME_SOURCE_ERROR = 6;
+}
+
+enum FileReferenceReason {
+  FILE_REFERENCE_REASON_UNSPECIFIED = 0;
+  FILE_REFERENCE_REASON_FANOUT_IDENTITY = 1;
+  FILE_REFERENCE_REASON_BRANCH_IDENTITY = 2;
+  FILE_REFERENCE_REASON_UNKNOWN_FANOUT = 3;
+  FILE_REFERENCE_REASON_SAVED_SESSION = 4;
+  FILE_REFERENCE_REASON_MISSING_JOIN_VALUE = 5;
+  FILE_REFERENCE_REASON_PARAMETER_COLLISION = 6;
+}
+
+message FileApplyResult {
+  message ReferenceConflict {
+    FileReferenceReason reason = 1;
+    optional string transition = 2;
+    optional string destination = 3;
+    string task_id = 4;
+    optional string session_id = 5;
+    optional string node_id = 6;
+    FileBranchKey branch = 7;
+    optional string parameter = 8;
+  }
+  FileApplyOutcome outcome = 1;
+  GraphSaveImpact impact = 2;
+  bool confirmation_required = 3;
+  repeated GraphSaveBlocker graph_blockers = 4;
+  repeated ReferenceConflict reference_conflicts = 5;
+  repeated ModeValidationResult validation_results = 6;
+  ProjectWorkflowLink link = 7;
+  repeated string candidate_diagnostics = 8;
+}
+
+message FileApplyResponse {
+  FileApplyResult apply = 1;
+  FileSourceStatus source = 2;
+}
+
+enum FileSaveOutcome {
+  FILE_SAVE_OUTCOME_UNSPECIFIED = 0;
+  FILE_SAVE_OUTCOME_SAVED = 1;
+  FILE_SAVE_OUTCOME_SAVED_NOT_APPLIED = 2;
+  FILE_SAVE_OUTCOME_CONFLICT = 3;
+  FILE_SAVE_OUTCOME_INVALID_DRAFT = 4;
+  FILE_SAVE_OUTCOME_SOURCE_ERROR = 5;
+}
+
+message FileSaveResponse {
+  message Saved {
+    string path = 1;
+    string workflow_id = 2;
+    int64 revision = 3;
+    FileDraftBase base = 4;
+    bool changed = 5;
+  }
+  FileSaveOutcome outcome = 1;
+  Saved saved = 2;
+  FileApplyResult apply = 3;
+  optional string apply_diagnostic = 4;
+  FileSourceStatus source = 5;
+  repeated ModeValidationResult validation_results = 6;
+  optional string candidate_diagnostic = 7;
+}
+
+message FilePageRequest {
+  uint32 offset = 1;
+  uint32 limit = 2;
+}
+
+message ProjectFilesRequest {
+  string project_id = 1;
+  FilePageRequest page = 2;
+}
+
+message FileDiscoveryRequest {
+  message Workspace {
+    string project_id = 1;
+    string workspace_id = 2;
+  }
+  Workspace workspace = 1;
+  FilePageRequest page = 2;
+}
+
+message FileCatalogEntry {
+  optional string path = 1;
+  optional string name = 2;
+  optional string filename = 3;
+  ProjectWorkflowLink link = 4;
+}
+
+message FileCatalogResponse {
+  repeated FileCatalogEntry entries = 1;
+  optional uint32 next_offset = 2;
+}
+
+enum FileDeleteMode {
+  FILE_DELETE_MODE_UNSPECIFIED = 0;
+  FILE_DELETE_MODE_TASKS_ONLY = 1;
+  FILE_DELETE_MODE_TASKS_AND_FILE = 2;
+}
+
+enum FileDeleteSourceKind {
+  FILE_DELETE_SOURCE_KIND_UNSPECIFIED = 0;
+  FILE_DELETE_SOURCE_KIND_VERIFIED = 1;
+  FILE_DELETE_SOURCE_KIND_MISSING = 2;
+  FILE_DELETE_SOURCE_KIND_REPLACEMENT = 3;
+  FILE_DELETE_SOURCE_KIND_UNVERIFIED = 4;
+}
+
+enum FileDeleteBlockerKind {
+  FILE_DELETE_BLOCKER_KIND_UNSPECIFIED = 0;
+  FILE_DELETE_BLOCKER_KIND_IMPACT_CHANGED = 1;
+  FILE_DELETE_BLOCKER_KIND_CURRENT_NODES = 2;
+  FILE_DELETE_BLOCKER_KIND_PENDING_APPROVALS = 3;
+  FILE_DELETE_BLOCKER_KIND_TASK_BUSY = 4;
+  FILE_DELETE_BLOCKER_KIND_DEFAULT_REQUIRED = 5;
+  FILE_DELETE_BLOCKER_KIND_SOURCE_CHANGED = 6;
+}
+
+enum FileDeleteOutcome {
+  FILE_DELETE_OUTCOME_UNSPECIFIED = 0;
+  FILE_DELETE_OUTCOME_DELETED = 1;
+  FILE_DELETE_OUTCOME_ALREADY_GONE = 2;
+  FILE_DELETE_OUTCOME_REPLACEMENT_KEPT = 3;
+  FILE_DELETE_OUTCOME_REMOVAL_FAILED = 4;
+}
+
+message FileDeletePreviewRequest {
+  string link_id = 1;
+  FileDeleteMode mode = 2;
+}
+
+message FileDeleteImpact {
+  FileDeleteMode mode = 1;
+  string link_id = 2;
+  string project_id = 3;
+  string workflow_id = 4;
+  int64 applied_revision = 5;
+  int64 task_count = 6;
+  int64 current_node_count = 7;
+  int64 pending_approval_count = 8;
+  int64 other_project_count = 9;
+  int64 default_replacement_count = 10;
+  optional string source_path = 11;
+}
+
+message FileDeletePreviewResponse {
+  message Blocker {
+    FileDeleteBlockerKind kind = 1;
+    int64 count = 2;
+  }
+  message Source {
+    FileDeleteSourceKind kind = 1;
+    optional string diagnostic = 2;
+  }
+  FileDeleteImpact impact = 1;
+  repeated Blocker blockers = 2;
+  Source source = 3;
+}
+
+message FileDeleteRequest {
+  FileDeleteImpact confirmed_impact = 1 [(buf.validate.field).required = true];
+  optional FileDeleteSourceKind confirmed_source_kind = 2;
+  optional string replacement_default = 3;
+}
+
+message FileDeleteResponse {
+  message Completion {
+    FileDeleteOutcome outcome = 1;
+    optional string diagnostic = 2;
+  }
+  FileDeletePreviewResponse preview = 1;
+  bool deleted = 2;
+  Completion file = 3;
+}

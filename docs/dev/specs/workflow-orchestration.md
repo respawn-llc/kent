@@ -142,7 +142,7 @@
 - Workflow validation uses Project context because available subagent roles and workspace configuration can differ by Project.
 - Workflow file authoring and CLI inspection must follow [Declarative workflows](declarative-workflows.md).
 - Workflow definitions may be saved, linked, and made project default while semantic validation fails.
-- A saved Workflow Draft must have valid identifiers, valid references, supported values, unique keys, and exactly one Start Node.
+- A saved Workflow Draft must have valid identifiers, valid references, supported values, unique keys, and exactly one Start Node, subject to the [Workflow file save exception](declarative-workflows.md#file-content).
 - Workflow graph entity IDs and their relational references must use UUIDv4 values stored as 16-byte SQLite BLOBs. Graph mutations must reject malformed identity input before changing persisted state.
 - Upgrading text graph identities must preserve canonical UUIDv4 identities and consistently replace malformed nonblank, nonzero identities and their stored references with new UUIDv4 values.
 - Users can create Backlog Tasks for an invalid linked or default Workflow while they fix it.
@@ -211,7 +211,7 @@
 - When the finite thinking union contains one level, Kent hides the protected thinking Parameter and applies that level only when the selected role's model supports it.
 - A supplied thinking value is ignored whenever the protected thinking Parameter is hidden because the finite union contains zero or one level.
 - Workflow definition validation checks each Edge selector's topology and configuration availability, protected Parameter identity, and every Agent Node's required fallback Assignee.
-- Invalid selector modes, Parameter purposes, and malformed or colliding Parameter Keys are hard graph-shape errors. Selector topology and role/thinking catalog applicability are semantic validation errors: Drafts may save and reload them with diagnostics, while execution must reject them.
+- Invalid selector modes, Parameter purposes, and malformed or colliding Parameter Keys are hard graph-shape errors. The [Workflow file save exception](declarative-workflows.md#file-content) applies only to saving a Draft. Selector topology and role/thinking catalog applicability are semantic validation errors: Drafts may save and reload them with diagnostics, while execution must reject them.
 - Kent validates supplied Assignee and thinking values when a Transition Result or Manual Move is applied and before creating a target Current Node or pending Approval.
 - Each visible executable or terminal Node is also a Kanban column and status. Join Nodes are omitted from boards.
 - Workflows can contain Start, Agent, Script, Join, and Terminal Nodes. Approval is a Transition Branch property.

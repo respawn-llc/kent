@@ -528,7 +528,9 @@ func (s *validationState) validateParameters(edge Edge, ref ValidationError) {
 			seenPurposes[purpose] = true
 		}
 		if key == "" || !workflowkey.Valid(key) || len(key) > MaxParameterKeyChars || workflowkey.ReservedParameter(key) {
-			s.addHard(CodeInvalidParameter, fmt.Sprintf("%s: parameter #%d %s", edgeMessageSubject(edge), ordinal, "key is invalid"), parameterRef)
+			keyRef := parameterRef
+			keyRef.ParameterIndex = &index
+			s.addHard(CodeInvalidParameter, fmt.Sprintf("%s: parameter #%d %s", edgeMessageSubject(edge), ordinal, "key is invalid"), keyRef)
 		}
 		if seen[key] {
 			s.addHard(CodeDuplicateParameter, fmt.Sprintf("%s: parameter #%d %s", edgeMessageSubject(edge), ordinal, "key must be unique per transition branch"), parameterRef)

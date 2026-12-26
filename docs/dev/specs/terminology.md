@@ -110,7 +110,7 @@ Git's non-linked worktree prepared by `git init` or `git clone`. A repository ha
 
 ### Workflow Draft
 
-A Workflow definition that users can save while validation reports graph or Project errors. A Workflow Draft must have valid identifiers, valid references, unique keys, supported values, and exactly one Start Node.
+A Workflow definition that users can save while validation reports graph or Project errors. A Workflow Draft must have valid identifiers, valid references, unique keys, supported values, and exactly one Start Node, subject to the [Workflow file save exception](declarative-workflows.md#file-content).
 
 ### Validation Context
 

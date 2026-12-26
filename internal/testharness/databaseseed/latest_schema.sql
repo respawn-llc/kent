@@ -1,3 +1,9 @@
+CREATE TABLE workflow_recents (
+    path TEXT PRIMARY KEY CHECK (length(path) > 0),
+    name TEXT CHECK (name IS NULL OR length(name) > 0),
+    opened_order INTEGER NOT NULL UNIQUE
+) WITHOUT ROWID;
+
 CREATE TABLE workflow_sources (
     workflow_id BLOB PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
     workspace_id TEXT REFERENCES workspaces(id),

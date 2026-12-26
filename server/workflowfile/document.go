@@ -188,8 +188,7 @@ func (e UnsupportedVersion) Error() string {
 	return fmt.Sprintf("unsupported workflow schema version %d", e.Version)
 }
 
-func Decode(data []byte) (*Document, error) {
-	var d Document
+func decodeTree(data []byte) (*yaml.Node, error) {
 	tree := new(yaml.Node)
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(tree); err != nil {
@@ -200,6 +199,30 @@ func Decode(data []byte) (*Document, error) {
 			return nil, err
 		}
 		return nil, errors.New("expected one workflow document")
+	}
+	return tree, nil
+}
+
+// DecodeIdentity reads the UUID even when the document cannot be loaded for execution.
+func DecodeIdentity(data []byte) (runtimeids.WorkflowID, error) {
+	tree, err := decodeTree(data)
+	var header struct {
+		ID runtimeids.WorkflowID `yaml:"id"`
+	}
+	if err == nil {
+		err = tree.Decode(&header)
+	}
+	if err == nil && header.ID.IsZero() {
+		err = errors.New("expected a workflow UUID")
+	}
+	return header.ID, err
+}
+
+func Decode(data []byte) (*Document, error) {
+	var d Document
+	tree, err := decodeTree(data)
+	if err != nil {
+		return nil, err
 	}
 	var header struct {
 		Version int `yaml:"schema_version"`

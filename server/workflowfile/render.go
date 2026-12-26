@@ -75,8 +75,13 @@ func (r Renames) domainPairs() workflow.KeyPairs {
 }
 
 type SavedEdit struct {
-	hash  [sha256.Size]byte
-	pairs workflow.KeyPairs
+	hash        [sha256.Size]byte
+	pairs       workflow.KeyPairs
+	invalidKeys map[workflow.BranchKey]map[int]bool
+}
+
+func (e *SavedEdit) PreservedInvalidKey(branch workflow.BranchKey, index int) bool {
+	return e != nil && e.invalidKeys[branch][index]
 }
 
 func (e *SavedEdit) PairsFor(hash [sha256.Size]byte) workflow.KeyPairs {
@@ -137,6 +142,14 @@ func (change FieldEdit) apply(root *yaml.RNode) error {
 }
 
 func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
+	return d.render(edit, false)
+}
+
+func (d Document) RenderDraft(edit Renames) ([]byte, *SavedEdit, error) {
+	return d.render(edit, true)
+}
+
+func (d Document) render(edit Renames, trackInvalidKeys bool) ([]byte, *SavedEdit, error) {
 	d.SchemaVersion = SchemaVersion
 	var saved *SavedEdit
 	var raw []byte
@@ -159,8 +172,20 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 			return nil, nil, err
 		}
 		root := yaml.NewRNode(&tree)
+		var prior map[workflow.BranchKey]map[*yaml.Node]invalidKeyForm
+		if trackInvalidKeys {
+			prior, err = originalInvalidKeys(root, original, match.Retained.Branches)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		if original.Revision != d.Revision {
 			if err = setField(root, "revision", d.Revision); err != nil {
+				return nil, nil, err
+			}
+		}
+		if original.ID != d.ID {
+			if err = setField(root, "id", d.ID.String()); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -211,6 +236,12 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 				return nil, nil, err
 			}
 		}
+		if trackInvalidKeys {
+			saved.invalidKeys, err = preservedInvalidKeys(root, prior, match.Retained.Branches)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		raw, err = yaml.Marshal(&tree)
 	}
 	if err != nil {
@@ -220,8 +251,8 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if check.Revision != d.Revision {
-		return nil, nil, fmt.Errorf("revision edit was not applied")
+	if check.Revision != d.Revision || check.ID != d.ID {
+		return nil, nil, fmt.Errorf("Workflow identity or revision edit was not applied")
 	}
 	if !sameKeys(d.Nodes, check.Nodes) || !sameKeys(d.Groups, check.Groups) || !sameKeys(d.Transitions, check.Transitions) {
 		return nil, nil, fmt.Errorf("saved Workflow has different Node, Group or Transition keys")

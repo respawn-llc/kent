@@ -232,7 +232,8 @@ func TestFileApplyChecksBothSourceOwnersAtCommit(t *testing.T) {
 	ctx, s, b := newTestStoreContext(t)
 	d := workflowfile.Definition{ID: runtimeids.NewWorkflowID(), Name: "A", Revision: 1, Nodes: map[workflowfile.Key]workflowfile.Node{"start": {Kind: "start"}, "end": {Kind: "terminal"}}}
 	f := FileApplyRequest{Definition: d, Path: filepath.Join(b.CanonicalRoot, "shared.kwf"), WorkspaceID: &b.WorkspaceID, Hash: sha256.Sum256([]byte("one"))}
-	r, p, first, err := s.prepareFileApply(ctx, f)
+	var status FileSourceStatus
+	r, p, first, err := s.prepareFileApply(ctx, f, &status)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,21 +248,21 @@ func TestFileApplyChecksBothSourceOwnersAtCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var conflict metadata.WorkflowSourceConflict
-	if _, err := s.publishFile(ctx, r, p, f, first); !errors.As(err, &conflict) {
+	if _, err := s.publishFile(ctx, r, p, f, &first, &status); !errors.As(err, &conflict) {
 		t.Fatal(err)
 	}
 	if _, err := s.queries.GetWorkflow(ctx, d.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
 	other.Definition.Revision++
-	r, p, first, err = s.prepareFileApply(ctx, other)
+	r, p, first, err = s.prepareFileApply(ctx, other, &status)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.queries.SetWorkflowAbsoluteSource(ctx, sqlitegen.SetWorkflowAbsoluteSourceParams{WorkflowID: other.Definition.ID, Path: f.Path + ".moved"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.publishFile(ctx, r, p, other, first); !errors.As(err, &conflict) {
+	if _, err := s.publishFile(ctx, r, p, other, &first, &status); !errors.As(err, &conflict) {
 		t.Fatal(err)
 	}
 	row, err := s.queries.GetWorkflow(ctx, other.Definition.ID)

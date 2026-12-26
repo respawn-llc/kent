@@ -58,6 +58,41 @@ func fileText[T ~string](p *T) string {
 	return string(*p)
 }
 
+func EvaluateWorkflowFileDraft(doc f.Definition, opts workflow.ValidationOptions, root *string) (map[workflow.ValidationContext]workflow.ValidationResult, error) {
+	_, result, err := evaluateWorkflowFileDraft(doc, opts, root)
+	return result, err
+}
+
+func ValidateWorkflowFileDraftForWrite(doc f.Definition, opts workflow.ValidationOptions, root *string, edit *f.SavedEdit) (map[workflow.ValidationContext]workflow.ValidationResult, bool, error) {
+	def, results, err := evaluateWorkflowFileDraft(doc, opts, root)
+	if err != nil {
+		return nil, false, err
+	}
+	parents := make(map[workflow.TransitionGroupID]workflow.ModelKey, len(def.TransitionGroups))
+	for _, g := range def.TransitionGroups {
+		parents[g.ID] = workflow.ModelKey(g.TransitionID)
+	}
+	branches := make(map[workflow.EdgeID]workflow.BranchKey, len(def.Edges))
+	for _, e := range def.Edges {
+		branches[e.ID] = workflow.BranchKey{Transition: parents[e.TransitionGroupID], Branch: e.Key}
+	}
+	for _, issue := range results[workflow.ValidationContextDraft].BlockingErrors() {
+		if issue.Code != workflow.CodeInvalidParameter || issue.EdgeID == nil || issue.ParameterIndex == nil ||
+			!edit.PreservedInvalidKey(branches[*issue.EdgeID], *issue.ParameterIndex) {
+			return results, false, nil
+		}
+	}
+	return results, true, nil
+}
+
+func evaluateWorkflowFileDraft(doc f.Definition, opts workflow.ValidationOptions, root *string) (workflow.Definition, map[workflow.ValidationContext]workflow.ValidationResult, error) {
+	def, _, err := resolveFileGraph(doc, workflow.Definition{}, workflow.KeyPairs{})
+	if err != nil {
+		return def, nil, err
+	}
+	return def, evaluateWorkflowGraph(def, opts, root), nil
+}
+
 func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.KeyPairs) (workflow.Definition, workflow.KeyPairs, error) {
 	d := workflow.Definition{ID: doc.ID, DisplayName: doc.Name, ExecutionTargetPolicy: doc.ExecutionTargetPolicy.Effective()}
 	var old workflow.GraphKeys
