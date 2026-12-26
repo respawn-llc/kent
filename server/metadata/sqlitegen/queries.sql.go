@@ -751,17 +751,6 @@ effective_status AS (
             WHEN durable.kind IN ('running', 'queued', 'waiting_question') THEN 'active'
             ELSE durable.kind
         END AS kind,
-        CASE
-            WHEN durable.is_done != 0 THEN 1
-            WHEN COALESCE(live.waiting_question, 0) != 0 THEN 2
-            WHEN COALESCE(live.has_waiting_approval, 0) != 0
-              OR durable.kind = 'waiting_approval' THEN 3
-            WHEN COALESCE(live.has_running, 0) != 0 THEN 5
-            WHEN COALESCE(live.has_queued, 0) != 0 THEN 6
-            WHEN saved.task_id IS NOT NULL THEN 4
-            WHEN durable.kind IN ('running', 'queued', 'waiting_question') THEN 8
-            ELSE durable.primary_status_rank
-        END AS primary_status_rank,
         durable.node_ids_json,
         CASE
             WHEN durable.is_done != 0 THEN durable.attention_types_json
@@ -7350,17 +7339,6 @@ effective_status AS (
             WHEN durable.kind IN ('running', 'queued', 'waiting_question') THEN 'active'
             ELSE durable.kind
         END AS kind,
-        CASE
-            WHEN durable.is_done != 0 THEN 1
-            WHEN COALESCE(live.waiting_question, 0) != 0 THEN 2
-            WHEN COALESCE(live.has_waiting_approval, 0) != 0
-              OR durable.kind = 'waiting_approval' THEN 3
-            WHEN COALESCE(live.has_running, 0) != 0 THEN 5
-            WHEN COALESCE(live.has_queued, 0) != 0 THEN 6
-            WHEN saved.task_id IS NOT NULL THEN 4
-            WHEN durable.kind IN ('running', 'queued', 'waiting_question') THEN 8
-            ELSE durable.primary_status_rank
-        END AS primary_status_rank,
         durable.node_ids_json,
         CASE
             WHEN durable.is_done != 0 THEN durable.attention_types_json
@@ -7399,7 +7377,16 @@ eligible_rows AS (
         column_facts.column_rank,
         column_facts.column_keys_json,
         CAST(status.kind AS TEXT) AS kind,
-        CAST(status.primary_status_rank AS INTEGER) AS primary_status_rank,
+        CASE status.kind
+            WHEN 'done' THEN 1
+            WHEN 'waiting_question' THEN 2
+            WHEN 'waiting_approval' THEN 3
+            WHEN 'running' THEN 4
+            WHEN 'queued' THEN 5
+            WHEN 'interrupted' THEN 6
+            WHEN 'backlog' THEN 7
+            WHEN 'active' THEN 8
+        END AS primary_status_rank,
         CAST(status.node_ids_json AS TEXT) AS node_ids_json,
         CAST(status.attention_types_json AS TEXT) AS attention_types_json,
         CAST(kent_label_casefold_v1_fold(t.title) AS TEXT) AS title_sort
@@ -7860,17 +7847,6 @@ effective_status AS (
             WHEN durable.kind IN ('running', 'queued', 'waiting_question') THEN 'active'
             ELSE durable.kind
         END AS kind,
-        CASE
-            WHEN durable.is_done != 0 THEN 1
-            WHEN COALESCE(live.waiting_question, 0) != 0 THEN 2
-            WHEN COALESCE(live.has_waiting_approval, 0) != 0
-              OR durable.kind = 'waiting_approval' THEN 3
-            WHEN COALESCE(live.has_running, 0) != 0 THEN 5
-            WHEN COALESCE(live.has_queued, 0) != 0 THEN 6
-            WHEN saved.task_id IS NOT NULL THEN 4
-            WHEN durable.kind IN ('running', 'queued', 'waiting_question') THEN 8
-            ELSE durable.primary_status_rank
-        END AS primary_status_rank,
         durable.node_ids_json,
         CASE
             WHEN durable.is_done != 0 THEN durable.attention_types_json
@@ -7898,7 +7874,6 @@ effective_status AS (
 SELECT
     task_id,
     CAST(kind AS TEXT) AS kind,
-    primary_status_rank,
     CAST(node_ids_json AS TEXT) AS node_ids_json,
     CAST(attention_types_json AS TEXT) AS attention_types_json
 FROM effective_status
@@ -7914,7 +7889,6 @@ type ListWorkflowTaskStatusProjectionByTasksParams struct {
 type ListWorkflowTaskStatusProjectionByTasksRow struct {
 	TaskID             string
 	Kind               string
-	PrimaryStatusRank  interface{}
 	NodeIdsJson        string
 	AttentionTypesJson string
 }
@@ -7932,7 +7906,6 @@ func (q *Queries) ListWorkflowTaskStatusProjectionByTasks(ctx context.Context, a
 		if err := recordQueryError(ctx, rows.Scan(
 			&i.TaskID,
 			&i.Kind,
-			&i.PrimaryStatusRank,
 			&i.NodeIdsJson,
 			&i.AttentionTypesJson,
 		), listWorkflowTaskStatusProjectionByTasks, 2); err != nil {

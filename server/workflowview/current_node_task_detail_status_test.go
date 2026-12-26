@@ -682,11 +682,16 @@ func TestTaskListPreservesAllLiveAttentionThroughCanonicalStatus(t *testing.T) {
 	}
 }
 
-func TestTaskListProjectsDurableDoneRunningAndQueued(t *testing.T) {
+func TestTaskListPagesFollowStatusPrecedence(t *testing.T) {
 	fixture := newCurrentNodeViewFixture(t, false)
 	done := fixture.startTask(t, "Done")
 	running := fixture.startTask(t, "Running")
 	queued := fixture.startTask(t, "Queued")
+	interrupted := fixture.startTask(t, "Interrupted")
+	if err := fixture.store.InterruptCurrentNode(fixture.ctx, interrupted.currentNode,
+		workflow.CurrentNodeInterruptionReason("server_restart"), workflow.CurrentNodeInterruptionDetail{Code: "restart"}); err != nil {
+		t.Fatal(err)
+	}
 	liveAgent := func(task startedCurrentNodeViewTask, queued bool) sessionruntime.TaskExecution {
 		return sessionruntime.TaskExecution{
 			Ref: sessionruntime.WorkflowExecutionRef{
@@ -729,10 +734,16 @@ func TestTaskListProjectsDurableDoneRunningAndQueued(t *testing.T) {
 	projectID := fixture.binding.ProjectID
 	workflowID := fixture.workflowID
 	limit := int32(1)
+	wantKinds := []taskpb.TaskStatusKind{
+		taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE,
+		taskpb.TaskStatusKind_TASK_STATUS_KIND_RUNNING,
+		taskpb.TaskStatusKind_TASK_STATUS_KIND_QUEUED,
+		taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED,
+	}
 	request := &taskpb.ListRequest{
 		ProjectId:   &projectID,
 		WorkflowId:  proto.String(workflowID.String()),
-		StatusKinds: []taskpb.TaskStatusKind{taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE, taskpb.TaskStatusKind_TASK_STATUS_KIND_RUNNING, taskpb.TaskStatusKind_TASK_STATUS_KIND_QUEUED},
+		StatusKinds: slices.Clone(wantKinds),
 		LabelFilter: noLabelFilter(),
 		Sort: []*taskpb.ListSort{{
 			Field:     taskpb.ListSortField_LIST_SORT_FIELD_STATUS,
@@ -740,8 +751,7 @@ func TestTaskListProjectsDurableDoneRunningAndQueued(t *testing.T) {
 		}},
 		Limit: &limit,
 	}
-	wantIDs := []string{string(done.task.ID), string(running.task.ID), string(queued.task.ID)}
-	wantKinds := []taskpb.TaskStatusKind{taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE, taskpb.TaskStatusKind_TASK_STATUS_KIND_RUNNING, taskpb.TaskStatusKind_TASK_STATUS_KIND_QUEUED}
+	wantIDs := []string{string(done.task.ID), string(running.task.ID), string(queued.task.ID), string(interrupted.task.ID)}
 	for index := range wantIDs {
 		page, err := taskList.List(fixture.ctx, request)
 		if err != nil {

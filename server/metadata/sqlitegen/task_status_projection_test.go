@@ -64,28 +64,26 @@ VALUES ('saved-script', 'script', 'admitted')
 	}
 	for taskID, want := range map[string]struct {
 		kind      string
-		rank      int64
 		attention string
 	}{
-		"done":             {kind: "done", rank: 1, attention: "[]"},
-		"question":         {kind: "waiting_question", rank: 2, attention: `["question"]`},
-		"approval-live":    {kind: "waiting_approval", rank: 3, attention: `["approval"]`},
-		"both-live":        {kind: "waiting_question", rank: 2, attention: `["approval","question"]`},
-		"approval-durable": {kind: "waiting_approval", rank: 3, attention: `["approval"]`},
-		"running":          {kind: "running", rank: 5, attention: "[]"},
-		"queued":           {kind: "queued", rank: 6, attention: "[]"},
-		"saved-script":     {kind: "interrupted", rank: 4, attention: "[]"},
-		"stale-running":    {kind: "active", rank: 8, attention: "[]"},
-		"stale-queued":     {kind: "active", rank: 8, attention: "[]"},
-		"stale-question":   {kind: "active", rank: 8, attention: `[]`},
+		"done":             {kind: "done", attention: "[]"},
+		"question":         {kind: "waiting_question", attention: `["question"]`},
+		"approval-live":    {kind: "waiting_approval", attention: `["approval"]`},
+		"both-live":        {kind: "waiting_question", attention: `["approval","question"]`},
+		"approval-durable": {kind: "waiting_approval", attention: `["approval"]`},
+		"running":          {kind: "running", attention: "[]"},
+		"queued":           {kind: "queued", attention: "[]"},
+		"saved-script":     {kind: "interrupted", attention: "[]"},
+		"stale-running":    {kind: "active", attention: "[]"},
+		"stale-queued":     {kind: "active", attention: "[]"},
+		"stale-question":   {kind: "active", attention: `[]`},
 	} {
 		row, ok := byTask[taskID]
 		if !ok {
 			t.Fatalf("status projection omitted task %q", taskID)
 		}
-		if row.Kind != want.kind || row.PrimaryStatusRank != want.rank || row.AttentionTypesJson != want.attention {
-			t.Errorf("status projection %q = kind=%q rank=%d attention=%q, want kind=%q rank=%d attention=%q",
-				taskID, row.Kind, row.PrimaryStatusRank, row.AttentionTypesJson, want.kind, want.rank, want.attention)
+		if row.Kind != want.kind || row.AttentionTypesJson != want.attention {
+			t.Errorf("status projection %q = kind=%q attention=%q, want %+v", taskID, row.Kind, row.AttentionTypesJson, want)
 		}
 	}
 }

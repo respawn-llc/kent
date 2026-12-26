@@ -1171,7 +1171,6 @@ args AS (
 SELECT
     task_id,
     CAST(kind AS TEXT) AS kind,
-    primary_status_rank,
     CAST(node_ids_json AS TEXT) AS node_ids_json,
     CAST(attention_types_json AS TEXT) AS attention_types_json
 FROM effective_status
@@ -1371,7 +1370,16 @@ eligible_rows AS (
         column_facts.column_rank,
         column_facts.column_keys_json,
         CAST(status.kind AS TEXT) AS kind,
-        CAST(status.primary_status_rank AS INTEGER) AS primary_status_rank,
+        CASE status.kind
+            WHEN 'done' THEN 1
+            WHEN 'waiting_question' THEN 2
+            WHEN 'waiting_approval' THEN 3
+            WHEN 'running' THEN 4
+            WHEN 'queued' THEN 5
+            WHEN 'interrupted' THEN 6
+            WHEN 'backlog' THEN 7
+            WHEN 'active' THEN 8
+        END AS primary_status_rank,
         CAST(status.node_ids_json AS TEXT) AS node_ids_json,
         CAST(status.attention_types_json AS TEXT) AS attention_types_json,
         CAST(kent_label_casefold_v1_fold(t.title) AS TEXT) AS title_sort
