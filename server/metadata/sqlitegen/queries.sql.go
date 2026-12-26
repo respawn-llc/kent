@@ -729,13 +729,6 @@ live_task_states AS (
         CAST(json_extract(value, '$.has_waiting_approval') AS INTEGER) AS has_waiting_approval
     FROM json_each((SELECT live_task_states_json FROM args))
 ),
-saved_admissions AS (
-    SELECT DISTINCT current_node.task_id
-    FROM task_current_nodes current_node
-    JOIN workflow_nodes node ON node.id = current_node.node_id
-    WHERE current_node.scheduling_state = 'admitted'
-      AND node.kind IN ('agent', 'script')
-),
 effective_status AS (
     SELECT
         durable.task_id,
@@ -747,7 +740,14 @@ effective_status AS (
               OR durable.kind = 'waiting_approval' THEN 'waiting_approval'
             WHEN COALESCE(live.has_running, 0) != 0 THEN 'running'
             WHEN COALESCE(live.has_queued, 0) != 0 THEN 'queued'
-            WHEN saved.task_id IS NOT NULL THEN 'interrupted'
+            WHEN EXISTS (
+                SELECT 1
+                FROM task_current_nodes current_node
+                JOIN workflow_nodes node ON node.id = current_node.node_id
+                WHERE current_node.task_id = durable.task_id
+                  AND current_node.scheduling_state = 'admitted'
+                  AND node.kind IN ('agent', 'script')
+            ) THEN 'interrupted'
             WHEN durable.kind IN ('running', 'queued', 'waiting_question') THEN 'active'
             ELSE durable.kind
         END AS kind,
@@ -772,7 +772,6 @@ effective_status AS (
         END AS attention_types_json
     FROM workflow_task_status_records durable
     LEFT JOIN live_task_states live ON live.task_id = durable.task_id
-    LEFT JOIN saved_admissions saved ON saved.task_id = durable.task_id
 ),
 
 eligible_rows AS (
@@ -6014,40 +6013,116 @@ func (q *Queries) ListTaskDependencyProgressByTasks(ctx context.Context, taskIds
 }
 
 const listTaskDependencyProjectionRows = `-- name: ListTaskDependencyProjectionRows :many
-SELECT
-    CAST(
+WITH
+args AS (
+    SELECT CAST(?1 AS TEXT) AS live_task_states_json
+),
+live_task_states AS (
+    SELECT
+        CAST(json_extract(value, '$.task_id') AS TEXT) AS task_id,
+        CAST(json_extract(value, '$.has_running') AS INTEGER) AS has_running,
+        CAST(json_extract(value, '$.has_queued') AS INTEGER) AS has_queued,
+        CAST(json_extract(value, '$.waiting_question') AS INTEGER) AS waiting_question,
+        CAST(json_extract(value, '$.has_waiting_approval') AS INTEGER) AS has_waiting_approval
+    FROM json_each((SELECT live_task_states_json FROM args))
+),
+effective_status AS (
+    SELECT
+        durable.task_id,
+        durable.is_done,
         CASE
-            WHEN td.blocked_task_id = ?1 THEN 'blocked-by'
+            WHEN durable.is_done != 0 THEN 'done'
+            WHEN COALESCE(live.waiting_question, 0) != 0 THEN 'waiting_question'
+            WHEN COALESCE(live.has_waiting_approval, 0) != 0
+              OR durable.kind = 'waiting_approval' THEN 'waiting_approval'
+            WHEN COALESCE(live.has_running, 0) != 0 THEN 'running'
+            WHEN COALESCE(live.has_queued, 0) != 0 THEN 'queued'
+            WHEN EXISTS (
+                SELECT 1
+                FROM task_current_nodes current_node
+                JOIN workflow_nodes node ON node.id = current_node.node_id
+                WHERE current_node.task_id = durable.task_id
+                  AND current_node.scheduling_state = 'admitted'
+                  AND node.kind IN ('agent', 'script')
+            ) THEN 'interrupted'
+            WHEN durable.kind IN ('running', 'queued', 'waiting_question') THEN 'active'
+            ELSE durable.kind
+        END AS kind,
+        durable.node_ids_json,
+        CASE
+            WHEN durable.is_done != 0 THEN durable.attention_types_json
+            ELSE (
+                SELECT json_group_array(attention_type)
+                FROM (
+                    SELECT CAST(existing_attention.value AS TEXT) AS attention_type
+                    FROM json_each(durable.attention_types_json) existing_attention
+                    WHERE existing_attention.value != 'question'
+                    UNION
+                    SELECT 'question'
+                    WHERE COALESCE(live.waiting_question, 0) != 0
+                    UNION
+                    SELECT 'approval'
+                    WHERE COALESCE(live.has_waiting_approval, 0) != 0
+                    ORDER BY attention_type ASC
+                )
+            )
+        END AS attention_types_json
+    FROM workflow_task_status_records durable
+    LEFT JOIN live_task_states live ON live.task_id = durable.task_id
+),
+
+neighbors AS (
+    SELECT
+        CAST(CASE
+            WHEN td.blocked_task_id = ?2 THEN 'blocked-by'
             ELSE 'blocks'
-        END AS TEXT
-    ) AS direction,
-    related.id AS task_id,
-    related.short_id,
-    related.title,
-    related.workflow_id
-FROM task_dependencies td
-JOIN task_records related
-  ON related.id = CASE
-      WHEN td.blocked_task_id = ?1 THEN td.blocker_task_id
-      ELSE td.blocked_task_id
-  END
-WHERE td.blocker_task_id = ?1
-   OR td.blocked_task_id = ?1
-ORDER BY direction ASC, related.short_id ASC, related.id ASC
-LIMIT 101
+        END AS TEXT) AS direction,
+        CAST(CASE
+            WHEN td.blocked_task_id = ?2 THEN td.blocker_task_id
+            ELSE td.blocked_task_id
+        END AS TEXT) AS task_id
+    FROM task_dependencies td
+    WHERE td.blocker_task_id = ?2
+       OR td.blocked_task_id = ?2
+    LIMIT 101
+),
+related AS (
+    SELECT task.id, task.short_id, task.title, task.workflow_id,
+           status.kind, status.node_ids_json, status.attention_types_json
+    FROM task_records task
+    JOIN effective_status status ON status.task_id = task.id
+    WHERE task.id IN (SELECT task_id FROM neighbors)
+)
+SELECT
+    neighbors.direction, neighbors.task_id,
+    related.short_id, related.title, related.workflow_id,
+    CAST(related.kind AS TEXT) AS kind,
+    CAST(related.node_ids_json AS TEXT) AS node_ids_json,
+    CAST(related.attention_types_json AS TEXT) AS attention_types_json
+FROM neighbors
+LEFT JOIN related ON related.id = neighbors.task_id
+ORDER BY neighbors.direction, related.short_id, neighbors.task_id
 `
 
-type ListTaskDependencyProjectionRowsRow struct {
-	Direction  string
-	TaskID     string
-	ShortID    string
-	Title      string
-	WorkflowID runtimeids.WorkflowID
+type ListTaskDependencyProjectionRowsParams struct {
+	LiveTaskStatesJson string
+	TaskID             string
 }
 
-func (q *Queries) ListTaskDependencyProjectionRows(ctx context.Context, taskID string) ([]ListTaskDependencyProjectionRowsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listTaskDependencyProjectionRows, taskID)
-	err = recordQueryError(ctx, err, listTaskDependencyProjectionRows, 1)
+type ListTaskDependencyProjectionRowsRow struct {
+	Direction          string
+	TaskID             string
+	ShortID            sql.NullString
+	Title              sql.NullString
+	WorkflowID         *runtimeids.WorkflowID
+	Kind               string
+	NodeIdsJson        string
+	AttentionTypesJson string
+}
+
+func (q *Queries) ListTaskDependencyProjectionRows(ctx context.Context, arg ListTaskDependencyProjectionRowsParams) ([]ListTaskDependencyProjectionRowsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTaskDependencyProjectionRows, arg.LiveTaskStatesJson, arg.TaskID)
+	err = recordQueryError(ctx, err, listTaskDependencyProjectionRows, 2)
 	if err != nil {
 		return nil, err
 	}
@@ -6061,15 +6136,18 @@ func (q *Queries) ListTaskDependencyProjectionRows(ctx context.Context, taskID s
 			&i.ShortID,
 			&i.Title,
 			&i.WorkflowID,
-		), listTaskDependencyProjectionRows, 1); err != nil {
+			&i.Kind,
+			&i.NodeIdsJson,
+			&i.AttentionTypesJson,
+		), listTaskDependencyProjectionRows, 2); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
 	}
-	if err := recordQueryError(ctx, rows.Close(), listTaskDependencyProjectionRows, 1); err != nil {
+	if err := recordQueryError(ctx, rows.Close(), listTaskDependencyProjectionRows, 2); err != nil {
 		return nil, err
 	}
-	if err := recordQueryError(ctx, rows.Err(), listTaskDependencyProjectionRows, 1); err != nil {
+	if err := recordQueryError(ctx, rows.Err(), listTaskDependencyProjectionRows, 2); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -6156,46 +6234,6 @@ func (q *Queries) ListTaskPendingApprovals(ctx context.Context, taskID string) (
 	return items, nil
 }
 
-const listTaskPendingApprovalsByTasks = `-- name: ListTaskPendingApprovalsByTasks :many
-SELECT
-    id,
-    source_task_id
-FROM task_pending_approvals
-WHERE source_task_id IN (
-    SELECT CAST(value AS TEXT)
-    FROM json_each(?1)
-)
-`
-
-type ListTaskPendingApprovalsByTasksRow struct {
-	ID           string
-	SourceTaskID string
-}
-
-func (q *Queries) ListTaskPendingApprovalsByTasks(ctx context.Context, taskIdsJson interface{}) ([]ListTaskPendingApprovalsByTasksRow, error) {
-	rows, err := q.db.QueryContext(ctx, listTaskPendingApprovalsByTasks, taskIdsJson)
-	err = recordQueryError(ctx, err, listTaskPendingApprovalsByTasks, 1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListTaskPendingApprovalsByTasksRow
-	for rows.Next() {
-		var i ListTaskPendingApprovalsByTasksRow
-		if err := recordQueryError(ctx, rows.Scan(&i.ID, &i.SourceTaskID), listTaskPendingApprovalsByTasks, 1); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := recordQueryError(ctx, rows.Close(), listTaskPendingApprovalsByTasks, 1); err != nil {
-		return nil, err
-	}
-	if err := recordQueryError(ctx, rows.Err(), listTaskPendingApprovalsByTasks, 1); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listTaskStageNamesByTasks = `-- name: ListTaskStageNamesByTasks :many
 SELECT
     task.id AS task_id,
@@ -6263,85 +6301,6 @@ func (q *Queries) ListTaskStageNamesByTasks(ctx context.Context, taskIds []strin
 		return nil, err
 	}
 	if err := recordQueryError(ctx, rows.Err(), query, 1); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listTasksByIDs = `-- name: ListTasksByIDs :many
-SELECT
-    id,
-    project_id,
-    project_workflow_link_id,
-    workflow_id,
-    workflow_revision_seen,
-    task_seq,
-    short_id,
-    title,
-    body,
-    source_url,
-    pr_url,
-    source_workspace_id,
-    managed_worktree_id,
-    pending_initial_managed_branch_name,
-    execution_target_mode,
-    execution_target_requested_ref,
-    execution_target_resolved_ref,
-    execution_target_commit_oid,
-    execution_target_provenance,
-    created_at_unix_ms,
-    updated_at_unix_ms,
-    metadata_json
-FROM task_records
-WHERE id IN (
-    SELECT CAST(value AS TEXT)
-    FROM json_each(?1)
-)
-ORDER BY id ASC
-`
-
-func (q *Queries) ListTasksByIDs(ctx context.Context, taskIdsJson interface{}) ([]TaskRecord, error) {
-	rows, err := q.db.QueryContext(ctx, listTasksByIDs, taskIdsJson)
-	err = recordQueryError(ctx, err, listTasksByIDs, 1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []TaskRecord
-	for rows.Next() {
-		var i TaskRecord
-		if err := recordQueryError(ctx, rows.Scan(
-			&i.ID,
-			&i.ProjectID,
-			&i.ProjectWorkflowLinkID,
-			&i.WorkflowID,
-			&i.WorkflowRevisionSeen,
-			&i.TaskSeq,
-			&i.ShortID,
-			&i.Title,
-			&i.Body,
-			&i.SourceUrl,
-			&i.PrUrl,
-			&i.SourceWorkspaceID,
-			&i.ManagedWorktreeID,
-			&i.PendingInitialManagedBranchName,
-			&i.ExecutionTargetMode,
-			&i.ExecutionTargetRequestedRef,
-			&i.ExecutionTargetResolvedRef,
-			&i.ExecutionTargetCommitOid,
-			&i.ExecutionTargetProvenance,
-			&i.CreatedAtUnixMs,
-			&i.UpdatedAtUnixMs,
-			&i.MetadataJson,
-		), listTasksByIDs, 1); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := recordQueryError(ctx, rows.Close(), listTasksByIDs, 1); err != nil {
-		return nil, err
-	}
-	if err := recordQueryError(ctx, rows.Err(), listTasksByIDs, 1); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -7317,13 +7276,6 @@ live_task_states AS (
         CAST(json_extract(value, '$.has_waiting_approval') AS INTEGER) AS has_waiting_approval
     FROM json_each((SELECT live_task_states_json FROM args))
 ),
-saved_admissions AS (
-    SELECT DISTINCT current_node.task_id
-    FROM task_current_nodes current_node
-    JOIN workflow_nodes node ON node.id = current_node.node_id
-    WHERE current_node.scheduling_state = 'admitted'
-      AND node.kind IN ('agent', 'script')
-),
 effective_status AS (
     SELECT
         durable.task_id,
@@ -7335,7 +7287,14 @@ effective_status AS (
               OR durable.kind = 'waiting_approval' THEN 'waiting_approval'
             WHEN COALESCE(live.has_running, 0) != 0 THEN 'running'
             WHEN COALESCE(live.has_queued, 0) != 0 THEN 'queued'
-            WHEN saved.task_id IS NOT NULL THEN 'interrupted'
+            WHEN EXISTS (
+                SELECT 1
+                FROM task_current_nodes current_node
+                JOIN workflow_nodes node ON node.id = current_node.node_id
+                WHERE current_node.task_id = durable.task_id
+                  AND current_node.scheduling_state = 'admitted'
+                  AND node.kind IN ('agent', 'script')
+            ) THEN 'interrupted'
             WHEN durable.kind IN ('running', 'queued', 'waiting_question') THEN 'active'
             ELSE durable.kind
         END AS kind,
@@ -7360,7 +7319,6 @@ effective_status AS (
         END AS attention_types_json
     FROM workflow_task_status_records durable
     LEFT JOIN live_task_states live ON live.task_id = durable.task_id
-    LEFT JOIN saved_admissions saved ON saved.task_id = durable.task_id
 ),
 
 eligible_rows AS (
@@ -7810,8 +7768,18 @@ func (q *Queries) ListWorkflowTaskListRows(ctx context.Context, arg ListWorkflow
 const listWorkflowTaskStatusProjectionByTasks = `-- name: ListWorkflowTaskStatusProjectionByTasks :many
 WITH
 requested_task_ids AS (
-    SELECT CAST(value AS TEXT) AS task_id
+    SELECT CAST(key AS INTEGER) AS position, CAST(value AS TEXT) AS task_id
     FROM json_each(?1)
+),
+approvals AS (
+    SELECT source_task_id, COUNT(*) AS pending_count,
+        -- Unicode White_Space, matching strings.TrimSpace on approval IDs.
+        COUNT(NULLIF(trim(id, char(9,10,11,12,13,32,133,160,5760,
+            8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,
+            8232,8233,8239,8287,12288)), '')) AS valid_count
+    FROM task_pending_approvals
+    WHERE source_task_id IN (SELECT task_id FROM requested_task_ids)
+    GROUP BY source_task_id
 ),
 args AS (
     SELECT CAST(?2 AS TEXT) AS live_task_states_json
@@ -7825,13 +7793,6 @@ live_task_states AS (
         CAST(json_extract(value, '$.has_waiting_approval') AS INTEGER) AS has_waiting_approval
     FROM json_each((SELECT live_task_states_json FROM args))
 ),
-saved_admissions AS (
-    SELECT DISTINCT current_node.task_id
-    FROM task_current_nodes current_node
-    JOIN workflow_nodes node ON node.id = current_node.node_id
-    WHERE current_node.scheduling_state = 'admitted'
-      AND node.kind IN ('agent', 'script')
-),
 effective_status AS (
     SELECT
         durable.task_id,
@@ -7843,7 +7804,14 @@ effective_status AS (
               OR durable.kind = 'waiting_approval' THEN 'waiting_approval'
             WHEN COALESCE(live.has_running, 0) != 0 THEN 'running'
             WHEN COALESCE(live.has_queued, 0) != 0 THEN 'queued'
-            WHEN saved.task_id IS NOT NULL THEN 'interrupted'
+            WHEN EXISTS (
+                SELECT 1
+                FROM task_current_nodes current_node
+                JOIN workflow_nodes node ON node.id = current_node.node_id
+                WHERE current_node.task_id = durable.task_id
+                  AND current_node.scheduling_state = 'admitted'
+                  AND node.kind IN ('agent', 'script')
+            ) THEN 'interrupted'
             WHEN durable.kind IN ('running', 'queued', 'waiting_question') THEN 'active'
             ELSE durable.kind
         END AS kind,
@@ -7868,17 +7836,20 @@ effective_status AS (
         END AS attention_types_json
     FROM workflow_task_status_records durable
     LEFT JOIN live_task_states live ON live.task_id = durable.task_id
-    LEFT JOIN saved_admissions saved ON saved.task_id = durable.task_id
 )
 
 SELECT
-    task_id,
-    CAST(kind AS TEXT) AS kind,
-    CAST(node_ids_json AS TEXT) AS node_ids_json,
-    CAST(attention_types_json AS TEXT) AS attention_types_json
-FROM effective_status
-WHERE task_id IN (SELECT task_id FROM requested_task_ids)
-ORDER BY task_id ASC
+    task.id, task.project_id, task.project_workflow_link_id, task.workflow_id, task.workflow_revision_seen, task.task_seq, task.short_id, task.title, task.body, task.source_url, task.pr_url, task.source_workspace_id, task.managed_worktree_id, task.pending_initial_managed_branch_name, task.execution_target_mode, task.execution_target_requested_ref, task.execution_target_resolved_ref, task.execution_target_commit_oid, task.execution_target_provenance, task.created_at_unix_ms, task.updated_at_unix_ms, task.metadata_json,
+    CAST(status.kind AS TEXT) AS kind,
+    CAST(status.node_ids_json AS TEXT) AS node_ids_json,
+    CAST(status.attention_types_json AS TEXT) AS attention_types_json,
+    CAST(COALESCE(approvals.pending_count, 0) AS INTEGER) AS pending_count,
+    CAST(COALESCE(approvals.valid_count, 0) AS INTEGER) AS valid_count
+FROM requested_task_ids requested
+JOIN task_records task ON task.id = requested.task_id
+JOIN effective_status status ON status.task_id = task.id
+LEFT JOIN approvals ON approvals.source_task_id = task.id
+ORDER BY requested.position
 `
 
 type ListWorkflowTaskStatusProjectionByTasksParams struct {
@@ -7887,10 +7858,12 @@ type ListWorkflowTaskStatusProjectionByTasksParams struct {
 }
 
 type ListWorkflowTaskStatusProjectionByTasksRow struct {
-	TaskID             string
+	TaskRecord         TaskRecord
 	Kind               string
 	NodeIdsJson        string
 	AttentionTypesJson string
+	PendingCount       int64
+	ValidCount         int64
 }
 
 func (q *Queries) ListWorkflowTaskStatusProjectionByTasks(ctx context.Context, arg ListWorkflowTaskStatusProjectionByTasksParams) ([]ListWorkflowTaskStatusProjectionByTasksRow, error) {
@@ -7904,10 +7877,33 @@ func (q *Queries) ListWorkflowTaskStatusProjectionByTasks(ctx context.Context, a
 	for rows.Next() {
 		var i ListWorkflowTaskStatusProjectionByTasksRow
 		if err := recordQueryError(ctx, rows.Scan(
-			&i.TaskID,
+			&i.TaskRecord.ID,
+			&i.TaskRecord.ProjectID,
+			&i.TaskRecord.ProjectWorkflowLinkID,
+			&i.TaskRecord.WorkflowID,
+			&i.TaskRecord.WorkflowRevisionSeen,
+			&i.TaskRecord.TaskSeq,
+			&i.TaskRecord.ShortID,
+			&i.TaskRecord.Title,
+			&i.TaskRecord.Body,
+			&i.TaskRecord.SourceUrl,
+			&i.TaskRecord.PrUrl,
+			&i.TaskRecord.SourceWorkspaceID,
+			&i.TaskRecord.ManagedWorktreeID,
+			&i.TaskRecord.PendingInitialManagedBranchName,
+			&i.TaskRecord.ExecutionTargetMode,
+			&i.TaskRecord.ExecutionTargetRequestedRef,
+			&i.TaskRecord.ExecutionTargetResolvedRef,
+			&i.TaskRecord.ExecutionTargetCommitOid,
+			&i.TaskRecord.ExecutionTargetProvenance,
+			&i.TaskRecord.CreatedAtUnixMs,
+			&i.TaskRecord.UpdatedAtUnixMs,
+			&i.TaskRecord.MetadataJson,
 			&i.Kind,
 			&i.NodeIdsJson,
 			&i.AttentionTypesJson,
+			&i.PendingCount,
+			&i.ValidCount,
 		), listWorkflowTaskStatusProjectionByTasks, 2); err != nil {
 			return nil, err
 		}

@@ -35,13 +35,27 @@ SELECT task_id, 'agent', 'admitted'
 FROM workflow_task_status_records
 WHERE task_id IN ('done', 'question', 'approval-live', 'both-live', 'approval-durable', 'running', 'queued');
 INSERT INTO task_current_nodes (task_id, node_id, scheduling_state)
-VALUES ('saved-script', 'script', 'admitted')
+VALUES ('saved-script', 'script', 'admitted');
+CREATE VIEW task_records AS SELECT
+	task_id AS id, 'project' AS project_id, 'link' AS project_workflow_link_id,
+	x'0123456789ab4def8123456789abcdef' AS workflow_id, 1 AS workflow_revision_seen,
+	1 AS task_seq, task_id AS short_id, task_id AS title, '' AS body, '' AS source_url,
+	NULL AS pr_url, NULL AS source_workspace_id, NULL AS managed_worktree_id,
+	NULL AS pending_initial_managed_branch_name, NULL AS execution_target_mode,
+	NULL AS execution_target_requested_ref, NULL AS execution_target_resolved_ref,
+	NULL AS execution_target_commit_oid, NULL AS execution_target_provenance,
+	1 AS created_at_unix_ms, 1 AS updated_at_unix_ms, '{}' AS metadata_json
+FROM workflow_task_status_records;
+CREATE TABLE task_pending_approvals (id TEXT PRIMARY KEY, source_task_id TEXT NOT NULL);
+INSERT INTO task_pending_approvals VALUES
+	('first', 'approval-durable'), ('second', 'approval-durable'),
+	(char(9, 8195), 'approval-live'), ('unrelated', 'other');
 `); err != nil {
 		t.Fatalf("create status projection fixture: %v", err)
 	}
 
 	rows, err := New(db).ListWorkflowTaskStatusProjectionByTasks(t.Context(), ListWorkflowTaskStatusProjectionByTasksParams{
-		TaskIdsJson: `["approval-durable","approval-live","both-live","done","queued","question","running","saved-script","stale-question","stale-queued","stale-running"]`,
+		TaskIdsJson: `["running","approval-durable","approval-live","both-live","done","queued","question","saved-script","stale-question","stale-queued","stale-running"]`,
 		LiveTaskStatesJson: `[
 				{"task_id":"approval-durable","has_running":true},
 				{"task_id":"approval-live","has_waiting_approval":true},
@@ -58,9 +72,14 @@ VALUES ('saved-script', 'script', 'admitted')
 	if len(rows) != 11 {
 		t.Fatalf("status projection rows = %d, want 11: %+v", len(rows), rows)
 	}
+	if rows[0].TaskRecord.ID != "running" || rows[0].PendingCount != 0 ||
+		rows[1].PendingCount != 2 || rows[1].ValidCount != 2 ||
+		rows[2].PendingCount != 1 || rows[2].ValidCount != 0 {
+		t.Fatalf("unexpected projection order or approval counts: %+v", rows[:3])
+	}
 	byTask := make(map[string]ListWorkflowTaskStatusProjectionByTasksRow, len(rows))
 	for _, row := range rows {
-		byTask[row.TaskID] = row
+		byTask[row.TaskRecord.ID] = row
 	}
 	for taskID, want := range map[string]struct {
 		kind      string

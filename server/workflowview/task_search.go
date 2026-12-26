@@ -190,29 +190,29 @@ func (s *TaskSearch) materializeGroups(ctx context.Context, queries *sqlitegen.Q
 	groups := make([]*taskpb.SearchGroup, 0, len(rows))
 	groupIndexes := make(map[string]int, len(rows))
 	for _, row := range rows {
-		statusKind, err := taskSearchSQLiteString(row.StatusKind, "status kind")
-		if err != nil {
-			return nil, err
-		}
-		nodeIDsJSON, err := taskSearchSQLiteString(row.NodeIdsJson, "node ids")
-		if err != nil {
-			return nil, err
-		}
-		attentionTypesJSON, err := taskSearchSQLiteString(row.AttentionTypesJson, "attention types")
-		if err != nil {
-			return nil, err
-		}
-		status, err := decodeStatus(taskStatusInput{
-			TaskID:             row.TaskID,
-			Kind:               statusKind,
-			NodeIDsJSON:        nodeIDsJSON,
-			AttentionTypesJSON: attentionTypesJSON,
-		})
-		if err != nil {
-			return nil, err
-		}
 		index, exists := groupIndexes[row.TaskID]
 		if !exists {
+			statusKind, err := taskSearchSQLiteString(row.StatusKind, "status kind")
+			if err != nil {
+				return nil, err
+			}
+			nodeIDsJSON, err := taskSearchSQLiteString(row.NodeIdsJson, "node ids")
+			if err != nil {
+				return nil, err
+			}
+			attentionTypesJSON, err := taskSearchSQLiteString(row.AttentionTypesJson, "attention types")
+			if err != nil {
+				return nil, err
+			}
+			status, err := decodeStatus(taskStatusInput{
+				TaskID:             row.TaskID,
+				Kind:               statusKind,
+				NodeIDsJSON:        nodeIDsJSON,
+				AttentionTypesJSON: attentionTypesJSON,
+			})
+			if err != nil {
+				return nil, err
+			}
 			index = len(groups)
 			groupIndexes[row.TaskID] = index
 			total, err := protoapi.Int32(int(row.TotalHitCount), "total_hit_count")
