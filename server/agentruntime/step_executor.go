@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"core/prompts"
 	"core/server/agentruntime/internal/steering"
@@ -20,6 +21,19 @@ import (
 
 type defaultStepExecutor struct {
 	engine *Engine
+}
+
+type activeTurnRequestPreparation struct {
+	request              llm.Request
+	rebuild              bool
+	continuationSelected bool
+}
+
+type activeTurnRequestSnapshot struct {
+	hasConversation    bool
+	unansweredReminder bool
+	compactionCount    int
+	lastActivityAt     *time.Time
 }
 
 type completedResponseNext uint8
@@ -535,9 +549,8 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 	options stepLoopOptions,
 	mismatchWarningCommitted *bool,
 ) (llm.Request, error) {
-	// A boundary rebuild after compaction must send the saved output with newly accepted input.
-	compactionCount := s.engine.compaction.Count()
-	allowAutomaticCompaction := true
+	// A selected saved generation is prepared once; later loops rebuild request inputs against it.
+	rebuildSavedContinuation := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return llm.Request{}, err
@@ -546,19 +559,17 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 		if err != nil {
 			return llm.Request{}, err
 		}
-		request, rebuild, err := s.prepareActiveTurnRequest(
-			ctx,
-			stepID,
-			options,
-			mismatchWarningCommitted,
-			claim,
-			allowAutomaticCompaction,
-		)
-		if err != nil || !rebuild {
-			return request, err
+		var preparation activeTurnRequestPreparation
+		if rebuildSavedContinuation {
+			preparation, err = s.rebuildActiveTurnRequest(ctx, stepID, options, mismatchWarningCommitted, claim)
+		} else {
+			preparation, err = s.prepareActiveTurnRequest(ctx, stepID, options, mismatchWarningCommitted, claim)
 		}
-		if s.engine.compaction.Count() != compactionCount {
-			allowAutomaticCompaction = false
+		if err != nil || !preparation.rebuild {
+			return preparation.request, err
+		}
+		if preparation.continuationSelected {
+			rebuildSavedContinuation = true
 		}
 		if err := s.engine.stepLifecycle.BeginAgentStepBoundary(ctx); err != nil {
 			return llm.Request{}, err
@@ -572,57 +583,112 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(
 	options stepLoopOptions,
 	mismatchWarningCommitted *bool,
 	claim *queuedUserMessageClaim,
-	allowAutomaticCompaction bool,
-) (llm.Request, bool, error) {
+) (activeTurnRequestPreparation, error) {
 	e := s.engine
 	defer e.messageFlow.ReleasePendingInputClaim(claim)
 	prepared := e.messageFlow.PreparePendingUserInjections(claim)
-	hasConversation, unansweredReminder := e.transcriptRuntimeState().idleResumeEvidence()
-	compactionCount := e.compaction.Count()
-	lastActivity := e.store.ContextFacts().LastAgentActivityAt
-	if err := s.prepareModelTurn(ctx, stepID, allowAutomaticCompaction, prepared.items...); err != nil {
-		return llm.Request{}, false, err
+	snapshot := s.activeTurnRequestSnapshot()
+	if err := s.prepareModelTurn(ctx, stepID, prepared.items...); err != nil {
+		return activeTurnRequestPreparation{}, err
 	}
+	_, continuationSelected := e.generationContextSnapshot().(pendingGenerationContext)
+	return s.finishActiveTurnRequest(
+		ctx,
+		stepID,
+		options,
+		mismatchWarningCommitted,
+		prepared,
+		snapshot,
+		continuationSelected,
+	)
+}
+
+func (s *defaultStepExecutor) rebuildActiveTurnRequest(
+	ctx context.Context,
+	stepID string,
+	options stepLoopOptions,
+	mismatchWarningCommitted *bool,
+	claim *queuedUserMessageClaim,
+) (activeTurnRequestPreparation, error) {
+	e := s.engine
+	defer e.messageFlow.ReleasePendingInputClaim(claim)
+	prepared := e.messageFlow.PreparePendingUserInjections(claim)
+	snapshot := s.activeTurnRequestSnapshot()
+	if err := s.finishModelTurnPreparation(stepID); err != nil {
+		return activeTurnRequestPreparation{}, err
+	}
+	return s.finishActiveTurnRequest(
+		ctx,
+		stepID,
+		options,
+		mismatchWarningCommitted,
+		prepared,
+		snapshot,
+		false,
+	)
+}
+
+func (s *defaultStepExecutor) activeTurnRequestSnapshot() activeTurnRequestSnapshot {
+	e := s.engine
+	hasConversation, unansweredReminder := e.transcriptRuntimeState().idleResumeEvidence()
+	return activeTurnRequestSnapshot{
+		hasConversation:    hasConversation,
+		unansweredReminder: unansweredReminder,
+		compactionCount:    e.compaction.Count(),
+		lastActivityAt:     e.store.ContextFacts().LastAgentActivityAt,
+	}
+}
+
+func (s *defaultStepExecutor) finishActiveTurnRequest(
+	ctx context.Context,
+	stepID string,
+	options stepLoopOptions,
+	mismatchWarningCommitted *bool,
+	prepared *preparedUserInjections,
+	snapshot activeTurnRequestSnapshot,
+	continuationSelected bool,
+) (activeTurnRequestPreparation, error) {
+	e := s.engine
 	if err := s.engine.prepareRequestGenerationContext(ctx, stepID); err != nil {
-		return llm.Request{}, false, err
+		return activeTurnRequestPreparation{}, err
 	}
 	now := e.transcriptRuntimeState().now()
-	if hasConversation && !unansweredReminder && e.compaction.Count() == compactionCount &&
-		idleResumeEligible(e.cfg.IdleResumeReminderSeconds, lastActivity, now) {
+	if snapshot.hasConversation && !snapshot.unansweredReminder && e.compaction.Count() == snapshot.compactionCount &&
+		idleResumeEligible(e.cfg.IdleResumeReminderSeconds, snapshot.lastActivityAt, now) {
 		prepared.prependRuntimeMessages([]llm.Message{{
 			Role:        llm.RoleDeveloper,
 			MessageType: textutil.Value(llm.MessageTypeIdleResumeReminder),
 			Content: textutil.Value(prompts.RenderIdleResumeReminder(
-				formatIdleResumeDuration(now.Sub(*lastActivity)), formatEnvironmentTime(now))),
+				formatIdleResumeDuration(now.Sub(*snapshot.lastActivityAt)), formatEnvironmentTime(now))),
 		}})
 	}
 	if err := s.engine.validateWorkflowInstructions(); err != nil {
-		return llm.Request{}, false, err
+		return activeTurnRequestPreparation{}, err
 	}
 	assembly, err := s.engine.assembleRequest(ctx, stepID, prepared.items, true, true)
 	if err != nil {
-		return llm.Request{}, false, err
+		return activeTurnRequestPreparation{}, err
 	}
 	if s.engine.HasPendingRuntimeOperations() || e.messageFlow.HasPendingUserSteers() {
-		return llm.Request{}, true, nil
+		return activeTurnRequestPreparation{rebuild: true, continuationSelected: continuationSelected}, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return llm.Request{}, false, err
+		return activeTurnRequestPreparation{}, err
 	}
 	factory, err := s.engine.activeDispatchRequestFactory(stepID, llm.CodexRequestKindTurn.Optional())
 	if err != nil {
-		return llm.Request{}, false, err
+		return activeTurnRequestPreparation{}, err
 	}
 	request, err := factory.generation(assembly.request)
 	if err != nil {
-		return llm.Request{}, false, err
+		return activeTurnRequestPreparation{}, err
 	}
 	result, err := e.messageFlow.CommitPreparedUserInjections(ctx, stepID, prepared, assembly.thinking)
 	observeQueuedUserFlushCommit(options, result)
 	if result.startedStep {
 		*mismatchWarningCommitted = false
 	}
-	return request, false, err
+	return activeTurnRequestPreparation{request: request, continuationSelected: continuationSelected}, err
 }
 
 func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, stepID string, resp llm.Response, options stepLoopOptions) (preparedCompletedResponse, error) {
@@ -987,7 +1053,7 @@ func (e *Engine) currentWorkflowCompletionInstructions(ctx context.Context) (str
 	return workflowCompletionInstructionsFragment(mode, execution.Instructions.WorkflowID, execution.Contract)
 }
 
-func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID string, allowAutomaticCompaction bool, preview ...llm.ResponseItem) error {
+func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID string, preview ...llm.ResponseItem) error {
 	e := s.engine
 	handoffRequestPending := e.compaction.RequestSnapshot() != nil
 	if !handoffRequestPending {
@@ -1003,21 +1069,21 @@ func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID strin
 		return err
 	}
 	if handoffCompacted {
-		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
-			return err
-		}
-		return e.maybeAppendCompactionReminder(stepID)
+		return s.finishModelTurnPreparation(stepID)
 	}
 	if handoffRequestPending {
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 			return err
 		}
 	}
-	if allowAutomaticCompaction {
-		if err := e.autoCompactIfNeeded(ctx, stepID, preview...); err != nil {
-			return err
-		}
+	if err := e.autoCompactIfNeeded(ctx, stepID, preview...); err != nil {
+		return err
 	}
+	return s.finishModelTurnPreparation(stepID)
+}
+
+func (s *defaultStepExecutor) finishModelTurnPreparation(stepID string) error {
+	e := s.engine
 	if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 		return err
 	}

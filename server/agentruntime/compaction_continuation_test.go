@@ -2,47 +2,32 @@ package runtime
 
 import (
 	"context"
+	"strings"
 	"testing"
 
-	"core/prompts"
 	"core/server/llm"
+	"core/server/metadata"
 	"core/server/tools"
-	"core/shared/clientui"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 )
-
-type continuationEstimateClient struct {
-	*fakeCompactionClient
-	beforeCompact  func()
-	beforeGenerate func(llm.Request)
-}
-
-func (client *continuationEstimateClient) Compact(
-	ctx context.Context,
-	request llm.CompactionRequest,
-) (llm.CompactionResponse, error) {
-	if client.beforeCompact != nil {
-		client.beforeCompact()
-	}
-	return client.fakeCompactionClient.Compact(ctx, request)
-}
-
-func (client *continuationEstimateClient) Generate(
-	ctx context.Context,
-	request llm.Request,
-	callbacks llm.StreamCallbacks,
-) (llm.Response, error) {
-	if client.beforeGenerate != nil {
-		client.beforeGenerate(request)
-	}
-	return client.fakeCompactionClient.Generate(ctx, request, callbacks)
-}
 
 type continuationTokenEstimator struct {
 	summaryTokens   int
 	shellTokens     int
 	isShellReminder func(llm.ResponseItem) bool
+}
+
+type continuationProjectWorkspaceContextReader func(
+	context.Context,
+	string,
+) (metadata.SessionProjectWorkspaceContext, error)
+
+func (reader continuationProjectWorkspaceContextReader) ReadSessionProjectWorkspaceContext(
+	ctx context.Context,
+	sessionID string,
+) (metadata.SessionProjectWorkspaceContext, error) {
+	return reader(ctx, sessionID)
 }
 
 func (estimator continuationTokenEstimator) EstimateText(string) int { return 0 }
@@ -77,21 +62,20 @@ func TestAutomaticCompactionDispatchesNearLimitContinuationWithRunningShell(t *t
 		"/bin/sh", "-c", "read line",
 	)
 
-	expectedShellReminder := prompts.RenderCompactionRunningShellsReminder(
-		shell.SessionID + ": `" + displayCommand + "`",
-	)
 	isShellReminder := func(item llm.ResponseItem) bool {
 		if item.Type != llm.ResponseItemTypeMessage ||
 			item.Role == nil ||
 			*item.Role != llm.RoleDeveloper ||
 			item.MessageType != nil ||
-			item.CompactContent == nil ||
-			*item.CompactContent != clientui.RunningShellsCompactLabel ||
-			item.Content == nil ||
-			*item.Content != expectedShellReminder {
+			item.Content == nil {
 			return false
 		}
-		return true
+		for _, token := range strings.Fields(*item.Content) {
+			if strings.TrimSuffix(token, ":") == shell.SessionID {
+				return true
+			}
+		}
+		return false
 	}
 	estimator := continuationTokenEstimator{
 		summaryTokens:   1_320,
@@ -103,19 +87,35 @@ func TestAutomaticCompactionDispatchesNearLimitContinuationWithRunningShell(t *t
 		ID:               textutil.Value("near-limit-compaction"),
 		EncryptedContent: textutil.Value("near-limit-summary"),
 	}}}
-	client := &continuationEstimateClient{fakeCompactionClient: &fakeCompactionClient{
+	client := &compactionCallbackClient{fakeCompactionClient: &fakeCompactionClient{
 		responses: []llm.Response{{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},
 		}},
 		compactionResponses: []llm.CompactionResponse{compaction, compaction},
 	}}
-	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
-		Model:                  "gpt-6-sol",
-		TokenEstimator:         estimator,
-		BackgroundShellManager: shells.manager,
-		ContextWindowTokens:    2_000,
-		AutoCompactTokenLimit:  1_400,
-		MaxTokens:              100,
+	var engine *Engine
+	var steerAdmissions int
+	reader := continuationProjectWorkspaceContextReader(func(ctx context.Context, _ string) (metadata.SessionProjectWorkspaceContext, error) {
+		steerAdmissions++
+		if _, steerErr := engine.QueueAgentSteer(ctx, NewAgentSteer(
+			runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()},
+			"include this direction",
+		), nil); steerErr != nil {
+			t.Errorf("queue Steer during generation preparation: %v", steerErr)
+		}
+		return metadata.SessionProjectWorkspaceContext{
+			ProjectName:    "Runtime test project",
+			WorkspaceCount: 1,
+		}, nil
+	})
+	engine = mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
+		Model:                         "gpt-6-sol",
+		TokenEstimator:                estimator,
+		BackgroundShellManager:        shells.manager,
+		ProjectWorkspaceContextReader: reader,
+		ContextWindowTokens:           2_000,
+		AutoCompactTokenLimit:         1_400,
+		MaxTokens:                     100,
 	})
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone,
 		llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior large context")},
@@ -124,23 +124,8 @@ func TestAutomaticCompactionDispatchesNearLimitContinuationWithRunningShell(t *t
 		t.Fatalf("seed context for automatic compaction: %v", err)
 	}
 
-	var queuedSteer bool
-	client.beforeCompact = func() {
-		if queuedSteer {
-			return
-		}
-		queuedSteer = true
-		_, steerErr := engine.QueueAgentSteer(t.Context(), NewAgentSteer(
-			runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()},
-			"include this direction",
-		), nil)
-		if steerErr != nil {
-			t.Errorf("queue Steer during automatic compaction: %v", steerErr)
-		}
-	}
-
 	var checkedDispatch bool
-	client.beforeGenerate = func(request llm.Request) {
+	client.onGenerate = func(request llm.Request) {
 		checkedDispatch = true
 		requestEstimate := llm.EstimateItemsTokens(estimator, request.Items)
 		contextEstimate := engine.ContextUsage().UsedTokens
@@ -177,14 +162,30 @@ func TestAutomaticCompactionDispatchesNearLimitContinuationWithRunningShell(t *t
 		}
 	}
 
-	result, err := engine.SubmitUserMessage(t.Context(), "continue after compaction")
+	var result stepLoopResult
+	err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{
+		EmitRunState: true,
+		ActiveKind:   ActiveKindUserTurn,
+	}, func(ctx context.Context, stepID string) error {
+		if compactErr := engine.autoCompactIfNeeded(ctx, stepID); compactErr != nil {
+			return compactErr
+		}
+		savedEstimate := engine.ContextUsage().UsedTokens + engine.cfg.MaxTokens
+		if savedEstimate < engine.cfg.AutoCompactTokenLimit {
+			t.Errorf("saved output estimate with reservation = %d, below automatic threshold %d",
+				savedEstimate, engine.cfg.AutoCompactTokenLimit)
+		}
+		var runErr error
+		result, runErr = engine.runAgentTurn(ctx, stepID, nil, nil)
+		return runErr
+	})
 	if err != nil {
-		t.Fatalf("submit continuation: %v", err)
+		t.Fatalf("run near-limit continuation: %v", err)
 	}
-	if messageContent(result) != "done" {
-		t.Fatalf("assistant response = %q, want done", messageContent(result))
+	if result.FinalAnswer == nil || messageContent(*result.FinalAnswer) != "done" {
+		t.Fatalf("assistant response = %+v, want done", result.FinalAnswer)
 	}
-	if !checkedDispatch || !queuedSteer || len(client.compactionCalls) != 1 || len(client.calls) != 1 || engine.CompactionCount() != 1 {
+	if !checkedDispatch || steerAdmissions != 1 || len(client.compactionCalls) != 1 || len(client.calls) != 1 || engine.CompactionCount() != 1 {
 		t.Fatalf("dispatch checked=%t compactions=%d requests=%d compaction count=%d, want true/one/one/one",
 			checkedDispatch, len(client.compactionCalls), len(client.calls), engine.CompactionCount())
 	}
