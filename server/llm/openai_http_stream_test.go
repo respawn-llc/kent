@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -626,62 +625,10 @@ func TestGenerateWithRetryRetriesStructuredHTTP400Overload(t *testing.T) {
 				ReasoningEffort: "high",
 			}, callbacks)
 		}, GenerationRetryOptions{Policy: AgentStepGenerationRetryPolicy()})
-		if !IsLongRetryError(err) || requestCount.Load() != 2 || time.Since(start) != 3*time.Minute {
-			t.Fatalf("error=%v requests=%d elapsed=%s, want one retry after three minutes", err, requestCount.Load(), time.Since(start))
+		if !IsLongRetryError(err) || requestCount.Load() != 7 || time.Since(start) != 15*time.Minute {
+			t.Fatalf("error=%v requests=%d elapsed=%s, want retry schedule within 20 minutes", err, requestCount.Load(), time.Since(start))
 		}
 	})
-}
-
-func TestGenerateWithRetryHonorsOverloadRetryAfterCutoff(t *testing.T) {
-	for _, retryAfter := range []int{1799, 1800, 1801} {
-		t.Run(strconv.Itoa(retryAfter), func(t *testing.T) {
-			wantCalls, wantDelay := int32(1), time.Duration(0)
-			if retryAfter < 1800 {
-				wantCalls = 2
-			}
-			transport := newTestHTTPTransport(t, staticAuthHeader{}, testConnectionRegistration(t, config.ProviderConnection{
-				Protocol: config.ConnectionResponses,
-				Endpoint: textutil.Value("https://compatible.example/v1"),
-			}))
-			var requestCount atomic.Int32
-			transport.Client = &http.Client{Transport: httpclient.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
-				if requestCount.Add(1) == 1 {
-					headerValue := strconv.Itoa(retryAfter)
-					if retryAfter == 1799 {
-						retryAt := time.Now().Add(time.Duration(retryAfter) * time.Second)
-						headerValue, wantDelay = retryAt.UTC().Format(http.TimeFormat), time.Until(retryAt)
-					}
-					return &http.Response{
-						StatusCode: http.StatusBadRequest,
-						Header:     http.Header{"Retry-After": []string{headerValue}},
-						Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"server_error","code":"server_is_overloaded","message":"busy"}}`)),
-						Request:    request,
-					}, nil
-				}
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Body:       completedResponsesBody(),
-					Request:    request,
-				}, nil
-			})}
-			client := NewResponsesClient(transport, nil)
-			synctest.Test(t, func(t *testing.T) {
-				start := time.Now()
-				_, err := GenerateWithRetry(t.Context(), func(ctx context.Context, callbacks StreamCallbacks, _ func()) (Response, error) {
-					return client.Generate(ctx, Request{
-						Model:           "gpt-6-sol",
-						SessionID:       textutil.Value("test-session"),
-						ToolChoiceMode:  ToolChoiceModeAutomatic,
-						ReasoningEffort: "high",
-					}, callbacks)
-				}, GenerationRetryOptions{Policy: AgentStepGenerationRetryPolicy()})
-				if requestCount.Load() != wantCalls || time.Since(start) != wantDelay ||
-					(wantCalls == 1 && !IsLongRetryError(err)) || (wantCalls == 2 && err != nil) {
-					t.Fatalf("error=%v requests=%d elapsed=%s, want requests=%d after %s", err, requestCount.Load(), time.Since(start), wantCalls, wantDelay)
-				}
-			})
-		})
-	}
 }
 
 func TestGenerateWithRetryRetriesNormallyClosedStreamBeforeResponseCompletion(t *testing.T) {

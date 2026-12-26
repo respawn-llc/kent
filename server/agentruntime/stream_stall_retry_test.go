@@ -131,13 +131,16 @@ func TestRetryBudgetResetsAfterSuccessAndRetainsOverloadCause(t *testing.T) {
 func testRetryBudgetResetsAfterSuccessAndRetainsOverloadCause(t *testing.T) {
 	cause := &llm.ProviderAPIError{StatusCode: textutil.Value(200), Code: llm.UnifiedErrorCodeProviderOverload}
 	client := &fakeClient{errors: []error{&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeUnknown}, nil, fmt.Errorf("stream: %w", cause), cause}}
+	for range 5 {
+		client.errors = append(client.errors, cause)
+	}
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	if _, err := engine.generateWithRetryClient(context.Background(), runtimeTestStepID("first"), newObservedModelClient(client), llm.Request{Model: "gpt-6-sol", ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}, llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("first generation: %v", err)
 	}
 	start := time.Now()
 	_, err := engine.generateWithRetryClient(context.Background(), runtimeTestStepID("second"), newObservedModelClient(client), llm.Request{Model: "gpt-6-sol", ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}, llm.StreamCallbacks{}, nil)
-	if !errors.Is(err, cause) || fakeClientCallCount(client) != 4 || time.Since(start) != 3*time.Minute {
+	if !errors.Is(err, cause) || fakeClientCallCount(client) != 9 || time.Since(start) != 15*time.Minute {
 		t.Fatalf("exhausted overload = %v, calls = %d, elapsed = %s", err, fakeClientCallCount(client), time.Since(start))
 	}
 }

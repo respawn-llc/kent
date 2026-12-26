@@ -130,13 +130,17 @@ func TestMissingToolOutputRepairAppendsSyntheticOutputAndRetries(t *testing.T) {
 func TestLiveOverloadDoesNotTriggerMissingToolOutputRepair(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		overload := &llm.ProviderAPIError{StatusCode: textutil.Value(400), Code: llm.UnifiedErrorCodeProviderOverload}
-		client := &fakeClient{errors: []error{overload, overload}}
+		failures := make([]error, 7)
+		for index := range failures {
+			failures[index] = overload
+		}
+		client := &fakeClient{errors: failures}
 		engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 		seedDanglingToolCall(t, engine, llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
 
 		_, err := engine.SubmitUserMessage(t.Context(), "continue")
-		if !llm.IsLongRetryError(err) || len(client.calls) != 2 {
-			t.Fatalf("generation error=%v model calls=%d, want final overload after one retry", err, len(client.calls))
+		if !llm.IsLongRetryError(err) || len(client.calls) != len(failures) {
+			t.Fatalf("generation error=%v model calls=%d, want final overload at retry-window cutoff", err, len(client.calls))
 		}
 	})
 }

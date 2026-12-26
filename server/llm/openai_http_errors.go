@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
-	"time"
 
 	"core/shared/llmerrors"
 )
@@ -51,38 +49,11 @@ func enrichProviderAPIErrorFromResponseHeaders(providerErr *ProviderAPIError, ra
 	if providerErr == nil || rawResp == nil {
 		return
 	}
-	if providerErr.Code == UnifiedErrorCodeProviderOverload {
-		providerErr.RetryAfterMinimum = parseRetryAfterMinimum(rawResp.Header)
-	}
 	providerErr.ProviderRequestID = firstNonblankHeaderValue(rawResp.Header, "x-request-id")
 	if providerErr.ProviderRequestID == nil {
 		providerErr.ProviderRequestID = firstNonblankHeaderValue(rawResp.Header, "x-oai-request-id")
 	}
 	providerErr.AuthorizationDiagnostic = firstNonblankHeaderValue(rawResp.Header, "x-openai-authorization-error")
-}
-
-func parseRetryAfterMinimum(header http.Header) *time.Duration {
-	value := strings.Trim(header.Get("Retry-After"), " \t")
-	if value == "" {
-		return nil
-	}
-	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil && !strings.HasPrefix(value, "+") {
-		maxSeconds := uint64(overloadRetryWindow / time.Second)
-		if seconds > maxSeconds {
-			seconds = maxSeconds + 1
-		}
-		minimum := time.Duration(seconds) * time.Second
-		return &minimum
-	} else if numberError, ok := err.(*strconv.NumError); ok && numberError.Err == strconv.ErrRange && !strings.HasPrefix(value, "+") {
-		minimum := overloadRetryWindow + time.Second
-		return &minimum
-	}
-	retryAt, err := http.ParseTime(value)
-	if err != nil {
-		return nil
-	}
-	minimum := max(time.Until(retryAt), 0)
-	return &minimum
 }
 
 func firstNonblankHeaderValue(header http.Header, name string) *string {

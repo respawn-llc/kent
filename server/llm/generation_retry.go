@@ -16,8 +16,11 @@ type GenerationRetrySchedule struct {
 	StreamStalls []time.Duration
 }
 
-const providerOverloadRetryDelay = 3 * time.Minute
-const overloadRetryWindow = 30 * time.Minute
+const (
+	providerOverloadRetryInitialDelay = 20 * time.Second
+	providerOverloadRetryMaximumDelay = 5 * time.Minute
+	overloadRetryWindow               = 20 * time.Minute
+)
 
 // GenerationRetryPolicy selects one mutually exclusive generation retry mode.
 type GenerationRetryPolicy struct {
@@ -42,7 +45,7 @@ func SingleAttemptGenerationRetryPolicy() GenerationRetryPolicy {
 	return GenerationRetryPolicy{kind: generationRetrySingleAttempt}
 }
 
-// AgentStepGenerationRetryPolicy selects ordinary retries and one provider-overload retry.
+// AgentStepGenerationRetryPolicy selects ordinary retries and bounded provider-overload retries.
 func AgentStepGenerationRetryPolicy() GenerationRetryPolicy {
 	return GenerationRetryPolicy{kind: generationRetryAgentStep}
 }
@@ -70,8 +73,9 @@ type GenerationRetryOptions struct {
 func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options GenerationRetryOptions) (Response, error) {
 	var lastErr error
 	ordinaryRetries := 0
-	providerOverloadRetried := false
-	var providerOverloadStartedAt time.Time
+	overloadRetries := 0
+	var overloadWindowDeadline *time.Time
+	overloadRetryPending := false
 	for {
 		var emitted, reasoningEmitted bool
 		var done atomic.Bool
@@ -110,6 +114,12 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 				}
 				emitted = true
 				options.Callbacks.OnOutputItem(item)
+			}
+		}
+		if overloadRetryPending {
+			overloadRetryPending = false
+			if !time.Now().Before(*overloadWindowDeadline) {
+				return Response{}, lastErr
 			}
 		}
 		resp, err := attempt(ctx, callbacks, func() {
@@ -152,21 +162,19 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		}
 		var delay time.Duration
 		if providerOverloadRetry {
-			if providerOverloadRetried {
-				break
+			if overloadWindowDeadline == nil {
+				deadline := time.Now().Add(overloadRetryWindow)
+				overloadWindowDeadline = &deadline
 			}
-			if providerOverloadStartedAt.IsZero() {
-				providerOverloadStartedAt = time.Now()
+			delay = providerOverloadRetryInitialDelay
+			for retry := 0; retry < overloadRetries && delay < providerOverloadRetryMaximumDelay; retry++ {
+				delay = min(delay*2, providerOverloadRetryMaximumDelay)
 			}
-			delay = providerOverloadRetryDelay
-			var providerErr *ProviderAPIError
-			if errors.As(err, &providerErr) && providerErr.RetryAfterMinimum != nil && *providerErr.RetryAfterMinimum > delay {
-				delay = *providerErr.RetryAfterMinimum
-			}
-			if !time.Now().Add(delay).Before(providerOverloadStartedAt.Add(overloadRetryWindow)) {
+			if delay >= time.Until(*overloadWindowDeadline) {
 				return Response{}, err
 			}
-			providerOverloadRetried = true
+			overloadRetries++
+			overloadRetryPending = true
 		} else {
 			delays := options.Schedule.Failures
 			if errors.Is(err, ErrModelStreamStalled) {

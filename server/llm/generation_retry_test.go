@@ -59,20 +59,29 @@ func TestOverloadRetryRecoveryAndCancellation(t *testing.T) {
 				time.AfterFunc(time.Second, cancel)
 			}
 			calls := 0
+			var attemptStarts []time.Duration
 			start := time.Now()
 			_, err := GenerateWithRetry(ctx, func(context.Context, StreamCallbacks, func()) (Response, error) {
 				calls++
-				if calls == 1 {
+				attemptStarts = append(attemptStarts, time.Since(start))
+				if calls < 7 {
 					return Response{}, &ProviderAPIError{StatusCode: textutil.Value(400), Code: UnifiedErrorCodeProviderOverload}
 				}
 				return Response{}, nil
 			}, GenerationRetryOptions{Policy: AgentStepGenerationRetryPolicy()})
 			if interrupt {
-				if !errors.Is(err, context.Canceled) || calls != 1 || time.Since(start) != time.Second {
-					t.Fatalf("interrupted after %s, calls=%d err=%v", time.Since(start), calls, err)
+				if !errors.Is(err, context.Canceled) || len(attemptStarts) != 1 || time.Since(start) != time.Second {
+					t.Fatalf("interrupted after %s, attempt starts=%v err=%v", time.Since(start), attemptStarts, err)
 				}
-			} else if err != nil || calls != 2 || time.Since(start) != 3*time.Minute {
-				t.Fatalf("recovery after %s, calls=%d err=%v", time.Since(start), calls, err)
+			} else if err != nil || len(attemptStarts) != 7 || time.Since(start) != 15*time.Minute {
+				t.Fatalf("recovery after %s, attempt starts=%v err=%v", time.Since(start), attemptStarts, err)
+			} else {
+				wantStarts := []time.Duration{0, 20 * time.Second, time.Minute, 140 * time.Second, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute}
+				for index, want := range wantStarts {
+					if attemptStarts[index] != want {
+						t.Fatalf("attempt start %d = %s, want %s", index+1, attemptStarts[index], want)
+					}
+				}
 			}
 		})
 	}
