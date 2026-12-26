@@ -69,6 +69,7 @@ type FileAccessReason string
 const (
 	FileAccessReasonTrustedRoot     FileAccessReason = "trusted_root"
 	FileAccessReasonTemporaryAllow  FileAccessReason = "temporary_allow"
+	FileAccessReasonCacheAllow      FileAccessReason = "cache_allow"
 	FileAccessReasonConfiguredAllow FileAccessReason = "configured_allow"
 	FileAccessReasonCallAllow       FileAccessReason = "call_allow"
 	FileAccessReasonAllowOnce       FileAccessReason = "allow_once"
@@ -186,7 +187,7 @@ type FileAccessCall struct {
 	policy      *FileAccessPolicy
 	prepared    bool
 	disclosures map[string]preparedFileAccessTarget
-	authorized  map[string]struct{}
+	grants      map[string]FileAccessReason
 }
 
 type preparedFileAccessTarget struct {
@@ -198,7 +199,7 @@ func (p *FileAccessPolicy) BeginCall() *FileAccessCall {
 	return &FileAccessCall{
 		policy:      p,
 		disclosures: make(map[string]preparedFileAccessTarget),
-		authorized:  make(map[string]struct{}),
+		grants:      make(map[string]FileAccessReason),
 	}
 }
 
@@ -257,10 +258,17 @@ func (c *FileAccessCall) Authorize(ctx context.Context, requestedPath string, re
 		}
 	}
 	if !c.prepared {
-		return c.Prepare(ctx, []FileAccessTarget{{
+		outcome := c.Prepare(ctx, []FileAccessTarget{{
 			RequestedPath: requestedPath,
 			ResolvedPath:  resolvedPath,
 		}})
+		if !outcome.IsAllowed() {
+			return outcome
+		}
+		if authorized := c.authorizePrepared(requestedPath, resolvedPath); !authorized.IsAllowed() {
+			return authorized
+		}
+		return outcome
 	}
 	return c.authorizePrepared(requestedPath, resolvedPath)
 }
@@ -282,7 +290,16 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 	ordered := make([]FileAccessTarget, 0, len(targets))
 	outside := make([]FileAccessTarget, 0, len(targets))
 	disclosures := make(map[string]preparedFileAccessTarget, len(targets))
-	authorized := make(map[string]struct{}, len(targets))
+	grants := make(map[string]FileAccessReason, len(targets))
+	var cacheRoots []FilesystemRoot
+	cacheRootsLoaded := false
+	loadCacheRoots := func() []FilesystemRoot {
+		if !cacheRootsLoaded {
+			cacheRoots = nativeFileCacheRoots()
+			cacheRootsLoaded = true
+		}
+		return cacheRoots
+	}
 	for _, target := range targets {
 		req := p.request(target.RequestedPath, target.ResolvedPath)
 		if strings.TrimSpace(target.RequestedPath) == "" || strings.TrimSpace(target.ResolvedPath) == "" {
@@ -292,12 +309,12 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 				Cause:   errors.New("file access target requires requested and resolved paths"),
 			}
 		}
-		identity, err := config.CanonicalPathIdentity(target.ResolvedPath)
+		identity, err := config.ResolveExistingAncestorRealPath(target.ResolvedPath)
 		if err != nil {
 			return FileAccessOutcome{
 				Kind:    FileAccessPolicyFailed,
 				Request: req,
-				Cause:   fmt.Errorf("resolve canonical identity for %q: %w", target.RequestedPath, err),
+				Cause:   fmt.Errorf("resolve file access identity for %q: %w", target.RequestedPath, err),
 			}
 		}
 		if existing, ok := disclosures[target.RequestedPath]; ok {
@@ -326,7 +343,7 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 		disclosures[target.RequestedPath] = prepared
 		ordered = append(ordered, prepared.target)
 
-		reason, err := p.authorizationReason(target.ResolvedPath)
+		reason, err := c.authorizationReason(target.ResolvedPath, identity, loadCacheRoots)
 		if err != nil {
 			return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: p.request(target.RequestedPath, target.ResolvedPath), Cause: err}
 		}
@@ -337,64 +354,36 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 					return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: req, Cause: err}
 				}
 				if learned {
-					authorized[identity] = struct{}{}
+					grants[identity] = FileAccessReasonTrustedRoot
 					continue
 				}
 			}
 			outside = append(outside, prepared.target)
 			continue
 		}
-		authorized[identity] = struct{}{}
+		grants[identity] = *reason
 	}
 	c.disclosures = disclosures
-	c.authorized = authorized
+	c.grants = grants
 	c.prepared = true
 
 	first := ordered[0]
 	if len(outside) == 0 {
-		return c.authorizePrepared(first.RequestedPath, first.ResolvedPath)
-	}
-	req := p.approvalRequest(outside)
-	if p.approver == nil {
-		return FileAccessOutcome{
-			Kind:    FileAccessDeniedOutsideWorkspace,
-			Request: p.request(outside[0].RequestedPath, outside[0].ResolvedPath),
+		reason, ok := c.grants[disclosures[first.RequestedPath].identity]
+		if !ok {
+			return FileAccessOutcome{
+				Kind:    FileAccessPolicyFailed,
+				Request: p.request(first.RequestedPath, first.ResolvedPath),
+				Cause:   errors.New("prepared file access target has no authorization grant"),
+			}
 		}
-	}
-	approval, err := p.approver.Approve(ctx, req)
-	if err != nil {
 		return FileAccessOutcome{
-			Kind:    FileAccessApprovalFailed,
-			Request: p.request(outside[0].RequestedPath, outside[0].ResolvedPath),
-			Cause:   err,
+			Kind:    FileAccessAllowed,
+			Request: p.request(first.RequestedPath, first.ResolvedPath),
+			Reason:  reason,
 		}
 	}
-	outcomeRequest := p.request(outside[0].RequestedPath, outside[0].ResolvedPath)
-	switch approval.Kind {
-	case FileAccessApprovalAllowOnce, FileAccessApprovalAllowSession, FileAccessApprovalSessionCached:
-		for _, target := range outside {
-			c.authorized[disclosures[target.RequestedPath].identity] = struct{}{}
-		}
-		reason := FileAccessReasonAllowOnce
-		if approval.Kind == FileAccessApprovalAllowSession {
-			reason = FileAccessReasonAllowSession
-		} else if approval.Kind == FileAccessApprovalSessionCached {
-			reason = FileAccessReasonSessionAllow
-		}
-		return FileAccessOutcome{Kind: FileAccessAllowed, Request: outcomeRequest, Reason: reason}
-	case FileAccessApprovalDeny:
-		return FileAccessOutcome{
-			Kind:       FileAccessDeniedByUser,
-			Request:    outcomeRequest,
-			Commentary: cloneOptionalString(approval.Commentary),
-		}
-	default:
-		return FileAccessOutcome{
-			Kind:    FileAccessPolicyFailed,
-			Request: outcomeRequest,
-			Cause:   fmt.Errorf("unsupported file access approval kind %d", approval.Kind),
-		}
-	}
+	return c.requestApproval(ctx, outside)
 }
 
 func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath string) FileAccessOutcome {
@@ -414,12 +403,12 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 			Cause:   fmt.Errorf("file access target %q was not disclosed before access", requestedPath),
 		}
 	}
-	identity, err := config.CanonicalPathIdentity(resolvedPath)
+	identity, err := config.ResolveExistingAncestorRealPath(resolvedPath)
 	if err != nil {
 		return FileAccessOutcome{
 			Kind:    FileAccessPolicyFailed,
 			Request: req,
-			Cause:   fmt.Errorf("resolve canonical identity for %q: %w", requestedPath, err),
+			Cause:   fmt.Errorf("resolve file access identity for %q: %w", requestedPath, err),
 		}
 	}
 	if identity != prepared.identity {
@@ -429,24 +418,60 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 			Cause:   fmt.Errorf("file access target %q changed after approval", requestedPath),
 		}
 	}
-	reason, err := p.authorizationReason(resolvedPath)
+	if reason, ok := c.grants[identity]; ok {
+		return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: reason}
+	}
+	return FileAccessOutcome{Kind: FileAccessDeniedOutsideWorkspace, Request: req}
+}
+
+func (c *FileAccessCall) requestApproval(ctx context.Context, targets []FileAccessTarget) FileAccessOutcome {
+	p := c.policy
+	first := targets[0]
+	req := p.request(first.RequestedPath, first.ResolvedPath)
+	if p.approver == nil {
+		return FileAccessOutcome{Kind: FileAccessDeniedOutsideWorkspace, Request: req}
+	}
+	approval, err := p.approver.Approve(ctx, p.approvalRequest(targets))
 	if err != nil {
-		return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: req, Cause: err}
+		return FileAccessOutcome{Kind: FileAccessApprovalFailed, Request: req, Cause: err}
 	}
-	if reason != nil {
-		return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: *reason}
-	}
-	if _, ok := c.authorized[identity]; !ok {
+	switch approval.Kind {
+	case FileAccessApprovalAllowOnce, FileAccessApprovalAllowSession, FileAccessApprovalSessionCached:
+		reason := FileAccessReasonCallAllow
+		if approval.Kind == FileAccessApprovalAllowSession {
+			reason = FileAccessReasonAllowSession
+		} else if approval.Kind == FileAccessApprovalSessionCached {
+			reason = FileAccessReasonSessionAllow
+		}
+		for _, target := range targets {
+			c.grants[c.disclosures[target.RequestedPath].identity] = reason
+		}
+		outcomeReason := reason
+		if approval.Kind == FileAccessApprovalAllowOnce {
+			outcomeReason = FileAccessReasonAllowOnce
+		}
+		return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: outcomeReason}
+	case FileAccessApprovalDeny:
+		return FileAccessOutcome{
+			Kind:       FileAccessDeniedByUser,
+			Request:    req,
+			Commentary: cloneOptionalString(approval.Commentary),
+		}
+	default:
 		return FileAccessOutcome{
 			Kind:    FileAccessPolicyFailed,
 			Request: req,
-			Cause:   fmt.Errorf("file access target %q is outside the prepared authorization set", requestedPath),
+			Cause:   fmt.Errorf("unsupported file access approval kind %d", approval.Kind),
 		}
 	}
-	return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: FileAccessReasonCallAllow}
 }
 
-func (p *FileAccessPolicy) authorizationReason(resolvedPath string) (*FileAccessReason, error) {
+func (c *FileAccessCall) authorizationReason(
+	resolvedPath string,
+	identity string,
+	loadCacheRoots func() []FilesystemRoot,
+) (*FileAccessReason, error) {
+	p := c.policy
 	insideWorkspace, err := p.isWithinTrustedRoot(resolvedPath)
 	if err != nil {
 		return nil, fmt.Errorf("workspace boundary check: %w", err)
@@ -456,6 +481,9 @@ func (p *FileAccessPolicy) authorizationReason(resolvedPath string) (*FileAccess
 	}
 	if IsPathInTemporaryDir(resolvedPath) {
 		return fileAccessReason(FileAccessReasonTemporaryAllow), nil
+	}
+	if nativeCachePathWithinRoots(identity, loadCacheRoots()) {
+		return fileAccessReason(FileAccessReasonCacheAllow), nil
 	}
 	if p.allowOutsideWorkspace {
 		return fileAccessReason(FileAccessReasonConfiguredAllow), nil
@@ -565,6 +593,22 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	}
 
 	return false, nil
+}
+
+func filesystemRootLexicallyContains(root string, candidate string) bool {
+	if root == "" {
+		return false
+	}
+	root = filepath.Clean(root)
+	candidate = filepath.Clean(candidate)
+	relative, err := filepath.Rel(root, candidate)
+	return err == nil && relativePathIsWithinRoot(relative) &&
+		filepath.Clean(filepath.Join(root, relative)) == candidate
+}
+
+func relativePathIsWithinRoot(relative string) bool {
+	return relative == "." ||
+		(relative != ".." && !filepath.IsAbs(relative) && !strings.HasPrefix(relative, ".."+string(filepath.Separator)))
 }
 
 func cloneOptionalString(value *string) *string {
