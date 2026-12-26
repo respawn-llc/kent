@@ -19,6 +19,7 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/promptcommands"
@@ -825,17 +826,13 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 	}
 	var reviewerClientFactory runtimewire.RuntimeClientFactory
 	if cfg.Reviewer.ClientFactory != nil {
-		reviewerClientFactory = runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		reviewerClientFactory = func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return cfg.Reviewer.ClientFactory()
-		})
+		}
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-			Settings:              settings,
-			EnabledTools:          enabledTools,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
+			MainWorkspaceRoot: store.Meta().WorkspaceRoot,
 			FilesystemContext: func() tools.FilesystemContext {
 				context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
 				if err != nil {
@@ -846,6 +843,12 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 			Client:                       client,
 			ReviewerClientFactory:        reviewerClientFactory,
 			ProviderCapabilitiesOverride: cfg.ProviderCapabilitiesOverride,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				EnabledTools:          enabledTools,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 		OnEvent: cfg.OnEvent,
 	})

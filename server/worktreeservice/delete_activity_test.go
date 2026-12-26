@@ -234,11 +234,7 @@ func deleteActivityRuntimePlanWithTools(
 	settings.Reviewer.ThinkingLevel = "low"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     workdir,
-			Settings:              settings,
-			EnabledTools:          enabledTools,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
+			MainWorkspaceRoot: workdir,
 			FilesystemContext: func() tools.FilesystemContext {
 				context, err := runtimewire.NewFilesystemContext(workdir, workdir, "test")
 				if err != nil {
@@ -248,6 +244,12 @@ func deleteActivityRuntimePlanWithTools(
 			}(),
 			Client:                client,
 			ReviewerClientFactory: reviewerClientFactory,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				EnabledTools:          enabledTools,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 		OnEvent: eventObserver,
 	})
@@ -687,9 +689,9 @@ func TestDeleteWorktreeRejectsRunningReviewer(t *testing.T) {
 		busy.CanonicalRoot,
 		deleteActivityTestLLMClient{},
 		"all",
-		runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return reviewer, nil
-		}),
+		},
 	)
 	_, err := env.authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
 		SessionID: descriptor.SessionID(),
@@ -1139,19 +1141,23 @@ func TestDeleteWorktreeRetiresIdleRuntimeAndRetargetsSessionBeforePhysicalRemova
 
 	client := &deleteActivityEditLLMClient{}
 	api := sessionruntime.NewAPI(env.store, env.authority, sessionruntime.APIOptions{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return client, nil
-		}),
+		},
 	})
 	settings := env.cfg.Settings
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
 	err = api.ActivateSessionRuntime(context.Background(), launch.SessionPlan{
-		Descriptor: descriptor, ActiveSettings: settings,
-		EnabledTools:     []toolspec.ID{toolspec.ToolEdit, toolspec.ToolExecCommand},
-		QuestionsEnabled: true, AutoCompactionEnabled: true,
-		Source: config.SourceReport{Sources: map[string]config.Origin{}},
+		Descriptor: descriptor,
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings:        settings,
+			EnabledTools:          []toolspec.ID{toolspec.ToolEdit, toolspec.ToolExecCommand},
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+			Source:                config.SourceReport{Sources: map[string]config.Origin{}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("activate retargeted Session Runtime: %v", err)

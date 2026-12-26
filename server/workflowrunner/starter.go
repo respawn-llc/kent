@@ -351,7 +351,6 @@ func (s *Starter) buildCurrentNodeAgentRuntimePlan(
 	if err != nil {
 		return sessionruntime.AgentRuntimePlan{}, err
 	}
-	options.RequiredTools = prepared.plan.RequiredTools
 	options.EnabledTools = workflowRuntimeEnabledTools(prepared.plan.EnabledTools)
 	options.PreparedClient = prepared.client
 	options.ClientFactory = s.runtimeClientFactory

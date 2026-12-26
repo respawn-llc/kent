@@ -16,7 +16,6 @@ import (
 	"core/shared/config"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 )
 
 type sessionLaunchRuntimeClient struct{}
@@ -70,18 +69,20 @@ func TestServiceOpenExistingSessionDoesNotWaitForActiveRuntime(t *testing.T) {
 	runtimePlan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
 			MainWorkspaceRoot: workspace,
-			Settings: testsetup.WriteProviderSettings(t, root, config.Settings{
-				Model:              "gpt-6-sol",
-				ModelContextWindow: 200_000,
-				Reviewer:           config.ReviewerSettings{Frequency: "off"},
-				Shell: config.ShellSettings{
-					PostprocessingMode: config.ShellPostprocessingModeNone,
-				},
-			}),
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			FilesystemContext:     filesystemContext,
-			Client:                sessionLaunchRuntimeClient{},
+			FilesystemContext: filesystemContext,
+			Client:            sessionLaunchRuntimeClient{},
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings: testsetup.WriteProviderSettings(t, root, config.Settings{
+					Model:              "gpt-6-sol",
+					ModelContextWindow: 200_000,
+					Reviewer:           config.ReviewerSettings{Frequency: "off"},
+					Shell: config.ShellSettings{
+						PostprocessingMode: config.ShellPostprocessingModeNone,
+					},
+				}),
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {

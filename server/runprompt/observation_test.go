@@ -69,15 +69,17 @@ func TestRunPromptTimerStopsPostFinalQueuedExecution(t *testing.T) {
 		}
 		plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 			RuntimeInputs: runtimewire.RuntimeInputs{
-				ConnectionScope:       planned.Plan.ConnectionScope,
-				MainWorkspaceRoot:     planned.Plan.ExecutionTarget.WorkspaceRoot,
-				Settings:              planned.Plan.ActiveSettings,
-				EnabledTools:          planned.Plan.EnabledTools,
-				FilesystemContext:     filesystem,
-				Headless:              true,
-				QuestionsEnabled:      textutil.Value(planned.Plan.QuestionsEnabled),
-				AutoCompactionEnabled: textutil.Value(planned.Plan.AutoCompactionEnabled),
-				Client:                client,
+				MainWorkspaceRoot: planned.Plan.ExecutionTarget.WorkspaceRoot,
+				FilesystemContext: filesystem,
+				Headless:          true,
+				Client:            client,
+				RuntimeSettings: launch.RuntimeSettings{
+					ConnectionScope:       planned.Plan.ConnectionScope,
+					ActiveSettings:        planned.Plan.ActiveSettings,
+					EnabledTools:          planned.Plan.EnabledTools,
+					QuestionsEnabled:      planned.Plan.QuestionsEnabled,
+					AutoCompactionEnabled: planned.Plan.AutoCompactionEnabled,
+				},
 			},
 		})
 		if err != nil {

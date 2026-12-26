@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/runtimewire"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -78,19 +79,21 @@ func newSupervisorTurnHarnessContext(t *testing.T, ctx context.Context, addition
 	filesystem.Access.ProjectID = projectID
 	plan, err := NewAgentRuntimePlan(AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			Settings:              settings,
-			Client:                model(h.main),
-			EnabledTools:          append([]toolspec.ID{toolspec.ToolAskQuestion}, additionalTools...),
-			MainWorkspaceRoot:     fixture.config.WorkspaceRoot,
-			FilesystemContext:     filesystem,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
+			Client:            model(h.main),
+			MainWorkspaceRoot: fixture.config.WorkspaceRoot,
+			FilesystemContext: filesystem,
 			ProviderCapabilitiesOverride: &llm.ProviderCapabilities{
 				ProviderID: "openai", SupportsResponsesAPI: true, IsOpenAIFirstParty: true,
 			},
-			ReviewerClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+			ReviewerClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 				return reviewer, nil
-			}),
+			},
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				EnabledTools:          append([]toolspec.ID{toolspec.ToolAskQuestion}, additionalTools...),
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/registry"
 	"core/server/runtimewire"
@@ -20,7 +21,6 @@ import (
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 )
 
 var sessionViewTestPersistence = sessiontest.NewPersistence()
@@ -81,10 +81,7 @@ func newSessionViewRuntimeFixture(t *testing.T, store *session.Store, client llm
 	cfg := testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow)
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-			Settings:              cfg.Settings,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
+			MainWorkspaceRoot: store.Meta().WorkspaceRoot,
 			FilesystemContext: func() tools.FilesystemContext {
 				context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
 				if err != nil {
@@ -93,6 +90,11 @@ func newSessionViewRuntimeFixture(t *testing.T, store *session.Store, client llm
 				return context
 			}(),
 			Client: client,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        cfg.Settings,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {

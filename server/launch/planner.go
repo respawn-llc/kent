@@ -71,12 +71,21 @@ type SessionRequest struct {
 	InitialChat                         *session.ChatDraftState
 }
 
+type RuntimeSettings struct {
+	ConnectionScope       config.ConnectionScope
+	ActiveSettings        config.Settings
+	EnabledTools          []toolspec.ID
+	Source                config.SourceReport
+	QuestionsEnabled      bool
+	AutoCompactionEnabled bool
+	ExplicitToolSelection *config.ToolSelection
+	RequiredTools         []toolspec.ID
+}
+
 type SessionPlan struct {
-	ConnectionScope                     config.ConnectionScope
+	RuntimeSettings
 	Descriptor                          session.SessionDescriptor
-	ActiveSettings                      config.Settings
 	BaseSettings                        config.Settings
-	EnabledTools                        []toolspec.ID
 	ConfiguredModelName                 string
 	SessionName                         *string
 	FirstPromptPreview                  string
@@ -86,17 +95,10 @@ type SessionPlan struct {
 	WorkflowSnapshot                    *session.WorkflowSnapshot
 	SkipContinuationAgentRoleValidation bool
 	WorkspaceRoot                       string
-	ExecutionTarget                     *worktreepb.SessionExecutionTarget
-	ProjectID                           string
-	ManagedWorktreeRoots                []string
-	Source                              config.SourceReport
-	BaseSource                          config.SourceReport
-	QuestionsEnabled                    bool
-	AutoCompactionEnabled               bool
-	ThinkingOverrideExplicit            bool
-	ActivationAgentSelection            *session.ChatSettingsState
-	ExplicitToolSelection               *config.ToolSelection
-	RequiredTools                       []toolspec.ID
+	PreparedExecutionContext
+	BaseSource               config.SourceReport
+	ThinkingOverrideExplicit bool
+	ActivationAgentSelection *session.ChatSettingsState
 }
 
 // ApplyContextPolicy resolves Context policy only after the plan's final Agent
@@ -191,7 +193,7 @@ func ResolvePromptFacingSnapshotConfig(app config.App, store *session.Store, ski
 	if err != nil {
 		return runtime.PromptFacingSnapshotConfig{}, err
 	}
-	plan = WithRequiredRunPromptTools(plan, required)
+	plan.requireTools(required)
 	return runtime.PromptFacingSnapshotConfig{
 		ConfiguredThinking: defaults.Thinking,
 		Settings:           plan.ActiveSettings,
@@ -441,14 +443,17 @@ func (p Planner) planSessionWithExecutionContext(ctx context.Context, req Sessio
 	if err != nil {
 		return SessionPlan{}, err
 	}
-	executionContext, err := p.resolveSessionPlanExecutionContext(ctx, meta.SessionID, preparedContext)
-	if err != nil {
-		return SessionPlan{}, err
+	if preparedContext == nil {
+		plan.PreparedExecutionContext, err = p.ResolveExecutionContext(ctx, meta.SessionID)
+		if err != nil {
+			return SessionPlan{}, err
+		}
+	} else {
+		plan.PreparedExecutionContext = *preparedContext
+		plan.ExecutionTarget = clientui.NormalizeSessionExecutionTarget(preparedContext.ExecutionTarget)
 	}
 	plan.ExplicitToolSelection = explicitTools
-	plan.ExecutionTarget = executionContext.ExecutionTarget
-	plan.ProjectID = executionContext.ProjectID
-	plan.ManagedWorktreeRoots = append([]string(nil), executionContext.ManagedWorktreeRoots...)
+	plan.ManagedWorktreeRoots = append([]string(nil), plan.ManagedWorktreeRoots...)
 	return plan, nil
 }
 
@@ -528,18 +533,20 @@ func planSessionSettings(app config.App, target PreparedBaseTarget, req SessionR
 	}
 	return sessionPlanWithMeta(SessionPlan{
 		Descriptor:                          descriptor,
-		ConnectionScope:                     target.ConnectionScope,
-		ActiveSettings:                      active,
 		BaseSettings:                        baseActive,
-		EnabledTools:                        target.EnabledTools,
 		ConfiguredModelName:                 configuredModelName,
 		SessionName:                         textutil.Pointer(meta.Name),
 		SkipContinuationAgentRoleValidation: req.SkipContinuationAgentRoleValidation,
 		WorkspaceRoot:                       app.WorkspaceRoot,
-		Source:                              target.Source,
 		BaseSource:                          app.Source,
-		QuestionsEnabled:                    chatSettings.Questions,
-		AutoCompactionEnabled:               chatSettings.AutoCompaction,
+		RuntimeSettings: RuntimeSettings{
+			ConnectionScope:       target.ConnectionScope,
+			ActiveSettings:        active,
+			EnabledTools:          target.EnabledTools,
+			Source:                target.Source,
+			QuestionsEnabled:      chatSettings.Questions,
+			AutoCompactionEnabled: chatSettings.AutoCompaction,
+		},
 	}, meta), nil
 }
 
@@ -597,9 +604,9 @@ func persistedRoleProviderID(settings config.Settings) (string, error) {
 	return selected.Variant.ProviderID, nil
 }
 
-func WithRequiredRunPromptTools(plan SessionPlan, required []toolspec.ID) SessionPlan {
+func (plan *RuntimeSettings) requireTools(required []toolspec.ID) {
 	if len(required) == 0 {
-		return plan
+		return
 	}
 	enabled := cloneMapOrEmpty(plan.ActiveSettings.EnabledTools)
 	for _, tool := range required {
@@ -611,7 +618,6 @@ func WithRequiredRunPromptTools(plan SessionPlan, required []toolspec.ID) Sessio
 	plan.RequiredTools = DedupeSortToolIDs(append(append([]toolspec.ID(nil), plan.RequiredTools...), required...))
 	plan.ActiveSettings.EnabledTools = enabled
 	plan.EnabledTools = DedupeSortToolIDs(append(append([]toolspec.ID(nil), plan.EnabledTools...), required...))
-	return plan
 }
 
 func withWorkflowThinking(plan SessionPlan, mutation workflow.ThinkingMutation) (SessionPlan, error) {
@@ -871,10 +877,8 @@ func (p Planner) applyPreparedRunPromptOverrides(plan SessionPlan, meta session.
 	if err := validateInvocationChatSettings(next.ActiveSettings.Model, chatSettings, prepared.providerCapabilities); err != nil {
 		return SessionPlan{}, nil, err
 	}
-	next.ActiveSettings = applyResolvedSessionChatSettings(next.ActiveSettings, chatSettings)
-	next.QuestionsEnabled = chatSettings.Questions
-	next.AutoCompactionEnabled = chatSettings.AutoCompaction
-	next = WithRequiredRunPromptTools(next, options.RequiredTools)
+	next.applyChatSettings(chatSettings)
+	next.requireTools(options.RequiredTools)
 	next, err = withWorkflowThinking(next, options.WorkflowThinking)
 	return next, warnings, err
 }

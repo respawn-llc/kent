@@ -128,7 +128,7 @@ func TestNanoChatGPTDispatchIdentityAndRetry(t *testing.T) {
 	}
 	// Reuse the production factory seam and existing HTTP fixture adapter;
 	// the actual provider client, authentication and serializer still dispatch.
-	factory := runtimewire.RuntimeClientFactoryFunc(func(ctx context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+	factory := func(ctx context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 		selected, err := llm.ResolveConnectionVariant(request.Connection.Definition)
 		if err != nil {
 			return nil, err
@@ -141,7 +141,7 @@ func TestNanoChatGPTDispatchIdentityAndRetry(t *testing.T) {
 			RequestCapabilities: &request.RequestCapabilities,
 			UsageObserver:       request.UsageObserver,
 		})
-	})
+	}
 	service, err := NewService(5, launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0), resolver, factory)
 	if err != nil {
 		t.Fatal(err)
