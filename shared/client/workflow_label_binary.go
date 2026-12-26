@@ -14,92 +14,40 @@ import (
 // WorkflowLabelError retains the generated detail selected by the operation.
 type WorkflowLabelError struct {
 	Detail proto.Message
+	reason string
 }
 
 func workflowLabelRequestValidation(projectID string) func(error) error {
 	return func(err error) error {
 		if detail := protoapi.WorkflowProjectLabelValidationDetail(projectID, err); detail != nil {
-			return &WorkflowLabelError{Detail: detail}
+			if _, invalidName := detail.(*pb.LabelInvalidNameDetails); invalidName {
+				return workflowLabelError("invalid_name", detail)
+			}
+			return workflowLabelError("invalid_mutation", detail)
 		}
 		return err
 	}
 }
 
 func (e *WorkflowLabelError) Error() string {
-	var reason string
-	switch detail := e.Detail.(type) {
-	case *taskpb.LabelNotFoundDetails:
-		reason = "label_not_found"
-	case *taskpb.WrongProjectDetails:
-		reason = "wrong_project"
-	case *taskpb.InvalidFilterDetails:
-		reason = "invalid_filter"
-	case *pb.LabelInvalidNameDetails:
-		reason = "invalid_name"
-	case *pb.LabelNameConflictDetails:
-		reason = "name_conflict"
-	case *pb.LabelCatalogLimitDetails:
-		reason = "catalog_limit"
-	case *pb.LabelProjectNotFoundDetails:
-		reason = "project_not_found"
-	case *pb.LabelNotFoundDetails:
-		reason = "label_not_found"
-	case *pb.LabelInvalidMutationDetails:
-		reason = "invalid_mutation"
-	case *taskpb.TaskNotFoundDetails:
-		reason = "task_not_found"
-	case *taskpb.LabelErrorDetails:
-		switch detail.Reason {
-		case taskpb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_NAME:
-			reason = "invalid_name"
-		case taskpb.LabelErrorReason_LABEL_ERROR_REASON_NAME_CONFLICT:
-			reason = "name_conflict"
-		case taskpb.LabelErrorReason_LABEL_ERROR_REASON_CATALOG_LIMIT:
-			reason = "catalog_limit"
-		case taskpb.LabelErrorReason_LABEL_ERROR_REASON_PROJECT_NOT_FOUND:
-			reason = "project_not_found"
-		case taskpb.LabelErrorReason_LABEL_ERROR_REASON_LABEL_NOT_FOUND:
-			reason = "label_not_found"
-		case taskpb.LabelErrorReason_LABEL_ERROR_REASON_TASK_NOT_FOUND:
-			reason = "task_not_found"
-		case taskpb.LabelErrorReason_LABEL_ERROR_REASON_WRONG_PROJECT:
-			reason = "wrong_project"
-		case taskpb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_FILTER:
-			reason = "invalid_filter"
-		case taskpb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_MUTATION:
-			reason = "invalid_mutation"
-		default:
+	reason := e.reason
+	if detail, ok := e.Detail.(*taskpb.LabelErrorDetails); ok {
+		var err error
+		reason, err = protoapi.TaskLabelErrorReason.Decode(detail.Reason)
+		if err != nil {
 			return fmt.Sprintf("unsupported Workflow label error reason %v", detail.Reason)
 		}
-	default:
-		return fmt.Sprintf("unsupported Workflow label error detail %T", e.Detail)
 	}
 	return "workflow label error: " + reason
 }
 
-func workflowProjectLabelGeneratedError(code string, detail proto.Message) error {
-	switch detail.(type) {
-	case *pb.LabelProjectNotFoundDetails,
-		*pb.LabelInvalidNameDetails,
-		*pb.LabelNameConflictDetails,
-		*pb.LabelCatalogLimitDetails,
-		*pb.LabelNotFoundDetails,
-		*pb.LabelInvalidMutationDetails:
-		return &WorkflowLabelError{Detail: detail}
-	default:
-		return generatedOperationFailure(code)
-	}
+func workflowLabelError(code string, detail proto.Message) error {
+	return &WorkflowLabelError{Detail: detail, reason: code}
 }
 
 func (c *Remote) GetWorkflowTaskLabels(ctx context.Context, req *taskpb.LabelsGetRequest) (*taskpb.LabelsGetSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskLabelReadService").Methods().ByName("Get")
-	response, err := callGeneratedBinary(c, ctx, method, req, &taskpb.LabelsGetResult{},
-		func(failure *taskpb.LabelsGetError) error {
-			if detail := failure.GetTaskNotFound(); detail != nil {
-				return &WorkflowLabelError{Detail: detail}
-			}
-			return operationCodeError(failure)
-		})
+	response, err := callDetailedBinary(c, ctx, method, req, &taskpb.LabelsGetResult{}, workflowLabelError)
 	if err != nil {
 		return nil, err
 	}
@@ -111,19 +59,10 @@ func (c *Remote) GetWorkflowTaskLabels(ctx context.Context, req *taskpb.LabelsGe
 
 func (c *Remote) UpdateWorkflowTaskLabels(ctx context.Context, req *taskpb.LabelsUpdateRequest) (*taskpb.LabelsUpdateSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLabelService").Methods().ByName("Update")
-	response, err := callGeneratedBinary(c, ctx, method, req, &taskpb.LabelsUpdateResult{},
-		func(failure *taskpb.LabelsUpdateError) error {
-			switch detail := failure.Detail.(type) {
-			case *taskpb.LabelsUpdateError_TaskNotFound:
-				return &WorkflowLabelError{Detail: detail.TaskNotFound}
-			case *taskpb.LabelsUpdateError_Label:
-				return &WorkflowLabelError{Detail: detail.Label}
-			default:
-				return operationCodeError(failure)
-			}
-		}, func(err error) error {
+	response, err := callDetailedBinary(c, ctx, method, req, &taskpb.LabelsUpdateResult{},
+		workflowLabelError, func(err error) error {
 			if detail := protoapi.WorkflowTaskLabelValidationDetail(req.GetTaskId(), err); detail != nil {
-				return &WorkflowLabelError{Detail: detail}
+				return workflowLabelError("label", detail)
 			}
 			return err
 		})
@@ -138,12 +77,12 @@ func (c *Remote) UpdateWorkflowTaskLabels(ctx context.Context, req *taskpb.Label
 
 func (c *Remote) CreateWorkflowProjectLabel(ctx context.Context, req *pb.ProjectLabelCreateRequest) (*pb.ProjectLabelCreateSuccess, error) {
 	return callDetailedBinary(c, ctx, workflowMethod("ProjectLabelService", "Create"), req, &pb.ProjectLabelCreateResult{},
-		workflowProjectLabelGeneratedError, workflowLabelRequestValidation(req.GetProjectId()))
+		workflowLabelError, workflowLabelRequestValidation(req.GetProjectId()))
 }
 
 func (c *Remote) ListWorkflowProjectLabels(ctx context.Context, req *pb.ProjectLabelCatalogRequest) (*pb.ProjectLabelCatalogSuccess, error) {
 	response, err := callDetailedBinary(c, ctx, workflowMethod("ProjectLabelService", "List"), req, &pb.ProjectLabelCatalogResult{},
-		workflowProjectLabelGeneratedError)
+		workflowLabelError)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +94,7 @@ func (c *Remote) ListWorkflowProjectLabels(ctx context.Context, req *pb.ProjectL
 
 func (c *Remote) RenameWorkflowProjectLabel(ctx context.Context, req *pb.ProjectLabelRenameRequest) (*pb.ProjectLabelRenameSuccess, error) {
 	response, err := callDetailedBinary(c, ctx, workflowMethod("ProjectLabelService", "Rename"), req, &pb.ProjectLabelRenameResult{},
-		workflowProjectLabelGeneratedError, workflowLabelRequestValidation(req.GetProjectId()))
+		workflowLabelError, workflowLabelRequestValidation(req.GetProjectId()))
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +106,7 @@ func (c *Remote) RenameWorkflowProjectLabel(ctx context.Context, req *pb.Project
 
 func (c *Remote) DeleteWorkflowProjectLabel(ctx context.Context, req *pb.ProjectLabelDeleteRequest) (*pb.ProjectLabelDeleteSuccess, error) {
 	response, err := callDetailedBinary(c, ctx, workflowMethod("ProjectLabelService", "Delete"), req, &pb.ProjectLabelDeleteResult{},
-		workflowProjectLabelGeneratedError, workflowLabelRequestValidation(req.GetProjectId()))
+		workflowLabelError, workflowLabelRequestValidation(req.GetProjectId()))
 	if err != nil {
 		return nil, err
 	}
@@ -179,5 +118,5 @@ func (c *Remote) DeleteWorkflowProjectLabel(ctx context.Context, req *pb.Project
 
 func (c *Remote) ReorderWorkflowProjectLabels(ctx context.Context, req *pb.ProjectLabelReorderRequest) (*pb.ProjectLabelReorderSuccess, error) {
 	return callDetailedBinary(c, ctx, workflowMethod("ProjectLabelService", "Reorder"), req, &pb.ProjectLabelReorderResult{},
-		workflowProjectLabelGeneratedError, workflowLabelRequestValidation(req.GetProjectId()))
+		workflowLabelError, workflowLabelRequestValidation(req.GetProjectId()))
 }

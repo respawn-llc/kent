@@ -37,7 +37,7 @@ func TestGeneratedOperationAuthenticationFailures(t *testing.T) {
 				&projectpb.CreateProjectResult{Outcome: &projectpb.CreateProjectResult_Error{
 					Error: &projectpb.CreateProjectError{Code: "auth_required",
 						Detail: &projectpb.CreateProjectError_AuthRequired{AuthRequired: &authpb.AuthRequiredDetails{}}},
-				}}, byDetail[*projectpb.CreateProjectError](projectMutationGeneratedError))
+				}}, byDetail[*projectpb.CreateProjectError](projectGeneratedError))
 			return err
 		}},
 		{"chat settings", func() error {

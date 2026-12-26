@@ -90,6 +90,18 @@ var TaskDependencyMutationOutcome = workflowValueNames(map[pb.DependencyMutation
 	pb.DependencyMutationOutcome_DEPENDENCY_MUTATION_OUTCOME_ALREADY_ABSENT:  "already_absent",
 })
 
+var TaskLabelErrorReason = workflowValueNames(map[pb.LabelErrorReason]string{
+	pb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_NAME:      "invalid_name",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_NAME_CONFLICT:     "name_conflict",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_CATALOG_LIMIT:     "catalog_limit",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_PROJECT_NOT_FOUND: "project_not_found",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_LABEL_NOT_FOUND:   "label_not_found",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_TASK_NOT_FOUND:    "task_not_found",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_WRONG_PROJECT:     "wrong_project",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_FILTER:    "invalid_filter",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_MUTATION:  "invalid_mutation",
+})
+
 var TaskDependencyErrorReason = workflowValueNames(map[pb.DependencyErrorReason]string{
 	pb.DependencyErrorReason_DEPENDENCY_ERROR_REASON_MISSING_TASK:     "missing_task",
 	pb.DependencyErrorReason_DEPENDENCY_ERROR_REASON_SELF:             "self_dependency",
