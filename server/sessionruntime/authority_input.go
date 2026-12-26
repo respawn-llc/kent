@@ -24,7 +24,7 @@ func (a *Authority) prepareSessionExecution(ctx context.Context, sessionID runti
 	}
 	// Workflow admission may start an execution through this Authority. It must
 	// never run while we hold the Session admission gate.
-	execution, err := owner.EnsureSessionExecution(ctx, sessionID, nil)
+	execution, err := owner.EnsureSessionExecution(ctx, sessionID)
 	return execution.Handle, err
 }
 
@@ -59,42 +59,59 @@ const (
 	AgentLiveSteer
 )
 
-type SteerContinuation struct {
+type WorkflowSteerTarget struct {
 	caller   LiveSteerCaller
 	workflow WorkflowSessionExecution
 }
 
-func (s *SteerContinuation) WorkflowExecution() WorkflowSessionExecution { return s.workflow }
+func (s *WorkflowSteerTarget) WorkflowExecution() WorkflowSessionExecution { return s.workflow }
 
-func (a *Authority) PrepareSteerContinuation(ctx context.Context, id runtimeids.SessionID, caller LiveSteerCaller) (*SteerContinuation, error) {
-	result := &SteerContinuation{caller: caller}
+func (a *Authority) PrepareWorkflowSteer(ctx context.Context, id runtimeids.SessionID, caller LiveSteerCaller) (*WorkflowSteerTarget, error) {
+	result := &WorkflowSteerTarget{caller: caller}
+	if handle, live := a.SessionExecution(id); live {
+		if _, workflow := handle.Scope().Workflow(); workflow {
+			result.workflow.Handle = handle
+			return result, nil
+		}
+	}
 	owner := a.workflowSessionOwner()
 	if owner == nil {
-		return result, nil
-	}
-	node, err := owner.ResolveSessionWorkflow(ctx, id)
-	if err != nil || node == nil {
-		return result, err
+		return nil, nil
 	}
 	if caller == AgentLiveSteer {
+		node, err := owner.ResolveSessionWorkflow(ctx, id)
+		if err != nil || node == nil {
+			return nil, err
+		}
 		handle, err := a.liveSessionWorkflowExecution(id, node.Reference)
 		if err != nil {
-			if errors.Is(err, ErrSessionWorkflowActivationActive) && node.Scheduling.Interruption != nil {
-				return nil, &serverapi.WorkflowSteerResumeRequired{TaskID: string(node.Reference.TaskID)}
+			if errors.Is(err, ErrSessionWorkflowActivationActive) {
+				needsResume, checkErr := owner.SessionWorkflowNeedsResume(ctx, id, node.Reference)
+				if errors.Is(checkErr, ErrExecutionNoLongerLive) {
+					return nil, serverapi.ErrWorkflowSteerScopeClosed
+				}
+				if checkErr != nil {
+					return nil, checkErr
+				}
+				if needsResume {
+					return nil, &serverapi.WorkflowSteerResumeRequired{TaskID: string(node.Reference.TaskID)}
+				}
+				return nil, err
 			}
-			if errors.Is(err, ErrExecutionNoLongerLive) {
-				return nil, a.rejectSelectedWorkflowSteer(ctx, id, caller, node.Reference)
-			}
-			return nil, err
+			return nil, a.rejectSelectedWorkflowSteer(ctx, id, caller, node.Reference)
 		}
 		result.workflow.Handle = handle
 		return result, nil
 	}
-	result.workflow, err = owner.EnsureSessionExecution(ctx, id, &node.Reference)
+	execution, err := owner.EnsureSessionExecution(ctx, id)
 	if errors.Is(err, ErrExecutionNoLongerLive) {
 		err = serverapi.ErrWorkflowSteerScopeClosed
 	}
-	return result, err
+	if err != nil || execution.Handle == nil {
+		return nil, err
+	}
+	result.workflow = execution
+	return result, nil
 }
 
 func (a *Authority) liveSessionWorkflowExecution(id runtimeids.SessionID, reference workflow.CurrentNodeReference) (ExecutionHandle, error) {
@@ -106,12 +123,12 @@ func (a *Authority) liveSessionWorkflowExecution(id runtimeids.SessionID, refere
 }
 
 func (a *Authority) rejectSelectedWorkflowSteer(ctx context.Context, id runtimeids.SessionID, caller LiveSteerCaller, selected workflow.CurrentNodeReference) error {
-	if caller == AgentLiveSteer {
-		node, err := a.workflowSessionOwner().ResolveSessionWorkflow(ctx, id)
-		if err != nil {
+	if owner := a.workflowSessionOwner(); caller == AgentLiveSteer && owner != nil {
+		needsResume, err := owner.SessionWorkflowNeedsResume(ctx, id, selected)
+		if err != nil && !errors.Is(err, ErrExecutionNoLongerLive) {
 			return err
 		}
-		if node != nil && node.Reference.Equal(selected) && node.Scheduling.Interruption != nil {
+		if needsResume {
 			return &serverapi.WorkflowSteerResumeRequired{TaskID: string(selected.TaskID)}
 		}
 	}

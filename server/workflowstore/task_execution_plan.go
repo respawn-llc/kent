@@ -84,7 +84,7 @@ func (s *Store) PlanTaskResume(ctx context.Context, taskID workflow.TaskID, refe
 	if err != nil {
 		return TaskResumePlan{}, err
 	}
-	classifications, err := s.PreflightTaskResume(ctx, taskID)
+	classifications, err := s.PreflightTaskResume(ctx, taskID, references...)
 	if err != nil {
 		return TaskResumePlan{}, err
 	}
@@ -545,7 +545,13 @@ func (s *Store) validateTaskExecutionPlan(ctx context.Context, q *sqlitegen.Quer
 	if record.Version != plan.workflowVersion {
 		return task, errors.New("workflow changed after execution preparation")
 	}
-	current, err := s.listTaskCurrentNodes(ctx, q, workflow.TaskID(task.ID))
+	var selected []workflow.CurrentNodeReference
+	if action == taskExecutionResume {
+		for _, node := range plan.sources {
+			selected = append(selected, node.Reference)
+		}
+	}
+	current, err := s.executionCurrentNodes(ctx, q, workflow.TaskID(task.ID), selected)
 	if err != nil {
 		return task, err
 	}

@@ -187,15 +187,14 @@ func (s *Store) ResolveCurrentSessionNode(ctx context.Context, sessionID runtime
 	if taskID == nil {
 		return nil, nil
 	}
-	currentNodes, err := s.ListCurrentNodes(ctx, *taskID)
+	currentNodes, err := s.listMatchingTaskCurrentNodes(ctx, s.queries, *taskID, func(row sqlitegen.ListTaskCurrentNodesRow) bool {
+		return row.SessionID == (sql.NullString{String: sessionID.String(), Valid: true})
+	})
 	if err != nil {
 		return nil, err
 	}
 	var currentNode *workflow.CurrentNode
 	for i := range currentNodes {
-		if currentNodes[i].SessionID == nil || *currentNodes[i].SessionID != sessionID {
-			continue
-		}
 		if currentNode != nil {
 			return nil, fmt.Errorf("session %q is bound to multiple current nodes for task %q", sessionID, *taskID)
 		}

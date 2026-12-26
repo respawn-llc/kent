@@ -2956,6 +2956,10 @@ SET scheduling_state = 'interrupted',
     interruption_detail_json = sqlc.arg(interruption_detail_json),
     interrupted_at_unix_ms = sqlc.arg(interrupted_at_unix_ms)
 WHERE task_id = sqlc.arg(task_id)
+  AND (
+      sqlc.narg(selected_node_id) IS NULL
+      OR (node_id = sqlc.narg(selected_node_id) AND transition_branch_key IS sqlc.narg(selected_branch_key))
+  )
   AND scheduling_state IN ('ready', 'admitted')
   AND NOT EXISTS (
       SELECT 1

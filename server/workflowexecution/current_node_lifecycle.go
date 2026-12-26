@@ -146,12 +146,8 @@ func (c *CurrentNodeController) ResolveSessionWorkflow(ctx context.Context, sess
 func (c *CurrentNodeController) EnsureSessionExecution(
 	ctx context.Context,
 	sessionID runtimeids.SessionID,
-	selected *workflow.CurrentNodeReference,
 ) (sessionruntime.WorkflowSessionExecution, error) {
 	node, err := c.sessionExecutionNode(ctx, sessionID)
-	if err == nil && selected != nil && (node == nil || !node.Reference.Equal(*selected)) {
-		err = sessionruntime.ErrExecutionNoLongerLive
-	}
 	if err != nil || node == nil {
 		return sessionruntime.WorkflowSessionExecution{}, err
 	}
@@ -185,6 +181,49 @@ func (c *CurrentNodeController) EnsureSessionExecution(
 	}
 	handle, err = c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
 	return sessionruntime.WorkflowSessionExecution{Handle: handle}, err
+}
+
+func (c *CurrentNodeController) SessionWorkflowNeedsResume(ctx context.Context, id runtimeids.SessionID, selected workflow.CurrentNodeReference) (bool, error) {
+	node, err := c.sessionExecutionNode(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if node == nil || !node.Reference.Equal(selected) {
+		return false, sessionruntime.ErrExecutionNoLongerLive
+	}
+	return c.currentNodeNeedsResume(*node)
+}
+
+func (c *CurrentNodeController) currentNodeNeedsResume(node workflow.CurrentNode) (bool, error) {
+	if node.Scheduling == nil {
+		return false, nil
+	}
+	key, err := node.Reference.Key()
+	if err != nil {
+		return false, err
+	}
+	c.mu.Lock()
+	queued := c.admissions[key] != nil
+	c.mu.Unlock()
+	if queued {
+		return false, nil
+	}
+	switch node.Scheduling.State {
+	case workflow.CurrentNodeSchedulingInterrupted:
+		return true, nil
+	case workflow.CurrentNodeSchedulingReady, workflow.CurrentNodeSchedulingAdmitted:
+		if node.SessionID != nil {
+			if handle, live := c.authority.SessionExecution(*node.SessionID); live {
+				ref, scoped := handle.Scope().Workflow()
+				if scoped && ref.CurrentNode.Equal(node.Reference) {
+					return false, nil
+				}
+			}
+		}
+		return true, nil
+	default:
+		return false, nil
+	}
 }
 
 func (c *CurrentNodeController) currentNodeAdmissionLocked(
@@ -293,29 +332,42 @@ func (c *CurrentNodeController) classifyTaskResume(
 		return taskResumeClassification{}, err
 	}
 	c.mu.Unlock()
-	// Explicit Resume owns reconciliation. Reads and server startup leave saved
-	// admission state untouched; live or queued work must never be reconciled.
-	if err := c.EnsureTaskQuiescent(taskID); err == nil {
+	var targets []workflow.CurrentNodeReference
+	if selected != nil {
+		targets = append(targets, *selected)
+		nodes, err := c.store.ListCurrentNodes(ctx, taskID, targets...)
+		if err != nil {
+			return taskResumeClassification{}, err
+		}
+		if len(nodes) > 0 && nodes[0].SessionID != nil {
+			needsResume, err := c.currentNodeNeedsResume(nodes[0])
+			if err != nil {
+				return taskResumeClassification{}, err
+			}
+			if needsResume {
+				if err := c.store.ReconcileTaskResume(ctx, taskID, targets...); err != nil {
+					return taskResumeClassification{}, err
+				}
+			}
+		}
+	} else if err := c.EnsureTaskQuiescent(taskID); err == nil {
 		if err := c.store.ReconcileTaskResume(ctx, taskID); err != nil {
 			return taskResumeClassification{}, err
 		}
 	} else if !errors.Is(err, ErrTaskExecutionNotQuiescent) {
 		return taskResumeClassification{}, err
 	}
-	classifications, err := c.store.PreflightTaskResume(ctx, taskID)
+	classifications, err := c.store.PreflightTaskResume(ctx, taskID, targets...)
 	if err != nil {
 		return taskResumeClassification{}, err
 	}
 	if len(classifications) == 0 {
-		currentNodes, err := c.store.ListCurrentNodes(ctx, taskID)
+		currentNodes, err := c.store.ListCurrentNodes(ctx, taskID, targets...)
 		if err != nil {
 			return taskResumeClassification{}, err
 		}
 		result := taskResumeClassification{}
 		for _, currentNode := range currentNodes {
-			if selected != nil && !currentNode.Reference.Equal(*selected) {
-				continue
-			}
 			if currentNode.Scheduling == nil {
 				continue
 			}
@@ -335,6 +387,9 @@ func (c *CurrentNodeController) classifyTaskResume(
 		if len(result.alreadyResumed) != 0 || result.validationErr != nil {
 			return result, nil
 		}
+		if selected != nil {
+			return taskResumeClassification{}, sessionruntime.ErrExecutionNoLongerLive
+		}
 		return taskResumeClassification{}, &TaskResumeConflictError{TaskID: taskID}
 	}
 	result := taskResumeClassification{
@@ -342,9 +397,6 @@ func (c *CurrentNodeController) classifyTaskResume(
 	}
 	var validationErrs []error
 	for _, classification := range classifications {
-		if selected != nil && !classification.CurrentNode.Reference.Equal(*selected) {
-			continue
-		}
 		if sessionID := classification.CurrentNode.SessionID; sessionID != nil {
 			if handle, live := c.authority.SessionExecution(*sessionID); live {
 				if _, err := c.authority.ValidateLiveWorkflowAgentExecution(handle, *sessionID, classification.CurrentNode.Reference); err != nil {

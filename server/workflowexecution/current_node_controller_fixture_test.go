@@ -446,26 +446,51 @@ func (*currentNodeControllerStore) TaskExecutionScope(context.Context, workflow.
 	return workflowstore.TaskExecutionScope{ProjectID: "project-test", WorkflowID: currentNodeControllerTestWorkflowID}, nil
 }
 
-func (s *currentNodeControllerStore) ListCurrentNodes(ctx context.Context, taskID workflow.TaskID) ([]workflow.CurrentNode, error) {
+func (s *currentNodeControllerStore) ListCurrentNodes(ctx context.Context, taskID workflow.TaskID, selected ...workflow.CurrentNodeReference) ([]workflow.CurrentNode, error) {
 	if s.queueFixture != nil {
-		return s.Store.ListCurrentNodes(ctx, taskID)
+		return s.Store.ListCurrentNodes(ctx, taskID, selected...)
 	}
+	nodes := s.interrupted
 	if s.currentNodes != nil {
-		return append([]workflow.CurrentNode(nil), s.currentNodes...), nil
+		nodes = s.currentNodes
 	}
-	return append([]workflow.CurrentNode(nil), s.interrupted...), nil
+	var result []workflow.CurrentNode
+	for _, node := range nodes {
+		if matchesResumeTarget(node.Reference, selected) {
+			result = append(result, node)
+		}
+	}
+	return result, nil
 }
 
-func (s *currentNodeControllerStore) PreflightTaskResume(ctx context.Context, taskID workflow.TaskID) ([]workflowstore.CurrentNodeResumeClassification, error) {
+func matchesResumeTarget(ref workflow.CurrentNodeReference, selected []workflow.CurrentNodeReference) bool {
+	for _, target := range selected {
+		if ref.Equal(target) {
+			return true
+		}
+	}
+	return len(selected) == 0
+}
+
+func (s *currentNodeControllerStore) PreflightTaskResume(ctx context.Context, taskID workflow.TaskID, selected ...workflow.CurrentNodeReference) ([]workflowstore.CurrentNodeResumeClassification, error) {
 	if s.queueFixture != nil {
-		return s.Store.PreflightTaskResume(ctx, taskID)
+		return s.Store.PreflightTaskResume(ctx, taskID, selected...)
 	}
 	s.preflightResumeCalls++
 	if len(s.resumeClassifications) > 0 {
-		return append([]workflowstore.CurrentNodeResumeClassification(nil), s.resumeClassifications...), nil
+		var result []workflowstore.CurrentNodeResumeClassification
+		for _, classification := range s.resumeClassifications {
+			if matchesResumeTarget(classification.CurrentNode.Reference, selected) {
+				result = append(result, classification)
+			}
+		}
+		return result, nil
 	}
 	classifications := make([]workflowstore.CurrentNodeResumeClassification, 0, len(s.interrupted))
 	for _, currentNode := range s.interrupted {
+		if !matchesResumeTarget(currentNode.Reference, selected) {
+			continue
+		}
 		classification := workflowstore.CurrentNodeResumeClassification{CurrentNode: currentNode}
 		classifications = append(classifications, classification)
 	}
@@ -550,14 +575,14 @@ func (s *currentNodeControllerStore) PublishCurrentNodeInterruption(ctx context.
 	return nil
 }
 
-func (s *currentNodeControllerStore) ReconcileTaskResume(ctx context.Context, taskID workflow.TaskID) error {
+func (s *currentNodeControllerStore) ReconcileTaskResume(ctx context.Context, taskID workflow.TaskID, selected ...workflow.CurrentNodeReference) error {
 	if s.queueFixture != nil {
-		return s.Store.ReconcileTaskResume(ctx, taskID)
+		return s.Store.ReconcileTaskResume(ctx, taskID, selected...)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for index, node := range s.currentNodes {
-		if node.Reference.TaskID != taskID || node.Scheduling == nil {
+		if node.Reference.TaskID != taskID || node.Scheduling == nil || !matchesResumeTarget(node.Reference, selected) {
 			continue
 		}
 		switch node.Scheduling.State {

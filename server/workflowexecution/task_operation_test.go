@@ -14,6 +14,7 @@ import (
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 )
 
 func TestCurrentNodeControllerStartWaitsForPreparationBeforeAtomicCutover(t *testing.T) {
@@ -315,12 +316,30 @@ func TestCurrentNodeControllerResumePreparesAllBranchesBeforeCutoverAndPreserves
 
 func TestEnsureSessionExecutionReturnsAdmissionFailure(t *testing.T) {
 	f := newControllerTaskFixture(t, 2)
-	nodes := f.interruptBranches(t, f.branchPlan(t))
+	f.moveBranches(t, f.branchPlan(t))
+	nodes, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 2 || nodes[0].Scheduling == nil || nodes[0].Scheduling.Interruption != nil ||
+		nodes[1].Scheduling == nil || nodes[1].Scheduling.Interruption != nil {
+		t.Fatalf("expected two saved executable branches with no interruption after restart: %+v", nodes)
+	}
 	cause := errors.New("retained Session startup failed")
 	controller := f.controller(t, controllerTaskRunner{fixture: f, start: func(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery) (sessionruntime.ExecutionHandle, error) {
 		return nil, cause
 	}})
-	if _, err := controller.EnsureSessionExecution(t.Context(), *nodes[0].SessionID, nil); !errors.Is(err, cause) {
+	controller.authority.SetWorkflowSessionExecutionOwner(controller)
+	_, err = controller.authority.PrepareWorkflowSteer(t.Context(), *nodes[0].SessionID, sessionruntime.AgentLiveSteer)
+	var rejected *serverapi.WorkflowSteerResumeRequired
+	if !errors.As(err, &rejected) || rejected.TaskID != string(f.task.ID) {
+		t.Fatalf("agent steer after restart: %v", err)
+	}
+	afterAgent, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
+	if err != nil || !reflect.DeepEqual(afterAgent, nodes) {
+		t.Fatalf("agent steer changed saved work: %+v, %v", afterAgent, err)
+	}
+	if _, err := controller.EnsureSessionExecution(t.Context(), *nodes[0].SessionID); !errors.Is(err, cause) {
 		t.Fatalf("reactivation failure = %v", err)
 	}
 	after, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
@@ -370,7 +389,7 @@ func TestEnsureSessionExecutionReturnsOwnQueuedStartHandle(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	execution, err := controller.EnsureSessionExecution(t.Context(), sessionID, nil)
+	execution, err := controller.EnsureSessionExecution(t.Context(), sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +459,7 @@ func TestEnsureSessionExecutionRejectsPublicationForAnotherSession(t *testing.T)
 			t.Error(err)
 		}
 	})
-	if _, err := controller.EnsureSessionExecution(t.Context(), *selected.SessionID, nil); err == nil {
+	if _, err := controller.EnsureSessionExecution(t.Context(), *selected.SessionID); err == nil {
 		t.Fatal("accepted a prepared execution for a different Session")
 	}
 	if _, active := live.authority.SessionExecution(*selected.SessionID); active {

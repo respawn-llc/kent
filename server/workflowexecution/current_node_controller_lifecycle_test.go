@@ -269,7 +269,7 @@ func TestEnsureSessionExecutionJoinsConcurrentExplicitAdmission(t *testing.T) {
 	}
 	finished := make(chan error, 1)
 	go func() {
-		_, err := controller.EnsureSessionExecution(context.Background(), *nodes[0].SessionID, nil)
+		_, err := controller.EnsureSessionExecution(context.Background(), *nodes[0].SessionID)
 		finished <- err
 	}()
 	release()
@@ -319,7 +319,7 @@ func TestEnsureSessionExecutionReturnsAlreadyPublishedWorkflowExecution(t *testi
 	}}
 	fixture.store.mu.Unlock()
 
-	reactivated, err := fixture.controller.EnsureSessionExecution(context.Background(), sessionID, nil)
+	reactivated, err := fixture.controller.EnsureSessionExecution(context.Background(), sessionID)
 	if err != nil {
 		t.Fatalf("EnsureSessionExecution: %v", err)
 	}
@@ -357,7 +357,7 @@ func TestEnsureSessionExecutionRejectsLiveExecutionForAnotherCurrentNode(t *test
 		Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted},
 	}}
 	fixture.store.mu.Unlock()
-	if _, err := fixture.controller.EnsureSessionExecution(t.Context(), sessionID, nil); err == nil {
+	if _, err := fixture.controller.EnsureSessionExecution(t.Context(), sessionID); err == nil {
 		t.Fatal("accepted a live execution owned by a different Current Node")
 	}
 	if _, err := fixture.controller.ResumeTask(t.Context(), expected.TaskID, nil); err == nil {

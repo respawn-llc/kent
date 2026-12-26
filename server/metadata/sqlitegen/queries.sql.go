@@ -8432,6 +8432,10 @@ SET scheduling_state = 'interrupted',
     interruption_detail_json = ?2,
     interrupted_at_unix_ms = ?3
 WHERE task_id = ?4
+  AND (
+      ?5 IS NULL
+      OR (node_id = ?5 AND transition_branch_key IS ?6)
+  )
   AND scheduling_state IN ('ready', 'admitted')
   AND NOT EXISTS (
       SELECT 1
@@ -8450,6 +8454,8 @@ type ReconcileTaskResumeParams struct {
 	InterruptionDetailJson sql.NullString
 	InterruptedAtUnixMs    sql.NullInt64
 	TaskID                 string
+	SelectedNodeID         any
+	SelectedBranchKey      sql.NullString
 }
 
 func (q *Queries) ReconcileTaskResume(ctx context.Context, arg ReconcileTaskResumeParams) (int64, error) {
@@ -8458,8 +8464,10 @@ func (q *Queries) ReconcileTaskResume(ctx context.Context, arg ReconcileTaskResu
 		arg.InterruptionDetailJson,
 		arg.InterruptedAtUnixMs,
 		arg.TaskID,
+		arg.SelectedNodeID,
+		arg.SelectedBranchKey,
 	)
-	err = recordQueryError(ctx, err, reconcileTaskResume, 4)
+	err = recordQueryError(ctx, err, reconcileTaskResume, 6)
 
 	if err != nil {
 		return 0, err

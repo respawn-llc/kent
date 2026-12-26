@@ -573,10 +573,18 @@ func runLiveSteerSubcommand(args []string) int {
 		if code, denied := emitLiveSelfTargetUsage(runOutputModeFinalText, "kent run steer "+strings.Join(args, " "), err, nil); denied {
 			return code
 		}
-		fmt.Fprintln(os.Stderr, runErrorMessage(err))
 		var resume *serverapi.WorkflowSteerResumeRequired
-		if errors.As(err, &resume) {
-			fmt.Fprintf(os.Stderr, "Resume the Task with `%s`.\n", commandString([]string{config.Command, "task", "resume", resume.TaskID}))
+		switch {
+		case errors.As(err, &resume):
+			command := commandString([]string{config.Command, "task", "resume", resume.TaskID})
+			if root := continueCommandPersistenceRoot(*persistenceRoot); root != "" {
+				command = config.PersistenceRootEnvName + "=" + commandString([]string{root}) + " " + command
+			}
+			fmt.Fprintf(os.Stderr, "Resume the Workflow Task before sending again: `%s`. If this is your own Task, ask a human to run that command.\n", command)
+		case errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed):
+			fmt.Fprintln(os.Stderr, "The selected Workflow run closed before it could accept your message. Send the message again to target the Session's current run.")
+		default:
+			fmt.Fprintln(os.Stderr, runErrorMessage(err))
 		}
 		return 1
 	}

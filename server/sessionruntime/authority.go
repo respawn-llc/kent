@@ -63,7 +63,8 @@ type Authority struct {
 // input admission. A nil handle means the Session is not a Current Node.
 type WorkflowSessionExecutionOwner interface {
 	ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNode, error)
-	EnsureSessionExecution(context.Context, runtimeids.SessionID, *workflow.CurrentNodeReference) (WorkflowSessionExecution, error)
+	EnsureSessionExecution(context.Context, runtimeids.SessionID) (WorkflowSessionExecution, error)
+	SessionWorkflowNeedsResume(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) (bool, error)
 }
 
 type WorkflowSessionExecution struct {

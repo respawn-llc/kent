@@ -107,22 +107,13 @@ func TestAgentLiveSteerInterruptedAfterSelection(t *testing.T) {
 	if err != nil || receipt.GetQueueItemId() != queueID || receipt.GetDisposition() != runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STEERED {
 		t.Fatalf("active Workflow steer = %v, %v", receipt, err)
 	}
-	prepared, err := a.PrepareSteerContinuation(t.Context(), id, sessionruntime.AgentLiveSteer)
-	if err != nil || prepared.WorkflowExecution().Handle == nil {
+	prepared, err := a.PrepareWorkflowSteer(t.Context(), id, sessionruntime.AgentLiveSteer)
+	if err != nil || prepared == nil || prepared.WorkflowExecution().Handle == nil {
 		t.Fatalf("select active Workflow execution: %v", err)
 	}
-	resource, _ := prepared.WorkflowExecution().Handle.Scope().Resource()
-	record, err := f.app.MetadataStore().ResolvePersistedSession(t.Context(), id.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	descriptor, err := session.NewScopedOpenSessionDescriptor(id, record.SessionDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	f.interrupt(t)
-	handle, changed, err := a.ContinueAgentExecution(t.Context(), sessionruntime.ActiveContinuation{
-		Descriptor: descriptor, Resource: resource, Steer: prepared,
+	handle, changed, err := a.ContinueAgentExecution(t.Context(), sessionruntime.WorkflowContinuation{
+		Target: prepared,
 		Join: func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
 			t.Fatal("agent steer entered an execution after interruption")
 			return nil

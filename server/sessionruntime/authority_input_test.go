@@ -15,8 +15,9 @@ import (
 )
 
 type preparedWorkflowSession struct {
-	node   *workflow.CurrentNode
-	ensure func(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
+	node        *workflow.CurrentNode
+	ensure      func(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
+	needsResume func(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) (bool, error)
 }
 
 func TestTurnReturnsIndependentCancellation(t *testing.T) {
@@ -68,9 +69,16 @@ func (s preparedWorkflowSession) ResolveSessionWorkflow(context.Context, runtime
 	return s.node, nil
 }
 
-func (s preparedWorkflowSession) EnsureSessionExecution(ctx context.Context, id runtimeids.SessionID, _ *workflow.CurrentNodeReference) (WorkflowSessionExecution, error) {
+func (s preparedWorkflowSession) EnsureSessionExecution(ctx context.Context, id runtimeids.SessionID) (WorkflowSessionExecution, error) {
 	handle, err := s.ensure(ctx, id)
 	return WorkflowSessionExecution{Handle: handle}, err
+}
+
+func (s preparedWorkflowSession) SessionWorkflowNeedsResume(ctx context.Context, id runtimeids.SessionID, ref workflow.CurrentNodeReference) (bool, error) {
+	if s.needsResume != nil {
+		return s.needsResume(ctx, id, ref)
+	}
+	return false, nil
 }
 
 func TestAgentInputResolvesOwnershipAgainAfterPreparedExecutionRetires(t *testing.T) {
@@ -143,8 +151,8 @@ func TestWorkflowSteerDoesNotFollowSuccessorInSameSession(t *testing.T) {
 	resource := openLifecycleRuntime(t, a, id, &plan)
 	original := workflowExecutionRefForTest(t, "steer-task", "original-node", nil)
 	successor := workflowExecutionRefForTest(t, "steer-task", "successor-node", nil)
-	node := &workflow.CurrentNode{Reference: original.CurrentNode, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted}}
-	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{node: node})
+	// Durable selection already advanced while the original execution still owns its Session.
+	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{})
 	descriptor := mustOpenSessionDescriptor(t, id)
 	start := func(reference WorkflowExecutionRef) ExecutionHandle {
 		t.Helper()
@@ -163,21 +171,20 @@ func TestWorkflowSteerDoesNotFollowSuccessorInSameSession(t *testing.T) {
 		return handle
 	}
 	first := start(original)
-	prepared, err := a.PrepareSteerContinuation(t.Context(), id, AgentLiveSteer)
-	if err != nil || prepared.WorkflowExecution().Handle != first {
+	prepared, err := a.PrepareWorkflowSteer(t.Context(), id, AgentLiveSteer)
+	if err != nil || prepared == nil || prepared.WorkflowExecution().Handle != first {
 		t.Fatalf("selected original Workflow execution: %v", err)
 	}
 	if err := first.Stop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	node.Reference = successor.CurrentNode
 	next := start(successor)
 	nextResource, _ := next.Scope().Resource()
 	if nextResource != resource {
 		t.Fatal("successor did not reuse the original Runtime")
 	}
-	handle, changed, err := a.ContinueAgentExecution(t.Context(), ActiveContinuation{
-		Descriptor: descriptor, Resource: resource, Steer: prepared,
+	handle, changed, err := a.ContinueAgentExecution(t.Context(), WorkflowContinuation{
+		Target: prepared,
 		Join: func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
 			t.Fatal("steer reached the successor")
 			return nil
@@ -185,5 +192,22 @@ func TestWorkflowSteerDoesNotFollowSuccessorInSameSession(t *testing.T) {
 	})
 	if handle != nil || changed || !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
 		t.Fatalf("closed-scope steer = %v, %t, %v", handle, changed, err)
+	}
+}
+
+func TestAgentWorkflowSteerUsesResumeDecisionWhenPublicationHasRetired(t *testing.T) {
+	fixture := newSessionRuntimeFixture(t)
+	id := lifecycleSessionID(t, fixture)
+	reference := workflowExecutionRefForTest(t, "steer-task", "interrupted-node", nil).CurrentNode
+	fixture.authority.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{
+		node: &workflow.CurrentNode{Reference: reference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted}},
+		needsResume: func(_ context.Context, sessionID runtimeids.SessionID, selected workflow.CurrentNodeReference) (bool, error) {
+			return sessionID == id && selected.Equal(reference), nil
+		},
+	})
+	target, err := fixture.authority.PrepareWorkflowSteer(t.Context(), id, AgentLiveSteer)
+	var rejection *serverapi.WorkflowSteerResumeRequired
+	if target != nil || !errors.As(err, &rejection) || rejection.TaskID != string(reference.TaskID) {
+		t.Fatalf("agent steer of abandoned Current Node = %v, %v", target, err)
 	}
 }

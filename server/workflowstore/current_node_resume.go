@@ -52,6 +52,7 @@ func (c CurrentNodeResumeClassification) ValidationError() error {
 func (s *Store) PreflightTaskResume(
 	ctx context.Context,
 	taskID workflow.TaskID,
+	selected ...workflow.CurrentNodeReference,
 ) ([]CurrentNodeResumeClassification, error) {
 	if strings.TrimSpace(string(taskID)) == "" {
 		return nil, errors.New("task id is required")
@@ -60,7 +61,11 @@ func (s *Store) PreflightTaskResume(
 	if err != nil {
 		return nil, err
 	}
-	if err := s.requireTaskContextSelectionResolved(ctx, s.queries, taskID); err != nil {
+	currentNodes, err := s.ListCurrentNodes(ctx, taskID, selected...)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateTaskContextSelection(taskID, currentNodes); err != nil {
 		return nil, err
 	}
 	definition, _, err := s.GetDefinition(ctx, task.WorkflowID)
@@ -68,12 +73,25 @@ func (s *Store) PreflightTaskResume(
 		return nil, err
 	}
 	derived := workflow.DeriveWiring(definition)
-	currentNodes, err := s.interruptedExecutableCurrentNodesWithDefinition(ctx, taskID, definition)
-	if err != nil {
-		return nil, err
-	}
 	classifications := make([]CurrentNodeResumeClassification, 0, len(currentNodes))
 	for _, currentNode := range currentNodes {
+		if currentNode.Scheduling == nil || currentNode.Scheduling.State != workflow.CurrentNodeSchedulingInterrupted {
+			continue
+		}
+		node, err := currentNodeDefinitionNode(definition, currentNode.Reference.NodeID)
+		if err != nil {
+			return nil, err
+		}
+		if !executableNodeKind(node.Kind()) {
+			continue
+		}
+		eligible, err := s.IsCurrentNodeExecutionEligible(ctx, currentNode.Reference)
+		if err != nil {
+			return nil, err
+		}
+		if !eligible {
+			continue
+		}
 		classification := CurrentNodeResumeClassification{CurrentNode: currentNode}
 		edge, err := currentNodeDefinitionEnteringEdge(definition, currentNode)
 		if err != nil {
@@ -99,36 +117,4 @@ func (s *Store) PreflightTaskResume(
 		classifications = append(classifications, classification)
 	}
 	return classifications, nil
-}
-
-func (s *Store) interruptedExecutableCurrentNodesWithDefinition(
-	ctx context.Context,
-	taskID workflow.TaskID,
-	definition workflow.Definition,
-) ([]workflow.CurrentNode, error) {
-	currentNodes, err := s.ListCurrentNodes(ctx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	interrupted := make([]workflow.CurrentNode, 0, len(currentNodes))
-	for _, currentNode := range currentNodes {
-		if currentNode.Scheduling == nil || currentNode.Scheduling.State != workflow.CurrentNodeSchedulingInterrupted {
-			continue
-		}
-		node, err := currentNodeDefinitionNode(definition, currentNode.Reference.NodeID)
-		if err != nil {
-			return nil, err
-		}
-		if !executableNodeKind(node.Kind()) {
-			continue
-		}
-		eligible, err := s.IsCurrentNodeExecutionEligible(ctx, currentNode.Reference)
-		if err != nil {
-			return nil, err
-		}
-		if eligible {
-			interrupted = append(interrupted, currentNode)
-		}
-	}
-	return interrupted, nil
 }
