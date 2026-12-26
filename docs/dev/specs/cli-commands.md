@@ -443,19 +443,21 @@
 - Typed stream, cancellation, and observation failures must be reported as failures.
 - Without JSON mode, Task observation uses the human output and exit behavior specified above.
 - The human Workflow Transition Approval outcome must show the available source and target Node names and keys and list the Transition output fields and their values. It must omit the Task title, Task Short ID, and example commands.
+- Human Workflow Transition Approval output values and completion commentary must be rendered verbatim.
 - When completion commentary is present, the human Workflow Transition Approval outcome must list it under Outputs as `commentary`.
 - If a pending Approval's choice is unavailable, both output formats must mark it unavailable and show the source Node and saved output values. They must omit missing Transition Keys and targets.
 - Task observation must not expose Workflow Transition Approval IDs in either output format.
 
 ## Observation Prompt Filters
 
-- `kent task watch` and `kent run watch` must accept `--ignore-questions` to exclude Questions and `--ignore-approvals` to exclude Session access requests. Callers may use either flag alone or both together.
-- The corresponding wait commands must not accept either flag.
-- Watch must apply the exclusions to each prompt independently before choosing an outcome from the initial or any later projection.
+- `kent task watch` and `kent run watch` must accept `--ignore-questions` to exclude Questions.
+- `kent run watch` must accept `--ignore-approvals` to exclude Session access requests. Run callers may use either flag alone or both together.
+- The corresponding wait commands must not accept these prompt-filter flags.
+- Watch must apply its prompt-filter exclusions independently to each Session prompt before choosing an outcome from the initial or any later projection.
 - Watch must preserve the order and output of eligible outcomes except for the human prompt hint below. Excluding a prompt must not prevent watch from returning another eligible outcome.
 - If the projection contains only excluded prompts and watch can still observe eligible outcomes, it must continue waiting for them through its existing event notifications.
-- Excluding a prompt must not answer or dismiss it.
-- When Task watch or Run watch shows an eligible prompt in human output with an exclusion enabled, it must direct the caller to review pending prompts in the Session. Exact answer targeting must use the prompt ID in JSON.
+- Excluding an outcome must not answer or dismiss it.
+- When Task watch or Run watch shows an eligible Session prompt in human output after its Session prompt exclusions apply, it must direct the caller to review pending prompts in the Session. Exact answer targeting must use the prompt ID in JSON.
 
 ## Observation Command Help
 
@@ -619,6 +621,7 @@
 - When a locked original Execution Target is reusable, an explicit replacement must be rejected. Supplying only `--branch-name` must not bypass this restriction or rename the existing branch.
 - Task start, resume, approve, and move never prompt interactively.
 - `kent task approve <task>` must select the Task's sole pending Workflow Transition Approval when no selector is given. It must accept `--transition <transition-key>` and `--from <source-node-key>` separately or together. If the request does not match exactly one pending Approval, the command must fail without approving anything.
+- Each `kent task approve` invocation selects against the Task's current pending Approvals. After an uncertain result, the operator must inspect the current Task before deciding whether to invoke approval again.
 - Before matching, Kent trims surrounding whitespace from values supplied to `--transition` and `--from`.
 - When the server reports that a Task is already resumed, `kent task resume` must report the no-op and exit successfully without retrying or changing work.
 - Selection-required output identifies the reason and concrete rerun flags.
