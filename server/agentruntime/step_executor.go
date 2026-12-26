@@ -535,7 +535,6 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 	options stepLoopOptions,
 	mismatchWarningCommitted *bool,
 ) (llm.Request, error) {
-	generationSelected := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return llm.Request{}, err
@@ -550,7 +549,6 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 			options,
 			mismatchWarningCommitted,
 			claim,
-			&generationSelected,
 		)
 		if err != nil || !rebuild {
 			return request, err
@@ -567,22 +565,15 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(
 	options stepLoopOptions,
 	mismatchWarningCommitted *bool,
 	claim *queuedUserMessageClaim,
-	generationSelected *bool,
 ) (llm.Request, bool, error) {
 	e := s.engine
 	defer e.messageFlow.ReleasePendingInputClaim(claim)
 	prepared := e.messageFlow.PreparePendingUserInjections(claim)
-	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {
-		*generationSelected = true
-	}
 	hasConversation, unansweredReminder := e.transcriptRuntimeState().idleResumeEvidence()
 	compactionCount := e.compaction.Count()
 	lastActivity := e.store.ContextFacts().LastAgentActivityAt
-	if err := s.prepareModelTurn(ctx, stepID, *generationSelected, prepared.items...); err != nil {
+	if err := s.prepareModelTurn(ctx, stepID, prepared.items...); err != nil {
 		return llm.Request{}, false, err
-	}
-	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {
-		*generationSelected = true
 	}
 	if err := s.engine.prepareRequestGenerationContext(ctx, stepID); err != nil {
 		return llm.Request{}, false, err
@@ -988,7 +979,7 @@ func (e *Engine) currentWorkflowCompletionInstructions(ctx context.Context) (str
 	return workflowCompletionInstructionsFragment(mode, execution.Instructions.WorkflowID, execution.Contract)
 }
 
-func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID string, generationSelected bool, preview ...llm.ResponseItem) error {
+func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID string, preview ...llm.ResponseItem) error {
 	e := s.engine
 	handoffRequestPending := e.compaction.RequestSnapshot() != nil
 	if !handoffRequestPending {
@@ -1011,10 +1002,8 @@ func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID strin
 			return err
 		}
 	}
-	if !generationSelected {
-		if err := e.autoCompactIfNeeded(ctx, stepID, preview...); err != nil {
-			return err
-		}
+	if err := e.autoCompactIfNeeded(ctx, stepID, preview...); err != nil {
+		return err
 	}
 	return s.finishModelTurnPreparation(stepID)
 }
