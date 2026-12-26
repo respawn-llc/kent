@@ -161,7 +161,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		if providerOverloadRetry {
 			delay = nextOverloadRetryDelay
 			if delay >= time.Until(*overloadWindowDeadline) {
-				return Response{}, err
+				break
 			}
 		} else {
 			delays := options.Schedule.Failures
@@ -183,7 +183,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		}
 		if providerOverloadRetry {
 			if !time.Now().Before(*overloadWindowDeadline) {
-				return Response{}, err
+				break
 			}
 			nextOverloadRetryDelay = min(nextOverloadRetryDelay*2, providerOverloadRetryMaximumDelay)
 		}

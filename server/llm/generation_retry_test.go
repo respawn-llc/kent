@@ -105,7 +105,7 @@ func TestOverloadRetryWindowIncludesAttemptReset(t *testing.T) {
 				}
 			},
 		})
-		if attempts != 1 || resets != 1 || !errors.Is(err, overload) {
+		if attempts != 1 || resets != 1 || !errors.Is(err, overload) || errors.Unwrap(err) == nil {
 			t.Fatalf("attempts=%d resets=%d error=%v, want cutoff after reset finishes", attempts, resets, err)
 		}
 	})
