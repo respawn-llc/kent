@@ -27,7 +27,7 @@ export function Toaster() {
             "border-[var(--color-outline)] bg-[var(--color-island-2)] text-[var(--color-on-island)]",
           content: "grid gap-[var(--space-1)]",
           default: "border-[var(--color-outline)]",
-          description: "text-[var(--color-muted)]",
+          description: "max-h-[50vh] overflow-y-auto whitespace-pre-wrap text-[var(--color-muted)]",
           error: "border-[var(--color-error)]",
           icon: "text-[var(--color-on-background)]",
           info: "border-[var(--color-primary)]",
