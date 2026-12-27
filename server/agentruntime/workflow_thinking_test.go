@@ -70,14 +70,14 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 	}
 
 	previous := workflowAssignmentForCompactionTest()
-	previous.Identity = "workflow-current-node/previous"
+	previous.Instructions.CurrentNode.NodeID = "previous"
 	previousSteer, err := engine.SteerWorkflowAssignment(previous, workflow.KeepThinking())
 	if err != nil {
 		t.Fatalf("queue previous assignment: %v", err)
 	}
 
 	current := workflowAssignmentForCompactionTest()
-	current.Identity = "workflow-current-node/current"
+	current.Instructions.CurrentNode.NodeID = "current"
 	currentSteer, err := engine.SteerWorkflowAssignmentResume(t.Context(), current)
 	if err != nil {
 		t.Fatalf("queue Resume assignment: %v", err)
@@ -96,8 +96,8 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 	if err != nil {
 		t.Fatalf("load final assignment projection: %v", err)
 	}
-	if projection == nil || projection.SourcePath == nil || *projection.SourcePath != current.Identity {
-		t.Fatalf("final assignment projection = %+v, want queued Resume assignment %q", projection, current.Identity)
+	if projection == nil || projection.SourcePath == nil || *projection.SourcePath != current.Identity() {
+		t.Fatalf("final assignment projection = %+v, want queued Resume assignment %q", projection, current.Identity())
 	}
 	if got := workflowModeRecordCount(t, store); got != 2 {
 		t.Fatalf("Workflow assignment records = %d, want earlier mutation followed by Resume", got)
@@ -166,6 +166,7 @@ func TestDormantWorkflowAssignmentPersistsThinkingMutation(t *testing.T) {
 
 func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testing.T) {
 	t.Parallel()
+	assignment := workflowAssignmentForCompactionTest()
 	for _, test := range []struct {
 		name          string
 		seedIdentity  *string
@@ -173,7 +174,7 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 	}{
 		{name: "missing assignment", seedIdentity: nil, wantRecordAdd: 1},
 		{name: "different assignment", seedIdentity: textutil.Value("run-previous"), wantRecordAdd: 1},
-		{name: "exact assignment", seedIdentity: textutil.Value("run-current"), wantRecordAdd: 0},
+		{name: "exact assignment", seedIdentity: textutil.Value(assignment.Identity()), wantRecordAdd: 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := mustCreateFileTestSession(t)
@@ -187,8 +188,6 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 					t.Fatalf("seed assignment: %v", err)
 				}
 			}
-			assignment := workflowAssignmentForCompactionTest()
-			assignment.Identity = "run-current"
 			before := workflowModeRecordCount(t, store)
 
 			receipt, err := SteerPersistedWorkflowAssignment(
@@ -216,8 +215,8 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 				t.Fatalf("load active assignment projection: %v", err)
 			}
 			if projection == nil || projection.SourcePath == nil ||
-				(test.wantRecordAdd == 1 && *projection.SourcePath != assignment.Identity) {
-				t.Fatalf("active assignment projection = %+v, want restored identity %q", projection, assignment.Identity)
+				(test.wantRecordAdd == 1 && *projection.SourcePath != assignment.Identity()) {
+				t.Fatalf("active assignment projection = %+v, want restored identity %q", projection, assignment.Identity())
 			}
 		})
 	}

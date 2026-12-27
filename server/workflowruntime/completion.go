@@ -63,27 +63,27 @@ const (
 // CurrentNodeExecutionConfig is the live, process-local control contract for
 // one admitted Current Node.
 type CurrentNodeExecutionConfig struct {
-	ScopeID                      runtimeids.ExecutionScopeID
-	TaskPromptDelivery           TaskPromptDelivery
-	Contract                     CompletionContract
-	CompletionMode               CompletionMode
+	ScopeID            runtimeids.ExecutionScopeID
+	TaskPromptDelivery TaskPromptDelivery
+	PromptContract
 	MaxInvalidCompletionAttempts int
-	UseAutomaticToolChoice       bool
 	Controller                   Controller
 	TaskAwarenessSource          TaskAwarenessSource
-	Instructions                 TaskInstructions
 }
 
 // PromptContract is the workflow prompt surface used to assemble a model
 // request. It intentionally excludes live execution control, which belongs
 // only to CurrentNodeExecutionConfig.
 type PromptContract struct {
-	Identity               string
 	CompletionMode         CompletionMode
 	UseAutomaticToolChoice bool
 	Instructions           TaskInstructions
-	Transitions            []workflow.CompletionTransition
+	Contract               CompletionContract
 	TaskAwareness          TaskAwareness
+}
+
+func (p PromptContract) Identity() string {
+	return CurrentNodePromptIdentity(p.Instructions.CurrentNode)
 }
 
 type TaskAwareness struct {

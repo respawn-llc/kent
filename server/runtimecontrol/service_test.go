@@ -759,10 +759,12 @@ func runtimeControlExactExecution(t *testing.T) *workflowruntime.CurrentNodeExec
 		t.Fatalf("create runtime-control Current Node reference: %v", err)
 	}
 	return &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID: runtimeids.NewExecutionScopeID(),
-		Instructions: workflowruntime.TaskInstructions{
-			CurrentNode: reference,
+		PromptContract: workflowruntime.PromptContract{
+			Instructions: workflowruntime.TaskInstructions{
+				CurrentNode: reference,
+			},
 		},
+		ScopeID: runtimeids.NewExecutionScopeID(),
 	}
 }
 

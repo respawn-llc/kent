@@ -1684,10 +1684,12 @@ func TestExecutionCleanupAlwaysReleasesWorkflowBinding(t *testing.T) {
 			}
 			workflowRef := workflowExecutionRefForTest(t, "task-cleanup-binding", "node-cleanup-binding", nil)
 			executionConfig := &workflowruntime.CurrentNodeExecutionConfig{
-				ScopeID: runtimeids.NewExecutionScopeID(),
-				Instructions: workflowruntime.TaskInstructions{
-					CurrentNode: workflowRef.CurrentNode,
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{
+						CurrentNode: workflowRef.CurrentNode,
+					},
 				},
+				ScopeID: runtimeids.NewExecutionScopeID(),
 			}
 			plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 			attachment, err := fixture.authority.OpenRuntime(context.Background(), RuntimeOpenRequest{
@@ -1763,10 +1765,12 @@ func TestOrdinaryExecutionCannotStartWithRetainedWorkflowActivation(t *testing.T
 	)
 	if err := fixture.authority.WithRuntime(context.Background(), attachment, func(_ context.Context, engine *runtime.Engine) error {
 		binding, publicationErr := engine.BindCurrentNodeExecution(&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: runtimeids.NewExecutionScopeID(),
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: workflowRef.CurrentNode,
+			PromptContract: workflowruntime.PromptContract{
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: workflowRef.CurrentNode,
+				},
 			},
+			ScopeID: runtimeids.NewExecutionScopeID(),
 		})
 		if publicationErr != nil {
 			return publicationErr
@@ -3041,9 +3045,11 @@ func startWorkflowAgentExecutionForTest(
 	t.Helper()
 	if request.Config == nil {
 		request.Config = &workflowruntime.CurrentNodeExecutionConfig{
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: request.Workflow.CurrentNode,
-				WorkflowID:  request.Workflow.WorkflowID,
+			PromptContract: workflowruntime.PromptContract{
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: request.Workflow.CurrentNode,
+					WorkflowID:  request.Workflow.WorkflowID,
+				},
 			},
 		}
 	}

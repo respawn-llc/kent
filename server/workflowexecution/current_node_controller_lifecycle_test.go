@@ -196,13 +196,15 @@ func (r retainedSessionReactivationPublicationRunner) PrepareCurrentNode(_ conte
 					CurrentNode: reference,
 				},
 				Config: &workflowruntime.CurrentNodeExecutionConfig{
-					Contract:       workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "next"}}},
-					CompletionMode: workflowruntime.CompletionModeTool,
-					Controller:     controller,
-					Instructions: workflowruntime.TaskInstructions{
-						WorkflowID:  currentNodeControllerTestWorkflowID,
-						CurrentNode: reference,
+					PromptContract: workflowruntime.PromptContract{
+						Contract:       workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "next"}}},
+						CompletionMode: workflowruntime.CompletionModeTool,
+						Instructions: workflowruntime.TaskInstructions{
+							WorkflowID:  currentNodeControllerTestWorkflowID,
+							CurrentNode: reference,
+						},
 					},
+					Controller: controller,
 				},
 				OnRetire: onRetire,
 			},

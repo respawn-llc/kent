@@ -14,35 +14,6 @@ import (
 	"core/shared/runtimeids"
 )
 
-func BuildCurrentNodeRuntimeConfig(
-	ctx context.Context,
-	metadataStore *metadata.Store,
-	input workflowstore.CurrentNodeStartContext,
-	scopeID runtimeids.ExecutionScopeID,
-	taskPromptDelivery workflowruntime.TaskPromptDelivery,
-	completionMode workflowruntime.CompletionMode,
-	maxInvalidCompletionAttempts int,
-	useRequiredToolCalls bool,
-	controller workflowruntime.Controller,
-	taskAwarenessSource workflowruntime.TaskAwarenessSource,
-) (*workflowruntime.CurrentNodeExecutionConfig, error) {
-	instructions, err := BuildCurrentSessionTaskInstructions(ctx, metadataStore, input)
-	if err != nil {
-		return nil, err
-	}
-	return &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID:                      scopeID,
-		TaskPromptDelivery:           taskPromptDelivery,
-		Contract:                     workflowruntime.CompletionContract{Transitions: input.TransitionOptions},
-		CompletionMode:               completionMode,
-		MaxInvalidCompletionAttempts: maxInvalidCompletionAttempts,
-		UseAutomaticToolChoice:       !useRequiredToolCalls,
-		Controller:                   controller,
-		TaskAwarenessSource:          taskAwarenessSource,
-		Instructions:                 instructions,
-	}, nil
-}
-
 // PersistedWorkflowInspection is the workflow-owned prompt reconstruction for
 // a persisted Session-bound Current Node.
 type PersistedWorkflowInspection struct {
@@ -90,27 +61,14 @@ func BuildPersistedWorkflowInspection(
 	if err != nil {
 		return PersistedWorkflowInspection{}, err
 	}
-	instructions, err := BuildCurrentSessionTaskInstructions(ctx, metadataStore, input)
+	prompt, err := currentNodePrompt(ctx, metadataStore, input, plan, taskAwarenessSource)
 	if err != nil {
-		return PersistedWorkflowInspection{}, err
+		return PersistedWorkflowInspection{}, fmt.Errorf("load persisted workflow prompt: %w", err)
 	}
-	awareness := workflowruntime.TaskAwareness{}
-	if taskAwarenessSource != nil {
-		awareness, err = taskAwarenessSource.TaskAwareness(ctx, instructions.CurrentNode.TaskID)
-		if err != nil {
-			return PersistedWorkflowInspection{}, fmt.Errorf("load persisted workflow Task awareness: %w", err)
-		}
-	}
+	prompt.CompletionMode = mode
 	return PersistedWorkflowInspection{
-		Plan: plan,
-		Prompt: &workflowruntime.PromptContract{
-			Identity:               workflowruntime.CurrentNodePromptIdentity(instructions.CurrentNode),
-			CompletionMode:         mode,
-			UseAutomaticToolChoice: !plan.ActiveSettings.Workflow.UseRequiredToolCalls,
-			Instructions:           instructions,
-			Transitions:            input.TransitionOptions,
-			TaskAwareness:          awareness,
-		},
+		Plan:          plan,
+		Prompt:        &prompt,
 		ExecutionRoot: executionRoot.EffectiveRoot(),
 	}, nil
 }

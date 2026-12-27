@@ -553,14 +553,14 @@ func buildWorkflowAssignmentMessageForKind(
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
 		Content:     textutil.Value(content),
-		SourcePath:  textutil.OptionalTrimmedString(assignment.Identity),
+		SourcePath:  textutil.OptionalTrimmedString(assignment.Identity()),
 	}, nil
 }
 
 func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, cfg *workflowruntime.PromptContract) (string, error) {
 	mode, awareness := cfg.CompletionMode, cfg.TaskAwareness
 	instructions := cfg.Instructions
-	completionInstructions, err := workflowCompletionInstructionsFragment(mode, instructions.WorkflowID, workflowruntime.CompletionContract{Transitions: cfg.Transitions})
+	completionInstructions, err := workflowCompletionInstructionsFragment(mode, instructions.WorkflowID, cfg.Contract)
 	if err != nil {
 		return "", err
 	}
@@ -582,7 +582,7 @@ func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, cfg *w
 		CompletionMode:                 string(mode),
 		TaskNumberOfComments:           awareness.CommentCount,
 		TaskUnsatisfiedDependencyCount: awareness.UnsatisfiedDependencyCount,
-		Transitions:                    workflowInstructionTransitions(cfg.Transitions),
+		Transitions:                    workflowInstructionTransitions(cfg.Contract.Transitions),
 		TransitionPrompt:               instructions.TransitionPrompt,
 	}, completionInstructions)
 }

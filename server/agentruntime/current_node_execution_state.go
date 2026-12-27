@@ -3,9 +3,9 @@ package runtime
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
-	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/runtimeids"
 )
@@ -173,15 +173,15 @@ func cloneCurrentNodeExecutionConfig(
 		return nil
 	}
 	cloned := *config
-	cloned.Contract.Transitions = append(
-		[]workflow.CompletionTransition(nil),
-		config.Contract.Transitions...,
-	)
-	for index := range cloned.Contract.Transitions {
-		cloned.Contract.Transitions[index].Parameters = append(
-			[]workflow.Parameter(nil),
-			config.Contract.Transitions[index].Parameters...,
-		)
-	}
+	cloned.PromptContract = cloneWorkflowPrompt(config.PromptContract)
 	return &cloned
+}
+
+func cloneWorkflowPrompt(prompt workflowruntime.PromptContract) workflowruntime.PromptContract {
+	prompt.Contract.Transitions = slices.Clone(prompt.Contract.Transitions)
+	for i := range prompt.Contract.Transitions {
+		transition := &prompt.Contract.Transitions[i]
+		transition.Parameters = slices.Clone(transition.Parameters)
+	}
+	return prompt
 }

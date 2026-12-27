@@ -448,9 +448,11 @@ func (f currentNodeViewFixture) startCurrentNodePrompt(
 		Workflow: &sessionruntime.WorkflowAgentExecution{
 			Reference: workflowRef,
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Instructions: workflowruntime.TaskInstructions{
-					CurrentNode: workflowRef.CurrentNode,
-					WorkflowID:  workflowRef.WorkflowID,
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{
+						CurrentNode: workflowRef.CurrentNode,
+						WorkflowID:  workflowRef.WorkflowID,
+					},
 				},
 			},
 		},

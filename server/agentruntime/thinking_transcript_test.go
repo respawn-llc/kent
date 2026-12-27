@@ -67,7 +67,6 @@ func TestWorkflowThinkingTranscriptAfterCompaction(t *testing.T) {
 			target.Instructions.CurrentNode.NodeID = "target-node"
 			target.Instructions.ContextMode = string(workflow.ContextModeContinueSession)
 			assignment := workflowruntime.PromptContract{
-				Identity:       workflowruntime.CurrentNodePromptIdentity(target.Instructions.CurrentNode),
 				CompletionMode: target.CompletionMode, Instructions: target.Instructions,
 			}
 			steer, err := engine.SteerWorkflowAssignment(assignment, workflow.SetThinking("high"))

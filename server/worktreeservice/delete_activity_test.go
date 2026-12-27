@@ -932,7 +932,9 @@ func TestDeleteWorktreeRejectsSelectedWorkflowBeforeProviderWork(t *testing.T) {
 		Workflow: &sessionruntime.WorkflowAgentExecution{
 			Reference: workflowRef,
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Instructions: workflowruntime.TaskInstructions{CurrentNode: currentNode},
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{CurrentNode: currentNode},
+				},
 			},
 		},
 		Resource: sessionruntime.CurrentAgentResource{},

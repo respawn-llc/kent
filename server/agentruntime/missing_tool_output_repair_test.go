@@ -304,8 +304,10 @@ func TestRequiredToolChoiceRepairsDanglingOutputAndRebuildsRequest(t *testing.T)
 		store,
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        runtimeids.NewExecutionScopeID(),
-			CompletionMode: workflowruntime.CompletionModeTool,
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+			},
+			ScopeID: runtimeids.NewExecutionScopeID(),
 		},
 		Config{},
 	)

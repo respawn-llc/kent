@@ -868,12 +868,14 @@ func (f currentNodeQuestionFixture) startAgentExecutionForSession(
 				CurrentNode: reference,
 			},
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Contract: workflowruntime.CompletionContract{
-					Transitions: []workflow.CompletionTransition{{ID: "next"}},
+				PromptContract: workflowruntime.PromptContract{
+					Contract: workflowruntime.CompletionContract{
+						Transitions: []workflow.CompletionTransition{{ID: "next"}},
+					},
+					CompletionMode: workflowruntime.CompletionModeTool,
+					Instructions:   workflowruntime.TaskInstructions{CurrentNode: reference},
 				},
-				CompletionMode: workflowruntime.CompletionModeTool,
-				Controller:     f.controller,
-				Instructions:   workflowruntime.TaskInstructions{CurrentNode: reference},
+				Controller: f.controller,
 			},
 		},
 		Resource: sessionruntime.OpenAgentResource{},

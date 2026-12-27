@@ -35,10 +35,12 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        scopeID,
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			},
+			ScopeID:    scopeID,
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -413,7 +415,6 @@ func workflowAssignmentForCompactionTest() workflowruntime.PromptContract {
 		NodeID: "node-assignment-receipt",
 	}
 	return workflowruntime.PromptContract{
-		Identity:       workflowruntime.CurrentNodePromptIdentity(reference),
 		CompletionMode: workflowruntime.CompletionModeTool,
 		Instructions: workflowruntime.TaskInstructions{
 			ContextMode:      string(workflow.ContextModeNewSession),
@@ -432,12 +433,14 @@ func TestWorkflowPostCompletionBoundarySurvivesFailedWorkflowRequest(t *testing.
 		mustCreateFileTestSession(t),
 		&fakeClient{errors: []error{requestErr}},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        runtimeids.NewExecutionScopeID(),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
+				},
 			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -571,15 +574,17 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: runtimeids.NewExecutionScopeID(),
-			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflow.CompletionTransition{{ID: "done"}},
+			PromptContract: workflowruntime.PromptContract{
+				Contract: workflowruntime.CompletionContract{
+					Transitions: []workflow.CompletionTransition{{ID: "done"}},
+				},
+				CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
+				},
 			},
-			CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
-			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -824,11 +829,13 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &branchKey)},
+			},
 			ScopeID:             scopeID,
-			CompletionMode:      workflowruntime.CompletionModeTool,
 			Controller:          &externallyCompletedWorkflowController{},
 			TaskAwarenessSource: source,
-			Instructions:        workflowruntime.TaskInstructions{CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &branchKey)},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -940,19 +947,21 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 				mustCreateFileTestSession(t),
 				client,
 				&workflowruntime.CurrentNodeExecutionConfig{
-					ScopeID: scopeID,
-					Contract: workflowruntime.CompletionContract{
-						Transitions: []workflow.CompletionTransition{{
-							ID:         "done",
-							Parameters: []workflow.Parameter{{Key: "summary"}},
-						}},
+					PromptContract: workflowruntime.PromptContract{
+						Contract: workflowruntime.CompletionContract{
+							Transitions: []workflow.CompletionTransition{{
+								ID:         "done",
+								Parameters: []workflow.Parameter{{Key: "summary"}},
+							}},
+						},
+						CompletionMode: workflowruntime.CompletionModeTool,
+						Instructions: workflowruntime.TaskInstructions{
+							CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &currentBranchKey),
+							TaskShortID: "KENT-42", TransitionPrompt: "Continue the current assignment.",
+						},
 					},
-					CompletionMode: workflowruntime.CompletionModeTool,
-					Controller:     controller,
-					Instructions: workflowruntime.TaskInstructions{
-						CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &currentBranchKey),
-						TaskShortID: "KENT-42", TransitionPrompt: "Continue the current assignment.",
-					},
+					ScopeID:    scopeID,
+					Controller: controller,
 				},
 				Config{Model: "gpt-6-sol", OnEvent: func(event Event) {
 					if event.Kind == EventCompactionCompleted {
@@ -1081,10 +1090,13 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 	})}}
 	target := mustNewWorkflowTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client,
 		&workflowruntime.CurrentNodeExecutionConfig{
+			PromptContract: workflowruntime.PromptContract{
+				Instructions:   instructions,
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Contract:       workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "done"}}},
+			},
 			ScopeID: runtimeids.NewExecutionScopeID(), TaskPromptDelivery: workflowruntime.TaskPromptDeliveryResume,
-			Instructions: instructions, Controller: &fakeWorkflowController{}, CompletionMode: workflowruntime.CompletionModeTool,
-			Contract: workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "done"}}},
-		}, Config{Model: "gpt-6-sol", CompactionMode: "native"})
+			Controller: &fakeWorkflowController{}}, Config{Model: "gpt-6-sol", CompactionMode: "native"})
 	if _, err := target.SubmitWorkflowContinuationTurn(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -1124,15 +1136,17 @@ func TestWorkflowHandoffRequestDeliversOneAssignmentAndWorktreeContext(t *testin
 		}),
 	}}
 	engine := mustNewWorkflowTestEngine(t, store, client, &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID:        runtimeids.NewExecutionScopeID(),
-		CompletionMode: workflowruntime.CompletionModeTool,
-		Controller:     &fakeWorkflowController{},
-		Contract: workflowruntime.CompletionContract{
-			Transitions: []workflow.CompletionTransition{{ID: "done"}},
+		PromptContract: workflowruntime.PromptContract{
+			CompletionMode: workflowruntime.CompletionModeTool,
+			Contract: workflowruntime.CompletionContract{
+				Transitions: []workflow.CompletionTransition{{ID: "done"}},
+			},
+			Instructions: workflowruntime.TaskInstructions{
+				CurrentNode: reference, TaskShortID: "KENT-42", TransitionPrompt: "Continue the active assignment.",
+			},
 		},
-		Instructions: workflowruntime.TaskInstructions{
-			CurrentNode: reference, TaskShortID: "KENT-42", TransitionPrompt: "Continue the active assignment.",
-		},
+		ScopeID:    runtimeids.NewExecutionScopeID(),
+		Controller: &fakeWorkflowController{},
 	}, Config{Model: "gpt-6-sol", CompactionMode: "local"})
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: new("seed")}); err != nil {
 		t.Fatal(err)
@@ -1170,8 +1184,10 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+			},
 			ScopeID:                      runtimeids.NewExecutionScopeID(),
-			CompletionMode:               workflowruntime.CompletionModeTool,
 			MaxInvalidCompletionAttempts: 3,
 			Controller:                   controller,
 		},

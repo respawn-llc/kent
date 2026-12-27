@@ -245,7 +245,7 @@ func (e *Engine) resolveWorkflowMetaContext(
 	}
 	kind, shouldInject, err := selectWorkflowTaskPrompt(
 		workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()),
-		prompt.Identity,
+		prompt.Identity(),
 		trigger,
 	)
 	if err != nil {

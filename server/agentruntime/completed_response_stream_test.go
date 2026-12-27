@@ -476,14 +476,16 @@ func TestCompletedResponseWorkflowPreflightAbortsBeforeContinuation(t *testing.T
 		mustCreateTestSession(t),
 		scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{rejected, accepted}}),
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: scopeID,
-			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflow.CompletionTransition{{
-					ID:         "done",
-					Parameters: []workflow.Parameter{{Key: "summary"}},
-				}},
+			PromptContract: workflowruntime.PromptContract{
+				Contract: workflowruntime.CompletionContract{
+					Transitions: []workflow.CompletionTransition{{
+						ID:         "done",
+						Parameters: []workflow.Parameter{{Key: "summary"}},
+					}},
+				},
+				CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
 			},
-			CompletionMode:               workflowruntime.CompletionModeUnstructuredOutput,
+			ScopeID:                      scopeID,
 			MaxInvalidCompletionAttempts: 2,
 			Controller:                   controller,
 		},
@@ -1062,11 +1064,12 @@ func TestWorkflowInvalidCompletionFailClosedWhenConfiguredCapInvalid(t *testing.
 		mustCreateTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode:         workflowruntime.CompletionModeTool,
+				UseAutomaticToolChoice: true,
+			},
 			ScopeID:                      scopeID,
-			Contract:                     workflowruntime.CompletionContract{},
-			CompletionMode:               workflowruntime.CompletionModeTool,
 			MaxInvalidCompletionAttempts: 0,
-			UseAutomaticToolChoice:       true,
 			Controller:                   controller,
 		},
 		Config{
@@ -1109,14 +1112,16 @@ func TestWorkflowCompletionControllerFailureEndsTurnWithoutProtocolViolation(t *
 		mustCreateTestSession(t),
 		&fakeClient{responses: []llm.Response{completionResponse}},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: scopeID,
-			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflow.CompletionTransition{{
-					ID:         "done",
-					Parameters: []workflow.Parameter{{Key: "summary"}},
-				}},
+			PromptContract: workflowruntime.PromptContract{
+				Contract: workflowruntime.CompletionContract{
+					Transitions: []workflow.CompletionTransition{{
+						ID:         "done",
+						Parameters: []workflow.Parameter{{Key: "summary"}},
+					}},
+				},
+				CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
 			},
-			CompletionMode:               workflowruntime.CompletionModeUnstructuredOutput,
+			ScopeID:                      scopeID,
 			MaxInvalidCompletionAttempts: 2,
 			Controller:                   controller,
 		},

@@ -96,15 +96,14 @@ func (s *Starter) bindAgentStart(
 	input workflowstore.CurrentNodeStartContext,
 	planned plannedCurrentNodeSession,
 	prepared preparedCurrentNodeAgentSession,
-	assignment workflowruntime.PromptContract,
 	thinking workflow.ThinkingMutation,
 	delivery workflowruntime.TaskPromptDelivery,
 ) workflowexecution.CurrentNodeAssignment {
 	return func(ctx context.Context) (workflowexecution.AgentStart, error) {
-		if err := planned.materialize(ctx, s, input, &prepared, &assignment); err != nil {
+		if err := planned.materialize(ctx, s, input, &prepared); err != nil {
 			return nil, err
 		}
-		receipt, err := s.deliverAssignment(ctx, prepared, assignment, thinking, delivery)
+		receipt, err := s.deliverAssignment(ctx, prepared, thinking, delivery)
 		if !receipt.Committed {
 			return nil, err
 		}
@@ -121,7 +120,6 @@ func (s *Starter) bindAgentStart(
 func (s *Starter) deliverAssignment(
 	ctx context.Context,
 	prepared preparedCurrentNodeAgentSession,
-	assignment workflowruntime.PromptContract,
 	thinkingMutation workflow.ThinkingMutation,
 	delivery workflowruntime.TaskPromptDelivery,
 ) (session.CommitReceipt, error) {
@@ -131,7 +129,7 @@ func (s *Starter) deliverAssignment(
 		persistenceContext := s.workflowAssignmentPersistenceContext(prepared)
 		persistenceContext.ThinkingMutation = thinkingMutation
 		persistenceContext.Delivery = delivery
-		receipt, steerErr = runtime.SteerPersistedWorkflowAssignment(operationCtx, store, assignment, persistenceContext)
+		receipt, steerErr = runtime.SteerPersistedWorkflowAssignment(operationCtx, store, prepared.prompt, persistenceContext)
 		return steerErr
 	})
 	if err != nil || !admission.RuntimeAvailable {
@@ -141,9 +139,9 @@ func (s *Starter) deliverAssignment(
 	err = s.runtimeAuthority.WithCurrentRuntime(ctx, prepared.plan.Descriptor.SessionID(), func(_ context.Context, engine *runtime.Engine) error {
 		var steerErr error
 		if delivery == workflowruntime.TaskPromptDeliveryResume {
-			steer, steerErr = engine.SteerWorkflowAssignmentResume(ctx, assignment)
+			steer, steerErr = engine.SteerWorkflowAssignmentResume(ctx, prepared.prompt)
 		} else {
-			steer, steerErr = engine.SteerWorkflowAssignment(assignment, thinkingMutation)
+			steer, steerErr = engine.SteerWorkflowAssignment(prepared.prompt, thinkingMutation)
 		}
 		return steerErr
 	})
@@ -251,19 +249,13 @@ func (s *Starter) startCurrentNodeAgent(
 		}
 		replacementPlan = &runtimePlan
 	}
-	runtimeConfig, err := BuildCurrentNodeRuntimeConfig(
-		ctx, s.metadata,
-		input,
-		runtimeids.NewExecutionScopeID(),
-		taskPromptDelivery,
-		prepared.mode,
-		s.settings.Workflow.MaxInvalidCompletionAttempts,
-		prepared.plan.ActiveSettings.Workflow.UseRequiredToolCalls,
-		controller,
-		s.taskAwarenessSource,
-	)
-	if err != nil {
-		return nil, err
+	runtimeConfig := &workflowruntime.CurrentNodeExecutionConfig{
+		PromptContract:               prepared.prompt,
+		ScopeID:                      runtimeids.NewExecutionScopeID(),
+		TaskPromptDelivery:           taskPromptDelivery,
+		MaxInvalidCompletionAttempts: s.settings.Workflow.MaxInvalidCompletionAttempts,
+		Controller:                   controller,
+		TaskAwarenessSource:          s.taskAwarenessSource,
 	}
 	handle, err := s.runtimeAuthority.StartAgentExecution(
 		ctx,
@@ -292,24 +284,28 @@ func (s *Starter) startCurrentNodeAgent(
 	return handle, nil
 }
 
-func (s *Starter) currentNodeAgentAssignment(
+func currentNodePrompt(
 	ctx context.Context,
+	store *metadata.Store,
 	input workflowstore.CurrentNodeStartContext,
-	prepared preparedCurrentNodeAgentSession,
+	plan launch.SessionPlan,
+	source workflowruntime.TaskAwarenessSource,
 ) (workflowruntime.PromptContract, error) {
-	instructions, err := BuildCurrentSessionTaskInstructions(ctx, s.metadata, input)
+	instructions, err := BuildCurrentSessionTaskInstructions(ctx, store, input)
 	if err != nil {
 		return workflowruntime.PromptContract{}, err
 	}
-	awareness, err := s.taskAwarenessSource.TaskAwareness(ctx, input.Task.ID)
-	if err != nil {
-		return workflowruntime.PromptContract{}, err
+	var awareness workflowruntime.TaskAwareness
+	if source != nil {
+		awareness, err = source.TaskAwareness(ctx, instructions.CurrentNode.TaskID)
+		if err != nil {
+			return workflowruntime.PromptContract{}, err
+		}
 	}
 	return workflowruntime.PromptContract{
-		Identity:               workflowruntime.CurrentNodePromptIdentity(input.CurrentNode.Reference),
-		UseAutomaticToolChoice: !prepared.plan.ActiveSettings.Workflow.UseRequiredToolCalls,
+		UseAutomaticToolChoice: !plan.ActiveSettings.Workflow.UseRequiredToolCalls,
 		Instructions:           instructions,
-		Transitions:            input.TransitionOptions,
+		Contract:               workflowruntime.CompletionContract{Transitions: input.TransitionOptions},
 		TaskAwareness:          awareness,
 	}, nil
 }
@@ -318,7 +314,7 @@ type preparedCurrentNodeAgentSession struct {
 	root   workflowstore.ExecutionRoot
 	plan   launch.SessionPlan
 	client *runtimewire.PreparedRuntimeClient
-	mode   workflowruntime.CompletionMode
+	prompt workflowruntime.PromptContract
 }
 
 func (s *Starter) buildCurrentNodeAgentRuntimePlan(

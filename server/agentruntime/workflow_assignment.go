@@ -122,7 +122,7 @@ func (r runtimeReducer) ResumeAssignment(operationCtx context.Context, assignmen
 	currentIdentity := workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems())
 	kind, inject, err := selectWorkflowTaskPrompt(
 		currentIdentity,
-		assignment.Identity,
+		assignment.Identity(),
 		workflowTaskPromptTriggerResumeDelivery,
 	)
 	if err != nil {
@@ -198,7 +198,7 @@ func SteerPersistedWorkflowAssignment(
 		if identityErr != nil {
 			return session.CommitReceipt{}, identityErr
 		}
-		kind, inject, err = selectWorkflowTaskPrompt(currentIdentity, assignment.Identity, workflowTaskPromptTriggerResumeDelivery)
+		kind, inject, err = selectWorkflowTaskPrompt(currentIdentity, assignment.Identity(), workflowTaskPromptTriggerResumeDelivery)
 	} else {
 		kind, err = workflowAssignmentPromptKind(workflow.ContextMode(assignment.Instructions.ContextMode))
 	}

@@ -352,32 +352,34 @@ func bindExternalAgentCompletion(
 
 func testWorkflowConfig(controller workflowruntime.Controller, mode config.WorkflowCompletionMode) *workflowruntime.CurrentNodeExecutionConfig {
 	return &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID: runtimeids.NewExecutionScopeID(),
-		Contract: workflowruntime.CompletionContract{
-			Transitions: []workflow.CompletionTransition{{
-				ID:          "done",
-				DisplayName: "Done",
-				Parameters:  []workflow.Parameter{{Key: "summary", Description: "Summary of work."}},
-			}},
+		PromptContract: workflowruntime.PromptContract{
+			Contract: workflowruntime.CompletionContract{
+				Transitions: []workflow.CompletionTransition{{
+					ID:          "done",
+					DisplayName: "Done",
+					Parameters:  []workflow.Parameter{{Key: "summary", Description: "Summary of work."}},
+				}},
+			},
+			CompletionMode: workflowruntime.CompletionMode(mode),
+			Instructions: workflowruntime.TaskInstructions{
+				CurrentNode: workflow.CurrentNodeReference{
+					TaskID: "task-1",
+					NodeID: "node-1",
+				},
+				TaskShortID:      "BUI-1",
+				TaskTitle:        "Workflow task",
+				TaskBody:         "Task body.",
+				WorkflowID:       testsetup.WorkflowIDValue("runtime-workflow"),
+				WorkflowName:     "Release preparation",
+				NodeKey:          "agent",
+				NodeDisplayName:  "Agent",
+				ContextMode:      "new_session",
+				TransitionPrompt: "Do node work.",
+			},
 		},
-		CompletionMode:               workflowruntime.CompletionMode(mode),
+		ScopeID:                      runtimeids.NewExecutionScopeID(),
 		MaxInvalidCompletionAttempts: 2,
 		Controller:                   controller,
-		Instructions: workflowruntime.TaskInstructions{
-			CurrentNode: workflow.CurrentNodeReference{
-				TaskID: "task-1",
-				NodeID: "node-1",
-			},
-			TaskShortID:      "BUI-1",
-			TaskTitle:        "Workflow task",
-			TaskBody:         "Task body.",
-			WorkflowID:       testsetup.WorkflowIDValue("runtime-workflow"),
-			WorkflowName:     "Release preparation",
-			NodeKey:          "agent",
-			NodeDisplayName:  "Agent",
-			ContextMode:      "new_session",
-			TransitionPrompt: "Do node work.",
-		},
 	}
 }
 

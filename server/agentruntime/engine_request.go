@@ -10,7 +10,6 @@ import (
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
-	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/jsoncontract"
 	"core/shared/textutil"
@@ -420,37 +419,12 @@ func (e *Engine) workflowPrompt() (*workflowruntime.PromptContract, bool) {
 	if !active {
 		return nil, false
 	}
-	return &workflowruntime.PromptContract{
-		Identity:               workflowruntime.CurrentNodePromptIdentity(execution.Instructions.CurrentNode),
-		CompletionMode:         execution.CompletionMode,
-		UseAutomaticToolChoice: execution.UseAutomaticToolChoice,
-		Instructions:           execution.Instructions,
-		Transitions:            append([]workflow.CompletionTransition(nil), execution.Contract.Transitions...),
-		TaskAwareness:          workflowruntime.TaskAwareness{},
-	}, true
-}
-
-func newWorkflowPromptCompletionContract(
-	prompt *workflowruntime.PromptContract,
-) (workflowruntime.CompletionContract, error) {
-	if prompt == nil {
-		return workflowruntime.CompletionContract{}, errors.New("workflow prompt is unavailable")
-	}
-	contract := workflowruntime.CompletionContract{
-		Transitions: append([]workflow.CompletionTransition(nil), prompt.Transitions...),
-	}
-	if _, err := workflowruntime.CompletionJSONSchema(contract); err != nil {
-		return workflowruntime.CompletionContract{}, err
-	}
-	return contract, nil
+	return &execution.PromptContract, true
 }
 
 func (e *Engine) workflowCompletionContract() (workflowruntime.CompletionContract, error) {
-	if execution, active := e.currentNodeExecutionConfig(); active {
-		return execution.Contract, nil
-	}
-	if e != nil && e.workflowPromptContract != nil {
-		return *e.workflowPromptContract, nil
+	if prompt, configured := e.workflowPrompt(); configured {
+		return prompt.Contract, nil
 	}
 	return workflowruntime.CompletionContract{}, errors.New("workflow completion contract is unavailable")
 }
