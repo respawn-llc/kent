@@ -19,7 +19,10 @@ func TestNormalizeToolCallForTranscriptUsesCustomPatchInput(t *testing.T) {
 		CustomInput: textutil.Value(patchText),
 	}
 
-	normalized := normalizeToolCallForTranscript(call, "/workspace")
+	normalized, err := normalizeToolCallForTranscriptChecked(call, "/workspace")
+	if err != nil {
+		t.Fatalf("normalize custom Patch call: %v", err)
+	}
 	decoded := transcript.DecodeToolCallMeta(normalized.Presentation)
 	if decoded.Kind != transcript.ToolCallMetaDecodeCurrent || decoded.Meta == nil {
 		t.Fatalf("expected current presentation metadata for custom patch call: %+v", decoded)

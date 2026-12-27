@@ -183,7 +183,11 @@ func transcriptLiveToolStartFromCall(stepID string, call llm.ToolCall) Transcrip
 }
 
 func transcriptLiveToolStartFromCallChecked(stepID string, call llm.ToolCall) (TranscriptLiveToolStart, error) {
-	presentation, err := transcriptToolCallMetaChecked(call, "")
+	projection, err := projectToolCallTranscriptPresentation(
+		call,
+		"",
+		callArgumentsExecutable,
+	)
 	if err != nil {
 		return TranscriptLiveToolStart{}, fmt.Errorf("project live tool start: %w", err)
 	}
@@ -192,7 +196,7 @@ func transcriptLiveToolStartFromCallChecked(stepID string, call llm.ToolCall) (T
 		StepID:       strings.TrimSpace(stepID),
 		ToolCallID:   call.ID,
 		ToolName:     strings.TrimSpace(call.Name),
-		Presentation: presentation,
+		Presentation: projection.meta,
 	}, nil
 }
 

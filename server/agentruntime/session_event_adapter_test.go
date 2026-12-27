@@ -96,7 +96,7 @@ func TestNonNativeSessionCallKeepsCanonicalInput(t *testing.T) {
 	if len(restored.ToolCalls) != 1 || string(restored.ToolCalls[0].Input) != `{"chars":"accepted text"}` {
 		t.Fatalf("restored non-native call = %+v", restored.ToolCalls)
 	}
-	restoredMeta := decodeToolCallMeta(restored.ToolCalls[0])
+	restoredMeta := transcript.DecodeAcceptedToolCallMeta(restored.ToolCalls[0].Presentation).Meta
 	if restoredMeta == nil || restoredMeta.ShellInput != nil {
 		t.Fatalf("restored non-native Shell input metadata = %+v, want no duplicated input", restoredMeta)
 	}

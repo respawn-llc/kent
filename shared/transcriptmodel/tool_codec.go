@@ -80,18 +80,21 @@ func EncodeToolCallMeta(meta ToolCallMeta) json.RawMessage {
 }
 
 func TryEncodeToolCallMeta(meta ToolCallMeta) (json.RawMessage, error) {
-	normalized := NormalizeToolCallMeta(meta)
-	if !normalized.Valid() {
-		return nil, errors.New("tool call metadata is structurally invalid")
-	}
-	raw, err := json.Marshal(currentToolCallMetaWireFromMeta(normalized))
-	if err != nil {
-		return nil, fmt.Errorf("encode tool call metadata: %w", err)
-	}
-	return raw, nil
+	return encodeToolCallMeta(meta, nil, false)
 }
 
 func TryEncodeAcceptedToolCallMeta(meta ToolCallMeta, shellInputField *string) (json.RawMessage, error) {
+	return encodeToolCallMeta(meta, shellInputField, true)
+}
+
+func encodeToolCallMeta(
+	meta ToolCallMeta,
+	shellInputField *string,
+	allowAcceptedShellInputField bool,
+) (json.RawMessage, error) {
+	if shellInputField != nil && !allowAcceptedShellInputField {
+		return nil, errors.New("accepted Shell input field is only valid on an accepted tool call")
+	}
 	if err := validateAcceptedShellInputField(meta.ToolName, shellInputField); err != nil {
 		return nil, err
 	}
@@ -105,43 +108,31 @@ func TryEncodeAcceptedToolCallMeta(meta ToolCallMeta, shellInputField *string) (
 	}
 	raw, err := json.Marshal(wire)
 	if err != nil {
-		return nil, fmt.Errorf("encode accepted tool call metadata: %w", err)
+		return nil, fmt.Errorf("encode tool call metadata: %w", err)
 	}
 	return raw, nil
 }
 
 func DecodeToolCallMeta(raw json.RawMessage) ToolCallMetaDecodeResult {
-	if len(raw) == 0 {
-		return ToolCallMetaDecodeResult{Kind: ToolCallMetaDecodeAbsent}
-	}
-	if !json.Valid(raw) {
-		return ToolCallMetaDecodeResult{
-			Kind:  ToolCallMetaDecodeInvalid,
-			Cause: errors.New("tool call metadata is invalid JSON"),
-		}
-	}
-	current, currentErr := decodeCurrentToolCallMeta(raw)
-	if currentErr == nil {
-		return ToolCallMetaDecodeResult{Kind: ToolCallMetaDecodeCurrent, Meta: &current}
-	}
-	legacy, legacyErr := decodeLegacyToolCallMeta(raw)
-	if legacyErr == nil {
-		return ToolCallMetaDecodeResult{Kind: ToolCallMetaDecodeLegacyNormalized, Meta: &legacy}
-	}
-	return ToolCallMetaDecodeResult{
-		Kind:  ToolCallMetaDecodeInvalid,
-		Cause: errors.Join(currentErr, legacyErr),
-	}
+	decoded := decodeToolCallMeta(raw, false)
+	return ToolCallMetaDecodeResult{Kind: decoded.Kind, Meta: decoded.Meta, Cause: decoded.Cause}
 }
 
 func DecodeAcceptedToolCallMeta(raw json.RawMessage) AcceptedToolCallMetaDecodeResult {
+	return decodeToolCallMeta(raw, true)
+}
+
+func decodeToolCallMeta(raw json.RawMessage, allowAcceptedShellInputField bool) AcceptedToolCallMetaDecodeResult {
 	if len(raw) == 0 {
 		return AcceptedToolCallMetaDecodeResult{Kind: ToolCallMetaDecodeAbsent}
 	}
 	if !json.Valid(raw) {
-		return invalidToolCallMetaDecode(errors.New("tool call metadata is invalid JSON"))
+		return AcceptedToolCallMetaDecodeResult{
+			Kind:  ToolCallMetaDecodeInvalid,
+			Cause: errors.New("tool call metadata is invalid JSON"),
+		}
 	}
-	current, currentField, currentErr := decodeAcceptedCurrentToolCallMeta(raw)
+	current, currentField, currentErr := decodeCurrentToolCallMeta(raw, allowAcceptedShellInputField)
 	if currentErr == nil {
 		return AcceptedToolCallMetaDecodeResult{
 			Kind:                    ToolCallMetaDecodeCurrent,
@@ -156,7 +147,10 @@ func DecodeAcceptedToolCallMeta(raw json.RawMessage) AcceptedToolCallMetaDecodeR
 			Meta: &legacy,
 		}
 	}
-	return invalidToolCallMetaDecode(errors.Join(currentErr, legacyErr))
+	return AcceptedToolCallMetaDecodeResult{
+		Kind:  ToolCallMetaDecodeInvalid,
+		Cause: errors.Join(currentErr, legacyErr),
+	}
 }
 
 var currentToolCallMetaRequiredFields = [...]string{
@@ -194,36 +188,22 @@ func requireCurrentToolCallMetaFields(raw json.RawMessage) error {
 	return nil
 }
 
-func decodeCurrentToolCallMeta(raw json.RawMessage) (ToolCallMeta, error) {
+func decodeCurrentToolCallMeta(raw json.RawMessage, allowAcceptedShellInputField bool) (ToolCallMeta, *string, error) {
 	if err := requireCurrentToolCallMetaFields(raw); err != nil {
-		return ToolCallMeta{}, fmt.Errorf("inspect current tool call metadata: %w", err)
-	}
-	var wire currentToolCallMetaWire
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&wire); err != nil {
-		return ToolCallMeta{}, fmt.Errorf("decode current tool call metadata: %w", err)
-	}
-	normalized := NormalizeToolCallMeta(wire.meta())
-	if !normalized.Valid() {
-		return ToolCallMeta{}, errors.New("current tool call metadata is structurally invalid")
-	}
-	return normalized, nil
-}
-
-func decodeAcceptedCurrentToolCallMeta(raw json.RawMessage) (ToolCallMeta, *string, error) {
-	if err := requireCurrentToolCallMetaFields(raw); err != nil {
-		return ToolCallMeta{}, nil, fmt.Errorf("inspect accepted tool call metadata: %w", err)
+		return ToolCallMeta{}, nil, fmt.Errorf("inspect current tool call metadata: %w", err)
 	}
 	var wire acceptedToolCallMetaWire
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&wire); err != nil {
-		return ToolCallMeta{}, nil, fmt.Errorf("decode accepted tool call metadata: %w", err)
+		return ToolCallMeta{}, nil, fmt.Errorf("decode current tool call metadata: %w", err)
 	}
 	normalized := NormalizeToolCallMeta(wire.currentToolCallMetaWire.meta())
 	if !normalized.Valid() {
-		return ToolCallMeta{}, nil, errors.New("accepted tool call metadata is structurally invalid")
+		return ToolCallMeta{}, nil, errors.New("current tool call metadata is structurally invalid")
+	}
+	if wire.ShellInputField != nil && !allowAcceptedShellInputField {
+		return ToolCallMeta{}, nil, errors.New("accepted Shell input field is invalid for display metadata")
 	}
 	if err := validateAcceptedShellInputField(normalized.ToolName, wire.ShellInputField); err != nil {
 		return ToolCallMeta{}, nil, err
@@ -623,11 +603,4 @@ func (wire currentToolCallMetaWire) meta() ToolCallMeta {
 	meta := wire.toolCallMetaWireCommon.meta()
 	meta.PatchPresentation = wire.PatchPresentation
 	return meta
-}
-
-func invalidToolCallMetaDecode(cause error) AcceptedToolCallMetaDecodeResult {
-	return AcceptedToolCallMetaDecodeResult{
-		Kind:  ToolCallMetaDecodeInvalid,
-		Cause: cause,
-	}
 }

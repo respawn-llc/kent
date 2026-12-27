@@ -57,7 +57,18 @@ func TestExecuteToolCallsCanonicalizesEditAliases(t *testing.T) {
 	if started == nil {
 		t.Fatalf("events = %+v, want started event", events)
 	}
-	meta := transcriptToolCallMeta(*started, store.Meta().WorkspaceRoot)
+	projection, err := projectToolCallTranscriptPresentation(
+		*started,
+		store.Meta().WorkspaceRoot,
+		callArgumentsExecutable,
+	)
+	if err != nil {
+		t.Fatalf("project started Edit call: %v", err)
+	}
+	meta := projection.meta
+	if meta == nil {
+		t.Fatal("started Edit call has no presentation metadata")
+	}
 	if got := meta.ToolName; got != string(toolspec.ToolEdit) {
 		t.Fatalf("started tool name = %q, want edit", got)
 	}

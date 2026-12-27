@@ -145,11 +145,15 @@ func (s *transcriptRuntimeState) ToolCallPresentationSnapshot(
 	if !ok {
 		return nil, false, nil
 	}
-	presentation, err := acceptedToolCallPresentationSnapshot(call, s.WorkingDir())
+	projection, err := projectToolCallTranscriptPresentation(
+		call,
+		s.WorkingDir(),
+		callArgumentsOriginal,
+	)
 	if err != nil {
 		return nil, false, fmt.Errorf("project accepted tool call presentation snapshot: %w", err)
 	}
-	return presentation, true, nil
+	return projection.meta, true, nil
 }
 
 func (s *transcriptRuntimeState) LiveToolSnapshot() []TranscriptLiveToolStart {

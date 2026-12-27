@@ -810,7 +810,15 @@ func TestSubmitUserMessageContinuesAfterInvalidHostedWebSearch(t *testing.T) {
 	if hostedStart == nil {
 		t.Fatal("expected explicit hosted tool start event")
 	}
-	if meta := decodeToolCallMeta(*hostedStart); meta == nil || meta.Command != "web search" {
+	projection, err := projectToolCallTranscriptPresentation(
+		*hostedStart,
+		"",
+		callArgumentsExecutable,
+	)
+	if err != nil {
+		t.Fatalf("project hosted tool start: %v", err)
+	}
+	if meta := projection.meta; meta == nil || meta.Command != "web search" {
 		t.Fatalf("hosted tool start presentation = %+v, want typed query input", meta)
 	}
 

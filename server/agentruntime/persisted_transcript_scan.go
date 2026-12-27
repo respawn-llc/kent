@@ -83,7 +83,11 @@ func formatPersistedToolCallWithMeta(call llm.ToolCall, meta *transcript.ToolCal
 }
 
 func persistedTranscriptToolCallMeta(call llm.ToolCall) *transcript.ToolCallMeta {
-	meta, err := acceptedToolCallPresentationSnapshot(call, "")
+	projection, err := projectToolCallTranscriptPresentation(
+		call,
+		"",
+		callArgumentsOriginal,
+	)
 	if err != nil {
 		panic(fmt.Sprintf(
 			"persisted tool call %q presentation projection failed: %v",
@@ -91,5 +95,5 @@ func persistedTranscriptToolCallMeta(call llm.ToolCall) *transcript.ToolCallMeta
 			err,
 		))
 	}
-	return meta
+	return projection.meta
 }
