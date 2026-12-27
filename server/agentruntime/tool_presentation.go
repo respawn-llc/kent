@@ -38,7 +38,7 @@ func normalizeToolCallsForTranscriptChecked(calls []llm.ToolCall, workingDir str
 	}
 	out := make([]llm.ToolCall, 0, len(calls))
 	for _, call := range calls {
-		normalized, err := normalizeToolCallForTranscriptChecked(call, workingDir)
+		normalized, err := normalizeToolCallForTranscriptChecked(call, workingDir, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -47,19 +47,7 @@ func normalizeToolCallsForTranscriptChecked(calls []llm.ToolCall, workingDir str
 	return out, nil
 }
 
-func normalizeToolCallForTranscriptChecked(call llm.ToolCall, workingDir string) (llm.ToolCall, error) {
-	projection, err := projectToolCallTranscriptPresentation(
-		call,
-		workingDir,
-		callArgumentsExecutable,
-	)
-	if err != nil {
-		return llm.ToolCall{}, err
-	}
-	return normalizeToolCallWithMeta(call, projection.meta, projection.acceptedShellInputField)
-}
-
-func normalizeAcceptedNativeToolCallForTranscriptChecked(
+func normalizeToolCallForTranscriptChecked(
 	call llm.ToolCall,
 	workingDir string,
 	shellInputField *string,
@@ -71,6 +59,9 @@ func normalizeAcceptedNativeToolCallForTranscriptChecked(
 	)
 	if err != nil {
 		return llm.ToolCall{}, err
+	}
+	if shellInputField == nil {
+		shellInputField = projection.acceptedShellInputField
 	}
 	return normalizeToolCallWithMeta(call, projection.meta, shellInputField)
 }
@@ -126,7 +117,7 @@ func projectToolCallTranscriptPresentation(
 		}
 		meta = decoded.Meta
 	case transcript.ToolCallMetaDecodeAbsent, transcript.ToolCallMetaDecodeInvalid:
-		meta = buildToolCallMeta(call, workingDir)
+		meta = buildToolCallMeta(call, workingDir, argumentsSource)
 	default:
 		return toolCallTranscriptProjection{}, fmt.Errorf(
 			"tool call %q metadata decode returned unknown outcome %d",
@@ -153,9 +144,15 @@ func projectToolCallTranscriptPresentation(
 	}, nil
 }
 
-func buildToolCallMeta(call llm.ToolCall, workingDir string) *transcript.ToolCallMeta {
+func buildToolCallMeta(
+	call llm.ToolCall,
+	workingDir string,
+	argumentsSource callArgumentsSource,
+) *transcript.ToolCallMeta {
 	input := call.Input
-	if call.Custom && call.CustomInput != nil &&
+	// Saved custom calls retain provider input separately; unprepared calls may lack executable input.
+	if (argumentsSource == callArgumentsOriginal || len(call.Input) == 0) &&
+		call.Custom && call.CustomInput != nil &&
 		strings.TrimSpace(*call.CustomInput) != "" {
 		input = normalizeRuntimeToolInput(*call.CustomInput)
 	}

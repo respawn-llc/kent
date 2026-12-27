@@ -19,7 +19,7 @@ func TestNormalizeToolCallForTranscriptUsesCustomPatchInput(t *testing.T) {
 		CustomInput: textutil.Value(patchText),
 	}
 
-	normalized, err := normalizeToolCallForTranscriptChecked(call, "/workspace")
+	normalized, err := normalizeToolCallForTranscriptChecked(call, "/workspace", nil)
 	if err != nil {
 		t.Fatalf("normalize custom Patch call: %v", err)
 	}

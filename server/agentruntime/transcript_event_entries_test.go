@@ -35,7 +35,7 @@ func TestNormalizeToolCallForTranscriptRepairsMalformedPresentation(t *testing.T
 		Name:         string(toolspec.ToolExecCommand),
 		Presentation: json.RawMessage(`{"broken":`),
 		Input:        json.RawMessage(`{"command":"pwd"}`),
-	}, "/tmp")
+	}, "/tmp", nil)
 	if err != nil {
 		t.Fatalf("normalize malformed tool presentation: %v", err)
 	}

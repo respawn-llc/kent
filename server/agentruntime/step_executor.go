@@ -53,9 +53,11 @@ type completedResponsePreflightRejection struct {
 }
 
 type acceptedResponseCalls struct {
-	local  []llm.ToolCall
-	hosted []hostedToolExecution
-	order  []acceptedResponseCallRef
+	local []llm.ToolCall
+	// Retains acceptance-time input preparation until the accepted calls execute.
+	preparedLocal []executorToolCall
+	hosted        []hostedToolExecution
+	order         []acceptedResponseCallRef
 }
 
 type acceptedResponseCallSource uint8
@@ -671,22 +673,20 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 	if err != nil {
 		return preparedCompletedResponse{}, err
 	}
+	acceptedCalls.preparedLocal = preparedLocalCalls
 	for index := range preparedLocalCalls {
 		preparedCall := preparedLocalCalls[index]
-		var normalized llm.ToolCall
-		var normalizeErr error
-		if assistantMsg.NativeResponse != nil {
-			normalized, normalizeErr = normalizeAcceptedNativeToolCallForTranscriptChecked(
-				preparedCall.executableCall,
-				e.transcriptWorkingDir(),
-				preparedCall.shellInputField,
-			)
-		} else {
-			normalized, normalizeErr = normalizeToolCallForTranscriptChecked(
-				preparedCall.executableCall,
-				e.transcriptWorkingDir(),
-			)
+		shellInputField := preparedCall.shellInputField
+		if assistantMsg.NativeResponse == nil {
+			// Non-native transcript rows store canonical input and need no source-key reference.
+			shellInputField = nil
+			preparedLocalCalls[index].shellInputField = nil
 		}
+		normalized, normalizeErr := normalizeToolCallForTranscriptChecked(
+			preparedCall.executableCall,
+			e.transcriptWorkingDir(),
+			shellInputField,
+		)
 		if normalizeErr != nil {
 			return preparedCompletedResponse{}, fmt.Errorf(
 				"normalize accepted tool call presentation: %w",

@@ -19,7 +19,7 @@ type nativeResponseEntry struct {
 
 func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) error {
 	for _, hosted := range hostedToolExecutionsFromOutputItems([]llm.ResponseItem{item}, tools.DefinitionsFor(toolspec.CatalogIDs())) {
-		call, err := normalizeToolCallForTranscriptChecked(hosted.Call, e.transcriptWorkingDir())
+		call, err := normalizeToolCallForTranscriptChecked(hosted.Call, e.transcriptWorkingDir(), nil)
 		if err != nil {
 			return err
 		}

@@ -212,7 +212,7 @@ func prepareMismatchedDeletionCompletion(t *testing.T, engine *Engine, stepID st
 		Custom:      true,
 		CustomInput: textutil.Value("*** Begin Patch\n*** Delete File: target.txt\n*** End Patch\n"),
 	}
-	normalized, err := normalizeToolCallForTranscriptChecked(call, engine.transcriptWorkingDir())
+	normalized, err := normalizeToolCallForTranscriptChecked(call, engine.transcriptWorkingDir(), nil)
 	if err != nil {
 		t.Fatalf("normalize deletion call: %v", err)
 	}

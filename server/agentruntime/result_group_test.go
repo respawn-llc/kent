@@ -82,7 +82,7 @@ func prepareSimpleResultGroupCall(
 		ID:    runtimeids.ToolCallID(callID),
 		Name:  string(toolspec.ToolExecCommand),
 		Input: []byte(`{"cmd":"true"}`),
-	}, engine.transcriptWorkingDir())
+	}, engine.transcriptWorkingDir(), nil)
 	if err != nil {
 		t.Fatalf("normalize result group call %s: %v", callID, err)
 	}
@@ -296,7 +296,11 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 	}
 	normalized := make([]llm.ToolCall, len(calls))
 	for index, call := range calls {
-		normalizedCall, normalizeErr := normalizeToolCallForTranscriptChecked(call, engine.transcriptWorkingDir())
+		normalizedCall, normalizeErr := normalizeToolCallForTranscriptChecked(
+			call,
+			engine.transcriptWorkingDir(),
+			nil,
+		)
 		if normalizeErr != nil {
 			t.Fatalf("normalize result group call %s: %v", call.ID, normalizeErr)
 		}

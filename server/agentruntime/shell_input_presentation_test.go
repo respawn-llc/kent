@@ -15,20 +15,21 @@ import (
 	"core/shared/transcriptmodel"
 )
 
-type acceptedShellInputTestHandler struct {
-	inputs chan json.RawMessage
-}
-
-func (h acceptedShellInputTestHandler) Call(_ context.Context, call tools.Call) (tools.Result, error) {
-	h.inputs <- append(json.RawMessage(nil), call.Input...)
-	return tools.Result{
-		CallID: call.ID,
-		Name:   call.Name,
-		Output: json.RawMessage(`{"output":"terminal result"}`),
-	}, nil
-}
-
 func TestAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T) {
+	for _, format := range []struct {
+		name   string
+		custom bool
+	}{
+		{name: "function call"},
+		{name: "custom call", custom: true},
+	} {
+		t.Run(format.name, func(t *testing.T) {
+			testAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t, format.custom)
+		})
+	}
+}
+
+func testAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T, custom bool) {
 	const inputFromInput = "  value from input\nsecond line  "
 	const inputFromStdin = "value from stdin"
 	arguments, err := json.Marshal(struct {
@@ -39,16 +40,23 @@ func TestAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T)
 	if err != nil {
 		t.Fatalf("encode native Shell input arguments: %v", err)
 	}
-	originalProviderItem, err := json.Marshal(struct {
+	providerItem := struct {
 		Type      string `json:"type"`
 		ID        string `json:"id"`
 		CallID    string `json:"call_id"`
 		Name      string `json:"name"`
-		Arguments string `json:"arguments"`
+		Arguments string `json:"arguments,omitempty"`
+		Input     string `json:"input,omitempty"`
 	}{
 		Type: "function_call", ID: "call-stdin", CallID: "call-stdin",
 		Name: string(toolspec.ToolWriteStdin), Arguments: string(arguments),
-	})
+	}
+	if custom {
+		providerItem.Type = "custom_tool_call"
+		providerItem.Arguments = ""
+		providerItem.Input = string(arguments)
+	}
+	originalProviderItem, err := json.Marshal(providerItem)
 	if err != nil {
 		t.Fatalf("encode native Shell input provider item: %v", err)
 	}
@@ -128,9 +136,22 @@ func TestAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T)
 	if startMeta == nil || startMeta.ShellInput == nil || *startMeta.ShellInput != selectedValue {
 		t.Fatalf("live Shell input start = %+v, want %q", startMeta, selectedValue)
 	}
+	expectedPresentation := tools.BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		tools.ToolCallContext{},
+		executableInput,
+	)
+	if startMeta.Command != expectedPresentation.Command {
+		t.Fatalf("live Shell input summary = %q, want summary for the accepted input %q",
+			startMeta.Command, expectedPresentation.Command)
+	}
 	completionMeta := <-completed
 	if completionMeta == nil || completionMeta.ShellInput == nil || *completionMeta.ShellInput != selectedValue {
 		t.Fatalf("live Shell input completion = %+v, want %q", completionMeta, selectedValue)
+	}
+	if completionMeta.Command != expectedPresentation.Command {
+		t.Fatalf("completed Shell input summary = %q, want summary for the accepted input %q",
+			completionMeta.Command, expectedPresentation.Command)
 	}
 
 	events, err := collectTestEventRecords(store)
@@ -201,51 +222,6 @@ func TestAcceptedCustomShellInputProjectsTheSelectedOriginalField(t *testing.T) 
 		*projection.meta.ShellInput != inputFromStdin {
 		t.Fatalf("accepted custom Shell input projection = %+v, want exact selected input %q",
 			projection.meta, inputFromStdin)
-	}
-}
-
-func TestAcceptedCustomShellInputKeepsItsPreparedValueForExecution(t *testing.T) {
-	const selectedInput = "  selected stdin\nline  "
-	selectedField := "stdin"
-	presentation, err := transcript.TryEncodeAcceptedToolCallMeta(
-		transcript.ToolCallMeta{ToolName: string(toolspec.ToolWriteStdin)},
-		&selectedField,
-	)
-	if err != nil {
-		t.Fatalf("encode accepted custom Shell input presentation: %v", err)
-	}
-	call := llm.ToolCall{
-		ID:           "custom-shell-input",
-		Name:         string(toolspec.ToolWriteStdin),
-		Input:        json.RawMessage(`{"session_id":12,"chars":"  selected stdin\nline  "}`),
-		Custom:       true,
-		CustomInput:  textutil.Value(`{"session_id":12,"input":"other input","stdin":"  selected stdin\nline  "}`),
-		Presentation: presentation,
-	}
-
-	engine := &Engine{
-		registry: newTestToolRegistry(t, tools.HandlerRegistration{
-			ID:      toolspec.ToolWriteStdin,
-			Handler: acceptedShellInputTestHandler{inputs: make(chan json.RawMessage, 1)},
-		}),
-	}
-	prepared, err := prepareExecutorToolCalls(engine, "step", false, []llm.ToolCall{call})
-	if err != nil {
-		t.Fatalf("prepare accepted custom Shell input for execution: %v", err)
-	}
-	if len(prepared) != 1 || prepared[0].inputErr != nil {
-		t.Fatalf("prepare accepted custom Shell input = %+v", prepared)
-	}
-	var executionInput struct {
-		Chars string `json:"chars"`
-	}
-	if err := json.Unmarshal(prepared[0].executableCall.Input, &executionInput); err != nil {
-		t.Fatalf("decode prepared accepted Shell input %s: %v",
-			prepared[0].executableCall.Input, err)
-	}
-	if executionInput.Chars != selectedInput {
-		t.Fatalf("prepared accepted Shell input chars = %q, want %q",
-			executionInput.Chars, selectedInput)
 	}
 }
 

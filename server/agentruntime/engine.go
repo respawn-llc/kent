@@ -1188,20 +1188,27 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 	stepID string,
 	calls acceptedResponseCalls,
 ) ([]tools.Result, bool, error) {
-	prepared, err := prepareExecutorToolCalls(
-		e,
-		stepID,
-		e.currentNodeExecutionActive(),
-		calls.local,
-	)
-	if err != nil {
-		return nil, false, err
+	prepared := calls.preparedLocal
+	if prepared == nil {
+		var err error
+		prepared, err = prepareExecutorToolCalls(
+			e,
+			stepID,
+			e.currentNodeExecutionActive(),
+			calls.local,
+		)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if len(prepared) != len(calls.local) {
+		return nil, false, fmt.Errorf(
+			"accepted response has %d prepared local calls for %d local calls",
+			len(prepared),
+			len(calls.local),
+		)
 	}
 	executionCalls := calls
-	executionCalls.local = make([]llm.ToolCall, len(prepared))
-	for index := range prepared {
-		executionCalls.local[index] = prepared[index].call
-	}
 	collector, err := newResultGroupCollector(resultGroupRosterFromAcceptedCalls(executionCalls))
 	if err != nil {
 		return nil, false, err
@@ -1228,6 +1235,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 		normalized, normalizeErr := normalizeToolCallForTranscriptChecked(
 			hosted.Call,
 			e.transcriptWorkingDir(),
+			nil,
 		)
 		if normalizeErr != nil {
 			return abortBeforeLocalExecution(fmt.Errorf(

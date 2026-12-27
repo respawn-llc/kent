@@ -15,7 +15,6 @@ import (
 	"core/server/workflowruntime"
 	"core/shared/textutil"
 	"core/shared/toolspec"
-	"core/shared/transcriptmodel"
 )
 
 type defaultToolExecutor struct {
@@ -71,6 +70,7 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 		transcriptCall, normalizeErr := normalizeToolCallForTranscriptChecked(
 			executableCall,
 			e.transcriptWorkingDir(),
+			prepared.shellInputField,
 		)
 		if normalizeErr != nil {
 			failure := fmt.Errorf(
@@ -339,7 +339,8 @@ func prepareExecutorToolCalls(engine *Engine, stepID string, workflowActive bool
 			executableCall.Name = string(toolID)
 		}
 		if call.Custom && knownTool {
-			executableCall.Input = executorInputForCustomToolCall(call, toolID)
+			customInput, _ := textutil.OptionalExact(call.CustomInput)
+			executableCall.Input = executorInputForCustomTool(toolID, customInput)
 		}
 		var inputErr error
 		var shellInputField *string
@@ -474,16 +475,4 @@ func executorInputForCustomTool(toolID toolspec.ID, input string) json.RawMessag
 		encoded, _ := json.Marshal(input)
 		return encoded
 	}
-}
-
-func executorInputForCustomToolCall(call llm.ToolCall, toolID toolspec.ID) json.RawMessage {
-	if toolID == toolspec.ToolWriteStdin {
-		accepted := transcript.DecodeAcceptedToolCallMeta(call.Presentation)
-		if accepted.Kind == transcript.ToolCallMetaDecodeCurrent &&
-			accepted.AcceptedShellInputField != nil {
-			return append(json.RawMessage(nil), call.Input...)
-		}
-	}
-	customInput, _ := textutil.OptionalExact(call.CustomInput)
-	return executorInputForCustomTool(toolID, customInput)
 }
