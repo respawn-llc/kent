@@ -4,6 +4,8 @@ export const requestFailureEnglish = {
   reply_deadline: "The server did not reply in time.",
   peer_rejection: "The server rejected the request.",
   invalidResponseReport: "Kent received an invalid response from the server. Consider reporting this.",
+  invalidResponseReportFull:
+    "Kent received an invalid response from the server. Consider reporting this at kent.sh/bug.",
   projectMissing: "This Project is no longer available.",
   taskMissing: "This Task is no longer available.",
   workflowMissing: "This Workflow is no longer available. Check the Workflow Library for the current list.",

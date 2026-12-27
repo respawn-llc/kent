@@ -8,8 +8,19 @@ import {
   isTaskMissingError,
 } from "@/api";
 
-export function requestFailureMessage(error: unknown, t: TFunction, fallback: string): string {
-  if (error instanceof InvalidResponseError) return t("app.requestFailure.invalidResponseReport");
+export function requestFailureMessage(
+  error: unknown,
+  t: TFunction,
+  fallback: string,
+  surface: "compact" | "full" = "compact",
+): string {
+  if (error instanceof InvalidResponseError) {
+    return t(
+      surface === "full"
+        ? "app.requestFailure.invalidResponseReportFull"
+        : "app.requestFailure.invalidResponseReport",
+    );
+  }
   if (error instanceof RequestTransportError) return t(`app.requestFailure.${error.kind}`);
   if (isProjectMissingError(error)) return t("app.requestFailure.projectMissing");
   if (isTaskMissingError(error)) return t("app.requestFailure.taskMissing");

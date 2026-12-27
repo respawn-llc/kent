@@ -230,7 +230,7 @@ function chatReadState(
 ): ChatShellState {
   const readFailure = (error: unknown, onRetry: () => void): ChatShellState => ({
     kind: "error",
-    diagnostic: chatOperationFailureMessage(t, error, "opening"),
+    diagnostic: chatOperationFailureMessage(t, error, "opening", "full"),
     onRetry,
   });
   const { settings, composer } = destination;
@@ -268,7 +268,7 @@ function workspaceReadFailure(
   return {
     kind: "error",
     diagnostic: catalog.isError
-      ? chatOperationFailureMessage(t, catalog.error, "opening")
+      ? chatOperationFailureMessage(t, catalog.error, "opening", "full")
       : t("chat.defaultWorkspaceMissing"),
     onRetry: () => {
       void catalog.refetch();

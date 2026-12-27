@@ -86,9 +86,11 @@ export function chatOperationFailureMessage(
   t: TFunction,
   error: unknown,
   operation: keyof typeof operationFailureLabels,
+  surface: "compact" | "full" = "compact",
 ): string {
   const labels = operationFailureLabels[operation];
-  if (!(error instanceof ChatOperationError)) return requestFailureMessage(error, t, t(labels.internal));
+  if (!(error instanceof ChatOperationError))
+    return requestFailureMessage(error, t, t(labels.internal), surface);
   if (error.detail.kind === "pending_work_not_pending") return t("chatComposer.workNoLongerPending");
   return typedChatOperationFailureMessage(t, error.detail, labels);
 }

@@ -89,7 +89,7 @@ export function WorktreeCreateForm(props: Props) {
       <ErrorState
         surface="plain"
         title={t("chat.worktree.listFailed")}
-        body={worktreeErrorMessage(query.error, t)}
+        body={worktreeErrorMessage(query.error, t, "full")}
         retryLabel={t("app.retry")}
         onRetry={() => {
           if (scope !== null) void replaceWorktreeListRead(client, api, scope);
@@ -147,7 +147,7 @@ function CreateFields({
       <ErrorState
         surface="plain"
         title={t(query.isError ? "chat.worktree.listFailed" : "chat.worktree.resolveFailed")}
-        body={worktreeErrorMessage(query.isError ? query.error : resolution?.error, t)}
+        body={worktreeErrorMessage(query.isError ? query.error : resolution?.error, t, "full")}
         retryLabel={t("app.retry")}
         onRetry={() => {
           if (query.isError && scope !== null) void replaceWorktreeListRead(client, api, scope);

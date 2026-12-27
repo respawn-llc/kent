@@ -76,7 +76,7 @@ export function useWorkflowDeleteLauncher(workflowID: string, onDeleted?: () => 
   const actionError = deletion.isError
     ? deletion.error instanceof RequestTransportError && deletion.error.kind === "reply_deadline"
       ? t("workflowEditor.workflowDeleteReplyDeadline")
-      : requestFailureMessage(deletion.error, t, t("workflowEditor.workflowDeleteFailed"))
+      : requestFailureMessage(deletion.error, t, t("workflowEditor.workflowDeleteFailed"), "full")
     : deletion.data !== undefined && !deletion.data.deleted
       ? workflowDeleteBlockersMessage(deletion.data.blockers, t("workflowEditor.workflowDeleteBlocked"))
       : undefined;

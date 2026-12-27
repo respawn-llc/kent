@@ -3,9 +3,13 @@ import type { TFunction } from "i18next";
 import { SelectorErrorKind, WorktreeError } from "@/api";
 import { requestFailureMessage } from "@/app-facade";
 
-export function worktreeErrorMessage(error: unknown, t: TFunction): string {
+export function worktreeErrorMessage(
+  error: unknown,
+  t: TFunction,
+  surface: "compact" | "full" = "compact",
+): string {
   if (!(error instanceof WorktreeError)) {
-    return requestFailureMessage(error, t, t("chat.worktree.internalFailure"));
+    return requestFailureMessage(error, t, t("chat.worktree.internalFailure"), surface);
   }
   const detail = error.detail;
   switch (detail.kind) {

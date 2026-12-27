@@ -92,7 +92,7 @@ function LinkWorkflowPicker({
   if (workflowsQuery.isError) {
     return (
       <ErrorState
-        body={requestFailureMessage(workflowsQuery.error, t, t("app.requestFailure.generic"))}
+        body={requestFailureMessage(workflowsQuery.error, t, t("app.requestFailure.generic"), "full")}
         fullPage={false}
         onRetry={() => {
           workflowsQuery.refetch();
@@ -105,7 +105,7 @@ function LinkWorkflowPicker({
   if (linksQuery.isError) {
     return (
       <ErrorState
-        body={requestFailureMessage(linksQuery.error, t, t("app.requestFailure.generic"))}
+        body={requestFailureMessage(linksQuery.error, t, t("app.requestFailure.generic"), "full")}
         fullPage={false}
         onRetry={() => {
           retryLinks();

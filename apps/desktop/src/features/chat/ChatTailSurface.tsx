@@ -143,7 +143,7 @@ function useTranscriptFeedback(
       <ErrorState
         fullPage={transcript?.opening.kind !== "ready"}
         title={t("chat.tail.failed")}
-        body={chatOperationFailureMessage(t, failure, "opening")}
+        body={chatOperationFailureMessage(t, failure, "opening", "full")}
         retryLabel={t("app.retry")}
         onRetry={retry}
       />

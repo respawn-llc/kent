@@ -117,6 +117,7 @@ function SettingsPage({
           settings.error ?? config.error,
           t,
           t(settings.isError ? "settings.checkStorage" : "settings.checkConfig"),
+          "full",
         )}
         onRetry={() => {
           retry();

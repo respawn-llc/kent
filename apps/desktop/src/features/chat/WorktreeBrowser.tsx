@@ -185,8 +185,8 @@ function WorktreeBrowserDestination({
     return (
       <ErrorState
         surface="plain"
-        body={t("chat.worktree.readFailed")}
-        title={t("states.error")}
+        body={worktreeErrorMessage(query.error, t, "full")}
+        title={t("chat.worktree.listFailed")}
         retryLabel={t("app.retry")}
         onRetry={() => {
           query.refresh();

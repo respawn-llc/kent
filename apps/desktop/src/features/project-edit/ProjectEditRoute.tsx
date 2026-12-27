@@ -301,7 +301,7 @@ function ProjectEditListHeader({
         {metadata.state === "pending" ? <LoadingState reveal={false} /> : null}
         {metadata.state === "error" ? (
           <ErrorState
-            body={requestFailureMessage(metadata.error, t, t("app.requestFailure.generic"))}
+            body={requestFailureMessage(metadata.error, t, t("app.requestFailure.generic"), "full")}
             onRetry={metadata.onRetry}
             reveal={false}
             retryLabel={t("app.retry")}

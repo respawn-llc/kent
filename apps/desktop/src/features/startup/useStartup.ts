@@ -150,7 +150,7 @@ function projectStartup(
     }
     return startupError(
       "startup.readinessCheckFailed",
-      requestFailureMessage(error, t, t("startup.readFailureHelp")),
+      requestFailureMessage(error, t, t("startup.readFailureHelp"), "full"),
       "retry",
     );
   }

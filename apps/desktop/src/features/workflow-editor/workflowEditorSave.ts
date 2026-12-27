@@ -44,7 +44,7 @@ export function workflowSaveErrorMessage(error: unknown, t: TFunction): string {
     return t("workflowEditor.saveReplyDeadline");
   }
   const stage = t(`workflowEditor.request.${request?.stage ?? "save"}`);
-  const body = requestFailureMessage(request?.cause ?? error, t, t("app.requestFailure.generic"));
+  const body = requestFailureMessage(request?.cause ?? error, t, t("app.requestFailure.generic"), "full");
   return `${stage}: ${body}`;
 }
 
