@@ -554,7 +554,6 @@ func mustAgentCompletionStepID(t *testing.T, raw string) runtimeids.StepID {
 }
 
 func TestCurrentNodeControllerRejectsProtocolViolationsAfterScopeRetires(t *testing.T) {
-	sessionID := runtimeids.NewSessionID()
 	store := &currentNodeControllerStore{}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
 	controller := newCurrentNodeControllerForTest(t, store, &countingCurrentNodeRunner{}, authority, 1)
@@ -563,19 +562,14 @@ func TestCurrentNodeControllerRejectsProtocolViolationsAfterScopeRetires(t *test
 		_ = authority.Close(context.Background())
 	})
 	request := workflowruntime.ViolationRequest{
-		ScopeID:   runtimeids.NewExecutionScopeID(),
-		SessionID: &sessionID,
-		Kind:      workflowruntime.ViolationKindInvalidCompletion,
-		MaxCount:  2,
+		ScopeID:  runtimeids.NewExecutionScopeID(),
+		MaxCount: 2,
 	}
 
 	if _, err := controller.RecordProtocolViolation(context.Background(), request); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
 		t.Fatalf("record retired-scope protocol violation error = %v, want %v", err, sessionruntime.ErrExecutionNoLongerLive)
 	}
-	if err := controller.ResetProtocolViolationBudget(context.Background(), workflowruntime.ViolationResetRequest{
-		ScopeID:   request.ScopeID,
-		SessionID: &sessionID,
-	}); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
+	if err := controller.ResetProtocolViolationBudget(request.ScopeID); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
 		t.Fatalf("reset retired-scope protocol violation error = %v, want %v", err, sessionruntime.ErrExecutionNoLongerLive)
 	}
 }

@@ -312,7 +312,7 @@ func (e *Engine) invalidateCompactedRuntime() {
 func (e *Engine) finishCompactionCommit(stepID string) error {
 	return errors.Join(
 		e.emitRaw(Event{Kind: EventConversationUpdated, StepID: exactStepIDPointer(stepID)}),
-		e.resetWorkflowProtocolViolationBudget(context.Background()),
+		e.resetWorkflowProtocolViolationBudget(),
 		e.store.SetCompactionSoonReminderIssued(false),
 	)
 }

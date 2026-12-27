@@ -964,9 +964,6 @@ type workflowBudgetResetFailureController struct {
 	err error
 }
 
-func (c *workflowBudgetResetFailureController) ResetProtocolViolationBudget(
-	context.Context,
-	workflowruntime.ViolationResetRequest,
-) error {
+func (c *workflowBudgetResetFailureController) ResetProtocolViolationBudget(runtimeids.ExecutionScopeID) error {
 	return c.err
 }

@@ -780,41 +780,29 @@ func TestCurrentNodeControllerProtocolViolationCapStopsAndInterruptsLiveScope(t 
 	<-runner.started
 	waitForRunningCurrentNode(t, authority, reference)
 	scopeID := singleLiveScope(t, authority, reference)
-	result, err := controller.RecordProtocolViolation(context.Background(), workflowruntime.ViolationRequest{
+	request := workflowruntime.ViolationRequest{
 		ScopeID:  scopeID,
-		Kind:     workflowruntime.ViolationKindInvalidCompletion,
 		MaxCount: 2,
 		Detail:   "invalid completion",
-	})
+	}
+	result, err := controller.RecordProtocolViolation(context.Background(), request)
 	if err != nil {
 		t.Fatalf("record protocol violation: %v", err)
 	}
 	if result.Interrupted || result.Count != 1 {
 		t.Fatalf("first violation result = %+v, want count 1 without interruption", result)
 	}
-	if err := controller.ResetProtocolViolationBudget(context.Background(), workflowruntime.ViolationResetRequest{
-		ScopeID: scopeID,
-	}); err != nil {
+	if err := controller.ResetProtocolViolationBudget(scopeID); err != nil {
 		t.Fatalf("reset protocol violation budget: %v", err)
 	}
-	result, err = controller.RecordProtocolViolation(context.Background(), workflowruntime.ViolationRequest{
-		ScopeID:  scopeID,
-		Kind:     workflowruntime.ViolationKindInvalidCompletion,
-		MaxCount: 2,
-		Detail:   "invalid completion",
-	})
+	result, err = controller.RecordProtocolViolation(context.Background(), request)
 	if err != nil {
 		t.Fatalf("record violation after reset: %v", err)
 	}
 	if result.Interrupted || result.Count != 1 {
 		t.Fatalf("post-reset violation result = %+v, want count 1 without interruption", result)
 	}
-	result, err = controller.RecordProtocolViolation(context.Background(), workflowruntime.ViolationRequest{
-		ScopeID:  scopeID,
-		Kind:     workflowruntime.ViolationKindInvalidCompletion,
-		MaxCount: 2,
-		Detail:   "invalid completion",
-	})
+	result, err = controller.RecordProtocolViolation(context.Background(), request)
 	if err != nil {
 		t.Fatalf("record cap violation: %v", err)
 	}
@@ -829,11 +817,7 @@ func TestCurrentNodeControllerProtocolViolationCapStopsAndInterruptsLiveScope(t 
 		_, live := authority.ExecutionByScope(scopeID)
 		return !live
 	}, "protocol-capped execution did not retire")
-	if _, err := controller.RecordProtocolViolation(context.Background(), workflowruntime.ViolationRequest{
-		ScopeID:  scopeID,
-		Kind:     workflowruntime.ViolationKindInvalidCompletion,
-		MaxCount: 2,
-	}); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
+	if _, err := controller.RecordProtocolViolation(context.Background(), request); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
 		t.Fatalf("retired protocol budget error = %v, want %v", err, sessionruntime.ErrExecutionNoLongerLive)
 	}
 }

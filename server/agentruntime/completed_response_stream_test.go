@@ -1087,10 +1087,7 @@ func TestWorkflowInvalidCompletionFailClosedWhenConfiguredCapInvalid(t *testing.
 		t.Fatalf("workflow protocol violations = %+v", controller.violations)
 	}
 	violation := controller.violations[0]
-	if violation.Kind != workflowruntime.ViolationKindInvalidCompletion ||
-		violation.MaxCount != 1 ||
-		violation.SessionID == nil ||
-		violation.SessionID.String() != engine.SessionID() {
+	if violation.MaxCount != 1 || violation.ScopeID != scopeID {
 		t.Fatalf("workflow protocol violation = %+v", violation)
 	}
 	if controller.result.Count != 1 || !controller.result.Interrupted {
@@ -1277,9 +1274,6 @@ func (c *externallyCompletedWorkflowController) RecordProtocolViolation(
 	return workflowruntime.ViolationResult{}, nil
 }
 
-func (c *externallyCompletedWorkflowController) ResetProtocolViolationBudget(
-	context.Context,
-	workflowruntime.ViolationResetRequest,
-) error {
+func (c *externallyCompletedWorkflowController) ResetProtocolViolationBudget(runtimeids.ExecutionScopeID) error {
 	return nil
 }

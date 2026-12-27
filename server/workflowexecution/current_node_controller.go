@@ -475,8 +475,8 @@ func workflowProtocolViolationCause(req workflowruntime.ViolationRequest) error 
 	return errors.New("workflow protocol violation budget exhausted")
 }
 
-func (c *CurrentNodeController) ResetProtocolViolationBudget(ctx context.Context, req workflowruntime.ViolationResetRequest) error {
-	return c.authority.ResetWorkflowProtocolViolationBudget(req.ScopeID)
+func (c *CurrentNodeController) ResetProtocolViolationBudget(scopeID runtimeids.ExecutionScopeID) error {
+	return c.authority.ResetWorkflowProtocolViolationBudget(scopeID)
 }
 
 func (c *CurrentNodeController) FailCurrentNodeScope(

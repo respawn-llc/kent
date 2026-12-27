@@ -156,12 +156,6 @@ type CompletionContinuation interface {
 	Continue(context.Context, error) error
 }
 
-type ViolationKind string
-
-const (
-	ViolationKindInvalidCompletion ViolationKind = "invalid_completion"
-)
-
 type ViolationResult struct {
 	Count       int64
 	Interrupted bool
@@ -170,20 +164,13 @@ type ViolationResult struct {
 type Controller interface {
 	CompleteAgentCurrentNode(context.Context, AgentCompletionRequest) (CompletionResult, error)
 	RecordProtocolViolation(context.Context, ViolationRequest) (ViolationResult, error)
-	ResetProtocolViolationBudget(context.Context, ViolationResetRequest) error
+	ResetProtocolViolationBudget(runtimeids.ExecutionScopeID) error
 }
 
 type ViolationRequest struct {
-	ScopeID   runtimeids.ExecutionScopeID
-	SessionID *runtimeids.SessionID
-	Kind      ViolationKind
-	MaxCount  int
-	Detail    string
-}
-
-type ViolationResetRequest struct {
-	ScopeID   runtimeids.ExecutionScopeID
-	SessionID *runtimeids.SessionID
+	ScopeID  runtimeids.ExecutionScopeID
+	MaxCount int
+	Detail   string
 }
 
 func SelectCompletionMode(selection CompletionModeSelection) (CompletionMode, error) {

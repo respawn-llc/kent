@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -27,7 +26,7 @@ const (
 var workflowFinalAnswerNudge = strings.TrimSpace(prompts.WorkflowFinalAnswerNudgePrompt)
 
 func (e *Engine) workflowCompletionRejectedResult(ctx context.Context, result tools.Result, completionErr error) tools.Result {
-	record, err := e.recordWorkflowProtocolViolation(ctx, workflowruntime.ViolationKindInvalidCompletion, completionErr.Error())
+	record, err := e.recordWorkflowProtocolViolation(ctx, completionErr.Error())
 	result.IsError = true
 	result.Output = workflowruntime.ToolErrorPayload(completionErr)
 	result.Summary = textutil.Value("workflow completion rejected")
@@ -47,45 +46,32 @@ func isWorkflowCompletionValidationError(err error) bool {
 	return errors.As(err, &runtimeValidation) || errors.As(err, &storeValidation)
 }
 
-func (e *Engine) recordWorkflowProtocolViolation(ctx context.Context, kind workflowruntime.ViolationKind, detail string) (workflowruntime.ViolationResult, error) {
+func (e *Engine) recordWorkflowProtocolViolation(ctx context.Context, detail string) (workflowruntime.ViolationResult, error) {
 	execution, active := e.currentNodeExecutionConfig()
 	if !active || execution.Controller == nil {
 		return workflowruntime.ViolationResult{}, nil
-	}
-	sessionID, err := e.workflowSessionID()
-	if err != nil {
-		return workflowruntime.ViolationResult{}, err
 	}
 	maxCount := execution.MaxInvalidCompletionAttempts
 	if maxCount <= 0 {
 		maxCount = workflowInvalidCompletionFailClosedMaxCount
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"kind":   string(kind),
+	payload := mustJSON(map[string]string{
+		"kind":   "invalid_completion",
 		"detail": strings.TrimSpace(detail),
 	})
 	return execution.Controller.RecordProtocolViolation(ctx, workflowruntime.ViolationRequest{
-		ScopeID:   execution.ScopeID,
-		SessionID: &sessionID,
-		Kind:      kind,
-		MaxCount:  maxCount,
-		Detail:    string(payload),
+		ScopeID:  execution.ScopeID,
+		MaxCount: maxCount,
+		Detail:   string(payload),
 	})
 }
 
-func (e *Engine) resetWorkflowProtocolViolationBudget(ctx context.Context) error {
+func (e *Engine) resetWorkflowProtocolViolationBudget() error {
 	execution, active := e.currentNodeExecutionConfig()
 	if !active || execution.Controller == nil {
 		return nil
 	}
-	sessionID, err := e.workflowSessionID()
-	if err != nil {
-		return err
-	}
-	return execution.Controller.ResetProtocolViolationBudget(ctx, workflowruntime.ViolationResetRequest{
-		ScopeID:   execution.ScopeID,
-		SessionID: &sessionID,
-	})
+	return execution.Controller.ResetProtocolViolationBudget(execution.ScopeID)
 }
 
 func (e *Engine) completeWorkflowCurrentNode(

@@ -883,7 +883,7 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 		terminal, nudgeErr := s.appendWorkflowInvalidCompletionNudge(ctx, stepID, errors.New("normal final answers do not complete shell-command workflow nodes"))
 		return true, terminal, nudgeErr
 	case workflowruntime.CompletionModeTool:
-		record, recordErr := e.recordWorkflowProtocolViolation(ctx, workflowruntime.ViolationKindInvalidCompletion, content)
+		record, recordErr := e.recordWorkflowProtocolViolation(ctx, content)
 		if recordErr != nil {
 			return true, false, recordErr
 		}
@@ -914,7 +914,7 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 
 func (s *defaultStepExecutor) appendWorkflowInvalidCompletionNudge(ctx context.Context, stepID string, err error) (bool, error) {
 	e := s.engine
-	record, recordErr := e.recordWorkflowProtocolViolation(ctx, workflowruntime.ViolationKindInvalidCompletion, err.Error())
+	record, recordErr := e.recordWorkflowProtocolViolation(ctx, err.Error())
 	if recordErr != nil {
 		return false, recordErr
 	}

@@ -94,7 +94,7 @@ func (c *fakeWorkflowController) RecordProtocolViolation(_ context.Context, req 
 	return workflowruntime.ViolationResult{Count: count, Interrupted: interrupted}, nil
 }
 
-func (c *fakeWorkflowController) ResetProtocolViolationBudget(_ context.Context, _ workflowruntime.ViolationResetRequest) error {
+func (c *fakeWorkflowController) ResetProtocolViolationBudget(runtimeids.ExecutionScopeID) error {
 	if c.protocolBudgetResetErr != nil {
 		return c.protocolBudgetResetErr
 	}

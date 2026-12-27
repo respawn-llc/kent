@@ -1175,6 +1175,7 @@ func TestWorkflowHandoffRequestDeliversOneAssignmentAndWorktreeContext(t *testin
 
 func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 	t.Parallel()
+	scopeID := runtimeids.NewExecutionScopeID()
 	controller := &workflowProtocolBudgetController{}
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{
 		remoteCompactionReplacement(1_000, 100, 200_000),
@@ -1187,7 +1188,7 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 			PromptContract: workflowruntime.PromptContract{
 				CompletionMode: workflowruntime.CompletionModeTool,
 			},
-			ScopeID:                      runtimeids.NewExecutionScopeID(),
+			ScopeID:                      scopeID,
 			MaxInvalidCompletionAttempts: 3,
 			Controller:                   controller,
 		},
@@ -1199,7 +1200,6 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 	for want := int64(1); want <= 2; want++ {
 		violation, err := engine.recordWorkflowProtocolViolation(
 			context.Background(),
-			workflowruntime.ViolationKindInvalidCompletion,
 			"invalid completion",
 		)
 		if err != nil || violation.Count != want {
@@ -1219,13 +1219,12 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 	if err != nil || !receipt.Committed {
 		t.Fatalf("compact workflow context: receipt=%+v error=%v", receipt, err)
 	}
-	if controller.resetSessionID == nil || controller.resetSessionID.String() != engine.SessionID() {
-		t.Fatalf("workflow protocol budget reset Session = %v, want %s", controller.resetSessionID, engine.SessionID())
+	if controller.resetScope != scopeID {
+		t.Fatalf("workflow protocol budget reset scope = %v, want %s", controller.resetScope, scopeID)
 	}
 
 	violation, err := engine.recordWorkflowProtocolViolation(
 		context.Background(),
-		workflowruntime.ViolationKindInvalidCompletion,
 		"invalid completion",
 	)
 	if err != nil || violation.Count != 1 {
@@ -1246,7 +1245,7 @@ func (p *workflowTaskAwarenessProbe) TaskAwareness(context.Context, workflow.Tas
 type workflowProtocolBudgetController struct {
 	externallyCompletedWorkflowController
 	violationCount atomic.Int64
-	resetSessionID *runtimeids.SessionID
+	resetScope     runtimeids.ExecutionScopeID
 }
 
 func (c *workflowProtocolBudgetController) RecordProtocolViolation(
@@ -1256,11 +1255,8 @@ func (c *workflowProtocolBudgetController) RecordProtocolViolation(
 	return workflowruntime.ViolationResult{Count: c.violationCount.Add(1)}, nil
 }
 
-func (c *workflowProtocolBudgetController) ResetProtocolViolationBudget(
-	_ context.Context,
-	request workflowruntime.ViolationResetRequest,
-) error {
-	c.resetSessionID = request.SessionID
+func (c *workflowProtocolBudgetController) ResetProtocolViolationBudget(scopeID runtimeids.ExecutionScopeID) error {
+	c.resetScope = scopeID
 	c.violationCount.Store(0)
 	return nil
 }
