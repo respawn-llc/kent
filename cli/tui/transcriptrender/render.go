@@ -177,43 +177,24 @@ func renderCommittedRow(
 		return Row{Group: GroupReviewerFeedback, Lines: renderMarkdownTextBlock(StyleRoleNoticeReviewer, text, width, mode, toolMeta{}, textBlockOptions{}, linkPresentation)}
 	case *transcriptpb.CommittedRow_ReviewerError:
 		detail := row.GetReviewerError().Detail
-		summary := "Supervisor failed: " + detail
+		detail = strings.ReplaceAll(safeTranscriptText(detail), "\r\n", "\n")
+		firstLine, _, _ := strings.Cut(detail, "\n")
+		summary := "Supervisor failed: " + firstLine
+		lines := textLines(StyleRoleWarning, []string{summary}, toolMeta{}, mode)
 		if mode == ModeDetailExpanded {
-			lines := renderTextBlockWithOptions(
-				StyleRoleWarning,
-				summary,
-				"",
-				width,
-				ModeDetailCollapsed,
-				toolMeta{},
-				textBlockOptions{},
+			lines = append(
+				lines,
+				textLines(
+					StyleRoleWarning,
+					wrapLines(detail, contentWidth(StyleRoleWarning, width)),
+					toolMeta{},
+					mode,
+				)...,
 			)
-			detailLines := textLines(
-				StyleRoleWarning,
-				wrapLines(detail, contentWidth(StyleRoleWarning, width)),
-				toolMeta{},
-				mode,
-			)
-			for index := range detailLines {
-				detailLines[index].Spans = append(
-					continuationPrefix(mode, RolePrefixWidth(StyleRoleWarning), index == len(detailLines)-1, continuationTree),
-					detailLines[index].Spans...,
-				)
-			}
-			lines = append(lines, detailLines...)
-			return Row{Group: GroupReviewerError, Lines: lines}
 		}
 		return Row{
 			Group: GroupReviewerError,
-			Lines: renderTextBlockWithOptions(
-				StyleRoleWarning,
-				summary,
-				"",
-				width,
-				mode,
-				toolMeta{},
-				textBlockOptions{},
-			),
+			Lines: attachPrefixWithTree(StyleRoleWarning, lines, width, mode, toolMeta{}),
 		}
 	default:
 		return Row{Group: GroupNotice, Lines: renderTextBlock(StyleRoleNotice, "unknown transcript row", width, mode)}

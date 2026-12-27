@@ -71,6 +71,21 @@ func TestTypedReviewerErrorRendersCompactLineAndKeepsCompleteDetailWhenExpanded(
 		lipgloss.Width(collapsed.Lines[0].Plain()) > width {
 		t.Fatalf("typed Reviewer error did not stay on one terminal-width line: ongoing=%+v detail=%+v", ongoing, collapsed)
 	}
+	const exactWidth = 48
+	headerPrefix := "Supervisor failed: "
+	exactFirstLine := strings.Repeat(
+		"x",
+		exactWidth-RolePrefixWidth(StyleRoleWarning)-lipgloss.Width(headerPrefix),
+	)
+	exactFitRow := proto.Clone(row).(*transcriptpb.CommittedRow)
+	exactFitRow.GetReviewerError().Detail = exactFirstLine + "\nsecond detail line"
+	for _, mode := range []Mode{ModeOngoingCollapsed, ModeDetailCollapsed} {
+		exactFit := RenderCommittedRow(exactFitRow, exactWidth, "dark", mode)
+		exactFitLine := exactFit.Lines[0].Plain()
+		if lipgloss.Width(exactFitLine) != exactWidth || !strings.HasSuffix(exactFitLine, exactFirstLine) {
+			t.Fatalf("typed Reviewer warning shortened its first line despite an exact fit in mode %d: got %q", mode, exactFitLine)
+		}
+	}
 	blankFirstLine := proto.Clone(row).(*transcriptpb.CommittedRow)
 	blankFirstLine.GetReviewerError().Detail = "\nprovider response rejected"
 	blankSummary := RenderCommittedRow(blankFirstLine, width, "dark", ModeOngoingCollapsed)
