@@ -214,7 +214,8 @@ type ExecRequest struct {
 	OwnerStepID          string
 	ExecutionCorrelation *runtimeids.ExecutionCorrelation
 	Workdir              string
-	YieldTime            time.Duration
+	YieldTime            time.Duration // Zero backgrounds an unfinished command immediately.
+	WaitForExit          bool          // No foreground deadline. Mutually exclusive with a nonzero YieldTime.
 	MaxOutputChars       int
 	KeepStdinOpen        bool
 	Raw                  bool

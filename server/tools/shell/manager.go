@@ -174,7 +174,9 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 			return processResult{}, fmt.Errorf("validate execution correlation: %w", err)
 		}
 	}
-	yieldTime := m.normalizeExecYieldTime(req.YieldTime)
+	if req.YieldTime < 0 || (req.WaitForExit && req.YieldTime != 0) {
+		return processResult{}, errors.New("invalid foreground wait for command")
+	}
 	maxOutputChars := req.MaxOutputChars
 	if maxOutputChars <= 0 {
 		maxOutputChars = defaultOutputTokenCap * 4
@@ -295,7 +297,7 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 	go m.waitForExit(entry)
 
 	start := time.Now()
-	output, err := m.observeUntil(ctx, entry, new(start.Add(yieldTime)), !entry.preserveOutput)
+	output, err := m.observeUntil(ctx, entry, req.foregroundDeadline(start), !entry.preserveOutput)
 	if err != nil {
 		_ = killManagedProcess(cmd.Process)
 		return processResult{}, err

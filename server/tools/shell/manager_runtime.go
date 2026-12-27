@@ -557,6 +557,13 @@ func (c *terminalEventCache) fallbackEvent(cause error) processEvent {
 	)
 }
 
+func (req ExecRequest) foregroundDeadline(start time.Time) *time.Time {
+	if req.WaitForExit {
+		return nil
+	}
+	return new(start.Add(req.YieldTime))
+}
+
 func (m *Manager) collectUntil(ctx context.Context, entry *processEntry, deadline time.Time) ([]byte, error) {
 	return m.observeUntil(ctx, entry, &deadline, true)
 }
@@ -720,18 +727,7 @@ func (m *Manager) enforceCompletedRetention() {
 	}
 }
 
-func (m *Manager) normalizeExecYieldTime(value time.Duration) time.Duration {
-	minimum := m.minimumExecToBgTimeOrDefault()
-	if value <= 0 {
-		value = minimum
-	}
-	if value < minimum {
-		return minimum
-	}
-	return value
-}
-
-func (m *Manager) minimumExecToBgTimeOrDefault() time.Duration {
+func (m *Manager) defaultExecWait() time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.minimumExecToBgTime <= 0 {
