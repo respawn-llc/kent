@@ -1228,7 +1228,7 @@ func TestServiceTaskStartAttemptsSetupOncePerExplicitAction(t *testing.T) {
 			result.Worktree.GetRegistered().Git.HeadObject = commitOID
 			result.Worktree.GetRegistered().Kent.DisplayName = task.Task.ShortId
 			if attemptFailure == nil {
-				result.SetupResult = &worktree.WorktreeSetupResult{Completed: &worktreepb.SetupCompleted{}}
+				result.SetupResult = worktree.SetupCompleted
 			}
 			return result, attemptFailure
 		},

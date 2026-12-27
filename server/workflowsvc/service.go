@@ -64,7 +64,7 @@ type preparedInitiatingActionTarget struct {
 	candidate                *workflowstore.ExecutionTargetCandidate
 	retainedWorktree         *worktreepb.RegisteredFacts
 	retainedPreviousWorktree *worktreepb.RetainedPreviousWorktree
-	setupResult              *worktree.WorktreeSetupResult
+	setupResult              worktree.WorktreeSetupResult
 }
 
 type initiatingActionTargetPreflight struct {
@@ -1196,24 +1196,8 @@ func (s *Service) materializeInitiatingActionTarget(
 		retainedPreviousWorktree: materialization.RetainedPreviousWorktree,
 		setupResult:              materialization.SetupResult,
 	}
-	if materialization.SetupResult != nil {
-		if validationErr := materialization.SetupResult.Validate(); validationErr != nil {
-			return prepared, errors.Join(materializationErr, validationErr)
-		}
-		if failed := materialization.SetupResult.Failed; failed != nil {
-			if materializationErr != nil {
-				return prepared, materializationErr
-			}
-			if failed.RetainedWorktree != nil && failed.ScriptPath != nil {
-				retained := worktreecontract.NewSetupRetainedError(
-					failed.RetainedWorktree, *failed.ScriptPath, failed.Diagnostic,
-					failed.RetainedPreviousWorktree, errors.New(failed.Diagnostic),
-				)
-				retained.Details.RecoveryDisposition = failed.RecoveryDisposition
-				return prepared, retained
-			}
-			return prepared, errors.New(failed.Diagnostic)
-		}
+	if errors.Is(materializationErr, worktreecontract.ErrWorktreeSetupRetained) {
+		return prepared, materializationErr
 	}
 	if snapshot.Mode != workflow.ExecutionTargetModeNone {
 		root.Managed = materialization.ManagedRoot()

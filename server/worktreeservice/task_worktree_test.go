@@ -1349,7 +1349,7 @@ func TestPrepareTaskExecutionRootRetriesCleanRetainedRootExplicitly(t *testing.T
 		t.Fatalf("setup attempt count = %q, want 1", got)
 	}
 	retried, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base)
-	if err != nil || retried.SetupResult == nil || retried.SetupResult.Completed == nil {
+	if err != nil || retried.SetupResult != SetupCompleted {
 		t.Fatalf("explicit setup retry = %+v, %v", retried, err)
 	}
 	if taskWorktreeID(retried.Worktree) != taskWorktreeID(first.Worktree) || taskWorktreeRoot(retried.Worktree) != taskWorktreeRoot(first.Worktree) {
@@ -1518,10 +1518,9 @@ func TestPrepareTaskExecutionRootFinalSetupFailureRetainsCurrentRootAndBinding(t
 	if got := waitForFileText(t, countPath); got != "1" {
 		t.Fatalf("setup attempt count = %q, want 1", got)
 	}
-	if materialized.SetupResult == nil || materialized.SetupResult.Failed == nil ||
-		materialized.SetupResult.Failed.GetCause().GetProcessExit() == nil ||
-		materialized.SetupResult.Failed.GetCause().GetProcessExit().GetExitCode() != 3 {
-		t.Fatalf("setup result = %+v, want process exit 3", materialized.SetupResult)
+	if failed := TaskSetupFailure(err); failed.GetCause().GetProcessExit().GetExitCode() != 3 ||
+		failed.GetRetainedWorktree().GetKent().GetWorktreeId() != taskWorktreeID(materialized.Worktree) {
+		t.Fatalf("setup result = %+v, want process exit 3", failed)
 	}
 	row, err := env.store.Queries().GetTask(env.ctx, string(task.ID))
 	if err != nil {

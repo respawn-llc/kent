@@ -42,44 +42,33 @@ func (o *taskSetupObservation) finish(prepared preparedInitiatingActionTarget, p
 	}
 	event := &worktreepb.SetupEvent{SetupOperationId: o.setupOperationID.String()}
 	if preparationErr == nil {
-		switch {
-		case prepared.setupResult == nil:
+		switch prepared.setupResult {
+		case worktree.SetupNoTargetPreparation, worktree.SetupNoConfiguredScript:
+			reason := worktreepb.SetupNotRequiredReason_WORKTREE_SETUP_NOT_REQUIRED_REASON_NO_TARGET_PREPARATION
+			if prepared.setupResult == worktree.SetupNoConfiguredScript {
+				reason = worktreepb.SetupNotRequiredReason_WORKTREE_SETUP_NOT_REQUIRED_REASON_NO_CONFIGURED_SCRIPT
+			}
 			event.Phase = &worktreepb.SetupEvent_NotRequired{NotRequired: &worktreepb.SetupNotRequired{
-				Reason:                   worktreepb.SetupNotRequiredReason_WORKTREE_SETUP_NOT_REQUIRED_REASON_NO_TARGET_PREPARATION,
+				Reason:                   reason,
 				RetainedPreviousWorktree: prepared.retainedPreviousWorktree,
 			}}
-		case prepared.setupResult.Completed != nil:
-			completed := proto.Clone(prepared.setupResult.Completed).(*worktreepb.SetupCompleted)
-			if prepared.retainedPreviousWorktree != nil {
-				completed.RetainedPreviousWorktree = prepared.retainedPreviousWorktree
-			}
-			event.Phase = &worktreepb.SetupEvent_Completed{Completed: completed}
-		case prepared.setupResult.NotRequired != nil:
-			notRequired := proto.Clone(prepared.setupResult.NotRequired).(*worktreepb.SetupNotRequired)
-			if prepared.retainedPreviousWorktree != nil {
-				notRequired.RetainedPreviousWorktree = prepared.retainedPreviousWorktree
-			}
-			event.Phase = &worktreepb.SetupEvent_NotRequired{NotRequired: notRequired}
+		case worktree.SetupCompleted:
+			event.Phase = &worktreepb.SetupEvent_Completed{Completed: &worktreepb.SetupCompleted{
+				RetainedPreviousWorktree: prepared.retainedPreviousWorktree,
+			}}
 		default:
 			panic("successful Task preparation has a failed or invalid setup result")
 		}
 	} else {
-		failed := preparationFailurePayload(prepared.setupResult, prepared.retainedWorktree, prepared.retainedPreviousWorktree, preparationErr)
+		failed := preparationFailurePayload(prepared.retainedWorktree, prepared.retainedPreviousWorktree, preparationErr)
 		failed.ExecutionTarget = proto.Clone(o.executionTarget).(*worktreepb.SetupExecutionTargetSelection)
 		event.Phase = &worktreepb.SetupEvent_Failed{Failed: failed}
 	}
 	o.publisher.PublishWorkflowTaskSetupEvent(event)
 }
 
-func preparationFailurePayload(result *worktree.WorktreeSetupResult, retainedWorktree *worktreepb.RegisteredFacts, retainedPreviousWorktree *worktreepb.RetainedPreviousWorktree, cause error) *worktreepb.SetupFailed {
-	if result != nil && result.Failed != nil {
-		failed := proto.Clone(result.Failed).(*worktreepb.SetupFailed)
-		if failed.RetainedWorktree == nil && retainedWorktree != nil {
-			failed.RetainedWorktree = retainedWorktree
-		}
-		if retainedPreviousWorktree != nil {
-			failed.RetainedPreviousWorktree = retainedPreviousWorktree
-		}
+func preparationFailurePayload(retainedWorktree *worktreepb.RegisteredFacts, retainedPreviousWorktree *worktreepb.RetainedPreviousWorktree, cause error) *worktreepb.SetupFailed {
+	if failed := worktree.TaskSetupFailure(cause); failed != nil {
 		return failed
 	}
 	return &worktreepb.SetupFailed{
