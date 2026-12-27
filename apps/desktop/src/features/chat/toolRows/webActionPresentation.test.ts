@@ -36,6 +36,7 @@ function fixture(
     searchingWeb: "pending-web-activity",
     viewedImage: (path: string) => path,
     imageUnavailable: "Image unavailable",
+    imageUnavailableAt: (path: string) => path,
     formatPath: (path: string) => path,
   };
   return { item, strings, meta };

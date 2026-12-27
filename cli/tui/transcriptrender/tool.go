@@ -29,7 +29,15 @@ func renderToolRowWithLinkPresentation(
 	meta.IsError = row.IsError || shellExitFailed(meta)
 	role := toolRole(meta)
 	if row.GetViewedImageKind() == transcriptpb.ViewedImageKind_VIEWED_IMAGE_KIND_UNAVAILABLE {
-		return renderTextBlockWithInlineMeta(role, "Image unavailable", "", width, mode, meta)
+		const unavailable = "Image unavailable"
+		preview, ok := viewImageDisplayText(meta)
+		if !ok {
+			return renderTextBlockWithInlineMeta(role, unavailable, "", width, mode, meta)
+		}
+		if mode == ModeDetailExpanded {
+			return renderDetailedToolTextBlock(role, preview, unavailable, width, meta)
+		}
+		return renderTextBlockWithInlineMeta(role, preview, unavailable, width, mode, meta)
 	}
 	if lines, ok := renderAnsweredQuestion(row, meta, width, mode, linkPresentation); ok {
 		return lines

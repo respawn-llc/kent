@@ -50,6 +50,7 @@ export function TranscriptToolSlot({
     searchingWeb: t("chat.toolRows.searchingWeb"),
     viewedImage: (path) => t("chat.toolRows.viewedImage", { path }),
     imageUnavailable: t("chat.toolRows.imageUnavailable"),
+    imageUnavailableAt: (path) => t("chat.toolRows.imageUnavailableAt", { path }),
     formatPath,
   });
   switch (presentation.kind) {

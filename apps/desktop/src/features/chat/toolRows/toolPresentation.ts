@@ -65,7 +65,7 @@ export type ToolPresentation =
       body: readonly ToolTextSection[];
       compact: string;
       path: string;
-      outcome: "running" | "pending" | "failed" | "raster" | "pdf";
+      outcome: "running" | "pending" | "failed" | "raster" | "pdf" | "unavailable";
       icon: "image";
       iconTone: TranscriptDisclosureIconTone;
       running: boolean;
@@ -116,6 +116,7 @@ export type ToolPresentationStrings = Readonly<{
   searchingWeb: string;
   viewedImage(path: string): string;
   imageUnavailable: string;
+  imageUnavailableAt(path: string): string;
   formatPath(path: string): string;
 }>;
 
@@ -202,7 +203,7 @@ export function resolveToolPresentation(
 ): ToolPresentation {
   const context = resolutionContext(item);
   if (context.committed?.viewedImageKind === ViewedImageKind.UNAVAILABLE) {
-    return {
+    return resolveViewImage(context, strings) ?? {
       ...resolveGeneric({ ...context, output: strings.imageUnavailable }),
       compact: strings.imageUnavailable,
       copyPayload: undefined,
@@ -352,11 +353,12 @@ function resolveViewImage(
   if (context.committed?.isError === false && context.committed.viewedImageKind === undefined)
     return undefined;
   const outcome = viewImageOutcome(context);
-  const displayInput = strings.viewedImage(strings.formatPath(imagePath));
+  const formattedPath = strings.formatPath(imagePath);
+  const displayInput = strings.viewedImage(formattedPath);
   return {
     kind: "view-image",
-    body: textSections(displayInput, context.output),
-    compact: displayInput,
+    body: textSections(displayInput, outcome === "unavailable" ? strings.imageUnavailable : context.output),
+    compact: outcome === "unavailable" ? strings.imageUnavailableAt(formattedPath) : displayInput,
     path: imagePath,
     outcome,
     icon: "image",
@@ -370,6 +372,7 @@ function viewImageOutcome(
 ): Extract<ToolPresentation, { kind: "view-image" }>["outcome"] {
   if (context.item.kind === "call") return toolIsRunning(context.item) ? "running" : "pending";
   if (context.item.tool.isError) return "failed";
+  if (context.item.tool.viewedImageKind === ViewedImageKind.UNAVAILABLE) return "unavailable";
   return context.item.tool.viewedImageKind === ViewedImageKind.PDF ? "pdf" : "raster";
 }
 
