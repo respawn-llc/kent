@@ -68,10 +68,11 @@ type responsesGenerationSocket struct {
 }
 
 type responsesContinuation struct {
-	responseID      string
-	items           []json.RawMessage
-	settings        *responsesCreateSettings
-	validatedInputs int
+	responseID           string
+	items                []json.RawMessage
+	settings             *responsesCreateSettings
+	validatedInputs      int
+	compactionGeneration int
 }
 
 // Input, previous response ID and turn metadata never enter these controls.
@@ -298,6 +299,7 @@ func (frame preparedResponsesCreate) continuation(id string, output [][]byte) *r
 	}
 	return &responsesContinuation{
 		responseID: id, settings: frame.settings, items: items, validatedInputs: validated,
+		compactionGeneration: frame.compactionGeneration,
 	}
 }
 
@@ -341,11 +343,12 @@ func (prior *responsesContinuation) match(items []ResponseItem) ([]json.RawMessa
 }
 
 type preparedResponsesCreate struct {
-	prefix   []json.RawMessage
-	suffix   []json.RawMessage
-	reason   responsesContinuationReason
-	event    responses.ResponsesClientEventResponseCreateParam
-	settings *responsesCreateSettings
+	prefix               []json.RawMessage
+	suffix               []json.RawMessage
+	reason               responsesContinuationReason
+	event                responses.ResponsesClientEventResponseCreateParam
+	settings             *responsesCreateSettings
+	compactionGeneration int
 }
 
 // A nil checkpoint denotes the first request on a socket.
@@ -360,6 +363,15 @@ func (prior *responsesContinuation) prepareCreate(
 		// The last output is new as input. Validate and convert it alongside
 		// the delta. Only previously validated, identical input can be skipped.
 		validated = min(len(frame.prefix), prior.validatedInputs)
+		frame.compactionGeneration = prior.compactionGeneration
+	}
+	if dispatch := request.CodexDispatch; dispatch != nil {
+		frame.compactionGeneration = dispatch.facts.CompactionGeneration
+		// A replacement may reuse an existing checkpoint byte for byte. Its
+		// first request still needs the entire context on the same socket.
+		if frame.reason == continuationHit && frame.compactionGeneration != prior.compactionGeneration {
+			frame.reason = continuationCompacted
+		}
 	}
 	frame.suffix = make([]json.RawMessage, len(request.Items)-len(frame.prefix))
 	plan := responsesInputPlan{
