@@ -746,40 +746,36 @@ func TestCurrentNodeControllerTaskInterruptRejectsPartiallyInterruptedTask(t *te
 	}
 }
 
-func TestCurrentNodeControllerProtocolViolationCapStopsAndInterruptsLiveScope(t *testing.T) {
-	shellPath, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skipf("sh executable unavailable: %v", err)
-	}
-	queue := newControllerQueueFixture(t, 1)
-	reference := queue.tasks[0].reference(t, 0)
-	store := queue.store()
-	var controller *CurrentNodeController
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
-	runner := &recordingScriptRunner{
-		authority: authority,
-		command: sessionruntime.ScriptCommand{
-			Path: shellPath,
-			Args: []string{"-c", "while :; do sleep 1; done"},
-		},
-		started: make(chan workflow.CurrentNodeReference, 1),
-	}
-	controller = newCurrentNodeControllerForTest(t, store, runner, authority, 1)
-	t.Cleanup(func() {
-		if err := controller.Close(); err != nil {
-			t.Errorf("close controller: %v", err)
-		}
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close authority: %v", err)
-		}
+func TestScriptRejectsAgentCompletionBudget(t *testing.T) {
+	fixture := newCurrentNodeQuestionFixture(t)
+	reference := currentNodeReferenceForControllerTest(t, "task-budget", "script")
+	handle := startLiveTestWorkflowScript(t, fixture.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
+		Command: sessionruntime.ScriptCommand{Path: "/bin/sh", Args: []string{"-c", "while :; do sleep 1; done"}},
 	})
-
-	if err := queue.approve(context.Background(), controller, reference.TaskID); err != nil {
-		t.Fatalf("start current node: %v", err)
+	waitForRunningCurrentNode(t, fixture.authority, reference)
+	scopeID := handle.Scope().ID()
+	if err := fixture.controller.ResetProtocolViolationBudget(scopeID); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
+		t.Errorf("reset Script scope budget: %v", err)
 	}
-	<-runner.started
+	_, err := fixture.controller.RecordProtocolViolation(t.Context(), workflowruntime.ViolationRequest{ScopeID: scopeID, MaxCount: 1})
+	if !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
+		t.Errorf("record Agent violation on Script: %v", err)
+	}
+	if _, interrupted := fixture.store.interruption(reference); interrupted {
+		t.Fatal("Agent violation interrupted the Script")
+	}
+}
+
+func TestCurrentNodeControllerProtocolViolationCapStopsAndInterruptsLiveScope(t *testing.T) {
+	fixture := newCurrentNodeQuestionFixture(t)
+	controller, authority, store := fixture.controller, fixture.authority, fixture.store
+	reference := currentNodeReferenceForControllerTest(t, "task-budget", "agent")
+	handle, _, _ := fixture.startAgentExecution(t, reference, func(ctx context.Context, _ sessionruntime.ExecutionScope, _ sessionruntime.AgentRuntimeBridge) error {
+		<-ctx.Done()
+		return context.Cause(ctx)
+	})
 	waitForRunningCurrentNode(t, authority, reference)
-	scopeID := singleLiveScope(t, authority, reference)
+	scopeID := handle.Scope().ID()
 	request := workflowruntime.ViolationRequest{
 		ScopeID:  scopeID,
 		MaxCount: 2,

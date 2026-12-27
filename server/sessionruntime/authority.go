@@ -247,16 +247,6 @@ func (a *Authority) WithExactExecution(handle ExecutionHandle, operation func() 
 	return operation()
 }
 
-func (a *Authority) withExactExecution(scopeID runtimeids.ExecutionScopeID, operation func(*execution) error) error {
-	handle, ok := a.ExecutionByScope(scopeID)
-	if !ok {
-		return ErrExecutionNoLongerLive
-	}
-	return a.WithExactExecution(handle, func() error {
-		return operation(handle.(*execution))
-	})
-}
-
 func (a *Authority) CompleteWorkflowExecution(
 	ctx context.Context,
 	handle ExecutionHandle,
