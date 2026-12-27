@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -153,11 +154,23 @@ type ResponseItem struct {
 	LinkKind            *ResponseItemLinkKind `json:"link_kind,omitempty"`
 }
 
-func CloneResponseItems(items []ResponseItem) []ResponseItem {
-	if len(items) == 0 {
+// CloneResponseItems joins the input segments directly into an owned request.
+func CloneResponseItems(segments ...[]ResponseItem) []ResponseItem {
+	count := 0
+	for _, items := range segments {
+		count += len(items)
+	}
+	if count == 0 {
 		return nil
 	}
-	out := make([]ResponseItem, 0, len(items))
+	out := make([]ResponseItem, 0, count)
+	for _, items := range segments {
+		out = appendClonedResponseItems(out, items)
+	}
+	return out
+}
+
+func appendClonedResponseItems(out, items []ResponseItem) []ResponseItem {
 	for _, item := range items {
 		copyItem := item
 		copyItem.Attribution = item.Attribution.Clone()
@@ -178,34 +191,32 @@ func CloneResponseItems(items []ResponseItem) []ResponseItem {
 		copyItem.EncryptedContent = textutil.Pointer(item.EncryptedContent)
 		copyItem.LinkedCallID = textutil.Pointer(item.LinkedCallID)
 		copyItem.LinkKind = textutil.Pointer(item.LinkKind)
-		if len(item.Arguments) > 0 {
-			copyItem.Arguments = append(json.RawMessage(nil), item.Arguments...)
+		copyItem.Arguments = slices.Clone(item.Arguments)
+		copyItem.Output = slices.Clone(item.Output)
+		copyItem.ToolPresentation = slices.Clone(item.ToolPresentation)
+		copyItem.Raw = slices.Clone(item.Raw)
+		if item.ReasoningSummary != nil {
+			copyItem.ReasoningSummary = make([]ReasoningEntry, len(item.ReasoningSummary))
+			for i, entry := range item.ReasoningSummary {
+				copyItem.ReasoningSummary[i] = entry.clone()
+			}
 		}
-		if len(item.Output) > 0 {
-			copyItem.Output = append(json.RawMessage(nil), item.Output...)
-		}
-		if len(item.ToolPresentation) > 0 {
-			copyItem.ToolPresentation = append(json.RawMessage(nil), item.ToolPresentation...)
-		}
-		if len(item.Raw) > 0 {
-			copyItem.Raw = append(json.RawMessage(nil), item.Raw...)
-		}
-		if len(item.ReasoningSummary) > 0 {
-			copyItem.ReasoningSummary = append([]ReasoningEntry(nil), item.ReasoningSummary...)
-		}
-		if len(item.VerbatimReasoning) > 0 {
-			copyItem.VerbatimReasoning = append([]string(nil), item.VerbatimReasoning...)
-		}
+		copyItem.VerbatimReasoning = slices.Clone(item.VerbatimReasoning)
 		out = append(out, copyItem)
 	}
 	return out
 }
 
 func ItemsFromMessages(messages []Message) []ResponseItem {
+	// Borrow message fields until PrepareResponsesInputItems takes the
+	// single private copy, including for accepted native output.
+	if len(messages) == 1 && messages[0].NativeResponse != nil {
+		return PrepareResponsesInputItems(messages[0].NativeResponse.items)
+	}
 	out := make([]ResponseItem, 0, len(messages))
 	for _, msg := range messages {
 		if msg.NativeResponse != nil {
-			out = append(out, CloneResponseItems(msg.NativeResponse.items)...)
+			out = append(out, msg.NativeResponse.items...)
 			continue
 		}
 		switch msg.Role {
@@ -216,12 +227,12 @@ func ItemsFromMessages(messages []Message) []ResponseItem {
 					Role:                 textutil.Value(RoleAssistant),
 					MessageType:          msg.MessageType,
 					SourcePath:           msg.SourcePath,
-					WorktreeContext:      session.CloneWorktreeContext(msg.WorktreeContext),
+					WorktreeContext:      msg.WorktreeContext,
 					Phase:                msg.Phase,
-					Content:              textutil.Pointer(msg.Content),
+					Content:              msg.Content,
 					CompactContent:       msg.CompactContent,
 					BackgroundActivityID: msg.BackgroundActivityID,
-					BackgroundExitCode:   textutil.Pointer(msg.BackgroundExitCode),
+					BackgroundExitCode:   msg.BackgroundExitCode,
 				})
 			}
 			for _, tc := range msg.ToolCalls {
@@ -230,11 +241,15 @@ func ItemsFromMessages(messages []Message) []ResponseItem {
 					continue
 				}
 				if len(tc.ProviderItem) > 0 {
-					out = append(out, ResponseItem{Type: ResponseItemTypeOther, CallID: textutil.Value(callID), Raw: append(json.RawMessage(nil), tc.ProviderItem...)})
+					out = append(out, ResponseItem{Type: ResponseItemTypeOther, CallID: textutil.Value(callID), Raw: tc.ProviderItem})
 					continue
 				}
+				presentation := tc.Presentation
+				if len(presentation) == 0 {
+					presentation = nil
+				}
 				if tc.Custom {
-					customInput := textutil.Pointer(tc.CustomInput)
+					customInput := tc.CustomInput
 					if customInput == nil || strings.TrimSpace(*customInput) == "" {
 						customInput = textutil.OptionalExactString(stringFromJSONRaw(tc.Input))
 					}
@@ -242,7 +257,7 @@ func ItemsFromMessages(messages []Message) []ResponseItem {
 						Type:             ResponseItemTypeCustomToolCall,
 						CallID:           textutil.Value(callID),
 						Name:             textutil.Value(tc.Name),
-						ToolPresentation: append(json.RawMessage(nil), tc.Presentation...),
+						ToolPresentation: presentation,
 						CustomInput:      customInput,
 					})
 					continue
@@ -252,7 +267,7 @@ func ItemsFromMessages(messages []Message) []ResponseItem {
 					ID:               textutil.Value(callID),
 					CallID:           textutil.Value(callID),
 					Name:             textutil.Value(tc.Name),
-					ToolPresentation: append(json.RawMessage(nil), tc.Presentation...),
+					ToolPresentation: presentation,
 					Arguments:        normalizeToolInput(string(tc.Input)),
 				})
 			}
@@ -264,7 +279,7 @@ func ItemsFromMessages(messages []Message) []ResponseItem {
 				}
 				out = append(out, ResponseItem{
 					Type:             ResponseItemTypeReasoning,
-					Attribution:      ri.Attribution.Clone(),
+					Attribution:      ri.Attribution,
 					ID:               textutil.Value(id),
 					EncryptedContent: textutil.Value(encrypted),
 				})
@@ -283,7 +298,7 @@ func ItemsFromMessages(messages []Message) []ResponseItem {
 			}
 			out = append(out, ResponseItem{
 				Type: itemType, CallID: textutil.Value(callID),
-				Name: textutil.Pointer(msg.Name), Output: normalizeToolInput(*msg.Content),
+				Name: msg.Name, Output: normalizeToolInput(*msg.Content),
 			})
 		default:
 			if msg.Content == nil {
@@ -294,16 +309,22 @@ func ItemsFromMessages(messages []Message) []ResponseItem {
 				Role:                 textutil.Value(msg.Role),
 				MessageType:          msg.MessageType,
 				SourcePath:           msg.SourcePath,
-				WorktreeContext:      session.CloneWorktreeContext(msg.WorktreeContext),
-				Content:              textutil.Pointer(msg.Content),
+				WorktreeContext:      msg.WorktreeContext,
+				Content:              msg.Content,
 				CompactContent:       msg.CompactContent,
 				BackgroundActivityID: msg.BackgroundActivityID,
-				BackgroundExitCode:   textutil.Pointer(msg.BackgroundExitCode),
+				BackgroundExitCode:   msg.BackgroundExitCode,
 				Name:                 msg.Name,
 			})
 		}
 	}
 	return PrepareResponsesInputItems(out)
+}
+
+// IsCompactionBoundary identifies both provider checkpoints and local summaries.
+func (item ResponseItem) IsCompactionBoundary() bool {
+	return item.Type == ResponseItemTypeCompaction ||
+		item.Type == ResponseItemTypeMessage && item.MessageType != nil && *item.MessageType == MessageTypeCompactionSummary
 }
 
 func (item ResponseItem) Message() Message {
@@ -436,6 +457,14 @@ type CustomToolFormat struct {
 	Definition string `json:"definition,omitempty"`
 }
 
+func cloneRequestTools(tools []Tool) []Tool {
+	out := append([]Tool(nil), tools...)
+	for i := range out {
+		out[i].Custom = textutil.Pointer(out[i].Custom)
+	}
+	return out
+}
+
 const PatchToolLarkGrammar = `start: begin_patch hunk+ end_patch
 begin_patch: "*** Begin Patch" LF
 end_patch: "*** End Patch" LF?
@@ -548,6 +577,20 @@ type Request struct {
 	StructuredOutput        *StructuredOutput                       `json:"structured_output,omitempty"`
 }
 
+// ValidateRequestItems checks a segmented input in the order it will be sent.
+func ValidateRequestItems(segments ...[]ResponseItem) error {
+	offset := 0
+	for _, items := range segments {
+		for i := range items {
+			if strings.TrimSpace(string(items[i].Type)) == "" {
+				return fmt.Errorf("%w: item type is required at index %d", ErrInvalidRequest, offset+i)
+			}
+		}
+		offset += len(items)
+	}
+	return nil
+}
+
 func (r Request) Validate() error {
 	if r.Model == "" {
 		return fmt.Errorf("%w: model is required", ErrInvalidRequest)
@@ -563,10 +606,8 @@ func (r Request) Validate() error {
 	if r.ToolChoiceMode == ToolChoiceModeRequired && !HasEffectiveAdvertisedTools(r.Tools, r.EnableNativeWebSearch) {
 		return fmt.Errorf("%w: required tool choice needs at least one advertised tool", ErrInvalidRequest)
 	}
-	for i := range r.Items {
-		if strings.TrimSpace(string(r.Items[i].Type)) == "" {
-			return fmt.Errorf("%w: item type is required at index %d", ErrInvalidRequest, i)
-		}
+	if err := ValidateRequestItems(r.Items); err != nil {
+		return err
 	}
 	for i := range r.Tools {
 		if r.Tools[i].Name == "" {
@@ -613,7 +654,7 @@ func RequestFromLockedContract(locked session.LockedContract, systemPrompt strin
 		PromptCacheKey:          "",
 		PromptCacheScope:        "",
 		Items:                   CloneResponseItems(items),
-		Tools:                   append([]Tool(nil), tools...),
+		Tools:                   cloneRequestTools(tools),
 		ToolChoiceMode:          controls.ChoiceMode,
 	}
 	if err := req.Validate(); err != nil {
@@ -647,6 +688,13 @@ type ReasoningEntry struct {
 	Text             string                     `json:"text"`
 	SourceCoordinate *ReasoningSourceCoordinate `json:"-"`
 	ItemIdentity     *ReasoningItemIdentity     `json:"-"`
+}
+
+func (entry ReasoningEntry) clone() ReasoningEntry {
+	entry.Role = textutil.Pointer(entry.Role)
+	entry.SourceCoordinate = CloneReasoningSourceCoordinate(entry.SourceCoordinate)
+	entry.ItemIdentity = CloneReasoningItemIdentity(entry.ItemIdentity)
+	return entry
 }
 
 type ReasoningSourceCoordinate struct {

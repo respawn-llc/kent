@@ -1,6 +1,7 @@
 package openaiwire
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -37,7 +38,9 @@ func InputContentItems(raw json.RawMessage) ([]InputContent, bool) {
 // DecodeInputContentItems interprets structured content without wire-only detail
 // normalization, so local estimation retains the supplied image parameters.
 func DecodeInputContentItems(raw json.RawMessage) ([]InputContent, bool) {
-	if len(raw) == 0 {
+	// Most tool outputs are JSON strings. Only arrays can supply content
+	// items. Still decode the original bytes to preserve JSON validation.
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '[' {
 		return nil, false
 	}
 	var items []InputContent
