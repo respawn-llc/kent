@@ -34,14 +34,14 @@ func (s *Service) SaveWorkflowFile(ctx context.Context, req *pb.FileSaveRequest,
 	})
 }
 
-func (s *Service) saveWorkflowFile(ctx context.Context, req *pb.FileSaveRequest, settings chatcontext.FixedRootWorkspaceResolver, id runtimeids.WorkflowID, draft *workflowfile.Prepared, apply workflowstore.FileApply) (*pb.FileSaveResponse, error) {
+func (s *Service) saveWorkflowFile(ctx context.Context, req *pb.FileSaveRequest, settings chatcontext.FixedRootWorkspaceResolver, id runtimeids.WorkflowID, draft workflowfile.Prepared, apply workflowstore.FileApply) (*pb.FileSaveResponse, error) {
 	live, err := s.readSelectedWorkflowFile(ctx, req.Selection.Path, req.Selection.WorkspaceId)
 	if err != nil {
 		return nil, err
 	}
 	live.requireWorkflowID(id)
 	result := &pb.FileSaveResponse{Source: workflowFileSource(&live.Source), Outcome: pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SOURCE_ERROR}
-	if live.id == nil || live.Source.Outcome == workflowstore.FileSourceIdentityConflict {
+	if live.id == nil || live.Source.Outcome == workflowstore.FileSourceIdentityConflict || live.Source.Outcome == workflowstore.FileSourceUnsupported {
 		return result, nil
 	}
 	if !req.Overwrite && !bytes.Equal(live.Base.Fingerprint, req.Edit.Base.Fingerprint) {
@@ -68,7 +68,7 @@ func (s *Service) saveWorkflowFile(ctx context.Context, req *pb.FileSaveRequest,
 	if next < math.MaxInt64 {
 		next++
 	}
-	data, doc, evidence, err := draft.Finalize(id, next, live.Document)
+	data, doc, evidence, err := draft(id, next, live.Document)
 	if err != nil {
 		result.Outcome, result.CandidateDiagnostic = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT, fileDiagnostic(err)
 		return result, nil
@@ -107,12 +107,25 @@ func (s *Service) saveFileCandidate(ctx context.Context, result *pb.FileSaveResp
 		} else if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			return err
 		}
-		published, err := options.Write(path, candidate.Base.AuthoredBytes, mode, nil)
-		if !published {
+		stale := errors.New("Workflow file changed during Save")
+		published, err := options.Write(path, candidate.Base.AuthoredBytes, mode, func(string) error {
+			if live != nil {
+				current := readWorkflowFileAt(path, live.WorkspaceID, live.Document)
+				if current.Source.Path != path || !bytes.Equal(current.Base.GetAuthoredBytes(), live.Base.AuthoredBytes) {
+					result.Source, result.Outcome = workflowFileSource(&current.Source), pb.FileSaveOutcome_FILE_SAVE_OUTCOME_CONFLICT
+					return stale
+				}
+			}
+			return nil
+		})
+		if !published && !errors.Is(err, stale) {
 			return err
 		}
-		if err != nil {
+		if err != nil && err != stale {
 			slog.Warn("clean up Workflow file staging", "path", path, "error", err)
+		}
+		if !published {
+			return nil
 		}
 	}
 	result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED
@@ -140,7 +153,7 @@ func invalidFileDraft(err error) *pb.FileSaveResponse {
 	return &pb.FileSaveResponse{Outcome: pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT, CandidateDiagnostic: fileDiagnostic(err)}
 }
 
-func prepareFileEdit(edit *pb.FileDraftEdit) (id runtimeids.WorkflowID, prepared *workflowfile.Prepared, err error) {
+func prepareFileEdit(edit *pb.FileDraftEdit) (id runtimeids.WorkflowID, prepared workflowfile.Prepared, err error) {
 	definition, edits, err := fileEdit(edit)
 	if err != nil {
 		return id, nil, err

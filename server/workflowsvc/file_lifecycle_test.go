@@ -89,10 +89,10 @@ func TestAttachWorkflowFileSharesAppliedDefinitionAcrossProjects(t *testing.T) {
 	if err != nil || len(record) != 2 {
 		t.Fatalf("same links after Locate: %+v %v", record, err)
 	}
-	projected, err := s.ListWorkflows(ctx, &pb.ListRequest{ProjectId: &first.ProjectID, Limit: new(int32(1))})
-	if err != nil || len(projected.Workflows) != 1 || projected.Workflows[0].GetProjectLink().GetSourcePath() != moved ||
-		projected.Workflows[0].GetProjectLink().GetId() != initial.Apply.Link.Id ||
-		projected.Workflows[0].Description != applied.Description || projected.Workflows[0].Version != applied.Version {
+	projected, err := s.ListProjectWorkflowFiles(ctx, &pb.ListRequest{ProjectId: &first.ProjectID, Limit: new(int32(1))})
+	if err != nil || len(projected.Entries) != 1 || projected.Entries[0].GetSourcePath() != moved ||
+		projected.Entries[0].LinkId != initial.Apply.Link.Id ||
+		projected.Entries[0].Workflow.Description != applied.Description || projected.Entries[0].Workflow.Version != applied.Version {
 		t.Fatalf("remembered Project source: %+v, %v", projected, err)
 	}
 }

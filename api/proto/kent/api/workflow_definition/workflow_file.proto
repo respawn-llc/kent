@@ -85,12 +85,10 @@ message FileDraftEdits {
   }
   message ParameterList {
     FileBranchKey original = 1;
-    FileBranchKey edited = 2;
     map<uint32, uint32> positions = 3;
   }
   message JoinList {
     string original = 1;
-    string edited = 2;
     map<uint32, uint32> positions = 3;
   }
   map<string, string> nodes = 1;
@@ -122,11 +120,38 @@ enum FileSourceOutcome {
 }
 
 message FileSourceStatus {
+  enum Conflict {
+    CONFLICT_UNSPECIFIED = 0;
+    CONFLICT_CHANGED_UUID = 1;
+    CONFLICT_UUID_AT_OTHER_PATH = 2;
+    CONFLICT_MULTIPLE_CLAIMS = 3;
+  }
   string path = 1;
   FileSourceOutcome outcome = 2;
   optional int64 revision = 3;
   optional int64 applied_revision = 4;
   optional string diagnostic = 5;
+  optional Conflict conflict = 6;
+}
+
+message FileValidationLocation {
+  optional string group = 1;
+  optional string node = 2;
+  optional string transition = 3;
+  optional string branch = 4;
+}
+
+message FileValidationResult {
+  message Issue {
+    WorkflowValidationError diagnostic = 1 [(buf.validate.field).required = true];
+    FileValidationLocation location = 2;
+    repeated FileValidationLocation related = 3;
+    FileValidationLocation provider = 4;
+    optional uint32 parameter_index = 5;
+  }
+  ValidationMode mode = 1;
+  bool valid = 2;
+  repeated Issue errors = 3;
 }
 
 message FileOpenRequest {
@@ -146,7 +171,7 @@ message FileOpenResponse {
   FileDraftEdit edit = 2;
   FileSourceStatus source = 4;
   optional string validation_root = 5;
-  repeated ModeValidationResult validation_results = 6;
+  repeated FileValidationResult validation_results = 6;
   optional string candidate_diagnostic = 7;
 }
 
@@ -219,7 +244,7 @@ message FileApplyResult {
   bool confirmation_required = 3;
   repeated GraphSaveBlocker graph_blockers = 4;
   repeated ReferenceConflict reference_conflicts = 5;
-  repeated ModeValidationResult validation_results = 6;
+  repeated FileValidationResult validation_results = 6;
   ProjectWorkflowLink link = 7;
   repeated string candidate_diagnostics = 8;
 }
@@ -251,7 +276,7 @@ message FileSaveResponse {
   FileApplyResult apply = 3;
   optional string apply_diagnostic = 4;
   FileSourceStatus source = 5;
-  repeated ModeValidationResult validation_results = 6;
+  repeated FileValidationResult validation_results = 6;
   optional string candidate_diagnostic = 7;
 }
 
@@ -273,7 +298,17 @@ message FileCatalogEntry {
 
 message FileCatalogResponse {
   repeated FileCatalogEntry entries = 1;
-  optional uint32 next_offset = 2;
+  optional int64 next_offset = 2;
+}
+
+message ProjectFileCatalog {
+  message Entry {
+    WorkflowRecord workflow = 1 [(buf.validate.field).required = true];
+    string link_id = 2;
+    optional string source_path = 3;
+  }
+  repeated Entry entries = 1;
+  optional int64 next_offset = 2;
 }
 
 enum FileDeleteMode {
@@ -288,16 +323,6 @@ enum FileDeleteSourceKind {
   FILE_DELETE_SOURCE_KIND_MISSING = 2;
   FILE_DELETE_SOURCE_KIND_REPLACEMENT = 3;
   FILE_DELETE_SOURCE_KIND_UNVERIFIED = 4;
-}
-
-enum FileDeleteBlockerKind {
-  FILE_DELETE_BLOCKER_KIND_UNSPECIFIED = 0;
-  FILE_DELETE_BLOCKER_KIND_IMPACT_CHANGED = 1;
-  FILE_DELETE_BLOCKER_KIND_CURRENT_NODES = 2;
-  FILE_DELETE_BLOCKER_KIND_PENDING_APPROVALS = 3;
-  FILE_DELETE_BLOCKER_KIND_TASK_BUSY = 4;
-  FILE_DELETE_BLOCKER_KIND_DEFAULT_REQUIRED = 5;
-  FILE_DELETE_BLOCKER_KIND_SOURCE_CHANGED = 6;
 }
 
 enum FileDeleteOutcome {
@@ -328,9 +353,13 @@ message FileDeleteImpact {
 }
 
 message FileDeletePreviewResponse {
-  message Blocker {
-    FileDeleteBlockerKind kind = 1;
-    int64 count = 2;
+  message Blockers {
+    bool impact_changed = 1;
+    int64 current_nodes = 2;
+    int64 pending_approvals = 3;
+    bool task_busy = 4;
+    int64 default_required = 5;
+    bool source_changed = 6;
   }
   message Source {
     FileDeleteSourceKind kind = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
@@ -338,7 +367,7 @@ message FileDeletePreviewResponse {
     optional bytes fingerprint = 3 [(buf.validate.field).bytes.len = 32];
   }
   FileDeleteImpact impact = 1;
-  repeated Blocker blockers = 2;
+  Blockers blockers = 2 [(buf.validate.field).required = true];
   Source source = 3;
 }
 

@@ -15,6 +15,7 @@ import (
 	"core/shared/config"
 	"core/shared/fileinstall"
 	"core/shared/runtimeids"
+	"core/shared/textutil"
 )
 
 // ExportLegacyWorkflowFiles runs during gated startup, before Workflow work
@@ -53,7 +54,7 @@ func (s *Store) exportLegacyWorkflowFile(ctx context.Context, dir string, id run
 	if err != nil {
 		return err
 	}
-	raw, _, err := doc.Render(f.Renames{})
+	raw, _, err := doc.Encode()
 	if err != nil {
 		return err
 	}
@@ -134,8 +135,8 @@ func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.D
 			return doc, fmt.Errorf("Transition %q references missing source Node %s", key, t.SourceNodeID)
 		}
 		transitions[t.ID] = key
-		doc.Transitions[key] = f.Transition{Source: from, Name: optionalExportText(t.DisplayName),
-			Description: optionalExportText(t.Description), Branches: f.Keyed[f.Branch]{}}
+		doc.Transitions[key] = f.Transition{Source: from, Name: textutil.OptionalExactString(t.DisplayName),
+			Description: textutil.OptionalExactString(t.Description), Branches: f.Keyed[f.Branch]{}}
 	}
 	for _, e := range def.Edges {
 		key := f.Key(e.Key)
@@ -151,7 +152,7 @@ func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.D
 			AssigneeSelection: exportSelection(e.AssigneeSelection, workflow.AssigneeSelectionConfigured),
 			ThinkingSelection: exportSelection(e.ThinkingSelection, workflow.ThinkingSelectionConfigured)}
 		if e.ContextSource.Kind != workflow.ContextSourceImmediateSource {
-			b.ContextSource = &f.ContextSource{Kind: e.ContextSource.Kind, NodeKey: optionalExportText(f.Key(e.ContextSource.NodeKey))}
+			b.ContextSource = &f.ContextSource{Kind: e.ContextSource.Kind, NodeKey: (*f.Key)(textutil.OptionalExactString(string(e.ContextSource.NodeKey)))}
 		}
 		if e.PromptTemplate != "" {
 			if err := b.Prompt.Encode(map[string]string{"text": e.PromptTemplate}); err != nil {
@@ -167,8 +168,8 @@ func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.D
 	for _, n := range def.Nodes {
 		id := n.Identity()
 		key := nodes[id.ID]
-		node := f.Node{Kind: n.Kind(), Name: optionalExportText(id.DisplayName),
-			Assignee: optionalExportText(workflow.NodeSubagentRole(n)), CompletionMode: optionalExportText(workflow.NodeCompletionMode(n))}
+		node := f.Node{Kind: n.Kind(), Name: textutil.OptionalExactString(id.DisplayName),
+			Assignee: textutil.OptionalExactString(workflow.NodeSubagentRole(n)), CompletionMode: textutil.OptionalExactString(workflow.NodeCompletionMode(n))}
 		if script, ok := workflow.NodeScriptPath(n).Value(); ok {
 			node.ScriptPath = &script
 		}
@@ -189,13 +190,6 @@ func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.D
 		doc.Nodes[key] = node
 	}
 	return doc, nil
-}
-
-func optionalExportText[T ~string](value T) *T {
-	if value == "" {
-		return nil
-	}
-	return &value
 }
 
 func exportSelection[T ~string](value, configured T) f.Selection {

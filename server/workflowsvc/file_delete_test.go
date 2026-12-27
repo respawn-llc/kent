@@ -21,12 +21,13 @@ import (
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestProjectWorkflowFileDeleteTasksOnly(t *testing.T) {
 	f := newWorkflowFileDeleteFixture(t)
 	preview, err := f.service.PreviewProjectWorkflowFileDelete(t.Context(), &pb.FileDeletePreviewRequest{LinkId: f.link.ID, Mode: pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_ONLY})
-	if err != nil || preview.Impact.TaskCount != 1 || len(preview.Blockers) != 0 {
+	if err != nil || preview.Impact.TaskCount != 1 || !proto.Equal(preview.Blockers, &pb.FileDeletePreviewResponse_Blockers{}) {
 		t.Fatalf("delete preview: %+v, %v", preview, err)
 	}
 	result, err := f.service.DeleteProjectWorkflowFile(t.Context(), &pb.FileDeleteRequest{ConfirmedImpact: preview.Impact})
@@ -139,6 +140,27 @@ func TestProjectWorkflowFileDeleteKeepsNonNativeFile(t *testing.T) {
 	}
 }
 
+func TestConfirmedDeletionOfUnreadableWorkflowFile(t *testing.T) {
+	f := newWorkflowFileDeleteFixture(t)
+	if err := os.Chmod(f.path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(f.path); !errors.Is(err, os.ErrPermission) {
+		t.Skip("requires a filesystem and user enforcing read permissions")
+	}
+	preview := f.previewFileDeletion(t)
+	if preview.Source.Kind != pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_UNVERIFIED {
+		t.Fatal(preview)
+	}
+	result := f.confirmFileDeletion(t, preview)
+	if !result.Deleted || result.File.GetOutcome() != pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_DELETED {
+		t.Fatal(result)
+	}
+	if _, err := os.Stat(f.path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
 func TestProjectWorkflowFileDeleteRequiresUnverifiedSourceConfirmation(t *testing.T) {
 	f := newWorkflowFileDeleteFixture(t)
 	preview := f.previewFileDeletion(t)
@@ -146,8 +168,8 @@ func TestProjectWorkflowFileDeleteRequiresUnverifiedSourceConfirmation(t *testin
 		t.Fatal(err)
 	}
 	declined := f.confirmFileDeletion(t, preview)
-	if declined.Deleted || declined.File != nil || declined.GetPreview().GetSource().GetKind() != pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_UNVERIFIED || len(declined.GetPreview().GetBlockers()) != 1 ||
-		declined.Preview.Blockers[0].Kind != pb.FileDeleteBlockerKind_FILE_DELETE_BLOCKER_KIND_SOURCE_CHANGED {
+	if declined.Deleted || declined.File != nil || declined.GetPreview().GetSource().GetKind() != pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_UNVERIFIED ||
+		!proto.Equal(declined.GetPreview().GetBlockers(), &pb.FileDeletePreviewResponse_Blockers{SourceChanged: true}) {
 		t.Fatalf("unconfirmed source change: %+v", declined)
 	}
 	result := f.confirmFileDeletion(t, f.previewFileDeletion(t))
@@ -168,8 +190,8 @@ func TestProjectWorkflowFileDeleteRejectsStaleUnverifiedSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := f.service.DeleteProjectWorkflowFile(t.Context(), &pb.FileDeleteRequest{ConfirmedImpact: preview.Impact, ConfirmedSource: preview.Source})
-	if err != nil || result.Deleted || result.File != nil || len(result.GetPreview().GetBlockers()) != 1 ||
-		result.Preview.Blockers[0].Kind != pb.FileDeleteBlockerKind_FILE_DELETE_BLOCKER_KIND_SOURCE_CHANGED {
+	if err != nil || result.Deleted || result.File != nil ||
+		!proto.Equal(result.GetPreview().GetBlockers(), &pb.FileDeletePreviewResponse_Blockers{SourceChanged: true}) {
 		t.Fatalf("stale unverified source: %+v, %v", result, err)
 	}
 	if _, err := f.service.store.GetProjectWorkflowLink(t.Context(), f.link.ID); err != nil {

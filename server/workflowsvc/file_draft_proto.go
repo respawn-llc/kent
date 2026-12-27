@@ -135,10 +135,10 @@ func fileEdit(in *pb.FileDraftEdit) (workflowfile.Definition, workflowfile.Renam
 		Groups: fileMap(e.Groups, fileKey, fileKey), Transitions: fileMap(e.Transitions, fileKey, fileKey),
 		Branches: make(map[workflowfile.BranchRef]workflowfile.BranchRef, len(e.Branches)),
 		ParameterLists: fileList(e.ParameterLists, func(v *pb.FileDraftEdits_ParameterList) workflowfile.ParameterListEdit {
-			return workflowfile.ParameterListEdit{Original: fileBranchRef(v.Original), Edited: fileBranchRef(v.Edited), Positions: fileMap(v.Positions, asInt, asInt)}
+			return workflowfile.ParameterListEdit{Original: workflow.BranchKey{Transition: workflow.ModelKey(v.Original.GetTransition()), Branch: workflow.ModelKey(v.Original.GetBranch())}, Positions: fileMap(v.Positions, asInt, asInt)}
 		}),
 		JoinLists: fileList(e.JoinLists, func(v *pb.FileDraftEdits_JoinList) workflowfile.JoinListEdit {
-			return workflowfile.JoinListEdit{Original: fileKey(v.Original), Edited: fileKey(v.Edited), Positions: fileMap(v.Positions, asInt, asInt)}
+			return workflowfile.JoinListEdit{Original: workflow.ModelKey(v.Original), Positions: fileMap(v.Positions, asInt, asInt)}
 		})}
 	for _, rename := range e.Branches {
 		from := fileBranchRef(rename.Original)

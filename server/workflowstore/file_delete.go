@@ -17,20 +17,6 @@ const (
 	DeleteWorkflowTasksAndFile
 )
 
-type LinkedWorkflowDeleteBlockerKind uint8
-
-const (
-	LinkedWorkflowDeleteImpactChanged LinkedWorkflowDeleteBlockerKind = iota + 1
-	LinkedWorkflowDeleteCurrentNodes
-	LinkedWorkflowDeletePendingApprovals
-	LinkedWorkflowDeleteDefaultRequired
-)
-
-type LinkedWorkflowDeleteBlocker struct {
-	Kind  LinkedWorkflowDeleteBlockerKind
-	Count int64
-}
-
 type LinkedWorkflowDeleteImpact struct {
 	sqlitegen.GetLinkedWorkflowDeleteImpactRow
 	Mode LinkedWorkflowDeleteMode
@@ -39,18 +25,21 @@ type LinkedWorkflowDeleteImpact struct {
 type LinkedWorkflowDeleteResult struct {
 	Deleted  bool
 	Impact   LinkedWorkflowDeleteImpact
-	Blockers []LinkedWorkflowDeleteBlocker
+	Blockers LinkedWorkflowDeleteBlockers
 	TaskAttentionResolution
 }
 
-func (i LinkedWorkflowDeleteImpact) Blockers(replacementDefault *string) []LinkedWorkflowDeleteBlocker {
-	return slices.DeleteFunc([]LinkedWorkflowDeleteBlocker{
-		{LinkedWorkflowDeleteCurrentNodes, i.CurrentNodeCount},
-		{LinkedWorkflowDeletePendingApprovals, i.PendingApprovalCount},
-		{LinkedWorkflowDeleteDefaultRequired, i.DefaultReplacementCount},
-	}, func(b LinkedWorkflowDeleteBlocker) bool {
-		return b.Count <= 0 || b.Kind == LinkedWorkflowDeleteDefaultRequired && replacementDefault != nil
-	})
+type LinkedWorkflowDeleteBlockers struct {
+	CurrentNodes, PendingApprovals, DefaultRequired int64
+	ImpactChanged                                   bool
+}
+
+func (i LinkedWorkflowDeleteImpact) Blockers(replacementDefault *string) LinkedWorkflowDeleteBlockers {
+	b := LinkedWorkflowDeleteBlockers{CurrentNodes: i.CurrentNodeCount, PendingApprovals: i.PendingApprovalCount}
+	if replacementDefault == nil {
+		b.DefaultRequired = i.DefaultReplacementCount
+	}
+	return b
 }
 
 func (s *Store) PreviewLinkedWorkflowDelete(ctx context.Context, linkID string, mode LinkedWorkflowDeleteMode) (LinkedWorkflowDeleteImpact, error) {
@@ -98,10 +87,8 @@ func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWor
 		return LinkedWorkflowDeleteResult{}, err
 	}
 	result := LinkedWorkflowDeleteResult{Impact: impact, Blockers: impact.Blockers(replacementDefault)}
-	if current != impact || !slices.Equal(taskIDs, admittedTaskIDs) {
-		result.Blockers = append(result.Blockers, LinkedWorkflowDeleteBlocker{LinkedWorkflowDeleteImpactChanged, 1})
-	}
-	if len(result.Blockers) > 0 {
+	result.Blockers.ImpactChanged = current != impact || !slices.Equal(taskIDs, admittedTaskIDs)
+	if result.Blockers != (LinkedWorkflowDeleteBlockers{}) {
 		return result, nil
 	}
 	result.TaskAttentionResolution, err = s.workflowTasksAttentionResolution(ctx, q, taskIDs)
@@ -129,7 +116,7 @@ func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWor
 			return LinkedWorkflowDeleteResult{}, err
 		}
 		if replacements > 0 {
-			result.Blockers = append(result.Blockers, LinkedWorkflowDeleteBlocker{LinkedWorkflowDeleteDefaultRequired, replacements})
+			result.Blockers.DefaultRequired = replacements
 			return result, nil
 		}
 	}

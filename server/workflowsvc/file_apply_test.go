@@ -147,6 +147,19 @@ nodes:
 	replacementBytes := authored(1, 1, replacement)
 	write(replacementBytes)
 	check(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT)
+	if r, err := apply(); err != nil || r.GetSource().GetConflict() != pb.FileSourceStatus_CONFLICT_CHANGED_UUID {
+		t.Fatalf("Apply changed identity: %v, %v", r, err)
+	}
+	copyPath := filepath.Join(b.CanonicalRoot, "duplicate.kwf")
+	if err := os.WriteFile(copyPath, authored(1, 1, id), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	attached, err := s.AttachWorkflowFile(ctx, &pb.FileAttachRequest{
+		ProjectId: b.ProjectID, Selection: &pb.FileSelection{Path: copyPath, WorkspaceId: &b.WorkspaceID},
+	}, settings)
+	if err != nil || attached.GetSource().GetConflict() != pb.FileSourceStatus_CONFLICT_UUID_AT_OTHER_PATH {
+		t.Fatalf("Attach duplicate identity: %v, %v", attached, err)
+	}
 	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
 	hash := sha256.Sum256(replacementBytes)
 	if err != nil || opened.GetEdit().GetDraft().GetWorkflowId() != replacement.String() ||
@@ -221,11 +234,11 @@ transitions:
 		}
 		return r
 	}
-	missing := func(results []*pb.ModeValidationResult) bool {
+	missing := func(results []*pb.FileValidationResult) bool {
 		for _, v := range results {
 			if v.Mode == pb.ValidationMode_WORKFLOW_VALIDATION_MODE_EXECUTION {
-				return slices.ContainsFunc(v.Result.Errors, func(e *pb.WorkflowValidationError) bool {
-					return e.Code == pb.ValidationErrorCode_VALIDATION_ERROR_CODE_AGENT_ROLE_MISSING
+				return slices.ContainsFunc(v.Errors, func(e *pb.FileValidationResult_Issue) bool {
+					return e.Diagnostic.Code == pb.ValidationErrorCode_VALIDATION_ERROR_CODE_AGENT_ROLE_MISSING
 				})
 			}
 		}

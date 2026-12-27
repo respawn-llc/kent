@@ -25,12 +25,6 @@ var fileDeleteModes = [...]pb.FileDeleteMode{
 	workflowstore.DeleteWorkflowTasksOnly:    pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_ONLY,
 	workflowstore.DeleteWorkflowTasksAndFile: pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_AND_FILE,
 }
-var fileDeleteBlockers = [...]pb.FileDeleteBlockerKind{
-	workflowstore.LinkedWorkflowDeleteImpactChanged:    pb.FileDeleteBlockerKind_FILE_DELETE_BLOCKER_KIND_IMPACT_CHANGED,
-	workflowstore.LinkedWorkflowDeleteCurrentNodes:     pb.FileDeleteBlockerKind_FILE_DELETE_BLOCKER_KIND_CURRENT_NODES,
-	workflowstore.LinkedWorkflowDeletePendingApprovals: pb.FileDeleteBlockerKind_FILE_DELETE_BLOCKER_KIND_PENDING_APPROVALS,
-	workflowstore.LinkedWorkflowDeleteDefaultRequired:  pb.FileDeleteBlockerKind_FILE_DELETE_BLOCKER_KIND_DEFAULT_REQUIRED,
-}
 
 func workflowFileDeleteMode(mode pb.FileDeleteMode) (workflowstore.LinkedWorkflowDeleteMode, error) {
 	index := slices.Index(fileDeleteModes[:], mode)
@@ -48,10 +42,9 @@ func fileDeleteImpact(i workflowstore.LinkedWorkflowDeleteImpact) *pb.FileDelete
 	}
 }
 
-func projectFileDeleteBlockers(blockers []workflowstore.LinkedWorkflowDeleteBlocker) []*pb.FileDeletePreviewResponse_Blocker {
-	return fileList(blockers, func(b workflowstore.LinkedWorkflowDeleteBlocker) *pb.FileDeletePreviewResponse_Blocker {
-		return &pb.FileDeletePreviewResponse_Blocker{Kind: fileDeleteBlockers[b.Kind], Count: b.Count}
-	})
+func projectFileDeleteBlockers(b workflowstore.LinkedWorkflowDeleteBlockers) *pb.FileDeletePreviewResponse_Blockers {
+	return &pb.FileDeletePreviewResponse_Blockers{ImpactChanged: b.ImpactChanged, CurrentNodes: b.CurrentNodes,
+		PendingApprovals: b.PendingApprovals, DefaultRequired: b.DefaultRequired}
 }
 
 func (s *Service) PreviewProjectWorkflowFileDelete(ctx context.Context, req *pb.FileDeletePreviewRequest) (*pb.FileDeletePreviewResponse, error) {
@@ -63,7 +56,8 @@ func (s *Service) PreviewProjectWorkflowFileDelete(ctx context.Context, req *pb.
 	if err != nil {
 		return nil, err
 	}
-	return &pb.FileDeletePreviewResponse{Impact: fileDeleteImpact(impact), Blockers: projectFileDeleteBlockers(impact.Blockers(nil)), Source: inspectWorkflowFileForDeletion(impact)}, nil
+	source, _ := inspectWorkflowFileForDeletion(impact)
+	return &pb.FileDeletePreviewResponse{Impact: fileDeleteImpact(impact), Blockers: projectFileDeleteBlockers(impact.Blockers(nil)), Source: source}, nil
 }
 
 func (s *Service) DeleteProjectWorkflowFile(ctx context.Context, req *pb.FileDeleteRequest) (*pb.FileDeleteResponse, error) {
@@ -82,36 +76,30 @@ func (s *Service) deleteProjectWorkflowFile(ctx context.Context, req *pb.FileDel
 	if err != nil {
 		return nil, err
 	}
-	tasks := make([]workflow.TaskID, len(ids))
-	for i, id := range ids {
-		tasks[i] = workflow.TaskID(id)
-	}
+	tasks := fileList(ids, func(id string) workflow.TaskID { return workflow.TaskID(id) })
 	result := &pb.FileDeleteResponse{}
 	err = s.taskMutations.RunMany(ctx, tasks, func(ctx context.Context) error {
 		impact, err := s.store.PreviewLinkedWorkflowDelete(ctx, confirmed.LinkId, mode)
 		if err != nil {
 			return err
 		}
-		blockers := projectFileDeleteBlockers(impact.Blockers(req.ReplacementDefault))
 		projected := fileDeleteImpact(impact)
-		if !proto.Equal(confirmed, projected) {
-			blockers = append(blockers, &pb.FileDeletePreviewResponse_Blocker{Kind: pb.FileDeleteBlockerKind_FILE_DELETE_BLOCKER_KIND_IMPACT_CHANGED, Count: 1})
-		}
-		source := inspectWorkflowFileForDeletion(impact)
-		if source != nil && source.Kind != pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_MISSING && !matchesFileDeleteSource(source, req.ConfirmedSource) {
-			blockers = append(blockers, &pb.FileDeletePreviewResponse_Blocker{Kind: pb.FileDeleteBlockerKind_FILE_DELETE_BLOCKER_KIND_SOURCE_CHANGED, Count: 1})
-		}
+		facts := impact.Blockers(req.ReplacementDefault)
+		facts.ImpactChanged = !proto.Equal(confirmed, projected)
+		blockers := projectFileDeleteBlockers(facts)
+		source, _ := inspectWorkflowFileForDeletion(impact)
+		blockers.SourceChanged = source != nil && source.Kind != pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_MISSING && !matchesFileDeleteSource(source, req.ConfirmedSource)
 		for _, task := range tasks {
 			if err := s.currentNodeExecution.EnsureTaskQuiescent(task); err != nil {
 				if !errors.Is(err, workflowexecution.ErrTaskExecutionNotQuiescent) {
 					return err
 				}
-				blockers = append(blockers, &pb.FileDeletePreviewResponse_Blocker{Kind: pb.FileDeleteBlockerKind_FILE_DELETE_BLOCKER_KIND_TASK_BUSY, Count: 1})
+				blockers.TaskBusy = true
 				break
 			}
 		}
 		result.Preview = &pb.FileDeletePreviewResponse{Impact: projected, Blockers: blockers, Source: source}
-		if len(blockers) > 0 {
+		if blockers.SourceChanged || blockers.TaskBusy || facts != (workflowstore.LinkedWorkflowDeleteBlockers{}) {
 			return nil
 		}
 		deleted, err := s.store.DeleteLinkedWorkflowTasks(ctx, impact, ids, req.ReplacementDefault)
@@ -134,36 +122,33 @@ func (s *Service) deleteProjectWorkflowFile(ctx context.Context, req *pb.FileDel
 	return result, err
 }
 
-func inspectWorkflowFileForDeletion(impact workflowstore.LinkedWorkflowDeleteImpact) *pb.FileDeletePreviewResponse_Source {
+func inspectWorkflowFileForDeletion(impact workflowstore.LinkedWorkflowDeleteImpact) (source *pb.FileDeletePreviewResponse_Source, removable bool) {
 	if impact.Mode != workflowstore.DeleteWorkflowTasksAndFile {
-		return nil
+		return nil, false
 	}
 	if !impact.Path.Valid {
-		return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_MISSING}
+		return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_MISSING}, false
 	}
 	path := impact.Path.String
 	file := readWorkflowFileAt(path, nil, nil)
 	switch {
 	case file.Source.Outcome == workflowstore.FileSourceMissing:
-		return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_MISSING}
+		return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_MISSING}, false
 	case file.id != nil && *file.id != impact.WorkflowID:
-		return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_REPLACEMENT}
+		return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_REPLACEMENT}, false
 	case file.Source.Path != path:
-		return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_UNVERIFIED, Diagnostic: new(fmt.Sprintf("Workflow source path %q now resolves to %q", path, file.Source.Path))}
+		return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_UNVERIFIED, Diagnostic: new(fmt.Sprintf("Workflow source path %q now resolves to %q", path, file.Source.Path))}, false
 	case file.id != nil:
-		return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_VERIFIED}
+		return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_VERIFIED}, true
 	}
-	source := pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_UNVERIFIED, Diagnostic: fileDiagnostic(file.Source.Diagnostic)}
-	if file.Base != nil {
-		source.Fingerprint = file.Base.Fingerprint
-	}
-	return &source
+	return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_UNVERIFIED,
+		Diagnostic: fileDiagnostic(file.Source.Diagnostic), Fingerprint: file.Base.GetFingerprint()}, file.permissions != nil
 }
 
 func removeSelectedWorkflowFile(impact workflowstore.LinkedWorkflowDeleteImpact, confirmed *pb.FileDeletePreviewResponse_Source) *pb.FileDeleteResponse_Completion {
-	source := confirmed
+	source, removable := confirmed, false
 	if confirmed.Kind == pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_VERIFIED || confirmed.Kind == pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_UNVERIFIED {
-		source = inspectWorkflowFileForDeletion(impact)
+		source, removable = inspectWorkflowFileForDeletion(impact)
 	}
 	switch source.Kind {
 	case pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_MISSING:
@@ -174,7 +159,7 @@ func removeSelectedWorkflowFile(impact workflowstore.LinkedWorkflowDeleteImpact,
 	if !matchesFileDeleteSource(source, confirmed) {
 		return &pb.FileDeleteResponse_Completion{Outcome: pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_REMOVAL_FAILED, Diagnostic: new("Workflow file changed before removal")}
 	}
-	if source.Kind == pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_UNVERIFIED && source.Fingerprint == nil {
+	if !removable {
 		return &pb.FileDeleteResponse_Completion{Outcome: pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_REMOVAL_FAILED, Diagnostic: source.Diagnostic}
 	}
 	err := os.Remove(impact.Path.String)

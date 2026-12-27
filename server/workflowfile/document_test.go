@@ -1,32 +1,130 @@
 package workflowfile
 
 import (
-	"crypto/sha256"
 	"errors"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 	"strings"
 	"testing"
 )
 
+type draftFixture struct {
+	Definition
+	base *Document
+}
+
+func openDraft(t *testing.T, input string) draftFixture {
+	t.Helper()
+	base, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return draftFixture{edited.Definition, base}
+}
+
+func (d draftFixture) Render(edit Renames) ([]byte, *SavedEdit, error) {
+	prepared, err := d.base.Prepare(d.Definition, edit)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, _, saved, err := prepared(d.ID, d.Revision, nil)
+	return raw, saved, err
+}
+
+func TestFinalizedParameterEvidence(t *testing.T) {
+	ref := BranchRef{"finish", "next"}
+	for _, tc := range []struct {
+		name, parameters string
+		edit             func([]Parameter) Renames
+		want             []bool
+		key              *string
+	}{
+		{
+			"aliased key edited through description",
+			"[{key: two, description: &key ''}, {key: *key}]",
+			func(rows []Parameter) Renames {
+				rows[0].Description = "Team handoff"
+				return Renames{}
+			},
+			[]bool{false, false},
+			new("Team handoff"),
+		},
+		{
+			"valid key moves ahead of retained invalid key through a shared list",
+			"&rows [null, {key: null}, {key: one}]}, other: {to: done, parameters: *rows",
+			func(rows []Parameter) Renames {
+				rows[0], rows[1] = rows[1], rows[0]
+				return Renames{ParameterLists: []ParameterListEdit{{branchKey(ref), map[int]int{0: 1, 1: 0}}}}
+			},
+			[]bool{false, true},
+			nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := strings.Replace(sample, "[{key: two}, {key: one}]", tc.parameters, 1)
+			edited := openDraft(t, input)
+			edits := tc.edit(edited.Transitions["finish"].Branches["next"].Parameters)
+			p, err := edited.base.Prepare(edited.Definition, edits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, saved, evidence, err := p(edited.ID, edited.Revision+1, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, branch := range saved.Transitions["finish"].Branches {
+				if got := branch.Parameters[1].Key; optional(got) != optional(tc.key) {
+					t.Errorf("branch %s Parameter 1: got key %v, want %v", key, got, tc.key)
+				}
+				for i := range branch.Parameters {
+					if evidence.PreservedInvalidKey(branchKey(BranchRef{"finish", key}), i) != tc.want[i] {
+						t.Errorf("branch %s Parameter %d: wrong invalid key evidence", key, i)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestNoOpWithHexRevision(t *testing.T) {
+	input := strings.Replace(sample, "revision: 4", "revision: 0x3", 1)
+	base, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := base.Prepare(live.Definition, Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, saved, _, err := p(live.ID, 4, live)
+	if err != nil || string(raw) != input || saved.Revision != 3 {
+		t.Fatal(string(raw), err)
+	}
+}
+
 func TestNewDocumentHasNoRenameAuthority(t *testing.T) {
 	d, err := Decode([]byte(sample))
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, edit, err := (Document{Definition: d.Definition}).Render(Renames{Nodes: map[Key]Key{"previous": "work"}})
+	_, created, err := d.Definition.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(edit.PairsFor(sha256.Sum256(raw)).Nodes) != 0 {
-		t.Fatal("new document transferred an existing Node identity")
+	if _, ok := created.Nodes["work"]; !ok {
+		t.Fatal("new document lost authored Node key")
 	}
 }
 
 func TestRenderRenamedDocument(t *testing.T) {
-	d, err := Decode([]byte(strings.Replace(sample, "transitions:", "transitions:\n  a: {x-origin: first}\n  b: {x-origin: second}", 1)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, strings.Replace(sample, "transitions:", "transitions:\n  a: {x-origin: first}\n  b: {x-origin: second}", 1))
 	d.Transitions["c"] = d.Transitions["b"]
 	d.Transitions["b"] = d.Transitions["a"]
 	delete(d.Transitions, "a")
@@ -66,10 +164,7 @@ transitions:
 
 func TestRenameJoinProviderTransition(t *testing.T) {
 	input := strings.Replace(sample, "input_name: summary", "input_name: summary, x-note: keep", 1)
-	d, err := Decode([]byte(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, input)
 	d.Transitions["complete"] = d.Transitions["finish"]
 	delete(d.Transitions, "finish")
 	d.Nodes["review"] = d.Nodes["joined"]
@@ -99,10 +194,7 @@ func TestRenameJoinProviderTransition(t *testing.T) {
 func TestSharedJoinProviderEdit(t *testing.T) {
 	input := strings.NewReplacer("join_inputs: [", "join_inputs: &inputs [", "  done:", "  second: {kind: join, join_inputs: *inputs}\n  done:").Replace(sample)
 	for _, node := range []Key{"joined", "second"} {
-		d, err := Decode([]byte(input))
-		if err != nil {
-			t.Fatal(err)
-		}
+		d := openDraft(t, input)
 		d.Nodes[node].JoinInputProviders[0].Provider.Transition = "begin"
 		raw, _, err := d.Render(Renames{})
 		if err != nil {
@@ -122,10 +214,7 @@ func TestSharedJoinProviderEdit(t *testing.T) {
 
 func TestJoinProviderPositionsAfterNull(t *testing.T) {
 	input := strings.Replace(sample, "join_inputs: [", "join_inputs: [null, {input_name: first, provider: {transition: begin, branch: check}}, ", 1)
-	d, err := Decode([]byte(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, input)
 	if rows := d.Nodes["joined"].JoinInputProviders; len(rows) != 2 || rows[1].InputName != "summary" {
 		t.Fatal(rows)
 	}
@@ -144,24 +233,18 @@ func TestJoinProviderPositionsAfterNull(t *testing.T) {
 }
 
 func TestRenderInheritedGraphEdits(t *testing.T) {
-	d, err := Decode([]byte(strings.Replace(sample, "nodes:", "nodes:\n  <<: {work: {kind: agent}}", 1)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, strings.Replace(sample, "nodes:", "nodes:\n  <<: {work: {kind: agent}}", 1))
 	d.Revision++
 	d.Nodes["other"] = d.Nodes["work"]
 	delete(d.Nodes, "work")
 	if _, _, err := d.Render(Renames{Nodes: map[Key]Key{"work": "other"}}); err == nil {
 		t.Error("rename exposed an inherited Node at the original key")
 	}
-	d, err = Decode([]byte(`schema_version: 1
+	d = openDraft(t, `schema_version: 1
 revision: 4
 id: 73fa76c6-86a9-42fa-8408-24be6f5fd07b
 <<: {transitions: {finish: {branches: {next: {to: done}}}}}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
+`)
 	d.Revision++
 	d.Transitions["finish"].Branches["extra"] = Branch{Target: "done"}
 	if _, _, err := d.Render(Renames{}); err == nil {
@@ -170,10 +253,7 @@ id: 73fa76c6-86a9-42fa-8408-24be6f5fd07b
 }
 
 func TestInheritedBranchSwap(t *testing.T) {
-	d, err := Decode([]byte(strings.Replace(sample, "transitions:\n  begin:", "transitions:\n  <<:\n    begin:", 1)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, strings.Replace(sample, "transitions:\n  begin:", "transitions:\n  <<:\n    begin:", 1))
 	b := d.Transitions["begin"].Branches
 	b["check"], b["next"] = b["next"], b["check"]
 	a, z := BranchRef{"begin", "check"}, BranchRef{"begin", "next"}
@@ -222,10 +302,7 @@ func TestSchemaVersions(t *testing.T) {
 
 func TestSharedPrompt(t *testing.T) {
 	input := strings.Replace(sample, "to: work}, check: {to: check", "to: work, prompt: &p {text: initial, extension: keep}}, check: {to: check, prompt: *p", 1)
-	d, err := Decode([]byte(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, input)
 	const exact = "  hello\nworld  \n"
 	check := d.Transitions["begin"].Branches["check"]
 	if err := check.Prompt.Encode(map[string]string{"text": exact}); err != nil {
@@ -236,10 +313,7 @@ func TestSharedPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := Decode(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reopened := openDraft(t, string(raw))
 	for _, b := range reopened.Transitions["begin"].Branches {
 		var ext struct {
 			Extension string `yaml:"extension"`
@@ -256,14 +330,11 @@ func TestSharedPrompt(t *testing.T) {
 
 func TestSharedTransitionParameters(t *testing.T) {
 	input := strings.Replace(sample, "finish: {", "finish: &shared {", 1) + "  alias: *shared\n"
-	d, err := Decode([]byte(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, input)
 	ref := BranchRef{"alias", "next"}
 	params := d.Transitions["alias"].Branches["next"].Parameters
 	params[0], params[1] = params[1], params[0]
-	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 1, 1: 0}}}})
+	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{branchKey(ref), map[int]int{0: 1, 1: 0}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,36 +352,29 @@ func TestSharedTransitionParameters(t *testing.T) {
 
 func TestClearInheritedFields(t *testing.T) {
 	input := strings.NewReplacer("group: team", "<<: {group: team}", "{key: two}", "{<<: {key: two}, key: override}").Replace(sample)
-	d, err := Decode([]byte(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, input)
 	work := d.Nodes["work"]
 	work.Group = nil
 	d.Nodes["work"] = work
 	if _, _, err := d.Render(Renames{}); err == nil {
 		t.Error("accepted an inherited group after clear")
 	}
-	work.Group = new(Key("team"))
-	d.Nodes["work"] = work
+	d = openDraft(t, input)
 	ref := BranchRef{"finish", "next"}
 	d.Transitions["finish"].Branches["next"].Parameters[0].Key = nil
-	if _, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 0, 1: 1}}}}); err == nil {
+	if _, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{branchKey(ref), map[int]int{0: 0, 1: 1}}}}); err == nil {
 		t.Error("accepted an inherited Parameter key after clear")
 	}
 
-	d, err = Decode([]byte(strings.Replace(sample, "kind: script, script_path:", "kind: script, name: null, script_path:", 1)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d = openDraft(t, strings.Replace(sample, "kind: script, script_path:", "kind: script, name: null, script_path:", 1))
 	work = d.Nodes["work"]
 	work.Group = nil
 	d.Nodes["work"] = work
-	candidate, err := d.Prepare(d.Definition, Renames{})
+	candidate, err := d.base.Prepare(d.Definition, Renames{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, saved, _, err := candidate.Finalize(d.ID, d.Revision, nil)
+	raw, saved, _, err := candidate(d.ID, d.Revision, nil)
 	if err != nil || saved.Nodes["work"].Group != nil {
 		t.Fatal(string(raw), err)
 	}
@@ -325,15 +389,12 @@ func TestClearInheritedFields(t *testing.T) {
 }
 
 func TestFirstParameterFromNull(t *testing.T) {
-	d, err := Decode([]byte(strings.Replace(sample, "[{key: two}, {key: one}]", "null", 1)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, strings.Replace(sample, "[{key: two}, {key: one}]", "null", 1))
 	ref := BranchRef{"finish", "next"}
 	branch := d.Transitions["finish"].Branches["next"]
 	branch.Parameters = []Parameter{{Key: new("summary"), Description: "Report"}}
 	d.Transitions["finish"].Branches["next"] = branch
-	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{Original: ref, Edited: ref}}})
+	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{Original: branchKey(ref)}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,16 +410,13 @@ func TestFirstParameterFromNull(t *testing.T) {
 
 func TestSharedParameterListMovesOnce(t *testing.T) {
 	input := strings.Replace(sample, "parameters: [{key: two}, {key: one}]", "parameters: &rows [{key: two}, {key: one}]}, other: {parameters: *rows", 1)
-	d, err := Decode([]byte(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, input)
 	var moves []ParameterListEdit
 	for _, key := range []Key{"next", "other"} {
 		ref := BranchRef{"finish", key}
 		rows := d.Transitions["finish"].Branches[key].Parameters
 		rows[0], rows[1] = rows[1], rows[0]
-		moves = append(moves, ParameterListEdit{ref, ref, map[int]int{0: 1, 1: 0}})
+		moves = append(moves, ParameterListEdit{branchKey(ref), map[int]int{0: 1, 1: 0}})
 	}
 	if _, _, err := d.Render(Renames{ParameterLists: moves}); err == nil {
 		t.Fatal("replayed positions on the same shared sequence")
@@ -366,14 +424,11 @@ func TestSharedParameterListMovesOnce(t *testing.T) {
 }
 
 func TestParameterPositionsAfterNull(t *testing.T) {
-	d, err := Decode([]byte(strings.Replace(sample, "{key: two}", "null, {key: two, x-note: keep}", 1)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, strings.Replace(sample, "{key: two}", "null, {key: two, x-note: keep}", 1))
 	ref := BranchRef{"finish", "next"}
 	params := d.Transitions["finish"].Branches["next"].Parameters
 	params[0], params[1] = params[1], params[0]
-	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 1, 1: 0}}}})
+	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{branchKey(ref), map[int]int{0: 1, 1: 0}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,22 +444,16 @@ func TestParameterPositionsAfterNull(t *testing.T) {
 
 func TestSharedParameterDescription(t *testing.T) {
 	input := strings.Replace(sample, "{key: two}, {key: one}", "{key: two, description: &desc original}, {key: one, description: *desc}", 1)
-	d, err := Decode([]byte(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, input)
 	ref := BranchRef{"finish", "next"}
-	edit := Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 0, 1: 1}}}}
+	edit := Renames{ParameterLists: []ParameterListEdit{{branchKey(ref), map[int]int{0: 0, 1: 1}}}}
 	rows := d.Transitions["finish"].Branches["next"].Parameters
 	rows[0].Description, rows[1].Description = "first", "second"
 	if _, _, err := d.Render(edit); err == nil {
 		t.Fatal("accepted conflicting descriptions for one shared value")
 	}
 	for _, description := range []string{"original", "second"} {
-		d, err := Decode([]byte(input))
-		if err != nil {
-			t.Fatal(err)
-		}
+		d := openDraft(t, input)
 		rows := d.Transitions["finish"].Branches["next"].Parameters
 		rows[0].Description, rows[1].Description = description, "second"
 		raw, _, err := d.Render(edit)
@@ -424,14 +473,11 @@ func TestSharedParameterDescription(t *testing.T) {
 
 func TestOrderedParameters(t *testing.T) {
 	input := strings.Replace(sample, "{key: two}, {key: one}", "null, {key: null, x: first}, {x: second}, {key: '', x: third}", 1)
-	d, err := Decode([]byte(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := openDraft(t, input)
 	ref := BranchRef{"finish", "next"}
 	params := d.Transitions["finish"].Branches["next"].Parameters
 	params[0], params[1] = params[1], params[0]
-	raw, evidence, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 1, 1: 0, 2: 2}}}})
+	raw, evidence, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{branchKey(ref), map[int]int{0: 1, 1: 0, 2: 2}}}})
 	if err != nil {
 		t.Fatal(err)
 	}

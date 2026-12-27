@@ -2,9 +2,11 @@ package workflowsvc
 
 import (
 	"cmp"
+	"errors"
 	"maps"
 	"slices"
 
+	"core/server/metadata"
 	"core/server/workflow"
 	"core/server/workflowstore"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
@@ -21,8 +23,19 @@ func workflowFileSource(v *workflowstore.FileSourceStatus) *pb.FileSourceStatus 
 	if v == nil {
 		return nil
 	}
-	return &pb.FileSourceStatus{Path: v.Path, Outcome: fileSourceOutcomes[v.Outcome], Revision: v.Revision,
+	out := &pb.FileSourceStatus{Path: v.Path, Outcome: fileSourceOutcomes[v.Outcome], Revision: v.Revision,
 		AppliedRevision: v.AppliedRevision, Diagnostic: fileDiagnostic(v.Diagnostic)}
+	var conflict metadata.WorkflowSourceConflict
+	if errors.As(v.Diagnostic, &conflict) {
+		out.Conflict = new(fileSourceConflicts[conflict.Reason])
+	}
+	return out
+}
+
+var fileSourceConflicts = map[metadata.SourceConflictReason]pb.FileSourceStatus_Conflict{
+	metadata.SourceUUIDChanged:     pb.FileSourceStatus_CONFLICT_CHANGED_UUID,
+	metadata.SourceUUIDAtOtherPath: pb.FileSourceStatus_CONFLICT_UUID_AT_OTHER_PATH,
+	metadata.SourceMultipleClaims:  pb.FileSourceStatus_CONFLICT_MULTIPLE_CLAIMS,
 }
 
 var fileSourceOutcomes = map[workflowstore.FileSourceOutcome]pb.FileSourceOutcome{
@@ -38,47 +51,47 @@ var fileSourceOutcomes = map[workflowstore.FileSourceOutcome]pb.FileSourceOutcom
 	workflowstore.FileSourceIdentityConflict: pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT,
 }
 
-func fileValidation(def workflow.Definition, results map[workflow.ValidationContext]workflow.ValidationResult) ([]*pb.ModeValidationResult, error) {
+func fileValidation(def workflow.Definition, results map[workflow.ValidationContext]workflow.ValidationResult) ([]*pb.FileValidationResult, error) {
 	contexts := slices.Sorted(maps.Keys(results))
-	out, err := workflowValidationResults(&def.ID, contexts, results)
-	if err != nil || len(out) == 0 {
-		return out, err
+	modes, err := workflowValidationResults(def.ID, contexts, results)
+	if err != nil || len(modes) == 0 {
+		return nil, err
 	}
-	locations := map[string]*pb.WorkflowValidationError_FileLocation{}
+	locations := map[string]*pb.FileValidationLocation{}
 	for _, group := range def.NodeGroups {
-		locations[group.ID] = &pb.WorkflowValidationError_FileLocation{Group: new(string(group.Key))}
+		locations[group.ID] = &pb.FileValidationLocation{Group: new(string(group.Key))}
 	}
 	for _, node := range def.Nodes {
-		locations[string(workflow.NodeIDOf(node))] = &pb.WorkflowValidationError_FileLocation{Node: new(string(workflow.NodeKey(node)))}
+		locations[string(workflow.NodeIDOf(node))] = &pb.FileValidationLocation{Node: new(string(workflow.NodeKey(node)))}
 	}
 	for _, transition := range def.TransitionGroups {
-		locations[string(transition.ID)] = &pb.WorkflowValidationError_FileLocation{Transition: new(string(transition.TransitionID))}
+		locations[string(transition.ID)] = &pb.FileValidationLocation{Transition: new(string(transition.TransitionID))}
 	}
 	for _, branch := range def.Edges {
-		locations[string(branch.ID)] = &pb.WorkflowValidationError_FileLocation{
+		locations[string(branch.ID)] = &pb.FileValidationLocation{
 			Transition: locations[string(branch.TransitionGroupID)].Transition, Branch: new(string(branch.Key)),
 		}
 	}
-	for i, mode := range out {
+	out := make([]*pb.FileValidationResult, len(modes))
+	for i, mode := range modes {
+		out[i] = &pb.FileValidationResult{Mode: mode.Mode, Valid: mode.Result.Valid}
 		for j, issue := range mode.Result.Errors {
-			location := cmp.Or(locations[issue.GetEdgeId()], locations[issue.GetNodeId()], locations[issue.GetTransitionGroupId()])
-			issue.FileLocation = location
-			if at := results[contexts[i]].Errors[j].ParameterIndex; at != nil && location != nil {
-				issue.FileLocation = &pb.WorkflowValidationError_FileLocation{
-					Group: location.Group, Node: location.Node, Transition: location.Transition, Branch: location.Branch,
-					ParameterIndex: new(uint32(*at)),
-				}
+			entry := &pb.FileValidationResult_Issue{Diagnostic: issue,
+				Location: cmp.Or(locations[issue.GetEdgeId()], locations[issue.GetNodeId()], locations[issue.GetTransitionGroupId()])}
+			if at := results[contexts[i]].Errors[j].ParameterIndex; at != nil {
+				entry.ParameterIndex = new(uint32(*at))
 			}
 			for _, id := range issue.RelatedIds {
 				if location := locations[id]; location != nil {
-					issue.RelatedFileLocations = append(issue.RelatedFileLocations, location)
+					entry.Related = append(entry.Related, location)
 				}
 			}
 			issue.NodeId, issue.EdgeId, issue.TransitionGroupId, issue.RelatedIds = nil, nil, nil, nil
 			if issue.Details != nil {
-				issue.ProviderFileLocation = locations[issue.Details.GetProviderEdgeId()]
+				entry.Provider = locations[issue.Details.GetProviderEdgeId()]
 				issue.Details.ProviderEdgeId = nil
 			}
+			out[i].Errors = append(out[i].Errors, entry)
 		}
 	}
 	return out, nil

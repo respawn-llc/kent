@@ -56,7 +56,7 @@ transitions:
 	branch.Parameters = []*pb.FileDraft_Parameter{{Description: "new invalid row", Purpose: "ordinary"}}
 	ref := &pb.FileBranchKey{Transition: "finish", Branch: "next"}
 	req := &pb.FileSaveRequest{Selection: selection, Edit: opened.Edit}
-	req.Edit.Edits = &pb.FileDraftEdits{ParameterLists: []*pb.FileDraftEdits_ParameterList{{Original: ref, Edited: ref}}}
+	req.Edit.Edits = &pb.FileDraftEdits{ParameterLists: []*pb.FileDraftEdits_ParameterList{{Original: ref}}}
 	got, err := s.SaveWorkflowFile(ctx, req, settings)
 	if err != nil || got.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT {
 		t.Fatalf("new invalid key: %+v %v", got, err)
@@ -161,6 +161,21 @@ func TestSaveWorkflowFileOverwritesBrokenBodyAtNextRevision(t *testing.T) {
 	conflict, err := s.SaveWorkflowFile(ctx, req, settings)
 	if err != nil || conflict.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_CONFLICT || conflict.Saved != nil {
 		t.Fatalf("Save conflict: %+v, %v", conflict, err)
+	}
+	unsupported := fmt.Appendf(nil, "schema_version: 2\nrevision: 8\nid: %s\nnodes: {start: {kind: start}}\n", id)
+	if err := os.WriteFile(path, unsupported, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, overwrite := range []bool{false, true} {
+		req.Overwrite = overwrite
+		kept, err := s.SaveWorkflowFile(ctx, req, settings)
+		if err != nil || kept.GetOutcome() != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SOURCE_ERROR ||
+			kept.GetSource().GetOutcome() != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNSUPPORTED || kept.GetSaved() != nil {
+			t.Fatalf("unsupported source, overwrite=%t: %v, %v", overwrite, kept, err)
+		}
+		if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, unsupported) {
+			t.Fatalf("unsupported source bytes: %q, %v", data, err)
+		}
 	}
 	req.Overwrite = true
 	replacement := fmt.Appendf(nil, "schema_version: 1\nrevision: invalid\nid: %s\nnodes: []\n", runtimeids.NewWorkflowID())

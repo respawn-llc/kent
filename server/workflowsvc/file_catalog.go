@@ -12,6 +12,7 @@ import (
 
 	"core/server/metadata"
 	"core/server/workflowfile"
+	"core/server/workflowview"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/serverapi"
 	"core/shared/textutil"
@@ -29,10 +30,7 @@ func workflowFilePage(window serverapi.OffsetWindow, entries []*pb.FileCatalogEn
 	rows, next := serverapi.TrimOffsetLookahead(window, entries)
 	out := &pb.FileCatalogResponse{Entries: rows}
 	if next != nil {
-		if *next > math.MaxUint32 {
-			return nil, errors.New("Workflow file page offset out of range")
-		}
-		out.NextOffset = new(uint32(*next))
+		out.NextOffset = new(int64(*next))
 	}
 	return out, nil
 }
@@ -49,6 +47,28 @@ func (s *Service) ListRecentWorkflowFiles(ctx context.Context, req *pb.FilePageR
 	return workflowFilePage(window, fileList(rows, func(e metadata.RecentWorkflowFile) *pb.FileCatalogEntry {
 		return &pb.FileCatalogEntry{Path: &e.Path, Name: metadata.OptionalString(e.Name)}
 	}))
+}
+
+func (s *Service) ListProjectWorkflowFiles(ctx context.Context, req *pb.ListRequest) (*pb.ProjectFileCatalog, error) {
+	if req.GetProjectId() == "" {
+		return nil, errors.New("a Project is required")
+	}
+	rows, err := s.listWorkflowRecords(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	out := &pb.ProjectFileCatalog{}
+	if rows.NextOffset != nil {
+		out.NextOffset = new(int64(*rows.NextOffset))
+	}
+	for _, row := range rows.Workflows {
+		record, err := workflowview.ProjectRecord(row)
+		if err != nil {
+			return nil, err
+		}
+		out.Entries = append(out.Entries, &pb.ProjectFileCatalog_Entry{Workflow: record, LinkId: row.ProjectLink.ID, SourcePath: row.ProjectLink.SourcePath})
+	}
+	return out, nil
 }
 
 func (s *Service) workflowDirectory(ctx context.Context, project, workspace *string) (string, error) {

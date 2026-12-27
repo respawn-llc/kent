@@ -196,7 +196,7 @@ func TestFileApplyBindsExistingWorkflow(t *testing.T) {
 		`{"transition_parameters":{"done":{"summary":"approved"}}}`, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	raw, _, err := (workflowfile.Document{Definition: req.Definition}).Render(workflowfile.Renames{})
+	raw, _, err := req.Definition.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,19 +204,13 @@ func TestFileApplyBindsExistingWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened.Revision++
-	opened.Transitions["finish"] = opened.Transitions["done"]
-	opened.Transitions["done"] = opened.Transitions["start"]
-	delete(opened.Transitions, "start")
-	raw, req.SavedEdit, err = opened.Render(workflowfile.Renames{Transitions: map[workflowfile.Key]workflowfile.Key{"start": "done", "done": "finish"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved, err := workflowfile.Decode(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Definition, req.Hash = saved.Definition, sha256.Sum256(raw)
+	req.Definition.Revision++
+	transitions := req.Definition.Transitions
+	transitions["finish"] = transitions["done"]
+	transitions["done"] = transitions["start"]
+	delete(transitions, "start")
+	raw, saved, evidence := saveEditedDefinition(t, opened, req.Definition, workflowfile.Renames{Transitions: map[workflowfile.Key]workflowfile.Key{"start": "done", "done": "finish"}})
+	req.Definition, req.Hash, req.SavedEdit = saved.Definition, sha256.Sum256(raw), evidence
 	apply(FileApplied)
 	nodes, err := s.ListCurrentNodes(ctx, task.ID)
 	if err != nil || len(nodes) != 1 {

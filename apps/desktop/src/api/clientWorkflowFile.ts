@@ -1,24 +1,41 @@
 import { create } from "@app/server-api-contract";
-import type { ModeValidationResultValid } from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
 import * as file from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_file_pb";
-import { projectWorkflowLink, workflowValidationResults } from "./clientWorkflowProjection";
+import { projectWorkflowLink, workflowRecord, workflowValidationError } from "./clientWorkflowProjection";
+import { workflowValidationMode } from "./workflowProtoValues";
 
-function withValidation<T extends { validationResults: readonly ModeValidationResultValid[] }>({
+function withValidation<T extends { validationResults: readonly file.FileValidationResultValid[] }>({
   validationResults,
   ...facts
 }: T) {
-  return { ...facts, validation: workflowValidationResults(validationResults) };
+  return {
+    ...facts,
+    validation: Object.fromEntries(
+      validationResults.map(({ mode, valid, errors }) => [
+        workflowValidationMode.decode(mode),
+        {
+          valid,
+          errors: errors.map(({ diagnostic, ...coordinates }) => ({
+            ...workflowValidationError(diagnostic),
+            ...coordinates,
+          })),
+        },
+      ]),
+    ),
+  };
+}
+
+export function workflowProjectFileCatalog({ entries, nextOffset }: file.ProjectFileCatalogValid) {
+  return {
+    entries: entries.map(({ workflow, linkId, sourcePath }) => ({
+      ...workflowRecord(workflow),
+      linkId,
+      sourcePath,
+    })),
+    nextOffset,
+  };
 }
 
 export const workflowFileOpen = withValidation<file.FileOpenResponseValid>;
-
-export function workflowFileSaveInput(
-  selection: file.FileSelection,
-  edit: Omit<file.FileDraftEdit, "$typeName">,
-  options: Pick<file.FileSaveRequest, "overwrite" | "confirmation">,
-) {
-  return create(file.FileSaveRequestSchema, { selection, edit, ...options });
-}
 
 export function workflowFileApply(value: file.FileApplyResponseValid) {
   return { apply: value.apply ? fileApply(value.apply) : null, source: value.source ?? null };
@@ -33,8 +50,7 @@ export function workflowFileSave({ apply, ...facts }: file.FileSaveResponseValid
 }
 
 export function workflowFileDeleteInput(
-  impact: file.FileDeleteImpact,
-  source: file.FileDeletePreviewResponse["source"],
+  { impact, source }: file.FileDeletePreviewResponseValid,
   replacementDefault?: string,
 ) {
   return create(file.FileDeleteRequestSchema, {
@@ -42,14 +58,4 @@ export function workflowFileDeleteInput(
     confirmedSource: source && { kind: source.kind, fingerprint: source.fingerprint },
     replacementDefault,
   });
-}
-
-export function workflowFileDelete({ preview, deleted, file }: file.FileDeleteResponseValid) {
-  return {
-    deleted,
-    file,
-    impact: preview?.impact,
-    source: preview?.source,
-    blockers: preview?.blockers ?? [],
-  };
 }

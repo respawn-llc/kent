@@ -53,8 +53,8 @@ func TestRecentWorkflowFilesRememberSuccessfulOpensAndCreates(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := s.OpenWorkflowFile(ctx, open, settings)
-	if err != nil || r.Edit == nil || !slices.ContainsFunc(r.ValidationResults, func(validation *pb.ModeValidationResult) bool {
-		return validation.Mode == pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT && len(validation.Result.Errors) > 0
+	if err != nil || r.Edit == nil || !slices.ContainsFunc(r.ValidationResults, func(validation *pb.FileValidationResult) bool {
+		return validation.Mode == pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT && len(validation.Errors) > 0
 	}) {
 		t.Fatalf("Open for repair: %+v %v", r, err)
 	}

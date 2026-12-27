@@ -263,7 +263,7 @@ func (s *Service) UpdateWorkflow(ctx context.Context, req *pb.UpdateRequest) (*p
 	return s.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 }
 
-func (s *Service) ListWorkflows(ctx context.Context, req *pb.ListRequest) (*pb.ListSuccess, error) {
+func (s *Service) listWorkflowRecords(ctx context.Context, req *pb.ListRequest) (workflowstore.ListWorkflowsResult, error) {
 	limit := serverapi.OffsetPaginationMaxLimit
 	if req.Limit != nil {
 		limit = int(*req.Limit)
@@ -272,17 +272,21 @@ func (s *Service) ListWorkflows(ctx context.Context, req *pb.ListRequest) (*pb.L
 	if req.WorkflowId != nil {
 		id, err := runtimeids.WorkflowIDFromProto(*req.WorkflowId)
 		if err != nil {
-			return nil, err
+			return workflowstore.ListWorkflowsResult{}, err
 		}
 		workflowID = &id
 	}
-	rows, err := s.store.ListWorkflows(ctx, workflowstore.ListWorkflowsRequest{
+	return s.store.ListWorkflows(ctx, workflowstore.ListWorkflowsRequest{
 		Offset:     int(req.GetOffset()),
 		Limit:      limit,
 		Query:      req.Query,
 		ProjectID:  req.ProjectId,
 		WorkflowID: workflowID,
 	})
+}
+
+func (s *Service) ListWorkflows(ctx context.Context, req *pb.ListRequest) (*pb.ListSuccess, error) {
+	rows, err := s.listWorkflowRecords(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +468,7 @@ func (s *Service) ValidateWorkflow(ctx context.Context, req *pb.ValidateRequest)
 		mode = workflow.ValidationContext(value)
 	}
 	result := workflowscript.EvaluateDefinition(def, []workflow.ValidationContext{mode}, workflow.ValidationOptions{RoleResolver: s.roleResolver}, nil)[mode]
-	return workflowValidationResponse(&def.ID, result)
+	return workflowValidationResponse(def.ID, result)
 }
 
 func (s *Service) ValidateWorkflowScriptPath(ctx context.Context, req *pb.ScriptPathValidateRequest) (*pb.ValidateResponse, error) {
@@ -485,7 +489,7 @@ func (s *Service) ValidateWorkflowScriptPath(ctx context.Context, req *pb.Script
 			NodeID: &nodeID, BlocksContext: diagnostic.Blocking,
 		})
 	}
-	return workflowValidationResponse(&def.ID, workflow.ValidationResult{Errors: validationErrors})
+	return workflowValidationResponse(def.ID, workflow.ValidationResult{Errors: validationErrors})
 }
 
 func (s *Service) ValidateWorkflowGraphDraft(ctx context.Context, req *pb.GraphValidateDraftRequest) (*pb.GraphValidateDraftSuccess, error) {
@@ -2236,10 +2240,10 @@ func (s *Service) workflowGraphValidationResultsForDefinition(def workflow.Defin
 		contexts = append(contexts, workflow.ValidationContext(value))
 	}
 	results := workflowscript.EvaluateDefinition(def, contexts, workflow.ValidationOptions{RoleResolver: s.roleResolver}, nil)
-	return workflowValidationResults(&def.ID, contexts, results)
+	return workflowValidationResults(def.ID, contexts, results)
 }
 
-func workflowValidationResults(workflowID *runtimeids.WorkflowID, contexts []workflow.ValidationContext, results map[workflow.ValidationContext]workflow.ValidationResult) ([]*pb.ModeValidationResult, error) {
+func workflowValidationResults(workflowID runtimeids.WorkflowID, contexts []workflow.ValidationContext, results map[workflow.ValidationContext]workflow.ValidationResult) ([]*pb.ModeValidationResult, error) {
 	out := make([]*pb.ModeValidationResult, 0, len(contexts))
 	for _, context := range contexts {
 		mode, err := protoapi.WorkflowValidationMode.Encode(string(context))
@@ -2360,8 +2364,8 @@ func workflowDefinitionFromGraphDraft(workflowID runtimeids.WorkflowID, graph *p
 	return def, nil
 }
 
-func workflowValidationResponse(workflowID *runtimeids.WorkflowID, result workflow.ValidationResult) (*pb.ValidateResponse, error) {
-	diagnostics, err := workflowview.ValidationErrors(workflowID, result.Errors)
+func workflowValidationResponse(workflowID runtimeids.WorkflowID, result workflow.ValidationResult) (*pb.ValidateResponse, error) {
+	diagnostics, err := workflowview.ValidationErrors(&workflowID, result.Errors)
 	if err != nil {
 		return nil, err
 	}
@@ -2408,7 +2412,7 @@ func workflowExecutionTargetPolicyFromAPI(policy *pb.ExecutionTargetConfiguratio
 }
 
 func workflowGraphSaveResponse(result workflowstore.WorkflowGraphSaveResult) (*pb.GraphSaveSuccess, error) {
-	validationResults, err := workflowValidationResults(&result.Definition.ID,
+	validationResults, err := workflowValidationResults(result.Definition.ID,
 		[]workflow.ValidationContext{workflow.ValidationContextDraft, workflow.ValidationContextExecution}, result.ValidationResults)
 	if err != nil {
 		return nil, err

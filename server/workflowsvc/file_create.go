@@ -47,26 +47,18 @@ func (s *Service) CreateWorkflowFile(ctx context.Context, req *pb.FileCreateRequ
 		if project != nil {
 			project = new(strings.TrimSpace(*project))
 		}
-		path, workspace, err := s.workflowFilePath(owned, req.Destination.Path, req.Destination.WorkspaceId, project)
-		if err != nil {
-			return nil, err
-		}
-		d := workflowfile.Document{Definition: workflowfile.Definition{
+		d := workflowfile.Definition{
 			ID: runtimeids.NewWorkflowID(), Revision: 1, Name: strings.TrimSpace(req.Name),
 			Nodes: workflowfile.Keyed[workflowfile.Node]{},
-		}}
+		}
 		for _, node := range workflow.StarterNodes() {
 			d.Nodes[workflowfile.Key(node.Key)] = workflowfile.Node{Kind: node.Kind, Name: &node.Name}
 		}
-		prepared, err := d.Prepare(d.Definition, workflowfile.Renames{})
+		raw, doc, err := d.Encode()
 		if err != nil {
 			return nil, err
 		}
-		raw, doc, _, err := prepared.Finalize(d.ID, d.Revision, nil)
-		if err != nil {
-			return nil, err
-		}
-		return s.installNewWorkflowFile(owned, path, workspace, settings, raw, doc, nil, project)
+		return s.installNewWorkflowFile(owned, req.Destination, settings, raw, doc, nil, project)
 	})
 }
 
@@ -76,20 +68,20 @@ func (s *Service) SaveWorkflowFileCopy(ctx context.Context, req *pb.FileCopyRequ
 		if err != nil {
 			return invalidFileDraft(err), nil
 		}
-		raw, doc, evidence, err := draft.Finalize(runtimeids.NewWorkflowID(), 1, nil)
+		raw, doc, evidence, err := draft(runtimeids.NewWorkflowID(), 1, nil)
 		if err != nil {
 			return invalidFileDraft(err), nil
 		}
-		path, workspace, err := s.workflowFilePath(owned, req.Destination.Path, req.Destination.WorkspaceId, nil)
-		if err != nil {
-			return nil, err
-		}
-		return s.installNewWorkflowFile(owned, path, workspace, settings, raw, doc, evidence, nil)
+		return s.installNewWorkflowFile(owned, req.Destination, settings, raw, doc, evidence, nil)
 	})
 }
 
-func (s *Service) installNewWorkflowFile(ctx context.Context, path string, workspaceID *string, settings chatcontext.FixedRootWorkspaceResolver, raw []byte, doc *workflowfile.Document, evidence *workflowfile.SavedEdit, project *string) (*pb.FileSaveResponse, error) {
-	path, err := resolveWorkflowFilePath(path, config.ResolveExistingAncestorRealPath)
+func (s *Service) installNewWorkflowFile(ctx context.Context, destination *pb.FileSelection, settings chatcontext.FixedRootWorkspaceResolver, raw []byte, doc *workflowfile.Document, evidence *workflowfile.SavedEdit, project *string) (*pb.FileSaveResponse, error) {
+	path, workspaceID, err := s.workflowFilePath(ctx, destination.Path, destination.WorkspaceId, project)
+	if err != nil {
+		return nil, err
+	}
+	path, err = resolveWorkflowFilePath(path, config.ResolveExistingAncestorRealPath)
 	if err != nil {
 		return nil, err
 	}

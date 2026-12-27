@@ -2,11 +2,16 @@ package workflowsvc
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"core/server/chatcontext"
 	"core/server/workflow"
@@ -16,6 +21,93 @@ import (
 	"core/shared/runtimeids"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestSaveWorkflowFileRejectsChangesDuringValidation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a Unix named pipe")
+	}
+	for _, overwrite := range []bool{false, true} {
+		t.Run(fmt.Sprint(overwrite), func(t *testing.T) {
+			ctx, s, ws, store := newWorkflowServiceTestContextWithMetadata(t)
+			ownServiceTaskOperations(t, s)
+			path := filepath.Join(ws.CanonicalRoot, "external.kwf")
+			selection := &pb.FileSelection{Path: path, WorkspaceId: &ws.WorkspaceID}
+			id := runtimeids.NewWorkflowID()
+			document := func(rev int, name string) []byte {
+				return fmt.Appendf(nil, "schema_version: 1\nrevision: %d\nid: %s\nname: %s\nnodes: {start: {kind: start}}\n", rev, id, name)
+			}
+			if err := os.WriteFile(path, document(1, "Initial"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			settings := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Load)
+			opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+			if err != nil || opened.GetEdit() == nil {
+				t.Fatal(opened, err)
+			}
+			if overwrite {
+				if err := os.WriteFile(path, document(2, "Prior external edit"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Opening the pipe for writing confirms Save has reached settings
+			// resolution and is waiting to read from it.
+			fifo := filepath.Join(ws.CanonicalRoot, config.ConfigDirName, "config.toml")
+			if err := os.MkdirAll(filepath.Dir(fifo), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("mkfifo", fifo).CombinedOutput(); err != nil {
+				t.Fatalf("mkfifo: %s %v", out, err)
+			}
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			writer := exec.CommandContext(ctx, "sh", "-c", `exec 3>"$1"; echo; read -r release`, "sh", fifo)
+			release, err := writer.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ready, err := writer.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { cancel(); _ = writer.Wait() }()
+			type outcome struct {
+				result *pb.FileSaveResponse
+				err    error
+			}
+			done := make(chan outcome, 1)
+			opened.Edit.Draft.Name = "Local edit"
+			req := &pb.FileSaveRequest{Selection: selection, Edit: opened.Edit, Overwrite: overwrite}
+			go func() {
+				got, err := s.SaveWorkflowFile(ctx, req, settings)
+				done <- outcome{got, err}
+			}()
+			if _, err := io.ReadFull(ready, make([]byte, 1)); err != nil {
+				t.Fatalf("Save did not reach settings: %v", err)
+			}
+			newer := document(5, "Latest external edit")
+			if err := os.WriteFile(path, newer, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(fifo); err != nil {
+				t.Fatal(err)
+			}
+			if err := release.Close(); err != nil {
+				t.Fatal(err)
+			}
+			out := <-done
+			got, err := out.result, out.err
+			if err != nil || got.GetOutcome() != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_CONFLICT || got.GetSaved() != nil || got.GetApply() != nil || got.GetSource().GetRevision() != 5 {
+				t.Fatalf("Save conflict: %v, %v", got, err)
+			}
+			if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, newer) {
+				t.Fatalf("latest external bytes: %q, %v", data, err)
+			}
+		})
+	}
+}
 
 func TestSaveWorkflowFileKeepsExactNoOpRenameEvidence(t *testing.T) {
 	ctx, s, ws, metadata := newWorkflowServiceTestContextWithMetadata(t)
@@ -112,12 +204,12 @@ transitions:
 	}
 	opened.Edit.Draft.Transitions["begin"].Branches["next"].Parameters[0].Key = new("beta")
 	got, err := s.SaveWorkflowFile(ctx, &pb.FileSaveRequest{Selection: selection, Edit: opened.Edit}, settings)
-	duplicate := slices.ContainsFunc(got.GetValidationResults(), func(result *pb.ModeValidationResult) bool {
-		return result.Mode == pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT && slices.ContainsFunc(result.Result.Errors, func(issue *pb.WorkflowValidationError) bool {
-			location := issue.GetFileLocation()
-			return issue.Code == pb.ValidationErrorCode_VALIDATION_ERROR_CODE_DUPLICATE_PARAMETER && issue.BlocksContext && issue.EdgeId == nil &&
+	duplicate := slices.ContainsFunc(got.GetValidationResults(), func(result *pb.FileValidationResult) bool {
+		return result.Mode == pb.ValidationMode_WORKFLOW_VALIDATION_MODE_DRAFT && slices.ContainsFunc(result.Errors, func(issue *pb.FileValidationResult_Issue) bool {
+			location := issue.GetLocation()
+			return issue.Diagnostic.Code == pb.ValidationErrorCode_VALIDATION_ERROR_CODE_DUPLICATE_PARAMETER && issue.Diagnostic.BlocksContext && issue.Diagnostic.EdgeId == nil &&
 				location.GetTransition() == "finish" && location.GetBranch() == "next" &&
-				location.ParameterIndex != nil && location.GetParameterIndex() == 1
+				issue.ParameterIndex != nil && issue.GetParameterIndex() == 1
 		})
 	})
 	if err != nil || got.GetOutcome() != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT || !duplicate {

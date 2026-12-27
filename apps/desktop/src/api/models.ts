@@ -193,14 +193,6 @@ export type PendingAsk = Readonly<{
 
 export type ApprovalDecision = "allow_once" | "allow_session" | "deny";
 
-export type WorkflowFileValidationLocation = Readonly<{
-  group: string | null;
-  node: string | null;
-  transition: string | null;
-  branch: string | null;
-  parameterIndex: number | null;
-}>;
-
 export type WorkflowValidationError = Readonly<{
   code: ValidationErrorCode;
   message: string;
@@ -211,9 +203,6 @@ export type WorkflowValidationError = Readonly<{
   details: WorkflowValidationErrorDetails;
   relatedIDs: readonly string[];
   blocksContext: boolean;
-  fileLocation?: WorkflowFileValidationLocation;
-  relatedFileLocations?: readonly WorkflowFileValidationLocation[];
-  providerFileLocation?: WorkflowFileValidationLocation;
 }>;
 
 export type WorkflowValidationErrorDetails = Readonly<{
@@ -252,13 +241,7 @@ export type WorkflowRecord = Readonly<{
   description: string;
   version: number;
   executionTargetPolicy: WorkflowExecutionTargetPolicy;
-  projectLink?:
-    | Readonly<{
-        isDefault: boolean;
-        id?: string | undefined;
-        sourcePath?: string | undefined;
-      }>
-    | undefined;
+  projectLink?: Readonly<{ isDefault: boolean }> | undefined;
 }>;
 
 export type WorkflowPage = Readonly<{

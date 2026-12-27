@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -63,6 +64,19 @@ func TestFileGraphMatchesScopedRenamesBeforeKeys(t *testing.T) {
 	}
 }
 
+func saveEditedDefinition(t *testing.T, opened *workflowfile.Document, next workflowfile.Definition, edits workflowfile.Renames) ([]byte, *workflowfile.Document, *workflowfile.SavedEdit) {
+	t.Helper()
+	prepared, err := opened.Prepare(next, edits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, saved, evidence, err := prepared(next.ID, next.Revision, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data, saved, evidence
+}
+
 func TestFileApplyDocumentOnlyRenames(t *testing.T) {
 	ctx, s, b := newTestStoreContext(t)
 	s.db.SetMaxOpenConns(1)
@@ -80,28 +94,19 @@ transitions: {}
 	}
 	for _, key := range []workflowfile.Key{"review", "extra"} {
 		if key == "extra" {
-			d.Revision++
-			d.Nodes[key] = workflowfile.Node{Kind: workflow.NodeKindAgent, Assignee: new("coder")}
-			raw, _, err := d.Render(workflowfile.Renames{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			d, err = workflowfile.Decode(raw)
-			if err != nil {
-				t.Fatal(err)
-			}
+			next := d.Definition
+			next.Nodes = maps.Clone(d.Nodes)
+			next.Revision++
+			next.Nodes[key] = workflowfile.Node{Kind: workflow.NodeKindAgent, Assignee: new("coder")}
+			_, d, _ = saveEditedDefinition(t, d, next, workflowfile.Renames{})
 		}
 		dest := key + "_v2"
-		d.Nodes[dest] = d.Nodes[key]
-		delete(d.Nodes, key)
-		raw, edit, err := d.Render(workflowfile.Renames{Nodes: map[workflowfile.Key]workflowfile.Key{key: dest}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		d, err = workflowfile.Decode(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
+		next := d.Definition
+		next.Nodes = maps.Clone(d.Nodes)
+		next.Nodes[dest] = d.Nodes[key]
+		delete(next.Nodes, key)
+		raw, saved, edit := saveEditedDefinition(t, d, next, workflowfile.Renames{Nodes: map[workflowfile.Key]workflowfile.Key{key: dest}})
+		d = saved
 		req := FileApplyRequest{Definition: d.Definition, Path: filepath.Join(b.CanonicalRoot, "renames.kwf"), Hash: sha256.Sum256(raw), SavedEdit: edit}
 		req.ReadRoles = func(*string) (workflow.RoleResolver, error) {
 			read, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -243,23 +248,15 @@ transitions:
 		t.Fatal(joined)
 	}
 	req := observe(3, "split", "review", nil)
-	doc := workflowfile.Document{Definition: req.Definition}
-	original, _, err := doc.Render(workflowfile.Renames{})
+	_, opened, err := req.Definition.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened, err := workflowfile.Decode(original)
-	if err != nil {
-		t.Fatal(err)
-	}
-	branches := opened.Transitions["split"].Branches
+	branches := req.Definition.Transitions["split"].Branches
 	branches["verify"] = branches["review"]
 	delete(branches, "review")
-	raw, edit, err := opened.Render(workflowfile.Renames{Branches: map[workflowfile.BranchRef]workflowfile.BranchRef{{Transition: "split", Branch: "review"}: {Transition: "split", Branch: "verify"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Definition, req.Hash, req.SavedEdit = opened.Definition, sha256.Sum256(raw), edit
+	raw, saved, edit := saveEditedDefinition(t, opened, req.Definition, workflowfile.Renames{Branches: map[workflowfile.BranchRef]workflowfile.BranchRef{{Transition: "split", Branch: "review"}: {Transition: "split", Branch: "verify"}}})
+	req.Definition, req.Hash, req.SavedEdit = saved.Definition, sha256.Sum256(raw), edit
 	var node workflow.NodeID
 	for _, n := range def.Nodes {
 		if workflow.NodeKey(n) == "left" {
