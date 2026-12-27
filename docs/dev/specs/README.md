@@ -30,5 +30,6 @@ Area specs:
 - `workflow-editor.md`: workflow editor, draft editing, library/linking, sidebar, and save/conflict decisions.
 - `declarative-workflows.md`: Workflow files, discovery, Project attachment, schema compatibility, editing, and explicit Apply.
 - `release-distribution.md`: supported releases, installers, update channels, and compatibility behavior.
+- `bug-reporting.md`: the stable Kent bug-report address and its destination.
 - `server-api-contract.md`: Protobuf API authority, transport framing, operation identity, validation, errors, and protocol compatibility.
 - `terminology.md`: domain terms used consistently across specs, product surfaces, and public contracts.
