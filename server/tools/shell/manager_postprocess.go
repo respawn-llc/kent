@@ -18,11 +18,31 @@ import (
 // with errors.Is rather than comparing rendered message text.
 var ErrOutputLogExceedsFullReadLimit = errors.New("output log exceeds full-read limit")
 
+// A burst can overflow pendingOutput between foreground drains. Only a
+// finalized, complete capture may replace the collected bytes before hooks.
+func (entry *processEntry) initialOutput(collected []byte, backgrounded bool) (string, error) {
+	if backgrounded || entry.pendingOmitted == 0 {
+		return string(collected), nil
+	}
+	if entry.logErr != nil {
+		// The log failure itself is reported by applyPostprocessing.
+		return string(collected), errors.New("foreground output was truncated before processing")
+	}
+	full, err := readCapturedOutputLimited(entry.capture.Open, maxFullLogPostprocessBytes)
+	if err != nil {
+		return string(collected), fmt.Errorf("foreground output was truncated before processing: %w", logWarningCause(err))
+	}
+	if int64(len(full)) != int64(len(collected))+entry.pendingOmitted {
+		return string(collected), errors.New("foreground output was truncated and the log size changed")
+	}
+	return full, nil
+}
+
 func (m *Manager) applyPostprocessing(ctx context.Context, entry *processEntry, output string, exitCode *int, backgrounded bool, maxOutputChars int) (postprocess.Result, error) {
 	if entry == nil || entry.postprocessor == nil {
 		return postprocess.Result{}, errors.New("shell process has no captured postprocessor")
 	}
-	return entry.postprocessor.Apply(ctx, postprocess.Request{
+	result, err := entry.postprocessor.Apply(ctx, postprocess.Request{
 		ToolName:        toolspec.ToolExecCommand,
 		CommandText:     entry.command,
 		Workdir:         entry.workdir,
@@ -33,6 +53,32 @@ func (m *Manager) applyPostprocessing(ctx context.Context, entry *processEntry, 
 		MaxDisplayChars: maxOutputChars,
 		Backgrounded:    backgrounded,
 	})
+	if exitCode != nil {
+		var warningErr error
+		result.Warning, warningErr = entry.mergeLogWarning(result.Warning)
+		if warningErr != nil {
+			return result, errors.Join(err, warningErr)
+		}
+	}
+	return result, err
+}
+
+func (entry *processEntry) mergeLogWarning(existing postprocess.Warning) (postprocess.Warning, error) {
+	entry.mu.Lock()
+	cause := entry.logErr
+	entry.mu.Unlock()
+	if cause == nil {
+		return existing, nil
+	}
+	return mergeOperationalWarning(existing, fmt.Sprintf("shell output log may be incomplete: %v", logWarningCause(cause)))
+}
+
+// Paths are published separately, according to the output policy.
+func logWarningCause(cause error) error {
+	if fileError, ok := errors.AsType[*os.PathError](cause); ok {
+		return fileError.Err
+	}
+	return cause
 }
 
 func limitModelVisibleFallbackOutput(output string, preservesRaw bool) string {
@@ -69,19 +115,31 @@ func readCapturedOutputLimited(open outputReader, maxBytes int64) (string, error
 		return "", err
 	}
 	defer func() { _ = reader.Close() }()
-	return readOutputLimited(reader, maxBytes)
-}
-
-func readOutputLimited(reader io.Reader, maxBytes int64) (string, error) {
+	oversized := func() error { return fmt.Errorf("%w %d", ErrOutputLogExceedsFullReadLimit, maxBytes) }
+	var output strings.Builder
+	var source io.Reader = reader
+	bufferSize := 32 * 1024
 	if maxBytes > 0 {
-		reader = io.LimitReader(reader, maxBytes+1)
+		// Captures and completion artifacts open at the beginning of a
+		// finalized log. Skip the full read when only a preview will fit.
+		if file, ok := reader.(*os.File); ok {
+			if info, err := file.Stat(); err == nil && info.Mode().IsRegular() {
+				if info.Size() > maxBytes {
+					return "", oversized()
+				}
+				output.Grow(int(info.Size()))
+				bufferSize = min(bufferSize, max(512, int(info.Size())))
+			}
+		}
+		// Enforce the limit on the bytes read even if the file grows.
+		source = io.LimitReader(reader, maxBytes+1)
 	}
-	data, err := io.ReadAll(reader)
+	n, err := io.CopyBuffer(&output, source, make([]byte, bufferSize))
 	if err != nil {
 		return "", err
 	}
-	if maxBytes > 0 && int64(len(data)) > maxBytes {
-		return "", fmt.Errorf("%w %d", ErrOutputLogExceedsFullReadLimit, maxBytes)
+	if maxBytes > 0 && n > maxBytes {
+		return "", oversized()
 	}
-	return string(data), nil
+	return output.String(), nil
 }

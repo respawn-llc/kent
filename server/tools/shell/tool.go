@@ -16,6 +16,7 @@ import (
 const (
 	defaultLimit                       = 16_000
 	headTailSize                       = 1000
+	previewEdgeBytes                   = headTailSize + utf8.UTFMax - 1
 	truncationBannerTemplate           = "\n\n...[Omitted %d bytes]...\n\n"
 	existingWorkingDirectoryHint       = "Please select an existing working directory"
 	missingWorkingDirectoryReason      = "does not exist, so the shell command was not executed."
@@ -84,19 +85,44 @@ func truncateWithTemplate(s string, maxLen int, bannerTemplate string) (string, 
 	if len(s) <= maxLen {
 		return s, false, 0
 	}
-	headLen, tailLen := truncationSegmentLengths(len(s), maxLen)
-	removed := len(s) - headLen - tailLen
-	return fmt.Sprintf("%s%s%s", s[:headLen], fmt.Sprintf(bannerTemplate, removed), s[len(s)-tailLen:]), true, removed
+	preview, removed := truncatedOutput(s, s, len(s), maxLen, bannerTemplate)
+	return preview, true, removed
+}
+
+// Use the same byte budget for in-memory and streamed previews. Both
+// windows include enough neighboring bytes to recognize a split rune.
+func truncatedOutput(prefix, suffix string, total, maxLen int, bannerTemplate string) (string, int) {
+	head, tail := truncationSegmentLengths(total, maxLen)
+	end, _ := outputRuneBounds(prefix, head)
+	_, start := outputRuneBounds(suffix, len(suffix)-tail)
+	removed := total - end - (len(suffix) - start)
+	return prefix[:end] + fmt.Sprintf(bannerTemplate, removed) + suffix[start:], removed
+}
+
+// Only move a cut inside a complete UTF-8 sequence. Leave invalid raw
+// bytes alone, including isolated continuation bytes.
+func outputRuneBounds(s string, cut int) (int, int) {
+	if cut == len(s) || utf8.RuneStart(s[cut]) {
+		return cut, cut
+	}
+	for i := cut - 1; i >= max(0, cut-utf8.UTFMax+1); i-- {
+		if !utf8.RuneStart(s[i]) {
+			continue
+		}
+		_, width := utf8.DecodeRuneInString(s[i:])
+		if i+width > cut {
+			return i, i + width
+		}
+		break
+	}
+	return cut, cut
 }
 
 func truncateOutputTail(s string, maxLen int) (string, bool) {
 	if len(s) <= maxLen {
 		return s, false
 	}
-	start := len(s) - maxLen
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
+	_, start := outputRuneBounds(s, len(s)-maxLen)
 	return s[start:], true
 }
 
@@ -104,29 +130,9 @@ func truncationSegmentLengths(total int, maxLen int) (int, int) {
 	if total <= 1 {
 		return total, 0
 	}
-	maxPreserve := min(total-1, headTailSize*2)
-	preserve := maxPreserve
+	preserve := min(total-1, headTailSize*2)
 	if maxLen > 0 {
-		preserve = min(maxPreserve, maxLen)
+		preserve = min(preserve, maxLen)
 	}
-	if preserve < 2 {
-		preserve = min(total-1, 2)
-	}
-	head := preserve / 2
-	tail := preserve - head
-	if head <= 0 {
-		head = 1
-		tail = preserve - head
-	}
-	if tail <= 0 {
-		tail = 1
-		head = preserve - tail
-	}
-	if head > headTailSize {
-		head = headTailSize
-	}
-	if tail > headTailSize {
-		tail = headTailSize
-	}
-	return head, tail
+	return preserve / 2, preserve - preserve/2
 }

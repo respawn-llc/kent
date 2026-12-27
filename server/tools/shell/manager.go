@@ -222,7 +222,6 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 		workdir:              workdir,
 		raw:                  req.Raw,
 		postprocessor:        runner,
-		preserveOutput:       runner.PreservesRawOutput(req.Raw),
 		startedAt:            time.Now().UTC(),
 		lastUpdatedAt:        time.Now().UTC(),
 		state:                "starting",
@@ -235,6 +234,7 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 		done:                 make(chan struct{}),
 		outputFinalized:      make(chan struct{}),
 	}
+	entry.prepareOutput(maxOutputChars)
 	entry.log = newAsyncLogWriter(capture.Destination(), entry.signal)
 	m.touchEntry(entry)
 	logHandedOff = true
@@ -247,21 +247,14 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		entry.mu.Lock()
-		stdin, log := entry.detachResourcesLocked()
-		entry.mu.Unlock()
-		closeDetachedResources(stdin, log)
-		return processResult{}, errors.New("background shell manager is closed")
+		return processResult{}, entry.closeAfterFailedStart(errors.New("background shell manager is closed"))
 	}
 	m.mu.Unlock()
 
 	if err := cmd.Start(); err != nil {
-		entry.mu.Lock()
-		stdin, log := entry.detachResourcesLocked()
-		entry.mu.Unlock()
-		closeDetachedResources(stdin, log)
+		err = entry.closeAfterFailedStart(fmt.Errorf("start process: %w", err))
 		m.releaseEntry(id)
-		return processResult{}, fmt.Errorf("start process: %w", err)
+		return processResult{}, err
 	}
 	if !req.KeepStdinOpen {
 		if err := stdin.Close(); err != nil {
@@ -271,12 +264,9 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 				gracePeriod = closeGracePeriod
 			}
 			_, _ = m.collectUntil(context.Background(), entry, time.Now().Add(gracePeriod))
-			entry.mu.Lock()
-			stdin, log := entry.detachResourcesLocked()
-			entry.mu.Unlock()
-			closeDetachedResources(stdin, log)
+			err = entry.closeAfterFailedStart(fmt.Errorf("close stdin: %w", err))
 			m.releaseEntry(id)
-			return processResult{}, fmt.Errorf("close stdin: %w", err)
+			return processResult{}, err
 		}
 	}
 	entry.mu.Lock()
@@ -296,11 +286,7 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 			gracePeriod = closeGracePeriod
 		}
 		_, _ = m.collectUntil(context.Background(), entry, time.Now().Add(gracePeriod))
-		entry.mu.Lock()
-		stdin, log := entry.detachResourcesLocked()
-		entry.mu.Unlock()
-		closeDetachedResources(stdin, log)
-		return processResult{}, errors.New("background shell manager is closed")
+		return processResult{}, entry.closeAfterFailedStart(errors.New("background shell manager is closed"))
 	}
 	m.entries.Store(id, entry)
 	m.mu.Unlock()
@@ -309,52 +295,65 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 	go m.waitForExit(entry)
 
 	start := time.Now()
-	output, err := m.collectUntil(ctx, entry, time.Now().Add(yieldTime))
+	output, err := m.observeUntil(ctx, entry, new(start.Add(yieldTime)), !entry.preserveOutput)
 	if err != nil {
 		_ = killManagedProcess(cmd.Process)
 		return processResult{}, err
 	}
-	result := processResult{capture: capture, ExecResult: ExecResult{
-		SessionID:          id,
-		WallTime:           time.Since(start),
-		RawOutputRequested: req.Raw,
-	}}
+	wallTime := time.Since(start)
 	entry.interactMu.Lock()
 	defer entry.interactMu.Unlock()
-	snapshot, backgrounded := entry.transitionToBackground()
-	if !backgrounded {
-		if pending := entry.drainPending(); len(pending) > 0 {
-			output = append(output, pending...)
-		}
-		processed, err := m.applyPostprocessing(ctx, entry, string(output), snapshot.ExitCode, false, maxOutputChars)
-		if err != nil {
-			return processResult{}, err
-		}
-		display, truncated, _ := truncateWithTemplate(processed.Output, maxOutputChars, truncationBannerTemplate)
-		result.ExitCode = textutil.Pointer(snapshot.ExitCode)
-		result.Output = display
-		result.Truncated = truncated
-		result.Warning = processed.Warning
-		result.ToolError = processed.UnrecoverableError
-		m.releaseEntry(id)
-		return result, nil
-	}
-	m.notifyBackgroundListChange(snapshot)
-	m.emitEvent(snapshot, processEvent{Type: EventBackgrounded})
-	_ = deprioritizeManagedProcess(cmd.Process)
-	processed, err := m.applyPostprocessing(ctx, entry, string(output), nil, true, maxOutputChars)
+	snapshot, output, err := entry.finishForeground(ctx, output)
 	if err != nil {
 		return processResult{}, err
 	}
-	display, truncated, _ := truncateWithTemplate(processed.Output, maxOutputChars, truncationBannerTemplate)
-	result.Running = true
-	result.Backgrounded = true
-	result.MovedToBackground = true
-	result.Output = display
-	result.Truncated = truncated
-	result.Warning = processed.Warning
-	result.ToolError = processed.UnrecoverableError
-	return result, nil
+	if snapshot.Backgrounded {
+		m.notifyBackgroundListChange(snapshot)
+		m.emitEvent(snapshot, processEvent{Type: EventBackgrounded})
+		_ = deprioritizeManagedProcess(cmd.Process)
+	} else {
+		defer m.releaseEntry(id)
+	}
+	return m.initialResult(ctx, entry, snapshot, output, wallTime, maxOutputChars)
+}
+
+func (m *Manager) initialResult(ctx context.Context, entry *processEntry, snapshot processSnapshot, output []byte, wallTime time.Duration, maxOutputChars int) (processResult, error) {
+	var commandOutput string
+	var sourceErr error
+	var truncated bool
+	if preview := entry.takeRawPreview(); preview != nil {
+		commandOutput = preview.Preview()
+		truncated = commandOutput != "" && preview.Truncated()
+	} else {
+		commandOutput, sourceErr = entry.initialOutput(output, snapshot.Backgrounded)
+	}
+	processed, err := m.applyPostprocessing(ctx, entry, commandOutput, snapshot.ExitCode, snapshot.Backgrounded, maxOutputChars)
+	if err != nil {
+		return processResult{}, err
+	}
+	if sourceErr != nil {
+		processed.Warning, err = mergeOperationalWarning(processed.Warning, sourceErr.Error())
+		if err != nil {
+			return processResult{}, err
+		}
+	}
+	display := processed.Output
+	if !truncated {
+		display, truncated, _ = truncateWithTemplate(display, maxOutputChars, truncationBannerTemplate)
+	}
+	return processResult{capture: entry.capture, ExecResult: ExecResult{
+		SessionID:          snapshot.ID,
+		WallTime:           wallTime,
+		RawOutputRequested: snapshot.RawOutputRequested,
+		ExitCode:           textutil.Pointer(snapshot.ExitCode),
+		Running:            snapshot.Running,
+		Backgrounded:       snapshot.Backgrounded,
+		MovedToBackground:  snapshot.Backgrounded,
+		Output:             display,
+		Truncated:          truncated || sourceErr != nil,
+		Warning:            processed.Warning,
+		ToolError:          processed.UnrecoverableError,
+	}}, nil
 }
 
 func (m *Manager) WriteStdin(ctx context.Context, req WriteRequest) (ExecResult, error) {
@@ -414,7 +413,7 @@ func (m *Manager) writeStdin(ctx context.Context, req WriteRequest) (result proc
 	snapshot := entry.snapshot()
 	harvestingCompletion := snapshot.Backgrounded && snapshot.ExitCode != nil
 	recentOutput, sourceTruncated := entry.recentOutputSnapshot()
-	processed, err := m.applyPostprocessing(ctx, entry, string(recentOutput), snapshot.ExitCode, snapshot.Backgrounded, maxRecentPreviewBytes)
+	processed, err := m.applyPostprocessing(ctx, entry, recentOutput, snapshot.ExitCode, snapshot.Backgrounded, maxRecentPreviewBytes)
 	if err != nil {
 		return processResult{}, err
 	}
@@ -435,20 +434,11 @@ func (m *Manager) writeStdin(ctx context.Context, req WriteRequest) (result proc
 }
 
 func waitForTerminalDelivery(ctx context.Context, entry *processEntry) error {
-	select {
-	case <-entry.done:
-		return nil
-	default:
+	err := waitForShellCompletion(ctx, entry.done)
+	if errors.Is(err, context.Canceled) {
+		return &PollingCanceledError{SessionID: entry.id, Active: entry.snapshot().Running}
 	}
-	select {
-	case <-entry.done:
-		return nil
-	case <-ctx.Done():
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return &PollingCanceledError{SessionID: entry.id, Active: entry.snapshot().Running}
-		}
-		return ctx.Err()
-	}
+	return err
 }
 
 func (m *Manager) Kill(id string) error {

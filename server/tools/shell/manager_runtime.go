@@ -314,12 +314,17 @@ func (m *Manager) waitForExit(entry *processEntry) {
 	err := entry.cmd.Wait()
 	m.releaseProcessSlot()
 	exitCode, state := processExitState(err)
-	if !entry.isBackgrounded() {
-		entry.setExited(exitCode, state)
+	m.finishProcess(entry, exitCode, state)
+}
+
+func (m *Manager) finishProcess(entry *processEntry, exitCode int, state string) {
+	// Decide delivery from the exit transition itself. A separate check
+	// could race the foreground deadline and lose a background result.
+	snapshot := entry.setExited(exitCode, state)
+	if !snapshot.Backgrounded {
 		m.releaseEntry(entry.id)
 		return
 	}
-	snapshot := entry.closeOnExit(exitCode, state)
 	m.notifyBackgroundListChange(snapshot)
 	eventType := EventCompleted
 	if snapshot.State == "killed" {
@@ -332,56 +337,71 @@ func (m *Manager) waitForExit(entry *processEntry) {
 }
 
 func (m *Manager) buildTerminalEvent(entry *processEntry, eventType EventType, snapshot processSnapshot) processEvent {
+	opts := snapshot.logPreview()
 	fullOutput, readErr := readCapturedOutputLimited(entry.capture.Open, maxFullLogPostprocessBytes)
 	if readErr == nil {
 		processed, postprocessErr := m.applyPostprocessing(context.Background(), entry, fullOutput, snapshot.ExitCode, true, defaultLimit)
-		if postprocessErr == nil && processed.Processed && strings.TrimSpace(processed.UnrecoverableError) == "" {
-			return newFinalizedBackgroundEvent(eventType, processed.Output, processed.Warning, false)
+		if postprocessErr == nil && strings.TrimSpace(processed.UnrecoverableError) == "" {
+			if processed.Processed {
+				return newFinalizedBackgroundEvent(eventType, processed.Output, processed.Warning, false)
+			}
+			// The complete output already passed the captured policy unchanged.
+			// Preserve the log-backed preview for other limits and verbose mode.
+			preview, _, _ := truncateWithTemplate(processed.Output, opts.maxChars, truncationBannerTemplate)
+			return opts.event(eventType, limitModelVisibleFallbackOutput(preview, opts.raw), len(processed.Output) > opts.maxChars, processed.Warning)
 		}
-		warning := processed.Warning
+		message := processed.UnrecoverableError
 		if postprocessErr != nil {
-			warning, postprocessErr = mergeOperationalWarning(warning, fmt.Sprintf("background postprocess failed: %v", postprocessErr))
-			if postprocessErr != nil {
-				return processEvent{Type: eventType}
-			}
-		} else if strings.TrimSpace(processed.UnrecoverableError) != "" {
-			warning, postprocessErr = mergeOperationalWarning(warning, processed.UnrecoverableError)
-			if postprocessErr != nil {
-				return processEvent{Type: eventType}
-			}
+			message = fmt.Sprintf("background postprocess failed: %v", postprocessErr)
 		}
-		return fallbackOrBareBackgroundEvent(entry.capture.Open, eventType, snapshot.RawOutput, warning)
+		warning, err := mergeOperationalWarning(processed.Warning, message)
+		if err != nil {
+			return processEvent{Type: eventType}
+		}
+		return opts.fallbackOrBareBackgroundEvent(entry.capture.Open, eventType, warning)
 	}
-	warning, warningErr := mergeOperationalWarning(nil, fmt.Sprintf("full output log skipped: %v", readErr))
+	warning, warningErr := mergeOperationalWarning(nil, fmt.Sprintf("full output log skipped: %v", logWarningCause(readErr)))
+	if warningErr == nil {
+		warning, warningErr = entry.mergeLogWarning(warning)
+	}
 	if warningErr != nil {
 		return processEvent{Type: eventType}
 	}
-	return fallbackOrBareBackgroundEvent(entry.capture.Open, eventType, snapshot.RawOutput, warning)
+	return opts.fallbackOrBareBackgroundEvent(entry.capture.Open, eventType, warning)
 }
 
-func fallbackOrBareBackgroundEvent(open outputReader, eventType EventType, rawOutput bool, warning postprocess.Warning) processEvent {
-	fallback, fallbackErr := fallbackBackgroundEvent(open, eventType, rawOutput, warning)
+func (opts logPreviewOptions) fallbackOrBareBackgroundEvent(open outputReader, eventType EventType, warning postprocess.Warning) processEvent {
+	fallback, fallbackErr := fallbackBackgroundEvent(open, eventType, opts.raw, warning)
 	if fallbackErr != nil {
 		return processEvent{Type: eventType}
+	}
+	if fallback.completion != nil && fallback.completion.preview != nil {
+		fallback.completion.preview.file = opts.file
 	}
 	return fallback
 }
 
 func fallbackBackgroundEvent(open outputReader, eventType EventType, rawOutput bool, warning postprocess.Warning) (processEvent, error) {
-	preview, truncated, err := readCapturedBackgroundSummary(open, defaultLimit, BackgroundOutputDefault, !rawOutput)
+	opts := defaultLogPreview(rawOutput)
+	preview, truncated, err := opts.read(open)
 	if err != nil {
-		warning, err = mergeOperationalWarning(warning, fmt.Sprintf("failed to read output preview: %v", err))
+		warning, err = mergePreviewReadWarning(warning, err)
 		if err != nil {
 			return processEvent{}, err
 		}
-		preview = ""
+		return newFallbackBackgroundEvent(eventType, "", warning, 0, false), nil
 	}
-	preview = limitModelVisibleFallbackOutput(preview, rawOutput)
+	return opts.event(eventType, preview, truncated, warning), nil
+}
+
+func (opts logPreviewOptions) event(eventType EventType, preview string, truncated bool, warning postprocess.Warning) processEvent {
 	removed := 0
 	if truncated {
 		removed = 1
 	}
-	return newFallbackBackgroundEvent(eventType, preview, warning, removed, false), nil
+	event := newFallbackBackgroundEvent(eventType, preview, warning, removed, false)
+	event.completion.preview = &opts
+	return event
 }
 
 func (m *Manager) emitCompletionEvent(entry *processEntry, snapshot processSnapshot, event processEvent) {
@@ -465,6 +485,7 @@ func cacheTerminalEvent(entry *processEntry, snapshot processSnapshot, event pro
 		source:  event.completion.source,
 		warning: event.completion.output.warning,
 		removed: event.completion.removed,
+		preview: event.completion.preview,
 	}
 	cached.completion = completion
 	output := event.completion.output.command
@@ -510,12 +531,17 @@ func (c *terminalEventCache) event() processEvent {
 		source:  c.completion.source,
 		output:  newVisibleShellOutput(output, c.completion.warning),
 		removed: c.completion.removed,
+		preview: c.completion.preview,
 	}
 	return event
 }
 
 func (c *terminalEventCache) fallbackEvent(cause error) processEvent {
-	warning, err := postprocess.NewWarning(fmt.Sprintf("background terminal delivery cache failed: %v", cause))
+	var existing postprocess.Warning
+	if c.completion != nil {
+		existing = c.completion.warning
+	}
+	warning, err := mergeOperationalWarning(existing, fmt.Sprintf("background terminal delivery cache failed: %v", logWarningCause(cause)))
 	if err != nil {
 		return processEvent{
 			Type:             c.eventType,
@@ -532,42 +558,63 @@ func (c *terminalEventCache) fallbackEvent(cause error) processEvent {
 }
 
 func (m *Manager) collectUntil(ctx context.Context, entry *processEntry, deadline time.Time) ([]byte, error) {
-	return m.observeUntil(ctx, entry, deadline, true)
+	return m.observeUntil(ctx, entry, &deadline, true)
 }
 
 func (m *Manager) waitUntil(ctx context.Context, entry *processEntry, deadline time.Time) error {
-	_, err := m.observeUntil(ctx, entry, deadline, false)
+	_, err := m.observeUntil(ctx, entry, &deadline, false)
 	return err
 }
 
-func (m *Manager) observeUntil(ctx context.Context, entry *processEntry, deadline time.Time, collect bool) ([]byte, error) {
+func (m *Manager) observeUntil(ctx context.Context, entry *processEntry, deadline *time.Time, collect bool) ([]byte, error) {
 	var collected bytes.Buffer
+	// A poll observes its own preview. Only the foreground reader may
+	// consume pending bytes or the notification that wakes it to drain them.
+	var updates <-chan struct{}
+	if collect {
+		updates = entry.notify
+	}
 	collectPending := func() {
+		if !collect {
+			return
+		}
 		pending := entry.drainPending()
-		if collect && len(pending) > 0 {
+		if len(pending) == 0 {
+			return
+		}
+		if collected.Len() == 0 {
+			collected = *bytes.NewBuffer(pending)
+		} else {
 			_, _ = collected.Write(pending)
 		}
 	}
+	var timeout <-chan time.Time
 	for {
 		collectPending()
 		if !entry.isRunning() {
-			select {
-			case <-entry.outputFinalized:
-			case <-ctx.Done():
-				return collected.Bytes(), ctx.Err()
+			if err := waitForShellCompletion(ctx, entry.outputFinalized); err != nil {
+				return collected.Bytes(), err
 			}
 			collectPending()
 			return collected.Bytes(), nil
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return collected.Bytes(), nil
+		if deadline != nil {
+			remaining := time.Until(*deadline)
+			if remaining <= 0 {
+				return collected.Bytes(), nil
+			}
+			if timeout == nil {
+				timeout = time.After(remaining)
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return collected.Bytes(), ctx.Err()
-		case <-entry.notify:
-		case <-time.After(remaining):
+		case <-entry.outputFinalized:
+			collectPending()
+			return collected.Bytes(), nil
+		case <-updates:
+		case <-timeout:
 			return collected.Bytes(), nil
 		}
 	}
