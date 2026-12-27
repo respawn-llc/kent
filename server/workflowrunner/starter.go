@@ -419,9 +419,6 @@ func (s *Starter) compactCompletedWorkflowSession(
 	engine *runtime.Engine,
 	completed workflowstore.CurrentNodeCompletionResult,
 ) error {
-	if engine == nil || !completed.PostCompletionEligible {
-		return nil
-	}
 	for _, intent := range completed.AutomaticIntents {
 		if intent.NodeKind != workflow.NodeKindAgent {
 			continue
@@ -538,16 +535,9 @@ type currentNodeSessionPolicy struct {
 }
 
 func resolveCurrentNodeSessionPolicy(input workflowstore.CurrentNodeStartContext) (currentNodeSessionPolicy, error) {
-	source := workflow.CanonicalContextSource(input.EnteringEdge.ContextSource)
-	switch source.Kind {
-	case workflow.ContextSourceImmediateSource, workflow.ContextSourceSelectedNode:
-	case workflow.ContextSourcePreviousTarget, workflow.ContextSourcePreviousTargetOrNew:
-	default:
-		return currentNodeSessionPolicy{}, fmt.Errorf("current node session policy does not support context source %q", source.Kind)
-	}
 	request := workflow.AssigneeSessionPolicyRequest{
 		ContextMode:           input.ContextMode,
-		ContextSource:         source,
+		ContextSource:         input.EnteringEdge.ContextSource,
 		TargetSessionResolved: input.CurrentNode.SessionID != nil,
 		FanoutBranch:          input.IsFanoutBranch,
 	}

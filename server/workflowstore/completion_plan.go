@@ -127,7 +127,7 @@ func (s *Store) planTransition(
 	}
 	sources := []workflow.CurrentNode{current}
 	if approved == nil {
-		result, err = completeCurrentNodePostTurnFacts(ctx, s.queries, definition, current, completionTargetEdges(targets), source.Kind() == workflow.NodeKindAgent, result)
+		result.SessionReuseClassification, err = classifyCompletedSessionReuse(ctx, s.queries, definition, current, completionTargetEdges(targets))
 		if err != nil {
 			return plan, result, err
 		}

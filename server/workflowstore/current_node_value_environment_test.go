@@ -77,7 +77,6 @@ func TestCompleteCurrentNodeMaterializesChainedInputsAndPriorTransitionParameter
 	}
 	if !doneResult.CommitReceipt.Committed ||
 		len(doneResult.AutomaticIntents) != 0 ||
-		doneResult.SourceSessionID == nil || *doneResult.SourceSessionID != *audit.SessionID ||
 		doneResult.SessionReuseClassification != workflow.SessionReuseNone {
 		t.Fatalf("terminal completion outcome = %+v, want complete no-successor facts", doneResult)
 	}
