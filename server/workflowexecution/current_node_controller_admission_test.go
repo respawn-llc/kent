@@ -91,7 +91,7 @@ type selfLoopScriptRunner struct {
 func (*selfLoopScriptRunner) UsesScriptPublication(workflow.CurrentNodeReference) bool { return true }
 
 func (r *selfLoopScriptRunner) PrepareScriptPublication(
-	ctx context.Context, reference workflow.CurrentNodeReference, controller workflowruntime.Controller,
+	ctx context.Context, reference workflow.CurrentNodeReference, controller *CurrentNodeController,
 ) (CurrentNodeScriptPublication, error) {
 	request := sessionruntime.DetachedScriptExecutionRequest{
 		Workflow: sessionruntime.WorkflowExecutionRef{
@@ -542,7 +542,7 @@ func (r *admissionCompletionRunner) PublishCurrentNode(
 	_ workflow.CurrentNodeReference,
 	_ workflowruntime.TaskPromptDelivery,
 	start workflowExecutionStart,
-	_ workflowruntime.Controller,
+	_ *CurrentNodeController,
 ) error {
 	handle, err := startTestWorkflowScript(r.authority, start, sessionruntime.DetachedScriptExecutionRequest{Command: r.command})
 	r.completed <- admissionCompletion{handle: handle, err: err}

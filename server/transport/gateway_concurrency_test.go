@@ -103,7 +103,7 @@ func (r gatewayFailingRunner) PrepareCurrentNode(
 		r.t.Fatal("gateway admission fixture requires one Agent Session")
 	}
 	return workflowexecution.NewAgentPreparation(&sessions[0], func(context.Context) (workflowexecution.AgentStart, error) {
-		return func(context.Context, workflowruntime.TaskPromptDelivery, func(), workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
+		return func(context.Context, workflowruntime.TaskPromptDelivery, func(), *workflowexecution.CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
 			r.starts.Add(1)
 			return nil, r.cause
 		}, nil
@@ -113,7 +113,7 @@ func (r gatewayFailingRunner) PrepareCurrentNode(
 func (gatewayFailingRunner) PrepareScriptPublication(
 	context.Context,
 	workflow.CurrentNodeReference,
-	workflowruntime.Controller,
+	*workflowexecution.CurrentNodeController,
 ) (workflowexecution.CurrentNodeScriptPublication, error) {
 	return nil, nil
 }

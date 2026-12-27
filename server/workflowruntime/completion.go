@@ -176,7 +176,6 @@ type ViolationResult struct {
 
 type Controller interface {
 	CompleteAgentCurrentNode(context.Context, AgentCompletionRequest) (CompletionResult, error)
-	CompleteScriptCurrentNode(context.Context, ScriptCompletionRequest) (CompletionResult, error)
 	RecordProtocolViolation(context.Context, ViolationRequest) (ViolationResult, error)
 	ResetProtocolViolationBudget(context.Context, ViolationResetRequest) error
 }

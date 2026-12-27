@@ -50,13 +50,13 @@ func (p *CurrentNodePreparation) Assignment(ctx context.Context) (AgentStart, er
 type CurrentNodeAssignment func(context.Context) (AgentStart, error)
 
 // AgentStart runs after durable admission, using the delivery mode at dequeue.
-type AgentStart func(context.Context, workflowruntime.TaskPromptDelivery, func(), workflowruntime.Controller) (sessionruntime.ExecutionHandle, error)
+type AgentStart func(context.Context, workflowruntime.TaskPromptDelivery, func(), *CurrentNodeController) (sessionruntime.ExecutionHandle, error)
 
 type CurrentNodeScriptPublicationPreparation interface {
 	PrepareScriptPublication(
 		context.Context,
 		workflow.CurrentNodeReference,
-		workflowruntime.Controller,
+		*CurrentNodeController,
 	) (CurrentNodeScriptPublication, error)
 }
 
@@ -114,7 +114,7 @@ type currentNodeStore interface {
 	TaskExecutionScope(context.Context, workflow.TaskID) (workflowstore.TaskExecutionScope, error)
 }
 
-// CurrentNodeController is the sole workflowruntime.Controller. Its mutex,
+// CurrentNodeController owns Node execution. Its mutex,
 // per-Task mutation coordinator, and Authority operations define the ordering
 // for lifecycle, admission, interruption, and completion operations.
 type CurrentNodeController struct {
@@ -602,5 +602,3 @@ func runCurrentNodeTaskMutation[T any](
 	})
 	return result, err
 }
-
-var _ workflowruntime.Controller = (*CurrentNodeController)(nil)

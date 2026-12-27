@@ -107,7 +107,7 @@ func (s *Starter) bindAgentStart(
 		if !receipt.Committed {
 			return nil, err
 		}
-		return func(ctx context.Context, mode workflowruntime.TaskPromptDelivery, onRetire func(), controller workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
+		return func(ctx context.Context, mode workflowruntime.TaskPromptDelivery, onRetire func(), controller *workflowexecution.CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
 			resource := sessionruntime.AgentResourceSelection(sessionruntime.CurrentAgentResource{})
 			if planned.outgoing != nil {
 				resource = sessionruntime.ReplaceAgentResource{}
@@ -223,7 +223,7 @@ func (s *Starter) startCurrentNodeAgent(
 	resource sessionruntime.AgentResourceSelection,
 	taskPromptDelivery workflowruntime.TaskPromptDelivery,
 	onRetire func(),
-	controller workflowruntime.Controller,
+	controller *workflowexecution.CurrentNodeController,
 ) (sessionruntime.ExecutionHandle, error) {
 	reference := input.CurrentNode.Reference
 	if err := s.applyCurrentNodeSessionExecutionTarget(ctx, input, prepared.plan.Descriptor); err != nil {
@@ -346,7 +346,7 @@ func (s *Starter) buildCurrentNodeAgentRuntimePlan(
 
 func (s *Starter) currentNodeAgentRunner(
 	input workflowstore.CurrentNodeStartContext,
-	controller workflowruntime.Controller,
+	controller *workflowexecution.CurrentNodeController,
 ) sessionruntime.AgentRunner {
 	return func(runCtx context.Context, scope sessionruntime.ExecutionScope, bridge sessionruntime.AgentRuntimeBridge) error {
 		var turnEngine *runtime.Engine
@@ -399,20 +399,19 @@ func (s *Starter) currentNodeAgentRunner(
 			turnErr = errors.New("workflow Agent execution ended without a completion outcome")
 			return errors.Join(
 				turnErr,
-				s.failCurrentNodeScope(
+				controller.FailCurrentNodeScope(
 					context.WithoutCancel(runCtx),
-					controller,
-					scope,
+					scope.ID(),
 					"workflow_runtime_finalized_without_outcome",
 					turnErr,
 				),
 			)
 		}
-		reason := ReasonRuntimeFailed
+		reason := workflow.CurrentNodeInterruptionReason(ReasonRuntimeFailed)
 		if errors.Is(turnErr, context.Canceled) || context.Cause(runCtx) != nil {
-			reason = string(workflow.CurrentNodeInterruptionReasonRuntimeCanceled)
+			reason = workflow.CurrentNodeInterruptionReasonRuntimeCanceled
 		}
-		return errors.Join(turnErr, s.failCurrentNodeScope(context.WithoutCancel(runCtx), controller, scope, reason, turnErr))
+		return errors.Join(turnErr, controller.FailCurrentNodeScope(context.WithoutCancel(runCtx), scope.ID(), reason, turnErr))
 	}
 }
 

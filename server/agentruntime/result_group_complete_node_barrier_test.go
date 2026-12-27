@@ -41,14 +41,6 @@ func (c *completeNodeBarrierController) CompleteAgentCurrentNode(
 	})
 }
 
-func (c *completeNodeBarrierController) CompleteScriptCurrentNode(
-	context.Context,
-	workflowruntime.ScriptCompletionRequest,
-) (workflowruntime.CompletionResult, error) {
-	err := errors.New("unexpected Script completion")
-	return workflowruntime.CompletionResult{}, err
-}
-
 func completeNodeBarrierAcceptedCalls(input json.RawMessage) acceptedResponseCalls {
 	calls := questionBarrierAcceptedCalls()
 	calls.local[0] = llm.ToolCall{

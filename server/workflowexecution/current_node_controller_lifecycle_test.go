@@ -186,7 +186,7 @@ func (r retainedSessionReactivationPublicationRunner) PrepareCurrentNode(_ conte
 	if err != nil {
 		return CurrentNodePreparation{}, err
 	}
-	start := func(ctx context.Context, _ workflowruntime.TaskPromptDelivery, onRetire func(), controller workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
+	start := func(ctx context.Context, _ workflowruntime.TaskPromptDelivery, onRetire func(), controller *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
 		return r.authority.StartAgentExecution(ctx, sessionruntime.AgentExecutionRequest{
 			Descriptor: descriptor,
 			Workflow: &sessionruntime.WorkflowAgentExecution{
@@ -222,7 +222,7 @@ func (r retainedSessionReactivationPublicationRunner) PrepareCurrentNode(_ conte
 func (retainedSessionReactivationPublicationRunner) PrepareScriptPublication(
 	context.Context,
 	workflow.CurrentNodeReference,
-	workflowruntime.Controller,
+	*CurrentNodeController,
 ) (CurrentNodeScriptPublication, error) {
 	return nil, nil
 }

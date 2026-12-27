@@ -639,14 +639,6 @@ func (c *workflowCompletionAccountingController) CompleteAgentCurrentNode(
 	)
 }
 
-func (c *workflowCompletionAccountingController) CompleteScriptCurrentNode(
-	context.Context,
-	workflowruntime.ScriptCompletionRequest,
-) (workflowruntime.CompletionResult, error) {
-	err := errors.New("unexpected Script completion")
-	return workflowruntime.CompletionResult{}, err
-}
-
 func (c *workflowCompletionAccountingController) CompletionRequests() []workflowruntime.AgentCompletionRequest {
 	c.completionMu.Lock()
 	defer c.completionMu.Unlock()

@@ -430,7 +430,7 @@ func (r controllerTaskRunner) PrepareCurrentNode(ctx context.Context, input work
 		return CurrentNodePreparation{}, err
 	}
 	reference := input.CurrentNode.Reference
-	start := func(ctx context.Context, delivery workflowruntime.TaskPromptDelivery, _ func(), _ workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
+	start := func(ctx context.Context, delivery workflowruntime.TaskPromptDelivery, _ func(), _ *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
 		if r.start != nil {
 			return r.start(ctx, reference, delivery)
 		}
@@ -439,7 +439,7 @@ func (r controllerTaskRunner) PrepareCurrentNode(ctx context.Context, input work
 	}
 	return NewAgentPreparation(planned, func(context.Context) (AgentStart, error) { return start, nil }), nil
 }
-func (r controllerTaskRunner) PrepareScriptPublication(context.Context, workflow.CurrentNodeReference, workflowruntime.Controller) (CurrentNodeScriptPublication, error) {
+func (r controllerTaskRunner) PrepareScriptPublication(context.Context, workflow.CurrentNodeReference, *CurrentNodeController) (CurrentNodeScriptPublication, error) {
 	return nil, nil
 }
 
