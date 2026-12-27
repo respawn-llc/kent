@@ -199,7 +199,10 @@ func (c *CurrentNodeController) CompleteAgentCurrentNode(
 	ctx context.Context,
 	req workflowruntime.AgentCompletionRequest,
 ) (workflowruntime.CompletionResult, error) {
-	return c.completeAgentCurrentNode(ctx, req)
+	if req.Provenance.ScopeID.IsZero() {
+		return workflowruntime.CompletionResult{}, errors.New("Agent completion requires an Exact Execution Scope")
+	}
+	return c.completeSessionCurrentNode(ctx, req.SessionID, req.Provenance.StepID, &req.Provenance.ScopeID, req.TransitionID, req.OutputValues, req.Commentary)
 }
 
 func (c *CurrentNodeController) CompleteScriptCurrentNode(
@@ -209,16 +212,11 @@ func (c *CurrentNodeController) CompleteScriptCurrentNode(
 	if req.ScopeID.IsZero() {
 		return workflowruntime.CompletionResult{}, errors.New("Script completion requires an Exact Execution Scope")
 	}
-	return c.completeLiveCurrentNode(
-		ctx,
-		req.ScopeID,
-		req.TransitionID,
-		req.OutputValues,
-		req.Commentary,
-		func(commit func() (workflowruntime.CompletionResult, error)) (workflowruntime.CompletionResult, error) {
-			return c.authority.CompleteFinalizingScript(req.ScopeID, commit)
-		},
-	)
+	handle, live := c.authority.ExecutionByScope(req.ScopeID)
+	if !live || handle.Scope().Kind() != sessionruntime.ExecutionScopeScript {
+		return workflowruntime.CompletionResult{}, sessionruntime.ErrExecutionNoLongerLive
+	}
+	return c.completeLiveCurrentNode(ctx, handle, nil, req.TransitionID, req.OutputValues, req.Commentary)
 }
 
 func (c *CurrentNodeController) CompleteSessionCurrentNode(
@@ -229,72 +227,40 @@ func (c *CurrentNodeController) CompleteSessionCurrentNode(
 	outputValues map[string]string,
 	commentary string,
 ) (workflowruntime.CompletionResult, error) {
-	if c == nil {
-		return workflowruntime.CompletionResult{}, errors.New("current node workflow controller is required")
-	}
-	handle, live := c.authority.SessionExecution(sessionID)
-	if !live || handle.Scope().Kind() != sessionruntime.ExecutionScopeAgent {
-		return workflowruntime.CompletionResult{}, sessionruntime.ErrExecutionNoLongerLive
-	}
-	return c.CompleteAgentCurrentNode(ctx, workflowruntime.AgentCompletionRequest{
-		Provenance: workflowruntime.AgentCompletionProvenance{
-			ScopeID: handle.Scope().ID(),
-			StepID:  stepID,
-		},
-		SessionID:    sessionID,
-		TransitionID: transitionID,
-		OutputValues: outputValues,
-		Commentary:   commentary,
-	})
+	return c.completeSessionCurrentNode(ctx, sessionID, stepID, nil, transitionID, outputValues, commentary)
 }
 
-func (c *CurrentNodeController) completeAgentCurrentNode(
+func (c *CurrentNodeController) completeSessionCurrentNode(
 	ctx context.Context,
-	req workflowruntime.AgentCompletionRequest,
+	sessionID runtimeids.SessionID,
+	stepID runtimeids.StepID,
+	expectedScope *runtimeids.ExecutionScopeID,
+	transitionID string,
+	outputValues map[string]string,
+	commentary string,
 ) (workflowruntime.CompletionResult, error) {
 	if c == nil {
 		return workflowruntime.CompletionResult{}, errors.New("current node workflow controller is required")
 	}
-	if req.Provenance.ScopeID.IsZero() ||
-		req.Provenance.StepID.IsZero() || req.SessionID.IsZero() {
-		return workflowruntime.CompletionResult{}, errors.New("Agent completion requires Scope, Session, and Step provenance")
+	if stepID.IsZero() || sessionID.IsZero() {
+		return workflowruntime.CompletionResult{}, errors.New("Agent completion requires Session and Step provenance")
 	}
-	handle, live := c.authority.SessionExecution(req.SessionID)
+	handle, live := c.authority.SessionExecution(sessionID)
 	if !live || handle.Scope().Kind() != sessionruntime.ExecutionScopeAgent ||
-		handle.Scope().ID() != req.Provenance.ScopeID {
+		(expectedScope != nil && handle.Scope().ID() != *expectedScope) {
 		return workflowruntime.CompletionResult{}, sessionruntime.ErrExecutionNoLongerLive
 	}
-	return c.completeLiveCurrentNode(
-		ctx,
-		req.Provenance.ScopeID,
-		req.TransitionID,
-		req.OutputValues,
-		req.Commentary,
-		func(commit func() (workflowruntime.CompletionResult, error)) (workflowruntime.CompletionResult, error) {
-			return c.authority.CompleteAgentStep(
-				ctx,
-				req.Provenance.ScopeID,
-				req.Provenance.StepID,
-				commit,
-			)
-		},
-	)
+	return c.completeLiveCurrentNode(ctx, handle, &stepID, transitionID, outputValues, commentary)
 }
 
 func (c *CurrentNodeController) completeLiveCurrentNode(
 	ctx context.Context,
-	scopeID runtimeids.ExecutionScopeID,
+	handle sessionruntime.ExecutionHandle,
+	stepID *runtimeids.StepID,
 	transitionID string,
 	outputValues map[string]string,
 	commentary string,
-	validateAndCommit func(
-		func() (workflowruntime.CompletionResult, error),
-	) (workflowruntime.CompletionResult, error),
 ) (workflowruntime.CompletionResult, error) {
-	handle, live := c.authority.ExecutionByScope(scopeID)
-	if !live {
-		return workflowruntime.CompletionResult{}, sessionruntime.ErrExecutionNoLongerLive
-	}
 	workflowRef, workflowScoped := handle.Scope().Workflow()
 	if !workflowScoped {
 		return workflowruntime.CompletionResult{}, sessionruntime.ErrExecutionNoLongerLive
@@ -336,13 +302,13 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 					key: key, start: starts[index], stage: currentNodeAdmissionAssigning,
 				})
 			}
-			committed, err := validateAndCommit(func() (workflowruntime.CompletionResult, error) {
+			committed, err := c.authority.CompleteWorkflowExecution(ctx, handle, stepID, func() (workflowruntime.CompletionResult, error) {
 				c.mu.Lock()
 				if err := c.ensureAvailableLocked(); err != nil {
 					c.mu.Unlock()
 					return workflowruntime.CompletionResult{}, err
 				}
-				if c.interrupts.scopeFenced(scopeID) {
+				if c.interrupts.scopeFenced(handle.Scope().ID()) {
 					c.mu.Unlock()
 					return workflowruntime.CompletionResult{}, ErrTaskExecutionNotQuiescent
 				}
