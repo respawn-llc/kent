@@ -138,10 +138,14 @@ func projectToolCallTranscriptPresentation(
 		decoded.Kind != transcript.ToolCallMetaDecodeAbsent &&
 		decoded.Kind != transcript.ToolCallMetaDecodeInvalid {
 		var selectedField *string
+		input := call.Input
 		if argumentsSource == callArgumentsOriginal {
 			selectedField = decoded.AcceptedShellInputField
+			if call.Custom && call.CustomInput != nil {
+				input = normalizeRuntimeToolInput(*call.CustomInput)
+			}
 		}
-		meta.ShellInput = tools.WriteStdinInputFromCall(call.Input, selectedField)
+		meta.ShellInput = tools.WriteStdinInputFromCall(input, selectedField)
 	}
 	return toolCallTranscriptProjection{
 		meta:                    meta,

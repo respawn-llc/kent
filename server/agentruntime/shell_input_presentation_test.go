@@ -172,6 +172,83 @@ func TestAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T)
 	}
 }
 
+func TestAcceptedCustomShellInputProjectsTheSelectedOriginalField(t *testing.T) {
+	const inputFromStdin = "  selected stdin\nline  "
+	originalInput := json.RawMessage(`{"session_id":12,"input":"value from input","stdin":"  selected stdin\nline  "}`)
+	executableInput := json.RawMessage(`{"session_id":12,"chars":"  selected stdin\nline  "}`)
+	selectedField := "stdin"
+	presentation, err := transcript.TryEncodeAcceptedToolCallMeta(
+		transcript.ToolCallMeta{ToolName: string(toolspec.ToolWriteStdin)},
+		&selectedField,
+	)
+	if err != nil {
+		t.Fatalf("encode accepted custom Shell input presentation: %v", err)
+	}
+	call := llm.ToolCall{
+		ID:           "custom-shell-input",
+		Name:         string(toolspec.ToolWriteStdin),
+		Input:        executableInput,
+		Custom:       true,
+		CustomInput:  textutil.Value(string(originalInput)),
+		Presentation: presentation,
+	}
+
+	projection, err := projectToolCallTranscriptPresentation(call, "", callArgumentsOriginal)
+	if err != nil {
+		t.Fatalf("project accepted custom Shell input: %v", err)
+	}
+	if projection.meta == nil || projection.meta.ShellInput == nil ||
+		*projection.meta.ShellInput != inputFromStdin {
+		t.Fatalf("accepted custom Shell input projection = %+v, want exact selected input %q",
+			projection.meta, inputFromStdin)
+	}
+}
+
+func TestAcceptedCustomShellInputKeepsItsPreparedValueForExecution(t *testing.T) {
+	const selectedInput = "  selected stdin\nline  "
+	selectedField := "stdin"
+	presentation, err := transcript.TryEncodeAcceptedToolCallMeta(
+		transcript.ToolCallMeta{ToolName: string(toolspec.ToolWriteStdin)},
+		&selectedField,
+	)
+	if err != nil {
+		t.Fatalf("encode accepted custom Shell input presentation: %v", err)
+	}
+	call := llm.ToolCall{
+		ID:           "custom-shell-input",
+		Name:         string(toolspec.ToolWriteStdin),
+		Input:        json.RawMessage(`{"session_id":12,"chars":"  selected stdin\nline  "}`),
+		Custom:       true,
+		CustomInput:  textutil.Value(`{"session_id":12,"input":"other input","stdin":"  selected stdin\nline  "}`),
+		Presentation: presentation,
+	}
+
+	engine := &Engine{
+		registry: newTestToolRegistry(t, tools.HandlerRegistration{
+			ID:      toolspec.ToolWriteStdin,
+			Handler: acceptedShellInputTestHandler{inputs: make(chan json.RawMessage, 1)},
+		}),
+	}
+	prepared, err := prepareExecutorToolCalls(engine, "step", false, []llm.ToolCall{call})
+	if err != nil {
+		t.Fatalf("prepare accepted custom Shell input for execution: %v", err)
+	}
+	if len(prepared) != 1 || prepared[0].inputErr != nil {
+		t.Fatalf("prepare accepted custom Shell input = %+v", prepared)
+	}
+	var executionInput struct {
+		Chars string `json:"chars"`
+	}
+	if err := json.Unmarshal(prepared[0].executableCall.Input, &executionInput); err != nil {
+		t.Fatalf("decode prepared accepted Shell input %s: %v",
+			prepared[0].executableCall.Input, err)
+	}
+	if executionInput.Chars != selectedInput {
+		t.Fatalf("prepared accepted Shell input chars = %q, want %q",
+			executionInput.Chars, selectedInput)
+	}
+}
+
 func TestAcceptedShellInputWithUnavailableToolStillAppearsOnFailedRows(t *testing.T) {
 	const inputText = "  input through stdin\nsecond line  "
 	arguments := json.RawMessage(`{"session_id":12,"stdin":"  input through stdin\nsecond line  "}`)

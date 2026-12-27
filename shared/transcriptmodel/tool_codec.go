@@ -80,21 +80,14 @@ func EncodeToolCallMeta(meta ToolCallMeta) json.RawMessage {
 }
 
 func TryEncodeToolCallMeta(meta ToolCallMeta) (json.RawMessage, error) {
-	return encodeToolCallMeta(meta, nil, false)
+	return encodeToolCallMeta(meta, nil)
 }
 
 func TryEncodeAcceptedToolCallMeta(meta ToolCallMeta, shellInputField *string) (json.RawMessage, error) {
-	return encodeToolCallMeta(meta, shellInputField, true)
+	return encodeToolCallMeta(meta, shellInputField)
 }
 
-func encodeToolCallMeta(
-	meta ToolCallMeta,
-	shellInputField *string,
-	allowAcceptedShellInputField bool,
-) (json.RawMessage, error) {
-	if shellInputField != nil && !allowAcceptedShellInputField {
-		return nil, errors.New("accepted Shell input field is only valid on an accepted tool call")
-	}
+func encodeToolCallMeta(meta ToolCallMeta, shellInputField *string) (json.RawMessage, error) {
 	if err := validateAcceptedShellInputField(meta.ToolName, shellInputField); err != nil {
 		return nil, err
 	}

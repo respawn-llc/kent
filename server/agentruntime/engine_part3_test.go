@@ -15,6 +15,7 @@ import (
 	"core/server/tools"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+	"core/shared/transcriptmodel"
 )
 
 func openAIFirstPartyNativeWebSearchCaps() llm.ProviderCapabilities {
@@ -810,16 +811,11 @@ func TestSubmitUserMessageContinuesAfterInvalidHostedWebSearch(t *testing.T) {
 	if hostedStart == nil {
 		t.Fatal("expected explicit hosted tool start event")
 	}
-	projection, err := projectToolCallTranscriptPresentation(
-		*hostedStart,
-		"",
-		callArgumentsExecutable,
-	)
-	if err != nil {
-		t.Fatalf("project hosted tool start: %v", err)
-	}
-	if meta := projection.meta; meta == nil || meta.Command != "web search" {
-		t.Fatalf("hosted tool start presentation = %+v, want typed query input", meta)
+	decodedPresentation := transcript.DecodeToolCallMeta(hostedStart.Presentation)
+	if decodedPresentation.Kind != transcript.ToolCallMetaDecodeCurrent ||
+		decodedPresentation.Meta == nil || decodedPresentation.Meta.Command != "web search" {
+		t.Fatalf("hosted tool start presentation = %+v, want attached typed query input",
+			decodedPresentation)
 	}
 
 	events, err := collectTestEventRecords(store)
