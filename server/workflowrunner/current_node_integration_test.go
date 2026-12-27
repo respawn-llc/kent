@@ -477,28 +477,7 @@ func (f *currentNodeRunnerFixture) commitTaskStart(ctx context.Context, taskID w
 	if err != nil {
 		return workflowstore.StartTaskResult{}, err
 	}
-	var bindings []workflowstore.PlannedCurrentNodeSession
-	var assignments []workflowexecution.CurrentNodeAssignment
-	for _, input := range plan.StartContexts() {
-		prepared, err := f.starter.PrepareCurrentNode(ctx, input, workflowruntime.TaskPromptDeliveryAssignment)
-		if err != nil {
-			return workflowstore.StartTaskResult{}, err
-		}
-		if prepared.Session != nil {
-			bindings = append(bindings, *prepared.Session)
-			assignments = append(assignments, prepared.Assignment)
-		}
-	}
-	started, err := f.store.CommitTaskStart(ctx, plan, bindings)
-	if err != nil {
-		return started, err
-	}
-	for _, assignment := range assignments {
-		if _, err := assignment(ctx); err != nil {
-			return started, err
-		}
-	}
-	return started, nil
+	return commitRunnerPlan(ctx, f, plan, f.store.CommitTaskStart)
 }
 
 func (f *currentNodeRunnerFixture) commitCurrentNode(ctx context.Context, req workflowstore.CurrentNodeCompletionRequest) (workflowstore.CurrentNodeCompletionOutcome, error) {
@@ -506,19 +485,29 @@ func (f *currentNodeRunnerFixture) commitCurrentNode(ctx context.Context, req wo
 	if err != nil {
 		return workflowstore.CurrentNodeCompletionOutcome{}, err
 	}
+	return commitRunnerPlan(ctx, f, plan, f.store.CommitCurrentNodeCompletion)
+}
+
+func commitRunnerPlan[P interface {
+	StartContexts() []workflowstore.CurrentNodeStartContext
+}, R any](
+	ctx context.Context, f *currentNodeRunnerFixture, plan P,
+	commit func(context.Context, P, []workflowstore.PlannedCurrentNodeSession) (R, error),
+) (R, error) {
 	var sessions []workflowstore.PlannedCurrentNodeSession
 	var assignments []workflowexecution.CurrentNodeAssignment
 	for _, input := range plan.StartContexts() {
 		prepared, err := f.starter.PrepareCurrentNode(ctx, input, workflowruntime.TaskPromptDeliveryAssignment)
 		if err != nil {
-			return workflowstore.CurrentNodeCompletionOutcome{}, err
+			var zero R
+			return zero, err
 		}
 		if prepared.Session != nil {
 			sessions = append(sessions, *prepared.Session)
 			assignments = append(assignments, prepared.Assignment)
 		}
 	}
-	result, err := f.store.CommitCurrentNodeCompletion(ctx, plan, sessions)
+	result, err := commit(ctx, plan, sessions)
 	if err != nil {
 		return result, err
 	}

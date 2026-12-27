@@ -14,20 +14,12 @@ import (
 )
 
 type CurrentNodeCompletionPlan struct {
-	plan taskExecutionPlan
-}
-
-func (p CurrentNodeCompletionPlan) StartContexts() []CurrentNodeStartContext {
-	return append([]CurrentNodeStartContext(nil), p.plan.contexts...)
+	taskExecutionPlan
 }
 
 type PendingApprovalPlan struct {
-	plan    taskExecutionPlan
+	taskExecutionPlan
 	handoff CompletionHandoff
-}
-
-func (p PendingApprovalPlan) StartContexts() []CurrentNodeStartContext {
-	return append([]CurrentNodeStartContext(nil), p.plan.contexts...)
 }
 
 func (s *Store) PlanCurrentNodeCompletion(ctx context.Context, request CurrentNodeCompletionRequest) (plan CurrentNodeCompletionPlan, resultErr error) {
@@ -82,7 +74,7 @@ func (s *Store) PlanCurrentNodeCompletion(ctx context.Context, request CurrentNo
 		})
 	}
 	execution.completion = &result
-	return CurrentNodeCompletionPlan{plan: execution}, nil
+	return CurrentNodeCompletionPlan{taskExecutionPlan: execution}, nil
 }
 
 func (s *Store) planTransition(
@@ -215,24 +207,21 @@ func completionHandoff(definition workflow.Definition, group workflow.Transition
 }
 
 func (s *Store) CommitCurrentNodeCompletion(ctx context.Context, prepared CurrentNodeCompletionPlan, sessions []PlannedCurrentNodeSession) (CurrentNodeCompletionOutcome, error) {
-	if prepared.plan.completion == nil {
+	if prepared.completion == nil {
 		return CurrentNodeCompletionOutcome{}, session.DefinitelyUncommittedMutation(errors.New("current node completion plan is required"))
 	}
-	mutation, _, err := s.commitTaskExecution(ctx, prepared.plan, sessions, taskExecutionComplete)
+	mutation, _, err := s.commitTaskExecution(ctx, prepared.taskExecutionPlan, sessions, taskExecutionComplete)
 	if err != nil {
 		return CurrentNodeCompletionOutcome{}, err
 	}
-	result := *prepared.plan.completion
+	result := *prepared.completion
 	result.Mutation = mutation
 	outcome := CurrentNodeCompletionOutcome{CommitReceipt: session.CommitReceipt{Committed: true}, CurrentNodeCompletionResult: result}
-	for _, detail := range result.legacyFallbacks {
-		reportLegacyContinuationSourceAfterCommit(s.invariantPolicy, detail)
-	}
 	if len(mutation.Removed) != 0 {
 		event := workflowcontract.Event{
-			ProjectID: &prepared.plan.task.ProjectID, WorkflowID: &prepared.plan.task.WorkflowID,
+			ProjectID: &prepared.task.ProjectID, WorkflowID: &prepared.task.WorkflowID,
 			Resource: workflowcontract.EventResourceTask, Action: workflowcontract.EventActionCompleted,
-			PrimaryEntityID: prepared.plan.task.ID,
+			PrimaryEntityID: prepared.task.ID,
 		}
 		if err := s.PublishWorkflowEvent(ctx, event); err != nil {
 			outcome.PostCommitDiagnostic = fmt.Errorf("publish current node task event: %w", err)
@@ -293,23 +282,19 @@ func (s *Store) PlanPendingApproval(ctx context.Context, id workflow.ApprovalID)
 	if err != nil {
 		return PendingApprovalPlan{}, err
 	}
-	return PendingApprovalPlan{plan: plan, handoff: result.Handoff}, nil
+	return PendingApprovalPlan{taskExecutionPlan: plan, handoff: result.Handoff}, nil
 }
 
 func (s *Store) CommitPendingApproval(ctx context.Context, prepared PendingApprovalPlan, sessions []PlannedCurrentNodeSession) (PendingApprovalApplyResult, error) {
-	if prepared.plan.approval == nil {
+	if prepared.approval == nil {
 		return PendingApprovalApplyResult{}, errors.New("pending approval plan is required")
 	}
-	mutation, attention, err := s.commitTaskExecution(ctx, prepared.plan, sessions, taskExecutionApprove)
+	mutation, attention, err := s.commitTaskExecution(ctx, prepared.taskExecutionPlan, sessions, taskExecutionApprove)
 	if err != nil {
 		return PendingApprovalApplyResult{}, err
 	}
-	result := PendingApprovalApplyResult{
-		Mutation: mutation, ResolvedApproval: *prepared.plan.approval,
+	return PendingApprovalApplyResult{
+		Mutation: mutation, ResolvedApproval: *prepared.approval,
 		Handoff: prepared.handoff, TaskAttentionResolution: attention,
-	}
-	for _, detail := range prepared.plan.legacyFallbacks {
-		reportLegacyContinuationSourceAfterCommit(s.invariantPolicy, detail)
-	}
-	return result, nil
+	}, nil
 }
