@@ -8,7 +8,6 @@ import (
 	"slices"
 
 	"core/server/workflow"
-	"core/shared/runtimeids"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
@@ -92,54 +91,57 @@ func (d Definition) Encode() ([]byte, *Document, error) {
 	return raw, doc, err
 }
 
-type Prepared func(runtimeids.WorkflowID, int64, *Document) ([]byte, *Document, *SavedEdit, error)
-
-// Prepare consumes the opened YAML tree. The edited Definition is independent
-// of the opened Definition.
-func (d *Document) Prepare(next Definition, edit Renames) (Prepared, error) {
-	tree := d.tree
-	d.tree = nil
-	if tree == nil {
-		return nil, fmt.Errorf("expected an unedited Workflow document")
-	}
-	old, pairs := d.Definition, edit.domainPairs()
-	match, err := workflow.BindGraphKeys(old.GraphKeys(), next.GraphKeys(), pairs, false)
-	if err != nil {
-		return nil, err
-	}
-	root := yaml.NewRNode(tree)
-	values, err := editValues(root, old, next, match.Retained, edit)
-	if err != nil {
-		return nil, err
-	}
-	if err := editGraph(root, old, next, match); err != nil {
-		return nil, err
-	}
-	return func(id runtimeids.WorkflowID, revision int64, live *Document) ([]byte, *Document, *SavedEdit, error) {
-		raw, check, err := finalize(tree, old, id, revision, live)
+// Render consumes the opened tree. Live and opened can share the same document.
+func (d *Document) Render(next Definition, edit Renames, live *Document) ([]byte, *Document, *SavedEdit, error) {
+	var normalized []byte
+	var err error
+	if live != nil {
+		normalized, err = yaml.Marshal(live.tree)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if !sameKeys(next.Nodes, check.Nodes) || !sameKeys(next.Groups, check.Groups) || !sameKeys(next.Transitions, check.Transitions) {
-			return nil, nil, nil, fmt.Errorf("saved Workflow has different Node, Group or Transition keys")
+	}
+	tree := d.tree
+	d.tree = nil
+	if tree == nil {
+		return nil, nil, nil, fmt.Errorf("expected an unedited Workflow document")
+	}
+	original, pairs := d.Definition, edit.domainPairs()
+	match, err := workflow.BindGraphKeys(original.GraphKeys(), next.GraphKeys(), pairs, false)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	root := yaml.NewRNode(tree)
+	values, err := editValues(root, original, next, match.Retained, edit)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := editGraph(root, original, next, match); err != nil {
+		return nil, nil, nil, err
+	}
+	raw, check, err := finalize(tree, original, next, live, normalized)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if !sameKeys(next.Nodes, check.Nodes) || !sameKeys(next.Groups, check.Groups) || !sameKeys(next.Transitions, check.Transitions) {
+		return nil, nil, nil, fmt.Errorf("saved Workflow has different Node, Group or Transition keys")
+	}
+	// An edit through a shared Transition can also change its other uses.
+	for from, to := range match.Retained.Transitions {
+		want := next.Transitions[Key(to)].Branches
+		if !sameKeys(original.Transitions[Key(from)].Branches, want) && !sameKeys(want, check.Transitions[Key(to)].Branches) {
+			return nil, nil, nil, fmt.Errorf("saved Transition %q has different branch keys", to)
 		}
-		// An edit through a shared Transition can also change its other uses.
-		for from, to := range match.Retained.Transitions {
-			want := next.Transitions[Key(to)].Branches
-			if !sameKeys(old.Transitions[Key(from)].Branches, want) && !sameKeys(want, check.Transitions[Key(to)].Branches) {
-				return nil, nil, nil, fmt.Errorf("saved Transition %q has different branch keys", to)
-			}
-		}
-		return raw, check, &SavedEdit{hash: sha256.Sum256(raw), pairs: pairs, invalidKeys: values.preservedKeys(check.Definition)}, nil
-	}, nil
+	}
+	return raw, check, &SavedEdit{hash: sha256.Sum256(raw), pairs: pairs, invalidKeys: values.preservedKeys(check.Definition)}, nil
 }
 
 // finalize installs the requested header unless the prepared graph is
 // YAML-equivalent to live at its current revision.
-func finalize(tree *yaml.Node, old Definition, id runtimeids.WorkflowID, revision int64, live *Document) ([]byte, *Document, error) {
+func finalize(tree *yaml.Node, old, next Definition, live *Document, normalized []byte) ([]byte, *Document, error) {
 	root := yaml.NewRNode(tree)
-	if id != old.ID {
-		if err := setField(root, "id", id); err != nil {
+	if next.ID != old.ID {
+		if err := setField(root, "id", next.ID); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -153,10 +155,6 @@ func finalize(tree *yaml.Node, old Definition, id runtimeids.WorkflowID, revisio
 		return yaml.Marshal(tree)
 	}
 	if live != nil {
-		normalized, err := yaml.Marshal(live.tree)
-		if err != nil {
-			return nil, nil, err
-		}
 		raw, err := writeRevision(live.Revision)
 		if err != nil {
 			return nil, nil, err
@@ -165,7 +163,7 @@ func finalize(tree *yaml.Node, old Definition, id runtimeids.WorkflowID, revisio
 			return bytes.Clone(live.source), live, nil
 		}
 	}
-	raw, err := writeRevision(revision)
+	raw, err := writeRevision(next.Revision)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -173,7 +171,7 @@ func finalize(tree *yaml.Node, old Definition, id runtimeids.WorkflowID, revisio
 	if err != nil {
 		return nil, nil, err
 	}
-	if check.Revision != revision || check.ID != id {
+	if check.Revision != next.Revision || check.ID != next.ID {
 		return nil, nil, fmt.Errorf("Workflow identity or revision edit was not applied")
 	}
 	return raw, check, nil
@@ -404,24 +402,9 @@ func editBranch(w *valueEdits, parent *yaml.RNode, a, b Branch, positions map[in
 	editObject(w, parent, "context_source", a.ContextSource, b.ContextSource, func(a, b ContextSource) []fieldEdit {
 		return []fieldEdit{{"kind", a.Kind, b.Kind}, {"node_key", optional(a.NodeKey), optional(b.NodeKey)}}
 	})
-	x, err := a.PromptText()
-	if err != nil {
-		return err
-	}
-	y, err := b.PromptText()
-	if err != nil {
-		return err
-	}
-	switch {
-	case a.Prompt.IsZero() && !b.Prompt.IsZero():
-		w.fields(parent, fieldEdit{"prompt", nil, struct {
-			Text string `yaml:"text"`
-		}{y}})
-	case !a.Prompt.IsZero() && b.Prompt.IsZero():
-		w.fields(parent, fieldEdit{"prompt", &a.Prompt, nil})
-	case !a.Prompt.IsZero():
-		w.fields(graphEntry(parent, "prompt"), fieldEdit{"text", x, y})
-	}
+	editObject(w, parent, "prompt", a.Prompt, b.Prompt, func(a, b InlinePrompt) []fieldEdit {
+		return []fieldEdit{{"text", a.Text, b.Text}}
+	})
 	list := graphEntry(parent, "parameters")
 	return editRows(w, parent, list, "parameters", a.Parameters, b.Parameters, positions, func(row *yaml.RNode, i int, a, b Parameter) {
 		// Retaining the row and skipping its key write keeps even omitted and explicit null forms.

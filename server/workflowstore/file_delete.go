@@ -8,53 +8,43 @@ import (
 	"slices"
 
 	"core/server/metadata/sqlitegen"
-)
-
-type LinkedWorkflowDeleteMode uint8
-
-const (
-	DeleteWorkflowTasksOnly LinkedWorkflowDeleteMode = iota + 1
-	DeleteWorkflowTasksAndFile
+	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
+	"google.golang.org/protobuf/proto"
 )
 
 type LinkedWorkflowDeleteImpact struct {
 	sqlitegen.GetLinkedWorkflowDeleteImpactRow
-	Mode LinkedWorkflowDeleteMode
+	Mode pb.FileDeleteMode
 }
 
 type LinkedWorkflowDeleteResult struct {
 	Deleted  bool
 	Impact   LinkedWorkflowDeleteImpact
-	Blockers LinkedWorkflowDeleteBlockers
+	Blockers *pb.FileDeletePreviewResponse_Blockers
 	TaskAttentionResolution
 }
 
-type LinkedWorkflowDeleteBlockers struct {
-	CurrentNodes, PendingApprovals, DefaultRequired int64
-	ImpactChanged                                   bool
-}
-
-func (i LinkedWorkflowDeleteImpact) Blockers(replacementDefault *string) LinkedWorkflowDeleteBlockers {
-	b := LinkedWorkflowDeleteBlockers{CurrentNodes: i.CurrentNodeCount, PendingApprovals: i.PendingApprovalCount}
+func (i LinkedWorkflowDeleteImpact) Blockers(replacementDefault *string) *pb.FileDeletePreviewResponse_Blockers {
+	b := &pb.FileDeletePreviewResponse_Blockers{CurrentNodes: i.CurrentNodeCount, PendingApprovals: i.PendingApprovalCount}
 	if replacementDefault == nil {
 		b.DefaultRequired = i.DefaultReplacementCount
 	}
 	return b
 }
 
-func (s *Store) PreviewLinkedWorkflowDelete(ctx context.Context, linkID string, mode LinkedWorkflowDeleteMode) (LinkedWorkflowDeleteImpact, error) {
+func (s *Store) PreviewLinkedWorkflowDelete(ctx context.Context, linkID string, mode pb.FileDeleteMode) (LinkedWorkflowDeleteImpact, error) {
 	return linkedWorkflowDeleteImpact(ctx, s.queries, linkID, mode)
 }
 
-func linkedWorkflowDeleteImpact(ctx context.Context, q *sqlitegen.Queries, linkID string, mode LinkedWorkflowDeleteMode) (LinkedWorkflowDeleteImpact, error) {
-	if mode != DeleteWorkflowTasksOnly && mode != DeleteWorkflowTasksAndFile {
-		return LinkedWorkflowDeleteImpact{}, fmt.Errorf("invalid Workflow deletion mode: %d", mode)
+func linkedWorkflowDeleteImpact(ctx context.Context, q *sqlitegen.Queries, linkID string, mode pb.FileDeleteMode) (LinkedWorkflowDeleteImpact, error) {
+	if mode != pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_ONLY && mode != pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_AND_FILE {
+		return LinkedWorkflowDeleteImpact{}, fmt.Errorf("invalid Workflow file deletion mode: %v", mode)
 	}
 	row, err := q.GetLinkedWorkflowDeleteImpact(ctx, linkID)
 	if err != nil {
 		return LinkedWorkflowDeleteImpact{}, err
 	}
-	if mode == DeleteWorkflowTasksOnly {
+	if mode == pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_ONLY {
 		row.OtherProjectCount, row.DefaultReplacementCount = 0, 0
 		row.Path = sql.NullString{}
 	} else if row.Path.Valid && row.CanonicalRootPath.Valid {
@@ -88,7 +78,7 @@ func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWor
 	}
 	result := LinkedWorkflowDeleteResult{Impact: impact, Blockers: impact.Blockers(replacementDefault)}
 	result.Blockers.ImpactChanged = current != impact || !slices.Equal(taskIDs, admittedTaskIDs)
-	if result.Blockers != (LinkedWorkflowDeleteBlockers{}) {
+	if !proto.Equal(result.Blockers, &pb.FileDeletePreviewResponse_Blockers{}) {
 		return result, nil
 	}
 	result.TaskAttentionResolution, err = s.workflowTasksAttentionResolution(ctx, q, taskIDs)
@@ -110,13 +100,13 @@ func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWor
 	if deleted != impact.TaskCount {
 		return LinkedWorkflowDeleteResult{}, fmt.Errorf("delete Tasks for Workflow link %q: deleted %d, expected %d", impact.LinkID, deleted, impact.TaskCount)
 	}
-	if impact.Mode == DeleteWorkflowTasksAndFile {
-		replacements, err := unlinkUnreferencedWorkflow(ctx, q, now, impact.ProjectID, impact.LinkID, replacementDefault)
+	if impact.Mode == pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_AND_FILE {
+		blocker, err := unlinkUnreferencedWorkflow(ctx, q, now, impact.ProjectID, impact.LinkID, replacementDefault)
 		if err != nil {
 			return LinkedWorkflowDeleteResult{}, err
 		}
-		if replacements > 0 {
-			result.Blockers.DefaultRequired = replacements
+		if blocker != nil {
+			result.Blockers.DefaultRequired = int64(blocker.Count)
 			return result, nil
 		}
 	}

@@ -40,7 +40,7 @@ func TestSaveWorkflowFileRejectsChangesDuringValidation(t *testing.T) {
 				t.Fatal(err)
 			}
 			settings := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Load)
-			opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+			opened, err := s.OpenWorkflowFile(ctx, isolatedTarget(selection), settings)
 			if err != nil || opened.GetEdit() == nil {
 				t.Fatal(opened, err)
 			}
@@ -131,7 +131,7 @@ transitions:
 	if err := os.WriteFile(path, authored(1, "end"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: selection}, settings)
+	applied, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: isolatedTarget(selection)}, settings)
 	if err != nil || applied.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED {
 		t.Fatal(applied, err)
 	}
@@ -139,7 +139,7 @@ transitions:
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+	opened, err := s.OpenWorkflowFile(ctx, isolatedTarget(selection), settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ transitions:
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+	opened, err := s.OpenWorkflowFile(ctx, isolatedTarget(selection), settings)
 	if err != nil || opened.GetEdit() == nil {
 		t.Fatal(opened, err)
 	}
@@ -231,11 +231,11 @@ func TestSaveWorkflowFileCompetingSaves(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: selection}, settings)
+	applied, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: isolatedTarget(selection)}, settings)
 	if err != nil || applied.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED {
 		t.Fatal(applied, err)
 	}
-	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+	opened, err := s.OpenWorkflowFile(ctx, isolatedTarget(selection), settings)
 	if err != nil {
 		t.Fatal(err)
 	}

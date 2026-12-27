@@ -12,6 +12,10 @@ import (
 	"core/shared/runtimeids"
 )
 
+func isolatedTarget(selection *pb.FileSelection) *pb.FileTarget {
+	return &pb.FileTarget{Target: &pb.FileTarget_Isolated{Isolated: selection}}
+}
+
 func TestAttachWorkflowFileSharesAppliedDefinitionAcrossProjects(t *testing.T) {
 	ctx, s, first, m := newWorkflowServiceTestContextWithMetadata(t)
 	ownServiceTaskOperations(t, s)
@@ -42,13 +46,13 @@ func TestAttachWorkflowFileSharesAppliedDefinitionAcrossProjects(t *testing.T) {
 	if err != nil || source.Location.WorkspaceID == nil || *source.Location.WorkspaceID != first.WorkspaceID {
 		t.Fatalf("shared root source anchor: %+v %v", source, err)
 	}
-	openProject := &pb.FileOpenRequest_Project{Project: &pb.FileOpenRequest_ProjectTarget{LinkId: initial.GetApply().GetLink().GetId(), WorkspaceId: &first.WorkspaceID}}
-	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: openProject}, settings)
+	openProject := &pb.FileTarget_Project{Project: &pb.FileTarget_ProjectTarget{LinkId: initial.GetApply().GetLink().GetId(), WorkspaceId: &first.WorkspaceID}}
+	opened, err := s.OpenWorkflowFile(ctx, &pb.FileTarget{Target: openProject}, settings)
 	if err != nil || opened.GetEdit().GetDraft().GetWorkflowId() != id.String() || opened.GetValidationRoot() != first.CanonicalRoot {
 		t.Fatalf("Project Open: %+v %v", opened, err)
 	}
 	openProject.Project.WorkspaceId = &second.WorkspaceID
-	if _, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: openProject}, settings); err == nil {
+	if _, err := s.OpenWorkflowFile(ctx, &pb.FileTarget{Target: openProject}, settings); err == nil {
 		t.Fatal("Project Open accepted a Workspace from another Project")
 	}
 	other := createWorkflowServiceValidWorkflow(t, ctx, s)
@@ -81,7 +85,7 @@ func TestAttachWorkflowFileSharesAppliedDefinitionAcrossProjects(t *testing.T) {
 	if err != nil || status.Path != moved || status.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE || status.GetAppliedRevision() != 1 {
 		t.Fatalf("Locate: %+v %v", status, err)
 	}
-	status, err = s.WorkflowFileSourceStatus(ctx, &pb.FileSelection{Path: moved, WorkspaceId: &second.WorkspaceID})
+	status, err = s.WorkflowFileSourceStatus(ctx, isolatedTarget(&pb.FileSelection{Path: moved, WorkspaceId: &second.WorkspaceID}))
 	if err != nil || status.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE {
 		t.Fatalf("Project 2 source: %+v %v", status, err)
 	}
@@ -94,5 +98,26 @@ func TestAttachWorkflowFileSharesAppliedDefinitionAcrossProjects(t *testing.T) {
 		projected.Entries[0].LinkId != initial.Apply.Link.Id ||
 		projected.Entries[0].Workflow.Description != applied.Description || projected.Entries[0].Workflow.Version != applied.Version {
 		t.Fatalf("remembered Project source: %+v, %v", projected, err)
+	}
+	replacement := filepath.Join(first.CanonicalRoot, "other.kwf")
+	if err := os.WriteFile(replacement, fmt.Appendf(nil, "schema_version: 1\nrevision: 1\nid: %s\nname: Other\nnodes: {start: {kind: start}}\n", runtimeids.NewWorkflowID()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(moved, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(replacement, moved); err != nil {
+		t.Skip(err)
+	}
+	openProject.Project.WorkspaceId = &first.WorkspaceID
+	target := &pb.FileTarget{Target: openProject}
+	if status, err := s.WorkflowFileSourceStatus(ctx, target); err != nil || status.GetConflict() != pb.FileSourceStatus_CONFLICT_CHANGED_UUID {
+		t.Fatal(status, err)
+	}
+	if applied, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: target}, settings); err != nil || applied.GetSource().GetConflict() != pb.FileSourceStatus_CONFLICT_CHANGED_UUID {
+		t.Fatal(applied, err)
+	}
+	if standalone, err := s.WorkflowFileSourceStatus(ctx, isolatedTarget(selection)); err != nil || standalone.GetOutcome() != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNAPPLIED {
+		t.Fatal(standalone, err)
 	}
 }

@@ -1,7 +1,6 @@
 package workflowstore
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -9,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"core/server/metadata/sqlitegen"
+	"core/server/metadata"
 	"core/server/workflow"
 	f "core/server/workflowfile"
 	"core/shared/config"
@@ -50,11 +49,11 @@ func (s *Store) exportLegacyWorkflowFile(ctx context.Context, dir string, id run
 	if err != nil {
 		return err
 	}
-	doc, err := legacyWorkflowDocument(def, record)
+	authored, err := legacyWorkflowDocument(def, record)
 	if err != nil {
 		return err
 	}
-	raw, _, err := doc.Encode()
+	raw, encoded, err := authored.Encode()
 	if err != nil {
 		return err
 	}
@@ -73,17 +72,17 @@ func (s *Store) exportLegacyWorkflowFile(ctx context.Context, dir string, id run
 		}
 		path = filepath.Join(dir, f.NumberedFilename(*filename, next))
 	}
-	if err := publishLegacyWorkflowFile(path, raw); err != nil {
+	if err := publishLegacyWorkflowFile(path, raw, encoded); err != nil {
 		return err
 	}
 	hash := sha256.Sum256(raw)
-	if err := s.queries.PutWorkflowSource(ctx, sqlitegen.PutWorkflowSourceParams{WorkflowID: id, Path: path, AppliedHash: hash[:]}); err != nil {
+	if err := (metadata.WorkflowLocation{Path: path}).Save(ctx, s.queries, id, hash[:]); err != nil {
 		return fmt.Errorf("record Workflow source %q: %w", path, err)
 	}
 	return nil
 }
 
-func publishLegacyWorkflowFile(path string, raw []byte) error {
+func publishLegacyWorkflowFile(path string, raw []byte, encoded *f.Document) error {
 	_, err := (fileinstall.Options{}).Write(path, raw, fileinstall.Create, nil)
 	// A plain link collision can be an interrupted export. A joined
 	// staging cleanup error still needs to be reported.
@@ -94,35 +93,34 @@ func publishLegacyWorkflowFile(path string, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	conflict := &os.PathError{Op: "reuse exported Workflow", Path: path, Err: fmt.Errorf("existing file has different content: %w", os.ErrExist)}
-	if !info.Mode().IsRegular() || info.Size() != int64(len(raw)) {
-		return conflict
+	if info.Mode().IsRegular() && info.Size() == int64(len(raw)) {
+		existing, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if encoded.Matches(existing) {
+			return nil
+		}
 	}
-	existing, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(existing, raw) {
-		return conflict
-	}
-	return nil
+	return &os.PathError{Op: "reuse exported Workflow", Path: path, Err: fmt.Errorf("existing file has different content: %w", os.ErrExist)}
 }
 
-func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.Document, error) {
-	doc := f.Document{Definition: f.Definition{
+func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.Definition, error) {
+	doc := f.Definition{
 		ID: def.ID, Revision: record.Version, Name: def.DisplayName, Description: record.Description,
-		ExecutionTargetPolicy: &f.ExecutionTarget{Mode: def.ExecutionTargetPolicy.Mode, CustomRef: def.ExecutionTargetPolicy.CustomRef},
+		ExecutionTargetPolicy: new(f.ExecutionTarget(def.ExecutionTargetPolicy)),
 		Groups:                make(f.Keyed[f.Group], len(def.NodeGroups)),
 		Nodes:                 make(f.Keyed[f.Node], len(def.Nodes)),
 		Transitions:           make(f.Keyed[f.Transition], len(def.TransitionGroups)),
-	}}
-	groups := make(map[string]f.Key, len(def.NodeGroups))
+	}
+	groups := make(map[string]*f.Key, len(def.NodeGroups))
 	nodes := make(map[workflow.NodeID]f.Key, len(def.Nodes))
 	transitions := make(map[workflow.TransitionGroupID]f.Key, len(def.TransitionGroups))
 	branches := make(map[workflow.EdgeID]f.BranchRef, len(def.Edges))
 	for _, g := range def.NodeGroups {
-		groups[g.ID] = f.Key(g.Key)
-		doc.Groups[f.Key(g.Key)] = f.Group{Name: g.DisplayName}
+		key := f.Key(g.Key)
+		groups[g.ID] = &key
+		doc.Groups[key] = f.Group{Name: g.DisplayName}
 	}
 	for _, n := range def.Nodes {
 		id := n.Identity()
@@ -155,9 +153,7 @@ func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.D
 			b.ContextSource = &f.ContextSource{Kind: e.ContextSource.Kind, NodeKey: (*f.Key)(textutil.OptionalExactString(string(e.ContextSource.NodeKey)))}
 		}
 		if e.PromptTemplate != "" {
-			if err := b.Prompt.Encode(map[string]string{"text": e.PromptTemplate}); err != nil {
-				return doc, fmt.Errorf("encode Branch %q.%q prompt: %w", parent, key, err)
-			}
+			b.Prompt = &f.InlinePrompt{Text: e.PromptTemplate}
 		}
 		for _, p := range e.Parameters {
 			b.Parameters = append(b.Parameters, f.Parameter{Key: new(p.Key), Description: p.Description, Purpose: p.Purpose})
@@ -168,17 +164,13 @@ func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.D
 	for _, n := range def.Nodes {
 		id := n.Identity()
 		key := nodes[id.ID]
-		node := f.Node{Kind: n.Kind(), Name: textutil.OptionalExactString(id.DisplayName),
+		node := f.Node{Kind: n.Kind(), Name: textutil.OptionalExactString(id.DisplayName), ScriptPath: textutil.OptionalExactString(workflow.NodeScriptPath(n).String()),
 			Assignee: textutil.OptionalExactString(workflow.NodeSubagentRole(n)), CompletionMode: textutil.OptionalExactString(workflow.NodeCompletionMode(n))}
-		if script, ok := workflow.NodeScriptPath(n).Value(); ok {
-			node.ScriptPath = &script
-		}
 		if id.GroupID != nil {
-			group, found := groups[*id.GroupID]
-			if !found {
+			node.Group = groups[*id.GroupID]
+			if node.Group == nil {
 				return doc, fmt.Errorf("Node %q references missing Group %s", key, *id.GroupID)
 			}
-			node.Group = &group
 		}
 		for _, p := range workflow.NodeJoinInputProviders(n) {
 			ref, ok := branches[p.ProviderEdgeID]

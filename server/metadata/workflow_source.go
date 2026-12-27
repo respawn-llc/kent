@@ -77,37 +77,44 @@ const (
 	PrepareWorkflowSource WorkflowSourcePhase = iota
 	PublishWorkflowSource
 	LocateWorkflowSource
+	checkCaseInsensitiveReservation
 )
 
-func workflowSourcesAtPath(ctx context.Context, q *sqlitegen.Queries, path string) ([]sqlitegen.WorkflowSource, []string, error) {
+func workflowSourcesAtPath(ctx context.Context, q *sqlitegen.Queries, path string, ignoreNameCase bool) ([]sqlitegen.WorkflowSource, []string, error) {
 	roots, err := ancestorPaths(path)
 	if err != nil {
 		return nil, nil, err
 	}
-	type suffix struct {
-		Root string `json:"root"`
-		Path string `json:"path"`
-	}
-	locations := make([]suffix, 0, len(roots))
+	locations, relative := make(map[string]string, len(roots)), "."
 	for _, root := range roots {
-		p, err := filepath.Rel(root, path)
-		if err != nil {
-			return nil, nil, err
-		}
-		locations = append(locations, suffix{root, p})
+		locations[root] = relative
+		relative = filepath.Join(filepath.Base(root), relative)
 	}
 	encoded, err := json.Marshal(locations)
 	if err != nil {
 		return nil, nil, err
 	}
-	matches, err := q.WorkflowSourcesAtPath(ctx, sqlitegen.WorkflowSourcesAtPathParams{Path: path, LocationsJson: string(encoded)})
+	rows, err := q.WorkflowSourcesAtPath(ctx, sqlitegen.WorkflowSourcesAtPathParams{
+		Path: path, LocationsJson: string(encoded), IgnoreNameCase: ignoreNameCase,
+	})
+	var matches []sqlitegen.WorkflowSource
+	for _, row := range rows {
+		if filepath.Dir(row.WorkflowSource.Path) == filepath.Dir(row.CandidatePath) {
+			matches = append(matches, row.WorkflowSource)
+		}
+	}
 	return matches, roots, err
+}
+
+func (s *Store) CheckWorkflowSourceReservation(ctx context.Context, id runtimeids.WorkflowID, path string) error {
+	_, err := ResolveWorkflowSource(ctx, s.queries, id, path, nil, nil, checkCaseInsensitiveReservation)
+	return err
 }
 
 // ResolveWorkflowSource accepts the already resolved physical path, allowing
 // publication to repeat both ownership checks without touching the filesystem.
 func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtimeids.WorkflowID, path string, selectedWorkspace, project *string, phase WorkflowSourcePhase) (result WorkflowSourceResolution, err error) {
-	matches, roots, err := workflowSourcesAtPath(ctx, q, path)
+	matches, roots, err := workflowSourcesAtPath(ctx, q, path, phase == checkCaseInsensitiveReservation)
 	if err != nil {
 		return result, err
 	}
@@ -120,6 +127,9 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 			conflict.Claims = append(conflict.Claims, m.WorkflowID)
 		}
 		return result, conflict
+	}
+	if phase == checkCaseInsensitiveReservation {
+		return result, nil
 	}
 	if len(matches) == 0 {
 		known, err := q.GetWorkflowSource(ctx, id)
@@ -186,7 +196,7 @@ func absoluteWorkflowSourcePath(ctx context.Context, q *sqlitegen.Queries, sourc
 }
 
 func (s *Store) WorkflowSourcePathClaimed(ctx context.Context, path string) (bool, error) {
-	matches, _, err := workflowSourcesAtPath(ctx, s.queries, path)
+	matches, _, err := workflowSourcesAtPath(ctx, s.queries, path, false)
 	return len(matches) != 0, err
 }
 

@@ -1,6 +1,7 @@
 package workflowsvc
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 
@@ -43,7 +44,7 @@ func fileBase(data []byte) *pb.FileDraftBase {
 	return &pb.FileDraftBase{AuthoredBytes: data, Fingerprint: hash[:]}
 }
 
-func fileDraft(def workflowfile.Definition) (*pb.FileDraft, error) {
+func fileDraft(def workflowfile.Definition) *pb.FileDraft {
 	out := &pb.FileDraft{WorkflowId: def.ID.String(), Name: def.Name, Description: def.Description}
 	if p := def.ExecutionTargetPolicy; p != nil {
 		out.ExecutionTarget = &pb.FileDraft_ExecutionTarget{Mode: string(p.Mode), CustomRef: p.CustomRef}
@@ -68,25 +69,17 @@ func fileDraft(def workflowfile.Definition) (*pb.FileDraft, error) {
 			if v.ContextSource != nil {
 				b.ContextSource = &pb.FileDraft_Context{Kind: string(v.ContextSource.Kind), NodeKey: (*string)(v.ContextSource.NodeKey)}
 			}
-			if !v.Prompt.IsZero() {
-				text, err := v.PromptText()
-				if err != nil {
-					return nil, err
-				}
-				b.PromptText = &text
+			if v.Prompt != nil {
+				b.PromptText = new(v.Prompt.Text)
 			}
 			t.Branches[string(key)] = b
 		}
 		out.Transitions[string(key)] = t
 	}
-	return out, nil
+	return out
 }
 
-func fileDefinition(in *pb.FileDraft) (workflowfile.Definition, error) {
-	id, err := runtimeids.WorkflowIDFromProto(in.GetWorkflowId())
-	if err != nil {
-		return workflowfile.Definition{}, err
-	}
+func fileDefinition(in *pb.FileDraft, id runtimeids.WorkflowID) workflowfile.Definition {
 	out := workflowfile.Definition{ID: id, SchemaVersion: workflowfile.SchemaVersion, Name: in.Name, Description: in.Description}
 	if p := in.ExecutionTarget; p != nil {
 		out.ExecutionTargetPolicy = &workflowfile.ExecutionTarget{Mode: workflow.ExecutionTargetMode(p.Mode), CustomRef: p.CustomRef}
@@ -112,26 +105,40 @@ func fileDefinition(in *pb.FileDraft) (workflowfile.Definition, error) {
 				b.ContextSource = &workflowfile.ContextSource{Kind: workflow.ContextSourceKind(c.Kind), NodeKey: (*workflowfile.Key)(c.NodeKey)}
 			}
 			if v.PromptText != nil {
-				if err := b.Prompt.Encode(map[string]string{"text": *v.PromptText}); err != nil {
-					return workflowfile.Definition{}, err
-				}
+				b.Prompt = &workflowfile.InlinePrompt{Text: *v.PromptText}
 			}
 			t.Branches[workflowfile.Key(key)] = b
 		}
 		out.Transitions[workflowfile.Key(key)] = t
 	}
-	return out, nil
+	return out
 }
 
-func fileEdit(in *pb.FileDraftEdit) (workflowfile.Definition, workflowfile.Renames, error) {
-	var edits workflowfile.Renames
-	def, err := fileDefinition(in.GetDraft())
-	if err != nil || in.GetEdits() == nil {
-		return def, edits, err
+type fileEdit struct {
+	base  *workflowfile.Document
+	next  workflowfile.Definition
+	edits workflowfile.Renames
+}
+
+func prepareFileEdit(in *pb.FileDraftEdit) (draft fileEdit, err error) {
+	base := in.GetBase()
+	if !bytes.Equal(fileBase(base.GetAuthoredBytes()).Fingerprint, base.GetFingerprint()) {
+		return draft, errors.New("Workflow Draft base fingerprint does not match its bytes")
+	}
+	draft.base, err = workflowfile.Decode(base.AuthoredBytes)
+	if err != nil {
+		return draft, err
+	}
+	if draft.base.ID.String() != in.GetDraft().GetWorkflowId() {
+		return draft, errors.New("Workflow Draft UUID does not match its base")
+	}
+	draft.next = fileDefinition(in.Draft, draft.base.ID)
+	if in.Edits == nil {
+		return draft, nil
 	}
 	e := in.Edits
 	asInt := func(n uint32) int { return int(n) }
-	edits = workflowfile.Renames{Nodes: fileMap(e.Nodes, fileKey, fileKey),
+	draft.edits = workflowfile.Renames{Nodes: fileMap(e.Nodes, fileKey, fileKey),
 		Groups: fileMap(e.Groups, fileKey, fileKey), Transitions: fileMap(e.Transitions, fileKey, fileKey),
 		Branches: make(map[workflowfile.BranchRef]workflowfile.BranchRef, len(e.Branches)),
 		ParameterLists: fileList(e.ParameterLists, func(v *pb.FileDraftEdits_ParameterList) workflowfile.ParameterListEdit {
@@ -142,12 +149,12 @@ func fileEdit(in *pb.FileDraftEdit) (workflowfile.Definition, workflowfile.Renam
 		})}
 	for _, rename := range e.Branches {
 		from := fileBranchRef(rename.Original)
-		if _, exists := edits.Branches[from]; exists {
-			return def, edits, errors.New("duplicate Workflow Branch rename")
+		if _, exists := draft.edits.Branches[from]; exists {
+			return draft, errors.New("duplicate Workflow Branch rename")
 		}
-		edits.Branches[from] = fileBranchRef(rename.Edited)
+		draft.edits.Branches[from] = fileBranchRef(rename.Edited)
 	}
-	return def, edits, nil
+	return draft, nil
 }
 
 func workflowFileConfirmation(v *pb.GraphSaveConfirmation) *workflowstore.WorkflowGraphSaveImpact {

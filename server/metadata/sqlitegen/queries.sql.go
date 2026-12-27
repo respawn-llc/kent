@@ -10485,42 +10485,55 @@ func (q *Queries) WorkflowPriorParameters(ctx context.Context, arg WorkflowPrior
 }
 
 const workflowSourcesAtPath = `-- name: WorkflowSourcesAtPath :many
-SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash FROM workflow_sources s WHERE s.workspace_id IS NULL AND s.path = ?1
-UNION
-SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash FROM json_each(CAST(?2 AS TEXT)) a
-CROSS JOIN workspaces w ON w.canonical_root_path = json_extract(a.value, '$.root')
-CROSS JOIN workflow_sources s ON s.workspace_id = w.id AND s.path = json_extract(a.value, '$.path')
+WITH locations AS (
+    SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(?1 AS TEXT) AS path
+    UNION ALL
+    SELECT w.id AS workspace_id, a.value AS path
+    FROM json_each(CAST(?2 AS TEXT)) a
+    CROSS JOIN workspaces w ON w.canonical_root_path = a.key
+)
+SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash, l.path AS candidate_path FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id AND s.path = l.path
+UNION ALL
+SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash, l.path AS candidate_path FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id
+WHERE CAST(?3 AS BOOLEAN) AND s.path = l.path COLLATE kent_label_casefold_v1 AND s.path <> l.path
 `
 
 type WorkflowSourcesAtPathParams struct {
-	Path          string
-	LocationsJson string
+	Path           string
+	LocationsJson  string
+	IgnoreNameCase bool
 }
 
-func (q *Queries) WorkflowSourcesAtPath(ctx context.Context, arg WorkflowSourcesAtPathParams) ([]WorkflowSource, error) {
-	rows, err := q.db.QueryContext(ctx, workflowSourcesAtPath, arg.Path, arg.LocationsJson)
-	err = recordQueryError(ctx, err, workflowSourcesAtPath, 2)
+type WorkflowSourcesAtPathRow struct {
+	WorkflowSource WorkflowSource
+	CandidatePath  string
+}
+
+func (q *Queries) WorkflowSourcesAtPath(ctx context.Context, arg WorkflowSourcesAtPathParams) ([]WorkflowSourcesAtPathRow, error) {
+	rows, err := q.db.QueryContext(ctx, workflowSourcesAtPath, arg.Path, arg.LocationsJson, arg.IgnoreNameCase)
+	err = recordQueryError(ctx, err, workflowSourcesAtPath, 3)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []WorkflowSource
+	var items []WorkflowSourcesAtPathRow
 	for rows.Next() {
-		var i WorkflowSource
+		var i WorkflowSourcesAtPathRow
 		if err := recordQueryError(ctx, rows.Scan(
-			&i.WorkflowID,
-			&i.WorkspaceID,
-			&i.Path,
-			&i.AppliedHash,
-		), workflowSourcesAtPath, 2); err != nil {
+			&i.WorkflowSource.WorkflowID,
+			&i.WorkflowSource.WorkspaceID,
+			&i.WorkflowSource.Path,
+			&i.WorkflowSource.AppliedHash,
+			&i.CandidatePath,
+		), workflowSourcesAtPath, 3); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
 	}
-	if err := recordQueryError(ctx, rows.Close(), workflowSourcesAtPath, 2); err != nil {
+	if err := recordQueryError(ctx, rows.Close(), workflowSourcesAtPath, 3); err != nil {
 		return nil, err
 	}
-	if err := recordQueryError(ctx, rows.Err(), workflowSourcesAtPath, 2); err != nil {
+	if err := recordQueryError(ctx, rows.Err(), workflowSourcesAtPath, 3); err != nil {
 		return nil, err
 	}
 	return items, nil

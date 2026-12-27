@@ -13,7 +13,6 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
-	"sigs.k8s.io/kustomize/kyaml/yaml"
 	"slices"
 	"testing"
 )
@@ -147,12 +146,8 @@ func TestFileApplyBindsExistingWorkflow(t *testing.T) {
 	}
 	start := workflowfile.Key(workflow.NodeKey(nodeByKind(t, before, workflow.NodeKindStart)))
 	end := workflowfile.Key(workflow.NodeKey(nodeByKind(t, before, workflow.NodeKindTerminal)))
-	var prompt yaml.Node
-	if err := prompt.Encode(map[string]string{"text": "Do work."}); err != nil {
-		t.Fatal(err)
-	}
 	d := workflowfile.Definition{ID: id, Revision: record.Version, Name: "From file", Nodes: workflowfile.Keyed[workflowfile.Node]{start: {Kind: "start"}, end: {Kind: "terminal"}, "agent": {Kind: "agent", Assignee: new("coder")}}, Transitions: workflowfile.Keyed[workflowfile.Transition]{
-		"start": {Source: start, Name: new("Start"), Branches: workflowfile.Keyed[workflowfile.Branch]{"start": {Target: "agent", Prompt: prompt}}},
+		"start": {Source: start, Name: new("Start"), Branches: workflowfile.Keyed[workflowfile.Branch]{"start": {Target: "agent", Prompt: &workflowfile.InlinePrompt{Text: "Do work."}}}},
 		"done":  {Source: "agent", Name: new("Done"), Branches: workflowfile.Keyed[workflowfile.Branch]{"done": {Target: end}}},
 	}}
 	req := FileApplyRequest{Definition: d, Path: filepath.Join(b.CanonicalRoot, "owned.kwf"), Hash: sha256.Sum256([]byte("owned"))}
@@ -226,7 +221,7 @@ func TestFileApplyChecksBothSourceOwnersAtCommit(t *testing.T) {
 	ctx, s, b := newTestStoreContext(t)
 	d := workflowfile.Definition{ID: runtimeids.NewWorkflowID(), Name: "A", Revision: 1, Nodes: map[workflowfile.Key]workflowfile.Node{"start": {Kind: "start"}, "end": {Kind: "terminal"}}}
 	f := FileApplyRequest{Definition: d, Path: filepath.Join(b.CanonicalRoot, "shared.kwf"), WorkspaceID: &b.WorkspaceID, Hash: sha256.Sum256([]byte("one"))}
-	var status FileSourceStatus
+	status := f.readStatus()
 	r, p, first, err := s.prepareFileApply(ctx, f, &status)
 	if err != nil {
 		t.Fatal(err)

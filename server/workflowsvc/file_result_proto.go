@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 
-	"core/server/metadata"
 	"core/server/workflow"
 	"core/server/workflowstore"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
@@ -19,36 +18,25 @@ func fileDiagnostic(err error) *string {
 	return new(err.Error())
 }
 
-func workflowFileSource(v *workflowstore.FileSourceStatus) *pb.FileSourceStatus {
-	if v == nil {
+func fileCandidateDiagnostic(err error) *pb.FileCandidateDiagnostic {
+	if err == nil {
 		return nil
 	}
-	out := &pb.FileSourceStatus{Path: v.Path, Outcome: fileSourceOutcomes[v.Outcome], Revision: v.Revision,
-		AppliedRevision: v.AppliedRevision, Diagnostic: fileDiagnostic(v.Diagnostic)}
-	var conflict metadata.WorkflowSourceConflict
-	if errors.As(v.Diagnostic, &conflict) {
-		out.Conflict = new(fileSourceConflicts[conflict.Reason])
+	out := &pb.FileCandidateDiagnostic{Diagnostic: err.Error()}
+	var issue workflowstore.FileGraphIssue
+	if errors.As(err, &issue) {
+		out.Node, out.Transition, out.ReferencedKey = (*string)(issue.Node), (*string)(issue.Transition), (*string)(issue.ReferencedKey)
+		out.Input, out.InvalidKind = issue.Input, (*string)(issue.Kind)
+		out.Branch, out.Provider = branchRef(issue.Branch), branchRef(issue.Provider)
 	}
 	return out
 }
 
-var fileSourceConflicts = map[metadata.SourceConflictReason]pb.FileSourceStatus_Conflict{
-	metadata.SourceUUIDChanged:     pb.FileSourceStatus_CONFLICT_CHANGED_UUID,
-	metadata.SourceUUIDAtOtherPath: pb.FileSourceStatus_CONFLICT_UUID_AT_OTHER_PATH,
-	metadata.SourceMultipleClaims:  pb.FileSourceStatus_CONFLICT_MULTIPLE_CLAIMS,
-}
-
-var fileSourceOutcomes = map[workflowstore.FileSourceOutcome]pb.FileSourceOutcome{
-	workflowstore.FileSourceRead:             pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_READ,
-	workflowstore.FileSourceUnapplied:        pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNAPPLIED,
-	workflowstore.FileSourceMatching:         pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MATCHING,
-	workflowstore.FileSourceAvailable:        pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE,
-	workflowstore.FileSourceIneligible:       pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_INELIGIBLE,
-	workflowstore.FileSourceMissing:          pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MISSING,
-	workflowstore.FileSourceUnreadable:       pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNREADABLE,
-	workflowstore.FileSourceMalformed:        pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MALFORMED,
-	workflowstore.FileSourceUnsupported:      pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNSUPPORTED,
-	workflowstore.FileSourceIdentityConflict: pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT,
+func branchRef(key *workflow.BranchKey) *pb.FileBranchKey {
+	if key == nil {
+		return nil
+	}
+	return fileBranchKey(string(key.Transition), string(key.Branch))
 }
 
 func fileValidation(def workflow.Definition, results map[workflow.ValidationContext]workflow.ValidationResult) ([]*pb.FileValidationResult, error) {
@@ -116,7 +104,7 @@ var fileReferenceReasons = map[workflowstore.FileReferenceReason]pb.FileReferenc
 }
 
 func workflowFileApplyResponse(v workflowstore.FileApplyResult, err error) (*pb.FileApplyResponse, error) {
-	out := &pb.FileApplyResponse{Source: workflowFileSource(v.Source)}
+	out := &pb.FileApplyResponse{Source: v.Source}
 	if err == nil {
 		out.Apply, err = fileApplyResult(v)
 	}
@@ -140,15 +128,13 @@ func fileApplyResult(v workflowstore.FileApplyResult) (*pb.FileApplyResult, erro
 	for _, b := range v.Graph.Blockers {
 		switch {
 		case b.CandidateError != nil:
-			out.CandidateDiagnostics = append(out.CandidateDiagnostics, b.CandidateError.Error())
+			out.CandidateDiagnostics = append(out.CandidateDiagnostics, fileCandidateDiagnostic(b.CandidateError))
 		case b.FileReference != nil:
 			r := b.FileReference
 			ref := &pb.FileApplyResult_ReferenceConflict{Reason: fileReferenceReasons[r.Reason], TaskId: string(r.TaskID), SessionId: r.SessionID,
 				NodeId: (*string)(r.NodeID), Parameter: r.Parameter,
 				Transition: (*string)(r.Transition), Destination: (*string)(r.Destination)}
-			if r.Branch != nil {
-				ref.Branch = fileBranchKey(string(r.Branch.Transition), string(r.Branch.Branch))
-			}
+			ref.Branch = branchRef(r.Branch)
 			out.ReferenceConflicts = append(out.ReferenceConflicts, ref)
 		default:
 			graphBlockers = append(graphBlockers, b)

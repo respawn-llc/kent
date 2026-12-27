@@ -11,7 +11,6 @@ import (
 	"core/server/chatcontext"
 	"core/server/workflow"
 	"core/server/workflowfile"
-	"core/server/workflowstore"
 	"core/shared/config"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
@@ -64,11 +63,12 @@ func (s *Service) CreateWorkflowFile(ctx context.Context, req *pb.FileCreateRequ
 
 func (s *Service) SaveWorkflowFileCopy(ctx context.Context, req *pb.FileCopyRequest, settings chatcontext.FixedRootWorkspaceResolver) (*pb.FileSaveResponse, error) {
 	return observeTaskOperation(ctx, s.currentNodeExecution, func(owned context.Context) (*pb.FileSaveResponse, error) {
-		_, draft, err := prepareFileEdit(req.Edit)
+		draft, err := prepareFileEdit(req.Edit)
 		if err != nil {
 			return invalidFileDraft(err), nil
 		}
-		raw, doc, evidence, err := draft(runtimeids.NewWorkflowID(), 1, nil)
+		draft.next.ID, draft.next.Revision = runtimeids.NewWorkflowID(), 1
+		raw, doc, evidence, err := draft.base.Render(draft.next, draft.edits, nil)
 		if err != nil {
 			return invalidFileDraft(err), nil
 		}
@@ -85,13 +85,13 @@ func (s *Service) installNewWorkflowFile(ctx context.Context, destination *pb.Fi
 	if err != nil {
 		return nil, err
 	}
-	f := WorkflowFileSelection{WorkspaceID: workspaceID, Document: doc, Base: fileBase(raw), Source: workflowstore.FileSourceStatus{Path: path}}
+	f := WorkflowFileSelection{WorkspaceID: workspaceID, Document: doc, Base: fileBase(raw), Source: &pb.FileSourceStatus{Path: path}}
 	status, root, err := s.inspectWorkflowFile(ctx, f)
 	if err != nil {
 		return nil, err
 	}
-	result := &pb.FileSaveResponse{Source: workflowFileSource(&status)}
-	if status.Outcome == workflowstore.FileSourceIdentityConflict {
+	result := &pb.FileSaveResponse{Source: status}
+	if status.Outcome == pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT {
 		result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SOURCE_ERROR
 		return result, nil
 	}

@@ -30,7 +30,7 @@ func TestRecentWorkflowFilesRememberSuccessfulOpensAndCreates(t *testing.T) {
 		t.Fatalf("recent page: %+v %v", first, err)
 	}
 	selection := &pb.FileSelection{Path: a}
-	if _, err := s.WorkflowFileSourceStatus(ctx, selection); err != nil {
+	if _, err := s.WorkflowFileSourceStatus(ctx, isolatedTarget(selection)); err != nil {
 		t.Fatal(err)
 	}
 	first, err = s.ListRecentWorkflowFiles(ctx, firstPage)
@@ -40,7 +40,7 @@ func TestRecentWorkflowFilesRememberSuccessfulOpensAndCreates(t *testing.T) {
 	if err := os.Remove(a); err != nil {
 		t.Fatal(err)
 	}
-	open := &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}
+	open := isolatedTarget(selection)
 	if r, err := s.OpenWorkflowFile(ctx, open, settings); err != nil || r.Edit != nil {
 		t.Fatalf("missing Open: %+v %v", r, err)
 	}

@@ -71,7 +71,7 @@ transitions:
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := s.ApplyWorkflowFile(caller, &pb.FileApplyRequest{Selection: &pb.FileSelection{Path: path, WorkspaceId: &b.WorkspaceID}}, settings)
+		_, err := s.ApplyWorkflowFile(caller, &pb.FileApplyRequest{Selection: isolatedTarget(&pb.FileSelection{Path: path, WorkspaceId: &b.WorkspaceID})}, settings)
 		result <- err
 	}()
 	select {
@@ -122,14 +122,14 @@ nodes:
 	write(authored(1, 1, id))
 	selection := &pb.FileSelection{Path: "source.kwf", WorkspaceId: &b.WorkspaceID}
 	apply := func() (*pb.FileApplyResponse, error) {
-		return s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: selection}, settings)
+		return s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: isolatedTarget(selection)}, settings)
 	}
 	if r, err := apply(); err != nil || r.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED {
 		t.Fatalf("initial Apply: %+v %v", r, err)
 	}
 	check := func(want pb.FileSourceOutcome) {
 		t.Helper()
-		status, err := s.WorkflowFileSourceStatus(ctx, selection)
+		status, err := s.WorkflowFileSourceStatus(ctx, isolatedTarget(selection))
 		if err != nil || status.Path != path || status.Outcome != want || status.Diagnostic == nil {
 			t.Fatalf("source status: %+v, err=%v, want=%s", status, err, want)
 		}
@@ -160,7 +160,7 @@ nodes:
 	if err != nil || attached.GetSource().GetConflict() != pb.FileSourceStatus_CONFLICT_UUID_AT_OTHER_PATH {
 		t.Fatalf("Attach duplicate identity: %v, %v", attached, err)
 	}
-	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+	opened, err := s.OpenWorkflowFile(ctx, isolatedTarget(selection), settings)
 	hash := sha256.Sum256(replacementBytes)
 	if err != nil || opened.GetEdit().GetDraft().GetWorkflowId() != replacement.String() ||
 		!bytes.Equal(opened.Edit.Base.AuthoredBytes, replacementBytes) || !bytes.Equal(opened.Edit.Base.Fingerprint, hash[:]) ||
@@ -225,7 +225,7 @@ transitions:
 			t.Fatal(err)
 		}
 	}
-	req := &pb.FileApplyRequest{Selection: &pb.FileSelection{Path: "source.kwf", WorkspaceId: &b.WorkspaceID}}
+	req := &pb.FileApplyRequest{Selection: isolatedTarget(&pb.FileSelection{Path: "source.kwf", WorkspaceId: &b.WorkspaceID})}
 	apply := func(want pb.FileApplyOutcome) *pb.FileApplyResponse {
 		t.Helper()
 		r, err := s.ApplyWorkflowFile(ctx, req, resolver)
@@ -257,7 +257,7 @@ transitions:
 		if err := os.Link(path, invalid); err != nil {
 			t.Fatal(err)
 		}
-		if r, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: &pb.FileSelection{Path: invalid}}, resolver); err != nil || r.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_SOURCE_ERROR {
+		if r, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: isolatedTarget(&pb.FileSelection{Path: invalid})}, resolver); err != nil || r.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_SOURCE_ERROR {
 			t.Fatal(r, err)
 		}
 	}
@@ -268,7 +268,7 @@ transitions:
 	}
 	open := func(workspaceID *string) bool {
 		t.Helper()
-		opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: &pb.FileSelection{Path: path, WorkspaceId: workspaceID}}}, resolver)
+		opened, err := s.OpenWorkflowFile(ctx, &pb.FileTarget{Target: &pb.FileTarget_Isolated{Isolated: &pb.FileSelection{Path: path, WorkspaceId: workspaceID}}}, resolver)
 		if err != nil || opened.CandidateDiagnostic != nil || opened.GetValidationRoot() != b.CanonicalRoot {
 			t.Fatalf("Open: %+v, %v", opened, err)
 		}

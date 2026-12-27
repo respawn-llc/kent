@@ -26,11 +26,7 @@ func openDraft(t *testing.T, input string) draftFixture {
 }
 
 func (d draftFixture) Render(edit Renames) ([]byte, *SavedEdit, error) {
-	prepared, err := d.base.Prepare(d.Definition, edit)
-	if err != nil {
-		return nil, nil, err
-	}
-	raw, _, saved, err := prepared(d.ID, d.Revision, nil)
+	raw, _, saved, err := d.base.Render(d.Definition, edit, nil)
 	return raw, saved, err
 }
 
@@ -67,11 +63,8 @@ func TestFinalizedParameterEvidence(t *testing.T) {
 			input := strings.Replace(sample, "[{key: two}, {key: one}]", tc.parameters, 1)
 			edited := openDraft(t, input)
 			edits := tc.edit(edited.Transitions["finish"].Branches["next"].Parameters)
-			p, err := edited.base.Prepare(edited.Definition, edits)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, saved, evidence, err := p(edited.ID, edited.Revision+1, nil)
+			edited.Revision++
+			_, saved, evidence, err := edited.base.Render(edited.Definition, edits, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -99,11 +92,9 @@ func TestNoOpWithHexRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := base.Prepare(live.Definition, Renames{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, saved, _, err := p(live.ID, 4, live)
+	next := live.Definition
+	next.Revision = 4
+	raw, saved, _, err := base.Render(next, Renames{}, live)
 	if err != nil || string(raw) != input || saved.Revision != 3 {
 		t.Fatal(string(raw), err)
 	}
@@ -294,9 +285,14 @@ func TestDecodeGraph(t *testing.T) {
 }
 
 func TestSchemaVersions(t *testing.T) {
-	var newer UnsupportedVersion
-	if _, err := Decode([]byte("<<: {schema_version: 2, revision: bad}\nnodes: null")); !errors.As(err, &newer) || newer.Version != 2 {
-		t.Fatal(err)
+	for _, trailing := range []string{"", "\n---\n{}", "\n---\nnodes: ["} {
+		var newer UnsupportedVersion
+		if _, err := Decode([]byte("<<: {schema_version: 2, revision: bad}\nnodes: null" + trailing)); !errors.As(err, &newer) || newer.Version != 2 {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Decode([]byte(sample + "\n---\n{}")); err == nil {
+		t.Fatal("accepted a supported Workflow followed by another document")
 	}
 }
 
@@ -305,9 +301,7 @@ func TestSharedPrompt(t *testing.T) {
 	d := openDraft(t, input)
 	const exact = "  hello\nworld  \n"
 	check := d.Transitions["begin"].Branches["check"]
-	if err := check.Prompt.Encode(map[string]string{"text": exact}); err != nil {
-		t.Fatal(err)
-	}
+	check.Prompt = &InlinePrompt{Text: exact}
 	d.Transitions["begin"].Branches["check"] = check
 	raw, _, err := d.Render(Renames{})
 	if err != nil {
@@ -315,12 +309,17 @@ func TestSharedPrompt(t *testing.T) {
 	}
 	reopened := openDraft(t, string(raw))
 	for _, b := range reopened.Transitions["begin"].Branches {
-		var ext struct {
-			Extension string `yaml:"extension"`
+		if b.Prompt == nil || b.Prompt.Text != exact {
+			t.Fatal(string(raw))
 		}
-		if text, err := b.PromptText(); err != nil || text != exact || b.Prompt.Decode(&ext) != nil || ext.Extension != "keep" {
-			t.Fatal(string(raw), err)
-		}
+	}
+	root, err := yaml.Parse(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext, err := root.Pipe(yaml.Lookup("transitions", "begin", "branches", "next", "prompt", "extension"))
+	if err != nil || yaml.GetValue(ext) != "keep" {
+		t.Fatal(string(raw), err)
 	}
 	delete(reopened.Transitions["begin"].Branches, "next")
 	if _, _, err := reopened.Render(Renames{}); err == nil {
@@ -370,11 +369,7 @@ func TestClearInheritedFields(t *testing.T) {
 	work = d.Nodes["work"]
 	work.Group = nil
 	d.Nodes["work"] = work
-	candidate, err := d.base.Prepare(d.Definition, Renames{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, saved, _, err := candidate(d.ID, d.Revision, nil)
+	raw, saved, _, err := d.base.Render(d.Definition, Renames{}, nil)
 	if err != nil || saved.Nodes["work"].Group != nil {
 		t.Fatal(string(raw), err)
 	}
@@ -501,7 +496,7 @@ func TestOrderedParameters(t *testing.T) {
 }
 
 func TestPromptStructure(t *testing.T) {
-	for _, p := range []string{"flat", "{type: text, text: content}", "{path: external}", "{text: content, path: external}", "null"} {
+	for _, p := range []string{"flat", "[]", "{}", "{text: null}", "{text: []}", "{text: content, type: text}", "{text: content, type: null}", "{path: external}", "{text: content, path: external}", "{text: content, path: null}", "null"} {
 		if _, err := Decode([]byte(strings.Replace(sample, "to: work", "to: work, prompt: "+p, 1))); err == nil {
 			t.Errorf("accepted %s", p)
 		}
@@ -511,7 +506,15 @@ func TestPromptStructure(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := d.Transitions["begin"].Branches
-	if text, err := b["next"].PromptText(); err != nil || text != " value\n " || b["next"].AssigneeSelection != b["check"].AssigneeSelection || b["next"].ThinkingSelection != b["check"].ThinkingSelection {
+	if prompt := b["next"].Prompt; prompt == nil || prompt.Text != " value\n " || b["next"].AssigneeSelection != b["check"].AssigneeSelection || b["next"].ThinkingSelection != b["check"].ThinkingSelection {
 		t.Fatal(b)
+	}
+	d, err = Decode([]byte(strings.Replace(sample, "to: work", `to: work, prompt: {text: ''}`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = d.Transitions["begin"].Branches
+	if prompt := b["next"].Prompt; prompt == nil || prompt.Text != "" || b["check"].Prompt != nil {
+		t.Fatal("omitted prompt and present empty text must be distinct")
 	}
 }

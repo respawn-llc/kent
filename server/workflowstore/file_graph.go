@@ -180,9 +180,8 @@ func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.
 		if b.ContextSource != nil {
 			e.ContextSource = workflow.ContextSource{Kind: b.ContextSource.Kind, NodeKey: workflow.ModelKey(fileText(b.ContextSource.NodeKey))}
 		}
-		e.PromptTemplate, err = b.PromptText()
-		if err != nil {
-			return d, pairs, err
+		if b.Prompt != nil {
+			e.PromptTemplate = b.Prompt.Text
 		}
 		d.Edges = append(d.Edges, e)
 	}

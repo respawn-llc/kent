@@ -15,6 +15,34 @@ import (
 	"core/shared/runtimeids"
 )
 
+func TestWorkflowFileRepairReportsUnknownSource(t *testing.T) {
+	ctx, s, binding, metadata := newWorkflowServiceTestContextWithMetadata(t)
+	ownServiceTaskOperations(t, s)
+	settings := chatcontext.NewFixedRootWorkspaceResolver(metadata, "", config.LoadOptions{}, config.Load)
+	path := filepath.Join(binding.CanonicalRoot, "unknown.kwf")
+	raw := fmt.Appendf(nil, "schema_version: 1\nrevision: 1\nid: %s\nname: Repair\nnodes: {start: {kind: start}}\ntransitions: {begin: {from: missing}}\n", runtimeids.NewWorkflowID())
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	selection := &pb.FileSelection{Path: path}
+	target := isolatedTarget(selection)
+	check := func(issue *pb.FileCandidateDiagnostic, err error) {
+		t.Helper()
+		if err != nil || issue.GetTransition() != "begin" || issue.GetReferencedKey() != "missing" {
+			t.Fatal(issue, err)
+		}
+	}
+	opened, err := s.OpenWorkflowFile(ctx, target, settings)
+	check(opened.GetCandidateDiagnostic(), err)
+	saved, err := s.SaveWorkflowFile(ctx, &pb.FileSaveRequest{Selection: selection, Edit: opened.Edit}, settings)
+	check(saved.GetCandidateDiagnostic(), err)
+	applied, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: target}, settings)
+	if err != nil || len(applied.GetApply().GetCandidateDiagnostics()) != 1 {
+		t.Fatal(applied, err)
+	}
+	check(applied.Apply.CandidateDiagnostics[0], err)
+}
+
 func TestSaveWorkflowFilePreservesExistingInvalidKeysAndRejectsNewOnes(t *testing.T) {
 	ctx, s, binding, metadata := newWorkflowServiceTestContextWithMetadata(t)
 	ownServiceTaskOperations(t, s)
@@ -33,10 +61,10 @@ transitions:
     from: start
     name: Begin
     branches:
-      next: {to: work}
+      next: {to: work, prompt: {text: &shared original}}
   finish:
     from: work
-    name: Finish
+    name: *shared
     branches:
       next:
         to: end
@@ -46,7 +74,7 @@ transitions:
 		t.Fatal(err)
 	}
 	selection := &pb.FileSelection{Path: path, WorkspaceId: &binding.WorkspaceID}
-	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+	opened, err := s.OpenWorkflowFile(ctx, isolatedTarget(selection), settings)
 	if err != nil || opened.GetEdit() == nil {
 		t.Fatalf("Open: %+v %v", opened, err)
 	}
@@ -72,6 +100,7 @@ transitions:
 		t.Fatalf("retained invalid key with a new description error: %+v %v", got, err)
 	}
 	branch.Parameters[0].Description = "edited existing row"
+	draft.Transitions["begin"].Branches["next"].PromptText = new("edited shared prompt")
 	if err := protoapi.Validate(req); err != nil {
 		t.Fatalf("wire contract rejected an editable missing Parameter key: %v", err)
 	}
@@ -80,6 +109,9 @@ transitions:
 		t.Fatalf("existing invalid key: %+v %v", got, err)
 	}
 	saved, err := os.ReadFile(path)
+	if got.Saved.Draft.Transitions["finish"].GetName() != "edited shared prompt" {
+		t.Fatal(got.Saved.Draft)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,10 +136,10 @@ func TestSaveWorkflowFileWritesChangedRevisionThenApplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	selection := &pb.FileSelection{Path: path, WorkspaceId: &binding.WorkspaceID}
-	if r, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: selection}, settings); err != nil || r.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED {
+	if r, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: isolatedTarget(selection)}, settings); err != nil || r.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED {
 		t.Fatalf("initial Apply: %+v %v", r, err)
 	}
-	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+	opened, err := s.OpenWorkflowFile(ctx, isolatedTarget(selection), settings)
 	if err != nil || opened.GetEdit() == nil {
 		t.Fatalf("Open: %+v %v", opened, err)
 	}
@@ -149,7 +181,7 @@ func TestSaveWorkflowFileOverwritesBrokenBodyAtNextRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	selection := &pb.FileSelection{Path: path, WorkspaceId: &binding.WorkspaceID}
-	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+	opened, err := s.OpenWorkflowFile(ctx, isolatedTarget(selection), settings)
 	if err != nil || opened.GetEdit() == nil {
 		t.Fatalf("Open: %+v, %v", opened, err)
 	}

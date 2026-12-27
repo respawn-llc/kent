@@ -110,11 +110,17 @@ WHERE canonical_root_path = (
 ) LIMIT 2;
 
 -- name: WorkflowSourcesAtPath :many
-SELECT s.* FROM workflow_sources s WHERE s.workspace_id IS NULL AND s.path = sqlc.arg(path)
-UNION
-SELECT s.* FROM json_each(CAST(sqlc.arg(locations_json) AS TEXT)) a
-CROSS JOIN workspaces w ON w.canonical_root_path = json_extract(a.value, '$.root')
-CROSS JOIN workflow_sources s ON s.workspace_id = w.id AND s.path = json_extract(a.value, '$.path');
+WITH locations AS (
+    SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(sqlc.arg(path) AS TEXT) AS path
+    UNION ALL
+    SELECT w.id AS workspace_id, a.value AS path
+    FROM json_each(CAST(sqlc.arg(locations_json) AS TEXT)) a
+    CROSS JOIN workspaces w ON w.canonical_root_path = a.key
+)
+SELECT sqlc.embed(s), l.path AS candidate_path FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id AND s.path = l.path
+UNION ALL
+SELECT sqlc.embed(s), l.path AS candidate_path FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id
+WHERE CAST(sqlc.arg(ignore_name_case) AS BOOLEAN) AND s.path = l.path COLLATE kent_label_casefold_v1 AND s.path <> l.path;
 
 -- name: GetWorkflowSource :one
 SELECT * FROM workflow_sources WHERE workflow_id = ?;

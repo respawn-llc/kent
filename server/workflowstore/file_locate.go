@@ -4,10 +4,11 @@ import (
 	"context"
 
 	"core/server/metadata"
+	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/serverapi"
 )
 
-func (s *Store) LocateWorkflowFile(ctx context.Context, file FileApplyRequest) (FileSourceStatus, error) {
+func (s *Store) LocateWorkflowFile(ctx context.Context, file FileApplyRequest) (*pb.FileSourceStatus, error) {
 	status := file.readStatus()
 	id := file.Definition.ID
 	lease, err := s.graphSaves.Acquire(ctx, id)
@@ -23,7 +24,7 @@ func (s *Store) LocateWorkflowFile(ctx context.Context, file FileApplyRequest) (
 	q := s.queries.WithTx(tx)
 	source, err := metadata.ResolveWorkflowSource(ctx, q, id, file.Path, file.WorkspaceID, nil, metadata.LocateWorkflowSource)
 	if err != nil {
-		return status.withSourceConflict(err)
+		return status, SetSourceConflict(status, err)
 	}
 	if source.Applied == nil || len(source.AppliedHash) == 0 {
 		return status, serverapi.ErrWorkflowNotFound

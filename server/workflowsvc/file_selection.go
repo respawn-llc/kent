@@ -33,7 +33,7 @@ type WorkflowFileSelection struct {
 	WorkspaceID *string
 	Document    *workflowfile.Document
 	Base        *pb.FileDraftBase
-	Source      workflowstore.FileSourceStatus
+	Source      *pb.FileSourceStatus
 	id          *runtimeids.WorkflowID
 	permissions *fs.FileMode
 }
@@ -48,9 +48,9 @@ func (f WorkflowFileSelection) applyRequest() workflowstore.FileApplyRequest {
 	return req
 }
 
-func (s *Service) inspectWorkflowFile(ctx context.Context, f WorkflowFileSelection) (workflowstore.FileSourceStatus, *string, error) {
+func (s *Service) inspectWorkflowFile(ctx context.Context, f WorkflowFileSelection) (*pb.FileSourceStatus, *string, error) {
 	status, root, err := s.store.InspectWorkflowFileSource(ctx, f.applyRequest())
-	if f.Source.Diagnostic != nil && status.Outcome != workflowstore.FileSourceIdentityConflict {
+	if f.Source.Diagnostic != nil && status.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT {
 		status.Outcome, status.Diagnostic = f.Source.Outcome, f.Source.Diagnostic
 	}
 	return status, root, err
@@ -74,39 +74,39 @@ func (s *Service) workflowFilePath(ctx context.Context, path string, workspaceID
 	return path, workspaceID, nil
 }
 
-func (s *Service) readSelectedWorkflowFile(ctx context.Context, path string, workspaceID *string) (WorkflowFileSelection, error) {
-	path, workspaceID, err := s.workflowFilePath(ctx, path, workspaceID, nil)
+func (s *Service) readSelectedWorkflowFile(ctx context.Context, selection *pb.FileSelection, project *string, base *workflowfile.Document) (WorkflowFileSelection, error) {
+	path, workspaceID, err := s.workflowFilePath(ctx, selection.Path, selection.WorkspaceId, project)
 	if err != nil {
 		return WorkflowFileSelection{}, err
 	}
-	return readWorkflowFileAt(path, workspaceID, nil), nil
+	return readWorkflowFileAt(path, workspaceID, base), nil
 }
 
 func readWorkflowFileAt(path string, workspaceID *string, candidate *workflowfile.Document) WorkflowFileSelection {
-	f := WorkflowFileSelection{WorkspaceID: workspaceID, Source: workflowstore.FileSourceStatus{Path: path}}
-	sourceError := func(kind workflowstore.FileSourceOutcome, err error) WorkflowFileSelection {
+	f := WorkflowFileSelection{WorkspaceID: workspaceID, Source: &pb.FileSourceStatus{Path: path}}
+	sourceError := func(kind pb.FileSourceOutcome, err error) WorkflowFileSelection {
 		if errors.Is(err, fs.ErrNotExist) {
-			kind = workflowstore.FileSourceMissing
+			kind = pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MISSING
 		}
-		f.Source.Outcome, f.Source.Diagnostic = kind, err
+		f.Source.Outcome, f.Source.Diagnostic = kind, fileDiagnostic(err)
 		return f
 	}
 	resolved, err := resolveWorkflowFilePath(path, config.ResolveExistingPathRealPath)
 	f.Source.Path = resolved
 	if err != nil {
-		return sourceError(workflowstore.FileSourceUnreadable, err)
+		return sourceError(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNREADABLE, err)
 	}
 	info, err := os.Stat(resolved)
 	if err == nil && !info.Mode().IsRegular() {
 		err = fmt.Errorf("expected a regular Workflow file at %q", resolved)
 	}
 	if err != nil {
-		return sourceError(workflowstore.FileSourceUnreadable, err)
+		return sourceError(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNREADABLE, err)
 	}
 	f.permissions = new(info.Mode().Perm())
 	data, err := os.ReadFile(resolved)
 	if err != nil {
-		return sourceError(workflowstore.FileSourceUnreadable, err)
+		return sourceError(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNREADABLE, err)
 	}
 	f.Base = fileBase(data)
 	var header workflowfile.Header
@@ -119,14 +119,14 @@ func readWorkflowFileAt(path string, workspaceID *string, candidate *workflowfil
 		if header.Revision != nil && *header.Revision <= 0 {
 			f.Source.Revision = nil
 		}
-		kind := workflowstore.FileSourceMalformed
+		kind := pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MALFORMED
 		var unsupported workflowfile.UnsupportedVersion
 		if errors.As(err, &unsupported) {
-			kind = workflowstore.FileSourceUnsupported
+			kind = pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNSUPPORTED
 		}
 		return sourceError(kind, workflowfile.DecodeError{Path: resolved, Cause: err})
 	}
-	f.id, f.Source.Outcome, f.Source.Revision = &f.Document.ID, workflowstore.FileSourceRead, &f.Document.Revision
+	f.id, f.Source.Outcome, f.Source.Revision = &f.Document.ID, pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_READ, &f.Document.Revision
 	return f
 }
 
@@ -144,54 +144,53 @@ func resolveWorkflowFilePath(path string, resolve func(string) (string, error)) 
 	return path, fmt.Errorf("%q: expected a UTF-8 path with a .kwf extension", path)
 }
 
-func (s *Service) WorkflowFileSourceStatus(ctx context.Context, selection *pb.FileSelection) (*pb.FileSourceStatus, error) {
-	f, err := s.readSelectedWorkflowFile(ctx, selection.Path, selection.WorkspaceId)
-	if err != nil || f.Document == nil {
-		return workflowFileSource(&f.Source), err
+func (s *Service) WorkflowFileSourceStatus(ctx context.Context, selection *pb.FileTarget) (*pb.FileSourceStatus, error) {
+	f, err := s.readFileTarget(ctx, selection)
+	if err != nil || f.Source.Diagnostic != nil {
+		return f.Source, err
 	}
 	status, _, err := s.inspectWorkflowFile(ctx, f)
-	return workflowFileSource(&status), err
+	return status, err
 }
 
-func (s *Service) OpenWorkflowFile(ctx context.Context, req *pb.FileOpenRequest, settings chatcontext.FixedRootWorkspaceResolver) (*pb.FileOpenResponse, error) {
-	if project := req.GetProject(); project != nil {
-		link, err := s.store.GetProjectWorkflowLink(ctx, project.LinkId)
-		if err != nil {
-			return nil, err
-		}
-		workspaceID, _, err := s.projectWorkflowWorkspace(ctx, link.ProjectID, project.WorkspaceId)
-		if err != nil {
-			return nil, err
-		}
-		path, err := s.metadata.WorkflowSourcePath(ctx, link.WorkflowID)
-		if err != nil {
-			return nil, err
-		}
-		return s.openWorkflowFile(ctx, readWorkflowFileAt(path, &workspaceID, nil), &link.WorkflowID, settings)
+func (s *Service) readFileTarget(ctx context.Context, req *pb.FileTarget) (f WorkflowFileSelection, err error) {
+	if selection := req.GetIsolated(); selection != nil {
+		return s.readSelectedWorkflowFile(ctx, selection, nil, nil)
 	}
-	selection := req.GetIsolated()
-	if selection == nil {
-		return nil, errors.New("a Workflow file or Project link is required")
+	project := req.GetProject()
+	link, err := s.store.GetProjectWorkflowLink(ctx, project.GetLinkId())
+	if err != nil {
+		return f, err
 	}
-	path, _, err := s.workflowFilePath(ctx, selection.Path, selection.WorkspaceId, nil)
+	workspaceID, _, err := s.projectWorkflowWorkspace(ctx, link.ProjectID, project.WorkspaceId)
+	if err != nil {
+		return f, err
+	}
+	path, err := s.metadata.WorkflowSourcePath(ctx, link.WorkflowID)
+	if err != nil {
+		return f, err
+	}
+	f = readWorkflowFileAt(path, &workspaceID, nil)
+	f.requireWorkflowID(link.WorkflowID)
+	return f, nil
+}
+
+func (s *Service) OpenWorkflowFile(ctx context.Context, req *pb.FileTarget, settings chatcontext.FixedRootWorkspaceResolver) (*pb.FileOpenResponse, error) {
+	f, err := s.readFileTarget(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return s.openWorkflowFile(ctx, readWorkflowFileAt(path, nil, nil), nil, settings)
-}
-
-func (s *Service) openWorkflowFile(ctx context.Context, f WorkflowFileSelection, expected *runtimeids.WorkflowID, settings chatcontext.FixedRootWorkspaceResolver) (*pb.FileOpenResponse, error) {
-	if expected != nil {
-		f.requireWorkflowID(*expected)
+	if req.GetIsolated() != nil {
+		f.WorkspaceID = nil
 	}
-	result := &pb.FileOpenResponse{Selection: &pb.FileSelection{Path: f.Source.Path, WorkspaceId: f.WorkspaceID}, Source: workflowFileSource(&f.Source)}
+	result := &pb.FileOpenResponse{Selection: &pb.FileSelection{Path: f.Source.Path, WorkspaceId: f.WorkspaceID}, Source: f.Source}
 	if f.Source.Diagnostic != nil {
 		return result, nil
 	}
 	status, root, err := s.inspectWorkflowFile(ctx, f)
-	result.Source = workflowFileSource(&status)
-	if err == nil && status.Outcome == workflowstore.FileSourceIdentityConflict {
-		if expected != nil {
+	result.Source = status
+	if err == nil && status.Outcome == pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT {
+		if req.GetProject() != nil {
 			return result, nil
 		}
 		root, err = s.metadata.WorkflowValidationRoot(ctx, f.Source.Path, f.WorkspaceID)
@@ -199,22 +198,18 @@ func (s *Service) openWorkflowFile(ctx context.Context, f WorkflowFileSelection,
 	if err != nil {
 		return nil, err
 	}
-	draft, err := fileDraft(f.Document.Definition)
-	if err != nil {
-		return nil, err
-	}
 	result.ValidationRoot = root
-	result.Edit = &pb.FileDraftEdit{Base: f.Base, Draft: draft}
+	result.Edit = &pb.FileDraftEdit{Base: f.Base, Draft: fileDraft(f.Document.Definition)}
 	roles, err := workflowFileRoleLoader(settings)(root)
 	s.rememberWorkflowFile(ctx, f.Source.Path, f.Document.Name)
 	if err != nil {
-		result.CandidateDiagnostic = fileDiagnostic(err)
+		result.CandidateDiagnostic = fileCandidateDiagnostic(err)
 		return result, nil
 	}
 	definition, validations, diagnostic := workflowstore.EvaluateWorkflowFileDraft(
 		f.Document.Definition, workflow.ValidationOptions{RoleResolver: roles}, root,
 	)
-	result.CandidateDiagnostic = fileDiagnostic(diagnostic)
+	result.CandidateDiagnostic = fileCandidateDiagnostic(diagnostic)
 	result.ValidationResults, err = fileValidation(definition, validations)
 	return result, err
 }

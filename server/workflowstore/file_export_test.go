@@ -74,9 +74,8 @@ func TestExportLegacyWorkflowPreservesAppliedState(t *testing.T) {
 	}
 	transition := doc.Transitions["start"]
 	start := transition.Branches["start"]
-	prompt, err := start.PromptText()
-	if err != nil || prompt != promptText || transition.Source != "backlog" || start.Target != "agent" {
-		t.Fatalf("exported start = %+v, %+v, %q, %v", transition, start, prompt, err)
+	if start.Prompt == nil || start.Prompt.Text != promptText || transition.Source != "backlog" || start.Target != "agent" {
+		t.Fatalf("exported start = %+v, %+v", transition, start)
 	}
 	params := doc.Transitions["done"].Branches["done"].Parameters
 	if want := []workflowfile.Parameter{

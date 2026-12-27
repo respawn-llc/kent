@@ -66,11 +66,7 @@ func TestFileGraphMatchesScopedRenamesBeforeKeys(t *testing.T) {
 
 func saveEditedDefinition(t *testing.T, opened *workflowfile.Document, next workflowfile.Definition, edits workflowfile.Renames) ([]byte, *workflowfile.Document, *workflowfile.SavedEdit) {
 	t.Helper()
-	prepared, err := opened.Prepare(next, edits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, saved, evidence, err := prepared(next.ID, next.Revision, nil)
+	data, saved, evidence, err := opened.Render(next, edits, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -126,7 +126,7 @@ func TestProjectWorkflowFileDeleteKeepsNonNativeFile(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	status, err := f.service.WorkflowFileSourceStatus(ctx, &pb.FileSelection{Path: path})
+	status, err := f.service.WorkflowFileSourceStatus(ctx, isolatedTarget(&pb.FileSelection{Path: path}))
 	if err != nil || status.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNREADABLE {
 		t.Fatalf("non-native selection: %+v %v", status, err)
 	}

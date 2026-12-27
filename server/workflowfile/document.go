@@ -96,9 +96,39 @@ type Branch struct {
 	ContextMode       workflow.ContextMode `yaml:"context_mode"`
 	ContextSource     *ContextSource       `yaml:"context_source"`
 	RequiresApproval  bool                 `yaml:"requires_approval"`
-	Prompt            yaml.Node            `yaml:"prompt,omitempty"`
+	Prompt            *InlinePrompt        `yaml:"-"`
 	Parameters        []Parameter          `yaml:"parameters"`
 }
+
+type InlinePrompt struct {
+	Text string `yaml:"text"`
+}
+
+type branchFields Branch
+
+// A raw prompt keeps an omitted field distinct from explicit YAML null.
+type branchYAML[P any] struct {
+	branchFields `yaml:",inline"`
+	Prompt       P `yaml:"prompt,omitempty"`
+}
+
+func (b Branch) MarshalYAML() (any, error) {
+	return branchYAML[*InlinePrompt]{branchFields(b), b.Prompt}, nil
+}
+
+type decodedBranch branchYAML[yaml.Node]
+
+func (b *Branch) UnmarshalYAML(node *yaml.Node) error {
+	var raw decodedBranch
+	if err := node.Decode(&raw); err != nil {
+		return err
+	}
+	*b = Branch(raw.branchFields)
+	var err error
+	b.Prompt, err = raw.inlinePrompt()
+	return err
+}
+
 type Parameter struct {
 	Key         *string                   `yaml:"key,omitempty"`
 	Description string                    `yaml:"description"`
@@ -150,9 +180,9 @@ func (s Selection) Thinking() workflow.ThinkingSelection {
 	return workflow.ThinkingSelection(s)
 }
 
-func (b Branch) PromptText() (string, error) {
+func (b decodedBranch) inlinePrompt() (*InlinePrompt, error) {
 	if b.Prompt.IsZero() {
-		return "", nil
+		return nil, nil
 	}
 	var p struct {
 		Text *string   `yaml:"text"`
@@ -160,12 +190,12 @@ func (b Branch) PromptText() (string, error) {
 		Type yaml.Node `yaml:"type"`
 	}
 	if err := b.Prompt.Decode(&p); err != nil {
-		return "", err
+		return nil, err
 	}
 	if p.Text == nil || !p.Path.IsZero() || !p.Type.IsZero() {
-		return "", fmt.Errorf("line %d: expected inline text without path or type", b.Prompt.Line)
+		return nil, fmt.Errorf("line %d: expected inline text without path or type", b.Prompt.Line)
 	}
-	return *p.Text, nil
+	return &InlinePrompt{Text: *p.Text}, nil
 }
 
 type Document struct {
@@ -210,32 +240,27 @@ func (header *Header) Decode(data []byte) (*Document, error) {
 		return nil, err
 	}
 	headerErr := tree.Decode(header)
-	d := Document{tree: tree}
+	if header.Version != SchemaVersion {
+		return nil, UnsupportedVersion{header.Version}
+	}
 	if err := dec.Decode(new(yaml.Node)); err != io.EOF {
 		if err != nil {
 			return nil, err
 		}
 		return nil, errors.New("expected one workflow document")
 	}
-	switch header.Version {
-	case SchemaVersion:
-		if headerErr != nil {
-			return nil, headerErr
-		}
-		if err := tree.Decode(&d.Definition); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, UnsupportedVersion{header.Version}
+	if headerErr != nil {
+		return nil, headerErr
+	}
+	d := Document{tree: tree}
+	if err := tree.Decode(&d.Definition); err != nil {
+		return nil, err
 	}
 	if d.ID.IsZero() || d.Revision <= 0 {
 		return nil, errors.New("expected a workflow UUID and positive revision")
 	}
-	for name, t := range d.Transitions {
+	for _, t := range d.Transitions {
 		for key, b := range t.Branches {
-			if _, err := b.PromptText(); err != nil {
-				return nil, fmt.Errorf("%s.%s.prompt: %w", name, key, err)
-			}
 			t.Branches[key] = b.Effective()
 		}
 	}

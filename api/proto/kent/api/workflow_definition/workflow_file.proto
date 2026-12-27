@@ -154,7 +154,7 @@ message FileValidationResult {
   repeated Issue errors = 3;
 }
 
-message FileOpenRequest {
+message FileTarget {
   message ProjectTarget {
     string link_id = 1 [(buf.validate.field).string.min_len = 1];
     optional string workspace_id = 2;
@@ -166,13 +166,24 @@ message FileOpenRequest {
   }
 }
 
+message FileCandidateDiagnostic {
+  string diagnostic = 1;
+  optional string node = 2;
+  optional string transition = 3;
+  optional string referenced_key = 4;
+  FileBranchKey branch = 5;
+  FileBranchKey provider = 6;
+  optional string input = 7;
+  optional string invalid_kind = 8;
+}
+
 message FileOpenResponse {
   FileSelection selection = 1;
   FileDraftEdit edit = 2;
   FileSourceStatus source = 4;
   optional string validation_root = 5;
   repeated FileValidationResult validation_results = 6;
-  optional string candidate_diagnostic = 7;
+  FileCandidateDiagnostic candidate_diagnostic = 7;
 }
 
 message FileSaveRequest {
@@ -194,7 +205,7 @@ message FileCreateRequest {
 }
 
 message FileApplyRequest {
-  FileSelection selection = 1 [(buf.validate.field).required = true];
+  FileTarget selection = 1 [(buf.validate.field).required = true];
   GraphSaveConfirmation confirmation = 2;
 }
 
@@ -246,7 +257,7 @@ message FileApplyResult {
   repeated ReferenceConflict reference_conflicts = 5;
   repeated FileValidationResult validation_results = 6;
   ProjectWorkflowLink link = 7;
-  repeated string candidate_diagnostics = 8;
+  repeated FileCandidateDiagnostic candidate_diagnostics = 8;
 }
 
 message FileApplyResponse {
@@ -266,7 +277,7 @@ enum FileSaveOutcome {
 message FileSaveResponse {
   message Saved {
     string path = 1;
-    string workflow_id = 2;
+    FileDraft draft = 2 [(buf.validate.field).required = true];
     int64 revision = 3;
     FileDraftBase base = 4;
     bool changed = 5;
@@ -277,7 +288,7 @@ message FileSaveResponse {
   optional string apply_diagnostic = 4;
   FileSourceStatus source = 5;
   repeated FileValidationResult validation_results = 6;
-  optional string candidate_diagnostic = 7;
+  FileCandidateDiagnostic candidate_diagnostic = 7;
 }
 
 message FilePageRequest {
