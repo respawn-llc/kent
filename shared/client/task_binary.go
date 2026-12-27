@@ -6,6 +6,7 @@ import (
 	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -51,7 +52,7 @@ func taskExecutionResolutionGeneratedError(detail *taskpb.ExecutionTargetResolut
 		return fmt.Errorf("execution target resolution details omitted a supported target")
 	}
 	return &serverapi.WorkflowExecutionTargetResolutionError{
-		Target: target, Code: serverapi.WorkflowExecutionTargetResolutionErrorCode(code), Diagnostic: detail.Diagnostic,
+		Target: target, Code: workflowcontract.ExecutionTargetUnavailableCause(code), Diagnostic: detail.Diagnostic,
 	}
 }
 

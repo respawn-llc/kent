@@ -27,6 +27,7 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 
 	"github.com/google/uuid"
@@ -144,7 +145,7 @@ func TestTaskStartDefaultBranchResolutionFailureRoundTrip(t *testing.T) {
 			WorkflowService: app.WorkflowClient(),
 			failure: &serverapi.WorkflowExecutionTargetResolutionError{
 				Target: serverapi.WorkflowExecutionTargetResolutionDefaultBranch{},
-				Code:   serverapi.WorkflowExecutionTargetResolutionErrorGitFailure, Diagnostic: &diagnostic,
+				Code:   workflowcontract.ExecutionTargetUnavailableCauseGitFailure, Diagnostic: &diagnostic,
 			},
 		},
 	}, gatewayTestIdentity())
@@ -172,7 +173,7 @@ func TestTaskStartDefaultBranchResolutionFailureRoundTrip(t *testing.T) {
 	}
 	_, isDefaultBranch := resolutionErr.Target.(serverapi.WorkflowExecutionTargetResolutionDefaultBranch)
 	if !isDefaultBranch ||
-		resolutionErr.Code != serverapi.WorkflowExecutionTargetResolutionErrorGitFailure ||
+		resolutionErr.Code != workflowcontract.ExecutionTargetUnavailableCauseGitFailure ||
 		resolutionErr.Diagnostic == nil || *resolutionErr.Diagnostic != diagnostic {
 		t.Fatalf("StartWorkflowTask round trip = %+v, %T %+v; want default-branch Git failure with diagnostic", response, err, resolutionErr)
 	}

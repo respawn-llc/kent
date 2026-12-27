@@ -1280,25 +1280,13 @@ func configuredTargetResumeSelection(nodes []workflow.CurrentNode) *taskpb.Selec
 func executionTargetUnavailableCause(err error) (workflowcontract.ExecutionTargetUnavailableCause, bool) {
 	var revisionErr *worktree.GitRevisionResolutionError
 	if errors.As(err, &revisionErr) {
-		switch revisionErr.Kind {
-		case worktree.GitRevisionResolutionErrorInvalidRevision:
-			return workflowcontract.ExecutionTargetUnavailableCauseInvalidRevision, true
-		case worktree.GitRevisionResolutionErrorNonCommit:
-			return workflowcontract.ExecutionTargetUnavailableCauseNonCommit, true
-		case worktree.GitRevisionResolutionErrorGitFailure:
-			return workflowcontract.ExecutionTargetUnavailableCauseGitFailure, true
+		if code, ok := executionTargetResolutionCodeForRevision(revisionErr.Kind); ok {
+			return code, true
 		}
 	}
 	var defaultBranchErr *worktree.GitDefaultBranchResolutionError
 	if errors.As(err, &defaultBranchErr) {
-		switch defaultBranchErr.Kind {
-		case worktree.GitDefaultBranchResolutionErrorMissing:
-			return workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchMissing, true
-		case worktree.GitDefaultBranchResolutionErrorAmbiguous:
-			return workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchAmbiguous, true
-		case worktree.GitDefaultBranchResolutionErrorGitFailure:
-			return workflowcontract.ExecutionTargetUnavailableCauseGitFailure, true
-		}
+		return executionTargetResolutionCodeForDefaultBranch(defaultBranchErr.Kind)
 	}
 	return "", false
 }
@@ -1354,14 +1342,14 @@ func explicitExecutionTargetResolutionError(
 
 func executionTargetResolutionCodeForRevision(
 	kind worktree.GitRevisionResolutionErrorKind,
-) (serverapi.WorkflowExecutionTargetResolutionErrorCode, bool) {
+) (workflowcontract.ExecutionTargetUnavailableCause, bool) {
 	switch kind {
 	case worktree.GitRevisionResolutionErrorInvalidRevision:
-		return serverapi.WorkflowExecutionTargetResolutionErrorInvalidRevision, true
+		return workflowcontract.ExecutionTargetUnavailableCauseInvalidRevision, true
 	case worktree.GitRevisionResolutionErrorNonCommit:
-		return serverapi.WorkflowExecutionTargetResolutionErrorNonCommit, true
+		return workflowcontract.ExecutionTargetUnavailableCauseNonCommit, true
 	case worktree.GitRevisionResolutionErrorGitFailure:
-		return serverapi.WorkflowExecutionTargetResolutionErrorGitFailure, true
+		return workflowcontract.ExecutionTargetUnavailableCauseGitFailure, true
 	default:
 		return "", false
 	}
@@ -1369,14 +1357,14 @@ func executionTargetResolutionCodeForRevision(
 
 func executionTargetResolutionCodeForDefaultBranch(
 	kind worktree.GitDefaultBranchResolutionErrorKind,
-) (serverapi.WorkflowExecutionTargetResolutionErrorCode, bool) {
+) (workflowcontract.ExecutionTargetUnavailableCause, bool) {
 	switch kind {
 	case worktree.GitDefaultBranchResolutionErrorMissing:
-		return serverapi.WorkflowExecutionTargetResolutionErrorDefaultBranchMissing, true
+		return workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchMissing, true
 	case worktree.GitDefaultBranchResolutionErrorAmbiguous:
-		return serverapi.WorkflowExecutionTargetResolutionErrorDefaultBranchAmbiguous, true
+		return workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchAmbiguous, true
 	case worktree.GitDefaultBranchResolutionErrorGitFailure:
-		return serverapi.WorkflowExecutionTargetResolutionErrorGitFailure, true
+		return workflowcontract.ExecutionTargetUnavailableCauseGitFailure, true
 	default:
 		return "", false
 	}

@@ -526,18 +526,18 @@ func writeWorkflowExecutionTargetError(stderr io.Writer, taskSelector string, er
 }
 
 func workflowDefaultBranchResolutionFailureMessage(
-	code serverapi.WorkflowExecutionTargetResolutionErrorCode,
+	code workflowcontract.ExecutionTargetUnavailableCause,
 ) string {
 	switch code {
-	case serverapi.WorkflowExecutionTargetResolutionErrorDefaultBranchMissing:
+	case workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchMissing:
 		return "No local repository default branch could be identified."
-	case serverapi.WorkflowExecutionTargetResolutionErrorDefaultBranchAmbiguous:
+	case workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchAmbiguous:
 		return "Local repository default-branch metadata is ambiguous."
-	case serverapi.WorkflowExecutionTargetResolutionErrorInvalidRevision:
+	case workflowcontract.ExecutionTargetUnavailableCauseInvalidRevision:
 		return "The discovered repository default-branch reference could not be resolved."
-	case serverapi.WorkflowExecutionTargetResolutionErrorNonCommit:
+	case workflowcontract.ExecutionTargetUnavailableCauseNonCommit:
 		return "The discovered repository default-branch reference does not resolve to a commit."
-	case serverapi.WorkflowExecutionTargetResolutionErrorGitFailure:
+	case workflowcontract.ExecutionTargetUnavailableCauseGitFailure:
 		return "Git failed while resolving the repository default branch."
 	default:
 		return "The repository default branch could not be resolved."

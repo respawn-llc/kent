@@ -2,18 +2,9 @@ package serverapi
 
 import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/workflowcontract"
 
 	"google.golang.org/protobuf/types/known/emptypb"
-)
-
-type WorkflowExecutionTargetResolutionErrorCode string
-
-const (
-	WorkflowExecutionTargetResolutionErrorInvalidRevision        WorkflowExecutionTargetResolutionErrorCode = "invalid_revision"
-	WorkflowExecutionTargetResolutionErrorNonCommit              WorkflowExecutionTargetResolutionErrorCode = "non_commit"
-	WorkflowExecutionTargetResolutionErrorGitFailure             WorkflowExecutionTargetResolutionErrorCode = "git_failure"
-	WorkflowExecutionTargetResolutionErrorDefaultBranchMissing   WorkflowExecutionTargetResolutionErrorCode = "default_branch_missing"
-	WorkflowExecutionTargetResolutionErrorDefaultBranchAmbiguous WorkflowExecutionTargetResolutionErrorCode = "default_branch_ambiguous"
 )
 
 type WorkflowExecutionTargetResolutionTarget interface {
@@ -32,7 +23,7 @@ func (WorkflowExecutionTargetResolutionDefaultBranch) isWorkflowExecutionTargetR
 
 type WorkflowExecutionTargetResolutionError struct {
 	Target     WorkflowExecutionTargetResolutionTarget
-	Code       WorkflowExecutionTargetResolutionErrorCode
+	Code       workflowcontract.ExecutionTargetUnavailableCause
 	Diagnostic *string
 }
 

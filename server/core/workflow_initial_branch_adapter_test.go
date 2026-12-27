@@ -71,7 +71,7 @@ func TestTaskStartReportsExplicitDefaultBranchFailureForNonGitSource(t *testing.
 	} else {
 		_, isDefaultBranch := resolutionErr.Target.(serverapi.WorkflowExecutionTargetResolutionDefaultBranch)
 		if !isDefaultBranch ||
-			resolutionErr.Code != serverapi.WorkflowExecutionTargetResolutionErrorGitFailure ||
+			resolutionErr.Code != workflowcontract.ExecutionTargetUnavailableCauseGitFailure ||
 			resolutionErr.Diagnostic == nil ||
 			*resolutionErr.Diagnostic == "" {
 			t.Errorf("StartWorkflowTask error = %+v, want selected default branch, Git failure cause, and diagnostic", resolutionErr)

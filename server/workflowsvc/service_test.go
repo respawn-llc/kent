@@ -1625,7 +1625,7 @@ func TestServiceTaskStartReportsTypedExplicitDefaultBranchFailure(t *testing.T) 
 	tests := []struct {
 		name           string
 		resolutionErr  error
-		wantCode       serverapi.WorkflowExecutionTargetResolutionErrorCode
+		wantCode       workflowcontract.ExecutionTargetUnavailableCause
 		wantDiagnostic *string
 	}{
 		{
@@ -1633,14 +1633,14 @@ func TestServiceTaskStartReportsTypedExplicitDefaultBranchFailure(t *testing.T) 
 			resolutionErr: &worktree.GitDefaultBranchResolutionError{
 				Kind: worktree.GitDefaultBranchResolutionErrorMissing,
 			},
-			wantCode: serverapi.WorkflowExecutionTargetResolutionErrorDefaultBranchMissing,
+			wantCode: workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchMissing,
 		},
 		{
 			name: "ambiguous metadata",
 			resolutionErr: &worktree.GitDefaultBranchResolutionError{
 				Kind: worktree.GitDefaultBranchResolutionErrorAmbiguous,
 			},
-			wantCode: serverapi.WorkflowExecutionTargetResolutionErrorDefaultBranchAmbiguous,
+			wantCode: workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchAmbiguous,
 		},
 		{
 			name: "Git failure",
@@ -1648,7 +1648,7 @@ func TestServiceTaskStartReportsTypedExplicitDefaultBranchFailure(t *testing.T) 
 				Kind:  worktree.GitDefaultBranchResolutionErrorGitFailure,
 				Cause: gitDiagnostic,
 			},
-			wantCode:       serverapi.WorkflowExecutionTargetResolutionErrorGitFailure,
+			wantCode:       workflowcontract.ExecutionTargetUnavailableCauseGitFailure,
 			wantDiagnostic: proto.String(gitDiagnostic.Error()),
 		},
 		{
@@ -1657,7 +1657,7 @@ func TestServiceTaskStartReportsTypedExplicitDefaultBranchFailure(t *testing.T) 
 				Kind:         worktree.GitRevisionResolutionErrorInvalidRevision,
 				RequestedRef: "refs/remotes/upstream/trunk",
 			},
-			wantCode: serverapi.WorkflowExecutionTargetResolutionErrorInvalidRevision,
+			wantCode: workflowcontract.ExecutionTargetUnavailableCauseInvalidRevision,
 		},
 	}
 	for _, test := range tests {
@@ -1671,7 +1671,7 @@ func TestServiceTaskStartReportsTypedExplicitDefaultBranchFailure(t *testing.T) 
 func assertServiceTaskStartDefaultBranchFailure(
 	t *testing.T,
 	resolutionCause error,
-	wantCode serverapi.WorkflowExecutionTargetResolutionErrorCode,
+	wantCode workflowcontract.ExecutionTargetUnavailableCause,
 	wantDiagnostic *string,
 ) {
 	t.Helper()
@@ -1769,7 +1769,7 @@ func TestServiceTaskStartReturnsTypedErrorForInvalidExplicitCustomRef(t *testing
 	}
 	var resolutionErr *serverapi.WorkflowExecutionTargetResolutionError
 	if !errors.As(err, &resolutionErr) ||
-		resolutionErr.Code != serverapi.WorkflowExecutionTargetResolutionErrorInvalidRevision {
+		resolutionErr.Code != workflowcontract.ExecutionTargetUnavailableCauseInvalidRevision {
 		t.Fatalf("StartWorkflowTask error = %v, want typed invalid custom ref", err)
 	}
 	customTarget, ok := resolutionErr.Target.(serverapi.WorkflowExecutionTargetResolutionCustomRef)

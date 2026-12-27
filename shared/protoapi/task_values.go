@@ -1,6 +1,9 @@
 package protoapi
 
-import pb "core/shared/protoapi/gen/kent/api/workflow_task"
+import (
+	pb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/workflowcontract"
+)
 
 var TaskObservationMode = workflowValueNames(map[pb.ObservationMode]string{
 	pb.ObservationMode_OBSERVATION_MODE_WAIT:  "wait",
@@ -123,11 +126,11 @@ var TaskSessionStatus = workflowValueNames(map[pb.SessionStatus]string{
 })
 
 var TaskExecutionResolutionCode = workflowValueNames(map[pb.ExecutionTargetResolutionCode]string{
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_INVALID_REVISION:         "invalid_revision",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_NON_COMMIT:               "non_commit",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_GIT_FAILURE:              "git_failure",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_MISSING:   "default_branch_missing",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_AMBIGUOUS: "default_branch_ambiguous",
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_INVALID_REVISION:         string(workflowcontract.ExecutionTargetUnavailableCauseInvalidRevision),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_NON_COMMIT:               string(workflowcontract.ExecutionTargetUnavailableCauseNonCommit),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_GIT_FAILURE:              string(workflowcontract.ExecutionTargetUnavailableCauseGitFailure),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_MISSING:   string(workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchMissing),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_AMBIGUOUS: string(workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchAmbiguous),
 })
 
 var TaskInitialBranchReason = workflowValueNames(map[pb.InitialBranchErrorReason]string{
