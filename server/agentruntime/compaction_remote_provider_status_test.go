@@ -818,7 +818,19 @@ func newRemoteCompactionFixture(
 
 type compactionCallbackClient struct {
 	*fakeCompactionClient
-	onCompact func()
+	onCompact  func()
+	onGenerate func(llm.Request)
+}
+
+func (c *compactionCallbackClient) Generate(
+	ctx context.Context,
+	request llm.Request,
+	callbacks llm.StreamCallbacks,
+) (llm.Response, error) {
+	if observe := c.onGenerate; observe != nil {
+		observe(request)
+	}
+	return c.fakeCompactionClient.Generate(ctx, request, callbacks)
 }
 
 func (c *compactionCallbackClient) Compact(ctx context.Context, req llm.CompactionRequest) (llm.CompactionResponse, error) {

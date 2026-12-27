@@ -16,10 +16,6 @@ export function taskDetailInitialFocusFromAttentionItem(
   return undefined;
 }
 
-export function taskDetailInitialFocusRequestKey(taskID: string, focus: TaskDetailInitialFocus): string {
-  return `${taskID}:${taskDetailInitialFocusSegment(focus)}`;
-}
-
 export function sameTaskDetailInitialFocus(
   left: TaskDetailInitialFocus | null,
   right: TaskDetailInitialFocus,
@@ -38,14 +34,4 @@ export function sameTaskDetailInitialFocus(
     return right.kind === "approval" && left.approvalID === right.approvalID;
   }
   return right.kind === left.kind;
-}
-
-function taskDetailInitialFocusSegment(focus: TaskDetailInitialFocus): string {
-  if (focus.kind === "question") {
-    return `question:${focus.askIDs.join(",")}`;
-  }
-  if (focus.kind === "approval") {
-    return `approval:${focus.approvalID}`;
-  }
-  return focus.kind;
 }

@@ -19,6 +19,8 @@ type ApprovalAttentionProjection struct {
 	WorkflowID       runtimeids.WorkflowID
 	TaskShortID      string
 	TaskTitle        string
+	SourceNodeName   string
+	TargetNodeNames  []string
 	SessionID        *string
 	OccurredAtUnixMs int64
 }
@@ -44,7 +46,24 @@ func (s *Store) PendingApprovalAttentionProjection(ctx context.Context, approval
 	if err := approvalID.Validate(); err != nil {
 		return ApprovalAttentionProjection{}, false, err
 	}
-	return pendingApprovalAttentionProjection(ctx, s.queries, approvalID)
+	projection, found, err := pendingApprovalAttentionProjection(ctx, s.queries, approvalID)
+	if err != nil || !found {
+		return projection, found, err
+	}
+	approval, err := s.PendingApproval(ctx, approvalID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ApprovalAttentionProjection{}, false, nil
+	}
+	if err != nil {
+		return ApprovalAttentionProjection{}, false, err
+	}
+	projection.SourceNodeName = approval.Transition.SourceDisplayName
+	for _, branch := range approval.Branches {
+		if branch.Target != nil {
+			projection.TargetNodeNames = append(projection.TargetNodeNames, branch.Target.DisplayName)
+		}
+	}
+	return projection, true, nil
 }
 
 func pendingApprovalAttentionProjection(ctx context.Context, q *sqlitegen.Queries, approvalID workflow.ApprovalID) (ApprovalAttentionProjection, bool, error) {

@@ -11,6 +11,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/attentionnotify"
 	"core/server/llm"
+	"core/server/runtimeview"
 	askquestion "core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowruntime"
@@ -144,17 +145,29 @@ func TestRuntimeRegistryDeliversGenericPromptAttentionToDesktopRootStream(t *tes
 }
 
 func TestRuntimeRegistryPublishesGenericApprovalToSessionAttention(t *testing.T) {
+	persistenceRoot := t.TempDir()
+	store := testharness.OpenStore(t, persistenceRoot)
+	session := newRegistryTestSession(t, persistenceRoot, "workspace", t.TempDir())
+	testharness.ImportSessionProjectWorkspaceContext(t, store, session)
+	sessionID := session.Meta().SessionID
+	identity, err := store.SessionIdentity(t.Context(), runtimeids.SessionIDFromProto(sessionID))
+	if err != nil || identity.ShortID == nil {
+		t.Fatalf("persisted Session identity = %+v, %v", identity, err)
+	}
 	broker := attentionnotify.NewBroker()
-	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
-	engine := newRegistryTestRuntime(t, nil)
-	registerReady(t, registry, engine.SessionID(), engine)
-	t.Cleanup(func() { closeRuntime(registry, engine.SessionID(), engine) })
-	sessionSub, err := registry.SubscribeSessionAttentionNotifications(context.Background(), &attentionpb.SubscribeRequest{SessionId: engine.SessionID()})
+	registry := NewRuntimeRegistry(store).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
+	sessionSub, err := registry.SubscribeSessionAttentionNotifications(t.Context(), &attentionpb.SubscribeRequest{SessionId: sessionID})
 	if err != nil {
 		t.Fatalf("SubscribeSessionAttentionNotifications: %v", err)
 	}
+	defer sessionSub.Close()
+	desktopSub, err := registry.SubscribeAttentionNotifications(t.Context(), &emptypb.Empty{})
+	if err != nil {
+		t.Fatalf("SubscribeAttentionNotifications: %v", err)
+	}
+	defer desktopSub.Close()
 
-	projectPendingPromptForTest(registry, engine.SessionID(), askquestion.AskQuestionRequest{
+	req := askquestion.AskQuestionRequest{
 		ToolCallID:    "approval-1",
 		StepID:        registryTestStepID,
 		Approval:      true,
@@ -163,7 +176,8 @@ func TestRuntimeRegistryPublishesGenericApprovalToSessionAttention(t *testing.T)
 			{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce},
 			{Decision: askquestion.AskQuestionApprovalDecisionDeny},
 		},
-	})
+	}
+	registry.publishAttentionPending(sessionID, runtimeview.PendingPromptSnapshot{Request: req, CreatedAt: time.Now()})
 
 	pending, err := sessionSub.Next(shortRegistryContext(t))
 	if err != nil {
@@ -171,13 +185,20 @@ func TestRuntimeRegistryPublishesGenericApprovalToSessionAttention(t *testing.T)
 	}
 	if pending.GetPending() == nil ||
 		pending.GetPending().Id.Kind != attentionpb.Kind_ATTENTION_KIND_APPROVAL ||
-		pending.GetPending().SessionId != engine.SessionID() ||
+		pending.GetPending().SessionId != sessionID ||
 		pending.GetPending().GetApproval() == nil ||
 		len(pending.GetPending().GetApproval().AccessTargets) != 1 ||
 		pending.GetPending().GetApproval().AccessTargets[0].RequestedPath != "../outside.txt" {
 		t.Fatalf("generic approval attention = %+v", pending)
 	}
-	newSub, err := registry.SubscribeSessionAttentionNotifications(context.Background(), &attentionpb.SubscribeRequest{SessionId: engine.SessionID()})
+	desktop := nextRegistryAttentionEvent(t, desktopSub).GetPending()
+	if target := desktop.GetTarget().GetSessionPrompt(); target.GetSessionId() != sessionID || target.GetShortId() != identity.ShortID.Int64() {
+		t.Fatalf("Desktop approval Session target = %+v, want identity %+v", target, identity)
+	}
+	if targets := desktop.GetApproval().GetAccessTargets(); len(targets) != 1 || targets[0].GetRequestedPath() != req.AccessTargets[0].RequestedPath {
+		t.Fatalf("Desktop file approval targets = %+v", targets)
+	}
+	newSub, err := registry.SubscribeSessionAttentionNotifications(t.Context(), &attentionpb.SubscribeRequest{SessionId: sessionID})
 	if err != nil {
 		t.Fatalf("SubscribeSessionAttentionNotifications: %v", err)
 	}
@@ -236,11 +257,13 @@ func TestRuntimeRegistryPublishesTaskApprovalPromptAsDurablyClearedQuestionAtten
 		t.Fatalf("SubscribeAttentionNotifications: %v", err)
 	}
 	target := clientui.AttentionNotificationTarget{
-		Kind:       clientui.AttentionNotificationTargetWorkflowTask,
-		ProjectID:  "project-1",
-		WorkflowID: registryTestWorkflowID(),
-		TaskID:     "task-1",
-		SessionID:  engine.SessionID(),
+		Kind:        clientui.AttentionNotificationTargetWorkflowTask,
+		ProjectID:   "project-1",
+		WorkflowID:  registryTestWorkflowID(),
+		TaskID:      "task-1",
+		TaskShortID: "KENT-1",
+		TaskTitle:   "Review build output",
+		SessionID:   engine.SessionID(),
 		Focus: &clientui.AttentionNotificationTaskDetailFocus{
 			Kind:   clientui.AttentionNotificationFocusQuestion,
 			AskIDs: []string{"approval-1"},
@@ -252,6 +275,10 @@ func TestRuntimeRegistryPublishesTaskApprovalPromptAsDurablyClearedQuestionAtten
 		Question:        "Approve protected path?",
 		Approval:        true,
 		AttentionTarget: &target,
+		AccessTargets: []askquestion.FileAccessTarget{
+			{RequestedPath: "../outside-a.txt", ResolvedPath: "/outside-a.txt"},
+			{RequestedPath: "../outside-b.txt", ResolvedPath: "/outside-b.txt"},
+		},
 		ApprovalOptions: []askquestion.AskQuestionApprovalOption{
 			{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce},
 			{Decision: askquestion.AskQuestionApprovalDecisionDeny},
@@ -266,8 +293,11 @@ func TestRuntimeRegistryPublishesTaskApprovalPromptAsDurablyClearedQuestionAtten
 		t.Fatalf("pending approval question event = %+v", pending)
 	}
 	question := pending.GetPending().GetQuestion()
-	if question == nil || question.Preview != req.Question || question.DisplayCount != 1 {
+	if question == nil || question.Preview != req.Question || question.DisplayCount != 1 || question.GetAccessFileCount() != 2 {
 		t.Fatalf("pending approval question state = %+v", question)
+	}
+	if workflow := pending.GetPending().GetTarget().GetWorkflowTask(); workflow.GetTaskShortId() != target.TaskShortID || workflow.GetTaskTitle() != target.TaskTitle {
+		t.Fatalf("pending approval Task identity = %+v", workflow)
 	}
 	if pending.GetPending().GetApproval() != nil {
 		t.Fatalf("task-scoped approval prompt must not publish approval attention: %+v", pending)

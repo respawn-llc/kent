@@ -49,8 +49,7 @@ type compactionOutput struct {
 }
 
 func (output compactionOutput) estimateTokens(estimator llm.TokenEstimator) int {
-	return llm.EstimateItemsTokens(estimator, output.summary) +
-		llm.EstimateItemsTokens(estimator, llm.ItemsFromMessages(output.continuationMessages()))
+	return llm.EstimateItemsTokens(estimator, output.items(nil, nil))
 }
 
 func (e *Engine) estimatedProviderHistoryTokens() int {
@@ -61,17 +60,20 @@ func (e *Engine) estimatedProviderHistoryTokens() int {
 	return estimated
 }
 
-func (output compactionOutput) continuationMessages() []llm.Message {
-	var messages []llm.Message
+func (output compactionOutput) items(before, after []llm.Message) []llm.ResponseItem {
+	items := llm.ItemsFromMessages(before)
+	items = append(items, output.summary...)
+	items = append(items, llm.ItemsFromMessages(after)...)
+	var continuation []llm.Message
 	if output.preservedInstructions != nil {
-		messages = append(messages, selectedUserReminder(*output.preservedInstructions))
+		continuation = append(continuation, selectedUserReminder(*output.preservedInstructions))
 	}
 	for _, message := range []*llm.Message{output.preservedUserMessage, output.futureAgentMessage} {
 		if message != nil {
-			messages = append(messages, *message)
+			continuation = append(continuation, *message)
 		}
 	}
-	return messages
+	return append(items, llm.ItemsFromMessages(continuation)...)
 }
 
 func (output compactionOutput) preservedMessages() []string {
@@ -243,11 +245,7 @@ func (e *Engine) installGenerationContext(record session.EventRecord, context se
 		return nil, err
 	}
 	output := pending.replacement.Output
-	items := llm.ItemsFromMessages(before)
-	items = append(items, output.summary...)
-	items = append(items, llm.ItemsFromMessages(after)...)
-	items = append(items, llm.ItemsFromMessages(output.continuationMessages())...)
-	e.transcriptRuntimeState().prepareGeneration(items, entries, output.preservedInstructions)
+	e.transcriptRuntimeState().prepareGeneration(output.items(before, after), entries, output.preservedInstructions)
 	e.setGenerationContext(preparedGenerationContext{})
 	return entries, nil
 }
