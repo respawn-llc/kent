@@ -125,30 +125,28 @@ func (s *Starter) deliverAssignment(
 	thinkingMutation workflow.ThinkingMutation,
 	delivery workflowruntime.TaskPromptDelivery,
 ) (session.CommitReceipt, error) {
-	var steer runtime.WorkflowAssignmentSteer
+	var receipt session.CommitReceipt
 	admission, err := s.runtimeAuthority.WithDormantSessionStore(ctx, prepared.plan.Descriptor, func(operationCtx context.Context, store *session.Store) error {
 		var steerErr error
 		persistenceContext := s.workflowAssignmentPersistenceContext(prepared)
 		persistenceContext.ThinkingMutation = thinkingMutation
+		persistenceContext.Delivery = delivery
+		receipt, steerErr = runtime.SteerPersistedWorkflowAssignment(operationCtx, store, assignment, persistenceContext)
+		return steerErr
+	})
+	if err != nil || !admission.RuntimeAvailable {
+		return receipt, err
+	}
+	var steer runtime.WorkflowAssignmentSteer
+	err = s.runtimeAuthority.WithCurrentRuntime(ctx, prepared.plan.Descriptor.SessionID(), func(_ context.Context, engine *runtime.Engine) error {
+		var steerErr error
 		if delivery == workflowruntime.TaskPromptDeliveryResume {
-			steer, steerErr = runtime.SteerPersistedWorkflowAssignmentForResume(operationCtx, store, assignment, persistenceContext)
+			steer, steerErr = engine.SteerWorkflowAssignmentResume(ctx, assignment)
 		} else {
-			steer, steerErr = runtime.SteerPersistedWorkflowAssignment(operationCtx, store, assignment, persistenceContext)
+			steer, steerErr = engine.SteerWorkflowAssignment(assignment, thinkingMutation)
 		}
 		return steerErr
 	})
-	if err == nil && admission.RuntimeAvailable {
-		err = s.runtimeAuthority.WithCurrentRuntime(ctx, prepared.plan.Descriptor.SessionID(), func(_ context.Context, engine *runtime.Engine) error {
-			if delivery == workflowruntime.TaskPromptDeliveryResume {
-				var steerErr error
-				steer, steerErr = engine.SteerWorkflowAssignmentResume(ctx, assignment)
-				return steerErr
-			}
-			var steerErr error
-			steer, steerErr = engine.SteerWorkflowAssignment(assignment, thinkingMutation)
-			return steerErr
-		})
-	}
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}

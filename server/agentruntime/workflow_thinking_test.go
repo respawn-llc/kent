@@ -10,6 +10,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/server/workflow"
+	"core/server/workflowruntime"
 	"core/shared/config"
 	"core/shared/textutil"
 )
@@ -142,15 +143,15 @@ func TestDormantWorkflowAssignmentPersistsThinkingMutation(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		steer, err := SteerPersistedWorkflowAssignment(t.Context(), store, workflowAssignmentForCompactionTest(), PersistedWorkflowAssignmentContext{
+		receipt, err := SteerPersistedWorkflowAssignment(t.Context(), store, workflowAssignmentForCompactionTest(), PersistedWorkflowAssignmentContext{
 			ThinkingMutation:              mutation,
 			ProjectWorkspaceContextReader: newRuntimeTestProjectWorkspaceContextReader(t, store),
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := steer.Wait(t.Context()); err != nil {
-			t.Fatal(err)
+		if !receipt.Committed {
+			t.Fatal("dormant assignment was not committed")
 		}
 		settings := mustOpenFileTestSession(t, store.Dir()).Meta().ChatSettings
 		if mutation.Kind() == workflow.ThinkingMutationClear {
@@ -190,21 +191,18 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 			assignment.Prompt.Identity = "run-current"
 			before := workflowModeRecordCount(t, store)
 
-			steer, err := SteerPersistedWorkflowAssignmentForResume(
+			receipt, err := SteerPersistedWorkflowAssignment(
 				t.Context(),
 				store,
 				assignment,
 				PersistedWorkflowAssignmentContext{
+					Delivery:                      workflowruntime.TaskPromptDeliveryResume,
 					Model:                         "workflow-thinking-model",
 					ProjectWorkspaceContextReader: newRuntimeTestProjectWorkspaceContextReader(t, store),
 				},
 			)
 			if err != nil {
 				t.Fatalf("prepare dormant Resume assignment: %v", err)
-			}
-			receipt, err := steer.Wait(t.Context())
-			if err != nil {
-				t.Fatalf("wait dormant Resume assignment: %v", err)
 			}
 			if !receipt.Committed {
 				t.Fatal("dormant Resume assignment was not committed")

@@ -32,6 +32,7 @@ type preparedWorkflowAssignment struct {
 // PersistedWorkflowAssignmentContext supplies the runtime-owned context needed
 // to seed a fresh dormant Session before its first workflow assignment.
 type PersistedWorkflowAssignmentContext struct {
+	Delivery                      workflowruntime.TaskPromptDelivery
 	Workdir                       string
 	GlobalConfigDir               string
 	Model                         string
@@ -74,17 +75,14 @@ func (r runtimeReducer) AssignmentIdentity(_ context.Context, _ struct{}) (*stri
 	return workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()), nil
 }
 
-func completedWorkflowAssignmentSteer(receipt session.CommitReceipt, err error) WorkflowAssignmentSteer {
-	result := eiq.NewPromise[session.CommitReceipt]()
-	result.Complete(receipt, err)
-	return WorkflowAssignmentSteer{deferred: result.Deferred()}
-}
-
 func (s WorkflowAssignmentSteer) Wait(ctx context.Context) (session.CommitReceipt, error) {
 	if s.deferred.Done() == nil {
 		return session.CommitReceipt{}, errors.New("workflow assignment steer is uninitialized")
 	}
-	receipt, err := s.deferred.Await(ctx)
+	return workflowAssignmentReceipt(s.deferred.Await(ctx))
+}
+
+func workflowAssignmentReceipt(receipt session.CommitReceipt, err error) (session.CommitReceipt, error) {
 	if err == nil && !receipt.Committed {
 		err = errors.New("workflow assignment message was not committed")
 	}
@@ -194,69 +192,45 @@ func SteerPersistedWorkflowAssignment(
 	store *session.Store,
 	assignment WorkflowAssignment,
 	deliveryContext PersistedWorkflowAssignmentContext,
-) (WorkflowAssignmentSteer, error) {
-	kind, err := workflowAssignmentPromptKind(assignment.ContextMode)
-	if err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	return steerPersistedWorkflowAssignment(ctx, store, assignment, deliveryContext, kind, true)
-}
-
-func SteerPersistedWorkflowAssignmentForResume(
-	ctx context.Context,
-	store *session.Store,
-	assignment WorkflowAssignment,
-	deliveryContext PersistedWorkflowAssignmentContext,
-) (WorkflowAssignmentSteer, error) {
+) (session.CommitReceipt, error) {
 	if store == nil {
-		return WorkflowAssignmentSteer{}, errors.New("session store is required")
+		return session.CommitReceipt{}, errors.New("session store is required")
 	}
-	currentIdentity, err := PersistedWorkflowAssignmentIdentity(store)
+	var kind prompts.WorkflowTaskPromptKind
+	var err error
+	inject := true
+	if deliveryContext.Delivery == workflowruntime.TaskPromptDeliveryResume {
+		currentIdentity, identityErr := PersistedWorkflowAssignmentIdentity(store)
+		if identityErr != nil {
+			return session.CommitReceipt{}, identityErr
+		}
+		kind, inject, err = selectWorkflowTaskPrompt(currentIdentity, assignment.Prompt.Identity, workflowTaskPromptTriggerResumeDelivery)
+	} else {
+		kind, err = workflowAssignmentPromptKind(assignment.ContextMode)
+	}
 	if err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	kind, inject, err := selectWorkflowTaskPrompt(
-		currentIdentity,
-		assignment.Prompt.Identity,
-		workflowTaskPromptTriggerResumeDelivery,
-	)
-	if err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	return steerPersistedWorkflowAssignment(ctx, store, assignment, deliveryContext, kind, inject)
-}
-
-func steerPersistedWorkflowAssignment(
-	ctx context.Context,
-	store *session.Store,
-	assignment WorkflowAssignment,
-	deliveryContext PersistedWorkflowAssignmentContext,
-	kind prompts.WorkflowTaskPromptKind,
-	inject bool,
-) (WorkflowAssignmentSteer, error) {
-	if store == nil {
-		return WorkflowAssignmentSteer{}, errors.New("session store is required")
+		return session.CommitReceipt{}, err
 	}
 	engine, err := newPersistedSteeringEngine(store)
 	if err != nil {
-		return WorkflowAssignmentSteer{}, err
+		return session.CommitReceipt{}, err
 	}
 	switch deliveryContext.ThinkingMutation.Kind() {
 	case workflow.ThinkingMutationSet:
 		if err := deliveryContext.ThinkingMutation.Value().Validate(); err != nil {
-			return WorkflowAssignmentSteer{}, err
+			return session.CommitReceipt{}, err
 		}
 		if err := store.SetThinkingOverride(textutil.Value(string(deliveryContext.ThinkingMutation.Value()))); err != nil {
-			return WorkflowAssignmentSteer{}, err
+			return session.CommitReceipt{}, err
 		}
 	case workflow.ThinkingMutationClear:
 		if err := store.SetThinkingOverride(nil); err != nil {
-			return WorkflowAssignmentSteer{}, err
+			return session.CommitReceipt{}, err
 		}
 	}
 	recent, err := engine.eventLog.ReadRecentRecords(1)
 	if err != nil {
-		return WorkflowAssignmentSteer{}, err
+		return session.CommitReceipt{}, err
 	}
 	// Dormant admission must call this before appending any other event. A
 	// pre-existing record is the durable witness that base meta context has
@@ -269,7 +243,7 @@ func steerPersistedWorkflowAssignment(
 			engine.store.Meta().SessionID,
 		)
 		if err != nil {
-			return WorkflowAssignmentSteer{}, err
+			return session.CommitReceipt{}, err
 		}
 		builder := newActiveMetaContextBuilder(
 			engine.store,
@@ -285,23 +259,15 @@ func steerPersistedWorkflowAssignment(
 			config.SubagentInvocationContextWorkflow,
 			&projectWorkspaces,
 		); err != nil {
-			return WorkflowAssignmentSteer{}, err
+			return session.CommitReceipt{}, err
 		}
 	}
 	if !inject {
-		return completedWorkflowAssignmentSteer(session.CommitReceipt{Committed: true}, nil), nil
+		return session.CommitReceipt{Committed: true}, nil
 	}
 	message, err := buildWorkflowAssignmentMessageForKind(assignment, kind)
 	if err != nil {
-		return WorkflowAssignmentSteer{}, err
+		return session.CommitReceipt{}, err
 	}
-	return completePersistedWorkflowAssignment(engine, message), nil
-}
-
-func completePersistedWorkflowAssignment(
-	engine *Engine,
-	message llm.Message,
-) WorkflowAssignmentSteer {
-	receipt, err := engine.steerDormantWithCommitReceipt(steering.MetaContext[*outputReducer](contextPayload(message)))
-	return completedWorkflowAssignmentSteer(receipt, err)
+	return workflowAssignmentReceipt(engine.steerDormantWithCommitReceipt(steering.MetaContext[*outputReducer](contextPayload(message))))
 }
