@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"core/server/launch"
-	"core/server/llm"
 	"core/server/metadata"
 	"core/server/sessionstore"
 	"core/server/workflowruntime"
@@ -128,33 +127,14 @@ func requireCurrentNodeExecutionRoot(input workflowstore.CurrentNodeStartContext
 }
 
 func persistedInspectionCompletionMode(plan launch.SessionPlan, input workflowstore.CurrentNodeStartContext) (workflowruntime.CompletionMode, error) {
-	if plan.WorkflowSnapshot != nil {
-		mode, err := workflowruntime.ParseCompletionMode(string(plan.WorkflowSnapshot.CompletionMode))
-		if err != nil {
-			return "", fmt.Errorf("parse retained Session completion mode: %w", err)
-		}
-		return mode, nil
+	configured, err := configuredCompletionMode(plan, input, plan.ActiveSettings.Workflow.CompletionMode)
+	if err != nil {
+		return "", err
 	}
-	configured := plan.ActiveSettings.Workflow.CompletionMode
-	if input.Node.CompletionMode != "" {
-		configured = config.WorkflowCompletionMode(input.Node.CompletionMode)
+	if plan.WorkflowSnapshot != nil || configured == config.WorkflowCompletionModeStructuredOutput {
+		return workflowruntime.CompletionMode(configured), nil
 	}
-	if configured == config.WorkflowCompletionModeStructuredOutput {
-		return workflowruntime.CompletionModeStructuredOutput, nil
-	}
-	selection := workflowruntime.CompletionModeSelection{
-		ConfiguredMode:         configured,
-		HasContinueSessionEdge: input.HasContinueSessionOutgoingEdge,
-		ShellAvailable:         toolIDEnabled(plan.EnabledTools, "exec_command"),
-	}
-	if workflowCompletionModeNeedsProviderCapabilities(selection) {
-		provider, err := llm.ResolveEffectiveProviderCapabilities(plan.Locked, plan.ActiveSettings)
-		if err != nil {
-			return "", err
-		}
-		selection.ProviderCapabilities = provider
-	}
-	mode, err := workflowruntime.SelectCompletionMode(selection)
+	mode, err := selectCompletionMode(plan, input, configured, plan.Locked)
 	if err != nil {
 		return "", fmt.Errorf("select persisted workflow completion mode: %w", err)
 	}

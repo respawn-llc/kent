@@ -382,7 +382,7 @@ func (p *plannedCurrentNodeSession) materialize(ctx context.Context, starter *St
 			return err
 		}
 		var saved *config.ConnectionID
-		if err := starter.withSessionStore(ctx, prepared.plan.Descriptor, func(_ context.Context, store *session.Store) error {
+		if err := starter.runtimeAuthority.WithSessionStore(ctx, prepared.plan.Descriptor, func(_ context.Context, store *session.Store) error {
 			saved = store.Meta().ConnectionID
 			return nil
 		}); err != nil {
@@ -394,7 +394,7 @@ func (p *plannedCurrentNodeSession) materialize(ctx context.Context, starter *St
 		}
 		*prepared, *assignment = target, targetAssignment
 	}
-	return starter.withSessionStore(ctx, prepared.plan.Descriptor, func(_ context.Context, store *session.Store) error {
+	return starter.runtimeAuthority.WithSessionStore(ctx, prepared.plan.Descriptor, func(_ context.Context, store *session.Store) error {
 		plan := &prepared.plan
 		if err := starter.connectionResolver.RefreshCatalog(&plan.ActiveSettings); err != nil {
 			return err
@@ -432,7 +432,7 @@ func (p *plannedCurrentNodeSession) materialize(ctx context.Context, starter *St
 
 func (p *plannedCurrentNodeSession) materializeCreation(ctx context.Context, starter *Starter) error {
 	if source := p.creation.SourceDescriptor(); source != nil {
-		return starter.withSessionStore(ctx, *source, func(ctx context.Context, store *session.Store) error {
+		return starter.runtimeAuthority.WithSessionStore(ctx, *source, func(ctx context.Context, store *session.Store) error {
 			log, err := store.MaterializeEventLog()
 			if err != nil {
 				return err

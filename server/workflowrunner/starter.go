@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -164,7 +165,7 @@ func (s *Starter) workflowAssignmentPersistenceContext(
 		ProjectWorkspaceContextReader: s.metadata,
 		SkillPolicy:                   config.ResolveSkillPolicy(prepared.plan.ActiveSettings),
 		SubagentCatalog:               config.App{Settings: prepared.plan.ActiveSettings, Source: prepared.plan.Source},
-		EnabledTools:                  workflowRuntimeEnabledTools(prepared.plan.EnabledTools),
+		EnabledTools:                  prepared.plan.EnabledTools,
 	}
 }
 
@@ -228,18 +229,11 @@ func (s *Starter) startCurrentNodeAgent(
 	controller workflowruntime.Controller,
 ) (sessionruntime.ExecutionHandle, error) {
 	reference := input.CurrentNode.Reference
-	var err error
-	if prepared.client == nil {
-		prepared.client, err = s.newWorkflowProviderClient(ctx, prepared.plan)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if err := s.applyCurrentNodeSessionExecutionTarget(ctx, input, prepared.plan.Descriptor); err != nil {
 		return nil, err
 	}
 	var replacementPlan *sessionruntime.AgentRuntimePlan
-	err = s.runtimeAuthority.WithCurrentRuntime(ctx, prepared.plan.Descriptor.SessionID(), func(_ context.Context, engine *runtime.Engine) error {
+	err := s.runtimeAuthority.WithCurrentRuntime(ctx, prepared.plan.Descriptor.SessionID(), func(_ context.Context, engine *runtime.Engine) error {
 		if engine.CompactionMode() != string(prepared.plan.ActiveSettings.CompactionMode) {
 			resource = sessionruntime.ReplaceAgentResource{}
 		}
@@ -344,7 +338,6 @@ func (s *Starter) buildCurrentNodeAgentRuntimePlan(
 	if err != nil {
 		return sessionruntime.AgentRuntimePlan{}, err
 	}
-	options.EnabledTools = workflowRuntimeEnabledTools(prepared.plan.EnabledTools)
 	options.PreparedClient = prepared.client
 	options.ClientFactory = s.runtimeClientFactory
 	options.StartLogLines = []string{fmt.Sprintf("workflow.runtime.start task_id=%s session_id=%s node_id=%s execution_root=%s model=%s", input.Task.ID, prepared.plan.Descriptor.SessionID(), input.Node.ID, root, prepared.plan.ActiveSettings.Model)}
@@ -637,37 +630,41 @@ func renderCurrentNodePrompt(ctx context.Context, store *metadata.Store, text st
 }
 
 func (s *Starter) resolveCurrentNodeCompletionMode(input workflowstore.CurrentNodeStartContext, plan launch.SessionPlan) (workflowruntime.CompletionMode, error) {
-	configured := s.settings.Workflow.CompletionMode
+	configured, err := configuredCompletionMode(plan, input, s.settings.Workflow.CompletionMode)
+	if err != nil {
+		return "", err
+	}
+	return selectCompletionMode(plan, input, configured, nil)
+}
+
+func configuredCompletionMode(plan launch.SessionPlan, input workflowstore.CurrentNodeStartContext, fallback config.WorkflowCompletionMode) (config.WorkflowCompletionMode, error) {
 	if plan.WorkflowSnapshot != nil {
 		mode, err := workflowruntime.ParseCompletionMode(string(plan.WorkflowSnapshot.CompletionMode))
 		if err != nil {
 			return "", fmt.Errorf("parse retained Session completion mode: %w", err)
 		}
-		configured = config.WorkflowCompletionMode(mode)
-	} else if input.Node.CompletionMode != "" {
-		configured = config.WorkflowCompletionMode(input.Node.CompletionMode)
+		return config.WorkflowCompletionMode(mode), nil
 	}
-	selection := workflowruntime.CompletionModeSelection{ConfiguredMode: configured, HasContinueSessionEdge: input.HasContinueSessionOutgoingEdge, ShellAvailable: toolIDEnabled(plan.EnabledTools, toolspec.ToolExecCommand)}
-	if workflowCompletionModeNeedsProviderCapabilities(selection) {
-		provider, err := llm.ResolveRuntimeProviderCapabilities(plan.ActiveSettings)
+	if input.Node.CompletionMode != "" {
+		return config.WorkflowCompletionMode(input.Node.CompletionMode), nil
+	}
+	return fallback, nil
+}
+
+func selectCompletionMode(plan launch.SessionPlan, input workflowstore.CurrentNodeStartContext, configured config.WorkflowCompletionMode, locked *session.LockedContract) (workflowruntime.CompletionMode, error) {
+	selection := workflowruntime.CompletionModeSelection{
+		ConfiguredMode:         configured,
+		HasContinueSessionEdge: input.HasContinueSessionOutgoingEdge,
+		ShellAvailable:         slices.Contains(plan.EnabledTools, toolspec.ToolExecCommand),
+	}
+	if configured == config.WorkflowCompletionModeStructuredOutput || ((configured == config.WorkflowCompletionModeAuto || configured == "") && selection.ShellAvailable && !selection.HasContinueSessionEdge) {
+		provider, err := llm.ResolveEffectiveProviderCapabilities(locked, plan.ActiveSettings)
 		if err != nil {
 			return "", err
 		}
 		selection.ProviderCapabilities = provider
 	}
-	mode, err := workflowruntime.SelectCompletionMode(selection)
-	if err != nil {
-		return "", err
-	}
-	return mode, nil
-}
-
-func (s *Starter) withSessionStore(ctx context.Context, descriptor session.SessionDescriptor, callback func(context.Context, *session.Store) error) error {
-	return s.runtimeAuthority.WithSessionStore(ctx, descriptor, callback)
-}
-
-func workflowCompletionModeNeedsProviderCapabilities(selection workflowruntime.CompletionModeSelection) bool {
-	return selection.ConfiguredMode == config.WorkflowCompletionModeStructuredOutput || ((selection.ConfiguredMode == config.WorkflowCompletionModeAuto || selection.ConfiguredMode == "") && selection.ShellAvailable && !selection.HasContinueSessionEdge)
+	return workflowruntime.SelectCompletionMode(selection)
 }
 
 func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.SessionPlan) (*runtimewire.PreparedRuntimeClient, error) {
@@ -732,19 +729,6 @@ func (s *Starter) handleCurrentNodeAsk(ctx context.Context, awaiter workflowatte
 		return workflowattention.HandleTaskApprovalQuestion(ctx, awaiter, s.attention, workflowattention.TaskQuestionRequest{Context: context, Question: askReq})
 	}
 	return workflowattention.HandleTaskQuestion(ctx, awaiter, s.attention, workflowattention.TaskQuestionRequest{Context: context, Question: askReq})
-}
-
-func workflowRuntimeEnabledTools(enabled []toolspec.ID) []toolspec.ID {
-	return append([]toolspec.ID(nil), enabled...)
-}
-
-func toolIDEnabled(enabled []toolspec.ID, want toolspec.ID) bool {
-	for _, id := range enabled {
-		if id == want {
-			return true
-		}
-	}
-	return false
 }
 
 func BuildCurrentSessionTaskInstructions(ctx context.Context, store *metadata.Store, input workflowstore.CurrentNodeStartContext) (workflowruntime.TaskInstructions, error) {
