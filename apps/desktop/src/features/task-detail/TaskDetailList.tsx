@@ -12,7 +12,6 @@ import type {
 } from "@/api";
 import { errorMessage } from "@/api";
 import type { TaskDetailInitialFocus } from "@/app-facade";
-import { taskDetailInitialFocusRequestKey } from "@/app-facade";
 import { useSidebarHeaderOffset } from "@/app-facade";
 import { DependenciesArea, dependencyRelatedTaskIDs } from "@/shared/task-dependencies";
 import {
@@ -179,8 +178,6 @@ export function TaskDetailList({
       selectedTab,
     ],
   );
-  const initialScrollKey =
-    initialFocus?.kind === "dependencies" ? "dependencies" : initialFocus === undefined ? undefined : "inbox";
   const pinnedItemKeys = useMemo(() => {
     const keys = new Set<string>();
     if (attention.isPending || (initialFocus !== undefined && initialFocus.kind !== "dependencies")) {
@@ -216,17 +213,13 @@ export function TaskDetailList({
       getItemKey={taskDetailListItemKey}
       hasNextPage={autoLoadAvailable(paging.hasNextPage, nextBoundary)}
       hasPreviousPage={autoLoadAvailable(paging.hasPreviousPage, previousBoundary)}
-      initialScrollKey={initialScrollKey}
-      initialScrollRequestKey={
-        focusRequestKey ??
-        (initialFocus === undefined ? undefined : taskDetailInitialFocusRequestKey(detail.id, initialFocus))
-      }
+      initialScrollKey={initialFocus?.kind === "dependencies" ? "dependencies" : undefined}
+      initialScrollRequestKey={focusRequestKey}
       isFetchingNextPage={paging.isFetchingNextPage}
       isFetchingPreviousPage={paging.isFetchingPreviousPage}
       items={listItems}
-      layoutChangeScrollBehavior="natural"
+      layoutChangeScrollBehavior="fixed-offset"
       loadMoreKey={paging.nextLoadKey}
-      nonAdjustingResizeItemKey="body"
       onLoadMore={paging.loadNext}
       onLoadPrevious={paging.loadPrevious}
       paddingStart={headerOffset}

@@ -400,6 +400,7 @@ The browser is an unsupported developer fixture for checking shared UI when cont
 - Clicking an already-open Task without an explicit target must be a no-op.
 - An explicit attention, Approval, or “view dependencies” action must jump to its requested target, including when the Task is already open or the operator has scrolled away from that target.
 - An explicit focus request must not affect later ordinary openings.
+- Task Detail must keep the scroll offset when rows load or resize. An explicit jump must position the requested item below the sidebar header.
 
 - Task Detail must identify Current Nodes by their workflow display names in effective Agent and thinking labels and their tooltips, not by Node IDs.
 
