@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"core/server/tools"
 	"core/shared/config"
@@ -557,20 +558,28 @@ func resultFromEnvelope(envelope Envelope, processed bool, processorID string, t
 }
 
 func limitCommandOutputLines(output string) (string, bool) {
-	if output == "" {
+	// A line cannot contain more runes than bytes. Keep unchanged runs
+	// in the original string, including their line separators.
+	if len(output) <= commandOutputLineLimit {
 		return output, false
 	}
-	lines := strings.Split(output, "\n")
-	limited := false
-	for index, line := range lines {
-		shortened, lineLimited := limitCommandOutputLine(line)
-		lines[index] = shortened
-		limited = limited || lineLimited
+	var result strings.Builder
+	start, offset := 0, 0
+	for line := range strings.SplitSeq(output, "\n") {
+		if len(line) > commandOutputLineLimit {
+			if shortened, limited := limitCommandOutputLine(line); limited {
+				result.WriteString(output[start:offset])
+				result.WriteString(shortened)
+				start = offset + len(line)
+			}
+		}
+		offset += len(line) + 1
 	}
-	if !limited {
+	if result.Len() == 0 {
 		return output, false
 	}
-	return strings.Join(lines, "\n"), true
+	result.WriteString(output[start:])
+	return result.String(), true
 }
 
 func LimitOutputLines(output string) string {
@@ -579,18 +588,28 @@ func LimitOutputLines(output string) string {
 }
 
 func limitCommandOutputLine(line string) (string, bool) {
-	runes := []rune(line)
-	if len(runes) <= commandOutputLineLimit {
+	var prefix [commandOutputLineLimit]rune
+	count := 0
+	for _, r := range line {
+		if count < len(prefix) {
+			prefix[count] = r
+		}
+		count++
+	}
+	if count <= commandOutputLineLimit {
 		return line, false
 	}
 	prefixLength := commandOutputLineLimit
 	for prefixLength >= 0 {
-		omitted := len(runes) - prefixLength
+		omitted := count - prefixLength
 		marker := fmt.Sprintf("… [%d characters omitted]", omitted)
-		if prefixLength+len([]rune(marker)) <= commandOutputLineLimit {
-			return string(runes[:prefixLength]) + marker, true
+		// Reducing the prefix can only increase the number of digits
+		// in the marker. Recheck when that changes the available space.
+		available := commandOutputLineLimit - utf8.RuneCountInString(marker)
+		if prefixLength <= available {
+			return string(prefix[:prefixLength]) + marker, true
 		}
-		prefixLength--
+		prefixLength = available
 	}
 	return "", true
 }
