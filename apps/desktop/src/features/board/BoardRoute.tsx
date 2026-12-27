@@ -17,7 +17,7 @@ import {
   moveTaskInitiatingAction,
 } from "@/shared/execution-target";
 import { ProjectLabelsProvider, useProjectLabelFilter } from "@/shared/labels";
-import { taskInitialBranchErrorMessage } from "@/shared/task-mutations";
+import { taskInitialBranchErrorPresentation } from "@/shared/task-mutations";
 import { BoardTaskDeleteDialog } from "./BoardTaskDeleteDialog";
 import { useBoardDeleteConfirmation, useBoardTaskDeletions } from "./BoardTaskDeletion";
 import { WorkflowValidationIssues } from "@/shared/workflow-validation";
@@ -215,11 +215,10 @@ function BoardContent({
     (id: string, title: string, error: unknown) => {
       reportNonCancelledError(error, (failure) => {
         const branchFailure = executionTargetChoiceFailure(failure);
-        const body =
-          branchFailure?.kind === "branch"
-            ? taskInitialBranchErrorMessage(branchFailure, t)
-            : errorMessage(failure);
-        push({ id, tone: "danger", title, body, durationMs: Infinity });
+        const presentation = taskInitialBranchErrorPresentation(branchFailure, t) ?? {
+          body: errorMessage(failure),
+        };
+        push({ id, tone: "danger", title, ...presentation, durationMs: Infinity });
       });
     },
     [push, t],

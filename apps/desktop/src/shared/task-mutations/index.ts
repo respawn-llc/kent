@@ -4,4 +4,4 @@ export {
   type CreateTaskSubmission,
   type UpdateTaskSubmission,
 } from "./useTaskMutations";
-export { taskActionErrorMessage, taskInitialBranchErrorMessage } from "./taskActionErrorMessage";
+export { taskActionErrorPresentation, taskInitialBranchErrorPresentation } from "./taskActionErrorMessage";

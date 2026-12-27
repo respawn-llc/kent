@@ -8,6 +8,7 @@ export type StatusNotice = Readonly<{
   tone: ToastTone;
   title: string;
   body?: string;
+  diagnostic?: string;
   actionLabel?: string;
   onAction?: () => void;
   onClick?: () => void;
@@ -39,10 +40,8 @@ function toastOptions(notice: StatusNotice): ExternalToast {
   const duration = requiresAction ? Infinity : notice.durationMs;
   const durationOption = duration !== undefined ? { duration } : {};
   const dismissOption = notice.onDismiss !== undefined ? { onDismiss: notice.onDismiss } : {};
-  const descriptionOption =
-    notice.onClick !== undefined || notice.body === undefined || notice.body.length === 0
-      ? {}
-      : { description: notice.body };
+  const description = noticeDescription(notice);
+  const descriptionOption = notice.onClick !== undefined || description === null ? {} : { description };
   const options: ExternalToast = {
     ...action,
     ...descriptionOption,
@@ -67,6 +66,7 @@ export function dismissStatusToast(id: string): void {
 }
 
 function clickableNoticeTitle(notice: StatusNotice): ReactNode {
+  const body = noticeBodyText(notice);
   return createElement(
     "button",
     {
@@ -79,12 +79,44 @@ function clickableNoticeTitle(notice: StatusNotice): ReactNode {
       type: "button",
     },
     createElement("span", { className: "min-w-0 truncate" }, notice.title),
-    notice.body === undefined || notice.body.length === 0
+    body === null
       ? null
       : createElement(
           "span",
-          { className: "line-clamp-3 font-normal text-[var(--color-muted)]" },
-          notice.body,
+          {
+            className:
+              notice.diagnostic === undefined
+                ? "line-clamp-3 font-normal text-[var(--color-muted)]"
+                : "block max-h-[50vh] overflow-y-auto whitespace-pre-wrap font-normal text-[var(--color-muted)]",
+          },
+          body,
         ),
   );
+}
+
+function noticeDescription(notice: StatusNotice): ReactNode | null {
+  if (notice.diagnostic === undefined) {
+    return notice.body === undefined || notice.body.length === 0 ? null : notice.body;
+  }
+  return createElement(
+    "div",
+    { className: "grid gap-[var(--space-1)]" },
+    notice.body === undefined || notice.body.length === 0
+      ? null
+      : createElement("p", { className: "m-0" }, notice.body),
+    createElement(
+      "div",
+      { className: "max-h-[50vh] overflow-y-auto whitespace-pre-wrap" },
+      notice.diagnostic,
+    ),
+  );
+}
+
+function noticeBodyText(notice: StatusNotice): string | null {
+  if (notice.diagnostic === undefined) {
+    return notice.body === undefined || notice.body.length === 0 ? null : notice.body;
+  }
+  return notice.body === undefined || notice.body.length === 0
+    ? notice.diagnostic
+    : `${notice.body}\n${notice.diagnostic}`;
 }
