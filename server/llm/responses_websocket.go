@@ -395,18 +395,14 @@ func (prior *responsesContinuation) prepareCreate(
 	if frame.reason == continuationHit && !unchanged {
 		frame.reason = continuationSettingsChanged
 	}
-	// Validate the previously unseen input with the same SDK event decoder.
-	// Use the original Raw overrides for sending, as the decoder can drop
-	// fields it does not recognize.
+	// Preflight previously unseen items inside the request envelope. A
+	// valid JSON item can exceed the nesting limit once it is wrapped.
+	// Only the original overrides preserve every provider-specific field.
 	delta := responses.ResponseNewParamsInputUnion{OfInputItemList: input}
 	if !plan.deltaOnly {
 		delta.OfInputItemList = delta.OfInputItemList[validated:]
 	}
-	encoded, err := json.Marshal(responses.ResponseNewParams{Input: delta})
-	if err != nil {
-		return frame, err
-	}
-	if err := json.Unmarshal(encoded, &frame.event); err != nil {
+	if _, err := json.Marshal(responses.ResponseNewParams{Input: delta}); err != nil {
 		return frame, err
 	}
 	frame.event = frame.settings.event
