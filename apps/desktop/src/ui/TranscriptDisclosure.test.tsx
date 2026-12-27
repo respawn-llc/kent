@@ -227,25 +227,39 @@ describe("TranscriptDisclosure", () => {
     );
   });
 
-  it("keeps an open body mounted when reduced motion changes", async () => {
-    const user = userEvent.setup();
+  it("finishes an active opening when reduced motion changes without remounting the body", async () => {
     const disclosure = (reducedMotion: boolean) => (
       <ReducedMotionContext value={reducedMotion}>
-        <MotionConfig skipAnimations>
+        <MotionConfig skipAnimations={false}>
           <DisclosureFixture body={<div data-testid="disclosure-body" />} />
         </MotionConfig>
       </ReducedMotionContext>
     );
-    const { rerender } = render(disclosure(false));
+    const view = render(disclosure(false));
 
-    await user.click(screen.getByRole("button", { name: "Expand transcript item" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand transcript item" }));
+    await act(async () => {
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    });
     const body = screen.getByTestId("disclosure-body");
-    rerender(disclosure(true));
+    const openingAnimations = animationsWithin(view.container).filter(
+      (animation) => animation.playState === "running" || animation.pending,
+    );
+    expect(openingAnimations.length).toBeGreaterThan(0);
+    const finished = openingAnimations.map(async (animation) => {
+      await animation.finished;
+    });
+    view.rerender(disclosure(true));
+    await act(async () => {
+      await Promise.all(finished);
+    });
 
     expect(screen.getByRole("button", { name: "Collapse transcript item" })).toHaveAttribute(
       "aria-expanded",
       "true",
     );
+    expect(body).toBeVisible();
     expect(screen.getByTestId("disclosure-body")).toBe(body);
   });
 
