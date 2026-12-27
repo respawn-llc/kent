@@ -104,6 +104,23 @@ func NewEventRecord(seq int64, stepID *string, payload EventRecordPayload) (Even
 	return newEventRecord(seq, stepID, payload, nil)
 }
 
+// For these records normalization is the validation step. Keep its owned
+// result instead of validating and copying the same payload twice.
+func validatedEventPayload(payload EventRecordPayload) (EventRecordPayload, error) {
+	switch typed := payload.(type) {
+	case MessageRecord:
+		return normalizeMessageRecord(typed)
+	case ToolCompletionRecord:
+		return normalizeToolCompletionRecord(typed)
+	case HistoryReplacementRecord:
+		return normalizeHistoryReplacementRecord(typed)
+	case GenerationContextRecord:
+		return normalizeGenerationContextRecord(typed)
+	default:
+		return payload, payload.validate()
+	}
+}
+
 func newEventRecord(
 	seq int64,
 	stepID *string,
@@ -144,7 +161,8 @@ func newEventRecord(
 			return EventRecord{}, fmt.Errorf("%s payload step identity: %w", payload.eventKind(), err)
 		}
 	}
-	if err := payload.validate(); err != nil {
+	validated, err := validatedEventPayload(payload)
+	if err != nil {
 		return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), err)
 	}
 	if err := transcript.ValidateCommittedAtUnixMs(committedAtUnixMs); err != nil {
@@ -160,19 +178,8 @@ func newEventRecord(
 			payload.eventKind(),
 		)
 	}
+	payload = validated
 	switch typed := payload.(type) {
-	case MessageRecord:
-		normalized, normalizeErr := normalizeMessageRecord(typed)
-		if normalizeErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-		}
-		payload = normalized
-	case ToolCompletionRecord:
-		normalized, normalizeErr := normalizeToolCompletionRecord(typed)
-		if normalizeErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-		}
-		payload = normalized
 	case LocalEntryRecord:
 		typed.Role = strings.TrimSpace(typed.Role)
 		var normalizeErr error
@@ -219,18 +226,6 @@ func newEventRecord(
 		payload = typed
 	case ReviewerErrorRecord:
 		payload = typed
-	case HistoryReplacementRecord:
-		normalized, normalizeErr := normalizeHistoryReplacementRecord(typed)
-		if normalizeErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-		}
-		payload = normalized
-	case GenerationContextRecord:
-		normalized, normalizeErr := normalizeGenerationContextRecord(typed)
-		if normalizeErr != nil {
-			return EventRecord{}, normalizeErr
-		}
-		payload = normalized
 	case ConfigurationUpdateRecord:
 		normalized, normalizeErr := normalizeProviderHistoryItem(0, typed.Item)
 		if normalizeErr != nil {

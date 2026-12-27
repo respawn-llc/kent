@@ -3,10 +3,12 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"core/shared/modelcontract"
 	"core/shared/runtimeids"
+	"core/shared/textutil"
 	"core/shared/transcriptmodel"
 )
 
@@ -103,6 +105,30 @@ type NativeReasoningPresentation struct {
 	KentTraceID *runtimeids.ReasoningTraceID `json:"kent_trace_id,omitempty"`
 }
 
+func CloneNativeReasoningPresentation(source []NativeReasoningPresentation) []NativeReasoningPresentation {
+	presentation := slices.Clone(source)
+	for i := range presentation {
+		presentation[i].DurationMs = textutil.Pointer(presentation[i].DurationMs)
+		presentation[i].KentTraceID = textutil.Pointer(presentation[i].KentTraceID)
+	}
+	return presentation
+}
+
+func (body NativeResponseBody) Clone() *NativeResponseBody {
+	cloned := body
+	cloned.ReasoningType = textutil.Pointer(body.ReasoningType)
+	cloned.ReasoningPresentation = CloneNativeReasoningPresentation(body.ReasoningPresentation)
+	cloned.AssistantPresentation = slices.Clone(body.AssistantPresentation)
+	for i := range cloned.AssistantPresentation {
+		cloned.AssistantPresentation[i].TrailingWhitespace = slices.Clone(body.AssistantPresentation[i].TrailingWhitespace)
+	}
+	cloned.Items = make([][]byte, len(body.Items))
+	for i, raw := range body.Items {
+		cloned.Items[i] = slices.Clone(raw)
+	}
+	return &cloned
+}
+
 type MessageRecord struct {
 	NativeToolPresentation map[string]json.RawMessage `json:"native_tool_presentation,omitempty"`
 	NativeResponse         *NativeResponseBody        `json:"native_response,omitempty"`
@@ -161,13 +187,7 @@ func normalizeMessageRecord(message MessageRecord) (MessageRecord, error) {
 		if err := (&modelcontract.ReasoningAttribution{Type: body.ReasoningType}).Validate(); err != nil {
 			return MessageRecord{}, err
 		}
-		cloned := &NativeResponseBody{Format: body.Format, Items: make([][]byte, len(body.Items)), ReasoningType: body.ReasoningType}
-		cloned.ReasoningPresentation = append([]NativeReasoningPresentation(nil), body.ReasoningPresentation...)
-		cloned.AssistantPresentation = append([]NativeAssistantPresentation(nil), body.AssistantPresentation...)
-		for i := range cloned.AssistantPresentation {
-			cloned.AssistantPresentation[i].TrailingWhitespace = append([]byte(nil), body.AssistantPresentation[i].TrailingWhitespace...)
-		}
-		for _, presentation := range cloned.ReasoningPresentation {
+		for _, presentation := range body.ReasoningPresentation {
 			if presentation.OutputIndex < 0 || presentation.OutputIndex >= int64(len(body.Items)) || presentation.PartIndex < 0 {
 				return MessageRecord{}, fmt.Errorf("invalid native reasoning presentation coordinate")
 			}
@@ -179,9 +199,8 @@ func normalizeMessageRecord(message MessageRecord) (MessageRecord, error) {
 			if !json.Valid(item) {
 				return MessageRecord{}, fmt.Errorf("native response item %d is invalid JSON", i)
 			}
-			cloned.Items[i] = append([]byte(nil), item...)
 		}
-		message.NativeResponse = cloned
+		message.NativeResponse = body.Clone()
 	}
 	if len(message.QueueItemIDs) > 0 && message.Role != MessageRoleUser {
 		return MessageRecord{}, fmt.Errorf("source queue items require a user message")
@@ -196,6 +215,7 @@ func normalizeMessageRecord(message MessageRecord) (MessageRecord, error) {
 		}
 		seenIDs[id] = struct{}{}
 	}
+	message.QueueItemIDs = slices.Clone(message.QueueItemIDs)
 	if err := validateMessageRole(message.Role); err != nil {
 		return MessageRecord{}, err
 	}

@@ -133,36 +133,36 @@ func openCurrentEventLogAtSequence(
 	if err != nil {
 		return nil, currentEventLogReadError(mode, err)
 	}
+	log := &currentEventLog{
+		path:              path,
+		version:           header.Version,
+		firstEventOffset:  firstEventOffset,
+		committedBoundary: committedSequence != nil,
+		mode:              mode,
+	}
 	if committedSequence != nil {
-		size, err = committedEventLogEnd(fp, size, firstEventOffset, *committedSequence, header.Version)
+		log.lastCompleteOffset, err = committedEventLogEnd(fp, size, firstEventOffset, *committedSequence, header.Version)
 		if err != nil {
 			return nil, currentEventLogReadError(mode, err)
 		}
+		log.lastSequence = *committedSequence
+		return log, nil
 	}
-	if mode == currentEventLogAuthoritative && committedSequence == nil {
+	if mode == currentEventLogAuthoritative {
 		size, _, err = repairCurrentEventLogTail(fp, size, firstEventOffset)
 		if err != nil {
 			return nil, err
 		}
 	}
-	lastRecord, lastCompleteOffset, boundaryIncomplete, err := readLastCurrentEventRecord(fp, size, firstEventOffset)
+	var lastRecord *EventRecord
+	lastRecord, log.lastCompleteOffset, log.boundaryIncomplete, err = readLastCurrentEventRecord(fp, size, firstEventOffset)
 	if err != nil {
 		return nil, currentEventLogReadError(mode, err)
 	}
-	lastSequence := int64(0)
 	if lastRecord != nil {
-		lastSequence = lastRecord.Seq()
+		log.lastSequence = lastRecord.Seq()
 	}
-	return &currentEventLog{
-		path:               path,
-		version:            header.Version,
-		firstEventOffset:   firstEventOffset,
-		lastSequence:       lastSequence,
-		lastCompleteOffset: lastCompleteOffset,
-		boundaryIncomplete: boundaryIncomplete,
-		committedBoundary:  committedSequence != nil,
-		mode:               mode,
-	}, nil
+	return log, nil
 }
 
 func currentEventLogReadError(mode currentEventLogMode, err error) error {
@@ -227,39 +227,9 @@ func (l *currentEventLog) appendRecords(records []EventRecord) (endOffset int64,
 	if err != nil {
 		return 0, fmt.Errorf("stat current event log before append: %w", err)
 	}
-	if l.committedBoundary {
-		end, err := committedEventLogEnd(fp, info.Size(), l.firstEventOffset, l.lastSequence, l.version)
-		if err != nil {
-			return 0, err
-		}
-		if info.Size() > end {
-			if err := fp.Truncate(end); err != nil {
-				return 0, fmt.Errorf("discard uncommitted event-log suffix: %w", err)
-			}
-		}
-		info, err = fp.Stat()
-		if err != nil {
-			return 0, err
-		}
-	}
-	currentSize, needsSeparator, err := repairCurrentEventLogTail(fp, info.Size(), l.firstEventOffset)
+	currentSize, needsSeparator, err := l.prepareAppendTail(fp, info.Size())
 	if err != nil {
 		return 0, err
-	}
-	lastRecord, _, _, err := readLastCurrentEventRecord(fp, currentSize, l.firstEventOffset)
-	if err != nil {
-		return 0, err
-	}
-	persistedSequence := int64(0)
-	if lastRecord != nil {
-		persistedSequence = lastRecord.Seq()
-	}
-	if persistedSequence != l.lastSequence {
-		return 0, fmt.Errorf(
-			"current event log append sequence authority changed from %d to %d",
-			l.lastSequence,
-			persistedSequence,
-		)
 	}
 
 	payload, err := encodeCurrentEventRecordLines(records, needsSeparator, l.version)
@@ -280,6 +250,50 @@ func (l *currentEventLog) appendRecords(records []EventRecord) (endOffset int64,
 	l.lastSequence = records[len(records)-1].Seq()
 	l.lastCompleteOffset = endOffset
 	return endOffset, nil
+}
+
+func (l *currentEventLog) prepareAppendTail(fp *os.File, size int64) (int64, bool, error) {
+	if l.committedBoundary {
+		end, err := committedEventLogEnd(fp, size, l.firstEventOffset, l.lastSequence, l.version)
+		if err != nil {
+			return 0, false, err
+		}
+		if size > end {
+			if err := fp.Truncate(end); err != nil {
+				return 0, false, fmt.Errorf("discard uncommitted event-log suffix: %w", err)
+			}
+		}
+		info, err := fp.Stat()
+		if err != nil {
+			return 0, false, err
+		}
+		if info.Size() != end {
+			return 0, false, fmt.Errorf("current event log size changed before append: got %d, want %d", info.Size(), end)
+		}
+		// The committed boundary already verified both the sequence and the
+		// terminating newline. Repair is only for logs without that boundary.
+		return end, false, nil
+	}
+	currentSize, needsSeparator, err := repairCurrentEventLogTail(fp, size, l.firstEventOffset)
+	if err != nil {
+		return 0, false, err
+	}
+	lastRecord, _, _, err := readLastCurrentEventRecord(fp, currentSize, l.firstEventOffset)
+	if err != nil {
+		return 0, false, err
+	}
+	persistedSequence := int64(0)
+	if lastRecord != nil {
+		persistedSequence = lastRecord.Seq()
+	}
+	if persistedSequence != l.lastSequence {
+		return 0, false, fmt.Errorf(
+			"current event log append sequence authority changed from %d to %d",
+			l.lastSequence,
+			persistedSequence,
+		)
+	}
+	return currentSize, needsSeparator, nil
 }
 
 func (l *currentEventLog) readActiveSegment() (EventRecordWindow, error) {
