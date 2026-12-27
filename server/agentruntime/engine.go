@@ -150,9 +150,8 @@ type ContextUsage struct {
 }
 
 type Engine struct {
-	sessionNaming    *pendingSessionNaming
-	mu               sync.Mutex
-	workflowTerminal *workflowruntime.CompletionResult
+	sessionNaming *pendingSessionNaming
+	mu            sync.Mutex
 
 	lifecycleMu             sync.Mutex
 	lifecycleOnce           sync.Once

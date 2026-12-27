@@ -251,7 +251,6 @@ func (s *Starter) startCurrentNodeAgent(
 	}
 	runtimeConfig := &workflowruntime.CurrentNodeExecutionConfig{
 		PromptContract:               prepared.prompt,
-		ScopeID:                      runtimeids.NewExecutionScopeID(),
 		TaskPromptDelivery:           taskPromptDelivery,
 		MaxInvalidCompletionAttempts: s.settings.Workflow.MaxInvalidCompletionAttempts,
 		Controller:                   controller,
