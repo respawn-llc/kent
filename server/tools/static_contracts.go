@@ -142,13 +142,5 @@ func (c StaticToolContracts) prepareInputOutcome(id toolspec.ID, raw []byte) (Pr
 	if err != nil {
 		return PreparedInput{}, err
 	}
-	validated, err := contract.schema.ValidateValue(canonical)
-	if err != nil {
-		return PreparedInput{Canonical: canonical, ValidationError: err}, nil
-	}
-	validatedJSON, err := validated.CompactJSON()
-	if err != nil {
-		return PreparedInput{}, err
-	}
-	return PreparedInput{Canonical: validatedJSON}, nil
+	return PreparedInput{Canonical: canonical, ValidationError: contract.schema.ValidateDecoded(projected)}, nil
 }

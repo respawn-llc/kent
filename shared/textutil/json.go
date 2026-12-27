@@ -10,22 +10,32 @@ import (
 // user-authored escaped backslash-u text intact.
 func CompactNoHTMLEscape(raw []byte) string {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return ""
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, trimmed); err != nil {
+	compact, err := CompactJSONNoHTMLEscape(trimmed)
+	if err != nil {
 		return string(trimmed)
 	}
-	return string(replaceJSONHTMLEscapes(compact.Bytes()))
+	return string(compact)
 }
 
-func replaceJSONHTMLEscapes(in []byte) []byte {
-	out := make([]byte, 0, len(in))
+// CompactJSONNoHTMLEscape validates and compacts a JSON value, returning
+// independently owned bytes. The escape rewrite only shortens the output,
+// so it can operate in the private buffer without touching raw.
+func CompactJSONNoHTMLEscape(raw []byte) (json.RawMessage, error) {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return nil, err
+	}
+	in := compact.Bytes()
+	out := in[:0]
 	for idx := 0; idx < len(in); {
 		if in[idx] != '\\' {
-			out = append(out, in[idx])
-			idx++
+			n := bytes.IndexByte(in[idx:], '\\')
+			if n < 0 {
+				out = append(out, in[idx:]...)
+				break
+			}
+			out = append(out, in[idx:idx+n]...)
+			idx += n
 			continue
 		}
 		if idx+1 < len(in) && in[idx+1] == '\\' {
@@ -52,5 +62,10 @@ func replaceJSONHTMLEscapes(in []byte) []byte {
 		out = append(out, in[idx])
 		idx++
 	}
-	return out
+	// json.Compact reserves len(raw). Do not pin a large, whitespace-heavy
+	// input for the lifetime of a much smaller result.
+	if len(out) < len(raw)/2 {
+		out = bytes.Clone(out)
+	}
+	return out[:len(out):len(out)], nil
 }

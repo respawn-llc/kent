@@ -659,9 +659,6 @@ type hostedWebSearchAction struct {
 
 func decodeHostedWebSearchOutput(item HostedToolOutput) (HostedExecution, bool) {
 	raw := item.Raw
-	if len(raw) == 0 || !json.Valid(raw) {
-		return HostedExecution{}, false
-	}
 	var payload hostedWebSearchPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return HostedExecution{}, false
@@ -710,9 +707,6 @@ func decodeHostedWebSearchOutput(item HostedToolOutput) (HostedExecution, bool) 
 		return HostedExecution{}, false
 	}
 	output := append(json.RawMessage(nil), raw...)
-	if !json.Valid(output) {
-		output = mustJSON(map[string]any{"raw": string(raw)})
-	}
 	isError := strings.EqualFold(strings.TrimSpace(payload.Status), "failed")
 	// Malformed optional query lists remain in the saved completion so the
 	// display projection can report their decoding failure.
@@ -740,9 +734,6 @@ func decodeHostedWebSearchOutput(item HostedToolOutput) (HostedExecution, bool) 
 }
 
 func decodeHostedCustomToolOutput(item HostedToolOutput) (HostedExecution, bool) {
-	if !json.Valid(item.Raw) {
-		return HostedExecution{}, false
-	}
 	var payload struct {
 		Type   string          `json:"type"`
 		CallID string          `json:"call_id"`
@@ -758,6 +749,8 @@ func decodeHostedCustomToolOutput(item HostedToolOutput) (HostedExecution, bool)
 	if callID == "" || name == "" || len(payload.Input) == 0 {
 		return HostedExecution{}, false
 	}
+	// Unmarshal validated the complete item, including the raw input.
+	// Only a JSON document nested inside a string needs its own check.
 	input := payload.Input
 	if payload.Input[0] == '"' {
 		var encoded string
@@ -768,11 +761,8 @@ func decodeHostedCustomToolOutput(item HostedToolOutput) (HostedExecution, bool)
 			input = json.RawMessage(encoded)
 		}
 	}
-	if !json.Valid(input) {
-		return HostedExecution{}, false
-	}
 	return HostedExecution{
-		Call:   HostedCall{ID: runtimeids.ToolCallID(callID), Name: toolspec.ID(name), Input: append(json.RawMessage(nil), input...), ProviderItem: append(json.RawMessage(nil), item.Raw...)},
+		Call:   HostedCall{ID: runtimeids.ToolCallID(callID), Name: toolspec.ID(name), Input: input, ProviderItem: append(json.RawMessage(nil), item.Raw...)},
 		Result: Result{CallID: runtimeids.ToolCallID(callID), Name: toolspec.ID(name), Output: append(json.RawMessage(nil), item.Raw...), IsError: strings.EqualFold(payload.Status, "failed"), ProviderItemOnly: true},
 	}, true
 }

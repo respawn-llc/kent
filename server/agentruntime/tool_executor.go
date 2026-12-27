@@ -343,11 +343,10 @@ func prepareExecutorToolCalls(engine *Engine, stepID string, workflowActive bool
 		var inputErr error
 		if knownTool && toolID != toolspec.ToolCompleteNode && engine != nil && engine.registry != nil {
 			if _, registered := engine.registry.Get(toolID); registered {
-				rawInput := append(json.RawMessage(nil), executableCall.Input...)
 				input, prepareErr := engine.registry.PrepareInputOutcome(toolID, executableCall.Input)
 				if prepareErr != nil {
 					inputErr = prepareErr
-					executableCall.Input = rawInput
+					executableCall.Input = append(json.RawMessage(nil), executableCall.Input...)
 				} else {
 					executableCall.Input = input.Canonical
 					if input.ValidationError != nil {
