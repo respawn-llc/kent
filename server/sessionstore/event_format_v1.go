@@ -737,6 +737,11 @@ func encodeEventRecord(
 	if err != nil {
 		return nil, fmt.Errorf("marshal %s payload: %w", normalized.payload.eventKind(), err)
 	}
+	// Provider items and tool presentations preserve their original JSON.
+	// An unescaped newline in either would split this record on disk.
+	if bytes.IndexByte(payload, '\n') >= 0 {
+		return nil, fmt.Errorf("event sequence %d kind %q: payload spans multiple event log lines", normalized.seq, normalized.payload.eventKind())
+	}
 	var buffer bytes.Buffer
 	buffer.WriteByte('{')
 	if err := writeMarshaledJSONField(&buffer, "seq", normalized.seq, false); err != nil {
