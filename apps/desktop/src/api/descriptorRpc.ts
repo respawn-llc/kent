@@ -1,7 +1,6 @@
 import {
   decode,
   decodeEnvelope,
-  decodeEnvelopeCorrelation,
   encode,
   encodeEnvelope,
   operationName,
@@ -74,8 +73,8 @@ export function descriptorResponseFromEnvelope(
   }
 }
 
-export function descriptorResponseCorrelation(bytes: Uint8Array): string | undefined {
-  return decodeEnvelopeCorrelation(bytes);
+export function descriptorResponsePhase(method: DescMethod): InvalidResponseError["phase"] {
+  return method.parent === ConnectionService ? "connection_setup" : "request";
 }
 
 export function completeDescriptorResponse<Method extends DescMethod>(
@@ -87,7 +86,7 @@ export function completeDescriptorResponse<Method extends DescMethod>(
   if (response.correlation !== expectedCorrelation) {
     throw new TransportError(`${operation} response correlation does not match its request.`);
   }
-  const phase = method.parent === ConnectionService ? "connection_setup" : "request";
+  const phase = descriptorResponsePhase(method);
   if (response.kind === "transport_failure") {
     throw new RequestTransportError(
       phase === "connection_setup" ? "connection_setup_rejection" : "peer_rejection",

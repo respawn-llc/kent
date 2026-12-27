@@ -3,12 +3,13 @@ import {
   binaryFramePayload,
   completeDescriptorResponse,
   decodeDescriptorResponse,
-  descriptorResponseCorrelation,
+  descriptorResponsePhase,
   encodeDescriptorCall,
 } from "./descriptorRpc";
-import { RequestTransportError, TransportError } from "./errors";
+import { InvalidResponseError, RequestTransportError, TransportError } from "./errors";
 import {
   classifyResultFailure,
+  decodeEnvelopeCorrelation,
   unaryConnectionPolicy,
   type DescMessage,
   type DescMethod,
@@ -51,6 +52,7 @@ type PendingRequestBase = Readonly<{
 type PendingRequest = PendingRequestBase &
   Readonly<{
     complete(response: ReturnType<typeof decodeDescriptorResponse>): void;
+    phase: InvalidResponseError["phase"];
   }>;
 
 export function createRpcTransport(
@@ -298,6 +300,7 @@ class RpcWebSocketTransport implements RpcTransport {
       this.#pending.set(id, {
         label: operation,
         timeout,
+        phase: descriptorResponsePhase(method),
         complete: (response) => {
           resolve(completeDescriptorResponse(method, id, response));
         },
@@ -341,13 +344,20 @@ class RpcWebSocketTransport implements RpcTransport {
       }
     } catch (error) {
       this.#reportInvalidResponse(error);
-      const correlation = descriptorResponseCorrelation(bytes);
-      if (correlation === undefined) {
+      const received = decodeEnvelopeCorrelation(bytes);
+      if (received === undefined) {
         return;
       }
-      const pending = this.#takePending(correlation);
-      pending?.reject(
-        error instanceof Error ? error : new TransportError("Binary response decoding failed."),
+      const pending = this.#takePending(received.correlation);
+      if (pending === undefined) return;
+      pending.reject(
+        received.frame === "call"
+          ? error instanceof Error
+            ? error
+            : new TransportError("Binary response decoding failed.")
+          : new InvalidResponseError(pending.phase, `${pending.label} response envelope was invalid.`, {
+              cause: error,
+            }),
       );
     }
   }

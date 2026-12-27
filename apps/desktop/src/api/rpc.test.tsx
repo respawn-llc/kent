@@ -154,7 +154,9 @@ describe("RpcWebSocketTransport", () => {
     socket.receive(new Uint8Array([0xff]).buffer);
     expect(reportInvalidResponse.mock.calls[0]?.[0]).toBeInstanceOf(Error);
     malformedBinaryAck(socket, 4);
-    expect(malformedReadiness).rejects.toBeInstanceOf(Error);
+    const failure = await malformedReadiness.catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(InvalidResponseError);
+    expect(failure).toMatchObject({ phase: "request" });
     const reportedCount = reportInvalidResponse.mock.calls.length;
     malformedBinaryAck(socket, 4);
     expect(reportInvalidResponse.mock.calls).toHaveLength(reportedCount + 1);

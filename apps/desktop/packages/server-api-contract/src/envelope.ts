@@ -6,20 +6,21 @@ export function decodeEnvelope(bytes: Uint8Array): Envelope {
   return decode(EnvelopeSchema, bytes);
 }
 
-export function decodeEnvelopeCorrelation(bytes: Uint8Array): string | undefined {
+export function decodeEnvelopeCorrelation(
+  bytes: Uint8Array,
+): Readonly<{ correlation: string; frame: "call" | "result" | "transportFailure" }> | undefined {
   let envelope: Envelope;
   try {
     envelope = decodeUnvalidated(EnvelopeSchema, bytes);
   } catch {
     return undefined;
   }
-  const correlation =
-    envelope.frame.case === "call" ||
-    envelope.frame.case === "result" ||
-    envelope.frame.case === "transportFailure"
-      ? envelope.frame.value.correlation
-      : undefined;
-  return correlation === undefined || correlation.trim().length === 0 ? undefined : correlation;
+  const frame = envelope.frame;
+  if (frame.case !== "call" && frame.case !== "result" && frame.case !== "transportFailure") return undefined;
+  const correlation = frame.value.correlation;
+  return correlation === undefined || correlation.trim().length === 0
+    ? undefined
+    : { correlation, frame: frame.case };
 }
 
 export function encodeEnvelope(envelope: MessageInitShape<typeof EnvelopeSchema>): Uint8Array {
