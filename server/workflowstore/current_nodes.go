@@ -631,15 +631,8 @@ func (s *Store) ReplaceUserInterruptionWithAssignmentFailure(
 	return s.PublishCurrentNodeInterruption(ctx, reference)
 }
 
-// ReconcileTaskResume runs inside the Workflow Task mutation lane after the
-// owner verifies that the selected work has no live or queued execution.
-func (s *Store) ReconcileTaskResume(ctx context.Context, taskID workflow.TaskID) error {
-	if strings.TrimSpace(string(taskID)) == "" {
-		return errors.New("task id is required")
-	}
-	return s.reconcileResume(ctx, sqlitegen.ReconcileTaskResumeParams{TaskID: string(taskID)})
-}
-
+// ReconcileCurrentNodeResume runs in the Task mutation lane after checking
+// that this Current Node has no live or queued execution.
 func (s *Store) ReconcileCurrentNodeResume(ctx context.Context, reference workflow.CurrentNodeReference) error {
 	if err := reference.Validate(); err != nil {
 		return err
@@ -649,29 +642,27 @@ func (s *Store) ReconcileCurrentNodeResume(ctx context.Context, reference workfl
 		return err
 	}
 	branch, scoped := reference.TransitionBranchKey()
-	return s.reconcileResume(ctx, sqlitegen.ReconcileTaskResumeParams{
-		TaskID: string(reference.TaskID), SelectedNodeID: nodeID, SelectedBranchKey: sql.NullString{String: string(branch), Valid: scoped},
-	})
-}
-
-func (s *Store) reconcileResume(ctx context.Context, params sqlitegen.ReconcileTaskResumeParams) error {
 	reason := workflow.CurrentNodeInterruptionReason("workflow_execution_interrupted")
 	detail := workflow.NewCurrentNodeInterruptionDetail(string(reason), nil)
 	detailJSON, err := json.Marshal(detail)
 	if err != nil {
 		return fmt.Errorf("encode current node interruption detail: %w", err)
 	}
-	params.InterruptionReason = sql.NullString{String: string(reason), Valid: true}
-	params.InterruptionDetailJson = sql.NullString{String: string(detailJSON), Valid: true}
-	params.InterruptedAtUnixMs = sql.NullInt64{Int64: s.now().UTC().UnixMilli(), Valid: true}
-	changed, err := s.queries.ReconcileTaskResume(ctx, params)
+	changed, err := s.queries.ReconcileCurrentNodeResume(ctx, sqlitegen.ReconcileCurrentNodeResumeParams{
+		TaskID:                 string(reference.TaskID),
+		NodeID:                 nodeID,
+		TransitionBranchKey:    sql.NullString{String: string(branch), Valid: scoped},
+		InterruptionReason:     sql.NullString{String: string(reason), Valid: true},
+		InterruptionDetailJson: sql.NullString{String: string(detailJSON), Valid: true},
+		InterruptedAtUnixMs:    sql.NullInt64{Int64: s.now().UTC().UnixMilli(), Valid: true},
+	})
 	if err != nil {
 		return err
 	}
 	if changed == 0 {
 		return nil
 	}
-	return s.publishCurrentNodeTaskEvent(ctx, workflow.TaskID(params.TaskID), workflowcontract.EventActionInterrupted)
+	return s.publishCurrentNodeTaskEvent(ctx, reference.TaskID, workflowcontract.EventActionInterrupted)
 }
 
 func taskCurrentNodeInsertParams(currentNode workflow.CurrentNode) (sqlitegen.InsertTaskCurrentNodeParams, error) {

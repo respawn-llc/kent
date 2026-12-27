@@ -302,23 +302,31 @@ func (f *controllerQueueFixture) automaticIntents(controller *CurrentNodeControl
 }
 
 func (f *controllerQueueFixture) approve(ctx context.Context, controller *CurrentNodeController, taskID workflow.TaskID) error {
-	source, err := f.seed(ctx, controller, taskID, true)
+	approval, err := f.pendingApproval(ctx, controller, taskID)
 	if err != nil {
 		return err
+	}
+	_, err = controller.ApplyPendingApproval(ctx, approval.ID)
+	return err
+}
+
+func (f *controllerQueueFixture) pendingApproval(ctx context.Context, controller *CurrentNodeController, taskID workflow.TaskID) (*workflow.PendingApproval, error) {
+	source, err := f.seed(ctx, controller, taskID, true)
+	if err != nil {
+		return nil, err
 	}
 	plan, err := f.tasks[0].store.PlanCurrentNodeCompletion(ctx, workflowstore.CurrentNodeCompletionRequest{Source: source, TransitionID: "split"})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	result, err := f.tasks[0].store.CommitCurrentNodeCompletion(ctx, plan, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if result.PendingApproval == nil {
-		return errors.New("queue fixture did not create an Approval")
+		return nil, errors.New("queue fixture did not create an Approval")
 	}
-	_, err = controller.ApplyPendingApproval(ctx, result.PendingApproval.ID)
-	return err
+	return result.PendingApproval, nil
 }
 
 func (f *controllerQueueFixture) automatic(controller *CurrentNodeController, references ...workflow.CurrentNodeReference) {

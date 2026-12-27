@@ -401,19 +401,24 @@ type ContinuationCandidate interface {
 }
 
 type ActiveContinuation struct {
-	Resource      runtimeids.SessionResourceRef
-	Join          func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error
-	OrdinarySteer bool
+	Resource runtimeids.SessionResourceRef
+	Join     func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error
 }
 
 func (ActiveContinuation) continuationCandidate() {}
 
 type IdleContinuation struct {
-	Request       AgentExecutionRequest
-	OrdinarySteer bool
+	Request AgentExecutionRequest
 }
 
 func (IdleContinuation) continuationCandidate() {}
+
+type ActiveSteerContinuation struct{ ActiveContinuation }
+
+type IdleSteerContinuation struct {
+	IdleContinuation
+	Accept func(context.Context, ExecutionHandle) error
+}
 
 type WorkflowContinuation struct {
 	Target *WorkflowSteerTarget
@@ -428,20 +433,48 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 	if a == nil {
 		return nil, false, errors.New("session runtime authority is required")
 	}
-	var request AgentExecutionRequest
-	var preparedResource *runtimeids.SessionResourceRef
-	var join turnOperation
-	var ordinarySteer bool
 	switch candidate := candidate.(type) {
-	case ActiveContinuation:
-		preparedResource, join = &candidate.Resource, candidate.Join
-		ordinarySteer = candidate.OrdinarySteer
-	case IdleContinuation:
-		request = candidate.Request
-		ordinarySteer = candidate.OrdinarySteer
 	case WorkflowContinuation:
 		handle, err := a.continueWorkflowExecution(ctx, candidate)
 		return handle, false, err
+	case ActiveSteerContinuation:
+		return a.continueOrdinarySteer(ctx, candidate.Resource.SessionID(), candidate.ActiveContinuation, nil)
+	case IdleSteerContinuation:
+		if candidate.Accept == nil {
+			return nil, false, errors.New("idle Steer acceptance is required")
+		}
+		return a.continueOrdinarySteer(ctx, candidate.Request.Descriptor.SessionID(), candidate.IdleContinuation, candidate.Accept)
+	default:
+		return a.continueAgentExecution(ctx, candidate, false)
+	}
+}
+
+func (a *Authority) continueOrdinarySteer(ctx context.Context, id runtimeids.SessionID, candidate ContinuationCandidate, acceptInitial func(context.Context, ExecutionHandle) error) (handle ExecutionHandle, changed bool, err error) {
+	admit := func(ctx context.Context) error {
+		var err error
+		handle, changed, err = a.continueAgentExecution(ctx, candidate, true)
+		if err == nil && !changed && acceptInitial != nil {
+			err = acceptInitial(ctx, handle)
+		}
+		return err
+	}
+	if owner := a.workflowSessionOwner(); owner != nil {
+		err = owner.AdmitOrdinarySteer(ctx, id, admit)
+	} else {
+		err = admit(ctx)
+	}
+	return handle, changed, err
+}
+
+func (a *Authority) continueAgentExecution(ctx context.Context, candidate ContinuationCandidate, ordinarySteer bool) (handle ExecutionHandle, changed bool, err error) {
+	var request AgentExecutionRequest
+	var preparedResource *runtimeids.SessionResourceRef
+	var join turnOperation
+	switch candidate := candidate.(type) {
+	case ActiveContinuation:
+		preparedResource, join = &candidate.Resource, candidate.Join
+	case IdleContinuation:
+		request = candidate.Request
 	default:
 		return nil, false, errors.New("continuation candidate is required")
 	}
@@ -491,16 +524,6 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 			if preparedResource != nil {
 				admission.release()
 				return nil, true, nil
-			}
-			if owner := a.workflowSessionOwner(); ordinarySteer && owner != nil {
-				binding, err := owner.ResolveSessionWorkflow(ctx, id)
-				if err != nil || binding != nil {
-					admission.release()
-					if err != nil {
-						return nil, false, err
-					}
-					return nil, false, serverapi.ErrWorkflowSteerScopeClosed
-				}
 			}
 			handle, err := a.startAgentExecutionUnderAdmission(ctx, request)
 			admission.release()

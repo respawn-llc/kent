@@ -36,9 +36,11 @@ func TestCurrentNodeControllerResumeEligibilityRejectsTaskWithoutInterruptedExec
 func TestCurrentNodeControllerResumeEligibilityReturnsAllInvalidClassificationErrors(t *testing.T) {
 	taskID := workflow.TaskID("task-resume-eligibility-invalid")
 	reference := currentNodeReferenceForControllerTest(t, string(taskID), "node-review")
+	node := workflow.CurrentNode{Reference: reference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
 	store := &currentNodeControllerStore{
+		interrupted: []workflow.CurrentNode{node},
 		resumeClassifications: []workflowstore.CurrentNodeResumeClassification{{
-			CurrentNode: workflow.CurrentNode{Reference: reference},
+			CurrentNode: node,
 			Diagnostics: []workflowstore.CurrentNodeResumeValidationDiagnostic{{
 				Code:           workflowstore.CurrentNodeResumeParameterNotMaterializedCode,
 				CurrentNode:    reference,
@@ -71,10 +73,13 @@ func TestCurrentNodeControllerResumeEligibilityAcceptsMixedValidAndInvalidClassi
 	taskID := workflow.TaskID("task-resume-eligibility-mixed")
 	invalidReference := currentNodeReferenceForControllerTest(t, string(taskID), "node-invalid")
 	validReference := currentNodeReferenceForControllerTest(t, string(taskID), "node-valid")
+	invalid := workflow.CurrentNode{Reference: invalidReference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
+	valid := workflow.CurrentNode{Reference: validReference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted}}
 	store := &currentNodeControllerStore{
+		interrupted: []workflow.CurrentNode{invalid, valid},
 		resumeClassifications: []workflowstore.CurrentNodeResumeClassification{
 			{
-				CurrentNode: workflow.CurrentNode{Reference: invalidReference},
+				CurrentNode: invalid,
 				Diagnostics: []workflowstore.CurrentNodeResumeValidationDiagnostic{{
 					Code:           workflowstore.CurrentNodeResumeParameterNotMaterializedCode,
 					CurrentNode:    invalidReference,
@@ -82,7 +87,7 @@ func TestCurrentNodeControllerResumeEligibilityAcceptsMixedValidAndInvalidClassi
 					ParameterKey:   "reviewer",
 				}},
 			},
-			{CurrentNode: workflow.CurrentNode{Reference: validReference}},
+			{CurrentNode: valid},
 		},
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})

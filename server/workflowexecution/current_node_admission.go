@@ -111,6 +111,24 @@ type currentNodeAdmission struct {
 	automaticEntry *currentNodeAutomaticQueueEntry
 }
 
+func newAssigningAdmissions(starts []currentNodeQueuedStart) ([]*currentNodeAdmission, error) {
+	admissions := make([]*currentNodeAdmission, 0, len(starts))
+	for _, start := range starts {
+		key, err := start.reference.Key()
+		if err != nil {
+			return nil, err
+		}
+		admissions = append(admissions, &currentNodeAdmission{key: key, start: start, stage: currentNodeAdmissionAssigning})
+	}
+	return admissions, nil
+}
+
+func (c *CurrentNodeController) registerAssigningAdmissionsLocked(admissions []*currentNodeAdmission) {
+	for _, admission := range admissions {
+		c.admissions[admission.key] = admission
+	}
+}
+
 type currentNodeAdmissionCompletion struct {
 	once   sync.Once
 	done   chan struct{}
@@ -376,14 +394,26 @@ func (c *CurrentNodeController) failAssignments(ctx context.Context, admissions 
 	return errors.Join(cause, err, c.publishCurrentNodeInterruptions(ctx, interrupted, reasonCurrentNodeRuntimeStartFailed))
 }
 
-func (c *CurrentNodeController) enqueueAutomaticStart(admission *currentNodeAdmission) {
+func (c *CurrentNodeController) enqueueAssignedStarts(admissions []*currentNodeAdmission) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.closing || c.admissions[admission.key] != admission || admission.stage != currentNodeAdmissionAssigning {
+	if c.closed || c.closing {
 		return
 	}
+	for _, admission := range admissions {
+		if c.admissions[admission.key] == admission && admission.stage == currentNodeAdmissionAssigning {
+			c.enqueueAdmissionLocked(admission)
+		}
+	}
+}
+
+func (c *CurrentNodeController) enqueueAdmissionLocked(admission *currentNodeAdmission) {
 	admission.stage = currentNodeAdmissionQueued
-	c.automaticQueue.append(admission)
+	if admission.start.policy.isAutomatic() {
+		c.automaticQueue.append(admission)
+	} else {
+		c.explicitQueue = append(c.explicitQueue, admission)
+	}
 	c.wakeAdmissionWorker()
 }
 
@@ -401,10 +431,9 @@ func (c *CurrentNodeController) queueExplicitStartLocked(start currentNodeQueued
 	if start.completion == nil {
 		start.completion = newCurrentNodeAdmissionCompletion()
 	}
-	admission := &currentNodeAdmission{key: key, start: start, stage: currentNodeAdmissionQueued}
+	admission := &currentNodeAdmission{key: key, start: start}
 	c.admissions[key] = admission
-	c.explicitQueue = append(c.explicitQueue, admission)
-	c.wakeAdmissionWorker()
+	c.enqueueAdmissionLocked(admission)
 	return nil
 }
 

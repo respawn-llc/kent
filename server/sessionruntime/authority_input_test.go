@@ -68,6 +68,13 @@ func (s preparedWorkflowSession) ResolveSessionWorkflow(context.Context, runtime
 	return s.node, nil
 }
 
+func (s preparedWorkflowSession) AdmitOrdinarySteer(ctx context.Context, _ runtimeids.SessionID, admit func(context.Context) error) error {
+	if s.node != nil {
+		return serverapi.ErrWorkflowSteerScopeClosed
+	}
+	return admit(ctx)
+}
+
 func (s preparedWorkflowSession) EnsureSessionExecution(ctx context.Context, id runtimeids.SessionID) (WorkflowSessionExecution, error) {
 	handle, err := s.ensure(ctx, id)
 	return WorkflowSessionExecution{Handle: handle}, err
@@ -206,8 +213,7 @@ func TestOrdinarySteerRejectsNewWorkflowBindingBeforePublication(t *testing.T) {
 	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{
 		node: &workflow.CurrentNode{Reference: reference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted}},
 	})
-	handle, changed, err := a.ContinueAgentExecution(t.Context(), IdleContinuation{
-		OrdinarySteer: true,
+	handle, changed, err := a.ContinueAgentExecution(t.Context(), IdleSteerContinuation{IdleContinuation: IdleContinuation{
 		Request: AgentExecutionRequest{
 			Descriptor: mustOpenSessionDescriptor(t, id), Resource: CurrentAgentResource{},
 			Runner: func(ctx context.Context, _ ExecutionScope, _ AgentRuntimeBridge) error {
@@ -215,7 +221,10 @@ func TestOrdinarySteerRejectsNewWorkflowBindingBeforePublication(t *testing.T) {
 				return context.Cause(ctx)
 			},
 		},
-	})
+	}, Accept: func(context.Context, ExecutionHandle) error {
+		t.Fatal("ordinary execution accepted input after Workflow took ownership")
+		return nil
+	}})
 	if handle != nil || changed || !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
 		t.Fatalf("ordinary admission after Workflow binding = %v, %t, %v", handle, changed, err)
 	}

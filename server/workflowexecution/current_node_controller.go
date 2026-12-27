@@ -105,12 +105,12 @@ type currentNodeStore interface {
 	InterruptAdmittedCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
 	InterruptCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
 	PublishCurrentNodeInterruption(context.Context, workflow.CurrentNodeReference) error
-	ReconcileTaskResume(context.Context, workflow.TaskID) error
 	ReconcileCurrentNodeResume(context.Context, workflow.CurrentNodeReference) error
 	PlanCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionRequest) (workflowstore.CurrentNodeCompletionPlan, error)
 	CommitCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionPlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.CurrentNodeCompletionOutcome, error)
 	ValidateCurrentNodeSessionBinding(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) error
 	ResolveCurrentSessionNode(context.Context, runtimeids.SessionID) (*workflow.CurrentNode, error)
+	TaskIDForSession(context.Context, runtimeids.SessionID) (*workflow.TaskID, error)
 	CurrentNodeAwaitingApproval(context.Context, workflow.CurrentNodeReference) (bool, error)
 	TaskExecutionScope(context.Context, workflow.TaskID) (workflowstore.TaskExecutionScope, error)
 }
@@ -322,21 +322,18 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 			if err != nil {
 				return err
 			}
-			continuation := &currentNodeCompletionContinuation{controller: c}
 			for index := range starts {
-				key, err := starts[index].reference.Key()
-				if err != nil {
-					return err
-				}
 				starts[index].scheduling = workflow.CurrentNodeSchedulingReady
 				starts[index].policy = currentNodeAdmissionAutomaticAgent
 				if starts[index].nodeKind == workflow.NodeKindScript {
 					starts[index].policy = currentNodeAdmissionAutomaticScript
 				}
-				continuation.admissions = append(continuation.admissions, &currentNodeAdmission{
-					key: key, start: starts[index], stage: currentNodeAdmissionAssigning,
-				})
 			}
+			admissions, err := newAssigningAdmissions(starts)
+			if err != nil {
+				return err
+			}
+			continuation := &currentNodeCompletionContinuation{controller: c, admissions: admissions}
 			committed, err := validateAndCommit(func() (workflowruntime.CompletionResult, error) {
 				c.mu.Lock()
 				if err := c.ensureAvailableLocked(); err != nil {
@@ -377,9 +374,7 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 			}
 			// Interrupt must see every committed successor before assignment
 			// delivery can let any sibling start.
-			for _, admission := range continuation.admissions {
-				c.admissions[admission.key] = admission
-			}
+			c.registerAssigningAdmissionsLocked(admissions)
 			c.mu.Unlock()
 			result = committed
 			return nil
@@ -439,7 +434,7 @@ func (p *currentNodeCompletionContinuation) Continue(
 					return
 				}
 			}
-			c.enqueueAutomaticStart(admission)
+			c.enqueueAssignedStarts([]*currentNodeAdmission{admission})
 		}()
 	}
 	branches.Wait()

@@ -17,6 +17,7 @@ import (
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 )
 
 func TestEnsureTaskQuiescentRejectsPublishedExactExecution(t *testing.T) {
@@ -159,8 +160,9 @@ func TestResumeTaskPreservesMatchingActiveSessionExecution(t *testing.T) {
 		}
 	})
 	fixture.store.interrupted = []workflow.CurrentNode{{
-		Reference: reference,
-		SessionID: &sessionID,
+		Reference:  reference,
+		SessionID:  &sessionID,
+		Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingInterrupted},
 	}}
 
 	resumed, err := fixture.controller.ResumeTask(context.Background(), reference.TaskID, nil)
@@ -225,21 +227,29 @@ func (retainedSessionReactivationPublicationRunner) PrepareScriptPublication(
 	return nil, nil
 }
 
-func TestEnsureSessionExecutionJoinsConcurrentExplicitAdmission(t *testing.T) {
+func TestWorkflowSteerAdmissionDuringApprovalCutover(t *testing.T) {
 	queue := newControllerQueueFixture(t, 1)
-	reference := queue.tasks[0].reference(t, 0)
+	task := queue.tasks[0]
+	reference := task.reference(t, 0)
 	store := queue.store()
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
+	assignment := testsetup.NewStartBarrier()
+	store.assignment = &currentNodeAssignmentRecorder{outcome: func(workflow.CurrentNodeReference) (bool, error) {
+		err := assignment.ArriveAndWait(t.Context())
+		return err == nil, err
+	}}
 	admissionFailure := errors.New("blocked current node setup released")
 	runner := &blockingCurrentNodeRunner{
 		entered: make(chan struct{}),
 		release: make(chan struct{}),
 		cause:   admissionFailure,
 	}
-	controller := newCurrentNodeControllerForTest(t, store, runner, authority, 1)
+	mutations := NewTaskMutationCoordinator()
+	controller := newCurrentNodeControllerWithConfigForTest(t, store, runner, authority, mutations, CurrentNodeControllerConfig{AgentConcurrency: 1})
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(runner.release) }) }
 	t.Cleanup(func() {
+		assignment.Unblock()
 		release()
 		if err := controller.Close(); err != nil {
 			t.Errorf("close controller: %v", err)
@@ -249,17 +259,88 @@ func TestEnsureSessionExecutionJoinsConcurrentExplicitAdmission(t *testing.T) {
 		}
 	})
 
-	if err := queue.approve(context.Background(), controller, reference.TaskID); err != nil {
-		t.Fatalf("approve retained Session admission: %v", err)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	def, record, err := store.GetDefinition(ctx, task.task.WorkflowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph := workflowstore.NewWorkflowGraphSaveRequest(def, record.Version)
+	for i := range graph.Edges {
+		if graph.Edges[i].TargetNodeID == reference.NodeID {
+			graph.Edges[i].ContextMode = workflow.ContextModeContinueSession
+		}
+	}
+	if saved, err := store.SaveWorkflowGraph(ctx, graph); err != nil || !saved.Saved {
+		t.Fatalf("save retained Session transition: %+v, %v", saved, err)
+	}
+	approval, err := queue.pendingApproval(ctx, controller, reference.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := store.ListCurrentNodes(ctx, reference.TaskID)
+	if err != nil || len(source) != 1 || source[0].SessionID == nil {
+		t.Fatalf("pending Approval source: %+v, %v", source, err)
+	}
+	id := *source[0].SessionID
+
+	acceptance := testsetup.NewStartBarrier()
+	defer acceptance.Unblock()
+	ordinary := testsetup.Start(func() (struct{}, error) {
+		return struct{}{}, controller.AdmitOrdinarySteer(ctx, id, acceptance.ArriveAndWait)
+	})
+	select {
+	case <-acceptance.Entered():
+	case <-ctx.Done():
+		t.Fatal("pending Approval source did not admit ordinary conversation")
+	}
+	competing, stopCompeting := context.WithCancel(ctx)
+	stopCompeting()
+	if err := mutations.Run(competing, reference.TaskID, func(context.Context) error {
+		return errors.New("Task mutation entered during ordinary acceptance")
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("competing Task mutation during ordinary acceptance: %v", err)
+	}
+	acceptance.Unblock()
+	if result := <-ordinary; result.Err != nil {
+		t.Fatalf("ordinary conversation at pending Approval: %v", result.Err)
+	}
+
+	approved := testsetup.Start(func() (workflowstore.PendingApprovalApplyResult, error) {
+		return controller.ApplyPendingApproval(ctx, approval.ID)
+	})
+	select {
+	case <-assignment.Entered():
+	case <-ctx.Done():
+		t.Fatal("Approval assignment did not begin")
+	}
+	nodes, err := store.Store.ListCurrentNodes(ctx, reference.TaskID)
+	if err != nil || len(nodes) != 1 || nodes[0].SessionID == nil || *nodes[0].SessionID != id || !nodes[0].Reference.Equal(reference) {
+		t.Fatalf("committed target Session: %+v, %v", nodes, err)
+	}
+	resumed, err := controller.ResumeTask(ctx, reference.TaskID, nil)
+	if err != nil || resumed.Outcome != TaskResumeNoOp {
+		t.Fatalf("Resume during Approval assignment = %+v, %v", resumed, err)
+	}
+	if err := controller.AdmitOrdinarySteer(ctx, id, func(context.Context) error {
+		t.Fatal("ordinary Steer reached the committed Approval target")
+		return nil
+	}); !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
+		t.Fatalf("ordinary admission after Approval = %v", err)
+	}
+	assignment.Unblock()
+	select {
+	case result := <-approved:
+		if result.Err != nil {
+			t.Fatalf("approve retained Session admission: %v", result.Err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Approval did not complete")
 	}
 	select {
 	case <-runner.entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("explicit Resume admission did not begin")
-	}
-	nodes, err := store.Store.ListCurrentNodes(context.Background(), reference.TaskID)
-	if err != nil || len(nodes) != 1 || nodes[0].SessionID == nil {
-		t.Fatalf("committed target Session: %+v, %v", nodes, err)
+	case <-ctx.Done():
+		t.Fatal("explicit admission did not begin")
 	}
 	if err := controller.EnsureTaskQuiescent(reference.TaskID); !errors.Is(err, ErrTaskExecutionNotQuiescent) {
 		t.Fatalf("Task quiescence before scope publication = %v, want busy", err)
@@ -269,7 +350,7 @@ func TestEnsureSessionExecutionJoinsConcurrentExplicitAdmission(t *testing.T) {
 	}
 	finished := make(chan error, 1)
 	go func() {
-		_, err := controller.EnsureSessionExecution(context.Background(), *nodes[0].SessionID)
+		_, err := controller.EnsureSessionExecution(ctx, id)
 		finished <- err
 	}()
 	release()

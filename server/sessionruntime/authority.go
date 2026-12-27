@@ -65,6 +65,7 @@ type WorkflowSessionExecutionOwner interface {
 	ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNode, error)
 	EnsureSessionExecution(context.Context, runtimeids.SessionID) (WorkflowSessionExecution, error)
 	SessionWorkflowNeedsResume(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) (bool, error)
+	AdmitOrdinarySteer(context.Context, runtimeids.SessionID, func(context.Context) error) error
 }
 
 type WorkflowSessionExecution struct {
@@ -326,9 +327,33 @@ func (a *Authority) ValidateLiveWorkflowAgentExecution(
 	if handle == nil {
 		return nil, errors.New("workflow execution is absent")
 	}
-	scope := handle.Scope()
+	if err := validateWorkflowAgentScope(handle.Scope(), sessionID, currentNode); err != nil {
+		return nil, err
+	}
+	live, exists := a.SessionExecution(sessionID)
+	if !exists || live.Scope().ID() != handle.Scope().ID() {
+		return nil, ErrExecutionNoLongerLive
+	}
+	return live, nil
+}
+
+func (a *Authority) LiveWorkflowAgentExecution(
+	sessionID runtimeids.SessionID,
+	currentNode workflow.CurrentNodeReference,
+) (ExecutionHandle, error) {
+	handle, live := a.SessionExecution(sessionID)
+	if !live {
+		return nil, ErrSessionWorkflowActivationActive
+	}
+	if err := validateWorkflowAgentScope(handle.Scope(), sessionID, currentNode); err != nil {
+		return nil, err
+	}
+	return handle, nil
+}
+
+func validateWorkflowAgentScope(scope ExecutionScope, sessionID runtimeids.SessionID, currentNode workflow.CurrentNodeReference) error {
 	if scope.Kind() != ExecutionScopeAgent {
-		return nil, fmt.Errorf(
+		return fmt.Errorf(
 			"workflow Session %s started non-Agent execution scope %s",
 			sessionID,
 			scope.ID(),
@@ -340,36 +365,13 @@ func (a *Authority) ValidateLiveWorkflowAgentExecution(
 		resource.SessionID() != sessionID ||
 		!workflowScoped ||
 		!workflowRef.CurrentNode.Equal(currentNode) {
-		return nil, fmt.Errorf(
+		return fmt.Errorf(
 			"workflow Session %s started mismatched execution scope %s",
 			sessionID,
 			scope.ID(),
 		)
 	}
-	live, exists := a.SessionExecution(sessionID)
-	if !exists {
-		return nil, fmt.Errorf(
-			"workflow Session %s no longer has execution scope %s: %w",
-			sessionID,
-			scope.ID(),
-			ErrExecutionNoLongerLive,
-		)
-	}
-	liveScope := live.Scope()
-	if liveScope.ID() != scope.ID() {
-		return nil, ErrExecutionNoLongerLive
-	}
-	liveWorkflowRef, liveWorkflowScoped := liveScope.Workflow()
-	if !liveWorkflowScoped ||
-		!liveWorkflowRef.CurrentNode.Equal(currentNode) {
-		return nil, fmt.Errorf(
-			"workflow Session %s returned execution scope %s that does not match live scope %s",
-			sessionID,
-			scope.ID(),
-			liveScope.ID(),
-		)
-	}
-	return live, nil
+	return nil
 }
 
 func (a *Authority) StopWorkflowExecutions(ctx context.Context) error {

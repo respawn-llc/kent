@@ -49,7 +49,7 @@ func (a *Authority) queuedSessionExecution(ctx context.Context, sessionID runtim
 	if err != nil || binding == nil {
 		return nil, err
 	}
-	return a.liveSessionWorkflowExecution(sessionID, binding.Reference)
+	return a.LiveWorkflowAgentExecution(sessionID, binding.Reference)
 }
 
 type LiveSteerCaller uint8
@@ -83,7 +83,7 @@ func (a *Authority) PrepareWorkflowSteer(ctx context.Context, id runtimeids.Sess
 		if err != nil || node == nil {
 			return nil, err
 		}
-		handle, err := a.liveSessionWorkflowExecution(id, node.Reference)
+		handle, err := a.LiveWorkflowAgentExecution(id, node.Reference)
 		if err != nil {
 			if errors.Is(err, ErrSessionWorkflowActivationActive) {
 				needsResume, checkErr := owner.SessionWorkflowNeedsResume(ctx, id, node.Reference)
@@ -112,14 +112,6 @@ func (a *Authority) PrepareWorkflowSteer(ctx context.Context, id runtimeids.Sess
 	}
 	result.workflow = execution
 	return result, nil
-}
-
-func (a *Authority) liveSessionWorkflowExecution(id runtimeids.SessionID, reference workflow.CurrentNodeReference) (ExecutionHandle, error) {
-	handle, active := a.SessionExecution(id)
-	if !active {
-		return nil, ErrSessionWorkflowActivationActive
-	}
-	return a.ValidateLiveWorkflowAgentExecution(handle, id, reference)
 }
 
 func (a *Authority) rejectSelectedWorkflowSteer(ctx context.Context, id runtimeids.SessionID, caller LiveSteerCaller, selected workflow.CurrentNodeReference) error {

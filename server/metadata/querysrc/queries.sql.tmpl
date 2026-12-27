@@ -2949,17 +2949,15 @@ WHERE task_id = sqlc.arg(task_id)
   AND scheduling_state = 'interrupted'
   AND interruption_reason = 'user_interrupt';
 
--- name: ReconcileTaskResume :execrows
+-- name: ReconcileCurrentNodeResume :execrows
 UPDATE task_current_nodes
 SET scheduling_state = 'interrupted',
     interruption_reason = sqlc.arg(interruption_reason),
     interruption_detail_json = sqlc.arg(interruption_detail_json),
     interrupted_at_unix_ms = sqlc.arg(interrupted_at_unix_ms)
 WHERE task_id = sqlc.arg(task_id)
-  AND (
-      sqlc.narg(selected_node_id) IS NULL
-      OR (node_id = sqlc.narg(selected_node_id) AND transition_branch_key IS sqlc.narg(selected_branch_key))
-  )
+  AND node_id = sqlc.arg(node_id)
+  AND transition_branch_key IS sqlc.narg(transition_branch_key)
   AND scheduling_state IN ('ready', 'admitted')
   AND NOT EXISTS (
       SELECT 1

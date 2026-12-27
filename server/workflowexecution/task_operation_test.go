@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"core/server/agentruntime"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -402,6 +403,51 @@ func TestTaskResumeStartsSavedBranchBesideLiveSibling(t *testing.T) {
 	}
 	if got, _ := live.authority.SessionExecution(id); got != original {
 		t.Fatal("Task Resume replaced the live sibling execution")
+	}
+}
+
+func TestWorkflowSteerRequiresTaskResumeWhileInterruptedExecutionRetires(t *testing.T) {
+	live := newCurrentNodeQuestionFixture(t)
+	f := controllerTaskFixtureInStore(t, live.metadata, live.cfg.WorkspaceRoot, 1)
+	node := f.moveBranches(t, f.branchPlan(t))[0]
+	id := *node.SessionID
+	if _, err := session.MaterializeCommittedCreation(t.Context(), f.creations[id], f.metadata.AuthoritativeSessionStoreOptions()...); err != nil {
+		t.Fatal(err)
+	}
+	retirement := make(chan struct{})
+	defer close(retirement)
+	handle, _, _ := live.startAgentExecutionForSession(t, node.Reference, id, currentNodeQuestionLLMClient{}, func(ctx context.Context, _ sessionruntime.ExecutionScope, _ sessionruntime.AgentRuntimeBridge) error {
+		<-retirement
+		return context.Cause(ctx)
+	})
+	controller, err := NewCurrentNodeController(f.store, controllerTaskRunner{fixture: f}, live.authority, f.mutations, CurrentNodeControllerConfig{AgentConcurrency: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = controller.Close() })
+	live.authority.SetWorkflowSessionExecutionOwner(controller)
+	selected, err := live.authority.PrepareWorkflowSteer(t.Context(), id, sessionruntime.AgentLiveSteer)
+	if err != nil || selected == nil {
+		t.Fatalf("select Workflow execution: %v", err)
+	}
+	handle.RequestStop()
+	reason := workflow.CurrentNodeInterruptionReasonUserInterrupt
+	if err := f.store.InterruptCurrentNode(t.Context(), node.Reference, reason, workflow.NewCurrentNodeInterruptionDetail(string(reason), nil)); err != nil {
+		t.Fatal(err)
+	}
+	if current, published := live.authority.SessionExecution(id); !published || current != handle {
+		t.Fatal("interrupted execution retired before the test could steer")
+	}
+	_, _, err = live.authority.ContinueAgentExecution(t.Context(), sessionruntime.WorkflowContinuation{
+		Target: selected,
+		Join: func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
+			t.Fatal("agent input reached the interrupted execution")
+			return nil
+		},
+	})
+	var resume *serverapi.WorkflowSteerResumeRequired
+	if !errors.As(err, &resume) || resume.TaskID != string(f.task.ID) {
+		t.Fatalf("steer during interrupted execution retirement: %v", err)
 	}
 }
 
