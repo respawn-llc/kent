@@ -687,24 +687,11 @@ func (r ReviewerErrorRecord) validate() error {
 }
 
 type eventRecordV1Envelope struct {
-	Seq               int64                         `json:"seq"`
-	Kind              EventKind                     `json:"kind"`
-	StepID            *string                       `json:"step_id,omitempty"`
-	CommittedAtUnixMs *transcript.CommittedAtUnixMs `json:"committed_at_unix_ms,omitempty"`
-	Payload           json.RawMessage               `json:"payload"`
-}
-
-func (e *eventRecordV1Envelope) UnmarshalJSON(data []byte) error {
-	type envelopeAlias eventRecordV1Envelope
-	var decoded envelopeAlias
-	if _, _, err := transcript.DecodeCommittedAtUnixMsField(data, "committed_at_unix_ms"); err != nil {
-		return err
-	}
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	*e = eventRecordV1Envelope(decoded)
-	return nil
+	Seq               int64                             `json:"seq"`
+	Kind              EventKind                         `json:"kind"`
+	StepID            *string                           `json:"step_id,omitempty"`
+	CommittedAtUnixMs transcript.CommittedAtUnixMsField `json:"committed_at_unix_ms"`
+	Payload           json.RawMessage                   `json:"payload"`
 }
 
 func encodeEventRecordV1(record EventRecord) ([]byte, error) {
@@ -804,7 +791,7 @@ func decodeEventRecordV1(line []byte) (EventRecord, error) {
 		envelope.Seq,
 		envelope.StepID,
 		payload,
-		envelope.CommittedAtUnixMs,
+		envelope.CommittedAtUnixMs.Value(),
 	)
 }
 
@@ -843,7 +830,7 @@ func decodeEventRecordV2(line []byte) (EventRecord, error) {
 		envelope.Seq,
 		envelope.StepID,
 		payload,
-		envelope.CommittedAtUnixMs,
+		envelope.CommittedAtUnixMs.Value(),
 	)
 	if err != nil {
 		return EventRecord{}, err

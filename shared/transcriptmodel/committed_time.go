@@ -64,12 +64,14 @@ func (value *CommittedAtUnixMs) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-type committedAtUnixMsField struct {
+// CommittedAtUnixMsField decodes an optional commit time. Store it by value
+// so every occurrence, including an explicit null, goes through UnmarshalJSON.
+type CommittedAtUnixMsField struct {
 	value   CommittedAtUnixMs
 	present bool
 }
 
-func (field *committedAtUnixMsField) UnmarshalJSON(data []byte) error {
+func (field *CommittedAtUnixMsField) UnmarshalJSON(data []byte) error {
 	var value CommittedAtUnixMs
 	if err := value.UnmarshalJSON(data); err != nil {
 		return err
@@ -77,6 +79,14 @@ func (field *committedAtUnixMsField) UnmarshalJSON(data []byte) error {
 	field.value = value
 	field.present = true
 	return nil
+}
+
+// Value returns nil if the field was absent. A zero timestamp is present.
+func (field CommittedAtUnixMsField) Value() *CommittedAtUnixMs {
+	if !field.present {
+		return nil
+	}
+	return &field.value
 }
 
 // DecodeCommittedAtUnixMsField applies encoding/json's case-insensitive field
@@ -87,14 +97,11 @@ func DecodeCommittedAtUnixMsField(data []byte, fieldName string) (*CommittedAtUn
 		return nil, false, fmt.Errorf("unsupported committed-time field %q", fieldName)
 	}
 	var decoded struct {
-		CommittedAt committedAtUnixMsField `json:"committed_at_unix_ms"`
+		CommittedAt CommittedAtUnixMsField `json:"committed_at_unix_ms"`
 	}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return nil, false, err
 	}
-	if !decoded.CommittedAt.present {
-		return nil, false, nil
-	}
-	value := decoded.CommittedAt.value
-	return &value, true, nil
+	value := decoded.CommittedAt.Value()
+	return value, value != nil, nil
 }
