@@ -35,7 +35,7 @@ func TestRunPresentationUsesShortSelectorsAndUUIDJSON(t *testing.T) {
 	renderer.PublishRunPromptProgress(&runpromptpb.ProgressEvent{
 		Payload: &runpromptpb.ProgressEvent_SessionStarted{SessionStarted: &runpromptpb.SessionStarted{SessionId: id.String(), ShortId: &number}},
 	})
-	renderer.Complete("done", nil, buildRunContinueHint(identity.String(), ""))
+	renderer.Complete(app.RunPromptFinalAnswer{Text: "done"}, nil, buildRunContinueHint(identity.String(), ""))
 	for _, output := range []string{stdout.String(), stderr.String()} {
 		if !strings.Contains(output, short.String()) || strings.Contains(output, id.String()) {
 			t.Fatalf("ordinary Session output = %q", output)

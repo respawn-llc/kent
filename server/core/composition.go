@@ -18,6 +18,7 @@ import (
 	"core/server/chatcontext"
 	"core/server/chatmutation"
 	"core/server/launch"
+	"core/server/leases"
 	"core/server/metadata"
 	"core/server/nano"
 	"core/server/operation"
@@ -125,6 +126,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	}
 	var namingConsumer *sessionnaming.Service
 	runtimeAuthority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		Leases: leases.New(),
 		SubmitSessionNaming: func(id runtimeids.SessionID, root string, input runtime.SessionNamingInput) {
 			namingConsumer.Submit(id, root, input)
 		},

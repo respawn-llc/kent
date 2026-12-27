@@ -96,6 +96,7 @@ type GatewayDependencies interface {
 	ProcessViewClient() apicontract.ProcessViewService
 	ProcessObservationClient() apicontract.ProcessObservationService
 	ProcessControlClient() apicontract.ProcessControlService
+	ResourceClient() apicontract.ResourceService
 	WorktreeClient() apicontract.WorktreeService
 }
 

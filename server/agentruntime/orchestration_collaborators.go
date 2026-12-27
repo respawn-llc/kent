@@ -8,6 +8,8 @@ import (
 
 type exclusiveStepOptions struct {
 	EmitRunState bool
+	HeadlessRun  bool
+	ResumeRun    *liveRunGroup
 	ActiveKind   ActiveKind
 	Reservation  *exclusiveStepWaiter
 	QueuedTurn   *session.CommitReceipt

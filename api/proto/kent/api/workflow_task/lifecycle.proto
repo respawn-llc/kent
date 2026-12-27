@@ -7,6 +7,7 @@ import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 import "kent/api/prompt/prompt.proto";
 import "kent/api/auth/auth.proto";
+import "kent/api/resource/resource.proto";
 import "kent/api/server/server.proto";
 import "kent/api/shared/foundation.proto";
 import "kent/api/shared/validation.proto";
@@ -1015,6 +1016,7 @@ message MoveError {
 message CompleteError {
   string code = 1 [(buf.validate.field).string.min_len = 1, (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE];
   oneof detail {
+    kent.api.resource.CompletionBlockers resource_blockers = 13 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "resource_blockers"}];
     ExecutionTargetResolutionDetails execution_target_resolution = 9 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "execution_target_resolution"}];
     LockedExecutionTargetDetails locked_execution_target = 10 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "locked_execution_target"}];
     InitialBranchDetails initial_branch = 11 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "initial_branch"}];

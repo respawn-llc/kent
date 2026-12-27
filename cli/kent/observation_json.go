@@ -28,8 +28,9 @@ type observationJSONTaskTarget struct {
 }
 type observationJSONAnswerTarget = observationJSONRunTarget
 type observationJSONError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    string                   `json:"code"`
+	Message string                   `json:"message"`
+	Cycle   []resourceDependencyJSON `json:"cycle,omitempty"`
 }
 type observationJSONOutcome interface{ observationOutcome() }
 type observationJSONKind struct {
@@ -296,6 +297,12 @@ func projectFailure(interrupted bool, reason string, diagnostic, sessionID, scri
 	return observationJSONExecutionError{observationJSONKind: observationJSONKind{Kind: "execution_error"}, Reason: reason, Diagnostic: diagnostic, SessionID: sessionID, ScriptPath: scriptPath, NodeKey: nodeKey}
 }
 func projectObservationError(operation observationOperation, target observationJSONTarget, caller context.Context, err error) (observationJSONEnvelope, int) {
+	if deadlock := serverapi.ResourceDeadlockDetails(err); deadlock != nil {
+		return observationJSONEnvelope{
+			Status: "error", Target: target,
+			Error: &observationJSONError{Code: "possible_deadlock", Message: runObservationDeadlockMessage, Cycle: resourceCycleResult(deadlock.Cycle)},
+		}, 1
+	}
 	code := "runtime"
 	var invalidResponse *client.InvalidResponseError
 	switch {

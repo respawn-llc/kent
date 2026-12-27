@@ -14,6 +14,7 @@ import (
 	"core/shared/protoapi"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
+	resourcepb "core/shared/protoapi/gen/kent/api/resource"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	"core/shared/runtimeids"
@@ -199,6 +200,41 @@ func (s *Service) captureLiveRun(ctx context.Context, id runtimeids.SessionID) (
 	return handle, name, err
 }
 
+func (s *Service) registerLiveObservation(ctx context.Context, target runtimeids.SessionID, done <-chan struct{}, caller *string, force bool) (func(), error) {
+	if caller == nil {
+		return nil, nil
+	}
+	select {
+	case <-done:
+		return nil, nil
+	default:
+	}
+	source := runtimeids.SessionIDFromProto(*caller)
+	if _, err := session.ResolvePersistedSessionRecord(ctx, s.persisted, source.String()); err != nil {
+		if errors.Is(err, session.ErrSessionNotFound) {
+			return nil, resourceFailure(resourcepb.FailureKind_FAILURE_KIND_CALLER_UNAVAILABLE, nil)
+		}
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case <-done:
+		return nil, nil
+	default:
+	}
+	owner := s.authority.Leases()
+	if owner == nil {
+		return nil, errors.New("resource lease owner is required")
+	}
+	stop, cycle := owner.Observe(source, target, force)
+	if stop == nil {
+		return nil, s.cycleFailure(ctx, cycle)
+	}
+	return stop, nil
+}
+
 func (s *Service) LiveWait(ctx context.Context, req *runtimepb.LiveWaitRequest) (resp *runtimepb.LiveWaitSuccess, err error) {
 	identity, err := s.liveTarget(ctx, req.SessionId, req.CallerSessionId)
 	if err != nil {
@@ -209,6 +245,13 @@ func (s *Service) LiveWait(ctx context.Context, req *runtimepb.LiveWaitRequest) 
 	waitHandle, sessionName, err := s.captureLiveRun(ctx, sessionID)
 	if err != nil {
 		return resp, err
+	}
+	stop, err := s.registerLiveObservation(ctx, sessionID, waitHandle.Done(), req.CallerSessionId, req.Force)
+	if err != nil {
+		return nil, err
+	}
+	if stop != nil {
+		defer stop()
 	}
 	result, err := waitHandle.Wait(ctx)
 	if errors.Is(err, runtime.ErrLiveRunNoFinalAnswer) {
@@ -310,7 +353,9 @@ func (s *Service) LiveWatch(ctx context.Context, req *promptpb.LiveWatchRequest)
 	if captureErr != nil {
 		return nil, captureErr
 	}
-	return s.observeCapturedLiveRun(ctx, identity, name, handle, sub, req.ExcludedPromptKinds)
+	return s.observeCapturedLiveRun(ctx, identity, name, handle, sub, req.ExcludedPromptKinds, func() (func(), error) {
+		return s.registerLiveObservation(ctx, id, handle.Done(), req.CallerSessionId, req.Force)
+	})
 }
 
 // ObserveLiveRun observes a run already captured by its owner.
@@ -323,7 +368,7 @@ func (s *Service) ObserveLiveRun(
 	if err != nil {
 		return nil, err
 	}
-	return s.observeCapturedLiveRun(ctx, identity, nil, handle, nil, nil)
+	return s.observeCapturedLiveRun(ctx, identity, nil, handle, nil, nil, nil)
 }
 
 func (s *Service) observeCapturedLiveRun(
@@ -333,6 +378,7 @@ func (s *Service) observeCapturedLiveRun(
 	handle *runtime.LiveRunWaitHandle,
 	sub serverapi.SessionAttentionNotificationSubscription,
 	excludedPromptKinds []promptpb.ObservationPromptKind,
+	register func() (func(), error),
 ) (*promptpb.LiveWatchSuccess, error) {
 	id := identity.ID
 	if handle == nil {
@@ -362,6 +408,34 @@ func (s *Service) observeCapturedLiveRun(
 		}
 		wg.Wait()
 	}()
+	if question, _, err := s.pendingWatchQuestion(identity, excludedPromptKinds); err != nil {
+		return nil, err
+	} else if question != nil {
+		return liveWatchQuestionResult(id, question)
+	}
+	terminal := func() (*promptpb.LiveWatchSuccess, error) {
+		result, err := handle.Wait(ctx)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return liveWatchResult(id, name, result, err)
+	}
+	select {
+	case <-handle.Done():
+		return terminal()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
+	}
+	if register != nil {
+		stop, err := register()
+		if err != nil {
+			return nil, err
+		}
+		if stop != nil {
+			defer stop()
+		}
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -385,18 +459,6 @@ func (s *Service) observeCapturedLiveRun(
 			}
 		}
 	}()
-	if question, _, err := s.pendingWatchQuestion(identity, excludedPromptKinds); err != nil {
-		return nil, err
-	} else if question != nil {
-		return liveWatchQuestionResult(id, question)
-	}
-	terminal := func() (*promptpb.LiveWatchSuccess, error) {
-		result, err := handle.Wait(ctx)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return liveWatchResult(id, name, result, err)
-	}
 	select {
 	case question := <-questionCh:
 		return liveWatchQuestionResult(id, question)
@@ -466,10 +528,14 @@ func liveWatchResult(id runtimeids.SessionID, name *string, result runtime.LiveR
 		}
 		return &promptpb.LiveWatchSuccess{SessionId: id.String(), Outcome: outcome}, nil
 	}
+	final := &promptpb.LiveWatchFinal{
+		Result: textutil.Pointer(result.AssistantMessage.Content), SessionName: name,
+		Duration: durationpb.New(result.FinishedAt.Sub(result.StartedAt)),
+	}
+	if result.EscapeProvenance != nil {
+		final.EscapeResponseSequence = &result.EscapeProvenance.EventSequence
+	}
 	return &promptpb.LiveWatchSuccess{SessionId: id.String(), Outcome: &promptpb.LiveWatchOutcome{
-		Outcome: &promptpb.LiveWatchOutcome_FinalAnswer{FinalAnswer: &promptpb.LiveWatchFinal{
-			Result: textutil.Pointer(result.AssistantMessage.Content), SessionName: name,
-			Duration: durationpb.New(result.FinishedAt.Sub(result.StartedAt)),
-		}},
+		Outcome: &promptpb.LiveWatchOutcome_FinalAnswer{FinalAnswer: final},
 	}}, nil
 }

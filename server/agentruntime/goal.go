@@ -234,6 +234,11 @@ func (e *Engine) setGoalStatusRaw(status session.GoalStatus, actor session.GoalA
 			return GoalCommandResult{}, err
 		}
 	}
+	if status == session.GoalStatusComplete && actor != session.GoalActorSystem && e.Goal() != nil {
+		if err := e.cfg.Leases.CheckCompletion(e.SessionIdentity().ID); err != nil {
+			return GoalCommandResult{}, err
+		}
+	}
 	goal, transitioned, metadataReceipt, err := e.store.SetGoalStatus(status, actor)
 	disposition := GoalCommandApplied
 	if err == nil && !transitioned {
@@ -415,13 +420,7 @@ func (e *Engine) startGoalLoop(firstTurnAlreadyPrompted bool) error {
 	if e == nil {
 		return nil
 	}
-	if !e.goalActive() {
-		return nil
-	}
-	if e.currentNodeExecutionActive() {
-		return nil
-	}
-	if err := e.RequireGoalLoopStartAllowed(); err != nil {
+	if eligible, err := e.goalLoopStartEligibility(); !eligible {
 		return err
 	}
 	if !e.goalLoopState().Start() {
@@ -430,6 +429,14 @@ func (e *Engine) startGoalLoop(firstTurnAlreadyPrompted bool) error {
 
 	e.launchGoalLoopTask(firstTurnAlreadyPrompted)
 	return nil
+}
+
+func (e *Engine) goalLoopStartEligibility() (bool, error) {
+	if !e.goalActive() || e.currentNodeExecutionActive() {
+		return false, nil
+	}
+	err := e.RequireGoalLoopStartAllowed()
+	return err == nil, err
 }
 
 func (e *Engine) launchGoalLoopTask(firstTurnAlreadyPrompted bool) {

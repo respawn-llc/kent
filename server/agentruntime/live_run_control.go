@@ -14,6 +14,7 @@ import (
 	"core/shared/invariant"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
+	"core/shared/serverapi"
 	"core/shared/textutil"
 )
 
@@ -88,6 +89,7 @@ type LiveRunResult struct {
 	ResultKind       LiveRunResultKind
 	NoFinalReason    LiveRunNoFinalAnswerReason
 	AssistantMessage llm.Message
+	EscapeProvenance *TranscriptCommittedRowProvenance
 	Error            error
 	StartedAt        time.Time
 	FinishedAt       time.Time
@@ -99,15 +101,16 @@ type LiveRunWaitHandle struct {
 }
 
 type liveRunCoordinator struct {
+	engine           *Engine
 	queue            *queuedUserMessageStore
 	mu               sync.Mutex
 	current          *liveRunGroup
-	onCompleted      func(LiveRunResult)
 	readinessChanged chan struct{}
 }
 
 type liveRunGroup struct {
 	supervisorTriggered bool
+	headless            bool
 	id                  runtimeids.LiveRunGroupID
 	step                RunSnapshot
 	stepToolStarts      liveStepToolStartCount
@@ -119,10 +122,19 @@ type liveRunGroup struct {
 	outcome             *LiveRunWaitHandle
 	reservations        int
 	goalLoopHolding     bool
+	candidate           *liveRunFinalCandidate
+	finishRefusal       *serverapi.ResourceBlockers
+	finishWarned        bool
+	finishDecision      headlessFinishDecision
 }
 
-func newLiveRunCoordinator(queue *queuedUserMessageStore, onCompleted func(LiveRunResult)) *liveRunCoordinator {
-	return &liveRunCoordinator{queue: queue, readinessChanged: make(chan struct{}), onCompleted: onCompleted}
+type liveRunFinalCandidate struct {
+	message    llm.Message
+	provenance *TranscriptCommittedRowProvenance
+}
+
+func newLiveRunCoordinator(engine *Engine) *liveRunCoordinator {
+	return &liveRunCoordinator{engine: engine, queue: engine.messageFlow.queue, readinessChanged: make(chan struct{})}
 }
 
 func (c *liveRunCoordinator) signalReadinessChangedLocked() {
@@ -369,11 +381,18 @@ func (c *liveRunCoordinator) hasActive() bool {
 	return c.current != nil
 }
 
-func (c *liveRunCoordinator) beginStep(snapshot *RunSnapshot) {
+func (c *liveRunCoordinator) headless(stepID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.current != nil && c.current.step.StepID == stepID && c.current.headless
+}
+
+func (c *liveRunCoordinator) beginStep(snapshot *RunSnapshot, options exclusiveStepOptions) *serverapi.ResourceBlockers {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.current == nil {
 		c.current = &liveRunGroup{
+			headless:  options.HeadlessRun,
 			id:        runtimeids.NewLiveRunGroupID(),
 			startedAt: snapshot.StartedAt,
 			outcome:   &LiveRunWaitHandle{done: make(chan struct{})},
@@ -384,11 +403,18 @@ func (c *liveRunCoordinator) beginStep(snapshot *RunSnapshot) {
 	group.stepToolStarts = liveStepToolStartsNone
 	group.err = nil
 	group.goalAnswer = nil
+	group.finishDecision = headlessFinishUndecided
 	// A Goal turn has its own output and retains the initiating reply.
-	if snapshot.ActiveKind != ActiveKindGoalLoop {
+	if snapshot.ActiveKind != ActiveKindGoalLoop && options.ResumeRun == nil {
 		group.reply = nil
 	}
+	var refusal *serverapi.ResourceBlockers
+	if isAgentStepKind(snapshot.ActiveKind) {
+		refusal = group.finishRefusal
+		group.finishRefusal = nil
+	}
 	c.signalReadinessChangedLocked()
+	return refusal
 }
 
 func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error, holdGoalLoop bool) (*liveRunGroup, func()) {
@@ -418,6 +444,14 @@ func (c *liveRunCoordinator) sealLocked() func() {
 		(group.step.Status == RunStatusCompleted && c.hasPendingContinuationLocked(group)) {
 		return nil
 	}
+	if group.step.Status == RunStatusCompleted && group.err == nil && group.headless &&
+		group.finishDecision == headlessFinishUndecided {
+		blockers := c.headlessFinishBlockers()
+		if blockers != nil {
+			group.finishRefusal = blockers
+			return func() { c.engine.resumeHeadlessRun(group) }
+		}
+	}
 	result := LiveRunResult{
 		GroupID:       group.id,
 		StepID:        mustStepID(group.step.StepID),
@@ -429,7 +463,14 @@ func (c *liveRunCoordinator) sealLocked() func() {
 		StartedAt:     group.startedAt,
 		FinishedAt:    group.step.FinishedAt,
 	}
-	if group.reply != nil {
+	if result.Status == RunStatusCompleted && group.err == nil && group.finishDecision == headlessFinishEmptyExit {
+		result.NoFinalReason = LiveRunNoFinalAnswerReasonUnknown
+		if group.candidate != nil {
+			result.ResultKind = LiveRunResultAssistantFinalAnswer
+			result.AssistantMessage = group.candidate.message
+			result.EscapeProvenance = group.candidate.provenance
+		}
+	} else if group.reply != nil {
 		result.ResultKind = LiveRunResultAssistantFinalAnswer
 		result.AssistantMessage = *group.reply
 		result.NoFinalReason = LiveRunNoFinalAnswerReasonUnknown
@@ -438,7 +479,7 @@ func (c *liveRunCoordinator) sealLocked() func() {
 	c.signalReadinessChangedLocked()
 	group.outcome.result = result
 	close(group.outcome.done)
-	return func() { c.onCompleted(result) }
+	return func() { c.engine.publishLiveRunFinished(result) }
 }
 
 func (c *liveRunCoordinator) settleAndUnlock() {
@@ -537,8 +578,12 @@ func (c *liveRunCoordinator) bindClaim(claim *queuedUserMessageClaim) {
 }
 
 func (c *liveRunCoordinator) hasPendingContinuationLocked(g *liveRunGroup) bool {
+	return g.goalLoopHolding || g.finishRefusal != nil || c.hasPendingSteerLocked(g)
+}
+
+func (c *liveRunCoordinator) hasPendingSteerLocked(g *liveRunGroup) bool {
 	// Queue participates in Stop, but only Steer extends a completed run.
-	return g.reservations > 0 || g.goalLoopHolding || c.queue.hasSteerFor(g)
+	return g.reservations > 0 || c.queue.hasSteerFor(g)
 }
 
 func (c *liveRunCoordinator) endAdmission(group *liveRunGroup) {

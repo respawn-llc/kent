@@ -19,6 +19,7 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/promptcommands"
@@ -854,6 +855,7 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 	}
 	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		Leases:                        leases.New(),
 		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		ProjectWorkspaceContextReader: cfg.ProjectWorkspaceContextReader,
@@ -1478,6 +1480,36 @@ func runtimeControlSetGoalWithPolicy(
 		return nil, errors.New("resolved Goal Set commit has no mutation")
 	}
 	return commit.Mutation, nil
+}
+
+func TestGoalLeaseRefusal(t *testing.T) {
+	store, _, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
+	id := runtimeids.SessionIDFromProto(store.Meta().SessionID)
+	if _, err := runtimeControlSetGoal(t.Context(), service, id.String(), "ship", "user", nil); err != nil {
+		t.Fatal(err)
+	}
+	owner := service.authority.Leases()
+	owner.Claim(id, "device", leases.Options{})
+	owner.Claim(runtimeids.NewSessionID(), "tests", leases.Options{})
+	owner.Claim(id, "tests", leases.Options{Wait: new(time.Minute)})
+	req := &runtimepb.GoalMutationRequest{SessionId: requestfixture.Selector(t, id.String()), Actor: "user"}
+	_, err := service.CompleteGoal(t.Context(), req)
+	var blocked *serverapi.ResourceBlockers
+	if !errors.As(err, &blocked) || len(blocked.Held) != 1 || blocked.Held[0] != "device" || len(blocked.Pending) != 1 || blocked.Pending[0] != "tests" {
+		t.Fatalf("blockers: %+v %v", blocked, err)
+	}
+	status, err := service.ShowGoal(t.Context(), &runtimepb.GoalShowRequest{SessionId: req.SessionId})
+	if err != nil || status.Goal.Status != runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE {
+		t.Fatalf("status: %v %v", status, err)
+	}
+	owner.Clear(id)
+	if _, err := service.CompleteGoal(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	owner.Claim(id, "device", leases.Options{})
+	if _, err := service.CompleteGoal(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestServiceGoalMutationsSetShowComplete(t *testing.T) {

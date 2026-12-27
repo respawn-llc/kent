@@ -2,8 +2,6 @@ package runtimecontrol
 
 import (
 	"context"
-	promptpb "core/shared/protoapi/gen/kent/api/prompt"
-	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"errors"
 	"sync"
 	"testing"
@@ -13,13 +11,18 @@ import (
 	testharness "core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/attentionnotify"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/registry"
 	"core/server/runtimeview"
+	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	servicecontract "core/shared/apicontract"
 	"core/shared/clientui"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
+	promptpb "core/shared/protoapi/gen/kent/api/prompt"
+	resourcepb "core/shared/protoapi/gen/kent/api/resource"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
@@ -111,13 +114,30 @@ func liveWatchAccessApprovalSnapshot(toolCallID, stepID, question string, create
 type liveWatchObservedAttention struct {
 	servicecontract.AttentionNotificationService
 	subscribed chan struct{}
+	receiving  chan struct{}
 	once       sync.Once
 }
 
 func (s *liveWatchObservedAttention) SubscribeSessionAttentionNotifications(ctx context.Context, req *attentionpb.SubscribeRequest) (serverapi.SessionAttentionNotificationSubscription, error) {
 	sub, err := s.AttentionNotificationService.SubscribeSessionAttentionNotifications(ctx, req)
-	s.once.Do(func() { close(s.subscribed) })
+	if s.subscribed != nil {
+		s.once.Do(func() { close(s.subscribed) })
+	}
+	if err == nil && s.receiving != nil {
+		sub = &liveWatchObservedSubscription{SessionAttentionNotificationSubscription: sub, receiving: s.receiving}
+	}
 	return sub, err
+}
+
+type liveWatchObservedSubscription struct {
+	serverapi.SessionAttentionNotificationSubscription
+	receiving chan struct{}
+	once      sync.Once
+}
+
+func (s *liveWatchObservedSubscription) Next(ctx context.Context) (*attentionpb.NotificationEvent, error) {
+	s.once.Do(func() { close(s.receiving) })
+	return s.SessionAttentionNotificationSubscription.Next(ctx)
 }
 
 type liveWatchBlockingClient struct {
@@ -421,6 +441,8 @@ type liveWatchFixtureResult struct {
 
 type liveWatchFixture struct {
 	sessionID runtimeids.SessionID
+	service   *Service
+	persisted *sessiontest.Persistence
 	ctx       context.Context
 	prompts   *liveWatchMutablePromptSource
 	broker    *attentionnotify.Broker
@@ -438,7 +460,24 @@ func startLiveWatchFixture(
 	excluded []promptpb.ObservationPromptKind,
 ) *liveWatchFixture {
 	t.Helper()
-	store, engine, service := newRuntimeControlTestService(t, model, nil, runtime.Config{})
+	fixture := startLiveObservationRun(t, model, started, initialPrompts)
+	ctx := fixture.ctx
+	sessionSelector := requestfixture.Selector(t, fixture.sessionID.String())
+	go func() {
+		response, err := fixture.service.LiveWatch(ctx, &promptpb.LiveWatchRequest{
+			SessionId:           sessionSelector,
+			ExcludedPromptKinds: append([]promptpb.ObservationPromptKind(nil), excluded...),
+		})
+		fixture.watchDone <- liveWatchFixtureResult{response: response, err: err}
+	}()
+	fixture.waitForProjection(t)
+	return fixture
+}
+
+func startLiveObservationRun(t *testing.T, model llm.Client, started <-chan struct{}, initialPrompts []runtimeview.PendingPromptSnapshot) *liveWatchFixture {
+	t.Helper()
+	persisted := newRuntimeControlTestPersistence()
+	store, engine, service := newRuntimeControlTestServiceWithPersistence(t, persisted, model, nil, runtime.Config{}, nil, nil)
 	runDone := make(chan error, 1)
 	go func() {
 		_, err := service.SubmitUserTurn(
@@ -450,6 +489,8 @@ func startLiveWatchFixture(
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	fixture := &liveWatchFixture{
 		sessionID: mustRuntimeControlSessionID(t, store.Meta().SessionID),
+		service:   service,
+		persisted: persisted,
 		ctx:       ctx,
 		prompts: &liveWatchMutablePromptSource{
 			items:  append([]runtimeview.PendingPromptSnapshot(nil), initialPrompts...),
@@ -491,16 +532,188 @@ func startLiveWatchFixture(
 		fixture.broker, testharness.SessionNavigationBinding,
 	)
 	service.WithLiveWatchPromptSources(fixture.prompts, attention)
-	sessionSelector := requestfixture.Selector(t, fixture.sessionID.String())
-	go func() {
-		response, err := service.LiveWatch(ctx, &promptpb.LiveWatchRequest{
-			SessionId:           sessionSelector,
-			ExcludedPromptKinds: append([]promptpb.ObservationPromptKind(nil), excluded...),
-		})
-		fixture.watchDone <- liveWatchFixtureResult{response: response, err: err}
-	}()
-	fixture.waitForProjection(t)
 	return fixture
+}
+
+func TestLiveWaitRejectsCycleThroughEarlierResourceWait(t *testing.T) {
+	fixture, caller := startLiveRunWithResourceWait(t)
+	_, err := fixture.service.LiveWait(fixture.ctx, &runtimepb.LiveWaitRequest{
+		SessionId: requestfixture.Selector(t, fixture.sessionID.String()), CallerSessionId: new(caller.String()),
+	})
+	assertPossibleObservationCycle(t, err, caller, fixture.sessionID)
+	owner := fixture.service.authority.Leases()
+	if pool := owner.Inspect("test-lab"); len(pool.Queue) != 1 || pool.Queue[0].Session != fixture.sessionID {
+		t.Fatalf("resource wait was not preserved: %+v", pool)
+	}
+}
+
+func TestLiveWaitBlocksResourceCycleUntilObservationCanceled(t *testing.T) {
+	fixture, caller := startLiveRunWithResourceWait(t)
+	owner := fixture.service.authority.Leases()
+	if !owner.Cancel(fixture.sessionID, "test-lab") {
+		t.Fatal("cancel setup resource wait")
+	}
+	ctx, cancel := context.WithCancel(fixture.ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	selector := requestfixture.Selector(t, fixture.sessionID.String())
+	go func() {
+		_, err := fixture.service.LiveWait(ctx, &runtimepb.LiveWaitRequest{
+			SessionId: selector, CallerSessionId: new(caller.String()), Force: true,
+		})
+		done <- err
+	}()
+
+	// The forced observation can register even if an earlier probe has queued.
+	wait := time.Minute
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		claim := owner.Claim(fixture.sessionID, "test-lab", leases.Options{Wait: &wait})
+		if claim.Pending == nil {
+			if len(claim.Cycle) != 2 {
+				t.Fatalf("resource wait did not report the observation cycle: %+v", claim)
+			}
+			break
+		}
+		if !owner.Cancel(fixture.sessionID, "test-lab") {
+			t.Fatal("cancel resource wait probe")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("LiveWait returned before cancellation: %v", err)
+		case <-fixture.ctx.Done():
+			t.Fatalf("resource wait did not detect the observation: %v", fixture.ctx.Err())
+		case <-ticker.C:
+		}
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled LiveWait = %v", err)
+		}
+	case <-fixture.ctx.Done():
+		t.Fatalf("LiveWait did not return after cancellation: %v", fixture.ctx.Err())
+	}
+	retry := owner.Claim(fixture.sessionID, "test-lab", leases.Options{Wait: &wait})
+	if retry.Pending == nil {
+		t.Fatalf("retried resource wait should queue behind the original holder: %+v", retry)
+	}
+}
+
+func TestLiveWatchRejectsCycleThroughEarlierResourceWait(t *testing.T) {
+	fixture, caller := startLiveRunWithResourceWait(t)
+	_, err := fixture.service.LiveWatch(fixture.ctx, &promptpb.LiveWatchRequest{
+		SessionId: requestfixture.Selector(t, fixture.sessionID.String()), CallerSessionId: new(caller.String()),
+	})
+	assertPossibleObservationCycle(t, err, caller, fixture.sessionID)
+}
+
+func TestLiveWatchReturnsPendingQuestionBeforeCycleAdmission(t *testing.T) {
+	fixture, caller := startLiveRunWithResourceWait(t)
+	fixture.prompts.set(liveWatchQuestionSnapshot("ask-1", mustRuntimeControlStepID(t).String(), "Continue?", time.Now()))
+	result, err := fixture.service.LiveWatch(fixture.ctx, &promptpb.LiveWatchRequest{
+		SessionId: requestfixture.Selector(t, fixture.sessionID.String()), CallerSessionId: new(caller.String()),
+	})
+	if err != nil || result.GetOutcome().GetQuestion().GetAsk().GetToolCallId() != "ask-1" {
+		t.Fatalf("LiveWatch = %v, %v; want the pending Question", result, err)
+	}
+}
+
+func TestLiveWatchBlocksResourceCycleUntilObservationCanceled(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		force bool
+	}{
+		{name: "ordinary observation"},
+		{name: "forced observation", force: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, caller := startLiveRunWithResourceWait(t)
+			owner := fixture.service.authority.Leases()
+			if !test.force {
+				owner.Cancel(fixture.sessionID, "test-lab")
+			}
+			receiving := make(chan struct{})
+			fixture.service.WithLiveWatchPromptSources(fixture.prompts, &liveWatchObservedAttention{
+				AttentionNotificationService: fixture.service.attention,
+				receiving:                    receiving,
+			})
+			ctx, cancel := context.WithCancel(fixture.ctx)
+			t.Cleanup(cancel)
+			selector := requestfixture.Selector(t, fixture.sessionID.String())
+			go func() {
+				response, err := fixture.service.LiveWatch(ctx, &promptpb.LiveWatchRequest{
+					SessionId: selector, CallerSessionId: new(caller.String()), Force: test.force,
+				})
+				fixture.watchDone <- liveWatchFixtureResult{response: response, err: err}
+			}()
+			select {
+			case <-receiving:
+			case result := <-fixture.watchDone:
+				t.Fatalf("LiveWatch returned before blocking: %+v", result)
+			case <-fixture.ctx.Done():
+				t.Fatalf("LiveWatch did not start receiving: %v", fixture.ctx.Err())
+			}
+			if test.force && !owner.Cancel(fixture.sessionID, "test-lab") {
+				t.Fatal("forced Watch displaced the earlier resource wait")
+			}
+
+			wait := time.Minute
+			claim := owner.Claim(fixture.sessionID, "test-lab", leases.Options{Wait: &wait})
+			if claim.Pending != nil || len(claim.Cycle) != 2 {
+				t.Fatalf("new resource wait should close the cycle: %+v", claim)
+			}
+			cancel()
+			if observed := fixture.observe(t); !errors.Is(observed.err, context.Canceled) {
+				t.Fatalf("canceled LiveWatch = %+v", observed)
+			}
+			retry := owner.Claim(fixture.sessionID, "test-lab", leases.Options{Wait: &wait})
+			if retry.Pending == nil {
+				t.Fatalf("retried resource wait should queue behind the original holder: %+v", retry)
+			}
+		})
+	}
+}
+
+func assertPossibleObservationCycle(t *testing.T, err error, caller, target runtimeids.SessionID) {
+	t.Helper()
+	var failure *serverapi.ResourceError
+	if !errors.As(err, &failure) || failure.Details.GetKind() != resourcepb.FailureKind_FAILURE_KIND_POSSIBLE_DEADLOCK {
+		t.Fatalf("observation error = %v, want possible deadlock", err)
+	}
+	edges := failure.Details.GetCycle().GetEdges()
+	if len(edges) != 2 || edges[0].GetFrom().GetSessionId() != caller.String() ||
+		edges[0].GetTo().GetSessionId() != target.String() || edges[0].Resource != nil ||
+		edges[1].GetFrom().GetSessionId() != target.String() || edges[1].GetTo().GetSessionId() != caller.String() ||
+		edges[1].GetResource() != "test-lab" {
+		t.Fatalf("observation cycle = %v, want the observation and resource wait", edges)
+	}
+}
+
+func startLiveRunWithResourceWait(t *testing.T) (*liveWatchFixture, runtimeids.SessionID) {
+	t.Helper()
+	client := newLiveWatchBlockingClient()
+	fixture := startLiveObservationRun(t, client, client.started, nil)
+	owner := fixture.service.authority.Leases()
+	caller := fixture.persistedCaller(t)
+	if claim := owner.Claim(caller, "test-lab", leases.Options{}); claim.Grant == nil {
+		t.Fatalf("claim by caller: %+v", claim)
+	}
+	wait := time.Minute
+	if claim := owner.Claim(fixture.sessionID, "test-lab", leases.Options{Wait: &wait}); claim.Pending == nil {
+		t.Fatalf("wait by observed Session: %+v", claim)
+	}
+	t.Cleanup(func() { owner.Cancel(fixture.sessionID, "test-lab") })
+	return fixture, caller
+}
+
+func (f *liveWatchFixture) persistedCaller(t *testing.T) runtimeids.SessionID {
+	t.Helper()
+	store := newRuntimeControlTestStore(t, f.persisted)
+	return mustRuntimeControlSessionID(t, store.Meta().SessionID)
 }
 
 func (f *liveWatchFixture) waitForProjection(t *testing.T) {

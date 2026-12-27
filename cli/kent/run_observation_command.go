@@ -25,7 +25,7 @@ import (
 func runLiveWaitSubcommand(args []string) int {
 	var diagnostics bytes.Buffer
 	fs := newCommandFlagSet(config.Command+" run wait", &diagnostics, leafCommandUsage(
-		config.Command+" run wait [--output-mode <mode>] [--persistence-root <root>] <session-id>",
+		config.Command+" run wait [--output-mode <mode>] [--persistence-root <root>] [--force] <session-id>",
 		"Wait for the active run to finish and print its final answer.",
 		"This command ignores questions and access requests.",
 		"To handle them yourself, use "+config.Command+" run watch.",
@@ -37,6 +37,7 @@ func runLiveWaitSubcommand(args []string) int {
 	))
 	persistenceRoot := fs.String("persistence-root", "", persistenceRootFlagUsage)
 	outputModeRaw := fs.String("output-mode", string(runOutputModeFinalText), "result format: final-text|json")
+	force := registerRunObservationForce(fs)
 	outputMode, ok, code := parseObservationFlags(fs, args, outputModeRaw, &diagnostics)
 	if !ok {
 		return code
@@ -54,14 +55,15 @@ func runLiveWaitSubcommand(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	opts := runObservationOptions(*persistenceRoot, *force)
 	var result *runtimepb.LiveWaitSuccess
 	var runErr error
 	var closeFn func() error
 	if outputMode == runOutputModeJSON {
-		observed := app.RunLiveWaitWithCleanup(ctx, app.Options{ConfigRoot: strings.TrimSpace(*persistenceRoot)}, sessionID)
+		observed := app.RunLiveWaitWithCleanup(ctx, opts, sessionID)
 		result, runErr, closeFn = observed.Result, observed.Error, observed.Close
 	} else {
-		result, runErr = runLiveWaitApp(ctx, app.Options{ConfigRoot: strings.TrimSpace(*persistenceRoot)}, sessionID)
+		result, runErr = runLiveWaitApp(ctx, opts, sessionID)
 	}
 	continueRoot := continueCommandPersistenceRoot(*persistenceRoot)
 	continueHint := buildRunContinueHint(liveErrorSelector(sessionID, runErr), continueRoot)
@@ -72,7 +74,7 @@ func runLiveWaitSubcommand(args []string) int {
 		if outputMode == runOutputModeJSON {
 			return emitRunWaitJSON(os.Stdout, sessionID.String(), result, runErr, ctx, closeFn)
 		}
-		fmt.Fprintln(os.Stderr, runErrorMessage(runErr))
+		writeRunObservationError(runErr)
 		if continueHint != "" {
 			fmt.Fprintln(os.Stderr)
 			fmt.Fprintln(os.Stderr, continueHint)
@@ -105,7 +107,7 @@ type liveWatchCleanupRunner func(
 func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCleanupRunner) int {
 	var diagnostics bytes.Buffer
 	fs := newCommandFlagSet(config.Command+" run watch", &diagnostics, leafCommandUsage(
-		config.Command+" run watch [--output-mode <mode>] [--persistence-root <root>] [--ignore-questions] [--ignore-approvals] <session-id>",
+		config.Command+" run watch [--output-mode <mode>] [--persistence-root <root>] [--ignore-questions] [--ignore-approvals] [--force] <session-id>",
 		"Wait for a question, an access request, or the end of the run.",
 		"Print the first matching prompt and exit 0, even if it was already pending.",
 		"Ignored prompts stay pending. To skip all prompts, use "+config.Command+" run wait.",
@@ -120,6 +122,7 @@ func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCl
 	))
 	persistenceRoot := fs.String("persistence-root", "", persistenceRootFlagUsage)
 	outputModeRaw := fs.String("output-mode", string(runOutputModeFinalText), "result format: final-text|json")
+	force := registerRunObservationForce(fs)
 	filters := registerObservationPromptFilterFlags(fs)
 	outputMode, ok, code := parseObservationFlags(fs, args, outputModeRaw, &diagnostics)
 	if !ok {
@@ -138,7 +141,7 @@ func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCl
 	excludedPromptKinds := filters.excludedKinds()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	result := runWithCleanup(ctx, app.Options{ConfigRoot: strings.TrimSpace(*persistenceRoot)}, sessionID, excludedPromptKinds)
+	result := runWithCleanup(ctx, runObservationOptions(*persistenceRoot, *force), sessionID, excludedPromptKinds)
 	response := result.Response
 	if result.Error != nil {
 		if code, denied := emitLiveSelfTargetUsage(outputMode, "kent run watch "+strings.Join(args, " "), result.Error, result.Close); denied {
@@ -150,7 +153,7 @@ func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCl
 		if result.Close != nil {
 			_ = result.Close()
 		}
-		fmt.Fprintln(os.Stderr, runErrorMessage(result.Error))
+		writeRunObservationError(result.Error)
 		if errors.Is(result.Error, context.Canceled) {
 			return 130
 		}
@@ -178,6 +181,28 @@ func runLiveWatchSubcommandWithCleanup(args []string, runWithCleanup liveWatchCl
 		len(excludedPromptKinds) > 0,
 		continueRoot,
 	)
+}
+
+const runObservationDeadlockMessage = "Observing this Run would create a possible deadlock. Use --force to wait anyway."
+
+func registerRunObservationForce(fs *flag.FlagSet) *bool {
+	return fs.Bool("force", false, "wait even if Kent detects a possible deadlock")
+}
+
+func runObservationOptions(persistenceRoot string, force bool) app.Options {
+	if force {
+		fmt.Fprintln(os.Stderr, "Warning: --force allows this Run observation even if Kent detects a possible deadlock.")
+	}
+	return app.Options{ConfigRoot: strings.TrimSpace(persistenceRoot), ForceRunObservation: force}
+}
+
+func writeRunObservationError(err error) {
+	if deadlock := serverapi.ResourceDeadlockDetails(err); deadlock != nil {
+		fmt.Fprintln(os.Stderr, runObservationDeadlockMessage)
+		writeResourceCycle(os.Stderr, deadlock.Cycle)
+		return
+	}
+	fmt.Fprintln(os.Stderr, runErrorMessage(err))
 }
 
 func emitLiveSelfTargetUsage(mode runOutputMode, command string, err error, closeFn func() error) (int, bool) {

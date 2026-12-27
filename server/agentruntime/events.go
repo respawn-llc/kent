@@ -43,6 +43,7 @@ const (
 	EventReasoningDelta             EventKind = "reasoning_delta"
 	EventReasoningDeltaReset        EventKind = "reasoning_delta_reset"
 	EventAssistantMessage           EventKind = "assistant_message"
+	EventRunFinalAccepted           EventKind = "run_final_accepted"
 	EventModelResponse              EventKind = "model_response_received"
 	EventUserMessageFlushed         EventKind = "user_message_flushed"
 	EventToolCallStarted            EventKind = "tool_call_started"
@@ -132,6 +133,7 @@ type Event struct {
 	StepID                       *string
 	CommittedTranscriptChanged   bool
 	CommittedProvenance          *TranscriptCommittedRowProvenance
+	RunProgressDeferred          bool
 	Error                        string
 	AssistantDelta               string
 	AssistantSource              *AssistantStreamSnapshot

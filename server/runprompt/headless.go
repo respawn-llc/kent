@@ -340,12 +340,7 @@ func (l *headlessPromptLauncher) runtimeLaunchRequest(plan launch.SessionPlan, p
 							prepared.onActive()
 						}
 					}
-					if submission.steer != nil {
-						_, err := engine.SubmitAgentSteerWithHooks(engineCtx, *submission.steer, onActive, nil)
-						return err
-					}
-					_, err := engine.SubmitUserMessageWithHooks(engineCtx, submission.prompt, onActive, nil)
-					return err
+					return engine.SubmitHeadlessPrompt(engineCtx, submission.prompt, submission.steer, onActive)
 				}
 				submitErr := submit()
 				if waitHandle != nil {

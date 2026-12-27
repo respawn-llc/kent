@@ -64,6 +64,7 @@ func (o *runObservation) observe(ctx context.Context) (*runpromptpb.Success, err
 			return o.response, errors.New("live run final answer content is required")
 		}
 		o.response.Outcome = &runpromptpb.Success_FinalAnswer{FinalAnswer: *outcome.FinalAnswer.Result}
+		o.response.EscapeResponseSequence = outcome.FinalAnswer.EscapeResponseSequence
 		return o.response, nil
 	case *promptpb.LiveWatchOutcome_NoFinalResult:
 		return o.response, runtime.ErrLiveRunNoFinalAnswer

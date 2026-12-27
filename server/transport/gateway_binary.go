@@ -113,6 +113,7 @@ func productionGatewayBinaryBindings() (map[string]gatewayBinaryBinding, error) 
 		registerSessionStreamsGatewayBinaryBindings,
 		registerRuntimeControlGatewayBinaryBindings,
 		registerRuntimeLiveGatewayBinaryBindings,
+		registerResourceGatewayBinaryBindings,
 		registerPromptGatewayBinaryBindings,
 		registerPromptCatalogGatewayBinaryBindings,
 		registerRunPromptGatewayBinaryBinding,

@@ -35,7 +35,8 @@ type RunPromptOutcome interface {
 }
 
 type RunPromptFinalAnswer struct {
-	Text string
+	EscapeResponseSequence *int64
+	Text                   string
 }
 
 func (RunPromptFinalAnswer) runPromptOutcome() {}
@@ -95,7 +96,7 @@ func runPrompt(ctx context.Context, client apicontract.RunPromptService, opts Op
 	var outcome RunPromptOutcome
 	switch selected := response.GetOutcome().(type) {
 	case *runpromptpb.Success_FinalAnswer:
-		outcome = RunPromptFinalAnswer{Text: selected.FinalAnswer}
+		outcome = RunPromptFinalAnswer{Text: selected.FinalAnswer, EscapeResponseSequence: response.EscapeResponseSequence}
 	case *runpromptpb.Success_Question:
 		question, conversionErr := protoapi.ObservationQuestionFromProto(selected.Question)
 		if conversionErr != nil {

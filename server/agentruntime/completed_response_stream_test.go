@@ -1262,8 +1262,8 @@ func (c *externallyCompletedWorkflowController) CompleteAgentCurrentNode(
 	_ context.Context,
 	req workflowruntime.AgentCompletionRequest,
 ) (workflowruntime.CompletionResult, error) {
-	return applyWorkflowCompletionForTest(c.engine, req, workflowruntime.CompletionResult{
-		State: workflowruntime.CompletionStateApplied,
+	return applyWorkflowCompletionForTest(c.engine, req, func() (workflowruntime.CompletionResult, error) {
+		return workflowruntime.CompletionResult{State: workflowruntime.CompletionStateApplied}, nil
 	})
 }
 

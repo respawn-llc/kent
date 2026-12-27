@@ -1,0 +1,11 @@
+Usage of kent resource:
+  kent resource claim <id> [--max N] [--wait DURATION] [--force] [--json]
+  kent resource release <id> [--grant-id N] [--json]
+  kent resource cancel <id> [--json]
+  kent resource list [--json]
+  kent resource inspect <id> [--json]
+
+Claims and changes belong to the invoking Kent Session. List and inspect work
+outside a Session. Wait durations apply to pending claims only.
+
+Run kent resource <command> --help for command flags.

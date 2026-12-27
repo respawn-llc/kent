@@ -15,6 +15,7 @@ import (
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	promptcommandpb "core/shared/protoapi/gen/kent/api/prompt_command"
+	resourcepb "core/shared/protoapi/gen/kent/api/resource"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	serverpb "core/shared/protoapi/gen/kent/api/server"
@@ -97,6 +98,14 @@ type ProcessViewService interface {
 
 type ProcessObservationService interface {
 	ObserveProcesses(context.Context, *processpb.ObserveRequest) (serverapi.ProcessObservationSubscription, error)
+}
+
+type ResourceService interface {
+	ClaimResource(context.Context, *resourcepb.ClaimRequest) (*resourcepb.ClaimSuccess, error)
+	ReleaseResource(context.Context, *resourcepb.ReleaseRequest) (*resourcepb.ReleaseSuccess, error)
+	CancelResourceClaim(context.Context, *resourcepb.CancelRequest) (*resourcepb.CancelSuccess, error)
+	ListResources(context.Context, *emptypb.Empty) (*resourcepb.ListSuccess, error)
+	InspectResource(context.Context, *resourcepb.InspectRequest) (*resourcepb.InspectSuccess, error)
 }
 
 type ProjectViewService interface {

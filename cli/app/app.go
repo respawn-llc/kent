@@ -26,6 +26,7 @@ type Options struct {
 	ModelTimeoutSeconds       int
 	Tools                     string
 	ConfigRoot                string
+	ForceRunObservation       bool
 }
 
 func Run(ctx context.Context, opts Options) (runErr error) {

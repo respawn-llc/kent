@@ -6,6 +6,7 @@ import (
 
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
+	resourcepb "core/shared/protoapi/gen/kent/api/resource"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	"core/shared/serverapi"
@@ -57,6 +58,8 @@ func (c *Remote) LiveWatch(ctx context.Context, request *promptpb.LiveWatchReque
 
 func runtimeLiveGeneratedError(code string, detail proto.Message) error {
 	switch typed := detail.(type) {
+	case *resourcepb.Failure:
+		return &serverapi.ResourceError{Details: typed}
 	case *sharedpb.SessionIdentity:
 		switch code {
 		case "no_active_run":

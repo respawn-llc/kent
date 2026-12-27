@@ -172,7 +172,7 @@ func (s *Service) mutateGoal(
 				return nil
 			}
 		}
-		result, err := applyDormantGoalMutation(store, mutation)
+		result, err := s.applyDormantGoalMutation(store, mutation)
 		dormant, dormantErr = &result, err
 		if dormant.Accepted() {
 			return nil
@@ -285,7 +285,7 @@ func applyLiveGoalMutation(ctx context.Context, engine *runtime.Engine, mutation
 	}
 }
 
-func applyDormantGoalMutation(store *session.Store, mutation goalMutation) (runtime.GoalCommandResult, error) {
+func (s *Service) applyDormantGoalMutation(store *session.Store, mutation goalMutation) (runtime.GoalCommandResult, error) {
 	if store == nil {
 		return runtime.GoalCommandResult{}, errors.New("session store is required")
 	}
@@ -309,6 +309,11 @@ func applyDormantGoalMutation(store *session.Store, mutation goalMutation) (runt
 			result := runtimeGoalResult(*current, false, runtime.GoalCommandNoop, session.CommitReceipt{}, session.CommitReceipt{})
 			result.Availability = &availability
 			return result, nil
+		}
+		if mutation.Status == session.GoalStatusComplete && mutation.Actor != session.GoalActorSystem && store.Meta().Goal != nil {
+			if err := s.authority.Leases().CheckCompletion(runtimeids.SessionIDFromProto(store.Meta().SessionID)); err != nil {
+				return runtime.GoalCommandResult{}, err
+			}
 		}
 		goal, transitioned, metadataReceipt, err := store.SetGoalStatus(mutation.Status, mutation.Actor)
 		disposition := runtime.GoalCommandApplied

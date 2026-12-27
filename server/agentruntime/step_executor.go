@@ -13,6 +13,7 @@ import (
 	"core/server/tools"
 	"core/server/workflowruntime"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
@@ -253,6 +254,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		runErr = errors.Join(runErr, e.messageFlow.FinalizeShellOutcomes(stepID))
 	}()
 	executedToolCall := false
+	var interactiveAnswer *llm.Message
 	patchEditsApplied, mismatchWarningCommitted := false, false
 	for {
 		if err := ctx.Err(); err != nil {
@@ -392,7 +394,17 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			}
 		}
 		ordinaryTurnEnded := resp.EndTurn != nil && *resp.EndTurn && !e.goalActive() && !e.currentNodeExecutionActive()
+		decideResponse := func(ending, silent bool) (headlessFinishDecision, error) {
+			return e.liveRun.resolveHeadlessResponse(stepID, assistantMsg, assistantProvenance, ending, silent)
+		}
 		if acceptedCalls.hasCalls() {
+			continuesAfterCalls := ordinaryTurnEnded && len(acceptedCalls.local) > 0 ||
+				!ordinaryTurnEnded && (assistantMsg.NativeResponse == nil || !responseCompletesAfterTools(assistantMsg, phaseTurn, acceptedCalls))
+			if continuesAfterCalls {
+				if _, err := decideResponse(false, false); err != nil {
+					return stepLoopResult{}, err
+				}
+			}
 			applied, terminal, err := s.executeAcceptedToolCallsAndAppendResults(
 				ctx,
 				stepID,
@@ -407,14 +419,15 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			e.submitSessionNaming(resp)
 			patchEditsApplied = patchEditsApplied || applied
 			if terminal {
+				if !continuesAfterCalls {
+					if _, err := decideResponse(false, false); err != nil {
+						return stepLoopResult{}, err
+					}
+				}
 				e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
 				return stepLoopResult{ExecutedToolCall: true}, nil
 			}
-			if ordinaryTurnEnded {
-				if len(acceptedCalls.local) > 0 {
-					continue
-				}
-			} else if assistantMsg.NativeResponse == nil || !responseCompletesAfterTools(assistantMsg, phaseTurn, acceptedCalls) {
+			if continuesAfterCalls {
 				continue
 			}
 			localToolCalls = nil
@@ -423,6 +436,9 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 
 		e.submitSessionNaming(resp)
 		if resp.EndTurn != nil && !*resp.EndTurn && !e.goalActive() && !e.currentNodeExecutionActive() {
+			if _, err := decideResponse(false, false); err != nil {
+				return stepLoopResult{}, err
+			}
 			if err := e.stepLifecycle.CompleteAgentStepBoundary(ctx); err != nil {
 				return stepLoopResult{}, err
 			}
@@ -448,6 +464,9 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 				return stepLoopResult{}, err
 			}
 			if terminal {
+				if _, err := decideResponse(false, false); err != nil {
+					return stepLoopResult{}, err
+				}
 				return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
 			}
 			if handled {
@@ -466,6 +485,9 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 				continue
 			}
 			if e.messageFlow.HasPendingUserSteers() || e.backgroundFlow.HasPendingNotices() {
+				if _, err := decideResponse(false, false); err != nil {
+					return stepLoopResult{}, err
+				}
 				if len(localToolCalls) == 0 && len(hostedToolExecutions) == 0 {
 					if err := e.stepLifecycle.DrainAgentStepBoundary(ctx); err != nil {
 						return stepLoopResult{}, err
@@ -508,7 +530,25 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 				}
 			}
 
-			if silentFinalAnswer {
+			decision, err := decideResponse(true, silentFinalAnswer || !e.currentNodeExecutionActive() && isBlankFinalAnswer(assistantMsg))
+			if err != nil {
+				return stepLoopResult{}, err
+			}
+			if decision == headlessFinishRefused {
+				continue
+			}
+			if interactiveAnswer != nil && (silentFinalAnswer || isBlankFinalAnswer(assistantMsg)) {
+				return stepLoopResult{FinalAnswer: interactiveAnswer, ExecutedToolCall: executedToolCall}, nil
+			}
+			if followed, err := e.announceResources(stepID, true); err != nil {
+				return stepLoopResult{}, err
+			} else if followed {
+				if !isBlankFinalAnswer(assistantMsg) {
+					interactiveAnswer = textutil.Value(assistantMsg)
+				}
+				continue
+			}
+			if silentFinalAnswer || decision == headlessFinishEmptyExit {
 				return stepLoopResult{SilentFinal: true, ExecutedToolCall: executedToolCall}, nil
 			}
 
@@ -564,6 +604,9 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 		return llm.Request{}, false, err
 	}
 	if err := s.engine.prepareRequestGenerationContext(ctx, stepID); err != nil {
+		return llm.Request{}, false, err
+	}
+	if _, err := e.announceResources(stepID, false); err != nil {
 		return llm.Request{}, false, err
 	}
 	now := e.transcriptRuntimeState().now()
@@ -903,6 +946,10 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 	}
 	completed, completeErr := s.completeCurrentNodeExecutionFromParsed(ctx, stepID, parsed)
 	if completeErr != nil && !completed.IsApplied() {
+		var blockers *serverapi.ResourceBlockers
+		if errors.As(completeErr, &blockers) {
+			return true, false, e.steer(stepID, steering.ModelFeedback[*outputReducer](resourceCompletionGuidance(blockers)))
+		}
 		if !isWorkflowCompletionValidationError(completeErr) {
 			return true, true, completeErr
 		}

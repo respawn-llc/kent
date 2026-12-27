@@ -5,6 +5,7 @@ import (
 
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
+	resourcepb "core/shared/protoapi/gen/kent/api/resource"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
 
@@ -17,6 +18,8 @@ type TaskListError struct {
 
 func taskEntityGeneratedError(code string, detail proto.Message) error {
 	switch typed := detail.(type) {
+	case *resourcepb.CompletionBlockers:
+		return protoapi.ResourceBlockersFromProto(typed)
 	case *taskpb.TaskNotFoundDetails:
 		return serverapi.ErrWorkflowTaskNotFound
 	case *taskpb.SelfTargetDetails:

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"core/internal/testharness/testsetup"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -44,11 +47,9 @@ func (c *fakeWorkflowController) bindWorkflowCompletionEngine(engine *Engine) {
 }
 
 func (c *fakeWorkflowController) CompleteAgentCurrentNode(_ context.Context, req workflowruntime.AgentCompletionRequest) (workflowruntime.CompletionResult, error) {
-	result, err := c.acceptCompletionForTest(req)
-	if err != nil {
-		return workflowruntime.CompletionResult{}, err
-	}
-	return applyWorkflowCompletionForTest(c.engine, req, result)
+	return applyWorkflowCompletionForTest(c.engine, req, func() (workflowruntime.CompletionResult, error) {
+		return c.acceptCompletionForTest(req)
+	})
 }
 
 func (c *fakeWorkflowController) acceptCompletionForTest(
@@ -71,7 +72,7 @@ func (c *fakeWorkflowController) acceptCompletionForTest(
 func applyWorkflowCompletionForTest(
 	engine *Engine,
 	req workflowruntime.AgentCompletionRequest,
-	result workflowruntime.CompletionResult,
+	commit func() (workflowruntime.CompletionResult, error),
 ) (workflowruntime.CompletionResult, error) {
 	if engine == nil {
 		err := errors.New("test Workflow completion controller is not bound to an Engine")
@@ -80,9 +81,7 @@ func applyWorkflowCompletionForTest(
 	return engine.ApplyWorkflowAgentCompletion(
 		req.Provenance.ScopeID,
 		req.Provenance.StepID,
-		func() (workflowruntime.CompletionResult, error) {
-			return result, nil
-		},
+		commit,
 	)
 }
 
@@ -1187,6 +1186,139 @@ func TestWorkflowStructuredCompletionStopsWithoutAnotherTurn(t *testing.T) {
 	}
 	if goal := eng.Goal(); goal == nil || goal.Status != session.GoalStatusComplete {
 		t.Fatalf("goal after structured workflow completion = %+v, want complete", goal)
+	}
+}
+
+func TestWorkflowFinalWithResourceClaimsCanRetry(t *testing.T) {
+	submission := structuredFinalResponse(`{"commentary":"complete","summary":"done"}`)
+	for _, mode := range []config.WorkflowCompletionMode{config.WorkflowCompletionModeStructuredOutput, config.WorkflowCompletionModeUnstructured} {
+		t.Run(string(mode), func(t *testing.T) {
+			testWorkflowCompletionResourceRetry(t, mode, submission, submission, func(request llm.Request) string {
+				for _, message := range requestMessages(request) {
+					if message.Role == llm.RoleDeveloper && message.MessageType != nil && *message.MessageType == llm.MessageTypeErrorFeedback {
+						return messageContent(message)
+					}
+				}
+				return ""
+			})
+		})
+	}
+}
+
+func TestWorkflowCompleteNodeToolWithResourceClaimsCanRetry(t *testing.T) {
+	const blockedCallID = "call_blocked"
+	payload := json.RawMessage(`{"commentary":"complete","summary":"done"}`)
+	first := commentaryResponse("complete", completeNodeCall(blockedCallID, payload))
+	retry := commentaryResponse("complete", completeNodeCall("call_retry", payload))
+	testWorkflowCompletionResourceRetry(t, config.WorkflowCompletionModeTool, first, retry, func(request llm.Request) string {
+		for _, item := range request.Items {
+			if item.Type != llm.ResponseItemTypeFunctionCallOutput || item.CallID == nil || *item.CallID != blockedCallID {
+				continue
+			}
+			var result struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(item.Output, &result); err != nil {
+				return ""
+			}
+			return result.Error
+		}
+		return ""
+	})
+}
+
+type workflowCompletionRetryClient struct {
+	*fakeClient
+	beforeGenerate func(llm.Request, int) error
+}
+
+func (c workflowCompletionRetryClient) Generate(ctx context.Context, request llm.Request, callbacks llm.StreamCallbacks) (llm.Response, error) {
+	c.mu.Lock()
+	callIndex := len(c.calls)
+	c.mu.Unlock()
+	if err := c.beforeGenerate(request, callIndex); err != nil {
+		return llm.Response{}, err
+	}
+	return c.fakeClient.Generate(ctx, request, callbacks)
+}
+
+func testWorkflowCompletionResourceRetry(
+	t *testing.T,
+	mode config.WorkflowCompletionMode,
+	first, retry llm.Response,
+	refusal func(llm.Request) string,
+) {
+	t.Helper()
+	const held, pending = "held-workflow-resource", "queued-workflow-resource"
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	controller := &fakeWorkflowController{}
+	workflowCfg := testWorkflowConfig(controller, mode)
+	workflowCfg.MaxInvalidCompletionAttempts = 1
+
+	var eng *Engine
+	var sessionID runtimeids.SessionID
+	var firstStepID string
+	client := workflowCompletionRetryClient{
+		fakeClient: &fakeClient{responses: []llm.Response{first, retry}},
+		beforeGenerate: func(request llm.Request, callIndex int) error {
+			active := eng.ActiveRun()
+			if active == nil {
+				return errors.New("workflow model generation has no active step")
+			}
+			if callIndex == 0 {
+				firstStepID = active.StepID
+				return nil
+			}
+			if callIndex != 1 || active.StepID != firstStepID {
+				return errors.New("expected one retry in the original workflow step")
+			}
+			if got := controller.completed.Load(); got != 0 {
+				return fmt.Errorf("workflow committed %d completions before retry, want zero", got)
+			}
+			if eng.WorkflowTerminalState().Completed {
+				return errors.New("workflow became terminal before blocked completion was retried")
+			}
+			message := refusal(request)
+			lines := strings.Split(message, "\n")
+			if !slices.Contains(lines, "kent resource release -- "+held) ||
+				!slices.Contains(lines, "kent resource cancel -- "+pending) {
+				return fmt.Errorf("missing commands to clear resource claims in model refusal: %q", message)
+			}
+			if !owner.Release(sessionID, held, nil) || !owner.Cancel(sessionID, pending) {
+				return errors.New("model could not release its grant and cancel its pending claim")
+			}
+			return nil
+		},
+	}
+	eng = mustNewWorkflowTestEngine(t, mustCreateTestSession(t), client, workflowCfg, Config{Leases: owner})
+	var err error
+	sessionID, err = runtimeids.ParseSessionID(eng.SessionID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := runtimeids.NewSessionID()
+	wait := time.Minute
+	if !owner.Claim(sessionID, held, leases.Options{}).Acquired ||
+		!owner.Claim(other, pending, leases.Options{}).Acquired ||
+		owner.Claim(sessionID, pending, leases.Options{Wait: &wait}).Pending == nil {
+		t.Fatal("could not seed a held resource and pending claim")
+	}
+	result, err := eng.SubmitWorkflowTurn(t.Context())
+	if err != nil {
+		t.Fatalf("workflow retry: %v", err)
+	}
+	assertModelCallCount(t, client.fakeClient, 2)
+	if result.Completion == nil || !result.Completion.IsApplied() {
+		t.Fatalf("workflow completion after retry = %+v", result.Completion)
+	}
+	requests := controller.completionRequests()
+	if len(requests) != 1 || requests[0].Provenance.ScopeID != workflowCfg.ScopeID ||
+		requests[0].Provenance.StepID.String() != firstStepID {
+		t.Fatalf("expected one commit from the original execution and step: %+v", requests)
+	}
+	if got := controller.violations.Load(); got != 0 {
+		t.Fatalf("protocol violations = %d, want zero", got)
 	}
 }
 

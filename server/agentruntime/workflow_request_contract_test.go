@@ -616,14 +616,16 @@ func (c *workflowCompletionAccountingController) CompleteAgentCurrentNode(
 	_ context.Context,
 	request workflowruntime.AgentCompletionRequest,
 ) (workflowruntime.CompletionResult, error) {
-	c.completionMu.Lock()
-	c.completionRequests = append(c.completionRequests, request)
-	c.completionMu.Unlock()
-	c.completions.Add(1)
 	return applyWorkflowCompletionForTest(
 		c.externallyCompletedWorkflowController.engine,
 		request,
-		workflowruntime.CompletionResult{State: workflowruntime.CompletionStateApplied},
+		func() (workflowruntime.CompletionResult, error) {
+			c.completionMu.Lock()
+			c.completionRequests = append(c.completionRequests, request)
+			c.completionMu.Unlock()
+			c.completions.Add(1)
+			return workflowruntime.CompletionResult{State: workflowruntime.CompletionStateApplied}, nil
+		},
 	)
 }
 

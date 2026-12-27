@@ -11,6 +11,7 @@ import "kent/api/chat/chat.proto";
 import "kent/api/prompt_command/prompt_command.proto";
 import "kent/api/prompt_command/validation.proto";
 import "kent/api/project/session_catalog.proto";
+import "kent/api/resource/resource.proto";
 import "kent/api/server/server.proto";
 import "kent/api/shared/foundation.proto";
 import "kent/api/shared/session_selector.proto";
@@ -386,6 +387,7 @@ message LiveWaitRequest {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
+  bool force = 3;
 }
 
 message LiveWaitAssistantFinalAnswer {
@@ -1008,6 +1010,10 @@ message LiveWaitError {
     (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
   ];
   oneof detail {
+    kent.api.resource.Failure possible_deadlock = 9 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "possible_deadlock"
+    }];
     kent.api.shared.SessionSelfTargetDetails self_target = 8 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "self_target"
@@ -1165,6 +1171,10 @@ message GoalCompleteError {
     (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
   ];
   oneof detail {
+    kent.api.resource.CompletionBlockers resource_blockers = 6 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "resource_blockers"
+    }];
     RuntimeUnavailableDetails runtime_unavailable = 2 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "runtime_unavailable"

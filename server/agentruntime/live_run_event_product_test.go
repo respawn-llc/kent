@@ -3,17 +3,210 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
+
+func TestHeadlessRunLeaseEscapeSelectsLatestCandidateAcrossGoalSteps(t *testing.T) {
+	t.Run("terminal response refused in the Goal Step", func(t *testing.T) {
+		testHeadlessGoalLeaseEscape(t, false)
+	})
+	t.Run("Goal hold drops after an accepted Step", func(t *testing.T) {
+		testHeadlessGoalLeaseEscape(t, true)
+	})
+}
+
+func testHeadlessGoalLeaseEscape(t *testing.T, deferred bool) {
+	store := mustCreateTestSession(t)
+	leasesOwner := leases.New()
+	t.Cleanup(leasesOwner.Close)
+	id := runtimeids.SessionIDFromProto(store.Meta().SessionID)
+	other := runtimeids.NewSessionID()
+	wait := time.Minute
+	if leasesOwner.Claim(id, "held", leases.Options{}).Grant == nil ||
+		leasesOwner.Claim(other, "queued", leases.Options{}).Grant == nil {
+		t.Fatal("could not acquire test leases")
+	}
+	pending := leasesOwner.Claim(id, "queued", leases.Options{Wait: &wait}).Pending
+	if pending == nil {
+		t.Fatal("could not queue test claim")
+	}
+	events := &liveRunEventCollector{}
+	client := newScriptedGoalLoopClient()
+	var eng *Engine
+	pause := func() error {
+		_, err := eng.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser)
+		return err
+	}
+	var goalStepEnding bool
+	eng = mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+		Model: "gpt-6-sol", Leases: leasesOwner,
+		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+		OnEvent: func(event Event) {
+			events.accept(event)
+			if !deferred {
+				return
+			}
+			if event.RunState != nil && event.RunState.ActiveKind == ActiveKindGoalLoop &&
+				event.RunState.Status == RunStatusCompleted {
+				goalStepEnding = true
+			}
+			// Runtime activity publication follows completion and retaining the
+			// Run on the Goal hold, while the Goal runner is still unwinding.
+			if goalStepEnding && event.Kind == EventRuntimeActivityChanged {
+				goalStepEnding = false
+				if err := pause(); err != nil {
+					t.Error(err)
+				}
+			}
+		},
+	})
+	client.beforeReturn = func(call int) {
+		if !deferred && call == 3 {
+			if err := pause(); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	blankCall, firstWarning := 5, 4
+	if deferred {
+		blankCall, firstWarning = 3, 3
+	}
+	client.response = func(call int, req llm.Request) llm.Response {
+		warnings := 0
+		for _, message := range requestMessages(req) {
+			if message.Role == llm.RoleDeveloper && message.MessageType != nil &&
+				*message.MessageType == llm.MessageTypeErrorFeedback {
+				warnings++
+			}
+		}
+		if want := max(0, call-firstWarning+1); warnings != want {
+			t.Errorf("request %d contained %d finish warnings, want %d", call, warnings, want)
+		}
+		if call >= blankCall {
+			return finalTextResponse("")
+		}
+		return finalTextResponse(fmt.Sprintf("reply %d", call))
+	}
+	if _, err := eng.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- eng.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil)
+	}()
+	client.waitStarted(t, 1)
+	handle, err := eng.CaptureActiveRunResult()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.releaseCall(1)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for call := 2; call <= blankCall; call++ {
+		if err := client.waitStartedOrRunFinished(t.Context(), call, handle); err != nil {
+			t.Fatalf("provider call %d: %v", call, err)
+		}
+		client.releaseCall(call)
+	}
+	want := fmt.Sprintf("reply %d", blankCall-1)
+	result, err := handle.Wait(t.Context())
+	if err != nil || result.Status != RunStatusCompleted || messageContent(result.AssistantMessage) != want ||
+		result.EscapeProvenance == nil {
+		t.Fatalf("Run result = %+v, %v", result, err)
+	}
+	waitEngineLifecycleTasks(t, eng)
+	if event := events.single(t); event.GroupID != result.GroupID || messageContent(event.AssistantMessage) != want {
+		t.Fatalf("observed Run result = %+v", event)
+	}
+	if view := leasesOwner.Inspect("queued"); leasesOwner.Inspect("held") != nil || view == nil ||
+		len(view.Holders) != 1 || view.Holders[0].Session != other {
+		t.Fatal("empty exit did not clear only the completing Session's claims")
+	}
+	select {
+	case result := <-pending:
+		if !result.Canceled {
+			t.Fatalf("pending claim after empty exit = %+v, want canceled", result)
+		}
+	default:
+		t.Fatal("empty exit did not cancel the Session's pending claim")
+	}
+}
+
+func TestHeadlessRunLeaseEscapeWithoutCandidateHasNoFinalAnswer(t *testing.T) {
+	store := mustCreateTestSession(t)
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	if owner.Claim(store.Identity().ID, "held", leases.Options{}).Grant == nil {
+		t.Fatal("could not acquire test lease")
+	}
+	client := newScriptedGoalLoopClient()
+	client.response = func(int, llm.Request) llm.Response { return finalTextResponse("") }
+	events := &liveRunEventCollector{}
+	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
+		Model: "gpt-6-sol", Leases: owner, OnEvent: events.accept,
+	})
+	done := make(chan error, 1)
+	go func() {
+		done <- eng.SubmitHeadlessPrompt(t.Context(), "finish silently", nil, nil)
+	}()
+	client.waitStarted(t, 1)
+	handle, err := eng.CaptureActiveRunResult()
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitting, decline := make(chan struct{}), make(chan struct{})
+	declineSteer := sync.OnceFunc(func() { close(decline) })
+	defer declineSteer()
+	steerDone := make(chan error, 1)
+	go func() {
+		_, _, _, err := eng.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "possible continuation", func(func() (bool, error)) (bool, error) {
+			close(admitting)
+			<-decline
+			return false, nil
+		})
+		steerDone <- err
+	}()
+	pendingWorkTestWait(t, admitting, "Steer admission")
+	client.releaseCall(1)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	declineSteer()
+	if err := <-steerDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("declined Steer error = %v, want canceled", err)
+	}
+	if err := client.waitStartedOrRunFinished(t.Context(), 2, handle); err != nil {
+		t.Fatal(err)
+	}
+	client.releaseCall(2)
+	result, err := handle.Wait(t.Context())
+	if !errors.Is(err, ErrLiveRunNoFinalAnswer) || result.Status != RunStatusCompleted ||
+		result.ResultKind != LiveRunResultNoFinalAnswer {
+		t.Fatalf("Run result = %+v, %v", result, err)
+	}
+	waitEngineLifecycleTasks(t, eng)
+	if event := events.single(t); event.GroupID != result.GroupID || event.ResultKind != LiveRunResultNoFinalAnswer {
+		t.Fatalf("observed Run result = %+v", event)
+	}
+	if owner.Inspect("held") != nil {
+		t.Fatal("empty exit left the Session's grant held")
+	}
+}
 
 func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 	t.Parallel()

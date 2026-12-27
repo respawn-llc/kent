@@ -8,11 +8,65 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/leases"
 	"core/server/llm"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
 	"core/shared/textutil"
 )
+
+func TestExactExecutionSettlesResourceClaimsOnFailureOrStop(t *testing.T) {
+	for _, mode := range []string{"complete", "fail", "stop"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newSessionRuntimeFixture(t)
+			owner := leases.New()
+			fixture.authority.options.Leases = owner
+			id := lifecycleSessionID(t, fixture)
+			resource := "exact-execution-claim"
+			if owner.Claim(id, resource, leases.Options{}).Grant == nil {
+				t.Fatal("failed to acquire resource")
+			}
+			plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+			openLifecycleRuntime(t, fixture.authority, id, &plan)
+			runnerErr := errors.New("execution failed outside a model Step")
+			handle, err := fixture.authority.StartAgentExecution(t.Context(), AgentExecutionRequest{
+				Descriptor: mustOpenSessionDescriptor(t, id), Resource: CurrentAgentResource{},
+				Runner: func(ctx context.Context, _ ExecutionScope, _ AgentRuntimeBridge) error {
+					switch mode {
+					case "fail":
+						return runnerErr
+					case "stop":
+						<-ctx.Done()
+						return context.Cause(ctx)
+					default:
+						return nil
+					}
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var wantErr error
+			switch mode {
+			case "fail":
+				wantErr = runnerErr
+			case "stop":
+				if err := handle.Stop(ctx); err != nil {
+					t.Fatal(err)
+				}
+				wantErr = context.Canceled
+			}
+			if err := handle.Wait(ctx); !errors.Is(err, wantErr) {
+				t.Fatalf("execution result = %v, want %v", err, wantErr)
+			}
+			if held := owner.Inspect(resource) != nil; held != (mode == "complete") {
+				t.Fatalf("resource held after %s = %t", mode, held)
+			}
+		})
+	}
+}
 
 func TestExecutionStopJoinsQueuedModelWork(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)

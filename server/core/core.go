@@ -414,6 +414,10 @@ func (s *Core) RuntimeControlClient() apicontract.RuntimeControlService {
 	return s.runtimeControls
 }
 
+func (s *Core) ResourceClient() apicontract.ResourceService {
+	return s.runtimeControls
+}
+
 func (s *Core) RuntimeLiveControlClient() apicontract.RuntimeLiveControlService {
 	if s == nil || s.runtimeControls == nil {
 		return nil

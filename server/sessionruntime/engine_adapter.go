@@ -201,6 +201,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		return nil, err
 	}
 	deps := runtimewire.RuntimeDependencies{
+		Leases:             a.options.Leases,
 		Store:              store,
 		EventLog:           eventLog,
 		ConnectionResolver: a.options.ConnectionResolver,

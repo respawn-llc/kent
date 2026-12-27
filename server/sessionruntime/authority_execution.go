@@ -125,7 +125,16 @@ func (e *execution) finish(runErr error, stopErr error) {
 			runErr = errors.Join(runErr, workErr)
 		}
 	}
-	cleanupErr := e.cleanup()
+	var claimErr error
+	if e.resource != nil && (runErr != nil || context.Cause(e.ctx) != nil) {
+		e.resource.mu.Lock()
+		accepted := e.admission == executionAccepted
+		e.resource.mu.Unlock()
+		if accepted {
+			claimErr = e.resource.engine.ClearFailedExecutionClaims()
+		}
+	}
+	cleanupErr := errors.Join(claimErr, e.cleanup())
 	if releaseAdmission != nil {
 		releaseAdmission()
 	}

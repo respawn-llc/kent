@@ -714,6 +714,7 @@ func (e *Engine) emitCommittedAssistantMessageEventRaw(stepID string, committed 
 		Kind:                        EventAssistantMessage,
 		StepID:                      exactStepIDPointer(stepID),
 		Message:                     committed.message,
+		RunProgressDeferred:         isRunFinal(committed.message) && e.liveRun.headless(stepID),
 		CommittedProvenance:         cloneTranscriptCommittedRowProvenance(committed.provenance),
 		AssistantStreamCorrelations: correlations,
 		CommittedTranscriptChanged:  true,

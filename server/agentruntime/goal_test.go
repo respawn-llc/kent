@@ -1333,6 +1333,7 @@ type scriptedGoalLoopClient struct {
 	release                  map[int]chan struct{}
 	releaseOnce              map[int]*sync.Once
 	beforeReturn             func(int)
+	response                 func(int, llm.Request) llm.Response
 	ignoreCancelUntilRelease bool
 }
 
@@ -1344,7 +1345,7 @@ func newScriptedGoalLoopClient() *scriptedGoalLoopClient {
 	}
 }
 
-func (c *scriptedGoalLoopClient) Generate(ctx context.Context, _ llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
+func (c *scriptedGoalLoopClient) Generate(ctx context.Context, req llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
 	c.mu.Lock()
 	c.calls++
 	call := c.calls
@@ -1369,7 +1370,25 @@ func (c *scriptedGoalLoopClient) Generate(ctx context.Context, _ llm.Request, _ 
 	if beforeReturn != nil {
 		beforeReturn(call)
 	}
+	if c.response != nil {
+		return c.response(call, req), nil
+	}
 	return llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(fmt.Sprintf("reply %d", call)), Phase: textutil.Value(llm.MessagePhaseFinal)}}, nil
+}
+
+func (c *scriptedGoalLoopClient) waitStartedOrRunFinished(ctx context.Context, call int, run *LiveRunWaitHandle) error {
+	c.mu.Lock()
+	started := c.channelLocked(c.started, call)
+	c.mu.Unlock()
+	select {
+	case <-started:
+		return nil
+	case <-run.Done():
+		result, err := run.Wait(ctx)
+		return fmt.Errorf("Run ended early with status %v and answer %q: %v", result.Status, messageContent(result.AssistantMessage), err)
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
 }
 
 func (c *scriptedGoalLoopClient) ProviderCapabilities(context.Context) (llm.ProviderCapabilities, error) {

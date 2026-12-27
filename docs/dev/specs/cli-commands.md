@@ -432,7 +432,6 @@
 ## Task Observation
 
 - `kent task wait <task>` and `kent task watch <task>` resolve a Project-scoped Task and observe it through server-owned event notification.
-- Both commands must accept `--force` for the [possible-cycle override](shared-resource-leases.md#possible-deadlocks).
 - Task observation never polls read commands or mutates the Task.
 - Task wait ignores Questions, access requests, Workflow Transition Approvals, and successful intermediate Node completion.
 - Task wait returns for a current-work Interrupted outcome, a current Session or Script Execution error, or Task done.

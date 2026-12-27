@@ -251,7 +251,9 @@ func goalCompleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 		}
 		response, err := remote.CompleteGoal(ctx, &runtimepb.GoalMutationRequest{SessionId: protoapi.SessionSelectorToProto(target), Actor: actor, StepId: stepID})
 		if err != nil {
-			fmt.Fprintln(stderr, goalMutationCommandError(target.String(), err))
+			if !writeResourceCompletionBlockers(stderr, err) {
+				fmt.Fprintln(stderr, goalMutationCommandError(target.String(), err))
+			}
 			return 1
 		}
 		if response.Kind != runtimepb.GoalMutationResultKind_GOAL_MUTATION_RESULT_KIND_AUTHORITATIVE_GOAL ||

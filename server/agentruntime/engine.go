@@ -13,6 +13,7 @@ import (
 	"core/server/agentruntime/internal/eiq"
 	"core/server/agentruntime/internal/steering"
 	"core/server/chatcontext"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -73,6 +74,7 @@ func normalizeCacheWarningMode(mode config.CacheWarningMode) (config.CacheWarnin
 }
 
 type Config struct {
+	Leases                          *leases.Owner
 	InitialConnection               *PreparedConnection
 	ConnectionID                    *config.ConnectionID
 	ResolveConnection               ConnectionResolver
@@ -339,7 +341,7 @@ func New(
 	eng.stepLifecycle = &defaultExclusiveStepLifecycle{engine: eng}
 	eng.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: eng}
 	eng.messageFlow = newDefaultMessageLifecycle(eng)
-	eng.liveRun = newLiveRunCoordinator(eng.messageFlow.queue, eng.publishLiveRunFinished)
+	eng.liveRun = newLiveRunCoordinator(eng)
 	eng.toolFlow = &defaultToolExecutor{engine: eng}
 	eng.stepFlow = &defaultStepExecutor{engine: eng}
 
@@ -801,14 +803,27 @@ func (e *Engine) SubmitUserMessageWithHooks(ctx context.Context, text string, on
 }
 
 func (e *Engine) SubmitUserMessageWithOutcomeWithHooks(ctx context.Context, text string, onActive func(), onFlushed func()) (UserTurnResult, error) {
-	return e.submitUserMessageWithOutcome(ctx, text, onActive, onFlushed, nil)
+	return e.submitUserMessageWithOutcome(ctx, text, onActive, onFlushed, nil, false)
 }
 
 func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer, onActive func(), onFlushed func()) (assistant llm.Message, err error) {
+	return e.submitAgentSteer(ctx, steer, onActive, onFlushed, false)
+}
+
+func (e *Engine) SubmitHeadlessPrompt(ctx context.Context, prompt string, steer *AgentSteer, onActive func()) error {
+	if steer != nil {
+		_, err := e.submitAgentSteer(ctx, *steer, onActive, nil, true)
+		return err
+	}
+	_, err := e.submitUserMessageWithOutcome(ctx, prompt, onActive, nil, nil, true)
+	return err
+}
+
+func (e *Engine) submitAgentSteer(ctx context.Context, steer AgentSteer, onActive func(), onFlushed func(), headless bool) (assistant llm.Message, err error) {
 	if e.closed.Load() {
 		return llm.Message{}, ErrEngineClosed
 	}
-	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn}, func(stepCtx context.Context, stepID string) error {
+	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn, HeadlessRun: headless}, func(stepCtx context.Context, stepID string) error {
 		if onActive != nil {
 			onActive()
 		}
@@ -830,14 +845,14 @@ func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer
 }
 
 func (e *Engine) submitUserMessage(ctx context.Context, text string, onActive func(), onFlushed func(), accept CommandAcceptance) (assistant llm.Message, err error) {
-	outcome, err := e.submitUserMessageWithOutcome(ctx, text, onActive, onFlushed, accept)
+	outcome, err := e.submitUserMessageWithOutcome(ctx, text, onActive, onFlushed, accept, false)
 	if outcome.FinalAnswer != nil {
 		assistant = *outcome.FinalAnswer
 	}
 	return assistant, err
 }
 
-func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, onActive func(), onFlushed func(), accept CommandAcceptance) (outcome UserTurnResult, err error) {
+func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, onActive func(), onFlushed func(), accept CommandAcceptance, headless bool) (outcome UserTurnResult, err error) {
 	if text == "" {
 		return UserTurnResult{}, errors.New("empty message")
 	}
@@ -845,7 +860,7 @@ func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, 
 		return UserTurnResult{}, ErrEngineClosed
 	}
 
-	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn}, func(stepCtx context.Context, stepID string) error {
+	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn, HeadlessRun: headless}, func(stepCtx context.Context, stepID string) error {
 		if onActive != nil {
 			onActive()
 		}
