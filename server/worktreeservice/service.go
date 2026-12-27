@@ -187,36 +187,6 @@ type TaskExecutionRootPreparationRequest struct {
 	BranchName       *string
 }
 
-type LockedTaskWorktreeCause string
-
-const (
-	LockedTaskWorktreeCauseDetachedHead     LockedTaskWorktreeCause = "detached_head"
-	LockedTaskWorktreeCauseInvalidRoot      LockedTaskWorktreeCause = "invalid_root"
-	LockedTaskWorktreeCauseRootInaccessible LockedTaskWorktreeCause = "root_inaccessible"
-	LockedTaskWorktreeCauseMissingBranch    LockedTaskWorktreeCause = "missing_branch"
-	LockedTaskWorktreeCauseConflict         LockedTaskWorktreeCause = "conflict"
-	LockedTaskWorktreeCauseGitFailure       LockedTaskWorktreeCause = "git_failure"
-)
-
-type LockedTaskWorktreeError struct {
-	Cause LockedTaskWorktreeCause
-	Err   error
-}
-
-func (e *LockedTaskWorktreeError) Error() string {
-	if e == nil {
-		return "locked task worktree is unavailable"
-	}
-	return "locked task worktree is unavailable: " + string(e.Cause)
-}
-
-func (e *LockedTaskWorktreeError) Unwrap() error {
-	if e == nil {
-		return nil
-	}
-	return e.Err
-}
-
 type TaskWorktreeMaterialization struct {
 	RetainedPreviousWorktree *worktreepb.RetainedPreviousWorktree
 	Worktree                 *worktreepb.TopologyEntry
@@ -360,21 +330,28 @@ func (s *Service) ResolveExecutionTarget(ctx context.Context, sourceRoot string,
 	}, nil
 }
 
+type lockedTaskWorktreeError struct {
+	Cause serverapi.WorkflowLockedExecutionTargetCause
+	Err   error
+}
+
+func (e *lockedTaskWorktreeError) Error() string {
+	return "locked task worktree is unavailable: " + string(e.Cause)
+}
+
+func (e *lockedTaskWorktreeError) Unwrap() error { return e.Err }
+
+func executionTargetError(err error) error {
+	var locked *lockedTaskWorktreeError
+	if errors.As(err, &locked) {
+		return &serverapi.WorkflowLockedExecutionTargetError{Cause: locked.Cause}
+	}
+	return err
+}
+
 func (s *Service) RestoreExecutionTarget(ctx context.Context, req workflow.ExecutionTargetRestoreRequest) error {
 	_, err := s.RestoreLockedTaskWorktree(ctx, req)
 	return executionTargetError(err)
-}
-
-func (s *Service) InspectExecutionTarget(ctx context.Context, req workflow.ExecutionTargetRestoreRequest) error {
-	return executionTargetError(s.InspectLockedTaskWorktree(ctx, req))
-}
-
-func executionTargetError(err error) error {
-	var locked *LockedTaskWorktreeError
-	if errors.As(err, &locked) {
-		return &serverapi.WorkflowLockedExecutionTargetError{Cause: serverapi.WorkflowLockedExecutionTargetCause(locked.Cause)}
-	}
-	return err
 }
 
 func (s *Service) InspectProspectiveInitialTaskBranch(ctx context.Context, sourceWorkspaceRoot string, branchName string) error {
@@ -458,7 +435,7 @@ func (s *Service) prepareTaskTarget(ctx context.Context, task sqlitegen.TaskReco
 			return TaskWorktreeMaterialization{}, errors.New("replacement preparation requires a locked managed target")
 		}
 		_, inspectionErr := s.resolveLockedTaskWorktree(ctx, workflow.ExecutionTargetRestoreRequest{TaskID: req.TaskID}, task, workspace)
-		var unavailable *LockedTaskWorktreeError
+		var unavailable *lockedTaskWorktreeError
 		if inspectionErr == nil {
 			return TaskWorktreeMaterialization{}, workflowstore.ErrExecutionTargetAlreadyLocked
 		}
@@ -686,7 +663,7 @@ func (s *Service) RestoreLockedTaskWorktree(ctx context.Context, req workflow.Ex
 	})
 }
 
-func (s *Service) InspectLockedTaskWorktree(ctx context.Context, req workflow.ExecutionTargetRestoreRequest) error {
+func (s *Service) InspectExecutionTarget(ctx context.Context, req workflow.ExecutionTargetRestoreRequest) error {
 	task, err := s.metadata.Queries().GetTask(ctx, string(req.TaskID))
 	if err != nil {
 		return err
@@ -696,7 +673,7 @@ func (s *Service) InspectLockedTaskWorktree(ctx context.Context, req workflow.Ex
 		return err
 	}
 	_, err = s.resolveLockedTaskWorktree(ctx, req, task, workspace)
-	return err
+	return executionTargetError(err)
 }
 
 func (s *Service) resolveLockedTaskWorktree(ctx context.Context, req workflow.ExecutionTargetRestoreRequest, task sqlitegen.TaskRecord, workspace taskSourceWorkspace) (func(context.Context) (TaskWorktreeMaterialization, error), error) {
@@ -710,8 +687,7 @@ func (s *Service) resolveLockedTaskWorktree(ctx context.Context, req workflow.Ex
 				BranchName: *req.InitialBranchAssertion,
 			}
 		}
-		_, err := s.restoreUnboundLockedTaskWorktree(task, workspace)
-		return nil, err
+		return nil, s.unboundTaskWorktreeError(task, workspace)
 	}
 	worktreeID := strings.TrimSpace(task.ManagedWorktreeID.String)
 	record, err := s.metadata.GetWorktreeRecordByID(ctx, worktreeID)
@@ -740,7 +716,7 @@ func (s *Service) resolveLockedTaskWorktree(ctx context.Context, req workflow.Ex
 	}
 	record.CanonicalRoot, err = s.managedRoots.validatePersistedRoot(record.CanonicalRoot, workspace.RootPath)
 	if err != nil {
-		return nil, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseInvalidRoot, Err: err}
+		return nil, &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseInvalidRoot, Err: err}
 	}
 	return func(ctx context.Context) (TaskWorktreeMaterialization, error) {
 		return s.rebindHealthyManagedTaskWorktree(ctx, task, workspace, record, identity)
@@ -759,15 +735,15 @@ func isManagedExecutionTargetMode(mode sql.NullString) bool {
 	}
 }
 
-func (s *Service) restoreUnboundLockedTaskWorktree(task sqlitegen.TaskRecord, workspace taskSourceWorkspace) (TaskWorktreeMaterialization, error) {
+func (s *Service) unboundTaskWorktreeError(task sqlitegen.TaskRecord, workspace taskSourceWorkspace) error {
 	occupied, err := s.managedRoots.exactTaskRootOccupied(workspace.RootPath, task.ShortID)
 	if err != nil {
-		return TaskWorktreeMaterialization{}, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseRootInaccessible, Err: err}
+		return &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseRootInaccessible, Err: err}
 	}
 	if occupied {
-		return TaskWorktreeMaterialization{}, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseConflict}
+		return &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseConflict}
 	}
-	return TaskWorktreeMaterialization{}, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseMissingBranch}
+	return &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseMissingBranch}
 }
 
 func (s *Service) inspectManagedTaskWorktree(
@@ -778,12 +754,12 @@ func (s *Service) inspectManagedTaskWorktree(
 ) (metadata.WorktreeRecord, GitWorktree, error) {
 	validatedRoot, err := s.managedRoots.validatePersistedRoot(record.CanonicalRoot, workspace.RootPath)
 	if err != nil {
-		return metadata.WorktreeRecord{}, GitWorktree{}, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseInvalidRoot, Err: err}
+		return metadata.WorktreeRecord{}, GitWorktree{}, &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseInvalidRoot, Err: err}
 	}
 	record.CanonicalRoot = validatedRoot
 	revision, err := s.git.ResolveHEAD(ctx, record.CanonicalRoot)
 	if err != nil {
-		return metadata.WorktreeRecord{}, GitWorktree{}, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseGitFailure, Err: err}
+		return metadata.WorktreeRecord{}, GitWorktree{}, &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseGitFailure, Err: err}
 	}
 	recordedBranch := identity.branch
 	if recordedBranch == nil {
@@ -875,29 +851,29 @@ type managedTaskWorktreeCreationRequest struct {
 
 func (s *Service) resolveMissingLockedTaskWorktree(ctx context.Context, req workflow.ExecutionTargetRestoreRequest, task sqlitegen.TaskRecord, workspace taskSourceWorkspace, record metadata.WorktreeRecord) (func(context.Context) (TaskWorktreeMaterialization, error), error) {
 	if _, err := s.managedRoots.resolveExplicitRoot(record.CanonicalRoot, workspace.RootPath); err != nil {
-		return nil, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseInvalidRoot, Err: err}
+		return nil, &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseInvalidRoot, Err: err}
 	}
 	gitMetadata, err := worktreeGitMetadataFromRecord(record)
 	if err != nil {
-		return nil, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseInvalidRoot, Err: err}
+		return nil, &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseInvalidRoot, Err: err}
 	}
 	if gitMetadata.Detached || gitMetadata.Branch == nil {
-		return nil, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseMissingBranch}
+		return nil, &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseMissingBranch}
 	}
 	branchName := gitMetadata.Branch.Name()
 	exists, err := s.git.BranchExists(ctx, workspace.RootPath, branchName)
 	if err != nil {
-		return nil, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseGitFailure, Err: err}
+		return nil, &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseGitFailure, Err: err}
 	}
 	if !exists {
-		return nil, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseMissingBranch}
+		return nil, &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseMissingBranch}
 	}
 	registered, err := s.registeredWorktreeRoot(ctx, workspace.RootPath, record.CanonicalRoot)
 	if err != nil {
-		return nil, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseGitFailure, Err: err}
+		return nil, &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseGitFailure, Err: err}
 	}
 	if registered {
-		return nil, &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseConflict}
+		return nil, &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseConflict}
 	}
 	return func(ctx context.Context) (TaskWorktreeMaterialization, error) {
 		return s.createManagedTaskWorktree(ctx, managedTaskWorktreeCreationRequest{
@@ -1271,18 +1247,18 @@ func initialTaskLocalBranchCollision(branchName string) error {
 func lockedTaskWorktreeIdentityError(err error) error {
 	var identityErr *ManagedWorktreeIdentityError
 	if !errors.As(err, &identityErr) {
-		return &LockedTaskWorktreeError{Cause: LockedTaskWorktreeCauseGitFailure, Err: err}
+		return &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseGitFailure, Err: err}
 	}
-	cause := LockedTaskWorktreeCauseInvalidRoot
+	cause := serverapi.WorkflowLockedExecutionTargetCauseInvalidRoot
 	switch identityErr.Kind {
 	case ManagedWorktreeIdentityErrorDetachedHead:
-		cause = LockedTaskWorktreeCauseDetachedHead
+		cause = serverapi.WorkflowLockedExecutionTargetCauseDetachedHead
 	case ManagedWorktreeIdentityErrorRootInaccessible:
-		cause = LockedTaskWorktreeCauseRootInaccessible
+		cause = serverapi.WorkflowLockedExecutionTargetCauseRootInaccessible
 	case ManagedWorktreeIdentityErrorGitInspectionFailed:
-		cause = LockedTaskWorktreeCauseGitFailure
+		cause = serverapi.WorkflowLockedExecutionTargetCauseGitFailure
 	}
-	return &LockedTaskWorktreeError{Cause: cause, Err: err}
+	return &lockedTaskWorktreeError{Cause: cause, Err: err}
 }
 
 func sameCreationBaseCommit(creationBaseCommitOID *string, requestedCommitOID string) bool {
