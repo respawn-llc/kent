@@ -24,8 +24,8 @@ type WorkflowAssignment struct {
 	Prompt         workflowruntime.PromptContract
 }
 
-type WorkflowAssignmentSnapshot struct {
-	message  *llm.Message
+type preparedWorkflowAssignment struct {
+	message  llm.Message
 	thinking workflow.ThinkingMutation
 }
 
@@ -91,27 +91,22 @@ func (s WorkflowAssignmentSteer) Wait(ctx context.Context) (session.CommitReceip
 	return receipt, err
 }
 
-func (e *Engine) SteerWorkflowAssignment(assignment WorkflowAssignment) (WorkflowAssignmentSteer, error) {
-	snapshot, err := NewWorkflowAssignmentSnapshot(assignment)
-	if err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	return e.SteerWorkflowAssignmentSnapshot(snapshot)
-}
-
-func NewWorkflowAssignmentSnapshot(assignment WorkflowAssignment) (WorkflowAssignmentSnapshot, error) {
+func (e *Engine) SteerWorkflowAssignment(assignment WorkflowAssignment, thinking workflow.ThinkingMutation) (WorkflowAssignmentSteer, error) {
 	message, err := buildWorkflowAssignmentMessage(assignment)
 	if err != nil {
-		return WorkflowAssignmentSnapshot{}, err
-	}
-	return WorkflowAssignmentSnapshot{message: &message}, nil
-}
-
-func (e *Engine) SteerWorkflowAssignmentSnapshot(snapshot WorkflowAssignmentSnapshot) (WorkflowAssignmentSteer, error) {
-	if err := validateWorkflowAssignmentSnapshot(snapshot); err != nil {
 		return WorkflowAssignmentSteer{}, err
 	}
-	return e.steerWorkflowAssignmentSnapshot(snapshot)
+	if thinking.Kind() == workflow.ThinkingMutationSet {
+		if err := thinking.Value().Validate(); err != nil {
+			return WorkflowAssignmentSteer{}, err
+		}
+	}
+	if e == nil || e.closed.Load() {
+		return WorkflowAssignmentSteer{}, ErrEngineClosed
+	}
+	prepared := preparedWorkflowAssignment{message: message, thinking: thinking}
+	deferred, _ := sendIntent(e, eiq.DeliverAssignment[runtimeReducer](prepared))
+	return WorkflowAssignmentSteer{deferred: deferred}, nil
 }
 
 type workflowAssignmentPromptSelection struct {
@@ -179,19 +174,11 @@ func (e *Engine) steerPreparedWorkflowMessage(message llm.Message) (session.Comm
 	return e.steerWorkflowAssignmentMessage(message)
 }
 
-func (e *Engine) steerWorkflowAssignmentSnapshot(snapshot WorkflowAssignmentSnapshot) (WorkflowAssignmentSteer, error) {
-	if e == nil || e.closed.Load() {
-		return WorkflowAssignmentSteer{}, ErrEngineClosed
-	}
-	deferred, _ := sendIntent(e, eiq.RestoreAssignment[runtimeReducer](snapshot))
-	return WorkflowAssignmentSteer{deferred: deferred}, nil
-}
-
-func (r runtimeReducer) RestoreAssignment(ctx context.Context, snapshot WorkflowAssignmentSnapshot) (session.CommitReceipt, error) {
+func (r runtimeReducer) DeliverAssignment(ctx context.Context, assignment preparedWorkflowAssignment) (session.CommitReceipt, error) {
 	e := r.engine
-	switch snapshot.thinking.Kind() {
+	switch assignment.thinking.Kind() {
 	case workflow.ThinkingMutationSet:
-		if err := e.setThinkingValue(string(snapshot.thinking.Value())); err != nil {
+		if err := e.setThinkingValue(string(assignment.thinking.Value())); err != nil {
 			return session.CommitReceipt{}, err
 		}
 	case workflow.ThinkingMutationClear:
@@ -199,79 +186,7 @@ func (r runtimeReducer) RestoreAssignment(ctx context.Context, snapshot Workflow
 			return session.CommitReceipt{}, err
 		}
 	}
-	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.MetaContext[*outputReducer](contextPayload(snapshot.restorationMessage())))
-}
-
-func CapturePersistedWorkflowAssignment(
-	store *session.Store,
-) (WorkflowAssignmentSnapshot, bool, error) {
-	if store == nil {
-		return WorkflowAssignmentSnapshot{}, false, errors.New("session store is required")
-	}
-	activeAssignment, err := store.ActiveWorkflowAssignmentProjection()
-	if err != nil {
-		return WorkflowAssignmentSnapshot{}, false, err
-	}
-	snapshot := WorkflowAssignmentSnapshot{}
-	if activeAssignment != nil {
-		message, err := llmMessageFromSessionRecord(*activeAssignment)
-		if err != nil {
-			return WorkflowAssignmentSnapshot{}, false, err
-		}
-		snapshot.message = &message
-	}
-	if err := validateWorkflowAssignmentSnapshot(snapshot); err != nil {
-		return WorkflowAssignmentSnapshot{}, false, err
-	}
-	return snapshot, true, nil
-}
-
-func (s WorkflowAssignmentSnapshot) WithThinkingMutation(mutation workflow.ThinkingMutation) WorkflowAssignmentSnapshot {
-	s.thinking = mutation
-	return s
-}
-
-func SteerPersistedWorkflowAssignmentSnapshot(
-	store *session.Store,
-	snapshot WorkflowAssignmentSnapshot,
-) (WorkflowAssignmentSteer, error) {
-	if store == nil {
-		return WorkflowAssignmentSteer{}, errors.New("session store is required")
-	}
-	if err := validateWorkflowAssignmentSnapshot(snapshot); err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	engine, err := newPersistedSteeringEngine(store)
-	if err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	return completePersistedWorkflowAssignment(engine, snapshot.restorationMessage()), nil
-}
-
-func validateWorkflowAssignmentSnapshot(snapshot WorkflowAssignmentSnapshot) error {
-	if snapshot.thinking.Kind() == workflow.ThinkingMutationSet {
-		if err := snapshot.thinking.Value().Validate(); err != nil {
-			return err
-		}
-	}
-	if snapshot.message != nil &&
-		(snapshot.message.MessageType == nil || *snapshot.message.MessageType != llm.MessageTypeWorkflowMode) {
-		return errors.New("workflow assignment snapshot is required")
-	}
-	return nil
-}
-
-func (s WorkflowAssignmentSnapshot) restorationMessage() llm.Message {
-	if s.message != nil {
-		return *s.message
-	}
-	return llm.Message{
-		Role:        llm.RoleDeveloper,
-		MessageType: textutil.Value(llm.MessageTypeWorkflowModeExit),
-		Content: textutil.Value(
-			"The preceding Workflow assignment was discarded. There is no current executable Workflow Node until a later assignment arrives.",
-		),
-	}
+	return e.steerWorkflowAssignmentMessage(assignment.message)
 }
 
 func SteerPersistedWorkflowAssignment(

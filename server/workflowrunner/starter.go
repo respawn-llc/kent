@@ -144,13 +144,8 @@ func (s *Starter) deliverAssignment(
 				steer, steerErr = engine.SteerWorkflowAssignmentResume(ctx, assignment)
 				return steerErr
 			}
-			snapshot, snapshotErr := runtime.NewWorkflowAssignmentSnapshot(assignment)
-			if snapshotErr != nil {
-				return snapshotErr
-			}
-			snapshot = snapshot.WithThinkingMutation(thinkingMutation)
 			var steerErr error
-			steer, steerErr = engine.SteerWorkflowAssignmentSnapshot(snapshot)
+			steer, steerErr = engine.SteerWorkflowAssignment(assignment, thinkingMutation)
 			return steerErr
 		})
 	}

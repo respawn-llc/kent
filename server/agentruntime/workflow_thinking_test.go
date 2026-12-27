@@ -35,13 +35,9 @@ func TestWorkflowAssignmentAppliesThinkingInItsRuntimeFIFOPosition(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewThinkingValue: %v", err)
 	}
-	snapshot, err := NewWorkflowAssignmentSnapshot(workflowAssignmentForCompactionTest())
+	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest(), workflow.SetThinking(thinking))
 	if err != nil {
-		t.Fatalf("NewWorkflowAssignmentSnapshot: %v", err)
-	}
-	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot.WithThinkingMutation(workflow.SetThinking(thinking)))
-	if err != nil {
-		t.Fatalf("SteerWorkflowAssignmentSnapshot: %v", err)
+		t.Fatalf("SteerWorkflowAssignment: %v", err)
 	}
 
 	if err := engine.drainRuntimeOperations(t.Context()); err != nil {
@@ -74,11 +70,7 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 
 	previous := workflowAssignmentForCompactionTest()
 	previous.Prompt.Identity = "workflow-current-node/previous"
-	previousSnapshot, err := NewWorkflowAssignmentSnapshot(previous)
-	if err != nil {
-		t.Fatalf("build previous assignment snapshot: %v", err)
-	}
-	previousSteer, err := engine.SteerWorkflowAssignmentSnapshot(previousSnapshot)
+	previousSteer, err := engine.SteerWorkflowAssignment(previous, workflow.KeepThinking())
 	if err != nil {
 		t.Fatalf("queue previous assignment: %v", err)
 	}
@@ -119,11 +111,7 @@ func TestWorkflowAssignmentClearsThinkingOverride(t *testing.T) {
 	if err := engine.SetThinkingLevel(t.Context(), "low"); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := NewWorkflowAssignmentSnapshot(workflowAssignmentForCompactionTest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot.WithThinkingMutation(workflow.ClearThinking()))
+	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest(), workflow.ClearThinking())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,11 +251,7 @@ func workflowModeRecordCount(t *testing.T, store *session.Store) int {
 
 func applyAssignmentThinking(t *testing.T, engine *Engine, mutation workflow.ThinkingMutation) error {
 	t.Helper()
-	snapshot, err := NewWorkflowAssignmentSnapshot(workflowAssignmentForCompactionTest())
-	if err != nil {
-		return err
-	}
-	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot.WithThinkingMutation(mutation))
+	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest(), mutation)
 	if err != nil {
 		return err
 	}
@@ -297,20 +281,17 @@ func TestWorkflowAssignmentAcceptsStandardMaxAndCustomThinking(t *testing.T) {
 	}
 }
 
-func TestRestoringWorkflowAssignmentKeepsDesiredThinking(t *testing.T) {
+func TestWorkflowAssignmentKeepsDesiredThinking(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{ThinkingLevel: "medium"})
 	if err := engine.SetThinkingLevel(t.Context(), "medium"); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, _, err := CapturePersistedWorkflowAssignment(store)
-	if err != nil {
-		t.Fatal(err)
-	}
+	assignment := workflowAssignmentForCompactionTest()
 	if err := engine.SetThinkingLevel(t.Context(), "high"); err != nil {
 		t.Fatal(err)
 	}
-	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot)
+	steer, err := engine.SteerWorkflowAssignment(assignment, workflow.KeepThinking())
 	if err != nil {
 		t.Fatal(err)
 	}

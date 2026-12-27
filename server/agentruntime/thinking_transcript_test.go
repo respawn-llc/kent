@@ -66,17 +66,14 @@ func TestWorkflowThinkingTranscriptAfterCompaction(t *testing.T) {
 			target := testWorkflowConfig(controller, config.WorkflowCompletionModeTool)
 			target.Instructions.CurrentNode.NodeID = "target-node"
 			target.Instructions.ContextMode = string(workflow.ContextModeContinueSession)
-			assignment, err := NewWorkflowAssignmentSnapshot(WorkflowAssignment{
+			assignment := WorkflowAssignment{
 				ContextMode: workflow.ContextModeContinueSession, CompletionMode: target.CompletionMode,
 				Prompt: workflowruntime.PromptContract{
 					Identity:       workflowruntime.CurrentNodePromptIdentity(target.Instructions.CurrentNode),
 					CompletionMode: target.CompletionMode, Instructions: target.Instructions,
 				},
-			})
-			if err != nil {
-				t.Fatal(err)
 			}
-			steer, err := engine.SteerWorkflowAssignmentSnapshot(assignment.WithThinkingMutation(workflow.SetThinking("high")))
+			steer, err := engine.SteerWorkflowAssignment(assignment, workflow.SetThinking("high"))
 			if err != nil {
 				t.Fatal(err)
 			}
