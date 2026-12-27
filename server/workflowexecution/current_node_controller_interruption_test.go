@@ -397,7 +397,7 @@ func TestCurrentNodeControllerScopeFailurePersistsDespiteUnrelatedWorkerError(t 
 	}
 	stepCtx, cancelStep := context.WithCancel(t.Context())
 	defer cancelStep()
-	handle := startLiveTestWorkflowScript(t, controller, authority, reference, sessionruntime.DetachedScriptExecutionRequest{
+	handle := startLiveTestWorkflowScript(t, authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 		Command: sessionruntime.ScriptCommand{
 			Path: shellPath,
 			Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},

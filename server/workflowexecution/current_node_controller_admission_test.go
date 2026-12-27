@@ -480,7 +480,7 @@ func TestCurrentNodeControllerSteersUnclassifiedAutomaticAgentBeforeStartingIt(t
 	store.assignment = assignments
 	controller, err := NewCurrentNodeController(
 		store,
-		currentNodeTestPublicationRunner{runner: runner, authority: authority, store: store},
+		currentNodeTestPublicationRunner{runner: runner, store: store},
 		authority,
 		NewTaskMutationCoordinator(),
 		CurrentNodeControllerConfig{
@@ -537,16 +537,10 @@ type admissionCompletion struct {
 	err    error
 }
 
-func (r *admissionCompletionRunner) PublishCurrentNode(
-	_ context.Context,
-	_ workflow.CurrentNodeReference,
-	_ workflowruntime.TaskPromptDelivery,
-	start workflowExecutionStart,
-	_ *CurrentNodeController,
-) error {
-	handle, err := startTestWorkflowScript(r.authority, start, sessionruntime.DetachedScriptExecutionRequest{Command: r.command})
+func (r *admissionCompletionRunner) PublishCurrentNode(reference workflow.CurrentNodeReference, _ *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
+	handle, err := startTestWorkflowScript(r.authority, reference, sessionruntime.DetachedScriptExecutionRequest{Command: r.command})
 	r.completed <- admissionCompletion{handle: handle, err: err}
-	return err
+	return handle, err
 }
 
 func TestCurrentNodeControllerBoundsExplicitAdmissionSetupWithoutBlockingSiblings(t *testing.T) {

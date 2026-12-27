@@ -349,7 +349,7 @@ func (f *controllerQueueFixture) startAutomaticCompletion(controller *CurrentNod
 	if err != nil {
 		return nil, err
 	}
-	return startLiveTestWorkflowScript(f.t, controller, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
+	return startLiveTestWorkflowScript(f.t, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
 		Command: sessionruntime.ScriptCommand{Path: "/bin/sh", Args: []string{"-c", "true"}},
 		Finalize: func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, runErr error) error {
 			if runErr != nil {

@@ -47,7 +47,7 @@ func newCurrentNodeControllerWithAttentionForTest(
 ) *CurrentNodeController {
 	t.Helper()
 	controller, err := NewCurrentNodeController(store, currentNodeTestPublicationRunner{
-		runner: runner, authority: authority, store: store,
+		runner: runner, store: store,
 	}, authority, NewTaskMutationCoordinator(), CurrentNodeControllerConfig{
 		AgentConcurrency: concurrency,
 		Attention:        attention,
@@ -68,7 +68,7 @@ func newCurrentNodeControllerWithConfigForTest(
 ) *CurrentNodeController {
 	t.Helper()
 	controller, err := NewCurrentNodeController(store, currentNodeTestPublicationRunner{
-		runner: runner, authority: authority, store: store,
+		runner: runner, store: store,
 	}, authority, mutations, cfg)
 	if err != nil {
 		t.Fatalf("new current node controller: %v", err)
@@ -76,24 +76,8 @@ func newCurrentNodeControllerWithConfigForTest(
 	return controller
 }
 
-type workflowExecutionStart struct {
-	state *workflowExecutionStartState
-}
-
-type workflowExecutionStartState struct {
-	reference workflow.CurrentNodeReference
-	handle    sessionruntime.ExecutionHandle
-	onRetire  func()
-}
-
 type currentNodeTestRunner interface {
-	PublishCurrentNode(
-		context.Context,
-		workflow.CurrentNodeReference,
-		workflowruntime.TaskPromptDelivery,
-		workflowExecutionStart,
-		*CurrentNodeController,
-	) error
+	PublishCurrentNode(workflow.CurrentNodeReference, *CurrentNodeController) (sessionruntime.ExecutionHandle, error)
 }
 
 type preparingSiblingScriptRunner struct {
@@ -125,9 +109,8 @@ type currentNodeTestScriptRunner interface {
 }
 
 type currentNodeTestPublicationRunner struct {
-	runner    currentNodeTestRunner
-	authority *sessionruntime.Authority
-	store     *currentNodeControllerStore
+	runner currentNodeTestRunner
+	store  *currentNodeControllerStore
 }
 
 func (r currentNodeTestPublicationRunner) PrepareCurrentNode(ctx context.Context, input workflowstore.CurrentNodeStartContext, _ workflowruntime.TaskPromptDelivery) (CurrentNodePreparation, error) {
@@ -184,7 +167,7 @@ func (r currentNodeTestPublicationRunner) PrepareScriptPublication(
 			}
 		}
 		return &currentNodeTestScriptPublication{
-			runner: r.runner, authority: r.authority, reference: reference,
+			runner: r.runner, reference: reference,
 			controller: controller,
 		}, nil
 	}
@@ -203,42 +186,21 @@ func (r currentNodeTestPublicationRunner) startAgent(
 			return nil, err
 		}
 	}
-	state := &workflowExecutionStartState{
-		reference: reference,
-		onRetire:  onRetire,
-	}
-	if err := r.runner.PublishCurrentNode(
-		ctx,
-		reference,
-		delivery,
-		workflowExecutionStart{state: state},
-		controller,
-	); err != nil {
+	handle, err := r.runner.PublishCurrentNode(reference, controller)
+	if err != nil {
 		return nil, err
 	}
-	if state.handle == nil {
-		shellPath, err := exec.LookPath("sh")
-		if err != nil {
-			return nil, err
-		}
-		if _, err := startTestWorkflowScript(r.authority, workflowExecutionStart{state: state}, sessionruntime.DetachedScriptExecutionRequest{
-			Command: sessionruntime.ScriptCommand{Path: shellPath, Args: []string{"-c", "exit 0"}},
-		}); err != nil {
-			return nil, err
-		}
-	}
-	if state.onRetire != nil {
+	if onRetire != nil {
 		go func() {
-			_ = state.handle.Wait(context.Background())
-			state.onRetire()
+			_ = handle.Wait(context.Background())
+			onRetire()
 		}()
 	}
-	return state.handle, nil
+	return handle, nil
 }
 
 type currentNodeTestScriptPublication struct {
 	runner     currentNodeTestRunner
-	authority  *sessionruntime.Authority
 	reference  workflow.CurrentNodeReference
 	controller *CurrentNodeController
 }
@@ -250,34 +212,26 @@ func (p *currentNodeTestScriptPublication) Publish(
 	if err := admit(); err != nil {
 		return nil, nil, err
 	}
-	state := &workflowExecutionStartState{
-		reference: p.reference,
-	}
-	if err := p.runner.PublishCurrentNode(
-		context.Background(), p.reference, workflowruntime.TaskPromptDeliveryAssignment,
-		workflowExecutionStart{state: state}, p.controller,
-	); err != nil {
+	handle, err := p.runner.PublishCurrentNode(p.reference, p.controller)
+	if err != nil {
 		return nil, nil, err
 	}
-	if state.handle == nil {
+	if handle == nil {
 		return nil, nil, errors.New("test Script publication returned no execution handle")
 	}
-	return state.handle, func() {}, nil
+	return handle, func() {}, nil
 }
 
 func (p *currentNodeTestScriptPublication) Cancel() {}
 
 func startTestWorkflowScript(
 	authority *sessionruntime.Authority,
-	start workflowExecutionStart,
+	reference workflow.CurrentNodeReference,
 	request sessionruntime.DetachedScriptExecutionRequest,
 ) (sessionruntime.ExecutionHandle, error) {
-	if start.state == nil {
-		return nil, errors.New("test Workflow execution start is required")
-	}
 	request.Workflow = sessionruntime.WorkflowExecutionRef{
 		ProjectID: "project-test", WorkflowID: currentNodeControllerTestWorkflowID,
-		CurrentNode: start.state.reference,
+		CurrentNode: reference,
 	}
 	detached, err := authority.PrepareDetachedScriptExecution(context.Background(), request)
 	if err != nil {
@@ -285,33 +239,17 @@ func startTestWorkflowScript(
 	}
 	handle, launch, err := detached.Publish(context.Background(), func() error { return nil })
 	if err == nil {
-		start.state.handle = handle
 		launch()
 	}
 	return handle, err
 }
 
-func startLiveTestWorkflowScript(
-	t *testing.T,
-	controller *CurrentNodeController,
-	authority *sessionruntime.Authority,
-	reference workflow.CurrentNodeReference,
-	request sessionruntime.DetachedScriptExecutionRequest,
-) sessionruntime.ExecutionHandle {
+func startLiveTestWorkflowScript(t *testing.T, authority *sessionruntime.Authority, reference workflow.CurrentNodeReference, request sessionruntime.DetachedScriptExecutionRequest) sessionruntime.ExecutionHandle {
 	t.Helper()
-	request.Workflow = sessionruntime.WorkflowExecutionRef{
-		ProjectID: "project-test", WorkflowID: currentNodeControllerTestWorkflowID,
-		CurrentNode: reference,
-	}
-	detached, err := authority.PrepareDetachedScriptExecution(context.Background(), request)
+	handle, err := startTestWorkflowScript(authority, reference, request)
 	if err != nil {
-		t.Fatalf("prepare detached Script execution: %v", err)
+		t.Fatalf("start detached Script: %v", err)
 	}
-	handle, launch, err := detached.Publish(context.Background(), func() error { return nil })
-	if err != nil {
-		t.Fatalf("publish detached Script execution: %v", err)
-	}
-	launch()
 	return handle
 }
 
@@ -986,17 +924,24 @@ func (r *controlledScriptRunner) PrepareScriptPublication(
 	}, nil
 }
 
-func (r *controlledScriptRunner) PublishCurrentNode(
-	context.Context,
-	workflow.CurrentNodeReference,
-	workflowruntime.TaskPromptDelivery,
-	workflowExecutionStart,
-	*CurrentNodeController,
-) error {
-	return errors.New("generic Current Node publication must not be used for detached Script publication")
+func (r *controlledScriptRunner) PublishCurrentNode(workflow.CurrentNodeReference, *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
+	return nil, errors.New("generic Current Node publication must not be used for detached Script publication")
+}
+
+type defaultAgentPublication struct{}
+
+func (defaultAgentPublication) PublishCurrentNode(reference workflow.CurrentNodeReference, controller *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
+	shellPath, err := exec.LookPath("sh")
+	if err != nil {
+		return nil, err
+	}
+	return startTestWorkflowScript(controller.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
+		Command: sessionruntime.ScriptCommand{Path: shellPath, Args: []string{"-c", "exit 0"}},
+	})
 }
 
 type failingCurrentNodeRunner struct {
+	defaultAgentPublication
 	cause error
 }
 
@@ -1004,19 +949,12 @@ func (r failingCurrentNodeRunner) PrepareCurrentNode(context.Context, workflow.C
 	return r.cause
 }
 
-func (r failingCurrentNodeRunner) PublishCurrentNode(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery, workflowExecutionStart, *CurrentNodeController) error {
-	return nil
-}
-
 type blockingCurrentNodeRunner struct {
+	defaultAgentPublication
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
 	cause   error
-}
-
-func (r *blockingCurrentNodeRunner) PublishCurrentNode(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery, workflowExecutionStart, *CurrentNodeController) error {
-	return nil
 }
 
 func (r *blockingCurrentNodeRunner) PrepareCurrentNode(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery) error {
@@ -1031,13 +969,10 @@ func (r *blockingCurrentNodeRunner) PrepareCurrentNode(context.Context, workflow
 }
 
 type countingCurrentNodeRunner struct {
+	defaultAgentPublication
 	mu         sync.Mutex
 	count      int
 	deliveries []workflowruntime.TaskPromptDelivery
-}
-
-func (*countingCurrentNodeRunner) PublishCurrentNode(context.Context, workflow.CurrentNodeReference, workflowruntime.TaskPromptDelivery, workflowExecutionStart, *CurrentNodeController) error {
-	return nil
 }
 
 func (r *countingCurrentNodeRunner) PrepareCurrentNode(_ context.Context, _ workflow.CurrentNodeReference, delivery workflowruntime.TaskPromptDelivery) error {
@@ -1103,18 +1038,9 @@ type parallelExplicitRunner struct {
 func (*parallelExplicitRunner) UsesScriptPublication(workflow.CurrentNodeReference) bool { return true }
 
 type boundedExplicitAdmissionRunner struct {
+	defaultAgentPublication
 	entered chan workflow.CurrentNodeReference
 	release chan struct{}
-}
-
-func (r *boundedExplicitAdmissionRunner) PublishCurrentNode(
-	_ context.Context,
-	reference workflow.CurrentNodeReference,
-	_ workflowruntime.TaskPromptDelivery,
-	_ workflowExecutionStart,
-	_ *CurrentNodeController,
-) error {
-	return nil
 }
 
 func (r *boundedExplicitAdmissionRunner) PrepareCurrentNode(
@@ -1146,16 +1072,10 @@ func (*runningAndFinalizingScriptRunner) UsesScriptPublication(workflow.CurrentN
 	return true
 }
 
-func (r *runningAndFinalizingScriptRunner) PublishCurrentNode(
-	_ context.Context,
-	reference workflow.CurrentNodeReference,
-	_ workflowruntime.TaskPromptDelivery,
-	lease workflowExecutionStart,
-	controller *CurrentNodeController,
-) error {
+func (r *runningAndFinalizingScriptRunner) PublishCurrentNode(reference workflow.CurrentNodeReference, controller *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
 	switch {
 	case reference.Equal(r.running):
-		_, err := startTestWorkflowScript(r.authority, lease, sessionruntime.DetachedScriptExecutionRequest{
+		handle, err := startTestWorkflowScript(r.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 
 			Command: sessionruntime.ScriptCommand{
 				Path: r.shellPath,
@@ -1168,9 +1088,9 @@ func (r *runningAndFinalizingScriptRunner) PublishCurrentNode(
 				return nil
 			},
 		})
-		return err
+		return handle, err
 	case reference.Equal(r.finalizing):
-		_, err := startTestWorkflowScript(r.authority, lease, sessionruntime.DetachedScriptExecutionRequest{
+		handle, err := startTestWorkflowScript(r.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 
 			Command: sessionruntime.ScriptCommand{Path: r.shellPath, Args: []string{"-c", "exit 0"}},
 			Finalize: func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, runErr error) error {
@@ -1199,30 +1119,24 @@ func (r *runningAndFinalizingScriptRunner) PublishCurrentNode(
 				return completionErr
 			},
 		})
-		return err
+		return handle, err
 	default:
 		r.successorOnce.Do(func() {
 			r.successorStarted <- struct{}{}
 		})
-		_, err := startTestWorkflowScript(r.authority, lease, sessionruntime.DetachedScriptExecutionRequest{
+		handle, err := startTestWorkflowScript(r.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 
 			Command: sessionruntime.ScriptCommand{
 				Path: r.shellPath,
 				Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
 			},
 		})
-		return err
+		return handle, err
 	}
 }
 
-func (r *parallelExplicitRunner) PublishCurrentNode(
-	_ context.Context,
-	reference workflow.CurrentNodeReference,
-	_ workflowruntime.TaskPromptDelivery,
-	lease workflowExecutionStart,
-	_ *CurrentNodeController,
-) error {
-	_, err := startTestWorkflowScript(r.authority, lease, sessionruntime.DetachedScriptExecutionRequest{
+func (r *parallelExplicitRunner) PublishCurrentNode(reference workflow.CurrentNodeReference, _ *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
+	handle, err := startTestWorkflowScript(r.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 		Command: sessionruntime.ScriptCommand{
 			Path: r.shellPath,
 			Args: []string{"-c", "while :; do sleep 1; done"},
@@ -1231,7 +1145,7 @@ func (r *parallelExplicitRunner) PublishCurrentNode(
 	if err == nil {
 		r.siblingStarted <- reference
 	}
-	return err
+	return handle, err
 }
 
 func (r *parallelExplicitRunner) PrepareCurrentNode(
@@ -1249,12 +1163,12 @@ func (r *parallelExplicitRunner) PrepareCurrentNode(
 	return nil
 }
 
-func (r *firstAdmissionBlockingScriptRunner) PublishCurrentNode(_ context.Context, reference workflow.CurrentNodeReference, _ workflowruntime.TaskPromptDelivery, lease workflowExecutionStart, _ *CurrentNodeController) error {
-	_, err := startTestWorkflowScript(r.authority, lease, sessionruntime.DetachedScriptExecutionRequest{
+func (r *firstAdmissionBlockingScriptRunner) PublishCurrentNode(reference workflow.CurrentNodeReference, _ *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
+	handle, err := startTestWorkflowScript(r.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 
 		Command: sessionruntime.ScriptCommand{Path: r.shellPath, Args: []string{"-c", "while :; do sleep 1; done"}},
 	})
-	return err
+	return handle, err
 }
 
 func (r *firstAdmissionBlockingScriptRunner) PrepareCurrentNode(_ context.Context, reference workflow.CurrentNodeReference, _ workflowruntime.TaskPromptDelivery) error {
@@ -1263,13 +1177,13 @@ func (r *firstAdmissionBlockingScriptRunner) PrepareCurrentNode(_ context.Contex
 	return nil
 }
 
-func (r *recordingScriptRunner) PublishCurrentNode(_ context.Context, reference workflow.CurrentNodeReference, _ workflowruntime.TaskPromptDelivery, lease workflowExecutionStart, _ *CurrentNodeController) error {
-	_, err := startTestWorkflowScript(r.authority, lease, sessionruntime.DetachedScriptExecutionRequest{
+func (r *recordingScriptRunner) PublishCurrentNode(reference workflow.CurrentNodeReference, _ *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
+	handle, err := startTestWorkflowScript(r.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 
 		Command: r.command,
 	})
 	if err == nil {
 		r.started <- reference
 	}
-	return err
+	return handle, err
 }

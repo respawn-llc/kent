@@ -143,15 +143,15 @@ func (*selectiveScriptFailureRunner) UsesScriptPublication(workflow.CurrentNodeR
 	return true
 }
 
-func (r *selectiveScriptFailureRunner) PublishCurrentNode(_ context.Context, reference workflow.CurrentNodeReference, _ workflowruntime.TaskPromptDelivery, lease workflowExecutionStart, _ *CurrentNodeController) error {
-	_, err := startTestWorkflowScript(r.authority, lease, sessionruntime.DetachedScriptExecutionRequest{
+func (r *selectiveScriptFailureRunner) PublishCurrentNode(reference workflow.CurrentNodeReference, _ *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
+	handle, err := startTestWorkflowScript(r.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 
 		Command: r.command,
 	})
 	if err == nil {
 		r.started <- reference
 	}
-	return err
+	return handle, err
 }
 
 func (r *selectiveScriptFailureRunner) PrepareCurrentNode(_ context.Context, reference workflow.CurrentNodeReference, _ workflowruntime.TaskPromptDelivery) error {
