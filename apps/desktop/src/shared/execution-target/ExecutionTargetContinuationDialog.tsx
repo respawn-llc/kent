@@ -18,6 +18,7 @@ import {
   type ExecutionTargetSelectionDraft,
   type TaskInitiatingAction,
 } from "./executionTargetContinuation";
+import { executionTargetBranchFailureMessage } from "./executionTargetBranchFailureMessage";
 import type {
   PendingTaskInitiatingAction,
   TaskInitiatingActionController,
@@ -422,7 +423,7 @@ function ExecutionTargetChoiceFailureMessage({
     failure.kind === "default_branch"
       ? t(`executionTargetContinuation.defaultBranchResolution.${failure.reason}`)
       : failure.kind === "branch"
-        ? t(`executionTargetContinuation.branch_${failure.reason}`, { value: failure.value })
+        ? executionTargetBranchFailureMessage(failure, t)
         : t(`executionTargetContinuation.revision_${failure.reason}`, { value: failure.value });
   const guidance =
     failure.kind === "default_branch"
