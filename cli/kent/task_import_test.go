@@ -140,7 +140,11 @@ func TestImportReferenceGrammar(t *testing.T) {
 	if err != nil || len(refs) != 3 || refs[0].GetNumber() != 1 || refs[1].GetRange().Last != 5 || refs[2].GetIssueUrl() == "" {
 		t.Fatalf("%+v %v", refs, err)
 	}
-	for _, invalid := range []string{"0", "5-3", "1-x", "", "not-url"} {
+	ranges, err := parseImportReferences([]string{"1119..1142,5-6"}, true)
+	if err != nil || len(ranges) != 2 || ranges[0].GetRange().GetFirst() != 1119 || ranges[0].GetRange().GetLast() != 1142 || ranges[1].GetRange().GetLast() != 6 {
+		t.Fatalf("%+v %v", ranges, err)
+	}
+	for _, invalid := range []string{"0", "5-3", "1-x", "", "not-url", "5..3", "1..", "..2", "1...2", "1-2..3"} {
 		if _, err := parseImportReferences([]string{invalid}, true); err == nil {
 			t.Fatalf("accepted %q", invalid)
 		}
