@@ -108,7 +108,7 @@ func (s *Starter) finalizeCurrentNodeScript(
 			scriptExecutionFailure(result, runErr),
 		)
 	}
-	contract := workflowruntime.CompletionContract{Transitions: workflowCompletionTransitions(input.TransitionOptions, input.TransitionIDs)}
+	contract := workflowruntime.CompletionContract{Transitions: input.TransitionOptions}
 	parsed, err := workflowruntime.DecodeCompletion(json.RawMessage(result.Stdout), contract)
 	if err != nil {
 		return s.failCurrentNodeScope(ctx, controller, scope, ReasonScriptCompletionFailed, err)

@@ -324,7 +324,7 @@ func (s *Store) resolveMaterializedCurrentNodeStartContext(
 	if err != nil {
 		return CurrentNodeStartContext{}, err
 	}
-	transitionIDs, transitionOptions, err := s.currentNodeTransitionOptions(ctx, q, definition, currentNode, node)
+	transitionOptions, err := s.currentNodeTransitionOptions(ctx, q, definition, currentNode, node)
 	if err != nil {
 		return CurrentNodeStartContext{}, err
 	}
@@ -428,7 +428,6 @@ func (s *Store) resolveMaterializedCurrentNodeStartContext(
 			SourceNodeDisplayName: workflow.NodeDisplayLabel(sourceNode),
 			TargetNodeDisplayName: workflow.NodeDisplayLabel(node),
 		},
-		TransitionIDs:                  transitionIDs,
 		TransitionOptions:              transitionOptions,
 		HasContinueSessionOutgoingEdge: currentNodeHasContinueSessionOutgoingEdge(definition, workflow.NodeIDOf(node)),
 		TransitionPrompt:               strings.TrimSpace(enteringEdge.PromptTemplate),
@@ -464,30 +463,28 @@ func (s *Store) currentNodeTransitionOptions(
 	definition workflow.Definition,
 	currentSource workflow.CurrentNode,
 	source workflow.Node,
-) ([]string, []TransitionOption, error) {
-	transitionIDs := make([]string, 0)
-	options := make([]TransitionOption, 0)
+) ([]workflow.CompletionTransition, error) {
+	options := make([]workflow.CompletionTransition, 0)
 	for _, group := range definition.TransitionGroups {
 		if group.SourceNodeID != workflow.NodeIDOf(source) {
 			continue
 		}
 		transitionID := strings.TrimSpace(string(group.TransitionID))
 		if transitionID == "" {
-			return nil, nil, fmt.Errorf("workflow %q has a blank transition id for current node %q", definition.ID, workflow.NodeIDOf(source))
+			return nil, fmt.Errorf("workflow %q has a blank transition id for current node %q", definition.ID, workflow.NodeIDOf(source))
 		}
 		parameters, err := s.currentNodeTransitionParameters(ctx, q, definition, group, currentSource, source)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		transitionIDs = append(transitionIDs, transitionID)
-		options = append(options, TransitionOption{
+		options = append(options, workflow.CompletionTransition{
 			ID:          transitionID,
 			DisplayName: strings.TrimSpace(group.DisplayName),
 			Description: strings.TrimSpace(group.Description),
 			Parameters:  parameters,
 		})
 	}
-	return transitionIDs, options, nil
+	return options, nil
 }
 
 func (s *Store) currentNodeTransitionParameters(

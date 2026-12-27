@@ -478,7 +478,7 @@ func TestCompletedResponseWorkflowPreflightAbortsBeforeContinuation(t *testing.T
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID: scopeID,
 			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflowruntime.CompletionTransition{{
+				Transitions: []workflow.CompletionTransition{{
 					ID:         "done",
 					Parameters: []workflow.Parameter{{Key: "summary"}},
 				}},
@@ -1111,7 +1111,7 @@ func TestWorkflowCompletionControllerFailureEndsTurnWithoutProtocolViolation(t *
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID: scopeID,
 			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflowruntime.CompletionTransition{{
+				Transitions: []workflow.CompletionTransition{{
 					ID:         "done",
 					Parameters: []workflow.Parameter{{Key: "summary"}},
 				}},

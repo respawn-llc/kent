@@ -270,8 +270,7 @@ type CurrentNodeStartContext struct {
 	PriorSessionIDs                map[workflow.ModelKey]*runtimeids.SessionID
 	IsFanoutBranch                 bool
 	AcceptedTransitionPath         AcceptedTransitionPath
-	TransitionIDs                  []string
-	TransitionOptions              []TransitionOption
+	TransitionOptions              []workflow.CompletionTransition
 	HasContinueSessionOutgoingEdge bool
 	TransitionPrompt               string
 	ParameterValues                map[string]string
@@ -281,13 +280,6 @@ type CurrentNodeStartContext struct {
 type AcceptedTransitionPath struct {
 	SourceNodeDisplayName string
 	TargetNodeDisplayName string
-}
-
-type TransitionOption struct {
-	ID          string
-	DisplayName string
-	Description string
-	Parameters  []workflow.Parameter
 }
 
 type CommentRecord struct {

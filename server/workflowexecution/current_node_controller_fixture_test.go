@@ -869,7 +869,7 @@ func (f currentNodeQuestionFixture) startAgentExecutionForSession(
 			},
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
 				Contract: workflowruntime.CompletionContract{
-					Transitions: []workflowruntime.CompletionTransition{{ID: "next"}},
+					Transitions: []workflow.CompletionTransition{{ID: "next"}},
 				},
 				CompletionMode: workflowruntime.CompletionModeTool,
 				Controller:     f.controller,

@@ -184,7 +184,7 @@ func TestCurrentNodeRuntimeConfigWiresAuthorityScopeAndNaturalNodeIdentity(t *te
 			Workflow:    workflowstore.WorkflowRecord{ID: testsetup.WorkflowID(t, "workflowrunner-inspection")},
 			Node:        workflowstore.NodeRecord{ID: "node-1"},
 			CurrentNode: workflow.CurrentNode{Reference: reference},
-			TransitionOptions: []workflowstore.TransitionOption{{
+			TransitionOptions: []workflow.CompletionTransition{{
 				ID:         "done",
 				Parameters: []workflow.Parameter{{Key: "summary"}},
 			}},

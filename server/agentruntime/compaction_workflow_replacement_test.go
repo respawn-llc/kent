@@ -576,7 +576,7 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID: runtimeids.NewExecutionScopeID(),
 			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflowruntime.CompletionTransition{{ID: "done"}},
+				Transitions: []workflow.CompletionTransition{{ID: "done"}},
 			},
 			CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
 			Controller:     &externallyCompletedWorkflowController{},
@@ -945,7 +945,7 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 				&workflowruntime.CurrentNodeExecutionConfig{
 					ScopeID: scopeID,
 					Contract: workflowruntime.CompletionContract{
-						Transitions: []workflowruntime.CompletionTransition{{
+						Transitions: []workflow.CompletionTransition{{
 							ID:         "done",
 							Parameters: []workflow.Parameter{{Key: "summary"}},
 						}},
@@ -1086,7 +1086,7 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID: runtimeids.NewExecutionScopeID(), TaskPromptDelivery: workflowruntime.TaskPromptDeliveryResume,
 			Instructions: instructions, Controller: &fakeWorkflowController{}, CompletionMode: workflowruntime.CompletionModeTool,
-			Contract: workflowruntime.CompletionContract{Transitions: []workflowruntime.CompletionTransition{{ID: "done"}}},
+			Contract: workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "done"}}},
 		}, Config{Model: "gpt-6-sol", CompactionMode: "native"})
 	if _, err := target.SubmitWorkflowContinuationTurn(t.Context()); err != nil {
 		t.Fatal(err)
@@ -1131,7 +1131,7 @@ func TestWorkflowHandoffRequestDeliversOneAssignmentAndWorktreeContext(t *testin
 		CompletionMode: workflowruntime.CompletionModeTool,
 		Controller:     &fakeWorkflowController{},
 		Contract: workflowruntime.CompletionContract{
-			Transitions: []workflowruntime.CompletionTransition{{ID: "done"}},
+			Transitions: []workflow.CompletionTransition{{ID: "done"}},
 		},
 		Instructions: workflowruntime.TaskInstructions{
 			CurrentNode: reference, TaskShortID: "KENT-42", TransitionPrompt: "Continue the active assignment.",

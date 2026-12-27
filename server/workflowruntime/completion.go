@@ -48,14 +48,7 @@ type CompletionModeSelection struct {
 }
 
 type CompletionContract struct {
-	Transitions []CompletionTransition
-}
-
-type CompletionTransition struct {
-	ID          string
-	DisplayName string
-	Description string
-	Parameters  []workflow.Parameter
+	Transitions []workflow.CompletionTransition
 }
 
 // TaskPromptDelivery identifies whether the first turn in one process-local
@@ -89,7 +82,7 @@ type PromptContract struct {
 	CompletionMode         CompletionMode
 	UseAutomaticToolChoice bool
 	Instructions           TaskInstructions
-	Transitions            []CompletionTransition
+	Transitions            []workflow.CompletionTransition
 	TaskAwareness          TaskAwareness
 }
 
@@ -113,7 +106,6 @@ type TaskInstructions struct {
 	NodeDisplayName  string
 	ContextMode      string
 	SourceSessionID  string
-	Transitions      []TransitionInstruction
 	TransitionPrompt string
 }
 
@@ -129,12 +121,6 @@ func CurrentNodePromptIdentity(reference workflow.CurrentNodeReference) string {
 		return identity + "/branch/" + string(branchKey)
 	}
 	return identity
-}
-
-type TransitionInstruction struct {
-	ID          string
-	DisplayName string
-	Description string
 }
 
 type AgentCompletionProvenance struct {
@@ -444,7 +430,7 @@ func DecodeCompletion(raw json.RawMessage, contract CompletionContract) (ParsedC
 			parsed.OutputValues[field] = text
 		}
 	}
-	selected := CompletionTransition{}
+	selected := workflow.CompletionTransition{}
 	hasSelected := false
 	if !invalidFields["transition"] {
 		var transitionIssues []ValidationIssue
@@ -611,9 +597,9 @@ func requiredParameterMissingIssue(parameter workflow.Parameter) ValidationIssue
 	}
 }
 
-func selectedTransition(value string, provided bool, transitions []CompletionTransition) (CompletionTransition, bool, []ValidationIssue) {
+func selectedTransition(value string, provided bool, transitions []workflow.CompletionTransition) (workflow.CompletionTransition, bool, []ValidationIssue) {
 	if len(transitions) == 0 {
-		return CompletionTransition{}, false, []ValidationIssue{{Code: "no_outgoing_transition", Field: "transition", Message: "no outgoing transition is available for this Current Node execution"}}
+		return workflow.CompletionTransition{}, false, []ValidationIssue{{Code: "no_outgoing_transition", Field: "transition", Message: "no outgoing transition is available for this Current Node execution"}}
 	}
 	transitionID := strings.TrimSpace(value)
 	if transitionID == "" {
@@ -624,18 +610,18 @@ func selectedTransition(value string, provided bool, transitions []CompletionTra
 		if provided {
 			message = "transition must be non-empty when multiple transitions are available"
 		}
-		return CompletionTransition{}, false, []ValidationIssue{{Code: "required_field_missing", Field: "transition", Message: message}}
+		return workflow.CompletionTransition{}, false, []ValidationIssue{{Code: "required_field_missing", Field: "transition", Message: message}}
 	}
 	for _, transition := range transitions {
 		if strings.TrimSpace(transition.ID) == transitionID {
 			return transition, true, nil
 		}
 	}
-	return CompletionTransition{}, false, []ValidationIssue{{Code: "invalid_transition", Field: "transition", Message: "transition is not declared by the advertised completion contract"}}
+	return workflow.CompletionTransition{}, false, []ValidationIssue{{Code: "invalid_transition", Field: "transition", Message: "transition is not declared by the advertised completion contract"}}
 }
 
-func normalizedTransitions(transitions []CompletionTransition) []CompletionTransition {
-	out := []CompletionTransition{}
+func normalizedTransitions(transitions []workflow.CompletionTransition) []workflow.CompletionTransition {
+	out := []workflow.CompletionTransition{}
 	seen := map[string]bool{}
 	for _, transition := range transitions {
 		id := strings.TrimSpace(transition.ID)
@@ -643,7 +629,7 @@ func normalizedTransitions(transitions []CompletionTransition) []CompletionTrans
 			continue
 		}
 		seen[id] = true
-		out = append(out, CompletionTransition{
+		out = append(out, workflow.CompletionTransition{
 			ID:          id,
 			DisplayName: strings.TrimSpace(transition.DisplayName),
 			Description: strings.TrimSpace(transition.Description),
@@ -671,7 +657,7 @@ func normalizedParameters(parameters []workflow.Parameter) []workflow.Parameter 
 	return out
 }
 
-func schemaParameters(transitions []CompletionTransition) []workflow.Parameter {
+func schemaParameters(transitions []workflow.CompletionTransition) []workflow.Parameter {
 	out := []workflow.Parameter{}
 	seen := map[string]bool{}
 	for _, transition := range transitions {
@@ -705,7 +691,7 @@ func parameterSet(parameters []workflow.Parameter) map[string]bool {
 	return out
 }
 
-func sortedTransitionIDs(transitions []CompletionTransition) []string {
+func sortedTransitionIDs(transitions []workflow.CompletionTransition) []string {
 	out := make([]string, 0, len(transitions))
 	for _, transition := range transitions {
 		id := strings.TrimSpace(transition.ID)

@@ -174,7 +174,7 @@ func cloneCurrentNodeExecutionConfig(
 	}
 	cloned := *config
 	cloned.Contract.Transitions = append(
-		[]workflowruntime.CompletionTransition(nil),
+		[]workflow.CompletionTransition(nil),
 		config.Contract.Transitions...,
 	)
 	for index := range cloned.Contract.Transitions {
@@ -183,9 +183,5 @@ func cloneCurrentNodeExecutionConfig(
 			config.Contract.Transitions[index].Parameters...,
 		)
 	}
-	cloned.Instructions.Transitions = append(
-		[]workflowruntime.TransitionInstruction(nil),
-		config.Instructions.Transitions...,
-	)
 	return &cloned
 }

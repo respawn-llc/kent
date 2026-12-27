@@ -289,7 +289,7 @@ func TestWorkflowRejectsDuplicateCompletionBeforeExecutingMixedToolCalls(t *test
 	publishTestWorkflowExecution(t, engine, &workflowruntime.CurrentNodeExecutionConfig{
 		ScopeID: scopeID,
 		Contract: workflowruntime.CompletionContract{
-			Transitions: []workflowruntime.CompletionTransition{{
+			Transitions: []workflow.CompletionTransition{{
 				ID:         "done",
 				Parameters: []workflow.Parameter{{Key: "summary"}},
 			}},
@@ -353,7 +353,7 @@ func TestStructuredWorkflowCompletionStopsAfterSingleProviderDispatch(t *testing
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID: scopeID,
 			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflowruntime.CompletionTransition{{
+				Transitions: []workflow.CompletionTransition{{
 					ID:         "done",
 					Parameters: []workflow.Parameter{{Key: "summary"}},
 				}},
@@ -397,7 +397,7 @@ func TestUnstructuredWorkflowCompletionRecordsParsedRequest(t *testing.T) {
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID: scopeID,
 			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflowruntime.CompletionTransition{{
+				Transitions: []workflow.CompletionTransition{{
 					ID:         "done",
 					Parameters: []workflow.Parameter{{Key: "summary"}},
 				}},

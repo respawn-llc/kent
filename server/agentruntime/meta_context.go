@@ -596,7 +596,7 @@ func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, mode w
 		CompletionMode:                 string(mode),
 		TaskNumberOfComments:           awareness.CommentCount,
 		TaskUnsatisfiedDependencyCount: awareness.UnsatisfiedDependencyCount,
-		Transitions:                    workflowInstructionTransitions(instructions.Transitions),
+		Transitions:                    workflowInstructionTransitions(cfg.Transitions),
 		TransitionPrompt:               instructions.TransitionPrompt,
 	}, completionInstructions)
 }
@@ -625,7 +625,7 @@ func workflowCompletionPromptArgs(workflowID runtimeids.WorkflowID, contract wor
 	}
 }
 
-func workflowCompletionPromptTransitions(in []workflowruntime.CompletionTransition) []prompts.WorkflowCompletionTransition {
+func workflowCompletionPromptTransitions(in []workflow.CompletionTransition) []prompts.WorkflowCompletionTransition {
 	out := make([]prompts.WorkflowCompletionTransition, 0, len(in))
 	for _, transition := range in {
 		id := strings.TrimSpace(transition.ID)
@@ -654,7 +654,7 @@ func workflowCompletionPromptParameters(in []workflow.Parameter) []prompts.Workf
 	return out
 }
 
-func workflowInstructionTransitions(in []workflowruntime.TransitionInstruction) []prompts.WorkflowTransition {
+func workflowInstructionTransitions(in []workflow.CompletionTransition) []prompts.WorkflowTransition {
 	out := make([]prompts.WorkflowTransition, 0, len(in))
 	for _, transition := range in {
 		id := strings.TrimSpace(transition.ID)

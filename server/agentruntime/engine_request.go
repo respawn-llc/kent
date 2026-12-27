@@ -10,6 +10,7 @@ import (
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
+	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/jsoncontract"
 	"core/shared/textutil"
@@ -424,7 +425,7 @@ func (e *Engine) workflowPrompt() (*workflowruntime.PromptContract, bool) {
 		CompletionMode:         execution.CompletionMode,
 		UseAutomaticToolChoice: execution.UseAutomaticToolChoice,
 		Instructions:           execution.Instructions,
-		Transitions:            append([]workflowruntime.CompletionTransition(nil), execution.Contract.Transitions...),
+		Transitions:            append([]workflow.CompletionTransition(nil), execution.Contract.Transitions...),
 		TaskAwareness:          workflowruntime.TaskAwareness{},
 	}, true
 }
@@ -436,7 +437,7 @@ func newWorkflowPromptCompletionContract(
 		return workflowruntime.CompletionContract{}, errors.New("workflow prompt is unavailable")
 	}
 	contract := workflowruntime.CompletionContract{
-		Transitions: append([]workflowruntime.CompletionTransition(nil), prompt.Transitions...),
+		Transitions: append([]workflow.CompletionTransition(nil), prompt.Transitions...),
 	}
 	if _, err := workflowruntime.CompletionJSONSchema(contract); err != nil {
 		return workflowruntime.CompletionContract{}, err

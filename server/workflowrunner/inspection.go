@@ -33,7 +33,7 @@ func BuildCurrentNodeRuntimeConfig(
 	return &workflowruntime.CurrentNodeExecutionConfig{
 		ScopeID:                      scopeID,
 		TaskPromptDelivery:           taskPromptDelivery,
-		Contract:                     workflowruntime.CompletionContract{Transitions: workflowCompletionTransitions(input.TransitionOptions, input.TransitionIDs)},
+		Contract:                     workflowruntime.CompletionContract{Transitions: input.TransitionOptions},
 		CompletionMode:               completionMode,
 		MaxInvalidCompletionAttempts: maxInvalidCompletionAttempts,
 		UseAutomaticToolChoice:       !useRequiredToolCalls,
@@ -108,7 +108,7 @@ func BuildPersistedWorkflowInspection(
 			CompletionMode:         mode,
 			UseAutomaticToolChoice: !plan.ActiveSettings.Workflow.UseRequiredToolCalls,
 			Instructions:           instructions,
-			Transitions:            workflowCompletionTransitions(input.TransitionOptions, input.TransitionIDs),
+			Transitions:            input.TransitionOptions,
 			TaskAwareness:          awareness,
 		},
 		ExecutionRoot: executionRoot.EffectiveRoot(),

@@ -159,7 +159,7 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 		Workflow: &sessionruntime.WorkflowAgentExecution{
 			Reference: sessionruntime.WorkflowExecutionRef{ProjectID: binding.ProjectID, WorkflowID: workflowID, CurrentNode: source},
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Contract:       workflowruntime.CompletionContract{Transitions: []workflowruntime.CompletionTransition{{ID: "next"}}},
+				Contract:       workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "next"}}},
 				CompletionMode: workflowruntime.CompletionModeTool, Controller: controller,
 				Instructions: workflowruntime.TaskInstructions{CurrentNode: source},
 			},

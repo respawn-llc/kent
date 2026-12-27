@@ -20,7 +20,7 @@ type completionSchemaProperty struct {
 
 func mustCompletionContract(
 	t *testing.T,
-	transitions []CompletionTransition,
+	transitions []workflow.CompletionTransition,
 ) CompletionContract {
 	t.Helper()
 	return CompletionContract{Transitions: transitions}
@@ -61,7 +61,7 @@ func TestSelectCompletionMode(t *testing.T) {
 }
 
 func TestCompletionJSONSchemaUsesAdvertisedCompletionContract(t *testing.T) {
-	raw, err := CompletionJSONSchema(mustCompletionContract(t, []CompletionTransition{
+	raw, err := CompletionJSONSchema(mustCompletionContract(t, []workflow.CompletionTransition{
 		{ID: "done", Parameters: []workflow.Parameter{{Key: "summary"}}},
 		{ID: "blocked", Parameters: []workflow.Parameter{{Key: "risk"}}},
 	}))
@@ -101,7 +101,7 @@ func TestCompletionJSONSchemaUsesAdvertisedCompletionContract(t *testing.T) {
 }
 
 func TestCompletionJSONSchemaRequiresSingleTransitionParameters(t *testing.T) {
-	raw, err := CompletionJSONSchema(mustCompletionContract(t, []CompletionTransition{{
+	raw, err := CompletionJSONSchema(mustCompletionContract(t, []workflow.CompletionTransition{{
 		ID:         "done",
 		Parameters: []workflow.Parameter{{Key: "summary"}, {Key: "risk"}},
 	}}))
@@ -129,7 +129,7 @@ func TestCompletionJSONSchemaRequiresSingleTransitionParameters(t *testing.T) {
 }
 
 func TestDecodeCompletionEnforcesTransitionAndParameterSelection(t *testing.T) {
-	contract := mustCompletionContract(t, []CompletionTransition{
+	contract := mustCompletionContract(t, []workflow.CompletionTransition{
 		{ID: "done", Parameters: []workflow.Parameter{{Key: "summary"}}},
 		{ID: "blocked", Parameters: []workflow.Parameter{{Key: "reason"}}},
 	})
@@ -154,7 +154,7 @@ func TestDecodeCompletionEnforcesTransitionAndParameterSelection(t *testing.T) {
 }
 
 func TestDecodeCompletionInfersSingleTransitionAndRequiresParameters(t *testing.T) {
-	contract := mustCompletionContract(t, []CompletionTransition{{
+	contract := mustCompletionContract(t, []workflow.CompletionTransition{{
 		ID:         "done",
 		Parameters: []workflow.Parameter{{Key: "summary"}, {Key: "risk"}},
 	}})
@@ -174,7 +174,7 @@ func TestDecodeCompletionInfersSingleTransitionAndRequiresParameters(t *testing.
 }
 
 func TestDecodeCompletionUsesUnavailableRoleIssueForMissingProtectedRole(t *testing.T) {
-	contract := mustCompletionContract(t, []CompletionTransition{{
+	contract := mustCompletionContract(t, []workflow.CompletionTransition{{
 		ID: "done",
 		Parameters: []workflow.Parameter{{
 			Key:     "agent_role",
@@ -188,7 +188,7 @@ func TestDecodeCompletionUsesUnavailableRoleIssueForMissingProtectedRole(t *test
 }
 
 func TestDecodeCompletionAcceptsOptionalCommentary(t *testing.T) {
-	contract := mustCompletionContract(t, []CompletionTransition{{ID: "done", Parameters: []workflow.Parameter{{Key: "summary"}}}})
+	contract := mustCompletionContract(t, []workflow.CompletionTransition{{ID: "done", Parameters: []workflow.Parameter{{Key: "summary"}}}})
 	for _, test := range []struct {
 		raw  string
 		want string
@@ -208,7 +208,7 @@ func TestDecodeCompletionAcceptsOptionalCommentary(t *testing.T) {
 }
 
 func TestDecodeCompletionDiscardsUndeclaredFields(t *testing.T) {
-	contract := mustCompletionContract(t, []CompletionTransition{{
+	contract := mustCompletionContract(t, []workflow.CompletionTransition{{
 		ID:         "done",
 		Parameters: []workflow.Parameter{{Key: "summary"}},
 	}})
@@ -225,7 +225,7 @@ func TestDecodeCompletionDiscardsUndeclaredFields(t *testing.T) {
 }
 
 func TestDecodeCompletionStringifiesParameterValues(t *testing.T) {
-	parsed, err := DecodeCompletion(json.RawMessage(`{"summary":123,"risk":false,"details":{"ok":true},"items":["a",2],"empty":null}`), mustCompletionContract(t, []CompletionTransition{{
+	parsed, err := DecodeCompletion(json.RawMessage(`{"summary":123,"risk":false,"details":{"ok":true},"items":["a",2],"empty":null}`), mustCompletionContract(t, []workflow.CompletionTransition{{
 		ID: "done",
 		Parameters: []workflow.Parameter{
 			{Key: "summary"}, {Key: "risk"}, {Key: "details"}, {Key: "items"}, {Key: "empty"},
@@ -244,7 +244,7 @@ func TestDecodeCompletionStringifiesParameterValues(t *testing.T) {
 }
 
 func TestDecodeCompletionAcceptsNullForUnselectedTransitionParameter(t *testing.T) {
-	parsed, err := DecodeCompletion(json.RawMessage(`{"transition":"done","summary":"done","reason":null}`), mustCompletionContract(t, []CompletionTransition{
+	parsed, err := DecodeCompletion(json.RawMessage(`{"transition":"done","summary":"done","reason":null}`), mustCompletionContract(t, []workflow.CompletionTransition{
 		{ID: "done", Parameters: []workflow.Parameter{{Key: "summary"}}},
 		{ID: "blocked", Parameters: []workflow.Parameter{{Key: "reason"}}},
 	}))
@@ -260,7 +260,7 @@ func TestDecodeCompletionAcceptsNullForUnselectedTransitionParameter(t *testing.
 }
 
 func TestDecodeUnstructuredCompletionAcceptsOnlyRawJSONObject(t *testing.T) {
-	contract := mustCompletionContract(t, []CompletionTransition{{ID: "done", Parameters: []workflow.Parameter{{Key: "summary"}}}})
+	contract := mustCompletionContract(t, []workflow.CompletionTransition{{ID: "done", Parameters: []workflow.Parameter{{Key: "summary"}}}})
 	for _, raw := range []string{
 		"```json\n{\"summary\":\"ok\"}\n```",
 		"{\"summary\":\"ok\"}\ncomplete",

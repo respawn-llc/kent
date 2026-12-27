@@ -10,7 +10,6 @@ import (
 	"text/template"
 	"time"
 
-	"core/prompts"
 	"core/server/agentruntime"
 	"core/server/authservice"
 	"core/server/chatcontext"
@@ -312,7 +311,7 @@ func (s *Starter) currentNodeAgentAssignment(
 			Identity:               workflowruntime.CurrentNodePromptIdentity(input.CurrentNode.Reference),
 			UseAutomaticToolChoice: !prepared.plan.ActiveSettings.Workflow.UseRequiredToolCalls,
 			Instructions:           instructions,
-			Transitions:            workflowCompletionTransitions(input.TransitionOptions, input.TransitionIDs),
+			Transitions:            input.TransitionOptions,
 			TaskAwareness:          awareness,
 		},
 	}, nil
@@ -764,23 +763,21 @@ func workflowPromptInputFromContext(ctx context.Context, store *metadata.Store, 
 	for key, id := range input.PriorSessionIDs {
 		prior[key] = selector(id)
 	}
-	return workflowPromptInput{Task: input.Task, Workflow: input.Workflow, Node: input.Node, CurrentNode: input.CurrentNode.Reference, ContextMode: input.ContextMode, SourceSessionID: selector(input.SourceSessionID), PromptSessionID: selector(input.PromptSessionID), PriorSessionIDs: prior, TransitionOptions: input.TransitionOptions, TransitionIDs: input.TransitionIDs, TransitionPrompt: input.TransitionPrompt, ParameterValues: input.ParameterValues, PriorValues: input.CurrentNode.PriorValues}, nil
+	return workflowPromptInput{Task: input.Task, Workflow: input.Workflow, Node: input.Node, CurrentNode: input.CurrentNode.Reference, ContextMode: input.ContextMode, SourceSessionID: selector(input.SourceSessionID), PromptSessionID: selector(input.PromptSessionID), PriorSessionIDs: prior, TransitionPrompt: input.TransitionPrompt, ParameterValues: input.ParameterValues, PriorValues: input.CurrentNode.PriorValues}, nil
 }
 
 type workflowPromptInput struct {
-	Task              workflowstore.TaskRecord
-	Workflow          workflowstore.WorkflowRecord
-	Node              workflowstore.NodeRecord
-	CurrentNode       workflow.CurrentNodeReference
-	ContextMode       workflow.ContextMode
-	SourceSessionID   string
-	PromptSessionID   string
-	PriorSessionIDs   map[workflow.ModelKey]string
-	TransitionOptions []workflowstore.TransitionOption
-	TransitionIDs     []string
-	TransitionPrompt  string
-	ParameterValues   map[string]string
-	PriorValues       workflow.MaterializedPriorValues
+	Task             workflowstore.TaskRecord
+	Workflow         workflowstore.WorkflowRecord
+	Node             workflowstore.NodeRecord
+	CurrentNode      workflow.CurrentNodeReference
+	ContextMode      workflow.ContextMode
+	SourceSessionID  string
+	PromptSessionID  string
+	PriorSessionIDs  map[workflow.ModelKey]string
+	TransitionPrompt string
+	ParameterValues  map[string]string
+	PriorValues      workflow.MaterializedPriorValues
 }
 
 func buildWorkflowTaskInstructions(input workflowPromptInput) (workflowruntime.TaskInstructions, error) {
@@ -792,52 +789,7 @@ func buildWorkflowTaskInstructions(input workflowPromptInput) (workflowruntime.T
 	if shortID == "" {
 		shortID = string(input.Task.ID)
 	}
-	return workflowruntime.TaskInstructions{CurrentNode: input.CurrentNode, TaskShortID: shortID, TaskTitle: input.Task.Title, TaskBody: input.Task.Body, WorkflowID: input.Task.WorkflowID, WorkflowName: strings.TrimSpace(input.Workflow.Name), NodeKey: string(input.Node.Key), NodeDisplayName: input.Node.DisplayName, ContextMode: string(input.ContextMode), SourceSessionID: input.SourceSessionID, Transitions: workflowInstructionTransitions(input.TransitionOptions, input.TransitionIDs), TransitionPrompt: prompt}, nil
-}
-
-func workflowTransitions(options []workflowstore.TransitionOption, ids []string) []prompts.WorkflowTransition {
-	out := make([]prompts.WorkflowTransition, 0, len(options))
-	for _, option := range options {
-		if strings.TrimSpace(option.ID) != "" {
-			out = append(out, prompts.WorkflowTransition{ID: option.ID, DisplayName: option.DisplayName, Description: option.Description})
-		}
-	}
-	if len(out) != 0 {
-		return out
-	}
-	for _, id := range ids {
-		if strings.TrimSpace(id) != "" {
-			out = append(out, prompts.WorkflowTransition{ID: id})
-		}
-	}
-	return out
-}
-
-func workflowInstructionTransitions(options []workflowstore.TransitionOption, ids []string) []workflowruntime.TransitionInstruction {
-	transitions := workflowTransitions(options, ids)
-	out := make([]workflowruntime.TransitionInstruction, 0, len(transitions))
-	for _, transition := range transitions {
-		out = append(out, workflowruntime.TransitionInstruction{ID: transition.ID, DisplayName: transition.DisplayName, Description: transition.Description})
-	}
-	return out
-}
-
-func workflowCompletionTransitions(options []workflowstore.TransitionOption, ids []string) []workflowruntime.CompletionTransition {
-	out := make([]workflowruntime.CompletionTransition, 0, len(options))
-	for _, option := range options {
-		if strings.TrimSpace(option.ID) != "" {
-			out = append(out, workflowruntime.CompletionTransition{ID: option.ID, DisplayName: option.DisplayName, Description: option.Description, Parameters: append([]workflow.Parameter(nil), option.Parameters...)})
-		}
-	}
-	if len(out) != 0 {
-		return out
-	}
-	for _, id := range ids {
-		if strings.TrimSpace(id) != "" {
-			out = append(out, workflowruntime.CompletionTransition{ID: id})
-		}
-	}
-	return out
+	return workflowruntime.TaskInstructions{CurrentNode: input.CurrentNode, TaskShortID: shortID, TaskTitle: input.Task.Title, TaskBody: input.Task.Body, WorkflowID: input.Task.WorkflowID, WorkflowName: strings.TrimSpace(input.Workflow.Name), NodeKey: string(input.Node.Key), NodeDisplayName: input.Node.DisplayName, ContextMode: string(input.ContextMode), SourceSessionID: input.SourceSessionID, TransitionPrompt: prompt}, nil
 }
 
 type nodePromptTemplateData struct {

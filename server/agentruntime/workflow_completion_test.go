@@ -354,9 +354,10 @@ func testWorkflowConfig(controller workflowruntime.Controller, mode config.Workf
 	return &workflowruntime.CurrentNodeExecutionConfig{
 		ScopeID: runtimeids.NewExecutionScopeID(),
 		Contract: workflowruntime.CompletionContract{
-			Transitions: []workflowruntime.CompletionTransition{{
-				ID:         "done",
-				Parameters: []workflow.Parameter{{Key: "summary", Description: "Summary of work."}},
+			Transitions: []workflow.CompletionTransition{{
+				ID:          "done",
+				DisplayName: "Done",
+				Parameters:  []workflow.Parameter{{Key: "summary", Description: "Summary of work."}},
 			}},
 		},
 		CompletionMode:               workflowruntime.CompletionMode(mode),
@@ -375,7 +376,6 @@ func testWorkflowConfig(controller workflowruntime.Controller, mode config.Workf
 			NodeKey:          "agent",
 			NodeDisplayName:  "Agent",
 			ContextMode:      "new_session",
-			Transitions:      []workflowruntime.TransitionInstruction{{ID: "done", DisplayName: "Done"}},
 			TransitionPrompt: "Do node work.",
 		},
 	}
