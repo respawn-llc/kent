@@ -5,18 +5,15 @@ import (
 	"core/shared/textutil"
 )
 
+// The estimator only reads these items. Borrow them from the dispatched
+// request instead of cloning encrypted history into a temporary slice.
 func pastReasoningBeforeLatestKentInstructionBoundary(items []llm.ResponseItem) []llm.ResponseItem {
-	latestBoundary, present := 0, false
-	for index := range items {
-		if isKentInstructionBoundary(items[index]) {
-			latestBoundary, present = index, true
-		}
+	for len(items) > 0 && !isKentInstructionBoundary(items[len(items)-1]) {
+		items = items[:len(items)-1]
 	}
-	if !present {
-		return nil
-	}
-	selected := make([]llm.ResponseItem, 0)
-	for _, item := range items[:latestBoundary] {
+	var selected []llm.ResponseItem
+	for i := range items {
+		item := &items[i]
 		if item.Type != llm.ResponseItemTypeReasoning {
 			continue
 		}
@@ -26,7 +23,7 @@ func pastReasoningBeforeLatestKentInstructionBoundary(items []llm.ResponseItem) 
 		if _, present := textutil.OptionalTrimmed(item.EncryptedContent); !present {
 			continue
 		}
-		selected = append(selected, llm.CloneResponseItems([]llm.ResponseItem{item})[0])
+		selected = append(selected, *item)
 	}
 	return selected
 }

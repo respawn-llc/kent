@@ -172,7 +172,7 @@ type Engine struct {
 	registry                    *tools.Registry
 	cfg                         Config
 	reviewerSuggestionsContract jsoncontract.Structured
-	workflowPromptContract      *workflowruntime.CompletionContract
+	workflowPromptContract      *workflowRequestContract
 	// outputMutationMu keeps durable transcript writes, runtime projections, and
 	// event emission in one order for concurrent steering producers.
 	outputMutationMu sync.Mutex
@@ -252,13 +252,16 @@ func New(
 	}
 	cfg.SupportedThinkingValues = slices.Clone(cfg.SupportedThinkingValues)
 	cfg.ModelCapabilities = textutil.Pointer(cfg.ModelCapabilities)
-	var workflowPromptContract *workflowruntime.CompletionContract
+	var workflowPromptContract *workflowRequestContract
 	if cfg.WorkflowPrompt != nil {
-		prepared, err := newWorkflowPromptCompletionContract(cfg.WorkflowPrompt)
-		if err != nil {
+		cfg.WorkflowPrompt = textutil.Pointer(cfg.WorkflowPrompt)
+		cfg.WorkflowPrompt.Transitions = cloneCompletionTransitions(cfg.WorkflowPrompt.Transitions)
+		cfg.WorkflowPrompt.Instructions.Transitions = slices.Clone(cfg.WorkflowPrompt.Instructions.Transitions)
+		contract := workflowruntime.CompletionContract{Transitions: cfg.WorkflowPrompt.Transitions}
+		if _, err := workflowruntime.CompletionJSONSchema(contract); err != nil {
 			return nil, fmt.Errorf("prepare runtime workflow prompt completion contract: %w", err)
 		}
-		workflowPromptContract = &prepared
+		workflowPromptContract = newWorkflowRequestContract(contract, cfg.Debug)
 	}
 	reviewerSuggestionsContract, err := prepareReviewerSuggestionsContract(
 		jsoncontract.NewPreparer(cfg.Debug),
@@ -1101,7 +1104,7 @@ func (e *Engine) generateWithRetryPolicy(ctx context.Context, stepID string, cli
 	if err != nil {
 		return successfulRequestCandidate{}, err
 	}
-	return newSuccessfulRequestCandidate(estimator, observed.request, resp), nil
+	return e.modelRequests().TokenUsage().newSuccessfulRequestCandidate(estimator, observed, resp), nil
 }
 
 func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, client *observedModelClient, observed cacheObservedRequest, retryPolicy modelRequestRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (llm.Response, error) {

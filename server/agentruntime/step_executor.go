@@ -593,7 +593,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	if err != nil {
 		return llm.Request{}, false, err
 	}
-	request, err := factory.generation(assembly.request)
+	request, err := factory.generation(assembly.contextFree())
 	if err != nil {
 		return llm.Request{}, false, err
 	}

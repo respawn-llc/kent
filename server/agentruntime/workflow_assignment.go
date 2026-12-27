@@ -71,7 +71,7 @@ func (e *Engine) ActiveWorkflowAssignmentIdentity(ctx context.Context) (*string,
 
 func (r runtimeReducer) AssignmentIdentity(_ context.Context, _ struct{}) (*string, error) {
 	e := r.engine
-	return workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()), nil
+	return e.transcriptRuntimeState().metaContextSource().workflowAssignmentIdentity(), nil
 }
 
 func completedWorkflowAssignmentSteer(receipt session.CommitReceipt, err error) WorkflowAssignmentSteer {
@@ -132,7 +132,7 @@ func (e *Engine) SteerWorkflowAssignmentResume(
 
 func (r runtimeReducer) ResumeAssignment(operationCtx context.Context, assignment WorkflowAssignment) (session.CommitReceipt, error) {
 	e := r.engine
-	currentIdentity := workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems())
+	currentIdentity := workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().metaContextSource().joined())
 	kind, inject, err := selectWorkflowTaskPrompt(
 		currentIdentity,
 		assignment.Prompt.Identity,
@@ -170,10 +170,7 @@ func (e *Engine) steerWorkflowAssignmentMessage(message llm.Message) (session.Co
 }
 
 func (e *Engine) steerPreparedWorkflowMessage(message llm.Message) (session.CommitReceipt, error) {
-	if latestActiveMetaContextMatches(
-		e.transcriptRuntimeState().SnapshotItems(),
-		message,
-	) {
+	if latestActiveMetaContextMatches(e.transcriptRuntimeState().metaContextSource().joined(), message) {
 		return session.CommitReceipt{Committed: true}, nil
 	}
 	return e.steerWorkflowAssignmentMessage(message)

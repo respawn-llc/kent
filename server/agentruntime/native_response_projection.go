@@ -18,6 +18,9 @@ type nativeResponseEntry struct {
 }
 
 func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) error {
+	if !mayContainHostedCall(item.Type) {
+		return nil
+	}
 	for _, hosted := range hostedToolExecutionsFromOutputItems([]llm.ResponseItem{item}, tools.DefinitionsFor(toolspec.CatalogIDs())) {
 		call, err := normalizeToolCallForTranscriptChecked(hosted.Call, e.transcriptWorkingDir())
 		if err != nil {

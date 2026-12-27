@@ -123,7 +123,7 @@ func (e *Engine) prepareRequestGenerationContext(ctx context.Context, stepID str
 			}
 			// A target assignment already committed after the summary keeps its
 			// original row; preparing base context must not deliver it again.
-			if workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()) != nil {
+			if e.transcriptRuntimeState().metaContextSource().workflowAssignmentIdentity() != nil {
 				trigger = workflowTaskPromptTriggerResumeDelivery
 			}
 			receipt, err := e.commitGenerationContext(ctx, stepID, pending, trigger)

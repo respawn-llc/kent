@@ -3,9 +3,9 @@ package runtime
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
-	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/runtimeids"
 )
@@ -41,8 +41,11 @@ func (e *Engine) BindCurrentNodeExecution(
 		state.mu.Unlock()
 		return nil, fmt.Errorf("current node execution scope %s cannot change Current Node", cloned.ScopeID)
 	}
-	state.config = cloned
-	state.delivery = newWorkflowPromptDeliveryState(cloned)
+	state.currentNodeExecutionSnapshot = currentNodeExecutionSnapshot{
+		config:   cloned,
+		contract: newWorkflowRequestContract(cloned.Contract, e.cfg.Debug),
+		delivery: newWorkflowPromptDeliveryState(cloned),
+	}
 	state.owner = &currentNodeExecutionOwner{scopeID: cloned.ScopeID}
 	state.mu.Unlock()
 	e.mu.Lock()
@@ -53,14 +56,14 @@ func (e *Engine) BindCurrentNodeExecution(
 
 type currentNodeExecutionSnapshot struct {
 	config   *workflowruntime.CurrentNodeExecutionConfig
+	contract *workflowRequestContract
 	delivery *workflowPromptDeliveryState
 }
 
 type currentNodeExecutionState struct {
-	mu       sync.RWMutex
-	config   *workflowruntime.CurrentNodeExecutionConfig
-	delivery *workflowPromptDeliveryState
-	owner    *currentNodeExecutionOwner
+	mu sync.RWMutex
+	currentNodeExecutionSnapshot
+	owner *currentNodeExecutionOwner
 }
 
 type currentNodeExecutionOwner struct {
@@ -69,7 +72,7 @@ type currentNodeExecutionOwner struct {
 
 func newCurrentNodeExecutionState() *currentNodeExecutionState {
 	return &currentNodeExecutionState{
-		delivery: newWorkflowPromptDeliveryState(nil),
+		currentNodeExecutionSnapshot: currentNodeExecutionSnapshot{delivery: newWorkflowPromptDeliveryState(nil)},
 	}
 }
 
@@ -126,8 +129,7 @@ func (e *Engine) finishCurrentNodeExecution() error {
 			state.mu.Unlock()
 			return errors.New("completed current node execution has no active config")
 		}
-		state.config = nil
-		state.delivery = newWorkflowPromptDeliveryState(nil)
+		state.currentNodeExecutionSnapshot = currentNodeExecutionSnapshot{delivery: newWorkflowPromptDeliveryState(nil)}
 	}
 	state.mu.Unlock()
 	e.mu.Lock()
@@ -142,10 +144,7 @@ func (e *Engine) currentNodeExecutionSnapshot() currentNodeExecutionSnapshot {
 	}
 	e.currentNodeExecution.mu.RLock()
 	defer e.currentNodeExecution.mu.RUnlock()
-	return currentNodeExecutionSnapshot{
-		config:   e.currentNodeExecution.config,
-		delivery: e.currentNodeExecution.delivery,
-	}
+	return e.currentNodeExecution.currentNodeExecutionSnapshot
 }
 
 func (e *Engine) currentNodeExecutionConfig() (*workflowruntime.CurrentNodeExecutionConfig, bool) {
@@ -173,19 +172,15 @@ func cloneCurrentNodeExecutionConfig(
 		return nil
 	}
 	cloned := *config
-	cloned.Contract.Transitions = append(
-		[]workflowruntime.CompletionTransition(nil),
-		config.Contract.Transitions...,
-	)
-	for index := range cloned.Contract.Transitions {
-		cloned.Contract.Transitions[index].Parameters = append(
-			[]workflow.Parameter(nil),
-			config.Contract.Transitions[index].Parameters...,
-		)
-	}
-	cloned.Instructions.Transitions = append(
-		[]workflowruntime.TransitionInstruction(nil),
-		config.Instructions.Transitions...,
-	)
+	cloned.Contract.Transitions = cloneCompletionTransitions(config.Contract.Transitions)
+	cloned.Instructions.Transitions = slices.Clone(config.Instructions.Transitions)
 	return &cloned
+}
+
+func cloneCompletionTransitions(transitions []workflowruntime.CompletionTransition) []workflowruntime.CompletionTransition {
+	cloned := slices.Clone(transitions)
+	for index := range cloned {
+		cloned[index].Parameters = slices.Clone(transitions[index].Parameters)
+	}
+	return cloned
 }

@@ -45,16 +45,18 @@ func ValidateSessionProviderChange(log session.MaterializedEventLog, destination
 // source remain unchanged, so switching back can reuse compatible reasoning.
 func prepareRetainedContext(items []llm.ResponseItem, destination llm.ProviderCapabilities) ([]llm.ResponseItem, int, error) {
 	destinationType := destination.ReasoningType
-	knownMismatch := func(item llm.ResponseItem) bool {
+	knownMismatch := func(item *llm.ResponseItem) bool {
 		return destinationType != nil && item.Attribution != nil && item.Attribution.Type != nil && *item.Attribution.Type != *destinationType
 	}
-	for _, item := range items {
+	for i := range items {
+		item := &items[i]
 		if item.Type == llm.ResponseItemTypeCompaction && (!destination.SupportsResponsesAPI || knownMismatch(item)) {
 			return nil, 0, &llm.RetainedContextCompatibilityError{ItemType: item.Type}
 		}
 	}
 	kept := 0
-	for _, item := range items {
+	for i := range items {
+		item := &items[i]
 		if item.Type == llm.ResponseItemTypeReasoning && item.EncryptedContent != nil {
 			if knownMismatch(item) {
 				continue
@@ -63,14 +65,16 @@ func prepareRetainedContext(items []llm.ResponseItem, destination llm.ProviderCa
 				if len(item.VerbatimReasoning) == 0 {
 					continue
 				}
-				prepared, err := llm.PrepareReasoningWithoutEncryptedContent(item)
+				prepared, err := llm.PrepareReasoningWithoutEncryptedContent(*item)
 				if err != nil {
 					return nil, 0, fmt.Errorf("prepare plaintext reasoning for destination: %w", err)
 				}
-				item = prepared
+				*item = prepared
 			}
 		}
-		items[kept] = item
+		if kept != i {
+			items[kept] = *item
+		}
 		kept++
 	}
 	omitted := len(items) - kept

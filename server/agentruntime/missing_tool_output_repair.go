@@ -207,7 +207,7 @@ func (e *outputReducer) repairMissingToolOutputsByAppendingRaw(
 // window materializes recorded completions into output items, so a dangling call
 // here is exactly what a provider rejects with a missing-tool-output HTTP 400.
 func itemsHaveDanglingToolCalls(items []llm.ResponseItem) bool {
-	materialized := collectMaterializedToolCalls(items)
+	materialized := providerItemSource{items}.materializedToolCalls()
 	for _, item := range items {
 		if !isToolCallItem(item.Type) {
 			continue

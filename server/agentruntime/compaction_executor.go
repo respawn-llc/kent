@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"core/server/llm"
@@ -56,7 +57,9 @@ func (e *Engine) compactRemote(ctx context.Context, stepID string, input []llm.R
 }
 
 func compactionConversationWithPromptItems(items []llm.ResponseItem, instructions string) []llm.ResponseItem {
-	conversation := llm.CloneResponseItems(items)
+	// Reserve the caller's backing array for fallback. The prompt and any
+	// subsequent local tool rejections belong only to this conversation.
+	conversation := slices.Clip(items)
 	prompt := strings.TrimSpace(instructions)
 	if prompt == "" {
 		return conversation
@@ -64,8 +67,9 @@ func compactionConversationWithPromptItems(items []llm.ResponseItem, instruction
 	return append(conversation, llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleDeveloper, Content: textutil.Value(prompt)}})...)
 }
 
-// compactWithContextRepair returns the history before dispatch adds compaction instructions.
-// Native compaction can hand that history to local compaction after a malformed checkpoint.
+// The compaction window is read-only. Each dispatch takes its own copy in
+// RequestFromLockedContract. Overflow repair produces a replacement window,
+// which local fallback must receive without any native instructions.
 func compactWithContextRepair[T any](
 	e *Engine,
 	stepID string,
@@ -73,7 +77,7 @@ func compactWithContextRepair[T any](
 	dispatch func([]llm.ResponseItem) (T, error),
 ) (T, []llm.ResponseItem, compactionOverflowRepairStats, error) {
 	var zero T
-	currentInput := llm.CloneResponseItems(input)
+	currentInput := input
 	repairStats := compactionOverflowRepairStats{}
 	contextWindowTokens := int(e.contextPolicy.ContextWindowTokens)
 	for attempt := 0; ; attempt++ {
@@ -91,7 +95,7 @@ func compactWithContextRepair[T any](
 			if repairErr != nil {
 				err = errors.Join(err, repairErr)
 			} else if repaired != 0 {
-				currentInput = llm.CloneResponseItems(e.transcriptRuntimeState().SnapshotItems())
+				currentInput, _ = e.transcriptRuntimeState().requestItemsView()
 				// Try the appended outputs once before considering overflow repair.
 				resp, err = dispatch(currentInput)
 			}
@@ -319,13 +323,4 @@ func localCompactionToolCallRetryItems(resp llm.Response) ([]llm.ResponseItem, e
 		})
 	}
 	return llm.PrepareResponsesInputItems(items), nil
-}
-
-func isCompactionBoundaryItem(item llm.ResponseItem) bool {
-	if item.Type == llm.ResponseItemTypeCompaction {
-		return true
-	}
-	return item.Type == llm.ResponseItemTypeMessage &&
-		item.MessageType != nil &&
-		*item.MessageType == llm.MessageTypeCompactionSummary
 }

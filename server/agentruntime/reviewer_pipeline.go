@@ -165,12 +165,17 @@ func (e *Engine) prepareReviewerAttempt(ctx context.Context, prepared preparedRe
 		return reviewerAttempt{}, err
 	}
 	req := prepared.source
+	// A connection change reuses the reviewer source. Keep per-destination
+	// reasoning projection and client writes out of subsequent attempts.
+	req.Items = llm.CloneResponseItems(req.Items)
 	req.FastMode = req.FastMode && capabilities.SupportsFastMode
-	if !supportsPromptCacheKeyForClient(ctx, client) {
+	if !llm.SupportsPromptCacheKeyProvider(capabilities) {
 		req.PromptCacheKey = ""
 		req.PromptCacheScope = ""
 	}
-	observed, err := e.prepareCacheObservedRequest(ctx, prepared.originStepID.String(), client, req, modelcontract.ProviderOperationPurposeReviewer, cacheResponseObservationRuntime)
+	observed, err := e.observeRequestForDestination(
+		prepared.originStepID.String(), capabilities, req, modelcontract.ProviderOperationPurposeReviewer, cacheResponseObservationRuntime,
+	)
 	return reviewerAttempt{client: client, request: observed}, err
 }
 

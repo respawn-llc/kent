@@ -33,9 +33,19 @@ func (e *Engine) commitAcceptedResponseCandidate(stepID string, candidate succes
 	return mismatchWarningCommitted, errors.Join(warningErr, usageErr)
 }
 
+func (t *tokenUsageTracker) newSuccessfulRequestCandidate(estimator llm.TokenEstimator, observed cacheObservedRequest, response llm.Response) successfulRequestCandidate {
+	baseline, ok := t.estimateDispatchedItems(estimator, observed)
+	if !ok {
+		return newSuccessfulRequestCandidate(estimator, observed.request, response)
+	}
+	return candidateFromInputEstimate(estimator, observed.request, response, baseline)
+}
+
 func newSuccessfulRequestCandidate(estimator llm.TokenEstimator, request llm.Request, response llm.Response) successfulRequestCandidate {
-	fullEstimate := llm.EstimateItemsTokens(estimator, request.Items)
-	baseline := fullEstimate
+	return candidateFromInputEstimate(estimator, request, response, llm.EstimateItemsTokens(estimator, request.Items))
+}
+
+func candidateFromInputEstimate(estimator llm.TokenEstimator, request llm.Request, response llm.Response, baseline int) successfulRequestCandidate {
 	if response.Usage.ContextUsage != nil && response.Usage.ContextUsage.MeasurementPoint == llm.ContextMeasurementCompletedResponse {
 		baseline += llm.EstimateItemsTokens(estimator, response.OutputItems)
 	} else if !response.ReasoningIncluded {

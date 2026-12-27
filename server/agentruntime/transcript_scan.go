@@ -102,9 +102,9 @@ func normalizeRuntimeToolInput(arguments string) json.RawMessage {
 	return quoted
 }
 
-func collectMaterializedToolCalls(items []llm.ResponseItem) map[runtimeids.ToolCallID]struct{} {
+func (source providerItemSource) materializedToolCalls() map[runtimeids.ToolCallID]struct{} {
 	out := make(map[runtimeids.ToolCallID]struct{})
-	for _, item := range items {
+	for _, item := range source.all {
 		if !isToolOutputItem(item.Type) {
 			continue
 		}

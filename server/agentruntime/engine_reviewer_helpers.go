@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -76,57 +77,39 @@ func buildReviewerRequestItemsWithBuilder(items []llm.ResponseItem, builder meta
 	if err != nil {
 		return nil, err
 	}
-	out := reviewerItemsFromMessages(metaResult.Projection().Messages())
-	out = append(out, reviewerItemsFromMessages([]llm.Message{{Role: llm.RoleDeveloper, Content: textutil.Value(reviewerMetaBoundaryMessage)}})...)
-	out = append(out, buildReviewerTranscriptItems(transcriptSource)...)
-	return out, nil
+	header := metaResult.Projection().Messages()
+	header = append(header, llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value(reviewerMetaBoundaryMessage)})
+	return slices.Concat(reviewerItemsFromMessages(header), buildReviewerTranscriptItems(transcriptSource)), nil
 }
 
+// Most transcripts have a contiguous header. Borrow the remainder unless
+// another context message appears after the first transcript item.
 func splitMetaContextItems(items []llm.ResponseItem) ([]llm.Message, []llm.ResponseItem) {
 	meta := make([]llm.Message, 0, 4)
-	transcriptItems := make([]llm.ResponseItem, 0, len(items))
-	for _, item := range items {
-		if msg, ok := messageFromResponseItem(item); ok {
-			if _, classified := classifyMetaContextMessage(msg); classified {
-				meta = append(meta, msg)
-				continue
-			}
+	var transcript []llm.ResponseItem
+	start := 0
+	for i := range items {
+		item := &items[i]
+		if item.Type != llm.ResponseItemTypeMessage || item.Role == nil || *item.Role != llm.RoleDeveloper {
+			continue
 		}
-		transcriptItems = append(transcriptItems, item)
+		msg := item.Message()
+		if _, classified := classifyMetaContextMessage(msg); !classified {
+			continue
+		}
+		meta = append(meta, msg)
+		if i > start {
+			if transcript == nil {
+				transcript = make([]llm.ResponseItem, 0, len(items)-start)
+			}
+			transcript = append(transcript, items[start:i]...)
+		}
+		start = i + 1
 	}
-	return meta, transcriptItems
-}
-
-func messageFromResponseItem(item llm.ResponseItem) (llm.Message, bool) {
-	if item.Type != llm.ResponseItemTypeMessage {
-		return llm.Message{}, false
+	if transcript == nil {
+		return meta, items[start:]
 	}
-	role := llm.RoleUser
-	if item.Role != nil {
-		role = *item.Role
-	} else {
-		role = llm.RoleUser
-	}
-	return llm.Message{
-		Role:           role,
-		MessageType:    item.MessageType,
-		SourcePath:     item.SourcePath,
-		Phase:          item.Phase,
-		Content:        textutil.Pointer(item.Content),
-		CompactContent: item.CompactContent,
-		Name:           item.Name,
-	}, true
-}
-
-func buildReviewerTranscriptMessages(messages []llm.Message) []llm.Message {
-	out := make([]llm.Message, 0, len(messages)+1)
-	for _, message := range messages {
-		out = append(out, reviewerTranscriptMessagesFromMessage(message)...)
-	}
-	if len(out) == 0 {
-		out = append(out, llm.Message{Role: llm.RoleUser, Content: textutil.Value("No reviewable transcript entries were available for this turn.")})
-	}
-	return out
+	return meta, append(transcript, items[start:]...)
 }
 
 func buildReviewerTranscriptItems(items []llm.ResponseItem) []llm.ResponseItem {
@@ -144,38 +127,49 @@ func buildReviewerTranscriptItems(items []llm.ResponseItem) []llm.ResponseItem {
 	return reviewerItemsFromMessages(buildReviewerTranscriptMessages(transcriptMessages))
 }
 
-func reviewerTranscriptMessagesFromMessage(message llm.Message) []llm.Message {
+func buildReviewerTranscriptMessages(messages []llm.Message) []llm.Message {
+	out := make([]llm.Message, 0, len(messages)+1)
+	for _, message := range messages {
+		out = appendReviewerMessage(out, message)
+	}
+	if len(out) == 0 {
+		out = append(out, llm.Message{Role: llm.RoleUser, Content: textutil.Value("No reviewable transcript entries were available for this turn.")})
+	}
+	return out
+}
+
+func appendReviewerMessage(out []llm.Message, message llm.Message) []llm.Message {
 	if message.Role == llm.RoleDeveloper {
 		if message.Content == nil {
-			return nil
+			return out
 		}
 		content := strings.TrimSpace(*message.Content)
 		if content == "" {
-			return nil
+			return out
 		}
 		if _, ok := classifyMetaContextMessage(message); ok {
-			return nil
+			return out
 		}
 		if message.MessageType != nil &&
 			(*message.MessageType == llm.MessageTypeErrorFeedback ||
 				*message.MessageType == llm.MessageTypeInterruption) {
-			return nil
+			return out
 		}
 		visibleEntries := VisibleChatEntriesFromMessage(message)
 		if len(visibleEntries) == 0 {
-			return []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(formatReviewerHiddenDeveloperMessage(message))}}
+			return append(out, llm.Message{Role: llm.RoleUser, Content: textutil.Value(formatReviewerHiddenDeveloperMessage(message))})
 		}
-		return reviewerMessagesFromChatEntries(visibleEntries)
+		return appendReviewerChatEntries(out, visibleEntries)
 	}
 	if message.Role == llm.RoleTool {
 		if _, present := textutil.OptionalValue(message.ToolCallID); !present {
-			return nil
+			return out
 		}
 	}
 	if message.Content == nil && len(message.ToolCalls) == 0 {
-		return nil
+		return out
 	}
-	return reviewerMessagesFromChatEntries(VisibleChatEntriesFromMessage(message))
+	return appendReviewerChatEntries(out, VisibleChatEntriesFromMessage(message))
 }
 
 func reviewerItemsFromMessages(messages []llm.Message) []llm.ResponseItem {
@@ -187,22 +181,21 @@ func reviewerItemsFromMessages(messages []llm.Message) []llm.ResponseItem {
 		if msg.Content == nil || strings.TrimSpace(*msg.Content) == "" {
 			continue
 		}
-		items = append(items, llm.PrepareResponsesInputItems([]llm.ResponseItem{{
+		items = append(items, llm.ResponseItem{
 			Type:           llm.ResponseItemTypeMessage,
 			Role:           textutil.Value(msg.Role),
 			MessageType:    msg.MessageType,
 			SourcePath:     msg.SourcePath,
 			Phase:          msg.Phase,
-			Content:        textutil.Pointer(msg.Content),
+			Content:        msg.Content,
 			CompactContent: msg.CompactContent,
 			Name:           msg.Name,
-		}})...)
+		})
 	}
-	return items
+	return llm.PrepareResponsesInputItems(items)
 }
 
-func reviewerMessagesFromChatEntries(entries []ChatEntry) []llm.Message {
-	out := make([]llm.Message, 0, len(entries))
+func appendReviewerChatEntries(out []llm.Message, entries []ChatEntry) []llm.Message {
 	for _, entry := range entries {
 		formatted := formatReviewerChatEntry(entry)
 		if strings.TrimSpace(formatted) == "" {

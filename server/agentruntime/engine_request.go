@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,7 +17,9 @@ import (
 )
 
 type requestAssembly struct {
-	request  llm.Request
+	template llm.Request
+	history  providerItemSource
+	pending  []llm.ResponseItem
 	thinking nativeThinkingProjection
 }
 
@@ -48,29 +49,33 @@ func prepareNativeThinkingBaseline(desired string, original *string, supported b
 }
 
 func prepareNativeThinking(items []llm.ResponseItem, replacementEnd *int, desired string, original *string, supported bool) (nativeThinkingProjection, error) {
+	return providerItemSource{nil, items}.prepareNativeThinking(replacementEnd, desired, original, supported)
+}
+
+func (items providerItemSource) prepareNativeThinking(replacementEnd *int, desired string, original *string, supported bool) (nativeThinkingProjection, error) {
 	projection, err := prepareNativeThinkingBaseline(desired, original, supported)
 	if err != nil || !supported {
 		return projection, err
 	}
 	applied := projection.effort
 	reestablish := replacementEnd != nil
-	for i := len(items) - 1; i >= 0; i-- {
-		if items[i].Type != llm.ResponseItemTypeConfigurationUpdate {
+	for i, item := range items.backward {
+		if item.Type != llm.ResponseItemTypeConfigurationUpdate {
 			continue
 		}
-		if items[i].ConfigurationEffort == nil || *items[i].ConfigurationEffort == "" {
+		if item.ConfigurationEffort == nil || *item.ConfigurationEffort == "" {
 			return nativeThinkingProjection{}, errors.New("configuration update effort is required")
 		}
-		applied = *items[i].ConfigurationEffort
+		if i == items.len()-1 {
+			return projection, nil
+		}
+		applied = *item.ConfigurationEffort
 		if replacementEnd != nil && i >= *replacementEnd {
 			reestablish = false
 		}
 		break
 	}
 	if applied == desired && !reestablish {
-		return projection, nil
-	}
-	if len(items) > 0 && items[len(items)-1].Type == llm.ResponseItemTypeConfigurationUpdate {
 		return projection, nil
 	}
 	item := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
@@ -129,7 +134,7 @@ func (e *Engine) buildDispatchRequest(ctx context.Context, stepID string, extra 
 	if err != nil {
 		return llm.Request{}, err
 	}
-	return factory.generation(assembly.request)
+	return factory.generation(assembly.contextFree())
 }
 
 func (e *Engine) buildActiveTurnDispatchRequest(ctx context.Context, stepID string, extra []llm.ResponseItem, allowTools bool) (llm.Request, error) {
@@ -144,7 +149,7 @@ func (e *Engine) buildActiveTurnDispatchRequest(ctx context.Context, stepID stri
 	if err != nil {
 		return llm.Request{}, err
 	}
-	return factory.generation(assembly.request)
+	return factory.generation(assembly.contextFree())
 }
 
 func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm.ResponseItem, allowTools bool, refreshPrompt bool) (requestAssembly, error) {
@@ -183,7 +188,9 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 		requestTools = []llm.Tool{}
 	}
 
-	items, replacementEnd := e.transcriptRuntimeState().SnapshotRequestItems()
+	// Budget checks need only the pending suffix. Keep the input segments
+	// read-only until a request actually leaves the assembly.
+	items, replacementEnd := e.transcriptRuntimeState().requestItemsSource()
 	caps, err := e.providerCapabilities(ctx)
 	if err != nil {
 		return requestAssembly{}, err
@@ -192,15 +199,12 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 	if err := llm.ValidateModelReasoningEffort(locked.Model, effort); err != nil {
 		return requestAssembly{}, err
 	}
-	thinking, err := prepareNativeThinking(items, replacementEnd, effort, e.store.Meta().OriginalThinkingEffort, llm.SupportsNativeThinkingUpdates(locked.Model, caps))
+	thinking, err := items.prepareNativeThinking(replacementEnd, effort, e.store.Meta().OriginalThinkingEffort, llm.SupportsNativeThinkingUpdates(locked.Model, caps))
 	if err != nil {
 		return requestAssembly{}, err
 	}
 	if thinking.update != nil {
-		items = append(items, *thinking.update)
-	}
-	if len(extra) > 0 {
-		items = append(items, llm.CloneResponseItems(extra)...)
+		extra = append([]llm.ResponseItem{*thinking.update}, extra...)
 	}
 	systemPrompt := ""
 	if refreshPrompt {
@@ -222,7 +226,10 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 	if allowTools {
 		toolChoiceMode = toolChoiceModeForWorkflowCompletion(workflowMode, e.workflowUseRequiredToolCalls())
 	}
-	req, err := llm.RequestFromLockedContract(locked, systemPrompt, items, requestTools, llm.ToolControls{
+	if err := llm.ValidateRequestItems(items[0], items[1], extra); err != nil {
+		return requestAssembly{}, err
+	}
+	req, err := llm.RequestFromLockedContract(locked, systemPrompt, nil, requestTools, llm.ToolControls{
 		ChoiceMode:            toolChoiceMode,
 		EnableNativeWebSearch: nativeWebSearch,
 	})
@@ -243,11 +250,11 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 			if contractErr != nil {
 				return requestAssembly{}, contractErr
 			}
-			output, outputErr := workflowruntime.StructuredOutput(contract)
+			output, outputErr := contract.structured()
 			if outputErr != nil {
 				return requestAssembly{}, outputErr
 			}
-			req.StructuredOutput = output
+			req.StructuredOutput = &output
 		}
 		if err := req.Validate(); err != nil {
 			return requestAssembly{}, err
@@ -256,13 +263,12 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 	if err := e.validateToolChoiceSupport(ctx, toolChoiceMode); err != nil {
 		return requestAssembly{}, err
 	}
-	return requestAssembly{request: req, thinking: thinking}, nil
+	return requestAssembly{template: req, history: items, pending: extra, thinking: thinking}, nil
 }
 
 func (a requestAssembly) contextFree() llm.Request {
-	request := a.request
-	request.SessionID = nil
-	request.CodexDispatch = nil
+	request := a.template
+	request.Items = llm.CloneResponseItems(a.history[0], a.history[1], a.pending)
 	return request
 }
 
@@ -372,17 +378,6 @@ func (e *Engine) supportsPromptCacheKey(ctx context.Context) bool {
 	return llm.SupportsPromptCacheKeyProvider(caps)
 }
 
-func supportsPromptCacheKeyForClient(ctx context.Context, client *observedModelClient) bool {
-	if client == nil {
-		return false
-	}
-	caps, err := client.capabilities(ctx)
-	if err != nil {
-		return false
-	}
-	return llm.SupportsPromptCacheKeyProvider(caps)
-}
-
 func (e *Engine) enableNativeWebSearch(ctx context.Context) (bool, error) {
 	shape, err := e.lockedRequestShape()
 	if err != nil {
@@ -427,31 +422,6 @@ func (e *Engine) workflowPrompt() (*workflowruntime.PromptContract, bool) {
 		Transitions:            append([]workflowruntime.CompletionTransition(nil), execution.Contract.Transitions...),
 		TaskAwareness:          workflowruntime.TaskAwareness{},
 	}, true
-}
-
-func newWorkflowPromptCompletionContract(
-	prompt *workflowruntime.PromptContract,
-) (workflowruntime.CompletionContract, error) {
-	if prompt == nil {
-		return workflowruntime.CompletionContract{}, errors.New("workflow prompt is unavailable")
-	}
-	contract := workflowruntime.CompletionContract{
-		Transitions: append([]workflowruntime.CompletionTransition(nil), prompt.Transitions...),
-	}
-	if _, err := workflowruntime.CompletionJSONSchema(contract); err != nil {
-		return workflowruntime.CompletionContract{}, err
-	}
-	return contract, nil
-}
-
-func (e *Engine) workflowCompletionContract() (workflowruntime.CompletionContract, error) {
-	if execution, active := e.currentNodeExecutionConfig(); active {
-		return execution.Contract, nil
-	}
-	if e != nil && e.workflowPromptContract != nil {
-		return *e.workflowPromptContract, nil
-	}
-	return workflowruntime.CompletionContract{}, errors.New("workflow completion contract is unavailable")
 }
 
 func (e *Engine) CurrentNodeExecutionConfigured() bool {
@@ -546,12 +516,17 @@ type hostedToolExecution struct {
 	outputPosition int
 }
 
+// The provider parser already classified local calls, messages and reasoning.
+// Provider-executed custom calls remain opaque items like hosted searches.
+func mayContainHostedCall(kind llm.ResponseItemType) bool {
+	return !isToolCallItem(kind) && kind != llm.ResponseItemTypeMessage && kind != llm.ResponseItemTypeReasoning
+}
+
 func hostedToolExecutionsFromOutputItems(items []llm.ResponseItem, defs []tools.Definition) []hostedToolExecution {
-	out := make([]hostedToolExecution, 0, len(items))
-	for position, item := range items {
-		switch item.Type {
-		case llm.ResponseItemTypeFunctionCall, llm.ResponseItemTypeCustomToolCall:
-			// The provider parser already classified these as local calls.
+	var out []hostedToolExecution
+	for position := range items {
+		item := &items[position]
+		if !mayContainHostedCall(item.Type) {
 			continue
 		}
 		id, _ := textutil.OptionalTrimmed(item.ID)
@@ -559,7 +534,7 @@ func hostedToolExecutionsFromOutputItems(items []llm.ResponseItem, defs []tools.
 		decoded := tools.HostedExecutionsFromOutputs([]tools.HostedToolOutput{{
 			ID:     id,
 			CallID: callID,
-			Raw:    append(json.RawMessage(nil), item.Raw...),
+			Raw:    item.Raw,
 		}}, defs)
 		for _, execution := range decoded {
 			out = append(out, hostedToolExecution{
@@ -568,7 +543,7 @@ func hostedToolExecutionsFromOutputItems(items []llm.ResponseItem, defs []tools.
 					ID:           execution.Call.ID,
 					Name:         string(execution.Call.Name),
 					Input:        execution.Call.Input,
-					ProviderItem: append(json.RawMessage(nil), execution.Call.ProviderItem...),
+					ProviderItem: execution.Call.ProviderItem,
 				},
 				Result:         execution.Result,
 				outputPosition: position,
@@ -607,14 +582,7 @@ func (e *Engine) requestTools(ctx context.Context, workflowMode workflowruntime.
 			if contractErr != nil {
 				return nil, contractErr
 			}
-			document, err := workflowruntime.CompletionJSONSchema(contract)
-			if err != nil {
-				return nil, fmt.Errorf("prepare complete_node request schema: %w", err)
-			}
-			schema, err := jsoncontract.NewPreparer(e.cfg.Debug).FunctionDocument(
-				"workflow completion function",
-				document,
-			)
+			schema, err := contract.function()
 			if err != nil {
 				return nil, fmt.Errorf("prepare complete_node request schema: %w", err)
 			}

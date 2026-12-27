@@ -276,10 +276,7 @@ func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, preview
 		if err != nil {
 			return nil, err
 		}
-		if assembly.thinking.update == nil {
-			return preview, nil
-		}
-		return append([]llm.ResponseItem{*assembly.thinking.update}, preview...), nil
+		return assembly.pending, nil
 	}
 	projected, err := selectedPreview()
 	if err != nil {
@@ -340,7 +337,9 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, errCompactionDisabledModeNone
 	}
 
-	input, replacementEnd := e.transcriptRuntimeState().SnapshotRequestItems()
+	// Dispatch owns its copy. Keep the original window read-only so a
+	// malformed native checkpoint can fall back to the same conversation.
+	input, replacementEnd := e.transcriptRuntimeState().requestItemsView()
 	if len(input) == 0 {
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
@@ -527,7 +526,7 @@ func (e *Engine) emitLocalCompactionToolCallFeedback(stepID string, count int) e
 func lastVisibleUserMessageSinceLatestCompaction(items []llm.ResponseItem) *string {
 	start := 0
 	for i := len(items) - 1; i >= 0; i-- {
-		if !isCompactionBoundaryItem(items[i]) {
+		if !items[i].IsCompactionBoundary() {
 			continue
 		}
 		start = i + 1

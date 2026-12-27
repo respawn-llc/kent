@@ -124,13 +124,13 @@ func (e *Engine) steerMetaContextIfChangedWithReceipt(stepID string, messages []
 	if len(messages) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().SnapshotItems(), nil)
+	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().metaContextSource(), nil)
 }
 
-func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems []llm.ResponseItem, warnings []string) (session.CommitReceipt, error) {
+func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems providerItemSource, warnings []string) (session.CommitReceipt, error) {
 	pending := make([]llm.Message, 0, len(messages))
 	for _, message := range messages {
-		if latestActiveMetaContextMatches(activeItems, message) {
+		if activeItems.matchesMetaContext(message) {
 			continue
 		}
 		pending = append(pending, message)
@@ -143,22 +143,25 @@ func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, acti
 }
 
 func latestActiveMetaContextMatches(items []llm.ResponseItem, desired llm.Message) bool {
+	return providerItemSource{nil, items}.matchesMetaContext(desired)
+}
+
+func (source providerItemSource) matchesMetaContext(desired llm.Message) bool {
 	// MessageType selects the typed context slot. Structured target facts carry
 	// worktree identity; rendered prompt text is presentation only.
 	desiredClassification, ok := classifyMetaContextMessage(desired)
 	if !ok {
 		return false
 	}
-	currentClassification, ok := latestActiveMetaContextForSlot(items, desiredClassification.kind)
+	currentClassification, ok := source.latestMetaContext(desiredClassification.kind)
 	if !ok {
 		return false
 	}
 	return sameMetaContextIdentity(currentClassification, desiredClassification)
 }
 
-func latestActiveMetaContextForSlot(items []llm.ResponseItem, kind metaContextKind) (metaContextClassification, bool) {
-	for idx := len(items) - 1; idx >= 0; idx-- {
-		item := items[idx]
+func (source providerItemSource) latestMetaContext(kind metaContextKind) (metaContextClassification, bool) {
+	for _, item := range source.backward {
 		if item.Type != llm.ResponseItemTypeMessage {
 			continue
 		}
@@ -177,7 +180,11 @@ func latestActiveMetaContextForSlot(items []llm.ResponseItem, kind metaContextKi
 }
 
 func workflowAssignmentIdentityFromItems(items []llm.ResponseItem) *string {
-	current, ok := latestActiveMetaContextForSlot(items, metaContextKindWorkflow)
+	return providerItemSource{nil, items}.workflowAssignmentIdentity()
+}
+
+func (source providerItemSource) workflowAssignmentIdentity() *string {
+	current, ok := source.latestMetaContext(metaContextKindWorkflow)
 	if !ok {
 		return nil
 	}
@@ -245,7 +252,7 @@ func (e *Engine) resolveWorkflowMetaContext(
 		return metaContextBuildOptions{}, false, errors.New("workflow prompt is unavailable")
 	}
 	kind, shouldInject, err := selectWorkflowTaskPrompt(
-		workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()),
+		e.transcriptRuntimeState().metaContextSource().workflowAssignmentIdentity(),
 		prompt.Identity,
 		trigger,
 	)
@@ -444,7 +451,7 @@ func (e *Engine) steerMetaContextBuildResult(stepID string, metaResult metaConte
 	if e == nil || e.closed.Load() {
 		return session.CommitReceipt{}, ErrEngineClosed
 	}
-	return e.steerNewMetaContext(stepID, metaResult.Projection().Messages(), e.transcriptRuntimeState().SnapshotItems(), metaResult.SkillWarnings)
+	return e.steerNewMetaContext(stepID, metaResult.Projection().Messages(), e.transcriptRuntimeState().metaContextSource(), metaResult.SkillWarnings)
 }
 
 func (e *Engine) steerSessionMetaContextBuildResult(metaResult metaContextBuildResult) (session.CommitReceipt, error) {
@@ -505,9 +512,9 @@ func (e *Engine) generationMetaContextProjection(ctx context.Context, trigger wo
 	if err != nil {
 		return metaContextProjection{}, err
 	}
-	activeItems := e.transcriptRuntimeState().SnapshotItems()
+	activeItems := e.transcriptRuntimeState().metaContextSource()
 	for _, message := range switchMessages {
-		if latestActiveMetaContextMatches(activeItems, message) {
+		if activeItems.matchesMetaContext(message) {
 			opts.WorktreeReminder = nil
 		}
 	}
