@@ -44,7 +44,7 @@ export function createComposerPendingViewModel({
       id: "chat-pending-work",
       tone: "danger",
       title: t(action === "stop" ? "chatComposer.stopRequestFailed" : "chatComposer.discardRequestFailed"),
-      body: chatOperationFailureMessage(t, error, "input"),
+      body: chatOperationFailureMessage(t, error, "pending"),
     });
   };
   const current = Atom.make((get) => {

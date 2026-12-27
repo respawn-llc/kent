@@ -109,7 +109,9 @@ function WorkflowSettingsRoute({ navigator, projectID, workflowID }: WorkflowEdi
   if (data.workflowQuery.isError) {
     return (
       <ErrorState
-        body={requestFailureMessage(data.workflowQuery.error, t, t("app.requestFailure.generic"), "full")}
+        body={requestFailureMessage(data.workflowQuery.error, t, t("app.requestFailure.generic"), {
+          surface: "full",
+        })}
         onRetry={() => {
           save.retryLoad(undefined);
         }}
@@ -495,7 +497,7 @@ function WorkflowEditorNonReadyState({
   if (viewState.kind === "linkError") {
     return (
       <ErrorState
-        body={requestFailureMessage(viewState.error, t, t("app.requestFailure.generic"), "full")}
+        body={requestFailureMessage(viewState.error, t, t("app.requestFailure.generic"), { surface: "full" })}
         chromePadding
         contentWidth="full"
         onRetry={onRetryLinks}
@@ -517,7 +519,7 @@ function WorkflowEditorNonReadyState({
   }
   return (
     <ErrorState
-      body={requestFailureMessage(viewState.error, t, t("app.requestFailure.generic"), "full")}
+      body={requestFailureMessage(viewState.error, t, t("app.requestFailure.generic"), { surface: "full" })}
       chromePadding
       contentWidth="full"
       onRetry={onRetryLoad}

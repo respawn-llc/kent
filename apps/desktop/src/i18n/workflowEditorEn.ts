@@ -4,8 +4,7 @@ export const workflowEditorEnglish = {
   loadFailed: "Workflow editor failed to load",
   refreshFailed: "Could not refresh the Workflow",
   observationFailed: "Live Workflow editor updates were interrupted",
-  saveReplyDeadline:
-    "The server did not reply to Workflow Save in time. Check the saved Workflow before submitting again.",
+  saveReplyDeadline: "The server did not reply in time. Check the saved Workflow before submitting again.",
   request: {
     validation: "Workflow draft validation",
     preview: "Workflow Save preview",

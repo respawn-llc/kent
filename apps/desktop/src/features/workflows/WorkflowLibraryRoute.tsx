@@ -36,7 +36,9 @@ function WorkflowLibraryContent() {
   if (workflowsQuery.isError) {
     return (
       <ErrorState
-        body={requestFailureMessage(workflowsQuery.error, t, t("app.requestFailure.generic"), "full")}
+        body={requestFailureMessage(workflowsQuery.error, t, t("app.requestFailure.generic"), {
+          surface: "full",
+        })}
         chromePadding
         onRetry={() => {
           workflowsQuery.refetch();

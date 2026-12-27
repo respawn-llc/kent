@@ -19,7 +19,8 @@ export const executionTargetEnglish = {
   branchNameDefault: "Task Short ID",
   branch_invalid_name: "“{{value}}” is not a valid branch name.",
   branch_local_collision: "Branch “{{value}}” already exists. Choose another name.",
-  branch_remote_tracking_collision: "A remote branch named “{{value}}” exists. Choose another name.",
+  branch_remote_tracking_collision:
+    "This repository has a remote-tracking branch named “{{value}}”. Choose another name.",
   branch_no_managed_target: "A branch name requires a managed Worktree.",
   branch_operation_cannot_create_worktree: "This operation cannot create branch “{{value}}”.",
   branch_post_creation_mismatch: "The existing Worktree uses a different branch from “{{value}}”.",
@@ -27,7 +28,7 @@ export const executionTargetEnglish = {
   startBranch: {
     invalid_name: "“{{value}}” is not a valid branch name.",
     local_collision: "Branch “{{value}}” already exists in this repository.",
-    remote_tracking_collision: "A remote branch named “{{value}}” exists.",
+    remote_tracking_collision: "This repository has a remote-tracking branch named “{{value}}”.",
     no_managed_target: "This Start request needs a managed Worktree to use a branch name.",
     operation_cannot_create_worktree: "This Start request cannot create a Worktree for branch “{{value}}”.",
     post_creation_mismatch: "The existing Worktree uses a different branch from “{{value}}”.",

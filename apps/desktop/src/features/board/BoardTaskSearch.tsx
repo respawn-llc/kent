@@ -243,7 +243,9 @@ function TaskSearchResults({
   if (search.request.isError && search.results.length === 0) {
     return (
       <ErrorState
-        body={requestFailureMessage(search.request.error, t, t("app.requestFailure.generic"), "full")}
+        body={requestFailureMessage(search.request.error, t, t("app.requestFailure.generic"), {
+          surface: "full",
+        })}
         onRetry={() => {
           search.request.refetch();
         }}

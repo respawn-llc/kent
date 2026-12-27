@@ -102,7 +102,7 @@ function TaskDetailDestination({
     if (taskMissing && navigator !== undefined) return null;
     return (
       <ErrorState
-        body={requestFailureMessage(detail.error, t, t("app.requestFailure.generic"), "full")}
+        body={requestFailureMessage(detail.error, t, t("app.requestFailure.generic"), { surface: "full" })}
         reveal={false}
         title={t("task.detailLoadFailed")}
         onRetry={() => {
@@ -124,7 +124,7 @@ function TaskDetailDestination({
   if (failure !== undefined)
     return (
       <ErrorState
-        body={requestFailureMessage(failure.error, t, t("app.requestFailure.generic"), "full")}
+        body={requestFailureMessage(failure.error, t, t("app.requestFailure.generic"), { surface: "full" })}
         title={t("task.refreshFailed")}
         onRetry={failure.retry}
         retryLabel={t("app.retry")}

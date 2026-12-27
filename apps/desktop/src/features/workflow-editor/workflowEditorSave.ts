@@ -1,9 +1,5 @@
 import type { TFunction } from "i18next";
-import {
-  RequestTransportError,
-  type WorkflowGraphSavePreview,
-  type WorkflowGraphValidationResults,
-} from "@/api";
+import type { WorkflowGraphSavePreview, WorkflowGraphValidationResults } from "@/api";
 import type { AppServices } from "@/app-facade";
 import { requestFailureMessage } from "@/app-facade";
 import {
@@ -36,15 +32,11 @@ async function workflowSaveRequest<T>(
 
 export function workflowSaveErrorMessage(error: unknown, t: TFunction): string {
   const request = error instanceof WorkflowSaveRequestError ? error : null;
-  if (
-    request?.stage === "save" &&
-    request.cause instanceof RequestTransportError &&
-    request.cause.kind === "reply_deadline"
-  ) {
-    return t("workflowEditor.saveReplyDeadline");
-  }
   const stage = t(`workflowEditor.request.${request?.stage ?? "save"}`);
-  const body = requestFailureMessage(request?.cause ?? error, t, t("app.requestFailure.generic"), "full");
+  const body = requestFailureMessage(request?.cause ?? error, t, t("app.requestFailure.generic"), {
+    surface: "full",
+    replyDeadline: request?.stage === "save" ? t("workflowEditor.saveReplyDeadline") : undefined,
+  });
   return `${stage}: ${body}`;
 }
 

@@ -81,6 +81,7 @@ export function completeDescriptorResponse<Method extends DescMethod>(
   method: Method,
   expectedCorrelation: string,
   response: DescriptorResponse,
+  rejectionKind: "peer_rejection" | "connection_setup_rejection" = "peer_rejection",
 ): MessageValidType<Method["output"]> {
   const operation = operationName(method);
   if (response.correlation !== expectedCorrelation) {
@@ -88,7 +89,7 @@ export function completeDescriptorResponse<Method extends DescMethod>(
   }
   if (response.kind === "transport_failure") {
     throw new RequestTransportError(
-      "peer_rejection",
+      rejectionKind,
       `${operation} failed at the binary transport boundary with code ${response.failure.code.toString()}.`,
     );
   }

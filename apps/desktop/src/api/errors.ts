@@ -244,7 +244,7 @@ export class TransportError extends Error {
 
 export class RequestTransportError extends TransportError {
   constructor(
-    readonly kind: "connection_open" | "reply_deadline" | "peer_rejection",
+    readonly kind: "connection_open" | "connection_setup_rejection" | "reply_deadline" | "peer_rejection",
     message: string,
   ) {
     super(message);

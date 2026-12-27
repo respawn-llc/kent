@@ -132,7 +132,6 @@ export const englishResources = {
       answererSessionIDCopyFailed: "Could not copy answering agent Session ID",
       edit: "Edit in a new Session",
       editFailed: "Could not create an edited Session.",
-      editUnknownFailure: "Could not create an edited Session ({{code}}).",
       reviewerSuggestions_one: "Supervisor made {{count}} suggestion",
       reviewerSuggestions_other: "Supervisor made {{count}} suggestions",
       notice: {
@@ -411,7 +410,7 @@ export const englishResources = {
       cardsLoadFailed: "Task cards failed to load",
       cardsLoadRetryBody: "Task cards could not be loaded. Try again.",
       navigationFailed: "Board navigation failed",
-      startFailed: "Task start failed",
+      startFailed: "Could not complete the Task Start request",
       moveFailed: "Task move failed",
       deleteTask: "Delete",
       deleteTaskTitle: "Delete task?",

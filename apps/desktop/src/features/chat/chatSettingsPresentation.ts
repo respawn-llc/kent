@@ -77,9 +77,10 @@ export function settingsDisabledReason(
 
 const operationFailureLabels = {
   opening: { internal: "chat.openingFailed", unknown: "chat.openingFailed" },
-  settings: { internal: "chatSettings.errors.internalFailure", unknown: "chatSettings.errors.unknown" },
-  edit: { internal: "chatTranscript.editFailed", unknown: "chatTranscript.editUnknownFailure" },
+  settings: { internal: "chatSettings.errors.internalFailure" },
+  edit: { internal: "chatTranscript.editFailed" },
   input: { internal: "chatComposer.rejections.internal_failure", unknown: "chatComposer.submitFailed" },
+  pending: { internal: "app.requestFailure.generic" },
 } as const;
 
 export function chatOperationFailureMessage(
@@ -90,15 +91,16 @@ export function chatOperationFailureMessage(
 ): string {
   const labels = operationFailureLabels[operation];
   if (!(error instanceof ChatOperationError))
-    return requestFailureMessage(error, t, t(labels.internal), surface);
+    return requestFailureMessage(error, t, t(labels.internal), { surface });
   if (error.detail.kind === "pending_work_not_pending") return t("chatComposer.workNoLongerPending");
-  return typedChatOperationFailureMessage(t, error.detail, labels);
+  if (error.detail.kind === "unknown") return t("unknown" in labels ? labels.unknown : labels.internal);
+  return typedChatOperationFailureMessage(t, error.detail, t(labels.internal));
 }
 
 function typedChatOperationFailureMessage(
   t: TFunction,
-  detail: Exclude<ChatError, { kind: "pending_work_not_pending" }>,
-  labels: (typeof operationFailureLabels)[keyof typeof operationFailureLabels],
+  detail: Exclude<ChatError, { kind: "pending_work_not_pending" | "unknown" }>,
+  fallback: string,
 ): string {
   switch (detail.kind) {
     case "prompt_catalog_read":
@@ -118,9 +120,7 @@ function typedChatOperationFailureMessage(
     case "runtime_unavailable":
       return t("chatSettings.errors.runtimeUnavailable");
     case "internal_failure":
-      return t(labels.internal);
-    case "unknown":
-      return t(labels.unknown, { code: detail.code });
+      return fallback;
   }
 }
 

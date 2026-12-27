@@ -13,7 +13,7 @@ export const processesEnglish = {
   emptyBody: "Background processes will appear here.",
   terminate: "Terminate {{id}}",
   terminateFailed: "Could not complete the Terminate request",
-  terminateNoReply: "The server did not reply to Terminate in time",
-  terminateCheck: "Check the process in this list before sending another Terminate request.",
+  terminateDeadline:
+    "The server did not reply to Terminate in time. Check the process in this list before sending another Terminate request.",
   stopping: "Stopping",
 } as const;

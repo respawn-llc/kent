@@ -5,13 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
-import {
-  ProcessObservationError,
-  RequestTransportError,
-  StreamFailureCode,
-  type ProcessScope,
-  type DesktopProcess,
-} from "@/api";
+import { ProcessObservationError, StreamFailureCode, type ProcessScope, type DesktopProcess } from "@/api";
 import { requestFailureMessage, useAppServices, useStatusController } from "@/app-facade";
 import {
   ActionableListRow,
@@ -111,13 +105,12 @@ function ProcessRow({
         client,
         processID,
         onError: (error) => {
-          const noReply = error instanceof RequestTransportError && error.kind === "reply_deadline";
           push({
-            body: noReply
-              ? t("processes.terminateCheck")
-              : requestFailureMessage(error, t, t("app.requestFailure.generic")),
+            body: requestFailureMessage(error, t, t("app.requestFailure.generic"), {
+              replyDeadline: t("processes.terminateDeadline"),
+            }),
             id: `process-terminate-error-${processID}`,
-            title: t(noReply ? "processes.terminateNoReply" : "processes.terminateFailed"),
+            title: t("processes.terminateFailed"),
             tone: "danger",
           });
         },
@@ -193,6 +186,7 @@ function processObservationFailureMessage(error: unknown, t: TFunction): string 
       error instanceof ProcessObservationError ? error.cause : error,
       t,
       t("processes.observationFailed"),
+      { surface: "full" },
     );
   }
   const code = error.completion.code;

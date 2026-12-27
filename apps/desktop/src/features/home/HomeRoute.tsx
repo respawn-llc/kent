@@ -177,7 +177,7 @@ function AttentionList({ items, query, model }: AttentionListProps) {
   if (query.isError) {
     return (
       <ErrorState
-        body={requestFailureMessage(query.error, t, t("app.requestFailure.generic"), "full")}
+        body={requestFailureMessage(query.error, t, t("app.requestFailure.generic"), { surface: "full" })}
         reveal={false}
         title={t("home.attentionLoadFailed")}
       />

@@ -9,7 +9,7 @@ export function worktreeErrorMessage(
   surface: "compact" | "full" = "compact",
 ): string {
   if (!(error instanceof WorktreeError)) {
-    return requestFailureMessage(error, t, t("chat.worktree.internalFailure"), surface);
+    return requestFailureMessage(error, t, t("chat.worktree.internalFailure"), { surface });
   }
   const detail = error.detail;
   switch (detail.kind) {

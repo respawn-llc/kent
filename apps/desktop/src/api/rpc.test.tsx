@@ -187,7 +187,7 @@ describe("RpcWebSocketTransport", () => {
       }),
     });
 
-    expect(search).resolves.toMatchObject({ outcome: { case: "success" } });
+    expect(await search).toMatchObject({ outcome: { case: "success" } });
     expect(dedicatedSocket.readyState).toBe(MockWebSocket.CLOSED);
     expect(controlSocket.readyState).toBe(MockWebSocket.OPEN);
   });
@@ -233,7 +233,7 @@ describe("RpcWebSocketTransport", () => {
       result: create(method.output, { outcome: { case: "success", value: { questions: [] } } }),
     });
 
-    expect(answer).resolves.toMatchObject({ outcome: { case: "success", value: { questions: [] } } });
+    expect(await answer).toMatchObject({ outcome: { case: "success", value: { questions: [] } } });
     expect(socket.readyState).toBe(MockWebSocket.CLOSED);
   });
 
@@ -384,7 +384,9 @@ describe("RpcWebSocketTransport", () => {
     const operation = descriptorCall(socket, 1).operation;
     controller.abort();
 
-    expect(search).rejects.toThrow("canceled");
+    const error = await search.catch((cause: unknown) => cause);
+    if (!(error instanceof Error)) throw new Error("Expected the canceled request to reject.");
+    expect(error.message).toContain("canceled");
     expect(operation).toBe(operationName(TaskReadService.method.search));
     expect(socket.readyState).toBe(MockWebSocket.CLOSED);
     const nextReadiness = callReadiness(transport);

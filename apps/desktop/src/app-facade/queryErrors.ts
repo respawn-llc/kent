@@ -12,7 +12,13 @@ export function requestFailureMessage(
   error: unknown,
   t: TFunction,
   fallback: string,
-  surface: "compact" | "full" = "compact",
+  {
+    surface = "compact",
+    replyDeadline,
+  }: Readonly<{
+    surface?: "compact" | "full";
+    replyDeadline?: string | undefined;
+  }> = {},
 ): string {
   if (error instanceof InvalidResponseError) {
     return t(
@@ -21,7 +27,9 @@ export function requestFailureMessage(
         : "app.requestFailure.invalidResponseReport",
     );
   }
-  if (error instanceof RequestTransportError) return t(`app.requestFailure.${error.kind}`);
+  if (error instanceof RequestTransportError) {
+    return transportFailureMessage(error, t, replyDeadline);
+  }
   if (isProjectMissingError(error)) return t("app.requestFailure.projectMissing");
   if (isTaskMissingError(error)) return t("app.requestFailure.taskMissing");
   if (error instanceof RpcError) {
@@ -29,6 +37,11 @@ export function requestFailureMessage(
     if (error.code === "auth_required") return t("startup.authHelp");
   }
   return fallback;
+}
+
+function transportFailureMessage(error: RequestTransportError, t: TFunction, replyDeadline?: string): string {
+  if (error.kind === "reply_deadline" && replyDeadline !== undefined) return replyDeadline;
+  return t(`app.requestFailure.${error.kind}`);
 }
 
 export async function awaitAllQueryOperations(operations: readonly Promise<unknown>[]): Promise<void> {

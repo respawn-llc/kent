@@ -151,7 +151,9 @@ function BoardRouteData({
   if (boardQuery.isError && board === undefined) {
     return (
       <ErrorState
-        body={requestFailureMessage(boardQuery.error, t, t("app.requestFailure.generic"), "full")}
+        body={requestFailureMessage(boardQuery.error, t, t("app.requestFailure.generic"), {
+          surface: "full",
+        })}
         chromePadding
         onRetry={boardQuery.refetch}
         reveal={false}

@@ -4,7 +4,6 @@ import { useId, useLayoutEffect, useMemo, useState } from "react";
 import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { RequestTransportError } from "@/api";
 import { requestFailureMessage, useAppNavigation, useAppServices, useStatusController } from "@/app-facade";
 import { Dialog, useStableCallback } from "@/ui";
 import { WorkflowDeleteConfirmationContent } from "./WorkflowDeleteConfirmationContent";
@@ -74,9 +73,10 @@ export function useWorkflowDeleteLauncher(workflowID: string, onDeleted?: () => 
   };
   const committed = deletion.data?.deleted === true;
   const actionError = deletion.isError
-    ? deletion.error instanceof RequestTransportError && deletion.error.kind === "reply_deadline"
-      ? t("workflowEditor.workflowDeleteReplyDeadline")
-      : requestFailureMessage(deletion.error, t, t("workflowEditor.workflowDeleteFailed"), "full")
+    ? requestFailureMessage(deletion.error, t, t("workflowEditor.workflowDeleteFailed"), {
+        surface: "full",
+        replyDeadline: t("workflowEditor.workflowDeleteReplyDeadline"),
+      })
     : deletion.data !== undefined && !deletion.data.deleted
       ? workflowDeleteBlockersMessage(deletion.data.blockers, t("workflowEditor.workflowDeleteBlocked"))
       : undefined;
