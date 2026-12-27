@@ -519,22 +519,8 @@ func headlessModeMetaMessage() (llm.Message, bool) {
 	return llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeHeadlessMode), Content: textutil.Value(content)}, true
 }
 
-func workflowModeMetaMessage(kind prompts.WorkflowTaskPromptKind, mode workflowruntime.CompletionMode, cfg *workflowruntime.PromptContract, awareness workflowruntime.TaskAwareness) (llm.Message, bool, error) {
-	if cfg != nil {
-		content, err := workflowTaskInstructionsContent(kind, mode, cfg, awareness)
-		if err != nil {
-			return llm.Message{}, false, err
-		}
-		if strings.TrimSpace(content) == "" {
-			return llm.Message{}, false, nil
-		}
-		return llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeWorkflowMode), Content: textutil.Value(content)}, true, nil
-	}
-	return llm.Message{}, false, nil
-}
-
-func buildWorkflowAssignmentMessage(assignment WorkflowAssignment) (llm.Message, error) {
-	kind, err := workflowAssignmentPromptKind(assignment.ContextMode)
+func buildWorkflowAssignmentMessage(assignment workflowruntime.PromptContract) (llm.Message, error) {
+	kind, err := workflowAssignmentPromptKind(workflow.ContextMode(assignment.Instructions.ContextMode))
 	if err != nil {
 		return llm.Message{}, err
 	}
@@ -553,26 +539,26 @@ func workflowAssignmentPromptKind(contextMode workflow.ContextMode) (prompts.Wor
 }
 
 func buildWorkflowAssignmentMessageForKind(
-	assignment WorkflowAssignment,
+	assignment workflowruntime.PromptContract,
 	kind prompts.WorkflowTaskPromptKind,
 ) (llm.Message, error) {
-	message, ok, err := workflowModeMetaMessage(
-		kind,
-		assignment.CompletionMode,
-		&assignment.Prompt,
-		assignment.Prompt.TaskAwareness,
-	)
+	content, err := workflowTaskInstructionsContent(kind, &assignment)
 	if err != nil {
 		return llm.Message{}, err
 	}
-	if !ok {
+	if strings.TrimSpace(content) == "" {
 		return llm.Message{}, errors.New("workflow assignment message is empty")
 	}
-	message.SourcePath = textutil.OptionalTrimmedString(assignment.Prompt.Identity)
-	return message, nil
+	return llm.Message{
+		Role:        llm.RoleDeveloper,
+		MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
+		Content:     textutil.Value(content),
+		SourcePath:  textutil.OptionalTrimmedString(assignment.Identity),
+	}, nil
 }
 
-func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, mode workflowruntime.CompletionMode, cfg *workflowruntime.PromptContract, awareness workflowruntime.TaskAwareness) (string, error) {
+func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, cfg *workflowruntime.PromptContract) (string, error) {
+	mode, awareness := cfg.CompletionMode, cfg.TaskAwareness
 	instructions := cfg.Instructions
 	completionInstructions, err := workflowCompletionInstructionsFragment(mode, instructions.WorkflowID, workflowruntime.CompletionContract{Transitions: cfg.Transitions})
 	if err != nil {

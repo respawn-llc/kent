@@ -407,22 +407,19 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 	}
 }
 
-func workflowAssignmentForCompactionTest() WorkflowAssignment {
+func workflowAssignmentForCompactionTest() workflowruntime.PromptContract {
 	reference := workflow.CurrentNodeReference{
 		TaskID: "task-assignment-receipt",
 		NodeID: "node-assignment-receipt",
 	}
-	return WorkflowAssignment{
-		ContextMode:    workflow.ContextModeNewSession,
+	return workflowruntime.PromptContract{
+		Identity:       workflowruntime.CurrentNodePromptIdentity(reference),
 		CompletionMode: workflowruntime.CompletionModeTool,
-		Prompt: workflowruntime.PromptContract{
-			Identity:       workflowruntime.CurrentNodePromptIdentity(reference),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode:      reference,
-				WorkflowID:       runtimeids.NewWorkflowID(),
-				TransitionPrompt: "Perform the assigned workflow step.",
-			},
+		Instructions: workflowruntime.TaskInstructions{
+			ContextMode:      string(workflow.ContextModeNewSession),
+			CurrentNode:      reference,
+			WorkflowID:       runtimeids.NewWorkflowID(),
+			TransitionPrompt: "Perform the assigned workflow step.",
 		},
 	}
 }

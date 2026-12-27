@@ -96,7 +96,7 @@ func (s *Starter) bindAgentStart(
 	input workflowstore.CurrentNodeStartContext,
 	planned plannedCurrentNodeSession,
 	prepared preparedCurrentNodeAgentSession,
-	assignment runtime.WorkflowAssignment,
+	assignment workflowruntime.PromptContract,
 	thinking workflow.ThinkingMutation,
 	delivery workflowruntime.TaskPromptDelivery,
 ) workflowexecution.CurrentNodeAssignment {
@@ -121,7 +121,7 @@ func (s *Starter) bindAgentStart(
 func (s *Starter) deliverAssignment(
 	ctx context.Context,
 	prepared preparedCurrentNodeAgentSession,
-	assignment runtime.WorkflowAssignment,
+	assignment workflowruntime.PromptContract,
 	thinkingMutation workflow.ThinkingMutation,
 	delivery workflowruntime.TaskPromptDelivery,
 ) (session.CommitReceipt, error) {
@@ -296,24 +296,21 @@ func (s *Starter) currentNodeAgentAssignment(
 	ctx context.Context,
 	input workflowstore.CurrentNodeStartContext,
 	prepared preparedCurrentNodeAgentSession,
-) (runtime.WorkflowAssignment, error) {
+) (workflowruntime.PromptContract, error) {
 	instructions, err := BuildCurrentSessionTaskInstructions(ctx, s.metadata, input)
 	if err != nil {
-		return runtime.WorkflowAssignment{}, err
+		return workflowruntime.PromptContract{}, err
 	}
 	awareness, err := s.taskAwarenessSource.TaskAwareness(ctx, input.Task.ID)
 	if err != nil {
-		return runtime.WorkflowAssignment{}, err
+		return workflowruntime.PromptContract{}, err
 	}
-	return runtime.WorkflowAssignment{
-		ContextMode: input.ContextMode,
-		Prompt: workflowruntime.PromptContract{
-			Identity:               workflowruntime.CurrentNodePromptIdentity(input.CurrentNode.Reference),
-			UseAutomaticToolChoice: !prepared.plan.ActiveSettings.Workflow.UseRequiredToolCalls,
-			Instructions:           instructions,
-			Transitions:            input.TransitionOptions,
-			TaskAwareness:          awareness,
-		},
+	return workflowruntime.PromptContract{
+		Identity:               workflowruntime.CurrentNodePromptIdentity(input.CurrentNode.Reference),
+		UseAutomaticToolChoice: !prepared.plan.ActiveSettings.Workflow.UseRequiredToolCalls,
+		Instructions:           instructions,
+		Transitions:            input.TransitionOptions,
+		TaskAwareness:          awareness,
 	}, nil
 }
 

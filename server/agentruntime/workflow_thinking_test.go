@@ -70,14 +70,14 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 	}
 
 	previous := workflowAssignmentForCompactionTest()
-	previous.Prompt.Identity = "workflow-current-node/previous"
+	previous.Identity = "workflow-current-node/previous"
 	previousSteer, err := engine.SteerWorkflowAssignment(previous, workflow.KeepThinking())
 	if err != nil {
 		t.Fatalf("queue previous assignment: %v", err)
 	}
 
 	current := workflowAssignmentForCompactionTest()
-	current.Prompt.Identity = "workflow-current-node/current"
+	current.Identity = "workflow-current-node/current"
 	currentSteer, err := engine.SteerWorkflowAssignmentResume(t.Context(), current)
 	if err != nil {
 		t.Fatalf("queue Resume assignment: %v", err)
@@ -96,8 +96,8 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 	if err != nil {
 		t.Fatalf("load final assignment projection: %v", err)
 	}
-	if projection == nil || projection.SourcePath == nil || *projection.SourcePath != current.Prompt.Identity {
-		t.Fatalf("final assignment projection = %+v, want queued Resume assignment %q", projection, current.Prompt.Identity)
+	if projection == nil || projection.SourcePath == nil || *projection.SourcePath != current.Identity {
+		t.Fatalf("final assignment projection = %+v, want queued Resume assignment %q", projection, current.Identity)
 	}
 	if got := workflowModeRecordCount(t, store); got != 2 {
 		t.Fatalf("Workflow assignment records = %d, want earlier mutation followed by Resume", got)
@@ -188,7 +188,7 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 				}
 			}
 			assignment := workflowAssignmentForCompactionTest()
-			assignment.Prompt.Identity = "run-current"
+			assignment.Identity = "run-current"
 			before := workflowModeRecordCount(t, store)
 
 			receipt, err := SteerPersistedWorkflowAssignment(
@@ -216,8 +216,8 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 				t.Fatalf("load active assignment projection: %v", err)
 			}
 			if projection == nil || projection.SourcePath == nil ||
-				(test.wantRecordAdd == 1 && *projection.SourcePath != assignment.Prompt.Identity) {
-				t.Fatalf("active assignment projection = %+v, want restored identity %q", projection, assignment.Prompt.Identity)
+				(test.wantRecordAdd == 1 && *projection.SourcePath != assignment.Identity) {
+				t.Fatalf("active assignment projection = %+v, want restored identity %q", projection, assignment.Identity)
 			}
 		})
 	}

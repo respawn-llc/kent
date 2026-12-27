@@ -10,7 +10,6 @@ import (
 	"core/prompts"
 	"core/server/llm"
 	"core/server/sessionstore"
-	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/clientui"
 	"core/shared/config"
@@ -266,12 +265,7 @@ func (e *Engine) resolveWorkflowMetaContext(
 	promptCopy := *prompt
 	promptCopy.CompletionMode = mode
 	promptCopy.TaskAwareness = awareness
-	assignment := WorkflowAssignment{
-		ContextMode:    workflow.ContextMode(promptCopy.Instructions.ContextMode),
-		CompletionMode: mode,
-		Prompt:         promptCopy,
-	}
-	message, err := buildWorkflowAssignmentMessageForKind(assignment, kind)
+	message, err := buildWorkflowAssignmentMessageForKind(promptCopy, kind)
 	if err != nil {
 		return metaContextBuildOptions{}, false, err
 	}

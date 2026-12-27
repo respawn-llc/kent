@@ -18,12 +18,6 @@ import (
 	"core/shared/toolspec"
 )
 
-type WorkflowAssignment struct {
-	ContextMode    workflow.ContextMode
-	CompletionMode workflowruntime.CompletionMode
-	Prompt         workflowruntime.PromptContract
-}
-
 type preparedWorkflowAssignment struct {
 	message  llm.Message
 	thinking workflow.ThinkingMutation
@@ -89,7 +83,7 @@ func workflowAssignmentReceipt(receipt session.CommitReceipt, err error) (sessio
 	return receipt, err
 }
 
-func (e *Engine) SteerWorkflowAssignment(assignment WorkflowAssignment, thinking workflow.ThinkingMutation) (WorkflowAssignmentSteer, error) {
+func (e *Engine) SteerWorkflowAssignment(assignment workflowruntime.PromptContract, thinking workflow.ThinkingMutation) (WorkflowAssignmentSteer, error) {
 	message, err := buildWorkflowAssignmentMessage(assignment)
 	if err != nil {
 		return WorkflowAssignmentSteer{}, err
@@ -114,7 +108,7 @@ type workflowAssignmentPromptSelection struct {
 
 func (e *Engine) SteerWorkflowAssignmentResume(
 	ctx context.Context,
-	assignment WorkflowAssignment,
+	assignment workflowruntime.PromptContract,
 ) (WorkflowAssignmentSteer, error) {
 	if e == nil || e.closed.Load() {
 		return WorkflowAssignmentSteer{}, ErrEngineClosed
@@ -123,12 +117,12 @@ func (e *Engine) SteerWorkflowAssignmentResume(
 	return WorkflowAssignmentSteer{deferred: deferred}, nil
 }
 
-func (r runtimeReducer) ResumeAssignment(operationCtx context.Context, assignment WorkflowAssignment) (session.CommitReceipt, error) {
+func (r runtimeReducer) ResumeAssignment(operationCtx context.Context, assignment workflowruntime.PromptContract) (session.CommitReceipt, error) {
 	e := r.engine
 	currentIdentity := workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems())
 	kind, inject, err := selectWorkflowTaskPrompt(
 		currentIdentity,
-		assignment.Prompt.Identity,
+		assignment.Identity,
 		workflowTaskPromptTriggerResumeDelivery,
 	)
 	if err != nil {
@@ -142,7 +136,7 @@ func (r runtimeReducer) ResumeAssignment(operationCtx context.Context, assignmen
 
 func (e *Engine) steerWorkflowAssignmentSelection(
 	ctx context.Context,
-	assignment WorkflowAssignment,
+	assignment workflowruntime.PromptContract,
 	selection workflowAssignmentPromptSelection,
 ) (session.CommitReceipt, error) {
 	if err := context.Cause(ctx); err != nil {
@@ -190,7 +184,7 @@ func (r runtimeReducer) DeliverAssignment(ctx context.Context, assignment prepar
 func SteerPersistedWorkflowAssignment(
 	ctx context.Context,
 	store *session.Store,
-	assignment WorkflowAssignment,
+	assignment workflowruntime.PromptContract,
 	deliveryContext PersistedWorkflowAssignmentContext,
 ) (session.CommitReceipt, error) {
 	if store == nil {
@@ -204,9 +198,9 @@ func SteerPersistedWorkflowAssignment(
 		if identityErr != nil {
 			return session.CommitReceipt{}, identityErr
 		}
-		kind, inject, err = selectWorkflowTaskPrompt(currentIdentity, assignment.Prompt.Identity, workflowTaskPromptTriggerResumeDelivery)
+		kind, inject, err = selectWorkflowTaskPrompt(currentIdentity, assignment.Identity, workflowTaskPromptTriggerResumeDelivery)
 	} else {
-		kind, err = workflowAssignmentPromptKind(assignment.ContextMode)
+		kind, err = workflowAssignmentPromptKind(workflow.ContextMode(assignment.Instructions.ContextMode))
 	}
 	if err != nil {
 		return session.CommitReceipt{}, err
