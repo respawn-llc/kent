@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"core/internal/testharness/toolfixture"
 	"core/server/llm"
 	session "core/server/sessionstore"
 	"core/server/tools"
@@ -60,7 +61,7 @@ func TestAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T)
 		t.Fatalf("decode native Shell input call: %v", err)
 	}
 
-	handler := acceptedShellInputTestHandler{inputs: make(chan json.RawMessage, 1)}
+	handler := toolfixture.InputCaptureHandler{Inputs: make(chan json.RawMessage, 1)}
 	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -105,7 +106,7 @@ func TestAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T)
 		t.Fatalf("submit Shell input: %v", err)
 	}
 
-	executableInput := <-handler.inputs
+	executableInput := <-handler.Inputs
 	var decodedInput struct {
 		Chars string `json:"chars"`
 	}
@@ -127,15 +128,9 @@ func TestAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T)
 	if startMeta == nil || startMeta.ShellInput == nil || *startMeta.ShellInput != selectedValue {
 		t.Fatalf("live Shell input start = %+v, want %q", startMeta, selectedValue)
 	}
-	if startMeta.ShellInputField != nil {
-		t.Fatalf("live Shell input start exposed accepted-field reference %q", *startMeta.ShellInputField)
-	}
 	completionMeta := <-completed
 	if completionMeta == nil || completionMeta.ShellInput == nil || *completionMeta.ShellInput != selectedValue {
 		t.Fatalf("live Shell input completion = %+v, want %q", completionMeta, selectedValue)
-	}
-	if completionMeta.ShellInputField != nil {
-		t.Fatalf("live Shell input completion exposed accepted-field reference %q", *completionMeta.ShellInputField)
 	}
 
 	events, err := collectTestEventRecords(store)
@@ -162,14 +157,98 @@ func TestAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T)
 		!bytes.Equal(savedCall.NativeResponse.Record().Items[0], originalProviderItem) {
 		t.Fatalf("saved Shell input call did not retain original provider arguments: %+v", savedCall)
 	}
-	savedCallMeta := decodeToolCallMeta(savedCall.ToolCalls[0])
-	if savedCallMeta == nil || savedCallMeta.ShellInputField == nil || *savedCallMeta.ShellInputField != selectedField {
-		t.Fatalf("saved Shell input call field reference = %+v, want %q", savedCallMeta, selectedField)
+	savedCallMeta := transcript.DecodeAcceptedToolCallMeta(savedCall.ToolCalls[0].Presentation)
+	if savedCallMeta.Kind != transcript.ToolCallMetaDecodeCurrent ||
+		savedCallMeta.AcceptedShellInputField == nil ||
+		*savedCallMeta.AcceptedShellInputField != selectedField {
+		t.Fatalf("saved Shell input call field reference = %+v, raw=%s, want %q",
+			savedCallMeta, savedCall.ToolCalls[0].Presentation, selectedField)
 	}
-	if savedCallMeta.ShellInput != nil {
-		t.Fatalf("saved Shell input call copied text into presentation: %+v", savedCallMeta)
+	if savedCallMeta.Meta.ShellInput != nil {
+		t.Fatalf("saved Shell input call copied text into presentation: %+v", savedCallMeta.Meta)
 	}
-	if savedCompletion == nil || savedCompletion.ShellInputField != nil || savedCompletion.ShellInput != nil {
+	if savedCompletion == nil || savedCompletion.ShellInput != nil {
 		t.Fatalf("saved Shell input completion retained call input metadata: %+v", savedCompletion)
+	}
+}
+
+func TestAcceptedShellInputWithUnavailableToolStillAppearsOnFailedRows(t *testing.T) {
+	const inputText = "  input through stdin\nsecond line  "
+	arguments := json.RawMessage(`{"session_id":12,"stdin":"  input through stdin\nsecond line  "}`)
+	providerItem, err := json.Marshal(struct {
+		Type      string `json:"type"`
+		ID        string `json:"id"`
+		CallID    string `json:"call_id"`
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	}{
+		Type: "function_call", ID: "call-unknown-shell", CallID: "call-unknown-shell",
+		Name: string(toolspec.ToolWriteStdin), Arguments: string(arguments),
+	})
+	if err != nil {
+		t.Fatalf("encode unavailable Shell input provider item: %v", err)
+	}
+	assistant, err := llm.MessageFromNativeResponse(session.NativeResponseBody{
+		Format: session.NativeResponseOpenAI,
+		Items:  [][]byte{providerItem},
+	})
+	if err != nil {
+		t.Fatalf("decode unavailable Shell input call: %v", err)
+	}
+
+	started := make(chan *transcript.ToolCallMeta, 1)
+	completed := make(chan *transcript.ToolCallMeta, 1)
+	failed := make(chan bool, 1)
+	store := mustCreateFileTestSession(t)
+	client := &fakeClient{responses: []llm.Response{
+		{
+			Assistant:   assistant,
+			ToolCalls:   assistant.ToolCalls,
+			OutputItems: assistant.NativeResponse.PresentationItems(),
+			Usage:       llm.Usage{WindowTokens: 200000},
+		},
+		{
+			Assistant: llm.Message{
+				Role:    llm.RoleAssistant,
+				Content: textutil.Value("done"),
+				Phase:   textutil.Value(llm.MessagePhaseFinal),
+			},
+			Usage: llm.Usage{WindowTokens: 200000},
+		},
+	}}
+	engine := mustNewTestEngine(
+		t,
+		store,
+		client,
+		newTestToolRegistry(t),
+		Config{Model: "gpt-6-sol", OnEvent: func(event Event) {
+			switch event.Kind {
+			case EventToolCallStarted:
+				facts := TranscriptToolStartFactsFromEvent(event)
+				if len(facts) == 1 {
+					started <- facts[0].Presentation
+				}
+			case EventToolCallCompleted:
+				if event.ToolResult != nil {
+					completed <- event.ToolResult.Presentation
+					failed <- event.ToolResult.IsError
+				}
+			}
+		}},
+	)
+	if _, err := engine.SubmitUserMessage(context.Background(), "write the supplied text"); err != nil {
+		t.Fatalf("submit unavailable Shell input: %v", err)
+	}
+
+	startMeta := <-started
+	if startMeta == nil || startMeta.ShellInput == nil || *startMeta.ShellInput != inputText {
+		t.Fatalf("failed Shell input start = %+v, want supplied text %q", startMeta, inputText)
+	}
+	completionMeta := <-completed
+	if completionMeta == nil || completionMeta.ShellInput == nil || *completionMeta.ShellInput != inputText {
+		t.Fatalf("failed Shell input completion = %+v, want supplied text %q", completionMeta, inputText)
+	}
+	if !<-failed {
+		t.Fatal("unavailable Shell tool unexpectedly completed successfully")
 	}
 }

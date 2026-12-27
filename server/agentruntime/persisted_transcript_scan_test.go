@@ -254,13 +254,23 @@ func TestPersistedTranscriptScanSynthesizesCompletedToolResultWithoutToolMessage
 	}
 }
 
-func TestFormatPersistedToolCallBuildsFallbackMetadata(t *testing.T) {
+func TestPersistedTranscriptScanBuildsFallbackToolCallMetadata(t *testing.T) {
 	t.Parallel()
-	entry := formatPersistedToolCall(llm.ToolCall{
-		ID:    "call-1",
-		Name:  string(toolspec.ToolExecCommand),
-		Input: json.RawMessage(`{"command":"pwd"}`),
-	})
+	scan := newStreamingTranscriptScan("")
+	if err := scan.ApplyPersistedEvent(mustPersistedScanEvent(t, "message", llm.Message{
+		Role: llm.RoleAssistant,
+		ToolCalls: []llm.ToolCall{{
+			ID: "call-1", Name: string(toolspec.ToolExecCommand),
+			Input: json.RawMessage(`{"command":"pwd"}`),
+		}},
+	})); err != nil {
+		t.Fatalf("apply persisted tool call: %v", err)
+	}
+	page := scan.PageSnapshot()
+	if len(page.Entries) != 1 {
+		t.Fatalf("persisted tool call entries = %+v, want one call", page.Entries)
+	}
+	entry := page.Entries[0]
 	if entry.Role != "tool_call" {
 		t.Fatalf("entry role = %q, want tool_call", entry.Role)
 	}

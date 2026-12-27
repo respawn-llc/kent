@@ -33,7 +33,6 @@ func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) e
 func nativeResponseEntries(
 	message llm.Message,
 	results transcriptResults,
-	presentations map[runtimeids.ToolCallID]*transcript.ToolCallMeta,
 ) []nativeResponseEntry {
 	calls := make(map[runtimeids.ToolCallID]llm.ToolCall, len(message.ToolCalls))
 	for _, call := range message.ToolCalls {
@@ -82,7 +81,11 @@ func nativeResponseEntries(
 		}
 		if id != nil {
 			if call, exists := calls[runtimeids.ToolCallID(*id)]; exists {
-				callPresentation := toolCallPresentation(call, presentations)
+				callForPresentation := call
+				if len(item.Arguments) > 0 {
+					callForPresentation.Input = item.Arguments
+				}
+				callPresentation := toolCallPresentation(callForPresentation, results)
 				callEntry := formatPersistedToolCallWithMeta(call, callPresentation)
 				if result := results[call.ID].result; result != nil {
 					projected = append(projected,
@@ -95,9 +98,10 @@ func nativeResponseEntries(
 						},
 					)
 				} else {
+					callEntry.Role = string(transcript.EntryRoleAcceptedToolCall)
 					projected = append(projected, nativeResponseEntry{
 						OutputIndex: item.OutputIndex,
-						Entry:       acceptedNativeToolCallEntryWithMeta(call, callPresentation),
+						Entry:       callEntry,
 					})
 				}
 			}

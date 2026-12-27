@@ -76,7 +76,6 @@ type ObjectFieldMatcher func(name string) (canonical string, priority int, ok bo
 // ObjectFieldSelection identifies the source key selected for a projected field.
 type ObjectFieldSelection struct {
 	SourceName string
-	Priority   int
 	// Conflicting reports distinct values among equally ranked source keys.
 	Conflicting bool
 }
@@ -121,7 +120,7 @@ func (v Value) ProjectObjectWithMatcher(
 		projected[canonical] = value
 		priorities[canonical] = priority
 		if selectedCanonicalField != nil && canonical == *selectedCanonicalField {
-			selection = &ObjectFieldSelection{SourceName: name, Priority: priority}
+			selection = &ObjectFieldSelection{SourceName: name}
 		}
 	}
 	return Value{value: projected}, selection, nil

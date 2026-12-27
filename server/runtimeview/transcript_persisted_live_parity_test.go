@@ -1,7 +1,6 @@
 package runtimeview
 
 import (
-	"context"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -27,19 +26,6 @@ import (
 	"core/shared/transcriptmodel"
 	"google.golang.org/protobuf/proto"
 )
-
-type persistedShellInputTestHandler struct {
-	inputs chan json.RawMessage
-}
-
-func (h persistedShellInputTestHandler) Call(_ context.Context, call tools.Call) (tools.Result, error) {
-	h.inputs <- append(json.RawMessage(nil), call.Input...)
-	return tools.Result{
-		CallID: call.ID,
-		Name:   call.Name,
-		Output: json.RawMessage(`{"output":"terminal result"}`),
-	}, nil
-}
 
 func TestIdleReminderProjectsTypedNoticeBeforeHumanInput(t *testing.T) {
 	store := newRuntimeViewStore(t)
@@ -369,7 +355,7 @@ func TestPersistedShellInputMatchesAcceptedLiveInputAtSharedLocator(t *testing.T
 		t.Fatalf("decode native Shell input call: %v", err)
 	}
 
-	handler := persistedShellInputTestHandler{inputs: make(chan json.RawMessage, 1)}
+	handler := toolfixture.InputCaptureHandler{Inputs: make(chan json.RawMessage, 1)}
 	registry := toolfixture.NewRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolWriteStdin, Handler: handler,
 	})
@@ -420,7 +406,7 @@ func TestPersistedShellInputMatchesAcceptedLiveInputAtSharedLocator(t *testing.T
 		t.Fatalf("submit Shell input: %v", err)
 	}
 
-	executableInput := <-handler.inputs
+	executableInput := <-handler.Inputs
 	var decodedInput struct {
 		Chars string `json:"chars"`
 	}

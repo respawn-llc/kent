@@ -139,11 +139,7 @@ func (s *transcriptRuntimeState) ToolCallPresentationSnapshot(
 		return nil, false, nil
 	}
 	if start, ok := s.liveTools.Lookup(callID); ok {
-		presentation := cloneTranscriptToolCallMeta(start.Presentation)
-		if presentation != nil {
-			presentation.ShellInputField = nil
-		}
-		return presentation, true, nil
+		return start.Presentation, true, nil
 	}
 	call, ok := s.toolCallSnapshot(callID)
 	if !ok {

@@ -67,7 +67,7 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 		toolID := prepared.toolID
 		knownTool := prepared.knownTool
 		executableCall := prepared.executableCall
-		transcriptCall, normalizeErr := normalizeToolStartCallForTranscriptChecked(
+		transcriptCall, normalizeErr := normalizeToolCallForTranscriptChecked(
 			executableCall,
 			e.transcriptWorkingDir(),
 		)

@@ -90,16 +90,20 @@ func viewImageToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMes
 
 func shellToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMessage) transcript.ToolCallMeta {
 	return func(ctx ToolCallContext, raw json.RawMessage) transcript.ToolCallMeta {
-		command, inlineMeta := formatToolInput(toolID, raw)
+		var command, inlineMeta string
+		var shellInput *string
+		if toolID == toolspec.ToolWriteStdin {
+			command, shellInput = formatWriteStdinCall(raw, nil)
+		} else {
+			command, inlineMeta = formatToolInput(toolID, raw)
+		}
 		command = strings.TrimSpace(command)
 		if command == "" {
 			command = defaultToolCallFallback
 		}
 		renderHint := detectShellRenderHint(ctx, toolID, raw, command)
-		var shellInput *string
 		if toolID == toolspec.ToolWriteStdin {
 			renderHint = nil
-			shellInput = WriteStdinInputFromCanonical(raw)
 		}
 		return transcript.ToolCallMeta{
 			ToolName:           string(toolID),
@@ -116,21 +120,18 @@ func shellToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMessage
 	}
 }
 
-// WriteStdinInputFromCanonical extracts nonempty exact input from resolved executable arguments.
-func WriteStdinInputFromCanonical(raw json.RawMessage) *string {
+// WriteStdinInputFromCall resolves the accepted field or an unambiguous input spelling.
+func WriteStdinInputFromCall(raw json.RawMessage, selectedField *string) *string {
 	payload, err := jsoncontract.DecodeValue(raw)
 	if err != nil {
 		return nil
 	}
-	return exactWriteStdinInputField(payload, "chars")
+	return writeStdinInputFromValue(payload, selectedField)
 }
 
-// WriteStdinInputFromSavedCall resolves an original argument field by the
-// acceptance reference or by an unambiguous highest-priority model spelling.
-func WriteStdinInputFromSavedCall(raw json.RawMessage, selectedField *string) *string {
-	payload, err := jsoncontract.DecodeValue(raw)
-	if err != nil {
-		return nil
+func writeStdinInputFromValue(payload jsoncontract.Value, selectedField *string) *string {
+	if selectedField != nil {
+		return exactWriteStdinInputField(payload, *selectedField)
 	}
 	if canonical, present := payload.Field("chars"); present {
 		value, isString := canonical.String()
@@ -138,9 +139,6 @@ func WriteStdinInputFromSavedCall(raw json.RawMessage, selectedField *string) *s
 			return nil
 		}
 		return &value
-	}
-	if selectedField != nil {
-		return exactWriteStdinInputField(payload, *selectedField)
 	}
 	canonicalField := "chars"
 	_, selection, err := payload.ProjectObjectWithMatcher(
@@ -833,28 +831,16 @@ func decodeHostedCustomToolOutput(item HostedToolOutput) (HostedExecution, bool)
 }
 
 func formatToolInput(toolID toolspec.ID, raw json.RawMessage) (string, string) {
+	if toolID == toolspec.ToolWriteStdin {
+		command, _ := formatWriteStdinCall(raw, nil)
+		return command, ""
+	}
 	payload, err := jsoncontract.DecodeValue(raw)
 	if err != nil {
 		return strings.TrimSpace(string(raw)), ""
 	}
 	if _, err := payload.ObjectFields(); err != nil {
 		return renderPlain(payload), ""
-	}
-	if toolID == toolspec.ToolWriteStdin {
-		sessionID, _ := intField(payload, "session_id")
-		chars, _ := exactStringField(payload, "chars")
-		if chars == "" {
-			if yieldTimeMS, ok := intField(payload, "yield_time_ms"); ok && yieldTimeMS > 0 {
-				pollDuration := time.Duration(yieldTimeMS) * time.Millisecond
-				pollDurationText := "0s"
-				if pollDuration > 0 {
-					pollDurationText = pollDuration.String()
-				}
-				return fmt.Sprintf("Polled session %d for %s", sessionID, pollDurationText), ""
-			}
-			return fmt.Sprintf("poll session %d", sessionID), ""
-		}
-		return fmt.Sprintf("write stdin session %d", sessionID), ""
 	}
 	if toolID == toolspec.ToolExecCommand {
 		if cmd, ok := stringField(payload, "cmd"); ok {
@@ -901,6 +887,30 @@ func formatToolInput(toolID toolspec.ID, raw json.RawMessage) (string, string) {
 		return command + " with " + strings.Join(notes, ", "), ""
 	}
 	return renderPlain(payload), ""
+}
+
+func formatWriteStdinCall(raw json.RawMessage, selectedField *string) (string, *string) {
+	payload, err := jsoncontract.DecodeValue(raw)
+	if err != nil {
+		return strings.TrimSpace(string(raw)), nil
+	}
+	if _, err := payload.ObjectFields(); err != nil {
+		return renderPlain(payload), nil
+	}
+	shellInput := writeStdinInputFromValue(payload, selectedField)
+	sessionID, _ := intField(payload, "session_id")
+	if shellInput != nil {
+		return fmt.Sprintf("write stdin session %d", sessionID), shellInput
+	}
+	if yieldTimeMS, ok := intField(payload, "yield_time_ms"); ok && yieldTimeMS > 0 {
+		pollDuration := time.Duration(yieldTimeMS) * time.Millisecond
+		pollDurationText := "0s"
+		if pollDuration > 0 {
+			pollDurationText = pollDuration.String()
+		}
+		return fmt.Sprintf("Polled session %d for %s", sessionID, pollDurationText), nil
+	}
+	return fmt.Sprintf("poll session %d", sessionID), nil
 }
 
 func formatOutputDefault(raw json.RawMessage) string {

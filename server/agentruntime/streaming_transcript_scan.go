@@ -13,7 +13,6 @@ import (
 	"core/shared/config"
 	"core/shared/rollbacktarget"
 	"core/shared/textutil"
-	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
 
@@ -57,9 +56,10 @@ type toolFeedback struct {
 type transcriptResults map[runtimeids.ToolCallID]transcriptResult
 
 type transcriptResult struct {
-	result       *tools.Result
-	provenance   *TranscriptCommittedRowProvenance
-	materialized bool
+	result           *tools.Result
+	provenance       *TranscriptCommittedRowProvenance
+	materialized     bool
+	callPresentation *transcript.ToolCallMeta
 }
 
 func newStreamingTranscriptScan(cacheWarningMode config.CacheWarningMode) *streamingTranscriptScan {
@@ -243,16 +243,7 @@ func (turn *turnBuffer) ownsCall(callID runtimeids.ToolCallID) bool {
 }
 
 func (s *streamingTranscriptScan) applyMessage(msg llm.Message, provenance *TranscriptCommittedRowProvenance, stepID *string) {
-	s.applyMessageWithToolCallPresentations(msg, provenance, stepID, nil)
-}
-
-func (s *streamingTranscriptScan) applyMessageWithToolCallPresentations(
-	msg llm.Message,
-	provenance *TranscriptCommittedRowProvenance,
-	stepID *string,
-	presentations map[runtimeids.ToolCallID]*transcript.ToolCallMeta,
-) {
-	entries := visibleChatEntriesFromMessageWithToolCallPresentations(msg, s.results, presentations)
+	entries := visibleChatEntriesFromMessage(msg, s.results)
 	for index := range entries {
 		entry := &entries[index]
 		if strings.TrimSpace(entry.Role) == "user" && provenance != nil && provenance.EventSequence > 0 {
@@ -309,20 +300,17 @@ func (s *streamingTranscriptScan) closeTurn() {
 	sort.SliceStable(outputs, func(left, right int) bool {
 		return transcriptCommittedProvenanceBefore(outputs[left].provenance, outputs[right].provenance)
 	})
-	callPresentations := make(map[runtimeids.ToolCallID]*transcript.ToolCallMeta)
-	for _, call := range assistant.message.ToolCalls {
-		if toolID, matched := toolspec.ResolveModelToolName(
-			call.Name,
-			[]toolspec.ID{toolspec.ToolWriteStdin},
-		); matched && toolID == toolspec.ToolWriteStdin {
-			callPresentations[call.ID] = persistedTranscriptToolCallMeta(call)
+	if !native {
+		for _, call := range assistant.message.ToolCalls {
+			result := s.results[call.ID]
+			result.callPresentation = persistedTranscriptToolCallMeta(call)
+			s.results[call.ID] = result
 		}
 	}
-	s.applyMessageWithToolCallPresentations(
+	s.applyMessage(
 		assistant.message,
 		assistant.provenance,
 		assistant.stepID,
-		callPresentations,
 	)
 	for _, feedback := range s.turn.feedback {
 		if !s.results[feedback.callID].materialized {
@@ -331,12 +319,7 @@ func (s *streamingTranscriptScan) closeTurn() {
 	}
 	for _, output := range outputs {
 		if !native {
-			s.applyMessageWithToolCallPresentations(
-				output.message,
-				output.provenance,
-				output.stepID,
-				callPresentations,
-			)
+			s.applyMessage(output.message, output.provenance, output.stepID)
 		}
 		for _, feedback := range s.turn.feedback {
 			if feedback.callID == *output.message.ToolCallID {

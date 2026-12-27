@@ -20,7 +20,7 @@ func TestMalformedWebSearchDisplaysInput(t *testing.T) {
 
 func TestSavedShellInputUsesAcceptedEmptyFieldWithoutFallingThrough(t *testing.T) {
 	selectedField := "input"
-	input := WriteStdinInputFromSavedCall(
+	input := WriteStdinInputFromCall(
 		json.RawMessage(`{"session_id":12,"input":"","stdin":"text"}`),
 		&selectedField,
 	)
