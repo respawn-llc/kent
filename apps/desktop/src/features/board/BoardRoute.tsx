@@ -17,7 +17,7 @@ import {
   moveTaskInitiatingAction,
 } from "@/shared/execution-target";
 import { ProjectLabelsProvider, useProjectLabelFilter } from "@/shared/labels";
-import { appendTaskActionDiagnostic } from "@/shared/task-mutations";
+import { taskActionErrorMessage } from "@/shared/task-mutations";
 import { BoardTaskDeleteDialog } from "./BoardTaskDeleteDialog";
 import { useBoardDeleteConfirmation, useBoardTaskDeletions } from "./BoardTaskDeletion";
 import { WorkflowValidationIssues } from "@/shared/workflow-validation";
@@ -214,7 +214,7 @@ function BoardContent({
   const reportActionError = useCallback(
     (id: string, title: string, error: unknown) => {
       reportNonCancelledError(error, (failure) => {
-        const body = appendTaskActionDiagnostic(errorMessage(failure), failure, t);
+        const body = taskActionErrorMessage(failure, t);
         push({ id, tone: "danger", title, body, durationMs: Infinity });
       });
     },

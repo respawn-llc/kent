@@ -10,7 +10,7 @@ export function Toaster() {
 
   return (
     <SonnerToaster
-      className="z-50"
+      className="z-[60]"
       icons={{
         success: <CircleCheckIcon className="size-4 text-[var(--color-success)]" />,
         info: <InfoIcon className="size-4 text-[var(--color-primary)]" />,

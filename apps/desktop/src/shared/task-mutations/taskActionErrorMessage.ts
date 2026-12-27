@@ -9,8 +9,11 @@ export function appendTaskActionDiagnostic(message: string, error: unknown, t: T
 }
 
 export function taskActionErrorMessage(error: unknown, t: TFunction): string {
+  const failure = executionTargetChoiceFailure(error);
   const message = isTaskContextSelectionRequiredError(error)
     ? t("task.contextSelectionRequired")
-    : errorMessage(error);
+    : failure?.kind === "branch"
+      ? t(`executionTargetContinuation.branch_${failure.reason}`, { value: failure.value })
+      : errorMessage(error);
   return appendTaskActionDiagnostic(message, error, t);
 }
