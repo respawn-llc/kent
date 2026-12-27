@@ -15,9 +15,8 @@ import (
 )
 
 type preparedWorkflowSession struct {
-	node        *workflow.CurrentNode
-	ensure      func(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
-	needsResume func(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) (bool, error)
+	node   *workflow.CurrentNode
+	ensure func(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
 }
 
 func TestTurnReturnsIndependentCancellation(t *testing.T) {
@@ -74,10 +73,7 @@ func (s preparedWorkflowSession) EnsureSessionExecution(ctx context.Context, id 
 	return WorkflowSessionExecution{Handle: handle}, err
 }
 
-func (s preparedWorkflowSession) SessionWorkflowNeedsResume(ctx context.Context, id runtimeids.SessionID, ref workflow.CurrentNodeReference) (bool, error) {
-	if s.needsResume != nil {
-		return s.needsResume(ctx, id, ref)
-	}
+func (s preparedWorkflowSession) SessionWorkflowNeedsResume(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) (bool, error) {
 	return false, nil
 }
 
@@ -195,19 +191,35 @@ func TestWorkflowSteerDoesNotFollowSuccessorInSameSession(t *testing.T) {
 	}
 }
 
-func TestAgentWorkflowSteerUsesResumeDecisionWhenPublicationHasRetired(t *testing.T) {
+func TestOrdinarySteerRejectsNewWorkflowBindingBeforePublication(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
+	a := fixture.authority
 	id := lifecycleSessionID(t, fixture)
-	reference := workflowExecutionRefForTest(t, "steer-task", "interrupted-node", nil).CurrentNode
-	fixture.authority.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{
+	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+	openLifecycleRuntime(t, a, id, &plan)
+	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{})
+	target, err := a.PrepareWorkflowSteer(t.Context(), id, AgentLiveSteer)
+	if target != nil || err != nil {
+		t.Fatalf("ordinary candidate selection = %v, %v", target, err)
+	}
+	reference := workflowExecutionRefForTest(t, "steer-task", "successor", nil).CurrentNode
+	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{
 		node: &workflow.CurrentNode{Reference: reference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted}},
-		needsResume: func(_ context.Context, sessionID runtimeids.SessionID, selected workflow.CurrentNodeReference) (bool, error) {
-			return sessionID == id && selected.Equal(reference), nil
+	})
+	handle, changed, err := a.ContinueAgentExecution(t.Context(), IdleContinuation{
+		OrdinarySteer: true,
+		Request: AgentExecutionRequest{
+			Descriptor: mustOpenSessionDescriptor(t, id), Resource: CurrentAgentResource{},
+			Runner: func(ctx context.Context, _ ExecutionScope, _ AgentRuntimeBridge) error {
+				<-ctx.Done()
+				return context.Cause(ctx)
+			},
 		},
 	})
-	target, err := fixture.authority.PrepareWorkflowSteer(t.Context(), id, AgentLiveSteer)
-	var rejection *serverapi.WorkflowSteerResumeRequired
-	if target != nil || !errors.As(err, &rejection) || rejection.TaskID != string(reference.TaskID) {
-		t.Fatalf("agent steer of abandoned Current Node = %v, %v", target, err)
+	if handle != nil || changed || !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
+		t.Fatalf("ordinary admission after Workflow binding = %v, %t, %v", handle, changed, err)
+	}
+	if _, live := a.SessionExecution(id); live {
+		t.Fatal("ordinary execution started in the bound Workflow Session")
 	}
 }

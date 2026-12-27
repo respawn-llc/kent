@@ -575,10 +575,21 @@ func (s *currentNodeControllerStore) PublishCurrentNodeInterruption(ctx context.
 	return nil
 }
 
-func (s *currentNodeControllerStore) ReconcileTaskResume(ctx context.Context, taskID workflow.TaskID, selected ...workflow.CurrentNodeReference) error {
+func (s *currentNodeControllerStore) ReconcileTaskResume(ctx context.Context, taskID workflow.TaskID) error {
 	if s.queueFixture != nil {
-		return s.Store.ReconcileTaskResume(ctx, taskID, selected...)
+		return s.Store.ReconcileTaskResume(ctx, taskID)
 	}
+	return s.reconcileResume(taskID, nil)
+}
+
+func (s *currentNodeControllerStore) ReconcileCurrentNodeResume(ctx context.Context, selected workflow.CurrentNodeReference) error {
+	if s.queueFixture != nil {
+		return s.Store.ReconcileCurrentNodeResume(ctx, selected)
+	}
+	return s.reconcileResume(selected.TaskID, []workflow.CurrentNodeReference{selected})
+}
+
+func (s *currentNodeControllerStore) reconcileResume(taskID workflow.TaskID, selected []workflow.CurrentNodeReference) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for index, node := range s.currentNodes {

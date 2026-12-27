@@ -13,7 +13,6 @@ import (
 	"core/server/runtimecontrol"
 	"core/server/sessionlaunch"
 	"core/server/sessionruntime"
-	"core/server/sessionstore"
 	"core/shared/apicontract"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
@@ -116,9 +115,6 @@ func (l *headlessPromptLauncher) prepareContinuation(ctx context.Context, req se
 		Mode: launch.ModeHeadless, Intent: req.Intent, CallerSessionID: req.CallerSessionID, Overrides: req.Overrides,
 	}
 	result, err := l.continueSession(ctx, steer, sessionContinuation{
-		prepareActive: func(ctx context.Context) (sessionlaunch.ActiveRunPreparation, error) {
-			return l.boot.SessionLaunch.PrepareActiveRun(ctx, id, req.CallerSessionID, req.Overrides.ThinkingLevel)
-		},
 		prepareIdle: func(ctx context.Context) (sessionlaunch.PlanResult, error) {
 			prepared := launchReq
 			if strings.TrimSpace(prepared.Overrides.ThinkingLevel) != "" {
@@ -130,34 +126,46 @@ func (l *headlessPromptLauncher) prepareContinuation(ctx context.Context, req se
 			}
 			return l.boot.SessionLaunch.PlanLaunchSession(ctx, prepared)
 		},
-		finishIdle: func(run *headlessPromptRuntime) (continuationResult, error) {
-			return continuationResult{observation: run}, nil
-		},
 		activeItemID: func() string { return runtimeids.NewQueueItemID().String() },
-		observe:      &continuationObservation{progress: progress, ignored: ignoredActiveRunSettings(req.Overrides)},
-		prompt:       req.Prompt,
+		observe: &continuationObservation{
+			progress: progress, ignored: ignoredActiveRunSettings(req.Overrides),
+			prepareActive: func(ctx context.Context) (runtimeids.SessionIdentity, error) {
+				return l.boot.SessionLaunch.PrepareActiveRun(ctx, id, req.CallerSessionID, req.Overrides.ThinkingLevel)
+			},
+		},
+		prompt: req.Prompt,
 	})
+	if result.idle != nil {
+		return result.idle, err
+	}
 	return result.observation, err
 }
 
 type continuationResult struct {
-	observation runCompletion
+	idle        *headlessPromptRuntime
+	observation *runObservation
 	queueItemID string
 	identity    runtimeids.SessionIdentity
 	started     bool
 }
 
 type sessionContinuation struct {
-	prepareWorkflow func(context.Context) (*sessionruntime.WorkflowSteerTarget, error)
-	prepareActive   func(context.Context) (sessionlaunch.ActiveRunPreparation, error)
-	prepareIdle     func(context.Context) (sessionlaunch.PlanResult, error)
-	finishIdle      func(*headlessPromptRuntime) (continuationResult, error)
-	activeItemID    func() string
-	observe         *continuationObservation
-	prompt          string
+	steerCaller  sessionruntime.LiveSteerCaller
+	prepareIdle  func(context.Context) (sessionlaunch.PlanResult, error)
+	activeItemID func() string
+	observe      *continuationObservation
+	prompt       string
 }
 
 type continuationObservation struct {
+	prepareActive func(context.Context) (runtimeids.SessionIdentity, error)
+	progress      serverapi.RunPromptProgressSink
+	ignored       []runpromptpb.IgnoredRunSetting
+}
+
+type activeContinuationObservation struct {
+	run      *runObservation
+	resource runtimeids.SessionResourceRef
 	progress serverapi.RunPromptProgressSink
 	ignored  []runpromptpb.IgnoredRunSetting
 }
@@ -181,17 +189,7 @@ func LiveSteer(ctx context.Context, boot HeadlessBootstrap, req *runtimepb.LiveS
 		caller = sessionruntime.AgentLiveSteer
 	}
 	result, err := l.continueSession(ctx, steer, sessionContinuation{
-		prepareWorkflow: func(ctx context.Context) (*sessionruntime.WorkflowSteerTarget, error) {
-			return boot.RuntimeAuthority.PrepareWorkflowSteer(ctx, id, caller)
-		},
-		prepareActive: func(ctx context.Context) (sessionlaunch.ActiveRunPreparation, error) {
-			record, err := session.ResolvePersistedSessionRecord(ctx, boot.Metadata, id.String())
-			if err != nil {
-				return sessionlaunch.ActiveRunPreparation{}, err
-			}
-			descriptor, err := session.NewScopedOpenSessionDescriptor(id, record.SessionDir)
-			return sessionlaunch.ActiveRunPreparation{Descriptor: descriptor, Identity: steer.Identity}, err
-		},
+		steerCaller: caller,
 		prepareIdle: func(ctx context.Context) (sessionlaunch.PlanResult, error) {
 			service, err := boot.ResolveSessionLaunch(ctx, id.String())
 			if err != nil {
@@ -201,15 +199,18 @@ func LiveSteer(ctx context.Context, boot HeadlessBootstrap, req *runtimepb.LiveS
 				Mode: launch.ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(id), CallerSessionID: req.CallerSessionId,
 			})
 		},
-		finishIdle: func(run *headlessPromptRuntime) (continuationResult, error) {
-			item, err := run.acceptInitialSteer(ctx, queueID)
-			return continuationResult{identity: run.identity, queueItemID: item.ID, started: true}, err
-		},
 		activeItemID: queueID.String,
 		prompt:       steer.Text,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if run := result.idle; run != nil {
+		item, err := run.acceptInitialSteer(ctx, queueID)
+		if err != nil {
+			return nil, err
+		}
+		result.identity, result.queueItemID, result.started = run.identity, item.ID, true
 	}
 	disposition := runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STEERED
 	if result.started {
@@ -224,14 +225,14 @@ func LiveSteer(ctx context.Context, boot HeadlessBootstrap, req *runtimepb.LiveS
 
 func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runtimecontrol.PreparedLiveSteer, request sessionContinuation) (continuationResult, error) {
 	id := steer.Identity.ID
-	ordinarySteer := request.prepareWorkflow != nil
+	ordinarySteer := request.observe == nil
 	var progress serverapi.RunPromptProgressSink
 	if request.observe != nil {
 		progress = request.observe.progress
 	}
 	for {
 		if ordinarySteer {
-			target, err := request.prepareWorkflow(ctx)
+			target, err := l.boot.RuntimeAuthority.PrepareWorkflowSteer(ctx, id, request.steerCaller)
 			if err != nil {
 				return continuationResult{}, err
 			}
@@ -239,7 +240,7 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 				result := continuationResult{identity: steer.Identity, started: target.WorkflowExecution().Resumed}
 				_, _, err := l.boot.RuntimeAuthority.ContinueAgentExecution(ctx, sessionruntime.WorkflowContinuation{
 					Target: target,
-					Join:   l.activeContinuationJoin(steer, request.activeItemID, nil, nil, &result),
+					Join:   l.activeContinuationJoin(steer, request.activeItemID, nil, &result.queueItemID),
 				})
 				return result, err
 			}
@@ -252,18 +253,23 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 			if _, scoped := execution.Scope().Workflow(); ordinarySteer && scoped {
 				return continuationResult{}, serverapi.ErrWorkflowSteerScopeClosed
 			}
-			prepared, err := request.prepareActive(ctx)
-			if err != nil {
-				return continuationResult{}, err
-			}
-			steer.Identity = prepared.Identity
-			result := continuationResult{identity: prepared.Identity}
+			var observation *activeContinuationObservation
+			result := continuationResult{identity: steer.Identity}
 			if request.observe != nil {
-				result.observation = &runObservation{identity: steer.Identity, ctx: ctx, observer: l.boot.LiveRunObserver, response: runResponse(steer.Identity)}
+				identity, err := request.observe.prepareActive(ctx)
+				if err != nil {
+					return continuationResult{}, err
+				}
+				steer.Identity = identity
+				result.identity = identity
+				result.observation = &runObservation{identity: identity, ctx: ctx, observer: l.boot.LiveRunObserver, response: runResponse(identity)}
+				observation = &activeContinuationObservation{
+					run: result.observation, resource: resource, progress: request.observe.progress, ignored: request.observe.ignored,
+				}
 			}
 			_, changed, err := l.boot.RuntimeAuthority.ContinueAgentExecution(ctx, sessionruntime.ActiveContinuation{
-				Descriptor: prepared.Descriptor, Resource: resource, OrdinarySteer: ordinarySteer,
-				Join: l.activeContinuationJoin(steer, request.activeItemID, request.observe, &resource, &result),
+				Resource: resource, OrdinarySteer: ordinarySteer,
+				Join: l.activeContinuationJoin(steer, request.activeItemID, observation, &result.queueItemID),
 			})
 			if err != nil {
 				return continuationResult{}, err
@@ -284,23 +290,23 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 		if changed {
 			continue
 		}
-		return request.finishIdle(&headlessPromptRuntime{
+		return continuationResult{idle: &headlessPromptRuntime{
 			identity: result.Identity, plan: prepared, warnings: result.Warnings,
 			selectionWarnings: result.RunSelectionWarnings, progress: progress,
 			liveRunObserver: l.boot.LiveRunObserver,
 			ctx:             ctx, prompt: request.prompt, history: l.boot.PromptHistory,
-		})
+		}}, nil
 	}
 }
 
-func (l *headlessPromptLauncher) activeContinuationJoin(steer runtimecontrol.PreparedLiveSteer, itemID func() string, observe *continuationObservation, resource *runtimeids.SessionResourceRef, result *continuationResult) func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
+func (l *headlessPromptLauncher) activeContinuationJoin(steer runtimecontrol.PreparedLiveSteer, itemID func() string, observation *activeContinuationObservation, acceptedID *string) func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
 	return func(joinCtx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
 		var stopProgress func()
 		var progress serverapi.RunPromptProgressSink
-		if observe != nil {
-			progress = observe.progress
+		if observation != nil {
+			progress = observation.progress
 			var err error
-			stopProgress, err = l.boot.RuntimeAuthority.ObserveRuntimeEvents(*resource, func(event runtime.Event) { PublishRunPromptProgress(progress, event) })
+			stopProgress, err = l.boot.RuntimeAuthority.ObserveRuntimeEvents(observation.resource, func(event runtime.Event) { PublishRunPromptProgress(progress, event) })
 			if err != nil {
 				return err
 			}
@@ -311,7 +317,7 @@ func (l *headlessPromptLauncher) activeContinuationJoin(steer runtimecontrol.Pre
 				return accept(func() (bool, error) {
 					accepted, err := commit()
 					if accepted {
-						progress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_ActiveSteerAccepted{ActiveSteerAccepted: &runpromptpb.ActiveSteerAccepted{IgnoredSettings: observe.ignored}}})
+						progress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_ActiveSteerAccepted{ActiveSteerAccepted: &runpromptpb.ActiveSteerAccepted{IgnoredSettings: observation.ignored}}})
 					}
 					return accepted, err
 				})
@@ -319,11 +325,11 @@ func (l *headlessPromptLauncher) activeContinuationJoin(steer runtimecontrol.Pre
 		}
 		item, observer, accepted, err := l.steering.SubmitLiveSteer(joinCtx, itemID(), steer, engine, admit)
 		if accepted {
-			result.queueItemID = item.ID
-			if prepared, observing := result.observation.(*runObservation); observing {
-				prepared.stopProgress = stopProgress
-				prepared.handle = observer
-				prepared.response.SessionName = engine.SessionName()
+			*acceptedID = item.ID
+			if observation != nil {
+				observation.run.stopProgress = stopProgress
+				observation.run.handle = observer
+				observation.run.response.SessionName = engine.SessionName()
 			}
 		} else if stopProgress != nil {
 			stopProgress()

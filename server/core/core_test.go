@@ -488,17 +488,18 @@ func TestScopedSessionLaunchOpensPersistedArtifactsAfterProjectIDMigration(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	if active.ID != id {
+		t.Fatalf("active Run Session = %s, want %s", active.ID, id)
+	}
 	authority := appCore.runtimeAuthority
-	for _, descriptor := range []session.SessionDescriptor{planned.Plan.Descriptor, active.Descriptor} {
-		err := authority.WithSessionStore(t.Context(), descriptor, func(_ context.Context, opened *session.Store) error {
-			if opened.Dir() != retained.Dir() {
-				t.Errorf("opened Session directory = %q, want %q", opened.Dir(), retained.Dir())
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
+	err = authority.WithSessionStore(t.Context(), planned.Plan.Descriptor, func(_ context.Context, opened *session.Store) error {
+		if opened.Dir() != retained.Dir() {
+			t.Errorf("opened Session directory = %q, want %q", opened.Dir(), retained.Dir())
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	otherCtx, err := appCore.resolveProjectContext(t.Context(), other.ProjectID, other.WorkspaceID, "")
 	if err != nil {

@@ -401,7 +401,6 @@ type ContinuationCandidate interface {
 }
 
 type ActiveContinuation struct {
-	Descriptor    session.SessionDescriptor
 	Resource      runtimeids.SessionResourceRef
 	Join          func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error
 	OrdinarySteer bool
@@ -435,7 +434,7 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 	var ordinarySteer bool
 	switch candidate := candidate.(type) {
 	case ActiveContinuation:
-		request.Descriptor, preparedResource, join = candidate.Descriptor, &candidate.Resource, candidate.Join
+		preparedResource, join = &candidate.Resource, candidate.Join
 		ordinarySteer = candidate.OrdinarySteer
 	case IdleContinuation:
 		request = candidate.Request
@@ -446,9 +445,7 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 	default:
 		return nil, false, errors.New("continuation candidate is required")
 	}
-	if err := request.Descriptor.Validate(); err != nil {
-		return nil, false, err
-	}
+	var id runtimeids.SessionID
 	if preparedResource != nil {
 		if err := preparedResource.Validate(); err != nil {
 			return nil, false, err
@@ -456,10 +453,16 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 		if join == nil {
 			return nil, false, errors.New("continuation join callback is required")
 		}
-	} else if request.Resource == nil || request.Runner == nil {
-		return nil, false, errors.New("idle continuation execution request is required")
+		id = preparedResource.SessionID()
+	} else {
+		if err := request.Descriptor.Validate(); err != nil {
+			return nil, false, err
+		}
+		if request.Resource == nil || request.Runner == nil {
+			return nil, false, errors.New("idle continuation execution request is required")
+		}
+		id = request.Descriptor.SessionID()
 	}
-	id := request.Descriptor.SessionID()
 	for {
 		var admission *turnAdmission
 		var err error
@@ -488,6 +491,16 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 			if preparedResource != nil {
 				admission.release()
 				return nil, true, nil
+			}
+			if owner := a.workflowSessionOwner(); ordinarySteer && owner != nil {
+				binding, err := owner.ResolveSessionWorkflow(ctx, id)
+				if err != nil || binding != nil {
+					admission.release()
+					if err != nil {
+						return nil, false, err
+					}
+					return nil, false, serverapi.ErrWorkflowSteerScopeClosed
+				}
 			}
 			handle, err := a.startAgentExecutionUnderAdmission(ctx, request)
 			admission.release()

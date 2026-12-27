@@ -195,8 +195,7 @@ func TestContinuationWakesWhenStartingLiveGroupBecomesReady(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		joined, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{
-			Descriptor: mustOpenSessionDescriptor(t, id),
-			Resource:   ref, Join: func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
+			Resource: ref, Join: func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
 				_, handle, _, err := engine.QueueUserMessageForActiveRun(ctx, runtimeids.NewQueueItemID().String(), "redirect", accept)
 				if errors.Is(err, runtime.ErrNoActiveLiveRun) {
 					attemptedOnce.Do(func() { close(attempted) })
@@ -265,8 +264,7 @@ func TestContinuationReservationPrecedesExecutionFinalization(t *testing.T) {
 	<-client.firstStarted
 	var observer *runtime.LiveRunWaitHandle
 	joined, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{
-		Descriptor: mustOpenSessionDescriptor(t, id),
-		Resource:   ref, Join: func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
+		Resource: ref, Join: func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
 			_, handle, _, err := engine.QueueUserMessageForActiveRun(ctx, runtimeids.NewQueueItemID().String(), "redirect",
 				func(commit func() (bool, error)) (bool, error) {
 					// Reservation is held while the original worker attempts cleanup.
@@ -320,7 +318,7 @@ func TestContinuationAfterFinalizationChoosesIdleLaunch(t *testing.T) {
 	if err := original.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	_, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{Descriptor: request.Descriptor, Resource: ref,
+	_, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{Resource: ref,
 		Join: func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
 			t.Fatal("finished execution accepted input")
 			return nil
@@ -378,7 +376,7 @@ func TestContinuationCompetingStartRetainsAcceptingResource(t *testing.T) {
 		t.Fatalf("refresh = %t, err=%v", changed, err)
 	}
 	var observer *runtime.LiveRunWaitHandle
-	joined, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{Descriptor: request.Descriptor, Resource: ref,
+	joined, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{Resource: ref,
 		Join: func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
 			_, handle, _, err := engine.QueueUserMessageForActiveRun(ctx, runtimeids.NewQueueItemID().String(), "redirect", accept)
 			observer = handle
