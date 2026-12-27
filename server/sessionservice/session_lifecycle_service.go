@@ -144,14 +144,8 @@ func (s *SessionLifecycleService) RetargetSessionWorkspace(ctx context.Context, 
 	if s.metadata == nil {
 		return nil, errors.New("Session metadata is required")
 	}
-	return runRetarget(ctx, s.operations, func(scope operation.OperationScope, scheduled func(*worktreepb.ScheduledAcknowledgement)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
-		return s.retargetSessionWorkspace(scope, req, scheduled)
-	})
-}
-
-func runRetarget(ctx context.Context, owner *operation.OperationOwner, run func(operation.OperationScope, func(*worktreepb.ScheduledAcknowledgement)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
-	return operation.RunScheduled(ctx, owner, func(scope operation.OperationScope, scheduled func(*sessionlaunchpb.SessionRetargetWorkspaceSuccess)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
-		return run(scope, func(ack *worktreepb.ScheduledAcknowledgement) {
+	return operation.RunScheduled(ctx, s.operations, func(scope operation.OperationScope, scheduled func(*sessionlaunchpb.SessionRetargetWorkspaceSuccess)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
+		return s.retargetSessionWorkspace(scope, req, func(ack *worktreepb.ScheduledAcknowledgement) {
 			scheduled(&sessionlaunchpb.SessionRetargetWorkspaceSuccess{Scheduled: ack})
 		})
 	})
