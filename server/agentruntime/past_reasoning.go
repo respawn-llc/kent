@@ -7,11 +7,11 @@ import (
 
 // The estimator only reads these items. Borrow them from the dispatched
 // request instead of cloning encrypted history into a temporary slice.
-func pastReasoningBeforeLatestKentInstructionBoundary(items []llm.ResponseItem) []llm.ResponseItem {
+func pastReasoningBeforeLatestKentInstructionBoundary(items []llm.ResponseItem) []*llm.ResponseItem {
 	for len(items) > 0 && !isKentInstructionBoundary(items[len(items)-1]) {
 		items = items[:len(items)-1]
 	}
-	var selected []llm.ResponseItem
+	var selected []*llm.ResponseItem
 	for i := range items {
 		item := &items[i]
 		if item.Type != llm.ResponseItemTypeReasoning {
@@ -23,7 +23,7 @@ func pastReasoningBeforeLatestKentInstructionBoundary(items []llm.ResponseItem) 
 		if _, present := textutil.OptionalTrimmed(item.EncryptedContent); !present {
 			continue
 		}
-		selected = append(selected, *item)
+		selected = append(selected, item)
 	}
 	return selected
 }

@@ -49,7 +49,9 @@ func candidateFromInputEstimate(estimator llm.TokenEstimator, request llm.Reques
 	if response.Usage.ContextUsage != nil && response.Usage.ContextUsage.MeasurementPoint == llm.ContextMeasurementCompletedResponse {
 		baseline += llm.EstimateItemsTokens(estimator, response.OutputItems)
 	} else if !response.ReasoningIncluded {
-		baseline -= llm.EstimateItemsTokens(estimator, pastReasoningBeforeLatestKentInstructionBoundary(request.Items))
+		for _, item := range pastReasoningBeforeLatestKentInstructionBoundary(request.Items) {
+			baseline -= estimator.EstimateItem(*item)
+		}
 		if baseline < 0 {
 			baseline = 0
 		}
