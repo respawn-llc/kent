@@ -708,7 +708,16 @@ func (e *eventRecordV1Envelope) UnmarshalJSON(data []byte) error {
 }
 
 func encodeEventRecordV1(record EventRecord) ([]byte, error) {
-	return encodeEventRecord(record, encodeEventRecordPayloadV1)
+	line, err := encodeEventRecord(record, encodeEventRecordPayloadV1)
+	if err != nil {
+		return nil, err
+	}
+	// A valid raw value can exceed the JSON nesting limit once enclosed.
+	// V2 checks the complete record in validateEventRecordV2FieldNames.
+	if !json.Valid(line) {
+		return nil, fmt.Errorf("event sequence %d: invalid encoded JSON", record.seq)
+	}
+	return line, nil
 }
 
 func encodeEventRecordPayloadV1(payload EventRecordPayload) ([]byte, error) {
