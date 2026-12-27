@@ -224,6 +224,9 @@ func (r *RuntimeRegistry) attentionNotificationFromPrompt(sessionID string, snap
 			Preview:      strings.TrimSpace(snapshot.Request.Question),
 			DisplayCount: 1,
 		}
+		if snapshot.Request.IsTaskScopedApprovalQuestion() && len(snapshot.Request.AccessTargets) > 0 {
+			notification.Question.AccessFileCount = new(len(snapshot.Request.AccessTargets))
+		}
 	}
 	return notification, nil
 }

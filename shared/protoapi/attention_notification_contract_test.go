@@ -97,7 +97,9 @@ func TestAttentionNotificationStateRequiresMatchingIdentityAndTarget(t *testing.
 		{
 			kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL,
 			message: &taskpb.AttentionNotification{
-				State: &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{}},
+				State: &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{
+					SourceNodeName: "Plan", TargetNodeNames: []string{"Review"},
+				}},
 				Target: workflowTarget(&taskpb.AttentionNotificationTaskFocus{
 					Focus: &taskpb.AttentionNotificationTaskFocus_Approval{Approval: &taskpb.ApprovalFocus{ApprovalId: "approval-1"}},
 				}),
@@ -145,7 +147,9 @@ func TestAttentionNotificationRejectsGoZeroOccurrenceTime(t *testing.T) {
 			&taskpb.ResolvedAttentionNotification{Id: id, OccurredAt: timestamppb.New(occurredAt)},
 			&taskpb.AttentionNotification{
 				Id: id, OccurredAt: timestamppb.New(occurredAt), Revision: 1,
-				State: &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{}},
+				State: &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{
+					SourceNodeName: "Plan", TargetNodeNames: []string{"Review"},
+				}},
 				Target: &taskpb.AttentionNotificationTarget{
 					Target: &taskpb.AttentionNotificationTarget_WorkflowTask{WorkflowTask: &taskpb.WorkflowTaskAttentionTarget{
 						TaskId: "task-1", WorkflowId: "22222222-2222-4222-8222-222222222222",
