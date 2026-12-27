@@ -50,16 +50,6 @@ const (
 	currentNodeAdmissionAutomatic
 )
 
-type currentNodeQueuedStart struct {
-	reference          workflow.CurrentNodeReference
-	nodeKind           workflow.NodeKind
-	taskPromptDelivery workflowruntime.TaskPromptDelivery
-	assignment         CurrentNodeAssignment
-	policy             currentNodeAdmissionPolicy
-	completion         *currentNodeAdmissionCompletion
-	scheduling         workflow.CurrentNodeSchedulingState
-}
-
 type currentNodeAdmissionStage uint8
 
 const (
@@ -72,11 +62,17 @@ const (
 // The controller owns the admission until the worker exits or the published
 // Exact Execution Scope commits a transition.
 type currentNodeAdmission struct {
-	key             workflow.CurrentNodeReferenceKey
-	start           currentNodeQueuedStart
-	stage           currentNodeAdmissionStage
-	automaticEntry  *currentNodeAutomaticQueueEntry
-	releaseCapacity func()
+	key                workflow.CurrentNodeReferenceKey
+	reference          workflow.CurrentNodeReference
+	nodeKind           workflow.NodeKind
+	taskPromptDelivery workflowruntime.TaskPromptDelivery
+	assignment         CurrentNodeAssignment
+	policy             currentNodeAdmissionPolicy
+	completion         *currentNodeAdmissionCompletion
+	scheduling         workflow.CurrentNodeSchedulingState
+	stage              currentNodeAdmissionStage
+	automaticEntry     *currentNodeAutomaticQueueEntry
+	releaseCapacity    func()
 }
 
 type currentNodeAdmissionCompletion struct {
@@ -155,7 +151,6 @@ func (c *CurrentNodeController) admit(
 	ctx context.Context,
 	admission *currentNodeAdmission,
 ) (sessionruntime.ExecutionHandle, bool, error) {
-	start := admission.start
 	release := admission.releaseCapacity
 	defer func() {
 		if release != nil {
@@ -165,8 +160,8 @@ func (c *CurrentNodeController) admit(
 	var script CurrentNodeScriptPublication
 	var agent AgentStart
 	var err error
-	if start.nodeKind == workflow.NodeKindScript {
-		script, err = c.runner.PrepareScriptPublication(ctx, start.reference, c)
+	if admission.nodeKind == workflow.NodeKindScript {
+		script, err = c.runner.PrepareScriptPublication(ctx, admission.reference, c)
 		if err != nil {
 			return nil, false, err
 		}
@@ -175,7 +170,7 @@ func (c *CurrentNodeController) admit(
 		}
 		defer script.Cancel()
 	} else {
-		agent, err = start.assignment(ctx)
+		agent, err = admission.assignment(ctx)
 		if err != nil {
 			return nil, false, err
 		}
@@ -183,16 +178,16 @@ func (c *CurrentNodeController) admit(
 	var handle sessionruntime.ExecutionHandle
 	var launch func()
 	admitted := false
-	err = c.runTaskMutation(ctx, start.reference.TaskID, func(ctx context.Context) error {
+	err = c.runTaskMutation(ctx, admission.reference.TaskID, func(ctx context.Context) error {
 		if err := c.beginAdmissionStartup(admission); err != nil {
 			return err
 		}
 		commit := func() error {
-			if start.scheduling == workflow.CurrentNodeSchedulingAdmitted {
+			if admission.scheduling == workflow.CurrentNodeSchedulingAdmitted {
 				admitted = true
 				return nil
 			}
-			receipt, err := c.store.AdmitCurrentNode(context.WithoutCancel(ctx), start.reference)
+			receipt, err := c.store.AdmitCurrentNode(context.WithoutCancel(ctx), admission.reference)
 			admitted = receipt.Committed
 			return classifyCurrentNodeAdmission(receipt, err)
 		}
@@ -209,7 +204,7 @@ func (c *CurrentNodeController) admit(
 	if script != nil {
 		launch()
 	} else {
-		handle, err = agent(ctx, start.taskPromptDelivery, release, c)
+		handle, err = agent(ctx, admission.taskPromptDelivery, release, c)
 		if err != nil {
 			return nil, admitted, err
 		}
@@ -219,7 +214,7 @@ func (c *CurrentNodeController) admit(
 	}
 	release = nil // The live execution now releases its reservation on retirement.
 	scopeRef, ok := handle.Scope().Workflow()
-	if !ok || !scopeRef.CurrentNode.Equal(start.reference) {
+	if !ok || !scopeRef.CurrentNode.Equal(admission.reference) {
 		return nil, admitted, errors.New("Current Node start returned a mismatched Workflow scope")
 	}
 	return handle, admitted, nil
@@ -228,7 +223,7 @@ func (c *CurrentNodeController) admit(
 func (c *CurrentNodeController) beginAdmissionStartup(admission *currentNodeAdmission) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.ensureTaskAvailableLocked(admission.start.reference.TaskID); err != nil {
+	if err := c.ensureTaskAvailableLocked(admission.reference.TaskID); err != nil {
 		return err
 	}
 	if c.admissions[admission.key] != admission || admission.stage != currentNodeAdmissionPreparing {
@@ -253,16 +248,16 @@ func classifyCurrentNodeAdmission(receipt session.CommitReceipt, err error) erro
 
 func (c *CurrentNodeController) failAssignments(ctx context.Context, admissions []*currentNodeAdmission, cause error) error {
 	var interrupted []workflow.CurrentNodeReference
-	err := c.runTaskMutation(ctx, admissions[0].start.reference.TaskID, func(ctx context.Context) error {
-		starts := make([]currentNodeQueuedStart, 0, len(admissions))
+	err := c.runTaskMutation(ctx, admissions[0].reference.TaskID, func(ctx context.Context) error {
+		starts := make([]*currentNodeAdmission, 0, len(admissions))
 		c.mu.Lock()
 		for _, admission := range admissions {
 			if c.admissions[admission.key] != admission || admission.stage != currentNodeAdmissionAssigning {
 				continue
 			}
 			delete(c.admissions, admission.key)
-			admission.start.completion.resolve(nil, cause)
-			starts = append(starts, admission.start)
+			admission.completion.resolve(nil, cause)
+			starts = append(starts, admission)
 		}
 		c.mu.Unlock()
 		var err error
@@ -281,27 +276,6 @@ func (c *CurrentNodeController) enqueueAutomaticStart(admission *currentNodeAdmi
 	admission.stage = currentNodeAdmissionQueued
 	c.automaticQueue.append(admission)
 	c.wakeAdmissionWorker()
-}
-
-func (c *CurrentNodeController) queueExplicitStartLocked(start currentNodeQueuedStart) error {
-	if start.policy != currentNodeAdmissionExplicitOverride {
-		return errors.New("explicit current node start cannot be automatic")
-	}
-	key, err := start.reference.Key()
-	if err != nil {
-		return err
-	}
-	if c.admissions[key] != nil {
-		return nil
-	}
-	if start.completion == nil {
-		start.completion = newCurrentNodeAdmissionCompletion()
-	}
-	admission := &currentNodeAdmission{key: key, start: start, stage: currentNodeAdmissionQueued}
-	c.admissions[key] = admission
-	c.explicitQueue = append(c.explicitQueue, admission)
-	c.wakeAdmissionWorker()
-	return nil
 }
 
 func (c *CurrentNodeController) wakeAdmissionWorker() {
@@ -330,12 +304,11 @@ func (c *CurrentNodeController) runAdmissions() {
 }
 
 func (c *CurrentNodeController) runAdmission(admission *currentNodeAdmission) {
-	start := admission.start
 	defer c.admissionWG.Done()
 	defer c.finishAdmissionWorker(admission)
 	handle, admitted, err := c.admit(c.workerContext, admission)
 	defer func() {
-		start.completion.resolve(handle, err)
+		admission.completion.resolve(handle, err)
 	}()
 	if err != nil {
 		c.mu.Lock()
@@ -346,7 +319,7 @@ func (c *CurrentNodeController) runAdmission(admission *currentNodeAdmission) {
 			interrupted {
 			return
 		}
-		if diagnostic := c.handleAdmissionFailure(start, admitted, err); diagnostic != nil {
+		if diagnostic := c.handleAdmissionFailure(admission, admitted, err); diagnostic != nil {
 			slog.ErrorContext(c.workerContext, "publish committed Workflow Current Node interruption", "error", diagnostic)
 			err = errors.Join(err, diagnostic)
 		}
@@ -372,12 +345,12 @@ func (c *CurrentNodeController) takeAdmission() *currentNodeAdmission {
 			return nil
 		}
 		admission = c.automaticQueue.remove(entry)
-		admission.start.taskPromptDelivery = workflowruntime.TaskPromptDeliveryResume
-		if admission.start.nodeKind == workflow.NodeKindAgent {
+		admission.taskPromptDelivery = workflowruntime.TaskPromptDeliveryResume
+		if admission.nodeKind == workflow.NodeKindAgent {
 			c.agentCapacityActive++
 			admission.releaseCapacity = c.releaseAgentCapacity
 		}
-		taskID := admission.start.reference.TaskID
+		taskID := admission.reference.TaskID
 		c.lastAutomaticTask = &taskID
 	}
 	admission.stage = currentNodeAdmissionPreparing
@@ -406,7 +379,7 @@ func (c *CurrentNodeController) finishAdmissionWorker(admission *currentNodeAdmi
 	if c.admissions[admission.key] == admission {
 		delete(c.admissions, admission.key)
 	}
-	if admission.start.policy == currentNodeAdmissionExplicitOverride {
+	if admission.policy == currentNodeAdmissionExplicitOverride {
 		c.explicitInFlight--
 	}
 	closed := c.closed
@@ -416,7 +389,7 @@ func (c *CurrentNodeController) finishAdmissionWorker(admission *currentNodeAdmi
 	}
 }
 
-func (c *CurrentNodeController) handleAdmissionFailure(start currentNodeQueuedStart, admitted bool, cause error) error {
+func (c *CurrentNodeController) handleAdmissionFailure(start *currentNodeAdmission, admitted bool, cause error) error {
 	c.mu.Lock()
 	closed := c.closed || c.closing
 	c.mu.Unlock()
@@ -425,7 +398,7 @@ func (c *CurrentNodeController) handleAdmissionFailure(start currentNodeQueuedSt
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), interruptCleanupTimeout)
 	defer cancel()
-	diagnostic, err := c.recoverCurrentNodeStartFailures(cleanupCtx, start.reference.TaskID, []currentNodeQueuedStart{start}, admitted, cause)
+	diagnostic, err := c.recoverCurrentNodeStartFailures(cleanupCtx, start.reference.TaskID, []*currentNodeAdmission{start}, admitted, cause)
 	if err == nil {
 		return diagnostic
 	}
@@ -442,7 +415,7 @@ func (c *CurrentNodeController) handleAdmissionFailure(start currentNodeQueuedSt
 func (c *CurrentNodeController) recoverCurrentNodeStartFailures(
 	ctx context.Context,
 	taskID workflow.TaskID,
-	starts []currentNodeQueuedStart,
+	starts []*currentNodeAdmission,
 	admitted bool,
 	cause error,
 ) (diagnostic error, persistenceErr error) {
@@ -454,7 +427,7 @@ func (c *CurrentNodeController) recoverCurrentNodeStartFailures(
 
 func (c *CurrentNodeController) interruptCurrentNodeStartFailures(
 	ctx context.Context,
-	starts []currentNodeQueuedStart,
+	starts []*currentNodeAdmission,
 	admitted bool,
 	cause error,
 ) ([]workflow.CurrentNodeReference, error) {
@@ -471,11 +444,11 @@ func (c *CurrentNodeController) interruptCurrentNodeStartFailures(
 		detail = preparationErr.InterruptionDetail()
 	}
 	return interruptCurrentNodes(ctx, starts,
-		func(start currentNodeQueuedStart) workflow.CurrentNodeReference { return start.reference },
+		func(start *currentNodeAdmission) workflow.CurrentNodeReference { return start.reference },
 		func(ctx context.Context, reference workflow.CurrentNodeReference) error {
 			return interrupt(ctx, reference, reasonCurrentNodeRuntimeStartFailed, detail)
 		},
-		func(start currentNodeQueuedStart, err error) {
+		func(start *currentNodeAdmission, err error) {
 			if start.policy == currentNodeAdmissionExplicitOverride {
 				return
 			}
@@ -492,7 +465,7 @@ func (c *CurrentNodeController) interruptCurrentNodeStartFailures(
 
 func panicCurrentNodeAutomaticInterruptionPersistence(
 	operation string,
-	start currentNodeQueuedStart,
+	start *currentNodeAdmission,
 	expectedScheduling workflow.CurrentNodeSchedulingState,
 	originalFailure error,
 	interruptionFailure error,

@@ -63,21 +63,21 @@ func (q *currentNodeAutomaticQueue) append(admission *currentNodeAdmission) {
 	if q.tasks == nil {
 		q.tasks = make(map[workflow.TaskID]*automaticLanes)
 	}
-	id := admission.start.reference.TaskID
+	id := admission.reference.TaskID
 	if q.tasks[id] == nil {
 		q.tasks[id] = &automaticLanes{}
 	}
 	entry := &currentNodeAutomaticQueueEntry{currentNodeAdmission: admission, order: q.nextOrder}
-	entry.global = q.global.lane(admission.start.nodeKind).PushBack(entry)
-	entry.task = q.tasks[id].lane(admission.start.nodeKind).PushBack(entry)
+	entry.global = q.global.lane(admission.nodeKind).PushBack(entry)
+	entry.task = q.tasks[id].lane(admission.nodeKind).PushBack(entry)
 	admission.automaticEntry = entry
 }
 
 func (q *currentNodeAutomaticQueue) remove(entry *currentNodeAutomaticQueueEntry) *currentNodeAdmission {
-	id := entry.start.reference.TaskID
+	id := entry.reference.TaskID
 	task := q.tasks[id]
-	q.global.lane(entry.start.nodeKind).Remove(entry.global)
-	task.lane(entry.start.nodeKind).Remove(entry.task)
+	q.global.lane(entry.nodeKind).Remove(entry.global)
+	task.lane(entry.nodeKind).Remove(entry.task)
 	if task.agents.Len() == 0 && task.scripts.Len() == 0 {
 		delete(q.tasks, id)
 	}
@@ -95,7 +95,7 @@ func (q *currentNodeAutomaticQueue) clear() {
 
 func (q *currentNodeAutomaticQueue) collectQueuedAgents(queued map[workflow.TaskID][]workflow.CurrentNodeReference) {
 	for element := q.global.agents.Front(); element != nil; element = element.Next() {
-		ref := element.Value.(*currentNodeAutomaticQueueEntry).start.reference
+		ref := element.Value.(*currentNodeAutomaticQueueEntry).reference
 		queued[ref.TaskID] = append(queued[ref.TaskID], ref)
 	}
 }

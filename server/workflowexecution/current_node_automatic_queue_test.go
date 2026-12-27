@@ -14,13 +14,13 @@ func TestCurrentNodeControllerLargeMixedKindQueueSelection(t *testing.T) {
 		if index%2 == 0 {
 			nodeKind = workflow.NodeKindAgent
 		}
-		queue.append(&currentNodeAdmission{start: currentNodeQueuedStart{
+		queue.append(&currentNodeAdmission{
 			reference: workflow.CurrentNodeReference{
 				TaskID: workflow.TaskID("task-large-mixed-kind-queue"),
 				NodeID: workflow.NodeID(fmt.Sprintf("node-%d", index)),
 			},
 			nodeKind: nodeKind,
-		}})
+		})
 	}
 	agentAvailable := false
 	for remaining := 4096; remaining != 0; {
@@ -32,7 +32,7 @@ func TestCurrentNodeControllerLargeMixedKindQueueSelection(t *testing.T) {
 			agentAvailable = true
 			continue
 		}
-		if !agentAvailable && entry.start.nodeKind != workflow.NodeKindScript {
+		if !agentAvailable && entry.nodeKind != workflow.NodeKindScript {
 			t.Fatalf("selected queue entry = %+v, want an admissible Script", entry)
 		}
 		queue.remove(entry)
@@ -44,57 +44,57 @@ func TestCurrentNodeAutomaticQueueSelectionPreservesTaskLocalityAndFIFO(t *testi
 	queue := currentNodeAutomaticQueue{}
 	taskOne := workflow.TaskID("task-automatic-queue-one")
 	taskTwo := workflow.TaskID("task-automatic-queue-two")
-	entries := []currentNodeQueuedStart{
+	entries := []*currentNodeAdmission{
 		{reference: workflow.CurrentNodeReference{TaskID: taskOne, NodeID: "agent-one"}, nodeKind: workflow.NodeKindAgent},
 		{reference: workflow.CurrentNodeReference{TaskID: taskTwo, NodeID: "script-two"}, nodeKind: workflow.NodeKindScript},
 		{reference: workflow.CurrentNodeReference{TaskID: taskOne, NodeID: "script-one"}, nodeKind: workflow.NodeKindScript},
 		{reference: workflow.CurrentNodeReference{TaskID: taskTwo, NodeID: "agent-two"}, nodeKind: workflow.NodeKindAgent},
 	}
 	for _, entry := range entries {
-		queue.append(&currentNodeAdmission{start: entry})
+		queue.append(entry)
 	}
 
 	lastTask := taskOne
 	entry := queue.selectEntry(&lastTask, true)
-	if entry == nil || !entry.start.reference.Equal(entries[0].reference) {
+	if entry == nil || !entry.reference.Equal(entries[0].reference) {
 		t.Fatalf("same-Task Agent selection = %+v, want first Agent", entry)
 	}
 	queue.remove(entry)
 
 	lastTask = taskTwo
 	entry = queue.selectEntry(&lastTask, true)
-	if entry == nil || !entry.start.reference.Equal(entries[1].reference) {
+	if entry == nil || !entry.reference.Equal(entries[1].reference) {
 		t.Fatalf("same-Task FIFO selection = %+v, want first Script", entry)
 	}
 	queue.remove(entry)
 
 	entry = queue.selectEntry(nil, false)
-	if entry == nil || !entry.start.reference.Equal(entries[2].reference) {
+	if entry == nil || !entry.reference.Equal(entries[2].reference) {
 		t.Fatalf("Script selection at saturated Agent capacity = %+v, want Script", entry)
 	}
 }
 
 func TestCurrentNodeAutomaticQueueRemovalKeepsEligibleSiblingOrder(t *testing.T) {
 	queue := currentNodeAutomaticQueue{}
-	entries := []currentNodeQueuedStart{
+	entries := []*currentNodeAdmission{
 		{reference: workflow.CurrentNodeReference{TaskID: "task-a", NodeID: "agent-a"}, nodeKind: workflow.NodeKindAgent},
 		{reference: workflow.CurrentNodeReference{TaskID: "task-a", NodeID: "script-a"}, nodeKind: workflow.NodeKindScript},
 		{reference: workflow.CurrentNodeReference{TaskID: "task-b", NodeID: "agent-b"}, nodeKind: workflow.NodeKindAgent},
 		{reference: workflow.CurrentNodeReference{TaskID: "task-b", NodeID: "script-b"}, nodeKind: workflow.NodeKindScript},
 	}
 	for _, entry := range entries {
-		queue.append(&currentNodeAdmission{start: entry})
+		queue.append(entry)
 	}
 	for _, want := range entries[:2] {
 		entry := queue.taskHead(want.reference.TaskID)
-		if entry == nil || !entry.start.reference.Equal(want.reference) {
+		if entry == nil || !entry.reference.Equal(want.reference) {
 			t.Fatalf("Task queue selection = %v, want %v", entry, want.reference)
 		}
 		queue.remove(entry)
 	}
 	for _, want := range entries[2:] {
 		entry := queue.selectEntry(nil, true)
-		if entry == nil || !entry.start.reference.Equal(want.reference) {
+		if entry == nil || !entry.reference.Equal(want.reference) {
 			t.Fatalf("remaining queue selection = %v, want %v", entry, want.reference)
 		}
 		queue.remove(entry)

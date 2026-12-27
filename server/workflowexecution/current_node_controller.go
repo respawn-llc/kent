@@ -287,17 +287,11 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 			if err != nil {
 				return err
 			}
-			continuation := &currentNodeCompletionContinuation{controller: c}
-			for index := range starts {
-				key, err := starts[index].reference.Key()
-				if err != nil {
-					return err
-				}
-				starts[index].scheduling = workflow.CurrentNodeSchedulingReady
-				starts[index].policy = currentNodeAdmissionAutomatic
-				continuation.admissions = append(continuation.admissions, &currentNodeAdmission{
-					key: key, start: starts[index], stage: currentNodeAdmissionAssigning,
-				})
+			continuation := &currentNodeCompletionContinuation{controller: c, admissions: starts}
+			for _, start := range starts {
+				start.scheduling = workflow.CurrentNodeSchedulingReady
+				start.policy = currentNodeAdmissionAutomatic
+				start.stage = currentNodeAdmissionAssigning
 			}
 			committed, err := c.authority.CompleteWorkflowExecution(ctx, handle, stepID, func() (workflowruntime.CompletionResult, error) {
 				c.mu.Lock()
@@ -388,9 +382,8 @@ func (p *currentNodeCompletionContinuation) Continue(
 	for i, admission := range p.admissions {
 		go func() {
 			defer branches.Done()
-			start := admission.start
-			if start.nodeKind == workflow.NodeKindAgent {
-				launch, err := start.assignment(ctx)
+			if admission.nodeKind == workflow.NodeKindAgent {
+				launch, err := admission.assignment(ctx)
 				diagnostics[i] = err
 				if launch == nil {
 					diagnostics[i] = c.failAssignments(ctx, []*currentNodeAdmission{admission}, err)
@@ -490,7 +483,7 @@ func (c *CurrentNodeController) Close() error {
 	for key, admission := range c.admissions {
 		if admission.stage == currentNodeAdmissionQueued || admission.stage == currentNodeAdmissionAssigning {
 			delete(c.admissions, key)
-			admission.start.completion.resolve(nil, errors.New("current node workflow controller shut down before admission"))
+			admission.completion.resolve(nil, errors.New("current node workflow controller shut down before admission"))
 		}
 	}
 	c.explicitQueue = nil

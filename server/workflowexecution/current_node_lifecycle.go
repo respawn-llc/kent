@@ -39,7 +39,8 @@ func (c *CurrentNodeController) StartTask(
 		if err != nil {
 			return workflowstore.StartTaskResult{}, err
 		}
-		return started, c.queuePreparedStarts(starts)
+		c.queuePreparedStarts(starts)
+		return started, nil
 	})
 }
 
@@ -47,10 +48,14 @@ func (c *CurrentNodeController) prepareStarts(
 	ctx context.Context,
 	inputs []workflowstore.CurrentNodeStartContext,
 	delivery workflowruntime.TaskPromptDelivery,
-) ([]currentNodeQueuedStart, []workflowstore.PlannedCurrentNodeSession, error) {
-	starts := make([]currentNodeQueuedStart, 0, len(inputs))
+) ([]*currentNodeAdmission, []workflowstore.PlannedCurrentNodeSession, error) {
+	starts := make([]*currentNodeAdmission, 0, len(inputs))
 	sessions := make([]workflowstore.PlannedCurrentNodeSession, 0, len(inputs))
 	for _, input := range inputs {
+		key, err := input.CurrentNode.Reference.Key()
+		if err != nil {
+			return nil, nil, err
+		}
 		nodeDelivery := delivery
 		if input.CurrentNode.SessionID == nil {
 			nodeDelivery = workflowruntime.TaskPromptDeliveryAssignment
@@ -62,7 +67,8 @@ func (c *CurrentNodeController) prepareStarts(
 		if prepared.Session != nil {
 			sessions = append(sessions, *prepared.Session)
 		}
-		starts = append(starts, currentNodeQueuedStart{
+		starts = append(starts, &currentNodeAdmission{
+			key:                key,
 			reference:          input.CurrentNode.Reference,
 			nodeKind:           input.Node.Kind,
 			taskPromptDelivery: nodeDelivery,
@@ -74,16 +80,18 @@ func (c *CurrentNodeController) prepareStarts(
 	return starts, sessions, nil
 }
 
-func (c *CurrentNodeController) queuePreparedStarts(starts []currentNodeQueuedStart) error {
+func (c *CurrentNodeController) queuePreparedStarts(starts []*currentNodeAdmission) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, start := range starts {
-		if err := c.queueExplicitStartLocked(start); err != nil {
-			return err
+		if c.admissions[start.key] != nil {
+			continue
 		}
+		start.stage = currentNodeAdmissionQueued
+		c.admissions[start.key] = start
+		c.explicitQueue = append(c.explicitQueue, start)
 	}
 	c.wakeAdmissionWorker()
-	return nil
 }
 
 type TaskResumeOutcome string
@@ -195,12 +203,12 @@ func (c *CurrentNodeController) currentNodeAdmissionLocked(
 		c.promoteAdmissionLocked(admission.automaticEntry)
 		c.wakeAdmissionWorker()
 	}
-	return admission.start.completion
+	return admission.completion
 }
 
 func (c *CurrentNodeController) promoteAdmissionLocked(entry *currentNodeAutomaticQueueEntry) {
 	admission := c.automaticQueue.remove(entry)
-	admission.start.policy = currentNodeAdmissionExplicitOverride
+	admission.policy = currentNodeAdmissionExplicitOverride
 	c.explicitQueue = append(c.explicitQueue, admission)
 }
 
@@ -223,7 +231,7 @@ func (c *CurrentNodeController) PromoteConcurrencyQueuedTask(
 		}
 		for entry := c.automaticQueue.taskHead(taskID); entry != nil; entry = c.automaticQueue.taskHead(taskID) {
 			c.promoteAdmissionLocked(entry)
-			promoted = append(promoted, workflow.CurrentNode{Reference: entry.start.reference})
+			promoted = append(promoted, workflow.CurrentNode{Reference: entry.reference})
 		}
 		return nil
 	})
@@ -472,9 +480,7 @@ func (c *CurrentNodeController) resumeTask(
 			return TaskResumeResult{}, errors.Join(errors.Join(resumeErrs...), err)
 		}
 		c.finalizeTaskAttentionResolution(resumed.TaskAttentionResolution)
-		if err := c.queuePreparedStarts(starts); err != nil {
-			resumeErrs = append(resumeErrs, err)
-		}
+		c.queuePreparedStarts(starts)
 		for _, start := range starts {
 			if watch != nil && start.reference.Equal(*watch) {
 				watchedCompletion = start.completion
@@ -523,7 +529,7 @@ func (c *CurrentNodeController) applyPendingApproval(
 			return workflowstore.PendingApprovalApplyResult{}, err
 		}
 	}
-	var starts []currentNodeQueuedStart
+	var starts []*currentNodeAdmission
 	applied, err := runCurrentNodeTaskMutation(ctx, c, initial.Source.TaskID, func(ctx context.Context) (workflowstore.PendingApprovalApplyResult, error) {
 		approval, err := c.store.PendingApproval(ctx, approvalID)
 		if err != nil {
@@ -569,7 +575,8 @@ func (c *CurrentNodeController) applyPendingApproval(
 		}
 	}
 	err = c.runTaskMutation(ctx, initial.Source.TaskID, func(context.Context) error {
-		return c.queuePreparedStarts(starts)
+		c.queuePreparedStarts(starts)
+		return nil
 	})
 	return applied, err
 }
@@ -661,7 +668,8 @@ func (c *CurrentNodeController) ApplyManualMove(
 		if err != nil || moved.Outcome == workflowstore.ManualMoveResultOutcomeNoOp {
 			return moved, err
 		}
-		return moved, c.queuePreparedStarts(starts)
+		c.queuePreparedStarts(starts)
+		return moved, nil
 	})
 }
 
@@ -704,7 +712,7 @@ func (c *CurrentNodeController) taskExecutionQuiescentLocked(taskID workflow.Tas
 
 func (c *CurrentNodeController) taskHasAdmissionsLocked(taskID workflow.TaskID) bool {
 	for _, admission := range c.admissions {
-		if admission.start.reference.TaskID == taskID {
+		if admission.reference.TaskID == taskID {
 			return true
 		}
 	}

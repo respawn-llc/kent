@@ -301,7 +301,7 @@ func TestAutomaticCurrentNodeStartFailureIsProcessFatalWhenInterruptionCannotPer
 		processFatal.ProcessFatalPanic()
 	}()
 
-	controller.handleAdmissionFailure(currentNodeQueuedStart{
+	controller.handleAdmissionFailure(&currentNodeAdmission{
 		reference: reference,
 		policy:    currentNodeAdmissionAutomatic,
 		nodeKind:  workflow.NodeKindAgent,
