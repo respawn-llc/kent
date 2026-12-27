@@ -1,6 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { cx } from "./classes";
 import { motionDurationFromCSSVar, useReducedMotion } from "./motion";
@@ -52,6 +52,16 @@ export function TranscriptDisclosure({
 }: TranscriptDisclosureProps) {
   const bodyId = `transcript-disclosure-body-${useId()}`;
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const reducedMotion = useReducedMotion();
+  const [reducedMotionGeneration, setReducedMotionGeneration] = useState(0);
+  const previousReducedMotion = useRef(reducedMotion);
+
+  useLayoutEffect(() => {
+    if (reducedMotion && !previousReducedMotion.current) {
+      setReducedMotionGeneration((generation) => generation + 1);
+    }
+    previousReducedMotion.current = reducedMotion;
+  }, [reducedMotion]);
 
   // Adapted from Vercel AI Elements Reasoning (Apache-2.0):
   // https://github.com/vercel/ai-elements. Expansion is exclusively manual in Kent.
@@ -80,7 +90,7 @@ export function TranscriptDisclosure({
       />
       <AnimatePresence initial={false}>
         {expanded ? (
-          <DisclosureBody key="body" bodyId={bodyId}>
+          <DisclosureBody key={reducedMotionGeneration} bodyId={bodyId}>
             {body}
           </DisclosureBody>
         ) : null}
@@ -92,6 +102,7 @@ export function TranscriptDisclosure({
 function DisclosureBody({ bodyId, children }: Readonly<{ bodyId: string; children: ReactNode }>) {
   const present = useIsPresent();
   const reducedMotion = useReducedMotion();
+  if (reducedMotion && !present) return null;
   return (
     <CollapsibleContent forceMount asChild id={bodyId}>
       <motion.div
