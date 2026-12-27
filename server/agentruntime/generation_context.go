@@ -48,8 +48,7 @@ type compactionOutput struct {
 }
 
 func (output compactionOutput) estimateTokens(estimator llm.TokenEstimator) int {
-	return llm.EstimateItemsTokens(estimator, output.summary) +
-		llm.EstimateItemsTokens(estimator, llm.ItemsFromMessages(output.continuationMessages()))
+	return llm.EstimateItemsTokens(estimator, output.items(nil, nil))
 }
 
 func (e *Engine) estimatedProviderHistoryTokens() int {
@@ -60,14 +59,17 @@ func (e *Engine) estimatedProviderHistoryTokens() int {
 	return estimated
 }
 
-func (output compactionOutput) continuationMessages() []llm.Message {
-	var messages []llm.Message
+func (output compactionOutput) items(before, after []llm.Message) []llm.ResponseItem {
+	items := llm.ItemsFromMessages(before)
+	items = append(items, output.summary...)
+	items = append(items, llm.ItemsFromMessages(after)...)
+	var continuation []llm.Message
 	for _, message := range []*llm.Message{output.preservedUserMessage, output.futureAgentMessage} {
 		if message != nil {
-			messages = append(messages, *message)
+			continuation = append(continuation, *message)
 		}
 	}
-	return messages
+	return append(items, llm.ItemsFromMessages(continuation)...)
 }
 
 func prepareGenerationContext(engine session.CompactionEngine, meta metaContextProjection, runningShells []llm.Message) (session.GenerationContextRecord, error) {
@@ -227,12 +229,7 @@ func (e *Engine) installGenerationContext(record session.EventRecord, context se
 	if err != nil {
 		return nil, err
 	}
-	output := pending.replacement.Output
-	items := llm.ItemsFromMessages(before)
-	items = append(items, output.summary...)
-	items = append(items, llm.ItemsFromMessages(after)...)
-	items = append(items, llm.ItemsFromMessages(output.continuationMessages())...)
-	e.transcriptRuntimeState().prepareGeneration(items, entries)
+	e.transcriptRuntimeState().prepareGeneration(pending.replacement.Output.items(before, after), entries)
 	e.setGenerationContext(preparedGenerationContext{})
 	return entries, nil
 }

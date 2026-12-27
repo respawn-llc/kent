@@ -79,7 +79,7 @@ func compactionBoundaryMatcher(matchErr *error) func(session.EventRecord) bool {
 func transcriptEntriesFromHistoryReplacement(replacement historyReplacementPayload) []ChatEntry {
 	items, compactionNumber := replacement.Items, replacement.CompactionNumber
 	if replacement.Output != nil {
-		items = append(llm.CloneResponseItems(replacement.Output.summary), llm.ItemsFromMessages(replacement.Output.continuationMessages())...)
+		items = replacement.Output.items(nil, nil)
 	}
 	entries := make([]ChatEntry, 0, len(items)+1)
 	hasCompactionSummary := false
