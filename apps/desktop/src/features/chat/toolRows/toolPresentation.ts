@@ -203,11 +203,13 @@ export function resolveToolPresentation(
 ): ToolPresentation {
   const context = resolutionContext(item);
   if (context.committed?.viewedImageKind === ViewedImageKind.UNAVAILABLE) {
-    return resolveViewImage(context, strings) ?? {
-      ...resolveGeneric({ ...context, output: strings.imageUnavailable }),
-      compact: strings.imageUnavailable,
-      copyPayload: undefined,
-    };
+    return (
+      resolveViewImage(context, strings) ?? {
+        ...resolveGeneric({ ...context, output: strings.imageUnavailable }),
+        compact: strings.imageUnavailable,
+        copyPayload: undefined,
+      }
+    );
   }
   if (context.meta?.presentation === ToolPresentationKind.WEB_SEARCH) {
     return resolveWebSearch(context, strings);
