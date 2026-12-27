@@ -24,11 +24,8 @@ func (deepseekResponsesPolicy) compact(context.Context, *HTTPTransport, Response
 	return ResponsesCompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", config.ConnectionDeepSeekAPIKey)
 }
 
-func (deepseekResponsesPolicy) reasoningDelta(entry ReasoningEntry) ReasoningSummaryDelta {
-	return ReasoningSummaryDelta{
-		SourceCoordinate: CloneReasoningSourceCoordinate(entry.SourceCoordinate),
-		ItemIdentity:     CloneReasoningItemIdentity(entry.ItemIdentity), Role: reasoningRoleSummary, Text: entry.Text,
-	}
+func (deepseekResponsesPolicy) reasoningDelta(entry *streamingReasoningEntry) ReasoningSummaryDelta {
+	return entry.summaryDelta(entry.Text, nil)
 }
 
 func (deepseekResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []ReasoningEntry {
@@ -43,7 +40,7 @@ func (deepseekResponsesPolicy) requestHeaders(string, ResponsesRequest, response
 	return http.Header{}
 }
 
-func (deepseekResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, request ResponsesRequest, _ OpenAIAuthMode, out *responses.ResponseNewParams) error {
+func (deepseekResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, request responsesPayloadControls, _ OpenAIAuthMode, out *responses.ResponseNewParams) error {
 	effort := strings.TrimSpace(request.ReasoningEffort)
 	out.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(effort)}
 	out.Include = nil

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"core/server/authmanager"
@@ -20,6 +19,7 @@ import (
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
+	"golang.org/x/sync/semaphore"
 )
 
 const (
@@ -67,8 +67,8 @@ type HTTPTransport struct {
 	ProviderCapabilitiesOverride *ProviderCapabilities
 	RequestCapabilities          *ProviderCapabilities
 
-	generationMu sync.Mutex
-	socket       *responsesGenerationSocket
+	socketGate *semaphore.Weighted
+	socket     *responsesGenerationSocket
 }
 
 func NewHTTPTransport(auth DispatchAuthProvider, registration ProviderVariantRegistration) (*HTTPTransport, error) {
@@ -79,6 +79,7 @@ func NewHTTPTransport(auth DispatchAuthProvider, registration ProviderVariantReg
 		Client:              NewHTTPClient(120 * time.Second),
 		Auth:                auth,
 		registration:        registration,
+		socketGate:          semaphore.NewWeighted(1),
 		ProviderIdentifier:  config.Command,
 		ContextWindowTokens: config.DefaultOnboardingSettings().ModelContextWindow,
 	}, nil
@@ -98,6 +99,7 @@ func (t *HTTPTransport) Generate(ctx context.Context, request ResponsesRequest, 
 	if t.registration.Variant.generationProtocol == responsesWebsocket {
 		return t.generateWebsocket(ctx, request, callbacks)
 	}
+	request = request.snapshot()
 	preparation, err := t.prepareDispatch(
 		ctx,
 		request.SessionID,

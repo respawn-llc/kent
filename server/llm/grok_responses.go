@@ -48,11 +48,8 @@ func (grokResponsesPolicy) usage(raw responses.ResponseUsage, window int) (Usage
 	return usage, nil
 }
 
-func (grokResponsesPolicy) reasoningDelta(entry ReasoningEntry) ReasoningSummaryDelta {
-	return ReasoningSummaryDelta{
-		SourceCoordinate: CloneReasoningSourceCoordinate(entry.SourceCoordinate),
-		ItemIdentity:     CloneReasoningItemIdentity(entry.ItemIdentity), Role: reasoningRoleSummary, Text: entry.Text,
-	}
+func (grokResponsesPolicy) reasoningDelta(entry *streamingReasoningEntry) ReasoningSummaryDelta {
+	return entry.summaryDelta(entry.Text, nil)
 }
 
 func (grokResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []ReasoningEntry {
@@ -80,7 +77,7 @@ func (grokCLIResponsesPolicy) requestHeaders(identifier string, request Response
 	return headers
 }
 
-func (grokResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, request ResponsesRequest, _ OpenAIAuthMode, out *responses.ResponseNewParams) error {
+func (grokResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, request responsesPayloadControls, _ OpenAIAuthMode, out *responses.ResponseNewParams) error {
 	effort := strings.TrimSpace(request.ReasoningEffort)
 	out.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(effort), Summary: shared.ReasoningSummaryConcise}
 	out.Include = []responses.ResponseIncludable{responses.ResponseIncludableReasoningEncryptedContent}

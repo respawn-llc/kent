@@ -52,19 +52,59 @@ func (e *ResponsesInputItemPreparationError) Error() string {
 
 func (e *ResponsesInputItemPreparationError) Unwrap() error { return ErrResponsesInputItemUnprepared }
 
-func buildResponsesInput(canonical []ResponseItem) ([]responses.ResponseInputItemUnionParam, error) {
-	items := make([]responses.ResponseInputItemUnionParam, 0, len(canonical))
-	for idx, item := range canonical {
+func buildResponsesInput(items []ResponseItem) (responses.ResponseInputParam, error) {
+	return responsesInputPlan{}.build(items)
+}
+
+// Only an exact match against the socket's immutable, validated input
+// can populate this prefix. The zero value validates the entire request.
+type responsesInputPlan struct {
+	validated []json.RawMessage
+	deltaOnly bool
+	// A WebSocket checkpoint needs the original, untrimmed bytes of
+	// the unmatched suffix. Its SDK overrides may share that private copy.
+	capture []json.RawMessage
+}
+
+func (plan responsesInputPlan) replayPrefix(size int) responses.ResponseInputParam {
+	input := make(responses.ResponseInputParam, len(plan.validated), size)
+	for i, raw := range plan.validated {
+		input[i] = responsesInputOverride(bytes.TrimSpace(raw))
+	}
+	return input
+}
+
+func (plan responsesInputPlan) build(canonical []ResponseItem) (responses.ResponseInputParam, error) {
+	var items responses.ResponseInputParam
+	if plan.deltaOnly {
+		items = make(responses.ResponseInputParam, 0, len(canonical)-len(plan.validated))
+	} else {
+		items = plan.replayPrefix(len(canonical))
+	}
+	captureStart := len(canonical) - len(plan.capture)
+	for idx := len(plan.validated); idx < len(canonical); idx++ {
+		item := &canonical[idx]
 		raw := bytes.TrimSpace(item.Raw)
 		if len(raw) == 0 {
-			return nil, newResponsesInputItemPreparationError(idx, item, ResponsesInputPreparationMissingRaw)
+			return nil, newResponsesInputItemPreparationError(idx, *item, ResponsesInputPreparationMissingRaw)
 		}
 		if !json.Valid(raw) {
-			return nil, newResponsesInputItemPreparationError(idx, item, ResponsesInputPreparationInvalidRaw)
+			return nil, newResponsesInputItemPreparationError(idx, *item, ResponsesInputPreparationInvalidRaw)
 		}
-		items = append(items, param.Override[responses.ResponseInputItemUnionParam](append(json.RawMessage(nil), raw...)))
+		if idx >= captureStart {
+			owned := bytes.Clone(item.Raw)
+			plan.capture[idx-captureStart] = owned
+			raw = bytes.TrimSpace(owned)
+		} else {
+			raw = bytes.Clone(raw)
+		}
+		items = append(items, responsesInputOverride(raw))
 	}
 	return items, nil
+}
+
+func responsesInputOverride(owned json.RawMessage) responses.ResponseInputItemUnionParam {
+	return param.Override[responses.ResponseInputItemUnionParam](owned)
 }
 
 func newResponsesInputItemPreparationError(index int, item ResponseItem, state ResponsesInputPreparationDetail) error {
@@ -130,56 +170,47 @@ func unpreparedResponsesInputInvariant(item ResponseItem) ResponsesInputPreparat
 	return ResponsesInputPreparationMissingRaw
 }
 
-func normalizeToolArguments(arguments string) string {
-	arguments = strings.TrimSpace(arguments)
-	if arguments == "" {
-		return "{}"
-	}
-	if json.Valid([]byte(arguments)) {
-		return textutil.CompactNoHTMLEscape([]byte(arguments))
-	}
-	quoted, _ := json.Marshal(arguments)
-	return textutil.CompactNoHTMLEscape(quoted)
-}
-
 func normalizeToolInput(arguments string) json.RawMessage {
 	arguments = strings.TrimSpace(arguments)
 	if arguments == "" {
 		return json.RawMessage(`{}`)
 	}
-	if json.Valid([]byte(arguments)) {
-		return json.RawMessage(textutil.CompactNoHTMLEscape([]byte(arguments)))
+	if raw, err := textutil.CompactJSONNoHTMLEscape([]byte(arguments)); err == nil {
+		return raw
 	}
-	quoted, _ := json.Marshal(arguments)
-	return json.RawMessage(textutil.CompactNoHTMLEscape(quoted))
+	// A string is always encodable. Preserve non-JSON tool input as text.
+	quoted, _ := marshalResponsesInputRaw(arguments)
+	return quoted
 }
 
 // PrepareResponsesInputItems stamps provider-ready Responses input payloads onto
-// locally materialized response items. The transport can then pass Raw through
+// a private copy of the input. The transport can then pass Raw through
 // without making history-shape decisions at request serialization time.
 func PrepareResponsesInputItems(items []ResponseItem) []ResponseItem {
-	if len(items) == 0 {
-		return nil
+	prepared := CloneResponseItems(items)
+	// Only file promotion changes the number of items. Prepare every other
+	// input in place, copying runs into a new slice only on promotion.
+	var expanded []ResponseItem
+	start := 0
+	for i := range prepared {
+		item := &prepared[i]
+		if len(bytes.TrimSpace(item.Raw)) > 0 {
+			continue
+		}
+		if promoted, ok := promotedResponsesViewImageFileItems(*item); ok {
+			expanded = append(expanded, prepared[start:i]...)
+			expanded = append(expanded, promoted...)
+			start = i + 1
+			continue
+		}
+		if raw, ok := responsesInputRawForResponseItem(*item); ok {
+			item.Raw = raw
+		}
 	}
-	out := make([]ResponseItem, 0, len(items))
-	for _, item := range items {
-		out = append(out, prepareResponsesInputItem(item)...)
+	if expanded == nil {
+		return prepared
 	}
-	return out
-}
-
-func prepareResponsesInputItem(item ResponseItem) []ResponseItem {
-	copyItem := CloneResponseItems([]ResponseItem{item})[0]
-	if len(bytes.TrimSpace(copyItem.Raw)) > 0 {
-		return []ResponseItem{copyItem}
-	}
-	if promoted, ok := promotedResponsesViewImageFileItems(copyItem); ok {
-		return promoted
-	}
-	if raw, ok := responsesInputRawForResponseItem(copyItem); ok {
-		copyItem.Raw = raw
-	}
-	return []ResponseItem{copyItem}
+	return append(expanded, prepared[start:]...)
 }
 
 type responsesInputTextContentRaw struct {
@@ -467,14 +498,13 @@ func promotedResponsesViewImageFileItems(item ResponseItem) ([]ResponseItem, boo
 	if !promoted {
 		return nil, false
 	}
-	output := CloneResponseItems([]ResponseItem{item})[0]
 	promotedOutput, err := openaiwire.NewFunctionCallOutput(callID, json.RawMessage(`"attached file content"`))
 	if err != nil {
 		return nil, false
 	}
-	output.Raw = promotedOutput.Bytes()
+	item.Raw = promotedOutput.Bytes()
 	return []ResponseItem{
-		output,
+		item,
 		{
 			Type:         ResponseItemTypeOther,
 			Name:         textutil.Value(string(toolspec.ToolViewImage)),
@@ -530,5 +560,5 @@ func marshalResponsesInputRaw(value any) (json.RawMessage, bool) {
 	if err := encoder.Encode(value); err != nil {
 		return nil, false
 	}
-	return append(json.RawMessage(nil), bytes.TrimSpace(buf.Bytes())...), true
+	return bytes.TrimSpace(buf.Bytes()), true
 }

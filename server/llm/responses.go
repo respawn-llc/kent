@@ -30,16 +30,12 @@ type ResponsesRequest struct {
 	StructuredOutput        *StructuredOutput
 }
 
-// RequestAsResponses projects the provider-agnostic Request into the Responses
-// wire DTO. It is the single source of truth for that projection: the
-// ResponsesClient request methods and the offline inspection seam both use it, so
-// the wire shape stays identical between live generation and captured payloads.
+// RequestAsResponses returns an owned projection for inspection or transport.
 func RequestAsResponses(request Request) ResponsesRequest {
-	var structuredOutput *StructuredOutput
-	if request.StructuredOutput != nil {
-		cloned := *request.StructuredOutput
-		structuredOutput = &cloned
-	}
+	return request.asResponses().snapshot()
+}
+
+func (request Request) asResponses() ResponsesRequest {
 	return ResponsesRequest{
 		Purpose:                 request.Purpose,
 		Model:                   request.Model,
@@ -53,11 +49,20 @@ func RequestAsResponses(request Request) ResponsesRequest {
 		PromptCacheKey:          request.PromptCacheKey,
 		SessionID:               request.SessionID,
 		CodexDispatch:           request.CodexDispatch,
-		Items:                   CloneResponseItems(request.Items),
-		Tools:                   append([]Tool(nil), request.Tools...),
+		Items:                   request.Items,
+		Tools:                   request.Tools,
 		ToolChoiceMode:          request.ToolChoiceMode,
-		StructuredOutput:        structuredOutput,
+		StructuredOutput:        request.StructuredOutput,
 	}
+}
+
+func (r ResponsesRequest) snapshot() ResponsesRequest {
+	r.Purpose = textutil.Pointer(r.Purpose)
+	r.SessionID = textutil.Pointer(r.SessionID)
+	r.Items = CloneResponseItems(r.Items)
+	r.Tools = cloneRequestTools(r.Tools)
+	r.StructuredOutput = textutil.Pointer(r.StructuredOutput)
+	return r
 }
 
 type ResponsesResponse struct {
@@ -116,8 +121,12 @@ func (c *ResponsesClient) Generate(ctx context.Context, request Request, callbac
 		return Response{}, err
 	}
 
-	providerReq := RequestAsResponses(request)
-
+	// The built-in transport takes ownership before calling external code.
+	// Other transports may keep or edit any part of the projected request.
+	providerReq := request.asResponses()
+	if _, builtin := c.transport.(*HTTPTransport); !builtin {
+		providerReq = providerReq.snapshot()
+	}
 	providerResp, err := c.transport.Generate(ctx, providerReq, callbacks)
 	if err != nil {
 		return Response{}, fmt.Errorf("responses generate: %w", err)

@@ -62,9 +62,8 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 	}
 	switch evt.Type {
 	case "response.created":
-		created := evt.AsResponseCreated()
-		a.attempt.observeResponse(evt.Type, created.Response, a.windowTokens)
-		observeStandardServedModel(&a.standardServedModel, string(created.Response.Model))
+		a.attempt.observeResponse(evt.Type, evt.Response, a.windowTokens)
+		observeStandardServedModel(&a.standardServedModel, string(evt.Response.Model))
 	case "response.output_text.delta":
 		if evt.Delta == "" {
 			return
@@ -155,29 +154,26 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 		a.recordReasoningAccumulatorError()
 		a.emitReasoningSummaryDelta(coordinate)
 	case "response.completed":
-		completedEvent := evt.AsResponseCompleted()
-		a.attempt.observeResponse(evt.Type, completedEvent.Response, a.windowTokens)
-		if !responseCompletedEventHasValidPayload(completedEvent) {
+		a.attempt.observeResponse(evt.Type, evt.Response, a.windowTokens)
+		if !responseCompletedEventHasValidPayload(evt) {
 			a.responseError = &responseStreamError{
-				Raw: completedEvent.RawJSON(),
+				Raw: evt.RawJSON(),
 				ProviderContract: &responseStreamProviderContract{
 					Message: "OpenAI-compatible Responses stream emitted response.completed without a valid response payload",
 				},
 			}
 			return
 		}
-		completed := completedEvent.Response
+		completed := evt.Response
 		observeStandardServedModel(&a.standardServedModel, string(completed.Model))
 		a.completed = &completed
 	case "response.failed":
-		failed := evt.AsResponseFailed()
-		a.attempt.observeResponse(evt.Type, failed.Response, a.windowTokens)
-		a.responseError = &responseStreamError{Raw: failed.RawJSON()}
+		a.attempt.observeResponse(evt.Type, evt.Response, a.windowTokens)
+		a.responseError = &responseStreamError{Raw: evt.RawJSON()}
 	case "response.incomplete":
-		incomplete := evt.AsResponseIncomplete()
-		a.attempt.observeResponse(evt.Type, incomplete.Response, a.windowTokens)
-		raw := incomplete.RawJSON()
-		if strings.TrimSpace(incomplete.Response.IncompleteDetails.Reason) == "" {
+		a.attempt.observeResponse(evt.Type, evt.Response, a.windowTokens)
+		raw := evt.RawJSON()
+		if strings.TrimSpace(evt.Response.IncompleteDetails.Reason) == "" {
 			a.responseError = &responseStreamError{
 				Raw: raw,
 				ProviderContract: &responseStreamProviderContract{
@@ -248,15 +244,10 @@ func (a *responseStreamAccumulator) emitAssistantDelta(delta AssistantDelta) {
 	}
 }
 
-func responseCompletedEventHasValidPayload(evt responses.ResponseCompletedEvent) bool {
-	if !evt.JSON.Response.Valid() || !evt.Response.JSON.Output.Valid() {
-		return false
-	}
-	var output []json.RawMessage
-	if err := json.Unmarshal([]byte(evt.Response.JSON.Output.Raw()), &output); err != nil {
-		return false
-	}
-	return output != nil
+func responseCompletedEventHasValidPayload(evt responses.ResponseStreamEventUnion) bool {
+	// Both transports decode the event into the SDK union. Its array decoder
+	// distinguishes an explicit [] from a missing, null or mistyped field.
+	return evt.JSON.Response.Valid() && evt.Response.JSON.Output.Valid() && evt.Response.Output != nil
 }
 
 func (a *responseStreamAccumulator) Err(providerID string, responseStatus *responsesStatus) error {
@@ -280,11 +271,11 @@ func (a *responseStreamAccumulator) emitReasoningSummaryDelta(coordinate reasoni
 	if a.callbacks.OnReasoningSummaryDelta == nil || a.reasoning == nil || a.reasoning.err != nil {
 		return
 	}
-	entry := a.reasoning.Current(reasoningRoleSummary, coordinate)
+	entry := a.reasoning.Current(coordinate)
 	if entry == nil {
 		return
 	}
-	a.callbacks.OnReasoningSummaryDelta(a.policy.reasoningDelta(*entry))
+	a.callbacks.OnReasoningSummaryDelta(a.policy.reasoningDelta(entry))
 }
 
 func (a *responseStreamAccumulator) recordReasoningProviderError(err error) {
@@ -409,7 +400,6 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 		if err != nil {
 			return ResponsesResponse{}, err
 		}
-		native = native.WithReasoningType(body.ReasoningType)
 	}
 	var endTurn *bool
 	if field, present := a.completed.JSON.ExtraFields["end_turn"]; present {

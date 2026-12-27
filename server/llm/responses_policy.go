@@ -15,10 +15,10 @@ import (
 type responsesPolicy interface {
 	compact(context.Context, *HTTPTransport, ResponsesRequest, responsesDispatchPreparation, int) (ResponsesCompactionResponse, error)
 	usage(responses.ResponseUsage, int) (Usage, error)
-	configurePayload(responsesRequestPayloadBuilder, ResponsesRequest, OpenAIAuthMode, *responses.ResponseNewParams) error
+	configurePayload(responsesRequestPayloadBuilder, responsesPayloadControls, OpenAIAuthMode, *responses.ResponseNewParams) error
 	requestHeaders(string, ResponsesRequest, responsesDispatchPreparation) http.Header
 	prepareDispatch(string, string, *CodexDispatchContext, *responses.ResponseNewParamsServiceTier, ProviderVariantContract) (*codexDispatchProjection, error)
-	reasoningDelta(ReasoningEntry) ReasoningSummaryDelta
+	reasoningDelta(*streamingReasoningEntry) ReasoningSummaryDelta
 	reasoningEntries([]ReasoningEntry) []ReasoningEntry
 	isHostedCustomToolCall(string) bool
 }
@@ -39,8 +39,8 @@ func (openAIResponsesPolicy) compact(ctx context.Context, transport *HTTPTranspo
 	return transport.compactResponsesTriggerV2(ctx, request, preparation.authHeader, preparation.mode, preparation.variant, preparation.providerCaps, windowTokens, preparation.projection)
 }
 
-func (openAIResponsesPolicy) reasoningDelta(entry ReasoningEntry) ReasoningSummaryDelta {
-	return reasoningSummaryDeltaFromText(entry.SourceCoordinate, entry.ItemIdentity, reasoningRoleSummary, entry.Text)
+func (openAIResponsesPolicy) reasoningDelta(entry *streamingReasoningEntry) ReasoningSummaryDelta {
+	return entry.summaryDelta(entry.status.partition(entry.Text))
 }
 
 func (openAIResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []ReasoningEntry {
@@ -69,7 +69,7 @@ func (openAIResponsesPolicy) requestHeaders(identifier string, request Responses
 	return headers
 }
 
-func (openAIResponsesPolicy) configurePayload(b responsesRequestPayloadBuilder, request ResponsesRequest, mode OpenAIAuthMode, out *responses.ResponseNewParams) error {
+func (openAIResponsesPolicy) configurePayload(b responsesRequestPayloadBuilder, request responsesPayloadControls, mode OpenAIAuthMode, out *responses.ResponseNewParams) error {
 	if b.cyberAccess {
 		out.AccessPrograms = responses.ResponseNewParamsAccessPrograms{Cyber: "daybreak_blue"}
 	}
@@ -80,14 +80,14 @@ func (openAIResponsesPolicy) configurePayload(b responsesRequestPayloadBuilder, 
 	if request.EnableNativeWebSearch {
 		out.Include = append(out.Include, responses.ResponseIncludableWebSearchCallResults, responses.ResponseIncludableWebSearchCallActionSources)
 	}
-	if shouldApplyReasoningEffort(request.SupportsReasoningEffort, request.Model, request.ReasoningEffort) {
-		out.Reasoning = buildReasoningParam(request.Model, request.ReasoningEffort)
+	if shouldApplyReasoningEffort(request.SupportsReasoningEffort, request.model, request.ReasoningEffort) {
+		out.Reasoning = buildReasoningParam(request.model, request.ReasoningEffort)
 		out.Include = append(out.Include, responses.ResponseIncludableReasoningEncryptedContent)
 	}
 	if !mode.IsOAuth {
 		applySamplingControls(request, out)
 	}
-	return applyResponseTextConfig(request, configuredTextVerbosity(request.Model, b.modelVerbosity, b.capabilities), out)
+	return applyResponseTextConfig(request, configuredTextVerbosity(request.model, b.modelVerbosity, b.capabilities), out)
 }
 
 func ValidateModelReasoningEffort(model, effort string) error {
@@ -101,7 +101,7 @@ func ValidateModelReasoningEffort(model, effort string) error {
 	return fmt.Errorf("%w: model %q does not support reasoning effort %q", ErrInvalidRequest, model, effort)
 }
 
-func applySamplingControls(request ResponsesRequest, out *responses.ResponseNewParams) {
+func applySamplingControls(request responsesPayloadControls, out *responses.ResponseNewParams) {
 	if request.MaxTokens > 0 {
 		out.MaxOutputTokens = openai.Int(int64(request.MaxTokens))
 	}
@@ -110,8 +110,8 @@ func applySamplingControls(request ResponsesRequest, out *responses.ResponseNewP
 	}
 }
 
-func applyResponseTextConfig(request ResponsesRequest, verbosity string, out *responses.ResponseNewParams) error {
-	textConfig, ok, err := buildResponseTextConfig(request.StructuredOutput, verbosity)
+func applyResponseTextConfig(request responsesPayloadControls, verbosity string, out *responses.ResponseNewParams) error {
+	textConfig, ok, err := buildResponseTextConfig(request.output, verbosity)
 	if err != nil {
 		return err
 	}

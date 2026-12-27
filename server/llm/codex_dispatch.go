@@ -91,6 +91,10 @@ func NewCodexDispatchContext(facts CodexDispatchFacts) (*CodexDispatchContext, e
 	if err := facts.validate(); err != nil {
 		return nil, err
 	}
+	// Routing facts belong to this dispatch. Only turn state is shared.
+	if facts.RequestKind != nil {
+		facts.RequestKind = facts.RequestKind.Optional()
+	}
 	lifetime := facts.TurnStateLifetime
 	if lifetime == nil {
 		lifetime = NewCodexTurnStateLifetime()

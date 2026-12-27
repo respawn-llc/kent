@@ -29,6 +29,34 @@ type responsesPayloadToolControls struct {
 	choice responses.ToolChoiceOptions
 }
 
+// This comparable projection is the entire request input to the provider's
+// controls builder. History and per-turn routing are always handled separately.
+type responsesPayloadControls struct {
+	*RequestDeclarations
+	Temperature             float64
+	MaxTokens               int
+	ReasoningEffort         string
+	SupportsReasoningEffort bool
+	FastMode                bool
+	EnableNativeWebSearch   bool
+	PromptCacheKey          string
+	ToolChoiceMode          ToolChoiceMode
+}
+
+func (r ResponsesRequest) payloadControls(prior *RequestDeclarations) responsesPayloadControls {
+	return responsesPayloadControls{
+		RequestDeclarations:     prior.snapshot(r.Model, r.SystemPrompt, r.Tools, r.StructuredOutput),
+		Temperature:             r.Temperature,
+		MaxTokens:               r.MaxTokens,
+		ReasoningEffort:         r.ReasoningEffort,
+		SupportsReasoningEffort: r.SupportsReasoningEffort,
+		FastMode:                r.FastMode,
+		EnableNativeWebSearch:   r.EnableNativeWebSearch,
+		PromptCacheKey:          r.PromptCacheKey,
+		ToolChoiceMode:          r.ToolChoiceMode,
+	}
+}
+
 func effectiveServiceTier(fastMode bool, capabilities ProviderCapabilities) *responses.ResponseNewParamsServiceTier {
 	if fastMode && SupportsFastModeProvider(capabilities) {
 		tier := responses.ResponseNewParamsServiceTierPriority
@@ -74,26 +102,36 @@ func (t *HTTPTransport) buildDispatchPayload(
 }
 
 func (b responsesRequestPayloadBuilder) BuildResponse(request ResponsesRequest, mode OpenAIAuthMode) (responses.ResponseNewParams, error) {
-	if err := ValidateModelReasoningEffort(request.Model, request.ReasoningEffort); err != nil {
-		return responses.ResponseNewParams{}, err
-	}
-	input, err := buildResponsesInput(request.Items)
+	input, err := request.prepareInput(buildResponsesInput)
 	if err != nil {
 		return responses.ResponseNewParams{}, err
 	}
+	out, err := b.buildControls(request.payloadControls(nil), mode)
+	if err != nil {
+		return responses.ResponseNewParams{}, err
+	}
+	out.Input = responses.ResponseNewParamsInputUnion{OfInputItemList: input}
+	return out, nil
+}
+
+func (request ResponsesRequest) prepareInput(build func([]ResponseItem) (responses.ResponseInputParam, error)) (responses.ResponseInputParam, error) {
+	if err := ValidateModelReasoningEffort(request.Model, request.ReasoningEffort); err != nil {
+		return nil, err
+	}
+	return build(request.Items)
+}
+
+func (b responsesRequestPayloadBuilder) buildControls(request responsesPayloadControls, mode OpenAIAuthMode) (responses.ResponseNewParams, error) {
 	toolControls, err := b.prepareToolControls(request)
 	if err != nil {
 		return responses.ResponseNewParams{}, err
 	}
 
-	out := responses.ResponseNewParams{
-		Model: request.Model,
-		Input: responses.ResponseNewParamsInputUnion{OfInputItemList: input},
-	}
+	out := responses.ResponseNewParams{Model: request.model}
 	if cacheKey := strings.TrimSpace(request.PromptCacheKey); cacheKey != "" && SupportsPromptCacheKeyProvider(b.capabilities) {
 		out.PromptCacheKey = openai.String(cacheKey)
 	}
-	if instructions := strings.TrimSpace(request.SystemPrompt); instructions != "" {
+	if instructions := strings.TrimSpace(request.systemPrompt); instructions != "" {
 		out.Instructions = openai.String(instructions)
 	}
 	if len(toolControls.tools) > 0 {
@@ -111,11 +149,11 @@ func (b responsesRequestPayloadBuilder) BuildResponse(request ResponsesRequest, 
 	return out, nil
 }
 
-func (b responsesRequestPayloadBuilder) prepareToolControls(request ResponsesRequest) (responsesPayloadToolControls, error) {
+func (b responsesRequestPayloadBuilder) prepareToolControls(request responsesPayloadControls) (responsesPayloadToolControls, error) {
 	if err := ValidateToolChoiceSupport(b.capabilities, request.ToolChoiceMode); err != nil {
 		return responsesPayloadToolControls{}, err
 	}
-	tools, err := b.buildTools(request.Tools, request.EnableNativeWebSearch)
+	tools, err := b.buildTools(request.tools, request.EnableNativeWebSearch)
 	if err != nil {
 		return responsesPayloadToolControls{}, err
 	}
