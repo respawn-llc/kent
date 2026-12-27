@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -440,6 +441,8 @@ func TestCompleteCurrentNodeFanoutPendingApprovalCarriesCommentary(t *testing.T)
 		edge := workflowGraphSaveEdgeRecord(t, req.Edges, edgeByKey(t, def, "split_a").ID)
 		edge.RequiresApproval = true
 		edge.Key = " split_a "
+		workflowGraphSaveNodeRecord(t, req.Nodes, workflow.NodeIDOf(nodeByKey(t, def, "impl_a"))).DisplayName = "Write code"
+		workflowGraphSaveNodeRecord(t, req.Nodes, workflow.NodeIDOf(nodeByKey(t, def, "impl_b"))).DisplayName = "Add tests"
 	})
 	linkWorkflow(t, ctx, store, binding.ProjectID, workflowID, true)
 	task := createDefaultTask(t, ctx, store, binding.ProjectID)
@@ -464,6 +467,16 @@ func TestCompleteCurrentNodeFanoutPendingApprovalCarriesCommentary(t *testing.T)
 	assertCompletionHandoffEncodes(t, completed.Handoff)
 	if completed.PendingApproval.Commentary != "Both branches are ready for review." {
 		t.Fatalf("pending Approval commentary = %q", completed.PendingApproval.Commentary)
+	}
+	notification, found, err := store.PendingApprovalAttentionProjection(ctx, completed.PendingApproval.ID)
+	if err != nil || !found {
+		t.Fatalf("pending Approval attention projection: found=%t err=%v", found, err)
+	}
+	if notification.SourceNodeName != "Plan" || !slices.Equal(notification.TargetNodeNames, []string{"Write code", "Add tests"}) {
+		t.Fatalf("approval notification source=%q targets=%q", notification.SourceNodeName, notification.TargetNodeNames)
+	}
+	if notification.TaskShortID != task.ShortID || notification.TaskTitle != task.Title {
+		t.Fatalf("approval notification task = %q %q, want %q %q", notification.TaskShortID, notification.TaskTitle, task.ShortID, task.Title)
 	}
 	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(_ workflow.Definition, req *WorkflowGraphSaveRequest) {
 		for index := range req.Edges {

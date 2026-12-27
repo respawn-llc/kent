@@ -1323,6 +1323,78 @@ func TestCompletedWorkflowSessionAllowsOrdinaryHeadlessContinuation(t *testing.T
 	}
 }
 
+func TestSteerDuringWorkflowAssignmentToActiveChat(t *testing.T) {
+	gate := newActualManualCompactionResponseGate()
+	chat := ScriptedFinalAnswer("ordinary answer")
+	chat.BeforeResponse = gate.beforeResponse
+	f := newCurrentNodeRunnerFixture(t,
+		ScriptedFinalAnswer(`{"transition":"next","commentary":"ready"}`),
+		chat, ScriptedFinalAnswer("follow-up answer"), ScriptedFinalAnswer(`{"commentary":"done"}`),
+	)
+	t.Cleanup(gate.releaseResponse)
+	workflowID := createCurrentNodeLinearWorkflow(t, f.store, "Workflow during Chat",
+		[]currentNodeWorkflowStep{
+			{kind: workflow.NodeKindAgent, role: "coder", prompt: "Request approval."},
+			{kind: workflow.NodeKindAgent, role: "coder", prompt: "Continue after approval."},
+		}, []currentNodeLinearTransition{{id: "next", mode: workflow.ContextModeContinueSession, requiresApproval: true}})
+	task := f.createTask(t, workflowID)
+	source := f.startTask(t, task)
+	approval := f.waitForPendingApproval(t, task.ID)
+	f.waitForTaskQuiescence(t, task.ID)
+	association, err := f.store.LatestTaskSessionForNode(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := association.SessionID
+	f.openRetainedRuntime(t, id)
+	service := runtimecontrol.NewService(f.authority, f.metadata).WithPromptHistoryStore(f.metadata)
+	steer := func(text string) {
+		t.Helper()
+		result, err := service.AdmitChatUserTurn(t.Context(), id.String(), runtimeinput.PendingWorkLaneSteer,
+			runtimecontrol.PreparedUserTurn{QueueItemID: runtimeids.NewQueueItemID().String(), ExecutionText: text, HistoryText: text})
+		if err != nil || !result.Accepted {
+			t.Fatalf("steer %q: %+v, %v", text, result, err)
+		}
+	}
+	steer("ordinary conversation")
+	gate.wait(t)
+	applied := make(chan error, 1)
+	go func() {
+		_, err := f.controller.ApplyPendingApproval(t.Context(), approval.ID)
+		applied <- err
+	}()
+	// Approval commits the successor before assignment waits for the open model step.
+	for deadline := time.Now().Add(currentNodeRunnerWait); ; {
+		node, err := f.store.ResolveCurrentSessionNode(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if node != nil && !node.Reference.Equal(source) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("successor did not acquire the open Session: %+v", node)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	steer("first follow-up")
+	steer("second follow-up")
+	gate.releaseResponse()
+	if err := <-applied; err != nil {
+		t.Fatal(err)
+	}
+	next := f.waitForModelRequests(t, 3)[2]
+	var messages []string
+	for _, item := range next.Items {
+		if item.Role != nil && *item.Role == llm.RoleUser && item.Content != nil {
+			messages = append(messages, *item.Content)
+		}
+	}
+	if !reflect.DeepEqual(messages, []string{"ordinary conversation", "first follow-up", "second follow-up"}) {
+		t.Fatalf("model saw user messages %q", messages)
+	}
+}
+
 func TestCompletedWorkflowSessionAllowsOrdinaryInteractiveContinuation(t *testing.T) {
 	f := newCurrentNodeRunnerFixture(
 		t,

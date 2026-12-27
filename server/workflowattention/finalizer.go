@@ -190,10 +190,12 @@ func validateInterruptedCurrentNodeOccurrence(projection workflowstore.Interrupt
 
 func approvalNotification(projection workflowstore.ApprovalAttentionProjection) clientui.AttentionNotification {
 	return clientui.AttentionNotification{
-		ID:               approvalNotificationID(projection.ApprovalID),
-		OccurredAt:       time.UnixMilli(projection.OccurredAtUnixMs).UTC(),
-		Revision:         1,
-		WorkflowApproval: &clientui.AttentionNotificationWorkflowApprovalState{},
+		ID:         approvalNotificationID(projection.ApprovalID),
+		OccurredAt: time.UnixMilli(projection.OccurredAtUnixMs).UTC(),
+		Revision:   1,
+		WorkflowApproval: &clientui.AttentionNotificationWorkflowApprovalState{
+			SourceNodeName: projection.SourceNodeName, TargetNodeNames: projection.TargetNodeNames,
+		},
 		Target: workflowTaskTarget(projection.ProjectID, projection.WorkflowID, projection.Source, projection.TaskShortID, projection.TaskTitle, projection.SessionID,
 			clientui.AttentionNotificationTaskDetailFocus{Kind: clientui.AttentionNotificationFocusApproval, ApprovalID: projection.ApprovalID.String()}),
 	}

@@ -543,7 +543,7 @@
 ### GitHub issue import
 
 - `kent task import <URL>...` must recognize GitHub issue URLs and use the same import behavior as `kent task import gh`.
-- `kent task import gh` must accept issue URLs, issue numbers, comma-separated references, inclusive number ranges, and several references per invocation.
+- `kent task import gh` must accept issue URLs, issue numbers, comma-separated references, inclusive number ranges (`1119-1142` or `1119..1142`), and several references per invocation.
 - Import must accept explicit Project, Workflow, source Workspace, and `--repo owner/repo` selection without hardcoded repository-to-Project mappings.
 - Source repository selection must prefer the supplied issue URL or explicit repository, then the current directory's GitHub remote, then the linked Project's Main Workspace GitHub remote. An explicit URL must identify its own source repository. A conflicting explicit repository must be rejected.
 - Destination Project selection must use explicit `--project` or the current directory's Workspace links. When that Workspace belongs to several Projects, import must require explicit Project selection. Import must not infer another destination Project by searching other Workspaces' Git remotes.
