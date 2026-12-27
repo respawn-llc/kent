@@ -1,5 +1,6 @@
 export const requestFailureEnglish = {
   generic: "The request could not be completed.",
+  authRequired: "Open Kent in a terminal on the server and sign in.",
   connection_open: "Could not reach the configured server. Check the connection and whether Kent is running.",
   connection_setup_rejection: "The server rejected connection setup.",
   reply_deadline: "The server did not reply in time.",

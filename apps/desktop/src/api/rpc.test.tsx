@@ -3,7 +3,7 @@ import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { createRpcTransport as createTransport } from "./rpc";
 import { SessionCategory } from "@app/server-api-contract/gen/kent/api/project/session_catalog_pb";
-import { ProtocolMismatchError, RpcError, ServerRootMismatchError } from "./errors";
+import { ProtocolMismatchError, RequestTransportError, RpcError, ServerRootMismatchError } from "./errors";
 import { protocolVersion } from "./rpcSocket";
 import {
   create,
@@ -22,6 +22,7 @@ import {
 import {
   StreamCompletionSchema,
   StreamFailureCode,
+  TransportFailureCode,
 } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
 import { subscribeWorkflowProject, type WorkflowProjectEventHandler } from "./workflowProjectEvents";
 import {
@@ -339,6 +340,30 @@ describe("RpcWebSocketTransport", () => {
     });
     expect(socket.sent).toHaveLength(2);
     expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+  });
+
+  it("reports a rejected Session attachment as connection setup without sending Stop", async () => {
+    const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
+    const answer = new ApiClient(transport, unexpectedProjectOverflow).chat.stop({
+      projectID: "22222222-2222-4222-8222-222222222222",
+      sessionID: "33333333-3333-4333-8333-333333333333",
+    });
+    const socket = sockets[0] ?? failTest("attached Session socket missing");
+    await setupMockSocket(socket);
+    const { correlation, operation } = descriptorCall(socket, 1);
+    expect(operation).toBe(operationName(ConnectionService.method.attachSession));
+    const rejection = encodeEnvelope({
+      frame: {
+        case: "transportFailure",
+        value: { correlation, code: TransportFailureCode.INVALID_PAYLOAD },
+      },
+    });
+    socket.receive(new Uint8Array(rejection).buffer);
+
+    const error = await answer.catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(RequestTransportError);
+    expect(error).toMatchObject({ kind: "connection_setup_rejection" });
+    expect(socket.sent).toHaveLength(2);
   });
 
   it("rejects AbortSignal for multiplexed descriptors before opening a socket", async () => {

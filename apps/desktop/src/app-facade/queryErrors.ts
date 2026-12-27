@@ -34,7 +34,7 @@ export function requestFailureMessage(
   if (isTaskMissingError(error)) return t("app.requestFailure.taskMissing");
   if (error instanceof RpcError) {
     if (error.code === "workflow_not_found") return t("app.requestFailure.workflowMissing");
-    if (error.code === "auth_required") return t("startup.authHelp");
+    if (error.code === "auth_required") return t("app.requestFailure.authRequired");
   }
   return fallback;
 }

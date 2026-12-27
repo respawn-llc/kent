@@ -436,7 +436,7 @@ function ExecutionTargetChoiceFailureMessage({
 }>) {
   const { t } = useTranslation();
   if (failure === null) return null;
-  if (!start && failure.kind === "default_branch") {
+  if (failure.kind === "default_branch") {
     return (
       <div
         data-testid="execution-target-choice-error"
@@ -449,7 +449,7 @@ function ExecutionTargetChoiceFailureMessage({
   }
   return (
     <p data-testid="execution-target-choice-error" className="m-0 text-sm text-[var(--color-error)]">
-      {start || failure.kind === "default_branch"
+      {start
         ? startExecutionTargetFailureMessage(failure, t, sourceWorkspaceAvailable)
         : failure.kind === "branch"
           ? t(`executionTargetContinuation.branch_${failure.reason}`, { value: failure.value })

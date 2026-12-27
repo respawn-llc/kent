@@ -192,7 +192,7 @@ function processObservationFailureMessage(error: unknown, t: TFunction): string 
   const code = error.completion.code;
   if (code === StreamFailureCode.PROJECT_NOT_FOUND) return t("processes.observationProjectMissing");
   if (code === StreamFailureCode.PROJECT_UNAVAILABLE) return t("processes.observationProjectUnavailable");
-  if (code === StreamFailureCode.AUTH_REQUIRED) return t("startup.authHelp");
+  if (code === StreamFailureCode.AUTH_REQUIRED) return t("app.requestFailure.authRequired");
   if (code === StreamFailureCode.STREAM_GAP) return t("processes.observationGap");
   return t("processes.observationEnded");
 }

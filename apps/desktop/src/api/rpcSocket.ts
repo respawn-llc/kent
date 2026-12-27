@@ -41,7 +41,6 @@ type SocketResponse<Result> = Readonly<{ kind: "unmatched" }> | Readonly<{ kind:
 type SocketRequestOptions = Readonly<{
   timeoutMilliseconds: number | null;
   signal?: AbortSignal;
-  rejectionKind?: "connection_setup_rejection";
 }>;
 
 export async function openSocket(
@@ -113,7 +112,7 @@ export async function sendSocketDescriptorRequest<Method extends DescMethod>(
       }
       return {
         kind: "matched",
-        result: completeDescriptorResponse(method, correlation, response, options.rejectionKind),
+        result: completeDescriptorResponse(method, correlation, response),
       };
     },
     options,
@@ -288,7 +287,6 @@ export async function setupSocket(
   const requestOptions: SocketRequestOptions = {
     timeoutMilliseconds: options.timeoutMilliseconds,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
-    rejectionKind: "connection_setup_rejection",
   };
   const handshake = await sendSocketDescriptorRequest(
     socket,
