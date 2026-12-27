@@ -110,14 +110,14 @@ func promptCacheChunks(req llm.Request) ([][]byte, error) {
 	}
 	chunks := make([][]byte, len(req.Items)+1)
 	chunks[0] = metadata
-	encoder := newPromptCacheEncoder()
+	var encoder promptCacheEncoder
 	for i, item := range req.Items {
-		encoder.project(item)
-		chunk, err := encoder.encode()
+		encoder.project(item, nil)
+		chunk, err := json.Marshal(encoder.compactFields())
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("marshal prompt cache item: %w", err)
 		}
-		chunks[i+1] = bytes.Clone(chunk)
+		chunks[i+1] = chunk
 	}
 	return chunks, nil
 }
@@ -148,7 +148,7 @@ func (s promptCacheRequestSummary) extend(req llm.Request, source *chatStore) (p
 	}
 	encoder := newPromptCacheEncoder()
 	for i := start; i < len(req.Items); i++ {
-		inputs[i] = encoder.project(req.Items[i])
+		encoder.project(req.Items[i], &inputs[i])
 		if i < len(s.inputs) && prefixes[i+1] == s.prefixes[i+1] && inputs[i] == s.inputs[i] {
 			prefixes[i+2] = s.prefixes[i+2]
 			continue
@@ -166,8 +166,8 @@ func (s promptCacheRequestSummary) extend(req llm.Request, source *chatStore) (p
 	return summary, nil
 }
 
-// project selects the fields and fingerprints one input. Only a miss needs
-// JSON normalization and encoding. Consume the chunk before the next item.
+// A standalone request owns each JSON chunk. Generation can reuse the
+// encoding buffer because each chunk is consumed before the next item.
 type promptCacheEncoder struct {
 	encoded, compact bytes.Buffer
 	encoder          *json.Encoder
@@ -187,12 +187,16 @@ func newPromptCacheEncoder() *promptCacheEncoder {
 	return e
 }
 
-func (e *promptCacheEncoder) encode() ([]byte, error) {
+func (e *promptCacheEncoder) compactFields() *promptCacheItem {
 	for _, field := range e.raw {
 		*field.target = compactJSONRaw(&e.compact, field.input)
 	}
+	return &e.fields
+}
+
+func (e *promptCacheEncoder) encode() ([]byte, error) {
 	e.encoded.Reset()
-	if err := e.encoder.Encode(&e.fields); err != nil {
+	if err := e.encoder.Encode(e.compactFields()); err != nil {
 		return nil, fmt.Errorf("marshal prompt cache item: %w", err)
 	}
 	// Encoder appends one newline that is not part of the v1 chunk.
@@ -275,38 +279,44 @@ func promptCacheTools(tools []llm.Tool) []promptCacheTool {
 	return out
 }
 
-// Fingerprint the input to the v1 projection before compacting JSON. A
-// formatting-only edit may cause a miss but never changes the persisted digest.
-// The scratch buffer contains length-framed fields for one item only.
-func (e *promptCacheEncoder) project(item llm.ResponseItem) [sha256.Size]byte {
-	e.scratch = e.scratch[:0]
+// Generation also needs a fingerprint of the original fields before JSON
+// compaction. Formatting changes can miss this cache without changing v1.
+func (e *promptCacheEncoder) project(item llm.ResponseItem, fingerprint *[sha256.Size]byte) {
+	var key *[]byte
+	if fingerprint != nil {
+		key = &e.scratch
+		e.scratch = e.scratch[:0]
+	}
 	e.fields = promptCacheItem{
 		Type:             item.Type,
-		Role:             cacheStringField(e, item.Role),
-		MessageType:      cacheStringField(e, item.MessageType),
-		SourcePath:       cacheStringField(e, item.SourcePath),
-		Phase:            cacheStringField(e, item.Phase),
-		ID:               cacheStringField(e, item.ID),
-		Name:             cacheStringField(e, item.Name),
-		CallID:           cacheStringField(e, item.CallID),
-		Content:          cacheStringField(e, item.Content),
-		CompactContent:   cacheStringField(e, item.CompactContent),
+		Role:             cacheStringField(key, item.Role),
+		MessageType:      cacheStringField(key, item.MessageType),
+		SourcePath:       cacheStringField(key, item.SourcePath),
+		Phase:            cacheStringField(key, item.Phase),
+		ID:               cacheStringField(key, item.ID),
+		Name:             cacheStringField(key, item.Name),
+		CallID:           cacheStringField(key, item.CallID),
+		Content:          cacheStringField(key, item.Content),
+		CompactContent:   cacheStringField(key, item.CompactContent),
 		ReasoningSummary: item.ReasoningSummary,
-		EncryptedContent: cacheStringField(e, item.EncryptedContent),
-	}
-	cacheStringField(e, &item.Type)
-	// A custom tool's token estimate uses its literal input. This extra
-	// discriminator stays local and does not change the persisted v1 chunk.
-	cacheStringField(e, item.CustomInput)
-	for _, summary := range item.ReasoningSummary {
-		cacheStringField(e, summary.Role)
-		cacheStringField(e, &summary.Text)
+		EncryptedContent: cacheStringField(key, item.EncryptedContent),
 	}
 	e.raw = [...]promptCacheRawField{
 		{item.ToolPresentation, &e.fields.ToolPresentation},
 		{item.Arguments, &e.fields.Arguments},
 		{item.Output, &e.fields.Output},
 		{item.Raw, &e.fields.Raw},
+	}
+	if fingerprint == nil {
+		return
+	}
+	cacheStringField(key, &item.Type)
+	// A custom tool's token estimate uses its literal input. This extra
+	// discriminator stays local and does not change the persisted v1 chunk.
+	cacheStringField(key, item.CustomInput)
+	for _, summary := range item.ReasoningSummary {
+		cacheStringField(key, summary.Role)
+		cacheStringField(key, &summary.Text)
 	}
 	hash := sha256.New()
 	var lengths [len(e.raw) * 8]byte
@@ -318,19 +328,20 @@ func (e *promptCacheEncoder) project(item llm.ResponseItem) [sha256.Size]byte {
 	for _, field := range e.raw {
 		_, _ = hash.Write(field.input)
 	}
-	var digest [sha256.Size]byte
-	hash.Sum(digest[:0])
-	return digest
+	hash.Sum(fingerprint[:0])
 }
 
-func cacheStringField[T ~string](e *promptCacheEncoder, field *T) *T {
+func cacheStringField[T ~string](key *[]byte, field *T) *T {
+	if key == nil {
+		return field
+	}
 	if field == nil {
-		e.scratch = append(e.scratch, 0)
+		*key = append(*key, 0)
 		return nil
 	}
-	e.scratch = append(e.scratch, 1)
-	e.scratch = binary.AppendUvarint(e.scratch, uint64(len(*field)))
-	e.scratch = append(e.scratch, (*field)...)
+	*key = append(*key, 1)
+	*key = binary.AppendUvarint(*key, uint64(len(*field)))
+	*key = append(*key, (*field)...)
 	return field
 }
 
