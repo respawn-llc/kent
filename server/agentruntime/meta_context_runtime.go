@@ -254,7 +254,7 @@ func (e *Engine) resolveWorkflowMetaContext(
 	if !shouldInject {
 		return metaContextBuildOptions{}, false, nil
 	}
-	mode, err := e.workflowCompletionMode(ctx)
+	mode, err := e.workflowCompletionMode(prompt)
 	if err != nil {
 		return metaContextBuildOptions{}, false, err
 	}

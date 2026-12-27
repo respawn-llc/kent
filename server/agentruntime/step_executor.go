@@ -866,7 +866,7 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 	if !active || execution.Controller == nil {
 		return false, false, nil
 	}
-	mode, err := e.workflowCompletionMode(ctx)
+	mode, err := e.workflowCompletionMode(&execution.PromptContract)
 	if err != nil {
 		return false, false, err
 	}
@@ -938,7 +938,7 @@ func (s *defaultStepExecutor) appendWorkflowInvalidCompletionNudge(ctx context.C
 	if record.Interrupted {
 		return true, nil
 	}
-	instructions, instructionsErr := e.currentWorkflowCompletionInstructions(ctx)
+	instructions, instructionsErr := e.currentWorkflowCompletionInstructions()
 	if instructionsErr != nil {
 		return false, instructionsErr
 	}
@@ -955,12 +955,12 @@ func (s *defaultStepExecutor) appendWorkflowInvalidCompletionNudge(ctx context.C
 	return false, e.steer(stepID, steering.ModelFeedback[*outputReducer](content))
 }
 
-func (e *Engine) currentWorkflowCompletionInstructions(ctx context.Context) (string, error) {
+func (e *Engine) currentWorkflowCompletionInstructions() (string, error) {
 	execution, active := e.currentNodeExecutionConfig()
 	if !active {
 		return "", nil
 	}
-	mode, err := e.workflowCompletionMode(ctx)
+	mode, err := e.workflowCompletionMode(&execution.PromptContract)
 	if err != nil {
 		return "", err
 	}

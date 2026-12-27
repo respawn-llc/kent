@@ -165,17 +165,13 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 		}
 	}
 
-	var workflowMode workflowruntime.CompletionMode
-	if e.workflowPromptActive() {
-		resolved, modeErr := e.workflowCompletionMode(ctx)
-		if modeErr != nil {
-			return requestAssembly{}, modeErr
-		}
-		workflowMode = resolved
+	prompt, err := e.requestWorkflowPrompt()
+	if err != nil {
+		return requestAssembly{}, err
 	}
 	var requestTools []llm.Tool
 	if allowTools {
-		requestTools, err = e.requestTools(ctx, workflowMode)
+		requestTools, err = e.requestTools(prompt)
 		if err != nil {
 			return requestAssembly{}, err
 		}
@@ -220,7 +216,7 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 	}
 	toolChoiceMode := llm.ToolChoiceModeAutomatic
 	if allowTools {
-		toolChoiceMode = toolChoiceModeForWorkflowCompletion(workflowMode, e.workflowUseRequiredToolCalls())
+		toolChoiceMode = toolChoiceModeForWorkflowCompletion(prompt)
 	}
 	req, err := llm.RequestFromLockedContract(locked, systemPrompt, items, requestTools, llm.ToolControls{
 		ChoiceMode:            toolChoiceMode,
@@ -237,13 +233,9 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 			req.PromptCacheScope = transcript.CacheWarningScopeConversation
 		}
 	}
-	if workflowMode != "" {
-		if workflowMode == workflowruntime.CompletionModeStructuredOutput {
-			contract, contractErr := e.workflowCompletionContract()
-			if contractErr != nil {
-				return requestAssembly{}, contractErr
-			}
-			output, outputErr := workflowruntime.StructuredOutput(contract)
+	if prompt != nil {
+		if prompt.CompletionMode == workflowruntime.CompletionModeStructuredOutput {
+			output, outputErr := workflowruntime.StructuredOutput(prompt.Contract)
 			if outputErr != nil {
 				return requestAssembly{}, outputErr
 			}
@@ -336,21 +328,16 @@ func (i dispatchRequestIdentity) newDispatchContext() (*llm.CodexDispatchContext
 	})
 }
 
-func toolChoiceModeForWorkflowCompletion(mode workflowruntime.CompletionMode, useRequiredToolCalls bool) llm.ToolChoiceMode {
-	if !useRequiredToolCalls {
+func toolChoiceModeForWorkflowCompletion(prompt *workflowruntime.PromptContract) llm.ToolChoiceMode {
+	if prompt == nil || prompt.UseAutomaticToolChoice {
 		return llm.ToolChoiceModeAutomatic
 	}
-	switch mode {
+	switch prompt.CompletionMode {
 	case workflowruntime.CompletionModeShellCommand, workflowruntime.CompletionModeTool:
 		return llm.ToolChoiceModeRequired
 	default:
 		return llm.ToolChoiceModeAutomatic
 	}
-}
-
-func (e *Engine) workflowUseRequiredToolCalls() bool {
-	prompt, configured := e.workflowPrompt()
-	return configured && !prompt.UseAutomaticToolChoice
 }
 
 func (e *Engine) validateToolChoiceSupport(ctx context.Context, mode llm.ToolChoiceMode) error {
@@ -422,22 +409,25 @@ func (e *Engine) workflowPrompt() (*workflowruntime.PromptContract, bool) {
 	return &execution.PromptContract, true
 }
 
-func (e *Engine) workflowCompletionContract() (workflowruntime.CompletionContract, error) {
-	if prompt, configured := e.workflowPrompt(); configured {
-		return prompt.Contract, nil
+func (e *Engine) requestWorkflowPrompt() (*workflowruntime.PromptContract, error) {
+	prompt, configured := e.workflowPrompt()
+	if !configured {
+		return nil, nil
 	}
-	return workflowruntime.CompletionContract{}, errors.New("workflow completion contract is unavailable")
+	resolved := *prompt
+	mode, err := e.workflowCompletionMode(prompt)
+	if err != nil {
+		return nil, err
+	}
+	resolved.CompletionMode = mode
+	return &resolved, nil
 }
 
 func (e *Engine) CurrentNodeExecutionConfigured() bool {
 	return e.currentNodeExecutionActive()
 }
 
-func (e *Engine) workflowCompletionMode(ctx context.Context) (workflowruntime.CompletionMode, error) {
-	prompt, configured := e.workflowPrompt()
-	if !configured {
-		return "", nil
-	}
+func (e *Engine) workflowCompletionMode(prompt *workflowruntime.PromptContract) (workflowruntime.CompletionMode, error) {
 	promptMode, err := workflowruntime.ParseCompletionMode(string(prompt.CompletionMode))
 	if err != nil {
 		return "", err
@@ -553,8 +543,8 @@ func hostedToolExecutionsFromOutputItems(items []llm.ResponseItem, defs []tools.
 	return out
 }
 
-func (e *Engine) requestTools(ctx context.Context, workflowMode workflowruntime.CompletionMode) ([]llm.Tool, error) {
-	workflowToolMode := workflowMode == workflowruntime.CompletionModeTool
+func (e *Engine) requestTools(prompt *workflowruntime.PromptContract) ([]llm.Tool, error) {
+	workflowToolMode := prompt != nil && prompt.CompletionMode == workflowruntime.CompletionModeTool
 	shape, err := e.lockedRequestShape()
 	if err != nil {
 		return nil, err
@@ -578,11 +568,10 @@ func (e *Engine) requestTools(ctx context.Context, workflowMode workflowruntime.
 	for _, d := range defs {
 		tool := llm.Tool{Name: string(d.ID), Description: d.Description, Schema: d.Schema}
 		if d.ID == toolspec.ToolCompleteNode {
-			contract, contractErr := e.workflowCompletionContract()
-			if contractErr != nil {
-				return nil, contractErr
+			if !workflowToolMode {
+				return nil, errors.New("workflow completion contract is unavailable")
 			}
-			document, err := workflowruntime.CompletionJSONSchema(contract)
+			document, err := workflowruntime.CompletionJSONSchema(prompt.Contract)
 			if err != nil {
 				return nil, fmt.Errorf("prepare complete_node request schema: %w", err)
 			}

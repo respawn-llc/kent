@@ -576,7 +576,7 @@ func TestRequestToolsUseActiveProviderCapabilitiesForPatchShape(t *testing.T) {
 		},
 	)
 
-	requestTools, err := engine.requestTools(context.Background(), "")
+	requestTools, err := engine.requestTools(nil)
 	if err != nil {
 		t.Fatalf("request tools: %v", err)
 	}
