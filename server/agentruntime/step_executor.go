@@ -99,10 +99,6 @@ func planAcceptedResponseCalls(
 	return calls, nil, nil
 }
 
-func (c acceptedResponseCalls) hasCalls() bool {
-	return len(c.local) > 0 || len(c.hosted) > 0
-}
-
 func prepareAcceptedResponseCalls(
 	engine *Engine,
 	stepID string,
@@ -140,10 +136,6 @@ func prepareAcceptedResponseCalls(
 		hosted: calls.hosted,
 		order:  calls.order,
 	}, nil
-}
-
-func (c preparedAcceptedResponseCalls) hasCalls() bool {
-	return len(c.local) > 0 || len(c.hosted) > 0
 }
 
 func (c preparedAcceptedResponseCalls) toolCalls() []llm.ToolCall {
@@ -441,7 +433,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			}
 		}
 		ordinaryTurnEnded := resp.EndTurn != nil && *resp.EndTurn && !e.goalActive() && !e.currentNodeExecutionActive()
-		if acceptedCalls.hasCalls() {
+		if len(acceptedCalls.order) > 0 {
 			applied, terminal, err := s.executeAcceptedToolCallsAndAppendResults(
 				ctx,
 				stepID,
@@ -468,7 +460,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 					assistantMsg,
 					phaseTurn,
 					len(acceptedCalls.local) == 0,
-					acceptedCalls.hasCalls(),
+					len(acceptedCalls.order) > 0,
 				) {
 				continue
 			}
@@ -690,7 +682,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 	if err != nil {
 		return preparedCompletedResponse{}, err
 	}
-	executedToolCall := acceptedCalls.hasCalls()
+	executedToolCall := len(acceptedCalls.order) > 0
 	silentFinalAnswer := isBlankFinalAnswer(assistantMsg) &&
 		!e.goalActive() &&
 		!e.currentNodeExecutionActive()
@@ -698,7 +690,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		silentFinalAnswer = *resp.EndTurn && len(acceptedCalls.local) == 0 &&
 			(assistantMsg.Content == nil || strings.TrimSpace(*assistantMsg.Content) == "")
 	}
-	if silentFinalAnswer && acceptedCalls.hasCalls() && resp.EndTurn == nil {
+	if silentFinalAnswer && len(acceptedCalls.order) > 0 && resp.EndTurn == nil {
 		return preparedCompletedResponse{}, fmt.Errorf(
 			"provider returned a blank final answer with %d accepted tool calls",
 			len(acceptedCalls.order),
@@ -738,7 +730,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 			assistantMsg,
 			phaseTurn,
 			len(preparedCalls.local) == 0,
-			preparedCalls.hasCalls(),
+			len(preparedCalls.order) > 0,
 		) {
 		applied, terminal, err := s.materializeFinalAnswerToolCalls(ctx, stepID, preparedCalls, options)
 		if err != nil {
@@ -809,7 +801,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 			return preparedCompletedResponse{}, err
 		}
 	}
-	if !preparedCalls.hasCalls() {
+	if len(preparedCalls.order) == 0 {
 		e.compaction.SetManualCompactionEligible(true)
 		e.persistManualCompactEligibilityBestEffort(stepID, true)
 	}
@@ -874,7 +866,7 @@ func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(
 	if err != nil {
 		return false, false, err
 	}
-	if calls.hasCalls() {
+	if len(calls.order) > 0 {
 		if err := e.stepLifecycle.CompleteAgentStepBoundary(ctx); err != nil {
 			return false, false, err
 		}
@@ -887,7 +879,7 @@ func (s *defaultStepExecutor) executeAcceptedToolCallsAndAppendResults(
 	stepID string,
 	calls preparedAcceptedResponseCalls,
 ) (bool, bool, error) {
-	if !calls.hasCalls() {
+	if len(calls.order) == 0 {
 		return false, false, nil
 	}
 	e := s.engine

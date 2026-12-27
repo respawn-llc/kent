@@ -112,9 +112,13 @@ func TestInterruptedShellOutputsArePlaintext(t *testing.T) {
 			if tool == toolspec.ToolWriteStdin {
 				input = json.RawMessage(`{"session_id":1}`)
 			}
+			name := string(tool)
+			if tool == toolspec.ToolExecCommand {
+				name = "bash"
+			}
 			go func() {
 				_, err := executeToolCallsForTest(ctx, engine, stepID, []llm.ToolCall{
-					{ID: "started", Name: string(tool), Input: input},
+					{ID: "started", Name: name, Input: input},
 				})
 				done <- err
 			}()
@@ -131,7 +135,10 @@ func TestInterruptedShellOutputsArePlaintext(t *testing.T) {
 			if !completion.IsError {
 				t.Fatal("interruption is not an error")
 			}
-			assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputInterruptedMessage)
+			if completion.Name != tool {
+				t.Errorf("interrupted tool name = %q, want canonical %q", completion.Name, tool)
+			}
+			assertSyntheticFailureOutput(t, completion.Output, string(tool), missingToolOutputInterruptedMessage)
 		})
 	}
 }

@@ -74,13 +74,9 @@ func executeToolCallsForTest(
 ) ([]tools.Result, error) {
 	accepted := acceptedResponseCalls{
 		local: append([]llm.ToolCall(nil), calls...),
-		order: make([]acceptedResponseCallRef, len(calls)),
 	}
-	for index := range calls {
-		accepted.order[index] = acceptedResponseCallRef{
-			source: acceptedResponseCallLocal,
-			index:  index,
-		}
+	if err := accepted.establishCanonicalOrder(nil); err != nil {
+		return nil, err
 	}
 	return executeAcceptedResponseCallsForTest(ctx, engine, stepID, accepted)
 }

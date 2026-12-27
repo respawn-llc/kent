@@ -1312,7 +1312,7 @@ func (e *Engine) coordinateAcceptedResponsePostJoin(
 			}
 			interrupted := missingToolOutputInterruptedResult(
 				call.ID,
-				toolspec.ID(call.Name),
+				preparedCall.toolID,
 			)
 			var outcome *resultGroupReportOutcome
 			if err := e.steer(stepID, steerResultGroupReportIntent(
