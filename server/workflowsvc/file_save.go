@@ -3,9 +3,11 @@ package workflowsvc
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
+	"log/slog"
 	"math"
+	"os"
+	"path/filepath"
 
 	"core/server/chatcontext"
 	"core/server/workflow"
@@ -16,185 +18,145 @@ import (
 	"core/shared/runtimeids"
 )
 
-type WorkflowFileSaveRequest struct {
-	Path         string
-	WorkspaceID  *string
-	Base         WorkflowFileBase
-	Definition   workflowfile.Definition
-	Edits        workflowfile.Renames
-	Overwrite    bool
-	Confirmation *workflowstore.WorkflowGraphSaveImpact
-}
-
-const (
-	FileSaved            = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED
-	FileSavedNotApplied  = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED_NOT_APPLIED
-	FileSaveConflict     = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_CONFLICT
-	FileSaveInvalidDraft = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT
-	FileSaveSourceError  = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SOURCE_ERROR
-)
-
-type SavedWorkflowFile struct {
-	Path     string
-	ID       runtimeids.WorkflowID
-	Revision int64
-	Base     WorkflowFileBase
-	Changed  bool
-}
-
-type WorkflowFileSaveResult struct {
-	Outcome           pb.FileSaveOutcome
-	Saved             *SavedWorkflowFile
-	Apply             *workflowstore.FileApplyResult
-	ApplyError        error
-	Source            *workflowstore.FileSourceStatus
-	ValidationResults map[workflow.ValidationContext]workflow.ValidationResult
-	CandidateError    error
-}
-
-func (s *Service) SaveWorkflowFile(ctx context.Context, req WorkflowFileSaveRequest, settings chatcontext.FixedRootWorkspaceResolver) (WorkflowFileSaveResult, error) {
-	return observeTaskOperation(ctx, s.currentNodeExecution, func(owned context.Context) (WorkflowFileSaveResult, error) {
-		return s.saveWorkflowFile(owned, req, settings)
+func (s *Service) SaveWorkflowFile(ctx context.Context, req *pb.FileSaveRequest, settings chatcontext.FixedRootWorkspaceResolver) (*pb.FileSaveResponse, error) {
+	return observeTaskOperation(ctx, s.currentNodeExecution, func(owned context.Context) (*pb.FileSaveResponse, error) {
+		id, draft, err := prepareFileEdit(req.Edit)
+		if err != nil {
+			return invalidFileDraft(err), nil
+		}
+		return runWorkflowGraphMutation(owned, s, id, func(ctx context.Context) (result *pb.FileSaveResponse, err error) {
+			err = s.store.WithWorkflowFileApply(ctx, id, func(apply workflowstore.FileApply) error {
+				result, err = s.saveWorkflowFile(ctx, req, settings, id, draft, apply)
+				return err
+			})
+			return result, err
+		})
 	})
 }
 
-func (s *Service) saveWorkflowFile(ctx context.Context, req WorkflowFileSaveRequest, settings chatcontext.FixedRootWorkspaceResolver) (WorkflowFileSaveResult, error) {
-	live, err := s.readSelectedWorkflowFile(ctx, req.Path, req.WorkspaceID)
+func (s *Service) saveWorkflowFile(ctx context.Context, req *pb.FileSaveRequest, settings chatcontext.FixedRootWorkspaceResolver, id runtimeids.WorkflowID, draft *workflowfile.Prepared, apply workflowstore.FileApply) (*pb.FileSaveResponse, error) {
+	live, err := s.readSelectedWorkflowFile(ctx, req.Selection.Path, req.Selection.WorkspaceId)
 	if err != nil {
-		return WorkflowFileSaveResult{}, err
+		return nil, err
 	}
-	result := WorkflowFileSaveResult{Source: &live.Source}
-	if live.Document == nil {
-		result.Outcome = FileSaveSourceError
+	live.requireWorkflowID(id)
+	result := &pb.FileSaveResponse{Source: workflowFileSource(&live.Source), Outcome: pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SOURCE_ERROR}
+	if live.id == nil || live.Source.Outcome == workflowstore.FileSourceIdentityConflict {
 		return result, nil
 	}
-	status, root, err := s.store.InspectWorkflowFileSource(ctx, live.applyRequest())
+	if !req.Overwrite && !bytes.Equal(live.Base.Fingerprint, req.Edit.Base.Fingerprint) {
+		result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_CONFLICT
+		return result, nil
+	}
+	if live.Source.Revision == nil {
+		return result, nil
+	}
+	revision := *live.Source.Revision
+	status, root, err := s.inspectWorkflowFile(ctx, live)
 	if err != nil {
 		return result, err
 	}
-	result.Source = &status
-	if status.Outcome != workflowstore.FileSourceIdentityConflict {
-		live.Source = status
-		live.requireWorkflowID(req.Definition.ID)
-		status = live.Source
-	}
+	result.Source = workflowFileSource(&status)
 	if status.Outcome == workflowstore.FileSourceIdentityConflict {
-		result.Outcome = FileSaveSourceError
-		return result, nil
-	}
-	if !req.Overwrite && live.Base.Fingerprint != req.Base.Fingerprint {
-		result.Outcome = FileSaveConflict
 		return result, nil
 	}
 
-	draft, err := renderWorkflowFileDraft(req.Base, req.Definition, req.Edits)
+	next := revision
+	if status.AppliedRevision != nil {
+		next = max(next, *status.AppliedRevision)
+	}
+	if next < math.MaxInt64 {
+		next++
+	}
+	data, doc, evidence, err := draft.Finalize(id, next, live.Document)
 	if err != nil {
-		result.Outcome, result.CandidateError = FileSaveInvalidDraft, err
+		result.Outcome, result.CandidateDiagnostic = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT, fileDiagnostic(err)
 		return result, nil
 	}
-	canWrite, err := result.validateDraftForWrite(draft.definition, root, draft.evidence, settings)
-	if err != nil {
-		return result, err
-	}
-	if !canWrite {
-		result.Outcome = FileSaveInvalidDraft
-		return result, nil
-	}
-	revision := live.Document.Revision
-	normalized, _, err := live.Document.Render(workflowfile.Renames{})
-	if err != nil {
-		return result, err
-	}
-	// Compare authored documents with the same header revision. The live
-	// bytes are retained if only the YAML formatter would change them.
-	data, _, err := draft.renderAt(live.Document.ID, revision)
-	if err != nil {
-		return result, err
-	}
-	changed := !bytes.Equal(data, normalized)
-	var evidence *workflowfile.SavedEdit
-	if changed {
-		if status.AppliedRevision != nil {
-			revision = max(revision, *status.AppliedRevision)
-		}
-		if revision == math.MaxInt64 {
-			return result, errors.New("Workflow revision cannot be incremented")
-		}
-		revision++
-		data, evidence, err = draft.renderAt(live.Document.ID, revision)
-		if err != nil {
-			return result, err
-		}
-		if _, err := (fileinstall.Options{Permissions: &live.permissions}).Write(status.Path, data, fileinstall.Replace, nil); err != nil {
-			return result, err
-		}
-	} else {
-		data = live.Base.Bytes
-	}
-	result.Saved = &SavedWorkflowFile{Path: status.Path, ID: live.Document.ID, Revision: revision, Changed: changed,
-		Base: WorkflowFileBase{Bytes: data, Fingerprint: sha256.Sum256(data)}}
-	applied, err := s.applyWorkflowFile(ctx, status.Path, live.WorkspaceID, settings, evidence, req.Confirmation)
-	result.recordApply(applied, err)
-	return result, nil
+	opts := workflowFileApplyOptions{confirmation: workflowFileConfirmation(req.Confirmation), saved: evidence}
+	candidate := WorkflowFileSelection{WorkspaceID: live.WorkspaceID, Document: doc, Base: fileBase(data), Source: status}
+	return result, s.saveFileCandidate(ctx, result, candidate, root, settings, &live, opts, apply)
 }
 
-func (result *WorkflowFileSaveResult) validateDraftForWrite(definition workflowfile.Definition, root *string, evidence *workflowfile.SavedEdit, settings chatcontext.FixedRootWorkspaceResolver) (bool, error) {
+func (s *Service) saveFileCandidate(ctx context.Context, result *pb.FileSaveResponse, candidate WorkflowFileSelection, root *string, settings chatcontext.FixedRootWorkspaceResolver, live *WorkflowFileSelection, opts workflowFileApplyOptions, apply workflowstore.FileApply) error {
 	roles, err := workflowFileRoleLoader(settings)(root)
 	if err != nil {
-		return false, err
+		return err
 	}
-	var canWrite bool
-	result.ValidationResults, canWrite, result.CandidateError = workflowstore.ValidateWorkflowFileDraftForWrite(
-		definition, workflow.ValidationOptions{RoleResolver: roles}, root, evidence,
+	graph, validations, canWrite, diagnostic := workflowstore.ValidateWorkflowFileDraftForWrite(
+		candidate.Document.Definition, workflow.ValidationOptions{RoleResolver: roles}, root, opts.saved,
 	)
-	return canWrite, nil
-}
-
-func (result *WorkflowFileSaveResult) recordApply(applied workflowstore.FileApplyResult, err error) {
-	result.Outcome = FileSavedNotApplied
-	result.Source, result.ApplyError = applied.Source, err
+	result.CandidateDiagnostic = fileDiagnostic(diagnostic)
+	result.ValidationResults, err = fileValidation(graph, validations)
 	if err != nil {
-		return
+		return err
 	}
-	result.Apply = &applied
-	if applied.Outcome == workflowstore.FileApplied || applied.Outcome == workflowstore.FileAlreadyApplied {
-		result.Outcome = FileSaved
+	if !canWrite {
+		result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT
+		return nil
 	}
+	path, doc := candidate.Source.Path, candidate.Document
+	changed := live == nil || !doc.Matches(live.Base.AuthoredBytes)
+	if changed {
+		mode, options := fileinstall.Create, fileinstall.Options{}
+		if live != nil {
+			if max(result.Source.GetRevision(), result.Source.GetAppliedRevision()) == math.MaxInt64 {
+				return errors.New("Workflow revision cannot be incremented")
+			}
+			mode, options.Permissions = fileinstall.Replace, live.permissions
+		} else if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return err
+		}
+		published, err := options.Write(path, candidate.Base.AuthoredBytes, mode, nil)
+		if !published {
+			return err
+		}
+		if err != nil {
+			slog.Warn("clean up Workflow file staging", "path", path, "error", err)
+		}
+	}
+	result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED
+	result.Saved = &pb.FileSaveResponse_Saved{Path: path, WorkflowId: doc.ID.String(), Revision: doc.Revision, Changed: changed, Base: candidate.Base}
+	if live == nil {
+		s.rememberWorkflowFile(ctx, path, doc.Name)
+	}
+	if apply != nil || opts.project != nil {
+		selected := readWorkflowFileAt(path, candidate.WorkspaceID, doc)
+		selected.requireWorkflowID(doc.ID)
+		applied, err := s.applySelectedWorkflowFile(ctx, selected, settings, opts, apply)
+		result.Source = workflowFileSource(applied.Source)
+		if err == nil {
+			result.Apply, err = fileApplyResult(applied)
+		}
+		result.ApplyDiagnostic = fileDiagnostic(err)
+		if err != nil || (applied.Outcome != workflowstore.FileApplied && applied.Outcome != workflowstore.FileAlreadyApplied) {
+			result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED_NOT_APPLIED
+		}
+	}
+	return nil
 }
 
-type renderedWorkflowFileDraft struct {
-	base       workflowfile.Document
-	edits      workflowfile.Renames
-	definition workflowfile.Definition
-	evidence   *workflowfile.SavedEdit
+func invalidFileDraft(err error) *pb.FileSaveResponse {
+	return &pb.FileSaveResponse{Outcome: pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT, CandidateDiagnostic: fileDiagnostic(err)}
 }
 
-func renderWorkflowFileDraft(base WorkflowFileBase, definition workflowfile.Definition, edits workflowfile.Renames) (renderedWorkflowFileDraft, error) {
-	if sha256.Sum256(base.Bytes) != base.Fingerprint {
-		return renderedWorkflowFileDraft{}, errors.New("Workflow Draft base fingerprint does not match its bytes")
-	}
-	doc, err := workflowfile.Decode(base.Bytes)
+func prepareFileEdit(edit *pb.FileDraftEdit) (id runtimeids.WorkflowID, prepared *workflowfile.Prepared, err error) {
+	definition, edits, err := fileEdit(edit)
 	if err != nil {
-		return renderedWorkflowFileDraft{}, err
+		return id, nil, err
+	}
+	id = definition.ID
+	base := edit.GetBase()
+	if !bytes.Equal(fileBase(base.GetAuthoredBytes()).Fingerprint, base.GetFingerprint()) {
+		return id, nil, errors.New("Workflow Draft base fingerprint does not match its bytes")
+	}
+	doc, err := workflowfile.Decode(base.GetAuthoredBytes())
+	if err != nil {
+		return id, nil, err
 	}
 	if doc.ID != definition.ID {
-		return renderedWorkflowFileDraft{}, errors.New("Workflow Draft UUID does not match its base")
+		return id, nil, errors.New("Workflow Draft UUID does not match its base")
 	}
-	definition.Revision = doc.Revision
-	doc.Definition = definition
-	raw, evidence, err := doc.RenderDraft(edits)
-	if err != nil {
-		return renderedWorkflowFileDraft{}, err
-	}
-	rendered, err := workflowfile.Decode(raw)
-	if err != nil {
-		return renderedWorkflowFileDraft{}, err
-	}
-	return renderedWorkflowFileDraft{base: *doc, edits: edits, definition: rendered.Definition, evidence: evidence}, nil
-}
-
-func (draft renderedWorkflowFileDraft) renderAt(id runtimeids.WorkflowID, revision int64) ([]byte, *workflowfile.SavedEdit, error) {
-	draft.base.ID = id
-	draft.base.Revision = revision
-	return draft.base.Render(draft.edits)
+	prepared, err = doc.Prepare(definition, edits)
+	return id, prepared, err
 }

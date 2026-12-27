@@ -52,6 +52,7 @@
 - Role definitions, role system prompts, Provider Connections, credentials, and executable scripts must be external to the Workflow file.
 - Kent must accept unknown extra fields, ignore them during execution, and keep them on Save without warnings.
 - Workflow files may use YAML anchors and aliases to share values. The YAML library determines how repeated anchor names and merge inheritance are interpreted.
+- Kent must edit typed Workflow values through the YAML library. The library owns parsing, field selection, alias resolution, serialization, and validation of generated YAML. Kent must reuse the loaded document throughout a file operation and reuse the validated result when immediate Apply reads identical bytes.
 - Known values and supported behavior types must undergo ordinary validation.
 - Kent must use the schema default when a field that has one is absent. Save may omit a default-valued field or write its value explicitly.
 - The default values of `assignee_selection` and `thinking_selection` must be named `default`.

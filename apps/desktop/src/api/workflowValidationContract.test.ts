@@ -1,14 +1,52 @@
 import { expect, it } from "bun:test";
 import { toBinary } from "@bufbuild/protobuf";
-import { create, operationName } from "@app/server-api-contract";
+import { create, operationName, validate } from "@app/server-api-contract";
 import { ResultSchema } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
 import * as wf from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
+import * as file from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_file_pb";
 import { FakeRpcTransport, unexpectedProjectOverflow } from "@/test-support/api";
 import { ApiClient } from "./client";
+import { workflowFileApply, workflowFileOpen, workflowFileSave } from "./clientWorkflowFile";
 import { completeDescriptorResponse } from "./descriptorRpc";
 import { ContractError } from "./errors";
 
 const workflowID = "11111111-1111-4111-8111-111111111111";
+
+it("keeps authored branch and first parameter coordinates across file responses", () => {
+  const validationResults = [
+    create(wf.ModeValidationResultSchema, {
+      mode: wf.ValidationMode.WORKFLOW_VALIDATION_MODE_DRAFT,
+      result: {
+        errors: [
+          {
+            code: wf.ValidationErrorCode.INVALID_PARAMETER,
+            message: "invalid parameter",
+            blocksContext: true,
+            fileLocation: { transition: "triage", branch: "next", parameterIndex: 0 },
+            providerFileLocation: { transition: "intake", branch: "next" },
+          },
+        ],
+      },
+    }),
+  ];
+  const apply = { outcome: file.FileApplyOutcome.BLOCKED, validationResults };
+  const open = workflowFileOpen(
+    validate(file.FileOpenResponseSchema, create(file.FileOpenResponseSchema, { validationResults })),
+  );
+  const saved = workflowFileSave(
+    validate(file.FileSaveResponseSchema, create(file.FileSaveResponseSchema, { validationResults, apply })),
+  );
+  const applied = workflowFileApply(
+    validate(file.FileApplyResponseSchema, create(file.FileApplyResponseSchema, { apply })),
+  );
+  for (const result of [open, saved, saved.apply, applied.apply]) {
+    expect(result?.validation.draft?.errors[0]).toMatchObject({
+      edgeID: null,
+      fileLocation: { transition: "triage", branch: "next", parameterIndex: 0 },
+      providerFileLocation: { transition: "intake", branch: "next", parameterIndex: null },
+    });
+  }
+});
 
 function clientWithErrors(errors: readonly wf.WorkflowValidationError[]) {
   const descriptor = wf.WorkflowDefinitionService.method.validate;

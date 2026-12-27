@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -22,17 +21,17 @@ import (
 // can change the applied definitions or their source allocations.
 func (s *Store) ExportLegacyWorkflowFiles(ctx context.Context, persistenceRoot string) error {
 	dir := f.GlobalDirectory(persistenceRoot)
-	page := sqlitegen.ListSourcelessWorkflowIDsParams{LimitRows: 64}
-	for {
-		ids, err := s.queries.ListSourcelessWorkflowIDs(ctx, page)
+	// Each published source leaves the result set, including across startup retries.
+	for first := true; ; first = false {
+		ids, err := s.queries.ListSourcelessWorkflowIDs(ctx, 64)
 		if err != nil || len(ids) == 0 {
 			return err
 		}
-		if page.AfterID == nil {
+		if first {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return err
 			}
-			dir, err = config.ResolveExistingAncestorRealPath(dir)
+			dir, err = config.ResolveExistingPathRealPath(dir)
 			if err != nil {
 				return err
 			}
@@ -42,18 +41,11 @@ func (s *Store) ExportLegacyWorkflowFiles(ctx context.Context, persistenceRoot s
 				return fmt.Errorf("export Workflow %s: %w", id, err)
 			}
 		}
-		// The inclusive lower bound is safe: all IDs already visited have
-		// their source rows and are excluded from subsequent pages.
-		last, err := ids[len(ids)-1].Value()
-		if err != nil {
-			return err
-		}
-		page.AfterID = last.([]byte)
 	}
 }
 
 func (s *Store) exportLegacyWorkflowFile(ctx context.Context, dir string, id runtimeids.WorkflowID) error {
-	def, record, err := GetDefinitionWithQueries(ctx, s.queries, id)
+	def, record, err := s.GetDefinition(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -65,13 +57,20 @@ func (s *Store) exportLegacyWorkflowFile(ctx context.Context, dir string, id run
 	if err != nil {
 		return err
 	}
-	filename := id.String() + f.Extension
-	if named := f.Filename(record.Name); named != nil {
-		filename = *named
+	filename := f.Filename(record.Name)
+	if filename == nil {
+		filename = new(id.String() + f.Extension)
 	}
-	path, err := s.legacyWorkflowDestination(ctx, dir, filename)
-	if err != nil {
-		return err
+	path := filepath.Join(dir, *filename)
+	for next := 2; ; next++ {
+		allocated, err := s.metadata.WorkflowSourcePathClaimed(ctx, path)
+		if err != nil {
+			return err
+		}
+		if !allocated {
+			break
+		}
+		path = filepath.Join(dir, f.NumberedFilename(*filename, next))
 	}
 	if err := publishLegacyWorkflowFile(path, raw); err != nil {
 		return err
@@ -98,29 +97,14 @@ func publishLegacyWorkflowFile(path string, raw []byte) error {
 	if !info.Mode().IsRegular() || info.Size() != int64(len(raw)) {
 		return conflict
 	}
-	file, err := os.Open(path)
+	existing, err := os.ReadFile(path)
 	if err != nil {
 		return err
-	}
-	existing, err := io.ReadAll(io.LimitReader(file, int64(len(raw))+1))
-	if err := errors.Join(err, file.Close()); err != nil {
-		return fmt.Errorf("read Workflow export destination %q: %w", path, err)
 	}
 	if !bytes.Equal(existing, raw) {
 		return conflict
 	}
 	return nil
-}
-
-func (s *Store) legacyWorkflowDestination(ctx context.Context, dir, filename string) (string, error) {
-	path := filepath.Join(dir, filename)
-	for next := 2; ; next++ {
-		allocated, err := s.metadata.WorkflowSourcePathClaimed(ctx, path)
-		if err != nil || !allocated {
-			return path, err
-		}
-		path = filepath.Join(dir, f.NumberedFilename(filename, next))
-	}
 }
 
 func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.Document, error) {
@@ -140,7 +124,8 @@ func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.D
 		doc.Groups[f.Key(g.Key)] = f.Group{Name: g.DisplayName}
 	}
 	for _, n := range def.Nodes {
-		nodes[workflow.NodeIDOf(n)] = f.Key(workflow.NodeKey(n))
+		id := n.Identity()
+		nodes[id.ID] = f.Key(id.Key)
 	}
 	for _, t := range def.TransitionGroups {
 		key := f.Key(t.TransitionID)
@@ -169,10 +154,7 @@ func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.D
 			b.ContextSource = &f.ContextSource{Kind: e.ContextSource.Kind, NodeKey: optionalExportText(f.Key(e.ContextSource.NodeKey))}
 		}
 		if e.PromptTemplate != "" {
-			prompt := struct {
-				Text string `yaml:"text"`
-			}{Text: e.PromptTemplate}
-			if err := b.Prompt.Encode(prompt); err != nil {
+			if err := b.Prompt.Encode(map[string]string{"text": e.PromptTemplate}); err != nil {
 				return doc, fmt.Errorf("encode Branch %q.%q prompt: %w", parent, key, err)
 			}
 		}
@@ -183,16 +165,17 @@ func legacyWorkflowDocument(def workflow.Definition, record WorkflowRecord) (f.D
 		doc.Transitions[parent].Branches[key] = b
 	}
 	for _, n := range def.Nodes {
-		key := f.Key(workflow.NodeKey(n))
-		node := f.Node{Kind: n.Kind(), Name: optionalExportText(workflow.NodeDisplayName(n)),
+		id := n.Identity()
+		key := nodes[id.ID]
+		node := f.Node{Kind: n.Kind(), Name: optionalExportText(id.DisplayName),
 			Assignee: optionalExportText(workflow.NodeSubagentRole(n)), CompletionMode: optionalExportText(workflow.NodeCompletionMode(n))}
 		if script, ok := workflow.NodeScriptPath(n).Value(); ok {
 			node.ScriptPath = &script
 		}
-		if id, ok := workflow.NodeGroupID(n); ok {
-			group, found := groups[id]
+		if id.GroupID != nil {
+			group, found := groups[*id.GroupID]
 			if !found {
-				return doc, fmt.Errorf("Node %q references missing Group %s", key, id)
+				return doc, fmt.Errorf("Node %q references missing Group %s", key, *id.GroupID)
 			}
 			node.Group = &group
 		}

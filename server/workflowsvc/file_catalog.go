@@ -9,114 +9,101 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
-	"unicode/utf8"
 
 	"core/server/metadata"
 	"core/server/workflowfile"
-	"core/server/workflowstore"
+	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/serverapi"
+	"core/shared/textutil"
 )
 
-type WorkflowFilePage[T any] struct {
-	Entries    []T
-	NextOffset *int
-}
-
-func workflowFileWindow(offset, limit int) (serverapi.OffsetWindow, error) {
+func workflowFileWindow(req *pb.FilePageRequest) (serverapi.OffsetWindow, error) {
+	offset, limit := int(req.GetOffset()), int(req.GetLimit())
 	if offset < 0 || limit <= 0 || limit > serverapi.OffsetPaginationMaxLimit || offset > math.MaxInt-limit {
 		return serverapi.OffsetWindow{}, errors.New("invalid Workflow file page")
 	}
 	return serverapi.OffsetWindow{Offset: offset, Limit: limit}, nil
 }
 
-func workflowFilePage[T any](window serverapi.OffsetWindow, entries []T) WorkflowFilePage[T] {
+func workflowFilePage(window serverapi.OffsetWindow, entries []*pb.FileCatalogEntry) (*pb.FileCatalogResponse, error) {
 	rows, next := serverapi.TrimOffsetLookahead(window, entries)
-	return WorkflowFilePage[T]{Entries: rows, NextOffset: next}
+	out := &pb.FileCatalogResponse{Entries: rows}
+	if next != nil {
+		if *next > math.MaxUint32 {
+			return nil, errors.New("Workflow file page offset out of range")
+		}
+		out.NextOffset = new(uint32(*next))
+	}
+	return out, nil
 }
 
-func (s *Service) ListRecentWorkflowFiles(ctx context.Context, offset, limit int) (WorkflowFilePage[metadata.RecentWorkflowFile], error) {
-	window, err := workflowFileWindow(offset, limit)
+func (s *Service) ListRecentWorkflowFiles(ctx context.Context, req *pb.FilePageRequest) (*pb.FileCatalogResponse, error) {
+	window, err := workflowFileWindow(req)
 	if err != nil {
-		return WorkflowFilePage[metadata.RecentWorkflowFile]{}, err
+		return nil, err
 	}
 	rows, err := s.metadata.RecentWorkflowFiles(ctx, window)
-	return workflowFilePage(window, rows), err
-}
-
-func (s *Service) ListProjectWorkflowFiles(ctx context.Context, projectID string, offset, limit int) (WorkflowFilePage[workflowstore.ProjectWorkflowFile], error) {
-	window, err := workflowFileWindow(offset, limit)
 	if err != nil {
-		return WorkflowFilePage[workflowstore.ProjectWorkflowFile]{}, err
+		return nil, err
 	}
-	rows, err := s.store.ListProjectWorkflowFiles(ctx, strings.TrimSpace(projectID), window)
-	return workflowFilePage(window, rows), err
+	return workflowFilePage(window, fileList(rows, func(e metadata.RecentWorkflowFile) *pb.FileCatalogEntry {
+		return &pb.FileCatalogEntry{Path: &e.Path, Name: metadata.OptionalString(e.Name)}
+	}))
 }
 
-type WorkflowDiscoveryWorkspace struct {
-	ProjectID   string
-	WorkspaceID string
+func (s *Service) workflowDirectory(ctx context.Context, project, workspace *string) (string, error) {
+	if project == nil {
+		return workflowfile.GlobalDirectory(s.metadata.PersistenceRoot()), nil
+	}
+	_, root, err := s.projectWorkflowWorkspace(ctx, *project, workspace)
+	return filepath.Join(root, ".kent", "workflows"), err
 }
 
-type DiscoveredWorkflowFile struct {
-	Filename string
-	Path     string
-}
-
-func (s *Service) globalWorkflowDirectory() string {
-	return workflowfile.GlobalDirectory(s.metadata.PersistenceRoot())
-}
-
-func workspaceWorkflowDirectory(root string) string {
-	return filepath.Join(root, ".kent", "workflows")
-}
-
-func (s *Service) DiscoverWorkflowFiles(ctx context.Context, scope *WorkflowDiscoveryWorkspace, offset, limit int) (WorkflowFilePage[DiscoveredWorkflowFile], error) {
-	window, err := workflowFileWindow(offset, limit)
-	var result WorkflowFilePage[DiscoveredWorkflowFile]
+func (s *Service) DiscoverWorkflowFiles(ctx context.Context, req *pb.FileDiscoveryRequest) (*pb.FileCatalogResponse, error) {
+	window, err := workflowFileWindow(req.Page)
 	if err != nil {
-		return result, err
+		return nil, err
 	}
-	dir := s.globalWorkflowDirectory()
-	if scope != nil {
-		w, err := s.metadata.GetProjectWorkspaceCatalogRow(ctx, scope.ProjectID, serverapi.NewProjectWorkspaceSelectorForID(scope.WorkspaceID))
-		if err != nil {
-			return result, err
-		}
-		dir = workspaceWorkflowDirectory(w.CanonicalRoot)
+	var project, workspace *string
+	if scope := req.Workspace; scope != nil {
+		project, workspace = &scope.ProjectId, &scope.WorkspaceId
+	}
+	dir, err := s.workflowDirectory(ctx, project, workspace)
+	if err != nil {
+		return nil, err
 	}
 	f, err := os.Open(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return result, nil
+		return &pb.FileCatalogResponse{}, nil
 	}
 	if err != nil {
-		return result, err
+		return nil, err
 	}
 	defer f.Close()
-	found := make([]DiscoveredWorkflowFile, 0, limit+1)
-	for remaining := offset; len(found) <= limit; {
+	found := make([]*pb.FileCatalogEntry, 0, window.Limit+1)
+	for remaining := window.Offset; len(found) <= window.Limit; {
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return nil, err
 		}
 		entries, err := f.ReadDir(1)
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return result, err
+			return nil, err
 		}
 		entry := entries[0]
 		name := entry.Name()
-		if entry.IsDir() || !utf8.ValidString(name) || filepath.Ext(name) != ".kwf" {
+		if entry.IsDir() || !workflowfile.IsNativePath(name) {
 			continue
 		}
 		if remaining > 0 {
 			remaining--
 			continue
 		}
-		found = append(found, DiscoveredWorkflowFile{Filename: name, Path: filepath.Join(dir, name)})
+		found = append(found, &pb.FileCatalogEntry{Filename: &name, Path: new(filepath.Join(dir, name))})
 	}
-	return workflowFilePage(window, found), nil
+	return workflowFilePage(window, found)
 }
 
 func (s *Service) RemoveRecentWorkflowFile(ctx context.Context, path string) error {
@@ -127,11 +114,7 @@ func (s *Service) RemoveRecentWorkflowFile(ctx context.Context, path string) err
 }
 
 func (s *Service) rememberWorkflowFile(ctx context.Context, path, name string) {
-	var display *string
-	if strings.TrimSpace(name) != "" {
-		display = &name
-	}
-	if err := s.metadata.RememberWorkflowFile(ctx, path, display); err != nil {
+	if err := s.metadata.RememberWorkflowFile(ctx, path, textutil.OptionalExactString(name)); err != nil {
 		slog.Warn("remember Workflow file", "path", path, "error", err)
 	}
 }

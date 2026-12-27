@@ -38,8 +38,9 @@ func fileBranchRef(key *pb.FileBranchKey) workflowfile.BranchRef {
 	return workflowfile.BranchRef{Transition: workflowfile.Key(key.GetTransition()), Branch: workflowfile.Key(key.GetBranch())}
 }
 
-func fileBase(base WorkflowFileBase) *pb.FileDraftBase {
-	return &pb.FileDraftBase{AuthoredBytes: base.Bytes, Fingerprint: base.Fingerprint[:]}
+func fileBase(data []byte) *pb.FileDraftBase {
+	hash := sha256.Sum256(data)
+	return &pb.FileDraftBase{AuthoredBytes: data, Fingerprint: hash[:]}
 }
 
 func fileDraft(def workflowfile.Definition) (*pb.FileDraft, error) {
@@ -122,86 +123,31 @@ func fileDefinition(in *pb.FileDraft) (workflowfile.Definition, error) {
 	return out, nil
 }
 
-func fileEdit(in *pb.FileDraftEdit) (WorkflowFileBase, workflowfile.Definition, workflowfile.Renames, error) {
-	var base WorkflowFileBase
+func fileEdit(in *pb.FileDraftEdit) (workflowfile.Definition, workflowfile.Renames, error) {
 	var edits workflowfile.Renames
-	if in == nil || len(in.GetBase().GetFingerprint()) != sha256.Size {
-		return base, workflowfile.Definition{}, edits, errors.New("expected Workflow Draft base and fingerprint")
-	}
-	base = WorkflowFileBase{Bytes: in.Base.AuthoredBytes, Fingerprint: [sha256.Size]byte(in.Base.Fingerprint)}
-	def, err := fileDefinition(in.Draft)
-	if err != nil || in.Edits == nil {
-		return base, def, edits, err
+	def, err := fileDefinition(in.GetDraft())
+	if err != nil || in.GetEdits() == nil {
+		return def, edits, err
 	}
 	e := in.Edits
+	asInt := func(n uint32) int { return int(n) }
 	edits = workflowfile.Renames{Nodes: fileMap(e.Nodes, fileKey, fileKey),
 		Groups: fileMap(e.Groups, fileKey, fileKey), Transitions: fileMap(e.Transitions, fileKey, fileKey),
 		Branches: make(map[workflowfile.BranchRef]workflowfile.BranchRef, len(e.Branches)),
 		ParameterLists: fileList(e.ParameterLists, func(v *pb.FileDraftEdits_ParameterList) workflowfile.ParameterListEdit {
-			asInt := func(n uint32) int { return int(n) }
 			return workflowfile.ParameterListEdit{Original: fileBranchRef(v.Original), Edited: fileBranchRef(v.Edited), Positions: fileMap(v.Positions, asInt, asInt)}
 		}),
-		JoinInputs: fileList(e.JoinInputs, func(v *pb.FileDraftEdits_JoinInputs) workflowfile.JoinInputEdits {
-			return workflowfile.JoinInputEdits{Original: workflowfile.Key(v.Original), Changes: fileList(v.Changes, func(c *pb.FileDraftEdits_JoinInputChange) workflowfile.JoinInputEdit {
-				return workflowfile.JoinInputEdit{Position: int(c.Position), FieldEdit: fileFieldEdit(c.Field)}
-			})}
-		}), Fields: fileList(e.Fields, fileFieldEdit)}
+		JoinLists: fileList(e.JoinLists, func(v *pb.FileDraftEdits_JoinList) workflowfile.JoinListEdit {
+			return workflowfile.JoinListEdit{Original: fileKey(v.Original), Edited: fileKey(v.Edited), Positions: fileMap(v.Positions, asInt, asInt)}
+		})}
 	for _, rename := range e.Branches {
 		from := fileBranchRef(rename.Original)
 		if _, exists := edits.Branches[from]; exists {
-			return base, def, edits, errors.New("duplicate Workflow Branch rename")
+			return def, edits, errors.New("duplicate Workflow Branch rename")
 		}
 		edits.Branches[from] = fileBranchRef(rename.Edited)
 	}
-	for _, edit := range edits.Fields {
-		if len(edit.Parent) == 0 && (edit.Field == "id" || edit.Field == "revision" || edit.Field == "schema_version") {
-			return base, def, edits, errors.New("Workflow Draft cannot edit its header")
-		}
-	}
-	return base, def, edits, nil
-}
-
-func fileFieldEdit(v *pb.FileDraftEdits_Field) workflowfile.FieldEdit {
-	return workflowfile.FieldEdit{Parent: v.GetParent(), Field: v.GetField(), Value: v.GetValue().AsInterface()}
-}
-
-func WorkflowFileSaveInput(v *pb.FileSaveRequest) (WorkflowFileSaveRequest, error) {
-	base, draft, edits, err := fileEdit(v.GetEdit())
-	path, workspace := WorkflowFileSelectionInput(v.GetSelection())
-	return WorkflowFileSaveRequest{Path: path, WorkspaceID: workspace,
-		Base: base, Definition: draft, Edits: edits, Overwrite: v.GetOverwrite(), Confirmation: workflowFileConfirmation(v.GetConfirmation())}, err
-}
-
-func WorkflowFileCopyInput(v *pb.FileCopyRequest) (WorkflowFileCopyRequest, error) {
-	base, draft, edits, err := fileEdit(v.GetEdit())
-	path, workspace := WorkflowFileSelectionInput(v.GetDestination())
-	return WorkflowFileCopyRequest{Path: path, WorkspaceID: workspace, Base: base, Definition: draft, Edits: edits}, err
-}
-
-func WorkflowFileCreateInput(v *pb.FileCreateRequest) WorkflowFileCreateRequest {
-	path, workspace := WorkflowFileSelectionInput(v.GetDestination())
-	return WorkflowFileCreateRequest{Path: path, WorkspaceID: workspace, Name: v.GetName(), ProjectID: v.ProjectId}
-}
-
-// WorkflowFileSelectionInput supplies Open and source-status inputs.
-func WorkflowFileSelectionInput(v *pb.FileSelection) (path string, workspaceID *string) {
-	return v.Path, v.WorkspaceId
-}
-
-func WorkflowFileApplyInput(v *pb.FileApplyRequest) (path string, workspaceID *string, confirmation *workflowstore.WorkflowGraphSaveImpact) {
-	path, workspaceID = WorkflowFileSelectionInput(v.GetSelection())
-	return path, workspaceID, workflowFileConfirmation(v.GetConfirmation())
-}
-
-func WorkflowFileAttachInput(v *pb.FileAttachRequest) (projectID, path string, workspaceID *string) {
-	path, workspaceID = WorkflowFileSelectionInput(v.GetSelection())
-	return v.GetProjectId(), path, workspaceID
-}
-
-func WorkflowFileLocateInput(v *pb.FileLocateRequest) (runtimeids.WorkflowID, string, *string, error) {
-	id, err := runtimeids.WorkflowIDFromProto(v.GetWorkflowId())
-	path, workspaceID := WorkflowFileSelectionInput(v.GetSelection())
-	return id, path, workspaceID, err
+	return def, edits, nil
 }
 
 func workflowFileConfirmation(v *pb.GraphSaveConfirmation) *workflowstore.WorkflowGraphSaveImpact {

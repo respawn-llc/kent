@@ -277,6 +277,8 @@ message ExecutionTargetConfiguration {
 
 message WorkflowListProjectLink {
   bool default = 1;
+  optional string id = 2 [(buf.validate.field).string.min_len = 1];
+  optional string source_path = 3 [(buf.validate.field).string.min_len = 1];
 }
 
 message WorkflowRecord {
@@ -774,6 +776,13 @@ message WorkflowValidationErrorDetails {
 }
 
 message WorkflowValidationError {
+  message FileLocation {
+    optional string group = 1;
+    optional string node = 2;
+    optional string transition = 3;
+    optional string branch = 4;
+    optional uint32 parameter_index = 5;
+  }
   ValidationErrorCode code = 1 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
@@ -789,6 +798,9 @@ message WorkflowValidationError {
   optional WorkflowValidationErrorDetails details = 7;
   repeated string related_ids = 8 [(buf.validate.field).repeated.items.string.min_len = 1];
   bool blocks_context = 9;
+  FileLocation file_location = 10;
+  repeated FileLocation related_file_locations = 11;
+  FileLocation provider_file_location = 12;
 }
 
 message ValidateResponse {

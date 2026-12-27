@@ -1,10 +1,16 @@
 import { create } from "@app/server-api-contract";
+import type { ModeValidationResultValid } from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
 import * as file from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_file_pb";
 import { projectWorkflowLink, workflowValidationResults } from "./clientWorkflowProjection";
 
-export function workflowFileOpen({ validationResults, ...facts }: file.FileOpenResponseValid) {
+function withValidation<T extends { validationResults: readonly ModeValidationResultValid[] }>({
+  validationResults,
+  ...facts
+}: T) {
   return { ...facts, validation: workflowValidationResults(validationResults) };
 }
+
+export const workflowFileOpen = withValidation<file.FileOpenResponseValid>;
 
 export function workflowFileSaveInput(
   selection: file.FileSelection,
@@ -18,27 +24,12 @@ export function workflowFileApply(value: file.FileApplyResponseValid) {
   return { apply: value.apply ? fileApply(value.apply) : null, source: value.source ?? null };
 }
 
-function fileApply({ validationResults, link, ...facts }: file.FileApplyResultValid) {
-  return {
-    ...facts,
-    validation: workflowValidationResults(validationResults),
-    link: link && projectWorkflowLink(link),
-  };
+function fileApply({ link, ...facts }: file.FileApplyResultValid) {
+  return { ...withValidation(facts), link: link && projectWorkflowLink(link) };
 }
 
-export function workflowFileSave({ apply, validationResults, ...facts }: file.FileSaveResponseValid) {
-  return {
-    ...facts,
-    apply: apply && fileApply(apply),
-    validation: workflowValidationResults(validationResults),
-  };
-}
-
-export function workflowFileCatalog({ entries, nextOffset }: file.FileCatalogResponseValid) {
-  return {
-    entries: entries.map(({ link, ...entry }) => ({ ...entry, link: link && projectWorkflowLink(link) })),
-    nextOffset,
-  };
+export function workflowFileSave({ apply, ...facts }: file.FileSaveResponseValid) {
+  return { ...withValidation(facts), apply: apply && fileApply(apply) };
 }
 
 export function workflowFileDeleteInput(
@@ -48,7 +39,7 @@ export function workflowFileDeleteInput(
 ) {
   return create(file.FileDeleteRequestSchema, {
     confirmedImpact: impact,
-    confirmedSourceKind: source?.kind,
+    confirmedSource: source && { kind: source.kind, fingerprint: source.fingerprint },
     replacementDefault,
   });
 }

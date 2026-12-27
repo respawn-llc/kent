@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"core/server/chatcontext"
-	"core/server/workflowstore"
 	"core/shared/config"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
@@ -18,6 +17,9 @@ func TestAttachWorkflowFileSharesAppliedDefinitionAcrossProjects(t *testing.T) {
 	ownServiceTaskOperations(t, s)
 	second, err := m.CreateProjectForWorkspaceWithKey(ctx, t.TempDir(), "Other", "")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AttachWorkspaceToProject(ctx, second.ProjectID, first.CanonicalRoot); err != nil {
 		t.Fatal(err)
 	}
 	settings := chatcontext.NewFixedRootWorkspaceResolver(m, "", config.LoadOptions{}, config.Load)
@@ -32,18 +34,35 @@ func TestAttachWorkflowFileSharesAppliedDefinitionAcrossProjects(t *testing.T) {
 	}
 	write(1, "Initial")
 	selection := &pb.FileSelection{Path: "shared.kwf", WorkspaceId: &first.WorkspaceID}
-	projectID, selectedPath, workspace := WorkflowFileAttachInput(&pb.FileAttachRequest{ProjectId: first.ProjectID, Selection: selection})
-	initial, err := s.AttachWorkflowFile(ctx, projectID, selectedPath, workspace, settings)
-	if err != nil || initial.Outcome != workflowstore.FileApplied || initial.Link == nil || !initial.Link.IsDefault {
+	initial, err := s.AttachWorkflowFile(ctx, &pb.FileAttachRequest{ProjectId: first.ProjectID, Selection: &pb.FileSelection{Path: path}}, settings)
+	if err != nil || initial.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED || !initial.GetApply().GetLink().GetDefault() {
 		t.Fatalf("first Attach: %+v %v", initial, err)
+	}
+	source, err := m.ResolveWorkflowSource(ctx, id, path, nil)
+	if err != nil || source.Location.WorkspaceID == nil || *source.Location.WorkspaceID != first.WorkspaceID {
+		t.Fatalf("shared root source anchor: %+v %v", source, err)
+	}
+	openProject := &pb.FileOpenRequest_Project{Project: &pb.FileOpenRequest_ProjectTarget{LinkId: initial.GetApply().GetLink().GetId(), WorkspaceId: &first.WorkspaceID}}
+	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: openProject}, settings)
+	if err != nil || opened.GetEdit().GetDraft().GetWorkflowId() != id.String() || opened.GetValidationRoot() != first.CanonicalRoot {
+		t.Fatalf("Project Open: %+v %v", opened, err)
+	}
+	openProject.Project.WorkspaceId = &second.WorkspaceID
+	if _, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: openProject}, settings); err == nil {
+		t.Fatal("Project Open accepted a Workspace from another Project")
 	}
 	other := createWorkflowServiceValidWorkflow(t, ctx, s)
 	linkDefaultWorkflowServiceProject(t, ctx, s, second.ProjectID, other)
 	write(2, "External")
-	attached, err := s.AttachWorkflowFile(ctx, second.ProjectID, path, &second.WorkspaceID, settings)
-	if err != nil || attached.Outcome != workflowstore.FileAttached || attached.Link == nil || attached.Link.IsDefault ||
-		attached.Link.WorkflowID != id || attached.Source == nil || attached.Source.Outcome != workflowstore.FileSourceAvailable {
+	attached, err := s.AttachWorkflowFile(ctx, &pb.FileAttachRequest{ProjectId: second.ProjectID, Selection: &pb.FileSelection{Path: path, WorkspaceId: &second.WorkspaceID}}, settings)
+	link := attached.GetApply().GetLink()
+	if err != nil || attached.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_ATTACHED || link.GetDefault() ||
+		link.GetWorkflowId() != id.String() || attached.GetSource().GetOutcome() != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE {
 		t.Fatalf("subsequent Attach: %+v %v", attached, err)
+	}
+	source, err = m.ResolveWorkflowSource(ctx, id, path, nil)
+	if err != nil || source.Location.WorkspaceID == nil || *source.Location.WorkspaceID != first.WorkspaceID {
+		t.Fatalf("equivalent Attach source anchor: %+v %v", source, err)
 	}
 	record, err := s.store.ListWorkflowProjectLinks(ctx, id)
 	if err != nil || len(record) != 2 {
@@ -58,30 +77,22 @@ func TestAttachWorkflowFileSharesAppliedDefinitionAcrossProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	selection.Path = "moved.kwf"
-	locatedID, selectedPath, workspace, err := WorkflowFileLocateInput(&pb.FileLocateRequest{WorkflowId: id.String(), Selection: selection})
-	if err != nil {
-		t.Fatal(err)
-	}
-	status, err := s.LocateWorkflowFile(ctx, locatedID, selectedPath, workspace)
-	if err != nil || status.Path != moved || status.Outcome != workflowstore.FileSourceAvailable || status.AppliedRevision == nil || *status.AppliedRevision != 1 {
+	status, err := s.LocateWorkflowFile(ctx, &pb.FileLocateRequest{WorkflowId: id.String(), Selection: selection})
+	if err != nil || status.Path != moved || status.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE || status.GetAppliedRevision() != 1 {
 		t.Fatalf("Locate: %+v %v", status, err)
 	}
-	status, err = s.WorkflowFileSourceStatus(ctx, moved, &second.WorkspaceID)
-	if err != nil || status.Outcome != workflowstore.FileSourceAvailable {
+	status, err = s.WorkflowFileSourceStatus(ctx, &pb.FileSelection{Path: moved, WorkspaceId: &second.WorkspaceID})
+	if err != nil || status.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE {
 		t.Fatalf("Project 2 source: %+v %v", status, err)
 	}
 	record, err = s.store.ListWorkflowProjectLinks(ctx, id)
 	if err != nil || len(record) != 2 {
 		t.Fatalf("same links after Locate: %+v %v", record, err)
 	}
-	projectID, offset, limit := ProjectWorkflowFilesInput(&pb.ProjectFilesRequest{ProjectId: first.ProjectID, Page: &pb.FilePageRequest{Limit: 1}})
-	page, err := s.ListProjectWorkflowFiles(ctx, projectID, offset, limit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projected, err := ProjectWorkflowFilesResponse(projectID, page)
-	if err != nil || len(projected.Entries) != 1 || projected.Entries[0].GetPath() != moved ||
-		projected.Entries[0].GetLink().GetId() != initial.Link.ID {
+	projected, err := s.ListWorkflows(ctx, &pb.ListRequest{ProjectId: &first.ProjectID, Limit: new(int32(1))})
+	if err != nil || len(projected.Workflows) != 1 || projected.Workflows[0].GetProjectLink().GetSourcePath() != moved ||
+		projected.Workflows[0].GetProjectLink().GetId() != initial.Apply.Link.Id ||
+		projected.Workflows[0].Description != applied.Description || projected.Workflows[0].Version != applied.Version {
 		t.Fatalf("remembered Project source: %+v, %v", projected, err)
 	}
 }

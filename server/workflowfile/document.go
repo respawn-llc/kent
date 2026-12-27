@@ -171,7 +171,11 @@ func (b Branch) PromptText() (string, error) {
 type Document struct {
 	Definition
 	source []byte
+	tree   *yaml.Node
 }
+
+func (d *Document) Matches(data []byte) bool { return d != nil && bytes.Equal(d.source, data) }
+
 type UnsupportedVersion struct{ Version int }
 
 // DecodeError identifies a readable source that cannot be opened as a
@@ -188,50 +192,36 @@ func (e UnsupportedVersion) Error() string {
 	return fmt.Sprintf("unsupported workflow schema version %d", e.Version)
 }
 
-func decodeTree(data []byte) (*yaml.Node, error) {
+func Decode(data []byte) (*Document, error) {
+	return new(Header).Decode(data)
+}
+
+type Header struct {
+	ID       *runtimeids.WorkflowID `yaml:"id"`
+	Revision *int64                 `yaml:"revision"`
+	Version  int                    `yaml:"schema_version"`
+}
+
+// Decode retains the first document's readable identity on a body or stream error.
+func (header *Header) Decode(data []byte) (*Document, error) {
 	tree := new(yaml.Node)
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(tree); err != nil {
 		return nil, err
 	}
+	headerErr := tree.Decode(header)
+	d := Document{tree: tree}
 	if err := dec.Decode(new(yaml.Node)); err != io.EOF {
 		if err != nil {
 			return nil, err
 		}
 		return nil, errors.New("expected one workflow document")
 	}
-	return tree, nil
-}
-
-// DecodeIdentity reads the UUID even when the document cannot be loaded for execution.
-func DecodeIdentity(data []byte) (runtimeids.WorkflowID, error) {
-	tree, err := decodeTree(data)
-	var header struct {
-		ID runtimeids.WorkflowID `yaml:"id"`
-	}
-	if err == nil {
-		err = tree.Decode(&header)
-	}
-	if err == nil && header.ID.IsZero() {
-		err = errors.New("expected a workflow UUID")
-	}
-	return header.ID, err
-}
-
-func Decode(data []byte) (*Document, error) {
-	var d Document
-	tree, err := decodeTree(data)
-	if err != nil {
-		return nil, err
-	}
-	var header struct {
-		Version int `yaml:"schema_version"`
-	}
-	if err := tree.Decode(&header); err != nil {
-		return nil, err
-	}
 	switch header.Version {
 	case SchemaVersion:
+		if headerErr != nil {
+			return nil, headerErr
+		}
 		if err := tree.Decode(&d.Definition); err != nil {
 			return nil, err
 		}

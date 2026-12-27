@@ -13,21 +13,23 @@ import (
 
 	"core/server/chatcontext"
 	"core/server/metadata"
+	"core/server/metadata/sqlitegen"
 	sessionstore "core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowstore"
 	"core/shared/config"
+	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
 )
 
 func TestProjectWorkflowFileDeleteTasksOnly(t *testing.T) {
 	f := newWorkflowFileDeleteFixture(t)
-	preview, err := f.service.PreviewProjectWorkflowFileDelete(t.Context(), f.link.ID, workflowstore.DeleteWorkflowTasksOnly)
+	preview, err := f.service.PreviewProjectWorkflowFileDelete(t.Context(), &pb.FileDeletePreviewRequest{LinkId: f.link.ID, Mode: pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_ONLY})
 	if err != nil || preview.Impact.TaskCount != 1 || len(preview.Blockers) != 0 {
 		t.Fatalf("delete preview: %+v, %v", preview, err)
 	}
-	result, err := f.service.DeleteProjectWorkflowFile(t.Context(), ProjectWorkflowFileDeleteRequest{Confirmed: preview})
+	result, err := f.service.DeleteProjectWorkflowFile(t.Context(), &pb.FileDeleteRequest{ConfirmedImpact: preview.Impact})
 	if err != nil || !result.Deleted || result.File != nil {
 		t.Fatalf("delete tasks only: %+v, %v", result, err)
 	}
@@ -52,12 +54,12 @@ func TestProjectWorkflowFileDeleteUnlinksAndRemovesFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, err := f.service.PreviewProjectWorkflowFileDelete(ctx, f.link.ID, workflowstore.DeleteWorkflowTasksAndFile)
-	if err != nil || preview.Impact.OtherProjectCount != 1 || preview.Impact.DefaultReplacementCount != 1 {
-		t.Fatalf("delete preview: %+v, %v", preview, err)
+	preview := f.previewFileDeletion(t)
+	if preview.Impact.OtherProjectCount != 1 || preview.Impact.DefaultReplacementCount != 1 {
+		t.Fatalf("delete preview: %+v", preview)
 	}
-	result, err := f.service.DeleteProjectWorkflowFile(ctx, ProjectWorkflowFileDeleteRequest{Confirmed: preview, ReplacementDefault: &replacement.ID})
-	if err != nil || !result.Deleted || result.File == nil || result.File.Outcome != WorkflowFileDeleted {
+	result, err := f.service.DeleteProjectWorkflowFile(ctx, &pb.FileDeleteRequest{ConfirmedImpact: preview.Impact, ConfirmedSource: preview.Source, ReplacementDefault: &replacement.ID})
+	if err != nil || !result.Deleted || result.File == nil || result.File.Outcome != pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_DELETED {
 		t.Fatalf("delete tasks and file: %+v, %v", result, err)
 	}
 	f.checkDeleted(t)
@@ -71,22 +73,69 @@ func TestProjectWorkflowFileDeleteUnlinksAndRemovesFile(t *testing.T) {
 }
 
 func TestProjectWorkflowFileDeleteKeepsReplacementWithReadableIdentity(t *testing.T) {
+	for name, tail := range map[string]string{
+		"invalid graph":     "nodes: invalid\n",
+		"invalid revision":  "revision: invalid\n",
+		"appended document": "nodes: {start: {kind: start}}\n---\nid: other\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newWorkflowFileDeleteFixture(t)
+			revision := "revision: 1\n"
+			if name == "invalid revision" {
+				revision = ""
+			}
+			replacement := fmt.Appendf(nil, "schema_version: 1\nid: %s\n%s%s", runtimeids.NewWorkflowID(), revision, tail)
+			if err := os.WriteFile(f.path, replacement, 0600); err != nil {
+				t.Fatal(err)
+			}
+			preview := f.previewFileDeletion(t)
+			if preview.Source == nil || preview.Source.Kind != pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_REPLACEMENT {
+				t.Fatalf("replacement preview: %+v", preview.Source)
+			}
+			result := f.confirmFileDeletion(t, preview)
+			if !result.Deleted || result.File == nil || result.File.Outcome != pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_REPLACEMENT_KEPT {
+				t.Fatalf("replacement completion: %+v", result)
+			}
+			f.checkDeleted(t)
+			if bytes, err := os.ReadFile(f.path); err != nil || string(bytes) != string(replacement) {
+				t.Fatalf("replacement contents: %q, %v", bytes, err)
+			}
+		})
+	}
+}
+
+func TestProjectWorkflowFileDeleteKeepsNonNativeFile(t *testing.T) {
 	f := newWorkflowFileDeleteFixture(t)
-	replacement := []byte(fmt.Sprintf("schema_version: 1\nid: %s\nrevision: 1\nnodes: invalid\n", runtimeids.NewWorkflowID()))
-	if err := os.WriteFile(f.path, replacement, 0600); err != nil {
+	ctx := t.Context()
+	raw, err := os.ReadFile(f.path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	preview := f.previewFileDeletion(t)
-	if preview.Source == nil || preview.Source.Kind != WorkflowFileDeleteReplacement {
-		t.Fatalf("replacement preview: %+v", preview.Source)
+	path := filepath.Join(filepath.Dir(f.path), "workflow.txt")
+	if err := os.Rename(f.path, path); err != nil {
+		t.Fatal(err)
 	}
-	result := f.confirmFileDeletion(t, preview)
-	if !result.Deleted || result.File == nil || result.File.Outcome != WorkflowFileReplacementKept {
-		t.Fatalf("replacement completion: %+v", result)
+	q := f.service.metadata.Queries()
+	source, err := q.GetWorkflowSource(ctx, f.link.WorkflowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.PutWorkflowSource(ctx, sqlitegen.PutWorkflowSourceParams{
+		WorkflowID: f.link.WorkflowID, Path: path, AppliedHash: source.AppliedHash,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := f.service.WorkflowFileSourceStatus(ctx, &pb.FileSelection{Path: path})
+	if err != nil || status.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNREADABLE {
+		t.Fatalf("non-native selection: %+v %v", status, err)
+	}
+	result := f.confirmFileDeletion(t, f.previewFileDeletion(t))
+	if !result.Deleted || result.File == nil || result.File.Outcome != pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_REMOVAL_FAILED || result.File.Diagnostic == nil {
+		t.Fatalf("non-native deletion completion: %+v", result)
 	}
 	f.checkDeleted(t)
-	if bytes, err := os.ReadFile(f.path); err != nil || string(bytes) != string(replacement) {
-		t.Fatalf("replacement contents: %q, %v", bytes, err)
+	if contents, err := os.ReadFile(path); err != nil || string(contents) != string(raw) {
+		t.Fatalf("non-native file contents: %q, %v", contents, err)
 	}
 }
 
@@ -97,15 +146,60 @@ func TestProjectWorkflowFileDeleteRequiresUnverifiedSourceConfirmation(t *testin
 		t.Fatal(err)
 	}
 	declined := f.confirmFileDeletion(t, preview)
-	if declined.Deleted || declined.File != nil || declined.Source == nil || declined.Source.Kind != WorkflowFileDeleteUnverified || len(declined.Blockers) != 1 ||
-		declined.Blockers[0].Kind != workflowstore.LinkedWorkflowDeleteSourceChanged {
+	if declined.Deleted || declined.File != nil || declined.GetPreview().GetSource().GetKind() != pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_UNVERIFIED || len(declined.GetPreview().GetBlockers()) != 1 ||
+		declined.Preview.Blockers[0].Kind != pb.FileDeleteBlockerKind_FILE_DELETE_BLOCKER_KIND_SOURCE_CHANGED {
 		t.Fatalf("unconfirmed source change: %+v", declined)
 	}
 	result := f.confirmFileDeletion(t, f.previewFileDeletion(t))
-	if !result.Deleted || result.File == nil || result.File.Outcome != WorkflowFileDeleted {
+	if !result.Deleted || result.File == nil || result.File.Outcome != pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_DELETED {
 		t.Fatalf("confirmed unverifiable deletion: %+v", result)
 	}
 	f.checkDeleted(t)
+}
+
+func TestProjectWorkflowFileDeleteRejectsStaleUnverifiedSource(t *testing.T) {
+	f := newWorkflowFileDeleteFixture(t)
+	if err := os.WriteFile(f.path, []byte("id: ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	preview := f.previewFileDeletion(t)
+	replacement := []byte("id: {")
+	if err := os.WriteFile(f.path, replacement, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := f.service.DeleteProjectWorkflowFile(t.Context(), &pb.FileDeleteRequest{ConfirmedImpact: preview.Impact, ConfirmedSource: preview.Source})
+	if err != nil || result.Deleted || result.File != nil || len(result.GetPreview().GetBlockers()) != 1 ||
+		result.Preview.Blockers[0].Kind != pb.FileDeleteBlockerKind_FILE_DELETE_BLOCKER_KIND_SOURCE_CHANGED {
+		t.Fatalf("stale unverified source: %+v, %v", result, err)
+	}
+	if _, err := f.service.store.GetProjectWorkflowLink(t.Context(), f.link.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.store.GetTaskExecutionTargetContext(t.Context(), f.task); err != nil {
+		t.Fatal(err)
+	}
+	if contents, err := os.ReadFile(f.path); err != nil || string(contents) != string(replacement) {
+		t.Fatalf("replacement contents: %q, %v", contents, err)
+	}
+}
+
+func TestProjectWorkflowFileDeletePreservesLateUnverifiedReplacement(t *testing.T) {
+	f := newWorkflowFileDeleteFixture(t)
+	if err := os.WriteFile(f.path, []byte("id: ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	preview := f.previewFileDeletion(t)
+	replacement := []byte("id: {")
+	var writeErr error
+	f.service.attentionFinalizer = deleteAttentionFinalizer(func() { writeErr = os.WriteFile(f.path, replacement, 0600) })
+	result := f.confirmFileDeletion(t, preview)
+	if writeErr != nil || !result.Deleted || result.File == nil || result.File.Outcome != pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_REMOVAL_FAILED {
+		t.Fatalf("late unverified replacement: %+v, write error %v", result, writeErr)
+	}
+	f.checkDeleted(t)
+	if contents, err := os.ReadFile(f.path); err != nil || string(contents) != string(replacement) {
+		t.Fatalf("late replacement contents: %q, %v", contents, err)
+	}
 }
 
 func TestProjectWorkflowFileDeleteAcceptsMissingFile(t *testing.T) {
@@ -114,11 +208,11 @@ func TestProjectWorkflowFileDeleteAcceptsMissingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	preview := f.previewFileDeletion(t)
-	if preview.Source == nil || preview.Source.Kind != WorkflowFileDeleteMissing {
+	if preview.Source == nil || preview.Source.Kind != pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_MISSING {
 		t.Fatalf("missing preview: %+v", preview.Source)
 	}
 	result := f.confirmFileDeletion(t, preview)
-	if !result.Deleted || result.File == nil || result.File.Outcome != WorkflowFileAlreadyGone || result.File.Diagnostic != nil {
+	if !result.Deleted || result.File == nil || result.File.Outcome != pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_ALREADY_GONE || result.File.Diagnostic != nil {
 		t.Fatalf("missing completion: %+v", result)
 	}
 	f.checkDeleted(t)
@@ -139,7 +233,7 @@ func TestProjectWorkflowFileDeleteReportsPhysicalFailureAfterDatabaseCommit(t *t
 		}
 	})
 	result := f.confirmFileDeletion(t, f.previewFileDeletion(t))
-	if !result.Deleted || result.File == nil || result.File.Outcome != WorkflowFileRemovalFailed || !errors.Is(result.File.Diagnostic, os.ErrPermission) {
+	if !result.Deleted || result.File == nil || result.File.Outcome != pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_REMOVAL_FAILED || result.File.GetDiagnostic() == "" {
 		t.Fatalf("physical deletion failure: %+v, file %+v", result, result.File)
 	}
 	f.checkDeleted(t)
@@ -155,7 +249,7 @@ func TestProjectWorkflowFileDeleteRechecksIdentityAfterDatabaseCommit(t *testing
 	var writeErr error
 	f.service.attentionFinalizer = deleteAttentionFinalizer(func() { writeErr = os.WriteFile(f.path, replacement, 0600) })
 	result := f.confirmFileDeletion(t, preview)
-	if writeErr != nil || !result.Deleted || result.File == nil || result.File.Outcome != WorkflowFileReplacementKept {
+	if writeErr != nil || !result.Deleted || result.File == nil || result.File.Outcome != pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_REPLACEMENT_KEPT {
 		t.Fatalf("late replacement: %+v, write error %v", result, writeErr)
 	}
 	f.checkDeleted(t)
@@ -214,11 +308,15 @@ transitions:
 	}
 	attach := func(project string) workflowstore.ProjectWorkflowLinkRecord {
 		t.Helper()
-		result, err := s.AttachWorkflowFile(ctx, project, path, nil, settings)
-		if err != nil || result.Link == nil {
+		result, err := s.AttachWorkflowFile(ctx, &pb.FileAttachRequest{ProjectId: project, Selection: &pb.FileSelection{Path: path}}, settings)
+		if err != nil || result.GetApply().GetLink() == nil {
 			t.Fatalf("attach: %+v, %v", result, err)
 		}
-		return *result.Link
+		link, err := s.store.GetProjectWorkflowLink(ctx, result.Apply.Link.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return link
 	}
 	link, other := attach(first.ProjectID), attach(second.ProjectID)
 	task := createDefaultWorkflowServiceTask(t, ctx, s, first.ProjectID)
@@ -226,18 +324,18 @@ transitions:
 	return workflowFileDeleteFixture{s, link, other, workflow.TaskID(task.GetTask().GetId()), workflow.TaskID(otherTask.GetTask().GetId()), path, first}
 }
 
-func (f workflowFileDeleteFixture) previewFileDeletion(t *testing.T) ProjectWorkflowFileDeletePreview {
+func (f workflowFileDeleteFixture) previewFileDeletion(t *testing.T) *pb.FileDeletePreviewResponse {
 	t.Helper()
-	preview, err := f.service.PreviewProjectWorkflowFileDelete(t.Context(), f.link.ID, workflowstore.DeleteWorkflowTasksAndFile)
+	preview, err := f.service.PreviewProjectWorkflowFileDelete(t.Context(), &pb.FileDeletePreviewRequest{LinkId: f.link.ID, Mode: pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_AND_FILE})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return preview
 }
 
-func (f workflowFileDeleteFixture) confirmFileDeletion(t *testing.T, preview ProjectWorkflowFileDeletePreview) ProjectWorkflowFileDeleteResult {
+func (f workflowFileDeleteFixture) confirmFileDeletion(t *testing.T, preview *pb.FileDeletePreviewResponse) *pb.FileDeleteResponse {
 	t.Helper()
-	result, err := f.service.DeleteProjectWorkflowFile(t.Context(), ProjectWorkflowFileDeleteRequest{Confirmed: preview})
+	result, err := f.service.DeleteProjectWorkflowFile(t.Context(), &pb.FileDeleteRequest{ConfirmedImpact: preview.Impact, ConfirmedSource: preview.Source})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -74,10 +74,10 @@ func TestRenameJoinProviderTransition(t *testing.T) {
 	delete(d.Transitions, "finish")
 	d.Nodes["review"] = d.Nodes["joined"]
 	delete(d.Nodes, "joined")
+	d.Nodes["review"].JoinInputProviders[0].Provider.Transition = "complete"
 	raw, _, err := d.Render(Renames{
 		Nodes:       map[Key]Key{"joined": "review"},
 		Transitions: map[Key]Key{"finish": "complete"},
-		JoinInputs:  []JoinInputEdits{providerEdit("joined", 0, "complete")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -96,20 +96,15 @@ func TestRenameJoinProviderTransition(t *testing.T) {
 	}
 }
 
-func providerEdit(node Key, position int, transition Key) JoinInputEdits {
-	change := JoinInputEdit{position, FieldEdit{[]string{"provider"}, "transition", transition}}
-	return JoinInputEdits{node, []JoinInputEdit{change}}
-}
-
-func TestSharedJoinProviderEditOrder(t *testing.T) {
+func TestSharedJoinProviderEdit(t *testing.T) {
 	input := strings.NewReplacer("join_inputs: [", "join_inputs: &inputs [", "  done:", "  second: {kind: join, join_inputs: *inputs}\n  done:").Replace(sample)
-	d, err := Decode([]byte(input))
-	if err != nil {
-		t.Fatal(err)
-	}
-	edits := []JoinInputEdits{providerEdit("joined", 0, "begin"), providerEdit("second", 0, "finish")}
-	for _, want := range []Key{"finish", "begin"} {
-		raw, _, err := d.Render(Renames{JoinInputs: edits})
+	for _, node := range []Key{"joined", "second"} {
+		d, err := Decode([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Nodes[node].JoinInputProviders[0].Provider.Transition = "begin"
+		raw, _, err := d.Render(Renames{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,15 +113,14 @@ func TestSharedJoinProviderEditOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, node := range []Key{"joined", "second"} {
-			if provider := got.Nodes[node].JoinInputProviders[0].Provider; provider.Transition != want {
+			if provider := got.Nodes[node].JoinInputProviders[0].Provider; provider.Transition != "begin" {
 				t.Fatalf("%s reopened with %v", node, provider)
 			}
 		}
-		edits[0], edits[1] = edits[1], edits[0]
 	}
 }
 
-func TestAmbiguousJoinProviderPositions(t *testing.T) {
+func TestJoinProviderPositionsAfterNull(t *testing.T) {
 	input := strings.Replace(sample, "join_inputs: [", "join_inputs: [null, {input_name: first, provider: {transition: begin, branch: check}}, ", 1)
 	d, err := Decode([]byte(input))
 	if err != nil {
@@ -135,8 +129,17 @@ func TestAmbiguousJoinProviderPositions(t *testing.T) {
 	if rows := d.Nodes["joined"].JoinInputProviders; len(rows) != 2 || rows[1].InputName != "summary" {
 		t.Fatal(rows)
 	}
-	if _, _, err := d.Render(Renames{JoinInputs: []JoinInputEdits{providerEdit("joined", 1, "complete")}}); err == nil {
-		t.Fatal("accepted an edit with shifted Join provider positions")
+	d.Nodes["joined"].JoinInputProviders[1].Provider.Transition = "complete"
+	raw, _, err := d.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows := got.Nodes["joined"].JoinInputProviders; rows[0].Provider.Transition != "begin" || rows[1].Provider.Transition != "complete" {
+		t.Fatal(rows)
 	}
 }
 
@@ -224,11 +227,12 @@ func TestSharedPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	const exact = "  hello\nworld  \n"
-	replace := FieldEdit{[]string{"transitions", "begin", "branches", "check"}, "prompt", map[string]string{"text": exact}}
-	if _, _, err := d.Render(Renames{Fields: []FieldEdit{replace}}); err == nil {
-		t.Fatal("allowed replacement of a shared prompt containing extensions")
+	check := d.Transitions["begin"].Branches["check"]
+	if err := check.Prompt.Encode(map[string]string{"text": exact}); err != nil {
+		t.Fatal(err)
 	}
-	raw, _, err := d.Render(Renames{Fields: []FieldEdit{{[]string{"transitions", "begin", "branches", "check", "prompt"}, "text", exact}}})
+	d.Transitions["begin"].Branches["check"] = check
+	raw, _, err := d.Render(Renames{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,8 +248,8 @@ func TestSharedPrompt(t *testing.T) {
 			t.Fatal(string(raw), err)
 		}
 	}
-	delete(d.Transitions["begin"].Branches, "next")
-	if _, _, err := d.Render(Renames{}); err == nil {
+	delete(reopened.Transitions["begin"].Branches, "next")
+	if _, _, err := reopened.Render(Renames{}); err == nil {
 		t.Fatal("surviving alias lost its definition")
 	}
 }
@@ -281,13 +285,42 @@ func TestClearInheritedFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.Render(Renames{Fields: []FieldEdit{{[]string{"nodes", "work"}, "group", nil}}}); err == nil {
+	work := d.Nodes["work"]
+	work.Group = nil
+	d.Nodes["work"] = work
+	if _, _, err := d.Render(Renames{}); err == nil {
 		t.Error("accepted an inherited group after clear")
 	}
+	work.Group = new(Key("team"))
+	d.Nodes["work"] = work
 	ref := BranchRef{"finish", "next"}
 	d.Transitions["finish"].Branches["next"].Parameters[0].Key = nil
 	if _, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 0, 1: 1}}}}); err == nil {
 		t.Error("accepted an inherited Parameter key after clear")
+	}
+
+	d, err = Decode([]byte(strings.Replace(sample, "kind: script, script_path:", "kind: script, name: null, script_path:", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	work = d.Nodes["work"]
+	work.Group = nil
+	d.Nodes["work"] = work
+	candidate, err := d.Prepare(d.Definition, Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, saved, _, err := candidate.Finalize(d.ID, d.Revision, nil)
+	if err != nil || saved.Nodes["work"].Group != nil {
+		t.Fatal(string(raw), err)
+	}
+	root, err := yaml.Parse(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := root.Pipe(yaml.Lookup("nodes", "check", "name"))
+	if err != nil || name == nil || !name.IsTaggedNull() {
+		t.Fatal("unchanged authored null was lost", err)
 	}
 }
 
@@ -332,7 +365,7 @@ func TestSharedParameterListMovesOnce(t *testing.T) {
 	}
 }
 
-func TestAmbiguousParameterPositions(t *testing.T) {
+func TestParameterPositionsAfterNull(t *testing.T) {
 	d, err := Decode([]byte(strings.Replace(sample, "{key: two}", "null, {key: two, x-note: keep}", 1)))
 	if err != nil {
 		t.Fatal(err)
@@ -340,8 +373,17 @@ func TestAmbiguousParameterPositions(t *testing.T) {
 	ref := BranchRef{"finish", "next"}
 	params := d.Transitions["finish"].Branches["next"].Parameters
 	params[0], params[1] = params[1], params[0]
-	if _, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 1, 1: 0}}}}); err == nil {
-		t.Fatal("allowed a move with mismatched authored and decoded row positions")
+	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 1, 1: 0}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := got.Transitions["finish"].Branches["next"].Parameters
+	if *rows[0].Key != "one" || *rows[1].Key != "two" {
+		t.Fatal(rows)
 	}
 }
 
@@ -359,7 +401,12 @@ func TestSharedParameterDescription(t *testing.T) {
 		t.Fatal("accepted conflicting descriptions for one shared value")
 	}
 	for _, description := range []string{"original", "second"} {
-		rows[0].Description = description
+		d, err := Decode([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := d.Transitions["finish"].Branches["next"].Parameters
+		rows[0].Description, rows[1].Description = description, "second"
 		raw, _, err := d.Render(edit)
 		if err != nil {
 			t.Fatal(err)
@@ -376,7 +423,7 @@ func TestSharedParameterDescription(t *testing.T) {
 }
 
 func TestOrderedParameters(t *testing.T) {
-	input := strings.Replace(sample, "{key: two}, {key: one}", "{key: null, x: first}, {x: second}, {key: '', x: third}", 1)
+	input := strings.Replace(sample, "{key: two}, {key: one}", "null, {key: null, x: first}, {x: second}, {key: '', x: third}", 1)
 	d, err := Decode([]byte(input))
 	if err != nil {
 		t.Fatal(err)
@@ -384,11 +431,7 @@ func TestOrderedParameters(t *testing.T) {
 	ref := BranchRef{"finish", "next"}
 	params := d.Transitions["finish"].Branches["next"].Parameters
 	params[0], params[1] = params[1], params[0]
-	replace := FieldEdit{[]string{"transitions", "finish", "branches", "next"}, "parameters", params}
-	if _, _, err := d.Render(Renames{Fields: []FieldEdit{replace}}); err == nil {
-		t.Fatal("allowed whole-list replacement to discard row extensions")
-	}
-	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 1, 1: 0, 2: 2}}}})
+	raw, evidence, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 1, 1: 0, 2: 2}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,8 +444,13 @@ func TestOrderedParameters(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := list.Elements()
-	if err != nil || len(rows) != 3 || rows[0].Field("key") != nil || !rows[1].Field("key").Value.IsTaggedNull() || rows[2].Field("key").Value.IsTaggedNull() || yaml.GetValue(rows[0].Field("x").Value) != "second" || yaml.GetValue(rows[1].Field("x").Value) != "first" {
+	if err != nil || len(rows) != 4 || !rows[0].IsTaggedNull() || rows[1].Field("key") != nil || !rows[2].Field("key").Value.IsTaggedNull() || rows[3].Field("key").Value.IsTaggedNull() || yaml.GetValue(rows[1].Field("x").Value) != "second" || yaml.GetValue(rows[2].Field("x").Value) != "first" {
 		t.Fatal(string(raw), err)
+	}
+	for i := range params {
+		if !evidence.PreservedInvalidKey(branchKey(ref), i) {
+			t.Fatalf("missing invalid key evidence for Parameter %d", i)
+		}
 	}
 }
 

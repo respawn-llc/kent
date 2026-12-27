@@ -2,49 +2,23 @@ package workflowsvc
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 
 	"core/server/chatcontext"
 	"core/server/workflow"
 	"core/server/workflowfile"
 	"core/server/workflowstore"
 	"core/shared/config"
-	"core/shared/fileinstall"
+	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
 )
 
-type WorkflowFileCreateRequest struct {
-	Path        string
-	Name        string
-	ProjectID   *string
-	WorkspaceID *string
-}
-
-type WorkflowFileCopyRequest struct {
-	Path        string
-	WorkspaceID *string
-	Base        WorkflowFileBase
-	Definition  workflowfile.Definition
-	Edits       workflowfile.Renames
-}
-
 func (s *Service) WorkflowCreateDirectory(ctx context.Context, projectID *string) (string, error) {
-	if projectID == nil {
-		return s.globalWorkflowDirectory(), nil
-	}
-	w, err := s.metadata.ResolveProjectSourceWorkspace(ctx, *projectID)
-	if err != nil {
-		return "", err
-	}
-	return workspaceWorkflowDirectory(w.CanonicalRootPath), nil
+	return s.workflowDirectory(ctx, projectID, nil)
 }
 
 func (s *Service) SuggestWorkflowCopyPath(ctx context.Context, path string) (string, error) {
@@ -52,9 +26,9 @@ func (s *Service) SuggestWorkflowCopyPath(ctx context.Context, path string) (str
 	if err != nil {
 		return "", err
 	}
-	stem := strings.TrimSuffix(path, filepath.Ext(path))
+	dir, name := filepath.Split(path)
 	for n := 1; ; n++ {
-		candidate := fmt.Sprintf("%s-%d.kwf", stem, n)
+		candidate := filepath.Join(dir, workflowfile.NumberedFilename(name, n))
 		if _, err := os.Lstat(candidate); err == nil {
 			continue
 		} else if !errors.Is(err, fs.ErrNotExist) {
@@ -67,95 +41,68 @@ func (s *Service) SuggestWorkflowCopyPath(ctx context.Context, path string) (str
 	}
 }
 
-func (s *Service) CreateWorkflowFile(ctx context.Context, req WorkflowFileCreateRequest, settings chatcontext.FixedRootWorkspaceResolver) (WorkflowFileSaveResult, error) {
-	return observeTaskOperation(ctx, s.currentNodeExecution, func(owned context.Context) (WorkflowFileSaveResult, error) {
-		if req.ProjectID != nil {
-			req.ProjectID = new(strings.TrimSpace(*req.ProjectID))
-			if req.WorkspaceID == nil {
-				w, err := s.metadata.ResolveProjectSourceWorkspace(owned, *req.ProjectID)
-				if err != nil {
-					return WorkflowFileSaveResult{}, err
-				}
-				req.WorkspaceID = &w.ID
-			}
+func (s *Service) CreateWorkflowFile(ctx context.Context, req *pb.FileCreateRequest, settings chatcontext.FixedRootWorkspaceResolver) (*pb.FileSaveResponse, error) {
+	return observeTaskOperation(ctx, s.currentNodeExecution, func(owned context.Context) (*pb.FileSaveResponse, error) {
+		project := req.ProjectId
+		if project != nil {
+			project = new(strings.TrimSpace(*project))
+		}
+		path, workspace, err := s.workflowFilePath(owned, req.Destination.Path, req.Destination.WorkspaceId, project)
+		if err != nil {
+			return nil, err
 		}
 		d := workflowfile.Document{Definition: workflowfile.Definition{
 			ID: runtimeids.NewWorkflowID(), Revision: 1, Name: strings.TrimSpace(req.Name),
-			Nodes: workflowfile.Keyed[workflowfile.Node]{"start": {Kind: workflow.NodeKindStart}},
+			Nodes: workflowfile.Keyed[workflowfile.Node]{},
 		}}
-		raw, _, err := d.Render(workflowfile.Renames{})
-		if err != nil {
-			return WorkflowFileSaveResult{}, err
+		for _, node := range workflow.StarterNodes() {
+			d.Nodes[workflowfile.Key(node.Key)] = workflowfile.Node{Kind: node.Kind, Name: &node.Name}
 		}
-		return s.installNewWorkflowFile(owned, req.Path, req.WorkspaceID, settings, raw, nil, req.ProjectID)
+		prepared, err := d.Prepare(d.Definition, workflowfile.Renames{})
+		if err != nil {
+			return nil, err
+		}
+		raw, doc, _, err := prepared.Finalize(d.ID, d.Revision, nil)
+		if err != nil {
+			return nil, err
+		}
+		return s.installNewWorkflowFile(owned, path, workspace, settings, raw, doc, nil, project)
 	})
 }
 
-func (s *Service) SaveWorkflowFileCopy(ctx context.Context, req WorkflowFileCopyRequest, settings chatcontext.FixedRootWorkspaceResolver) (WorkflowFileSaveResult, error) {
-	return observeTaskOperation(ctx, s.currentNodeExecution, func(owned context.Context) (WorkflowFileSaveResult, error) {
-		draft, err := renderWorkflowFileDraft(req.Base, req.Definition, req.Edits)
+func (s *Service) SaveWorkflowFileCopy(ctx context.Context, req *pb.FileCopyRequest, settings chatcontext.FixedRootWorkspaceResolver) (*pb.FileSaveResponse, error) {
+	return observeTaskOperation(ctx, s.currentNodeExecution, func(owned context.Context) (*pb.FileSaveResponse, error) {
+		_, draft, err := prepareFileEdit(req.Edit)
 		if err != nil {
-			return WorkflowFileSaveResult{Outcome: FileSaveInvalidDraft, CandidateError: err}, nil
+			return invalidFileDraft(err), nil
 		}
-		raw, _, err := draft.renderAt(runtimeids.NewWorkflowID(), 1)
+		raw, doc, evidence, err := draft.Finalize(runtimeids.NewWorkflowID(), 1, nil)
 		if err != nil {
-			return WorkflowFileSaveResult{Outcome: FileSaveInvalidDraft, CandidateError: err}, nil
+			return invalidFileDraft(err), nil
 		}
-		return s.installNewWorkflowFile(owned, req.Path, req.WorkspaceID, settings, raw, draft.evidence, nil)
+		path, workspace, err := s.workflowFilePath(owned, req.Destination.Path, req.Destination.WorkspaceId, nil)
+		if err != nil {
+			return nil, err
+		}
+		return s.installNewWorkflowFile(owned, path, workspace, settings, raw, doc, evidence, nil)
 	})
 }
 
-func (s *Service) installNewWorkflowFile(ctx context.Context, path string, workspaceID *string, settings chatcontext.FixedRootWorkspaceResolver, raw []byte, evidence *workflowfile.SavedEdit, project *string) (WorkflowFileSaveResult, error) {
-	path, workspaceID, err := s.workflowFileSelectionPath(ctx, path, workspaceID)
+func (s *Service) installNewWorkflowFile(ctx context.Context, path string, workspaceID *string, settings chatcontext.FixedRootWorkspaceResolver, raw []byte, doc *workflowfile.Document, evidence *workflowfile.SavedEdit, project *string) (*pb.FileSaveResponse, error) {
+	path, err := resolveWorkflowFilePath(path, config.ResolveExistingAncestorRealPath)
 	if err != nil {
-		return WorkflowFileSaveResult{}, err
+		return nil, err
 	}
-	path, err = config.ResolveExistingAncestorRealPath(path)
+	f := WorkflowFileSelection{WorkspaceID: workspaceID, Document: doc, Base: fileBase(raw), Source: workflowstore.FileSourceStatus{Path: path}}
+	status, root, err := s.inspectWorkflowFile(ctx, f)
 	if err != nil {
-		return WorkflowFileSaveResult{}, err
+		return nil, err
 	}
-	if !utf8.ValidString(path) || filepath.Ext(path) != ".kwf" {
-		return WorkflowFileSaveResult{}, errors.New("expected a UTF-8 path with a .kwf extension")
-	}
-	doc, err := workflowfile.Decode(raw)
-	if err != nil {
-		return WorkflowFileSaveResult{}, err
-	}
-	base := WorkflowFileBase{Bytes: raw, Fingerprint: sha256.Sum256(raw)}
-	f := WorkflowFileSelection{WorkspaceID: workspaceID, Document: doc, Base: &base, Source: workflowstore.FileSourceStatus{Path: path}}
-	status, root, err := s.store.InspectWorkflowFileSource(ctx, f.applyRequest())
-	if err != nil {
-		return WorkflowFileSaveResult{}, err
-	}
-	result := WorkflowFileSaveResult{Source: &status}
+	result := &pb.FileSaveResponse{Source: workflowFileSource(&status)}
 	if status.Outcome == workflowstore.FileSourceIdentityConflict {
-		result.Outcome = FileSaveSourceError
+		result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SOURCE_ERROR
 		return result, nil
 	}
-	canWrite, err := result.validateDraftForWrite(doc.Definition, root, evidence, settings)
-	if err != nil {
-		return result, err
-	}
-	if !canWrite {
-		result.Outcome = FileSaveInvalidDraft
-		return result, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return result, err
-	}
-	published, err := (fileinstall.Options{}).Write(path, raw, fileinstall.Create, nil)
-	if !published {
-		return result, err
-	}
-	if err != nil {
-		slog.Warn("clean up Workflow file staging", "path", path, "error", err)
-	}
-	result.Saved = &SavedWorkflowFile{Path: path, ID: doc.ID, Revision: doc.Revision, Base: base, Changed: true}
-	s.rememberWorkflowFile(ctx, path, doc.Name)
-	result.Outcome = FileSaved
-	if project != nil {
-		applied, err := s.attachWorkflowFile(ctx, *project, path, workspaceID, &doc.ID, settings)
-		result.recordApply(applied, err)
-	}
-	return result, nil
+	opts := workflowFileApplyOptions{project: project, saved: evidence}
+	return result, s.saveFileCandidate(ctx, result, f, root, settings, nil, opts, nil)
 }

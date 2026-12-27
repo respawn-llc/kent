@@ -17,8 +17,6 @@ import (
 
 	"core/server/chatcontext"
 	"core/server/workflow"
-	"core/server/workflowfile"
-	"core/server/workflowstore"
 	"core/shared/config"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
@@ -73,7 +71,7 @@ transitions:
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := s.ApplyWorkflowFile(caller, path, &b.WorkspaceID, settings, nil, nil)
+		_, err := s.ApplyWorkflowFile(caller, &pb.FileApplyRequest{Selection: &pb.FileSelection{Path: path, WorkspaceId: &b.WorkspaceID}}, settings)
 		result <- err
 	}()
 	select {
@@ -122,46 +120,48 @@ nodes:
 `, schema, revision, id)
 	}
 	write(authored(1, 1, id))
-	apply := func() (workflowstore.FileApplyResult, error) {
-		return s.ApplyWorkflowFile(ctx, "source.kwf", &b.WorkspaceID, settings, nil, nil)
+	selection := &pb.FileSelection{Path: "source.kwf", WorkspaceId: &b.WorkspaceID}
+	apply := func() (*pb.FileApplyResponse, error) {
+		return s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: selection}, settings)
 	}
-	if r, err := apply(); err != nil || r.Outcome != workflowstore.FileApplied {
+	if r, err := apply(); err != nil || r.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED {
 		t.Fatalf("initial Apply: %+v %v", r, err)
 	}
-	check := func(want workflowstore.FileSourceOutcome) {
+	check := func(want pb.FileSourceOutcome) {
 		t.Helper()
-		status, err := s.WorkflowFileSourceStatus(ctx, "source.kwf", &b.WorkspaceID)
+		status, err := s.WorkflowFileSourceStatus(ctx, selection)
 		if err != nil || status.Path != path || status.Outcome != want || status.Diagnostic == nil {
 			t.Fatalf("source status: %+v, err=%v, want=%s", status, err, want)
 		}
 		r, err := apply()
-		if err != nil || r.Outcome != workflowstore.FileSourceError || r.Source == nil || r.Source.Outcome != want ||
+		if err != nil || r.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_SOURCE_ERROR || r.Source == nil || r.Source.Outcome != want ||
 			r.Source.Path != status.Path || r.Source.Diagnostic == nil {
 			t.Fatalf("Apply: %+v, err=%v, want=%s", r, err, want)
 		}
 	}
 	write([]byte("schema_version: ["))
-	check(workflowstore.FileSourceMalformed)
+	check(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MALFORMED)
 	write(authored(999, 1, id))
-	check(workflowstore.FileSourceUnsupported)
+	check(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNSUPPORTED)
 	replacement := runtimeids.NewWorkflowID()
 	replacementBytes := authored(1, 1, replacement)
 	write(replacementBytes)
-	check(workflowstore.FileSourceIdentityConflict)
-	opened, err := s.OpenWorkflowFile(ctx, "source.kwf", &b.WorkspaceID, settings)
-	if err != nil || opened.Document == nil || opened.Document.ID != replacement || opened.Base == nil ||
-		!bytes.Equal(opened.Base.Bytes, replacementBytes) || opened.Base.Fingerprint != sha256.Sum256(replacementBytes) ||
-		opened.Source.Outcome != workflowstore.FileSourceIdentityConflict || opened.ValidationRoot == nil || *opened.ValidationRoot != b.CanonicalRoot {
+	check(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT)
+	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+	hash := sha256.Sum256(replacementBytes)
+	if err != nil || opened.GetEdit().GetDraft().GetWorkflowId() != replacement.String() ||
+		!bytes.Equal(opened.Edit.Base.AuthoredBytes, replacementBytes) || !bytes.Equal(opened.Edit.Base.Fingerprint, hash[:]) ||
+		opened.Source.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT || opened.GetValidationRoot() != b.CanonicalRoot {
 		t.Fatalf("open conflicting file for repair: %+v, %v", opened, err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	check(workflowstore.FileSourceMissing)
+	check(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MISSING)
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	check(workflowstore.FileSourceUnreadable)
+	check(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNREADABLE)
 	_, record, err := s.store.GetDefinition(ctx, id)
 	if err != nil || record.Version != 1 {
 		t.Fatalf("applied definition: %+v %v", record, err)
@@ -212,26 +212,30 @@ transitions:
 			t.Fatal(err)
 		}
 	}
-	apply := func(want workflowstore.ApplyOutcome) workflowstore.FileApplyResult {
+	req := &pb.FileApplyRequest{Selection: &pb.FileSelection{Path: "source.kwf", WorkspaceId: &b.WorkspaceID}}
+	apply := func(want pb.FileApplyOutcome) *pb.FileApplyResponse {
 		t.Helper()
-		selected, workspace, confirmation := WorkflowFileApplyInput(&pb.FileApplyRequest{
-			Selection: &pb.FileSelection{Path: "source.kwf", WorkspaceId: &b.WorkspaceID},
-		})
-		r, err := s.ApplyWorkflowFile(ctx, selected, workspace, resolver, nil, confirmation)
-		if err != nil || r.Outcome != want {
-			t.Fatalf("%s: err=%v source=%v blockers=%v", r.Outcome, err, r.Source, r.Graph.Blockers)
+		r, err := s.ApplyWorkflowFile(ctx, req, resolver)
+		if err != nil || r.GetApply().GetOutcome() != want {
+			t.Fatalf("Apply: %v, %v; want %v", r, err, want)
 		}
 		return r
 	}
-	missing := func(r workflowstore.FileApplyResult) bool {
-		return slices.ContainsFunc(r.Graph.ValidationResults[workflow.ValidationContextExecution].Errors, func(e workflow.ValidationError) bool { return e.Code == workflow.CodeAgentRoleMissing })
+	missing := func(results []*pb.ModeValidationResult) bool {
+		for _, v := range results {
+			if v.Mode == pb.ValidationMode_WORKFLOW_VALIDATION_MODE_EXECUTION {
+				return slices.ContainsFunc(v.Result.Errors, func(e *pb.WorkflowValidationError) bool {
+					return e.Code == pb.ValidationErrorCode_VALIDATION_ERROR_CODE_AGENT_ROLE_MISSING
+				})
+			}
+		}
+		return false
 	}
-	apply(workflowstore.FileSourceError)
+	apply(pb.FileApplyOutcome_FILE_APPLY_OUTCOME_SOURCE_ERROR)
 	if err := os.WriteFile(path, []byte("schema_version: 1\nrevision: ["), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var malformed workflowfile.DecodeError
-	if r := apply(workflowstore.FileSourceError); !errors.As(r.Source.Diagnostic, &malformed) || malformed.Path != path || malformed.Cause == nil {
+	if r := apply(pb.FileApplyOutcome_FILE_APPLY_OUTCOME_SOURCE_ERROR); r.GetSource().GetOutcome() != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MALFORMED || r.Source.Path != path || r.Source.Diagnostic == nil {
 		t.Fatal(r.Source.Diagnostic)
 	}
 	write(1)
@@ -240,24 +244,22 @@ transitions:
 		if err := os.Link(path, invalid); err != nil {
 			t.Fatal(err)
 		}
-		if r, err := s.ApplyWorkflowFile(ctx, invalid, nil, resolver, nil, nil); err != nil || r.Outcome != workflowstore.FileSourceError {
+		if r, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: &pb.FileSelection{Path: invalid}}, resolver); err != nil || r.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_SOURCE_ERROR {
 			t.Fatal(r, err)
 		}
 	}
 	b.WorkspaceID = " " + b.WorkspaceID + " "
-	initial := apply(workflowstore.FileApplied)
-	if missing(initial) {
-		t.Fatal(initial.Graph.ValidationResults)
+	initial := apply(pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED)
+	if missing(initial.Apply.ValidationResults) {
+		t.Fatal(initial.Apply.ValidationResults)
 	}
 	open := func(workspaceID *string) bool {
 		t.Helper()
-		opened, err := s.OpenWorkflowFile(ctx, path, workspaceID, resolver)
-		if err != nil || opened.CandidateError != nil || opened.ValidationRoot == nil || *opened.ValidationRoot != b.CanonicalRoot {
+		opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: &pb.FileSelection{Path: path, WorkspaceId: workspaceID}}}, resolver)
+		if err != nil || opened.CandidateDiagnostic != nil || opened.GetValidationRoot() != b.CanonicalRoot {
 			t.Fatalf("Open: %+v, %v", opened, err)
 		}
-		return slices.ContainsFunc(opened.ValidationResults[workflow.ValidationContextExecution].Errors, func(e workflow.ValidationError) bool {
-			return e.Code == workflow.CodeAgentRoleMissing
-		})
+		return missing(opened.ValidationResults)
 	}
 	if open(&b.WorkspaceID) || open(nil) {
 		t.Fatal("Open did not use the configured role")
@@ -267,10 +269,10 @@ transitions:
 		t.Fatal(err)
 	}
 	writeSettings("[broken")
-	apply(workflowstore.FileAlreadyApplied)
+	apply(pb.FileApplyOutcome_FILE_APPLY_OUTCOME_ALREADY_APPLIED)
 	write(5)
-	r, err := s.ApplyWorkflowFile(ctx, "source.kwf", &b.WorkspaceID, resolver, nil, nil)
-	if err == nil || r.Source == nil || r.Source.Outcome != workflowstore.FileSourceAvailable ||
+	r, err := s.ApplyWorkflowFile(ctx, req, resolver)
+	if err == nil || r.Source == nil || r.Source.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE ||
 		r.Source.Revision == nil || *r.Source.Revision != 5 || r.Source.AppliedRevision == nil || *r.Source.AppliedRevision != 1 {
 		t.Fatalf("eligible file when settings fail: %+v %v", r, err)
 	}
@@ -280,10 +282,10 @@ transitions:
 	}
 	slices.Reverse(nodes)
 	write(5)
-	result := apply(workflowstore.FileApplied)
+	result := apply(pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED)
 	after, record, err := s.store.GetDefinition(ctx, id)
-	if err != nil || record.Version != 5 || !reflect.DeepEqual(first, after) || !missing(result) {
-		t.Fatal(after, record, result.Graph.ValidationResults, err)
+	if err != nil || record.Version != 5 || !reflect.DeepEqual(first, after) || !missing(result.Apply.ValidationResults) {
+		t.Fatal(after, record, result.Apply.ValidationResults, err)
 	}
 	if !slices.ContainsFunc(after.Edges, func(e workflow.Edge) bool { return e.PromptTemplate == "  hello\n " }) {
 		t.Fatal(after.Edges)

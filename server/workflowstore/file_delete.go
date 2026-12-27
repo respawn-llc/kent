@@ -2,12 +2,12 @@ package workflowstore
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"slices"
 
 	"core/server/metadata/sqlitegen"
-	"core/shared/runtimeids"
 )
 
 type LinkedWorkflowDeleteMode uint8
@@ -23,9 +23,7 @@ const (
 	LinkedWorkflowDeleteImpactChanged LinkedWorkflowDeleteBlockerKind = iota + 1
 	LinkedWorkflowDeleteCurrentNodes
 	LinkedWorkflowDeletePendingApprovals
-	LinkedWorkflowDeleteTaskBusy
 	LinkedWorkflowDeleteDefaultRequired
-	LinkedWorkflowDeleteSourceChanged
 )
 
 type LinkedWorkflowDeleteBlocker struct {
@@ -34,17 +32,8 @@ type LinkedWorkflowDeleteBlocker struct {
 }
 
 type LinkedWorkflowDeleteImpact struct {
-	Mode                    LinkedWorkflowDeleteMode
-	LinkID                  string
-	ProjectID               string
-	WorkflowID              runtimeids.WorkflowID
-	Version                 int64
-	TaskCount               int64
-	CurrentNodeCount        int64
-	PendingApprovalCount    int64
-	OtherProjectCount       int64
-	DefaultReplacementCount int64
-	SourcePath              *string
+	sqlitegen.GetLinkedWorkflowDeleteImpactRow
+	Mode LinkedWorkflowDeleteMode
 }
 
 type LinkedWorkflowDeleteResult struct {
@@ -55,17 +44,13 @@ type LinkedWorkflowDeleteResult struct {
 }
 
 func (i LinkedWorkflowDeleteImpact) Blockers(replacementDefault *string) []LinkedWorkflowDeleteBlocker {
-	var blockers []LinkedWorkflowDeleteBlocker
-	if i.CurrentNodeCount > 0 {
-		blockers = append(blockers, LinkedWorkflowDeleteBlocker{LinkedWorkflowDeleteCurrentNodes, i.CurrentNodeCount})
-	}
-	if i.PendingApprovalCount > 0 {
-		blockers = append(blockers, LinkedWorkflowDeleteBlocker{LinkedWorkflowDeletePendingApprovals, i.PendingApprovalCount})
-	}
-	if i.DefaultReplacementCount > 0 && replacementDefault == nil {
-		blockers = append(blockers, LinkedWorkflowDeleteBlocker{LinkedWorkflowDeleteDefaultRequired, i.DefaultReplacementCount})
-	}
-	return blockers
+	return slices.DeleteFunc([]LinkedWorkflowDeleteBlocker{
+		{LinkedWorkflowDeleteCurrentNodes, i.CurrentNodeCount},
+		{LinkedWorkflowDeletePendingApprovals, i.PendingApprovalCount},
+		{LinkedWorkflowDeleteDefaultRequired, i.DefaultReplacementCount},
+	}, func(b LinkedWorkflowDeleteBlocker) bool {
+		return b.Count <= 0 || b.Kind == LinkedWorkflowDeleteDefaultRequired && replacementDefault != nil
+	})
 }
 
 func (s *Store) PreviewLinkedWorkflowDelete(ctx context.Context, linkID string, mode LinkedWorkflowDeleteMode) (LinkedWorkflowDeleteImpact, error) {
@@ -80,31 +65,18 @@ func linkedWorkflowDeleteImpact(ctx context.Context, q *sqlitegen.Queries, linkI
 	if err != nil {
 		return LinkedWorkflowDeleteImpact{}, err
 	}
-	impact := LinkedWorkflowDeleteImpact{
-		Mode: mode, LinkID: row.LinkID, ProjectID: row.ProjectID, WorkflowID: row.WorkflowID, Version: row.Version,
-		TaskCount: row.TaskCount, CurrentNodeCount: row.CurrentNodeCount, PendingApprovalCount: row.PendingApprovalCount,
+	if mode == DeleteWorkflowTasksOnly {
+		row.OtherProjectCount, row.DefaultReplacementCount = 0, 0
+		row.Path = sql.NullString{}
+	} else if row.Path.Valid && row.CanonicalRootPath.Valid {
+		row.Path.String = filepath.Join(row.CanonicalRootPath.String, row.Path.String)
 	}
-	if mode == DeleteWorkflowTasksAndFile {
-		impact.OtherProjectCount, impact.DefaultReplacementCount = row.OtherProjectCount, row.DefaultReplacementCount
-		if row.Path.Valid {
-			path := row.Path.String
-			if row.CanonicalRootPath.Valid {
-				path = filepath.Join(row.CanonicalRootPath.String, path)
-			}
-			impact.SourcePath = &path
-		}
-	}
-	return impact, nil
+	row.CanonicalRootPath = sql.NullString{}
+	return LinkedWorkflowDeleteImpact{row, mode}, nil
 }
 
 func (s *Store) ListLinkedWorkflowTaskIDs(ctx context.Context, linkID string) ([]string, error) {
 	return s.queries.ListLinkedWorkflowTaskIDs(ctx, linkID)
-}
-
-func (i LinkedWorkflowDeleteImpact) Matches(other LinkedWorkflowDeleteImpact) bool {
-	path, otherPath := i.SourcePath, other.SourcePath
-	i.SourcePath, other.SourcePath = nil, nil
-	return i == other && (path == nil && otherPath == nil || path != nil && otherPath != nil && *path == *otherPath)
 }
 
 func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWorkflowDeleteImpact, admittedTaskIDs []string, replacementDefault *string) (LinkedWorkflowDeleteResult, error) {
@@ -126,7 +98,7 @@ func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWor
 		return LinkedWorkflowDeleteResult{}, err
 	}
 	result := LinkedWorkflowDeleteResult{Impact: impact, Blockers: impact.Blockers(replacementDefault)}
-	if !current.Matches(impact) || !slices.Equal(taskIDs, admittedTaskIDs) {
+	if current != impact || !slices.Equal(taskIDs, admittedTaskIDs) {
 		result.Blockers = append(result.Blockers, LinkedWorkflowDeleteBlocker{LinkedWorkflowDeleteImpactChanged, 1})
 	}
 	if len(result.Blockers) > 0 {
@@ -138,9 +110,6 @@ func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWor
 	}
 	now := s.now().UnixMilli()
 	if err := q.TouchLinkedWorkflowDependencySurvivors(ctx, sqlitegen.TouchLinkedWorkflowDependencySurvivorsParams{LinkID: impact.LinkID, UpdatedAtUnixMs: now}); err != nil {
-		return LinkedWorkflowDeleteResult{}, err
-	}
-	if err := q.DeleteLinkedWorkflowTaskPendingApprovals(ctx, impact.LinkID); err != nil {
 		return LinkedWorkflowDeleteResult{}, err
 	}
 	// Current nodes can restrict deletion of their Task-owned fanout rows.

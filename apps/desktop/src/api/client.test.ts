@@ -427,6 +427,8 @@ describe("ApiClient", () => {
                   },
                   projectLink: {
                     default: true,
+                    id: "link-1",
+                    sourcePath: "/work/delivery.kwf",
                   },
                 },
               ],
@@ -499,9 +501,10 @@ describe("ApiClient", () => {
         {
           id: "11111111-1111-4111-8111-111111111111",
           name: "Delivery",
+          description: "Ship",
           version: 4,
           executionTargetPolicy: { mode: "custom_ref", customRef: "release/v1" },
-          projectLink: { isDefault: true },
+          projectLink: { isDefault: true, id: "link-1", sourcePath: "/work/delivery.kwf" },
         },
       ],
     });

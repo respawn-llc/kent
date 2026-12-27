@@ -12,7 +12,11 @@ import (
 const Extension = ".kwf"
 
 // Use a byte budget so generated filenames also fit byte-limited filesystems.
-const maxFilenameBytes = 255
+const maxStemBytes = 255 - len(Extension)
+
+func IsNativePath(path string) bool {
+	return utf8.ValidString(path) && filepath.Ext(path) == Extension
+}
 
 func GlobalDirectory(persistenceRoot string) string {
 	return filepath.Join(persistenceRoot, "workflows")
@@ -20,25 +24,21 @@ func GlobalDirectory(persistenceRoot string) string {
 
 func Filename(name string) *string {
 	stem := pathutil.NormalizedStem(name)
-	if stem == nil || pathutil.WindowsReservedFilename(*stem) {
+	if stem == nil || len(*stem) > maxStemBytes || pathutil.WindowsReservedFilename(*stem) {
 		return nil
 	}
-	filename := *stem + Extension
-	if len(filename) > maxFilenameBytes {
-		return nil
-	}
-	return &filename
+	return new(*stem + Extension)
 }
 
 // NumberedFilename adds a collision suffix to an already normalized filename.
 func NumberedFilename(filename string, number int) string {
 	stem := strings.TrimSuffix(filename, Extension)
-	suffix := "-" + strconv.Itoa(number) + Extension
-	if limit := maxFilenameBytes - len(suffix); len(stem) > limit {
+	suffix := "-" + strconv.Itoa(number)
+	if limit := maxStemBytes - len(suffix); len(stem) > limit {
 		for !utf8.RuneStart(stem[limit]) {
 			limit--
 		}
 		stem = strings.TrimRight(stem[:limit], "-")
 	}
-	return stem + suffix
+	return stem + suffix + Extension
 }

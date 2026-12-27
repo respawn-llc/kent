@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
 	"core/shared/runtimeids"
@@ -189,7 +190,7 @@ func (s *Store) SetDefaultProjectWorkflowLink(ctx context.Context, projectID str
 func (s *Store) UnlinkProjectWorkflow(ctx context.Context, linkID string, replacementDefaultLinkID string) (ProjectWorkflowUnlinkResult, error) {
 	now := s.now().UnixMilli()
 	linkID = strings.TrimSpace(linkID)
-	replacementDefaultLinkID = strings.TrimSpace(replacementDefaultLinkID)
+	replacement := metadata.OptionalString(nullableString(replacementDefaultLinkID))
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ProjectWorkflowUnlinkResult{}, err
@@ -201,7 +202,7 @@ func (s *Store) UnlinkProjectWorkflow(ctx context.Context, linkID string, replac
 		return ProjectWorkflowUnlinkResult{}, err
 	}
 	result := ProjectWorkflowUnlinkResult{LinkID: link.ID, ProjectID: link.ProjectID, WorkflowID: link.WorkflowID}
-	if replacementDefaultLinkID != "" && replacementDefaultLinkID == link.ID {
+	if replacement != nil && *replacement == link.ID {
 		return ProjectWorkflowUnlinkResult{}, ErrReplacementDefaultInvalid
 	}
 	taskRefs, err := q.CountTasksByProjectWorkflowLink(ctx, link.ID)
@@ -224,10 +225,6 @@ func (s *Store) UnlinkProjectWorkflow(ctx context.Context, linkID string, replac
 			Tasks:   refs,
 		})
 		return result, nil
-	}
-	var replacement *string
-	if replacementDefaultLinkID != "" {
-		replacement = &replacementDefaultLinkID
 	}
 	replacements, err := unlinkUnreferencedWorkflow(ctx, q, now, link.ProjectID, link.ID, replacement)
 	if err != nil {

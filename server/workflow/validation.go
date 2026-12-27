@@ -515,6 +515,7 @@ func (s *validationState) validateParameters(edge Edge, ref ValidationError) {
 		key := strings.TrimSpace(parameter.Key)
 		parameterRef := ref
 		parameterRef.FieldName = key
+		parameterRef.ParameterIndex = &index
 		purpose := CanonicalParameterPurpose(parameter.Purpose)
 		switch purpose {
 		case ParameterPurposeOrdinary, ParameterPurposeTargetAssignee, ParameterPurposeTargetThinking:
@@ -528,9 +529,7 @@ func (s *validationState) validateParameters(edge Edge, ref ValidationError) {
 			seenPurposes[purpose] = true
 		}
 		if key == "" || !workflowkey.Valid(key) || len(key) > MaxParameterKeyChars || workflowkey.ReservedParameter(key) {
-			keyRef := parameterRef
-			keyRef.ParameterIndex = &index
-			s.addHard(CodeInvalidParameter, fmt.Sprintf("%s: parameter #%d %s", edgeMessageSubject(edge), ordinal, "key is invalid"), keyRef)
+			s.addHard(CodeInvalidParameter, fmt.Sprintf("%s: parameter #%d %s", edgeMessageSubject(edge), ordinal, "key is invalid"), parameterRef)
 		}
 		if seen[key] {
 			s.addHard(CodeDuplicateParameter, fmt.Sprintf("%s: parameter #%d %s", edgeMessageSubject(edge), ordinal, "key must be unique per transition branch"), parameterRef)

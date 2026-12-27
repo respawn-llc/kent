@@ -1031,17 +1031,6 @@ func (q *Queries) DeleteLinkedWorkflowTaskCurrentNodes(ctx context.Context, link
 	return err
 }
 
-const deleteLinkedWorkflowTaskPendingApprovals = `-- name: DeleteLinkedWorkflowTaskPendingApprovals :exec
-DELETE FROM task_pending_approvals
-WHERE source_task_id IN (SELECT id FROM tasks WHERE project_workflow_link_id = ?1)
-`
-
-func (q *Queries) DeleteLinkedWorkflowTaskPendingApprovals(ctx context.Context, linkID string) error {
-	_, err := q.db.ExecContext(ctx, deleteLinkedWorkflowTaskPendingApprovals, linkID)
-	err = recordQueryError(ctx, err, deleteLinkedWorkflowTaskPendingApprovals, 1)
-	return err
-}
-
 const deleteLinkedWorkflowTasks = `-- name: DeleteLinkedWorkflowTasks :execrows
 DELETE FROM tasks WHERE project_workflow_link_id = ?1
 `
@@ -5086,63 +5075,6 @@ func (q *Queries) ListProjectTaskIDs(ctx context.Context, projectID string) ([]s
 	return items, nil
 }
 
-const listProjectWorkflowFiles = `-- name: ListProjectWorkflowFiles :many
-SELECT l.id AS link_id, l.workflow_id, l.is_default, w.name, s.path, ws.canonical_root_path
-FROM project_workflow_link_records l
-JOIN workflows w ON w.id = l.workflow_id
-LEFT JOIN workflow_sources s ON s.workflow_id = l.workflow_id
-LEFT JOIN workspaces ws ON ws.id = s.workspace_id
-WHERE l.project_id = ?1
-ORDER BY l.is_default DESC, l.created_at_unix_ms ASC, l.id ASC
-LIMIT ?2 OFFSET ?3
-`
-
-type ListProjectWorkflowFilesParams struct {
-	ProjectID  string
-	LimitRows  int64
-	OffsetRows int64
-}
-
-type ListProjectWorkflowFilesRow struct {
-	LinkID            string
-	WorkflowID        runtimeids.WorkflowID
-	IsDefault         int64
-	Name              string
-	Path              sql.NullString
-	CanonicalRootPath sql.NullString
-}
-
-func (q *Queries) ListProjectWorkflowFiles(ctx context.Context, arg ListProjectWorkflowFilesParams) ([]ListProjectWorkflowFilesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listProjectWorkflowFiles, arg.ProjectID, arg.LimitRows, arg.OffsetRows)
-	err = recordQueryError(ctx, err, listProjectWorkflowFiles, 3)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListProjectWorkflowFilesRow
-	for rows.Next() {
-		var i ListProjectWorkflowFilesRow
-		if err := recordQueryError(ctx, rows.Scan(
-			&i.LinkID,
-			&i.WorkflowID,
-			&i.IsDefault,
-			&i.Name,
-			&i.Path,
-			&i.CanonicalRootPath,
-		), listProjectWorkflowFiles, 3); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := recordQueryError(ctx, rows.Close(), listProjectWorkflowFiles, 3); err != nil {
-		return nil, err
-	}
-	if err := recordQueryError(ctx, rows.Err(), listProjectWorkflowFiles, 3); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listProjectWorkflowLinkTaskReferences = `-- name: ListProjectWorkflowLinkTaskReferences :many
 SELECT
     id,
@@ -5739,19 +5671,13 @@ func (q *Queries) ListSessionsTargetingWorktreePage(ctx context.Context, arg Lis
 
 const listSourcelessWorkflowIDs = `-- name: ListSourcelessWorkflowIDs :many
 SELECT w.id FROM workflows w
-WHERE w.id >= COALESCE(CAST(?1 AS BLOB), (SELECT MIN(id) FROM workflows))
-  AND NOT EXISTS (SELECT 1 FROM workflow_sources s WHERE s.workflow_id = w.id)
-ORDER BY w.id LIMIT ?2
+WHERE NOT EXISTS (SELECT 1 FROM workflow_sources s WHERE s.workflow_id = w.id)
+ORDER BY w.id LIMIT ?1
 `
 
-type ListSourcelessWorkflowIDsParams struct {
-	AfterID   []byte
-	LimitRows int64
-}
-
-func (q *Queries) ListSourcelessWorkflowIDs(ctx context.Context, arg ListSourcelessWorkflowIDsParams) ([]runtimeids.WorkflowID, error) {
-	rows, err := q.db.QueryContext(ctx, listSourcelessWorkflowIDs, arg.AfterID, arg.LimitRows)
-	err = recordQueryError(ctx, err, listSourcelessWorkflowIDs, 2)
+func (q *Queries) ListSourcelessWorkflowIDs(ctx context.Context, limitRows int64) ([]runtimeids.WorkflowID, error) {
+	rows, err := q.db.QueryContext(ctx, listSourcelessWorkflowIDs, limitRows)
+	err = recordQueryError(ctx, err, listSourcelessWorkflowIDs, 1)
 	if err != nil {
 		return nil, err
 	}
@@ -5759,15 +5685,15 @@ func (q *Queries) ListSourcelessWorkflowIDs(ctx context.Context, arg ListSourcel
 	var items []runtimeids.WorkflowID
 	for rows.Next() {
 		var id runtimeids.WorkflowID
-		if err := recordQueryError(ctx, rows.Scan(&id), listSourcelessWorkflowIDs, 2); err != nil {
+		if err := recordQueryError(ctx, rows.Scan(&id), listSourcelessWorkflowIDs, 1); err != nil {
 			return nil, err
 		}
 		items = append(items, id)
 	}
-	if err := recordQueryError(ctx, rows.Close(), listSourcelessWorkflowIDs, 2); err != nil {
+	if err := recordQueryError(ctx, rows.Close(), listSourcelessWorkflowIDs, 1); err != nil {
 		return nil, err
 	}
-	if err := recordQueryError(ctx, rows.Err(), listSourcelessWorkflowIDs, 2); err != nil {
+	if err := recordQueryError(ctx, rows.Err(), listSourcelessWorkflowIDs, 1); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -7252,11 +7178,16 @@ SELECT
     ) AS INTEGER) AS global_activity_at_unix_ms,
     project_latest_task.updated_at_unix_ms AS project_activity_at_unix_ms,
     project_link.is_default AS project_link_default,
+    project_link.id AS project_link_id,
+    source.path AS source_path,
+    source_workspace.canonical_root_path AS source_root,
     lower(workflows.name) AS project_name_order_key
 FROM workflows
 LEFT JOIN project_workflow_link_records project_link
     ON project_link.project_id = ?1
    AND project_link.workflow_id = workflows.id
+LEFT JOIN workflow_sources source ON source.workflow_id = project_link.workflow_id
+LEFT JOIN workspaces source_workspace ON source_workspace.id = source.workspace_id
 LEFT JOIN tasks project_latest_task
     ON project_latest_task.id = (
         SELECT latest_task.id
@@ -7308,6 +7239,9 @@ type ListWorkflowRecordsPageRow struct {
 	GlobalActivityAtUnixMs   int64
 	ProjectActivityAtUnixMs  sql.NullInt64
 	ProjectLinkDefault       sql.NullInt64
+	ProjectLinkID            sql.NullString
+	SourcePath               sql.NullString
+	SourceRoot               sql.NullString
 	ProjectNameOrderKey      string
 }
 
@@ -7340,6 +7274,9 @@ func (q *Queries) ListWorkflowRecordsPage(ctx context.Context, arg ListWorkflowR
 			&i.GlobalActivityAtUnixMs,
 			&i.ProjectActivityAtUnixMs,
 			&i.ProjectLinkDefault,
+			&i.ProjectLinkID,
+			&i.SourcePath,
+			&i.SourceRoot,
 			&i.ProjectNameOrderKey,
 		), listWorkflowRecordsPage, 5); err != nil {
 			return nil, err

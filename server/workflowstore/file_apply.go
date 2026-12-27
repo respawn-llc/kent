@@ -11,6 +11,7 @@ import (
 	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
 	"core/server/workflowfile"
+	"core/shared/runtimeids"
 )
 
 type ApplyOutcome string
@@ -68,16 +69,31 @@ type FileApplyRequest struct {
 type revisionDisposition struct{ outcome ApplyOutcome }
 
 func (d revisionDisposition) Error() string { return string(d.outcome) }
+func (f FileApplyRequest) revisionOutcome(source metadata.WorkflowSourceResolution) (ApplyOutcome, bool) {
+	if source.Applied == nil || f.Definition.Revision > source.Applied.Version {
+		return FileApplied, false
+	}
+	if f.Definition.Revision == source.Applied.Version && bytes.Equal(f.Hash[:], source.AppliedHash) {
+		return FileAlreadyApplied, true
+	}
+	return FileIneligible, true
+}
+
+func (f FileApplyRequest) readStatus() FileSourceStatus {
+	return FileSourceStatus{Path: f.Path, Revision: &f.Definition.Revision, Outcome: FileSourceRead}
+}
+
 func (f FileApplyRequest) sourceStatus(source metadata.WorkflowSourceResolution) FileSourceStatus {
-	status := FileSourceStatus{Path: f.Path, Revision: &f.Definition.Revision, Outcome: FileSourceUnapplied}
+	status := f.readStatus()
 	if source.Applied == nil {
+		status.Outcome = FileSourceUnapplied
 		return status
 	}
 	status.AppliedRevision = &source.Applied.Version
-	switch {
-	case f.Definition.Revision > source.Applied.Version:
+	switch outcome, _ := f.revisionOutcome(source); outcome {
+	case FileApplied:
 		status.Outcome = FileSourceAvailable
-	case f.Definition.Revision == source.Applied.Version && bytes.Equal(f.Hash[:], source.AppliedHash):
+	case FileAlreadyApplied:
 		status.Outcome = FileSourceMatching
 	default:
 		status.Outcome = FileSourceIneligible
@@ -85,52 +101,57 @@ func (f FileApplyRequest) sourceStatus(source metadata.WorkflowSourceResolution)
 	return status
 }
 
-func (s FileSourceStatus) applyDisposition() error {
-	switch s.Outcome {
-	case FileSourceMatching:
-		return revisionDisposition{FileAlreadyApplied}
-	case FileSourceIneligible:
-		return revisionDisposition{FileIneligible}
-	default:
-		return nil
-	}
-}
-
 func (s *Store) InspectWorkflowFileSource(ctx context.Context, f FileApplyRequest) (FileSourceStatus, *string, error) {
 	source, err := s.metadata.ResolveWorkflowSource(ctx, f.Definition.ID, f.Path, f.WorkspaceID)
 	if err != nil {
-		status := FileSourceStatus{Path: f.Path, Revision: &f.Definition.Revision, Outcome: FileSourceRead}
-		status, err = status.withSourceConflict(err)
+		status, err := f.readStatus().withSourceConflict(err)
 		return status, nil, err
 	}
 	return f.sourceStatus(source), source.ValidationRoot, nil
 }
 
 func (s FileSourceStatus) withSourceConflict(err error) (FileSourceStatus, error) {
-	var conflict metadata.WorkflowSourceConflict
-	if errors.As(err, &conflict) {
+	if _, ok := errors.AsType[metadata.WorkflowSourceConflict](err); ok {
 		s.Outcome, s.Diagnostic = FileSourceIdentityConflict, err
 		return s, nil
 	}
 	return s, err
 }
 
-func (s *Store) ApplyWorkflowFile(ctx context.Context, f FileApplyRequest) (FileApplyResult, error) {
-	source := FileSourceStatus{Path: f.Path, Revision: &f.Definition.Revision, Outcome: FileSourceRead}
-	result := FileApplyResult{Source: &source}
-	lease, err := s.graphSaves.Acquire(ctx, f.Definition.ID)
+type FileApply func(FileApplyRequest) (FileApplyResult, error)
+
+// WithWorkflowFileApply holds the Workflow mutation lane across the live read,
+// file write, and Apply. The supplied Apply uses that same admission.
+func (s *Store) WithWorkflowFileApply(ctx context.Context, id runtimeids.WorkflowID, mutate func(FileApply) error) error {
+	lease, err := s.graphSaves.Acquire(ctx, id)
 	if err != nil {
-		return result, err
+		return err
 	}
 	defer lease.Release()
+	return mutate(func(req FileApplyRequest) (FileApplyResult, error) {
+		if req.Definition.ID != id {
+			return FileApplyResult{}, errors.New("Workflow file identity differs from admitted mutation")
+		}
+		return s.applyWorkflowFile(ctx, req)
+	})
+}
+
+func (s *Store) ApplyWorkflowFile(ctx context.Context, f FileApplyRequest) (result FileApplyResult, err error) {
+	err = s.WithWorkflowFileApply(ctx, f.Definition.ID, func(apply FileApply) error {
+		result, err = apply(f)
+		return err
+	})
+	return result, err
+}
+
+func (s *Store) applyWorkflowFile(ctx context.Context, f FileApplyRequest) (FileApplyResult, error) {
+	source := f.readStatus()
+	result := FileApplyResult{Source: &source}
 	req, plan, first, err := s.prepareFileApply(ctx, f, &source)
-	var g WorkflowGraphSaveResult
 	if err == nil {
-		g, err = s.publishFile(ctx, req, plan, f, &first, &source)
+		result.Graph, err = s.publishFile(ctx, req, plan, f, &first, &source)
 	}
 	var disposition revisionDisposition
-	result.Graph = g
-	result.Link = first.link
 	switch {
 	case errors.As(err, &disposition):
 		result.Outcome = disposition.outcome
@@ -140,14 +161,15 @@ func (s *Store) ApplyWorkflowFile(ctx context.Context, f FileApplyRequest) (File
 			result.Outcome = FileSourceError
 		}
 		return result, err
-	case first.link != nil && !g.Saved:
+	case first.link != nil && !result.Graph.Saved:
 		result.Outcome = FileAttached
-	case !g.Saved:
+	case !result.Graph.Saved:
 		result.Outcome = FileBlocked
 	default:
 		result.Outcome = FileApplied
 		source.Outcome, source.AppliedRevision = FileSourceMatching, source.Revision
 	}
+	result.Link = first.link
 	return result, nil
 }
 
@@ -159,7 +181,7 @@ func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest, status
 	defer func() { _ = tx.Rollback() }()
 	q := s.queries.WithTx(tx)
 	d := f.Definition
-	source, err := metadata.ResolveWorkflowSource(ctx, q, d.ID, f.Path, f.WorkspaceID, metadata.PrepareWorkflowSource)
+	source, err := metadata.ResolveWorkflowSource(ctx, q, d.ID, f.Path, f.WorkspaceID, f.AttachProject, metadata.PrepareWorkflowSource)
 	if err != nil {
 		return
 	}
@@ -178,7 +200,8 @@ func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest, status
 		err = nil
 	default:
 		record = workflowRecordFromGetWorkflow(*source.Applied)
-		if err = status.applyDisposition(); err != nil {
+		if status, done := f.revisionOutcome(source); done {
+			err = revisionDisposition{status}
 			return
 		}
 		current, err = currentWorkflowGraphSavePrepared(ctx, q, d.ID)
@@ -272,26 +295,19 @@ func (s *Store) publishFile(ctx context.Context, req WorkflowGraphSaveRequest, p
 	} else if err := lockWorkflow(ctx, q, workflowID); err != nil {
 		return WorkflowGraphSaveResult{}, err
 	}
-	source, err := metadata.ResolveWorkflowSource(ctx, q, workflowID, file.Path, file.WorkspaceID, metadata.PublishWorkflowSource)
+	source, err := metadata.ResolveWorkflowSource(ctx, q, workflowID, file.Path, file.WorkspaceID, file.AttachProject, metadata.PublishWorkflowSource)
 	if err != nil {
 		return WorkflowGraphSaveResult{}, err
 	}
 	commit := func() error {
-		var link ProjectWorkflowLinkRecord
 		if file.AttachProject != nil {
-			var err error
-			link, err = s.linkWorkflowInTx(ctx, q, s.now().UnixMilli(), *file.AttachProject, workflowID, WorkflowLinkDefaultIfProjectHasNone)
+			link, err := s.linkWorkflowInTx(ctx, q, s.now().UnixMilli(), *file.AttachProject, workflowID, WorkflowLinkDefaultIfProjectHasNone)
 			if err != nil {
 				return err
 			}
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		if file.AttachProject != nil {
 			p.link = &link
 		}
-		return nil
+		return tx.Commit()
 	}
 	if !created {
 		*status = file.sourceStatus(source)
@@ -301,8 +317,8 @@ func (s *Store) publishFile(ctx context.Context, req WorkflowGraphSaveRequest, p
 			}
 			return WorkflowGraphSaveResult{}, commit()
 		}
-		if err := status.applyDisposition(); err != nil {
-			return WorkflowGraphSaveResult{}, err
+		if status, done := file.revisionOutcome(source); done {
+			return WorkflowGraphSaveResult{}, revisionDisposition{status}
 		}
 		current := source.Applied
 		if current.Version != plan.Version {
@@ -337,11 +353,7 @@ func (s *Store) publishFile(ctx context.Context, req WorkflowGraphSaveRequest, p
 			return WorkflowGraphSaveResult{}, err
 		}
 	}
-	var ws sql.NullString
-	if source.Location.WorkspaceID != nil {
-		ws = sql.NullString{String: *source.Location.WorkspaceID, Valid: true}
-	}
-	if err := q.PutWorkflowSource(ctx, sqlitegen.PutWorkflowSourceParams{WorkflowID: workflowID, WorkspaceID: ws, Path: source.Location.Path, AppliedHash: file.Hash[:]}); err != nil {
+	if err := source.Location.Save(ctx, q, workflowID, file.Hash[:]); err != nil {
 		return WorkflowGraphSaveResult{}, err
 	}
 	if err := commit(); err != nil {

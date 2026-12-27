@@ -58,15 +58,10 @@ func fileText[T ~string](p *T) string {
 	return string(*p)
 }
 
-func EvaluateWorkflowFileDraft(doc f.Definition, opts workflow.ValidationOptions, root *string) (map[workflow.ValidationContext]workflow.ValidationResult, error) {
-	_, result, err := evaluateWorkflowFileDraft(doc, opts, root)
-	return result, err
-}
-
-func ValidateWorkflowFileDraftForWrite(doc f.Definition, opts workflow.ValidationOptions, root *string, edit *f.SavedEdit) (map[workflow.ValidationContext]workflow.ValidationResult, bool, error) {
-	def, results, err := evaluateWorkflowFileDraft(doc, opts, root)
+func ValidateWorkflowFileDraftForWrite(doc f.Definition, opts workflow.ValidationOptions, root *string, edit *f.SavedEdit) (workflow.Definition, map[workflow.ValidationContext]workflow.ValidationResult, bool, error) {
+	def, results, err := EvaluateWorkflowFileDraft(doc, opts, root)
 	if err != nil {
-		return nil, false, err
+		return def, nil, false, err
 	}
 	parents := make(map[workflow.TransitionGroupID]workflow.ModelKey, len(def.TransitionGroups))
 	for _, g := range def.TransitionGroups {
@@ -79,13 +74,13 @@ func ValidateWorkflowFileDraftForWrite(doc f.Definition, opts workflow.Validatio
 	for _, issue := range results[workflow.ValidationContextDraft].BlockingErrors() {
 		if issue.Code != workflow.CodeInvalidParameter || issue.EdgeID == nil || issue.ParameterIndex == nil ||
 			!edit.PreservedInvalidKey(branches[*issue.EdgeID], *issue.ParameterIndex) {
-			return results, false, nil
+			return def, results, false, nil
 		}
 	}
-	return results, true, nil
+	return def, results, true, nil
 }
 
-func evaluateWorkflowFileDraft(doc f.Definition, opts workflow.ValidationOptions, root *string) (workflow.Definition, map[workflow.ValidationContext]workflow.ValidationResult, error) {
+func EvaluateWorkflowFileDraft(doc f.Definition, opts workflow.ValidationOptions, root *string) (workflow.Definition, map[workflow.ValidationContext]workflow.ValidationResult, error) {
 	def, _, err := resolveFileGraph(doc, workflow.Definition{}, workflow.KeyPairs{})
 	if err != nil {
 		return def, nil, err

@@ -1,15 +1,13 @@
 package workflowsvc
 
 import (
-	"fmt"
+	"cmp"
 	"maps"
 	"slices"
 
-	"core/server/metadata"
 	"core/server/workflow"
 	"core/server/workflowstore"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
-	"core/shared/runtimeids"
 )
 
 func fileDiagnostic(err error) *string {
@@ -19,7 +17,7 @@ func fileDiagnostic(err error) *string {
 	return new(err.Error())
 }
 
-func WorkflowFileSourceResponse(v *workflowstore.FileSourceStatus) *pb.FileSourceStatus {
+func workflowFileSource(v *workflowstore.FileSourceStatus) *pb.FileSourceStatus {
 	if v == nil {
 		return nil
 	}
@@ -40,23 +38,50 @@ var fileSourceOutcomes = map[workflowstore.FileSourceOutcome]pb.FileSourceOutcom
 	workflowstore.FileSourceIdentityConflict: pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT,
 }
 
-func fileValidation(id *runtimeids.WorkflowID, results map[workflow.ValidationContext]workflow.ValidationResult) ([]*pb.ModeValidationResult, error) {
-	return workflowValidationResults(id, slices.Sorted(maps.Keys(results)), results)
-}
-
-func WorkflowFileOpenResponse(v WorkflowFileOpenResult) (*pb.FileOpenResponse, error) {
-	out := &pb.FileOpenResponse{Selection: &pb.FileSelection{Path: v.Source.Path, WorkspaceId: v.WorkspaceID},
-		Source: WorkflowFileSourceResponse(&v.Source), ValidationRoot: v.ValidationRoot, CandidateDiagnostic: fileDiagnostic(v.CandidateError)}
-	if v.Document == nil {
-		return out, nil
+func fileValidation(def workflow.Definition, results map[workflow.ValidationContext]workflow.ValidationResult) ([]*pb.ModeValidationResult, error) {
+	contexts := slices.Sorted(maps.Keys(results))
+	out, err := workflowValidationResults(&def.ID, contexts, results)
+	if err != nil || len(out) == 0 {
+		return out, err
 	}
-	draft, err := fileDraft(v.Document.Definition)
-	if err != nil {
-		return nil, err
+	locations := map[string]*pb.WorkflowValidationError_FileLocation{}
+	for _, group := range def.NodeGroups {
+		locations[group.ID] = &pb.WorkflowValidationError_FileLocation{Group: new(string(group.Key))}
 	}
-	out.Edit = &pb.FileDraftEdit{Base: fileBase(*v.Base), Draft: draft}
-	out.ValidationResults, err = fileValidation(&v.Document.ID, v.ValidationResults)
-	return out, err
+	for _, node := range def.Nodes {
+		locations[string(workflow.NodeIDOf(node))] = &pb.WorkflowValidationError_FileLocation{Node: new(string(workflow.NodeKey(node)))}
+	}
+	for _, transition := range def.TransitionGroups {
+		locations[string(transition.ID)] = &pb.WorkflowValidationError_FileLocation{Transition: new(string(transition.TransitionID))}
+	}
+	for _, branch := range def.Edges {
+		locations[string(branch.ID)] = &pb.WorkflowValidationError_FileLocation{
+			Transition: locations[string(branch.TransitionGroupID)].Transition, Branch: new(string(branch.Key)),
+		}
+	}
+	for i, mode := range out {
+		for j, issue := range mode.Result.Errors {
+			location := cmp.Or(locations[issue.GetEdgeId()], locations[issue.GetNodeId()], locations[issue.GetTransitionGroupId()])
+			issue.FileLocation = location
+			if at := results[contexts[i]].Errors[j].ParameterIndex; at != nil && location != nil {
+				issue.FileLocation = &pb.WorkflowValidationError_FileLocation{
+					Group: location.Group, Node: location.Node, Transition: location.Transition, Branch: location.Branch,
+					ParameterIndex: new(uint32(*at)),
+				}
+			}
+			for _, id := range issue.RelatedIds {
+				if location := locations[id]; location != nil {
+					issue.RelatedFileLocations = append(issue.RelatedFileLocations, location)
+				}
+			}
+			issue.NodeId, issue.EdgeId, issue.TransitionGroupId, issue.RelatedIds = nil, nil, nil, nil
+			if issue.Details != nil {
+				issue.ProviderFileLocation = locations[issue.Details.GetProviderEdgeId()]
+				issue.Details.ProviderEdgeId = nil
+			}
+		}
+	}
+	return out, nil
 }
 
 var fileApplyOutcomes = map[workflowstore.ApplyOutcome]pb.FileApplyOutcome{
@@ -77,9 +102,12 @@ var fileReferenceReasons = map[workflowstore.FileReferenceReason]pb.FileReferenc
 	workflowstore.FileParameterCollision: pb.FileReferenceReason_FILE_REFERENCE_REASON_PARAMETER_COLLISION,
 }
 
-func WorkflowFileApplyResponse(v workflowstore.FileApplyResult) (*pb.FileApplyResponse, error) {
-	result, err := fileApplyResult(v)
-	return &pb.FileApplyResponse{Apply: result, Source: WorkflowFileSourceResponse(v.Source)}, err
+func workflowFileApplyResponse(v workflowstore.FileApplyResult, err error) (*pb.FileApplyResponse, error) {
+	out := &pb.FileApplyResponse{Source: workflowFileSource(v.Source)}
+	if err == nil {
+		out.Apply, err = fileApplyResult(v)
+	}
+	return out, err
 }
 
 func fileApplyResult(v workflowstore.FileApplyResult) (*pb.FileApplyResult, error) {
@@ -117,72 +145,6 @@ func fileApplyResult(v workflowstore.FileApplyResult) (*pb.FileApplyResult, erro
 	if err != nil {
 		return nil, err
 	}
-	out.ValidationResults, err = fileValidation(nil, v.Graph.ValidationResults)
+	out.ValidationResults, err = fileValidation(v.Graph.Definition, v.Graph.ValidationResults)
 	return out, err
-}
-
-func WorkflowFileSaveResponse(v WorkflowFileSaveResult) (*pb.FileSaveResponse, error) {
-	out := &pb.FileSaveResponse{Outcome: v.Outcome, Source: WorkflowFileSourceResponse(v.Source),
-		ApplyDiagnostic: fileDiagnostic(v.ApplyError), CandidateDiagnostic: fileDiagnostic(v.CandidateError)}
-	var id *runtimeids.WorkflowID
-	if s := v.Saved; s != nil {
-		id = &s.ID
-		out.Saved = &pb.FileSaveResponse_Saved{Path: s.Path, WorkflowId: s.ID.String(), Revision: s.Revision, Base: fileBase(s.Base), Changed: s.Changed}
-	}
-	var err error
-	if v.Apply != nil {
-		out.Apply, err = fileApplyResult(*v.Apply)
-		if err != nil {
-			return nil, err
-		}
-	}
-	out.ValidationResults, err = fileValidation(id, v.ValidationResults)
-	return out, err
-}
-
-func WorkflowFilePageInput(v *pb.FilePageRequest) (offset, limit int) {
-	return int(v.GetOffset()), int(v.GetLimit())
-}
-
-func ProjectWorkflowFilesInput(v *pb.ProjectFilesRequest) (projectID string, offset, limit int) {
-	offset, limit = WorkflowFilePageInput(v.GetPage())
-	return v.GetProjectId(), offset, limit
-}
-
-func DiscoverWorkflowFilesInput(v *pb.FileDiscoveryRequest) (scope *WorkflowDiscoveryWorkspace, offset, limit int) {
-	offset, limit = WorkflowFilePageInput(v.GetPage())
-	if w := v.GetWorkspace(); w != nil {
-		scope = &WorkflowDiscoveryWorkspace{ProjectID: w.ProjectId, WorkspaceID: w.WorkspaceId}
-	}
-	return scope, offset, limit
-}
-
-func fileCatalog[T any](v WorkflowFilePage[T], entry func(T) *pb.FileCatalogEntry) (*pb.FileCatalogResponse, error) {
-	out := &pb.FileCatalogResponse{Entries: fileList(v.Entries, entry)}
-	if v.NextOffset != nil {
-		offset := uint32(*v.NextOffset)
-		if int(offset) != *v.NextOffset {
-			return nil, fmt.Errorf("Workflow file page offset out of range: %d", *v.NextOffset)
-		}
-		out.NextOffset = &offset
-	}
-	return out, nil
-}
-
-func RecentWorkflowFilesResponse(v WorkflowFilePage[metadata.RecentWorkflowFile]) (*pb.FileCatalogResponse, error) {
-	return fileCatalog(v, func(e metadata.RecentWorkflowFile) *pb.FileCatalogEntry {
-		return &pb.FileCatalogEntry{Path: &e.Path, Name: e.Name}
-	})
-}
-
-func DiscoveredWorkflowFilesResponse(v WorkflowFilePage[DiscoveredWorkflowFile]) (*pb.FileCatalogResponse, error) {
-	return fileCatalog(v, func(e DiscoveredWorkflowFile) *pb.FileCatalogEntry {
-		return &pb.FileCatalogEntry{Path: &e.Path, Filename: &e.Filename}
-	})
-}
-
-func ProjectWorkflowFilesResponse(projectID string, v WorkflowFilePage[workflowstore.ProjectWorkflowFile]) (*pb.FileCatalogResponse, error) {
-	return fileCatalog(v, func(e workflowstore.ProjectWorkflowFile) *pb.FileCatalogEntry {
-		return &pb.FileCatalogEntry{Path: e.Path, Name: &e.Name, Link: &pb.ProjectWorkflowLink{Id: e.LinkID, ProjectId: projectID, WorkflowId: e.WorkflowID.String(), Default: e.IsDefault}}
-	})
 }

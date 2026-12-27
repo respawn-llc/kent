@@ -9,8 +9,9 @@ import (
 
 	"core/server/chatcontext"
 	"core/server/workflowfile"
-	"core/server/workflowstore"
 	"core/shared/config"
+	"core/shared/protoapi"
+	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
 )
 
@@ -39,25 +40,25 @@ transitions:
     branches:
       next:
         to: end
-        parameters: [{key: null, description: existing}, {description: removed}]
+        parameters: [null, {description: existing}, {description: removed}]
 `, runtimeids.NewWorkflowID())
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	opened, err := s.OpenWorkflowFile(ctx, path, &binding.WorkspaceID, settings)
-	if err != nil || opened.Document == nil {
+	selection := &pb.FileSelection{Path: path, WorkspaceId: &binding.WorkspaceID}
+	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+	if err != nil || opened.GetEdit() == nil {
 		t.Fatalf("Open: %+v %v", opened, err)
 	}
-	draft := opened.Document.Definition
+	draft := opened.Edit.Draft
 	transition := draft.Transitions["finish"]
 	branch := transition.Branches["next"]
-	branch.Parameters = []workflowfile.Parameter{{Description: "new invalid row"}}
-	transition.Branches["next"] = branch
-	ref := workflowfile.BranchRef{Transition: "finish", Branch: "next"}
-	req := WorkflowFileSaveRequest{Path: path, WorkspaceID: &binding.WorkspaceID, Base: *opened.Base, Definition: draft,
-		Edits: workflowfile.Renames{ParameterLists: []workflowfile.ParameterListEdit{{Original: ref, Edited: ref}}}}
+	branch.Parameters = []*pb.FileDraft_Parameter{{Description: "new invalid row", Purpose: "ordinary"}}
+	ref := &pb.FileBranchKey{Transition: "finish", Branch: "next"}
+	req := &pb.FileSaveRequest{Selection: selection, Edit: opened.Edit}
+	req.Edit.Edits = &pb.FileDraftEdits{ParameterLists: []*pb.FileDraftEdits_ParameterList{{Original: ref, Edited: ref}}}
 	got, err := s.SaveWorkflowFile(ctx, req, settings)
-	if err != nil || got.Outcome != FileSaveInvalidDraft {
+	if err != nil || got.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT {
 		t.Fatalf("new invalid key: %+v %v", got, err)
 	}
 	unchanged, err := os.ReadFile(path)
@@ -65,16 +66,17 @@ transitions:
 		t.Fatalf("new invalid key rewrote the file: %v", err)
 	}
 	branch.Parameters[0].Description = ""
-	transition.Branches["next"] = branch
-	req.Edits.ParameterLists[0].Positions = map[int]int{0: 0}
+	req.Edit.Edits.ParameterLists[0].Positions = map[uint32]uint32{0: 0}
 	got, err = s.SaveWorkflowFile(ctx, req, settings)
-	if err != nil || got.Outcome != FileSaveInvalidDraft {
+	if err != nil || got.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT {
 		t.Fatalf("retained invalid key with a new description error: %+v %v", got, err)
 	}
 	branch.Parameters[0].Description = "edited existing row"
-	transition.Branches["next"] = branch
+	if err := protoapi.Validate(req); err != nil {
+		t.Fatalf("wire contract rejected an editable missing Parameter key: %v", err)
+	}
 	got, err = s.SaveWorkflowFile(ctx, req, settings)
-	if err != nil || got.Outcome != FileSavedNotApplied || got.Apply == nil || got.Apply.Outcome != workflowstore.FileBlocked {
+	if err != nil || got.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED_NOT_APPLIED || got.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_BLOCKED {
 		t.Fatalf("existing invalid key: %+v %v", got, err)
 	}
 	saved, err := os.ReadFile(path)
@@ -82,8 +84,12 @@ transitions:
 		t.Fatal(err)
 	}
 	doc, err := workflowfile.Decode(saved)
-	if err != nil || doc.Revision != 2 || doc.Transitions["finish"].Branches["next"].Parameters[0].Description != "edited existing row" {
+	if err != nil || doc.Revision != 2 {
 		t.Fatalf("saved file: %+v %v", doc, err)
+	}
+	parameter := doc.Transitions["finish"].Branches["next"].Parameters[0]
+	if parameter.Key != nil || parameter.Description != "edited existing row" {
+		t.Fatalf("saved Parameter: %+v", parameter)
 	}
 }
 
@@ -97,29 +103,25 @@ func TestSaveWorkflowFileWritesChangedRevisionThenApplies(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := s.ApplyWorkflowFile(ctx, path, &binding.WorkspaceID, settings, nil, nil); err != nil || r.Outcome != workflowstore.FileApplied {
+	selection := &pb.FileSelection{Path: path, WorkspaceId: &binding.WorkspaceID}
+	if r, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: selection}, settings); err != nil || r.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED {
 		t.Fatalf("initial Apply: %+v %v", r, err)
 	}
-	opened, err := s.OpenWorkflowFile(ctx, path, &binding.WorkspaceID, settings)
-	if err != nil || opened.Document == nil {
+	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+	if err != nil || opened.GetEdit() == nil {
 		t.Fatalf("Open: %+v %v", opened, err)
 	}
-	noop, err := s.SaveWorkflowFile(ctx, WorkflowFileSaveRequest{
-		Path: path, WorkspaceID: &binding.WorkspaceID, Base: *opened.Base, Definition: opened.Document.Definition,
-	}, settings)
-	if err != nil || noop.Outcome != FileSaved || noop.Saved == nil || noop.Saved.Changed ||
-		noop.Saved.Revision != 3 || !bytes.Equal(noop.Saved.Base.Bytes, raw) ||
-		noop.Apply == nil || noop.Apply.Outcome != workflowstore.FileAlreadyApplied {
+	req := &pb.FileSaveRequest{Selection: selection, Edit: opened.Edit}
+	noop, err := s.SaveWorkflowFile(ctx, req, settings)
+	if err != nil || noop.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED || noop.Saved == nil || noop.Saved.Changed ||
+		noop.Saved.Revision != 3 || !bytes.Equal(noop.Saved.Base.AuthoredBytes, raw) ||
+		noop.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_ALREADY_APPLIED {
 		t.Fatalf("no-op Save and Apply: %+v %v", noop, err)
 	}
-	draft := opened.Document.Definition
-	draft.Name = "Changed"
-	result, err := s.SaveWorkflowFile(ctx, WorkflowFileSaveRequest{
-		Path: path, WorkspaceID: &binding.WorkspaceID, Base: *opened.Base, Definition: draft,
-		Edits: workflowfile.Renames{Fields: []workflowfile.FieldEdit{{Field: "name", Value: draft.Name}}},
-	}, settings)
-	if err != nil || result.Outcome != FileSaved || result.Saved == nil || result.Saved.Revision != 4 ||
-		result.Apply == nil || result.Apply.Outcome != workflowstore.FileApplied {
+	req.Edit.Draft.Name = "Changed"
+	result, err := s.SaveWorkflowFile(ctx, req, settings)
+	if err != nil || result.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED || result.Saved == nil || result.Saved.Revision != 4 ||
+		result.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED {
 		t.Fatalf("Save and Apply: %+v %v", result, err)
 	}
 	got, err := os.ReadFile(path)
@@ -133,5 +135,54 @@ func TestSaveWorkflowFileWritesChangedRevisionThenApplies(t *testing.T) {
 	def, record, err := s.store.GetDefinition(ctx, id)
 	if err != nil || record.Version != 4 || def.DisplayName != "Changed" {
 		t.Fatalf("applied graph: %+v %+v %v", def, record, err)
+	}
+}
+
+func TestSaveWorkflowFileOverwritesBrokenBodyAtNextRevision(t *testing.T) {
+	ctx, s, binding, metadata := newWorkflowServiceTestContextWithMetadata(t)
+	ownServiceTaskOperations(t, s)
+	settings := chatcontext.NewFixedRootWorkspaceResolver(metadata, "", config.LoadOptions{}, config.Load)
+	path := filepath.Join(binding.CanonicalRoot, "overwrite.kwf")
+	id := runtimeids.NewWorkflowID()
+	raw := fmt.Appendf(nil, "schema_version: 1\nrevision: 3\nid: %s\nname: Original\nnodes: {start: {kind: start}}\n", id)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	selection := &pb.FileSelection{Path: path, WorkspaceId: &binding.WorkspaceID}
+	opened, err := s.OpenWorkflowFile(ctx, &pb.FileOpenRequest{Target: &pb.FileOpenRequest_Isolated{Isolated: selection}}, settings)
+	if err != nil || opened.GetEdit() == nil {
+		t.Fatalf("Open: %+v, %v", opened, err)
+	}
+	broken := fmt.Appendf(nil, "schema_version: 1\nrevision: 8\nid: %s\ntransitions: {t: {branches: {b: {prompt: {path: invalid}}}}}\n", id)
+	if err := os.WriteFile(path, broken, 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := &pb.FileSaveRequest{Selection: selection, Edit: opened.Edit}
+	conflict, err := s.SaveWorkflowFile(ctx, req, settings)
+	if err != nil || conflict.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_CONFLICT || conflict.Saved != nil {
+		t.Fatalf("Save conflict: %+v, %v", conflict, err)
+	}
+	req.Overwrite = true
+	replacement := fmt.Appendf(nil, "schema_version: 1\nrevision: invalid\nid: %s\nnodes: []\n", runtimeids.NewWorkflowID())
+	if err := os.WriteFile(path, replacement, 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := s.SaveWorkflowFile(ctx, req, settings)
+	if err != nil || kept.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SOURCE_ERROR || kept.GetSource().GetOutcome() != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT {
+		t.Fatalf("replacement Save: %+v, %v", kept, err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, replacement) {
+		t.Fatalf("replacement contents: %q, %v", data, err)
+	}
+	if err := os.WriteFile(path, broken, 0600); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.SaveWorkflowFile(ctx, req, settings)
+	if err != nil || saved.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED || saved.Saved == nil || saved.Saved.Revision != 9 {
+		t.Fatalf("Overwrite: %+v, %v", saved, err)
+	}
+	doc, err := workflowfile.Decode(saved.Saved.Base.AuthoredBytes)
+	if err != nil || doc.ID != id || doc.Name != "Original" {
+		t.Fatalf("saved document: %+v, %v", doc, err)
 	}
 }

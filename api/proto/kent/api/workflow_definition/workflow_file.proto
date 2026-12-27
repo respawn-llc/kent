@@ -3,7 +3,7 @@ syntax = "proto3";
 package kent.api.workflow_definition;
 
 import "buf/validate/validate.proto";
-import "google/protobuf/struct.proto";
+import "kent/api/project/project.proto";
 import "kent/api/workflow_definition/workflow_definition.proto";
 
 option go_package = "core/shared/protoapi/gen/kent/api/workflow_definition;workflowdefinitionpb";
@@ -88,26 +88,17 @@ message FileDraftEdits {
     FileBranchKey edited = 2;
     map<uint32, uint32> positions = 3;
   }
-  message Field {
-    repeated string parent = 1;
-    string field = 2;
-    google.protobuf.Value value = 3;
-  }
-  message JoinInputChange {
-    uint32 position = 1;
-    Field field = 2;
-  }
-  message JoinInputs {
+  message JoinList {
     string original = 1;
-    repeated JoinInputChange changes = 2;
+    string edited = 2;
+    map<uint32, uint32> positions = 3;
   }
   map<string, string> nodes = 1;
   map<string, string> groups = 2;
   map<string, string> transitions = 3;
   repeated BranchRename branches = 4;
   repeated ParameterList parameter_lists = 5;
-  repeated JoinInputs join_inputs = 6;
-  repeated Field fields = 7;
+  repeated JoinList join_lists = 6;
 }
 
 message FileDraftEdit {
@@ -136,6 +127,18 @@ message FileSourceStatus {
   optional int64 revision = 3;
   optional int64 applied_revision = 4;
   optional string diagnostic = 5;
+}
+
+message FileOpenRequest {
+  message ProjectTarget {
+    string link_id = 1 [(buf.validate.field).string.min_len = 1];
+    optional string workspace_id = 2;
+  }
+  oneof target {
+    option (buf.validate.oneof).required = true;
+    FileSelection isolated = 1;
+    ProjectTarget project = 2;
+  }
 }
 
 message FileOpenResponse {
@@ -257,17 +260,8 @@ message FilePageRequest {
   uint32 limit = 2;
 }
 
-message ProjectFilesRequest {
-  string project_id = 1;
-  FilePageRequest page = 2;
-}
-
 message FileDiscoveryRequest {
-  message Workspace {
-    string project_id = 1;
-    string workspace_id = 2;
-  }
-  Workspace workspace = 1;
+  kent.api.project.SelectedProjectWorkspace workspace = 1;
   FilePageRequest page = 2;
 }
 
@@ -275,7 +269,6 @@ message FileCatalogEntry {
   optional string path = 1;
   optional string name = 2;
   optional string filename = 3;
-  ProjectWorkflowLink link = 4;
 }
 
 message FileCatalogResponse {
@@ -340,8 +333,9 @@ message FileDeletePreviewResponse {
     int64 count = 2;
   }
   message Source {
-    FileDeleteSourceKind kind = 1;
+    FileDeleteSourceKind kind = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
     optional string diagnostic = 2;
+    optional bytes fingerprint = 3 [(buf.validate.field).bytes.len = 32];
   }
   FileDeleteImpact impact = 1;
   repeated Blocker blockers = 2;
@@ -350,7 +344,7 @@ message FileDeletePreviewResponse {
 
 message FileDeleteRequest {
   FileDeleteImpact confirmed_impact = 1 [(buf.validate.field).required = true];
-  optional FileDeleteSourceKind confirmed_source_kind = 2;
+  FileDeletePreviewResponse.Source confirmed_source = 2;
   optional string replacement_default = 3;
 }
 

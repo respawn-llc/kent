@@ -42,7 +42,14 @@ export function workflowRecord(value: pb.WorkflowRecordValid): WorkflowRecord {
   };
   return value.projectLink === undefined
     ? record
-    : { ...record, projectLink: { isDefault: value.projectLink.default } };
+    : {
+        ...record,
+        projectLink: {
+          isDefault: value.projectLink.default,
+          id: value.projectLink.id,
+          sourcePath: value.projectLink.sourcePath,
+        },
+      };
 }
 
 export function projectWorkflowLink(value: pb.ProjectWorkflowLink): ProjectWorkflowLink {
@@ -129,6 +136,23 @@ export function workflowValidationError(value: pb.WorkflowValidationError): Work
     relatedIDs: value.relatedIds,
     blocksContext: value.blocksContext,
     details: workflowValidationDetails(value.details),
+    ...(value.fileLocation && { fileLocation: workflowFileValidationLocation(value.fileLocation) }),
+    ...(value.relatedFileLocations.length > 0 && {
+      relatedFileLocations: value.relatedFileLocations.map(workflowFileValidationLocation),
+    }),
+    ...(value.providerFileLocation && {
+      providerFileLocation: workflowFileValidationLocation(value.providerFileLocation),
+    }),
+  };
+}
+
+function workflowFileValidationLocation(value: pb.WorkflowValidationError_FileLocation) {
+  return {
+    group: value.group ?? null,
+    node: value.node ?? null,
+    transition: value.transition ?? null,
+    branch: value.branch ?? null,
+    parameterIndex: value.parameterIndex ?? null,
   };
 }
 

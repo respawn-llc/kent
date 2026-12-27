@@ -193,7 +193,7 @@ func ProjectRecord(record workflowstore.WorkflowRecord) (*pb.WorkflowRecord, err
 		Version: record.Version, ExecutionTargetPolicy: policy,
 	}
 	if record.ProjectLink != nil {
-		result.ProjectLink = &pb.WorkflowListProjectLink{Default: record.ProjectLink.Default}
+		result.ProjectLink = &pb.WorkflowListProjectLink{Id: &record.ProjectLink.ID, Default: record.ProjectLink.Default, SourcePath: record.ProjectLink.SourcePath}
 	}
 	return result, nil
 }

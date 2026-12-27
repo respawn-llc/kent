@@ -121,8 +121,7 @@ SELECT * FROM workflow_sources WHERE workflow_id = ?;
 
 -- name: ListSourcelessWorkflowIDs :many
 SELECT w.id FROM workflows w
-WHERE w.id >= COALESCE(CAST(sqlc.narg(after_id) AS BLOB), (SELECT MIN(id) FROM workflows))
-  AND NOT EXISTS (SELECT 1 FROM workflow_sources s WHERE s.workflow_id = w.id)
+WHERE NOT EXISTS (SELECT 1 FROM workflow_sources s WHERE s.workflow_id = w.id)
 ORDER BY w.id LIMIT sqlc.arg(limit_rows);
 
 -- name: RememberWorkflowFile :exec
@@ -396,11 +395,16 @@ SELECT
     ) AS INTEGER) AS global_activity_at_unix_ms,
     project_latest_task.updated_at_unix_ms AS project_activity_at_unix_ms,
     project_link.is_default AS project_link_default,
+    project_link.id AS project_link_id,
+    source.path AS source_path,
+    source_workspace.canonical_root_path AS source_root,
     lower(workflows.name) AS project_name_order_key
 FROM workflows
 LEFT JOIN project_workflow_link_records project_link
     ON project_link.project_id = sqlc.narg(project_id)
    AND project_link.workflow_id = workflows.id
+LEFT JOIN workflow_sources source ON source.workflow_id = project_link.workflow_id
+LEFT JOIN workspaces source_workspace ON source_workspace.id = source.workspace_id
 LEFT JOIN tasks project_latest_task
     ON project_latest_task.id = (
         SELECT latest_task.id
@@ -836,16 +840,6 @@ FROM project_workflow_link_records
 WHERE project_id = sqlc.arg(project_id)
 ORDER BY is_default DESC, created_at_unix_ms ASC, id ASC;
 
--- name: ListProjectWorkflowFiles :many
-SELECT l.id AS link_id, l.workflow_id, l.is_default, w.name, s.path, ws.canonical_root_path
-FROM project_workflow_link_records l
-JOIN workflows w ON w.id = l.workflow_id
-LEFT JOIN workflow_sources s ON s.workflow_id = l.workflow_id
-LEFT JOIN workspaces ws ON ws.id = s.workspace_id
-WHERE l.project_id = sqlc.arg(project_id)
-ORDER BY l.is_default DESC, l.created_at_unix_ms ASC, l.id ASC
-LIMIT sqlc.arg(limit_rows) OFFSET sqlc.arg(offset_rows);
-
 -- name: ListWorkflowProjectLinks :many
 SELECT
     id,
@@ -969,10 +963,6 @@ WHERE link.id = sqlc.arg(link_id);
 
 -- name: DeleteLinkedWorkflowTasks :execrows
 DELETE FROM tasks WHERE project_workflow_link_id = sqlc.arg(link_id);
-
--- name: DeleteLinkedWorkflowTaskPendingApprovals :exec
-DELETE FROM task_pending_approvals
-WHERE source_task_id IN (SELECT id FROM tasks WHERE project_workflow_link_id = sqlc.arg(link_id));
 
 -- name: DeleteLinkedWorkflowTaskCurrentNodes :exec
 DELETE FROM task_current_nodes
