@@ -10,6 +10,7 @@ import (
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -101,7 +102,7 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 	})
 	task := fixture.createBacklogTask(t, "Parallel stage")
 	plan, err := fixture.store.PlanTaskStart(fixture.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: fixture.binding.WorkspaceID, SourceWorkspaceRoot: fixture.binding.CanonicalRoot},
 	})
 	if err != nil {

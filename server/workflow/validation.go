@@ -78,7 +78,7 @@ func (s *validationState) validateExecutionTargetPolicy() {
 		s.addHard(CodeInvalidExecutionTargetPolicy, "execution target policy mode is invalid", ValidationError{WorkflowID: WorkflowIDPointer(s.def.ID)})
 		return
 	}
-	if policy.Mode != ExecutionTargetModeCustomRef {
+	if policy.Mode != workflowcontract.ExecutionTargetModeCustomRef {
 		if policy.CustomRef != nil {
 			s.addHard(CodeInvalidExecutionTargetPolicy, "execution target custom ref is only valid for custom_ref policy", ValidationError{WorkflowID: WorkflowIDPointer(s.def.ID)})
 		}

@@ -24,6 +24,7 @@ import (
 	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/workflowcontract"
 
 	"core/shared/worktreecontract"
 	"google.golang.org/protobuf/proto"
@@ -391,7 +392,7 @@ func TestGatewayExplicitAdmissionInterruptionPersistenceFailureRemainsNonFatal(t
 				t.Fatal(err)
 			}
 			candidate := &workflowstore.ExecutionTargetCandidate{
-				Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+				Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 				Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 			}
 			if test.resume {

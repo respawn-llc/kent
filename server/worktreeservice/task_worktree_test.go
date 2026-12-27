@@ -24,12 +24,13 @@ import (
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 )
 
 func taskTargetSnapshot(revision GitRevision) workflowstore.ExecutionTargetSnapshot {
 	return workflowstore.ExecutionTargetSnapshot{
-		Mode: workflow.ExecutionTargetModeHead, RequestedRef: &revision.RequestedRef,
+		Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &revision.RequestedRef,
 		ResolvedRef: revision.CanonicalRef, CommitOID: &revision.CommitOID,
 		Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 	}
@@ -405,7 +406,7 @@ func TestPrepareTaskExecutionRootNoneTargetRetainsModifiedRoot(t *testing.T) {
 	}
 	replacement, err := env.service.PrepareTaskExecutionRoot(env.ctx, TaskExecutionRootPreparationRequest{
 		TaskID:   task.ID,
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 	})
 	if err != nil {
 		t.Fatalf("PrepareTaskExecutionRoot replacement: %v", err)
@@ -1783,7 +1784,7 @@ func TestDeleteWorktreeAllowsTerminalTaskManagedWorktree(t *testing.T) {
 		t.Fatalf("MaterializeInitialTaskWorktree: %v", err)
 	}
 	plan, err := workflowStore.PlanTaskStart(env.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: env.binding.WorkspaceID, SourceWorkspaceRoot: env.workspaceRoot},
 	})
 	if err != nil {
@@ -1949,7 +1950,7 @@ func lockTaskWorktreeExecutionTarget(t *testing.T, env *serviceTestEnv, store *w
 	commitOID := resolvedTarget.CommitOID
 	plan, err := store.PlanTaskStart(env.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
 		Snapshot: workflowstore.ExecutionTargetSnapshot{
-			Mode:         workflow.ExecutionTargetModeHead,
+			Mode:         workflowcontract.ExecutionTargetModeHead,
 			RequestedRef: &requestedRef,
 			ResolvedRef:  resolvedTarget.CanonicalRef,
 			CommitOID:    &commitOID,

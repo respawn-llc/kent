@@ -16,6 +16,7 @@ import (
 	"core/server/workflowstore"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
+	"core/shared/workflowcontract"
 )
 
 type controllerTaskFixture struct {
@@ -143,7 +144,7 @@ func controllerTaskFixtureInStoreWithGraph(
 	return controllerTaskFixture{
 		store: store, metadata: meta, binding: binding, task: task, branches: ids, creations: make(map[runtimeids.SessionID]session.CreationPlan), mutations: NewTaskMutationCoordinator(),
 		candidate: &workflowstore.ExecutionTargetCandidate{
-			Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+			Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 			Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: binding.WorkspaceID, SourceWorkspaceRoot: binding.CanonicalRoot},
 		},
 	}

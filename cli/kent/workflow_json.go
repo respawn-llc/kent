@@ -17,8 +17,8 @@ type workflowRecordJSON struct {
 }
 
 type workflowExecutionTargetPolicyJSON struct {
-	Mode      serverapi.WorkflowExecutionTargetMode `json:"mode"`
-	CustomRef *string                               `json:"custom_ref,omitempty"`
+	Mode      workflowcontract.ExecutionTargetMode `json:"mode"`
+	CustomRef *string                              `json:"custom_ref,omitempty"`
 }
 
 type workflowListProjectLinkJSON struct {

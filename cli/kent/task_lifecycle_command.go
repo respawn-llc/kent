@@ -22,6 +22,7 @@ import (
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/proto"
@@ -452,7 +453,7 @@ func writeWorkflowExecutionTargetSelectionRequiredForCommand(
 	case requirement.GetConfiguredTargetUnavailable() != nil:
 		configured := requirement.GetConfiguredTargetUnavailable()
 		mode := protoapi.WorkflowExecutionTargetMode.FromProto(configured.Mode)
-		cause := serverapi.WorkflowUnavailableTargetCause(configured.Cause)
+		cause := protoapi.WorkflowUnavailableTargetCause.FromProto(configured.Cause)
 		fmt.Fprintf(stderr, "Execution target selection is required: configured target %s is unavailable (%s).\n", workflowConfiguredExecutionTargetSelector(taskConfiguredTargetJSON{Mode: mode, RequestedRef: configured.RequestedRef}), cause)
 	case requirement.GetOriginalTargetUnavailable() != nil:
 		cause := serverapi.WorkflowLockedTargetCause(requirement.GetOriginalTargetUnavailable().Cause)
@@ -476,13 +477,13 @@ func writeWorkflowExecutionTargetSelectionRequiredForCommand(
 }
 
 func workflowConfiguredExecutionTargetSelector(target taskConfiguredTargetJSON) string {
-	if target.Mode == string(serverapi.WorkflowExecutionTargetModeCustomRef) {
+	if target.Mode == string(workflowcontract.ExecutionTargetModeCustomRef) {
 		if target.RequestedRef != nil {
 			return "ref:" + *target.RequestedRef
 		}
 		return "ref:<revision>"
 	}
-	return workflowExecutionTargetPolicySelector(workflowExecutionTargetPolicyJSON{Mode: serverapi.WorkflowExecutionTargetMode(target.Mode)})
+	return workflowExecutionTargetPolicySelector(workflowExecutionTargetPolicyJSON{Mode: workflowcontract.ExecutionTargetMode(target.Mode)})
 }
 
 func writeWorkflowExecutionTargetError(stderr io.Writer, taskSelector string, err error) bool {

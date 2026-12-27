@@ -4,6 +4,7 @@ import (
 	"context"
 	"core/internal/testharness/workflowfixture"
 	"core/server/runtimeview"
+	"core/shared/workflowcontract"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -39,7 +40,6 @@ import (
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/proto"
@@ -375,7 +375,7 @@ func TestServiceTaskStartRequiresSelectionWithoutApplyingAction(t *testing.T) {
 }
 
 func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T) {
-	for _, mode := range []workflow.ExecutionTargetMode{workflow.ExecutionTargetModeNone, workflow.ExecutionTargetModeHead, workflow.ExecutionTargetModeDefaultBranch, workflow.ExecutionTargetModeCustomRef} {
+	for _, mode := range []workflowcontract.ExecutionTargetMode{workflowcontract.ExecutionTargetModeNone, workflowcontract.ExecutionTargetModeHead, workflowcontract.ExecutionTargetModeDefaultBranch, workflowcontract.ExecutionTargetModeCustomRef} {
 		t.Run(string(mode), func(t *testing.T) {
 			ctx, service, binding, metadataStore := newWorkflowServiceTestContextWithMetadata(t)
 			workflowID := createWorkflowServiceChainedWorkflow(t, ctx, service)
@@ -391,7 +391,7 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 			bindWorkflowServiceManagedWorktree(t, ctx, metadataStore, binding.WorkspaceID, workflow.TaskID(task.Task.Id), worktreeID, root, true)
 			requested, commit := "HEAD", strings.Repeat("a", 40)
 			started, err := service.currentNodeExecution.StartTask(ctx, workflow.TaskID(task.Task.Id), &workflowstore.ExecutionTargetCandidate{
-				Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeHead, RequestedRef: &requested, CommitOID: &commit, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+				Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &requested, CommitOID: &commit, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 				Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: binding.WorkspaceID, SourceWorkspaceRoot: binding.CanonicalRoot, Managed: &workflowstore.ManagedExecutionRoot{WorktreeID: worktreeID, Root: root}},
 			})
 			if err != nil {
@@ -432,7 +432,7 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 				TaskId: task.Task.Id, TargetNodeId: string(started.Mutation.Created[0].Reference.NodeID),
 				ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: modeCode},
 			}
-			if mode == workflow.ExecutionTargetModeCustomRef {
+			if mode == workflowcontract.ExecutionTargetModeCustomRef {
 				move.ExecutionTarget.CustomRef = &requested
 			}
 			unavailable := infrastructure.restoreErr
@@ -462,7 +462,7 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 				t.Fatal(err)
 			}
 			infrastructure.restoreErr = unavailable
-			if mode != workflow.ExecutionTargetModeNone {
+			if mode != workflowcontract.ExecutionTargetModeNone {
 				move.BranchName = &branch
 				infrastructure.resolution = *before.Task.ExecutionTarget
 				infrastructure.resolution.Mode = mode
@@ -514,7 +514,7 @@ func TestServiceCompletedReopenRequestsReplacementWithoutMovingTask(t *testing.T
 				after.Task.Body != before.Task.Body || after.Task.Title != before.Task.Title {
 				t.Fatalf("replacement target/content = %+v: %v", after.Task, err)
 			}
-			if mode != workflow.ExecutionTargetModeNone && infrastructure.materializeRequest.Purpose != worktree.TaskExecutionRootReplacement {
+			if mode != workflowcontract.ExecutionTargetModeNone && infrastructure.materializeRequest.Purpose != worktree.TaskExecutionRootReplacement {
 				t.Fatal("replacement did not use unbound preparation")
 			}
 			move.TargetNodeId = workflowServiceNodeIDByKey(t, definition.Definition, "implement")
@@ -1139,7 +1139,7 @@ func TestServiceTaskStartAppliesExplicitNoneSelectionAndLocksTarget(t *testing.T
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
 	if targetContext.Task.ExecutionTarget == nil ||
-		targetContext.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeNone ||
+		targetContext.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeNone ||
 		targetContext.Task.ManagedWorktreeID != nil ||
 		targetContext.Task.PendingInitialManagedBranchName != nil {
 		t.Fatalf("locked target = %+v, managed worktree = %v, want none", targetContext.Task.ExecutionTarget, targetContext.Task.ManagedWorktreeID)
@@ -1162,7 +1162,7 @@ func TestServiceAffectedStartNodeWithProvisionalWorktreeStartsAndLocksTarget(t *
 	bindWorkflowServiceManagedWorktree(t, ctx, metadataStore, binding.WorkspaceID, workflow.TaskID(task.Task.Id), worktreeID, worktreeRoot, true)
 	infrastructure := &recordingExecutionTargetInfrastructure{
 		resolution: workflowstore.ExecutionTargetSnapshot{
-			Mode:         workflow.ExecutionTargetModeHead,
+			Mode:         workflowcontract.ExecutionTargetModeHead,
 			RequestedRef: &requestedRef,
 			ResolvedRef:  &resolvedRef,
 			CommitOID:    &commitOID,
@@ -1191,7 +1191,7 @@ func TestServiceAffectedStartNodeWithProvisionalWorktreeStartsAndLocksTarget(t *
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
 	if targetContext.Task.ExecutionTarget == nil ||
-		targetContext.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeHead ||
+		targetContext.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeHead ||
 		targetContext.Task.ExecutionTarget.CommitOID == nil ||
 		*targetContext.Task.ExecutionTarget.CommitOID != commitOID ||
 		targetContext.Task.ManagedWorktreeID == nil ||
@@ -1214,7 +1214,7 @@ func TestServiceTaskStartAttemptsSetupOncePerExplicitAction(t *testing.T) {
 	attemptFailure := setupFailure
 	infrastructure := &recordingExecutionTargetInfrastructure{
 		resolution: workflowstore.ExecutionTargetSnapshot{
-			Mode:         workflow.ExecutionTargetModeHead,
+			Mode:         workflowcontract.ExecutionTargetModeHead,
 			RequestedRef: &requestedRef,
 			CommitOID:    &commitOID,
 			Provenance:   workflowstore.ExecutionTargetProvenanceResolved,
@@ -1269,7 +1269,7 @@ func TestServiceTaskStartAttemptsSetupOncePerExplicitAction(t *testing.T) {
 		t.Fatalf("GetTaskExecutionTargetContext after retry: %v", err)
 	}
 	if targetContext.Task.ExecutionTarget == nil ||
-		targetContext.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeHead ||
+		targetContext.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeHead ||
 		targetContext.Task.ManagedWorktreeID == nil ||
 		*targetContext.Task.ManagedWorktreeID != worktreeID {
 		t.Fatalf("recovered target = %+v, worktree = %v; want locked retained target", targetContext.Task.ExecutionTarget, targetContext.Task.ManagedWorktreeID)
@@ -1281,7 +1281,7 @@ func TestTaskSetupObservationPublishesRetryReadyFailure(t *testing.T) {
 	recorder := &workflowTaskSetupEventRecorder{}
 	observation, err := newTaskSetupObservation(
 		setupOperationID,
-		workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeNone},
+		workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeNone},
 		recorder,
 	)
 	if err != nil {
@@ -1396,7 +1396,7 @@ func TestServiceTaskStartCanSelectNoneAfterConfiguredTargetFailure(t *testing.T)
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
 	if targetContext.Task.ExecutionTarget == nil ||
-		targetContext.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeNone {
+		targetContext.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeNone {
 		t.Fatalf("execution target = %+v, want locked none target", targetContext.Task.ExecutionTarget)
 	}
 }
@@ -1413,7 +1413,7 @@ func TestServiceTaskStartReturnsMaterializationFailure(t *testing.T) {
 	commitOID := strings.Repeat("c", 40)
 	service.executionTargets = &recordingExecutionTargetInfrastructure{
 		resolution: workflowstore.ExecutionTargetSnapshot{
-			Mode:         workflow.ExecutionTargetModeHead,
+			Mode:         workflowcontract.ExecutionTargetModeHead,
 			RequestedRef: &requestedRef,
 			CommitOID:    &commitOID,
 			Provenance:   workflowstore.ExecutionTargetProvenanceResolved,
@@ -1582,7 +1582,7 @@ func TestServiceConcurrentTaskResumeKeepsOneAppliedWinner(t *testing.T) {
 		t.Fatalf("stale-target Resume had no locked target: %+v", targetContext.Task)
 	}
 	if target := targetContext.Task.ExecutionTarget; target != nil &&
-		(target.Mode != workflow.ExecutionTargetModeNone || targetContext.Task.ManagedWorktreeID != nil) {
+		(target.Mode != workflowcontract.ExecutionTargetModeNone || targetContext.Task.ManagedWorktreeID != nil) {
 		t.Fatalf("execution target after concurrent Resume = %+v, managed worktree = %v; want no managed target", target, targetContext.Task.ManagedWorktreeID)
 	}
 }

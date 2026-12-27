@@ -6,7 +6,7 @@ import (
 
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 )
 
 const executionTargetSelectorHelp = "none, head, default-branch, or ref:<revision>"
@@ -62,15 +62,15 @@ func parseWorkflowExecutionTargetPolicySelector(raw string) (*pb.ExecutionTarget
 
 func workflowExecutionTargetPolicySelector(policy workflowExecutionTargetPolicyJSON) string {
 	switch policy.Mode {
-	case serverapi.WorkflowExecutionTargetModeAskOnFirstExecution:
+	case workflowcontract.ExecutionTargetModeAskOnFirstExecution:
 		return "ask-on-first-execution"
-	case serverapi.WorkflowExecutionTargetModeNone:
+	case workflowcontract.ExecutionTargetModeNone:
 		return "none"
-	case serverapi.WorkflowExecutionTargetModeHead:
+	case workflowcontract.ExecutionTargetModeHead:
 		return "head"
-	case serverapi.WorkflowExecutionTargetModeDefaultBranch:
+	case workflowcontract.ExecutionTargetModeDefaultBranch:
 		return "default-branch"
-	case serverapi.WorkflowExecutionTargetModeCustomRef:
+	case workflowcontract.ExecutionTargetModeCustomRef:
 		if policy.CustomRef != nil {
 			return "ref:" + *policy.CustomRef
 		}

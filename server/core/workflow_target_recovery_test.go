@@ -30,6 +30,7 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 )
 
@@ -367,7 +368,7 @@ func TestWorkflowUnavailableTargetReplacementUsesSourceWorkspace(t *testing.T) {
 	}
 	waitRecoveryModel(t, f.second, f.store, f.task.ID)
 	target := f.assertEvidence(t)
-	if target.Task.ManagedWorktreeID != nil || target.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeNone {
+	if target.Task.ManagedWorktreeID != nil || target.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeNone {
 		t.Fatalf("Task did not switch to source Workspace: %+v", target.Task)
 	}
 	if _, err := os.Stat(marker); err != nil {

@@ -21,6 +21,7 @@ import (
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 )
 
@@ -141,7 +142,7 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
 	branchA := *targetContext.Task.PendingInitialManagedBranchName
-	snapshot, err := worktreeService.ResolveExecutionTarget(ctx, workspace, workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeHead})
+	snapshot, err := worktreeService.ResolveExecutionTarget(ctx, workspace, workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeHead})
 	if err != nil {
 		t.Fatalf("ResolveHEAD: %v", err)
 	}

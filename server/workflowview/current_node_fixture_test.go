@@ -25,6 +25,7 @@ import (
 	"core/shared/config"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
@@ -233,7 +234,7 @@ func (f currentNodeViewFixture) startExistingTask(t *testing.T, task workflowsto
 		t.Fatal(err)
 	}
 	plan, err := f.store.PlanTaskStart(f.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 	})
 	if err != nil {

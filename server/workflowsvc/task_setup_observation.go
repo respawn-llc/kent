@@ -9,6 +9,7 @@ import (
 	"core/server/worktreeservice"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -93,15 +94,15 @@ func preparationDiagnostic(err error) string {
 func worktreeSetupExecutionTarget(selection workflow.ExecutionTargetSelection) (*worktreepb.SetupExecutionTargetSelection, error) {
 	target := &worktreepb.SetupExecutionTargetSelection{CustomRef: selection.CustomRef}
 	switch selection.Mode {
-	case workflow.ExecutionTargetModeNone:
+	case workflowcontract.ExecutionTargetModeNone:
 		target.Mode = worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_NONE
-	case workflow.ExecutionTargetModeHead:
+	case workflowcontract.ExecutionTargetModeHead:
 		target.Mode = worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_HEAD
-	case workflow.ExecutionTargetModeDefaultBranch:
+	case workflowcontract.ExecutionTargetModeDefaultBranch:
 		target.Mode = worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_DEFAULT_BRANCH
-	case workflow.ExecutionTargetModeCustomRef:
+	case workflowcontract.ExecutionTargetModeCustomRef:
 		target.Mode = worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_CUSTOM_REF
-	case workflow.ExecutionTargetModeAskOnFirstExecution:
+	case workflowcontract.ExecutionTargetModeAskOnFirstExecution:
 		target.Mode = worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_ASK_ON_FIRST_EXECUTION
 	default:
 		return nil, fmt.Errorf("worktree setup execution target mode %q is invalid", selection.Mode)

@@ -616,7 +616,7 @@ func workflowRecordFromRow(row workflowRecordRow) WorkflowRecord {
 		Description: row.Description,
 		Version:     row.Version,
 		ExecutionTargetPolicy: workflow.ExecutionTargetPolicy{
-			Mode:      workflow.ExecutionTargetMode(row.ExecutionTargetPolicy),
+			Mode:      workflowcontract.ExecutionTargetMode(row.ExecutionTargetPolicy),
 			CustomRef: metadata.OptionalString(row.ExecutionTargetCustomRef),
 		}.Canonical(),
 	}

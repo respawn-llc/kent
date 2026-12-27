@@ -29,6 +29,7 @@ import (
 	"core/shared/protoapi"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
@@ -303,15 +304,15 @@ func (s *Service) ResolveExecutionTarget(ctx context.Context, sourceRoot string,
 	var revision GitRevision
 	var err error
 	switch selection.Mode {
-	case workflow.ExecutionTargetModeHead:
+	case workflowcontract.ExecutionTargetModeHead:
 		revision, err = s.git.ResolveHEAD(ctx, sourceRoot)
-	case workflow.ExecutionTargetModeDefaultBranch:
+	case workflowcontract.ExecutionTargetModeDefaultBranch:
 		var defaultBranch GitDefaultBranch
 		defaultBranch, err = s.git.ResolveDefaultBranch(ctx, sourceRoot)
 		if err == nil {
 			revision, err = s.git.ResolveRevision(ctx, sourceRoot, defaultBranch.Ref)
 		}
-	case workflow.ExecutionTargetModeCustomRef:
+	case workflowcontract.ExecutionTargetModeCustomRef:
 		revision, err = s.git.ResolveRevision(ctx, sourceRoot, *selection.CustomRef)
 	default:
 		return workflowstore.ExecutionTargetSnapshot{}, fmt.Errorf("execution target mode %q is not managed", selection.Mode)
@@ -431,7 +432,7 @@ func (s *Service) prepareTaskTarget(ctx context.Context, task sqlitegen.TaskReco
 			return TaskWorktreeMaterialization{}, errors.New("initial task execution-root preparation requires an unlocked task")
 		}
 	case TaskExecutionRootReplacement:
-		if !task.ExecutionTargetMode.Valid || task.ExecutionTargetMode.String == string(workflow.ExecutionTargetModeNone) {
+		if !task.ExecutionTargetMode.Valid || task.ExecutionTargetMode.String == string(workflowcontract.ExecutionTargetModeNone) {
 			return TaskWorktreeMaterialization{}, errors.New("replacement preparation requires a locked managed target")
 		}
 		_, inspectionErr := s.resolveLockedTaskWorktree(ctx, workflow.ExecutionTargetRestoreRequest{TaskID: req.TaskID}, task, workspace)
@@ -452,7 +453,7 @@ func (s *Service) prepareTaskTarget(ctx context.Context, task sqlitegen.TaskReco
 		if err != nil {
 			return TaskWorktreeMaterialization{}, err
 		}
-		if target.Mode != workflow.ExecutionTargetModeNone && sameCreationBaseCommit(record.CreationBaseCommitOID, *target.CommitOID) {
+		if target.Mode != workflowcontract.ExecutionTargetModeNone && sameCreationBaseCommit(record.CreationBaseCommitOID, *target.CommitOID) {
 			persistedBranch, err := persistedTaskWorktreeBranch(record)
 			if err != nil {
 				return TaskWorktreeMaterialization{}, err
@@ -481,7 +482,7 @@ func (s *Service) prepareTaskTarget(ctx context.Context, task sqlitegen.TaskReco
 			return TaskWorktreeMaterialization{}, err
 		}
 	}
-	if target.Mode == workflow.ExecutionTargetModeNone {
+	if target.Mode == workflowcontract.ExecutionTargetModeNone {
 		return TaskWorktreeMaterialization{RetainedPreviousWorktree: previous}, nil
 	}
 	materialized, err := s.prepareManagedTaskWorktree(ctx, task, workspace, req)
@@ -727,8 +728,8 @@ func isManagedExecutionTargetMode(mode sql.NullString) bool {
 	if !mode.Valid {
 		return false
 	}
-	switch workflow.ExecutionTargetMode(mode.String) {
-	case workflow.ExecutionTargetModeHead, workflow.ExecutionTargetModeDefaultBranch, workflow.ExecutionTargetModeCustomRef:
+	switch workflowcontract.ExecutionTargetMode(mode.String) {
+	case workflowcontract.ExecutionTargetModeHead, workflowcontract.ExecutionTargetModeDefaultBranch, workflowcontract.ExecutionTargetModeCustomRef:
 		return true
 	default:
 		return false

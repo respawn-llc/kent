@@ -11,6 +11,7 @@ import (
 
 	"core/server/workflow"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 	"core/shared/workflowkey"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 )
@@ -45,8 +46,8 @@ type Definition struct {
 }
 
 type ExecutionTarget struct {
-	Mode      workflow.ExecutionTargetMode `yaml:"mode"`
-	CustomRef *string                      `yaml:"custom_ref"`
+	Mode      workflowcontract.ExecutionTargetMode `yaml:"mode"`
+	CustomRef *string                              `yaml:"custom_ref"`
 }
 
 func (p *ExecutionTarget) Effective() workflow.ExecutionTargetPolicy {
@@ -54,7 +55,7 @@ func (p *ExecutionTarget) Effective() workflow.ExecutionTargetPolicy {
 		return workflow.DefaultExecutionTargetPolicy()
 	}
 	v := workflow.ExecutionTargetPolicy{Mode: p.Mode, CustomRef: p.CustomRef}.Canonical()
-	if v.Mode.ValidPolicyMode() && v.Mode != workflow.ExecutionTargetModeCustomRef {
+	if v.Mode.ValidPolicyMode() && v.Mode != workflowcontract.ExecutionTargetModeCustomRef {
 		v.CustomRef = nil
 	}
 	return v

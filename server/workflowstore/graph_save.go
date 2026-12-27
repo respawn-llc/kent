@@ -385,17 +385,17 @@ func prepareWorkflowGraphSaveMetadata(currentName string, currentDescription str
 	prepared := WorkflowGraphSaveMetadata{Name: strings.TrimSpace(metadata.Name), Description: strings.TrimSpace(metadata.Description), ExecutionTargetPolicy: &policy}
 	if metadata.ExecutionTargetPolicy == nil {
 		// Inherited policy comes from SQLite rather than the accepted request.
-		if policy.Mode != workflow.ExecutionTargetModeCustomRef && policy.CustomRef != nil {
+		if policy.Mode != workflowcontract.ExecutionTargetModeCustomRef && policy.CustomRef != nil {
 			return nil, false, errors.New("execution target custom ref is only valid for custom_ref policy")
 		}
-		if policy.Mode == workflow.ExecutionTargetModeCustomRef && policy.CustomRef != nil && strings.TrimSpace(*policy.CustomRef) == "" {
+		if policy.Mode == workflowcontract.ExecutionTargetModeCustomRef && policy.CustomRef != nil && strings.TrimSpace(*policy.CustomRef) == "" {
 			return nil, false, errors.New("execution target custom ref must be non-blank when present")
 		}
-		if policy.Mode != workflow.ExecutionTargetModeNone &&
-			policy.Mode != workflow.ExecutionTargetModeHead &&
-			policy.Mode != workflow.ExecutionTargetModeDefaultBranch &&
-			policy.Mode != workflow.ExecutionTargetModeCustomRef &&
-			policy.Mode != workflow.ExecutionTargetModeAskOnFirstExecution {
+		if policy.Mode != workflowcontract.ExecutionTargetModeNone &&
+			policy.Mode != workflowcontract.ExecutionTargetModeHead &&
+			policy.Mode != workflowcontract.ExecutionTargetModeDefaultBranch &&
+			policy.Mode != workflowcontract.ExecutionTargetModeCustomRef &&
+			policy.Mode != workflowcontract.ExecutionTargetModeAskOnFirstExecution {
 			return nil, false, errors.New("execution target policy mode is invalid")
 		}
 	}

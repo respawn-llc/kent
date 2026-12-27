@@ -7,6 +7,7 @@ import (
 	"core/server/workflow"
 	"core/server/workflowfile"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -36,7 +37,7 @@ func TestFileApplyRevisions(t *testing.T) {
 	req.Definition.Revision = 2
 	apply(FileIneligible)
 	req.Definition.Revision = 9
-	for _, mode := range []workflow.ExecutionTargetMode{"", workflow.ExecutionTargetModeAskOnFirstExecution} {
+	for _, mode := range []workflowcontract.ExecutionTargetMode{"", workflowcontract.ExecutionTargetModeAskOnFirstExecution} {
 		req.Definition.ExecutionTargetPolicy = &workflowfile.ExecutionTarget{Mode: mode, CustomRef: new("ignored")}
 		req.Definition.Revision++
 		apply(FileApplied)

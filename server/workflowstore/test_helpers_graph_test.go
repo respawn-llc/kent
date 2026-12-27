@@ -15,6 +15,7 @@ import (
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
+	"core/shared/workflowcontract"
 )
 
 var testGraphEntityIDs sync.Map
@@ -86,7 +87,7 @@ func newTestStore(t *testing.T) (*Store, metadata.Binding) {
 func noneManualMoveExecutionTargetCandidate(binding metadata.Binding) *ExecutionTargetCandidate {
 	return &ExecutionTargetCandidate{
 		Snapshot: ExecutionTargetSnapshot{
-			Mode:       workflow.ExecutionTargetModeNone,
+			Mode:       workflowcontract.ExecutionTargetModeNone,
 			Provenance: ExecutionTargetProvenanceResolved,
 		},
 		Root: ExecutionRoot{
@@ -228,7 +229,7 @@ func seedStartedTask(t *testing.T, ctx context.Context, store *Store, taskID wor
 		return StartTaskResult{}, err
 	}
 	plan, err := store.PlanTaskStart(ctx, taskID, &ExecutionTargetCandidate{
-		Snapshot: ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: ExecutionTargetProvenanceResolved},
+		Snapshot: ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: ExecutionTargetProvenanceResolved},
 		Root:     ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 	})
 	if err != nil {
@@ -589,7 +590,7 @@ SET source_workspace_id = ?,
 WHERE id = ?`,
 		workspaceID,
 		worktreeID,
-		string(workflow.ExecutionTargetModeHead),
+		string(workflowcontract.ExecutionTargetModeHead),
 		"HEAD",
 		"fixture-commit",
 		string(ExecutionTargetProvenanceResolved),

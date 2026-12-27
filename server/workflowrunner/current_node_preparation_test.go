@@ -21,6 +21,7 @@ import (
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/toolspec"
+	"core/shared/workflowcontract"
 )
 
 func TestCompactAndContinuePreparesAnUnboundSessionWithOneAssignment(t *testing.T) {
@@ -384,7 +385,7 @@ func TestPreparationDoesNotPublishSessionBeforeCutover(t *testing.T) {
 	ctx := context.Background()
 	task := f.createTask(t, createCurrentNodeAgentWorkflow(t, f.store))
 	plan, err := f.store.PlanTaskStart(ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: f.workspaceID, SourceWorkspaceRoot: f.workspace},
 	})
 	if err != nil {
