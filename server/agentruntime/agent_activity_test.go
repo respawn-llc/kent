@@ -43,7 +43,7 @@ func TestOrdinaryToolCompletionRecordsActivity(t *testing.T) {
 			stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 			defer restore()
 			before := time.Now()
-			_, err := engine.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
+			_, err := executeToolCallsForTest(context.Background(), engine, stepID, []llm.ToolCall{{
 				ID: "work", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`),
 			}})
 			if !errors.Is(err, handlerErr) {
@@ -72,7 +72,7 @@ func TestInterruptedToolWithoutCompletedOutcomeDoesNotRecordActivity(t *testing.
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := engine.executeToolCalls(ctx, stepID, []llm.ToolCall{{
+		_, err := executeToolCallsForTest(ctx, engine, stepID, []llm.ToolCall{{
 			ID: "interrupted", Name: string(toolspec.ToolPatch),
 			Custom: true, CustomInput: textutil.Value("pending"),
 		}})
@@ -140,7 +140,7 @@ func TestActivityWriteFailureSurfacesWithoutReplayingTool(t *testing.T) {
 	}
 	stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restore()
-	results, err := engine.executeToolCalls(t.Context(), stepID, []llm.ToolCall{{
+	results, err := executeToolCallsForTest(t.Context(), engine, stepID, []llm.ToolCall{{
 		ID: "completed", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`),
 	}})
 	if err != nil {
@@ -233,7 +233,7 @@ func TestAccessApprovalWaitOnlyCountsSubsequentExecutedWork(t *testing.T) {
 			), Config{Model: "gpt-6-sol"})
 			stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 			defer restore()
-			if _, err := engine.executeToolCalls(t.Context(), stepID, []llm.ToolCall{{
+			if _, err := executeToolCallsForTest(t.Context(), engine, stepID, []llm.ToolCall{{
 				ID: "approval", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`),
 			}}); err != nil {
 				t.Fatal(err)

@@ -27,7 +27,7 @@ func TestExecuteToolCallsCanonicalizesEditAliases(t *testing.T) {
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	results, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
+	results, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{{
 		ID:    "call-replace",
 		Name:  "replace",
 		Input: json.RawMessage(`{"path":"a.go","old_string":"old","new_string":"new"}`),
@@ -101,7 +101,7 @@ func TestExecuteToolCallsCanonicalizesHiddenToolAndParameterAliases(t *testing.T
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	results, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
+	results, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{{
 		ID:    "call-run-command",
 		Name:  "run-command",
 		Input: json.RawMessage(`{"script":"echo hi","working-directory":"."}`),
@@ -156,7 +156,7 @@ func TestExecuteToolCallsRetainsCanonicalInvalidInputAndSkipsHandler(t *testing.
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	results, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
+	results, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{{
 		ID:    "call-ask-invalid",
 		Name:  "ask",
 		Input: json.RawMessage(`{"text":"Continue?","choices":"not-an-array"}`),
@@ -194,7 +194,7 @@ func TestExecuteToolCallsRetainsCanonicalInvalidExecInputAndSkipsHandler(t *test
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	results, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
+	results, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{{
 		ID:    "call-exec-invalid",
 		Name:  "run-command",
 		Input: json.RawMessage(`{"script":"echo hi","pty":"not-a-bool"}`),
@@ -325,7 +325,7 @@ func TestExecuteToolCallsAcceptsCustomEditJSONAndRejectsPlainText(t *testing.T) 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolEdit, Handler: &capturingTool{name: toolspec.ToolEdit}}), Config{Model: "claude", EnabledTools: []toolspec.ID{toolspec.ToolEdit}})
 
 	jsonStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
-	okResults, err := eng.executeToolCalls(context.Background(), jsonStepID, []llm.ToolCall{{
+	okResults, err := executeToolCallsForTest(context.Background(), eng, jsonStepID, []llm.ToolCall{{
 		ID:          "call-json",
 		Name:        "edit",
 		Custom:      true,
@@ -341,7 +341,7 @@ func TestExecuteToolCallsAcceptsCustomEditJSONAndRejectsPlainText(t *testing.T) 
 
 	textStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
-	badResults, err := eng.executeToolCalls(context.Background(), textStepID, []llm.ToolCall{{
+	badResults, err := executeToolCallsForTest(context.Background(), eng, textStepID, []llm.ToolCall{{
 		ID:          "call-text",
 		Name:        "edit",
 		Custom:      true,

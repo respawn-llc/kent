@@ -113,7 +113,7 @@ func TestInterruptedShellOutputsArePlaintext(t *testing.T) {
 				input = json.RawMessage(`{"session_id":1}`)
 			}
 			go func() {
-				_, err := engine.executeToolCalls(ctx, stepID, []llm.ToolCall{
+				_, err := executeToolCallsForTest(ctx, engine, stepID, []llm.ToolCall{
 					{ID: "started", Name: string(tool), Input: input},
 				})
 				done <- err

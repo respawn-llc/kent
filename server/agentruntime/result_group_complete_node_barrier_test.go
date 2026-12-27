@@ -85,8 +85,9 @@ func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing
 	stepID, finish := holdActiveTestRun(t, engine, ActiveKindWorkflowTurn)
 	defer finish()
 
-	results, err := engine.executeAcceptedToolCalls(
+	results, err := executeAcceptedResponseCallsForTest(
 		context.Background(),
+		engine,
 		stepID,
 		completeNodeBarrierAcceptedCalls(
 			json.RawMessage(`{"summary":"done"}`),
@@ -133,8 +134,9 @@ func TestCompleteNodeValidatesBeforeEffectBarrier(t *testing.T) {
 		return snapshot.Meta.LastSequence != sequenceBefore+4
 	}, errors.New("invalid complete_node must not flush its sibling before validation"))
 
-	results, err := engine.executeAcceptedToolCalls(
+	results, err := executeAcceptedResponseCallsForTest(
 		context.Background(),
+		engine,
 		stepID,
 		completeNodeBarrierAcceptedCalls(
 			json.RawMessage(`{"summary":""}`),

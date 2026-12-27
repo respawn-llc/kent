@@ -191,7 +191,7 @@ func TestExecuteToolCallsCommitsCompletionDiagnosticInResultGroup(t *testing.T) 
 	gate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
 		return snapshot.Meta.LastSequence != sequenceBefore+3
 	}, errors.New("completion and diagnostic must commit all three records together"))
-	results, err := engine.executeToolCalls(t.Context(), stepID, []llm.ToolCall{call})
+	results, err := executeToolCallsForTest(t.Context(), engine, stepID, []llm.ToolCall{call})
 	if err != nil {
 		t.Fatalf("execute mismatched deletion tool: %v", err)
 	}

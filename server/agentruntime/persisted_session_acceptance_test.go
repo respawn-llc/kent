@@ -463,8 +463,9 @@ func runPersistedEffectRecoveryCase(
 		})
 	}
 
-	results, err := engine.executeAcceptedToolCalls(
+	results, err := executeAcceptedResponseCallsForTest(
 		context.Background(),
+		engine,
 		stepID,
 		calls,
 	)

@@ -378,8 +378,8 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 		engine: eng,
 	}
 
-	_, _, err := executor.materializeFinalAnswerToolCalls(
-		context.Background(),
+	accepted, err := prepareAcceptedResponseCallsForTest(
+		eng,
 		stepID,
 		acceptedResponseCalls{
 			local: []llm.ToolCall{{
@@ -392,6 +392,14 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 				index:  0,
 			}},
 		},
+	)
+	if err != nil {
+		t.Fatalf("prepare final-answer tool calls: %v", err)
+	}
+	_, _, err = executor.materializeFinalAnswerToolCalls(
+		context.Background(),
+		stepID,
+		accepted,
 		stepLoopOptions{},
 	)
 	if err != nil {

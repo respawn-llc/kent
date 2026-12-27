@@ -67,32 +67,11 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 		toolID := prepared.toolID
 		knownTool := prepared.knownTool
 		executableCall := prepared.executableCall
-		transcriptCall, normalizeErr := normalizeToolCallForTranscriptChecked(
-			executableCall,
-			e.transcriptWorkingDir(),
-			prepared.shellInputField,
-		)
-		if normalizeErr != nil {
-			failure := fmt.Errorf(
-				"normalize tool call presentation (call_id=%s tool=%s): %w",
-				call.ID,
-				executableCall.Name,
-				normalizeErr,
-			)
-			fatal := e.abortResultGroupForOperationalFailure(
-				stepID,
-				collector,
-				failure,
-			)
-			cancelExecution()
-			callErrs[i] = fatal
-			break
-		}
 		var batch *tools.AskQuestionBatchMetadata
 		if i == 0 {
 			batch = questionBatch
 		}
-		if err := e.steer(stepID, steering.ToolStarted[*outputReducer](transcriptCall, batch)); err != nil {
+		if err := e.steer(stepID, steering.ToolStarted[*outputReducer](executableCall, batch)); err != nil {
 			failure := fmt.Errorf(
 				"persist tool started (call_id=%s tool=%s): %w",
 				call.ID,

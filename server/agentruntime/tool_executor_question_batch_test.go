@@ -28,14 +28,17 @@ func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
 		}})
 	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer release()
-	calls, err := prepareExecutorToolCalls(engine, step, false, []llm.ToolCall{
-		{ID: "candidate", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
+	calls, err := prepareAcceptedResponseCallsForTest(engine, step, acceptedResponseCalls{
+		local: []llm.ToolCall{
+			{ID: "candidate", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
+		},
+		order: []acceptedResponseCallRef{{source: acceptedResponseCallLocal, index: 0}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	executor := defaultToolExecutor{engine: engine}
-	err = executor.ExecuteToolCalls(t.Context(), step, calls, testResultGroupCollector(t, "different-call"))
+	err = executor.ExecuteToolCalls(t.Context(), step, calls.local, testResultGroupCollector(t, "different-call"))
 	if err == nil || finished.Load() != 1 {
 		t.Fatalf("rejected report: err=%v, finished=%d", err, finished.Load())
 	}
@@ -76,7 +79,7 @@ func TestSkippedQuestionCandidatePublishesFinishedBeforeEarlierQuestionAnswer(t 
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := engine.executeToolCalls(ctx, stepID, []llm.ToolCall{
+		_, err := executeToolCallsForTest(ctx, engine, stepID, []llm.ToolCall{
 			{ID: "pending", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
 			{ID: "skipped", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
 		})
@@ -143,7 +146,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		results, err := engine.executeToolCalls(ctx, stepID, calls)
+		results, err := executeToolCallsForTest(ctx, engine, stepID, calls)
 		if err == nil && len(results) != len(calls) {
 			err = fmt.Errorf("got %d results, want %d", len(results), len(calls))
 		}
@@ -296,7 +299,7 @@ func TestOrdinaryCompletionRecordsActivityBeforeSiblingQuestionAnswer(t *testing
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := engine.executeToolCalls(ctx, stepID, []llm.ToolCall{
+		_, err := executeToolCallsForTest(ctx, engine, stepID, []llm.ToolCall{
 			{ID: "ask", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
 			{ID: "work", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`)},
 		})

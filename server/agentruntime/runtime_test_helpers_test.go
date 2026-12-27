@@ -38,6 +38,53 @@ func newTestToolRegistry(t testing.TB, registrations ...tools.HandlerRegistratio
 	return toolfixture.NewRegistry(t, registrations...)
 }
 
+func prepareAcceptedResponseCallsForTest(
+	engine *Engine,
+	stepID string,
+	calls acceptedResponseCalls,
+) (preparedAcceptedResponseCalls, error) {
+	return prepareAcceptedResponseCalls(
+		engine,
+		stepID,
+		engine.currentNodeExecutionActive(),
+		calls,
+		nil,
+	)
+}
+
+func executeAcceptedResponseCallsForTest(
+	ctx context.Context,
+	engine *Engine,
+	stepID string,
+	calls acceptedResponseCalls,
+) ([]tools.Result, error) {
+	prepared, err := prepareAcceptedResponseCallsForTest(engine, stepID, calls)
+	if err != nil {
+		return nil, err
+	}
+	results, _, err := engine.executeAcceptedToolCallsCoordinated(ctx, stepID, prepared)
+	return results, err
+}
+
+func executeToolCallsForTest(
+	ctx context.Context,
+	engine *Engine,
+	stepID string,
+	calls []llm.ToolCall,
+) ([]tools.Result, error) {
+	accepted := acceptedResponseCalls{
+		local: append([]llm.ToolCall(nil), calls...),
+		order: make([]acceptedResponseCallRef, len(calls)),
+	}
+	for index := range calls {
+		accepted.order[index] = acceptedResponseCallRef{
+			source: acceptedResponseCallLocal,
+			index:  index,
+		}
+	}
+	return executeAcceptedResponseCallsForTest(ctx, engine, stepID, accepted)
+}
+
 func codexTurnIDForDispatch(t testing.TB, dispatch *llm.CodexDispatchContext) string {
 	t.Helper()
 	if dispatch == nil {

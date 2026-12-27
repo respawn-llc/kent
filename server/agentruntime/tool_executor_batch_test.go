@@ -63,7 +63,7 @@ func assertWorkflowToolSiblingsConcurrent(t *testing.T, call llm.ToolCall) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		results, err := engine.executeToolCalls(ctx, activeStepID, calls)
+		results, err := executeToolCallsForTest(ctx, engine, activeStepID, calls)
 		if err == nil {
 			if len(results) != len(calls) {
 				err = fmt.Errorf("received %d results, want %d", len(results), len(calls))
@@ -96,12 +96,12 @@ type toolExecutionProbe struct {
 }
 
 func testResultGroupRosterFromPreparedCalls(calls []executorToolCall) []resultGroupCallIdentity {
-	accepted := acceptedResponseCalls{
-		local: make([]llm.ToolCall, len(calls)),
+	accepted := preparedAcceptedResponseCalls{
+		local: make([]executorToolCall, len(calls)),
 		order: make([]acceptedResponseCallRef, len(calls)),
 	}
 	for index, call := range calls {
-		accepted.local[index] = call.call
+		accepted.local[index] = call
 		accepted.order[index] = acceptedResponseCallRef{
 			source: acceptedResponseCallLocal,
 			index:  index,
@@ -237,7 +237,7 @@ func TestExecuteToolCallsCommitsHandlerErrorAsHonestResult(t *testing.T) {
 
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	results, err := engine.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
+	results, err := executeToolCallsForTest(context.Background(), engine, stepID, []llm.ToolCall{{
 		ID:    "handler-error",
 		Name:  string(toolspec.ToolExecCommand),
 		Input: json.RawMessage(`{"cmd":"true"}`),
@@ -286,7 +286,7 @@ func TestExecuteSiblingToolCallsIndependentlyAdmitOneApprovalAndCommitOneGroup(t
 
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	results, err := engine.executeToolCalls(context.Background(), stepID, calls)
+	results, err := executeToolCallsForTest(context.Background(), engine, stepID, calls)
 	if err != nil {
 		t.Fatalf("execute tools: %v", err)
 	}

@@ -41,7 +41,7 @@ type preparedCompletedResponse struct {
 	assistantProvenance *TranscriptCommittedRowProvenance
 	resolutionOutcome   completedResponseResolutionOutcome
 	resolutionResolved  bool
-	acceptedCalls       acceptedResponseCalls
+	acceptedCalls       preparedAcceptedResponseCalls
 	silentFinalAnswer   bool
 	executedToolCall    bool
 	patchEditsApplied   bool
@@ -53,11 +53,15 @@ type completedResponsePreflightRejection struct {
 }
 
 type acceptedResponseCalls struct {
-	local []llm.ToolCall
-	// Retains acceptance-time input preparation until the accepted calls execute.
-	preparedLocal []executorToolCall
-	hosted        []hostedToolExecution
-	order         []acceptedResponseCallRef
+	local  []llm.ToolCall
+	hosted []hostedToolExecution
+	order  []acceptedResponseCallRef
+}
+
+type preparedAcceptedResponseCalls struct {
+	local  []executorToolCall
+	hosted []hostedToolExecution
+	order  []acceptedResponseCallRef
 }
 
 type acceptedResponseCallSource uint8
@@ -99,12 +103,55 @@ func (c acceptedResponseCalls) hasCalls() bool {
 	return len(c.local) > 0 || len(c.hosted) > 0
 }
 
-func (c acceptedResponseCalls) toolCalls() []llm.ToolCall {
+func prepareAcceptedResponseCalls(
+	engine *Engine,
+	stepID string,
+	workflowActive bool,
+	calls acceptedResponseCalls,
+	nativeResponse *llm.NativeResponse,
+) (preparedAcceptedResponseCalls, error) {
+	local, err := prepareExecutorToolCalls(engine, stepID, workflowActive, calls.local)
+	if err != nil {
+		return preparedAcceptedResponseCalls{}, err
+	}
+	for index := range local {
+		prepared := &local[index]
+		shellInputField := prepared.shellInputField
+		if nativeResponse == nil {
+			// Non-native transcript rows store canonical input and need no source-key reference.
+			shellInputField = nil
+			prepared.shellInputField = nil
+		}
+		normalized, err := normalizeToolCallForTranscriptChecked(
+			prepared.executableCall,
+			engine.transcriptWorkingDir(),
+			shellInputField,
+		)
+		if err != nil {
+			return preparedAcceptedResponseCalls{}, fmt.Errorf(
+				"normalize accepted tool call presentation: %w",
+				err,
+			)
+		}
+		prepared.executableCall = normalized
+	}
+	return preparedAcceptedResponseCalls{
+		local:  local,
+		hosted: calls.hosted,
+		order:  calls.order,
+	}, nil
+}
+
+func (c preparedAcceptedResponseCalls) hasCalls() bool {
+	return len(c.local) > 0 || len(c.hosted) > 0
+}
+
+func (c preparedAcceptedResponseCalls) toolCalls() []llm.ToolCall {
 	result := make([]llm.ToolCall, 0, len(c.order))
 	for _, ref := range c.order {
 		switch ref.source {
 		case acceptedResponseCallLocal:
-			result = append(result, c.local[ref.index])
+			result = append(result, c.local[ref.index].executableCall)
 		case acceptedResponseCallHosted:
 			result = append(result, c.hosted[ref.index].Call)
 		default:
@@ -416,7 +463,13 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 				if len(acceptedCalls.local) > 0 {
 					continue
 				}
-			} else if assistantMsg.NativeResponse == nil || !responseCompletesAfterTools(assistantMsg, phaseTurn, acceptedCalls) {
+			} else if assistantMsg.NativeResponse == nil ||
+				!responseCompletesAfterTools(
+					assistantMsg,
+					phaseTurn,
+					len(acceptedCalls.local) == 0,
+					acceptedCalls.hasCalls(),
+				) {
 				continue
 			}
 			localToolCalls = nil
@@ -664,45 +717,30 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 			preflightRejection: rejection,
 		}, nil
 	}
-	preparedLocalCalls, err := prepareExecutorToolCalls(
+	preparedCalls, err := prepareAcceptedResponseCalls(
 		e,
 		stepID,
 		e.currentNodeExecutionActive(),
-		acceptedCalls.local,
+		acceptedCalls,
+		assistantMsg.NativeResponse,
 	)
 	if err != nil {
 		return preparedCompletedResponse{}, err
 	}
-	acceptedCalls.preparedLocal = preparedLocalCalls
-	for index := range preparedLocalCalls {
-		preparedCall := preparedLocalCalls[index]
-		shellInputField := preparedCall.shellInputField
-		if assistantMsg.NativeResponse == nil {
-			// Non-native transcript rows store canonical input and need no source-key reference.
-			shellInputField = nil
-			preparedLocalCalls[index].shellInputField = nil
-		}
-		normalized, normalizeErr := normalizeToolCallForTranscriptChecked(
-			preparedCall.executableCall,
-			e.transcriptWorkingDir(),
-			shellInputField,
-		)
-		if normalizeErr != nil {
-			return preparedCompletedResponse{}, fmt.Errorf(
-				"normalize accepted tool call presentation: %w",
-				normalizeErr,
-			)
-		}
-		acceptedCalls.local[index] = normalized
-	}
-	assistantMsg.ToolCalls = acceptedCalls.toolCalls()
+	assistantMsg.ToolCalls = preparedCalls.toolCalls()
 	phaseTurn.Assistant = assistantMsg
 
 	// Without a phase protocol, an answer with only completed hosted work is
 	// already final. Hosted observations do not require a model continuation.
 	patchEditsApplied := false
-	if assistantMsg.NativeResponse == nil && responseCompletesAfterTools(assistantMsg, phaseTurn, acceptedCalls) {
-		applied, terminal, err := s.materializeFinalAnswerToolCalls(ctx, stepID, acceptedCalls, options)
+	if assistantMsg.NativeResponse == nil &&
+		responseCompletesAfterTools(
+			assistantMsg,
+			phaseTurn,
+			len(preparedCalls.local) == 0,
+			preparedCalls.hasCalls(),
+		) {
+		applied, terminal, err := s.materializeFinalAnswerToolCalls(ctx, stepID, preparedCalls, options)
 		if err != nil {
 			return preparedCompletedResponse{}, err
 		}
@@ -720,7 +758,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 			}, nil
 		}
 		assistantMsg.ToolCalls = nil
-		acceptedCalls = acceptedResponseCalls{}
+		preparedCalls = preparedAcceptedResponseCalls{}
 		phaseTurn.Assistant = assistantMsg
 		if err := e.steer(stepID, steering.ConversationUpdated[*outputReducer]()); err != nil {
 			return preparedCompletedResponse{}, err
@@ -771,7 +809,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 			return preparedCompletedResponse{}, err
 		}
 	}
-	if !acceptedCalls.hasCalls() {
+	if !preparedCalls.hasCalls() {
 		e.compaction.SetManualCompactionEligible(true)
 		e.persistManualCompactEligibilityBestEffort(stepID, true)
 	}
@@ -784,7 +822,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		phaseTurn:           phaseTurn,
 		assistant:           assistantMsg,
 		assistantProvenance: cloneTranscriptCommittedRowProvenance(assistantProvenance),
-		acceptedCalls:       acceptedCalls,
+		acceptedCalls:       preparedCalls,
 		silentFinalAnswer:   silentFinalAnswer,
 		executedToolCall:    executedToolCall,
 		patchEditsApplied:   patchEditsApplied,
@@ -799,13 +837,23 @@ func classifyCompletedResponsePreflightRejection(workflowActive bool, calls acce
 	return &completedResponsePreflightRejection{cause: err}
 }
 
-func responseCompletesAfterTools(assistant llm.Message, phase phaseProtocolTurn, calls acceptedResponseCalls) bool {
+func responseCompletesAfterTools(
+	assistant llm.Message,
+	phase phaseProtocolTurn,
+	hasNoLocalToolCalls bool,
+	hasAcceptedToolCalls bool,
+) bool {
 	return (messagePhaseIs(assistant, llm.MessagePhaseFinal) ||
-		(!phase.EnforcePhaseProtocol && phase.EffectivePhase.IsAbsent() && len(calls.local) == 0)) &&
-		assistant.Content != nil && strings.TrimSpace(*assistant.Content) != "" && calls.hasCalls()
+		(!phase.EnforcePhaseProtocol && phase.EffectivePhase.IsAbsent() && hasNoLocalToolCalls)) &&
+		assistant.Content != nil && strings.TrimSpace(*assistant.Content) != "" && hasAcceptedToolCalls
 }
 
-func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls, options stepLoopOptions) (bool, bool, error) {
+func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(
+	ctx context.Context,
+	stepID string,
+	calls preparedAcceptedResponseCalls,
+	options stepLoopOptions,
+) (bool, bool, error) {
 	e := s.engine
 	toolCallMessage := finalAnswerToolCalls(calls.toolCalls())
 	if err := e.steer(stepID, steering.FinalAnswerToolCalls[*outputReducer](toolCallMessage.ToolCalls)); err != nil {
@@ -837,7 +885,7 @@ func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(ctx context.Contex
 func (s *defaultStepExecutor) executeAcceptedToolCallsAndAppendResults(
 	ctx context.Context,
 	stepID string,
-	calls acceptedResponseCalls,
+	calls preparedAcceptedResponseCalls,
 ) (bool, bool, error) {
 	if !calls.hasCalls() {
 		return false, false, nil

@@ -99,8 +99,9 @@ func TestQuestionBarrierCommitsReadyHostedSiblingBeforeInteraction(t *testing.T)
 	)
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	results, err := engine.executeAcceptedToolCalls(
+	results, err := executeAcceptedResponseCallsForTest(
 		context.Background(),
+		engine,
 		stepID,
 		questionBarrierAcceptedCalls(),
 	)
@@ -177,7 +178,7 @@ func TestApprovalBarrierUsesRuntimeFlushBeforeNestedApprovalVisibility(t *testin
 		Input: json.RawMessage(`{"patch":"*** Begin Patch\n*** Add File: approval-barrier.txt\n+approved\n*** End Patch\n"}`),
 	}
 
-	results, err := engine.executeAcceptedToolCalls(context.Background(), stepID, calls)
+	results, err := executeAcceptedResponseCallsForTest(context.Background(), engine, stepID, calls)
 	if err != nil {
 		t.Fatalf("execute accepted calls: %v", err)
 	}

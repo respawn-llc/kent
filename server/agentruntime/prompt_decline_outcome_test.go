@@ -40,7 +40,7 @@ func TestDeclinedQuestionProducesErrorToolCompletionWithoutSyntheticUserMessage(
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
-	results, err := engine.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
+	results, err := executeToolCallsForTest(context.Background(), engine, stepID, []llm.ToolCall{{
 		ID:    "question-1",
 		Name:  string(toolspec.ToolAskQuestion),
 		Input: json.RawMessage(`{"question":"Proceed?"}`),
@@ -106,7 +106,7 @@ func TestDeclinedQuestionAllowsPreparedSuccessorToMaterialize(t *testing.T) {
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
-	results, err := engine.executeToolCalls(context.Background(), stepID, []llm.ToolCall{
+	results, err := executeToolCallsForTest(context.Background(), engine, stepID, []llm.ToolCall{
 		{
 			ID:    "question-1",
 			Name:  string(toolspec.ToolAskQuestion),

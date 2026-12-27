@@ -1160,56 +1160,12 @@ func generateWithRetryClient(
 		})
 }
 
-func (e *Engine) executeToolCalls(ctx context.Context, stepID string, calls []llm.ToolCall) ([]tools.Result, error) {
-	accepted := acceptedResponseCalls{
-		local: append([]llm.ToolCall(nil), calls...),
-		order: make([]acceptedResponseCallRef, len(calls)),
-	}
-	for index := range calls {
-		accepted.order[index] = acceptedResponseCallRef{
-			source: acceptedResponseCallLocal,
-			index:  index,
-		}
-	}
-	return e.executeAcceptedToolCalls(ctx, stepID, accepted)
-}
-
-func (e *Engine) executeAcceptedToolCalls(
-	ctx context.Context,
-	stepID string,
-	calls acceptedResponseCalls,
-) ([]tools.Result, error) {
-	results, _, err := e.executeAcceptedToolCallsCoordinated(ctx, stepID, calls)
-	return results, err
-}
-
 func (e *Engine) executeAcceptedToolCallsCoordinated(
 	ctx context.Context,
 	stepID string,
-	calls acceptedResponseCalls,
+	calls preparedAcceptedResponseCalls,
 ) ([]tools.Result, bool, error) {
-	prepared := calls.preparedLocal
-	if prepared == nil {
-		var err error
-		prepared, err = prepareExecutorToolCalls(
-			e,
-			stepID,
-			e.currentNodeExecutionActive(),
-			calls.local,
-		)
-		if err != nil {
-			return nil, false, err
-		}
-	}
-	if len(prepared) != len(calls.local) {
-		return nil, false, fmt.Errorf(
-			"accepted response has %d prepared local calls for %d local calls",
-			len(prepared),
-			len(calls.local),
-		)
-	}
-	executionCalls := calls
-	collector, err := newResultGroupCollector(resultGroupRosterFromAcceptedCalls(executionCalls))
+	collector, err := newResultGroupCollector(resultGroupRosterFromAcceptedCalls(calls))
 	if err != nil {
 		return nil, false, err
 	}
@@ -1221,17 +1177,17 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 		)
 		postJoin, coordinateErr := e.coordinateAcceptedResponsePostJoin(
 			stepID,
-			prepared,
+			calls.local,
 			collector,
 			fatal,
 		)
 		return postJoin.results, false, coordinateErr
 	}
-	for _, ref := range executionCalls.order {
+	for _, ref := range calls.order {
 		if ref.source != acceptedResponseCallHosted {
 			continue
 		}
-		hosted := executionCalls.hosted[ref.index]
+		hosted := calls.hosted[ref.index]
 		normalized, normalizeErr := normalizeToolCallForTranscriptChecked(
 			hosted.Call,
 			e.transcriptWorkingDir(),
@@ -1285,11 +1241,11 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 			)
 		}
 	}
-	executeErr := e.toolFlow.ExecuteToolCalls(ctx, stepID, prepared, collector)
+	executeErr := e.toolFlow.ExecuteToolCalls(ctx, stepID, calls.local, collector)
 	postJoin, err := e.coordinateAcceptedResponsePostJoinForOwner(
 		ctx,
 		stepID,
-		prepared,
+		calls.local,
 		collector,
 		executeErr,
 	)

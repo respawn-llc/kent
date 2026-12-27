@@ -364,7 +364,7 @@ type resultGroupProjectionPlan struct {
 	units    []resultGroupPreparedUnit
 }
 
-func resultGroupRosterFromAcceptedCalls(calls acceptedResponseCalls) []resultGroupCallIdentity {
+func resultGroupRosterFromAcceptedCalls(calls preparedAcceptedResponseCalls) []resultGroupCallIdentity {
 	ordered := calls.toolCalls()
 	roster := make([]resultGroupCallIdentity, len(ordered))
 	for index, call := range ordered {
