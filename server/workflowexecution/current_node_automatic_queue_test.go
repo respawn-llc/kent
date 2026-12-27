@@ -10,16 +10,16 @@ import (
 func TestCurrentNodeControllerLargeMixedKindQueueSelection(t *testing.T) {
 	queue := currentNodeAutomaticQueue{}
 	for index := 0; index < 4096; index++ {
-		policy := currentNodeAdmissionAutomaticScript
+		nodeKind := workflow.NodeKindScript
 		if index%2 == 0 {
-			policy = currentNodeAdmissionAutomaticAgent
+			nodeKind = workflow.NodeKindAgent
 		}
 		queue.append(&currentNodeAdmission{start: currentNodeQueuedStart{
 			reference: workflow.CurrentNodeReference{
 				TaskID: workflow.TaskID("task-large-mixed-kind-queue"),
 				NodeID: workflow.NodeID(fmt.Sprintf("node-%d", index)),
 			},
-			policy: policy,
+			nodeKind: nodeKind,
 		}})
 	}
 	agentAvailable := false
@@ -32,7 +32,7 @@ func TestCurrentNodeControllerLargeMixedKindQueueSelection(t *testing.T) {
 			agentAvailable = true
 			continue
 		}
-		if !agentAvailable && entry.start.policy != currentNodeAdmissionAutomaticScript {
+		if !agentAvailable && entry.start.nodeKind != workflow.NodeKindScript {
 			t.Fatalf("selected queue entry = %+v, want an admissible Script", entry)
 		}
 		queue.remove(entry)
@@ -45,10 +45,10 @@ func TestCurrentNodeAutomaticQueueSelectionPreservesTaskLocalityAndFIFO(t *testi
 	taskOne := workflow.TaskID("task-automatic-queue-one")
 	taskTwo := workflow.TaskID("task-automatic-queue-two")
 	entries := []currentNodeQueuedStart{
-		{reference: workflow.CurrentNodeReference{TaskID: taskOne, NodeID: "agent-one"}, policy: currentNodeAdmissionAutomaticAgent},
-		{reference: workflow.CurrentNodeReference{TaskID: taskTwo, NodeID: "script-two"}, policy: currentNodeAdmissionAutomaticScript},
-		{reference: workflow.CurrentNodeReference{TaskID: taskOne, NodeID: "script-one"}, policy: currentNodeAdmissionAutomaticScript},
-		{reference: workflow.CurrentNodeReference{TaskID: taskTwo, NodeID: "agent-two"}, policy: currentNodeAdmissionAutomaticAgent},
+		{reference: workflow.CurrentNodeReference{TaskID: taskOne, NodeID: "agent-one"}, nodeKind: workflow.NodeKindAgent},
+		{reference: workflow.CurrentNodeReference{TaskID: taskTwo, NodeID: "script-two"}, nodeKind: workflow.NodeKindScript},
+		{reference: workflow.CurrentNodeReference{TaskID: taskOne, NodeID: "script-one"}, nodeKind: workflow.NodeKindScript},
+		{reference: workflow.CurrentNodeReference{TaskID: taskTwo, NodeID: "agent-two"}, nodeKind: workflow.NodeKindAgent},
 	}
 	for _, entry := range entries {
 		queue.append(&currentNodeAdmission{start: entry})
@@ -77,10 +77,10 @@ func TestCurrentNodeAutomaticQueueSelectionPreservesTaskLocalityAndFIFO(t *testi
 func TestCurrentNodeAutomaticQueueRemovalKeepsEligibleSiblingOrder(t *testing.T) {
 	queue := currentNodeAutomaticQueue{}
 	entries := []currentNodeQueuedStart{
-		{reference: workflow.CurrentNodeReference{TaskID: "task-a", NodeID: "agent-a"}, policy: currentNodeAdmissionAutomaticAgent},
-		{reference: workflow.CurrentNodeReference{TaskID: "task-a", NodeID: "script-a"}, policy: currentNodeAdmissionAutomaticScript},
-		{reference: workflow.CurrentNodeReference{TaskID: "task-b", NodeID: "agent-b"}, policy: currentNodeAdmissionAutomaticAgent},
-		{reference: workflow.CurrentNodeReference{TaskID: "task-b", NodeID: "script-b"}, policy: currentNodeAdmissionAutomaticScript},
+		{reference: workflow.CurrentNodeReference{TaskID: "task-a", NodeID: "agent-a"}, nodeKind: workflow.NodeKindAgent},
+		{reference: workflow.CurrentNodeReference{TaskID: "task-a", NodeID: "script-a"}, nodeKind: workflow.NodeKindScript},
+		{reference: workflow.CurrentNodeReference{TaskID: "task-b", NodeID: "agent-b"}, nodeKind: workflow.NodeKindAgent},
+		{reference: workflow.CurrentNodeReference{TaskID: "task-b", NodeID: "script-b"}, nodeKind: workflow.NodeKindScript},
 	}
 	for _, entry := range entries {
 		queue.append(&currentNodeAdmission{start: entry})

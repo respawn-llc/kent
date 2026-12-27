@@ -47,28 +47,8 @@ type currentNodeAdmissionPolicy uint8
 
 const (
 	currentNodeAdmissionExplicitOverride currentNodeAdmissionPolicy = iota
-	currentNodeAdmissionAutomaticAgent
-	currentNodeAdmissionAutomaticScript
+	currentNodeAdmissionAutomatic
 )
-
-func (p currentNodeAdmissionPolicy) isAutomatic() bool {
-	return p == currentNodeAdmissionAutomaticAgent || p == currentNodeAdmissionAutomaticScript
-}
-
-func (p currentNodeAdmissionPolicy) countsAgentCapacity() bool {
-	return p == currentNodeAdmissionAutomaticAgent
-}
-
-func (p currentNodeAdmissionPolicy) nodeKind() workflow.NodeKind {
-	switch p {
-	case currentNodeAdmissionAutomaticAgent:
-		return workflow.NodeKindAgent
-	case currentNodeAdmissionAutomaticScript:
-		return workflow.NodeKindScript
-	default:
-		panic(fmt.Sprintf("admission policy %d has no executable Node kind", p))
-	}
-}
 
 type currentNodeAgentCapacityOwner uint8
 
@@ -485,7 +465,7 @@ func (c *CurrentNodeController) takeAdmission() *currentNodeAdmission {
 		}
 		admission = c.automaticQueue.remove(entry)
 		admission.start.taskPromptDelivery = workflowruntime.TaskPromptDeliveryResume
-		if admission.start.policy.countsAgentCapacity() {
+		if admission.start.nodeKind == workflow.NodeKindAgent {
 			admission.start.agentCapacityLease = &currentNodeAgentCapacityLease{
 				owner: currentNodeAgentCapacityReservation,
 			}
@@ -555,7 +535,7 @@ func (c *CurrentNodeController) finishAdmissionWorker(admission *currentNodeAdmi
 	if c.admissions[admission.key] == admission {
 		delete(c.admissions, admission.key)
 	}
-	if !admission.start.policy.isAutomatic() {
+	if admission.start.policy == currentNodeAdmissionExplicitOverride {
 		c.explicitInFlight--
 	}
 	closed := c.closed
@@ -625,7 +605,7 @@ func (c *CurrentNodeController) interruptCurrentNodeStartFailures(
 			return interrupt(ctx, reference, reasonCurrentNodeRuntimeStartFailed, detail)
 		},
 		func(start currentNodeQueuedStart, err error) {
-			if !start.policy.isAutomatic() {
+			if start.policy == currentNodeAdmissionExplicitOverride {
 				return
 			}
 			operation := "ready_start"

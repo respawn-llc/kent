@@ -294,10 +294,7 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 					return err
 				}
 				starts[index].scheduling = workflow.CurrentNodeSchedulingReady
-				starts[index].policy = currentNodeAdmissionAutomaticAgent
-				if starts[index].nodeKind == workflow.NodeKindScript {
-					starts[index].policy = currentNodeAdmissionAutomaticScript
-				}
+				starts[index].policy = currentNodeAdmissionAutomatic
 				continuation.admissions = append(continuation.admissions, &currentNodeAdmission{
 					key: key, start: starts[index], stage: currentNodeAdmissionAssigning,
 				})
