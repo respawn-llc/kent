@@ -77,7 +77,9 @@ it("observes initial lists only while mounted and releases the descriptor subscr
       create(ViewService.method.event.input),
     );
   });
-  expect(context.received).toEqual([[]]);
+  await waitFor(() => {
+    expect(context.received).toEqual([[]]);
+  });
   view.unmount();
   await waitFor(() => {
     expect(context.transport.descriptorSubscriptions).toHaveLength(0);
@@ -113,7 +115,9 @@ it.each([-1n, 0n, 255n, 2147483648n, 3221225477n, 4294967295n])(
         }),
       );
     });
-    expect(context.received[0]?.[0]?.exitCode).toBe(Number(exitCode));
+    await waitFor(() => {
+      expect(context.received[0]?.[0]?.exitCode).toBe(Number(exitCode));
+    });
     view.unmount();
   },
 );
