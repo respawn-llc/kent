@@ -340,8 +340,7 @@ func TestWorkflowRejectsDuplicateCompletionBeforeExecutingMixedToolCalls(t *test
 		sideEffectResult.Terminal {
 		t.Fatalf("accepted side-effect result = %+v", sideEffectResult)
 	}
-	if terminal := engine.WorkflowTerminalState(); !terminal.Completed ||
-		terminal.Source != WorkflowCompletionSourceTool {
+	if terminal := engine.workflowCompletion(); terminal == nil {
 		t.Fatalf("workflow terminal state = %+v, want tool completion", terminal)
 	}
 }
@@ -386,8 +385,7 @@ func TestStructuredWorkflowCompletionStopsAfterSingleProviderDispatch(t *testing
 	if got := controller.completions.Load(); got != 1 {
 		t.Fatalf("structured workflow completions = %d, want one", got)
 	}
-	if terminal := engine.WorkflowTerminalState(); !terminal.Completed ||
-		terminal.Source != WorkflowCompletionSourceStructuredOutput {
+	if terminal := engine.workflowCompletion(); terminal == nil {
 		t.Fatalf("structured workflow terminal state = %+v", terminal)
 	}
 }
@@ -437,8 +435,7 @@ func TestUnstructuredWorkflowCompletionRecordsParsedRequest(t *testing.T) {
 		request.Provenance.StepID.IsZero() {
 		t.Fatalf("unstructured workflow completion request = %+v", request)
 	}
-	if terminal := engine.WorkflowTerminalState(); !terminal.Completed ||
-		terminal.Source != WorkflowCompletionSourceUnstructured {
+	if terminal := engine.workflowCompletion(); terminal == nil {
 		t.Fatalf("unstructured workflow terminal state = %+v", terminal)
 	}
 }
@@ -635,7 +632,7 @@ func (c *workflowCompletionAccountingController) CompleteAgentCurrentNode(
 	return applyWorkflowCompletionForTest(
 		c.externallyCompletedWorkflowController.engine,
 		request,
-		workflowruntime.CompletionResult{State: workflowruntime.CompletionStateApplied},
+		workflowruntime.CompletionResult{},
 	)
 }
 

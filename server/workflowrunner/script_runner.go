@@ -119,9 +119,6 @@ func (s *Starter) finalizeCurrentNodeScript(
 	if err != nil {
 		return err
 	}
-	if !outcome.IsApplied() {
-		return errors.New("Script completion returned without an applied result")
-	}
 	if outcome.Diagnostic != nil {
 		slog.Error(
 			"Workflow Script completion committed with a diagnostic",

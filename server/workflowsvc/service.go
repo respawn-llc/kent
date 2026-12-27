@@ -1860,9 +1860,6 @@ func (s *Service) completeWorkflowTask(ctx context.Context, req *taskpb.Complete
 		}
 		return nil, err
 	}
-	if !outcome.IsApplied() {
-		return nil, errors.New("current node completion returned no applied result")
-	}
 	completed := outcome.CommittedResult
 	var taskID workflow.TaskID
 	if completed.PendingApproval != nil {

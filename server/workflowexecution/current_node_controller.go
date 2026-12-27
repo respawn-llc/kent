@@ -356,7 +356,6 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 				}
 				return workflowruntime.CompletionResult{
 					TransitionID:    workflow.TransitionID(transitionID),
-					State:           workflowruntime.CompletionStateApplied,
 					CommittedResult: outcome.CurrentNodeCompletionResult,
 					Diagnostic:      outcome.PostCommitDiagnostic,
 					Continuation:    continuation,
@@ -364,9 +363,6 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 			})
 			if err != nil {
 				return err
-			}
-			if !committed.IsApplied() {
-				return errors.New("current node completion returned without an applied result")
 			}
 			c.mu.Lock()
 			// A fast scope can finish before its startup worker returns.

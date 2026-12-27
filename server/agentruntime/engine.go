@@ -152,7 +152,7 @@ type ContextUsage struct {
 type Engine struct {
 	sessionNaming    *pendingSessionNaming
 	mu               sync.Mutex
-	workflowTerminal WorkflowTerminalState
+	workflowTerminal *workflowruntime.CompletionResult
 
 	lifecycleMu             sync.Mutex
 	lifecycleOnce           sync.Once
@@ -877,8 +877,8 @@ func (e *Engine) SubmitWorkflowTurn(ctx context.Context) (result WorkflowTurnRes
 		result.Assistant = msg
 		return runErr
 	})
-	if terminal := e.WorkflowTerminalState(); terminal.Completed {
-		completion := terminal.Completion
+	if terminal := e.workflowCompletion(); terminal != nil {
+		completion := *terminal
 		result.Completion = &completion
 	}
 	e.surfaceRunError(err)
@@ -1275,7 +1275,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 	if err != nil {
 		return postJoin.results, false, err
 	}
-	return postJoin.results, e.WorkflowTerminalState().Completed, postJoin.semanticErr
+	return postJoin.results, e.WorkflowCompleted(), postJoin.semanticErr
 }
 
 func (e *Engine) coordinateAcceptedResponsePostJoinForOwner(

@@ -139,7 +139,7 @@ func (e *Engine) ApplyWorkflowAgentCompletion(
 	}
 	var result workflowruntime.CompletionResult
 	err := e.ApplyForActiveStep(stepID.String(), func() error {
-		if e.WorkflowTerminalState().Completed {
+		if e.WorkflowCompleted() {
 			return ErrActiveStepInactive
 		}
 		var err error
@@ -147,7 +147,7 @@ func (e *Engine) ApplyWorkflowAgentCompletion(
 		if err != nil {
 			return err
 		}
-		e.recordWorkflowTerminalState(workflowCompletionSource(execution.CompletionMode), result)
+		e.recordWorkflowCompletion(result)
 		return nil
 	})
 	return result, err

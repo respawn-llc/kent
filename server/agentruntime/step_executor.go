@@ -607,7 +607,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 
 func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, stepID string, resp llm.Response, options stepLoopOptions) (preparedCompletedResponse, error) {
 	e := s.engine
-	if e.WorkflowTerminalState().Completed {
+	if e.WorkflowCompleted() {
 		return preparedCompletedResponse{
 			next:       completedResponseNextExternalWorkflowTerminal,
 			resolution: completedResponseAbortInstruction(),
@@ -851,7 +851,7 @@ func (s *defaultStepExecutor) executeAcceptedToolCallsAndAppendResults(
 }
 
 func (s *defaultStepExecutor) workflowDurableCompletionTerminal(_ context.Context, stepID string) (bool, error) {
-	if !s.engine.WorkflowTerminalState().Completed {
+	if !s.engine.WorkflowCompleted() {
 		return false, nil
 	}
 	if err := s.engine.resetReasoningAndClearStreamingState(stepID); err != nil {
@@ -901,32 +901,15 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 		terminal, nudgeErr := s.appendWorkflowInvalidCompletionNudge(ctx, stepID, err)
 		return true, terminal, nudgeErr
 	}
-	completed, completeErr := s.completeCurrentNodeExecutionFromParsed(ctx, stepID, parsed)
-	if completeErr != nil && !completed.IsApplied() {
+	if _, completeErr := e.completeWorkflowCurrentNode(ctx, stepID, parsed); completeErr != nil {
 		if !isWorkflowCompletionValidationError(completeErr) {
 			return true, true, completeErr
 		}
 		terminal, nudgeErr := s.appendWorkflowInvalidCompletionNudge(ctx, stepID, completeErr)
 		return true, terminal, nudgeErr
 	}
-	if completeErr != nil {
-		if err := e.steer(
-			stepID,
-			steering.OperatorFeedback[*outputReducer](completeErr.Error(), nil),
-		); err != nil {
-			return true, true, err
-		}
-	}
 	e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
 	return true, true, nil
-}
-
-func (s *defaultStepExecutor) completeCurrentNodeExecutionFromParsed(
-	ctx context.Context,
-	stepID string,
-	parsed workflowruntime.ParsedCompletion,
-) (workflowruntime.CompletionResult, error) {
-	return s.engine.completeWorkflowCurrentNode(ctx, stepID, parsed)
 }
 
 func (s *defaultStepExecutor) appendWorkflowInvalidCompletionNudge(ctx context.Context, stepID string, err error) (bool, error) {

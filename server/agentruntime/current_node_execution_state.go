@@ -46,7 +46,7 @@ func (e *Engine) BindCurrentNodeExecution(
 	state.owner = &currentNodeExecutionOwner{scopeID: cloned.ScopeID}
 	state.mu.Unlock()
 	e.mu.Lock()
-	e.workflowTerminal = WorkflowTerminalState{}
+	e.workflowTerminal = nil
 	e.mu.Unlock()
 	return &CurrentNodeExecutionBinding{engine: e, scopeID: cloned.ScopeID}, nil
 }
@@ -114,7 +114,7 @@ func (e *Engine) finishCurrentNodeExecution() error {
 	if state == nil {
 		return errors.New("current node execution state is unavailable")
 	}
-	completed := e.WorkflowTerminalState().Completed
+	completed := e.WorkflowCompleted()
 	state.mu.Lock()
 	if state.owner != nil {
 		owner := state.owner.scopeID
@@ -131,7 +131,7 @@ func (e *Engine) finishCurrentNodeExecution() error {
 	}
 	state.mu.Unlock()
 	e.mu.Lock()
-	e.workflowTerminal = WorkflowTerminalState{}
+	e.workflowTerminal = nil
 	e.mu.Unlock()
 	return nil
 }

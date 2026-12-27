@@ -37,7 +37,6 @@ func (c *completeNodeBarrierController) CompleteAgentCurrentNode(
 	}
 	return applyWorkflowCompletionForTest(c.engine, req, workflowruntime.CompletionResult{
 		TransitionID: "done",
-		State:        workflowruntime.CompletionStateApplied,
 	})
 }
 

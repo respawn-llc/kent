@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"fmt"
-	"time"
 
 	"core/server/llm"
 	"core/server/workflow"
@@ -10,41 +9,9 @@ import (
 	"core/shared/runtimeids"
 )
 
-type WorkflowCompletionSource string
-
-const (
-	WorkflowCompletionSourceTool             WorkflowCompletionSource = "tool"
-	WorkflowCompletionSourceStructuredOutput WorkflowCompletionSource = "structured_output"
-	WorkflowCompletionSourceShellCommand     WorkflowCompletionSource = "shell_command"
-	WorkflowCompletionSourceUnstructured     WorkflowCompletionSource = "unstructured_output"
-)
-
-type WorkflowTerminalState struct {
-	Completed   bool
-	Generation  int64
-	Source      WorkflowCompletionSource
-	Completion  workflowruntime.CompletionResult
-	CompletedAt time.Time
-}
-
 type WorkflowTurnResult struct {
 	Assistant  llm.Message
 	Completion *workflowruntime.CompletionResult
-}
-
-func workflowCompletionSource(mode workflowruntime.CompletionMode) WorkflowCompletionSource {
-	switch mode {
-	case workflowruntime.CompletionModeTool:
-		return WorkflowCompletionSourceTool
-	case workflowruntime.CompletionModeStructuredOutput:
-		return WorkflowCompletionSourceStructuredOutput
-	case workflowruntime.CompletionModeShellCommand:
-		return WorkflowCompletionSourceShellCommand
-	case workflowruntime.CompletionModeUnstructuredOutput:
-		return WorkflowCompletionSourceUnstructured
-	default:
-		return ""
-	}
 }
 
 type WorkflowSessionState struct {
@@ -74,9 +41,13 @@ func (e *Engine) WorkflowSessionState() (*WorkflowSessionState, error) {
 	return nil, nil
 }
 
-func (e *Engine) WorkflowTerminalState() WorkflowTerminalState {
+func (e *Engine) WorkflowCompleted() bool {
+	return e.workflowCompletion() != nil
+}
+
+func (e *Engine) workflowCompletion() *workflowruntime.CompletionResult {
 	if e == nil {
-		return WorkflowTerminalState{}
+		return nil
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -89,25 +60,17 @@ func (e *Engine) WorkflowTerminalState() WorkflowTerminalState {
 // submission code can gate on terminal completion without inspecting workflow
 // state directly.
 func (e *Engine) failQueuedUserWorkIfTerminal() bool {
-	if e == nil || !e.WorkflowTerminalState().Completed {
+	if !e.WorkflowCompleted() {
 		return false
 	}
 	e.FailQueuedUserMessages(QueuedUserMessageFailureTerminalWorkflowCompletion)
 	return true
 }
 
-func (e *Engine) recordWorkflowTerminalState(source WorkflowCompletionSource, completion workflowruntime.CompletionResult) bool {
+func (e *Engine) recordWorkflowCompletion(completion workflowruntime.CompletionResult) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.workflowTerminal.Completed {
-		return false
+	if e.workflowTerminal == nil {
+		e.workflowTerminal = &completion
 	}
-	e.workflowTerminal = WorkflowTerminalState{
-		Completed:   true,
-		Generation:  e.workflowTerminal.Generation + 1,
-		Source:      source,
-		Completion:  completion,
-		CompletedAt: time.Now(),
-	}
-	return true
 }

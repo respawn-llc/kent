@@ -523,7 +523,6 @@ func (s *currentNodeCompletionExecutionStub) CompleteSessionCurrentNode(
 		return workflowruntime.CompletionResult{}, s.sessionErr
 	}
 	return workflowruntime.CompletionResult{
-		State:           workflowruntime.CompletionStateApplied,
 		CommittedResult: s.sessionResult,
 		Diagnostic:      s.sessionDiagnostic,
 	}, nil

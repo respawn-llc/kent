@@ -1140,7 +1140,7 @@ func TestWorkflowCompletionControllerFailureEndsTurnWithoutProtocolViolation(t *
 			controller.violationResults,
 		)
 	}
-	if terminal := engine.WorkflowTerminalState(); terminal.Completed {
+	if terminal := engine.workflowCompletion(); terminal != nil {
 		t.Fatalf("workflow terminal state after controller failures = %+v", terminal)
 	}
 }
@@ -1267,9 +1267,7 @@ func (c *externallyCompletedWorkflowController) CompleteAgentCurrentNode(
 	_ context.Context,
 	req workflowruntime.AgentCompletionRequest,
 ) (workflowruntime.CompletionResult, error) {
-	return applyWorkflowCompletionForTest(c.engine, req, workflowruntime.CompletionResult{
-		State: workflowruntime.CompletionStateApplied,
-	})
+	return applyWorkflowCompletionForTest(c.engine, req, workflowruntime.CompletionResult{})
 }
 
 func (c *externallyCompletedWorkflowController) RecordProtocolViolation(

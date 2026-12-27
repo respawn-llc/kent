@@ -86,7 +86,7 @@ func StatusFromRuntime(engine *runtime.Engine) (*runtimepb.Status, error) {
 	}
 	if workflowState, err := engine.WorkflowSessionState(); err != nil {
 		return &runtimepb.Status{}, err
-	} else if workflowState != nil && !engine.WorkflowTerminalState().Completed {
+	} else if workflowState != nil && !engine.WorkflowCompleted() {
 		status.WorkflowSession = &runtimepb.WorkflowSessionStatus{
 			TaskId:     string(workflowState.TaskID),
 			WorkflowId: workflowState.WorkflowID.String(),
@@ -122,7 +122,7 @@ func TranscriptSessionStatusFromRuntime(engine *runtime.Engine) (*transcriptpb.S
 	if err != nil {
 		return &transcriptpb.SessionStatus{}, err
 	}
-	if workflowState != nil && !engine.WorkflowTerminalState().Completed {
+	if workflowState != nil && !engine.WorkflowCompleted() {
 		status.Workflow = &runtimepb.WorkflowSessionStatus{
 			TaskId:     string(workflowState.TaskID),
 			WorkflowId: workflowState.WorkflowID.String(),

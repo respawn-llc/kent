@@ -145,7 +145,6 @@ type ScriptCompletionRequest struct {
 
 type CompletionResult struct {
 	TransitionID    workflow.TransitionID
-	State           string
 	CommittedResult workflowstore.CurrentNodeCompletionResult
 	Diagnostic      error
 	Continuation    CompletionContinuation `json:"-"`
@@ -155,12 +154,6 @@ type CompletionResult struct {
 // the source turn's output and compaction barrier. It is never persisted.
 type CompletionContinuation interface {
 	Continue(context.Context, error) error
-}
-
-const CompletionStateApplied = "applied"
-
-func (r CompletionResult) IsApplied() bool {
-	return r.State == CompletionStateApplied
 }
 
 type ViolationKind string
@@ -535,7 +528,7 @@ func ToolSuccessPayload(result CompletionResult) json.RawMessage {
 	raw, err := json.Marshal(map[string]any{
 		"status":     "completed",
 		"transition": string(result.TransitionID),
-		"state":      result.State,
+		"state":      "applied",
 	})
 	if err != nil {
 		return json.RawMessage(`{"status":"completed"}`)
