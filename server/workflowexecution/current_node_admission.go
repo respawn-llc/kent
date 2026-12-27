@@ -50,18 +50,6 @@ const (
 	currentNodeAdmissionAutomatic
 )
 
-type currentNodeAgentCapacityOwner uint8
-
-const (
-	currentNodeAgentCapacityReservation currentNodeAgentCapacityOwner = iota
-	currentNodeAgentCapacityLive
-	currentNodeAgentCapacityReleased
-)
-
-type currentNodeAgentCapacityLease struct {
-	owner currentNodeAgentCapacityOwner
-}
-
 type currentNodeQueuedStart struct {
 	reference          workflow.CurrentNodeReference
 	nodeKind           workflow.NodeKind
@@ -69,7 +57,6 @@ type currentNodeQueuedStart struct {
 	assignment         CurrentNodeAssignment
 	policy             currentNodeAdmissionPolicy
 	completion         *currentNodeAdmissionCompletion
-	agentCapacityLease *currentNodeAgentCapacityLease
 	scheduling         workflow.CurrentNodeSchedulingState
 }
 
@@ -85,10 +72,11 @@ const (
 // The controller owns the admission until the worker exits or the published
 // Exact Execution Scope commits a transition.
 type currentNodeAdmission struct {
-	key            workflow.CurrentNodeReferenceKey
-	start          currentNodeQueuedStart
-	stage          currentNodeAdmissionStage
-	automaticEntry *currentNodeAutomaticQueueEntry
+	key             workflow.CurrentNodeReferenceKey
+	start           currentNodeQueuedStart
+	stage           currentNodeAdmissionStage
+	automaticEntry  *currentNodeAutomaticQueueEntry
+	releaseCapacity func()
 }
 
 type currentNodeAdmissionCompletion struct {
@@ -136,11 +124,6 @@ func (c *currentNodeAdmissionCompletion) wait(
 	return c.handle, nil
 }
 
-type currentNodeAdmissionError struct {
-	cause    error
-	admitted bool
-}
-
 type TaskStartPreparationError struct {
 	cause  error
 	detail workflow.CurrentNodeInterruptionDetail
@@ -168,141 +151,81 @@ func (e *TaskStartPreparationError) InterruptionDetail() workflow.CurrentNodeInt
 	return e.detail
 }
 
-func (e currentNodeAdmissionError) Error() string {
-	return e.cause.Error()
-}
-
-func (e currentNodeAdmissionError) Unwrap() error {
-	return e.cause
-}
-
 func (c *CurrentNodeController) admit(
 	ctx context.Context,
 	admission *currentNodeAdmission,
-) (sessionruntime.ExecutionHandle, error) {
+) (sessionruntime.ExecutionHandle, bool, error) {
 	start := admission.start
-	defer c.releasePreparingAgentCapacity(admission)
-	reference := start.reference
-	scriptPublication, err := c.runner.PrepareScriptPublication(ctx, reference, c)
-	if err != nil {
-		return nil, err
-	}
-	if scriptPublication != nil {
-		return c.admitPreparedScript(ctx, admission, scriptPublication)
-	}
+	release := admission.releaseCapacity
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	var script CurrentNodeScriptPublication
+	var agent AgentStart
+	var err error
 	if start.nodeKind == workflow.NodeKindScript {
-		return nil, errors.New("Script publication preparation returned no publication")
+		script, err = c.runner.PrepareScriptPublication(ctx, start.reference, c)
+		if err != nil {
+			return nil, false, err
+		}
+		if script == nil {
+			return nil, false, errors.New("Script publication preparation returned no publication")
+		}
+		defer script.Cancel()
+	} else {
+		agent, err = start.assignment(ctx)
+		if err != nil {
+			return nil, false, err
+		}
 	}
-	launch, err := start.assignment(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.admitAgent(ctx, admission, launch)
-}
-
-func (c *CurrentNodeController) admitPreparedScript(
-	ctx context.Context,
-	admission *currentNodeAdmission,
-	publication CurrentNodeScriptPublication,
-) (sessionruntime.ExecutionHandle, error) {
-	defer publication.Cancel()
-	start := admission.start
 	var handle sessionruntime.ExecutionHandle
 	var launch func()
-	err := c.runTaskMutation(ctx, start.reference.TaskID, func(ctx context.Context) error {
-		if err := c.beginAdmissionStartup(admission, workflow.NodeKindScript); err != nil {
+	admitted := false
+	err = c.runTaskMutation(ctx, start.reference.TaskID, func(ctx context.Context) error {
+		if err := c.beginAdmissionStartup(admission); err != nil {
 			return err
 		}
-		var publishErr error
-		admitted := false
-		handle, launch, publishErr = publication.Publish(ctx, func() error {
+		commit := func() error {
 			if start.scheduling == workflow.CurrentNodeSchedulingAdmitted {
 				admitted = true
 				return nil
 			}
 			receipt, err := c.store.AdmitCurrentNode(context.WithoutCancel(ctx), start.reference)
 			admitted = receipt.Committed
-			if admissionErr := classifyCurrentNodeAdmission(receipt, err); admissionErr != nil {
-				return admissionErr
-			}
-			return nil
-		})
-		if publishErr != nil {
-			return currentNodeAdmissionError{cause: publishErr, admitted: admitted}
+			return classifyCurrentNodeAdmission(receipt, err)
 		}
-		return nil
+		if script == nil {
+			return commit()
+		}
+		var publishErr error
+		handle, launch, publishErr = script.Publish(ctx, commit)
+		return publishErr
 	})
 	if err != nil {
-		var admissionErr currentNodeAdmissionError
-		if errors.As(err, &admissionErr) {
-			return nil, admissionErr
-		}
-		return nil, currentNodeAdmissionError{cause: err}
+		return nil, admitted, err
 	}
-	launch()
-	scope := handle.Scope()
-	scopeRef, ok := scope.Workflow()
-	if !ok || !scopeRef.CurrentNode.Equal(start.reference) {
-		return nil, currentNodeAdmissionError{
-			cause:    errors.New("detached Script publication started a mismatched Workflow scope"),
-			admitted: true,
+	if script != nil {
+		launch()
+	} else {
+		handle, err = agent(ctx, start.taskPromptDelivery, release, c)
+		if err != nil {
+			return nil, admitted, err
 		}
-	}
-	return handle, nil
-}
-
-func (c *CurrentNodeController) admitAgent(
-	ctx context.Context,
-	admission *currentNodeAdmission,
-	launch AgentStart,
-) (sessionruntime.ExecutionHandle, error) {
-	start := admission.start
-	admitted := false
-	err := c.runTaskMutation(ctx, start.reference.TaskID, func(ctx context.Context) error {
-		if err := c.beginAdmissionStartup(admission, workflow.NodeKindAgent); err != nil {
-			return err
-		}
-		if start.scheduling == workflow.CurrentNodeSchedulingAdmitted {
-			admitted = true
-			return nil
-		}
-		receipt, err := c.store.AdmitCurrentNode(context.WithoutCancel(ctx), start.reference)
-		admitted = receipt.Committed
-		return classifyCurrentNodeAdmission(receipt, err)
-	})
-	if err != nil {
-		c.releaseAgentCapacity(start.agentCapacityLease)
-		return nil, currentNodeAdmissionError{cause: err, admitted: admitted}
-	}
-	handle, err := launch(
-		ctx,
-		start.taskPromptDelivery,
-		func() { c.releaseAgentCapacity(start.agentCapacityLease) },
-		c,
-	)
-	if err != nil {
-		c.releaseAgentCapacity(start.agentCapacityLease)
-		return nil, currentNodeAdmissionError{cause: err, admitted: true}
 	}
 	if handle == nil {
-		c.releaseAgentCapacity(start.agentCapacityLease)
-		return nil, currentNodeAdmissionError{
-			cause:    errors.New("Agent start returned no execution"),
-			admitted: true,
-		}
+		return nil, admitted, errors.New("Current Node start returned no execution")
 	}
-	scope := handle.Scope()
-	scopeRef, ok := scope.Workflow()
+	release = nil // The live execution now releases its reservation on retirement.
+	scopeRef, ok := handle.Scope().Workflow()
 	if !ok || !scopeRef.CurrentNode.Equal(start.reference) {
-		return nil, currentNodeAdmissionError{
-			cause:    errors.New("Agent start returned a mismatched Workflow scope"),
-			admitted: true,
-		}
+		return nil, admitted, errors.New("Current Node start returned a mismatched Workflow scope")
 	}
-	return handle, nil
+	return handle, admitted, nil
 }
 
-func (c *CurrentNodeController) beginAdmissionStartup(admission *currentNodeAdmission, kind workflow.NodeKind) error {
+func (c *CurrentNodeController) beginAdmissionStartup(admission *currentNodeAdmission) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.ensureTaskAvailableLocked(admission.start.reference.TaskID); err != nil {
@@ -312,13 +235,6 @@ func (c *CurrentNodeController) beginAdmissionStartup(admission *currentNodeAdmi
 		return sessionruntime.ErrExecutionNoLongerLive
 	}
 	admission.stage = currentNodeAdmissionStarting
-	if kind == workflow.NodeKindAgent {
-		c.transitionAgentCapacityLocked(
-			admission.start.agentCapacityLease,
-			currentNodeAgentCapacityReservation,
-			currentNodeAgentCapacityLive,
-		)
-	}
 	return nil
 }
 
@@ -417,14 +333,10 @@ func (c *CurrentNodeController) runAdmission(admission *currentNodeAdmission) {
 	start := admission.start
 	defer c.admissionWG.Done()
 	defer c.finishAdmissionWorker(admission)
-	var (
-		handle sessionruntime.ExecutionHandle
-		err    error
-	)
+	handle, admitted, err := c.admit(c.workerContext, admission)
 	defer func() {
 		start.completion.resolve(handle, err)
 	}()
-	handle, err = c.admit(c.workerContext, admission)
 	if err != nil {
 		c.mu.Lock()
 		interrupted := c.interrupts.currentNodeFenced(admission.key)
@@ -434,11 +346,7 @@ func (c *CurrentNodeController) runAdmission(admission *currentNodeAdmission) {
 			interrupted {
 			return
 		}
-		var failure currentNodeAdmissionError
-		if !errors.As(err, &failure) {
-			failure = currentNodeAdmissionError{cause: err}
-		}
-		if diagnostic := c.handleAdmissionFailure(start, failure.admitted, failure.cause); diagnostic != nil {
+		if diagnostic := c.handleAdmissionFailure(start, admitted, err); diagnostic != nil {
 			slog.ErrorContext(c.workerContext, "publish committed Workflow Current Node interruption", "error", diagnostic)
 			err = errors.Join(err, diagnostic)
 		}
@@ -466,10 +374,8 @@ func (c *CurrentNodeController) takeAdmission() *currentNodeAdmission {
 		admission = c.automaticQueue.remove(entry)
 		admission.start.taskPromptDelivery = workflowruntime.TaskPromptDeliveryResume
 		if admission.start.nodeKind == workflow.NodeKindAgent {
-			admission.start.agentCapacityLease = &currentNodeAgentCapacityLease{
-				owner: currentNodeAgentCapacityReservation,
-			}
 			c.agentCapacityActive++
+			admission.releaseCapacity = c.releaseAgentCapacity
 		}
 		taskID := admission.start.reference.TaskID
 		c.lastAutomaticTask = &taskID
@@ -479,49 +385,14 @@ func (c *CurrentNodeController) takeAdmission() *currentNodeAdmission {
 	return admission
 }
 
-func (c *CurrentNodeController) transitionAgentCapacityLocked(
-	lease *currentNodeAgentCapacityLease,
-	from currentNodeAgentCapacityOwner,
-	to currentNodeAgentCapacityOwner,
-) {
-	if lease == nil {
-		return
-	}
-	if lease.owner != from {
-		panic(fmt.Sprintf("automatic Agent capacity owner transition %d -> %d from %d", from, to, lease.owner))
-	}
-	lease.owner = to
-}
-
-func (c *CurrentNodeController) releaseAgentCapacityLocked(lease *currentNodeAgentCapacityLease) {
-	if lease == nil || lease.owner == currentNodeAgentCapacityReleased {
-		return
-	}
-	switch lease.owner {
-	case currentNodeAgentCapacityReservation, currentNodeAgentCapacityLive:
-		lease.owner = currentNodeAgentCapacityReleased
-	default:
-		panic(fmt.Sprintf("automatic Agent capacity has invalid owner %d", lease.owner))
-	}
+func (c *CurrentNodeController) releaseAgentCapacity() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.agentCapacityActive <= 0 {
 		panic("automatic Agent capacity released without an active reservation, gate, or live scope")
 	}
 	c.agentCapacityActive--
-}
-
-func (c *CurrentNodeController) releasePreparingAgentCapacity(admission *currentNodeAdmission) {
-	lease := admission.start.agentCapacityLease
-	if lease == nil {
-		return
-	}
-	c.mu.Lock()
-	released := lease.owner == currentNodeAgentCapacityReservation
-	if released {
-		c.releaseAgentCapacityLocked(lease)
-	}
-	closed := c.closed
-	c.mu.Unlock()
-	if released && !closed {
+	if !c.closed && !c.closing {
 		c.wakeAdmissionWorker()
 	}
 }

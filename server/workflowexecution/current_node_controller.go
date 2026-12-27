@@ -404,19 +404,6 @@ func (p *currentNodeCompletionContinuation) Continue(
 	return errors.Join(diagnostics...)
 }
 
-func (c *CurrentNodeController) releaseAgentCapacity(lease *currentNodeAgentCapacityLease) {
-	if c == nil || lease == nil {
-		return
-	}
-	c.mu.Lock()
-	c.releaseAgentCapacityLocked(lease)
-	closed := c.closed || c.closing
-	c.mu.Unlock()
-	if !closed {
-		c.wakeAdmissionWorker()
-	}
-}
-
 func (c *CurrentNodeController) RecordProtocolViolation(ctx context.Context, req workflowruntime.ViolationRequest) (workflowruntime.ViolationResult, error) {
 	count, interrupted, err := c.authority.RecordWorkflowProtocolViolation(req.ScopeID, req.MaxCount)
 	if err != nil {
