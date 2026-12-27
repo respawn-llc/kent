@@ -2,14 +2,13 @@ package workflowsvc
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 
 	"core/server/workflow"
 	"core/server/worktreeservice"
+	"core/shared/protoapi"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/serverapi"
-	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -25,13 +24,13 @@ func newTaskSetupObservation(setupOperationID worktreecontract.SetupOperationID,
 	if publisher == nil {
 		return nil, errors.New("Workflow Task setup event publisher is required")
 	}
-	target, err := worktreeSetupExecutionTarget(executionTarget)
+	mode, err := protoapi.WorkflowExecutionTargetMode.Encode(string(executionTarget.Mode))
 	if err != nil {
 		return nil, err
 	}
 	return &taskSetupObservation{
 		setupOperationID: setupOperationID,
-		executionTarget:  target,
+		executionTarget:  &worktreepb.SetupExecutionTargetSelection{Mode: mode, CustomRef: executionTarget.CustomRef},
 		publisher:        publisher,
 	}, nil
 }
@@ -89,23 +88,4 @@ func preparationDiagnostic(err error) string {
 		return "Workflow Task preparation failed"
 	}
 	return err.Error()
-}
-
-func worktreeSetupExecutionTarget(selection workflow.ExecutionTargetSelection) (*worktreepb.SetupExecutionTargetSelection, error) {
-	target := &worktreepb.SetupExecutionTargetSelection{CustomRef: selection.CustomRef}
-	switch selection.Mode {
-	case workflowcontract.ExecutionTargetModeNone:
-		target.Mode = worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_NONE
-	case workflowcontract.ExecutionTargetModeHead:
-		target.Mode = worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_HEAD
-	case workflowcontract.ExecutionTargetModeDefaultBranch:
-		target.Mode = worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_DEFAULT_BRANCH
-	case workflowcontract.ExecutionTargetModeCustomRef:
-		target.Mode = worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_CUSTOM_REF
-	case workflowcontract.ExecutionTargetModeAskOnFirstExecution:
-		target.Mode = worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_ASK_ON_FIRST_EXECUTION
-	default:
-		return nil, fmt.Errorf("worktree setup execution target mode %q is invalid", selection.Mode)
-	}
-	return target, nil
 }

@@ -1303,7 +1303,7 @@ func TestTaskSetupObservationPublishesRetryReadyFailure(t *testing.T) {
 		failed.RetryReadiness != worktreepb.SetupRetryReadiness_WORKTREE_SETUP_RETRY_READY ||
 		failed.Cause.GetTargetPreparation() == nil ||
 		failed.ExecutionTarget == nil ||
-		failed.ExecutionTarget.Mode != worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_NONE {
+		failed.ExecutionTarget.Mode != pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE {
 		t.Fatalf("setup event = %+v, want retry-ready target preparation failure", event)
 	}
 }
