@@ -207,6 +207,7 @@ func (s *SessionLifecycleService) runAcceptedArchive(
 					sessionID,
 					record.SessionDir,
 					outputPath,
+					record.Meta.ImageStorageLayout,
 				); err != nil {
 					return err
 				}

@@ -14,6 +14,7 @@ type scheduledSessionArtifactKind uint8
 const (
 	scheduledSessionFile scheduledSessionArtifactKind = iota + 1
 	scheduledSessionDirectory
+	scheduledPrivateSessionDirectory
 )
 
 type scheduledSessionArtifact struct {
@@ -60,16 +61,15 @@ func PreflightSessionArtifactRemoval(sessionDir string, layout *ImageStorageLayo
 	}
 	sessionDir = filepath.Clean(sessionDir)
 	migrationDir := filepath.Join(sessionDir, eventLogMigrationWorkspaceDir)
-	var webps []scheduledSessionArtifact
+	var private []scheduledSessionArtifact
 	if layout != nil && *layout == ImageStorageExternalWebP {
-		var err error
-		webps, err = scheduleWebPArtifactRemoval(sessionDir)
-		if err != nil {
-			return SessionArtifactRemovalSchedule{}, err
-		}
+		private = append(private, scheduledSessionArtifact{
+			path: filepath.Join(sessionDir, webpArtifactDirectory),
+			kind: scheduledPrivateSessionDirectory,
+		})
 	}
 	schedule := SessionArtifactRemovalSchedule{
-		artifacts: append(webps,
+		artifacts: append(private,
 			scheduledSessionArtifact{path: filepath.Join(sessionDir, eventsFile), kind: scheduledSessionFile},
 			scheduledSessionArtifact{path: filepath.Join(sessionDir, eventLogPersistenceLockFile), kind: scheduledSessionFile},
 			scheduledSessionArtifact{path: filepath.Join(sessionDir, appendRecoveryFile), kind: scheduledSessionFile},
@@ -103,6 +103,11 @@ func preflightScheduledSessionArtifact(artifact scheduledSessionArtifact) error 
 	if artifact.kind == scheduledSessionFile && info.IsDir() {
 		return syscall.EISDIR
 	}
+	if artifact.kind == scheduledPrivateSessionDirectory && info.IsDir() {
+		if err := preflightDirectoryMutation(artifact.path); err != nil {
+			return err
+		}
+	}
 	return preflightDirectoryMutation(filepath.Dir(artifact.path))
 }
 
@@ -112,9 +117,12 @@ func RemovePreflightedSessionArtifacts(schedule SessionArtifactRemovalSchedule) 
 	}
 	for _, artifact := range schedule.artifacts {
 		var err error
-		if artifact.kind == scheduledSessionDirectory {
+		switch artifact.kind {
+		case scheduledPrivateSessionDirectory:
+			err = os.RemoveAll(artifact.path)
+		case scheduledSessionDirectory:
 			err = removeKnownSessionDirectoryIfEmpty(artifact.path)
-		} else {
+		case scheduledSessionFile:
 			err = os.Remove(artifact.path)
 			if errors.Is(err, os.ErrNotExist) {
 				err = nil

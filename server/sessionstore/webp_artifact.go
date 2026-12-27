@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"core/shared/fileinstall"
 	"core/shared/imagefileio"
@@ -186,32 +185,4 @@ func copyWebPArtifact(sourceDir, destinationDir string, file WebPArtifact) error
 		return fmt.Errorf("copy Session WebP %s: %w", file.ID, err)
 	}
 	return nil
-}
-
-func scheduleWebPArtifactRemoval(sessionDir string) ([]scheduledSessionArtifact, error) {
-	dir := filepath.Join(sessionDir, webpArtifactDirectory)
-	info, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, &SessionArtifactPreflightError{Path: dir, Err: err}
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, &SessionArtifactPreflightError{Path: dir, Err: err}
-	}
-	var scheduled []scheduledSessionArtifact
-	for _, entry := range entries {
-		idText, ok := strings.CutSuffix(entry.Name(), webpArtifactExtension)
-		if !ok || !entry.Type().IsRegular() {
-			continue
-		}
-		id, err := uuid.Parse(idText)
-		if err != nil || id.String() != idText || !validWebPArtifactID(id) {
-			continue
-		}
-		scheduled = append(scheduled, scheduledSessionArtifact{path: webpArtifactPath(sessionDir, id), kind: scheduledSessionFile})
-	}
-	return append(scheduled, scheduledSessionArtifact{path: dir, kind: scheduledSessionDirectory}), nil
 }

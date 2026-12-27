@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 
+	"core/shared/config"
 	"core/shared/fileinstall"
 	"core/shared/runtimeids"
 	"github.com/klauspost/compress/zstd"
@@ -21,6 +22,7 @@ type InvalidArchiveOutputPathReason uint8
 const (
 	InvalidArchiveOutputPathReasonAbsolute InvalidArchiveOutputPathReason = iota + 1
 	InvalidArchiveOutputPathReasonSuffix
+	InvalidArchiveOutputPathReasonPrivateImageDirectory
 )
 
 type InvalidArchiveOutputPathError struct {
@@ -34,6 +36,8 @@ func (e *InvalidArchiveOutputPathError) Error() string {
 		return fmt.Sprintf("archive output path %q must be absolute", e.Path)
 	case InvalidArchiveOutputPathReasonSuffix:
 		return fmt.Sprintf("archive output path %q must end in .tar.zst", e.Path)
+	case InvalidArchiveOutputPathReasonPrivateImageDirectory:
+		return fmt.Sprintf("archive output path %q must be outside the private Session image folder", e.Path)
 	default:
 		return fmt.Sprintf("archive output path %q is invalid", e.Path)
 	}
@@ -70,6 +74,7 @@ func ArchiveSessionDirectory(
 	sessionID runtimeids.SessionID,
 	sessionDir string,
 	outputPath string,
+	layout *ImageStorageLayout,
 ) error {
 	if !filepath.IsAbs(sessionDir) {
 		return errors.New("Session directory must be absolute")
@@ -78,6 +83,11 @@ func ArchiveSessionDirectory(
 		return err
 	}
 	outputPath = filepath.Clean(outputPath)
+	if layout != nil && *layout == ImageStorageExternalWebP {
+		if err := validateArchiveOutsideWebPDirectory(sessionDir, outputPath); err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
 		return &ArchivePathError{
 			Path: outputPath,
@@ -90,6 +100,34 @@ func ArchiveSessionDirectory(
 		return err
 	}
 	return prepared.publish()
+}
+
+func validateArchiveOutsideWebPDirectory(sessionDir, outputPath string) error {
+	root, err := config.CanonicalPathIdentity(sessionDir)
+	if err != nil {
+		return &ArchivePathError{Path: sessionDir, Err: err}
+	}
+	privateDir := filepath.Join(root, webpArtifactDirectory)
+	// Publishing through a link inside the folder also loses the requested
+	// output path, even if the link points to a file outside the Session.
+	child := filepath.Base(outputPath)
+	for ancestor := filepath.Dir(outputPath); ; ancestor = filepath.Dir(ancestor) {
+		resolved, err := config.CanonicalPathIdentity(ancestor)
+		if err != nil {
+			return &ArchivePathError{Path: outputPath, Err: err}
+		}
+		childPath, err := config.CanonicalLexicalPathIdentity(filepath.Join(resolved, child))
+		if err != nil {
+			return &ArchivePathError{Path: outputPath, Err: err}
+		}
+		if resolved == privateDir || childPath == privateDir {
+			return &InvalidArchiveOutputPathError{Path: outputPath, Reason: InvalidArchiveOutputPathReasonPrivateImageDirectory}
+		}
+		if ancestor == filepath.Dir(ancestor) {
+			return nil
+		}
+		child = filepath.Base(ancestor)
+	}
 }
 
 func PreflightSessionArchiveDestination(outputPath string) error {
