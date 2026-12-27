@@ -48,7 +48,7 @@ func (w *asyncLogWriter) Write(p []byte) error {
 	if w == nil || len(p) == 0 {
 		return nil
 	}
-	if err := w.error(); err != nil {
+	if err := w.storedError(); err != nil {
 		return err
 	}
 	chunk := append([]byte(nil), p...)
@@ -58,7 +58,7 @@ func (w *asyncLogWriter) Write(p []byte) error {
 		return errors.New("shell log writer is closed")
 	}
 	w.ch <- chunk
-	return w.error()
+	return w.storedError()
 }
 
 func (w *asyncLogWriter) Close() error {
@@ -78,12 +78,18 @@ func (w *asyncLogWriter) Close() error {
 func (w *asyncLogWriter) run() {
 	defer close(w.done)
 	var buf bytes.Buffer
+	firstBatch := true
 	var timer *time.Timer
 	var timerCh <-chan time.Time
 	flush := func(syncFile bool) {
 		flushed := false
 		if buf.Len() > 0 && w.file != nil {
-			if _, err := w.file.Write(buf.Bytes()); err != nil {
+			firstBatch = false
+			n, err := w.file.Write(buf.Bytes())
+			if err == nil && n != buf.Len() {
+				err = io.ErrShortWrite
+			}
+			if err != nil {
 				w.recordError(fmt.Errorf("write shell log: %w", err))
 			} else {
 				flushed = true
@@ -131,7 +137,10 @@ func (w *asyncLogWriter) run() {
 				continue
 			}
 			buf.Write(chunk)
-			if buf.Len() >= logWriterFlushBytes {
+			// A short foreground wait can expose the log path before the
+			// regular timer fires. Write the first queued burst promptly,
+			// then batch subsequent output as usual.
+			if (firstBatch && len(w.ch) == 0) || buf.Len() >= logWriterFlushBytes {
 				flush(false)
 			} else {
 				armTimer()
@@ -140,15 +149,6 @@ func (w *asyncLogWriter) run() {
 			flush(false)
 		}
 	}
-}
-
-func (w *asyncLogWriter) error() error {
-	if w == nil {
-		return nil
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.err
 }
 
 func (w *asyncLogWriter) storedError() error {
