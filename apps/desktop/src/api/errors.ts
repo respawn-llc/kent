@@ -277,7 +277,11 @@ export class ContractError extends Error {
 }
 
 export class InvalidResponseError extends ContractError {
-  constructor(message: string, options?: ErrorOptions) {
+  constructor(
+    readonly phase: "connection_setup" | "request",
+    message: string,
+    options?: ErrorOptions,
+  ) {
     super(message, [], 0, options);
     this.name = "InvalidResponseError";
   }

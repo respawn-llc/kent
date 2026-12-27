@@ -87,24 +87,25 @@ export function completeDescriptorResponse<Method extends DescMethod>(
   if (response.correlation !== expectedCorrelation) {
     throw new TransportError(`${operation} response correlation does not match its request.`);
   }
+  const phase = method.parent === ConnectionService ? "connection_setup" : "request";
   if (response.kind === "transport_failure") {
     throw new RequestTransportError(
-      method.parent === ConnectionService ? "connection_setup_rejection" : "peer_rejection",
+      phase === "connection_setup" ? "connection_setup_rejection" : "peer_rejection",
       `${operation} failed at the binary transport boundary with code ${response.failure.code.toString()}.`,
     );
   }
   if (response.result.operation !== operation) {
-    throw new InvalidResponseError(`${operation} received a result for ${response.result.operation}.`);
+    throw new InvalidResponseError(phase, `${operation} received a result for ${response.result.operation}.`);
   }
   if (response.result.payload === undefined) {
-    throw new InvalidResponseError(`${operation} result payload is required.`);
+    throw new InvalidResponseError(phase, `${operation} result payload is required.`);
   }
   try {
     const result = decode<Method["output"]>(method.output, response.result.payload);
     validateResultErrorDetail(method.output, result);
     return result;
   } catch (cause) {
-    throw new InvalidResponseError(`${operation} response did not match GUI contract.`, { cause });
+    throw new InvalidResponseError(phase, `${operation} response did not match GUI contract.`, { cause });
   }
 }
 

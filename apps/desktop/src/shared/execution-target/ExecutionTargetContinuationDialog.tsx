@@ -9,7 +9,7 @@ import type {
   ExecutionTargetChoiceFailure,
 } from "@/api";
 import { useTextFieldSubmitShortcut } from "@/app-facade";
-import { startExecutionTargetFailureMessage } from "@/shared/task-mutations";
+import { executionTargetFailureMessage, startExecutionTargetFailureMessage } from "@/shared/task-mutations";
 import { Button, compactDialogWidth, Dialog, RadioGroup, RadioGroupItem, TextInput } from "@/ui";
 import {
   executionTargetSelectionFromDraft,
@@ -436,24 +436,23 @@ function ExecutionTargetChoiceFailureMessage({
 }>) {
   const { t } = useTranslation();
   if (failure === null) return null;
+  const explanation = start
+    ? startExecutionTargetFailureMessage(failure, t, sourceWorkspaceAvailable)
+    : executionTargetFailureMessage(failure, t);
   if (failure.kind === "default_branch") {
     return (
       <div
         data-testid="execution-target-choice-error"
         className="grid gap-[var(--space-1)] text-sm text-[var(--color-error)]"
       >
-        <p className="m-0">{t(`executionTargetContinuation.defaultBranchResolution.${failure.reason}`)}</p>
+        <p className="m-0">{explanation}</p>
         <p className="m-0">{t("executionTargetContinuation.defaultBranchResolution.guidance")}</p>
       </div>
     );
   }
   return (
     <p data-testid="execution-target-choice-error" className="m-0 text-sm text-[var(--color-error)]">
-      {start
-        ? startExecutionTargetFailureMessage(failure, t, sourceWorkspaceAvailable)
-        : failure.kind === "branch"
-          ? t(`executionTargetContinuation.branch_${failure.reason}`, { value: failure.value })
-          : t(`executionTargetContinuation.revision_${failure.reason}`, { value: failure.value })}
+      {explanation}
     </p>
   );
 }

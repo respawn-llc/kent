@@ -21,11 +21,13 @@ export function requestFailureMessage(
   }> = {},
 ): string {
   if (error instanceof InvalidResponseError) {
-    return t(
-      surface === "full"
-        ? "app.requestFailure.invalidResponseReportFull"
-        : "app.requestFailure.invalidResponseReport",
+    const explanation = t(
+      error.phase === "connection_setup"
+        ? "app.requestFailure.invalidSetupResponse"
+        : "app.requestFailure.invalidResponse",
     );
+    const report = t(surface === "full" ? "app.requestFailure.reportFull" : "app.requestFailure.reportShort");
+    return `${explanation} ${report}`;
   }
   if (error instanceof RequestTransportError) {
     return transportFailureMessage(error, t, replyDeadline);

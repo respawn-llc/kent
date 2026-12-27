@@ -9,10 +9,7 @@ import { requestFailureMessage } from "@/app-facade";
 
 export function taskActionErrorMessage(error: unknown, t: TFunction): string {
   const choice = executionTargetChoiceFailure(error);
-  if (choice?.kind === "branch") {
-    return t(`executionTargetContinuation.branch_${choice.reason}`, { value: choice.value });
-  }
-  if (choice !== null) return executionResolutionFailureMessage(choice, t);
+  if (choice !== null) return executionTargetFailureMessage(choice, t);
   return taskRequestMessage(error, t, t("app.requestFailure.generic"));
 }
 
@@ -32,17 +29,17 @@ export function startExecutionTargetFailureMessage(
   t: TFunction,
   sourceWorkspaceAvailable = false,
 ): string {
-  if (failure.kind !== "branch") return executionResolutionFailureMessage(failure, t);
+  if (failure.kind !== "branch") return executionTargetFailureMessage(failure, t);
   const cause = t(`executionTargetContinuation.startBranch.${failure.reason}`, { value: failure.value });
   return sourceWorkspaceAvailable && failure.reason !== "no_managed_target"
     ? t("executionTargetContinuation.startBranchSource", { cause })
     : cause;
 }
 
-function executionResolutionFailureMessage(
-  failure: Exclude<ExecutionTargetChoiceFailure, { kind: "branch" }>,
-  t: TFunction,
-): string {
+export function executionTargetFailureMessage(failure: ExecutionTargetChoiceFailure, t: TFunction): string {
+  if (failure.kind === "branch") {
+    return t(`executionTargetContinuation.branch_${failure.reason}`, { value: failure.value });
+  }
   if (failure.kind === "revision") {
     return t(`executionTargetContinuation.revision_${failure.reason}`, { value: failure.value });
   }

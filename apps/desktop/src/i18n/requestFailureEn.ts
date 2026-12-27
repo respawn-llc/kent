@@ -5,9 +5,10 @@ export const requestFailureEnglish = {
   connection_setup_rejection: "The server rejected connection setup.",
   reply_deadline: "The server did not reply in time.",
   peer_rejection: "The server rejected the request.",
-  invalidResponseReport: "Kent received an invalid response from the server. Consider reporting this.",
-  invalidResponseReportFull:
-    "Kent received an invalid response from the server. Consider reporting this at kent.sh/bug.",
+  invalidResponse: "Kent received an invalid response from the server.",
+  invalidSetupResponse: "Kent received an invalid response during connection setup.",
+  reportShort: "Consider reporting this.",
+  reportFull: "Consider reporting this at kent.sh/bug.",
   projectMissing: "This Project is no longer available.",
   taskMissing: "This Task is no longer available.",
   workflowMissing: "This Workflow is no longer available. Check the Workflow Library for the current list.",
