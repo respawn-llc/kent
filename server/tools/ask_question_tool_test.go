@@ -26,11 +26,11 @@ func testApprovalRequest(id string) AskQuestionRequest {
 }
 
 func testApprovalContext(parent context.Context, toolCallID string) context.Context {
-	ctx := WithExecutionIdentity(parent, ExecutionIdentity{
+	ctx, _ := BeginExecution(parent, ExecutionIdentity{
 		StepID:     "22222222-2222-4222-8222-222222222222",
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
 	})
-	return WithApprovalLifecycle(ctx, NewApprovalLifecycle())
+	return ctx
 }
 
 func testQuestionAnswer(text string) AskQuestionAnswer {

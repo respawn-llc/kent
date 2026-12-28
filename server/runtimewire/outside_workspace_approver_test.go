@@ -82,13 +82,11 @@ func TestOutsideWorkspaceApprovalFailureDoesNotCache(t *testing.T) {
 }
 
 func outsideWorkspaceApprovalContext() context.Context {
-	return askquestion.WithApprovalLifecycle(
-		askquestion.WithExecutionIdentity(context.Background(), askquestion.ExecutionIdentity{
-			StepID:     "22222222-2222-4222-8222-222222222222",
-			ToolCallID: "call-edit",
-		}),
-		askquestion.NewApprovalLifecycle(),
-	)
+	ctx, _ := askquestion.BeginExecution(context.Background(), askquestion.ExecutionIdentity{
+		StepID:     "22222222-2222-4222-8222-222222222222",
+		ToolCallID: "call-edit",
+	})
+	return ctx
 }
 
 func outsideWorkspaceApprovalRequest() askquestion.FileAccessApprovalRequest {
@@ -113,10 +111,7 @@ func TestOutsideWorkspaceApprovalRetainsExecutingToolIdentity(t *testing.T) {
 	}}
 
 	_, err := approver.Approve(
-		askquestion.WithApprovalLifecycle(askquestion.WithExecutionIdentity(context.Background(), askquestion.ExecutionIdentity{
-			StepID:     "22222222-2222-4222-8222-222222222222",
-			ToolCallID: "call-edit",
-		}), askquestion.NewApprovalLifecycle()),
+		outsideWorkspaceApprovalContext(),
 		askquestion.FileAccessApprovalRequest{Targets: targets},
 	)
 	if err != nil {

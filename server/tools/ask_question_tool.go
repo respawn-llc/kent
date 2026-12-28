@@ -144,21 +144,19 @@ func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (As
 	if err := validateRequest(req); err != nil {
 		return nil, err
 	}
-	internalApproval := req.IsInternalApproval()
-	if internalApproval {
-		identity, err := ExecutionIdentityFromContext(ctx)
+	var approval *Execution
+	if req.IsInternalApproval() {
+		var err error
+		approval, err = executionFromContext(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if identity.ToolCallID != req.ToolCallID {
+		if approval.identity.ToolCallID != req.ToolCallID {
 			return nil, fmt.Errorf(
 				"Approval Tool Call ID %q does not match executing Tool Call ID %q",
 				req.ToolCallID,
-				identity.ToolCallID,
+				approval.identity.ToolCallID,
 			)
-		}
-		if _, err := approvalLifecycleFromContext(ctx); err != nil {
-			return nil, err
 		}
 	}
 	if barrier, ok := EffectBarrierFromContext(ctx); ok {
@@ -173,8 +171,8 @@ func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (As
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if internalApproval {
-		if err := ConsumeApprovalPresentation(ctx); err != nil {
+	if approval != nil {
+		if err := approval.consumeApprovalPresentation(); err != nil {
 			return nil, err
 		}
 	}
@@ -196,12 +194,8 @@ func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (As
 	if err := ValidateAskQuestionResolution(req, resolution); err != nil {
 		return nil, err
 	}
-	if internalApproval {
-		lifecycle, err := approvalLifecycleFromContext(ctx)
-		if err != nil {
-			return nil, err
-		}
-		lifecycle.resolve(resolution.(AskQuestionApproval).Decision)
+	if approval != nil {
+		approval.resolve(resolution.(AskQuestionApproval).Decision)
 	}
 	return resolution, nil
 }

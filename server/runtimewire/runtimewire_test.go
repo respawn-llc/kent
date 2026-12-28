@@ -705,11 +705,10 @@ func TestOutsideWorkspaceToolsInheritTypedApprovalBarrierFromCallContext(t *test
 					return barrierErr
 				},
 			)
-			ctx = tools.WithExecutionIdentity(ctx, tools.ExecutionIdentity{
+			ctx, _ = tools.BeginExecution(ctx, tools.ExecutionIdentity{
 				StepID:     "22222222-2222-4222-8222-222222222222",
 				ToolCallID: runtimeids.ToolCallID(toolCallID),
 			})
-			ctx = tools.WithApprovalLifecycle(ctx, tools.NewApprovalLifecycle())
 			handler, ok := registry.Get(test.toolID)
 			if !ok {
 				t.Fatalf("missing %s handler", test.toolID)
@@ -1155,12 +1154,11 @@ func callRuntimeWireTool(t *testing.T, registry *tools.Registry, id toolspec.ID,
 	}
 	toolCallID := "runtimewire-" + string(id)
 	shortID := testsetup.ShellLogSessionShortID(t)
-	ctx := tools.WithExecutionIdentity(context.Background(), tools.ExecutionIdentity{
+	ctx, _ := tools.BeginExecution(context.Background(), tools.ExecutionIdentity{
 		StepID:         "22222222-2222-4222-8222-222222222222",
 		ToolCallID:     runtimeids.ToolCallID(toolCallID),
 		SessionShortID: shortID,
 	})
-	ctx = tools.WithApprovalLifecycle(ctx, tools.NewApprovalLifecycle())
 	result, err := handler.Call(ctx, tools.Call{
 		ID:    runtimeids.ToolCallID(toolCallID),
 		Name:  id,

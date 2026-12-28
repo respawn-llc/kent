@@ -48,7 +48,7 @@ func (r runtimeReducer) ApprovalCommentary(_ context.Context, a approvalCommenta
 }
 
 func (e *Engine) validateExactApprovalCommentary(identity tools.ExecutionIdentity) error {
-	if _, err := tools.ExecutionIdentityFromContext(tools.WithExecutionIdentity(context.Background(), identity)); err != nil {
+	if err := identity.Validate(); err != nil {
 		return err
 	}
 	snapshot := e.ActiveStepSnapshot()

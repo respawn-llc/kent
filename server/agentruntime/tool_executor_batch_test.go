@@ -118,10 +118,18 @@ type durabilityToolHandler struct {
 
 func (h durabilityToolHandler) Call(ctx context.Context, call tools.Call) (tools.Result, error) {
 	if h.verifyApprovalAdmission {
-		if err := tools.ConsumeApprovalPresentation(ctx); err != nil {
+		broker := tools.NewAskQuestionBroker()
+		broker.SetLifecycleAskHandler(func(context.Context, tools.AskQuestionRequest) (tools.AskQuestionResolution, error) {
+			return tools.AskQuestionApproval{Decision: tools.AskQuestionApprovalDecisionAllowOnce}, nil
+		})
+		request := tools.AskQuestionRequest{
+			StepID: call.StepID, ToolCallID: call.ID, Approval: true, Question: "Proceed?",
+			ApprovalOptions: []tools.AskQuestionApprovalOption{{Decision: tools.AskQuestionApprovalDecisionAllowOnce}},
+		}
+		if _, err := broker.Ask(ctx, request); err != nil {
 			return tools.Result{}, fmt.Errorf("%s first Approval: %w", call.ID, err)
 		}
-		if err := tools.ConsumeApprovalPresentation(ctx); err == nil {
+		if _, err := broker.Ask(ctx, request); err == nil {
 			return tools.Result{}, fmt.Errorf("%s second Approval was admitted", call.ID)
 		}
 	}
