@@ -476,7 +476,7 @@ func TestNanoDecisionFailureIdentifiesSelectedConnection(t *testing.T) {
 			}
 			decide := llm.BindNanoDecision(settings, service.Admit)
 			batch := llm.DecisionBatch{
-				State:     []llm.DecisionCandidate{{Name: "m1", Text: "Fix invoice totals"}},
+				State:     llm.DecisionState{Policy: "fixture", Messages: []llm.DecisionCandidate{{Name: "m1", Text: "Fix invoice totals"}}},
 				Questions: map[string]string{"m1": "Does m1 contain a user instruction?"},
 			}
 			_, id, err := decide(t.Context(), batch, func(config.ConnectionID, string) *llm.ProviderAttemptObservation { return nil })

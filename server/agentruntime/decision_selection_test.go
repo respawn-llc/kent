@@ -27,19 +27,19 @@ func TestCompactionSelectionUsesInclusiveCutoff(t *testing.T) {
 		if err := dispatch([]byte("bounded fixture input")); err != nil {
 			return llm.DecisionResult{}, err
 		}
-		if len(b.State) != 3 || len(b.Questions) != 3 {
+		if len(b.State.Messages) != 3 || len(b.Questions) != 3 {
 			t.Fatalf("batch=%+v", b)
 		}
 		if calls == 2 {
 			want := []string{"first", "third", "fourth"}
-			for i, candidate := range b.State {
+			for i, candidate := range b.State.Messages {
 				if candidate.Text != want[i] {
 					t.Fatalf("next compaction candidate %d=%q, want %q", i, candidate.Text, want[i])
 				}
 			}
 			return llm.DecisionResult{}, llm.ErrInvalidRequest
 		}
-		return llm.DecisionResult{Answers: map[string]float64{b.State[0].Name: 0.65, b.State[1].Name: 0, b.State[2].Name: 0.9}}, nil
+		return llm.DecisionResult{Answers: map[string]float64{b.State.Messages[0].Name: 0.65, b.State.Messages[1].Name: 0, b.State.Messages[2].Name: 0.9}}, nil
 	}
 	eng := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeCompactionClient{responses: []llm.Response{finalOutputItemResponse("summary"), finalOutputItemResponse("second summary")}}, Config{Decision: decision, Model: "gpt-6-sol", CompactionMode: "local"})
 	for _, v := range []string{"first", "second", "third"} {
@@ -72,9 +72,9 @@ func TestSelectedMessagesFitReplacement(t *testing.T) {
 	var batches [][]string
 	d.Request = func(_ context.Context, b llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
 		round++
-		values := make(map[string]float64, len(b.State))
+		values := make(map[string]float64, len(b.State.Messages))
 		var batch []string
-		for _, q := range b.State {
+		for _, q := range b.State.Messages {
 			batch = append(batch, q.Text)
 			if round == 1 {
 				values[q.Name] = 1
@@ -238,15 +238,15 @@ func TestCompactionDecisionSplitsOverflow(t *testing.T) {
 	var batches [][]string
 	d.Request = func(_ context.Context, b llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
 		var texts []string
-		for _, v := range b.State {
+		for _, v := range b.State.Messages {
 			texts = append(texts, v.Text)
 		}
 		batches = append(batches, texts)
-		if len(b.State) > 2 || slices.Contains(texts, "oversize") {
+		if len(b.State.Messages) > 2 || slices.Contains(texts, "oversize") {
 			return llm.DecisionResult{}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeContextLengthOverflow}
 		}
 		a := map[string]float64{}
-		for _, v := range b.State {
+		for _, v := range b.State.Messages {
 			a[v.Name] = 1
 		}
 		return llm.DecisionResult{Answers: a}, nil

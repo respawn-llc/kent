@@ -22,9 +22,14 @@ type DecisionCandidate struct {
 	Text string `json:"text"`
 }
 
+type DecisionState struct {
+	Policy   string              `json:"policy"`
+	Messages []DecisionCandidate `json:"messages"`
+}
+
 type DecisionBatch struct {
-	State     []DecisionCandidate
-	Questions map[string]string
+	State     DecisionState     `json:"state"`
+	Questions map[string]string `json:"questions"`
 }
 
 type DecisionResult struct {
@@ -85,7 +90,7 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 	}
 	body, err := json.Marshal(struct {
 		Model     string                  `json:"model"`
-		State     []DecisionCandidate     `json:"state"`
+		State     DecisionState           `json:"state"`
 		Questions map[string]noulQuestion `json:"questions"`
 	}{model, batch.State, questions})
 	if err != nil {

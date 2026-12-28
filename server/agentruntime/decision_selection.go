@@ -87,12 +87,14 @@ type decisionQuestion struct {
 	stateTokens, questionTokens int
 }
 
+var decisionPolicyTokens = (llm.DefaultTokenEstimator{}).EstimateText(prompts.CompactionDecisionPolicy) + 8
+
 func eligibleDecisionQuestions(limits llm.DecisionLimits, messages []string) []decisionQuestion {
 	estimator := llm.DefaultTokenEstimator{}
 	var result []decisionQuestion
 	for i, text := range messages {
 		name := "m" + strconv.Itoa(i+1)
-		instructions := fmt.Sprintf(prompts.CompactionDecisionPrompt, name)
+		instructions := fmt.Sprintf("Under `policy`, does the user message named `%s` establish a rule the next coding agent should follow?", name)
 		q := decisionQuestion{llm.DecisionCandidate{Name: name, Text: text}, instructions, estimator.EstimateText(text) + 8, estimator.EstimateText(instructions) + 8}
 		if decisionBatchFits(limits, 1, q.stateTokens, q.questionTokens, q.questionTokens) {
 			result = append(result, q)
@@ -102,6 +104,7 @@ func eligibleDecisionQuestions(limits llm.DecisionLimits, messages []string) []d
 }
 
 func decisionBatchFits(limits llm.DecisionLimits, count, state, questions, largestQuestion int) bool {
+	state += decisionPolicyTokens
 	budget := limits.ModelWindow
 	if limits.RequestLimit != nil {
 		budget = min(budget, *limits.RequestLimit)
@@ -130,9 +133,9 @@ func (e *Engine) selectInstructions(ctx context.Context, step string, messages [
 	}
 	var evaluate func([]decisionQuestion) error
 	evaluate = func(questions []decisionQuestion) error {
-		batch := llm.DecisionBatch{Questions: make(map[string]string, len(questions))}
+		batch := llm.DecisionBatch{State: llm.DecisionState{Policy: prompts.CompactionDecisionPolicy}, Questions: make(map[string]string, len(questions))}
 		for _, q := range questions {
-			batch.State = append(batch.State, q.candidate)
+			batch.State.Messages = append(batch.State.Messages, q.candidate)
 			batch.Questions[q.candidate.Name] = q.instructions
 		}
 		result, nativeOverflow, err := e.decideBatch(ctx, step, batch)
