@@ -555,9 +555,9 @@ message LiveWatchError {
     (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
   ];
   oneof detail {
-    kent.api.resource.Failure possible_deadlock = 10 [(kent.api.shared.kent_result_field) = {
+    kent.api.resource.Failure resource_failure = 10 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "possible_deadlock"
+      error_code: "resource_failure"
     }];
     kent.api.shared.SessionSelfTargetDetails self_target = 8 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL

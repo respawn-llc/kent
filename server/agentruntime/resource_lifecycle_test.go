@@ -40,6 +40,44 @@ func TestInteractiveLeaseFollowUpPreservesSubmittedAnswer(t *testing.T) {
 	}
 }
 
+func TestSteerDuringLeaseFollowUpSuppliesRunAnswer(t *testing.T) {
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	store := mustCreateTestSession(t)
+	id := runtimeids.SessionIDFromProto(store.Meta().SessionID)
+	client := newScriptedGoalLoopClient()
+	answer := runtimeids.NewSessionID().String()
+	client.response = func(call int, _ llm.Request) llm.Response {
+		switch call {
+		case 1:
+			owner.Claim(id, "device", leases.Options{})
+		case 2:
+			owner.Release(id, "device", nil)
+		default:
+			return finalTextResponse(answer)
+		}
+		return finalTextResponse(runtimeids.NewSessionID().String())
+	}
+	client.releaseCall(1)
+	client.releaseCall(3)
+	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", Leases: owner})
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.SubmitUserMessage(t.Context(), "work")
+		done <- err
+	}()
+	client.waitStarted(t, 2)
+	_, handle, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "new request", nil)
+	client.releaseCall(2)
+	if err != nil || !accepted {
+		t.Fatalf("steer accepted=%v err=%v", accepted, err)
+	}
+	result, err := handle.Wait(t.Context())
+	if submitErr := <-done; submitErr != nil || err != nil || messageContent(result.AssistantMessage) != answer {
+		t.Fatalf("run answer=%v want=%v submit=%v wait=%v", messageContent(result.AssistantMessage), answer, submitErr, err)
+	}
+}
+
 func TestLiveStopClearsOnlyStoppedSessionsClaims(t *testing.T) {
 	owner := leases.New()
 	t.Cleanup(owner.Close)

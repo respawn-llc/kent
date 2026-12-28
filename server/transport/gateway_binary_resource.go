@@ -34,9 +34,8 @@ func registerResourceUnary[Request gatewayRequest[Payload], Success proto.Messag
 			return invoke(g.deps.ResourceClient(), ctx, request)
 		},
 		func(_ *Gateway, _ *connectionState, _ Request, err error) proto.Message {
-			var resourceErr *serverapi.ResourceError
-			if errors.As(err, &resourceErr) {
-				return resourceErr.Details
+			if failure := serverapi.ResourceFailureDetails(err); failure != nil {
+				return failure
 			}
 			return binaryAuthReadinessFailure(err)
 		})

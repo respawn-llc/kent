@@ -47,16 +47,25 @@ type AuthorityOptions struct {
 
 func (a *Authority) Leases() *leases.Owner { return a.options.Leases }
 
-func (a *Authority) ClaimResource(ctx context.Context, persisted session.PersistedSessionResolver, id runtimeids.SessionID, name string, options leases.Options) (leases.Result, error) {
+type ResourceClaim struct {
+	Identity runtimeids.SessionIdentity
+	Result   leases.Result
+}
+
+func (a *Authority) ClaimResource(ctx context.Context, persisted session.PersistedSessionResolver, id runtimeids.SessionID, name string, options leases.Options) (ResourceClaim, error) {
 	release, err := a.admitSession(ctx, id)
 	if err != nil {
-		return leases.Result{}, err
+		return ResourceClaim{}, err
 	}
 	defer release()
-	if _, err := persisted.ResolvePersistedSession(ctx, id.String()); err != nil {
-		return leases.Result{}, err
+	record, err := persisted.ResolvePersistedSession(ctx, id.String())
+	if err != nil {
+		return ResourceClaim{}, err
 	}
-	return a.options.Leases.Claim(id, name, options), nil
+	return ResourceClaim{
+		Identity: runtimeids.SessionIdentity{ID: id, ShortID: record.ShortID},
+		Result:   a.options.Leases.Claim(id, name, options),
+	}, nil
 }
 
 type Authority struct {

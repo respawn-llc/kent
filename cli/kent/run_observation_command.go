@@ -17,6 +17,7 @@ import (
 	"core/shared/config"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
+	resourcepb "core/shared/protoapi/gen/kent/api/resource"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -203,10 +204,13 @@ func runObservationForceWarnings(mode runOutputMode, force bool) []string {
 }
 
 func runObservationErrorMessage(err error) string {
-	if deadlock := serverapi.ResourceDeadlockDetails(err); deadlock != nil {
+	switch failure := serverapi.ResourceFailureDetails(err); failure.GetKind() {
+	case resourcepb.FailureKind_FAILURE_KIND_CALLER_UNAVAILABLE:
+		return unavailableResourceCallerMessage
+	case resourcepb.FailureKind_FAILURE_KIND_POSSIBLE_DEADLOCK:
 		var message strings.Builder
 		message.WriteString("Observing this Run would create a possible deadlock. Use --force to wait anyway.\n")
-		writeResourceCycle(&message, deadlock.Cycle)
+		writeResourceCycle(&message, failure.Cycle)
 		return strings.TrimSuffix(message.String(), "\n")
 	}
 	return runErrorMessage(err)

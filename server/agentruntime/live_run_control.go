@@ -102,6 +102,7 @@ type LiveRunWaitHandle struct {
 
 type liveRunCoordinator struct {
 	engine           *Engine
+	sessionID        runtimeids.SessionID
 	queue            *queuedUserMessageStore
 	mu               sync.Mutex
 	current          *liveRunGroup
@@ -134,7 +135,7 @@ type liveRunFinalCandidate struct {
 }
 
 func newLiveRunCoordinator(engine *Engine) *liveRunCoordinator {
-	return &liveRunCoordinator{engine: engine, queue: engine.messageFlow.queue, readinessChanged: make(chan struct{})}
+	return &liveRunCoordinator{engine: engine, sessionID: engine.SessionIdentity().ID, queue: engine.messageFlow.queue, readinessChanged: make(chan struct{})}
 }
 
 func (c *liveRunCoordinator) signalReadinessChangedLocked() {
@@ -418,6 +419,7 @@ func (c *liveRunCoordinator) beginStep(snapshot *RunSnapshot, options exclusiveS
 }
 
 func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error) (*liveRunGroup, func()) {
+	holding := snapshot.Status == RunStatusCompleted && c.engine.goalHoldsRun(snapshot.ActiveKind)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	group := c.current
@@ -427,7 +429,7 @@ func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error) (*live
 	}
 	group.step = *snapshot
 	group.err = err
-	group.goalLoopHolding = snapshot.Status == RunStatusCompleted && c.engine.goalHoldsRun(snapshot.ActiveKind)
+	group.goalLoopHolding = holding
 	group.workPerformed = group.workPerformed || group.stepToolStarts == liveStepToolStartsMultiple
 	var stopped *liveRunGroup
 	if snapshot.Status == RunStatusFailed || snapshot.Status == RunStatusInterrupted {

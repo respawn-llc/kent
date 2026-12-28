@@ -209,14 +209,13 @@ type resourceDependencyJSON struct {
 }
 
 func (out resourceCommandOutput) requestFailure(ctx context.Context, name string, err error) int {
-	var failure *serverapi.ResourceError
-	if !errors.As(err, &failure) {
+	detail := serverapi.ResourceFailureDetails(err)
+	if detail == nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return out.failure(130, "interrupted", err)
 		}
 		return out.failure(1, "request_failed", err)
 	}
-	detail := failure.Details
 	if detail.IgnoredMaxCapacity != nil {
 		writeResourceCapacityWarning(out.stderr, name, *detail.IgnoredMaxCapacity)
 	}
@@ -244,6 +243,8 @@ func (out resourceCommandOutput) requestFailure(ctx context.Context, name string
 	return out.failureJSON(1, result)
 }
 
+const unavailableResourceCallerMessage = "The invoking Session is unavailable"
+
 func resourceFailureMessage(detail *resourcepb.Failure, name string) (string, string) {
 	switch detail.Kind {
 	case resourcepb.FailureKind_FAILURE_KIND_UNAVAILABLE:
@@ -261,7 +262,7 @@ func resourceFailureMessage(detail *resourcepb.Failure, name string) (string, st
 	case resourcepb.FailureKind_FAILURE_KIND_POSSIBLE_DEADLOCK:
 		return "possible_deadlock", fmt.Sprintf("Waiting for %q would create a possible deadlock. Use --force to wait anyway.", name)
 	case resourcepb.FailureKind_FAILURE_KIND_CALLER_UNAVAILABLE:
-		return "caller_unavailable", "The invoking Session is unavailable"
+		return "caller_unavailable", unavailableResourceCallerMessage
 	default:
 		return "request_failed", fmt.Sprintf("Unexpected resource failure: %s", detail.Kind)
 	}

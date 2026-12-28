@@ -30,28 +30,33 @@ func (c *liveRunCoordinator) resolveHeadlessResponse(stepID string, message llm.
 		c.mu.Unlock()
 		return headlessFinishUndecided, nil
 	}
+	var goalErr error
+	if ending {
+		kind := group.step.ActiveKind
+		c.mu.Unlock()
+		if kind == ActiveKindUserTurn {
+			goalErr = e.startGoalLoop(false)
+		}
+		holding := e.goalHoldsRun(kind)
+		c.mu.Lock()
+		if c.current != group || group.step.StepID != stepID || group.step.Status != RunStatusRunning {
+			c.mu.Unlock()
+			e.surfaceRunError(goalErr)
+			return headlessFinishUndecided, nil
+		}
+		group.goalLoopHolding = holding
+	}
 	nonblankFinal := message.Content != nil && strings.TrimSpace(*message.Content) != "" &&
 		(isRunFinal(message) || ending && message.Phase == nil)
 	if nonblankFinal {
 		group.candidate = &liveRunFinalCandidate{message, provenance}
 	}
 	var refusal *serverapi.ResourceBlockers
-	var startGoal bool
-	var goalErr error
-	if ending {
-		if group.step.ActiveKind == ActiveKindUserTurn {
-			startGoal, goalErr = e.admitGoalLoop()
-		}
-		group.goalLoopHolding = e.goalHoldsRun(group.step.ActiveKind)
-		if !c.hasAcceptedContinuationLocked(group) {
-			refusal = c.decideHeadlessFinishLocked(group, silent)
-		}
+	if ending && !c.hasAcceptedContinuationLocked(group) {
+		refusal = c.decideHeadlessFinishLocked(group, silent)
 	}
 	decision := group.finishDecision
 	c.mu.Unlock()
-	if startGoal {
-		e.launchGoalLoopTask(false)
-	}
 	e.surfaceRunError(goalErr)
 	if refusal != nil {
 		return headlessFinishRefused, c.warnHeadlessFinish(stepID, refusal)
@@ -73,13 +78,12 @@ const (
 
 func (c *liveRunCoordinator) decideHeadlessFinishLocked(group *liveRunGroup, silent bool) *serverapi.ResourceBlockers {
 	e := c.engine
-	id := e.SessionIdentity().ID
 	if silent && group.finishWarned {
-		e.cfg.Leases.Clear(id)
+		e.cfg.Leases.Clear(c.sessionID)
 		group.finishDecision = headlessFinishEmptyExit
 		return nil
 	}
-	blockers := e.cfg.Leases.CheckCompletion(id)
+	blockers := e.cfg.Leases.CheckCompletion(c.sessionID)
 	if blockers == nil {
 		group.finishDecision = headlessFinishAccepted
 	}

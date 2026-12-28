@@ -416,21 +416,16 @@ func (e *Engine) StartGoalLoop() error {
 }
 
 func (e *Engine) startGoalLoop(firstTurnAlreadyPrompted bool) error {
-	started, err := e.admitGoalLoop()
-	if started {
-		e.launchGoalLoopTask(firstTurnAlreadyPrompted)
-	}
-	return err
-}
-
-func (e *Engine) admitGoalLoop() (bool, error) {
 	if e == nil || !e.goalActive() || e.currentNodeExecutionActive() {
-		return false, nil
+		return nil
 	}
 	if err := e.RequireGoalLoopStartAllowed(); err != nil {
-		return false, err
+		return err
 	}
-	return e.goalLoopState().Start(), nil
+	if e.goalLoopState().Start() {
+		e.launchGoalLoopTask(firstTurnAlreadyPrompted)
+	}
+	return nil
 }
 
 func (e *Engine) launchGoalLoopTask(firstTurnAlreadyPrompted bool) {

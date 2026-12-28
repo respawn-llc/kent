@@ -31,8 +31,8 @@ func registerRuntimeLiveGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeLiveControlClient, service, "Wait",
 			apicontract.RuntimeLiveControlService.LiveWait,
 			func(_ *runtimepb.LiveWaitRequest, err error) proto.Message {
-				if deadlock := serverapi.ResourceDeadlockDetails(err); deadlock != nil {
-					return deadlock
+				if failure := serverapi.ResourceFailureDetails(err); failure != nil {
+					return failure
 				}
 				if !errors.Is(err, serverapi.ErrRuntimeNoActiveRun) && !errors.Is(err, serverapi.ErrRuntimeNoFinalAnswer) {
 					return nil
@@ -52,8 +52,8 @@ func registerRuntimeLiveGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeLiveControlClient, promptpb.File_kent_api_prompt_prompt_proto.Services().ByName("LiveWatchService"), "Watch",
 			apicontract.RuntimeLiveControlService.LiveWatch,
 			func(_ *promptpb.LiveWatchRequest, err error) proto.Message {
-				if deadlock := serverapi.ResourceDeadlockDetails(err); deadlock != nil {
-					return deadlock
+				if failure := serverapi.ResourceFailureDetails(err); failure != nil {
+					return failure
 				}
 				switch {
 				case errors.Is(err, serverapi.ErrRuntimeWatchPromptsExcluded),

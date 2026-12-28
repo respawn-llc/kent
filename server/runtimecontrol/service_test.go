@@ -1483,9 +1483,9 @@ func runtimeControlSetGoalWithPolicy(
 }
 
 func TestGoalLeaseRefusal(t *testing.T) {
-	store, _, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
+	store, engine, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{})
 	id := runtimeids.SessionIDFromProto(store.Meta().SessionID)
-	if _, err := runtimeControlSetGoal(t.Context(), service, id.String(), "ship", "user", nil); err != nil {
+	if _, err := engine.SetGoal(t.Context(), "ship", session.GoalActorUser); err != nil {
 		t.Fatal(err)
 	}
 	owner := service.authority.Leases()

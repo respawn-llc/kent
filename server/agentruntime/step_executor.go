@@ -254,8 +254,8 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		runErr = errors.Join(runErr, e.messageFlow.FinalizeShellOutcomes(stepID))
 	}()
 	executedToolCall := false
-	var interactiveAnswer *llm.Message
-	patchEditsApplied, mismatchWarningCommitted := false, false
+	var input turnInputState
+	patchEditsApplied := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return stepLoopResult{}, err
@@ -277,7 +277,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			ctx,
 			stepID,
 			func() (llm.Request, error) {
-				request, err := s.buildActiveTurnRequestAtBoundary(ctx, stepID, options, &mismatchWarningCommitted)
+				request, err := s.buildActiveTurnRequestAtBoundary(ctx, stepID, options, &input)
 				if err == nil {
 					// The first request commits this turn's Queue item. Rebuilding
 					// that request may accept more Steers, never another Queue item.
@@ -362,7 +362,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		case completedResponseNextFinalAnswerToolsTerminal:
 			// The exact Workflow execution already decided this terminal
 			// outcome. An attached final here has no committed response row.
-			_, err = e.commitAcceptedResponseCandidate(stepID, candidate, mismatchWarningCommitted)
+			_, err = e.commitAcceptedResponseCandidate(stepID, candidate, input.mismatchWarningCommitted)
 			if err != nil {
 				return stepLoopResult{}, err
 			}
@@ -370,7 +370,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
 			return stepLoopResult{FinalAnswer: textutil.Value(prepared.assistant), ExecutedToolCall: true}, nil
 		case completedResponseNextAccepted:
-			mismatchWarningCommitted, err = e.commitAcceptedResponseCandidate(stepID, candidate, mismatchWarningCommitted)
+			input.mismatchWarningCommitted, err = e.commitAcceptedResponseCandidate(stepID, candidate, input.mismatchWarningCommitted)
 			if err != nil {
 				return stepLoopResult{}, err
 			}
@@ -402,30 +402,30 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			if followed, err := e.announceResources(stepID, true); err != nil {
 				return stepLoopResult{}, err
 			} else if followed {
-				if interactiveAnswer == nil && !isBlankFinalAnswer(assistantMsg) {
-					interactiveAnswer = textutil.Value(assistantMsg)
+				if input.answerBeforeReminder == nil && !isBlankFinalAnswer(assistantMsg) {
+					input.answerBeforeReminder = textutil.Value(assistantMsg)
 				}
 				continue
 			}
-			if interactiveAnswer != nil {
-				return stepLoopResult{FinalAnswer: interactiveAnswer, ExecutedToolCall: executedToolCall}, nil
-			}
-			if silentFinalAnswer || decision == headlessFinishEmptyExit {
-				return stepLoopResult{SilentFinal: true, ExecutedToolCall: executedToolCall}, nil
-			}
-
-			effectiveReviewerFrequency, effectiveReviewerClient := e.reviewerTurnConfigSnapshot()
-			if !assistantEventEmitted {
-				if err := e.steer(stepID, steerCommittedAssistantMessageIntent(assistantMsg, assistantProvenance)); err != nil {
-					return stepLoopResult{}, err
+			answer := input.answerBeforeReminder
+			if answer == nil {
+				if silentFinalAnswer || decision == headlessFinishEmptyExit {
+					return stepLoopResult{SilentFinal: true, ExecutedToolCall: executedToolCall}, nil
+				}
+				answer = textutil.Value(assistantMsg)
+				if !assistantEventEmitted {
+					if err := e.steer(stepID, steerCommittedAssistantMessageIntent(assistantMsg, assistantProvenance)); err != nil {
+						return stepLoopResult{}, err
+					}
 				}
 			}
+			effectiveReviewerFrequency, effectiveReviewerClient := e.reviewerTurnConfigSnapshot()
 			if e.shouldRunReviewerTurn(effectiveReviewerFrequency, effectiveReviewerClient, patchEditsApplied) {
 				if err := e.startReviewer(ctx, stepID, effectiveReviewerClient); err != nil {
 					e.surfaceRunErrorForStep(stepID, err)
 				}
 			}
-			return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
+			return stepLoopResult{FinalAnswer: answer, ExecutedToolCall: executedToolCall}, nil
 		}
 
 	}
@@ -556,11 +556,16 @@ func (s *defaultStepExecutor) executeCompletedResponse(
 	return responseEndTurn, nil
 }
 
+type turnInputState struct {
+	mismatchWarningCommitted bool
+	answerBeforeReminder     *llm.Message
+}
+
 func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 	ctx context.Context,
 	stepID string,
 	options stepLoopOptions,
-	mismatchWarningCommitted *bool,
+	input *turnInputState,
 ) (llm.Request, error) {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -570,7 +575,7 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 		if err != nil {
 			return llm.Request{}, err
 		}
-		request, rebuild, err := s.prepareActiveTurnRequest(ctx, stepID, options, mismatchWarningCommitted, claim)
+		request, rebuild, err := s.prepareActiveTurnRequest(ctx, stepID, options, input, claim)
 		if err != nil || !rebuild {
 			return request, err
 		}
@@ -580,7 +585,7 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 	}
 }
 
-func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, stepID string, options stepLoopOptions, mismatchWarningCommitted *bool, claim *queuedUserMessageClaim) (llm.Request, bool, error) {
+func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, stepID string, options stepLoopOptions, input *turnInputState, claim *queuedUserMessageClaim) (llm.Request, bool, error) {
 	e := s.engine
 	defer e.messageFlow.ReleasePendingInputClaim(claim)
 	prepared := e.messageFlow.PreparePendingUserInjections(claim)
@@ -630,7 +635,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	result, err := e.messageFlow.CommitPreparedUserInjections(ctx, stepID, prepared, assembly.thinking)
 	observeQueuedUserFlushCommit(options, result)
 	if result.startedStep {
-		*mismatchWarningCommitted = false
+		*input = turnInputState{}
 	}
 	return request, false, err
 }

@@ -49,7 +49,7 @@ func (s *Service) ClaimResource(ctx context.Context, req *resourcepb.ClaimReques
 	if err != nil {
 		return nil, err
 	}
-	r, err := claim.Await(ctx)
+	r, err := claim.Result.Await(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -84,11 +84,7 @@ func (s *Service) ClaimResource(ctx context.Context, req *resourcepb.ClaimReques
 		}
 		return nil, failure(kind, pool)
 	}
-	identity, err := s.metadata.SessionIdentity(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	out := &resourcepb.ClaimSuccess{Name: req.Name, Capacity: *r.Capacity, Grant: resourceGrant(*r.Grant, resourceIdentity(identity)), Acquired: r.Acquired}
+	out := &resourcepb.ClaimSuccess{Name: req.Name, Capacity: *r.Capacity, Grant: resourceGrant(*r.Grant, resourceIdentity(claim.Identity)), Acquired: r.Acquired}
 	if r.IgnoredMax {
 		out.Warnings = append(out.Warnings, resourcepb.Warning_WARNING_CAPACITY_IGNORED)
 	}
