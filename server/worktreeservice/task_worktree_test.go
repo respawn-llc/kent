@@ -1334,6 +1334,19 @@ func TestCreateWorktreeSetupReplacesStaleParentReservedEnvironment(t *testing.T)
 	}
 }
 
+func TestPrepareTaskExecutionRootRejectsRepositoryReplacedBySetup(t *testing.T) {
+	env := newServiceTestEnv(t)
+	task, _ := createTaskWorktreeTestTask(t, env)
+	base := resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)
+	env.service.setupScript = "replace.sh"
+	writeExecutableFile(t, filepath.Join(env.workspaceRoot, env.service.setupScript), "#!/bin/sh\nset -e\ncd \"$3\"\nmv .git .git-original\ngit init -q\n")
+	_, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base)
+	var identity *ManagedWorktreeIdentityError
+	if !errors.As(err, &identity) || identity.Kind != ManagedWorktreeIdentityErrorSourceRepositoryMismatch {
+		t.Fatalf("setup replaced repository: %v", err)
+	}
+}
+
 func TestPrepareTaskExecutionRootRetriesCleanRetainedRootExplicitly(t *testing.T) {
 	env := newServiceTestEnv(t)
 	task, _ := createTaskWorktreeTestTask(t, env)
@@ -1353,7 +1366,7 @@ func TestPrepareTaskExecutionRootRetriesCleanRetainedRootExplicitly(t *testing.T
 	if err != nil || retried.SetupResult != SetupCompleted {
 		t.Fatalf("explicit setup retry = %+v, %v", retried, err)
 	}
-	if taskWorktreeID(retried.Worktree) != taskWorktreeID(first.Worktree) || taskWorktreeRoot(retried.Worktree) != taskWorktreeRoot(first.Worktree) {
+	if retried.Created || taskWorktreeID(retried.Worktree) != taskWorktreeID(first.Worktree) || taskWorktreeRoot(retried.Worktree) != taskWorktreeRoot(first.Worktree) {
 		t.Fatal("explicit retry abandoned its retained Worktree")
 	}
 	if got := waitForFileText(t, countPath); got != "2" {

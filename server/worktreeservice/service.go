@@ -460,14 +460,10 @@ func (s *Service) prepareTaskTarget(ctx context.Context, task sqlitegen.TaskReco
 			if err := validateInitialTaskBranchAssertion(req.BranchName, persistedBranch); err != nil {
 				return TaskWorktreeMaterialization{}, err
 			}
-			identity, err := s.git.ValidateManagedWorktreeIdentity(ctx, ManagedWorktreeIdentitySpec{
-				SourceWorkspaceRoot: workspace.RootPath, ExpectedWorktreeRoot: record.CanonicalRoot,
-			})
-			if err != nil {
-				return TaskWorktreeMaterialization{}, err
+			bound := boundManagedTaskWorktree{
+				record: record, workspace: workspace, task: task, branchName: persistedBranch.Name(),
 			}
-			bound, err := s.reuseProvisionalManagedTaskWorktree(ctx, task, workspace, record, identity)
-			if err != nil {
+			if err := s.refreshTaskCheckout(ctx, &bound); err != nil {
 				return TaskWorktreeMaterialization{}, err
 			}
 			ready, err := s.metadata.Queries().TaskWorktreeSetupSucceeded(ctx, record.ID)
@@ -817,34 +813,20 @@ func (s *Service) rebindHealthyManagedTaskWorktree(ctx context.Context, task sql
 	}, nil
 }
 
-func (s *Service) reuseProvisionalManagedTaskWorktree(
-	ctx context.Context,
-	task sqlitegen.TaskRecord,
-	workspace taskSourceWorkspace,
-	record metadata.WorktreeRecord,
-	identity ManagedWorktreeIdentity,
-) (boundManagedTaskWorktree, error) {
-	recordedCheckout, err := worktreeGitMetadataFromRecord(record)
+func (s *Service) refreshTaskCheckout(ctx context.Context, bound *boundManagedTaskWorktree) error {
+	identity, err := s.git.ValidateManagedWorktreeIdentity(ctx, ManagedWorktreeIdentitySpec{
+		SourceWorkspaceRoot: bound.workspace.RootPath, ExpectedWorktreeRoot: bound.record.CanonicalRoot,
+	})
 	if err != nil {
-		return boundManagedTaskWorktree{}, err
+		return err
 	}
-	branchName, named := worktreeNamedBranch(recordedCheckout)
-	if !named {
-		return boundManagedTaskWorktree{}, errors.New("provisional worktree recorded checkout requires a named branch")
-	}
-	record, live, err := s.inspectManagedTaskWorktree(ctx, workspace, record, identity)
+	record, live, err := s.inspectManagedTaskWorktree(ctx, bound.workspace, bound.record, identity)
 	if err != nil {
-		return boundManagedTaskWorktree{}, err
+		return err
 	}
-	return boundManagedTaskWorktree{
-		materialization: TaskWorktreeMaterialization{
-			Worktree: registeredTopologyEntry(syncedWorktree{record: record, git: live}),
-		},
-		record:     record,
-		workspace:  workspace,
-		task:       task,
-		branchName: branchName,
-	}, nil
+	bound.record = record
+	bound.materialization.Worktree = registeredTopologyEntry(syncedWorktree{record: record, git: live})
+	return nil
 }
 
 type managedTaskWorktreeCreationRequest struct {
@@ -1140,37 +1122,7 @@ func (s *Service) runTaskSetup(
 	ctx context.Context, bound boundManagedTaskWorktree, id *worktreecontract.SetupOperationID,
 	settings config.WorktreeSettings, purpose TaskExecutionRootPreparationPurpose,
 ) (TaskWorktreeMaterialization, error) {
-	checkout, err := worktreeGitMetadataFromRecord(bound.record)
-	if err != nil {
-		return bound.materialization, err
-	}
 	attempt, err := s.prepareTaskSetup(bound, settings)
-	if err == nil && attempt != nil && !bound.materialization.Created {
-		_, clean, inspectErr := s.inspectSafeWorktreeRecreation(ctx, bound.workspace.RootPath,
-			bound.record.CanonicalRoot, bound.record.CreationBaseCommitOID, checkout)
-		if inspectErr != nil {
-			return bound.materialization, inspectErr
-		}
-		if clean {
-			if err := s.git.Remove(ctx, bound.workspace.RootPath, bound.record.CanonicalRoot, false); err != nil {
-				return bound.materialization, err
-			}
-			bound, err = s.createManagedTaskWorktreeCheckout(ctx, managedTaskWorktreeCreationRequest{
-				Task:           bound.task,
-				Workspace:      bound.workspace,
-				CreateSpec:     CreateSpec{BaseRef: bound.branchName},
-				Root:           bound.record.CanonicalRoot,
-				ExistingRecord: &bound.record,
-			})
-			if err != nil {
-				return TaskWorktreeMaterialization{}, err
-			}
-			if _, err := worktreeGitMetadataFromRecord(bound.record); err != nil {
-				return bound.materialization, err
-			}
-			attempt, err = s.prepareTaskSetup(bound, settings)
-		}
-	}
 	materialized := bound.materialization
 	if err == nil {
 		if attempt == nil {
@@ -1179,13 +1131,16 @@ func (s *Service) runTaskSetup(
 		}
 		err = s.executeSetupAttempt(ctx, *attempt, id)
 		if err == nil {
+			if err := s.refreshTaskCheckout(ctx, &bound); err != nil {
+				return materialized, err
+			}
 			if !bound.task.ExecutionTargetMode.Valid {
 				if err := s.metadata.Queries().RecordTaskWorktreeSetupSuccess(ctx, bound.record.ID); err != nil {
 					return materialized, fmt.Errorf("record Task Worktree setup success: %w", err)
 				}
 			}
-			materialized.SetupResult = SetupCompleted
-			return materialized, nil
+			bound.materialization.SetupResult = SetupCompleted
+			return bound.materialization, nil
 		}
 	}
 	scriptPath, identified := setupScriptPathFromError(err)
