@@ -502,7 +502,6 @@ message ObservationQuestion {
 }
 
 message LiveWatchFinal {
-  optional int64 escape_response_sequence = 4 [(buf.validate.field).int64.gt = 0];
   optional string session_name = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   google.protobuf.Duration duration = 2 [
     (buf.validate.field).required = true,

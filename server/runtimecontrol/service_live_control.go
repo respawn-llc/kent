@@ -532,9 +532,6 @@ func liveWatchResult(id runtimeids.SessionID, name *string, result runtime.LiveR
 		Result: textutil.Pointer(result.AssistantMessage.Content), SessionName: name,
 		Duration: durationpb.New(result.FinishedAt.Sub(result.StartedAt)),
 	}
-	if result.EscapeProvenance != nil {
-		final.EscapeResponseSequence = &result.EscapeProvenance.EventSequence
-	}
 	return &promptpb.LiveWatchSuccess{SessionId: id.String(), Outcome: &promptpb.LiveWatchOutcome{
 		Outcome: &promptpb.LiveWatchOutcome_FinalAnswer{FinalAnswer: final},
 	}}, nil

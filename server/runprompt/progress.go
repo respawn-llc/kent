@@ -70,7 +70,7 @@ func RunPromptProgressFromRuntimeEvent(evt runtime.Event) (*runpromptpb.Progress
 			return nil, false
 		}
 		message := &runpromptpb.AssistantMessage{Phase: phase, Content: *content}
-		if evt.CommittedProvenance != nil {
+		if *evt.Message.Phase == llm.MessagePhaseFinal && evt.CommittedProvenance != nil {
 			message.ResponseSequence = &evt.CommittedProvenance.EventSequence
 		}
 		return &runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_AssistantMessage{AssistantMessage: message}}, true

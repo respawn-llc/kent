@@ -67,7 +67,15 @@ func (o *runObservation) observe(ctx context.Context) (*runpromptpb.Success, err
 			return o.response, errors.New("live run final answer content is required")
 		}
 		o.response.Outcome = &runpromptpb.Success_FinalAnswer{FinalAnswer: *outcome.FinalAnswer.Result}
-		o.response.EscapeResponseSequence = outcome.FinalAnswer.EscapeResponseSequence
+		// A final observation means this handle has already settled. Read its
+		// committed identity even if the observation deadline just elapsed.
+		result, err := o.handle.Wait(context.WithoutCancel(ctx))
+		if err != nil {
+			return o.response, err
+		}
+		if result.EscapeProvenance != nil {
+			o.response.EscapeResponseSequence = &result.EscapeProvenance.EventSequence
+		}
 		return o.response, nil
 	case *promptpb.LiveWatchOutcome_NoFinalResult:
 		return o.response, runtime.ErrLiveRunNoFinalAnswer
