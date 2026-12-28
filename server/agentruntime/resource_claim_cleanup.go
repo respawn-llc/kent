@@ -38,10 +38,11 @@ func (s *defaultExclusiveStepLifecycle) beginRetainedStopLocked() func() error {
 	s.beginPublicationLocked()
 	return func() error {
 		if !s.engine.launchLifecycleTask(func(context.Context) *resultGroupFatal {
-			defer s.endPublication()
 			if err := s.engine.publishClaimLoss(cleared); err != nil {
 				slog.Error("publish retained Run claim loss", "error", err)
 			}
+			s.endPublication()
+			s.scheduleIdleWork(true)
 			return nil
 		}) {
 			s.endPublication()
@@ -55,9 +56,7 @@ func (e *Engine) publishClaimLoss(cleared *leases.ClearedClaims) error {
 	if cleared == nil {
 		return nil
 	}
-	if e.closed.Load() {
-		return fmt.Errorf("persist resource claim loss notice: %w", ErrEngineClosed)
-	}
+	// Close joins accepted lifecycle tasks before closing transcript output.
 	var notice strings.Builder
 	notice.WriteString("The previous execution ended unsuccessfully. Kent cleared its resource claims.")
 	if len(cleared.Released) > 0 {

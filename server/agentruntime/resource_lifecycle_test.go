@@ -152,6 +152,61 @@ func TestStopReleasesRetainedRunClaimsDuringMaintenance(t *testing.T) {
 	pendingWorkTestNoError(t, <-done)
 }
 
+func startRetainedGoalRunWithLease(t *testing.T, store *session.Store, client llm.Client) *Engine {
+	t.Helper()
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	owner.Claim(store.Identity().ID, "held", leases.Options{})
+	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", Leases: owner})
+	engine.goalLoopState().Start(false)
+	pendingWorkTestNoError(t, engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{
+		EmitRunState: true, ActiveKind: ActiveKindGoalLoop,
+	}, func(context.Context, string) error { return nil }))
+	return engine
+}
+
+func TestRetainedStopNoticeSurvivesImmediateRuntimeClose(t *testing.T) {
+	store := mustCreateFileTestSession(t)
+	engine := startRetainedGoalRunWithLease(t, store, &fakeClient{})
+	if stopped, err := engine.TryInterruptActiveRun(); err != nil || !stopped {
+		t.Fatalf("Stop: stopped=%v err=%v", stopped, err)
+	}
+	engine.finishGoalLoop()
+	pendingWorkTestNoError(t, engine.Close())
+	client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
+	resumed := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	_, err := resumed.SubmitUserMessage(t.Context(), "continue")
+	pendingWorkTestNoError(t, err)
+	for _, msg := range requestMessages(client.calls[0]) {
+		if msg.Role == llm.RoleDeveloper && msg.MessageType != nil && *msg.MessageType == llm.MessageTypeErrorFeedback {
+			return
+		}
+	}
+	t.Fatal("next model request missed the resource loss notice")
+}
+
+func TestRetainedStopPublicationHandsOffBackgroundCompletion(t *testing.T) {
+	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
+	engine := startRetainedGoalRunWithLease(t, store, client)
+	persisting, allowPersistence := gate.BlockNext()
+	defer allowPersistence()
+	if stopped, err := engine.TryInterruptActiveRun(); err != nil || !stopped {
+		t.Fatalf("Stop: stopped=%v err=%v", stopped, err)
+	}
+	pendingWorkTestWait(t, persisting, "claim loss persistence")
+	engine.finishGoalLoop()
+	pendingWorkTestNoError(t, engine.RunBackgroundShellContinuation(t.Context(), BackgroundShellEvent{
+		Type: BackgroundShellEventCompleted, ID: "shell", State: "completed",
+	}))
+	allowPersistence()
+	waitEngineLifecycleTasks(t, engine)
+	if len(client.calls) != 1 {
+		t.Fatalf("background provider calls = %d, want one", len(client.calls))
+	}
+}
+
 func TestLiveStopClearsOnlyStoppedSessionsClaims(t *testing.T) {
 	owner := leases.New()
 	t.Cleanup(owner.Close)
