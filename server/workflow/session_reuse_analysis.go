@@ -36,8 +36,16 @@ type SessionReuseAnalysisInput struct {
 // references whose retained associations can affect the analysis. It follows
 // only Context Source forms that consult retained provenance.
 func SessionReuseAssociationReferences(input SessionReuseAnalysisInput) []CurrentNodeReference {
+	return sessionAssociationReferences(input, newDefinitionTopology(input.Workflow))
+}
+
+func CompletionSessionReferences(def Definition, current CurrentNode) []CurrentNodeReference {
+	topology := newDefinitionTopology(def)
+	return sessionAssociationReferences(SessionReuseAnalysisInput{CompletedCurrentNode: current, AcceptedBranches: topology.outgoingByNode[current.Reference.NodeID], Workflow: def}, topology)
+}
+
+func sessionAssociationReferences(input SessionReuseAnalysisInput, topology definitionTopology) []CurrentNodeReference {
 	taskID := input.CompletedCurrentNode.Reference.TaskID
-	topology := newDefinitionTopology(input.Workflow)
 
 	references := make([]CurrentNodeReference, 0, len(input.Workflow.Edges)+1)
 	seen := make(map[CurrentNodeReferenceKey]struct{}, cap(references))

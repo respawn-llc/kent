@@ -609,12 +609,12 @@ func renderCurrentNodePrompt(ctx context.Context, store *metadata.Store, text st
 	return renderWorkflowPrompt(text, prepared)
 }
 
-func (s *Starter) resolveCurrentNodeCompletionMode(input workflowstore.CurrentNodeStartContext, plan launch.SessionPlan) (workflowruntime.CompletionMode, error) {
+func (s *Starter) resolveCurrentNodeCompletionMode(ctx context.Context, input workflowstore.CurrentNodeStartContext, plan launch.SessionPlan) (workflowruntime.CompletionMode, error) {
 	configured, err := configuredCompletionMode(plan, input, s.settings.Workflow.CompletionMode)
 	if err != nil {
 		return "", err
 	}
-	return selectCompletionMode(plan, input, configured, nil)
+	return selectCompletionMode(ctx, plan, input, configured, nil)
 }
 
 func configuredCompletionMode(plan launch.SessionPlan, input workflowstore.CurrentNodeStartContext, fallback config.WorkflowCompletionMode) (config.WorkflowCompletionMode, error) {
@@ -631,11 +631,19 @@ func configuredCompletionMode(plan launch.SessionPlan, input workflowstore.Curre
 	return fallback, nil
 }
 
-func selectCompletionMode(plan launch.SessionPlan, input workflowstore.CurrentNodeStartContext, configured config.WorkflowCompletionMode, locked *session.LockedContract) (workflowruntime.CompletionMode, error) {
+func selectCompletionMode(ctx context.Context, plan launch.SessionPlan, input workflowstore.CurrentNodeStartContext, configured config.WorkflowCompletionMode, locked *session.LockedContract) (workflowruntime.CompletionMode, error) {
+	var changes bool
+	if configured == config.WorkflowCompletionModeAuto || configured == "" {
+		var err error
+		changes, err = input.CompletionSchemaMayChange(ctx)
+		if err != nil {
+			return "", err
+		}
+	}
 	return workflowruntime.SelectCompletionMode(workflowruntime.CompletionModeSelection{
-		ConfiguredMode:         configured,
-		HasContinueSessionEdge: input.HasContinueSessionOutgoingEdge,
-		ShellAvailable:         slices.Contains(plan.EnabledTools, toolspec.ToolExecCommand),
+		ConfiguredMode:            configured,
+		CompletionSchemaMayChange: changes,
+		ShellAvailable:            slices.Contains(plan.EnabledTools, toolspec.ToolExecCommand),
 	}, func() (llm.ProviderCapabilities, error) {
 		return llm.ResolveEffectiveProviderCapabilities(locked, plan.ActiveSettings)
 	})

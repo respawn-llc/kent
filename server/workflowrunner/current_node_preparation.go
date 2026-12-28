@@ -402,7 +402,7 @@ func (p *plannedCurrentNodeSession) materialize(ctx context.Context, starter *St
 		if err != nil {
 			return err
 		}
-		mode, err := starter.resolveCurrentNodeCompletionMode(input, *plan)
+		mode, err := starter.resolveCurrentNodeCompletionMode(ctx, input, *plan)
 		if err != nil {
 			return err
 		}

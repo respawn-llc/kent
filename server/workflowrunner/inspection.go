@@ -57,7 +57,7 @@ func BuildPersistedWorkflowInspection(
 	if err != nil {
 		return PersistedWorkflowInspection{}, err
 	}
-	mode, err := persistedInspectionCompletionMode(plan, input)
+	mode, err := persistedInspectionCompletionMode(ctx, plan, input)
 	if err != nil {
 		return PersistedWorkflowInspection{}, err
 	}
@@ -84,7 +84,7 @@ func requireCurrentNodeExecutionRoot(input workflowstore.CurrentNodeStartContext
 	return root, nil
 }
 
-func persistedInspectionCompletionMode(plan launch.SessionPlan, input workflowstore.CurrentNodeStartContext) (workflowruntime.CompletionMode, error) {
+func persistedInspectionCompletionMode(ctx context.Context, plan launch.SessionPlan, input workflowstore.CurrentNodeStartContext) (workflowruntime.CompletionMode, error) {
 	configured, err := configuredCompletionMode(plan, input, plan.ActiveSettings.Workflow.CompletionMode)
 	if err != nil {
 		return "", err
@@ -92,7 +92,7 @@ func persistedInspectionCompletionMode(plan launch.SessionPlan, input workflowst
 	if plan.WorkflowSnapshot != nil || configured == config.WorkflowCompletionModeStructuredOutput {
 		return workflowruntime.CompletionMode(configured), nil
 	}
-	mode, err := selectCompletionMode(plan, input, configured, plan.Locked)
+	mode, err := selectCompletionMode(ctx, plan, input, configured, plan.Locked)
 	if err != nil {
 		return "", fmt.Errorf("select persisted workflow completion mode: %w", err)
 	}

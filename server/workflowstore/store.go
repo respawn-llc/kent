@@ -222,23 +222,23 @@ type TaskRecord struct {
 // Current Node and the latest Workflow definition. It deliberately has no
 // historical execution identity or frozen execution snapshot.
 type CurrentNodeStartContext struct {
-	Task                           TaskRecord
-	Workflow                       WorkflowRecord
-	Node                           NodeRecord
-	CurrentNode                    workflow.CurrentNode
-	EnteringEdge                   workflow.Edge
-	SourceNodeKind                 workflow.NodeKind
-	ContextMode                    workflow.ContextMode
-	SourceSessionID                *runtimeids.SessionID
-	PromptSessionID                *runtimeids.SessionID
-	PriorSessionIDs                map[workflow.ModelKey]*runtimeids.SessionID
-	IsFanoutBranch                 bool
-	AcceptedTransitionPath         AcceptedTransitionPath
-	TransitionOptions              []workflow.CompletionTransition
-	HasContinueSessionOutgoingEdge bool
-	TransitionPrompt               string
-	ParameterValues                map[string]string
-	ExecutionRoot                  *ExecutionRoot
+	Task                      TaskRecord
+	Workflow                  WorkflowRecord
+	Node                      NodeRecord
+	CurrentNode               workflow.CurrentNode
+	EnteringEdge              workflow.Edge
+	SourceNodeKind            workflow.NodeKind
+	ContextMode               workflow.ContextMode
+	SourceSessionID           *runtimeids.SessionID
+	PromptSessionID           *runtimeids.SessionID
+	PriorSessionIDs           map[workflow.ModelKey]*runtimeids.SessionID
+	IsFanoutBranch            bool
+	AcceptedTransitionPath    AcceptedTransitionPath
+	TransitionOptions         []workflow.CompletionTransition
+	CompletionSchemaMayChange func(context.Context) (bool, error)
+	TransitionPrompt          string
+	ParameterValues           map[string]string
+	ExecutionRoot             *ExecutionRoot
 }
 
 type AcceptedTransitionPath struct {

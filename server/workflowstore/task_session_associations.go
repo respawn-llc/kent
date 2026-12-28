@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"core/server/metadata/sqlitegen"
+	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/shared/runtimeids"
 )
@@ -319,6 +320,35 @@ func (s *Store) resolveMaterializedCurrentNodeStartContext(
 	if err != nil {
 		return CurrentNodeStartContext{}, err
 	}
+	checkSchema := func(ctx context.Context) (bool, error) {
+		generation := currentNode
+		policy := workflow.AssigneeSessionPolicyRequest{ContextMode: enteringEdge.ContextMode, ContextSource: enteringEdge.ContextSource, TargetSessionResolved: currentNode.SessionID != nil, FanoutBranch: currentNode.Reference.IsBranchScoped()}
+		if policy.CopiesSourceSession() {
+			generation.SessionID = nil
+		}
+		associations, err := loadSessionReuseAssociations(ctx, s.queries, workflow.CompletionSessionReferences(definition, generation))
+		if err != nil {
+			return false, err
+		}
+		var retained []workflow.CompletionSession
+		for _, association := range associations {
+			if association.CurrentNode.Equal(generation.Reference) {
+				continue
+			}
+			entry := workflow.CompletionSession{SessionReuseAssociation: association}
+			if generation.SessionID == nil || association.SessionID != *generation.SessionID {
+				entry.Selection, err = s.resolveRetainedSessionSelection(ctx, association.SessionID)
+				if errors.Is(err, session.ErrSessionNotFound) {
+					continue
+				}
+				if err != nil {
+					return false, err
+				}
+			}
+			retained = append(retained, entry)
+		}
+		return workflow.CompletionSchemaMayChange(definition, generation, transitionOptions, s.roleResolver, retained)
+	}
 	values := cloneCurrentNodeOutputValues(currentNode.CurrentInputValues)
 	if _, ok := values[workflow.RuntimePromptParameterCommentary]; !ok {
 		values[workflow.RuntimePromptParameterCommentary] = ""
@@ -419,24 +449,12 @@ func (s *Store) resolveMaterializedCurrentNodeStartContext(
 			SourceNodeDisplayName: workflow.NodeDisplayLabel(sourceNode),
 			TargetNodeDisplayName: workflow.NodeDisplayLabel(node),
 		},
-		TransitionOptions:              transitionOptions,
-		HasContinueSessionOutgoingEdge: currentNodeHasContinueSessionOutgoingEdge(definition, workflow.NodeIDOf(node)),
-		TransitionPrompt:               strings.TrimSpace(enteringEdge.PromptTemplate),
-		ParameterValues:                values,
-		ExecutionRoot:                  executionRoot,
+		TransitionOptions:         transitionOptions,
+		CompletionSchemaMayChange: checkSchema,
+		TransitionPrompt:          strings.TrimSpace(enteringEdge.PromptTemplate),
+		ParameterValues:           values,
+		ExecutionRoot:             executionRoot,
 	}, nil
-}
-
-func currentNodeHasContinueSessionOutgoingEdge(definition workflow.Definition, nodeID workflow.NodeID) bool {
-	for _, edge := range definition.Edges {
-		if edge.ContextMode != workflow.ContextModeContinueSession && edge.ContextMode != workflow.ContextModeCompactAndContinueSession {
-			continue
-		}
-		if transitionGroupSourceNodeID(definition, edge.TransitionGroupID) == nodeID {
-			return true
-		}
-	}
-	return false
 }
 
 func transitionGroupSourceNodeID(definition workflow.Definition, groupID workflow.TransitionGroupID) workflow.NodeID {
@@ -486,8 +504,8 @@ func (s *Store) currentNodeTransitionParameters(
 	currentSource workflow.CurrentNode,
 	source workflow.Node,
 ) ([]workflow.Parameter, error) {
-	wiring := workflow.DeriveWiring(definition)
 	if source.Kind() == workflow.NodeKindJoin {
+		wiring := workflow.DeriveWiring(definition)
 		return parametersFromOutputFields(wiring.JoinOutputFieldsForNode(group.SourceNodeID)), nil
 	}
 	var parameters []workflow.Parameter
