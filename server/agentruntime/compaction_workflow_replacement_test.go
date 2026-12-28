@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -215,6 +216,13 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	}
 	if !fixture.engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("committed post-completion replacement did not expose a boundary")
+	}
+	if err := steerInActiveTestRun(t, fixture.engine, steering.CacheRequest[*outputReducer](session.CacheRequestObservationRecord{
+		DigestVersion: session.CacheDigestV1,
+		CacheKey:      textutil.Value(fixture.engine.SessionID()), Scope: textutil.Value(session.CacheScopeConversation),
+		ChunkCount: 1, TerminalHash: strings.Repeat("a", 64),
+	})); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := fixture.engine.Close(); err != nil {
@@ -608,26 +616,6 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 	}
 	if len(client.calls) != 2 {
 		t.Fatalf("CAC model calls = %d, want failed attempt plus retry", len(client.calls))
-	}
-}
-
-func TestWorkflowPostCompletionRestoreIgnoresCacheRequestObservation(t *testing.T) {
-	t.Parallel()
-	state := &compactionRuntimeState{}
-	mode := session.CompactionModeWorkflowPostCompletion
-	if err := state.SetHistoryReplacementMode(mode); err != nil {
-		t.Fatalf("set post-completion replacement mode: %v", err)
-	}
-
-	activity := workflowPostCompletionActivityForSessionRecord(session.CacheRequestObservationRecord{})
-	if activity != workflowPostCompletionNoActivity {
-		t.Fatalf("cache request observation activity = %d, want no activity", activity)
-	}
-	if state.ApplyWorkflowPostCompletionActivity(activity) {
-		t.Fatal("cache request observation consumed the post-completion boundary")
-	}
-	if !state.WorkflowPostCompletionBoundary() {
-		t.Fatal("cache request observation removed the post-completion boundary")
 	}
 }
 

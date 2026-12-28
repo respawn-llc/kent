@@ -48,11 +48,8 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 	}
 	var rollbackLocator rollbackCandidateLocatorTracker
 	manualEligible := false
-	type restoredToolGeneration struct {
-		expected  map[runtimeids.ToolCallID]struct{}
-		completed map[runtimeids.ToolCallID]struct{}
-	}
-	generationsByStep := make(map[string][]*restoredToolGeneration)
+	type pendingCalls map[runtimeids.ToolCallID]struct{}
+	generationsByStep := make(map[string][]pendingCalls)
 	for _, record := range activeWindow.Records {
 		stepIDPointer := record.StepID()
 		stepID, _ := textutil.OptionalExact(stepIDPointer)
@@ -81,8 +78,9 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			if err := e.transcriptRuntimeState().AppendMessage(stepIDPointer, msg, record.CommittedAtUnixMs()); err != nil {
 				return fmt.Errorf("restore session message projection: %w", err)
 			}
-			if msg.Role == llm.RoleAssistant && len(msg.ToolCalls) > 0 {
-				expected := make(map[runtimeids.ToolCallID]struct{}, len(msg.ToolCalls))
+			e.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionMessageActivity(msg))
+			if !manualEligible && msg.Role == llm.RoleAssistant && len(msg.ToolCalls) > 0 {
+				expected := make(pendingCalls, len(msg.ToolCalls))
 				userShellGeneration := true
 				for _, call := range msg.ToolCalls {
 					if call.ID != "" {
@@ -93,10 +91,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 					}
 				}
 				if len(expected) > 0 && !userShellGeneration {
-					generationsByStep[stepID] = append(generationsByStep[stepID], &restoredToolGeneration{
-						expected:  expected,
-						completed: make(map[runtimeids.ToolCallID]struct{}, len(expected)),
-					})
+					generationsByStep[stepID] = append(generationsByStep[stepID], expected)
 				}
 			} else if msg.Role == llm.RoleAssistant &&
 				((msg.Content != nil && strings.TrimSpace(*msg.Content) != "") || len(msg.ReasoningItems) > 0) {
@@ -109,9 +104,13 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			if err := e.transcriptRuntimeState().RestoreToolCompletionRecord(payload); err != nil {
 				return err
 			}
-			for _, generation := range generationsByStep[stepID] {
-				if _, ok := generation.expected[runtimeids.ToolCallID(payload.CallID)]; ok {
-					generation.completed[runtimeids.ToolCallID(payload.CallID)] = struct{}{}
+			e.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionDurableActivity)
+			for _, pending := range generationsByStep[stepID] {
+				delete(pending, runtimeids.ToolCallID(payload.CallID))
+				if len(pending) == 0 {
+					manualEligible = true
+					clear(generationsByStep)
+					break
 				}
 			}
 		case session.LocalEntryRecord:
@@ -154,6 +153,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			}
 			e.resetLocalDiagnostics()
 			manualEligible = false
+			clear(generationsByStep)
 			if _, err := e.installHistoryReplacement(record, replacement); err != nil {
 				return err
 			}
@@ -163,17 +163,6 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 		case session.GenerationContextRecord:
 			if _, err := e.installGenerationContext(record, payload); err != nil {
 				return err
-			}
-		}
-		e.compaction.ApplyWorkflowPostCompletionActivity(
-			workflowPostCompletionActivityForSessionRecord(payload),
-		)
-	}
-	for _, generations := range generationsByStep {
-		for _, generation := range generations {
-			if len(generation.expected) > 0 && len(generation.completed) == len(generation.expected) {
-				manualEligible = true
-				break
 			}
 		}
 	}
@@ -190,28 +179,6 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 		return err
 	}
 	return nil
-}
-
-func workflowPostCompletionActivityForSessionRecord(payload any) workflowPostCompletionActivity {
-	switch record := payload.(type) {
-	case session.MessageRecord:
-		message := llm.Message{
-			Role:            llm.Role(record.Role),
-			SourcePath:      textutil.Pointer(record.SourcePath),
-			WorktreeContext: session.CloneWorktreeContext(record.WorktreeContext),
-		}
-		if record.MessageType != nil {
-			messageType := llm.MessageType(*record.MessageType)
-			message.MessageType = &messageType
-		}
-		return workflowPostCompletionMessageActivity(message)
-	case session.ToolCompletionRecord:
-		return workflowPostCompletionDurableActivity
-	case session.CacheRequestObservationRecord:
-		return workflowPostCompletionNoActivity
-	default:
-		return workflowPostCompletionNoActivity
-	}
 }
 
 func isUserInitiatedShellCall(call llm.ToolCall) bool {
