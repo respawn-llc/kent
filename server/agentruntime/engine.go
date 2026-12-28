@@ -896,7 +896,9 @@ func (e *Engine) executeUserShell(ctx context.Context, stepID string, command ru
 		Input: mustJSON(map[string]string{"cmd": command.Command}),
 	}
 	_, registered := e.registry.Get(toolspec.ToolExecCommand)
-	result, completed, execErr := e.executePreparedToolCall(ctx, stepID, call, toolspec.ToolExecCommand, true, nil, nil)
+	result, completed, execErr := e.executePreparedToolCall(ctx, stepID, executorToolCall{
+		call: call, executableCall: call, toolID: toolspec.ToolExecCommand, knownTool: true,
+	})
 	if !completed {
 		if execErr == nil {
 			execErr = errors.New("shell tool execution returned no result")

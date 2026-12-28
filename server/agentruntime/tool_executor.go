@@ -54,35 +54,28 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 		),
 	)
 
-	for i := range preparedCalls {
+	abort := func(index int, cause error) {
+		callErrs[index] = e.abortResultGroupForOperationalFailure(stepID, collector, cause)
+		cancelExecution()
+	}
+	for i, prepared := range preparedCalls {
 		if fatal := collector.fatalSnapshot(); fatal != nil {
 			cancelExecution()
 			callErrs[i] = fatal
 			break
 		}
-		prepared := preparedCalls[i]
-		call := prepared.call
-		toolID := prepared.toolID
-		knownTool := prepared.knownTool
 		executableCall := prepared.executableCall
 		transcriptCall, normalizeErr := normalizeToolCallForTranscriptChecked(
 			executableCall,
 			e.transcriptWorkingDir(),
 		)
 		if normalizeErr != nil {
-			failure := fmt.Errorf(
+			abort(i, fmt.Errorf(
 				"normalize tool call presentation (call_id=%s tool=%s): %w",
-				call.ID,
+				executableCall.ID,
 				executableCall.Name,
 				normalizeErr,
-			)
-			fatal := e.abortResultGroupForOperationalFailure(
-				stepID,
-				collector,
-				failure,
-			)
-			cancelExecution()
-			callErrs[i] = fatal
+			))
 			break
 		}
 		var batch *tools.AskQuestionBatchMetadata
@@ -90,77 +83,47 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 			batch = questionBatch
 		}
 		if err := e.steer(stepID, steering.ToolStarted[*outputReducer](transcriptCall, batch)); err != nil {
-			failure := fmt.Errorf(
+			abort(i, fmt.Errorf(
 				"persist tool started (call_id=%s tool=%s): %w",
-				call.ID,
+				executableCall.ID,
 				executableCall.Name,
 				err,
-			)
-			fatal := e.abortResultGroupForOperationalFailure(
-				stepID,
-				collector,
-				failure,
-			)
-			cancelExecution()
-			callErrs[i] = fatal
+			))
 			break
 		}
-		idx := i
-		wg.Add(1)
-		go func(tc llm.ToolCall, toolID toolspec.ID, knownTool bool, inputErr error, askBatch *tools.AskQuestionBatchMetadata) {
-			defer wg.Done()
-
-			res, completed, callErr := e.executePreparedToolCall(executionCtx, stepID, tc, toolID, knownTool, inputErr, askBatch)
+		wg.Go(func() {
+			res, completed, callErr := e.executePreparedToolCall(executionCtx, stepID, prepared)
 			if fatal := collector.fatalSnapshot(); fatal != nil {
 				return
 			}
 			if !completed {
-				callErrs[idx] = callErr
+				callErrs[i] = callErr
 				return
 			}
 			report := steering.ResultGroupReport[*outputReducer](
 				collector,
-				tc.ID,
+				executableCall.ID,
 				res,
-				askBatch,
+				prepared.askQuestionBatch,
 			)
 			if err := e.steer(stepID, report); err != nil {
-				if fatal := collector.fatalSnapshot(); fatal != nil {
-					cancelExecution()
-					callErrs[idx] = fatal
-					return
-				}
-				failure := errors.Join(callErr, fmt.Errorf(
+				abort(i, errors.Join(callErr, fmt.Errorf(
 					"report tool result (call_id=%s tool=%s): %w",
-					tc.ID,
+					executableCall.ID,
 					res.Name,
 					err,
-				))
-				fatal := e.abortResultGroupForOperationalFailure(
-					stepID,
-					collector,
-					failure,
-				)
-				cancelExecution()
-				callErrs[idx] = fatal
+				)))
 				return
 			}
 			if fatal := collector.fatalSnapshot(); fatal != nil {
 				return
 			}
-			callErrs[idx] = callErr
-		}(executableCall, toolID, knownTool, prepared.inputErr, prepared.askQuestionBatch)
+			callErrs[i] = callErr
+		})
 	}
 
 	wg.Wait()
-	var joined error
-	for _, err := range callErrs {
-		joined = errors.Join(joined, err)
-	}
-	if joined != nil {
-		return joined
-	}
-	return nil
+	return errors.Join(callErrs...)
 }
 
 func (t *defaultToolExecutor) resultGroupEffectBarrier(
@@ -221,12 +184,9 @@ func toolErrorResult(call tools.Call, message string) tools.Result {
 func (e *Engine) executePreparedToolCall(
 	ctx context.Context,
 	stepID string,
-	call llm.ToolCall,
-	toolID toolspec.ID,
-	knownTool bool,
-	inputErr error,
-	askBatch *tools.AskQuestionBatchMetadata,
+	prepared executorToolCall,
 ) (tools.Result, bool, error) {
+	call, toolID := prepared.executableCall, prepared.toolID
 	ctx = tools.WithExecutionIdentity(ctx, tools.ExecutionIdentity{
 		StepID: stepID, ToolCallID: call.ID,
 		SessionShortID: e.store.Identity().ShortID,
@@ -235,9 +195,9 @@ func (e *Engine) executePreparedToolCall(
 	ctx = tools.WithApprovalLifecycle(ctx, approvalLifecycle)
 	toolCall := tools.Call{
 		ID: call.ID, Name: toolID, Input: call.Input, StepID: stepID,
-		AskQuestionBatch: askBatch, OnAskQuestionBatchSkipped: e.cfg.AskQuestionBatchSkipped,
+		AskQuestionBatch: prepared.askQuestionBatch, OnAskQuestionBatchSkipped: e.cfg.AskQuestionBatchSkipped,
 	}
-	if !knownTool {
+	if !prepared.knownTool {
 		return tools.Result{CallID: call.ID, Name: toolspec.ID(call.Name), IsError: true, Output: mustJSON(map[string]any{"error": "unknown tool"}), Summary: textutil.Value("unknown tool")}, true, nil
 	}
 	if toolID == toolspec.ToolCompleteNode {
@@ -245,12 +205,12 @@ func (e *Engine) executePreparedToolCall(
 		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
 		return result, true, err
 	}
-	if inputErr != nil {
-		return toolErrorResult(toolCall, inputErr.Error()), true, nil
+	if prepared.inputErr != nil {
+		return toolErrorResult(toolCall, prepared.inputErr.Error()), true, nil
 	}
 	if toolID == toolspec.ToolWebSearch {
 		if err := tools.ValidateWebSearchInput(call.Input); err != nil {
-			return tools.ErrorResult(tools.Call{ID: call.ID, Name: toolID, Input: call.Input, StepID: stepID}, tools.InvalidWebSearchQueryMessage), true, nil
+			return tools.ErrorResult(toolCall, tools.InvalidWebSearchQueryMessage), true, nil
 		}
 	}
 	handler, ok := e.registry.Get(toolID)
