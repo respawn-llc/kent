@@ -475,6 +475,8 @@ func (e *Engine) closeAdmissionAfterRuntimeAbort() {
 	if e == nil {
 		return
 	}
+	e.outputMutationMu.Lock()
+	defer e.outputMutationMu.Unlock()
 	e.stepLifecycle.closeAdmissionAfterRuntimeAbort()
 }
 

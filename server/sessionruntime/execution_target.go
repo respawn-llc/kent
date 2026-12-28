@@ -712,12 +712,7 @@ func (a *Authority) withMaintenanceResourceAdmission(
 		gate.lock.Unlock()
 	}
 	if retire {
-		err = errors.Join(err, a.retireExactResource(
-			context.WithoutCancel(ctx),
-			resource,
-			runtime.QueuedUserMessageFailureRuntimeUnavailable,
-			nil,
-		))
+		err = errors.Join(err, a.retireExactResource(context.WithoutCancel(ctx), resource, runtime.QueuedUserMessageFailureRuntimeUnavailable))
 	}
 	return err
 }

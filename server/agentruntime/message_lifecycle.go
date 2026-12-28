@@ -298,7 +298,10 @@ func (m *defaultMessageLifecycle) settleCompletedShells(stepID string, claim *qu
 		id := mustQueueItemID(pending.message.ID)
 		ids[pending.message.ID] = struct{}{}
 		if output := pending.shellOutcome.output; output != nil {
-			receipt, err := m.engine.steerWithCommitReceipt(stepID, steering.UserShellResult[*outputReducer](pending.message.Shell.Command, *output, id))
+			receipt, err := m.engine.steerRuntimeCloseWithCommitReceipt(
+				stepID,
+				steering.UserShellResult[*outputReducer](pending.message.Shell.Command, *output, id),
+			)
 			result = errors.Join(result, err)
 			if receipt.Committed {
 				m.engine.emitQueuedUserMessageStatus(pending.message, QueuedUserMessageSubmitted, "", false)

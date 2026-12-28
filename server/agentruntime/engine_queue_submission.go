@@ -217,16 +217,17 @@ func (e *Engine) launchIndeterminateWorktreeLifecycleTask(task func(context.Cont
 		return false
 	}
 	var indeterminate error
+	var runtimeAbort *resultGroupFatal
 	return e.launchLifecycleTaskWithCompletion(func(ctx context.Context) *resultGroupFatal {
-		// Step cleanup can join ErrEngineClosed after rollback closes admission.
-		// Report the original target failure through the retirement callback.
-		indeterminate = classifyWorktreeSchedulingError(task(ctx)).indeterminate
-		return nil
+		runErr := task(ctx)
+		indeterminate = classifyWorktreeSchedulingError(runErr).indeterminate
+		runtimeAbort, _ = resultGroupFatalFromError(runErr)
+		return runtimeAbort
 	}, func() {
 		if indeterminate == nil {
 			return
 		}
-		if e.cfg.LifecycleRuntimeAbort != nil {
+		if runtimeAbort == nil && e.cfg.LifecycleRuntimeAbort != nil {
 			e.surfaceRunErrorRaw(e.cfg.LifecycleRuntimeAbort(nil))
 		}
 		e.surfaceRunErrorRaw(indeterminate)

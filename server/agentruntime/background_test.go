@@ -149,7 +149,7 @@ func TestTerminalBackgroundUpdateQueuesAcrossClosingOrInterruptedStep(t *testing
 					t.Fatalf("interrupt Step: %v", err)
 				}
 			} else {
-				engine.stepLifecycle.closeActiveStepQueue(stepID)
+				engine.stepLifecycle.closeActiveStepQueueAndTakeRuntimeAbort(stepID)
 			}
 
 			admitted := make(chan error, 1)

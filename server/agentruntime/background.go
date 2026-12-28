@@ -159,7 +159,7 @@ func (b *defaultBackgroundNoticeScheduler) commitStagedDeveloperNotice(notice *q
 	})) == 0 {
 		return nil
 	}
-	receipt, err := b.engine.applySteering(
+	receipt, err := b.engine.applySteeringWithAdmissionCheck(
 		sessionSteeringProvenance(),
 		steering.BackgroundNotice[*outputReducer](notice.event),
 	)
