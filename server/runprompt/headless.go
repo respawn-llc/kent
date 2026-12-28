@@ -118,7 +118,11 @@ func (l *headlessPromptLauncher) prepareContinuation(ctx context.Context, req se
 	result, err := l.continueSession(ctx, steer, sessionContinuation{
 		itemID: runtimeids.NewQueueItemID(),
 		caller: sessionruntime.HumanLiveSteer,
-		prepareIdle: func(ctx context.Context) (sessionlaunch.PlanResult, error) {
+		prepare: func(ctx context.Context, selection continuationSelection) (sessionlaunch.PlanResult, error) {
+			if selection.active {
+				identity, err := l.boot.SessionLaunch.PrepareActiveRun(ctx, id, req.CallerSessionID, req.Overrides.ThinkingLevel)
+				return sessionlaunch.PlanResult{Identity: identity}, err
+			}
 			prepared := launchReq
 			if strings.TrimSpace(prepared.Overrides.ThinkingLevel) != "" {
 				var err error
@@ -131,15 +135,12 @@ func (l *headlessPromptLauncher) prepareContinuation(ctx context.Context, req se
 		},
 		observe: &continuationObservation{
 			progress: progress, ignored: ignoredActiveRunSettings(req.Overrides), timeout: req.Timeout,
-			prepareActive: func(ctx context.Context) (runtimeids.SessionIdentity, error) {
-				return l.boot.SessionLaunch.PrepareActiveRun(ctx, id, req.CallerSessionID, req.Overrides.ThinkingLevel)
-			},
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	return result.observation, err
+	return result.observation, nil
 }
 
 type continuationResult struct {
@@ -150,24 +151,21 @@ type continuationResult struct {
 }
 
 type sessionContinuation struct {
-	itemID      runtimeids.QueueItemID
-	caller      sessionruntime.LiveSteerCaller
-	prepareIdle func(context.Context) (sessionlaunch.PlanResult, error)
-	observe     *continuationObservation
+	itemID  runtimeids.QueueItemID
+	caller  sessionruntime.LiveSteerCaller
+	prepare func(context.Context, continuationSelection) (sessionlaunch.PlanResult, error)
+	observe *continuationObservation
+}
+
+type continuationSelection struct {
+	active   bool
+	workflow *sessionruntime.WorkflowSteerSelection
 }
 
 type continuationObservation struct {
-	prepareActive func(context.Context) (runtimeids.SessionIdentity, error)
-	progress      serverapi.RunPromptProgressSink
-	ignored       []runpromptpb.IgnoredRunSetting
-	timeout       time.Duration
-}
-
-type activeContinuationObservation struct {
-	run      *runObservation
-	resource runtimeids.SessionResourceRef
 	progress serverapi.RunPromptProgressSink
 	ignored  []runpromptpb.IgnoredRunSetting
+	timeout  time.Duration
 }
 
 func LiveSteer(ctx context.Context, boot HeadlessBootstrap, req *runtimepb.LiveSteerRequest) (response *runtimepb.LiveSteerSuccess, err error) {
@@ -190,7 +188,10 @@ func LiveSteer(ctx context.Context, boot HeadlessBootstrap, req *runtimepb.LiveS
 	}
 	result, err := l.continueSession(ctx, steer, sessionContinuation{
 		itemID: queueID, caller: caller,
-		prepareIdle: func(ctx context.Context) (sessionlaunch.PlanResult, error) {
+		prepare: func(ctx context.Context, selection continuationSelection) (sessionlaunch.PlanResult, error) {
+			if selection.active || selection.workflow != nil {
+				return sessionlaunch.PlanResult{Identity: steer.Identity}, nil
+			}
 			service, err := boot.ResolveSessionLaunch(ctx, id.String())
 			if err != nil {
 				return sessionlaunch.PlanResult{}, err
@@ -216,172 +217,117 @@ func LiveSteer(ctx context.Context, boot HeadlessBootstrap, req *runtimepb.LiveS
 
 func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runtimecontrol.PreparedLiveSteer, request sessionContinuation) (continuationResult, error) {
 	id := steer.Identity.ID
-	var progress serverapi.RunPromptProgressSink
-	if request.observe != nil {
-		progress = request.observe.progress
-	}
+	authority := l.boot.RuntimeAuthority
 	for {
-		selection, err := l.boot.RuntimeAuthority.SelectWorkflowSteer(ctx, id)
+		selection, err := authority.SelectWorkflowSteer(ctx, id)
 		if err != nil {
 			return continuationResult{}, err
 		}
-		execution, active := l.boot.RuntimeAuthority.SessionExecution(id)
+		execution, active := authority.SessionExecution(id)
 		if selection != nil {
 			execution, active = selection.Live, selection.Live != nil
 		}
-		result := continuationResult{identity: steer.Identity}
-		var plan sessionlaunch.PlanResult
-		if active {
-			if request.observe != nil {
-				identity, err := request.observe.prepareActive(ctx)
-				if err != nil {
-					return continuationResult{}, err
-				}
-				steer.Identity = identity
-				result.identity = identity
-			}
-		} else if request.observe != nil {
-			var err error
-			plan, err = request.prepareIdle(ctx)
-			if err != nil {
-				return continuationResult{}, err
-			}
+		plan, err := request.prepare(ctx, continuationSelection{active: active, workflow: selection})
+		if err != nil {
+			return continuationResult{}, err
 		}
+		identity := plan.Identity
 		var target *sessionruntime.WorkflowSteerTarget
 		if selection != nil {
-			target, err = l.boot.RuntimeAuthority.PrepareSelectedWorkflowSteer(ctx, id, request.caller, *selection)
+			target, err = authority.PrepareSelectedWorkflowSteer(ctx, id, request.caller, *selection)
 			if err != nil {
 				return continuationResult{}, err
 			}
 		}
 		if target != nil {
-			selected := target.WorkflowExecution()
-			execution, active, result.started = selected.Handle, true, selected.Resumed
+			execution, active = target.WorkflowExecution().Handle, true
 		}
 		candidate := sessionruntime.ContinuationInput{Session: id, Workflow: target}
+		admissionCtx := ctx
+		var cancel context.CancelFunc
+		var capture *runtime.QueuedInputCapture
+		var progress *continuationProgress
+		if request.observe != nil && request.observe.progress != nil {
+			progress = &continuationProgress{sink: request.observe.progress}
+			candidate.Observe = progress.publish
+		}
 		if active {
 			resource, ok := execution.Scope().Resource()
 			if !ok {
 				return continuationResult{}, errors.New("Agent execution resource is required")
 			}
 			candidate.Resource = &resource
-			var observation *activeContinuationObservation
-			if request.observe != nil {
-				result.observation = &runObservation{identity: result.identity, ctx: ctx, observer: l.boot.LiveRunObserver, response: runResponse(result.identity)}
-				observation = &activeContinuationObservation{run: result.observation, resource: resource, progress: progress, ignored: request.observe.ignored}
-			}
-			candidate.Submit = l.activeContinuationJoin(steer, request.itemID, observation, &result.queueItemID)
-			_, changed, err := l.boot.RuntimeAuthority.AcceptContinuation(ctx, candidate)
-			if changed && err == nil {
-				continue
-			}
-			return result, err
-		}
-		if request.observe == nil {
-			plan, err = request.prepareIdle(ctx)
+		} else {
+			runtimePlan, err := l.agentRuntimePlan(plan.Plan, nil)
 			if err != nil {
 				return continuationResult{}, err
 			}
-		}
-		runtimePlan, err := l.agentRuntimePlan(plan.Plan, nil)
-		if err != nil {
-			return continuationResult{}, err
-		}
-		result.identity = plan.Identity
-		var cancel context.CancelFunc
-		var capture *runtime.QueuedInputCapture
-		candidate.Prepare = func(ctx context.Context, _ runtimeids.SessionResourceRef) (context.Context, error) {
+			resource, err := authority.PrepareIdleContinuation(ctx, id, sessionruntime.AgentExecutionRequest{
+				Descriptor: plan.Plan.Descriptor, Runtime: &runtimePlan, Resource: sessionruntime.ReplaceAgentResource{},
+			})
+			if err != nil {
+				return continuationResult{}, err
+			}
+			if resource == nil {
+				continue
+			}
+			candidate.Resource, candidate.Idle = resource, true
 			if err := steer.RecordHistory(ctx); err != nil {
-				return nil, err
+				return continuationResult{}, err
 			}
-			if request.observe == nil {
-				return ctx, nil
+			if request.observe != nil {
+				admissionCtx, cancel = continuationTimeoutContext(ctx, request.observe.timeout)
+				capture = runtime.NewQueuedInputCapture()
 			}
-			if request.observe.timeout > 0 {
-				ctx, cancel = context.WithTimeoutCause(ctx, request.observe.timeout, errContinuationTimeout)
-			} else {
-				ctx, cancel = context.WithCancel(ctx)
-			}
-			capture = runtime.NewQueuedInputCapture()
-			response := runResponse(plan.Identity)
-			response.Warnings = plan.Warnings
-			response.SelectionWarnings = plan.RunSelectionWarnings
-			result.observation = &runObservation{identity: plan.Identity, ctx: ctx, cancel: cancel, observer: l.boot.LiveRunObserver, response: response, capture: capture}
-			return ctx, nil
 		}
-		if progress != nil {
-			candidate.Observe = func(event runtime.Event) { PublishRunPromptProgress(progress, event) }
-			candidate.Detach = func(stop func()) { result.observation.stopProgress = stop }
-		}
-		candidate.Idle = &sessionruntime.AgentExecutionRequest{Descriptor: plan.Plan.Descriptor, Runtime: &runtimePlan, Resource: sessionruntime.ReplaceAgentResource{}}
-		candidate.Submit = func(ctx context.Context, engine *runtime.Engine, scope runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
+		candidate.Submit = func(ctx context.Context, engine *runtime.Engine, scope runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) (sessionruntime.ContinuationSubmission, error) {
+			owner := runtime.QueueInputOwner{Scope: &scope, Capture: capture}
+			if active {
+				item, handle, _, err := engine.QueueSteerForActiveRun(ctx, request.itemID.String(), steer.Text, steer.AgentSteer, owner, accept)
+				return sessionruntime.ContinuationSubmission{Item: item, Outcome: handle}, err
+			}
 			item, err := engine.AdmitExecutionInput(ctx, runtimeinput.PendingWorkLaneSteer, runtime.QueuedUserInput{
 				ID: request.itemID.String(), ExecutionText: steer.Text, CanonicalPresentation: steer.Text,
-			}, steer.AgentSteer, runtime.QueueInputOwner{Scope: &scope, Capture: capture}, accept)
-			if err == nil {
-				result.queueItemID, result.started = item.ID, true
-				if result.observation != nil {
-					result.observation.response.SessionName = engine.SessionName()
-				}
-			}
-			return err
+			}, steer.AgentSteer, owner, accept)
+			return sessionruntime.ContinuationSubmission{Item: item, Capture: capture}, err
 		}
-		handle, changed, err := l.boot.RuntimeAuthority.AcceptContinuation(ctx, candidate)
+		accepted, changed, err := authority.AcceptContinuation(admissionCtx, candidate)
 		if changed || err != nil {
 			if cancel != nil {
 				cancel()
 			}
-			if result.observation != nil && result.observation.stopProgress != nil {
-				result.observation.stopProgress()
+			if accepted != nil && accepted.StopProgress != nil {
+				accepted.StopProgress()
 			}
 			if err != nil {
 				return continuationResult{}, err
 			}
 			continue
 		}
-		if result.observation != nil {
-			result.observation.execution = handle
+		if progress != nil {
+			var first *runpromptpb.ProgressEvent
+			if active {
+				first = &runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_ActiveSteerAccepted{ActiveSteerAccepted: &runpromptpb.ActiveSteerAccepted{IgnoredSettings: request.observe.ignored}}}
+			}
+			progress.start(first)
+		}
+		if active {
+			steer.RecordAcceptedHistory(ctx, accepted.ReportPromptHistoryPersistError)
+		}
+		result := continuationResult{identity: identity, queueItemID: accepted.Item.ID, started: accepted.Started}
+		if request.observe != nil {
+			response := runResponse(identity)
+			response.SessionName = accepted.SessionName
+			if !active {
+				response.Warnings, response.SelectionWarnings = plan.Warnings, plan.RunSelectionWarnings
+			}
+			result.observation = &runObservation{
+				identity: identity, ctx: admissionCtx, cancel: cancel, observer: l.boot.LiveRunObserver,
+				response: response, capture: accepted.Capture, handle: accepted.Outcome,
+				execution: accepted.ExecutionHandle, stopProgress: accepted.StopProgress,
+			}
 		}
 		return result, nil
-	}
-}
-
-func (l *headlessPromptLauncher) activeContinuationJoin(steer runtimecontrol.PreparedLiveSteer, itemID runtimeids.QueueItemID, observation *activeContinuationObservation, acceptedID *string) func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error {
-	return func(joinCtx context.Context, engine *runtime.Engine, scope runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
-		var stopProgress func()
-		var progress serverapi.RunPromptProgressSink
-		if observation != nil {
-			progress = observation.progress
-			var err error
-			stopProgress, err = l.boot.RuntimeAuthority.ObserveRuntimeEvents(observation.resource, func(event runtime.Event) { PublishRunPromptProgress(progress, event) })
-			if err != nil {
-				return err
-			}
-		}
-		admit := accept
-		if progress != nil {
-			admit = func(commit func() (bool, error)) (bool, error) {
-				return accept(func() (bool, error) {
-					accepted, err := commit()
-					if accepted {
-						progress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_ActiveSteerAccepted{ActiveSteerAccepted: &runpromptpb.ActiveSteerAccepted{IgnoredSettings: observation.ignored}}})
-					}
-					return accepted, err
-				})
-			}
-		}
-		item, observer, accepted, err := l.steering.SubmitLiveSteer(joinCtx, itemID.String(), steer, engine, runtime.QueueInputOwner{Scope: &scope}, admit)
-		if accepted {
-			*acceptedID = item.ID
-			if observation != nil {
-				observation.run.stopProgress = stopProgress
-				observation.run.handle = observer
-				observation.run.response.SessionName = engine.SessionName()
-			}
-		} else if stopProgress != nil {
-			stopProgress()
-		}
-		return err
 	}
 }
 

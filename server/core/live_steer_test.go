@@ -133,6 +133,29 @@ func TestRunContinuationValidationPrecedesWorkflowReactivation(t *testing.T) {
 	}
 }
 
+func TestRunContinuationRetainsShortIDAfterWorkflowReactivation(t *testing.T) {
+	f := newTaskRecoveryFixtureWithResumeSteps(t, scriptedllm.FinalAnswer(`{"transition":"done","commentary":"completed"}`))
+	node := f.interrupt(t)
+	id := *node.SessionID
+	record, err := f.app.MetadataStore().ResolvePersistedSession(t.Context(), id.String())
+	if err != nil || record.ShortID == nil {
+		t.Fatalf("resolve numbered Session: %+v, %v", record, err)
+	}
+	run, err := f.app.RunPromptClientForProjectWorkspace(t.Context(), f.binding.ProjectID, f.binding.CanonicalRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.second.Unblock()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	result, err := run.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+		Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "resume the interrupted Workflow Session",
+	}), nil)
+	if err != nil || result.GetFinalAnswer() == "" || result.GetSessionId() != id.String() || result.GetShortId() != record.ShortID.Int64() {
+		t.Fatalf("continued Session = %v, %v; want %s with Short ID %s", result, err, id, record.ShortID)
+	}
+}
+
 func TestAgentLiveSteerInterruptedAfterSelection(t *testing.T) {
 	f := newTaskRecoveryFixture(t)
 	nodes, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
@@ -150,15 +173,19 @@ func TestAgentLiveSteerInterruptedAfterSelection(t *testing.T) {
 	if err != nil || receipt.GetQueueItemId() != queueID || receipt.GetDisposition() != runtimepb.LiveSteerDisposition_LIVE_STEER_DISPOSITION_STEERED {
 		t.Fatalf("active Workflow steer = %v, %v", receipt, err)
 	}
-	prepared, err := a.PrepareWorkflowSteer(t.Context(), id, sessionruntime.AgentLiveSteer)
+	selected, err := a.SelectWorkflowSteer(t.Context(), id)
+	if err != nil || selected == nil {
+		t.Fatalf("classify active Workflow execution: %v, %v", selected, err)
+	}
+	prepared, err := a.PrepareSelectedWorkflowSteer(t.Context(), id, sessionruntime.AgentLiveSteer, *selected)
 	if err != nil || prepared == nil || prepared.WorkflowExecution().Handle == nil {
 		t.Fatalf("select active Workflow execution: %v", err)
 	}
 	f.interrupt(t)
 	handle, changed, err := a.AcceptContinuation(t.Context(), sessionruntime.ContinuationInput{Session: id, Workflow: prepared,
-		Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error {
+		Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) (sessionruntime.ContinuationSubmission, error) {
 			t.Fatal("agent steer entered an execution after interruption")
-			return nil
+			return sessionruntime.ContinuationSubmission{}, nil
 		},
 	})
 	var rejected *serverapi.WorkflowSteerResumeRequired

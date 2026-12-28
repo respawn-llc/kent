@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 	"core/shared/invariant"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
-	"core/shared/textutil"
 )
 
 var ErrNoActiveLiveRun = errors.New("no active live run")
@@ -247,20 +245,7 @@ func (t *goalLoopInterruptTracker) resolve(err error, snapshot *RunSnapshot) {
 	t.engine.goalLoopState().ClearInterruptPending()
 }
 
-func (e *Engine) QueueUserMessageForActiveRun(ctx context.Context, id string, text string, accept CommandAcceptance) (QueuedUserMessage, *LiveRunWaitHandle, bool, error) {
-	return e.QueueSteerForActiveRun(ctx, id, text, nil, QueueInputOwner{}, accept)
-}
-
-func (e *Engine) QueueAgentSteerForActiveRun(ctx context.Context, id string, steer AgentSteer, accept CommandAcceptance) (QueuedUserMessage, *LiveRunWaitHandle, bool, error) {
-	return e.QueueSteerForActiveRun(ctx, id, "", &steer, QueueInputOwner{}, accept)
-}
-
 func (e *Engine) QueueSteerForActiveRun(ctx context.Context, id string, text string, steer *AgentSteer, owner QueueInputOwner, accept CommandAcceptance) (QueuedUserMessage, *LiveRunWaitHandle, bool, error) {
-	message := llm.Message{Role: llm.RoleUser, Content: textutil.Value(text)}
-	namingTask := message.Content
-	if steer != nil {
-		message, namingTask = steer.Message(), steer.initialPrompt
-	}
 	if e == nil {
 		return QueuedUserMessage{}, nil, false, ErrNoActiveLiveRun
 	}
@@ -273,8 +258,9 @@ func (e *Engine) QueueSteerForActiveRun(ctx context.Context, id string, text str
 	if err := context.Cause(ctx); err != nil {
 		return QueuedUserMessage{}, nil, false, err
 	}
-	if message.Content == nil || strings.TrimSpace(*message.Content) == "" {
-		return QueuedUserMessage{}, nil, false, errors.New("empty message")
+	item, namingTask, err := queuedMessage(QueuedUserInput{ID: id, ExecutionText: text, CanonicalPresentation: text}, steer)
+	if err != nil {
+		return QueuedUserMessage{}, nil, false, err
 	}
 	if err := e.requirePendingWorkCapacity(); err != nil {
 		return QueuedUserMessage{}, nil, false, err
@@ -286,11 +272,6 @@ func (e *Engine) QueueSteerForActiveRun(ctx context.Context, id string, text str
 	defer e.liveRun.endAdmission(group)
 	if err := context.Cause(ctx); err != nil {
 		return QueuedUserMessage{}, nil, false, err
-	}
-	item := QueuedUserMessage{
-		ID:                    id,
-		Message:               &message,
-		CanonicalPresentation: *message.Content,
 	}
 	accepted, err := runCommandAcceptance(accept, func() (bool, error) {
 		if err := context.Cause(ctx); err != nil {

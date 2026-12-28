@@ -80,6 +80,12 @@ func (p PreparedLiveSteer) historyText() string {
 
 func (p PreparedLiveSteer) RecordHistory(ctx context.Context) error { return p.history(ctx) }
 
+func (p PreparedLiveSteer) RecordAcceptedHistory(ctx context.Context, report func(string)) {
+	if err := p.RecordHistory(context.WithoutCancel(ctx)); err != nil {
+		report(err.Error())
+	}
+}
+
 func (s *Service) AgentSteerForCaller(ctx context.Context, caller *string, text string) (*runtime.AgentSteer, error) {
 	if caller == nil {
 		return nil, nil
@@ -119,18 +125,6 @@ func (s *Service) PrepareSessionSteer(ctx context.Context, identity runtimeids.S
 		return historyErr
 	}
 	return prepared, nil
-}
-
-// SubmitLiveSteer records the accepted representation once for both live control
-// and Run continuation. The returned handle belongs to the accepting execution.
-func (s *Service) SubmitLiveSteer(ctx context.Context, queueItemID string, prepared PreparedLiveSteer, engine *runtime.Engine, owner runtime.QueueInputOwner, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, *runtime.LiveRunWaitHandle, bool, error) {
-	item, handle, accepted, err := engine.QueueSteerForActiveRun(ctx, queueItemID, prepared.Text, prepared.AgentSteer, owner, accept)
-	if accepted {
-		if historyErr := prepared.RecordHistory(context.WithoutCancel(ctx)); historyErr != nil {
-			engine.ReportPromptHistoryPersistError(historyErr.Error())
-		}
-	}
-	return item, handle, accepted, err
 }
 
 func (s *Service) LiveStop(ctx context.Context, req *runtimepb.LiveStopRequest) (response *runtimepb.LiveStopSuccess, err error) {

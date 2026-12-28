@@ -19,6 +19,13 @@ type runCompletion interface {
 
 var errContinuationTimeout = errors.New("Run continuation timed out")
 
+func continuationTimeoutContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout > 0 {
+		return context.WithTimeoutCause(ctx, timeout, errContinuationTimeout)
+	}
+	return context.WithCancel(ctx)
+}
+
 func observationContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout > 0 {
 		return context.WithTimeout(ctx, timeout)

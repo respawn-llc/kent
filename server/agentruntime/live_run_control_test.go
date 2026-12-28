@@ -67,7 +67,7 @@ func TestConcurrentLiveSteerPendingOrderMatchesDeliveryAndStop(t *testing.T) {
 			for i := range count {
 				go func() {
 					<-gate
-					_, _, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), fmt.Sprintf("input-%d", i), nil)
+					_, _, accepted, err := engine.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), fmt.Sprintf("input-%d", i), nil, QueueInputOwner{}, nil)
 					if err == nil && !accepted {
 						err = errors.New("live steer was not accepted")
 					}
@@ -287,10 +287,10 @@ func TestActiveSteeringObservesAcceptingRun(t *testing.T) {
 				source := mustCreateTestSession(t)
 				steer := NewAgentSteer(source.Identity(), "redirect")
 				message = steer.Message()
-				item, handle, accepted, err = engine.QueueAgentSteerForActiveRun(t.Context(), queueItemID, steer, nil)
+				item, handle, accepted, err = engine.QueueSteerForActiveRun(t.Context(), queueItemID, "", &steer, QueueInputOwner{}, nil)
 			} else {
 				message = llm.Message{Role: llm.RoleUser, Content: textutil.Value("redirect")}
-				item, handle, accepted, err = engine.QueueUserMessageForActiveRun(t.Context(), queueItemID, "redirect", nil)
+				item, handle, accepted, err = engine.QueueSteerForActiveRun(t.Context(), queueItemID, "redirect", nil, QueueInputOwner{}, nil)
 			}
 			if err != nil || !accepted || handle == nil {
 				t.Fatalf("steer: accepted=%t handle=%v err=%v", accepted, handle, err)
@@ -786,7 +786,7 @@ func TestInstantStopBroadcastsRemovedHumanInputInAcceptanceOrder(t *testing.T) {
 	releaseFirstApplication := make(chan struct{})
 	firstDone := make(chan queuedResult, 1)
 	go func() {
-		item, _, accepted, err := eng.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "first", func(commit func() (bool, error)) (bool, error) {
+		item, _, accepted, err := eng.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "first", nil, QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
 			close(firstApplying)
 			<-releaseFirstApplication
 			return commit()
@@ -806,7 +806,7 @@ func TestInstantStopBroadcastsRemovedHumanInputInAcceptanceOrder(t *testing.T) {
 	}
 	secondDone := make(chan queuedResult, 1)
 	go func() {
-		item, _, accepted, err := eng.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "second", nil)
+		item, _, accepted, err := eng.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "second", nil, QueueInputOwner{}, nil)
 		secondDone <- queuedResult{item: item, accepted: accepted, err: err}
 	}()
 	transitionStarted := make(chan struct{})

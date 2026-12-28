@@ -14,7 +14,7 @@ func TestStoppedRunRejectsJoinBeforeFirstPromptPreview(t *testing.T) {
 	store := mustCreateTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{ActiveKind: ActiveKindUserShell, EmitRunState: true}, func(ctx context.Context, _ string) error {
-		_, _, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "late input", func(commit func() (bool, error)) (bool, error) {
+		_, _, accepted, err := engine.QueueSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "late input", nil, QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
 			stopped, err := engine.TryInterruptActiveRun()
 			if !stopped || err != nil {
 				t.Fatalf("Stop: %t, %v", stopped, err)
@@ -49,7 +49,7 @@ func TestQueueMessageForActiveRunCancellationPreventsAcceptance(t *testing.T) {
 	caller, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go func() {
-		_, _, accepted, err := eng.QueueUserMessageForActiveRun(caller, runtimeids.NewQueueItemID().String(), "queued", func(commit func() (bool, error)) (bool, error) {
+		_, _, accepted, err := eng.QueueSteerForActiveRun(caller, runtimeids.NewQueueItemID().String(), "queued", nil, QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
 			close(entered)
 			<-release
 			return commit()

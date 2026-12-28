@@ -216,12 +216,16 @@ func (c *CurrentNodeController) SelectWorkflowSteer(ctx context.Context, id runt
 		if err != nil {
 			return nil, err
 		}
-		if node == nil {
-			if handle, live := c.authority.SessionExecution(id); live {
-				if ref, scoped := handle.Scope().Workflow(); scoped {
+		if handle, live := c.authority.SessionExecution(id); live {
+			if ref, scoped := handle.Scope().Workflow(); scoped {
+				// A successor may be committed while the outgoing scope is
+				// still closing. Admission must validate that published scope.
+				if node == nil || !ref.CurrentNode.Equal(node.Reference) || node.Scheduling.State != workflow.CurrentNodeSchedulingInterrupted {
 					return &sessionruntime.WorkflowSteerSelection{Reference: ref.CurrentNode, Live: handle}, nil
 				}
 			}
+		}
+		if node == nil {
 			return nil, nil
 		}
 		live, admission, err := c.currentNodeExecution(ctx, *node)
@@ -399,6 +403,10 @@ func (c *CurrentNodeController) classifyTaskResume(
 		live, admission, err := c.currentNodeExecution(ctx, node)
 		if err != nil {
 			result.validationErr = errors.Join(result.validationErr, err)
+			continue
+		}
+		if live != nil && c.authority.ExecutionStopping(live.Scope().ID()) {
+			stopping = true
 			continue
 		}
 		if live != nil || admission != nil {

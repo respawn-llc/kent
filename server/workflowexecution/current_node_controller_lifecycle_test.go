@@ -297,7 +297,11 @@ func TestWorkflowSteerAdmissionDuringApprovalCutover(t *testing.T) {
 	if err != nil || len(nodes) != 1 || nodes[0].SessionID == nil || *nodes[0].SessionID != id || !nodes[0].Reference.Equal(reference) {
 		t.Fatalf("committed target Session: %+v, %v", nodes, err)
 	}
-	if target, err := authority.PrepareWorkflowSteer(ctx, id, sessionruntime.AgentLiveSteer); target != nil || !errors.Is(err, sessionruntime.ErrSessionWorkflowActivationActive) {
+	selected, err := authority.SelectWorkflowSteer(ctx, id)
+	if err != nil || selected == nil {
+		t.Fatalf("select Approval successor: %v, %v", selected, err)
+	}
+	if target, err := authority.PrepareSelectedWorkflowSteer(ctx, id, sessionruntime.AgentLiveSteer, *selected); target != nil || !errors.Is(err, sessionruntime.ErrSessionWorkflowActivationActive) {
 		t.Fatalf("agent steer during Approval assignment = %v, %v", target, err)
 	}
 	resumed, err := controller.ResumeTask(ctx, reference.TaskID, nil)

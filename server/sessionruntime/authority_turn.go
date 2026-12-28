@@ -468,36 +468,39 @@ func (a *turnAdmission) submit(
 
 func commitContinuation(commit func() (bool, error)) (bool, error) { return commit() }
 
-// ContinuationInput uses the same acceptance boundary for a send and an
-// observing Run. Only the idle candidate supplies a Runtime plan.
+// ContinuationInput is prepared outside Task admission. Resource identifies
+// the generation selected for an ordinary candidate.
 type ContinuationInput struct {
 	Session  runtimeids.SessionID
 	Resource *runtimeids.SessionResourceRef
-	Idle     *AgentExecutionRequest
+	Idle     bool
 	Workflow *WorkflowSteerTarget
-	Prepare  func(context.Context, runtimeids.SessionResourceRef) (context.Context, error)
 	Observe  func(runtime.Event)
-	Detach   func(func())
-	Submit   func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error
+	Submit   func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) (ContinuationSubmission, error)
 }
 
-func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationInput) (ExecutionHandle, bool, error) {
-	var resource *runtimeids.SessionResourceRef
-	if input.Idle != nil {
-		var err error
-		resource, err = a.prepareIdleContinuation(ctx, input.Session, *input.Idle)
-		if err != nil {
-			return nil, false, err
-		}
-		if resource != nil && input.Prepare != nil {
-			ctx, err = input.Prepare(ctx, *resource)
-			if err != nil {
-				return nil, false, err
-			}
-		}
-	}
+type ContinuationSubmission struct {
+	Item    runtime.QueuedUserMessage
+	Outcome *runtime.LiveRunWaitHandle
+	Capture *runtime.QueuedInputCapture
+}
+
+type AcceptedContinuation struct {
+	ExecutionHandle
+	ContinuationSubmission
+	Started      bool
+	SessionName  *string
+	StopProgress func()
+	engine       *runtime.Engine
+}
+
+func (r *AcceptedContinuation) ReportPromptHistoryPersistError(reason string) {
+	r.engine.ReportPromptHistoryPersistError(reason)
+}
+
+func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationInput) (*AcceptedContinuation, bool, error) {
 	for {
-		var execution ExecutionHandle
+		var receipt *AcceptedContinuation
 		var changed bool
 		attempt := func(ctx context.Context) error {
 			admission, err := a.acquireCurrentTurn(ctx, input.Session, true)
@@ -518,18 +521,19 @@ func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationIn
 					return &turnAdmissionWait{wait: current.awaitDone}
 				}
 			}
-			if input.Idle != nil {
-				if current != nil || resource == nil || admission.resource == nil || *resource != admission.resource.ref {
+			if input.Idle {
+				if current != nil || input.Resource == nil || admission.resource == nil || *input.Resource != admission.resource.ref {
 					changed = true
 					return nil
 				}
-				execution, err = a.acceptIdleContinuation(ctx, admission.resource, input)
+				receipt, err = a.acceptIdleContinuation(ctx, admission.resource, input)
 				return err
 			}
 			if current == nil || input.Workflow == nil && (input.Resource == nil || *input.Resource != admission.resource.ref) {
 				changed = true
 				return nil
 			}
+			accepted := &AcceptedContinuation{Started: input.Workflow != nil && input.Workflow.workflow.Resumed}
 			result := admission.submit(ctx, commitContinuation, func(ctx context.Context, engine *runtime.Engine, _ runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
 				if input.Workflow != nil {
 					accept = a.workflowContinuationAcceptance(current, engine, accept)
@@ -537,11 +541,25 @@ func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationIn
 						return err
 					}
 				}
-				return input.Submit(ctx, engine, current.scope.ID(), accept)
+				acceptObserved := func(commit func() (bool, error)) (bool, error) {
+					return accept(func() (bool, error) {
+						if input.Observe != nil {
+							accepted.StopProgress = admission.resource.observeExecutionEvents(current.scope.ID(), input.Observe)
+						}
+						return commit()
+					})
+				}
+				accepted.ContinuationSubmission, err = input.Submit(ctx, engine, current.scope.ID(), acceptObserved)
+				accepted.SessionName, accepted.engine = engine.SessionName(), engine
+				return err
 			})
 			if result.accepted {
-				execution = result.owner
+				accepted.ExecutionHandle = result.owner
+				receipt = accepted
 				return result.err
+			}
+			if accepted.StopProgress != nil {
+				accepted.StopProgress()
 			}
 			if context.Cause(current.ctx) != nil {
 				if input.Workflow != nil {
@@ -576,11 +594,11 @@ func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationIn
 			ref, _ := input.Workflow.workflow.Handle.Scope().Workflow()
 			err = a.rejectSelectedWorkflowSteer(ctx, input.Session, input.Workflow.caller, ref.CurrentNode)
 		}
-		return execution, changed, err
+		return receipt, changed, err
 	}
 }
 
-func (a *Authority) prepareIdleContinuation(ctx context.Context, id runtimeids.SessionID, request AgentExecutionRequest) (*runtimeids.SessionResourceRef, error) {
+func (a *Authority) PrepareIdleContinuation(ctx context.Context, id runtimeids.SessionID, request AgentExecutionRequest) (*runtimeids.SessionResourceRef, error) {
 	for {
 		release, err := a.admitSession(ctx, id)
 		if err != nil {
@@ -605,23 +623,26 @@ func (a *Authority) prepareIdleContinuation(ctx context.Context, id runtimeids.S
 	}
 }
 
-func (a *Authority) acceptIdleContinuation(ctx context.Context, resource *agentResource, input ContinuationInput) (ExecutionHandle, error) {
+func (a *Authority) acceptIdleContinuation(ctx context.Context, resource *agentResource, input ContinuationInput) (*AcceptedContinuation, error) {
+	receipt := &AcceptedContinuation{Started: true}
 	execution, err := a.prepareAgentExecution(resource, nil, nil, executionAccepted, func(prepared *execution, register func()) error {
 		return resource.withEngine(ctx, func(ctx context.Context, engine *runtime.Engine) error {
-			return input.Submit(ctx, engine, prepared.scope.ID(), func(commit func() (bool, error)) (bool, error) {
+			submission, err := input.Submit(ctx, engine, prepared.scope.ID(), func(commit func() (bool, error)) (bool, error) {
 				if err := context.Cause(prepared.ctx); err != nil {
 					return false, err
 				}
 				accepted, err := commit()
 				if accepted {
-					if input.Observe != nil && input.Detach != nil {
-						stop := resource.observeExecutionEvents(prepared.scope.ID(), input.Observe)
-						input.Detach(stop)
+					if input.Observe != nil {
+						receipt.StopProgress = resource.observeExecutionEvents(prepared.scope.ID(), input.Observe)
 					}
 					register()
 				}
 				return accepted, err
 			})
+			receipt.ContinuationSubmission = submission
+			receipt.SessionName, receipt.engine = engine.SessionName(), engine
+			return err
 		})
 	})
 	if execution == nil {
@@ -631,7 +652,8 @@ func (a *Authority) acceptIdleContinuation(ctx context.Context, resource *agentR
 		return nil, err
 	}
 	go execution.finish(err, nil)
-	return execution, err
+	receipt.ExecutionHandle = execution
+	return receipt, err
 }
 
 func (a *Authority) workflowContinuationAcceptance(current *execution, engine *runtime.Engine, accept runtime.CommandAcceptance) runtime.CommandAcceptance {

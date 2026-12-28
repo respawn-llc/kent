@@ -36,6 +36,42 @@ func (d *runPromptProgressDelivery) Close() {
 	d.mu.Unlock()
 }
 
+// The scoped observer attaches during acceptance. Stage progress until the
+// guarded attempt returns so its producers cannot write to the client there.
+type continuationProgress struct {
+	mu      sync.Mutex
+	sink    serverapi.RunPromptProgressSink
+	pending []*runpromptpb.ProgressEvent
+	started bool
+}
+
+func (p *continuationProgress) publish(event runtime.Event) {
+	progress, ok := RunPromptProgressFromRuntimeEvent(event)
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.started {
+		p.sink.PublishRunPromptProgress(progress)
+	} else {
+		p.pending = append(p.pending, progress)
+	}
+}
+
+func (p *continuationProgress) start(first *runpromptpb.ProgressEvent) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if first != nil {
+		p.sink.PublishRunPromptProgress(first)
+	}
+	for _, progress := range p.pending {
+		p.sink.PublishRunPromptProgress(progress)
+	}
+	p.pending = nil
+	p.started = true
+}
+
 func PublishRunPromptProgress(progress serverapi.RunPromptProgressSink, evt runtime.Event) {
 	if progress == nil {
 		return

@@ -331,7 +331,11 @@ func TestEnsureSessionExecutionReturnsAdmissionFailure(t *testing.T) {
 		return nil, cause
 	}})
 	controller.authority.SetWorkflowSessionExecutionOwner(controller)
-	_, err = controller.authority.PrepareWorkflowSteer(t.Context(), *nodes[0].SessionID, sessionruntime.AgentLiveSteer)
+	selected, err := controller.authority.SelectWorkflowSteer(t.Context(), *nodes[0].SessionID)
+	if err != nil || selected == nil {
+		t.Fatalf("classify saved Workflow Session: %v, %v", selected, err)
+	}
+	_, err = controller.authority.PrepareSelectedWorkflowSteer(t.Context(), *nodes[0].SessionID, sessionruntime.AgentLiveSteer, *selected)
 	var rejected *serverapi.WorkflowSteerResumeRequired
 	if !errors.As(err, &rejected) || rejected.TaskID != string(f.task.ID) {
 		t.Fatalf("agent steer after restart: %v", err)
@@ -384,7 +388,11 @@ func TestTaskResumeStartsSavedBranchBesideLiveSibling(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = controller.Close() })
 	live.authority.SetWorkflowSessionExecutionOwner(controller)
-	_, err = live.authority.PrepareWorkflowSteer(t.Context(), *saved.SessionID, sessionruntime.AgentLiveSteer)
+	selected, err := live.authority.SelectWorkflowSteer(t.Context(), *saved.SessionID)
+	if err != nil || selected == nil {
+		t.Fatalf("classify saved Workflow Session: %v, %v", selected, err)
+	}
+	_, err = live.authority.PrepareSelectedWorkflowSteer(t.Context(), *saved.SessionID, sessionruntime.AgentLiveSteer, *selected)
 	var rejection *serverapi.WorkflowSteerResumeRequired
 	if !errors.As(err, &rejection) || rejection.TaskID != string(f.task.ID) {
 		t.Fatalf("steer rejection = %v", err)
@@ -426,11 +434,24 @@ func TestWorkflowSteerRequiresTaskResumeWhileInterruptedExecutionRetires(t *test
 	}
 	t.Cleanup(func() { _ = controller.Close() })
 	live.authority.SetWorkflowSessionExecutionOwner(controller)
-	selected, err := live.authority.PrepareWorkflowSteer(t.Context(), id, sessionruntime.AgentLiveSteer)
+	selection, err := live.authority.SelectWorkflowSteer(t.Context(), id)
+	if err != nil || selection == nil {
+		t.Fatalf("classify published Workflow Session: %v, %v", selection, err)
+	}
+	selected, err := live.authority.PrepareSelectedWorkflowSteer(t.Context(), id, sessionruntime.AgentLiveSteer, *selection)
 	if err != nil || selected == nil {
 		t.Fatalf("select Workflow execution: %v", err)
 	}
 	handle.RequestStop()
+	assertResumeStopping := func() {
+		t.Helper()
+		var stopping *serverapi.WorkflowTaskResumeStoppingError
+		if result, err := controller.ResumeTask(t.Context(), f.task.ID, nil); !errors.As(err, &stopping) || stopping.TaskID != string(f.task.ID) {
+			t.Fatalf("Resume while execution retires = %+v, %v", result, err)
+		}
+	}
+	// Session-targeted Interrupt requests cancellation before saving the interruption.
+	assertResumeStopping()
 	reason := workflow.CurrentNodeInterruptionReasonUserInterrupt
 	if err := f.store.InterruptCurrentNode(t.Context(), node.Reference, reason, workflow.NewCurrentNodeInterruptionDetail(string(reason), nil)); err != nil {
 		t.Fatal(err)
@@ -439,19 +460,16 @@ func TestWorkflowSteerRequiresTaskResumeWhileInterruptedExecutionRetires(t *test
 		t.Fatal("interrupted execution retired before the test could steer")
 	}
 	_, _, err = live.authority.AcceptContinuation(t.Context(), sessionruntime.ContinuationInput{Session: id, Workflow: selected,
-		Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error {
+		Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) (sessionruntime.ContinuationSubmission, error) {
 			t.Fatal("agent input reached the interrupted execution")
-			return nil
+			return sessionruntime.ContinuationSubmission{}, nil
 		},
 	})
 	var resume *serverapi.WorkflowSteerResumeRequired
 	if !errors.As(err, &resume) || resume.TaskID != string(f.task.ID) {
 		t.Fatalf("steer during interrupted execution retirement: %v", err)
 	}
-	var stopping *serverapi.WorkflowTaskResumeStoppingError
-	if result, err := controller.ResumeTask(t.Context(), f.task.ID, nil); !errors.As(err, &stopping) || stopping.TaskID != string(f.task.ID) {
-		t.Fatalf("Resume while interrupted execution retires = %+v, %v", result, err)
-	}
+	assertResumeStopping()
 }
 
 func TestEnsureSessionExecutionReturnsOwnQueuedStartHandle(t *testing.T) {

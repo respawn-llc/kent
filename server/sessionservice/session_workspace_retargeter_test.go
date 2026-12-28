@@ -754,8 +754,8 @@ func TestSessionWorkspaceRetargeterPublishesFailureBeforeQueuedModelWorkResumes(
 			case <-time.After(3 * time.Second):
 				t.Fatal("self-rebind was not scheduled")
 			}
-			_, _, accepted, err := engine.QueueUserMessageForActiveRun(
-				context.Background(), runtimeids.NewQueueItemID().String(), "continue after the failed move",
+			_, _, accepted, err := engine.QueueSteerForActiveRun(
+				context.Background(), runtimeids.NewQueueItemID().String(), "continue after the failed move", nil, runtime.QueueInputOwner{},
 				nil,
 			)
 			close(client.releaseFirst)

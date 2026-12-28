@@ -578,21 +578,22 @@ func (e *Engine) AdmitUserInput(
 }
 
 func (e *Engine) AdmitExecutionInput(ctx context.Context, lane runtimeinput.PendingWorkLane, input QueuedUserInput, steer *AgentSteer, owner QueueInputOwner, accept CommandAcceptance) (QueuedUserMessage, error) {
-	if err := input.Validate(); err != nil {
-		return QueuedUserMessage{}, err
-	}
-	message := llm.Message{Role: llm.RoleUser, Content: textutil.Value(input.ExecutionText)}
-	naming := message.Content
-	presentation := input.CanonicalPresentation
+	return e.queueInput(ctx, lane, input, steer, true, owner, accept)
+}
+
+func queuedMessage(input QueuedUserInput, steer *AgentSteer) (QueuedUserMessage, *string, error) {
 	if steer != nil {
-		message = steer.Message()
-		if message.Content == nil {
-			return QueuedUserMessage{}, errInvalidQueuedUserMessage
+		message := steer.Message()
+		if message.Content == nil || strings.TrimSpace(*message.Content) == "" {
+			return QueuedUserMessage{}, nil, errInvalidQueuedUserMessage
 		}
-		naming = steer.initialPrompt
-		presentation = *message.Content
+		return QueuedUserMessage{ID: input.ID, Message: &message, CanonicalPresentation: *message.Content}, steer.initialPrompt, nil
 	}
-	return e.queueAction(ctx, lane, QueuedUserMessage{ID: input.ID, Message: &message, CanonicalPresentation: presentation}, naming, true, owner, accept)
+	if err := input.Validate(); err != nil {
+		return QueuedUserMessage{}, nil, err
+	}
+	content := textutil.Value(input.ExecutionText)
+	return QueuedUserMessage{ID: input.ID, Message: &llm.Message{Role: llm.RoleUser, Content: content}, CanonicalPresentation: input.CanonicalPresentation}, content, nil
 }
 
 func (e *Engine) queueUserInput(
@@ -602,35 +603,28 @@ func (e *Engine) queueUserInput(
 	autoStart bool,
 	accept CommandAcceptance,
 ) (QueuedUserMessage, error) {
-	if err := input.Validate(); err != nil {
+	return e.queueInput(ctx, lane, input, nil, autoStart, QueueInputOwner{}, accept)
+}
+
+func (e *Engine) queueInput(ctx context.Context, lane runtimeinput.PendingWorkLane, input QueuedUserInput, steer *AgentSteer, autoStart bool, owner QueueInputOwner, accept CommandAcceptance) (QueuedUserMessage, error) {
+	item, naming, err := queuedMessage(input, steer)
+	if err != nil {
 		return QueuedUserMessage{}, err
 	}
-	return e.queueAction(ctx, lane, QueuedUserMessage{
-		ID: input.ID, Message: &llm.Message{Role: llm.RoleUser, Content: textutil.Value(input.ExecutionText)},
-		CanonicalPresentation: input.CanonicalPresentation,
-	}, textutil.Value(input.ExecutionText), autoStart, QueueInputOwner{}, accept)
-}
-
-func (e *Engine) QueueAgentSteer(ctx context.Context, steer AgentSteer, accept CommandAcceptance) (QueuedUserMessage, error) {
-	return e.queueAgentSteer(ctx, nil, steer, true, accept)
-}
-
-func (e *Engine) queueAgentSteer(ctx context.Context, id *runtimeids.QueueItemID, steer AgentSteer, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
-	message := steer.Message()
-	if message.Content == nil {
-		return QueuedUserMessage{}, errInvalidQueuedUserMessage
-	}
-	if !autoStart && steer.initialPrompt != nil {
-		if _, err := e.store.CaptureInitialPromptPreview(*steer.initialPrompt); err != nil {
+	if !autoStart && steer != nil && naming != nil {
+		if _, err := e.store.CaptureInitialPromptPreview(*naming); err != nil {
 			return QueuedUserMessage{}, err
 		}
 	}
-	if id == nil {
-		id = new(runtimeids.NewQueueItemID())
-	}
-	return e.queueAction(ctx, runtimeinput.PendingWorkLaneSteer, QueuedUserMessage{
-		ID: id.String(), Message: &message, CanonicalPresentation: *message.Content,
-	}, steer.initialPrompt, autoStart, QueueInputOwner{}, accept)
+	return e.queueAction(ctx, lane, item, naming, autoStart, owner, accept)
+}
+
+func (e *Engine) QueueAgentSteer(ctx context.Context, steer AgentSteer, accept CommandAcceptance) (QueuedUserMessage, error) {
+	return e.queueAgentSteer(ctx, steer, true, accept)
+}
+
+func (e *Engine) queueAgentSteer(ctx context.Context, steer AgentSteer, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
+	return e.queueInput(ctx, runtimeinput.PendingWorkLaneSteer, QueuedUserInput{ID: runtimeids.NewQueueItemID().String()}, &steer, autoStart, QueueInputOwner{}, accept)
 }
 
 // QueueShellInput accepts executable work in the ordinary Steer/Queue owner.
@@ -830,7 +824,7 @@ func (e *Engine) SubmitUserMessageWithOutcomeWithHooks(ctx context.Context, text
 
 func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer, onActive func(), onFlushed func()) (assistant llm.Message, err error) {
 	result, err := e.runInitialInput(ctx, initialInputHooks{onActive: onActive, onFlushed: onFlushed}, func(ctx context.Context, accept CommandAcceptance) (QueuedUserMessage, error) {
-		return e.queueAgentSteer(ctx, nil, steer, false, accept)
+		return e.queueAgentSteer(ctx, steer, false, accept)
 	})
 	if result.FinalAnswer != nil {
 		assistant = *result.FinalAnswer

@@ -84,14 +84,6 @@ func (a *Authority) SelectWorkflowSteer(ctx context.Context, id runtimeids.Sessi
 
 func (s *WorkflowSteerTarget) WorkflowExecution() WorkflowSessionExecution { return s.workflow }
 
-func (a *Authority) PrepareWorkflowSteer(ctx context.Context, id runtimeids.SessionID, caller LiveSteerCaller) (*WorkflowSteerTarget, error) {
-	selected, err := a.SelectWorkflowSteer(ctx, id)
-	if err != nil || selected == nil {
-		return nil, err
-	}
-	return a.PrepareSelectedWorkflowSteer(ctx, id, caller, *selected)
-}
-
 func (a *Authority) PrepareSelectedWorkflowSteer(ctx context.Context, id runtimeids.SessionID, caller LiveSteerCaller, selected WorkflowSteerSelection) (*WorkflowSteerTarget, error) {
 	result := &WorkflowSteerTarget{caller: caller}
 	if selected.Live != nil {

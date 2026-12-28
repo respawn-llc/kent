@@ -1362,44 +1362,31 @@ func TestIdleContinuationOrdersAcceptanceAgainstSameSessionApproval(t *testing.T
 		t.Fatal(err)
 	}
 	makeInput := func(itemID runtimeids.QueueItemID, text string) sessionruntime.ContinuationInput {
-		return sessionruntime.ContinuationInput{Session: id, Idle: &sessionruntime.AgentExecutionRequest{Descriptor: descriptor, Resource: sessionruntime.CurrentAgentResource{}},
-			Submit: func(ctx context.Context, engine *agentruntime.Engine, scope runtimeids.ExecutionScopeID, accept agentruntime.CommandAcceptance) error {
+		resource, err := f.authority.PrepareIdleContinuation(t.Context(), id, sessionruntime.AgentExecutionRequest{Descriptor: descriptor, Resource: sessionruntime.CurrentAgentResource{}})
+		if err != nil || resource == nil {
+			t.Fatalf("prepare idle candidate: %v, %v", resource, err)
+		}
+		return sessionruntime.ContinuationInput{Session: id, Idle: true, Resource: resource,
+			Submit: func(ctx context.Context, engine *agentruntime.Engine, scope runtimeids.ExecutionScopeID, accept agentruntime.CommandAcceptance) (sessionruntime.ContinuationSubmission, error) {
 				item, err := engine.AdmitExecutionInput(ctx, runtimeinput.PendingWorkLaneSteer, agentruntime.QueuedUserInput{
 					ID: itemID.String(), ExecutionText: text, CanonicalPresentation: text,
 				}, nil, agentruntime.QueueInputOwner{Scope: &scope}, accept)
-				if err == nil && item.ID != itemID.String() {
-					return errors.New("continuation replaced the Queue Item ID")
-				}
-				return err
+				return sessionruntime.ContinuationSubmission{Item: item}, err
 			}}
 	}
 	firstID := runtimeids.NewQueueItemID()
 	handle, changed, err := f.authority.AcceptContinuation(t.Context(), makeInput(firstID, "before Approval"))
-	if err != nil || changed {
-		t.Fatalf("ordinary acceptance before Approval: %v, %v", changed, err)
+	if err != nil || changed || handle.Item.ID != firstID.String() {
+		t.Fatalf("ordinary acceptance before Approval: %v, %v, %v", handle, changed, err)
 	}
 	if err := handle.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	f.waitForAssistantFinal(t, id, "ordinary answer")
 
-	preparing := testsetup.NewStartBarrier()
-	defer preparing.Unblock()
 	stale := makeInput(runtimeids.NewQueueItemID(), "stale send")
-	stale.Prepare = func(ctx context.Context, _ runtimeids.SessionResourceRef) (context.Context, error) {
-		return ctx, preparing.ArriveAndWait(ctx)
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), currentNodeRunnerWait)
 	defer cancel()
-	receipt := testsetup.Start(func() (sessionruntime.ExecutionHandle, error) {
-		handle, _, err := f.authority.AcceptContinuation(ctx, stale)
-		return handle, err
-	})
-	select {
-	case <-preparing.Entered():
-	case <-ctx.Done():
-		t.Fatal("ordinary continuation did not prepare")
-	}
 	if _, err := f.controller.ApplyPendingApproval(ctx, approval.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1416,14 +1403,8 @@ func TestIdleContinuationOrdersAcceptanceAgainstSameSessionApproval(t *testing.T
 	if !scoped || ref.CurrentNode.Equal(source) {
 		t.Fatalf("same-Session successor scope = %+v", running.Scope())
 	}
-	preparing.Unblock()
-	select {
-	case result := <-receipt:
-		if result.Value != nil || !errors.Is(result.Err, serverapi.ErrWorkflowSteerScopeClosed) {
-			t.Fatalf("stale send after Approval = %+v", result)
-		}
-	case <-ctx.Done():
-		t.Fatal("stale send did not reject")
+	if receipt, _, err := f.authority.AcceptContinuation(ctx, stale); receipt != nil || !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
+		t.Fatalf("stale send after Approval = %v, %v", receipt, err)
 	}
 }
 

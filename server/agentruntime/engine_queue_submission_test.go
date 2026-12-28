@@ -564,7 +564,7 @@ func TestStopRestoresFirstPromptAcceptedDuringPreviewCommit(t *testing.T) {
 	id := runtimeids.NewQueueItemID()
 	submitted := make(chan error, 1)
 	go func() {
-		_, _, _, err := engine.QueueUserMessageForActiveRun(t.Context(), id.String(), "first", nil)
+		_, _, _, err := engine.QueueSteerForActiveRun(t.Context(), id.String(), "first", nil, QueueInputOwner{}, nil)
 		submitted <- err
 	}()
 	pendingWorkTestWait(t, persisted, "committed first-prompt preview")

@@ -47,13 +47,13 @@ func TestClientInputIdentitySurvivesDeliveryAndReopen(t *testing.T) {
 	pendingWorkTestWait(t, started, "held provider")
 	ids := []string{runtimeids.NewQueueItemID().String(), runtimeids.NewQueueItemID().String()}
 	for _, id := range ids {
-		item, _, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), id, "identical", nil)
+		item, _, accepted, err := engine.QueueSteerForActiveRun(t.Context(), id, "identical", nil, QueueInputOwner{}, nil)
 		pendingWorkTestNoError(t, err)
 		if !accepted || item.ID != id {
 			t.Fatalf("admission replaced caller identity: item=%+v accepted=%t", item, accepted)
 		}
 	}
-	_, _, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), ids[0], "replacement", nil)
+	_, _, accepted, err := engine.QueueSteerForActiveRun(t.Context(), ids[0], "replacement", nil, QueueInputOwner{}, nil)
 	if accepted || !errors.Is(err, errDuplicateQueuedUserMessageID) {
 		t.Fatalf("duplicate active identity: accepted=%t err=%v", accepted, err)
 	}

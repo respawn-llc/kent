@@ -468,7 +468,10 @@ func liveSteerRuntimeControlAsync(
 		var item runtime.QueuedUserMessage
 		err = service.withLiveExecutionRuntime(ctx, prepared.Identity.ID, func(ctx context.Context, engine *runtime.Engine) error {
 			var err error
-			item, _, _, err = service.SubmitLiveSteer(ctx, request.QueueItemId, prepared, engine, runtime.QueueInputOwner{}, nil)
+			item, _, _, err = engine.QueueSteerForActiveRun(ctx, request.QueueItemId, prepared.Text, prepared.AgentSteer, runtime.QueueInputOwner{}, nil)
+			if err == nil {
+				prepared.RecordAcceptedHistory(ctx, engine.ReportPromptHistoryPersistError)
+			}
 			return err
 		})
 		done <- runtimeControlLiveSteerResult{item: item, err: err}
@@ -1244,7 +1247,7 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			history.SetRecordContextError(context.Canceled)
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
-			_, handle, accepted, err := service.SubmitLiveSteer(ctx, runtimeids.NewQueueItemID().String(), prepared, engine, runtime.QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
+			_, handle, accepted, err := engine.QueueSteerForActiveRun(ctx, runtimeids.NewQueueItemID().String(), prepared.Text, prepared.AgentSteer, runtime.QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
 				committed, err := commit()
 				stop()
 				return committed, err
@@ -1252,6 +1255,7 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			if err != nil || !accepted || handle == nil {
 				t.Fatalf("acceptance = %t, handle=%v, err=%v", accepted, handle, err)
 			}
+			prepared.RecordAcceptedHistory(ctx, func(reason string) { t.Fatal(reason) })
 			close(client.release)
 			outcome, err := handle.Wait(t.Context())
 			if err != nil || outcome.Status != runtime.RunStatusCompleted {
