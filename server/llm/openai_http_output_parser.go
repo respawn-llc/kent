@@ -65,45 +65,24 @@ func (p *parsedResponseOutput) add(item responses.ResponseOutputItemUnion, index
 	return nil
 }
 
-type providerPhaseEnvelope struct {
-	Phase nullableProviderPhase `json:"phase"`
-}
-
-type nullableProviderPhase struct {
-	phase   *ProviderPhase
-	present bool
-}
-
-func (p *nullableProviderPhase) UnmarshalJSON(data []byte) error {
-	p.present = true
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		p.phase = AbsentProviderPhase()
-		return nil
-	}
-	var raw string
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("assistant phase must be commentary, final_answer, or null: %w", err)
-	}
-	switch MessagePhase(raw) {
-	case MessagePhaseCommentary:
-		p.phase = CommentaryProviderPhase()
-	case MessagePhaseFinal:
-		p.phase = FinalProviderPhase()
-	default:
-		return fmt.Errorf("assistant phase has unsupported value %q", raw)
-	}
-	return nil
-}
-
 func decodeProviderPhase(raw string) (*ProviderPhase, error) {
-	var envelope providerPhaseEnvelope
+	var envelope struct {
+		Phase *MessagePhase `json:"phase"`
+	}
 	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
 		return nil, fmt.Errorf("decode assistant phase: %w", err)
 	}
-	if !envelope.Phase.present {
+	if envelope.Phase == nil {
 		return AbsentProviderPhase(), nil
 	}
-	return envelope.Phase.phase, nil
+	switch *envelope.Phase {
+	case MessagePhaseCommentary:
+		return CommentaryProviderPhase(), nil
+	case MessagePhaseFinal:
+		return FinalProviderPhase(), nil
+	default:
+		return nil, fmt.Errorf("assistant phase has unsupported value %q", *envelope.Phase)
+	}
 }
 
 func (p *parsedResponseOutput) addMessage(item responses.ResponseOutputItemUnion, source ResponseItem) error {
@@ -129,7 +108,7 @@ func (p *parsedResponseOutput) addMessage(item responses.ResponseOutputItemUnion
 	}
 	source.Type = ResponseItemTypeMessage
 	source.Role = textutil.Value(role)
-	source.Phase = optionalMessagePhase(phase)
+	source.Phase = providerPhase.Value()
 	source.ID = textutil.OptionalExactString(item.ID)
 	source.Content = content
 	p.CanonicalItems = append(p.CanonicalItems, source)
@@ -138,7 +117,6 @@ func (p *parsedResponseOutput) addMessage(item responses.ResponseOutputItemUnion
 			OutputIndex:   source.OutputIndex,
 			Text:          text,
 			Content:       textutil.Pointer(content),
-			Phase:         phase,
 			ProviderPhase: providerPhase,
 		})
 	}
@@ -253,38 +231,41 @@ func (p *parsedResponseOutput) addReasoning(item responses.ResponseOutputItemUni
 type assistantOutputSegment struct {
 	Text          string
 	Content       *string
-	DeltaText     string
-	Phase         MessagePhase
 	ProviderPhase *ProviderPhase
 	OutputIndex   int64
 }
 
-func resolveAssistantOutput(segments []assistantOutputSegment) (*string, MessagePhase, *ProviderPhase, int64, string, bool) {
+type assistantOutput struct {
+	Content       *string
+	ProviderPhase *ProviderPhase
+	OutputIndex   *int64
+}
+
+func resolveAssistantOutput(segments []assistantOutputSegment) assistantOutput {
 	if len(segments) == 0 {
-		return nil, "", AbsentProviderPhase(), 0, "", false
+		return assistantOutput{ProviderPhase: AbsentProviderPhase()}
 	}
-	last := len(segments) - 1
-	if segments[last].Phase == "" {
-		return textutil.Pointer(segments[last].Content), "", segments[last].ProviderPhase, segments[last].OutputIndex, segments[last].DeltaText, true
-	}
-	phase := segments[last].Phase
-	start := last
-	for start > 0 {
-		if segments[start-1].Phase != phase {
-			break
+	start := len(segments) - 1
+	last := segments[start]
+	if phase := last.ProviderPhase.Value(); phase != nil {
+		for start > 0 && segments[start-1].ProviderPhase.Is(*phase) {
+			start--
 		}
-		start--
 	}
-	textParts := make([]string, 0, last-start+1)
-	deltaParts := make([]string, 0, last-start+1)
-	contentPresent := false
-	for i := start; i <= last; i++ {
-		textParts = append(textParts, segments[i].Text)
-		deltaParts = append(deltaParts, segments[i].DeltaText)
-		contentPresent = contentPresent || segments[i].Content != nil
+	out := assistantOutput{ProviderPhase: last.ProviderPhase, OutputIndex: textutil.Value(segments[start].OutputIndex)}
+	if start == len(segments)-1 {
+		out.Content = textutil.Pointer(last.Content)
+		return out
 	}
-	if !contentPresent {
-		return nil, phase, segments[last].ProviderPhase, segments[start].OutputIndex, strings.Join(deltaParts, ""), true
+	var text strings.Builder
+	for _, segment := range segments[start:] {
+		text.WriteString(segment.Text)
+		if segment.Content != nil {
+			out.Content = segment.Content
+		}
 	}
-	return textutil.Value(strings.Join(textParts, "")), phase, segments[last].ProviderPhase, segments[start].OutputIndex, strings.Join(deltaParts, ""), true
+	if out.Content != nil {
+		out.Content = textutil.Value(text.String())
+	}
+	return out
 }

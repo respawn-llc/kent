@@ -316,29 +316,22 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 	if len(a.assistantMessages.byIndex) != len(a.assistantMessages.order) {
 		return ResponsesResponse{}, fmt.Errorf("completed response has assistant deltas without a matching output item")
 	}
-	usage := Usage{WindowTokens: a.windowTokens}
-	streamText, streamPhase, streamProviderPhase, streamOutputIndex, streamDeltaText, hasResolvedStream := a.assistantMessages.Resolve()
-	finalText := textutil.Pointer(streamText)
-	finalTextPresent := hasResolvedStream && streamText != nil
-	if hasResolvedStream && streamText == nil && streamDeltaText != "" {
-		finalText = textutil.Value(streamDeltaText)
-		finalTextPresent = true
-	}
-	finalPhase := streamPhase
-	finalProviderPhase := streamProviderPhase
+	assistant := a.assistantMessages.Resolve()
 	finalReasoning := a.reasoning.Entries()
 	finalReasoningItems := a.reasoning.Items()
 
-	var err error
-	usage, err = a.policy.usage(a.completed.Usage, a.windowTokens)
+	usage, err := a.policy.usage(a.completed.Usage, a.windowTokens)
 	if err != nil {
 		return ResponsesResponse{}, err
 	}
 	parsed := a.finalizedOutput
 	parsedItems := parsed.CanonicalItems
-	_, parsedPhase, parsedProviderPhase, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
 	var assistantPresentation []session.NativeAssistantPresentation
 	if len(parsed.AssistantSegments) > 0 {
+		last := parsed.AssistantSegments[len(parsed.AssistantSegments)-1]
+		if !last.ProviderPhase.IsAbsent() {
+			assistant.ProviderPhase = last.ProviderPhase
+		}
 		var segments []assistantOutputSegment
 		for itemIndex, item := range parsedItems {
 			if item.Type != ResponseItemTypeMessage {
@@ -352,25 +345,18 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 				presentation.OutputIndex = int64(itemIndex)
 				assistantPresentation = append(assistantPresentation, *presentation)
 			}
-			phase, _ := textutil.OptionalValue(item.Phase)
-			content := textutil.Pointer(item.Content)
+			content := item.Content
 			if content != nil {
 				content = textutil.Value(text)
 			}
 			segments = append(segments, assistantOutputSegment{
-				Text: text, Content: content, Phase: phase, OutputIndex: item.OutputIndex,
-				ProviderPhase: parsedProviderPhase,
+				Text: text, Content: content, OutputIndex: item.OutputIndex,
+				ProviderPhase: &ProviderPhase{value: item.Phase},
 			})
 		}
-		parsedText, _, _, _, _, _ := resolveAssistantOutput(segments)
 		// Reconciliation is item-local; aggregate phase selection must not compare
 		// one native message's deltas with another message's terminal text.
-		finalText = parsedText
-		finalTextPresent = parsedText != nil
-	}
-	if parsedPhase != "" {
-		finalPhase = parsedPhase
-		finalProviderPhase = parsedProviderPhase
+		assistant.Content = resolveAssistantOutput(segments).Content
 	}
 	// Like Codex, accept only output_item.done items. The completed
 	// event supplies completion metadata, not conversation output.
@@ -381,7 +367,7 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 	}
 	finalReasoning = a.policy.reasoningEntries(mergedReasoning)
 	finalReasoningItems = mergeReasoningItems(parsed.ReasoningItems, finalReasoningItems)
-	finalOutputItems := repairAssistantOutputItems(parsedItems, finalText, finalTextPresent, finalPhase, streamOutputIndex, hasResolvedStream)
+	finalOutputItems := repairAssistantOutputItems(parsedItems, assistant)
 
 	providerEvidence, evidenceErr := providerUsageEvidenceFromResponse(*a.completed, finalOutputItems)
 	if evidenceErr != nil {
@@ -420,8 +406,8 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 	return ResponsesResponse{
 		NativeResponse:   native,
 		EndTurn:          endTurn,
-		AssistantText:    finalText,
-		ProviderPhase:    finalProviderPhase,
+		AssistantText:    assistant.Content,
+		ProviderPhase:    assistant.ProviderPhase,
 		ToolCalls:        finalCalls,
 		Reasoning:        finalReasoning,
 		ReasoningItems:   finalReasoningItems,
@@ -537,7 +523,7 @@ func reconciledCompletedAssistantText(streamed string, completed string) string 
 	return completed
 }
 
-func repairAssistantOutputItems(items []ResponseItem, text *string, textPresent bool, phase MessagePhase, outputIndex int64, hasResolvedStream bool) []ResponseItem {
+func repairAssistantOutputItems(items []ResponseItem, output assistantOutput) []ResponseItem {
 	if len(items) == 0 {
 		return nil
 	}
@@ -551,22 +537,19 @@ func repairAssistantOutputItems(items []ResponseItem, text *string, textPresent 
 		}
 	}
 	if len(assistantIndexes) == 0 {
-		if !textPresent {
+		if output.Content == nil {
 			return repaired
 		}
 		assistant := ResponseItem{
 			Type:        ResponseItemTypeMessage,
-			OutputIndex: outputIndex,
+			OutputIndex: *output.OutputIndex,
 			Role:        textutil.Value(RoleAssistant),
-			Phase:       optionalMessagePhase(phase),
-			Content:     textutil.Pointer(text),
-		}
-		if !hasResolvedStream {
-			return append([]ResponseItem{assistant}, repaired...)
+			Phase:       output.ProviderPhase.Value(),
+			Content:     textutil.Pointer(output.Content),
 		}
 		insertAt := len(repaired)
 		for idx, item := range repaired {
-			if item.OutputIndex > outputIndex {
+			if item.OutputIndex > assistant.OutputIndex {
 				insertAt = idx
 				break
 			}
@@ -577,21 +560,19 @@ func repairAssistantOutputItems(items []ResponseItem, text *string, textPresent 
 		return repaired
 	}
 	targetAssistantIdx := assistantIndexes[0]
-	if hasResolvedStream {
+	if output.OutputIndex != nil {
 		for _, idx := range assistantIndexes {
-			if repaired[idx].OutputIndex == outputIndex {
+			if repaired[idx].OutputIndex == *output.OutputIndex {
 				targetAssistantIdx = idx
 				break
 			}
 		}
 	}
-	if len(assistantIndexes) == 1 && textPresent && text != nil &&
-		(repaired[targetAssistantIdx].Content == nil ||
-			*repaired[targetAssistantIdx].Content != *text) {
-		repaired[targetAssistantIdx].Content = textutil.Pointer(text)
+	if len(assistantIndexes) == 1 && output.Content != nil {
+		repaired[targetAssistantIdx].Content = textutil.Pointer(output.Content)
 	}
-	if repaired[targetAssistantIdx].Phase == nil && phase != "" {
-		repaired[targetAssistantIdx].Phase = textutil.Value(phase)
+	if repaired[targetAssistantIdx].Phase == nil {
+		repaired[targetAssistantIdx].Phase = output.ProviderPhase.Value()
 	}
 	return repaired
 }
@@ -639,16 +620,9 @@ func (a *assistantMessageAccumulator) SetFinalizedText(outputIndex int64, text s
 	item.finalizedText = textutil.Value(text)
 }
 
-func (a *assistantMessageAccumulator) Resolve() (*string, MessagePhase, *ProviderPhase, int64, string, bool) {
-	if a == nil {
-		return nil, "", AbsentProviderPhase(), 0, "", false
-	}
+func (a *assistantMessageAccumulator) Resolve() assistantOutput {
 	segments := make([]assistantOutputSegment, 0, len(a.order))
 	for _, item := range a.order {
-		phase := MessagePhase("")
-		if item.message.Phase != nil {
-			phase = *item.message.Phase
-		}
 		text := item.message.Content
 		if (text == nil || strings.TrimSpace(*text) == "") && item.finalizedText != nil {
 			text = item.finalizedText
@@ -657,12 +631,10 @@ func (a *assistantMessageAccumulator) Resolve() (*string, MessagePhase, *Provide
 		if (text == nil || strings.TrimSpace(*text) == "") && deltaText != "" {
 			text = textutil.Value(deltaText)
 		}
-		text = resolveAssistantContent(RoleAssistant, phase, text)
+		text = resolveAssistantContent(RoleAssistant, providerPhaseProjection(item.providerPhase), text)
 		segments = append(segments, assistantOutputSegment{
 			Text:          optionalStringValue(text),
-			Content:       textutil.Pointer(text),
-			DeltaText:     deltaText,
-			Phase:         phase,
+			Content:       text,
 			ProviderPhase: item.providerPhase,
 			OutputIndex:   item.message.OutputIndex,
 		})
@@ -679,13 +651,6 @@ func (a *assistantMessageAccumulator) Phase(outputIndex int64) MessagePhase {
 		return ""
 	}
 	return providerPhaseProjection(item.providerPhase)
-}
-
-func optionalMessagePhase(phase MessagePhase) *MessagePhase {
-	if strings.TrimSpace(string(phase)) == "" {
-		return nil
-	}
-	return textutil.Value(phase)
 }
 
 func optionalStringValue(value *string) string {

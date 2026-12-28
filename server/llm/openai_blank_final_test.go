@@ -44,7 +44,8 @@ func TestOpenAIBlankFinalResponsePresence(t *testing.T) {
 				t.Fatalf("parse output: %v", err)
 			}
 			items := parsed.CanonicalItems
-			assistantText, phase, _, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
+			resolved := resolveAssistantOutput(parsed.AssistantSegments)
+			assistantText, phase := resolved.Content, providerPhaseProjection(resolved.ProviderPhase)
 			if !equalOptionalString(assistantText, test.wantContent) {
 				t.Fatalf("assistant text = %#v, want %#v", assistantText, test.wantContent)
 			}

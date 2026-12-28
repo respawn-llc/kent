@@ -352,7 +352,8 @@ func TestParseOutputItems_PreservesCompactionItem(t *testing.T) {
 		t.Fatalf("parse output: %v", err)
 	}
 	items := parsed.CanonicalItems
-	assistantText, assistantPhase, _, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
+	resolved := resolveAssistantOutput(parsed.AssistantSegments)
+	assistantText, assistantPhase := resolved.Content, providerPhaseProjection(resolved.ProviderPhase)
 	if assistantText != nil {
 		t.Fatalf("expected no assistant text, got %#v", assistantText)
 	}
@@ -393,7 +394,8 @@ func TestParseOutputItems_UsesLastAssistantMessageWhenMultipleUnphased(t *testin
 	if err != nil {
 		t.Fatalf("parse output: %v", err)
 	}
-	assistantText, assistantPhase, _, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
+	resolved := resolveAssistantOutput(parsed.AssistantSegments)
+	assistantText, assistantPhase := resolved.Content, providerPhaseProjection(resolved.ProviderPhase)
 	if optionalStringValue(assistantText) != "done" {
 		t.Fatalf("assistantText = %#v, want done", assistantText)
 	}
@@ -434,7 +436,8 @@ func TestParseOutputItems_UsesTrailingAssistantPhaseBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse output: %v", err)
 	}
-	assistantText, assistantPhase, _, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
+	resolved := resolveAssistantOutput(parsed.AssistantSegments)
+	assistantText, assistantPhase := resolved.Content, providerPhaseProjection(resolved.ProviderPhase)
 	if optionalStringValue(assistantText) != "final-1final-2" {
 		t.Fatalf("assistantText = %#v, want final-1final-2", assistantText)
 	}

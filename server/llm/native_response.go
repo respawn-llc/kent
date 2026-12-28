@@ -193,9 +193,9 @@ func MessageFromNativeResponse(body session.NativeResponseBody) (Message, error)
 		}
 		delete(coordinates, key)
 	}
-	text, _, phase, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
+	assistant := resolveAssistantOutput(parsed.AssistantSegments)
 	projected, err := responseFromResponses(ResponsesResponse{
-		AssistantText: text, ProviderPhase: phase, ToolCalls: parsed.ToolCalls, ReasoningItems: parsed.ReasoningItems,
+		AssistantText: assistant.Content, ProviderPhase: assistant.ProviderPhase, ToolCalls: parsed.ToolCalls, ReasoningItems: parsed.ReasoningItems,
 	})
 	if err != nil {
 		return Message{}, err

@@ -150,16 +150,12 @@ func responseFromResponses(providerResp ResponsesResponse) (Response, error) {
 		return Response{}, fmt.Errorf("responses response omitted authoritative provider phase fact")
 	}
 	assistantPhase := providerPhaseProjection(providerResp.ProviderPhase)
-	var typedAssistantPhase *MessagePhase
-	if assistantPhase != "" {
-		typedAssistantPhase = textutil.Value(assistantPhase)
-	}
 	result := Response{
 		EndTurn: textutil.Pointer(providerResp.EndTurn),
 		Assistant: Message{
 			Role:           RoleAssistant,
 			Content:        resolveAssistantContent(RoleAssistant, assistantPhase, providerResp.AssistantText),
-			Phase:          typedAssistantPhase,
+			Phase:          providerResp.ProviderPhase.Value(),
 			ToolCalls:      append([]ToolCall(nil), providerResp.ToolCalls...),
 			ReasoningItems: append([]ReasoningItem(nil), providerResp.ReasoningItems...),
 		},
