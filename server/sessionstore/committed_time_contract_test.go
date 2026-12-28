@@ -95,11 +95,11 @@ func TestCommittedTimeEventEnvelopeAndNullRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create record: %v", err)
 	}
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode record: %v", err)
 	}
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil || decoded.CommittedAtUnixMs() == nil || decoded.CommittedAtUnixMs().UnixMs() != 0 {
 		t.Fatalf("decoded record time=%v err=%v", decoded.CommittedAtUnixMs(), err)
 	}
@@ -109,15 +109,21 @@ func TestCommittedTimeEventEnvelopeAndNullRejection(t *testing.T) {
 			t.Fatalf("out-of-range timestamp %d accepted by event constructor", value)
 		}
 	}
-	historical, err := decodeEventRecordV1([]byte(`{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}`))
+	historical, err := decodeEventRecordForVersion(EventLogVersionV1, []byte(`{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}`))
 	if err != nil {
 		t.Fatalf("decode historical: %v", err)
 	}
-	if line, err := encodeEventRecordV1(historical); err != nil || string(line) != `{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}` {
+	if line, err := encodeEventRecordForVersion(EventLogVersionV1, historical); err != nil || string(line) != `{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}` {
 		t.Fatalf("historical re-encode line=%s err=%v", line, err)
 	}
-	for _, field := range []string{"committed_at_unix_ms", "COMMITTED_AT_UNIX_MS"} {
-		if _, err := decodeEventRecordV1([]byte(`{"seq":1,"kind":"message","` + field + `":null,"payload":{"role":"user","content":"old"}}`)); err == nil {
+	for _, field := range []string{
+		`"committed_at_unix_ms":null`,
+		`"COMMITTED_AT_UNIX_MS":null`,
+		`"Committed_At_Unix_Ms":null`,
+		`"committed_at_unix_ms":1,"COMMITTED_AT_UNIX_MS":null`,
+		`"COMMITTED_AT_UNIX_MS":null,"committed_at_unix_ms":1`,
+	} {
+		if _, err := decodeEventRecordForVersion(EventLogVersionV1, []byte(`{"seq":1,"kind":"message",`+field+`,"payload":{"role":"user","content":"old"}}`)); err == nil {
 			t.Fatalf("null field %q accepted", field)
 		}
 	}
@@ -162,7 +168,7 @@ func TestCommittedTimeAtomicAppendSamplesClockOnce(t *testing.T) {
 func TestReplayPreservesPresentTimeThroughForkCloneAndReplacementRebase(t *testing.T) {
 	parent := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, parent)
-	absent, err := decodeEventRecordV1([]byte(`{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}`))
+	absent, err := decodeEventRecordForVersion(EventLogVersionV1, []byte(`{"seq":1,"kind":"message","payload":{"role":"user","content":"old"}}`))
 	if err != nil {
 		t.Fatalf("decode absent source user: %v", err)
 	}

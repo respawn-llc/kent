@@ -676,45 +676,46 @@ func (r ReviewerErrorRecord) normalized() (EventRecordPayload, error) {
 	return r, nil
 }
 
-type eventRecordV1Envelope struct {
-	Seq               int64                         `json:"seq"`
-	Kind              EventKind                     `json:"kind"`
-	StepID            *string                       `json:"step_id,omitempty"`
-	CommittedAtUnixMs *transcript.CommittedAtUnixMs `json:"committed_at_unix_ms,omitempty"`
-	Payload           json.RawMessage               `json:"payload"`
+type eventRecordEnvelope struct {
+	Seq               int64              `json:"seq"`
+	Kind              EventKind          `json:"kind"`
+	StepID            *string            `json:"step_id,omitempty"`
+	CommittedAtUnixMs committedTimeField `json:"committed_at_unix_ms"`
+	Payload           json.RawMessage    `json:"payload"`
 }
 
-func (e *eventRecordV1Envelope) UnmarshalJSON(data []byte) error {
-	type envelopeAlias eventRecordV1Envelope
-	var decoded envelopeAlias
-	if _, _, err := transcript.DecodeCommittedAtUnixMsField(data, "committed_at_unix_ms"); err != nil {
+// A value field receives explicit nulls, including duplicate keys, while
+// omission leaves the timestamp absent.
+type committedTimeField struct {
+	value *transcript.CommittedAtUnixMs
+}
+
+func (field *committedTimeField) UnmarshalJSON(data []byte) error {
+	var value transcript.CommittedAtUnixMs
+	if err := value.UnmarshalJSON(data); err != nil {
 		return err
 	}
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	*e = eventRecordV1Envelope(decoded)
+	field.value = &value
 	return nil
 }
 
-func encodeEventRecordV1(record EventRecord) ([]byte, error) {
-	return encodeEventRecord(record, encodeEventRecordPayloadV1)
-}
-
-func encodeEventRecordPayloadV1(payload EventRecordPayload) ([]byte, error) {
-	switch typed := payload.(type) {
-	case ToolCompletionRecord:
-		return encodeToolCompletionRecordV1(typed)
+func encodeEventRecordForVersion(version int, normalized EventRecord) ([]byte, error) {
+	switch version {
+	case EventLogVersionV1:
+	case EventLogVersionV2:
+		if err := validateEventRecordV2(normalized); err != nil {
+			return nil, err
+		}
 	default:
-		return json.Marshal(payload)
+		return nil, fmt.Errorf("unsupported event log version %d", version)
 	}
-}
-
-func encodeEventRecord(
-	normalized EventRecord,
-	encodePayload func(EventRecordPayload) ([]byte, error),
-) ([]byte, error) {
-	payload, err := encodePayload(normalized.payload)
+	var payload []byte
+	var err error
+	if completion, ok := normalized.payload.(ToolCompletionRecord); ok {
+		payload, err = encodeToolCompletionRecord(version, completion)
+	} else {
+		payload, err = json.Marshal(normalized.payload)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("marshal %s payload: %w", normalized.payload.eventKind(), err)
 	}
@@ -750,80 +751,83 @@ func encodeEventRecord(
 		return nil, err
 	}
 	buffer.WriteByte('}')
+	if version == EventLogVersionV2 {
+		if err := validateEventRecordV2FieldNames(buffer.Bytes()); err != nil {
+			return nil, err
+		}
+	}
 	return buffer.Bytes(), nil
 }
 
-func decodeEventRecordV1(line []byte) (EventRecord, error) {
-	var envelope eventRecordV1Envelope
+func decodeEventRecordForVersion(version int, line []byte) (EventRecord, error) {
+	switch version {
+	case EventLogVersionV1:
+	case EventLogVersionV2:
+		if err := validateEventRecordV2FieldNames(line); err != nil {
+			return EventRecord{}, err
+		}
+	default:
+		return EventRecord{}, fmt.Errorf("unsupported event log version %d", version)
+	}
+	var envelope eventRecordEnvelope
 	if err := json.Unmarshal(line, &envelope); err != nil {
 		return EventRecord{}, fmt.Errorf("decode event record: %w", err)
 	}
-	payload, err := decodeEventRecordPayloadV1(
-		envelope.Kind,
-		func(target any) error {
-			return json.Unmarshal(envelope.Payload, target)
-		},
-	)
+	decode, err := eventPayloadDecoder(envelope.Kind)
 	if err != nil {
 		return EventRecord{}, err
 	}
-	return newEventRecord(
-		envelope.Seq,
-		envelope.StepID,
-		payload,
-		envelope.CommittedAtUnixMs,
-	)
-}
-
-func encodeEventRecordV2(record EventRecord) ([]byte, error) {
-	if err := validateEventRecordV2(record); err != nil {
-		return nil, err
-	}
-	line, err := encodeEventRecord(record, encodeEventRecordPayloadV2)
+	payload, err := decode(version, envelope.Payload)
 	if err != nil {
-		return nil, err
+		return EventRecord{}, fmt.Errorf("decode %s payload: %w", envelope.Kind, err)
 	}
-	if err := validateEventRecordV2FieldNames(line); err != nil {
-		return nil, err
-	}
-	return line, nil
-}
-
-func decodeEventRecordV2(line []byte) (EventRecord, error) {
-	if err := validateEventRecordV2FieldNames(line); err != nil {
-		return EventRecord{}, err
-	}
-	var envelope eventRecordV1Envelope
-	if err := json.Unmarshal(line, &envelope); err != nil {
-		return EventRecord{}, fmt.Errorf("decode event record: %w", err)
-	}
-	payload, err := decodeEventRecordPayloadV2(
-		envelope.Kind,
-		func(target any) error {
-			return json.Unmarshal(envelope.Payload, target)
-		},
-	)
+	record, err := newEventRecord(envelope.Seq, envelope.StepID, payload, envelope.CommittedAtUnixMs.value)
 	if err != nil {
 		return EventRecord{}, err
 	}
-	record, err := newEventRecord(
-		envelope.Seq,
-		envelope.StepID,
-		payload,
-		envelope.CommittedAtUnixMs,
-	)
-	if err != nil {
-		return EventRecord{}, err
-	}
-	if err := validateEventRecordV2(record); err != nil {
-		return EventRecord{}, fmt.Errorf(
-			"event sequence %d kind %q: %w",
-			record.Seq(),
-			envelope.Kind,
-			err,
-		)
+	if version == EventLogVersionV2 {
+		if err := validateEventRecordV2(record); err != nil {
+			return EventRecord{}, fmt.Errorf("event sequence %d kind %q: %w", record.Seq(), envelope.Kind, err)
+		}
 	}
 	return record, nil
+}
+
+func eventPayloadDecoder(kind EventKind) (func(int, []byte) (EventRecordPayload, error), error) {
+	switch kind {
+	case EventKindMessage:
+		return decodePayload[MessageRecord], nil
+	case EventKindToolCompletion:
+		return decodeToolCompletionRecord, nil
+	case EventKindLocalEntry:
+		return decodePayload[LocalEntryRecord], nil
+	case EventKindReviewerFeedback:
+		return decodePayload[ReviewerFeedbackRecord], nil
+	case EventKindReviewerError:
+		return decodePayload[ReviewerErrorRecord], nil
+	case EventKindHistoryReplace:
+		return decodePayload[HistoryReplacementRecord], nil
+	case EventKindGenerationContext:
+		return decodePayload[GenerationContextRecord], nil
+	case EventKindConfigurationUpdate:
+		return decodePayload[ConfigurationUpdateRecord], nil
+	case EventKindCacheRequest:
+		return decodePayload[CacheRequestObservationRecord], nil
+	case EventKindCacheResponse:
+		return decodePayload[CacheResponseObservationRecord], nil
+	case EventKindCacheWarning:
+		return decodePayload[CacheWarningRecord], nil
+	default:
+		return nil, fmt.Errorf("unsupported event kind %q", kind)
+	}
+}
+
+func decodePayload[T EventRecordPayload](_ int, data []byte) (EventRecordPayload, error) {
+	var payload T
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
 }
 
 func validateEventRecordV2(record EventRecord) error {
@@ -869,184 +873,6 @@ func validateV2QuestionAnswerPlacement(
 		return errors.New("typed Question-answer facts require a successful ask_question completion")
 	default:
 		return nil
-	}
-}
-
-func encodeEventRecordPayloadV2(payload EventRecordPayload) ([]byte, error) {
-	switch typed := payload.(type) {
-	case ToolCompletionRecord:
-		return encodeToolCompletionRecordV2(typed)
-	default:
-		return json.Marshal(payload)
-	}
-}
-
-func encodeToolCompletionRecordV2(record ToolCompletionRecord) ([]byte, error) {
-	payload, err := encodeToolCompletionRecordV1(record)
-	if err != nil || record.QuestionAnswer == nil {
-		return payload, err
-	}
-	answer, err := json.Marshal(record.QuestionAnswer)
-	if err != nil {
-		return nil, err
-	}
-	payload = payload[:len(payload)-1]
-	payload = append(payload, []byte(`,"question_answer":`)...)
-	payload = append(payload, answer...)
-	payload = append(payload, '}')
-	return payload, nil
-}
-
-func decodeEventRecordPayloadV2(
-	kind EventKind,
-	decode func(any) error,
-) (EventRecordPayload, error) {
-	if kind != EventKindToolCompletion {
-		return decodeEventRecordPayloadV1(kind, decode)
-	}
-	var wire struct {
-		CallID              string                       `json:"call_id"`
-		Name                string                       `json:"name"`
-		OutputKind          ToolOutputKind               `json:"output_kind"`
-		IsError             *bool                        `json:"is_error"`
-		Output              json.RawMessage              `json:"output"`
-		Summary             *string                      `json:"summary,omitempty"`
-		CondensedText       *string                      `json:"condensed_text,omitempty"`
-		Presentation        json.RawMessage              `json:"presentation,omitempty"`
-		ProviderItems       []ToolCompletionProviderItem `json:"provider_items,omitempty"`
-		QuestionAnswer      *QuestionAnswerRecord        `json:"question_answer,omitempty"`
-		AnsweredBySessionID *runtimeids.SessionID        `json:"answered_by_session_id,omitempty"`
-	}
-	if err := decode(&wire); err != nil {
-		return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-	}
-	if wire.IsError == nil {
-		return nil, fmt.Errorf("decode %s payload: is_error is required", kind)
-	}
-	return ToolCompletionRecord{
-		CallID: wire.CallID, Name: wire.Name, OutputKind: wire.OutputKind,
-		IsError: *wire.IsError, Output: wire.Output, Summary: wire.Summary,
-		CondensedText: wire.CondensedText, Presentation: wire.Presentation,
-		ProviderItems: wire.ProviderItems, QuestionAnswer: wire.QuestionAnswer,
-		AnsweredBySessionID: wire.AnsweredBySessionID,
-	}, nil
-}
-
-func decodeEventRecordPayloadV1(
-	kind EventKind,
-	decode func(any) error,
-) (EventRecordPayload, error) {
-	if decode == nil {
-		return nil, fmt.Errorf("event record payload decoder is required")
-	}
-	if err := validateEventKind(kind); err != nil {
-		return nil, err
-	}
-	var payload EventRecordPayload
-	switch kind {
-	case EventKindMessage:
-		var message MessageRecord
-		if err := decode(&message); err != nil {
-			return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-		}
-		payload = message
-	case EventKindToolCompletion:
-		var wire toolCompletionRecordV1Wire
-		if err := decode(&wire); err != nil {
-			return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-		}
-		if wire.IsError == nil {
-			return nil, fmt.Errorf("decode %s payload: is_error is required", kind)
-		}
-		completion := ToolCompletionRecord{
-			CallID:              wire.CallID,
-			Name:                wire.Name,
-			OutputKind:          wire.OutputKind,
-			IsError:             *wire.IsError,
-			Output:              wire.Output,
-			Summary:             wire.Summary,
-			CondensedText:       wire.CondensedText,
-			Presentation:        wire.Presentation,
-			ProviderItems:       wire.ProviderItems,
-			AnsweredBySessionID: wire.AnsweredBySessionID,
-		}
-		payload = completion
-	case EventKindLocalEntry:
-		var entry LocalEntryRecord
-		if err := decode(&entry); err != nil {
-			return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-		}
-		payload = entry
-	case EventKindReviewerFeedback:
-		var feedback ReviewerFeedbackRecord
-		if err := decode(&feedback); err != nil {
-			return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-		}
-		payload = feedback
-	case EventKindReviewerError:
-		var reviewerError ReviewerErrorRecord
-		if err := decode(&reviewerError); err != nil {
-			return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-		}
-		payload = reviewerError
-	case EventKindHistoryReplace:
-		var replacement HistoryReplacementRecord
-		if err := decode(&replacement); err != nil {
-			return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-		}
-		payload = replacement
-	case EventKindGenerationContext:
-		var record GenerationContextRecord
-		if err := decode(&record); err != nil {
-			return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-		}
-		payload = record
-	case EventKindConfigurationUpdate:
-		var update ConfigurationUpdateRecord
-		if err := decode(&update); err != nil {
-			return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-		}
-		payload = update
-	case EventKindCacheRequest:
-		var observation CacheRequestObservationRecord
-		if err := decode(&observation); err != nil {
-			return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-		}
-		payload = observation
-	case EventKindCacheResponse:
-		var observation CacheResponseObservationRecord
-		if err := decode(&observation); err != nil {
-			return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-		}
-		payload = observation
-	case EventKindCacheWarning:
-		var warning CacheWarningRecord
-		if err := decode(&warning); err != nil {
-			return nil, fmt.Errorf("decode %s payload: %w", kind, err)
-		}
-		payload = warning
-	default:
-		panic(fmt.Sprintf("validated event kind %q has no payload decoder", kind))
-	}
-	return payload, nil
-}
-
-func validateEventKind(kind EventKind) error {
-	switch kind {
-	case EventKindMessage,
-		EventKindToolCompletion,
-		EventKindLocalEntry,
-		EventKindHistoryReplace,
-		EventKindGenerationContext,
-		EventKindConfigurationUpdate,
-		EventKindCacheRequest,
-		EventKindCacheResponse,
-		EventKindCacheWarning,
-		EventKindReviewerFeedback,
-		EventKindReviewerError:
-		return nil
-	default:
-		return fmt.Errorf("unsupported event kind %q", kind)
 	}
 }
 

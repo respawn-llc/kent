@@ -662,7 +662,7 @@ func (o *legacyMigrationOutput) writeRecord(record EventRecord) (EventRecord, er
 			)
 		}
 	}
-	encoded, err := encodeEventRecordV1(record)
+	encoded, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		return EventRecord{}, fmt.Errorf("encode migrated event %d: %w", record.Seq(), err)
 	}

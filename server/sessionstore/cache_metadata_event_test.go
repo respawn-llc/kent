@@ -35,11 +35,11 @@ func TestCacheMetadataObservationValidationAndRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			line, err := encodeEventRecordV1(record)
+			line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 			if err != nil {
 				t.Fatal(err)
 			}
-			decoded, err := decodeEventRecordV1(line)
+			decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -108,11 +108,11 @@ func TestHistoryReplacementCacheMetadataValidationAndRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			line, err := encodeEventRecordV1(record)
+			line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 			if err != nil {
 				t.Fatal(err)
 			}
-			decoded, err := decodeEventRecordV1(line)
+			decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 			if err != nil {
 				t.Fatal(err)
 			}

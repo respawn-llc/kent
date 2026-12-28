@@ -536,28 +536,6 @@ func readLastCurrentEventRecord(
 	return nil, firstEventOffset, tornTail, nil
 }
 
-func encodeEventRecordForVersion(version int, record EventRecord) ([]byte, error) {
-	switch version {
-	case EventLogVersionV1:
-		return encodeEventRecordV1(record)
-	case EventLogVersionV2:
-		return encodeEventRecordV2(record)
-	default:
-		return nil, fmt.Errorf("unsupported event log version %d", version)
-	}
-}
-
-func decodeEventRecordForVersion(version int, line []byte) (EventRecord, error) {
-	switch version {
-	case EventLogVersionV1:
-		return decodeEventRecordV1(line)
-	case EventLogVersionV2:
-		return decodeEventRecordV2(line)
-	default:
-		return EventRecord{}, fmt.Errorf("unsupported event log version %d", version)
-	}
-}
-
 func readPreviousCurrentEventLine(
 	fp io.ReaderAt,
 	endOffset int64,
