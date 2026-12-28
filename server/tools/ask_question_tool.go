@@ -151,6 +151,9 @@ func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (As
 		if err != nil {
 			return nil, err
 		}
+		if approval.identity.StepID != req.StepID {
+			return nil, fmt.Errorf("Approval Step %q does not match executing Step %q", req.StepID, approval.identity.StepID)
+		}
 		if approval.identity.ToolCallID != req.ToolCallID {
 			return nil, fmt.Errorf(
 				"Approval Tool Call ID %q does not match executing Tool Call ID %q",

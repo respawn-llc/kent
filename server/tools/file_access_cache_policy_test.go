@@ -34,7 +34,7 @@ func newFileAccessPolicyHarnessForTest(
 }
 
 func (h *fileAccessPolicyHarness) authorize(requested, resolved string) FileAccessOutcome {
-	return h.policy.BeginCall().Authorize(context.Background(), requested, resolved)
+	return prepareAccess(h.policy, context.Background(), []FileAccessTarget{{RequestedPath: requested, ResolvedPath: resolved}})
 }
 
 func assertFileAccessPolicyAllowsWithoutApproval(t *testing.T, target string) {
@@ -128,11 +128,11 @@ func TestPreparedCacheTargetRetainsAuthorizationAfterCacheDisappears(t *testing.
 		}),
 	})
 
-	call := policy.BeginCall()
-	if outcome := call.Prepare(context.Background(), []FileAccessTarget{{
+	call, outcome := policy.PrepareCall(t.Context(), []FileAccessTarget{{
 		RequestedPath: target,
 		ResolvedPath:  target,
-	}}); !outcome.IsAllowed() {
+	}})
+	if !outcome.IsAllowed() {
 		t.Fatalf("prepare cache target = %+v", outcome)
 	}
 	if approvalCalls != 0 {
@@ -142,13 +142,13 @@ func TestPreparedCacheTargetRetainsAuthorizationAfterCacheDisappears(t *testing.
 		t.Fatalf("remove cache root fixture: %v", err)
 	}
 
-	if outcome := call.Authorize(context.Background(), target, target); !outcome.IsAllowed() {
+	if outcome := call.Authorize(target, target); !outcome.IsAllowed() {
 		t.Fatalf("authorize target after cache removal = %+v", outcome)
 	}
 	if approvalCalls != 0 {
 		t.Fatalf("prepared call approval calls = %d, want 0", approvalCalls)
 	}
-	if outcome := policy.BeginCall().Authorize(context.Background(), target, target); !outcome.IsAllowed() {
+	if outcome := prepareAccess(policy, context.Background(), []FileAccessTarget{{RequestedPath: target, ResolvedPath: target}}); !outcome.IsAllowed() {
 		t.Fatalf("authorize target in fresh call = %+v", outcome)
 	}
 	if approvalCalls != 1 {
@@ -177,11 +177,11 @@ func TestPreparedCacheGrantRemainsUsableAfterApprovalForOtherTarget(t *testing.T
 			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
 		}),
 	})
-	call := policy.BeginCall()
-	if outcome := call.Prepare(context.Background(), []FileAccessTarget{
+	call, outcome := policy.PrepareCall(t.Context(), []FileAccessTarget{
 		{RequestedPath: cacheTarget, ResolvedPath: cacheTarget},
 		{RequestedPath: outsideTarget, ResolvedPath: outsideTarget},
-	}); !outcome.IsAllowed() {
+	})
+	if !outcome.IsAllowed() {
 		t.Fatalf("prepare targets = %+v", outcome)
 	}
 	if approvalCalls != 1 {
@@ -190,7 +190,7 @@ func TestPreparedCacheGrantRemainsUsableAfterApprovalForOtherTarget(t *testing.T
 	if err := os.Remove(cacheRoot); err != nil {
 		t.Fatalf("remove cache root fixture: %v", err)
 	}
-	if outcome := call.Authorize(context.Background(), cacheTarget, cacheTarget); !outcome.IsAllowed() {
+	if outcome := call.Authorize(cacheTarget, cacheTarget); !outcome.IsAllowed() {
 		t.Fatalf("authorize prepared cache target after Approval = %+v", outcome)
 	}
 	if approvalCalls != 1 {
@@ -522,14 +522,14 @@ func TestFileAccessCallDoesNotShareAuthorizationAcrossCaseDistinctPaths(t *testi
 		Context: filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
 		Mode:    FileAccessMutation,
 	})
-	call := policy.BeginCall()
-	if outcome := call.Prepare(context.Background(), []FileAccessTarget{{
+	call, outcome := policy.PrepareCall(t.Context(), []FileAccessTarget{{
 		RequestedPath: cacheTarget,
 		ResolvedPath:  cacheTarget,
-	}}); !outcome.IsAllowed() {
+	}})
+	if !outcome.IsAllowed() {
 		t.Fatalf("prepare cache target = %+v", outcome)
 	}
-	if outcome := call.Authorize(context.Background(), cacheTarget, otherTarget); outcome.IsAllowed() {
+	if outcome := call.Authorize(cacheTarget, otherTarget); outcome.IsAllowed() {
 		t.Fatalf("case-distinct target inherited cache authorization: %+v", outcome)
 	}
 }

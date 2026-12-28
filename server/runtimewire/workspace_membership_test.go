@@ -38,7 +38,7 @@ func TestWorkspaceAuthorityFailureUsesDiagnosticPolicy(t *testing.T) {
 					t.Errorf("authority failure panic = %v, debug = %t", panicValue, debug)
 				}
 			}()
-			outcome := policy.BeginCall().Authorize(t.Context(), path, path)
+			_, outcome := policy.PrepareCall(t.Context(), []tools.FileAccessTarget{{RequestedPath: path, ResolvedPath: path}})
 			if outcome.Kind != tools.FileAccessPolicyFailed || outcome.Cause == nil {
 				t.Fatalf("authority failure = %+v", outcome)
 			}
@@ -71,7 +71,7 @@ func TestWorkspaceAuthorityPoolWaitCanBeCanceledWithoutApproval(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	path := filepath.Join(outsideNonTempDir(t), "file.txt")
-	outcome := policy.BeginCall().Authorize(ctx, path, path)
+	_, outcome := policy.PrepareCall(ctx, []tools.FileAccessTarget{{RequestedPath: path, ResolvedPath: path}})
 	if outcome.Kind != tools.FileAccessPolicyFailed || !errors.Is(outcome.Cause, context.Canceled) {
 		t.Fatalf("canceled membership outcome = %+v", outcome)
 	}

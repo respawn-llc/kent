@@ -1,7 +1,6 @@
 package patch
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -41,12 +40,12 @@ func WithPathDenyPolicy(policy tools.PathDenyPolicy) Option {
 	}
 }
 
-func (t *Tool) resolvePath(ctx context.Context, path string, mustExist bool, accessCall *tools.FileAccessCall) (string, error) {
+func (t *Tool) resolvePath(path string, mustExist bool, accessCall *tools.FileAccessCall) (string, error) {
 	real, err := t.resolvePathTarget(path, mustExist)
 	if err != nil {
 		return "", err
 	}
-	outcome := accessCall.Authorize(ctx, path, real)
+	outcome := accessCall.Authorize(path, real)
 	if !outcome.IsAllowed() {
 		return "", fileAccessFailure(outcome)
 	}

@@ -143,7 +143,7 @@ func (t *Tool) Call(ctx context.Context, c tools.Call) (tools.Result, error) {
 		return tools.ErrorResult(c, "path is required"), nil
 	}
 
-	resolvedPath, err := t.resolvePath(ctx, requestedPath, t.fileAccess.BeginCall())
+	resolvedPath, err := t.resolvePath(ctx, requestedPath)
 	if err != nil {
 		return tools.ErrorResult(c, err.Error()), nil
 	}
@@ -211,12 +211,12 @@ func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte,
 	return tools.Result{CallID: c.ID, Name: c.Name, Output: body}, nil
 }
 
-func (t *Tool) resolvePath(ctx context.Context, path string, accessCall *tools.FileAccessCall) (string, error) {
+func (t *Tool) resolvePath(ctx context.Context, path string) (string, error) {
 	real, err := t.resolvePathTarget(path)
 	if err != nil {
 		return "", err
 	}
-	prepared := accessCall.Prepare(ctx, []tools.FileAccessTarget{{
+	accessCall, prepared := t.fileAccess.PrepareCall(ctx, []tools.FileAccessTarget{{
 		RequestedPath: path,
 		ResolvedPath:  real,
 	}})
@@ -227,7 +227,7 @@ func (t *Tool) resolvePath(ctx context.Context, path string, accessCall *tools.F
 	if err != nil {
 		return "", err
 	}
-	outcome := accessCall.Authorize(ctx, path, current)
+	outcome := accessCall.Authorize(path, current)
 	if !outcome.IsAllowed() {
 		return "", readImageFileAccessFailure(outcome)
 	}

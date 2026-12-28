@@ -14,6 +14,7 @@ import (
 
 func testApprovalRequest(id string) AskQuestionRequest {
 	return AskQuestionRequest{
+		StepID:     "22222222-2222-4222-8222-222222222222",
 		ToolCallID: runtimeids.ToolCallID(id),
 		Question:   "approve?",
 		Approval:   true,
@@ -613,6 +614,11 @@ func TestApprovalBrokerAdmission(t *testing.T) {
 		})
 	}
 	ctx := testApprovalContext(context.Background(), "call")
+	wrongStep := testApprovalRequest("call")
+	wrongStep.StepID = "33333333-3333-4333-8333-333333333333"
+	if _, err := broker.Ask(ctx, wrongStep); err == nil {
+		t.Fatal("admitted Approval for a different Step")
+	}
 	if _, err := broker.Ask(ctx, testApprovalRequest("call")); err != nil {
 		t.Fatalf("first Approval: %v", err)
 	}

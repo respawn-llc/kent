@@ -62,6 +62,11 @@ func setUserHomeForFileAccessTest(t *testing.T, home string) {
 	t.Setenv("HOME", home)
 }
 
+func prepareAccess(policy *FileAccessPolicy, ctx context.Context, targets []FileAccessTarget) FileAccessOutcome {
+	_, outcome := policy.PrepareCall(ctx, targets)
+	return outcome
+}
+
 func TestFileAccessLearnsAttachedRootUntilRuntimeEnds(t *testing.T) {
 	working := t.TempDir()
 	secondary := filesystemRootForTest(t, nonTemporaryDirectoryForTest(t))
@@ -77,7 +82,7 @@ func TestFileAccessLearnsAttachedRootUntilRuntimeEnds(t *testing.T) {
 	})
 	for _, name := range []string{"first.txt", "after-detach.txt"} {
 		path := filepath.Join(secondary.RealPath, name)
-		outcome := policy.BeginCall().Authorize(t.Context(), path, path)
+		outcome := prepareAccess(policy, t.Context(), []FileAccessTarget{{RequestedPath: path, ResolvedPath: path}})
 		if !outcome.IsAllowed() || outcome.Reason != FileAccessReasonTrustedRoot {
 			t.Fatalf("attached access: %+v", outcome)
 		}
@@ -98,11 +103,11 @@ func TestFileAccessRetriesMembershipAfterUncachedMiss(t *testing.T) {
 		Context: filesystemContextForTest(t, t.TempDir()), Mode: FileAccessRead, Permissions: permissions,
 	})
 	path := filepath.Join(secondary.RealPath, "file.txt")
-	if outcome := policy.BeginCall().Authorize(t.Context(), path, path); outcome.Kind != FileAccessDeniedOutsideWorkspace {
+	if outcome := prepareAccess(policy, t.Context(), []FileAccessTarget{{RequestedPath: path, ResolvedPath: path}}); outcome.Kind != FileAccessDeniedOutsideWorkspace {
 		t.Fatalf("unattached target: %+v", outcome)
 	}
 	attached = true
-	if outcome := policy.BeginCall().Authorize(t.Context(), path, path); !outcome.IsAllowed() {
+	if outcome := prepareAccess(policy, t.Context(), []FileAccessTarget{{RequestedPath: path, ResolvedPath: path}}); !outcome.IsAllowed() {
 		t.Fatalf("later attachment: %+v", outcome)
 	}
 }
@@ -130,7 +135,7 @@ func TestFileAccessSessionApprovalPrecedesMetadata(t *testing.T) {
 		Permissions: permissions, Approver: cachedFileAccessApproval{},
 	})
 	path := filepath.Join(nonTemporaryDirectoryForTest(t), "file.txt")
-	if outcome := policy.BeginCall().Authorize(t.Context(), path, path); !outcome.IsAllowed() || outcome.Reason != FileAccessReasonSessionAllow {
+	if outcome := prepareAccess(policy, t.Context(), []FileAccessTarget{{RequestedPath: path, ResolvedPath: path}}); !outcome.IsAllowed() || outcome.Reason != FileAccessReasonSessionAllow {
 		t.Fatalf("cached Session approval: %+v", outcome)
 	}
 }
@@ -151,8 +156,6 @@ func TestFileAccessPolicyTrustsExecutionTargetAndProjectWorkspaceRoots(t *testin
 		}),
 		Mode: FileAccessRead,
 	})
-	call := policy.BeginCall()
-
 	targets := []struct {
 		requested string
 		resolved  string
@@ -173,18 +176,19 @@ func TestFileAccessPolicyTrustsExecutionTargetAndProjectWorkspaceRoots(t *testin
 			ResolvedPath:  target.resolved,
 		})
 	}
-	if outcome := call.Prepare(context.Background(), preparationTargets); !outcome.IsAllowed() {
-		t.Fatalf("prepare trusted targets = %+v", outcome)
+	call, prepared := policy.PrepareCall(t.Context(), preparationTargets)
+	if !prepared.IsAllowed() {
+		t.Fatalf("prepare trusted targets = %+v", prepared)
 	}
 	for _, target := range targets {
-		outcome := call.Authorize(context.Background(), target.requested, target.resolved)
+		outcome := call.Authorize(target.requested, target.resolved)
 		if outcome.Kind != FileAccessAllowed || outcome.Reason != FileAccessReasonTrustedRoot {
 			t.Fatalf("authorize trusted target %q = %+v", target.requested, outcome)
 		}
 	}
 
 	target := filepath.Join(outside, "outside.txt")
-	outcome := policy.BeginCall().Authorize(context.Background(), target, target)
+	outcome := prepareAccess(policy, context.Background(), []FileAccessTarget{{RequestedPath: target, ResolvedPath: target}})
 	if outcome.Kind != FileAccessDeniedOutsideWorkspace {
 		t.Fatalf("authorize outside target = %+v", outcome)
 	}
@@ -215,7 +219,7 @@ func TestFileAccessPolicyConfiguredAndTemporaryAllowancesBypassApproval(t *testi
 					return FileAccessApproval{Kind: FileAccessApprovalDeny}, nil
 				}),
 			})
-			outcome := policy.BeginCall().Authorize(context.Background(), test.target, test.target)
+			outcome := prepareAccess(policy, context.Background(), []FileAccessTarget{{RequestedPath: test.target, ResolvedPath: test.target}})
 			if outcome.Kind != FileAccessAllowed || outcome.Reason != test.reason {
 				t.Fatalf("authorize = %+v", outcome)
 			}
@@ -241,14 +245,14 @@ func TestFileAccessPolicyAllowOnceIsExactAndCallScoped(t *testing.T) {
 		}),
 	})
 
-	call := policy.BeginCall()
-	assertFileAccessReason(t, call.Prepare(context.Background(), []FileAccessTarget{
+	call, prepared := policy.PrepareCall(t.Context(), []FileAccessTarget{
 		{RequestedPath: first, ResolvedPath: first},
 		{RequestedPath: second, ResolvedPath: second},
-	}), FileAccessReasonAllowOnce)
-	assertFileAccessReason(t, call.Authorize(context.Background(), first, first), FileAccessReasonCallAllow)
-	assertFileAccessReason(t, call.Authorize(context.Background(), second, second), FileAccessReasonCallAllow)
-	assertFileAccessReason(t, policy.BeginCall().Authorize(context.Background(), first, first), FileAccessReasonAllowOnce)
+	})
+	assertFileAccessReason(t, prepared, FileAccessReasonAllowOnce)
+	assertFileAccessReason(t, call.Authorize(first, first), FileAccessReasonCallAllow)
+	assertFileAccessReason(t, call.Authorize(second, second), FileAccessReasonCallAllow)
+	assertFileAccessReason(t, prepareAccess(policy, context.Background(), []FileAccessTarget{{RequestedPath: first, ResolvedPath: first}}), FileAccessReasonAllowOnce)
 	if approvalCalls != 2 {
 		t.Fatalf("approval calls = %d, want one per prepared call", approvalCalls)
 	}
@@ -273,15 +277,15 @@ func TestFileAccessCallRejectsChangedAndUndisclosedTargetsWithoutAnotherApproval
 			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
 		}),
 	})
-	call := policy.BeginCall()
-	if outcome := call.Authorize(context.Background(), first, first); !outcome.IsAllowed() {
+	call, outcome := policy.PrepareCall(t.Context(), []FileAccessTarget{{RequestedPath: first, ResolvedPath: first}})
+	if !outcome.IsAllowed() {
 		t.Fatalf("initial target = %+v", outcome)
 	}
 	for name, target := range map[string]FileAccessTarget{
 		"changed":     {RequestedPath: first, ResolvedPath: second},
 		"undisclosed": {RequestedPath: second, ResolvedPath: second},
 	} {
-		if outcome := call.Authorize(context.Background(), target.RequestedPath, target.ResolvedPath); outcome.IsAllowed() {
+		if outcome := call.Authorize(target.RequestedPath, target.ResolvedPath); outcome.IsAllowed() {
 			t.Fatalf("%s target was allowed: %+v", name, outcome)
 		}
 	}
@@ -315,9 +319,8 @@ func TestFileAccessCallPreservesDistinctAliasesWhileSharingCanonicalAuthorizatio
 			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
 		}),
 	})
-	call := policy.BeginCall()
 	requested := []string{aliasA, aliasB, aliasA}
-	prepared := call.Prepare(context.Background(), []FileAccessTarget{
+	call, prepared := policy.PrepareCall(t.Context(), []FileAccessTarget{
 		{RequestedPath: aliasA, ResolvedPath: target},
 		{RequestedPath: aliasB, ResolvedPath: target},
 		{RequestedPath: aliasA, ResolvedPath: target},
@@ -333,7 +336,7 @@ func TestFileAccessCallPreservesDistinctAliasesWhileSharingCanonicalAuthorizatio
 		t.Fatalf("disclosures = %+v, want %+v", approvalRequest, wantDisclosures)
 	}
 	for index, alias := range requested {
-		outcome := call.Authorize(context.Background(), alias, target)
+		outcome := call.Authorize(alias, target)
 		if !outcome.IsAllowed() {
 			t.Fatalf("authorize alias %d = %+v", index, outcome)
 		}
@@ -365,7 +368,7 @@ func TestFileAccessPolicyApprovalKindsProduceClosedReasons(t *testing.T) {
 					return FileAccessApproval{Kind: test.kind}, nil
 				}),
 			})
-			assertFileAccessReason(t, policy.BeginCall().Authorize(context.Background(), outside, outside), test.reason)
+			assertFileAccessReason(t, prepareAccess(policy, context.Background(), []FileAccessTarget{{RequestedPath: outside, ResolvedPath: outside}}), test.reason)
 		})
 	}
 }
@@ -402,7 +405,13 @@ func TestFileAccessPolicySurfacesDenialAndApprovalFailure(t *testing.T) {
 				Mode:     FileAccessRead,
 				Approver: test.approver,
 			})
-			outcome := policy.BeginCall().Authorize(context.Background(), outside, outside)
+			call, outcome := policy.PrepareCall(t.Context(), []FileAccessTarget{
+				{RequestedPath: workspace, ResolvedPath: workspace},
+				{RequestedPath: outside, ResolvedPath: outside},
+			})
+			if call != nil {
+				t.Fatal("failed preparation authorized a partial path set")
+			}
 			if outcome.Kind != test.kind {
 				t.Fatalf("outcome = %+v", outcome)
 			}
@@ -440,10 +449,10 @@ func TestFileAccessPolicyPathDenyWinsBeforeEveryAllowPath(t *testing.T) {
 		}),
 		PathDenyPolicy: policyConfig,
 	})
-	call := policy.BeginCall()
 	approvedOutside := filepath.Join(nonTemporaryDirectoryForTest(t), "approved.txt")
-	assertFileAccessReason(t, call.Authorize(context.Background(), approvedOutside, approvedOutside), FileAccessReasonConfiguredAllow)
-	outcome := call.Authorize(context.Background(), target, target)
+	call, prepared := policy.PrepareCall(t.Context(), []FileAccessTarget{{RequestedPath: approvedOutside, ResolvedPath: approvedOutside}})
+	assertFileAccessReason(t, prepared, FileAccessReasonConfiguredAllow)
+	outcome := call.Authorize(target, target)
 	if outcome.Kind != FileAccessDeniedByPathPolicy || outcome.PathDeny == nil || outcome.PathDeny.Message != "deny generated" {
 		t.Fatalf("path-deny outcome = %+v", outcome)
 	}
@@ -477,11 +486,9 @@ func TestFileAccessPolicyPathDenyChecksLexicalRequestedPath(t *testing.T) {
 		PathDenyPolicy: denyPolicy,
 	})
 
-	outcome := policy.BeginCall().Authorize(
-		context.Background(),
-		filepath.Join(".generated", "link", "file.txt"),
-		filepath.Join(outsideRoot, "file.txt"),
-	)
+	outcome := prepareAccess(policy,
+		context.Background(), []FileAccessTarget{{RequestedPath: filepath.Join(".generated", "link", "file.txt"), ResolvedPath: filepath.Join(outsideRoot, "file.txt")}})
+
 	if outcome.Kind != FileAccessDeniedByPathPolicy {
 		t.Fatalf("lexical path-deny outcome = %+v", outcome)
 	}
@@ -511,7 +518,7 @@ func TestFileAccessPolicyPathIdentityFailurePrecedesApproval(t *testing.T) {
 		PathDenyPolicy: denyPolicy,
 	})
 
-	outcome := policy.BeginCall().Authorize(context.Background(), loop, loop)
+	outcome := prepareAccess(policy, context.Background(), []FileAccessTarget{{RequestedPath: loop, ResolvedPath: loop}})
 	if outcome.Kind != FileAccessPolicyFailed || outcome.Cause == nil {
 		t.Fatalf("path identity outcome = %+v", outcome)
 	}
@@ -551,7 +558,7 @@ func TestFileAccessPolicyMutationDeniesForeignManagedWorktreeBeforeApproval(t *t
 	})
 
 	target := filepath.Join(foreign, "file.txt")
-	outcome := policy.BeginCall().Authorize(context.Background(), target, target)
+	outcome := prepareAccess(policy, context.Background(), []FileAccessTarget{{RequestedPath: target, ResolvedPath: target}})
 	if outcome.Kind != FileAccessDeniedForeignManagedWorktree {
 		t.Fatalf("foreign managed worktree outcome = %+v", outcome)
 	}
@@ -584,7 +591,7 @@ func TestFileAccessPolicyReadDoesNotApplyMutationPolicy(t *testing.T) {
 		AllowOutsideWorkspace: true,
 	})
 	target := filepath.Join(foreign, "file.png")
-	outcome := policy.BeginCall().Authorize(context.Background(), target, target)
+	outcome := prepareAccess(policy, context.Background(), []FileAccessTarget{{RequestedPath: target, ResolvedPath: target}})
 	if outcome.Kind != FileAccessAllowed || outcome.Reason != FileAccessReasonConfiguredAllow {
 		t.Fatalf("read foreign managed worktree outcome = %+v", outcome)
 	}
@@ -643,7 +650,7 @@ func TestFileAccessPolicySymlinkEscapeIsOutsideTrustedRoot(t *testing.T) {
 	})
 	requested := filepath.Join(link, "file.txt")
 	resolved := filepath.Join(outside, "file.txt")
-	outcome := policy.BeginCall().Authorize(context.Background(), requested, resolved)
+	outcome := prepareAccess(policy, context.Background(), []FileAccessTarget{{RequestedPath: requested, ResolvedPath: resolved}})
 	if outcome.Kind != FileAccessDeniedOutsideWorkspace {
 		t.Fatalf("symlink escape outcome = %+v", outcome)
 	}
@@ -670,7 +677,7 @@ func TestFileAccessPolicyCaseAliasUsesFilesystemIdentity(t *testing.T) {
 		{requested: variant, resolved: resolved},
 		{requested: filepath.Join(variant, "new-file.txt"), resolved: filepath.Join(resolved, "new-file.txt")},
 	} {
-		outcome := policy.BeginCall().Authorize(context.Background(), target.requested, target.resolved)
+		outcome := prepareAccess(policy, context.Background(), []FileAccessTarget{{RequestedPath: target.requested, ResolvedPath: target.resolved}})
 		if outcome.Kind != FileAccessAllowed || outcome.Reason != FileAccessReasonTrustedRoot {
 			t.Fatalf("case alias outcome = %+v", outcome)
 		}

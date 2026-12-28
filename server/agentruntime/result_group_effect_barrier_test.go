@@ -113,6 +113,7 @@ func (p approvalBarrierProbe) Call(
 	call tools.Call,
 ) (tools.Result, error) {
 	_, err := p.broker.Ask(ctx, tools.AskQuestionRequest{
+		StepID:     call.StepID,
 		ToolCallID: call.ID,
 		Question:   "Approve?",
 		Approval:   true,

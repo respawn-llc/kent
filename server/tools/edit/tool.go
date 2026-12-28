@@ -336,8 +336,7 @@ func (t *Tool) resolvePath(ctx context.Context, requested string) (resolvedPath,
 	if preflight.Kind != tools.FileAccessTargetAccepted {
 		return resolvedPath{}, editFileAccessFailure(preflight)
 	}
-	accessCall := t.fileAccess.BeginCall()
-	prepared := accessCall.Prepare(ctx, []tools.FileAccessTarget{{
+	accessCall, prepared := t.fileAccess.PrepareCall(ctx, []tools.FileAccessTarget{{
 		RequestedPath: requested,
 		ResolvedPath:  preApprovalReal,
 	}})
@@ -348,7 +347,7 @@ func (t *Tool) resolvePath(ctx context.Context, requested string) (resolvedPath,
 	if err != nil {
 		return resolvedPath{}, err
 	}
-	authorized := accessCall.Authorize(ctx, requested, real)
+	authorized := accessCall.Authorize(requested, real)
 	if !authorized.IsAllowed() {
 		return resolvedPath{}, editFileAccessFailure(authorized)
 	}

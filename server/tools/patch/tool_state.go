@@ -30,7 +30,6 @@ func newApplyState(tool *Tool, ctx context.Context) *applyState {
 		ctx:           ctx,
 		state:         map[string]*patchFileState{},
 		deleteTargets: map[string]wholeFileDeletionTarget{},
-		accessCall:    tool.fileAccess.BeginCall(),
 	}
 }
 
@@ -103,9 +102,11 @@ func (s *applyState) lockDocumentPaths(doc patchformat.Document) (func(), error)
 			ResolvedPath:  target.resolved,
 		})
 	}
-	if outcome := s.accessCall.Prepare(s.ctx, accessTargets); !outcome.IsAllowed() {
+	call, outcome := s.tool.fileAccess.PrepareCall(s.ctx, accessTargets)
+	if !outcome.IsAllowed() {
 		return nil, fileAccessFailure(outcome)
 	}
+	s.accessCall = call
 
 	paths := make([]string, 0, len(targets))
 	for _, target := range targets {
@@ -113,7 +114,7 @@ func (s *applyState) lockDocumentPaths(doc patchformat.Document) (func(), error)
 		if err != nil {
 			return nil, err
 		}
-		outcome := s.accessCall.Authorize(s.ctx, target.raw, current)
+		outcome := s.accessCall.Authorize(target.raw, current)
 		if !outcome.IsAllowed() {
 			return nil, fileAccessFailure(outcome)
 		}
@@ -123,7 +124,7 @@ func (s *applyState) lockDocumentPaths(doc patchformat.Document) (func(), error)
 }
 
 func (s *applyState) getState(path string) (*patchFileState, error) {
-	resolved, err := s.tool.resolvePath(s.ctx, path, false, s.accessCall)
+	resolved, err := s.tool.resolvePath(path, false, s.accessCall)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +145,7 @@ func (s *applyState) getState(path string) (*patchFileState, error) {
 }
 
 func (s *applyState) addFile(op patchformat.AddFile) error {
-	target, err := s.tool.resolvePath(s.ctx, op.Path, false, s.accessCall)
+	target, err := s.tool.resolvePath(op.Path, false, s.accessCall)
 	if err != nil {
 		return err
 	}
@@ -176,7 +177,7 @@ func (s *applyState) deleteFile(
 	op patchformat.DeleteFile,
 	operationID patchformat.WholeFileDeletionOperationID,
 ) error {
-	target, err := s.tool.resolvePath(s.ctx, op.Path, true, s.accessCall)
+	target, err := s.tool.resolvePath(op.Path, true, s.accessCall)
 	if err != nil {
 		return err
 	}
@@ -197,7 +198,7 @@ func (s *applyState) deleteFile(
 }
 
 func (s *applyState) updateFile(op patchformat.UpdateFile) error {
-	resolved, err := s.tool.resolvePath(s.ctx, op.Path, false, s.accessCall)
+	resolved, err := s.tool.resolvePath(op.Path, false, s.accessCall)
 	if err != nil {
 		return err
 	}
@@ -219,7 +220,7 @@ func (s *applyState) updateFile(op patchformat.UpdateFile) error {
 	if strings.TrimSpace(op.MoveTo) == "" {
 		return nil
 	}
-	moveTarget, err := s.tool.resolvePath(s.ctx, op.MoveTo, false, s.accessCall)
+	moveTarget, err := s.tool.resolvePath(op.MoveTo, false, s.accessCall)
 	if err != nil {
 		return err
 	}
