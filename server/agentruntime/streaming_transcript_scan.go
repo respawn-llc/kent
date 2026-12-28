@@ -333,7 +333,11 @@ func (s *streamingTranscriptScan) closeTurn() {
 		}
 	}
 	for _, call := range assistant.message.ToolCalls {
-		if s.results[call.ID].result != nil {
+		result := s.results[call.ID]
+		if result.result != nil ||
+			result.materialized ||
+			result.callPresentation == nil ||
+			result.callPresentation.ShellInput == nil {
 			delete(s.results, call.ID)
 		}
 	}
