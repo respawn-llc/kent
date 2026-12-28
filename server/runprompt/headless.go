@@ -31,7 +31,7 @@ type LiveRunObserver interface {
 		context.Context,
 		runtimeids.SessionID,
 		*runtime.LiveRunWaitHandle,
-	) (*promptpb.LiveWatchSuccess, error)
+	) (runtimecontrol.LiveRunObservation, error)
 }
 
 type HeadlessBootstrap struct {

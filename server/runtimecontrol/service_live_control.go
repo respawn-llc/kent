@@ -353,9 +353,15 @@ func (s *Service) LiveWatch(ctx context.Context, req *promptpb.LiveWatchRequest)
 	if captureErr != nil {
 		return nil, captureErr
 	}
-	return s.observeCapturedLiveRun(ctx, identity, name, handle, sub, req.ExcludedPromptKinds, func() (func(), error) {
+	observed, err := s.observeCapturedLiveRun(ctx, identity, name, handle, sub, req.ExcludedPromptKinds, func() (func(), error) {
 		return s.registerLiveObservation(ctx, id, handle.Done(), req.CallerSessionId, req.Force)
 	})
+	return observed.LiveWatchSuccess, err
+}
+
+type LiveRunObservation struct {
+	*promptpb.LiveWatchSuccess
+	EscapeProvenance *runtime.TranscriptCommittedRowProvenance
 }
 
 // ObserveLiveRun observes a run already captured by its owner.
@@ -363,10 +369,10 @@ func (s *Service) ObserveLiveRun(
 	ctx context.Context,
 	id runtimeids.SessionID,
 	handle *runtime.LiveRunWaitHandle,
-) (*promptpb.LiveWatchSuccess, error) {
+) (LiveRunObservation, error) {
 	identity, err := s.metadata.SessionIdentity(ctx, id)
 	if err != nil {
-		return nil, err
+		return LiveRunObservation{}, err
 	}
 	return s.observeCapturedLiveRun(ctx, identity, nil, handle, nil, nil, nil)
 }
@@ -379,22 +385,22 @@ func (s *Service) observeCapturedLiveRun(
 	sub serverapi.SessionAttentionNotificationSubscription,
 	excludedPromptKinds []promptpb.ObservationPromptKind,
 	register func() (func(), error),
-) (*promptpb.LiveWatchSuccess, error) {
+) (LiveRunObservation, error) {
 	id := identity.ID
 	if handle == nil {
-		return nil, errors.New("live run observation handle is required")
+		return LiveRunObservation{}, errors.New("live run observation handle is required")
 	}
 	ownsSubscription := sub == nil
 	if ownsSubscription {
 		if s.attention == nil {
-			return nil, errors.New("attention notification service is required")
+			return LiveRunObservation{}, errors.New("attention notification service is required")
 		}
 		var err error
 		sub, err = s.attention.SubscribeSessionAttentionNotifications(ctx, &attentionpb.SubscribeRequest{
 			SessionId: id.String(),
 		})
 		if err != nil {
-			return nil, err
+			return LiveRunObservation{}, err
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -408,29 +414,34 @@ func (s *Service) observeCapturedLiveRun(
 		}
 		wg.Wait()
 	}()
-	if question, _, err := s.pendingWatchQuestion(identity, excludedPromptKinds); err != nil {
-		return nil, err
-	} else if question != nil {
-		return liveWatchQuestionResult(id, question)
+	observeQuestion := func(question *serverapi.ObservationQuestion) (LiveRunObservation, error) {
+		response, err := liveWatchQuestionResult(id, question)
+		return LiveRunObservation{LiveWatchSuccess: response}, err
 	}
-	terminal := func() (*promptpb.LiveWatchSuccess, error) {
+	if question, _, err := s.pendingWatchQuestion(identity, excludedPromptKinds); err != nil {
+		return LiveRunObservation{}, err
+	} else if question != nil {
+		return observeQuestion(question)
+	}
+	terminal := func() (LiveRunObservation, error) {
 		result, err := handle.Wait(ctx)
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return LiveRunObservation{}, ctx.Err()
 		}
-		return liveWatchResult(id, name, result, err)
+		response, err := liveWatchResult(id, name, result, err)
+		return LiveRunObservation{LiveWatchSuccess: response, EscapeProvenance: result.EscapeProvenance}, err
 	}
 	select {
 	case <-handle.Done():
 		return terminal()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return LiveRunObservation{}, ctx.Err()
 	default:
 	}
 	if register != nil {
 		stop, err := register()
 		if err != nil {
-			return nil, err
+			return LiveRunObservation{}, err
 		}
 		if stop != nil {
 			defer stop()
@@ -461,7 +472,7 @@ func (s *Service) observeCapturedLiveRun(
 	}()
 	select {
 	case question := <-questionCh:
-		return liveWatchQuestionResult(id, question)
+		return observeQuestion(question)
 	case <-handle.Done():
 		return terminal()
 	case err := <-attentionErrCh:
@@ -472,9 +483,9 @@ func (s *Service) observeCapturedLiveRun(
 			default:
 			}
 		}
-		return nil, err
+		return LiveRunObservation{}, err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return LiveRunObservation{}, ctx.Err()
 	}
 }
 
