@@ -12,33 +12,12 @@ import (
 	"github.com/openai/openai-go/v3/responses"
 )
 
-type responseOutputItemParser interface {
-	Parse(item responses.ResponseOutputItemUnion, providerPhase *ProviderPhase) (parsedResponseOutputItem, error)
-}
-
-type parsedResponseOutputItem struct {
+type parsedResponseOutput struct {
 	CanonicalItems    []ResponseItem
 	AssistantSegments []assistantOutputSegment
 	ToolCalls         []ToolCall
 	Reasoning         []ReasoningEntry
 	ReasoningItems    []ReasoningItem
-}
-
-type responseOutputItemParsers struct {
-	byType map[string]responseOutputItemParser
-}
-
-type responseOutputItemParserRegistration struct {
-	itemType string
-	parser   responseOutputItemParser
-}
-
-func newResponseOutputItemParsers(registrations ...responseOutputItemParserRegistration) responseOutputItemParsers {
-	byType := make(map[string]responseOutputItemParser, len(registrations))
-	for _, registration := range registrations {
-		byType[registration.itemType] = registration.parser
-	}
-	return responseOutputItemParsers{byType: byType}
 }
 
 // OutputIndex identifies a live provider source; slice position is finalization arrival order.
@@ -47,60 +26,49 @@ type indexedResponseOutputItem struct {
 	OutputIndex int64
 }
 
-func parseOutputItems(items []responses.ResponseOutputItemUnion, policy responsesPolicy) ([]ResponseItem, *string, MessagePhase, *ProviderPhase, []ToolCall, []ReasoningEntry, []ReasoningItem, error) {
-	indexed := make([]indexedResponseOutputItem, 0, len(items))
+func parseOutputItems(items []responses.ResponseOutputItemUnion, policy responsesPolicy) (parsedResponseOutput, error) {
+	parsed := parsedResponseOutput{CanonicalItems: make([]ResponseItem, 0, len(items))}
 	for index, item := range items {
-		indexed = append(indexed, indexedResponseOutputItem{Item: item, OutputIndex: int64(index)})
+		if err := parsed.add(item, int64(index), policy); err != nil {
+			return parsedResponseOutput{}, err
+		}
 	}
-	return parseIndexedOutputItems(indexed, policy)
+	return parsed, nil
 }
 
-func parseIndexedOutputItems(items []indexedResponseOutputItem, policy responsesPolicy) ([]ResponseItem, *string, MessagePhase, *ProviderPhase, []ToolCall, []ReasoningEntry, []ReasoningItem, error) {
-	parsers := newResponseOutputItemParsers(
-		responseOutputItemParserRegistration{itemType: "message", parser: messageOutputItemParser{}},
-		responseOutputItemParserRegistration{itemType: "function_call", parser: functionCallOutputItemParser{}},
-		responseOutputItemParserRegistration{itemType: "custom_tool_call", parser: customToolCallOutputItemParser{}},
-		responseOutputItemParserRegistration{itemType: "reasoning", parser: reasoningOutputItemParser{}},
-		responseOutputItemParserRegistration{itemType: "compaction", parser: compactionOutputItemParser{}},
-	)
-	canonical := make([]ResponseItem, 0, len(items))
-	assistantSegments := make([]assistantOutputSegment, 0, len(items))
-	toolCalls := make([]ToolCall, 0, len(items))
-	reasoning := make([]ReasoningEntry, 0, len(items))
-	reasoningItems := make([]ReasoningItem, 0, len(items))
-
-	for _, output := range items {
-		item, outputIndex := output.Item, output.OutputIndex
-		parsed, ok := parsers.byType[item.Type]
-		if !ok || (item.Type == "custom_tool_call" && policy.isHostedCustomToolCall(item.CallID)) {
-			raw := json.RawMessage(item.RawJSON())
-			if len(raw) > 0 && json.Valid(raw) {
-				canonical = append(canonical, ResponseItem{Type: ResponseItemTypeOther, ID: textutil.OptionalExactString(item.ID), OutputIndex: int64(outputIndex), Raw: raw})
-			}
-			continue
+func (p *parsedResponseOutput) add(item responses.ResponseOutputItemUnion, index int64, policy responsesPolicy) error {
+	source := ResponseItem{OutputIndex: index, Raw: json.RawMessage(item.RawJSON())}
+	switch item.Type {
+	case "message":
+		return p.addMessage(item, source)
+	case "function_call":
+		call := item.AsFunctionCall()
+		source.Type = ResponseItemTypeFunctionCall
+		p.addCall(source, call.ID, call.CallID, call.Name, call.Arguments)
+	case "custom_tool_call":
+		if !policy.isHostedCustomToolCall(item.CallID) {
+			call := item.AsCustomToolCall()
+			source.Type = ResponseItemTypeCustomToolCall
+			p.addCall(source, call.ID, call.CallID, call.Name, call.Input)
+			return nil
 		}
-		providerPhase := AbsentProviderPhase()
-		if item.Type == "message" {
-			var err error
-			providerPhase, err = decodeProviderPhase(item.RawJSON())
-			if err != nil {
-				return nil, nil, "", nil, nil, nil, nil, err
-			}
+		fallthrough
+	default:
+		if json.Valid(source.Raw) {
+			source.Type = ResponseItemTypeOther
+			source.ID = textutil.OptionalExactString(item.ID)
+			p.CanonicalItems = append(p.CanonicalItems, source)
 		}
-		contribution, parseErr := parsed.Parse(item, providerPhase)
-		if parseErr != nil {
-			return nil, nil, "", nil, nil, nil, nil, parseErr
-		}
-		stampParsedOutputIndex(&contribution, int64(outputIndex))
-		canonical = append(canonical, contribution.CanonicalItems...)
-		assistantSegments = append(assistantSegments, contribution.AssistantSegments...)
-		toolCalls = append(toolCalls, contribution.ToolCalls...)
-		reasoning = append(reasoning, contribution.Reasoning...)
-		reasoningItems = append(reasoningItems, contribution.ReasoningItems...)
+	case "reasoning":
+		p.addReasoning(item, source)
+	case "compaction":
+		compaction := item.AsCompaction()
+		source.Type = ResponseItemTypeCompaction
+		source.ID = textutil.OptionalTrimmedString(compaction.ID)
+		source.EncryptedContent = textutil.OptionalTrimmedString(compaction.EncryptedContent)
+		p.CanonicalItems = append(p.CanonicalItems, source)
 	}
-
-	assistantText, assistantPhase, providerPhase, _, _, _ := resolveAssistantOutput(assistantSegments)
-	return canonical, assistantText, assistantPhase, providerPhase, toolCalls, reasoning, reasoningItems, nil
+	return nil
 }
 
 type providerPhaseEnvelope struct {
@@ -144,30 +112,11 @@ func decodeProviderPhase(raw string) (*ProviderPhase, error) {
 	return envelope.Phase.phase, nil
 }
 
-func stampParsedOutputIndex(parsed *parsedResponseOutputItem, outputIndex int64) {
-	if parsed == nil {
-		return
+func (p *parsedResponseOutput) addMessage(item responses.ResponseOutputItemUnion, source ResponseItem) error {
+	providerPhase, err := decodeProviderPhase(item.RawJSON())
+	if err != nil {
+		return err
 	}
-	for idx := range parsed.CanonicalItems {
-		parsed.CanonicalItems[idx].OutputIndex = outputIndex
-	}
-	for idx := range parsed.ToolCalls {
-		parsed.ToolCalls[idx].OutputIndex = textutil.Value(outputIndex)
-	}
-	for idx := range parsed.AssistantSegments {
-		parsed.AssistantSegments[idx].OutputIndex = outputIndex
-	}
-	for idx := range parsed.Reasoning {
-		if parsed.Reasoning[idx].SourceCoordinate == nil {
-			parsed.Reasoning[idx].SourceCoordinate = &ReasoningSourceCoordinate{}
-		}
-		parsed.Reasoning[idx].SourceCoordinate.OutputIndex = textutil.Pointer(&outputIndex)
-	}
-}
-
-type messageOutputItemParser struct{}
-
-func (messageOutputItemParser) Parse(item responses.ResponseOutputItemUnion, providerPhase *ProviderPhase) (parsedResponseOutputItem, error) {
 	role := Role(strings.TrimSpace(string(item.Role)))
 	if role == "" {
 		role = RoleAssistant
@@ -180,34 +129,26 @@ func (messageOutputItemParser) Parse(item responses.ResponseOutputItemUnion, pro
 	}
 	text := strings.Join(textParts, "")
 	phase := providerPhaseProjection(providerPhase)
-	var typedPhase *MessagePhase
-	if phase != "" {
-		typedPhase = textutil.Value(phase)
-	}
 	content, err := resolveOpenAIMessageContent(item, role, phase, text)
 	if err != nil {
-		return parsedResponseOutputItem{}, err
+		return err
 	}
-	raw := json.RawMessage(item.RawJSON())
-	parsed := parsedResponseOutputItem{
-		CanonicalItems: []ResponseItem{{
-			Type:    ResponseItemTypeMessage,
-			Role:    textutil.Value(role),
-			Phase:   typedPhase,
-			ID:      textutil.OptionalExactString(item.ID),
-			Content: content,
-			Raw:     raw,
-		}},
-	}
+	source.Type = ResponseItemTypeMessage
+	source.Role = textutil.Value(role)
+	source.Phase = optionalMessagePhase(phase)
+	source.ID = textutil.OptionalExactString(item.ID)
+	source.Content = content
+	p.CanonicalItems = append(p.CanonicalItems, source)
 	if role == RoleAssistant {
-		parsed.AssistantSegments = append(parsed.AssistantSegments, assistantOutputSegment{
+		p.AssistantSegments = append(p.AssistantSegments, assistantOutputSegment{
+			OutputIndex:   source.OutputIndex,
 			Text:          text,
 			Content:       textutil.Pointer(content),
 			Phase:         phase,
 			ProviderPhase: providerPhase,
 		})
 	}
-	return parsed, nil
+	return nil
 }
 
 func resolveOpenAIMessageContent(item responses.ResponseOutputItemUnion, role Role, phase MessagePhase, text string) (*string, error) {
@@ -257,123 +198,62 @@ func hasExplicitOpenAITextPart(parts []json.RawMessage) (bool, error) {
 	return false, nil
 }
 
-type functionCallOutputItemParser struct{}
-
-func (functionCallOutputItemParser) Parse(item responses.ResponseOutputItemUnion, _ *ProviderPhase) (parsedResponseOutputItem, error) {
-	call := item.AsFunctionCall()
-	callID := textutil.FirstNonEmpty(strings.TrimSpace(call.CallID), strings.TrimSpace(call.ID))
-	name := strings.TrimSpace(call.Name)
-	if callID == "" && name == "" {
-		return parsedResponseOutputItem{}, nil
+func (p *parsedResponseOutput) addCall(source ResponseItem, id, callID, name, input string) {
+	callID = textutil.FirstNonEmpty(strings.TrimSpace(callID), strings.TrimSpace(id))
+	if callID == "" && strings.TrimSpace(name) == "" {
+		return
 	}
-	arguments := normalizeToolInput(call.Arguments)
-	raw := json.RawMessage(item.RawJSON())
-	return parsedResponseOutputItem{
-		CanonicalItems: []ResponseItem{{
-			Type:      ResponseItemTypeFunctionCall,
-			ID:        textutil.OptionalTrimmedString(call.ID),
-			CallID:    textutil.OptionalTrimmedString(callID),
-			Name:      textutil.OptionalExactString(call.Name),
-			Arguments: arguments,
-			Raw:       raw,
-		}},
-		ToolCalls: []ToolCall{{
-			ID:    runtimeids.ToolCallID(callID),
-			Name:  call.Name,
-			Input: arguments,
-		}},
-	}, nil
+	source.ID = textutil.OptionalTrimmedString(id)
+	source.CallID = textutil.OptionalTrimmedString(callID)
+	source.Name = textutil.OptionalExactString(name)
+	call := ToolCall{
+		ID:          runtimeids.ToolCallID(callID),
+		Name:        name,
+		Input:       normalizeToolInput(input),
+		OutputIndex: textutil.Value(source.OutputIndex),
+		Custom:      source.Type == ResponseItemTypeCustomToolCall,
+	}
+	if call.Custom {
+		source.CustomInput = textutil.OptionalExactString(input)
+		call.CustomInput = textutil.Pointer(source.CustomInput)
+	} else {
+		source.Arguments = call.Input
+	}
+	p.CanonicalItems = append(p.CanonicalItems, source)
+	p.ToolCalls = append(p.ToolCalls, call)
 }
 
-type reasoningOutputItemParser struct{}
-
-type customToolCallOutputItemParser struct{}
-
-func (customToolCallOutputItemParser) Parse(item responses.ResponseOutputItemUnion, _ *ProviderPhase) (parsedResponseOutputItem, error) {
-	call := item.AsCustomToolCall()
-	callID := textutil.FirstNonEmpty(strings.TrimSpace(call.CallID), strings.TrimSpace(call.ID))
-	name := strings.TrimSpace(call.Name)
-	if callID == "" && name == "" {
-		return parsedResponseOutputItem{}, nil
-	}
-	raw := json.RawMessage(item.RawJSON())
-	return parsedResponseOutputItem{
-		CanonicalItems: []ResponseItem{{
-			Type:        ResponseItemTypeCustomToolCall,
-			ID:          textutil.OptionalTrimmedString(call.ID),
-			CallID:      textutil.OptionalTrimmedString(callID),
-			Name:        textutil.OptionalExactString(call.Name),
-			CustomInput: textutil.OptionalExactString(call.Input),
-			Raw:         raw,
-		}},
-		ToolCalls: []ToolCall{{
-			ID:          runtimeids.ToolCallID(callID),
-			Name:        call.Name,
-			Input:       normalizeToolInput(call.Input),
-			Custom:      true,
-			CustomInput: textutil.OptionalExactString(call.Input),
-		}},
-	}, nil
-}
-
-func (reasoningOutputItemParser) Parse(item responses.ResponseOutputItemUnion, _ *ProviderPhase) (parsedResponseOutputItem, error) {
+func (p *parsedResponseOutput) addReasoning(item responses.ResponseOutputItemUnion, source ResponseItem) {
 	reasoningItem := item.AsReasoning()
-	summaries := make([]ReasoningEntry, 0, len(reasoningItem.Summary))
-	reasoning := make([]ReasoningEntry, 0, len(reasoningItem.Summary))
+	source.Type = ResponseItemTypeReasoning
+	source.ID = textutil.OptionalTrimmedString(reasoningItem.ID)
+	source.VerbatimReasoning = verbatimReasoningFromContent(reasoningItem.Content)
+	source.EncryptedContent = textutil.OptionalTrimmedString(reasoningItem.EncryptedContent)
 	for summaryIndex, summary := range reasoningItem.Summary {
 		if strings.TrimSpace(summary.Text) == "" {
 			continue
 		}
 		index := int64(summaryIndex)
-		identity := &ReasoningItemIdentity{PartIndex: &index}
-		if itemID := strings.TrimSpace(reasoningItem.ID); itemID != "" {
-			identity.ItemID = itemID
-		} else {
-			identity = nil
+		var identity *ReasoningItemIdentity
+		if source.ID != nil {
+			identity = &ReasoningItemIdentity{ItemID: *source.ID, PartIndex: &index}
 		}
 		entry := ReasoningEntry{
 			Role: textutil.Value(reasoningRoleSummary),
 			Text: summary.Text,
 			SourceCoordinate: &ReasoningSourceCoordinate{
-				PartIndex: textutil.Pointer(&index),
+				OutputIndex: textutil.Value(source.OutputIndex),
+				PartIndex:   textutil.Value(index),
 			},
 			ItemIdentity: identity,
 		}
-		summaries = append(summaries, entry)
-		reasoning = append(reasoning, entry)
+		source.ReasoningSummary = append(source.ReasoningSummary, entry)
 	}
-	raw := json.RawMessage(item.RawJSON())
-	parsed := parsedResponseOutputItem{
-		CanonicalItems: []ResponseItem{{
-			Type:              ResponseItemTypeReasoning,
-			ID:                textutil.OptionalTrimmedString(reasoningItem.ID),
-			ReasoningSummary:  summaries,
-			VerbatimReasoning: verbatimReasoningFromContent(reasoningItem.Content),
-			EncryptedContent:  textutil.OptionalTrimmedString(reasoningItem.EncryptedContent),
-			Raw:               raw,
-		}},
-		Reasoning: reasoning,
+	p.CanonicalItems = append(p.CanonicalItems, source)
+	p.Reasoning = append(p.Reasoning, source.ReasoningSummary...)
+	if encrypted, ok := source.EncryptedReasoning(); ok {
+		p.ReasoningItems = append(p.ReasoningItems, encrypted)
 	}
-	if id := strings.TrimSpace(reasoningItem.ID); id != "" {
-		if encrypted := strings.TrimSpace(reasoningItem.EncryptedContent); encrypted != "" {
-			parsed.ReasoningItems = append(parsed.ReasoningItems, ReasoningItem{ID: id, EncryptedContent: encrypted})
-		}
-	}
-	return parsed, nil
-}
-
-type compactionOutputItemParser struct{}
-
-func (compactionOutputItemParser) Parse(item responses.ResponseOutputItemUnion, _ *ProviderPhase) (parsedResponseOutputItem, error) {
-	compactionItem := item.AsCompaction()
-	return parsedResponseOutputItem{
-		CanonicalItems: []ResponseItem{{
-			Type:             ResponseItemTypeCompaction,
-			ID:               textutil.OptionalTrimmedString(compactionItem.ID),
-			EncryptedContent: textutil.OptionalTrimmedString(compactionItem.EncryptedContent),
-			Raw:              json.RawMessage(item.RawJSON()),
-		}},
-	}, nil
 }
 
 type assistantOutputSegment struct {

@@ -39,10 +39,12 @@ func TestOpenAIBlankFinalResponsePresence(t *testing.T) {
 				t.Fatalf("unmarshal output: %v", err)
 			}
 
-			items, assistantText, phase, _, _, _, _, err := parseOutputItems(output, openAIResponsesPolicy{})
+			parsed, err := parseOutputItems(output, openAIResponsesPolicy{})
 			if err != nil {
 				t.Fatalf("parse output: %v", err)
 			}
+			items := parsed.CanonicalItems
+			assistantText, phase, _, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
 			if !equalOptionalString(assistantText, test.wantContent) {
 				t.Fatalf("assistant text = %#v, want %#v", assistantText, test.wantContent)
 			}

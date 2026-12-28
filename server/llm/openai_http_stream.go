@@ -86,7 +86,6 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 		a.recordReasoningAccumulatorError()
 		if evt.Type == "response.output_item.done" && evt.Item.Type == "message" && a.callbacks.OnAssistantSourceComplete != nil {
 			item := a.assistantMessages.byIndex[evt.OutputIndex].message
-			item.OutputIndex = evt.OutputIndex
 			text, _, err := a.assistantPresentation(item)
 			if err != nil {
 				a.responseError = &responseStreamError{ProviderContract: &responseStreamProviderContract{Message: err.Error()}}
@@ -99,13 +98,12 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 			}
 		}
 		if a.callbacks.OnOutputItem != nil && evt.Item.Type != "message" && evt.Item.Type != "reasoning" {
-			items, _, _, _, _, _, _, err := parseOutputItems([]responses.ResponseOutputItemUnion{evt.Item}, a.policy)
-			if err != nil {
+			var parsed parsedResponseOutput
+			if err := parsed.add(evt.Item, evt.OutputIndex, a.policy); err != nil {
 				a.responseError = &responseStreamError{ProviderContract: &responseStreamProviderContract{Message: err.Error()}}
 				return
 			}
-			for _, item := range items {
-				item.OutputIndex = evt.OutputIndex
+			for _, item := range parsed.CanonicalItems {
 				a.callbacks.OnOutputItem(item)
 			}
 		}
@@ -338,10 +336,14 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 		return ResponsesResponse{}, err
 	}
 	output := a.finalizedOutput
-	parsedItems, parsedText, parsedPhase, parsedProviderPhase, parsedCalls, parsedReasoning, parsedReasoningItems, err := parseIndexedOutputItems(output, a.policy)
-	if err != nil {
-		return ResponsesResponse{}, err
+	var parsed parsedResponseOutput
+	for _, source := range output {
+		if err := parsed.add(source.Item, source.OutputIndex, a.policy); err != nil {
+			return ResponsesResponse{}, err
+		}
 	}
+	parsedItems := parsed.CanonicalItems
+	_, parsedPhase, parsedProviderPhase, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
 	var assistantPresentation []session.NativeAssistantPresentation
 	if responseItemsContainAssistantMessage(parsedItems) {
 		var segments []assistantOutputSegment
@@ -367,7 +369,7 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 				ProviderPhase: parsedProviderPhase,
 			})
 		}
-		parsedText, _, _, _, _, _ = resolveAssistantOutput(segments)
+		parsedText, _, _, _, _, _ := resolveAssistantOutput(segments)
 		// Reconciliation is item-local; aggregate phase selection must not compare
 		// one native message's deltas with another message's terminal text.
 		finalText = parsedText
@@ -379,13 +381,13 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 	}
 	// Like Codex, accept only output_item.done items. The completed
 	// event supplies completion metadata, not conversation output.
-	finalCalls := parsedCalls
-	mergedReasoning, mergeErr := mergeReasoningEntries(parsedReasoning, finalReasoning)
+	finalCalls := parsed.ToolCalls
+	mergedReasoning, mergeErr := mergeReasoningEntries(parsed.Reasoning, finalReasoning)
 	if mergeErr != nil {
 		return ResponsesResponse{}, mergeErr
 	}
 	finalReasoning = a.policy.reasoningEntries(mergedReasoning)
-	finalReasoningItems = mergeReasoningItems(parsedReasoningItems, finalReasoningItems)
+	finalReasoningItems = mergeReasoningItems(parsed.ReasoningItems, finalReasoningItems)
 	finalOutputItems := repairAssistantOutputItems(parsedItems, finalText, finalTextPresent, finalPhase, streamOutputIndex, hasResolvedStream)
 
 	providerEvidence, evidenceErr := providerUsageEvidenceFromResponse(*a.completed, finalOutputItems)
@@ -635,17 +637,11 @@ func (a *assistantMessageAccumulator) Upsert(item responses.ResponseOutputItemUn
 	if a == nil || item.Type != "message" {
 		return nil
 	}
-	parsedItems, _, _, providerPhase, _, _, _, err := parseOutputItems([]responses.ResponseOutputItemUnion{item}, openAIResponsesPolicy{})
-	if err != nil {
+	var parsed parsedResponseOutput
+	if err := parsed.add(item, outputIndex, openAIResponsesPolicy{}); err != nil {
 		return err
 	}
-	if len(parsedItems) == 0 {
-		return nil
-	}
-	assistant := parsedItems[0]
-	if assistant.Type != ResponseItemTypeMessage ||
-		assistant.Role == nil ||
-		*assistant.Role != RoleAssistant {
+	if len(parsed.AssistantSegments) == 0 {
 		return nil
 	}
 	current, exists := a.byIndex[outputIndex]
@@ -658,8 +654,8 @@ func (a *assistantMessageAccumulator) Upsert(item responses.ResponseOutputItemUn
 		delete(a.pendingDeltas, outputIndex)
 	}
 	a.byIndex[outputIndex] = assistantAccumulatorItem{
-		message:       assistant,
-		providerPhase: providerPhase,
+		message:       parsed.CanonicalItems[0],
+		providerPhase: parsed.AssistantSegments[0].ProviderPhase,
 		finalizedText: current.finalizedText,
 		deltaText:     deltaText,
 	}

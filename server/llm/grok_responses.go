@@ -105,10 +105,11 @@ func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport
 	if err := client.Post(ctx, "responses/compact", payload, &response, options...); err != nil {
 		return ResponsesCompactionResponse{}, newResponsesRequestErrorMapper(preparation.variant.ProviderID).Map(err, rawResponse, "compact responses")
 	}
-	items, _, _, _, _, _, _, err := parseOutputItems(response.Output, grokResponsesPolicy{})
+	parsed, err := parseOutputItems(response.Output, grokResponsesPolicy{})
 	if err != nil {
 		return ResponsesCompactionResponse{}, err
 	}
+	items := parsed.CanonicalItems
 	evidence, err := providerUsageEvidenceFromResponse(response, items)
 	if err != nil {
 		return ResponsesCompactionResponse{}, err

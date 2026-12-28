@@ -347,18 +347,20 @@ func TestParseOutputItems_PreservesCompactionItem(t *testing.T) {
 	if err := json.Unmarshal(raw, &output); err != nil {
 		t.Fatalf("unmarshal output: %v", err)
 	}
-	items, assistantText, assistantPhase, _, toolCalls, reasoning, reasoningItems, err := parseOutputItems(output, openAIResponsesPolicy{})
+	parsed, err := parseOutputItems(output, openAIResponsesPolicy{})
 	if err != nil {
 		t.Fatalf("parse output: %v", err)
 	}
+	items := parsed.CanonicalItems
+	assistantText, assistantPhase, _, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
 	if assistantText != nil {
 		t.Fatalf("expected no assistant text, got %#v", assistantText)
 	}
 	if assistantPhase != "" {
 		t.Fatalf("expected empty assistant phase, got %q", assistantPhase)
 	}
-	if len(toolCalls) != 0 || len(reasoning) != 0 || len(reasoningItems) != 0 {
-		t.Fatalf("expected no tool/reasoning outputs, got calls=%d reasoning=%d encrypted=%d", len(toolCalls), len(reasoning), len(reasoningItems))
+	if len(parsed.ToolCalls) != 0 || len(parsed.Reasoning) != 0 || len(parsed.ReasoningItems) != 0 {
+		t.Fatalf("unexpected tool/reasoning outputs: %+v", parsed)
 	}
 	if len(items) != 2 {
 		t.Fatalf("expected 2 canonical items, got %d", len(items))
@@ -387,10 +389,11 @@ func TestParseOutputItems_UsesLastAssistantMessageWhenMultipleUnphased(t *testin
 	if err := json.Unmarshal(raw, &output); err != nil {
 		t.Fatalf("unmarshal output: %v", err)
 	}
-	_, assistantText, assistantPhase, _, _, _, _, err := parseOutputItems(output, openAIResponsesPolicy{})
+	parsed, err := parseOutputItems(output, openAIResponsesPolicy{})
 	if err != nil {
 		t.Fatalf("parse output: %v", err)
 	}
+	assistantText, assistantPhase, _, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
 	if optionalStringValue(assistantText) != "done" {
 		t.Fatalf("assistantText = %#v, want done", assistantText)
 	}
@@ -427,10 +430,11 @@ func TestParseOutputItems_UsesTrailingAssistantPhaseBlock(t *testing.T) {
 	if err := json.Unmarshal(raw, &output); err != nil {
 		t.Fatalf("unmarshal output: %v", err)
 	}
-	_, assistantText, assistantPhase, _, _, _, _, err := parseOutputItems(output, openAIResponsesPolicy{})
+	parsed, err := parseOutputItems(output, openAIResponsesPolicy{})
 	if err != nil {
 		t.Fatalf("parse output: %v", err)
 	}
+	assistantText, assistantPhase, _, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
 	if optionalStringValue(assistantText) != "final-1final-2" {
 		t.Fatalf("assistantText = %#v, want final-1final-2", assistantText)
 	}

@@ -176,12 +176,12 @@ func MessageFromNativeResponse(body session.NativeResponseBody) (Message, error)
 			return Message{}, fmt.Errorf("decode native response item %d: %w", i, err)
 		}
 	}
-	items, text, _, phase, calls, _, reasoning, err := parseOutputItems(output, policy)
+	parsed, err := parseOutputItems(output, policy)
 	if err != nil {
 		return Message{}, err
 	}
 	coordinates := make(map[[2]int64]struct{})
-	for _, item := range items {
+	for _, item := range parsed.CanonicalItems {
 		for _, summary := range item.ReasoningSummary {
 			coordinates[[2]int64{item.OutputIndex, *summary.SourceCoordinate.PartIndex}] = struct{}{}
 		}
@@ -193,13 +193,14 @@ func MessageFromNativeResponse(body session.NativeResponseBody) (Message, error)
 		}
 		delete(coordinates, key)
 	}
+	text, _, phase, _, _, _ := resolveAssistantOutput(parsed.AssistantSegments)
 	projected, err := responseFromResponses(ResponsesResponse{
-		AssistantText: text, ProviderPhase: phase, ToolCalls: calls, ReasoningItems: reasoning,
+		AssistantText: text, ProviderPhase: phase, ToolCalls: parsed.ToolCalls, ReasoningItems: parsed.ReasoningItems,
 	})
 	if err != nil {
 		return Message{}, err
 	}
-	native, err := newNativeResponse(body, items, policy)
+	native, err := newNativeResponse(body, parsed.CanonicalItems, policy)
 	if err != nil {
 		return Message{}, err
 	}
