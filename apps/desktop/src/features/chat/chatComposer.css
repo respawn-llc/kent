@@ -8,6 +8,15 @@
   padding-block-end: var(--space-2);
 }
 
+.chat-composer:has(.chat-prompt-picker) {
+  padding-block-start: var(--space-4);
+}
+
+.chat-composer-fold-shell {
+  position: relative;
+  min-width: 0;
+}
+
 .chat-composer-input {
   position: relative;
   display: flex;
@@ -19,7 +28,7 @@
 }
 
 .chat-composer-input:has(.chat-prompt-picker) {
-  max-height: var(--chat-composer-available-height);
+  max-height: calc(var(--chat-composer-available-height) - var(--space-4) - var(--space-2));
 }
 
 .chat-composer-editor {

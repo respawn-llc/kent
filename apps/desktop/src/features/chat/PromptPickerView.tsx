@@ -28,6 +28,7 @@ type PromptPickerViewProps = Readonly<{
   prompts: readonly PendingPrompt[];
   state: PickerState;
   isPending: boolean;
+  collapsed: boolean;
   dispatch(action: PickerAction, focusField: () => void): void;
   editorRef?: RefObject<HTMLTextAreaElement | null>;
 }>;
@@ -46,13 +47,16 @@ function PromptPickerContent({
   draft,
   state,
   isPending,
+  collapsed,
   dispatch,
   editorRef,
 }: PromptPickerViewProps &
   Readonly<{ batch: readonly PendingPrompt[]; prompt: PendingPrompt; draft: PickerDraft }>) {
   const { t } = useTranslation();
   const answerArea = useRef<HTMLDivElement | null>(null);
+  const scrollRegion = useRef<HTMLDivElement | null>(null);
   const questionRef = useRef<HTMLDivElement | null>(null);
+  const foldedForm = useRef<HTMLDivElement | null>(null);
   const localField = useRef<HTMLTextAreaElement | null>(null);
   const focusedAnswerElement = useRef<HTMLElement | null>(null);
   const previousCurrent = useRef(state.current);
@@ -60,6 +64,12 @@ function PromptPickerContent({
   useLayoutEffect(() => {
     answerArea.current?.focus();
   }, []);
+  useLayoutEffect(() => {
+    if (!collapsed) return;
+    if (scrollRegion.current !== null) scrollRegion.current.scrollTop = 0;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && foldedForm.current?.contains(active)) active.blur();
+  }, [collapsed]);
   useLayoutEffect(() => {
     if (previousCurrent.current !== state.current) {
       const focusWasLost =
@@ -90,115 +100,129 @@ function PromptPickerContent({
   };
   return (
     <div
-      className="chat-prompt-picker flex min-h-0 min-w-0 flex-1 flex-col gap-[var(--space-2)]"
+      className="chat-prompt-picker"
+      data-collapsed={collapsed ? "true" : undefined}
       onKeyDownCapture={keyDown}
     >
-      <ScrollRegion className="flex-1">
-        <div className="grid min-w-0 gap-[var(--space-3)]">
-          <div
-            className="prompt-picker-content"
-            key={prompt.toolCallID}
-            ref={questionRef}
-            data-question-number-shortcuts
-          >
-            <PromptQuestion prompt={prompt} />
-          </div>
-          {state.batchToolCallIDs.length > 1 && (
-            <div className="flex items-center gap-[var(--space-1)]">
-              <IconTooltipButton
-                label={t("chat.picker.previous")}
-                disabled={navigationDisabled}
-                onClick={() => {
-                  act({ kind: "navigate", direction: -1 });
-                }}
-                size="icon-sm"
-              >
-                <ChevronLeft size={16} />
-              </IconTooltipButton>
-              <span className="min-w-0 text-sm">
-                {t("chat.picker.position", {
-                  current: state.batchToolCallIDs.indexOf(prompt.toolCallID) + 1,
-                  count: state.batchToolCallIDs.length,
-                })}
-              </span>
-              {materializing && <Spinner size="sm" tone="inherit" />}
-              <IconTooltipButton
-                label={t("chat.picker.next")}
-                disabled={navigationDisabled}
-                onClick={() => {
-                  act({ kind: "navigate", direction: 1 });
-                }}
-                size="icon-sm"
-              >
-                <ChevronRight size={16} />
-              </IconTooltipButton>
-            </div>
-          )}
-          <div
-            ref={answerArea}
-            tabIndex={0}
-            className="min-w-0 outline-none"
-            onFocusCapture={(event) => {
-              if (event.target instanceof HTMLElement) focusedAnswerElement.current = event.target;
-            }}
-          >
-            <RadioGroup
-              key={prompt.toolCallID}
-              className="gap-[var(--space-1)]"
-              disabled={disabled}
-              value={selected?.value ?? null}
-              onValueChange={(value) => {
-                const option = options.find((item) => item.value === value);
-                if (option !== undefined) act({ kind: "select", selection: option.selection });
+      <div className="chat-prompt-picker-viewport">
+        <div className="chat-prompt-picker-folded-form" ref={foldedForm} inert={collapsed}>
+          <div className="chat-prompt-picker-layout">
+            <ScrollRegion className="flex-1" ref={scrollRegion}>
+              <div className="grid min-w-0 gap-[var(--space-3)]">
+                <div
+                  className="prompt-picker-content"
+                  key={prompt.toolCallID}
+                  ref={questionRef}
+                  data-question-number-shortcuts
+                >
+                  <PromptQuestion prompt={prompt} />
+                </div>
+                <div className="chat-prompt-picker-controls grid min-w-0 gap-[var(--space-3)]">
+                  {state.batchToolCallIDs.length > 1 && (
+                    <div className="flex items-center gap-[var(--space-1)]">
+                      <IconTooltipButton
+                        label={t("chat.picker.previous")}
+                        disabled={navigationDisabled}
+                        onClick={() => {
+                          act({ kind: "navigate", direction: -1 });
+                        }}
+                        size="icon-sm"
+                      >
+                        <ChevronLeft size={16} />
+                      </IconTooltipButton>
+                      <span className="min-w-0 text-sm">
+                        {t("chat.picker.position", {
+                          current: state.batchToolCallIDs.indexOf(prompt.toolCallID) + 1,
+                          count: state.batchToolCallIDs.length,
+                        })}
+                      </span>
+                      {materializing && <Spinner size="sm" tone="inherit" />}
+                      <IconTooltipButton
+                        label={t("chat.picker.next")}
+                        disabled={navigationDisabled}
+                        onClick={() => {
+                          act({ kind: "navigate", direction: 1 });
+                        }}
+                        size="icon-sm"
+                      >
+                        <ChevronRight size={16} />
+                      </IconTooltipButton>
+                    </div>
+                  )}
+                  <div
+                    ref={answerArea}
+                    tabIndex={0}
+                    className="min-w-0 outline-none"
+                    onFocusCapture={(event) => {
+                      if (event.target instanceof HTMLElement) focusedAnswerElement.current = event.target;
+                    }}
+                  >
+                    <RadioGroup
+                      key={prompt.toolCallID}
+                      className="gap-[var(--space-1)]"
+                      disabled={disabled}
+                      value={selected?.value ?? null}
+                      onValueChange={(value) => {
+                        const option = options.find((item) => item.value === value);
+                        if (option !== undefined) act({ kind: "select", selection: option.selection });
+                      }}
+                    >
+                      {options.map((option, optionIndex) => (
+                        <PromptOptionRow
+                          key={option.value}
+                          {...option}
+                          shortcutNumber={optionIndex + 1}
+                          neitherShortcut={option.selection.kind === "neither"}
+                          disabled={disabled}
+                          selected={option === selected}
+                          appearance="picker"
+                          className={
+                            option.selection.kind !== "neither" && !disabled
+                              ? "hover:bg-[color-mix(in_srgb,var(--color-island-2)_50%,transparent)]"
+                              : undefined
+                          }
+                          onActivate={() => {
+                            act({ kind: "activate", selection: option.selection });
+                          }}
+                          {...(pointerConfirmationProtected &&
+                          option.selection.kind !== "neither" &&
+                          option.selection.kind !== "freeform"
+                            ? {
+                                onDoubleActivate: () => {
+                                  act({
+                                    kind: "pointer-confirm",
+                                    selection: option.selection,
+                                    originToolCallID: prompt.toolCallID,
+                                  });
+                                },
+                              }
+                            : {})}
+                        />
+                      ))}
+                    </RadioGroup>
+                  </div>
+                </div>
+              </div>
+            </ScrollRegion>
+            <GrowingTextArea
+              aria-label={t("task.commentary")}
+              placeholder={t("task.answerPlaceholder")}
+              ref={field}
+              readOnly={disabled}
+              className={disabled ? "opacity-60" : undefined}
+              value={draft.commentary}
+              onChange={(event) => {
+                act({ kind: "commentary", text: event.target.value });
               }}
-            >
-              {options.map((option, optionIndex) => (
-                <PromptOptionRow
-                  key={option.value}
-                  {...option}
-                  shortcutNumber={optionIndex + 1}
-                  neitherShortcut={option.selection.kind === "neither"}
-                  disabled={disabled}
-                  selected={option === selected}
-                  appearance="picker"
-                  className={
-                    option.selection.kind !== "neither" && !disabled
-                      ? "hover:bg-[color-mix(in_srgb,var(--color-island-2)_50%,transparent)]"
-                      : undefined
-                  }
-                  onActivate={() => {
-                    act({ kind: "activate", selection: option.selection });
-                  }}
-                  {...(pointerConfirmationProtected &&
-                  option.selection.kind !== "neither" &&
-                  option.selection.kind !== "freeform"
-                    ? {
-                        onDoubleActivate: () => {
-                          act({
-                            kind: "pointer-confirm",
-                            selection: option.selection,
-                            originToolCallID: prompt.toolCallID,
-                          });
-                        },
-                      }
-                    : {})}
-                />
-              ))}
-            </RadioGroup>
+            />
           </div>
         </div>
-      </ScrollRegion>
-      <GrowingTextArea
-        aria-label={t("task.commentary")}
-        placeholder={t("task.answerPlaceholder")}
-        ref={field}
-        readOnly={disabled}
-        className={disabled ? "opacity-60" : undefined}
-        value={draft.commentary}
-        onChange={(event) => {
-          act({ kind: "commentary", text: event.target.value });
-        }}
-      />
+        {collapsed && materializing && (
+          <span className="chat-prompt-picker-fold-loading">
+            <Spinner size="sm" tone="inherit" />
+          </span>
+        )}
+      </div>
     </div>
   );
 }
