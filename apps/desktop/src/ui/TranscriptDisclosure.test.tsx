@@ -257,20 +257,29 @@ describe("TranscriptDisclosure", () => {
     delete root.dataset.reducedMotion;
     // Keep normal motion enabled so the opening is still in flight after one frame.
     root.style.setProperty("--motion-fast", "140ms");
-    const geometry = installAnimatedHeightGeometry(240, 1, { motionAutoHeight: true });
+    const geometry = installAnimatedHeightGeometry(240);
     const disclosure = (reducedMotion: boolean) => (
-      <ReducedMotionContext value={reducedMotion}>
-        <MotionConfig skipAnimations={false}>
-          <DisclosureFixture
-            body={
-              <div data-testid="disclosure-body">
-                <span>First detail line</span>
-                <span>Second detail line</span>
-              </div>
-            }
-          />
-        </MotionConfig>
-      </ReducedMotionContext>
+      <>
+        <style>
+          {`.transcript-disclosure-shell [data-state="open"] {
+            box-sizing: border-box;
+            padding-top: 0px;
+            padding-bottom: 0px;
+          }`}
+        </style>
+        <ReducedMotionContext value={reducedMotion}>
+          <MotionConfig skipAnimations={false}>
+            <DisclosureFixture
+              body={
+                <div data-testid="disclosure-body">
+                  <span>First detail line</span>
+                  <span>Second detail line</span>
+                </div>
+              }
+            />
+          </MotionConfig>
+        </ReducedMotionContext>
+      </>
     );
     const view = render(disclosure(false));
 

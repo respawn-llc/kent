@@ -10,8 +10,6 @@ export type ResizeObserverGeometryHarness = Readonly<{
   setGeometry(element: HTMLElement, geometry: ResizeObserverGeometry): void;
 }>;
 
-export type AnimatedHeightGeometryOptions = Readonly<{ motionAutoHeight?: boolean | undefined }>;
-
 export function installHTMLElementOffsetHeight(getHeight: (this: HTMLElement) => number) {
   const originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
@@ -25,11 +23,7 @@ export function installHTMLElementOffsetHeight(getHeight: (this: HTMLElement) =>
   };
 }
 
-export function installAnimatedHeightGeometry(
-  initialHeight: number,
-  scale = 1,
-  options: AnimatedHeightGeometryOptions = {},
-) {
+export function installAnimatedHeightGeometry(initialHeight: number, scale = 1) {
   const observer = installResizeObserverGeometry();
   const originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
   const originalOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
@@ -50,11 +44,6 @@ export function installAnimatedHeightGeometry(
   Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", {
     configurable: true,
     value(this: HTMLElement) {
-      if (options.motionAutoHeight) {
-        this.style.boxSizing = "border-box";
-        this.style.paddingTop = "0px";
-        this.style.paddingBottom = "0px";
-      }
       return new DOMRect(0, 0, naturalWidth, height(this) * scale);
     },
   });
