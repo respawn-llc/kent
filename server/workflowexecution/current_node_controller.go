@@ -283,7 +283,7 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 			if err := c.restoreExecutionRoot(ctx, contexts); err != nil {
 				return err
 			}
-			starts, sessions, err := c.prepareStarts(ctx, contexts, workflowruntime.TaskPromptDeliveryAssignment)
+			starts, sessions, err := c.prepareStarts(ctx, contexts, workflowruntime.TaskPromptDeliveryAssignment, handle)
 			if err != nil {
 				return err
 			}
