@@ -421,7 +421,7 @@ func (c *FileAccessCall) authorizationReason(
 	loadCacheRoots func() []FilesystemRoot,
 ) (*FileAccessReason, error) {
 	p := c.policy
-	insideWorkspace, err := p.isWithinTrustedRoot(resolvedPath)
+	insideWorkspace, err := p.context.Access.ExecutionTargetRoot.Contains(resolvedPath)
 	if err != nil {
 		return nil, fmt.Errorf("workspace boundary check: %w", err)
 	}
@@ -468,38 +468,28 @@ func (p *FileAccessPolicy) request(requestedPath string, resolvedPath string) Fi
 	}
 }
 
-// LexicalPathForDenyPolicy resolves a requested tool path for deny-policy
-// matching without following symlinks below the workspace root.
-func LexicalPathForDenyPolicy(workspaceRootReal string, requestedPath string) (string, error) {
+func (p *FileAccessPolicy) LexicalPath(requestedPath string) (string, error) {
+	return lexicalPath(p.context.Access.WorkingDirectory.LexicalPath, requestedPath)
+}
+
+func lexicalPath(base string, requestedPath string) (string, error) {
 	if strings.TrimSpace(requestedPath) == "" {
 		return "", errors.New("path is required")
 	}
 	path := requestedPath
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(workspaceRootReal, path)
+		path = filepath.Join(base, path)
 	}
 	return filepath.Clean(path), nil
 }
 
-func (p *FileAccessPolicy) isWithinTrustedRoot(real string) (bool, error) {
-	return filesystemRootContains(p.context.Access.ExecutionTargetRoot, real)
-}
-
-// FilesystemRootContains reports whether real is inside root using the same
-// identity-aware containment rules as native file-access authorization.
-func FilesystemRootContains(root FilesystemRoot, real string) (bool, error) {
-	return filesystemRootContains(root, real)
-}
-
-func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
+func (root FilesystemRoot) Contains(real string) (bool, error) {
 	if root.RealPath == "" {
 		return false, nil
 	}
 	rel, relErr := filepath.Rel(root.RealPath, real)
-	if relErr == nil {
-		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
-			return true, nil
-		}
+	if relErr == nil && relativePathIsWithinRoot(rel) {
+		return true, nil
 	}
 
 	if root.Info == nil {

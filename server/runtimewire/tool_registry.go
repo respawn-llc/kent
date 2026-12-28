@@ -409,7 +409,7 @@ func validatedFilesystemRoots(workdir, targetRoot string) (tools.FilesystemRoot,
 	if err != nil {
 		return tools.FilesystemRoot{}, tools.FilesystemRoot{}, fmt.Errorf("resolve execution target root: %w", err)
 	}
-	inside, err := tools.FilesystemRootContains(target, working.RealPath)
+	inside, err := target.Contains(working.RealPath)
 	if err != nil {
 		return tools.FilesystemRoot{}, tools.FilesystemRoot{}, fmt.Errorf("validate working directory containment: %w", err)
 	}
@@ -440,7 +440,7 @@ func validateFilesystemContext(context tools.FilesystemContext) error {
 	if context.Access.WorkingDirectory.Info == nil || context.Access.ExecutionTargetRoot.Info == nil {
 		return fmt.Errorf("%w: required filesystem root is unavailable", os.ErrNotExist)
 	}
-	inside, err := tools.FilesystemRootContains(context.Access.ExecutionTargetRoot, context.Access.WorkingDirectory.RealPath)
+	inside, err := context.Access.ExecutionTargetRoot.Contains(context.Access.WorkingDirectory.RealPath)
 	if err != nil {
 		return err
 	}

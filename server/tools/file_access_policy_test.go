@@ -148,7 +148,7 @@ func TestFileAccessPolicyTrustsExecutionTargetAndProjectWorkspaceRoots(t *testin
 		Context: filesystemContextForTest(t, executionTarget),
 		Permissions: NewWorkspacePermissions(func(_ context.Context, _ string, path string) (*FilesystemRoot, error) {
 			root := filesystemRootForTest(t, projectRoot)
-			inside, err := FilesystemRootContains(root, path)
+			inside, err := root.Contains(path)
 			if err != nil || !inside {
 				return nil, err
 			}

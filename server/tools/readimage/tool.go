@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"core/server/tools"
+	"core/shared/config"
 	"core/shared/imagefileio"
 	"core/shared/toolspec"
 )
@@ -212,7 +213,11 @@ func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte,
 }
 
 func (t *Tool) resolvePath(ctx context.Context, path string) (string, error) {
-	real, err := t.resolvePathTarget(path)
+	candidate, err := t.fileAccess.LexicalPath(path)
+	if err != nil {
+		return "", err
+	}
+	real, err := config.ResolveExistingPathRealPath(candidate)
 	if err != nil {
 		return "", err
 	}
@@ -223,7 +228,7 @@ func (t *Tool) resolvePath(ctx context.Context, path string) (string, error) {
 	if !prepared.IsAllowed() {
 		return "", readImageFileAccessFailure(prepared)
 	}
-	current, err := t.resolvePathTarget(path)
+	current, err := config.ResolveExistingPathRealPath(candidate)
 	if err != nil {
 		return "", err
 	}
@@ -235,27 +240,6 @@ func (t *Tool) resolvePath(ctx context.Context, path string) (string, error) {
 		t.logOutsideWorkspaceApproval(prepared)
 	}
 	return current, nil
-}
-
-func (t *Tool) resolvePathTarget(path string) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		return "", errors.New("path is required")
-	}
-
-	candidate := path
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(t.fileAccess.WorkingDirectory().LexicalPath, candidate)
-	}
-	candidate = filepath.Clean(candidate)
-	abs, err := filepath.Abs(candidate)
-	if err != nil {
-		return "", fmt.Errorf("resolve absolute path %q: %w", path, err)
-	}
-	real, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", fmt.Errorf("resolve path %q: %w", path, err)
-	}
-	return filepath.Clean(real), nil
 }
 
 func (t *Tool) logOutsideWorkspaceApproval(outcome tools.FileAccessOutcome) {

@@ -2,8 +2,6 @@ package patch
 
 import (
 	"fmt"
-	"path/filepath"
-	"strings"
 
 	"core/server/tools"
 	"core/shared/config"
@@ -53,29 +51,17 @@ func (t *Tool) resolvePath(path string, mustExist bool, accessCall *tools.FileAc
 }
 
 func (t *Tool) resolvePathTarget(path string, mustExist bool) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		return "", fmt.Errorf("empty path")
+	candidate, err := t.fileAccess.LexicalPath(path)
+	if err != nil {
+		return "", err
 	}
-	candidate := path
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(t.fileAccess.WorkingDirectory().LexicalPath, candidate)
-	}
-	candidate = filepath.Clean(candidate)
-
-	real := candidate
+	resolve := config.ResolveExistingAncestorRealPath
 	if mustExist {
-		var err error
-		real, err = config.ResolveExistingPathRealPath(real)
-		if err != nil {
-			return "", fmt.Errorf("resolve path %q: %w", path, err)
-		}
-	} else {
-		var err error
-		real, err = config.ResolveExistingAncestorRealPath(real)
-		if err != nil {
-			return "", fmt.Errorf("resolve path %q: %w", path, err)
-		}
+		resolve = config.ResolveExistingPathRealPath
 	}
-
+	real, err := resolve(candidate)
+	if err != nil {
+		return "", fmt.Errorf("resolve path %q: %w", path, err)
+	}
 	return real, nil
 }

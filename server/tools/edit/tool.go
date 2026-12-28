@@ -323,11 +323,10 @@ func (t *Tool) resolvePath(ctx context.Context, requested string) (resolvedPath,
 	if runtime.GOOS == "windows" && (strings.HasPrefix(requested, `\\`) || strings.HasPrefix(requested, `//`)) {
 		return resolvedPath{}, failf("UNC paths are not allowed.")
 	}
-	candidate := requested
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(t.fileAccess.WorkingDirectory().LexicalPath, candidate)
+	cleaned, err := t.fileAccess.LexicalPath(requested)
+	if err != nil {
+		return resolvedPath{}, err
 	}
-	cleaned := filepath.Clean(candidate)
 	preApprovalReal, err := resolveRealTarget(cleaned)
 	if err != nil {
 		return resolvedPath{}, err
