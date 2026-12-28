@@ -235,9 +235,7 @@ func TestRuntimeRegistryPublishesTaskQuestionBatchWithoutGenericResolve(t *testi
 	if event, err := desktopSub.Next(shortRegistryContext(t)); err == nil {
 		t.Fatalf("task question resolved from prompt answer before durable clear: %+v", event)
 	}
-	skipped := *req.QuestionBatch
-	skipped.ToolCallID = "ask-2"
-	registry.MarkTaskQuestionSkipped(skipped)
+	registry.MarkTaskQuestionsSkipped(req.StepID, req.QuestionBatch.BatchToolCallIDs...)
 	if event, err := desktopSub.Next(shortRegistryContext(t)); err == nil {
 		t.Fatalf("skip published duplicate pending attention: %+v", event)
 	}
@@ -338,7 +336,7 @@ func TestRuntimeRegistrySkippedFirstTaskQuestionPreparesBatchBeforeMaterializati
 	if err := registry.PrepareTaskQuestionBatch(*first.QuestionBatch, first.AttentionTarget, first.Question, time.Now().UTC()); err != nil {
 		t.Fatalf("PrepareTaskQuestionBatch: %v", err)
 	}
-	registry.MarkTaskQuestionSkipped(*first.QuestionBatch)
+	registry.MarkTaskQuestionsSkipped(first.StepID, string(first.ToolCallID))
 
 	second := taskBatchAskRequest(engine.SessionID(), "ask-2")
 	projectPendingPromptForTest(registry, engine.SessionID(), second)
@@ -392,9 +390,7 @@ func TestRuntimeRegistrySessionAttentionOnlyReceivesNewTaskQuestionBatchEvents(t
 	if event, err := sub.Next(shortRegistryContext(t)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("subscription replayed a question batch: event=%+v, err=%v", event, err)
 	}
-	skipped := *req.QuestionBatch
-	skipped.ToolCallID = "ask-2"
-	registry.MarkTaskQuestionSkipped(skipped)
+	registry.MarkTaskQuestionsSkipped(req.StepID, "ask-2")
 	if event, err := sub.Next(shortRegistryContext(t)); err == nil {
 		t.Fatalf("skip published duplicate pending attention: %+v", event)
 	}

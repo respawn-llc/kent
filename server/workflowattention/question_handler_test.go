@@ -41,8 +41,8 @@ func (a *recordingQuestionAttention) MarkTaskQuestionCleared(_ askquestion.AskQu
 	a.cleared = append(a.cleared, askID)
 }
 
-func (a *recordingQuestionAttention) MarkTaskQuestionSkipped(batch askquestion.AskQuestionBatchMetadata) {
-	a.skipped = append(a.skipped, string(batch.ToolCallID))
+func (a *recordingQuestionAttention) MarkTaskQuestionsSkipped(_ string, askIDs ...string) {
+	a.skipped = append(a.skipped, askIDs...)
 }
 
 func TestHandleTaskQuestionDeclineKeepsPreparedSuccessorsPending(t *testing.T) {

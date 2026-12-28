@@ -46,18 +46,13 @@ func NewQuestionBatchTracker(broker *Broker) *QuestionBatchTracker {
 func (t *QuestionBatchTracker) Prepare(batch QuestionBatch) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.prepareLocked(batch)
-}
-
-func (t *QuestionBatchTracker) prepareLocked(batch QuestionBatch) error {
 	if batch.StepID == "" {
 		return fmt.Errorf("question batch step id is required")
 	}
 	if len(batch.PreparedAskIDs) == 0 {
 		return fmt.Errorf("question batch prepared ask ids are required")
 	}
-	if _, ok := t.byStep[batch.StepID]; ok {
-		existing := t.byStep[batch.StepID]
+	if existing := t.byStep[batch.StepID]; existing != nil {
 		if existing.Preview == "" {
 			existing.Preview = batch.Preview
 		}
@@ -94,15 +89,17 @@ func (t *QuestionBatchTracker) MarkMaterialized(stepID string, askID string) err
 	return t.publishBatch(batch)
 }
 
-func (t *QuestionBatchTracker) MarkSkipped(stepID string, askID string) error {
+func (t *QuestionBatchTracker) MarkSkipped(stepID string, askIDs ...string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	batch, err := t.batch(stepID, askID)
+	batch, err := t.batch(stepID, askIDs...)
 	if err != nil {
 		return err
 	}
-	if batch.status[askID] == questionAskPending {
-		batch.status[askID] = questionAskSkipped
+	for _, id := range askIDs {
+		if batch.status[id] == questionAskPending {
+			batch.status[id] = questionAskSkipped
+		}
 	}
 	return t.resolveIfComplete(batch)
 }
@@ -120,16 +117,15 @@ func (t *QuestionBatchTracker) MarkDurablyCleared(stepID string, askID string) e
 	return t.resolveIfComplete(batch)
 }
 
-func (t *QuestionBatchTracker) batch(stepID string, askID string) (*questionBatch, error) {
-	if t == nil {
-		return nil, ErrBatchNotFound
-	}
+func (t *QuestionBatchTracker) batch(stepID string, askIDs ...string) (*questionBatch, error) {
 	batch, ok := t.byStep[stepID]
 	if !ok {
 		return nil, ErrBatchNotFound
 	}
-	if _, ok := batch.status[askID]; !ok {
-		return nil, fmt.Errorf("question batch Step %q does not contain ask %q", stepID, askID)
+	for _, askID := range askIDs {
+		if _, ok := batch.status[askID]; !ok {
+			return nil, fmt.Errorf("question batch Step %q does not contain ask %q", stepID, askID)
+		}
 	}
 	return batch, nil
 }

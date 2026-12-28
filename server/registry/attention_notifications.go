@@ -173,12 +173,12 @@ func (r *RuntimeRegistry) MarkTaskQuestionCleared(batch askquestion.AskQuestionB
 	}
 }
 
-func (r *RuntimeRegistry) MarkTaskQuestionSkipped(batch askquestion.AskQuestionBatchMetadata) {
+func (r *RuntimeRegistry) MarkTaskQuestionsSkipped(stepID string, askIDs ...string) {
 	if r == nil || r.questionBatches == nil {
 		return
 	}
-	if err := r.questionBatches.MarkSkipped(questionBatchStepID(batch), string(batch.ToolCallID)); err != nil {
-		logAttentionNotificationOperationFailure("mark task question skipped", "", string(batch.ToolCallID), err)
+	if err := r.questionBatches.MarkSkipped(strings.TrimSpace(stepID), askIDs...); err != nil {
+		slog.Warn("mark task questions skipped", "step_id", stepID, "ask_ids", askIDs, "error", err)
 	}
 }
 

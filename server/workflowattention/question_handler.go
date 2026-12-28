@@ -2,7 +2,6 @@ package workflowattention
 
 import (
 	"context"
-	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"strings"
@@ -21,7 +20,7 @@ type QuestionAwaiter interface {
 type QuestionAttentionRegistry interface {
 	PrepareTaskQuestionBatch(batch askquestion.AskQuestionBatchMetadata, target *clientui.AttentionNotificationTarget, preview string, occurredAt time.Time) error
 	MarkTaskQuestionCleared(batch askquestion.AskQuestionBatchMetadata, askID string)
-	MarkTaskQuestionSkipped(batch askquestion.AskQuestionBatchMetadata)
+	MarkTaskQuestionsSkipped(stepID string, askIDs ...string)
 }
 
 type ApprovalQuestionAttentionRegistry interface {
@@ -75,7 +74,16 @@ func HandleTaskQuestion(ctx context.Context, awaiter QuestionAwaiter, attention 
 	if attention != nil {
 		attention.MarkTaskQuestionCleared(*askReq.QuestionBatch, string(askReq.ToolCallID))
 		if askquestion.ShouldSkipRemainingQuestionBatch(askErr, context.Cause(ctx)) {
-			MarkTaskQuestionBatchSkipped(attention, *askReq.QuestionBatch, string(askReq.ToolCallID))
+			batch := askReq.QuestionBatch
+			remaining := make([]string, 0, len(batch.BatchToolCallIDs))
+			for _, id := range batch.BatchToolCallIDs {
+				if id != string(askReq.ToolCallID) {
+					remaining = append(remaining, id)
+				}
+			}
+			if len(remaining) > 0 {
+				attention.MarkTaskQuestionsSkipped(batch.StepID, remaining...)
+			}
 		}
 	}
 	return resolution, askErr
@@ -109,24 +117,11 @@ func PrepareSkippedTaskQuestionBatch(attention QuestionAttentionRegistry, contex
 		return err
 	}
 	target := TaskQuestionAttentionTarget(context, batch)
-	err := attention.PrepareTaskQuestionBatch(batch, target, "", occurredAt)
-	MarkTaskQuestionBatchSkipped(attention, batch, "")
-	return err
-}
-
-func MarkTaskQuestionBatchSkipped(attention QuestionAttentionRegistry, batch askquestion.AskQuestionBatchMetadata, materializedAskID string) {
-	if attention == nil {
-		return
+	if err := attention.PrepareTaskQuestionBatch(batch, target, "", occurredAt); err != nil {
+		return err
 	}
-	for _, askID := range batch.BatchToolCallIDs {
-		if askID == "" || askID == materializedAskID {
-			continue
-		}
-		skipped := batch
-		skipped.BatchToolCallIDs = append([]string(nil), batch.BatchToolCallIDs...)
-		skipped.ToolCallID = runtimeids.ToolCallID(askID)
-		attention.MarkTaskQuestionSkipped(skipped)
-	}
+	attention.MarkTaskQuestionsSkipped(batch.StepID, batch.BatchToolCallIDs...)
+	return nil
 }
 
 func TaskQuestionAttentionTarget(context TaskQuestionContext, batch askquestion.AskQuestionBatchMetadata) *clientui.AttentionNotificationTarget {
