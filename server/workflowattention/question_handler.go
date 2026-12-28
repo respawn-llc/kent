@@ -12,10 +12,6 @@ import (
 	"core/shared/runtimeids"
 )
 
-type ApprovalQuestionAttentionRegistry interface {
-	MarkTaskApprovalQuestionCleared(target clientui.AttentionNotificationTarget, askID string)
-}
-
 func TaskQuestionTarget(task workflowstore.TaskRecord, node workflow.CurrentNodeReference, sessionID runtimeids.SessionID, req tools.AskQuestionRequest) (*clientui.AttentionNotificationTarget, error) {
 	if strings.TrimSpace(string(task.ID)) == "" {
 		return nil, errors.New("workflow task id is required")

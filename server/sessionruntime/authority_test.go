@@ -1053,12 +1053,10 @@ func TestScopedTaskExecutionSnapshotsExcludeUnrelatedScopesAndRemainImmutable(t 
 		return handle
 	}
 	selected := start("project-a", authorityWorkflowID(t, "a"), "task-a")
-	unrelatedWorkflow := start("project-a", authorityWorkflowID(t, "b"), "task-b")
-	unrelatedProject := start("project-b", authorityWorkflowID(t, "a"), "task-c")
+	otherTask := start("project-a", authorityWorkflowID(t, "a"), "task-b")
 	t.Cleanup(func() {
-		for _, handle := range []ExecutionHandle{selected, unrelatedWorkflow, unrelatedProject} {
-			_ = handle.Stop(context.Background())
-		}
+		_ = selected.Stop(context.Background())
+		_ = otherTask.Stop(context.Background())
 	})
 
 	snapshot, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "a"), "task-a")
@@ -1069,6 +1067,14 @@ func TestScopedTaskExecutionSnapshotsExcludeUnrelatedScopesAndRemainImmutable(t 
 		t.Fatalf("scoped snapshot included unrelated execution: %+v", snapshot)
 	}
 	snapshot[0].Script.Path = "mutated"
+	authority.mu.Lock()
+	defer authority.mu.Unlock()
+	if wrong, err := authority.CurrentScopedTaskExecutions("project-b", authorityWorkflowID(t, "a"), "task-a"); err != nil || len(wrong) != 0 {
+		t.Fatalf("unrelated project: %+v, %v", wrong, err)
+	}
+	if wrong, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "b"), "task-a"); err != nil || len(wrong) != 0 {
+		t.Fatalf("unrelated workflow: %+v, %v", wrong, err)
+	}
 	again, err := authority.CurrentScopedTaskExecutions("project-a", authorityWorkflowID(t, "a"), "task-a")
 	if err != nil {
 		t.Fatalf("repeat scoped snapshot: %v", err)

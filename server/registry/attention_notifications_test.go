@@ -242,7 +242,7 @@ func TestRuntimeRegistryResolvesTaskQuestionAttentionWhenLastCandidateFinishes(t
 	}
 }
 
-func TestRuntimeRegistryPublishesTaskApprovalPromptAsDurablyClearedQuestionAttention(t *testing.T) {
+func TestRuntimeRegistryResolvesTaskApprovalQuestionAttentionWithExactPrompt(t *testing.T) {
 	broker := attentionnotify.NewBroker()
 	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
 	engine := newRegistryTestRuntime(t, nil)
@@ -299,13 +299,9 @@ func TestRuntimeRegistryPublishesTaskApprovalPromptAsDurablyClearedQuestionAtten
 		t.Fatalf("task-scoped approval prompt must not publish approval attention: %+v", pending)
 	}
 	resolvePendingPromptForTest(registry, engine.SessionID(), "approval-1")
-	if event, err := desktopSub.Next(shortRegistryContext(t)); err == nil {
-		t.Fatalf("prompt response resolved task approval before durable clear: %+v", event)
-	}
-	registry.MarkTaskApprovalQuestionCleared(target, "approval-1")
 	resolved := nextRegistryAttentionEvent(t, desktopSub)
 	if !resolvedQuestionIDMatches(resolved, "approval-1") {
-		t.Fatalf("durable clear resolved event = %+v", resolved)
+		t.Fatalf("resolved event = %+v", resolved)
 	}
 }
 

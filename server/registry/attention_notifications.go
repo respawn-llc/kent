@@ -177,28 +177,12 @@ func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot ru
 	if isTaskQuestionBatch(req) {
 		return
 	}
-	if req.IsTaskScopedApprovalQuestion() {
-		return
-	}
 	id := clientui.AttentionNotificationID{
 		Kind: promptNotificationKind(req),
 		UUID: strings.TrimSpace(string(req.ToolCallID)),
 	}
 	if err := r.attentionBroker.PublishResolved(&sessionID, id, time.Now().UTC()); err != nil {
 		logAttentionNotificationOperationFailure("publish resolved prompt", sessionID, string(req.ToolCallID), err)
-	}
-}
-
-func (r *RuntimeRegistry) MarkTaskApprovalQuestionCleared(target clientui.AttentionNotificationTarget, askID string) {
-	if r == nil || r.attentionBroker == nil {
-		return
-	}
-	id := clientui.AttentionNotificationID{
-		Kind: clientui.AttentionNotificationKindQuestion,
-		UUID: strings.TrimSpace(askID),
-	}
-	if err := r.attentionBroker.PublishResolved(&target.SessionID, id, time.Now().UTC()); err != nil {
-		logAttentionNotificationOperationFailure("publish task approval question resolved", target.SessionID, askID, err)
 	}
 }
 

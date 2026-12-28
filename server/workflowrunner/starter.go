@@ -48,7 +48,6 @@ type Starter struct {
 	workspaceConfig      chatcontext.FixedRootWorkspaceResolver
 	metadata             *metadata.Store
 	store                RuntimeStore
-	attention            workflowattention.ApprovalQuestionAttentionRegistry
 	runtimeAuthority     *sessionruntime.Authority
 	storeOptions         []session.StoreOption
 	runtimeClientFactory runtimewire.RuntimeClientFactory
@@ -63,7 +62,7 @@ type StarterOptions struct {
 	TaskDependencies     TaskDependencyCounter
 }
 
-func NewStarter(settings config.Settings, metadataStore *metadata.Store, store RuntimeStore, resolver *authservice.ConnectionResolver, attention workflowattention.ApprovalQuestionAttentionRegistry, opts StarterOptions) (*Starter, error) {
+func NewStarter(settings config.Settings, metadataStore *metadata.Store, store RuntimeStore, resolver *authservice.ConnectionResolver, opts StarterOptions) (*Starter, error) {
 	if metadataStore == nil || store == nil || resolver == nil || opts.RuntimeAuthority == nil || opts.TaskDependencies == nil {
 		return nil, errors.New("workflow runtime dependencies are required")
 	}
@@ -78,7 +77,6 @@ func NewStarter(settings config.Settings, metadataStore *metadata.Store, store R
 		workspaceConfig:      opts.WorkspaceConfig,
 		metadata:             metadataStore,
 		store:                store,
-		attention:            attention,
 		runtimeAuthority:     opts.RuntimeAuthority,
 		storeOptions:         metadataStore.AuthoritativeSessionStoreOptions(),
 		runtimeClientFactory: opts.RuntimeClientFactory,
@@ -271,11 +269,7 @@ func (s *Starter) startCurrentNodeAgent(
 					return nil, err
 				}
 				askReq.AttentionTarget = target
-				answer, err := s.runtimeAuthority.AwaitPromptResolution(askCtx, scope.ID(), askReq)
-				if askReq.Approval && s.attention != nil {
-					s.attention.MarkTaskApprovalQuestionCleared(*target, string(askReq.ToolCallID))
-				}
-				return answer, err
+				return s.runtimeAuthority.AwaitPromptResolution(askCtx, scope.ID(), askReq)
 			},
 			Runner: s.currentNodeAgentRunner(input, controller),
 		},
