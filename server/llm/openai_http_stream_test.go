@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/shared/config"
@@ -597,6 +598,77 @@ func TestGenerateWithRetryRetriesWrappedEOFBeforeResponseCompletion(t *testing.T
 	if response.Assistant.Content == nil || *response.Assistant.Content != "recovered" {
 		t.Fatalf("assistant response = %+v, want recovered response", response.Assistant)
 	}
+}
+
+func TestProviderOverloadSignals(t *testing.T) {
+	for _, test := range []struct {
+		connection config.ProviderConnection
+		openAI     bool
+		deepSeek   bool
+	}{
+		{config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}, true, false},
+		{config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value("https://compatible.example/v1")}, true, false},
+		{config.ProviderConnection{Protocol: config.ConnectionChatGPT}, true, false},
+		{config.ProviderConnection{Protocol: config.ConnectionDeepSeekAPIKey, EnvironmentVariable: textutil.Value("DEEPSEEK_API_KEY")}, false, true},
+		{config.ProviderConnection{Protocol: config.ConnectionGrokAPIKey, EnvironmentVariable: textutil.Value("XAI_API_KEY")}, false, false},
+		{config.ProviderConnection{Protocol: config.ConnectionGrokCLIProxy}, false, false},
+		{config.ProviderConnection{Protocol: config.ConnectionGrokOAuthAPI}, false, false},
+	} {
+		variant := testConnectionRegistration(t, test.connection).Variant
+		t.Run(variant.ProviderID, func(t *testing.T) {
+			mapper := newResponsesRequestErrorMapper(variant.ProviderID)
+			for _, response := range []struct {
+				status int
+				body   string
+				long   bool
+			}{
+				{503, `{"error":{"code":"server_is_overloaded"}}`, test.openAI || test.deepSeek},
+				{400, `{"error":{"code":"server_is_overloaded"}}`, test.openAI},
+				{503, "", test.deepSeek},
+				{429, `{"error":{"code":"slow_down"}}`, false},
+				{500, `{"error":{"message":"server_is_overloaded"}}`, false},
+			} {
+				err := mapper.Map(nil, &http.Response{
+					StatusCode: response.status, Body: io.NopCloser(strings.NewReader(response.body)),
+				}, "generate")
+				var failure *ProviderAPIError
+				if !errors.As(err, &failure) || IsLongRetryError(err) != response.long {
+					t.Errorf("HTTP %d %q: expected long retry=%t, got %v", response.status, response.body, response.long, err)
+				}
+			}
+		})
+	}
+}
+
+func TestGenerateWithRetryRetriesStructuredHTTP400Overload(t *testing.T) {
+	transport := newTestHTTPTransport(t, staticAuthHeader{}, testConnectionRegistration(t, config.ProviderConnection{
+		Protocol: config.ConnectionResponses,
+		Endpoint: textutil.Value("https://compatible.example/v1"),
+	}))
+	var requestCount atomic.Int32
+	transport.Client = &http.Client{Transport: httpclient.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requestCount.Add(1)
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"server_error","code":"server_is_overloaded","message":"busy"}}`)),
+			Request:    request,
+		}, nil
+	})}
+	client := NewResponsesClient(transport, nil)
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, err := GenerateWithRetry(t.Context(), func(ctx context.Context, callbacks StreamCallbacks, _ func()) (Response, error) {
+			return client.Generate(ctx, Request{
+				Model:           "gpt-6-sol",
+				SessionID:       textutil.Value("test-session"),
+				ToolChoiceMode:  ToolChoiceModeAutomatic,
+				ReasoningEffort: "high",
+			}, callbacks)
+		}, GenerationRetryOptions{Policy: AgentStepGenerationRetryPolicy()})
+		if !IsLongRetryError(err) || requestCount.Load() != 7 || time.Since(start) != 15*time.Minute {
+			t.Fatalf("error=%v requests=%d elapsed=%s, want retry schedule within 20 minutes", err, requestCount.Load(), time.Since(start))
+		}
+	})
 }
 
 func TestGenerateWithRetryRetriesNormallyClosedStreamBeforeResponseCompletion(t *testing.T) {
