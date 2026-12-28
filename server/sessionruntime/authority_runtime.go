@@ -86,37 +86,69 @@ func (a *Authority) withActivationAdmission(ctx context.Context, id runtimeids.S
 	}
 }
 
-func (a *Authority) retireExactResource(ctx context.Context, resource *agentResource, reason runtime.QueuedUserMessageFailureReason) error {
+type exactResourceRetirementClaim struct {
+	engine           *runtime.Engine
+	releaseAdmission func()
+	state            AgentResourceState
+	admitted         bool
+	claimed          bool
+}
+
+func (a *Authority) claimExactResourceRetirement(resource *agentResource) exactResourceRetirementClaim {
 	if resource == nil {
-		return nil
+		return exactResourceRetirementClaim{}
 	}
 	sessionID := resource.ref.SessionID()
 	gate, releaseGate := a.gateFor(sessionID)
-	defer releaseGate()
 	gate.lock.Lock()
-	defer gate.lock.Unlock()
 
 	a.mu.Lock()
 	admitted := a.resources[sessionID] == resource
 	a.mu.Unlock()
 	resource.mu.Lock()
-	if !admitted || resource.state == AgentResourceClosed {
+	if !admitted {
+		state := resource.state
 		resource.mu.Unlock()
-		return nil
+		gate.lock.Unlock()
+		releaseGate()
+		return exactResourceRetirementClaim{state: state}
 	}
 	if resource.state != AgentResourceReady {
-		descriptor := resource.descriptorLocked()
+		state := resource.state
 		resource.mu.Unlock()
+		gate.lock.Unlock()
+		releaseGate()
+		return exactResourceRetirementClaim{state: state, admitted: true}
+	}
+
+	engine := a.beginResourceRetirementLocked(resource)
+	return exactResourceRetirementClaim{
+		engine: engine,
+		releaseAdmission: func() {
+			gate.lock.Unlock()
+			releaseGate()
+		},
+		state:    AgentResourceReady,
+		admitted: true,
+		claimed:  true,
+	}
+}
+
+func (a *Authority) retireExactResource(ctx context.Context, resource *agentResource, reason runtime.QueuedUserMessageFailureReason) error {
+	claim := a.claimExactResourceRetirement(resource)
+	if !claim.admitted || claim.state == AgentResourceClosed {
+		return nil
+	}
+	if !claim.claimed {
 		return fmt.Errorf(
 			"retire resource %s generation %d from state %d",
-			descriptor.Ref.SessionID(),
-			descriptor.Ref.Generation(),
-			descriptor.State,
+			resource.ref.SessionID(),
+			resource.ref.Generation(),
+			claim.state,
 		)
 	}
-	// A Worktree transition can abort while the outer Agent Step is ending.
-	// Mark the resource as draining before closeResource waits for that Step.
-	_, err := a.closeAdmittedResourceLocked(ctx, resource, reason)
+	defer claim.releaseAdmission()
+	_, err := a.finishAdmittedResourceRetirement(ctx, resource, reason, claim.engine)
 	return err
 }
 
@@ -125,56 +157,36 @@ func (a *Authority) retireFailedRuntime(
 	resource *agentResource,
 	reason runtime.QueuedUserMessageFailureReason,
 ) error {
-	if resource == nil {
+	claim := a.claimExactResourceRetirement(resource)
+	if !claim.admitted || claim.state == AgentResourceClosed || claim.state == AgentResourceDraining {
 		return nil
 	}
-	sessionID := resource.ref.SessionID()
-	gate, releaseGate := a.gateFor(sessionID)
-	gate.lock.Lock()
-
-	a.mu.Lock()
-	admitted := a.resources[sessionID] == resource
-	a.mu.Unlock()
-	resource.mu.Lock()
-	if !admitted || resource.state == AgentResourceClosed || resource.state == AgentResourceDraining {
-		resource.mu.Unlock()
-		gate.lock.Unlock()
-		releaseGate()
-		return nil
-	}
-	if resource.state != AgentResourceReady {
-		descriptor := resource.descriptorLocked()
-		resource.mu.Unlock()
-		gate.lock.Unlock()
-		releaseGate()
+	if !claim.claimed {
 		return fmt.Errorf(
 			"retire failed Runtime %s generation %d from state %d",
-			descriptor.Ref.SessionID(),
-			descriptor.Ref.Generation(),
-			descriptor.State,
+			resource.ref.SessionID(),
+			resource.ref.Generation(),
+			claim.state,
 		)
 	}
-	engine := resource.engine
-	resource.state = AgentResourceDraining
-	resource.signalLocked()
-	resource.mu.Unlock()
-	gate.lock.Unlock()
-	releaseGate()
-
-	_, err := a.finishAdmittedResourceRetirement(ctx, resource, reason, engine)
+	claim.releaseAdmission()
+	_, err := a.finishAdmittedResourceRetirement(ctx, resource, reason, claim.engine)
 	return err
 }
 
-// closeAdmittedResourceLocked owns the exact transition from a ready resource
-// admitted for closure to its removal from the live authority. The caller must
-// hold the session admission gate and resource.mu.
+// closeAdmittedResourceLocked marks a resource Draining and waits for its
+// existing use to finish. The caller must hold the Session gate and resource.mu.
 func (a *Authority) closeAdmittedResourceLocked(ctx context.Context, resource *agentResource, reason runtime.QueuedUserMessageFailureReason) (bool, error) {
+	engine := a.beginResourceRetirementLocked(resource)
+	return a.finishAdmittedResourceRetirement(ctx, resource, reason, engine)
+}
+
+func (a *Authority) beginResourceRetirementLocked(resource *agentResource) *runtime.Engine {
 	engine := resource.engine
 	resource.state = AgentResourceDraining
 	resource.signalLocked()
 	resource.mu.Unlock()
-
-	return a.finishAdmittedResourceRetirement(ctx, resource, reason, engine)
+	return engine
 }
 
 func (a *Authority) finishAdmittedResourceRetirement(

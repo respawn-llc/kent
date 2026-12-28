@@ -89,29 +89,7 @@ func (out *outputReducer) record(receipt session.CommitReceipt, err error) error
 func (e *Engine) steerWithCommitReceiptRaw(provenance steeringProvenance, intents ...steeringIntent) (session.CommitReceipt, error) {
 	e.outputMutationMu.Lock()
 	defer e.outputMutationMu.Unlock()
-	return e.applySteeringWithAdmissionCheck(provenance, intents...)
-}
-
-func (e *Engine) steerWithCommitReceiptCloseRaw(provenance steeringProvenance, intents ...steeringIntent) (session.CommitReceipt, error) {
-	e.outputMutationMu.Lock()
-	defer e.outputMutationMu.Unlock()
 	return e.applySteering(provenance, intents...)
-}
-
-// The caller holds outputMutationMu so no later Session mutation can pass the
-// required-write failure before admission closes.
-func (e *Engine) applySteeringWithAdmissionCheck(
-	provenance steeringProvenance,
-	intents ...steeringIntent,
-) (session.CommitReceipt, error) {
-	if e.closed.Load() {
-		return session.CommitReceipt{}, ErrEngineClosed
-	}
-	receipt, err := e.applySteering(provenance, intents...)
-	if fatal, ok := resultGroupFatalFromError(err); ok && !fatal.Committed {
-		e.stepLifecycle.closeAdmissionAfterRuntimeAbort()
-	}
-	return receipt, err
 }
 
 func (e *Engine) steerOrdered(provenance steeringProvenance, intents ...steeringIntent) error {
@@ -121,11 +99,6 @@ func (e *Engine) steerOrdered(provenance steeringProvenance, intents ...steering
 
 func (e *Engine) steerOrderedRaw(provenance steeringProvenance, intents ...steeringIntent) error {
 	_, err := e.applySteering(provenance, intents...)
-	return err
-}
-
-func (e *Engine) steerOrderedClose(provenance steeringProvenance, intents ...steeringIntent) error {
-	_, err := e.steerWithCommitReceiptCloseRaw(provenance, intents...)
 	return err
 }
 
@@ -201,7 +174,7 @@ func (e *Engine) steerLifecycleClose(intents ...steeringIntent) error {
 	if e == nil {
 		return nil
 	}
-	return e.steerOrderedClose(sessionSteeringProvenance(), intents...)
+	return e.steerOrdered(sessionSteeringProvenance(), intents...)
 }
 
 func (e *Engine) steerRuntimeClose(stepID string, intents ...steeringIntent) error {
@@ -212,7 +185,7 @@ func (e *Engine) steerRuntimeClose(stepID string, intents ...steeringIntent) err
 	if err != nil {
 		return err
 	}
-	return e.steerOrderedClose(provenance, intents...)
+	return e.steerOrdered(provenance, intents...)
 }
 
 func (e *Engine) steerRuntimeCloseWithCommitReceipt(
@@ -226,7 +199,7 @@ func (e *Engine) steerRuntimeCloseWithCommitReceipt(
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	return e.steerWithCommitReceiptCloseRaw(provenance, intents...)
+	return e.steerWithCommitReceiptRaw(provenance, intents...)
 }
 
 func (e *Engine) steerWithCommitReceipt(stepID string, intents ...steeringIntent) (session.CommitReceipt, error) {

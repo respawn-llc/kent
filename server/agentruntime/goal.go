@@ -539,7 +539,7 @@ func (e *Engine) surfaceRunErrorRaw(err error) {
 	e.surfaceRunErrorWith(
 		err,
 		func(intent steeringIntent) error {
-			return e.steerOrderedClose(sessionSteeringProvenance(), intent)
+			return e.steerOrdered(sessionSteeringProvenance(), intent)
 		},
 	)
 }

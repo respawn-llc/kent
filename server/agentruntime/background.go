@@ -150,6 +150,12 @@ func (r runtimeReducer) BackgroundUpdate(_ context.Context, u backgroundUpdate) 
 func (b *defaultBackgroundNoticeScheduler) commitStagedDeveloperNotice(notice *queuedBackgroundNotice) error {
 	b.engine.outputMutationMu.Lock()
 	defer b.engine.outputMutationMu.Unlock()
+	if b.engine.closed.Load() {
+		b.removePendingNotices(func(pending *queuedBackgroundNotice) bool {
+			return pending == notice
+		})
+		return ErrEngineClosed
+	}
 	if b.engine.compaction.ActiveSnapshot() != nil {
 		b.markReady(notice)
 		return nil
@@ -159,11 +165,11 @@ func (b *defaultBackgroundNoticeScheduler) commitStagedDeveloperNotice(notice *q
 	})) == 0 {
 		return nil
 	}
-	receipt, err := b.engine.applySteeringWithAdmissionCheck(
+	receipt, err := b.engine.applySteering(
 		sessionSteeringProvenance(),
 		steering.BackgroundNotice[*outputReducer](notice.event),
 	)
-	return backgroundNoticeWriteOutcomeFromReceipt(receipt.Committed, err).runtimeAbort()
+	return b.backgroundNoticeWriteOutcome(receipt.Committed, err).runtimeAbort()
 }
 
 type backgroundNoticeWriteOutcome struct {
@@ -176,6 +182,18 @@ func backgroundNoticeWriteOutcomeFromReceipt(committed bool, err error) backgrou
 		err = errors.New("background notice persistence did not commit")
 	}
 	return backgroundNoticeWriteOutcome{committed: committed, err: err}
+}
+
+// Both passive Workflow notice writers call this while holding outputMutationMu.
+func (b *defaultBackgroundNoticeScheduler) backgroundNoticeWriteOutcome(
+	committed bool,
+	err error,
+) backgroundNoticeWriteOutcome {
+	outcome := backgroundNoticeWriteOutcomeFromReceipt(committed, err)
+	if outcome.err != nil && !outcome.committed {
+		b.engine.stepLifecycle.closeAdmissionAfterRuntimeAbort()
+	}
+	return outcome
 }
 
 func (outcome backgroundNoticeWriteOutcome) runtimeAbort() error {
@@ -241,7 +259,7 @@ func (b *defaultBackgroundNoticeScheduler) commitDeferredDeveloperNotices(out *o
 		}
 		err := sessionOut.BackgroundNotice(deferred.event)
 		out.receipt = sessionOut.receipt
-		outcome := backgroundNoticeWriteOutcomeFromReceipt(sessionOut.receipt.Committed, err)
+		outcome := b.backgroundNoticeWriteOutcome(sessionOut.receipt.Committed, err)
 		if outcome.err != nil {
 			if !outcome.committed {
 				return &resultGroupFatal{
