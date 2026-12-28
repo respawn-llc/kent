@@ -229,31 +229,20 @@ func (s *Service) publishTaskEvent(ctx context.Context, taskID workflow.TaskID, 
 	s.publishProjectWorkflowEvent(ctx, scope.ProjectID, scope.WorkflowID, workflowcontract.EventResourceTask, action, string(taskID), relatedIDs...)
 }
 
-func (s *Service) publishGlobalWorkflowEvent(ctx context.Context, workflowID runtimeids.WorkflowID, resource workflowcontract.EventResource, action workflowcontract.EventAction, primaryEntityID string, relatedIDs ...string) {
-	s.publishWorkflowEvent(ctx, workflowcontract.Event{
-		WorkflowID:      &workflowID,
-		Resource:        resource,
-		Action:          action,
-		PrimaryEntityID: primaryEntityID,
-		RelatedIDs:      relatedIDs,
-	})
-}
-
-func (s *Service) publishLinkedWorkflowEvent(ctx context.Context, workflowID runtimeids.WorkflowID, resource workflowcontract.EventResource, action workflowcontract.EventAction, primaryEntityID string, relatedIDs ...string) {
-	s.publishGlobalWorkflowEvent(ctx, workflowID, resource, action, primaryEntityID, relatedIDs...)
+func (s *Service) publishLinkedWorkflowEvent(ctx context.Context, workflowID runtimeids.WorkflowID, action workflowcontract.EventAction) {
 	links, err := s.store.ListWorkflowProjectLinks(ctx, workflowID)
 	if err != nil {
-		slog.Warn("list workflow project links for event failed", "workflow_id", workflowID.String(), "resource", resource, "action", action, "primary_entity_id", strings.TrimSpace(primaryEntityID), "related_ids", relatedIDs, "error", err)
-		return
+		slog.Warn("list workflow project links for event failed", "workflow_id", workflowID.String(), "action", action, "error", err)
 	}
-	seen := map[string]bool{}
+	s.publishWorkflowChange(ctx, workflowID, action, links)
+}
+
+func (s *Service) publishWorkflowChange(ctx context.Context, workflowID runtimeids.WorkflowID, action workflowcontract.EventAction, links []workflowstore.ProjectWorkflowLinkRecord) {
+	event := workflowcontract.Event{WorkflowID: &workflowID, Resource: workflowcontract.EventResourceWorkflow, Action: action, PrimaryEntityID: workflowID.String()}
+	s.publishWorkflowEvent(ctx, event)
 	for _, link := range links {
-		projectID := strings.TrimSpace(link.ProjectID)
-		if projectID == "" || seen[projectID] {
-			continue
-		}
-		seen[projectID] = true
-		s.publishProjectWorkflowEvent(ctx, projectID, workflowID, resource, action, primaryEntityID, relatedIDs...)
+		event.ProjectID = &link.ProjectID
+		s.publishWorkflowEvent(ctx, event)
 	}
 }
 
@@ -265,7 +254,7 @@ func (s *Service) UpdateWorkflow(ctx context.Context, req *pb.UpdateRequest) (*p
 	if err := s.store.UpdateWorkflowInfo(ctx, workflowID, req.Name, req.Description); err != nil {
 		return nil, err
 	}
-	s.publishLinkedWorkflowEvent(ctx, workflowID, workflowcontract.EventResourceWorkflow, workflowcontract.EventActionUpdated, workflowID.String())
+	s.publishLinkedWorkflowEvent(ctx, workflowID, workflowcontract.EventActionUpdated)
 	return s.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 }
 
@@ -450,16 +439,7 @@ func (s *Service) deleteWorkflow(ctx context.Context, workflowID runtimeids.Work
 		return resp, nil
 	}
 	s.finalizeTaskAttentionResolution(result.TaskAttentionResolution)
-	s.publishGlobalWorkflowEvent(ctx, workflowID, workflowcontract.EventResourceWorkflow, workflowcontract.EventActionDeleted, workflowID.String())
-	seen := map[string]bool{}
-	for _, link := range links {
-		projectID := strings.TrimSpace(link.ProjectID)
-		if projectID == "" || seen[projectID] {
-			continue
-		}
-		seen[projectID] = true
-		s.publishProjectWorkflowEvent(ctx, projectID, workflowID, workflowcontract.EventResourceWorkflow, workflowcontract.EventActionDeleted, workflowID.String())
-	}
+	s.publishWorkflowChange(ctx, workflowID, workflowcontract.EventActionDeleted, links)
 	return resp, nil
 }
 
@@ -589,7 +569,7 @@ func (s *Service) SaveWorkflowGraph(ctx context.Context, req *pb.GraphSaveReques
 		resp.Definition = definition
 		resp.CurrentVersion = result.Record.Version
 		if result.Changed {
-			s.publishLinkedWorkflowEvent(ctx, id, workflowcontract.EventResourceWorkflow, workflowcontract.EventActionGraphSaved, id.String())
+			s.publishLinkedWorkflowEvent(ctx, id, workflowcontract.EventActionGraphSaved)
 		}
 	}
 	return resp, nil

@@ -467,39 +467,20 @@ func (s *Store) SetWorkflowEventPublisher(publisher WorkflowEventPublisher) {
 }
 
 func (s *Store) PublishWorkflowEvent(ctx context.Context, event workflowcontract.Event) error {
-	occurredAt := event.OccurredAtUnixMs
-	if occurredAt == 0 {
-		occurredAt = s.now().UnixMilli()
+	if event.OccurredAtUnixMs == 0 {
+		event.OccurredAtUnixMs = s.now().UnixMilli()
 	}
-	normalized := workflowcontract.Event{
-		ProjectID:        cloneWorkflowEventID(event.ProjectID),
-		WorkflowID:       cloneWorkflowEventWorkflowID(event.WorkflowID),
-		Resource:         event.Resource,
-		Action:           event.Action,
-		PrimaryEntityID:  event.PrimaryEntityID,
-		RelatedIDs:       append([]string(nil), event.RelatedIDs...),
-		OccurredAtUnixMs: occurredAt,
+	if event.ProjectID != nil {
+		event.ProjectID = new(*event.ProjectID)
 	}
+	if event.WorkflowID != nil {
+		event.WorkflowID = new(*event.WorkflowID)
+	}
+	event.RelatedIDs = append([]string(nil), event.RelatedIDs...)
 	s.eventMu.RLock()
 	sink := s.eventSink
 	s.eventMu.RUnlock()
-	return sink.PublishWorkflowEvent(ctx, normalized)
-}
-
-func cloneWorkflowEventID(id *string) *string {
-	if id == nil {
-		return nil
-	}
-	value := *id
-	return &value
-}
-
-func cloneWorkflowEventWorkflowID(id *runtimeids.WorkflowID) *runtimeids.WorkflowID {
-	if id == nil {
-		return nil
-	}
-	value := *id
-	return &value
+	return sink.PublishWorkflowEvent(ctx, event)
 }
 
 func (s *Store) GetDefinition(ctx context.Context, workflowID runtimeids.WorkflowID) (workflow.Definition, WorkflowRecord, error) {
