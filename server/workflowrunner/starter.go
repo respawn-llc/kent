@@ -632,19 +632,13 @@ func configuredCompletionMode(plan launch.SessionPlan, input workflowstore.Curre
 }
 
 func selectCompletionMode(plan launch.SessionPlan, input workflowstore.CurrentNodeStartContext, configured config.WorkflowCompletionMode, locked *session.LockedContract) (workflowruntime.CompletionMode, error) {
-	selection := workflowruntime.CompletionModeSelection{
+	return workflowruntime.SelectCompletionMode(workflowruntime.CompletionModeSelection{
 		ConfiguredMode:         configured,
 		HasContinueSessionEdge: input.HasContinueSessionOutgoingEdge,
 		ShellAvailable:         slices.Contains(plan.EnabledTools, toolspec.ToolExecCommand),
-	}
-	if configured == config.WorkflowCompletionModeStructuredOutput || ((configured == config.WorkflowCompletionModeAuto || configured == "") && selection.ShellAvailable && !selection.HasContinueSessionEdge) {
-		provider, err := llm.ResolveEffectiveProviderCapabilities(locked, plan.ActiveSettings)
-		if err != nil {
-			return "", err
-		}
-		selection.ProviderCapabilities = provider
-	}
-	return workflowruntime.SelectCompletionMode(selection)
+	}, func() (llm.ProviderCapabilities, error) {
+		return llm.ResolveEffectiveProviderCapabilities(locked, plan.ActiveSettings)
+	})
 }
 
 func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.SessionPlan) (*runtimewire.PreparedRuntimeClient, error) {

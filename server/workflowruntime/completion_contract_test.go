@@ -31,13 +31,14 @@ func TestSelectCompletionMode(t *testing.T) {
 	tests := []struct {
 		name      string
 		selection CompletionModeSelection
+		caps      llm.ProviderCapabilities
 		want      CompletionMode
 		wantErr   error
 	}{
-		{name: "auto structured", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto, ProviderCapabilities: supported, ShellAvailable: true}, want: CompletionModeStructuredOutput},
+		{name: "auto structured", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto, ShellAvailable: true}, caps: supported, want: CompletionModeStructuredOutput},
 		{name: "auto tool", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto, ShellAvailable: true}, want: CompletionModeTool},
-		{name: "auto continuation shell", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto, ProviderCapabilities: supported, HasContinueSessionEdge: true, ShellAvailable: true}, want: CompletionModeShellCommand},
-		{name: "auto unavailable shell", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto, ProviderCapabilities: supported}, want: CompletionModeUnstructuredOutput},
+		{name: "auto continuation shell", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto, HasContinueSessionEdge: true, ShellAvailable: true}, caps: supported, want: CompletionModeShellCommand},
+		{name: "auto unavailable shell", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto}, caps: supported, want: CompletionModeUnstructuredOutput},
 		{name: "forced tool", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeTool}, want: CompletionModeTool},
 		{name: "forced shell", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeShellCommand, ShellAvailable: true}, want: CompletionModeShellCommand},
 		{name: "forced shell unavailable", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeShellCommand}, wantErr: ErrShellCompletionUnavailable},
@@ -46,7 +47,9 @@ func TestSelectCompletionMode(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := SelectCompletionMode(test.selection)
+			got, err := SelectCompletionMode(test.selection, func() (llm.ProviderCapabilities, error) {
+				return test.caps, nil
+			})
 			if test.wantErr != nil {
 				if !errors.Is(err, test.wantErr) {
 					t.Fatalf("SelectCompletionMode(%+v) error = %v, want %v", test.selection, err, test.wantErr)

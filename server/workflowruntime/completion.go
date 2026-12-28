@@ -42,7 +42,6 @@ const (
 
 type CompletionModeSelection struct {
 	ConfiguredMode         config.WorkflowCompletionMode
-	ProviderCapabilities   llm.ProviderCapabilities
 	HasContinueSessionEdge bool
 	ShellAvailable         bool
 }
@@ -173,15 +172,10 @@ type ViolationRequest struct {
 	Detail   string
 }
 
-func SelectCompletionMode(selection CompletionModeSelection) (CompletionMode, error) {
+func SelectCompletionMode(selection CompletionModeSelection, provider func() (llm.ProviderCapabilities, error)) (CompletionMode, error) {
 	switch selection.ConfiguredMode {
 	case config.WorkflowCompletionModeTool:
 		return CompletionModeTool, nil
-	case config.WorkflowCompletionModeStructuredOutput:
-		if !ProviderSupportsStructuredOutput(selection.ProviderCapabilities) {
-			return "", ErrStructuredOutputUnsupported
-		}
-		return CompletionModeStructuredOutput, nil
 	case config.WorkflowCompletionModeShellCommand:
 		if !selection.ShellAvailable {
 			return "", ErrShellCompletionUnavailable
@@ -196,13 +190,21 @@ func SelectCompletionMode(selection CompletionModeSelection) (CompletionMode, er
 		if selection.HasContinueSessionEdge {
 			return CompletionModeShellCommand, nil
 		}
-		if ProviderSupportsStructuredOutput(selection.ProviderCapabilities) {
-			return CompletionModeStructuredOutput, nil
-		}
-		return CompletionModeTool, nil
+	case config.WorkflowCompletionModeStructuredOutput:
 	default:
 		return "", fmt.Errorf("invalid workflow completion mode %q", selection.ConfiguredMode)
 	}
+	caps, err := provider()
+	if err != nil {
+		return "", err
+	}
+	if ProviderSupportsStructuredOutput(caps) {
+		return CompletionModeStructuredOutput, nil
+	}
+	if selection.ConfiguredMode == config.WorkflowCompletionModeStructuredOutput {
+		return "", ErrStructuredOutputUnsupported
+	}
+	return CompletionModeTool, nil
 }
 
 func ProviderSupportsStructuredOutput(caps llm.ProviderCapabilities) bool {
