@@ -14,15 +14,10 @@ import (
 // Both live commits and bounded restoration install the same durable generation.
 // Preparation changes readiness, not the completed compaction's lifecycle.
 func (e *Engine) installHistoryReplacement(record session.EventRecord, replacement historyReplacementPayload) ([]ChatEntry, error) {
-	provenance, err := transcriptProvenanceFromRecord(record)
+	entries, err := committedCompactionEntries(record, transcriptEntriesFromHistoryReplacement(replacement))
 	if err != nil {
 		return nil, err
 	}
-	entries := transcriptEntriesFromHistoryReplacement(replacement)
-	for index := range entries {
-		entries[index].StepID = record.StepID()
-	}
-	entries = assignHistoryReplacementEntryProvenance(entries, &provenance)
 	if replacement.Output != nil {
 		e.setGenerationContext(pendingGenerationContext{replacement: replacement})
 		e.transcriptRuntimeState().BeginGeneration(record.StepID(), *replacement.CommittedEntryStart, entries)
@@ -159,21 +154,20 @@ func syntheticCompactionSummaryEntry(compactionNumber *int) ChatEntry {
 	}
 }
 
-func assignHistoryReplacementEntryProvenance(
-	entries []ChatEntry,
-	base *TranscriptCommittedRowProvenance,
-) []ChatEntry {
+func committedCompactionEntries(record session.EventRecord, entries []ChatEntry) ([]ChatEntry, error) {
+	base, err := transcriptProvenanceFromRecord(record)
+	if err != nil {
+		return nil, err
+	}
 	var ordinal int64
 	for index := range entries {
-		entries[index].CommittedProvenance = cloneTranscriptCommittedRowProvenance(base)
+		entries[index].StepID = record.StepID()
+		entries[index].CommittedProvenance = cloneTranscriptCommittedRowProvenance(&base)
 		if _, projected := transcriptCommittedRowFactFromChatEntry(entries[index]); !projected {
 			continue
 		}
 		ordinal++
-		provenance := cloneTranscriptCommittedRowProvenance(base)
-		projectedOrdinal := ordinal
-		provenance.ProjectedOrdinal = &projectedOrdinal
-		entries[index].CommittedProvenance = provenance
+		entries[index].CommittedProvenance.ProjectedOrdinal = textutil.Value(ordinal)
 	}
-	return entries
+	return entries, nil
 }

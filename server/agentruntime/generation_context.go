@@ -204,39 +204,29 @@ func (e *outputReducer) commitGenerationContextRaw(stepID string, record session
 	return receipt, errors.Join(err, e.emitProjectedHistoryReplacementEntriesRaw(stepID, entries))
 }
 
-func generationContextMessages(record session.GenerationContextRecord) (before, after []llm.Message, err error) {
+type projectedGenerationContext struct {
+	before, after []llm.Message
+	entries       []ChatEntry
+}
+
+func projectGenerationContext(record session.EventRecord, context session.GenerationContextRecord) (projectedGenerationContext, error) {
+	var projection projectedGenerationContext
 	for _, segment := range []struct {
 		records []session.MessageRecord
 		target  *[]llm.Message
-	}{{record.BeforeSummary, &before}, {record.AfterSummary, &after}} {
+	}{{context.BeforeSummary, &projection.before}, {context.AfterSummary, &projection.after}} {
 		for _, stored := range segment.records {
-			message, messageErr := llmMessageFromSessionRecord(stored)
-			if messageErr != nil {
-				return nil, nil, messageErr
+			message, err := llmMessageFromSessionRecord(stored)
+			if err != nil {
+				return projectedGenerationContext{}, err
 			}
 			*segment.target = append(*segment.target, message)
+			projection.entries = append(projection.entries, VisibleChatEntriesFromMessage(message)...)
 		}
 	}
-	return before, after, nil
-}
-
-func generationContextEntries(record session.EventRecord, context session.GenerationContextRecord) ([]ChatEntry, error) {
-	before, after, err := generationContextMessages(context)
-	if err != nil {
-		return nil, err
-	}
-	var entries []ChatEntry
-	for _, message := range append(before, after...) {
-		entries = append(entries, VisibleChatEntriesFromMessage(message)...)
-	}
-	provenance, err := transcriptProvenanceFromRecord(record)
-	if err != nil {
-		return nil, err
-	}
-	for i := range entries {
-		entries[i].StepID = record.StepID()
-	}
-	return assignHistoryReplacementEntryProvenance(entries, &provenance), nil
+	var err error
+	projection.entries, err = committedCompactionEntries(record, projection.entries)
+	return projection, err
 }
 
 func (e *Engine) installGenerationContext(record session.EventRecord, context session.GenerationContextRecord) ([]ChatEntry, error) {
@@ -244,11 +234,7 @@ func (e *Engine) installGenerationContext(record session.EventRecord, context se
 	if !ok {
 		return nil, errors.New("generation context has no pending compaction output")
 	}
-	before, after, err := generationContextMessages(context)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := generationContextEntries(record, context)
+	projection, err := projectGenerationContext(record, context)
 	if err != nil {
 		return nil, err
 	}
@@ -260,9 +246,9 @@ func (e *Engine) installGenerationContext(record session.EventRecord, context se
 		}
 		now = *context.ReminderDate
 	}
-	e.transcriptRuntimeState().prepareGeneration(output.items(before, after, now), entries, output.preservedInstructions)
+	e.transcriptRuntimeState().prepareGeneration(output.items(projection.before, projection.after, now), projection.entries, output.preservedInstructions)
 	e.setGenerationContext(preparedGenerationContext{})
-	return entries, nil
+	return projection.entries, nil
 }
 
 func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutput, error) {
