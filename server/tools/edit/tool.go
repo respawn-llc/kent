@@ -76,10 +76,8 @@ func (t *Tool) Call(ctx context.Context, c tools.Call) (tools.Result, error) {
 }
 
 func (t *Tool) apply(ctx context.Context, path resolvedPath, in tools.EditInput) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := t.validateManagedWorktreeMutation(path); err != nil {
 		return err
@@ -88,11 +86,17 @@ func (t *Tool) apply(ctx context.Context, path resolvedPath, in tools.EditInput)
 	if statErr == nil && info.IsDir() {
 		return fmt.Errorf("path is a directory: %s.", path.real)
 	}
-	if in.OldString == "" {
-		return t.create(path, in.NewString, info, statErr)
+	create := in.OldString == ""
+	if create {
+		if err := validateCreateContent(path.real, in.NewString); err != nil {
+			return err
+		}
 	}
 	if errors.Is(statErr, os.ErrNotExist) {
-		return fmt.Errorf("old_string matched 0 occurrences in %s. Provide exact current text or more context.", path.real)
+		if !create {
+			return fmt.Errorf("old_string matched 0 occurrences in %s. Provide exact current text or more context.", path.real)
+		}
+		return t.writeAtomicallyIfUnchanged(path, []byte(in.NewString), nil)
 	}
 	if statErr != nil {
 		return fmt.Errorf("stat path %s: %v", path.real, statErr)
@@ -103,8 +107,10 @@ func (t *Tool) apply(ctx context.Context, path resolvedPath, in tools.EditInput)
 	if info.Size() > maxEditableBytes {
 		return fmt.Errorf("maximum editable text file size is 100 MiB.")
 	}
-	if err := rejectBinaryExtension(path.real); err != nil {
-		return err
+	if !create {
+		if err := rejectBinaryExtension(path.real); err != nil {
+			return err
+		}
 	}
 	original, err := os.ReadFile(path.real)
 	if err != nil {
@@ -114,12 +120,20 @@ func (t *Tool) apply(ctx context.Context, path resolvedPath, in tools.EditInput)
 	if err != nil {
 		return err
 	}
+	if create {
+		if strings.TrimSpace(text) != "" {
+			return fmt.Errorf("target file already contains text: %s.", path.real)
+		}
+		if bom && !strings.HasPrefix(in.NewString, utf8BOM) {
+			in.NewString = utf8BOM + in.NewString
+		}
+		return t.writeAtomicallyIfUnchanged(path, []byte(in.NewString), info)
+	}
 	selection, err := selectReplacement(text, in)
 	if err != nil {
 		return fmt.Errorf("%s in %s. Provide exact current text or more context.", err.Error(), path.real)
 	}
-	updatedText := applyReplacement(text, selection)
-	next := []byte(updatedText)
+	next := []byte(applyReplacement(text, selection))
 	if bom {
 		next = append([]byte(utf8BOM), next...)
 	}
@@ -129,67 +143,20 @@ func (t *Tool) apply(ctx context.Context, path resolvedPath, in tools.EditInput)
 	if len(next) > maxEditableBytes {
 		return fmt.Errorf("maximum editable text file size is 100 MiB.")
 	}
-	if err := writeAtomicallyIfUnchanged(path.real, next, info, func() error {
-		return t.validateManagedWorktreeMutation(path)
-	}); err != nil {
-		return err
-	}
-	return nil
+	return t.writeAtomicallyIfUnchanged(path, next, info)
 }
 
-func (t *Tool) create(path resolvedPath, newText string, info os.FileInfo, statErr error) error {
-	if len([]byte(newText)) > maxEditableBytes {
+func validateCreateContent(path string, newText string) error {
+	if len(newText) > maxEditableBytes {
 		return fmt.Errorf("maximum editable text file size is 100 MiB.")
 	}
-	if err := rejectBinaryExtension(path.real); err != nil {
+	if err := rejectBinaryExtension(path); err != nil {
 		return err
 	}
 	if hasMixedLineEndings(newText) {
 		return fmt.Errorf("create content uses mixed line endings.")
 	}
-	if err := rejectBinaryBytes([]byte(newText), path.real); err != nil {
-		return err
-	}
-	existingBOM := false
-	if statErr == nil {
-		if info.IsDir() {
-			return fmt.Errorf("path is a directory: %s.", path.real)
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("path is not a regular file: %s.", path.real)
-		}
-		if info.Size() > maxEditableBytes {
-			return fmt.Errorf("maximum editable text file size is 100 MiB.")
-		}
-		data, err := os.ReadFile(path.real)
-		if err != nil {
-			return fmt.Errorf("read %s: %v", path.real, err)
-		}
-		text, bom, err := decodeText(data, path.real)
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(text) != "" {
-			return fmt.Errorf("target file already contains text: %s.", path.real)
-		}
-		existingBOM = bom
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return fmt.Errorf("stat path %s: %v", path.real, statErr)
-	}
-	next := []byte(newText)
-	if existingBOM && !strings.HasPrefix(newText, utf8BOM) {
-		next = append([]byte(utf8BOM), next...)
-	}
-	var before os.FileInfo
-	if statErr == nil {
-		before = info
-	}
-	if err := writeAtomicallyIfUnchanged(path.real, next, before, func() error {
-		return t.validateManagedWorktreeMutation(path)
-	}); err != nil {
-		return err
-	}
-	return nil
+	return rejectBinaryBytes([]byte(newText), path)
 }
 
 func (t *Tool) validateManagedWorktreeMutation(path resolvedPath) error {
@@ -260,11 +227,10 @@ func hasMixedLineEndings(text string) bool {
 	return styles > 1
 }
 
-func writeAtomicallyIfUnchanged(path string, data []byte, before os.FileInfo, beforeMutation func() error) error {
-	if beforeMutation != nil {
-		if err := beforeMutation(); err != nil {
-			return err
-		}
+func (t *Tool) writeAtomicallyIfUnchanged(target resolvedPath, data []byte, before os.FileInfo) error {
+	path := target.real
+	if err := t.validateManagedWorktreeMutation(target); err != nil {
+		return err
 	}
 	if before != nil {
 		current, err := os.Stat(path)
@@ -282,20 +248,15 @@ func writeAtomicallyIfUnchanged(path string, data []byte, before os.FileInfo, be
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create parent dir for %s: %v", path, err)
 	}
-	if beforeMutation != nil {
-		if err := beforeMutation(); err != nil {
-			return err
-		}
+	if err := t.validateManagedWorktreeMutation(target); err != nil {
+		return err
 	}
 	mode := os.FileMode(0o644)
 	if before != nil {
 		mode = before.Mode().Perm()
 	}
 	stage := fileinstall.Options{Permissions: &mode, Sync: true}
-	var check func(string) error
-	if beforeMutation != nil {
-		check = func(string) error { return beforeMutation() }
-	}
+	check := func(string) error { return t.validateManagedWorktreeMutation(target) }
 	if _, err := stage.Write(path, data, fileinstall.Rename, check); err != nil {
 		return err
 	}

@@ -207,6 +207,22 @@ func TestEncodingAndBinaryGuards(t *testing.T) {
 	}
 }
 
+func TestEditPreservesBOMAcrossCreateAndReplace(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "text.txt")
+	writeEditTestFile(t, target, "\ufeff \n", 0o644)
+	tool := newTestTool(t, dir)
+	for _, step := range []struct{ old, next string }{
+		{"", "first"},
+		{"first", "second"},
+	} {
+		requireEditSuccess(t, callEdit(t, tool, map[string]any{
+			"path": target, "old_string": step.old, "new_string": step.next,
+		}))
+		assertEditTestFileContent(t, target, "\ufeff"+step.next)
+	}
+}
+
 func TestDeletionIncludesFollowingNewlineAfterUniqueness(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "a.txt")
