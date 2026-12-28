@@ -846,24 +846,17 @@ func normalizeMetaSessionRebindReminder(meta *Meta) error {
 
 func (s *Store) SetGoal(objective string, actor GoalActor) (GoalState, CommitReceipt, error) {
 	return s.changeGoal(func(next *Meta) (GoalState, bool, error) {
-		goal, err := prepareActiveGoalState(GoalState{Objective: objective}, actor, next.Goal, storeTimestamp(s.options))
-		next.Goal = cloneGoalState(&goal)
-		return goal, true, err
+		if normalizeGoalActor(actor) == GoalActorAgent && next.Goal != nil && next.Goal.Status != GoalStatusComplete {
+			return GoalState{}, false, GoalAgentOverwriteBlockedError{Goal: *next.Goal}
+		}
+		now := storeTimestamp(s.options).UTC().Round(0)
+		goal := GoalState{
+			ID: uuid.NewString(), Objective: strings.TrimSpace(objective), Status: GoalStatusActive,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		next.Goal = &goal
+		return goal, true, nil
 	})
-}
-
-func (s *Store) ValidateGoalSet(objective string, actor GoalActor) error {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := prepareActiveGoalState(
-		GoalState{Objective: objective},
-		actor,
-		s.meta.Goal,
-		storeTimestamp(s.options),
-	)
-	return err
 }
 
 func (s *Store) SetGoalStatus(status GoalStatus, actor GoalActor) (GoalState, bool, CommitReceipt, error) {
@@ -919,34 +912,6 @@ func (s *Store) changeGoal(change func(*Meta) (GoalState, bool, error)) (GoalSta
 		return GoalState{}, receipt, err
 	}
 	return goal, receipt, err
-}
-
-func prepareActiveGoalState(
-	goal GoalState,
-	actor GoalActor,
-	current *GoalState,
-	now time.Time,
-) (GoalState, error) {
-	goal.Objective = strings.TrimSpace(goal.Objective)
-	goal.ID = strings.TrimSpace(goal.ID)
-	if goal.ID == "" {
-		goal.ID = uuid.NewString()
-	}
-	goal.Status = GoalStatusActive
-	normalizedActor := normalizeGoalActor(actor)
-	current = cloneGoalState(current)
-	if normalizedActor == GoalActorAgent && current != nil && current.Status != GoalStatusComplete {
-		return GoalState{}, GoalAgentOverwriteBlockedError{Goal: *current}
-	}
-	if goal.CreatedAt.IsZero() {
-		goal.CreatedAt = now
-	}
-	if goal.UpdatedAt.IsZero() {
-		goal.UpdatedAt = goal.CreatedAt
-	}
-	goal.CreatedAt = goal.CreatedAt.UTC().Round(0)
-	goal.UpdatedAt = goal.UpdatedAt.UTC().Round(0)
-	return goal, nil
 }
 
 func prepareGoalStatusState(

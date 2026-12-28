@@ -18,7 +18,7 @@ func TestGoalPersistenceDoesNotWaitForModelBoundary(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	result, err := engine.SetGoal(ctx, "persist before the next step", session.GoalActorUser)
+	result, err := engine.ApplyGoal(ctx, CurrentGoalSet{Objective: "persist before the next step", Actor: session.GoalActorUser}, GoalPreserveRuntime)
 	if err != nil {
 		t.Fatalf("set while model boundary is blocked: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestGoalNoticeCommitFailureKeepsGoalAndSurfacesRuntimeFeedback(t *testing.T
 	if err := engine.pauseRuntimeOperations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	result, err := engine.SetGoal(t.Context(), "keep the committed objective", session.GoalActorUser)
+	result, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "keep the committed objective", Actor: session.GoalActorUser}, GoalPreserveRuntime)
 	if err != nil || !result.MetadataReceipt.Committed {
 		t.Fatalf("SetGoal = %+v, %v", result, err)
 	}
@@ -75,7 +75,7 @@ func TestGoalSetContinuesNoticeAfterCommittedMetadataIssue(t *testing.T) {
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{Model: "gpt-6-sol"})
 	observer.armed = true
 
-	result, err := engine.SetGoal(t.Context(), "continue after metadata issue", session.GoalActorUser)
+	result, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "continue after metadata issue", Actor: session.GoalActorUser}, GoalPreserveRuntime)
 	if err == nil {
 		t.Fatal("SetGoal succeeded without reporting metadata observer failure")
 	}

@@ -54,13 +54,15 @@ func (s *Service) SetResolvedGoal(
 	if err != nil {
 		return serverapi.ResolvedGoalSetCommit{}, err
 	}
-	mutation := goalMutation{
-		kind:      goalMutationSet,
+	mutation := runtime.CurrentGoalSet{
 		Objective: strings.TrimSpace(req.Objective),
 		Actor:     session.GoalActor(strings.TrimSpace(req.Actor)),
-		StartLoop: req.ExecutionPolicy == runtimepb.GoalExecutionPolicy_GOAL_EXECUTION_POLICY_START_OR_CONTINUE,
 	}
-	result, operationErr := s.mutateGoal(ctx, sessionID, req.GetStepId(), mutation)
+	policy := runtime.GoalPreserveRuntime
+	if req.ExecutionPolicy == runtimepb.GoalExecutionPolicy_GOAL_EXECUTION_POLICY_START_OR_CONTINUE {
+		policy = runtime.GoalStartOrContinue
+	}
+	result, operationErr := s.mutateGoal(ctx, sessionID, req.GetStepId(), mutation, policy)
 	if operationErr != nil &&
 		(!result.Accepted() || errors.Is(operationErr, serverapi.ErrRuntimeUnavailable)) {
 		return serverapi.ResolvedGoalSetCommit{}, goalMutationError(operationErr)
@@ -96,13 +98,11 @@ func (s *Service) setGoalStatus(
 	if err != nil {
 		return nil, err
 	}
-	mutation := goalMutation{
-		kind:      goalMutationStatus,
-		Status:    status,
-		Actor:     session.GoalActor(strings.TrimSpace(req.Actor)),
-		StartLoop: status == session.GoalStatusActive,
+	mutation := runtime.CurrentGoalStatus{
+		Status: status,
+		Actor:  session.GoalActor(strings.TrimSpace(req.Actor)),
 	}
-	result, err := s.mutateGoal(ctx, sessionID, req.GetStepId(), mutation)
+	result, err := s.mutateGoal(ctx, sessionID, req.GetStepId(), mutation, runtime.GoalStartOrContinue)
 	if err != nil {
 		return nil, err
 	}
@@ -114,43 +114,27 @@ func (s *Service) ClearGoal(ctx context.Context, req *runtimepb.GoalClearRequest
 	if err != nil {
 		return nil, err
 	}
-	mutation := goalMutation{
-		kind:  goalMutationClear,
+	mutation := runtime.CurrentGoalClear{
 		Actor: session.GoalActor(strings.TrimSpace(req.Actor)),
 	}
-	result, err := s.mutateGoal(ctx, sessionID, "", mutation)
+	result, err := s.mutateGoal(ctx, sessionID, "", mutation, runtime.GoalPreserveRuntime)
 	if err != nil {
 		return nil, err
 	}
 	return goalResponseFromRuntimeResult(result, mutation)
 }
 
-type goalMutationKind uint8
-
-const (
-	goalMutationSet goalMutationKind = iota + 1
-	goalMutationStatus
-	goalMutationClear
-)
-
-type goalMutation struct {
-	kind      goalMutationKind
-	Objective string
-	Status    session.GoalStatus
-	Actor     session.GoalActor
-	StartLoop bool
-}
-
 func (s *Service) mutateGoal(
 	ctx context.Context,
 	sessionID runtimeids.SessionID,
 	rawStepID string,
-	mutation goalMutation,
+	mutation runtime.CurrentGoalOperation,
+	policy runtime.GoalLoopPolicy,
 ) (runtime.GoalCommandResult, error) {
 	if s == nil || s.authority == nil {
 		return runtime.GoalCommandResult{}, errors.New("session runtime authority is required")
 	}
-	if mutation.Actor == session.GoalActorAgent {
+	if mutation.GoalActor() == session.GoalActorAgent {
 		stepID, err := runtimeids.StepIDFromProto(rawStepID)
 		if err != nil {
 			return runtime.GoalCommandResult{}, err
@@ -165,14 +149,14 @@ func (s *Service) mutateGoal(
 	var dormant *runtime.GoalCommandResult
 	var dormantErr error
 	admission, err := s.authority.WithDormantSessionStore(ctx, descriptor, func(_ context.Context, store *session.Store) error {
-		if mutation.kind == goalMutationStatus && mutation.Status == session.GoalStatusActive {
+		if op, ok := mutation.(runtime.CurrentGoalStatus); ok && op.Status == session.GoalStatusActive {
 			if goal := store.Meta().Goal; goal != nil && goal.Status == session.GoalStatusPaused {
 				// Opening takes the same Session lock. Defer the transition
 				// to the live engine so a failed launch leaves the Goal paused.
 				return nil
 			}
 		}
-		result, err := applyDormantGoalMutation(store, mutation)
+		result, err := runtime.ApplyDormantGoal(store, mutation)
 		dormant, dormantErr = &result, err
 		if dormant.Accepted() {
 			return nil
@@ -193,26 +177,23 @@ func (s *Service) mutateGoal(
 			return runtime.GoalCommandResult{}, err
 		}
 	}
-	result, err := s.applyLiveGoalMutation(ctx, sessionID, mutation)
+	result, err := s.applyLiveGoalMutation(ctx, descriptor, mutation, policy)
 	return result, goalMutationError(err)
 }
 
 func (s *Service) applyLiveGoalMutation(
 	ctx context.Context,
-	sessionID runtimeids.SessionID,
-	mutation goalMutation,
+	descriptor session.SessionDescriptor,
+	mutation runtime.CurrentGoalOperation,
+	policy runtime.GoalLoopPolicy,
 ) (runtime.GoalCommandResult, error) {
 	var result runtime.GoalCommandResult
 	apply := func(runtimeCtx context.Context, engine *runtime.Engine) error {
 		var err error
-		result, err = applyLiveGoalMutation(runtimeCtx, engine, mutation)
+		result, err = engine.ApplyGoal(runtimeCtx, mutation, policy)
 		return err
 	}
-	descriptor, err := session.NewOpenSessionDescriptor(sessionID)
-	if err != nil {
-		return result, err
-	}
-	err = s.authority.RunCurrentTurn(ctx, descriptor, func(commit func() (bool, error)) (bool, error) {
+	err := s.authority.RunCurrentTurn(ctx, descriptor, func(commit func() (bool, error)) (bool, error) {
 		return commit()
 	}, func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
 		_, err := accept(func() (bool, error) {
@@ -224,7 +205,7 @@ func (s *Service) applyLiveGoalMutation(
 	if errors.Is(err, sessionruntime.ErrSessionWorkflowActivationActive) {
 		// Retained Workflow activation owns its next execution. Goal control
 		// may update it, but must not launch an ordinary Goal execution.
-		err = s.authority.WithRetainedWorkflowRuntime(ctx, sessionID, apply)
+		err = s.authority.WithRetainedWorkflowRuntime(ctx, descriptor.SessionID(), apply)
 	}
 	if result.Accepted() {
 		return result, err
@@ -236,127 +217,23 @@ func (s *Service) applyExactAgentGoalMutation(
 	ctx context.Context,
 	sessionID runtimeids.SessionID,
 	stepID runtimeids.StepID,
-	mutation goalMutation,
+	mutation runtime.CurrentGoalOperation,
 ) (runtime.GoalCommandResult, error) {
 	var result runtime.GoalCommandResult
 	err := s.authority.WithCurrentRuntime(ctx, sessionID, func(_ context.Context, engine *runtime.Engine) error {
-		active := engine.ActiveRun()
-		if active == nil || active.StepID != stepID.String() {
-			return runtime.ErrAgentGoalStepInactive
-		}
-		var operation runtime.CurrentGoalOperation
-		switch mutation.kind {
-		case goalMutationSet:
-			operation = runtime.CurrentGoalSet{Objective: mutation.Objective, Actor: mutation.Actor}
-		case goalMutationStatus:
-			operation = runtime.CurrentGoalStatus{Status: mutation.Status, Actor: mutation.Actor}
-		default:
+		if _, clear := mutation.(runtime.CurrentGoalClear); clear {
 			return errors.New("agent Goal mutation kind is invalid")
 		}
 		var err error
-		result, err = engine.ApplyGoalForStep(stepID, operation)
+		result, err = engine.ApplyGoalForStep(stepID, mutation)
 		return err
 	})
 	return result, err
 }
 
-func applyLiveGoalMutation(ctx context.Context, engine *runtime.Engine, mutation goalMutation) (runtime.GoalCommandResult, error) {
-	switch mutation.kind {
-	case goalMutationSet:
-		if err := engine.ValidateGoalSet(mutation.Objective, mutation.Actor); err != nil {
-			return runtime.GoalCommandResult{}, err
-		}
-		if mutation.StartLoop {
-			return engine.SetGoalAndStartLoop(ctx, mutation.Objective, mutation.Actor)
-		}
-		return engine.SetGoal(ctx, mutation.Objective, mutation.Actor)
-	case goalMutationStatus:
-		if mutation.Status == session.GoalStatusActive && mutation.StartLoop {
-			return engine.SetGoalStatusAndStartLoop(ctx, mutation.Status, mutation.Actor)
-		}
-		if mutation.Status == session.GoalStatusActive {
-			return engine.SetGoalStatusWithoutGoalLoopStart(ctx, mutation.Status, mutation.Actor)
-		}
-		return engine.SetGoalStatus(ctx, mutation.Status, mutation.Actor)
-	case goalMutationClear:
-		return engine.ClearGoal(ctx, mutation.Actor)
-	default:
-		return runtime.GoalCommandResult{}, fmt.Errorf("unsupported Goal mutation kind %d", mutation.kind)
-	}
-}
-
-func applyDormantGoalMutation(store *session.Store, mutation goalMutation) (runtime.GoalCommandResult, error) {
-	if store == nil {
-		return runtime.GoalCommandResult{}, errors.New("session store is required")
-	}
-	availability, err := store.GoalAvailability()
-	if err != nil {
-		return runtime.GoalCommandResult{}, err
-	}
-	switch mutation.kind {
-	case goalMutationSet:
-		goal, metadataReceipt, err := store.SetGoal(mutation.Objective, mutation.Actor)
-		result := runtimeGoalResult(goal, false, runtime.GoalCommandApplied, metadataReceipt, session.CommitReceipt{})
-		result.Availability = &availability
-		if err != nil || !metadataReceipt.Committed {
-			return result, err
-		}
-		noticeReceipt, noticeErr := runtime.SteerPersistedGoalNotice(store, runtime.GoalNoticeSet, &goal)
-		result.NoticeReceipt = noticeReceipt
-		return result, noticeErr
-	case goalMutationStatus:
-		if current := store.Meta().Goal; current != nil && current.Status == mutation.Status {
-			result := runtimeGoalResult(*current, false, runtime.GoalCommandNoop, session.CommitReceipt{}, session.CommitReceipt{})
-			result.Availability = &availability
-			return result, nil
-		}
-		goal, transitioned, metadataReceipt, err := store.SetGoalStatus(mutation.Status, mutation.Actor)
-		disposition := runtime.GoalCommandApplied
-		if err == nil && !transitioned {
-			disposition = runtime.GoalCommandNoop
-		}
-		result := runtimeGoalResult(goal, false, disposition, metadataReceipt, session.CommitReceipt{})
-		result.Availability = &availability
-		if err != nil || !transitioned || !metadataReceipt.Committed {
-			return result, err
-		}
-		noticeReceipt, noticeErr := runtime.SteerPersistedGoalNotice(store, runtime.GoalNoticeStatus, &goal)
-		result.NoticeReceipt = noticeReceipt
-		return result, noticeErr
-	case goalMutationClear:
-		goal, metadataReceipt, err := store.ClearGoal(mutation.Actor)
-		result := runtimeGoalResult(goal, true, runtime.GoalCommandApplied, metadataReceipt, session.CommitReceipt{})
-		result.Availability = &availability
-		if err != nil || !metadataReceipt.Committed {
-			return result, err
-		}
-		noticeReceipt, noticeErr := runtime.SteerPersistedGoalNotice(store, runtime.GoalNoticeClear, nil)
-		result.NoticeReceipt = noticeReceipt
-		return result, noticeErr
-	default:
-		return runtime.GoalCommandResult{}, fmt.Errorf("unsupported Goal mutation kind %d", mutation.kind)
-	}
-}
-
-func runtimeGoalResult(
-	goal session.GoalState,
-	cleared bool,
-	disposition runtime.GoalCommandDisposition,
-	metadataReceipt session.CommitReceipt,
-	noticeReceipt session.CommitReceipt,
-) runtime.GoalCommandResult {
-	return runtime.GoalCommandResult{
-		GoalState:       goal,
-		Cleared:         cleared,
-		Disposition:     disposition,
-		MetadataReceipt: metadataReceipt,
-		NoticeReceipt:   noticeReceipt,
-	}
-}
-
 func goalResponseFromRuntimeResult(
 	result runtime.GoalCommandResult,
-	mutation goalMutation,
+	mutation runtime.CurrentGoalOperation,
 ) (*runtimepb.GoalMutationSuccess, error) {
 	var availability *runtimepb.GoalAvailability
 	if result.Availability != nil {
@@ -367,7 +244,7 @@ func goalResponseFromRuntimeResult(
 	var response *runtimepb.GoalMutationSuccess
 	switch result.Disposition {
 	case runtime.GoalCommandApplied, runtime.GoalCommandNoop:
-		if mutation.kind == goalMutationClear {
+		if _, clear := mutation.(runtime.CurrentGoalClear); clear {
 			if !result.Cleared || result.Disposition != runtime.GoalCommandApplied {
 				return nil, errors.New("Goal Clear result is not authoritative")
 			}
@@ -395,11 +272,11 @@ func goalResponseFromRuntimeResult(
 	return response, nil
 }
 
-func goalMutationRequestedStatus(mutation goalMutation) (session.GoalStatus, bool) {
-	switch mutation.kind {
-	case goalMutationSet:
+func goalMutationRequestedStatus(mutation runtime.CurrentGoalOperation) (session.GoalStatus, bool) {
+	switch mutation := mutation.(type) {
+	case runtime.CurrentGoalSet:
 		return session.GoalStatusActive, true
-	case goalMutationStatus:
+	case runtime.CurrentGoalStatus:
 		return mutation.Status, true
 	default:
 		return "", false

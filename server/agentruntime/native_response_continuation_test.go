@@ -326,7 +326,7 @@ func TestEmptyNativeFinalPublishesCommittedRowsOnce(t *testing.T) {
 			}
 		},
 	})
-	if _, err := engine.SetGoal(t.Context(), "finish", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "finish", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := engine.SubmitUserMessage(t.Context(), "finish"); err != nil {

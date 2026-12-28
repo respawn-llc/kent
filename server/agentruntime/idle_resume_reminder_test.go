@@ -311,7 +311,7 @@ func TestFreshGoalStartExcludesIdleReminder(t *testing.T) {
 		Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 		IdleResumeReminderSeconds: textutil.Value(3600),
 	})
-	if _, err := engine.SetGoal(t.Context(), "finish the work", session.GoalActorUser); err != nil {
+	if _, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "finish the work", Actor: session.GoalActorUser}, GoalPreserveRuntime); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().Add(2 * time.Hour)

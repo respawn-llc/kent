@@ -61,7 +61,7 @@ func TestGoalQuestionRemainsInterruptibleAcrossCurrentTurnCompletion(t *testing.
 					return context.Cause(ctx)
 				}
 				_, err := accept(func() (bool, error) {
-					result, err := engine.SetGoalAndStartLoop(ctx, "ask before proceeding", session.GoalActorUser)
+					result, err := engine.ApplyGoal(ctx, runtime.CurrentGoalSet{Objective: "ask before proceeding", Actor: session.GoalActorUser}, runtime.GoalStartOrContinue)
 					return result.Accepted(), err
 				})
 				return err
