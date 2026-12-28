@@ -455,9 +455,9 @@ func TestNanoDecisionFailureIdentifiesSelectedConnection(t *testing.T) {
 	}{
 		{
 			name: "client creation rejects credentials",
-			factory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+			factory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 				return nil, preparationAuth
-			}),
+			},
 			wantErr: preparationAuth,
 		},
 		{name: "provider returns malformed probabilities", wantErr: llm.ErrInvalidRequest},
