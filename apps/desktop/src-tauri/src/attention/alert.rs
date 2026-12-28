@@ -1,6 +1,7 @@
 use super::log;
 use crate::attention_contract::kent::api::workflow_task::{
-    self as at, attention_notification_event::Payload, AttentionNotificationEvent,
+    self as at, attention_notification_event::Payload, attention_notification_id::Value as IDValue,
+    AttentionNotificationEvent,
 };
 use crate::AttentionNotificationActivation;
 use serde::{Deserialize, Serialize};
@@ -160,9 +161,10 @@ impl Alert {
             _ => None,
         };
         let id = pending.id.as_option().ok_or("Missing pending attention ID")?;
-        let question_batch_notification_id = (id.kind.as_known()
-            == Some(at::AttentionNotificationKind::SessionQuestionBatch))
-        .then(|| id.uuid.clone());
+        let question_batch_notification_id = match &id.value {
+            Some(IDValue::BatchUuid(uuid)) => Some(uuid.clone()),
+            _ => None,
+        };
         let (other_title, body) = match pending.state.ok_or("Missing pending attention state")? {
             State::Question(q) => {
                 let title = task.is_none().then(|| COPY.question_title.clone());
@@ -245,7 +247,10 @@ pub(super) fn id_key(id: &at::AttentionNotificationID) -> Result<String, &'stati
         .as_known()
         .filter(|kind| *kind != Kind::Unspecified)
         .ok_or("Unknown attention ID kind")?;
-    Ok(format!("{}:{}", kind as i32, id.uuid))
+    let value = match id.value.as_ref().ok_or("Missing attention ID value")? {
+        IDValue::Uuid(value) | IDValue::BatchUuid(value) => value,
+    };
+    Ok(format!("{}:{}", kind as i32, value))
 }
 
 fn nonempty(value: String) -> Option<String> {
@@ -389,7 +394,7 @@ mod tests {
             payload: Some(Payload::Pending(Box::new(at::AttentionNotification {
                 id: at::AttentionNotificationID {
                     kind: kind.into(),
-                    uuid: "notification-id".into(),
+                    value: Some(IDValue::Uuid("notification-id".into())),
                     ..Default::default()
                 }
                 .into(),

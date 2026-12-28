@@ -16,6 +16,7 @@ import (
 	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/clientui"
+	"core/shared/protoapi"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
@@ -140,6 +141,9 @@ func TestSessionQuestionBatchAttentionSurvivesGapBetweenAdmissions(t *testing.T)
 		pending.GetTarget().GetSessionPrompt().GetSessionId() != sessionID {
 		t.Fatalf("first Desktop alert = %v, %v; want two Questions targeting the Session", first, err)
 	}
+	if err := protoapi.Validate(first); err != nil {
+		t.Fatal(err)
+	}
 	resolvePendingPromptResourceForTest(registry, ref, scope, ids[0])
 	session, err := registry.SubscribeSessionAttentionNotifications(t.Context(), &attentionpb.SubscribeRequest{SessionId: sessionID})
 	if err != nil {
@@ -159,8 +163,11 @@ func TestSessionQuestionBatchAttentionSurvivesGapBetweenAdmissions(t *testing.T)
 	last, err := desktop.Next(shortRegistryContext(t))
 	resolvedID := last.GetResolved().GetId()
 	if err != nil || resolvedID == nil || resolvedID.GetKind() != pending.GetId().GetKind() ||
-		resolvedID.GetUuid() != pending.GetId().GetUuid() {
+		resolvedID.GetBatchUuid() != pending.GetId().GetBatchUuid() {
 		t.Fatalf("Desktop dismissal = %v, %v; want %v", last, err, pending.GetId())
+	}
+	if err := protoapi.Validate(last); err != nil {
+		t.Fatal(err)
 	}
 }
 

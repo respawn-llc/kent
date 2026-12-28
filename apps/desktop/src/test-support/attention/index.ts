@@ -67,7 +67,7 @@ export function approvalAttentionFixture(taskID: string) {
 const workflowID = "11111111-1111-4111-8111-111111111111";
 
 const pendingQuestion = create(pb.AttentionNotificationSchema, {
-  id: { kind: pb.AttentionNotificationKind.QUESTION, uuid: "step-1" },
+  id: { kind: pb.AttentionNotificationKind.QUESTION, value: { case: "uuid", value: "step-1" } },
   occurredAt: { seconds: 1n, nanos: 0 },
   revision: 1n,
   state: {

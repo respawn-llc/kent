@@ -21,7 +21,7 @@ export function emitQuestionBatchRevision(transport: FakeRpcTransport, revision:
       payload: {
         case: "pending",
         value: {
-          id: { kind: pb.AttentionNotificationKind.QUESTION, uuid: "batch-1" },
+          id: { kind: pb.AttentionNotificationKind.QUESTION, value: { case: "uuid", value: "batch-1" } },
           revision: BigInt(revision),
           occurredAt: { seconds: 1_789_578_000n, nanos: 0 },
           target: {

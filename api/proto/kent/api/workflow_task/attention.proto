@@ -366,10 +366,23 @@ message AttentionNotificationID {
     defined_only: true
     not_in: [0]
   }];
-  string uuid = 2 [
-    (buf.validate.field).string.min_len = 1,
-    (buf.validate.field).string.(kent.api.shared.nonblank) = true
-  ];
+  oneof value {
+    option (buf.validate.oneof).required = true;
+    string uuid = 2 [
+      (buf.validate.field).string.min_len = 1,
+      (buf.validate.field).string.(kent.api.shared.nonblank) = true
+    ];
+    string batch_uuid = 3 [
+      (buf.validate.field).string.min_len = 1,
+      (buf.validate.field).string.uuid = true,
+      (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+    ];
+  }
+  option (buf.validate.message).cel = {
+    id: "kent.workflow_task.attention_id_value_kind"
+    message: "Session Question batches require the batch UUID variant"
+    expression: "(this.kind == 5) == has(this.batch_uuid)"
+  };
 }
 
 message WorkflowApprovalState {

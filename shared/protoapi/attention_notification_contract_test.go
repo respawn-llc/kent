@@ -31,7 +31,10 @@ func TestWorkflowQuestionNotificationRequiresQuestionFocus(t *testing.T) {
 			}
 		}
 		message := &taskpb.AttentionNotification{
-			Id:         &taskpb.AttentionNotificationID{Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION, Uuid: "batch-1"},
+			Id: &taskpb.AttentionNotificationID{
+				Kind:  taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_QUESTION,
+				Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "batch-1"},
+			},
 			OccurredAt: timestamppb.Now(), Revision: 1,
 			State: &taskpb.AttentionNotification_Question{Question: &attentionpb.QuestionState{DisplayCount: 2}},
 			Target: &taskpb.AttentionNotificationTarget{
@@ -49,7 +52,8 @@ func TestWorkflowQuestionNotificationRequiresQuestionFocus(t *testing.T) {
 func TestAttentionNotificationKeyMustBeNonblank(t *testing.T) {
 	for _, value := range []string{" \t ", "approval-key"} {
 		message := &taskpb.AttentionNotificationID{
-			Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL, Uuid: value,
+			Kind:  taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL,
+			Value: &taskpb.AttentionNotificationID_Uuid{Uuid: value},
 		}
 		if err := protoapi.Validate(message); (err == nil) != (value == "approval-key") {
 			t.Errorf("notification key %q acceptance = %v", value, err)
@@ -118,7 +122,7 @@ func TestAttentionNotificationStateRequiresMatchingIdentityAndTarget(t *testing.
 	}
 	for _, variant := range variants {
 		message := proto.Clone(variant.message).(*taskpb.AttentionNotification)
-		message.Id = &taskpb.AttentionNotificationID{Uuid: "notification-1"}
+		message.Id = &taskpb.AttentionNotificationID{Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "notification-1"}}
 		message.OccurredAt = timestamppb.Now()
 		message.Revision = 1
 		for _, identity := range variants {
@@ -140,8 +144,8 @@ func TestAttentionNotificationStateRequiresMatchingIdentityAndTarget(t *testing.
 func TestAttentionNotificationRejectsGoZeroOccurrenceTime(t *testing.T) {
 	for _, occurredAt := range []time.Time{{}, time.Unix(0, 0), time.Unix(-1, 0)} {
 		id := &taskpb.AttentionNotificationID{
-			Kind: taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL,
-			Uuid: "approval-key",
+			Kind:  taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL,
+			Value: &taskpb.AttentionNotificationID_Uuid{Uuid: "approval-key"},
 		}
 		messages := []proto.Message{
 			&taskpb.ResolvedAttentionNotification{Id: id, OccurredAt: timestamppb.New(occurredAt)},
