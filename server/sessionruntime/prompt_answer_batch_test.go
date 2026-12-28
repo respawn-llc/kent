@@ -390,11 +390,9 @@ func clonePromptBatchEntries(entries ...*executionPromptEntry) []*executionPromp
 func promptQuestionAnswer(toolCallID string, selected *int, freeform *string) PromptAnswerCommand {
 	return PromptAnswerCommand{
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
-		Payload: PromptQuestionAnswerCommand{
-			Answer: tools.AskQuestionAnswer{
-				SelectedOptionNumber: selected,
-				Freeform:             freeform,
-			},
+		Payload: tools.AskQuestionAnswer{
+			SelectedOptionNumber: selected,
+			Freeform:             freeform,
 		},
 	}
 }
@@ -402,11 +400,9 @@ func promptQuestionAnswer(toolCallID string, selected *int, freeform *string) Pr
 func promptApprovalAnswer(toolCallID string, decision tools.AskQuestionApprovalDecision, commentary *string) PromptAnswerCommand {
 	return PromptAnswerCommand{
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
-		Payload: PromptApprovalAnswerCommand{
-			Answer: tools.AskQuestionApproval{
-				Decision:   decision,
-				Commentary: commentary,
-			},
+		Payload: tools.AskQuestionApproval{
+			Decision:   decision,
+			Commentary: commentary,
 		},
 	}
 }
@@ -414,7 +410,7 @@ func promptApprovalAnswer(toolCallID string, decision tools.AskQuestionApprovalD
 func promptDeclined(toolCallID string) PromptAnswerCommand {
 	return PromptAnswerCommand{
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
-		Payload:    PromptDeclinedCommand{},
+		Payload:    tools.PromptDeclined{},
 	}
 }
 

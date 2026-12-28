@@ -220,16 +220,16 @@ func (h *approvalActionHarness) release() {
 	releaseApprovalActionGate(h.feed.resolvedGate, &h.feed.resolvedOnce)
 	h.releaseOnce.Do(func() { close(h.releaseConsumer) })
 }
-func (h *approvalActionHarness) resolve(ctx context.Context, payload PromptAnswerPayload) promptBatchCallResult {
+func (h *approvalActionHarness) resolve(ctx context.Context, payload tools.PromptAnswerPayload) promptBatchCallResult {
 	results, err := h.authority.ResolvePromptBatch(ctx, h.sessionID, h.pending.stepID, []PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(h.pending.requestID), Payload: payload,
 	}})
 	return promptBatchCallResult{results: results, err: err}
 }
-func approvalActionAnswer(decision tools.AskQuestionApprovalDecision, commentary *string) PromptAnswerPayload {
-	return PromptApprovalAnswerCommand{Answer: tools.AskQuestionApproval{Decision: decision, Commentary: commentary}}
+func approvalActionAnswer(decision tools.AskQuestionApprovalDecision, commentary *string) tools.PromptAnswerPayload {
+	return tools.AskQuestionApproval{Decision: decision, Commentary: commentary}
 }
-func beginApprovalAction(h *approvalActionHarness, ctx context.Context, payload PromptAnswerPayload) <-chan promptBatchCallResult {
+func beginApprovalAction(h *approvalActionHarness, ctx context.Context, payload tools.PromptAnswerPayload) <-chan promptBatchCallResult {
 	done := make(chan promptBatchCallResult, 1)
 	go func() { done <- h.resolve(ctx, payload) }()
 	return done
@@ -308,7 +308,7 @@ func approvalActionRows(t *testing.T, h *approvalActionHarness, commentary strin
 	}
 	return users, toolRows
 }
-func requireApprovalActionTerminal(t *testing.T, h *approvalActionHarness, payload PromptAnswerPayload) {
+func requireApprovalActionTerminal(t *testing.T, h *approvalActionHarness, payload tools.PromptAnswerPayload) {
 	t.Helper()
 	result := h.resolve(context.Background(), payload)
 	requireApproval(t, result.err == nil && len(result.results) == 1 && result.results[0].Outcome == PromptAnswerOutcomeSkipped,
@@ -334,7 +334,7 @@ func TestApprovalActionCallerCancellationAfterCommit(t *testing.T) {
 	commentary := "caller cancellation commentary"
 	tests := []struct {
 		name          string
-		payload       PromptAnswerPayload
+		payload       tools.PromptAnswerPayload
 		commentary    string
 		allow, second bool
 	}{
@@ -342,7 +342,7 @@ func TestApprovalActionCallerCancellationAfterCommit(t *testing.T) {
 		{"Allow no commentary", approvalActionAnswer(tools.AskQuestionApprovalDecisionAllowOnce, nil), "", true, false},
 		{"Allow session", approvalActionAnswer(tools.AskQuestionApprovalDecisionAllowSession, nil), "", true, true},
 		{"Deny commentary", approvalActionAnswer(tools.AskQuestionApprovalDecisionDeny, &commentary), commentary, false, false},
-		{"Decline", PromptDeclinedCommand{}, "", false, false},
+		{"Decline", tools.PromptDeclined{}, "", false, false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -429,13 +429,13 @@ func TestApprovalActionConcurrentWinnerOrders(t *testing.T) {
 	allowCommentary, denyCommentary := "allow winner", "deny winner"
 	for _, test := range []struct {
 		name          string
-		first, second PromptAnswerPayload
+		first, second tools.PromptAnswerPayload
 		allow         bool
 	}{
 		{"Allow before Deny", approvalActionAnswer(tools.AskQuestionApprovalDecisionAllowOnce, &allowCommentary), approvalActionAnswer(tools.AskQuestionApprovalDecisionDeny, &denyCommentary), true},
 		{"Deny before Allow", approvalActionAnswer(tools.AskQuestionApprovalDecisionDeny, &denyCommentary), approvalActionAnswer(tools.AskQuestionApprovalDecisionAllowOnce, &allowCommentary), false},
-		{"Allow before decline", approvalActionAnswer(tools.AskQuestionApprovalDecisionAllowOnce, &allowCommentary), PromptDeclinedCommand{}, true},
-		{"Decline before Allow", PromptDeclinedCommand{}, approvalActionAnswer(tools.AskQuestionApprovalDecisionAllowOnce, &allowCommentary), false},
+		{"Allow before decline", approvalActionAnswer(tools.AskQuestionApprovalDecisionAllowOnce, &allowCommentary), tools.PromptDeclined{}, true},
+		{"Decline before Allow", tools.PromptDeclined{}, approvalActionAnswer(tools.AskQuestionApprovalDecisionAllowOnce, &allowCommentary), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h := newApprovalActionHarness(t, approvalActionHarnessOptions{blockResolved: true})

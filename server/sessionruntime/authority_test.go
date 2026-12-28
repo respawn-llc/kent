@@ -2676,7 +2676,7 @@ func TestPromptStoreMutationsDoNotRequireAuthorityLock(t *testing.T) {
 		}
 		_, resolveErr := store.ResolvePromptBatch(context.Background(), stepID, []PromptAnswerCommand{{
 			ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
-			Payload:    PromptQuestionAnswerCommand{Answer: resolution},
+			Payload:    resolution,
 		}})
 		submitDone <- resolveErr
 	}()
@@ -2914,7 +2914,7 @@ func TestAuthorityResolvePromptBatchUsesExactFullKey(t *testing.T) {
 	}
 	results, err := authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(askID),
-		Payload:    PromptQuestionAnswerCommand{Answer: testQuestionResolution("late")},
+		Payload:    testQuestionResolution("late"),
 	}})
 	if err != nil || len(results) != 1 || results[0].Outcome != PromptAnswerOutcomeSkipped {
 		t.Fatalf("retired prompt batch = (%+v, %v), want skipped", results, err)

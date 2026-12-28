@@ -43,7 +43,7 @@ func resolveAuthorityQuestionForTest(
 ) error {
 	_, err := authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
-		Payload:    PromptQuestionAnswerCommand{Answer: answer},
+		Payload:    answer,
 	}})
 	return err
 }

@@ -227,7 +227,7 @@ func TestCurrentNodeControllerArbitratesPendingApproval(t *testing.T) {
 			submitAnswer := func() {
 				results, answerErr := fixture.authority.ResolvePromptBatch(context.Background(), pending.sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
 					ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
-					Payload:    sessionruntime.PromptApprovalAnswerCommand{Answer: askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce}},
+					Payload:    askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce},
 				}})
 				answerDone <- currentNodeApprovalAnswerResult{results: results, err: answerErr}
 			}

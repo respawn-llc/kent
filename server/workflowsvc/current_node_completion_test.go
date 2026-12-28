@@ -203,9 +203,9 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	go func() {
 		results, resolveErr := authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
 			ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
-			Payload: sessionruntime.PromptApprovalAnswerCommand{Answer: tools.AskQuestionApproval{
+			Payload: tools.AskQuestionApproval{
 				Decision: tools.AskQuestionApprovalDecisionAllowOnce, Commentary: &commentary,
-			}},
+			},
 		}})
 		answerDone <- approvalCompletionAsync[[]sessionruntime.PromptAnswerResult]{value: results, err: resolveErr}
 	}()

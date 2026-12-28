@@ -11,29 +11,9 @@ import (
 	"core/shared/runtimeids"
 )
 
-type PromptQuestionAnswerCommand struct {
-	Answer tools.AskQuestionAnswer
-}
-
-func (PromptQuestionAnswerCommand) promptAnswerPayload() {}
-
-type PromptApprovalAnswerCommand struct {
-	Answer tools.AskQuestionApproval
-}
-
-func (PromptApprovalAnswerCommand) promptAnswerPayload() {}
-
-type PromptDeclinedCommand struct{}
-
-func (PromptDeclinedCommand) promptAnswerPayload() {}
-
-type PromptAnswerPayload interface {
-	promptAnswerPayload()
-}
-
 type PromptAnswerCommand struct {
 	ToolCallID runtimeids.ToolCallID
-	Payload    PromptAnswerPayload
+	Payload    tools.PromptAnswerPayload
 }
 
 type PromptAnswerOutcome string
@@ -220,18 +200,14 @@ func promptResolutionForCommand(
 	request tools.AskQuestionRequest,
 	command PromptAnswerCommand,
 ) (executionPromptResult, error) {
-	var resolution tools.AskQuestionResolution
 	switch answer := command.Payload.(type) {
-	case PromptQuestionAnswerCommand:
-		resolution = answer.Answer
-	case PromptApprovalAnswerCommand:
-		resolution = answer.Answer
-	case PromptDeclinedCommand:
+	case tools.AskQuestionResolution:
+		return resolvedExecutionPromptResult(answer), tools.ValidateAskQuestionResolution(request, answer)
+	case tools.PromptDeclined:
 		return declinedExecutionPromptResult(context.Canceled), nil
 	default:
 		return executionPromptResult{}, errors.New("prompt answer command payload is invalid")
 	}
-	return resolvedExecutionPromptResult(resolution), tools.ValidateAskQuestionResolution(request, resolution)
 }
 
 func skippedPromptAnswerResults(commands []PromptAnswerCommand) []PromptAnswerResult {

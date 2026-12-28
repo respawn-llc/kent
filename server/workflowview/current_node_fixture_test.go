@@ -2,7 +2,6 @@ package workflowview
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -510,18 +509,9 @@ func resolveWorkflowViewPrompt(
 	if err != nil {
 		return err
 	}
-	var payload sessionruntime.PromptAnswerPayload
-	switch value := resolution.(type) {
-	case tools.AskQuestionAnswer:
-		payload = sessionruntime.PromptQuestionAnswerCommand{Answer: value}
-	case tools.AskQuestionApproval:
-		payload = sessionruntime.PromptApprovalAnswerCommand{Answer: value}
-	default:
-		return fmt.Errorf("unsupported prompt resolution %T", resolution)
-	}
 	_, err = authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
-		Payload:    payload,
+		Payload:    resolution,
 	}})
 	return err
 }

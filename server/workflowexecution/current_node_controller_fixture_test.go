@@ -642,7 +642,7 @@ func (f currentNodeQuestionFixture) answerPromptBatch(
 	}
 	results, err := f.authority.ResolvePromptBatch(ctx, pending.sessionID, parsedStepID, []sessionruntime.PromptAnswerCommand{{
 		ToolCallID: runtimeids.ToolCallID(toolCallID),
-		Payload:    sessionruntime.PromptQuestionAnswerCommand{Answer: answer},
+		Payload:    answer,
 	}})
 	if err != nil {
 		return "", err
