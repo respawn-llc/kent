@@ -1018,8 +1018,8 @@ func TestResponsesSocketKeepsFinalizedArrivalOrderAcrossReload(t *testing.T) {
 	if restored.NativeResponse.PresentationItems()[0].Content == nil || *restored.NativeResponse.PresentationItems()[0].Content != *native.PresentationItems()[0].Content {
 		t.Fatal("assistant presentation changed after reload")
 	}
-	facts := restored.NativeResponse.ReasoningPresentation()
-	if len(facts) != 1 || facts[0].OutputIndex != 1 || facts[0].DurationMs == nil || *facts[0].DurationMs != 123 {
+	facts := restored.NativeResponse.PresentationItems()[1].ReasoningSummary
+	if len(facts) != 1 || facts[0].DurationMs == nil || *facts[0].DurationMs != 123 {
 		t.Fatalf("reasoning presentation moved after reload: %+v", facts)
 	}
 	request.Items = PrepareResponsesInputItems(ItemsFromMessages([]Message{restored}))

@@ -57,4 +57,9 @@ func TestNativeGrokReasoningPresentationPreservesBoldText(t *testing.T) {
 	if len(display) != 1 || len(display[0].ReasoningSummary) != 1 || display[0].ReasoningSummary[0].Text != summary {
 		t.Fatalf("Grok reasoning presentation = %+v, want unchanged summary", display)
 	}
+	display[0].ReasoningSummary[0].Text = "edited"
+	if message.NativeResponse.ReasoningEntries()[0].Text != summary ||
+		message.NativeResponse.PresentationItems()[0].ReasoningSummary[0].Text != summary {
+		t.Fatal("presentation edit changed accepted Grok reasoning")
+	}
 }
