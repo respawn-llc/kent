@@ -15,8 +15,6 @@ import (
 	"core/shared/toolspec"
 )
 
-type questionBatchTestHandler struct{}
-
 func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
 	var finished atomic.Int32
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
@@ -34,11 +32,12 @@ func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareQuestionBatch(engine, calls); err != nil {
+	batch, err := prepareQuestionBatch(engine, calls)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	err = engine.executePreparedToolCalls(t.Context(), step, calls, testResultGroupCollector(t, "different-call"))
+	err = engine.executePreparedToolCalls(t.Context(), step, calls, testResultGroupCollector(t, "different-call"), batch)
 	if err == nil || finished.Load() != 1 {
 		t.Fatalf("rejected report: err=%v, finished=%d", err, finished.Load())
 	}
@@ -102,10 +101,6 @@ func TestSkippedQuestionCandidatePublishesFinishedBeforeEarlierQuestionAnswer(t 
 	}
 }
 
-func (questionBatchTestHandler) Call(context.Context, tools.Call) (tools.Result, error) {
-	return tools.Result{}, nil
-}
-
 func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) {
 	broker := tools.NewAskQuestionBroker()
 	pending := make(chan tools.AskQuestionRequest, 5)
@@ -157,7 +152,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 		select {
 		case request := <-pending:
 			seen[string(request.ToolCallID)] = true
-			if request.QuestionBatch == nil || len(request.QuestionBatch.ToolCallIDs()) != len(calls) {
+			if request.QuestionBatch == nil || !request.QuestionBatch.Matches([]string{"ask-0", "ask-1", "ask-2", "ask-3", "ask-4"}) {
 				t.Fatalf("Question has no original batch metadata: %+v", request)
 			}
 		case <-time.After(3 * time.Second):
@@ -175,10 +170,6 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 	if err := <-done; err != nil {
 		t.Fatalf("execute batch: %v", err)
 	}
-}
-
-func (questionBatchTestHandler) QuestionsEnabled() bool {
-	return true
 }
 
 func TestFiveSlowQuestionsEmitOneReminderOnlyWhenBatchResumes(t *testing.T) {
@@ -326,34 +317,5 @@ func TestOrdinaryCompletionRecordsActivityBeforeSiblingQuestionAnswer(t *testing
 	}
 	if got := store.ContextFacts().LastAgentActivityAt; got == nil || !got.Equal(completedAt) {
 		t.Fatalf("Question answer refreshed activity: %v, want %v", got, completedAt)
-	}
-}
-
-func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.T) {
-	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
-		newTestToolRegistry(t, tools.HandlerRegistration{
-			ID:      toolspec.ToolAskQuestion,
-			Handler: questionBatchTestHandler{},
-		}), Config{Model: "gpt-6-sol"})
-	prepared, err := prepareExecutorToolCalls(engine, []llm.ToolCall{
-		{ID: "ask-1", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"First?"}`)},
-		{ID: "ask-2", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Second?"}`)},
-	})
-	if err != nil {
-		t.Fatalf("prepareExecutorToolCalls: %v", err)
-	}
-	if err := prepareQuestionBatch(engine, prepared); err != nil {
-		t.Fatal(err)
-	}
-	for index, call := range prepared {
-		if call.askQuestionBatch == nil {
-			t.Fatalf("prepared call %d has no question batch", index)
-		}
-		if position, ok := call.askQuestionBatch.Position(call.call.ID); !ok || position != index {
-			t.Fatalf("prepared call %d batch = %+v", index, call.askQuestionBatch)
-		}
-		if !call.askQuestionBatch.Matches([]string{"ask-1", "ask-2"}) {
-			t.Fatalf("prepared call %d prompt order = %v", index, call.askQuestionBatch.ToolCallIDs())
-		}
 	}
 }

@@ -45,9 +45,10 @@ type completedResponsePreflightRejection struct {
 }
 
 type acceptedResponseCalls struct {
-	local   []executorToolCall
-	hosted  []hostedToolExecution
-	ordered []llm.ToolCall
+	local     []executorToolCall
+	hosted    []hostedToolExecution
+	ordered   []llm.ToolCall
+	collector *resultGroupCollector
 }
 
 func (e *Engine) planAcceptedResponseCalls(
@@ -67,43 +68,48 @@ func (e *Engine) planAcceptedResponseCalls(
 }
 
 func (c acceptedResponseCalls) hasCalls() bool {
-	return len(c.ordered) > 0
+	return c.collector != nil
 }
 
 func orderAcceptedCalls(local []executorToolCall, hosted []hostedToolExecution, items []llm.ResponseItem) (acceptedResponseCalls, error) {
 	calls := acceptedResponseCalls{local: local, hosted: hosted}
-	calls.ordered = make([]llm.ToolCall, 0, len(local)+len(hosted))
-	for _, execution := range local {
-		calls.ordered = append(calls.ordered, execution.call)
-	}
-	for _, execution := range hosted {
-		calls.ordered = append(calls.ordered, execution.Call)
-	}
-	byID := make(map[runtimeids.ToolCallID]*llm.ToolCall, len(calls.ordered))
-	for i := range calls.ordered {
-		call := &calls.ordered[i]
-		if err := call.ID.Validate(); err != nil {
-			return acceptedResponseCalls{}, fmt.Errorf("accepted tool call ID: %w", err)
-		}
-		if _, exists := byID[call.ID]; exists {
-			return acceptedResponseCalls{}, fmt.Errorf("accepted tool call ID %q is duplicated", call.ID)
-		}
-		byID[call.ID] = call
-	}
-	if len(hosted) == 0 || len(local) == 0 {
+	count := len(local) + len(hosted)
+	if count == 0 {
 		return calls, nil
 	}
+	calls.ordered = make([]llm.ToolCall, 0, count)
+	if len(hosted) == 0 || len(local) == 0 {
+		for _, execution := range local {
+			calls.ordered = append(calls.ordered, execution.call)
+		}
+		for _, execution := range hosted {
+			calls.ordered = append(calls.ordered, execution.Call)
+		}
+	} else if err := calls.orderMixed(items); err != nil {
+		return acceptedResponseCalls{}, err
+	}
+	collector, err := newResultGroupCollector(calls.ordered)
+	if err != nil {
+		return acceptedResponseCalls{}, err
+	}
+	calls.collector = collector
+	return calls, nil
+}
 
+func (calls *acceptedResponseCalls) orderMixed(items []llm.ResponseItem) error {
+	byID := make(map[runtimeids.ToolCallID]*llm.ToolCall, len(calls.local))
+	for i := range calls.local {
+		call := &calls.local[i].call
+		byID[call.ID] = call
+	}
 	byPosition := make([]*llm.ToolCall, len(items))
-	for i := range hosted {
-		position, call := hosted[i].outputPosition, &hosted[i].Call
+	for i := range calls.hosted {
+		position, call := calls.hosted[i].outputPosition, &calls.hosted[i].Call
 		if position < 0 || position >= len(items) || byPosition[position] != nil {
-			return acceptedResponseCalls{}, fmt.Errorf("hosted tool call %q has invalid or duplicate output position %d", call.ID, position)
+			return fmt.Errorf("hosted tool call %q has invalid or duplicate output position %d", call.ID, position)
 		}
 		byPosition[position] = call
-		delete(byID, call.ID)
 	}
-	matched := make(map[runtimeids.ToolCallID]int, len(local))
 	for index, item := range items {
 		if item.Type != llm.ResponseItemTypeFunctionCall && item.Type != llm.ResponseItemTypeCustomToolCall {
 			continue
@@ -115,24 +121,21 @@ func orderAcceptedCalls(local []executorToolCall, hosted []hostedToolExecution, 
 				continue
 			}
 			if previous := byPosition[index]; previous != nil {
-				return acceptedResponseCalls{}, fmt.Errorf("accepted tool calls %q and %q share canonical output position %d", previous.ID, call.ID, index)
+				return fmt.Errorf("accepted tool calls %q and %q share canonical output position %d", previous.ID, call.ID, index)
 			}
 			byPosition[index] = call
-			matched[call.ID]++
 		}
 	}
-	for _, execution := range local {
-		if count := matched[execution.call.ID]; count != 1 {
-			return acceptedResponseCalls{}, fmt.Errorf("mixed accepted local tool call %q has %d canonical output positions, want 1", execution.call.ID, count)
-		}
-	}
-	calls.ordered = make([]llm.ToolCall, 0, len(calls.ordered))
 	for _, call := range byPosition {
 		if call != nil {
 			calls.ordered = append(calls.ordered, *call)
 		}
 	}
-	return calls, nil
+	// The collector rejects repeated IDs, including one call matching multiple positions.
+	if want := len(calls.local) + len(calls.hosted); len(calls.ordered) != want {
+		return fmt.Errorf("matched %d canonical output positions for %d accepted tool calls", len(calls.ordered), want)
+	}
+	return nil
 }
 
 func (e *Engine) runStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {

@@ -82,8 +82,8 @@ func newResultGroupCollector(roster []llm.ToolCall) (*resultGroupCollector, erro
 	slots := make([]resultGroupSlot, len(roster))
 	byID := make(map[runtimeids.ToolCallID]*resultGroupSlot, len(roster))
 	for ordinal, call := range roster {
-		if call.ID == "" {
-			return nil, fmt.Errorf("result group call %d ID is required", ordinal)
+		if err := call.ID.Validate(); err != nil {
+			return nil, fmt.Errorf("result group call %d ID: %w", ordinal, err)
 		}
 		if _, exists := byID[call.ID]; exists {
 			return nil, fmt.Errorf("result group call ID %q is duplicated", call.ID)

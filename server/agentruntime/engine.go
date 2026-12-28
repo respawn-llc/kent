@@ -867,7 +867,7 @@ func (e *Engine) executeUserShell(ctx context.Context, stepID string, command ru
 	_, registered := e.registry.Get(toolspec.ToolExecCommand)
 	result, completed, execErr := e.executePreparedToolCall(ctx, stepID, executorToolCall{
 		call: call, toolID: toolspec.ToolExecCommand, knownTool: true,
-	})
+	}, nil)
 	if !completed {
 		if execErr == nil {
 			execErr = errors.New("shell tool execution returned no result")
@@ -1053,13 +1053,11 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 	calls acceptedResponseCalls,
 ) ([]tools.Result, bool, error) {
 	prepared := calls.local
-	if err := prepareQuestionBatch(e, prepared); err != nil {
-		return nil, false, err
-	}
-	collector, err := newResultGroupCollector(calls.ordered)
+	batch, err := prepareQuestionBatch(e, prepared)
 	if err != nil {
 		return nil, false, err
 	}
+	collector := calls.collector
 	abortBeforeLocalExecution := func(cause error) ([]tools.Result, bool, error) {
 		return nil, false, e.abortResultGroupForOperationalFailure(stepID, collector, cause)
 	}
@@ -1104,7 +1102,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 			return abortBeforeLocalExecution(fatal)
 		}
 	}
-	executeErr := e.executePreparedToolCalls(ctx, stepID, prepared, collector)
+	executeErr := e.executePreparedToolCalls(ctx, stepID, prepared, collector, batch)
 	postJoin, err := e.coordinateAcceptedResponsePostJoinForOwner(
 		ctx,
 		stepID,
