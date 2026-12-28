@@ -92,7 +92,8 @@ enum Observation {
     Running(tauri::async_runtime::JoinHandle<()>),
     Stopped,
     Failed {
-        pending_notice: Option<attention_stream::FailureReport>,
+        failure: attention_stream::FailureReport,
+        presented_in: Option<String>,
     },
 }
 
@@ -247,7 +248,8 @@ impl Owner {
                 if !recovering || !end.transient() {
                     *owner.observation.lock().expect("Attention observation") =
                         Observation::Failed {
-                            pending_notice: Some(end.failure()),
+                            failure: end.failure(),
+                            presented_in: None,
                         };
                     owner.report_failure(&app);
                     break;
@@ -258,27 +260,35 @@ impl Owner {
         Ok(())
     }
 
-    fn report_failure(&self, app: &AppHandle) {
+    fn report_failure<R: tauri::Runtime>(&self, app: &AppHandle<R>) {
         let windows = self.receivers.windows(app);
         let Some(window) = toast_window(&windows) else {
             return;
         };
+        let mut observation = self.observation.lock().expect("Attention observation");
+        let Observation::Failed {
+            failure,
+            presented_in,
+        } = &mut *observation
+        else {
+            return;
+        };
+        if presented_in.is_some() {
+            return;
+        }
         let key = window
             .receiver
             .as_deref()
             .expect("selected an attention receiver");
-        let mut observation = self.observation.lock().expect("Attention observation");
-        let Observation::Failed { pending_notice } = &mut *observation else {
-            return;
-        };
-        let Some(failure) = pending_notice.clone() else {
-            return;
-        };
-        match self
-            .receivers
-            .send(app, &window.label, key, WindowEvent::Failed { failure })
-        {
-            Ok(true) => *pending_notice = None,
+        match self.receivers.send(
+            app,
+            &window.label,
+            key,
+            WindowEvent::Failed {
+                failure: failure.clone(),
+            },
+        ) {
+            Ok(true) => *presented_in = Some(window.label.clone()),
             Ok(false) => {}
             Err(error) => log("Show attention failure", &error),
         }
@@ -344,7 +354,24 @@ impl Owner {
     }
 
     pub(super) fn window_closed(app: &AppHandle, label: &str) {
+        let owner = app.state::<Self>();
         Self::remove_receiver(app, label, None);
+        {
+            let mut observation = owner.observation.lock().expect("Attention observation");
+            match &mut *observation {
+                Observation::Failed { presented_in, .. }
+                    if presented_in.as_deref() == Some(label) =>
+                {
+                    *presented_in = None;
+                }
+                _ => {}
+            }
+        }
+        owner.report_failure(app);
+    }
+
+    pub(super) fn window_shown<R: tauri::Runtime>(app: &AppHandle<R>) {
+        app.state::<Self>().report_failure(app);
     }
 
     fn remove_receiver(app: &AppHandle, label: &str, expected: Option<&str>) {
@@ -375,6 +402,7 @@ impl Owner {
     }
 
     pub(super) fn window_focused(app: AppHandle, label: String) {
+        app.state::<Self>().report_failure(&app);
         tauri::async_runtime::spawn(async move {
             let owner = app.state::<Self>();
             owner

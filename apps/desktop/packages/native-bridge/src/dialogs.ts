@@ -25,7 +25,7 @@ export async function openNativeDialogWindow(
   const label = options.label.startsWith("native-dialog-") ? options.label : `native-dialog-${options.label}`;
   const existing = await WebviewWindow.getByLabel(label);
   if (existing !== null) {
-    await bringDialogToFront(existing);
+    await bringDialogToFront(label);
     return "reused";
   }
   const placement = await centeredOnCurrentWindow(options);
@@ -61,7 +61,7 @@ export async function openNativeDialogWindow(
     });
     window
       .once("tauri://created", () => {
-        prepareNativeDialogWindow(label, window).then(resolve, reject);
+        prepareNativeDialogWindow(label).then(resolve, reject);
       })
       .catch(reject);
     window
@@ -99,13 +99,13 @@ async function centeredOnCurrentWindow(options: NativeDialogWindowOptions): Prom
   };
 }
 
-async function prepareNativeDialogWindow(label: string, window: WebviewWindow): Promise<void> {
+async function prepareNativeDialogWindow(label: string): Promise<void> {
   try {
     await applyNativeWindowGlass(label);
   } catch (error) {
     void appendDialogGlassWarning(label, error);
   } finally {
-    await bringDialogToFront(window);
+    await bringDialogToFront(label);
   }
 }
 
@@ -132,10 +132,8 @@ function nativeErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function bringDialogToFront(window: WebviewWindow): Promise<void> {
-  await window.show();
-  await window.unminimize();
-  await window.setFocus();
+async function bringDialogToFront(label: string): Promise<void> {
+  await invoke("show_native_dialog_window", { label });
 }
 
 function routeWithParams(route: string, params: Readonly<Record<string, string>>): string {

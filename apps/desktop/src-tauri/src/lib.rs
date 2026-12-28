@@ -311,6 +311,7 @@ pub fn run() {
             main_window::dialog_window_defaults,
             settings::connect_desktop_server,
             main_window::open_main_window,
+            main_window::show_native_dialog_window,
             main_window::complete_main_startup,
             main_window::main_window_ready,
             clipboard::paste_clipboard,
