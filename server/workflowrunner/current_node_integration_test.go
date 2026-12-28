@@ -4938,6 +4938,33 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 	}
 	f.waitForModelRequests(t, 3)
 
+	var backgroundNoticeRows int
+	if err := f.authority.WithCurrentRuntime(t.Context(), sessionID, func(_ context.Context, engine *agentruntime.Engine) error {
+		page, err := engine.TranscriptNewestSegmentPage()
+		if err != nil {
+			return err
+		}
+		for {
+			for _, entry := range page.Snapshot.Entries {
+				if entry.MessageType == llm.MessageTypeBackgroundNotice {
+					backgroundNoticeRows++
+				}
+			}
+			if !page.HasMoreAbove {
+				return nil
+			}
+			page, err = engine.TranscriptSegmentPage(page.OlderCursor)
+			if err != nil {
+				return err
+			}
+		}
+	}); err != nil {
+		t.Fatalf("read transcript after compacted Workflow handoff: %v", err)
+	}
+	if backgroundNoticeRows != 1 {
+		t.Fatalf("background completion rows after compaction = %d, want one chronological notice", backgroundNoticeRows)
+	}
+
 	transcript, err := f.runtimes.SubscribeSessionTranscript(t.Context(), &transcriptpb.SubscribeRequest{
 		SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: sessionID.String()}},
 	})
@@ -5038,7 +5065,6 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 	if got := len(compactionClient.CompactionCalls()); got != 1 {
 		t.Fatalf("Workflow compaction calls = %d, want the one prepared summary reused by the successor", got)
 	}
-
 	answer := "accepted successor answer"
 	results, err := f.authority.ResolvePromptBatch(t.Context(), sessionID, pendingStepID, []sessionruntime.PromptAnswerCommand{{
 		ToolCallID: questionCallID,
@@ -5059,13 +5085,31 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 	for _, item := range requests[3].Items {
 		if item.Type == llm.ResponseItemTypeFunctionCallOutput &&
 			item.CallID != nil &&
-			*item.CallID == string(questionCallID) &&
-			strings.Contains(string(item.Output), answer) {
+			*item.CallID == string(questionCallID) {
 			answerReachedSuccessor = true
 		}
 	}
 	if !answerReachedSuccessor {
-		t.Fatalf("successor's follow-up request did not include the answer for Question %s", questionCallID)
+		t.Fatalf("successor's follow-up request did not include the typed result for Question %s", questionCallID)
+	}
+	var storedAnswer *string
+	if err := f.authority.WithCurrentRuntime(t.Context(), sessionID, func(_ context.Context, engine *agentruntime.Engine) error {
+		page, err := engine.TranscriptNewestSegmentPage()
+		if err != nil {
+			return err
+		}
+		for _, entry := range page.Snapshot.Entries {
+			if entry.ToolCallID == questionCallID && entry.QuestionAnswer != nil {
+				storedAnswer = entry.QuestionAnswer.Freeform
+				break
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read typed successor answer: %v", err)
+	}
+	if storedAnswer == nil || *storedAnswer != answer {
+		t.Fatalf("stored result for Question %s = %v, want exact typed answer", questionCallID, storedAnswer)
 	}
 }
 

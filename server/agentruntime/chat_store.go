@@ -295,6 +295,36 @@ func (s *chatStore) SnapshotRequestItems() ([]llm.ResponseItem, *int) {
 	return s.snapshotProviderItemsLocked()
 }
 
+// SnapshotRequestItemsWithAppendPosition returns the provider projection and
+// its position in the underlying ordered append list from one working-set read.
+func (s *chatStore) SnapshotRequestItemsWithAppendPosition() ([]llm.ResponseItem, *int, int) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	items, replacementEnd := s.snapshotProviderItemsLocked()
+	return items, replacementEnd, len(s.providerItems)
+}
+
+func (s *chatStore) BackgroundNoticesAppendedSince(position int) ([]llm.ResponseItem, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if position < 0 || position > len(s.providerItems) {
+		return nil, fmt.Errorf(
+			"background notice append position %d is outside the current working set of %d items",
+			position,
+			len(s.providerItems),
+		)
+	}
+	notices := make([]llm.ResponseItem, 0)
+	for _, item := range s.providerItems[position:] {
+		if item.Type == llm.ResponseItemTypeMessage &&
+			item.MessageType != nil &&
+			*item.MessageType == llm.MessageTypeBackgroundNotice {
+			notices = append(notices, item)
+		}
+	}
+	return llm.CloneResponseItems(notices), nil
+}
+
 func (s *chatStore) AppendConfigurationItem(item llm.ResponseItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -787,7 +787,14 @@ func commitWorkflowPostCompletionTestSummary(t *testing.T, engine *Engine) {
 				Content: textutil.Value("completed assignment"),
 			}}),
 		}
-		_, err := engine.replaceCompactedHistory(runtimeTestStepID("post-completion"), string(session.CompactionEngineLocal), compactionModeWorkflowPostCompletion, output)
+		_, _, appendPosition := engine.transcriptRuntimeState().SnapshotRequestItemsWithAppendPosition()
+		_, err := engine.replaceCompactedHistory(
+			runtimeTestStepID("post-completion"),
+			string(session.CompactionEngineLocal),
+			compactionModeWorkflowPostCompletion,
+			output,
+			appendPosition,
+		)
 		return err
 	})
 	if err != nil {

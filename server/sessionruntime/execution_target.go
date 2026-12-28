@@ -445,6 +445,9 @@ func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID,
 		a.mu.Unlock()
 
 		delivered, routeErr := a.deliverBackgroundEvent(resource, event)
+		if !delivered && routeErr == nil {
+			routeErr = errors.New("background shell update was not admitted")
+		}
 		if delivered {
 			if routeErr != nil && resource.logger != nil {
 				resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, routeErr.Error())

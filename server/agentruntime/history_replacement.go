@@ -84,6 +84,11 @@ func transcriptEntriesFromHistoryReplacement(replacement historyReplacementPaylo
 	entries := make([]ChatEntry, 0, len(items)+1)
 	hasCompactionSummary := false
 	walker := newResponseItemMessageWalker(func(msg llm.Message) {
+		if replacement.Output != nil &&
+			msg.MessageType != nil &&
+			*msg.MessageType == llm.MessageTypeBackgroundNotice {
+			return
+		}
 		if entry, ok := preservedUserMessageEntry(msg); ok {
 			entries = append(entries, entry)
 			return
