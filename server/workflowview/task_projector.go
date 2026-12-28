@@ -172,7 +172,7 @@ func taskActions(
 	status *taskpb.TaskStatus,
 	currentNodes []workflow.CurrentNode,
 	live []sessionruntime.TaskExecution,
-	concurrencyQueued []workflow.CurrentNodeReference,
+	concurrencyQueued bool,
 	canDelete bool,
 ) *taskpb.TaskActions {
 	done := taskDone(status)
@@ -192,7 +192,7 @@ func taskActions(
 		CanStart:     executionReady && !done && !hasLiveExecution && status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG,
 		CanInterrupt: !done && hasInterruptibleExecution,
 		CanResume: !done &&
-			(hasResumableInterruptedNode || len(concurrencyQueued) != 0 ||
+			(hasResumableInterruptedNode || concurrencyQueued ||
 				(!hasLiveExecution &&
 					(status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED ||
 						status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_ACTIVE))),

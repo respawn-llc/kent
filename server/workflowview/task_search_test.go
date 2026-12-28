@@ -385,10 +385,8 @@ func TestTaskSearchFiltersQueuedAndRunningCurrentNodeExecutions(t *testing.T) {
 		fixture.store,
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
-				Executions: snapshots,
-				ConcurrencyQueued: map[workflow.TaskID][]workflow.CurrentNodeReference{
-					queued.task.ID: {queued.currentNode},
-				},
+				Executions:        snapshots,
+				ConcurrencyQueued: map[workflow.TaskID]bool{queued.task.ID: true},
 			},
 		},
 	)

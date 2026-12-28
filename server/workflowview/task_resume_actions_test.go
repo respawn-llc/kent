@@ -58,7 +58,7 @@ func TestTaskActionsOfferResumeForInterruptedSiblingOfRunningExecution(t *testin
 			actions := taskActions(true, status, []workflow.CurrentNode{
 				{Reference: running, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted}},
 				{Reference: interrupted, Scheduling: test.scheduling},
-			}, live, nil, false)
+			}, live, false, false)
 			if actions.CanResume != test.wantResume {
 				t.Fatalf("CanResume = %t, want %t", actions.CanResume, test.wantResume)
 			}

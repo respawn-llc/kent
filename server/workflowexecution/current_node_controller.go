@@ -187,7 +187,7 @@ func NewCurrentNodeController(
 		interrupts:       newCurrentNodeInterruptState(),
 	}
 	controller.taskExecutionReads.Store(&workflowTaskControllerReadSnapshot{
-		concurrencyQueued: map[workflow.TaskID][]workflow.CurrentNodeReference{},
+		concurrencyQueued: map[workflow.TaskID]bool{},
 		quiescence:        map[workflow.TaskID]bool{},
 	})
 	controller.workerWG.Add(1)

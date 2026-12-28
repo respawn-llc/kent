@@ -130,10 +130,8 @@ func TestTaskDetailProjectsConcurrencyQueuedCurrentNodeAsResumable(t *testing.T)
 	fixture := newCurrentNodeViewFixture(t, false)
 	started := fixture.startTask(t, "concurrency queued")
 	detail := taskDetailWithObservation(t, fixture, workflowexecution.WorkflowTaskExecutionObservation{
-		ConcurrencyQueued: map[workflow.TaskID][]workflow.CurrentNodeReference{
-			started.task.ID: {started.currentNode},
-		},
-		Quiescence: map[workflow.TaskID]bool{started.task.ID: false},
+		ConcurrencyQueued: map[workflow.TaskID]bool{started.task.ID: true},
+		Quiescence:        map[workflow.TaskID]bool{started.task.ID: false},
 	})
 
 	projected, err := detail.GetTask(t.Context(), string(started.task.ID))

@@ -3,7 +3,7 @@ package workflowexecution
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
 
 	"core/server/sessionruntime"
 	"core/server/workflow"
@@ -13,12 +13,12 @@ import (
 // Runtime and Controller facts may come from different completed refreshes.
 type WorkflowTaskExecutionObservation struct {
 	Executions        sessionruntime.TaskExecutions
-	ConcurrencyQueued map[workflow.TaskID][]workflow.CurrentNodeReference
+	ConcurrencyQueued map[workflow.TaskID]bool
 	Quiescence        map[workflow.TaskID]bool
 }
 
 type workflowTaskControllerReadSnapshot struct {
-	concurrencyQueued map[workflow.TaskID][]workflow.CurrentNodeReference
+	concurrencyQueued map[workflow.TaskID]bool
 	quiescence        map[workflow.TaskID]bool
 	closed            bool
 }
@@ -40,28 +40,22 @@ func (c *CurrentNodeController) ObserveWorkflowTaskExecutions(taskIDs []workflow
 		selected[taskID] = struct{}{}
 	}
 
-	observation := WorkflowTaskExecutionObservation{
-		ConcurrencyQueued: map[workflow.TaskID][]workflow.CurrentNodeReference{},
-		Quiescence:        map[workflow.TaskID]bool{},
-	}
 	executions, err := c.authority.CurrentWorkflowTaskExecutionSnapshots()
 	if err != nil {
 		return WorkflowTaskExecutionObservation{}, err
 	}
-	observation.Executions = executions
 	if c.mu.TryLock() {
 		snapshot := &workflowTaskControllerReadSnapshot{
-			concurrencyQueued: map[workflow.TaskID][]workflow.CurrentNodeReference{},
+			concurrencyQueued: map[workflow.TaskID]bool{},
 			quiescence:        map[workflow.TaskID]bool{},
 			closed:            c.closed,
 		}
 		if c.agentCapacityActive >= c.agentConcurrency {
-			c.automaticQueue.collectQueuedAgents(snapshot.concurrencyQueued)
-		}
-		for _, references := range snapshot.concurrencyQueued {
-			sort.Slice(references, func(i, j int) bool {
-				return references[i].Less(references[j])
-			})
+			for id, task := range c.automaticQueue.tasks {
+				if task.agents.Len() > 0 {
+					snapshot.concurrencyQueued[id] = true
+				}
+			}
 		}
 		for taskID := range selected {
 			snapshot.quiescence[taskID] = !c.closed && c.taskExecutionQuiescentLocked(taskID)
@@ -73,17 +67,13 @@ func (c *CurrentNodeController) ObserveWorkflowTaskExecutions(taskIDs []workflow
 	if current.closed {
 		return WorkflowTaskExecutionObservation{}, errors.New("current node workflow controller is closed")
 	}
-	observation.ConcurrencyQueued = cloneConcurrencyQueued(current.concurrencyQueued)
+	observation := WorkflowTaskExecutionObservation{
+		Executions:        executions,
+		ConcurrencyQueued: maps.Clone(current.concurrencyQueued),
+		Quiescence:        make(map[workflow.TaskID]bool, len(selected)),
+	}
 	for taskID := range selected {
 		observation.Quiescence[taskID] = current.quiescence[taskID] && len(observation.Executions[taskID]) == 0
 	}
 	return observation, nil
-}
-
-func cloneConcurrencyQueued(source map[workflow.TaskID][]workflow.CurrentNodeReference) map[workflow.TaskID][]workflow.CurrentNodeReference {
-	cloned := make(map[workflow.TaskID][]workflow.CurrentNodeReference, len(source))
-	for taskID, references := range source {
-		cloned[taskID] = append([]workflow.CurrentNodeReference(nil), references...)
-	}
-	return cloned
 }

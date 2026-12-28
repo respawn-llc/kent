@@ -84,8 +84,8 @@ type taskStatusLiveState struct {
 
 func taskStatusLiveStatesJSON(observation workflowexecution.WorkflowTaskExecutionObservation) (string, error) {
 	statesByTask := make(map[workflow.TaskID]taskStatusLiveState)
-	for taskID, references := range observation.ConcurrencyQueued {
-		if len(references) == 0 {
+	for taskID, queued := range observation.ConcurrencyQueued {
+		if !queued {
 			continue
 		}
 		statesByTask[taskID] = taskStatusLiveState{
