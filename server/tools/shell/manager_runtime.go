@@ -116,134 +116,57 @@ func (m *Manager) Close() error {
 		}
 		entry.mu.Unlock()
 	}
-	type closeTarget struct {
-		entry       *processEntry
-		process     *os.Process
-		descendants []managedProcessIdentity
-		rootExited  bool
-	}
-	targets := make([]closeTarget, 0, len(entries))
+	descendants := make(map[*processEntry][]managedProcessIdentity)
 	var cleanupErrors []error
 	for _, entry := range entries {
-		entry.mu.Lock()
-		process := entry.cmd.Process
-		running := entry.running
-		entry.mu.Unlock()
-		if process != nil {
-			var descendants []managedProcessIdentity
-			var captureErr error
-			if running {
-				descendants, captureErr = captureManagedDescendants(process)
-			}
-			rootRunning := entry.isRunning()
-			if !rootRunning {
-				groupMembers, groupCaptureErr := captureCompletedManagedProcessGroup(process)
-				descendants = mergeManagedProcessIdentities(descendants, groupMembers)
-				captureErr = errors.Join(captureErr, groupCaptureErr)
-			}
-			if captureErr != nil {
-				cleanupErrors = append(
-					cleanupErrors,
-					fmt.Errorf("capture descendants for background shell %s: %w", entry.id, captureErr),
-				)
-			}
-			if !rootRunning && len(descendants) == 0 {
-				continue
-			}
-			targets = append(targets, closeTarget{
-				entry:       entry,
-				process:     process,
-				descendants: descendants,
-				rootExited:  !rootRunning,
-			})
-			var terminateErr error
-			if rootRunning {
-				terminateErr = terminateManagedProcess(process, descendants)
-			} else {
-				terminateErr = terminateManagedDescendants(descendants)
-			}
-			if terminateErr != nil {
-				cleanupErrors = append(
-					cleanupErrors,
-					fmt.Errorf("terminate background shell %s: %w", entry.id, terminateErr),
-				)
-			}
+		children, err := entry.terminate()
+		if err != nil {
+			cleanupErrors = append(cleanupErrors, err)
+		}
+		if len(children) > 0 {
+			descendants[entry] = children
 		}
 	}
 
-	gracePeriod := m.closeGracePeriod
-	if gracePeriod <= 0 {
-		gracePeriod = closeGracePeriod
+	graceDeadline := time.Now().Add(m.closeGracePeriod)
+	for _, entry := range entries {
+		waitForEntryExit(entry, time.Until(graceDeadline))
 	}
-	graceDeadline := time.Now().Add(gracePeriod)
-	for index := range targets {
-		if targets[index].rootExited {
-			continue
-		}
-		targets[index].rootExited = waitForEntryExit(targets[index].entry, time.Until(graceDeadline))
-	}
-	hasDescendants := false
-	for _, target := range targets {
-		if len(target.descendants) > 0 {
-			hasDescendants = true
-			break
-		}
-	}
-	for time.Now().Before(graceDeadline) {
-		if !hasDescendants {
-			break
-		}
+	for len(descendants) > 0 {
+		force := !time.Now().Before(graceDeadline)
 		processes, snapshotErr := managedProcessSnapshot()
 		if snapshotErr != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("probe background shell descendants: %w", snapshotErr))
-			break
-		}
-		allDescendantsExited := true
-		for _, target := range targets {
-			if len(livingManagedDescendantPIDsIn(target.descendants, processes)) > 0 {
-				allDescendantsExited = false
-				break
+			if !force {
+				// Take a fresh snapshot for escalation even if the grace probe failed.
+				graceDeadline = time.Now()
+				continue
 			}
 		}
-		if allDescendantsExited {
+		for entry, children := range descendants {
+			living := livingManagedDescendantPIDsIn(children, processes)
+			if len(living) == 0 {
+				delete(descendants, entry)
+			} else if force {
+				if err := forceKillManagedDescendants(living); err != nil {
+					cleanupErrors = append(cleanupErrors, fmt.Errorf("kill descendants for background shell %s: %w", entry.id, err))
+				}
+			}
+		}
+		if force || len(descendants) == 0 {
 			break
 		}
 		time.Sleep(min(10*time.Millisecond, time.Until(graceDeadline)))
 	}
-	var currentProcesses map[int]managedProcessSnapshotEntry
-	var probeErr error
-	if hasDescendants {
-		currentProcesses, probeErr = managedProcessSnapshot()
-		if probeErr != nil {
-			cleanupErrors = append(cleanupErrors, fmt.Errorf("probe background shell descendants: %w", probeErr))
-		}
-	}
-	for _, target := range targets {
-		livingDescendants := livingManagedDescendantPIDsIn(target.descendants, currentProcesses)
-		if len(livingDescendants) > 0 {
-			if forceErr := forceKillManagedDescendants(livingDescendants); forceErr != nil {
-				cleanupErrors = append(
-					cleanupErrors,
-					fmt.Errorf("kill descendants for background shell %s: %w", target.entry.id, forceErr),
-				)
-			}
-		}
-		rootExited := target.rootExited || waitForEntryExit(target.entry, 0)
-		if !rootExited {
-			if forceErr := forceKillManagedRoot(target.process); forceErr != nil {
-				cleanupErrors = append(
-					cleanupErrors,
-					fmt.Errorf("kill background shell %s: %w", target.entry.id, forceErr),
-				)
+	for _, entry := range entries {
+		if entry.isRunning() {
+			if err := forceKillManagedRoot(entry.cmd.Process); err != nil {
+				cleanupErrors = append(cleanupErrors, fmt.Errorf("kill background shell %s: %w", entry.id, err))
 			}
 		}
 	}
 
-	waitTimeout := m.closeWaitTimeout
-	if waitTimeout <= 0 {
-		waitTimeout = closeWaitTimeout
-	}
-	deadline := time.Now().Add(waitTimeout)
+	deadline := time.Now().Add(m.closeWaitTimeout)
 	pending := make([]string, 0)
 	for _, entry := range entries {
 		if waitForEntryExit(entry, time.Until(deadline)) {
@@ -258,6 +181,31 @@ func (m *Manager) Close() error {
 		)
 	}
 	return errors.Join(cleanupErrors...)
+}
+
+func (entry *processEntry) terminate() ([]managedProcessIdentity, error) {
+	process := entry.cmd.Process
+	var children []managedProcessIdentity
+	var captureErr, terminateErr error
+	if entry.isRunning() {
+		children, captureErr = captureManagedDescendants(process)
+	}
+	if entry.isRunning() {
+		terminateErr = terminateManagedProcess(process, children)
+	} else {
+		// The root can exit during capture, leaving its process group behind.
+		group, err := captureCompletedManagedProcessGroup(process)
+		children = mergeManagedProcessIdentities(children, group)
+		captureErr = errors.Join(captureErr, err)
+		terminateErr = terminateManagedDescendants(children)
+	}
+	if captureErr != nil {
+		captureErr = fmt.Errorf("capture descendants for background shell %s: %w", entry.id, captureErr)
+	}
+	if terminateErr != nil {
+		terminateErr = fmt.Errorf("terminate background shell %s: %w", entry.id, terminateErr)
+	}
+	return children, errors.Join(captureErr, terminateErr)
 }
 
 func (m *Manager) entry(id string) (*processEntry, error) {

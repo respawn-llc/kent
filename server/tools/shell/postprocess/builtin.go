@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"core/server/tools"
 	"core/shared/toolspec"
@@ -158,20 +159,37 @@ func CopySanitizedOutput(dst io.Writer, src io.Reader) error {
 	out := bufio.NewWriter(dst)
 	write := normalizedOutput(out)
 	p := xansi.NewParser()
-	p.SetHandler(xansi.Handler{Print: write, Execute: func(b byte) { write(rune(b)) }})
 	reader := bufio.NewReader(src)
+	var encoded [utf8.UTFMax]byte
+	n := 0
 	for {
 		b, err := reader.ReadByte()
-		if err == io.EOF {
-			if p.State() == parser.Utf8State {
-				write(unicode.ReplacementChar)
-			}
-			return out.Flush()
-		}
-		if err != nil {
+		if err != nil && err != io.EOF {
 			return err
 		}
-		p.Advance(b)
+		if err == nil {
+			action := p.Advance(b)
+			if n == 0 && p.State() != parser.Utf8State {
+				if action == parser.PrintAction || action == parser.ExecuteAction {
+					write(rune(b))
+				}
+				continue
+			}
+			encoded[n] = b
+			n++
+			if p.State() == parser.Utf8State {
+				continue
+			}
+		}
+		// Like ansi.Strip, preserve every byte of the parser's UTF-8 group.
+		// A malformed group can contain printable characters after RuneError.
+		for _, r := range string(encoded[:n]) {
+			write(r)
+		}
+		if err == io.EOF {
+			return out.Flush()
+		}
+		n = 0
 	}
 }
 

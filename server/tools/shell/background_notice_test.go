@@ -13,7 +13,7 @@ import (
 )
 
 func TestCapturedPreviewPreservesCharactersAndEscapesAcrossReads(t *testing.T) {
-	input := "left🌲\x1b[31m雪\x1b[0m\r\nnext\tline\rend"
+	input := "left🌲\x1b[31m雪\x1b[0m\r\nnext\tline\rend\xe2suffix\xe2\x9dmore"
 	for _, sanitize := range []bool{true, false} {
 		open := func() (io.ReadCloser, error) {
 			return io.NopCloser(iotest.OneByteReader(strings.NewReader(input))), nil
@@ -21,7 +21,7 @@ func TestCapturedPreviewPreservesCharactersAndEscapesAcrossReads(t *testing.T) {
 		got, truncated, err := readCapturedBackgroundSummary(open, 100, BackgroundOutputDefault, sanitize)
 		want := input
 		if sanitize {
-			want = "left🌲雪\nnext\tline\nend"
+			want = "left🌲雪\nnext\tline\nend�suffix��more"
 		}
 		if err != nil || truncated || got != want {
 			t.Fatalf("sanitize=%t: got %q, truncated=%t, err=%v", sanitize, got, truncated, err)
