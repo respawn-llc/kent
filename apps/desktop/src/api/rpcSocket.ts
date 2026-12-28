@@ -1,7 +1,6 @@
 import {
   create,
   decode,
-  decodeEnvelope,
   operationName,
   subscriptionAssociations,
   type DescMessage,
@@ -15,10 +14,11 @@ import {
   binaryFrameBytes,
   binaryFramePayload,
   completeDescriptorResponse,
+  decodeDescriptorFrame,
   decodeDescriptorResponse,
   descriptorResponseFromEnvelope,
   encodeDescriptorCall,
-  subscriptionStartDecodeFailure,
+  type DescriptorResponse,
 } from "./descriptorRpc";
 import {
   ContractError,
@@ -164,8 +164,10 @@ export async function runSocketDescriptorSubscription<
       if (failure === undefined) resolve();
       else reject(failure);
     };
-    const handleResponse = (envelope: ReturnType<typeof decodeEnvelope>) => {
-      const response = descriptorResponseFromEnvelope(envelope);
+    const handleResponse = (response: DescriptorResponse) => {
+      if (response.kind === "malformed_reply" && (acknowledged || response.correlation !== correlation)) {
+        throw response.error;
+      }
       if (input.transcriptRejection !== undefined && (acknowledged || response.correlation !== correlation))
         throw new ContractError("Transcript subscription received an unexpected result.");
       if (response.correlation !== correlation) return;
@@ -212,11 +214,17 @@ export async function runSocketDescriptorSubscription<
         if (frame === undefined) {
           throw new TransportError(`${operation} subscription received a non-binary frame.`);
         }
-        const envelope = decodeEnvelope(frame);
+        const decoded = decodeDescriptorFrame(frame);
+        if (decoded.kind === "invalid_frame") throw decoded.error;
+        if (decoded.kind === "malformed_reply") {
+          handleResponse(decoded);
+          return;
+        }
+        const { envelope } = decoded;
         switch (envelope.frame.case) {
           case "result":
           case "transportFailure":
-            handleResponse(envelope);
+            handleResponse(descriptorResponseFromEnvelope(envelope));
             return;
           case "notificationEvent":
             handleNotification(envelope.frame.value);
@@ -227,7 +235,7 @@ export async function runSocketDescriptorSubscription<
         }
       } catch (cause) {
         const failure = handleDescriptorSubscriptionFailure(
-          acknowledged ? cause : subscriptionStartDecodeFailure(method, correlation, cause),
+          cause,
           operation,
           (error) => {
             handler.onError(error);

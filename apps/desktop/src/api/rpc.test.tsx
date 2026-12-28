@@ -748,87 +748,85 @@ describe("RpcWebSocketTransport", () => {
     subscription.close();
   });
 
-  it("discards invalid transcript events on the same socket and makes invalid completion terminal", async () => {
-    vi.useFakeTimers();
-    const sessionID = "123e4567-e89b-42d3-a456-426614174000";
-    const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
-    const onEvent = vi.fn();
-    const onError = vi.fn();
-    const onOpen = vi.fn();
-    const subscription = observeTranscript(
-      createChatApi(transport),
-      {
-        projectID: "project-1",
-        sessionID,
-      },
-      { onEvent, onError, onOpen, onComplete: vi.fn() },
-    );
-    const socket = sockets[0] ?? failTest("Transcript socket missing.");
-    await prepareTranscriptSocket(socket, sessionID);
-    vi.advanceTimersByTime(60_000);
-    expect(onOpen).not.toHaveBeenCalled();
-    binaryAck(socket, 2, StreamService.method.subscribe, {
-      result: create(StreamService.method.subscribe.output, {
-        outcome: { case: "success", value: {} },
-      }),
-    });
-    await subscription.flush();
-    expect(onOpen).toHaveBeenCalledTimes(1);
-    // Sequence without the required Event is an invalid expected event, not a bad envelope.
-    binaryNotification(socket, StreamService.method.event, Uint8Array.of(8, 2));
-    binaryNotification(
-      socket,
-      StreamService.method.event,
-      encode(
-        MessageSchema,
-        create(MessageSchema, {
-          sequence: 3n,
-          event: {
-            payload: {
-              case: "sessionIdentity",
-              value: {
-                sessionId: "223e4567-e89b-42d3-a456-426614174000",
-                category: SessionCategory.MAIN,
-              },
-            },
-          },
+  it.each(["completion", "reply"] as const)(
+    "discards invalid transcript events and closes on malformed %s",
+    async (terminalFrame) => {
+      vi.useFakeTimers();
+      const sessionID = "123e4567-e89b-42d3-a456-426614174000";
+      const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
+      const onEvent = vi.fn();
+      const onError = vi.fn();
+      const onOpen = vi.fn();
+      const subscription = observeTranscript(
+        createChatApi(transport),
+        {
+          projectID: "project-1",
+          sessionID,
+        },
+        { onEvent, onError, onOpen, onComplete: vi.fn() },
+      );
+      const socket = sockets[0] ?? failTest("Transcript socket missing.");
+      await prepareTranscriptSocket(socket, sessionID);
+      vi.advanceTimersByTime(60_000);
+      expect(onOpen).not.toHaveBeenCalled();
+      binaryAck(socket, 2, StreamService.method.subscribe, {
+        result: create(StreamService.method.subscribe.output, {
+          outcome: { case: "success", value: {} },
         }),
-      ),
-    );
-    binaryNotification(
-      socket,
-      StreamService.method.event,
-      encode(
-        MessageSchema,
-        create(MessageSchema, {
-          sequence: 4n,
-          event: {
-            payload: {
-              case: "sessionIdentity",
-              value: {
-                category: SessionCategory.MAIN,
-                sessionId: sessionID,
+      });
+      await subscription.flush();
+      expect(onOpen).toHaveBeenCalledTimes(1);
+      // Sequence without the required Event is an invalid expected event, not a bad envelope.
+      binaryNotification(socket, StreamService.method.event, Uint8Array.of(8, 2));
+      const identities = [
+        [3n, "223e4567-e89b-42d3-a456-426614174000"],
+        [4n, sessionID],
+      ] as const;
+      for (const [sequence, sessionId] of identities) {
+        binaryNotification(
+          socket,
+          StreamService.method.event,
+          encode(
+            MessageSchema,
+            create(MessageSchema, {
+              sequence,
+              event: {
+                payload: { case: "sessionIdentity", value: { sessionId, category: SessionCategory.MAIN } },
               },
-            },
-          },
-        }),
-      ),
-    );
-    await subscription.flush();
-    expect(onEvent).toHaveBeenCalledTimes(1);
-    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ sequence: 4, kind: "session_identity" }));
-    expect(onError).toHaveBeenCalledTimes(2);
-    for (const [error] of onError.mock.calls) expect(error).toBeInstanceOf(ContractError);
-    expect(socket.readyState).toBe(MockWebSocket.OPEN);
-    // Present zero code is invalid; successful completion is the empty message.
-    binaryNotification(socket, StreamService.method.complete, Uint8Array.of(8, 0));
-    await subscription.flush();
-    expect(onError).toHaveBeenCalledTimes(3);
-    vi.advanceTimersByTime(10_000);
-    expect(socket.readyState).toBe(MockWebSocket.CLOSED);
-    expect(sockets).toHaveLength(1);
-    subscription.close();
-  });
+            }),
+          ),
+        );
+      }
+      await subscription.flush();
+      expect(onEvent).toHaveBeenCalledTimes(1);
+      expect(onEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ sequence: 4, kind: "session_identity" }),
+      );
+      expect(onError).toHaveBeenCalledTimes(2);
+      for (const [error] of onError.mock.calls) expect(error).toBeInstanceOf(ContractError);
+      expect(socket.readyState).toBe(MockWebSocket.OPEN);
+      if (terminalFrame === "reply") {
+        malformedBinaryAck(socket, 2);
+      } else {
+        // Present zero code is invalid; successful completion is the empty message.
+        binaryNotification(socket, StreamService.method.complete, Uint8Array.of(8, 0));
+      }
+      await subscription.flush();
+      expect(onError).toHaveBeenCalledTimes(3);
+      if (terminalFrame === "reply") {
+        const error: unknown = onError.mock.lastCall?.[0];
+        expect(error).toBeInstanceOf(ContractError);
+        expect(error).not.toBeInstanceOf(InvalidResponseError);
+        if (!(error instanceof ContractError)) throw error;
+        expect(error.cause).toBeInstanceOf(Error);
+        expect(error.cause).not.toHaveProperty("correlation");
+      }
+      vi.advanceTimersByTime(10_000);
+      expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+      expect(sockets).toHaveLength(1);
+      subscription.close();
+    },
+  );
 
   it("receives transcript events for a Session attached to its new Project", async () => {
     const sessionID = "123e4567-e89b-42d3-a456-426614174000";
