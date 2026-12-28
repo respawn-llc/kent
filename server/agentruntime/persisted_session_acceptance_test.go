@@ -515,7 +515,7 @@ func newPersistedEffectFixture(
 ) persistedEffectFixture {
 	t.Helper()
 	approver := runtimewirefixture.FileAccessApprover(func(ctx context.Context,
-		_ tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+		_ []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 		identity, err := tools.ExecutionIdentityFromContext(ctx)
 		if err != nil {
 			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny}, err

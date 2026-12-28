@@ -6,9 +6,9 @@ import (
 	"core/server/tools"
 )
 
-type FileAccessApprover func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error)
+type FileAccessApprover func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error)
 
 func (FileAccessApprover) SessionAllowed() bool { return false }
-func (f FileAccessApprover) Approve(ctx context.Context, request tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+func (f FileAccessApprover) Approve(ctx context.Context, request []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 	return f(ctx, request)
 }

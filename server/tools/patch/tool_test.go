@@ -35,7 +35,7 @@ func TestAbsoluteForeignManagedWorktreePatchIsDeniedBeforeMove(t *testing.T) {
 	tool := newPatchTestToolWithContext(
 		t,
 		filesystemContext,
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 			approvalCalls++
 			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalAllowOnce}, nil
 		})),
@@ -745,7 +745,7 @@ func TestOutsideWorkspaceEditRejectionContainsSteeringMessage(t *testing.T) {
 	}
 
 	approveCalls := 0
-	tool := newPatchTestTool(t, workspace, WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+	tool := newPatchTestTool(t, workspace, WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 		approveCalls++
 		return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny}, nil
 	})))

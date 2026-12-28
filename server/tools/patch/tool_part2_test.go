@@ -35,7 +35,7 @@ func (f outsidePatchFixture) denyPolicyTool(root string, approvals *int, opts ..
 	opts = append(
 		opts,
 		WithPathDenyPolicy(compileLiteralTreeDenyPolicy(f.T, root, "synthetic deny")),
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 			(*approvals)++
 			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalAllowOnce}, nil
 		})),
@@ -69,7 +69,7 @@ func outsideUpdateApprovalError(
 
 func TestOutsideWorkspaceRejectionIncludesUserCommentary(t *testing.T) {
 	commentary := "not allowed by policy"
-	result, target := outsideUpdateApprovalError(t, "deny-commentary", runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+	result, target := outsideUpdateApprovalError(t, "deny-commentary", runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 		return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny, Commentary: &commentary}, nil
 	}))
 	if result.CallID != "deny-commentary" || result.QuestionAnswer != nil {
@@ -85,7 +85,7 @@ func TestOutsideWorkspaceRejectionIncludesUserCommentary(t *testing.T) {
 }
 
 func TestOutsideWorkspaceApprovalFailureUsesPatchSpecificWording(t *testing.T) {
-	result, _ := outsideUpdateApprovalError(t, "deny-approval-error", runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+	result, _ := outsideUpdateApprovalError(t, "deny-approval-error", runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 		return tools.FileAccessApproval{}, errors.New("ask failed")
 	}))
 	errMessage := toolError(t, result)

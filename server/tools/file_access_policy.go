@@ -27,11 +27,6 @@ type FileAccessRequest struct {
 
 type FileAccessTarget = clientui.FileAccessTarget
 
-type FileAccessApprovalRequest struct {
-	WorkingDirectory string
-	Targets          []FileAccessTarget
-}
-
 type FileAccessApprovalKind uint8
 
 const (
@@ -48,7 +43,7 @@ type FileAccessApproval struct {
 
 type FileAccessApprover interface {
 	SessionAllowed() bool
-	Approve(context.Context, FileAccessApprovalRequest) (FileAccessApproval, error)
+	Approve(context.Context, []FileAccessTarget) (FileAccessApproval, error)
 }
 
 type FileAccessOutcomeKind uint8
@@ -431,7 +426,7 @@ func (c *FileAccessCall) requestApproval(ctx context.Context, targets []FileAcce
 	if p.approver == nil {
 		return FileAccessOutcome{Kind: FileAccessDeniedOutsideWorkspace, Request: req}
 	}
-	approval, err := p.approver.Approve(ctx, p.approvalRequest(targets))
+	approval, err := p.approver.Approve(ctx, append([]FileAccessTarget(nil), targets...))
 	if err != nil {
 		return FileAccessOutcome{Kind: FileAccessApprovalFailed, Request: req, Cause: err}
 	}
@@ -516,17 +511,6 @@ func (p *FileAccessPolicy) request(requestedPath string, resolvedPath string) Fi
 		RequestedPath:    requestedPath,
 		ResolvedPath:     resolvedPath,
 		WorkingDirectory: workingDirectory,
-	}
-}
-
-func (p *FileAccessPolicy) approvalRequest(targets []FileAccessTarget) FileAccessApprovalRequest {
-	workingDirectory := ""
-	if p != nil {
-		workingDirectory = p.context.Access.WorkingDirectory.LexicalPath
-	}
-	return FileAccessApprovalRequest{
-		WorkingDirectory: workingDirectory,
-		Targets:          append([]FileAccessTarget(nil), targets...),
 	}
 }
 

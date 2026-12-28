@@ -25,7 +25,7 @@ func newFileAccessPolicyHarnessForTest(
 		Context:               filesystemContextForTest(t, workspace),
 		Mode:                  mode,
 		AllowOutsideWorkspace: false,
-		Approver: testFileAccessApprover(func(context.Context, FileAccessApprovalRequest) (FileAccessApproval, error) {
+		Approver: testFileAccessApprover(func(context.Context, []FileAccessTarget) (FileAccessApproval, error) {
 			harness.approvalCalls++
 			return FileAccessApproval{Kind: approvalKind}, nil
 		}),
@@ -119,10 +119,10 @@ func TestPreparedCacheTargetRetainsAuthorizationAfterCacheDisappears(t *testing.
 	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
 		Mode:    FileAccessMutation,
-		Approver: testFileAccessApprover(func(_ context.Context, request FileAccessApprovalRequest) (FileAccessApproval, error) {
+		Approver: testFileAccessApprover(func(_ context.Context, request []FileAccessTarget) (FileAccessApproval, error) {
 			approvalCalls++
-			if len(request.Targets) != 1 || request.Targets[0].ResolvedPath != target {
-				t.Fatalf("approval targets = %+v", request.Targets)
+			if len(request) != 1 || request[0].ResolvedPath != target {
+				t.Fatalf("approval targets = %+v", request)
 			}
 			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
 		}),
@@ -169,10 +169,10 @@ func TestPreparedCacheGrantRemainsUsableAfterApprovalForOtherTarget(t *testing.T
 	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
 		Mode:    FileAccessMutation,
-		Approver: testFileAccessApprover(func(_ context.Context, request FileAccessApprovalRequest) (FileAccessApproval, error) {
+		Approver: testFileAccessApprover(func(_ context.Context, request []FileAccessTarget) (FileAccessApproval, error) {
 			approvalCalls++
-			if len(request.Targets) != 1 || request.Targets[0].ResolvedPath != outsideTarget {
-				t.Fatalf("approval targets = %+v", request.Targets)
+			if len(request) != 1 || request[0].ResolvedPath != outsideTarget {
+				t.Fatalf("approval targets = %+v", request)
 			}
 			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
 		}),

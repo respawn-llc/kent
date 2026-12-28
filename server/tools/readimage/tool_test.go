@@ -289,7 +289,7 @@ func TestCall_OutsideWorkspaceApprovalProjectsRequestedAndResolvedPathsToAudit(t
 		t,
 		workspace,
 		true,
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(_ context.Context, _ tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(_ context.Context, _ []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalAllowOnce}, nil
 		})),
 		WithOutsideWorkspaceAuditLogger(func(entry OutsideWorkspaceAudit) {
@@ -328,7 +328,7 @@ func TestCall_OutsideWorkspaceApprovalFailureUsesReadSpecificWording(t *testing.
 		t,
 		workspace,
 		true,
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 			return tools.FileAccessApproval{}, errors.New("ask failed")
 		})),
 	)
@@ -356,7 +356,7 @@ func TestCall_OutsideWorkspaceRejectionIncludesReadSpecificGuidance(t *testing.T
 		t,
 		workspace,
 		true,
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, tools.FileAccessApprovalRequest) (tools.FileAccessApproval, error) {
+		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny, Commentary: &commentary}, nil
 		})),
 	)
