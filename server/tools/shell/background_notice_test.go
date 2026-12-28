@@ -2,13 +2,32 @@ package shell
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"core/server/tools/shell/postprocess"
 )
+
+func TestCapturedPreviewPreservesCharactersAndEscapesAcrossReads(t *testing.T) {
+	input := "left🌲\x1b[31m雪\x1b[0m\r\nnext\tline\rend"
+	for _, sanitize := range []bool{true, false} {
+		open := func() (io.ReadCloser, error) {
+			return io.NopCloser(iotest.OneByteReader(strings.NewReader(input))), nil
+		}
+		got, truncated, err := readCapturedBackgroundSummary(open, 100, BackgroundOutputDefault, sanitize)
+		want := input
+		if sanitize {
+			want = "left🌲雪\nnext\tline\nend"
+		}
+		if err != nil || truncated || got != want {
+			t.Fatalf("sanitize=%t: got %q, truncated=%t, err=%v", sanitize, got, truncated, err)
+		}
+	}
+}
 
 func writeBackgroundNoticeLog(t *testing.T, content []byte) string {
 	t.Helper()
@@ -212,12 +231,15 @@ func TestBackgroundNoticeWhitespaceLogRendersNoOutputCompletion(t *testing.T) {
 }
 
 func TestBackgroundPreviewOmitsTruncationForWhitespaceOnlyOutput(t *testing.T) {
-	builder := newBackgroundPreviewBuilder(80, BackgroundOutputDefault, false)
-	builder.WriteRaw([]byte(strings.Repeat(" ", 200)))
-	if !builder.Truncated() {
+	logPath := writeBackgroundNoticeLog(t, []byte(strings.Repeat(" ", 200)))
+	preview, truncated, err := readCapturedBackgroundSummary(fileOutputReader(logPath), 80, BackgroundOutputDefault, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !truncated {
 		t.Fatal("expected whitespace-only preview source to be truncated")
 	}
-	if preview := builder.Preview(); preview != "" {
+	if preview != "" {
 		t.Fatalf("whitespace-only preview must not surface generated truncation content: %q", preview)
 	}
 }

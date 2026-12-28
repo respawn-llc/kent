@@ -1,7 +1,9 @@
 package postprocess
 
 import (
+	"bufio"
 	"context"
+	"io"
 	"strings"
 	"unicode"
 
@@ -9,6 +11,7 @@ import (
 	"core/shared/toolspec"
 
 	xansi "github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/parser"
 )
 
 type sanitizerProcessor struct{}
@@ -141,16 +144,48 @@ func SanitizeOutput(s string) string {
 		return s
 	}
 
-	stripped := xansi.Strip(s)
-	normalized := strings.ReplaceAll(stripped, "\r\n", "\n")
-	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-
 	var b strings.Builder
-	b.Grow(len(normalized))
-	for _, r := range normalized {
-		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
-			b.WriteRune(r)
-		}
+	b.Grow(len(s))
+	write := normalizedOutput(&b)
+	for _, r := range xansi.Strip(s) {
+		write(r)
 	}
 	return b.String()
+}
+
+// CopySanitizedOutput carries ANSI, UTF-8 and CRLF state across log reads.
+func CopySanitizedOutput(dst io.Writer, src io.Reader) error {
+	out := bufio.NewWriter(dst)
+	write := normalizedOutput(out)
+	p := xansi.NewParser()
+	p.SetHandler(xansi.Handler{Print: write, Execute: func(b byte) { write(rune(b)) }})
+	reader := bufio.NewReader(src)
+	for {
+		b, err := reader.ReadByte()
+		if err == io.EOF {
+			if p.State() == parser.Utf8State {
+				write(unicode.ReplacementChar)
+			}
+			return out.Flush()
+		}
+		if err != nil {
+			return err
+		}
+		p.Advance(b)
+	}
+}
+
+func normalizedOutput(dst interface{ WriteRune(rune) (int, error) }) func(rune) {
+	var prevCR bool
+	return func(r rune) {
+		skipLF := prevCR && r == '\n'
+		prevCR = r == '\r'
+		if prevCR {
+			r = '\n'
+		}
+		if !skipLF && (r == '\n' || r == '\t' || !unicode.IsControl(r)) {
+			// strings.Builder always succeeds; bufio.Writer reports errors on Flush.
+			_, _ = dst.WriteRune(r)
+		}
+	}
 }
