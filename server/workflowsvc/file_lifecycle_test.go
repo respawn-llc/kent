@@ -39,6 +39,14 @@ func TestLocateWorkflowFileAcrossWorkspaceRootSpellings(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 		t.Fatal(err)
 	}
+	originalDir, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectedDir, err := os.Stat(filepath.Dir(dest))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(created.Saved.Path, dest); err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +56,16 @@ func TestLocateWorkflowFileAcrossWorkspaceRootSpellings(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := &pb.FileTarget{Target: &pb.FileTarget_Project{Project: &pb.FileTarget_ProjectTarget{LinkId: created.Apply.Link.Id}}}
+	if os.SameFile(originalDir, selectedDir) {
+		rebound := filepath.Join(first.CanonicalRoot, "rebound")
+		if err := os.Rename(root, rebound); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.RebindWorkspace(ctx, root, rebound); err != nil {
+			t.Fatal(err)
+		}
+		dest = filepath.Join(rebound, "shared.kwf")
+	}
 	opened, err := s.OpenWorkflowFile(ctx, target, settings)
 	if err != nil || opened.GetSource().GetPath() != dest || opened.GetSource().GetAppliedRevision() != 1 || opened.GetEdit() == nil {
 		t.Fatalf("linked Open: %+v %v", opened.GetSource(), err)

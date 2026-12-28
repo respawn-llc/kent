@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"core/server/metadata/sqlitegen"
@@ -140,7 +141,21 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 			return result, err
 		}
 	}
-	needAnchor := len(matches) == 0 || phase == LocateWorkflowSource && matches[0].ExactRoot == 0
+	needAnchor := len(matches) == 0
+	if phase == LocateWorkflowSource && !needAnchor {
+		m := matches[0]
+		if m.StoredLocation != m.SelectedLocation {
+			selected, err := os.Stat(m.SelectedLocation)
+			if err != nil {
+				return result, err
+			}
+			stored, err := os.Stat(m.StoredLocation)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return result, err
+			}
+			needAnchor = stored == nil || !os.SameFile(stored, selected)
+		}
+	}
 	var anchor *sqlitegen.Workspace
 	if phase == PrepareWorkflowSource || needAnchor {
 		result.ValidationRoot, anchor, err = workflowContext(ctx, q, roots, selectedWorkspace, project, needAnchor)

@@ -10486,13 +10486,15 @@ func (q *Queries) WorkflowPriorParameters(ctx context.Context, arg WorkflowPrior
 
 const workflowSourcesAtPath = `-- name: WorkflowSourcesAtPath :many
 WITH locations AS (
-    SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(?1 AS TEXT) AS path, 1 AS exact_root
+    SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(?1 AS TEXT) AS path,
+           CAST(?1 AS TEXT) AS stored_location, CAST(?1 AS TEXT) AS selected_location
     UNION ALL
-    SELECT w.id AS workspace_id, a.value AS path, w.canonical_root_path = a.key
+    SELECT w.id AS workspace_id, a.value AS path, w.canonical_root_path, a.key
     FROM json_each(CAST(?2 AS TEXT)) a
     CROSS JOIN workspaces w ON w.canonical_root_path = a.key COLLATE kent_workflow_path_v1
 )
-SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash, CAST(l.path AS TEXT) AS selected_path, CAST(l.exact_root AS INTEGER) AS exact_root
+SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash, CAST(l.path AS TEXT) AS selected_path,
+       CAST(l.stored_location AS TEXT) AS stored_location, CAST(l.selected_location AS TEXT) AS selected_location
 FROM locations l CROSS JOIN workflow_sources s
 ON s.workspace_id IS l.workspace_id AND s.path = l.path COLLATE kent_workflow_path_v1
 `
@@ -10503,12 +10505,13 @@ type WorkflowSourcesAtPathParams struct {
 }
 
 type WorkflowSourcesAtPathRow struct {
-	WorkflowID   runtimeids.WorkflowID
-	WorkspaceID  sql.NullString
-	Path         string
-	AppliedHash  []byte
-	SelectedPath string
-	ExactRoot    int64
+	WorkflowID       runtimeids.WorkflowID
+	WorkspaceID      sql.NullString
+	Path             string
+	AppliedHash      []byte
+	SelectedPath     string
+	StoredLocation   string
+	SelectedLocation string
 }
 
 func (q *Queries) WorkflowSourcesAtPath(ctx context.Context, arg WorkflowSourcesAtPathParams) ([]WorkflowSourcesAtPathRow, error) {
@@ -10527,7 +10530,8 @@ func (q *Queries) WorkflowSourcesAtPath(ctx context.Context, arg WorkflowSources
 			&i.Path,
 			&i.AppliedHash,
 			&i.SelectedPath,
-			&i.ExactRoot,
+			&i.StoredLocation,
+			&i.SelectedLocation,
 		), workflowSourcesAtPath, 2); err != nil {
 			return nil, err
 		}

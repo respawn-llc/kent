@@ -111,13 +111,15 @@ WHERE canonical_root_path = (
 
 -- name: WorkflowSourcesAtPath :many
 WITH locations AS (
-    SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(sqlc.arg(path) AS TEXT) AS path, 1 AS exact_root
+    SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(sqlc.arg(path) AS TEXT) AS path,
+           CAST(sqlc.arg(path) AS TEXT) AS stored_location, CAST(sqlc.arg(path) AS TEXT) AS selected_location
     UNION ALL
-    SELECT w.id AS workspace_id, a.value AS path, w.canonical_root_path = a.key
+    SELECT w.id AS workspace_id, a.value AS path, w.canonical_root_path, a.key
     FROM json_each(CAST(sqlc.arg(locations_json) AS TEXT)) a
     CROSS JOIN workspaces w ON w.canonical_root_path = a.key COLLATE kent_workflow_path_v1
 )
-SELECT s.*, CAST(l.path AS TEXT) AS selected_path, CAST(l.exact_root AS INTEGER) AS exact_root
+SELECT s.*, CAST(l.path AS TEXT) AS selected_path,
+       CAST(l.stored_location AS TEXT) AS stored_location, CAST(l.selected_location AS TEXT) AS selected_location
 FROM locations l CROSS JOIN workflow_sources s
 ON s.workspace_id IS l.workspace_id AND s.path = l.path COLLATE kent_workflow_path_v1;
 
