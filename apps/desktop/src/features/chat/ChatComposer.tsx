@@ -62,6 +62,7 @@ export function ChatComposer({
   const clipboard = useChatClipboard();
   const { composer, activity, stoppable, promptPicker, speech, onEditorKeyDown } = useComposerSurface();
   const root = useRef<HTMLDivElement>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
   const localEditor = useRef<HTMLTextAreaElement>(null);
   const editor = editorRef ?? localEditor;
   useImperativeHandle(
@@ -100,6 +101,11 @@ export function ChatComposer({
     let previous: number | null = null;
     function measure() {
       if (element === null) return;
+      const controlsHeight = controlsRef.current?.getBoundingClientRect().height ?? 0;
+      const controlsHeightStyle = `${controlsHeight.toString()}px`;
+      if (element.style.getPropertyValue("--chat-composer-controls-height") !== controlsHeightStyle) {
+        element.style.setProperty("--chat-composer-controls-height", controlsHeightStyle);
+      }
       const height = element.getBoundingClientRect().height;
       if (height === previous) return;
       previous = height;
@@ -108,10 +114,11 @@ export function ChatComposer({
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    if (controlsRef.current !== null) observer.observe(controlsRef.current);
     return () => {
       observer.disconnect();
     };
-  }, [onHeightChange, composer.draft.kind]);
+  }, [onHeightChange, composer.draft.kind, controlsRef]);
   const editorRegion = (
     <textarea
       ref={editor}
@@ -135,6 +142,7 @@ export function ChatComposer({
     <div
       className="chat-composer"
       ref={root}
+      style={heightStyle}
       onKeyDownCapture={(event) => {
         if (
           !clipboard.supported ||
@@ -176,13 +184,13 @@ export function ChatComposer({
       </AnimatePresence>
       <ComposerFoldSurface
         promptVisible={promptVisible}
-        heightStyle={heightStyle}
         controls={
           <ComposerControls
             composer={composer}
             settings={settings}
             settingsChip={settingsChip}
             controls={controls}
+            controlsRef={controlsRef}
           />
         }
       >
@@ -202,27 +210,25 @@ type Composer = ReturnType<typeof useChatComposer>;
 
 function ComposerFoldSurface({
   promptVisible,
-  heightStyle,
   children,
   controls,
 }: Readonly<{
   promptVisible: boolean;
-  heightStyle: CSSProperties;
   children: ReactNode;
   controls: ReactNode;
 }>) {
   const { pickerCollapsed } = useComposerSurface();
   const pickerSizeClassName = pickerCollapsed
-    ? "chat-prompt-picker-size-folded justify-start"
+    ? "chat-prompt-picker-size chat-prompt-picker-size-folded justify-start"
     : "chat-prompt-picker-size justify-start";
   return (
     <Island className={promptVisible ? "overflow-visible" : "overflow-hidden"} unpadded>
       <div className="chat-composer-fold-shell">
-        <div className="chat-composer-input" style={heightStyle}>
+        <div className="chat-composer-input">
           <AnimatedSize
-            {...(promptVisible
-              ? { className: pickerSizeClassName, transition: promptPickerSizeTransition }
-              : {})}
+            className={promptVisible ? pickerSizeClassName : "chat-composer-size"}
+            contentClassName="chat-composer-measured-content"
+            {...(promptVisible ? { transition: promptPickerSizeTransition } : {})}
           >
             {children}
           </AnimatedSize>
@@ -300,15 +306,17 @@ function ComposerControls({
   settings,
   settingsChip,
   controls,
+  controlsRef,
 }: Readonly<{
   composer: Composer;
   settings: ChatSettingsFeature;
   settingsChip?: ReactNode;
   controls?: ReactNode;
+  controlsRef: RefObject<HTMLDivElement | null>;
 }>) {
   const { speech } = useComposerSurface();
   return (
-    <div className="chat-composer-controls">
+    <div className="chat-composer-controls" ref={controlsRef}>
       <div className="chat-composer-settings">
         {settingsChip ?? ("settingsChip" in settings ? settings.settingsChip : null)}
       </div>

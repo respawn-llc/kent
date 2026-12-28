@@ -23,12 +23,32 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-2);
-  overflow: hidden;
-  max-height: calc(var(--chat-composer-available-height) / 3);
+  --chat-composer-form-max-height: max(
+    0px,
+    calc(
+      var(--chat-composer-available-height) / 3 - var(--chat-composer-controls-height, 0px) - var(--space-2) -
+        var(--space-2) - var(--space-2)
+    )
+  );
 }
 
 .chat-composer-input:has(.chat-prompt-picker) {
-  max-height: calc(var(--chat-composer-available-height) - var(--space-4) - var(--space-2));
+  --chat-composer-form-max-height: max(
+    0px,
+    calc(
+      var(--chat-composer-available-height) - var(--chat-composer-controls-height, 0px) - var(--space-4) -
+        var(--space-2) - var(--space-2) - var(--space-2) - var(--space-2)
+    )
+  );
+}
+
+.chat-composer-measured-content {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 0 1 auto;
+  flex-direction: column;
+  max-height: var(--chat-composer-form-max-height);
 }
 
 .chat-composer-editor {
