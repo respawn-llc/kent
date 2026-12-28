@@ -278,6 +278,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 attention::Owner::window_closed(window.app_handle(), window.label());
+                #[cfg(target_os = "linux")]
+                attention::Owner::window_destroyed(window);
                 speech::close_window(window);
                 if window.label() == "main" {
                     window.state::<main_window::State>().closed();
@@ -287,13 +289,12 @@ pub fn run() {
                     window.app_handle().clone(),
                     window.label().to_owned(),
                 );
-            } else if cfg!(target_os = "linux") && matches!(event, tauri::WindowEvent::Resized(_)) {
-                // GTK handles show through its event loop, so this configure event follows visibility.
-                attention::Owner::window_shown(window.app_handle());
             }
         })
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                #[cfg(target_os = "linux")]
+                attention::Owner::watch_window_visibility(&webview.window());
                 attention::Owner::window_closed(webview.app_handle(), webview.label());
                 speech::close_window(&webview.window());
             }
