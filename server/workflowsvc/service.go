@@ -387,20 +387,12 @@ func (s *Service) DeleteWorkflow(ctx context.Context, req *pb.DeleteRequest) (*p
 	if err != nil {
 		return nil, err
 	}
-	taskIDs, err := s.store.ListWorkflowTaskIDs(ctx, workflowID)
-	if err != nil {
-		return nil, err
-	}
-	var response *pb.DeleteSuccess
-	err = s.taskMutations.RunMany(ctx, taskIDs, func(ctx context.Context) error {
+	return runWorkflowGraphMutation(ctx, s, workflowID, func(ctx context.Context) (*pb.DeleteSuccess, error) {
 		if err := s.ensureWorkflowTasksQuiescent(ctx, workflowID); err != nil {
-			return err
+			return nil, err
 		}
-		var err error
-		response, err = s.deleteWorkflow(ctx, req)
-		return err
+		return s.deleteWorkflow(ctx, workflowID, req)
 	})
-	return response, err
 }
 
 func (s *Service) ensureWorkflowTasksQuiescent(ctx context.Context, workflowID runtimeids.WorkflowID) error {
@@ -436,11 +428,7 @@ func runWorkflowGraphMutation[T any](ctx context.Context, service *Service, work
 	return result, err
 }
 
-func (s *Service) deleteWorkflow(ctx context.Context, req *pb.DeleteRequest) (*pb.DeleteSuccess, error) {
-	workflowID, err := runtimeids.WorkflowIDFromProto(req.WorkflowId)
-	if err != nil {
-		return nil, err
-	}
+func (s *Service) deleteWorkflow(ctx context.Context, workflowID runtimeids.WorkflowID, req *pb.DeleteRequest) (*pb.DeleteSuccess, error) {
 	links, err := s.store.ListWorkflowProjectLinks(ctx, workflowID)
 	if err != nil {
 		return nil, err
@@ -461,7 +449,7 @@ func (s *Service) deleteWorkflow(ctx context.Context, req *pb.DeleteRequest) (*p
 	if !resp.Deleted {
 		return resp, nil
 	}
-	s.finalizeWorkflowAttentionResolution(ctx, result)
+	s.finalizeTaskAttentionResolution(result.TaskAttentionResolution)
 	s.publishGlobalWorkflowEvent(ctx, workflowID, workflowcontract.EventResourceWorkflow, workflowcontract.EventActionDeleted, workflowID.String())
 	seen := map[string]bool{}
 	for _, link := range links {
@@ -2048,10 +2036,6 @@ func (s *Service) deleteWorkflowTask(ctx context.Context, req *taskpb.DeleteRequ
 		return nil, err
 	}
 	return response, nil
-}
-
-func (s *Service) finalizeWorkflowAttentionResolution(ctx context.Context, result workflowstore.WorkflowDeleteResult) {
-	s.finalizeTaskAttentionResolution(result.TaskAttentionResolution)
 }
 
 func (s *Service) finalizeTaskAttentionResolution(resolution workflowstore.TaskAttentionResolution) {
