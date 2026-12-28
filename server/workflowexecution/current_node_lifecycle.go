@@ -163,8 +163,8 @@ func (c *CurrentNodeController) EnsureSessionExecution(
 	if err != nil || node == nil {
 		return nil, err
 	}
-	if handle, live := c.authority.SessionExecution(sessionID); live {
-		return c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
+	if handle, err := c.liveResumeExecution(&sessionID, node.Reference); handle != nil || err != nil {
+		return handle, err
 	}
 	result, completion, err := c.resumeTask(
 		ctx,
@@ -185,11 +185,22 @@ func (c *CurrentNodeController) EnsureSessionExecution(
 		}
 		return c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
 	}
-	handle, live := c.authority.SessionExecution(sessionID)
-	if !live {
+	handle, err := c.liveResumeExecution(&sessionID, node.Reference)
+	if handle == nil && err == nil {
 		return nil, sessionruntime.ErrExecutionNoLongerLive
 	}
-	return c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
+	return handle, err
+}
+
+func (c *CurrentNodeController) liveResumeExecution(sessionID *runtimeids.SessionID, ref workflow.CurrentNodeReference) (sessionruntime.ExecutionHandle, error) {
+	if sessionID == nil {
+		return nil, nil
+	}
+	handle, live := c.authority.SessionExecution(*sessionID)
+	if !live {
+		return nil, nil
+	}
+	return c.authority.ValidateLiveWorkflowAgentExecution(handle, *sessionID, ref)
 }
 
 func (c *CurrentNodeController) currentNodeAdmissionLocked(
@@ -271,8 +282,8 @@ func (c *CurrentNodeController) PreflightTaskResume(
 				CurrentNodes: classification.alreadyResumed,
 			}, classification.validationErr
 		}
-		if err := classification.eligibilityError(); err != nil {
-			return TaskResumePreflight{}, err
+		if len(classification.resumable) == 0 && classification.validationErr != nil {
+			return TaskResumePreflight{}, classification.validationErr
 		}
 		return TaskResumePreflight{
 			Outcome:      TaskResumePreflightResumable,
@@ -326,13 +337,9 @@ func (c *CurrentNodeController) classifyTaskResume(
 			}
 			switch currentNode.Scheduling.State {
 			case workflow.CurrentNodeSchedulingReady, workflow.CurrentNodeSchedulingAdmitted:
-				if currentNode.SessionID != nil {
-					if handle, live := c.authority.SessionExecution(*currentNode.SessionID); live {
-						if _, err := c.authority.ValidateLiveWorkflowAgentExecution(handle, *currentNode.SessionID, currentNode.Reference); err != nil {
-							result.validationErr = errors.Join(result.validationErr, err)
-							continue
-						}
-					}
+				if _, err := c.liveResumeExecution(currentNode.SessionID, currentNode.Reference); err != nil {
+					result.validationErr = errors.Join(result.validationErr, err)
+					continue
 				}
 				result.alreadyResumed = append(result.alreadyResumed, currentNode)
 			}
@@ -345,36 +352,33 @@ func (c *CurrentNodeController) classifyTaskResume(
 	result := taskResumeClassification{
 		resumable: make([]workflow.CurrentNode, 0, len(classifications)),
 	}
-	var validationErrs []error
 	for _, classification := range classifications {
 		if selected != nil && !classification.CurrentNode.Reference.Equal(*selected) {
 			continue
 		}
-		if sessionID := classification.CurrentNode.SessionID; sessionID != nil {
-			if handle, live := c.authority.SessionExecution(*sessionID); live {
-				if _, err := c.authority.ValidateLiveWorkflowAgentExecution(handle, *sessionID, classification.CurrentNode.Reference); err != nil {
-					validationErrs = append(validationErrs, err)
-				} else {
-					result.alreadyResumed = append(result.alreadyResumed, classification.CurrentNode)
-				}
-				continue
-			}
+		if result.observeLive(c, classification.CurrentNode) {
+			continue
 		}
 		if validationErr := classification.ValidationError(); validationErr != nil {
-			validationErrs = append(validationErrs, validationErr)
+			result.validationErr = errors.Join(result.validationErr, validationErr)
 			continue
 		}
 		result.resumable = append(result.resumable, classification.CurrentNode)
 	}
-	result.validationErr = errors.Join(validationErrs...)
 	return result, nil
 }
 
-func (c taskResumeClassification) eligibilityError() error {
-	if len(c.resumable) != 0 {
-		return nil
+func (r *taskResumeClassification) observeLive(c *CurrentNodeController, node workflow.CurrentNode) bool {
+	handle, err := c.liveResumeExecution(node.SessionID, node.Reference)
+	if err != nil {
+		r.validationErr = errors.Join(r.validationErr, err)
+		return true
 	}
-	return c.validationErr
+	if handle == nil {
+		return false
+	}
+	r.alreadyResumed = append(r.alreadyResumed, node)
+	return true
 }
 
 func (c *CurrentNodeController) resumeTask(
@@ -415,30 +419,19 @@ func (c *CurrentNodeController) resumeTask(
 				CurrentNodes: classification.alreadyResumed,
 			}, classification.validationErr
 		}
-		var resumeErrs []error
-		if classification.validationErr != nil {
-			resumeErrs = append(resumeErrs, classification.validationErr)
-		}
 		eligible := make([]workflow.CurrentNodeReference, 0, len(classification.resumable))
 		seen := make(map[workflow.CurrentNodeReferenceKey]struct{}, len(classification.resumable))
 		for _, currentNode := range classification.resumable {
 			key, keyErr := currentNode.Reference.Key()
 			if keyErr != nil {
-				resumeErrs = append(resumeErrs, keyErr)
+				classification.validationErr = errors.Join(classification.validationErr, keyErr)
 				continue
 			}
-			if currentNode.SessionID != nil {
-				if active, exists := c.authority.SessionExecution(*currentNode.SessionID); exists {
-					if _, err := c.authority.ValidateLiveWorkflowAgentExecution(active, *currentNode.SessionID, currentNode.Reference); err != nil {
-						resumeErrs = append(resumeErrs, err)
-					} else {
-						classification.alreadyResumed = append(classification.alreadyResumed, currentNode)
-					}
-					continue
-				}
+			if classification.observeLive(c, currentNode) {
+				continue
 			}
 			if _, duplicate := seen[key]; duplicate {
-				resumeErrs = append(resumeErrs, fmt.Errorf("resumable current node %v is duplicated", currentNode.Reference))
+				classification.validationErr = errors.Join(classification.validationErr, fmt.Errorf("resumable current node %v is duplicated", currentNode.Reference))
 				continue
 			}
 			seen[key] = struct{}{}
@@ -447,14 +440,14 @@ func (c *CurrentNodeController) resumeTask(
 		c.mu.Lock()
 		if err := c.ensureTaskAvailableLocked(taskID); err != nil {
 			c.mu.Unlock()
-			return TaskResumeResult{}, errors.Join(errors.Join(resumeErrs...), err)
+			return TaskResumeResult{}, errors.Join(classification.validationErr, err)
 		}
 		for _, reference := range eligible {
 			key, _ := reference.Key()
 			if c.admissions[key] != nil {
 				c.mu.Unlock()
 				return TaskResumeResult{}, errors.Join(
-					errors.Join(resumeErrs...),
+					classification.validationErr,
 					fmt.Errorf("current node %v cannot resume while controller ownership remains: %w", reference, ErrTaskExecutionNotQuiescent),
 				)
 			}
@@ -463,21 +456,21 @@ func (c *CurrentNodeController) resumeTask(
 
 		if len(eligible) == 0 {
 			if len(classification.alreadyResumed) != 0 {
-				return TaskResumeResult{Outcome: TaskResumeNoOp, CurrentNodes: classification.alreadyResumed}, errors.Join(resumeErrs...)
+				return TaskResumeResult{Outcome: TaskResumeNoOp, CurrentNodes: classification.alreadyResumed}, classification.validationErr
 			}
-			return TaskResumeResult{}, errors.Join(resumeErrs...)
+			return TaskResumeResult{}, classification.validationErr
 		}
 		plan, err := c.store.PlanTaskResume(ctx, taskID, eligible, candidate)
 		if err != nil {
-			return TaskResumeResult{}, errors.Join(errors.Join(resumeErrs...), err)
+			return TaskResumeResult{}, errors.Join(classification.validationErr, err)
 		}
 		starts, sessions, err := c.prepareStarts(ctx, plan.StartContexts(), workflowruntime.TaskPromptDeliveryResume)
 		if err != nil {
-			return TaskResumeResult{}, errors.Join(errors.Join(resumeErrs...), err)
+			return TaskResumeResult{}, errors.Join(classification.validationErr, err)
 		}
 		resumed, err := c.store.CommitTaskResume(ctx, plan, sessions)
 		if err != nil {
-			return TaskResumeResult{}, errors.Join(errors.Join(resumeErrs...), err)
+			return TaskResumeResult{}, errors.Join(classification.validationErr, err)
 		}
 		c.finalizeTaskAttentionResolution(resumed.TaskAttentionResolution)
 		c.queuePreparedStarts(starts)
@@ -489,7 +482,7 @@ func (c *CurrentNodeController) resumeTask(
 		return TaskResumeResult{
 			Outcome:      TaskResumeApplied,
 			CurrentNodes: resumed.CurrentNodes,
-		}, errors.Join(resumeErrs...)
+		}, classification.validationErr
 	})
 	return result, watchedCompletion, err
 }
