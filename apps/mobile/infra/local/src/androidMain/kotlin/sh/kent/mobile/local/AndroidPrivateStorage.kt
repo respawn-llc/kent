@@ -41,7 +41,7 @@ import java.security.ProviderException
 import javax.crypto.KeyGenerator
 
 internal actual fun AppStorage.privateSettings(defaultValue: PrivateSettings): SettingsManager<PrivateSettings> =
-    DataStoreSettingsManager { privateData(filesDirectory, defaultValue) }
+    DataStoreSettingsManager { privateData(filesDirectory(), defaultValue) }
 
 private fun privateData(dir: Path, defaultValue: PrivateSettings): DataStore<PrivateSettings> {
     val name = "kent-private-$PrivateSettingsAccount"

@@ -17,7 +17,6 @@ import sh.kent.mobile.domain.settings.ClockFormat
 import sh.kent.mobile.domain.settings.UISettings
 import sh.kent.mobile.navigation.AdaptiveShell
 import sh.kent.mobile.resources.Res
-import sh.kent.mobile.resources.back
 import sh.kent.mobile.resources.settings
 import sh.kent.mobile.ui.EffectiveUISettings
 import sh.kent.mobile.ui.KentTextButton
@@ -51,7 +50,6 @@ internal fun App(navigation: AppNavigation, preferences: Flow<UISettings>) {
                         }
                         if (rail) NavigationRail(windowInsets = insets) { controls() } else NavigationBar(windowInsets = insets) { controls() }
                     },
-                    back = { KentTextButton(label = stringResource(Res.string.back), onClick = it) },
                     modal = { navigation.modal.Host(paneWidth = it) },
                 ) { page ->
                     page(platform.deviceColors != null)

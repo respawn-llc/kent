@@ -9,7 +9,7 @@
 | Form validation          | KMP Utils `inputforms` for fast checks of user-entered values.                                               |
 | API                      | Square Wire generates Kotlin DTOs from Kent’s Protobuf schemas into `commonMain`.                            |
 | Networking               | Ktor Client with OkHttp on Android and Darwin on iOS. Use Kent’s binary WebSocket protocol for API messages. |
-| Navigation               | Decompose; use `disableInputDuringAnimation` for page stack transitions.                                     |
+| Navigation               | Decompose. Use `disableInputDuringAnimation` for page stack transitions.                                     |
 | Local storage            | SQLDelight with SQLite for features that need relational storage. Draft storage is a separate decision.      |
 | Background notifications | Official builds use FCM via Kent’s closed-source relay. Self-built iOS apps can use direct APNs.             |
 | Crash reporting          | Firebase Crashlytics, enabled by default with an opt-out setting.                                            |
@@ -20,8 +20,8 @@
 Kent mobile uses one Kotlin Multiplatform build under `apps/mobile`, with shared Gradle conventions, thin Android and iOS entry points, and a Metro composition root. Create a module when it has production code to own. Keep shared mobile components in that build.
 
 - Domain modules own client contracts and models. Server business rules belong on the Kent server.
-- Data modules implement domain contracts and coordinate data sources.
-- Infrastructure modules own platform APIs, network transport, and storage. The composition root binds implementations to contracts.
+- Domain repository contracts belong in `domain.repo`. Data modules own their implementations and the data source interfaces they use. Inject those interfaces into repositories. Keep their arguments and results independent of transport, storage, and platform types.
+- Only data source implementations access network clients, database drivers, storage frameworks, or platform data APIs such as Android content providers. Keep these implementations in infrastructure modules. The composition root binds implementations to contracts.
 - Feature modules own FlowMVI containers and their Compose Multiplatform screens. Keep shared logic and containers independent of Compose so a future Swift UI can use them. Use Material 3 for the shared UI.
 - Name typed FlowMVI intents for user actions, such as editing an address or tapping Connect. Send them from the subscribed screen scope with `Intent.send()`. Pass immutable values and callbacks to rendering functions.
 

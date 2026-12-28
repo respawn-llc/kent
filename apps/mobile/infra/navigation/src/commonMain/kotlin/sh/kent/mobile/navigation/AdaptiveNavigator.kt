@@ -26,7 +26,6 @@ class AdaptiveNavigator<R : Any, T : Any>(
     private val childFactory = { route: R, child: ComponentContext -> factory(route, NavigationComponent(child)) }
     internal val primary = PaneStack(context, initial, serializer, childFactory)
     private val slot = SlotNavigation<R>()
-    internal val backHandler = context.backHandler
     internal val secondary = context.childSlot(slot, serializer, key = "secondary") { route, child ->
         PaneStack(child, route, serializer, childFactory)
     }

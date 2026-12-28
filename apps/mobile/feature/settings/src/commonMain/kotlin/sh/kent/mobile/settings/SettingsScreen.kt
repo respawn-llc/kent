@@ -23,7 +23,6 @@ import pro.respawn.flowmvi.api.IntentReceiver
 import pro.respawn.flowmvi.compose.dsl.subscribe
 import pro.respawn.flowmvi.dsl.send
 import sh.kent.mobile.domain.ConnectionFailure
-import sh.kent.mobile.domain.Endpoint
 import sh.kent.mobile.domain.settings.Brightness
 import sh.kent.mobile.domain.settings.ClockFormat
 import sh.kent.mobile.domain.settings.SettingsStorageFailure.Reason
@@ -70,7 +69,7 @@ fun SettingsScreen(container: SettingsContainer, supportsColors: Boolean): Unit 
     when (val appearance = state.appearance) {
         is AppearanceState.Error -> DestinationError(appearance.exception.reason.message())
         is AppearanceState.Loading -> DestinationProgress()
-        is AppearanceState.Content -> SettingsForm(state = state, appearance = appearance.preferences, supportsColors = supportsColors)
+        is AppearanceState.Content -> SettingsForm(state, appearance.preferences, supportsColors, container::addressEdited)
     }
 }
 
@@ -84,19 +83,20 @@ private fun Reason.message(): String = when (this) {
 
 @Composable
 context(_: IntentReceiver<SettingsIntent>)
-private fun SettingsForm(state: SettingsState, appearance: UISettings, supportsColors: Boolean) = Column(
-    modifier = Modifier.verticalScroll(rememberScrollState()).safeDrawingPadding().padding(20.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
-) {
-    Text(text = stringResource(resource = Res.string.settings), style = MaterialTheme.typography.displayLarge)
-    SectionHeading(label = stringResource(resource = Res.string.appearance))
-    AppearanceControls(appearance = appearance, supportsColors = supportsColors)
-    ServerControls(state = state)
-}
+private fun SettingsForm(state: SettingsState, appearance: UISettings, supportsColors: Boolean, addressEdited: (String) -> SettingsIntent.AddressEdited) =
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()).safeDrawingPadding().padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(text = stringResource(resource = Res.string.settings), style = MaterialTheme.typography.displayLarge)
+        SectionHeading(label = stringResource(resource = Res.string.appearance))
+        AppearanceControls(appearance = appearance, supportsColors = supportsColors)
+        ServerControls(state, addressEdited)
+    }
 
 @Composable
 context(_: IntentReceiver<SettingsIntent>)
-private fun ServerControls(state: SettingsState) {
+private fun ServerControls(state: SettingsState, addressEdited: (String) -> SettingsIntent.AddressEdited) {
     val connection = state.connection
     val address = state.address
     val rejectedAddressMessage = stringResource(Res.string.address_rejected)
@@ -110,13 +110,7 @@ private fun ServerControls(state: SettingsState) {
             if (error is RejectedAddressEdit) rejectedAddressMessage else invalidAddressMessage
         },
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
-        change = { text ->
-            // Rejected text can contain credentials; keep it out of the intent stream.
-            when (val draft = Endpoint.classifyDraft(text)) {
-                null -> SettingsIntent.AddressEdited.Rejected.send()
-                else -> SettingsIntent.AddressEdited.Admitted(draft).send()
-            }
-        },
+        change = { addressEdited(it).send() },
     )
     KentButton(
         label = stringResource(resource = if (connection is ConnectionStatus.Failed) Res.string.retry else Res.string.connect),

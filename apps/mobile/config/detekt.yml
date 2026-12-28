@@ -11,6 +11,10 @@ kent-mobile:
     active: true
     excludes:
     - "**/infra/navigation/**"
+  DataLayerBoundary:
+    active: true
+  DataLayerTypes:
+    active: true
   ImplicitUnitExpressionBody:
     active: true
   SealedWhenTypeBranch:

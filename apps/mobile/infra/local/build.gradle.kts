@@ -10,6 +10,7 @@ kotlin {
         implementation(libs.coroutines)
         implementation(libs.datastore.okio)
         implementation(libs.kermit)
+        implementation(libs.kmputils.coroutines)
         implementation(libs.serialization.okio)
     }
     sourceSets.androidMain.dependencies {

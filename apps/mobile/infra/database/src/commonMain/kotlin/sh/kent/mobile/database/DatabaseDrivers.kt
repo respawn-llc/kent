@@ -12,9 +12,9 @@ import sh.kent.mobile.local.databasePath
 
 @Inject
 class DatabaseDrivers(private val storage: AppStorage) {
-    fun open(schema: SqlSchema<QueryResult.AsyncValue<Unit>>, name: String): SqlDriver = AndroidxSqliteDriver(
+    suspend fun open(schema: SqlSchema<QueryResult.AsyncValue<Unit>>, name: String): SqlDriver = AndroidxSqliteDriver(
         driver = BundledSQLiteDriver(),
-        databaseType = AndroidxSqliteDatabaseType.FileProvider { storage.databasePath(name) },
+        databaseType = AndroidxSqliteDatabaseType.File(storage.databasePath(name)),
         schema = schema,
     )
 }

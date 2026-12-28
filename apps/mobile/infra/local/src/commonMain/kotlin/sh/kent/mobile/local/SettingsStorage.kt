@@ -9,13 +9,9 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.BindingContainer
 import dev.zacsweers.metro.Provides
 import dev.zacsweers.metro.SingleIn
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.withContext
 import okio.FileSystem
 import pro.respawn.apiresult.ApiResult
 import pro.respawn.apiresult.mapError
@@ -36,10 +32,9 @@ object LocalBindings {
     @Provides
     @SingleIn(AppScope::class)
     fun uiSettings(storage: AppStorage): SettingsManager<UISettings> = DataStoreSettingsManager {
+        val file = storage.filesDirectory() / "appearance.json"
         DataStoreFactory.create(
-            storage = OkioStorage(FileSystem.SYSTEM, JsonSettingsSerializer(UISettings(), UISettings.serializer())) {
-                storage.filesDirectory / "appearance.json"
-            },
+            storage = OkioStorage(FileSystem.SYSTEM, JsonSettingsSerializer(UISettings(), UISettings.serializer())) { file },
         )
     }
 }
@@ -49,9 +44,8 @@ internal const val PrivateSettingsAccount = "settings"
 
 internal expect fun AppStorage.privateSettings(defaultValue: PrivateSettings): SettingsManager<PrivateSettings>
 
-internal class DataStoreSettingsManager<T>(private val worker: CoroutineDispatcher = Dispatchers.IO, create: () -> DataStore<T>) : SettingsManager<T> {
-    private val store = lazy(create)
-    private suspend fun getStore() = if (store.isInitialized()) store.value else withContext(worker) { store.value }
+internal class DataStoreSettingsManager<T>(create: suspend () -> DataStore<T>) : SettingsManager<T> {
+    private val getStore = storageLazy(create = create)
 
     override val data = flow { emitAll(getStore().data) }.catch { throw if (it is Exception) it.classifyStorageFailure(Reason.Read) else it }
 

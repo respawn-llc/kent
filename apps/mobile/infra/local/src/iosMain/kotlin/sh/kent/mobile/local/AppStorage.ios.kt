@@ -5,6 +5,7 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import kotlinx.cinterop.ExperimentalForeignApi
 import okio.IOException
+import okio.Path
 import okio.Path.Companion.toPath
 import platform.Foundation.NSApplicationSupportDirectory
 import platform.Foundation.NSFileManager
@@ -13,8 +14,10 @@ import platform.Foundation.NSUserDomainMask
 @Inject
 @SingleIn(AppScope::class)
 actual class AppStorage {
-    internal actual val filesDirectory by lazy(::applicationSupport)
+    private val directory = storageLazy { applicationSupport() }
     internal val privateSettingsService = "sh.kent.mobile.private"
+
+    internal actual suspend fun filesDirectory(): Path = directory()
 
     @OptIn(ExperimentalForeignApi::class)
     private fun applicationSupport() = NSFileManager.defaultManager.URLForDirectory(

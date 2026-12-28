@@ -13,12 +13,16 @@ val generateProtocolVersion = tasks.register<GenerateProtocolVersion>("generateP
 kotlin {
     sourceSets.commonMain { kotlin.srcDir(generateProtocolVersion.flatMap { it.sources }) }
     sourceSets.commonMain.dependencies {
-        api(projects.domain)
-        api(libs.ktor.client.core)
+        implementation(projects.data.connection)
+        implementation(libs.ktor.client.core)
+        implementation(libs.ktor.http)
         implementation(libs.ktor.client.websockets)
         implementation(libs.wire.runtime)
-        api(libs.apiresult)
+        implementation(libs.inputforms)
     }
-    sourceSets.androidMain.dependencies { implementation(libs.ktor.client.okhttp) }
+    sourceSets.androidMain.dependencies {
+        implementation(libs.ktor.client.okhttp)
+        implementation(libs.guava)
+    }
     sourceSets.iosMain.dependencies { implementation(libs.ktor.client.darwin) }
 }

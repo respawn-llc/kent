@@ -19,6 +19,7 @@ kotlin {
 
     sourceSets.commonMain.dependencies {
         implementation(projects.arch)
+        implementation(projects.data.connection)
         implementation(projects.domain)
         implementation(libs.serialization.json)
         implementation(libs.coroutines)

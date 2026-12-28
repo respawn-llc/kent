@@ -62,6 +62,8 @@ class MobileRuleSet : RuleSetProvider {
             ::ForbiddenMobileApiReference,
             ::ForbiddenMobileApiUsage,
             ::DecomposeBoundary,
+            ::DataLayerBoundary,
+            ::DataLayerTypes,
             ::ImplicitUnitExpressionBody,
             ::SealedWhenTypeBranch,
         ),
@@ -126,7 +128,7 @@ private class DecomposeBoundary(config: Config) : QualifiedApiRule(config, "Use 
     override fun violation(path: List<String>, call: Boolean): String? = description.takeIf { path.isIn(decompose) }
 }
 
-private abstract class QualifiedApiRule(config: Config, description: String) : Rule(config, description) {
+internal abstract class QualifiedApiRule(config: Config, description: String) : Rule(config, description) {
     protected abstract fun violation(path: List<String>, call: Boolean): String?
 
     protected open fun expandPath(element: PsiElement, spelling: List<String>): List<String> = spelling
@@ -179,7 +181,7 @@ private abstract class QualifiedApiRule(config: Config, description: String) : R
 
 // Source-only analysis can match explicit imports/aliases and known default imports.
 // Symbol analysis is needed for declarations in other files, inferred types, and ambiguous star imports.
-private class SourceApiNames(private val file: KtFile) {
+internal class SourceApiNames(private val file: KtFile) {
     private val explicitImports = file.importDirectives.filterNot { it.isAllUnder }
         .mapNotNull { directive ->
             val path = directive.importedFqName?.pathSegments()?.map { it.asString() } ?: return@mapNotNull null
@@ -314,7 +316,7 @@ private fun forbiddenApi(path: List<String>): String? = when {
     else -> null
 }
 
-private fun List<String>.isIn(packagePath: List<String>) = take(packagePath.size) == packagePath
+internal fun List<String>.isIn(packagePath: List<String>) = take(packagePath.size) == packagePath
 
 private fun KtExpression?.qualifiedName(): List<String> = when (this) {
     is KtNameReferenceExpression -> listOf(getReferencedName())
@@ -326,7 +328,7 @@ private fun KtExpression?.qualifiedName(): List<String> = when (this) {
     else -> emptyList()
 }
 
-private fun KtUserType?.qualifiedName(): List<String> =
+internal fun KtUserType?.qualifiedName(): List<String> =
     this?.referencedName?.let { qualifier.qualifiedName() + it }.orEmpty()
 
-private fun Rule.reportAt(element: PsiElement, message: String) = report(Finding(Entity.from(element), message))
+internal fun Rule.reportAt(element: PsiElement, message: String) = report(Finding(Entity.from(element), message))

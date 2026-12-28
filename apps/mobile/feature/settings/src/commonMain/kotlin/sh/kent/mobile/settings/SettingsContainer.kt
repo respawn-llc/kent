@@ -27,10 +27,10 @@ import pro.respawn.kmmutils.inputforms.dsl.validate
 import sh.kent.mobile.arch.BuildFlags
 import sh.kent.mobile.arch.configure
 import sh.kent.mobile.domain.AddressDraft
+import sh.kent.mobile.domain.AddressParser
 import sh.kent.mobile.domain.ConnectionException
 import sh.kent.mobile.domain.ConnectionFailure
-import sh.kent.mobile.domain.ConnectionRepository
-import sh.kent.mobile.domain.Endpoint
+import sh.kent.mobile.domain.repo.ConnectionRepository
 import sh.kent.mobile.domain.settings.Brightness
 import sh.kent.mobile.domain.settings.ClockFormat
 import sh.kent.mobile.domain.settings.SettingsManager
@@ -76,6 +76,7 @@ class SettingsContainer(
     @Assisted scope: CoroutineScope,
     saver: Saver<SettingsState>,
     repository: ConnectionRepository,
+    private val addressParser: AddressParser,
     flags: BuildFlags,
     preferences: SettingsManager<UISettings>,
 ) : Container<SettingsState, SettingsIntent, Nothing> {
@@ -83,6 +84,10 @@ class SettingsContainer(
     fun interface Factory {
         fun create(scope: CoroutineScope): SettingsContainer
     }
+
+    // Rejected text can contain credentials; keep it out of the intent stream.
+    internal fun addressEdited(text: String): SettingsIntent.AddressEdited = addressParser.classifyDraft(text)
+        ?.let { SettingsIntent.AddressEdited.Admitted(it) } ?: SettingsIntent.AddressEdited.Rejected
 
     override val store = store<SettingsState, SettingsIntent, Nothing>(SettingsState(), scope) {
         configure(flags, name = "Settings", saver = saver)
@@ -118,7 +123,7 @@ class SettingsContainer(
                     }
                     is SettingsIntent.ConnectClicked -> {
                         if (connecting || address.hasRejectedEdit) return@withState
-                        val draft = Endpoint.classifyDraft(address.value)
+                        val draft = addressParser.classifyDraft(address.value)
                         val validated = Validations.serverAddress(draft)
                         val endpoint = draft?.endpoint
                         updateState {

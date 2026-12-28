@@ -37,6 +37,10 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - Mobile must give users local feedback on invalid input when the check is fast and needs no server state. The server must validate submitted requests and check facts such as whether a referenced Task exists.
 - Mobile must keep unsent drafts across app restarts.
 
+## Data access
+
+- Repositories must depend on data source contracts. Only data source implementations may access network clients, databases, storage frameworks, or platform data services.
+
 ## Layout
 
 - Android and iOS must use one adaptive interface for phones, tablets, and foldables.
@@ -48,7 +52,8 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - When users open Settings from the app root, Settings must open beside the root in a two-pane layout and full screen in a single-pane layout.
 - Mobile must use the motion behavior provided by the platform and its UI components. The app must not override that behavior for Reduced Motion or Low Power.
 - Pages must block input during navigation stack animations. Resizing, configuration changes, and folding must accept input normally.
-- On platforms that provide a progressive Back gesture, mobile navigation must follow the gesture’s progress, cancellation, and completion.
+- On platforms that provide a progressive Back gesture, mobile navigation must follow the gesture’s progress, cancellation, and completion. Cancelling must animate from the position where the user released the gesture.
+- On iOS, swiping back must dismiss a secondary pane at the root of its navigation stack. The shared layout must not add a Back button or top bar.
 - On wide windows, modal sheets must use Material’s centered placement with a pane-width cap.
 - A full-screen destination must use the whole content area with its ordinary layout across the crease.
 - When the layout narrows to one pane with a secondary destination open, the app must show that destination full screen. Back must close it and reveal the destination that was on the primary pane.
