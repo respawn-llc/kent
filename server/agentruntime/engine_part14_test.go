@@ -285,10 +285,16 @@ func TestReopenedManualCompactionKeepsCarryoverAsSingleDetailTranscriptEntry(t *
 	if _, err := eng.SetGoal(t.Context(), "survive process reopen", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
+	if err := eng.drainRuntimeOperations(t.Context()); err != nil {
+		t.Fatalf("drain goal setup: %v", err)
+	}
 	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("please keep tests green")}); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
 	scheduleManualCompactionAndWait(t, eng)
+	if err := eng.Close(); err != nil {
+		t.Fatalf("close original engine: %v", err)
+	}
 
 	reopenedStore, err := runtimeTestSessionPersistence.Open(store.Dir())
 	if err != nil {
