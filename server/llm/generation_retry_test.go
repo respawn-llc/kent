@@ -68,7 +68,7 @@ func TestOverloadRetryRecoveryAndCancellation(t *testing.T) {
 					return Response{}, &ProviderAPIError{StatusCode: textutil.Value(400), Code: UnifiedErrorCodeProviderOverload}
 				}
 				return Response{}, nil
-			}, GenerationRetryOptions{Policy: AgentStepGenerationRetryPolicy()})
+			}, GenerationRetryOptions{Policy: RetryAgentStep})
 			if interrupt {
 				if !errors.Is(err, context.Canceled) || len(attemptStarts) != 1 || time.Since(start) != time.Second {
 					t.Fatalf("interrupted after %s, attempt starts=%v err=%v", time.Since(start), attemptStarts, err)
@@ -96,7 +96,7 @@ func TestOverloadRetryWindowIncludesAttemptReset(t *testing.T) {
 			callbacks.OnAssistantDelta(AssistantDelta{Text: "partial"})
 			return Response{}, overload
 		}, GenerationRetryOptions{
-			Policy:    AgentStepGenerationRetryPolicy(),
+			Policy:    RetryAgentStep,
 			Callbacks: StreamCallbacks{OnAssistantDelta: func(AssistantDelta) {}},
 			OnAttemptReset: func() {
 				resets++
@@ -121,7 +121,7 @@ func TestOrdinaryHTTP400KeepsImmediateFailureWithOverloadRetryEnabled(t *testing
 		}
 	}, GenerationRetryOptions{Schedule: GenerationRetrySchedule{
 		Failures: []time.Duration{time.Nanosecond},
-	}, Policy: AgentStepGenerationRetryPolicy()})
+	}, Policy: RetryAgentStep})
 	if calls != 1 || !HasHTTPStatus(err, 400) {
 		t.Fatalf("calls=%d error=%v, want one immediate HTTP 400 failure", calls, err)
 	}
@@ -169,5 +169,24 @@ func TestGenerationRetryResetsStatusOnlyAttempt(t *testing.T) {
 	}
 	if attempts != 2 || updates != 1 || resets != 1 {
 		t.Fatalf("attempts=%d updates=%d resets=%d, want retry with one live status and reset", attempts, updates, resets)
+	}
+}
+
+func TestRejectedAgentAttemptClearsThinkingStatusBeforeRepair(t *testing.T) {
+	rejected := &ProviderAPIError{StatusCode: textutil.Value(400), Code: UnifiedErrorCodeUnknown}
+	var status *ReasoningStatus
+	_, err := GenerateWithRetry(t.Context(), func(_ context.Context, callbacks StreamCallbacks, finished func()) (Response, error) {
+		callbacks.OnReasoningSummaryDelta(ReasoningSummaryDelta{CurrentStatus: &ReasoningStatus{Text: "working"}})
+		finished()
+		return Response{}, rejected
+	}, GenerationRetryOptions{
+		Policy: RetryAgentStep,
+		Callbacks: StreamCallbacks{OnReasoningSummaryDelta: func(delta ReasoningSummaryDelta) {
+			status = delta.CurrentStatus
+		}},
+		OnAttemptReset: func() { status = nil },
+	})
+	if !errors.Is(err, rejected) || status != nil {
+		t.Fatalf("rejected attempt: status=%v error=%v", status, err)
 	}
 }

@@ -86,7 +86,7 @@ func assertInactiveGoalCompaction(t *testing.T, engine *Engine, name string) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	if err != nil || !receipt.Committed {
 		t.Fatalf("compact inactive goal context: receipt=%+v error=%v", receipt, err)

@@ -447,7 +447,7 @@ func TestCompactNowCompletesCommittedHistoryReplacementObserverFailure(t *testin
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -511,7 +511,7 @@ func TestCompactNowReconcilesLiveUsageWhenFinalUsageObserverFails(t *testing.T) 
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -588,7 +588,7 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -804,7 +804,7 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})

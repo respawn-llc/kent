@@ -97,7 +97,7 @@ func TestModelActivityIncludesSilentResponsesAndExcludesFailures(t *testing.T) {
 		{name: "tool calls", response: llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant},
 			ToolCalls: []llm.ToolCall{{ID: "call", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`)}}}},
 		{name: "reasoning", response: llm.Response{Reasoning: []llm.ReasoningEntry{{Text: "working"}}}},
-		{name: "failed", err: errors.New("failed")},
+		{name: "failed", err: llm.ErrInvalidRequest},
 		{name: "canceled", err: context.Canceled},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -110,8 +110,8 @@ func TestModelActivityIncludesSilentResponsesAndExcludesFailures(t *testing.T) {
 			engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 			stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 			defer restore()
-			_, err := engine.generateWithRetryPolicy(t.Context(), stepID, engine.connectionSnapshot().client,
-				llm.Request{Model: "gpt-6-sol"}, modelRequestSingleAttempt, llm.StreamCallbacks{}, nil)
+			_, err := engine.generateWithRetryClient(t.Context(), stepID, engine.connectionSnapshot().client,
+				llm.Request{Model: "gpt-6-sol"}, llm.StreamCallbacks{}, nil)
 			if (err != nil) != (test.err != nil) {
 				t.Fatalf("generation error = %v", err)
 			}

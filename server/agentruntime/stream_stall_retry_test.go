@@ -38,13 +38,13 @@ func TestGenerateWithRetryRetryPolicyByToolChoice(t *testing.T) {
 			name:         "automatic stall uses reduced budget",
 			request:      llm.Request{ToolChoiceMode: llm.ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"},
 			err:          fmt.Errorf("model stream stalled: %w", llm.ErrModelStreamStalled),
-			wantAttempts: int32(len(idleStallRetryDelays) + 1),
+			wantAttempts: int32(len(generationRetrySchedule.StreamStalls) + 1),
 		},
 		{
 			name:         "automatic retriable uses full budget",
 			request:      llm.Request{ToolChoiceMode: llm.ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"},
 			err:          &llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeUnknown, Message: "overloaded"},
-			wantAttempts: int32(len(generateRetryDelays) + 1),
+			wantAttempts: int32(len(generationRetrySchedule.Failures) + 1),
 		},
 		{
 			name: "required provider uses full budget",
@@ -57,7 +57,7 @@ func TestGenerateWithRetryRetryPolicyByToolChoice(t *testing.T) {
 				}}, ReasoningEffort: "high",
 			},
 			err:          &llm.ProviderAPIError{StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeUnknown},
-			wantAttempts: int32(len(generateRetryDelays) + 1),
+			wantAttempts: int32(len(generationRetrySchedule.Failures) + 1),
 		},
 		{
 			name: "required stall uses reduced budget",
@@ -70,7 +70,7 @@ func TestGenerateWithRetryRetryPolicyByToolChoice(t *testing.T) {
 				}}, ReasoningEffort: "high",
 			},
 			err:          fmt.Errorf("model stream stalled: %w", llm.ErrModelStreamStalled),
-			wantAttempts: int32(len(idleStallRetryDelays) + 1),
+			wantAttempts: int32(len(generationRetrySchedule.StreamStalls) + 1),
 		},
 	}
 	for _, tt := range tests {

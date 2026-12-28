@@ -1025,37 +1025,7 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 				return successfulRequestCandidate{}, err
 			}
 		}
-		var emitted atomic.Bool
-		wrapped := callbacks
-		if callbacks.OnAssistantSourceComplete != nil {
-			wrapped.OnAssistantSourceComplete = func(source llm.AssistantSource) {
-				emitted.Store(true)
-				callbacks.OnAssistantSourceComplete(source)
-			}
-		}
-		if callbacks.OnAssistantDelta != nil {
-			wrapped.OnAssistantDelta = func(delta llm.AssistantDelta) {
-				if delta.Text != "" {
-					emitted.Store(true)
-				}
-				callbacks.OnAssistantDelta(delta)
-			}
-		}
-		if callbacks.OnReasoningSummaryDelta != nil {
-			wrapped.OnReasoningSummaryDelta = func(delta llm.ReasoningSummaryDelta) {
-				if strings.TrimSpace(delta.Text) != "" {
-					emitted.Store(true)
-				}
-				callbacks.OnReasoningSummaryDelta(delta)
-			}
-		}
-		if callbacks.OnOutputItem != nil {
-			wrapped.OnOutputItem = func(item llm.ResponseItem) {
-				emitted.Store(true)
-				callbacks.OnOutputItem(item)
-			}
-		}
-		candidate, err := e.generateWithRetryClient(ctx, stepID, connection.client, req, wrapped, onAttemptReset)
+		candidate, err := e.generateWithRetryClient(ctx, stepID, connection.client, req, callbacks, onAttemptReset)
 		if err == nil {
 			return candidate, nil
 		}
@@ -1063,9 +1033,6 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 			llm.IsUsageExhaustionError(err) ||
 			llm.IsLongRetryError(err) {
 			return successfulRequestCandidate{}, err
-		}
-		if emitted.Load() && onAttemptReset != nil {
-			onAttemptReset()
 		}
 		repaired, repairErr := e.repairMissingToolOutputsByAppending(
 			textutil.OptionalTrimmedString(stepID),
@@ -1081,10 +1048,6 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 }
 
 func (e *Engine) generateWithRetryClient(ctx context.Context, stepID string, client *observedModelClient, req llm.Request, callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
-	return e.generateWithRetryPolicy(ctx, stepID, client, req, modelRequestRetriesAllowed, callbacks, onAttemptReset)
-}
-
-func (e *Engine) generateWithRetryPolicy(ctx context.Context, stepID string, client *observedModelClient, req llm.Request, retryPolicy modelRequestRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
 	estimator := e.connectionSnapshot().estimator
 	observed, err := e.prepareCacheObservedRequest(
 		ctx,
@@ -1096,57 +1059,28 @@ func (e *Engine) generateWithRetryPolicy(ctx context.Context, stepID string, cli
 	if err != nil {
 		return successfulRequestCandidate{}, err
 	}
-	resp, err := e.generateObservedWithRetry(ctx, stepID, observed, retryPolicy, callbacks, onAttemptReset)
+	resp, err := e.generateObservedWithRetry(ctx, stepID, observed, llm.RetryAgentStep, callbacks, onAttemptReset)
 	if err != nil {
 		return successfulRequestCandidate{}, err
 	}
 	return newSuccessfulRequestCandidate(estimator, observed.request, resp), nil
 }
 
-func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, observed cacheObservedRequest, retryPolicy modelRequestRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (llm.Response, error) {
+func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, observed cacheObservedRequest, retryPolicy llm.GenerationRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (llm.Response, error) {
 	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
-	response, err := observed.generateWithRetry(
-		ctx,
-		retryPolicy,
-		callbacks,
-		onAttemptReset,
-		func() {
+	response, err := llm.GenerateWithRetry(ctx, observed.generate, llm.GenerationRetryOptions{
+		Schedule:       generationRetrySchedule,
+		Policy:         retryPolicy,
+		Callbacks:      callbacks,
+		OnAttemptReset: onAttemptReset,
+		OnAttemptFinished: func() {
 			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
 		},
-	)
+	})
 	if err == nil && ctx.Err() == nil {
 		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
 	}
 	return response, err
-}
-
-func (observed cacheObservedRequest) generateWithRetry(
-	ctx context.Context,
-	retryPolicy modelRequestRetryPolicy,
-	callbacks llm.StreamCallbacks,
-	onAttemptReset func(),
-	onAttemptFinished func(),
-) (llm.Response, error) {
-	schedule := llm.GenerationRetrySchedule{
-		Failures:     generateRetryDelays,
-		StreamStalls: idleStallRetryDelays,
-	}
-	generationRetryPolicy := llm.OrdinaryGenerationRetryPolicy()
-	if retryPolicy == modelRequestSingleAttempt {
-		generationRetryPolicy = llm.SingleAttemptGenerationRetryPolicy()
-	} else if observed.request.Purpose != nil && *observed.request.Purpose == modelcontract.ProviderOperationPurposeGeneration {
-		generationRetryPolicy = llm.AgentStepGenerationRetryPolicy()
-	}
-	return llm.GenerateWithRetry(ctx,
-		func(ctx context.Context, callbacks llm.StreamCallbacks, finished func()) (llm.Response, error) {
-			return observed.generate(ctx, callbacks, finished)
-		},
-		llm.GenerationRetryOptions{
-			Schedule:       schedule,
-			Policy:         generationRetryPolicy,
-			Callbacks:      callbacks,
-			OnAttemptReset: onAttemptReset, OnAttemptFinished: onAttemptFinished,
-		})
 }
 
 func (e *Engine) executeAcceptedToolCallsCoordinated(

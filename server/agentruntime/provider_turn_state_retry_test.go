@@ -593,7 +593,7 @@ func TestLocalCompactionKeepsRoutingStateSeparateFromMainTurn(t *testing.T) {
 		if _, err := mainClient.Generate(ctx, mainRequest, llm.StreamCallbacks{}); err != nil {
 			return err
 		}
-		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
+		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary); err != nil {
 			return err
 		}
 		followupRequest, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
@@ -682,7 +682,7 @@ func TestRemoteCompactionRetryAndLocalFallbackKeepTurnStateScopes(t *testing.T) 
 		if _, err := client.Generate(ctx, request, llm.StreamCallbacks{}); err != nil {
 			return err
 		}
-		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
+		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary); err != nil {
 			return err
 		}
 		request, err = engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))

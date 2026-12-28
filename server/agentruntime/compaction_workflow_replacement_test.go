@@ -71,7 +71,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		stepID,
 		compactionModeWorkflowPostCompletion,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {
@@ -207,7 +207,7 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 			stepID,
 			compactionModeWorkflowPostCompletion,
 			compactionInstructionsInput{},
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -392,7 +392,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 		stepID,
 		compactionModeWorkflowPostCompletion,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {
@@ -840,7 +840,7 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 	}
 
 	compactionStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
-	if _, _, err := engine.compactNow(context.Background(), compactionStepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
+	if _, _, err := engine.compactNow(context.Background(), compactionStepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary); err != nil {
 		t.Fatalf("compact workflow context: %v", err)
 	}
 	restoreStep()
@@ -1203,7 +1203,7 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {

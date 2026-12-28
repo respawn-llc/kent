@@ -622,7 +622,7 @@ func TestRemoteCompactionOrdinaryProviderFailuresDoNotFallbackToLocal(t *testing
 			client.compactionErrors = nil
 			client.compactionErr = test.err
 			err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-				_, _, compactErr := engine.compactNow(test.ctx(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
+				_, _, compactErr := engine.compactNow(test.ctx(), stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary)
 				return compactErr
 			})
 			if err == nil {
@@ -663,7 +663,7 @@ func TestMalformedRemoteCompactionPanicsInDebugBeforeLocalFallback(t *testing.T)
 	}()
 
 	_ = withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
+		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary)
 		return compactErr
 	})
 }
@@ -735,7 +735,7 @@ func TestMalformedRemoteCompactionJoinsLocalFailureAndKeepsOneDiagnostic(t *test
 	client.responses = []llm.Response{{ToolCalls: []llm.ToolCall{{ID: "local-failure", Name: "exec_command"}}}}
 
 	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
+		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary)
 		return compactErr
 	})
 	var checkpointErr *llm.CompactionCheckpointContractError
@@ -774,7 +774,7 @@ func TestMalformedRemoteCompactionJoinsLocalDispatchFailure(t *testing.T) {
 		if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 			return err
 		}
-		_, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
+		_, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary)
 		return err
 	})
 	var checkpointErr *llm.CompactionCheckpointContractError

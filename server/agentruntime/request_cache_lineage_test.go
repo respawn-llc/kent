@@ -578,7 +578,7 @@ func TestLocalCompactionSummary_UsesMainConversationRequestIdentityAndPrompt(t *
 		if err != nil {
 			return err
 		}
-		_, summaryErr := eng.compactLocal(ctx, stepID, input, compactionInstructions(instructionsInput), factory, modelRequestRetriesAllowed)
+		_, summaryErr := eng.compactLocal(ctx, stepID, input, compactionInstructions(instructionsInput), factory, llm.RetryOrdinary)
 		return summaryErr
 	}); err != nil {
 		t.Fatalf("local compaction summary: %v", err)
@@ -1060,14 +1060,14 @@ func TestCompactionSummaryPreservesGenerationCacheMetadata(t *testing.T) {
 						if err != nil {
 							return err
 						}
-						_, err = eng.compactWithRetry(context.Background(), activeStepID, newObservedModelClient(client), req, modelRequestRetriesAllowed)
+						_, err = eng.compactWithRetry(context.Background(), activeStepID, newObservedModelClient(client), req, llm.RetryOrdinary)
 						return err
 					}
 					factory, err := eng.localCompactionDispatchRequestFactory(activeStepID)
 					if err != nil {
 						return err
 					}
-					_, err = eng.compactLocal(ctx, activeStepID, before.Items, "summarize", factory, modelRequestRetriesAllowed)
+					_, err = eng.compactLocal(ctx, activeStepID, before.Items, "summarize", factory, llm.RetryOrdinary)
 					return err
 				}); err != nil {
 					t.Fatal(err)

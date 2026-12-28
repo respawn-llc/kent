@@ -23,32 +23,14 @@ const (
 )
 
 // GenerationRetryPolicy selects one mutually exclusive generation retry mode.
-type GenerationRetryPolicy struct {
-	kind generationRetryPolicyKind
-}
-
-type generationRetryPolicyKind uint8
+type GenerationRetryPolicy uint8
 
 const (
-	generationRetryOrdinary generationRetryPolicyKind = iota
-	generationRetrySingleAttempt
-	generationRetryAgentStep
+	RetryOrdinary GenerationRetryPolicy = iota
+	RetrySingleAttempt
+	// RetryAgentStep includes bounded provider-overload retries.
+	RetryAgentStep
 )
-
-// OrdinaryGenerationRetryPolicy selects the standard retry schedule.
-func OrdinaryGenerationRetryPolicy() GenerationRetryPolicy {
-	return GenerationRetryPolicy{kind: generationRetryOrdinary}
-}
-
-// SingleAttemptGenerationRetryPolicy selects one provider dispatch.
-func SingleAttemptGenerationRetryPolicy() GenerationRetryPolicy {
-	return GenerationRetryPolicy{kind: generationRetrySingleAttempt}
-}
-
-// AgentStepGenerationRetryPolicy selects ordinary retries and bounded provider-overload retries.
-func AgentStepGenerationRetryPolicy() GenerationRetryPolicy {
-	return GenerationRetryPolicy{kind: generationRetryAgentStep}
-}
 
 func DefaultGenerationRetrySchedule() GenerationRetrySchedule {
 	return GenerationRetrySchedule{
@@ -70,14 +52,14 @@ type GenerationRetryOptions struct {
 // GenerateWithRetry owns generation-attempt policy; callers retain observation
 // and streaming presentation around each provider attempt.
 func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options GenerationRetryOptions) (Response, error) {
-	var emitted, reasoningEmitted bool
+	var emitted bool
 	reset := func() {
-		if (emitted || reasoningEmitted) && options.OnAttemptReset != nil {
+		if emitted && options.OnAttemptReset != nil {
 			options.OnAttemptReset()
 		}
 	}
 	return retryProvider(ctx, options.Schedule, options.Policy, reset, func() (Response, error) {
-		emitted, reasoningEmitted = false, false
+		emitted = false
 		var done atomic.Bool
 		callbacks := options.Callbacks
 		if options.Callbacks.OnAssistantSourceComplete != nil {
@@ -103,7 +85,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 				if done.Load() {
 					return
 				}
-				reasoningEmitted = true
+				emitted = true
 				options.Callbacks.OnReasoningSummaryDelta(delta)
 			}
 		}
@@ -128,7 +110,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 var ErrProviderObservation = errors.New("provider observation failed")
 
 func RetryDecision(ctx context.Context, schedule GenerationRetrySchedule, attempt func() (DecisionResult, error)) (DecisionResult, error) {
-	return retryProvider(ctx, schedule, OrdinaryGenerationRetryPolicy(), func() {}, attempt)
+	return retryProvider(ctx, schedule, RetryOrdinary, func() {}, attempt)
 }
 
 func retryProvider[T any](ctx context.Context, schedule GenerationRetrySchedule, policy GenerationRetryPolicy, reset func(), attempt func() (T, error)) (T, error) {
@@ -157,20 +139,18 @@ func retryProvider[T any](ctx context.Context, schedule GenerationRetrySchedule,
 			reset()
 			return zero, err
 		}
-		providerOverloadRetry := policy.kind == generationRetryAgentStep && IsLongRetryError(err)
+		providerOverloadRetry := policy == RetryAgentStep && IsLongRetryError(err)
 		if providerOverloadRetry && overloadWindowDeadline == nil {
 			deadline := time.Now().Add(overloadRetryWindow)
 			overloadWindowDeadline = &deadline
 		}
 		if !providerOverloadRetry && (IsNonRetriableModelError(err) || IsContextLengthOverflowError(err)) {
-			if !HasHTTPStatus(err, 400) {
-				reset()
-			}
+			reset()
 			return zero, err
 		}
 		reset()
 		lastErr = err
-		if policy.kind == generationRetrySingleAttempt {
+		if policy == RetrySingleAttempt {
 			return zero, err
 		}
 		var delay time.Duration

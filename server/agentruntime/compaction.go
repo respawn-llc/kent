@@ -211,7 +211,7 @@ func (e *Engine) compactContext(
 			}
 			return err
 		}
-		_, compactReceipt, err := e.compactNow(stepCtx, stepID, mode, instructions, modelRequestRetriesAllowed)
+		_, compactReceipt, err := e.compactNow(stepCtx, stepID, mode, instructions, llm.RetryOrdinary)
 		receipt = compactReceipt
 		return err
 	})
@@ -251,7 +251,7 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, assistant ll
 			if !e.eagerCompactionEligible() {
 				return nil
 			}
-			_, _, compactErr := e.compactNow(stepCtx, stepID, compactionModeAuto, compactionInstructionsInput{}, modelRequestSingleAttempt)
+			_, _, compactErr := e.compactNow(stepCtx, stepID, compactionModeAuto, compactionInstructionsInput{}, llm.RetrySingleAttempt)
 			return compactErr
 		})
 		e.surfaceRunError(err)
@@ -287,7 +287,7 @@ func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, preview
 	if !e.compactionBudget(projected...).forced() {
 		return nil
 	}
-	if _, _, err := e.compactNow(ctx, stepID, compactionModeAuto, compactionInstructionsInput{}, modelRequestRetriesAllowed, projected...); err != nil {
+	if _, _, err := e.compactNow(ctx, stepID, compactionModeAuto, compactionInstructionsInput{}, llm.RetryOrdinary, projected...); err != nil {
 		return fmt.Errorf("auto compaction failed: %w", err)
 	}
 	if e.compactionBudget(projected...).forced() {
@@ -322,7 +322,7 @@ func (e *Engine) compactNow(
 	stepID string,
 	mode compactionMode,
 	instructionsInput compactionInstructionsInput,
-	retryPolicy modelRequestRetryPolicy,
+	retryPolicy llm.GenerationRetryPolicy,
 	preview ...llm.ResponseItem,
 ) (_ compactionResult, receipt session.CommitReceipt, err error) {
 	defer func() {
@@ -427,7 +427,7 @@ func (e *Engine) compactNow(
 			}
 			slog.LogAttrs(ctx, slog.LevelError, "remote compaction returned a malformed checkpoint", attrs...)
 
-			if retryPolicy == modelRequestRetriesAllowed {
+			if retryPolicy == llm.RetryOrdinary {
 				localFactory, factoryErr := e.localCompactionDispatchRequestFactory(stepID)
 				if factoryErr != nil {
 					err = errors.Join(err, factoryErr)
@@ -554,7 +554,7 @@ func (e *Engine) applyPendingHandoffIfNeeded(ctx context.Context, stepID string,
 	if err != nil {
 		return false, err
 	}
-	_, _, err = e.compactNow(ctx, stepID, compactionModeHandoff, instructions, modelRequestRetriesAllowed, preview...)
+	_, _, err = e.compactNow(ctx, stepID, compactionModeHandoff, instructions, llm.RetryOrdinary, preview...)
 	return err == nil, err
 }
 

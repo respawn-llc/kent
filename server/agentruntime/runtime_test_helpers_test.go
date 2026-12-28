@@ -108,10 +108,10 @@ func runtimeTestStepID(seed string) string {
 
 func withGenerateRetryDelays(t *testing.T, delays []time.Duration) {
 	t.Helper()
-	previous := generateRetryDelays
-	generateRetryDelays = append([]time.Duration(nil), delays...)
+	previous := generationRetrySchedule.Failures
+	generationRetrySchedule.Failures = append([]time.Duration(nil), delays...)
 	t.Cleanup(func() {
-		generateRetryDelays = previous
+		generationRetrySchedule.Failures = previous
 	})
 }
 
@@ -193,7 +193,7 @@ func compactNowInActiveTestRun(
 			stepID,
 			mode,
 			instructions,
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})

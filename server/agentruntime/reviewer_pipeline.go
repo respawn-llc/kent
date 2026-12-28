@@ -78,7 +78,7 @@ func (e *Engine) dispatchReviewerRequest(ctx context.Context, prepared preparedR
 		attempt = selection.attempt
 		return selection.bundle, err
 	}, func(*connectionBundle) (llm.Response, error) {
-		return attempt.generateWithRetry(ctx, modelRequestRetriesAllowed, llm.StreamCallbacks{}, nil, nil)
+		return llm.GenerateWithRetry(ctx, attempt.generate, llm.GenerationRetryOptions{Schedule: generationRetrySchedule})
 	})
 }
 
