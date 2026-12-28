@@ -73,6 +73,7 @@ type currentNodeAdmission struct {
 	stage              currentNodeAdmissionStage
 	automaticEntry     *currentNodeAutomaticQueueEntry
 	releaseCapacity    func()
+	predecessor        sessionruntime.ExecutionHandle
 }
 
 type currentNodeAdmissionCompletion struct {
@@ -157,6 +158,13 @@ func (c *CurrentNodeController) admit(
 			release()
 		}
 	}()
+	// The committed transition can deliver the assignment before the source
+	// execution releases the reused Session.
+	if admission.predecessor != nil {
+		if err := admission.predecessor.Close(ctx); err != nil {
+			return nil, false, err
+		}
+	}
 	var script CurrentNodeScriptPublication
 	var agent AgentStart
 	var err error

@@ -31,7 +31,7 @@ func (c *CurrentNodeController) StartTask(
 		if err != nil {
 			return workflowstore.StartTaskResult{}, err
 		}
-		starts, sessions, err := c.prepareStarts(ctx, plan.StartContexts(), workflowruntime.TaskPromptDeliveryAssignment)
+		starts, sessions, err := c.prepareStarts(ctx, plan.StartContexts(), workflowruntime.TaskPromptDeliveryAssignment, nil)
 		if err != nil {
 			return workflowstore.StartTaskResult{}, err
 		}
@@ -48,9 +48,17 @@ func (c *CurrentNodeController) prepareStarts(
 	ctx context.Context,
 	inputs []workflowstore.CurrentNodeStartContext,
 	delivery workflowruntime.TaskPromptDelivery,
+	predecessor sessionruntime.ExecutionHandle,
 ) ([]*currentNodeAdmission, []workflowstore.PlannedCurrentNodeSession, error) {
 	starts := make([]*currentNodeAdmission, 0, len(inputs))
 	sessions := make([]workflowstore.PlannedCurrentNodeSession, 0, len(inputs))
+	var sourceSession *runtimeids.SessionID
+	if predecessor != nil {
+		if resource, ok := predecessor.Scope().Resource(); ok {
+			id := resource.SessionID()
+			sourceSession = &id
+		}
+	}
 	for _, input := range inputs {
 		key, err := input.CurrentNode.Reference.Key()
 		if err != nil {
@@ -67,7 +75,7 @@ func (c *CurrentNodeController) prepareStarts(
 		if prepared.Session != nil {
 			sessions = append(sessions, *prepared.Session)
 		}
-		starts = append(starts, &currentNodeAdmission{
+		start := &currentNodeAdmission{
 			key:                key,
 			reference:          input.CurrentNode.Reference,
 			nodeKind:           input.Node.Kind,
@@ -75,7 +83,11 @@ func (c *CurrentNodeController) prepareStarts(
 			assignment:         prepared.Assignment,
 			scheduling:         workflow.CurrentNodeSchedulingAdmitted,
 			completion:         newCurrentNodeAdmissionCompletion(),
-		})
+		}
+		if sourceSession != nil && prepared.Session != nil && prepared.Session.SessionID == *sourceSession {
+			start.predecessor = predecessor
+		}
+		starts = append(starts, start)
 	}
 	return starts, sessions, nil
 }
@@ -464,7 +476,7 @@ func (c *CurrentNodeController) resumeTask(
 		if err != nil {
 			return TaskResumeResult{}, errors.Join(classification.validationErr, err)
 		}
-		starts, sessions, err := c.prepareStarts(ctx, plan.StartContexts(), workflowruntime.TaskPromptDeliveryResume)
+		starts, sessions, err := c.prepareStarts(ctx, plan.StartContexts(), workflowruntime.TaskPromptDeliveryResume, nil)
 		if err != nil {
 			return TaskResumeResult{}, errors.Join(classification.validationErr, err)
 		}
@@ -543,7 +555,7 @@ func (c *CurrentNodeController) applyPendingApproval(
 		if err := c.restoreExecutionRoot(ctx, contexts); err != nil {
 			return workflowstore.PendingApprovalApplyResult{}, err
 		}
-		preparedStarts, sessions, err := c.prepareStarts(ctx, contexts, workflowruntime.TaskPromptDeliveryAssignment)
+		preparedStarts, sessions, err := c.prepareStarts(ctx, contexts, workflowruntime.TaskPromptDeliveryAssignment, nil)
 		if err != nil {
 			return workflowstore.PendingApprovalApplyResult{}, err
 		}
@@ -653,7 +665,7 @@ func (c *CurrentNodeController) ApplyManualMove(
 		if err != nil {
 			return workflowstore.ManualMoveResult{}, err
 		}
-		starts, sessions, err := c.prepareStarts(ctx, plan.StartContexts(), workflowruntime.TaskPromptDeliveryAssignment)
+		starts, sessions, err := c.prepareStarts(ctx, plan.StartContexts(), workflowruntime.TaskPromptDeliveryAssignment, nil)
 		if err != nil {
 			return workflowstore.ManualMoveResult{}, err
 		}
