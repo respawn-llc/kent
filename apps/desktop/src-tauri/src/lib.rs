@@ -283,10 +283,13 @@ pub fn run() {
                     window.state::<main_window::State>().closed();
                 }
             } else if matches!(event, tauri::WindowEvent::Focused(true)) {
-                attention::Owner::window_focused(
+                attention::Owner::window_focus_gained(
                     window.app_handle().clone(),
                     window.label().to_owned(),
                 );
+            } else if cfg!(target_os = "linux") && matches!(event, tauri::WindowEvent::Resized(_)) {
+                // GTK handles show through its event loop, so this configure event follows visibility.
+                attention::Owner::window_shown(window.app_handle());
             }
         })
         .on_page_load(|webview, payload| {

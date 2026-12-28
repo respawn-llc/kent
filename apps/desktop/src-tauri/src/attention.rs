@@ -261,6 +261,16 @@ impl Owner {
     }
 
     fn report_failure<R: tauri::Runtime>(&self, app: &AppHandle<R>) {
+        let pending = matches!(
+            *self.observation.lock().expect("Attention observation"),
+            Observation::Failed {
+                presented_in: None,
+                ..
+            }
+        );
+        if !pending {
+            return;
+        }
         let windows = self.receivers.windows(app);
         let Some(window) = toast_window(&windows) else {
             return;
@@ -374,6 +384,11 @@ impl Owner {
         app.state::<Self>().report_failure(app);
     }
 
+    pub(super) fn window_focus_gained(app: AppHandle, label: String) {
+        app.state::<Self>().report_failure(&app);
+        Self::window_focused(app, label);
+    }
+
     fn remove_receiver(app: &AppHandle, label: &str, expected: Option<&str>) {
         let owner = app.state::<Self>();
         let removed = {
@@ -402,7 +417,6 @@ impl Owner {
     }
 
     pub(super) fn window_focused(app: AppHandle, label: String) {
-        app.state::<Self>().report_failure(&app);
         tauri::async_runtime::spawn(async move {
             let owner = app.state::<Self>();
             owner

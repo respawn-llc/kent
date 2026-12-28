@@ -220,6 +220,7 @@ fn show<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
 fn show_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), String> {
     window.unminimize().map_err(|error| error.to_string())?;
     window.show().map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "linux"))]
     crate::attention::Owner::window_shown(window.app_handle());
     window.set_focus().map_err(|error| error.to_string())
 }
