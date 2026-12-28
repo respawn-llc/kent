@@ -19,48 +19,32 @@ const workflowProjectEventBufferSize = 64
 
 type workflowProjectEventBroker struct {
 	mu          sync.Mutex
-	nextID      uint64
-	closed      bool
-	subscribers map[uint64]*workflowProjectSubscription
+	subscribers map[*workflowProjectSubscription]struct{}
 }
 
 type workflowProjectSubscription struct {
 	projectID  *string
 	workflowID *runtimeids.WorkflowID
 	ch         chan *pb.ProjectEvent
-	onClose    func()
-
-	mu   sync.Mutex
-	err  error
-	done bool
+	broker     *workflowProjectEventBroker
+	err        error
 }
 
 func newWorkflowProjectEventBroker() *workflowProjectEventBroker {
-	return &workflowProjectEventBroker{subscribers: make(map[uint64]*workflowProjectSubscription)}
+	return &workflowProjectEventBroker{subscribers: make(map[*workflowProjectSubscription]struct{})}
 }
 
-func (b *workflowProjectEventBroker) subscribe(projectID *string, workflowID *runtimeids.WorkflowID) (*workflowProjectSubscription, error) {
+func (b *workflowProjectEventBroker) subscribe(projectID *string, workflowID *runtimeids.WorkflowID) *workflowProjectSubscription {
 	sub := &workflowProjectSubscription{
+		broker:     b,
 		projectID:  projectID,
 		workflowID: workflowID,
 		ch:         make(chan *pb.ProjectEvent, workflowProjectEventBufferSize),
 	}
 	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		sub.closeWithError(io.EOF)
-		return sub, nil
-	}
-	id := b.nextID
-	b.nextID++
-	sub.onClose = func() {
-		b.mu.Lock()
-		delete(b.subscribers, id)
-		b.mu.Unlock()
-	}
-	b.subscribers[id] = sub
+	b.subscribers[sub] = struct{}{}
 	b.mu.Unlock()
-	return sub, nil
+	return sub
 }
 
 func (b *workflowProjectEventBroker) PublishWorkflowEvent(_ context.Context, event workflowcontract.Event) error {
@@ -96,20 +80,15 @@ func (b *workflowProjectEventBroker) PublishWorkflowEvent(_ context.Context, eve
 
 func (b *workflowProjectEventBroker) publish(event *pb.ProjectEvent) {
 	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
-	subs := make([]*workflowProjectSubscription, 0, len(b.subscribers))
-	for _, sub := range b.subscribers {
-		if workflowSubscriptionMatches(sub, event) {
-			subs = append(subs, sub)
+	defer b.mu.Unlock()
+	for sub := range b.subscribers {
+		if !workflowSubscriptionMatches(sub, event) {
+			continue
 		}
-	}
-	b.mu.Unlock()
-	for _, sub := range subs {
-		if !sub.publish(event) {
-			sub.closeWithError(serverapi.ErrStreamGap)
+		select {
+		case sub.ch <- event:
+		default:
+			b.closeLocked(sub, serverapi.ErrStreamGap)
 		}
 	}
 }
@@ -125,41 +104,11 @@ func workflowSubscriptionMatches(sub *workflowProjectSubscription, event *pb.Pro
 	return workflowProjectEventMatches(sub.projectID, event.ProjectId)
 }
 
-func (b *workflowProjectEventBroker) Close(err error) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
-	b.closed = true
-	subs := make([]*workflowProjectSubscription, 0, len(b.subscribers))
-	for id, sub := range b.subscribers {
-		subs = append(subs, sub)
-		delete(b.subscribers, id)
-	}
-	b.mu.Unlock()
-	for _, sub := range subs {
-		sub.closeWithError(err)
-	}
-}
-
-func (s *workflowProjectSubscription) publish(event *pb.ProjectEvent) bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.done {
-		return false
-	}
-	select {
-	case s.ch <- event:
-		return true
-	default:
-		return false
+func (b *workflowProjectEventBroker) closeLocked(sub *workflowProjectSubscription, err error) {
+	if _, active := b.subscribers[sub]; active {
+		delete(b.subscribers, sub)
+		sub.err = err
+		close(sub.ch)
 	}
 }
 
@@ -174,12 +123,8 @@ func (s *workflowProjectSubscription) Next(ctx context.Context) (*pb.ProjectEven
 		if ok {
 			return event, nil
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.err != nil {
-			return nil, serverapi.NormalizeStreamError(s.err)
-		}
-		return nil, io.EOF
+		// Receiving the closed channel observes the terminal error.
+		return nil, s.err
 	}
 }
 
@@ -187,28 +132,10 @@ func (s *workflowProjectSubscription) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.closeWithError(io.EOF)
+	s.broker.mu.Lock()
+	s.broker.closeLocked(s, io.EOF)
+	s.broker.mu.Unlock()
 	return nil
-}
-
-func (s *workflowProjectSubscription) closeWithError(err error) {
-	if s == nil {
-		return
-	}
-	var onClose func()
-	s.mu.Lock()
-	if s.done {
-		s.mu.Unlock()
-		return
-	}
-	s.done = true
-	s.err = err
-	close(s.ch)
-	onClose = s.onClose
-	s.mu.Unlock()
-	if onClose != nil {
-		onClose()
-	}
 }
 
 var _ apicontract.WorkflowEventSubscription = (*workflowProjectSubscription)(nil)

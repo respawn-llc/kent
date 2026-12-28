@@ -17,10 +17,7 @@ func workflowEventID() *runtimeids.WorkflowID {
 
 func TestWorkflowProjectEventBrokerRetainsBoundAndClosesOnGap(t *testing.T) {
 	broker := newWorkflowProjectEventBroker()
-	sub, err := broker.subscribe(stringPtr("project-1"), nil)
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
+	sub := broker.subscribe(stringPtr("project-1"), nil)
 	defer func() { _ = sub.Close() }()
 
 	for index := 0; index <= workflowProjectEventBufferSize; index++ {
@@ -48,10 +45,7 @@ func TestWorkflowProjectEventBrokerRetainsBoundAndClosesOnGap(t *testing.T) {
 
 func TestWorkflowProjectEventBrokerCopiesRelatedIDs(t *testing.T) {
 	broker := newWorkflowProjectEventBroker()
-	sub, err := broker.subscribe(stringPtr("project-1"), nil)
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
+	sub := broker.subscribe(stringPtr("project-1"), nil)
 	defer func() { _ = sub.Close() }()
 
 	relatedIDs := []string{"session-1"}
