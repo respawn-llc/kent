@@ -119,10 +119,7 @@ func (s *streamingTranscriptScan) ApplyPersistedEvent(record session.EventRecord
 		}
 		s.results[callID] = transcriptResult{result: &completion.Result, provenance: &provenance}
 	case session.LocalEntryRecord:
-		entry, err := storedLocalEntryFromSessionRecord(payload)
-		if err != nil {
-			return fmt.Errorf("restore session local entry record: %w", err)
-		}
+		entry := storedLocalEntryFromSessionRecord(payload)
 		provenance, provenanceErr := transcriptProvenanceFromRecord(record)
 		if provenanceErr != nil {
 			return provenanceErr

@@ -126,6 +126,14 @@ func TestSessionMessageRecordAdapterPersistsToolCallWithoutSemanticContent(t *te
 	}
 }
 
+func admitSessionPayload[T session.EventRecordPayload](payload T, err error) error {
+	if err != nil {
+		return err
+	}
+	_, err = session.NewEventRecord(1, nil, payload)
+	return err
+}
+
 func TestSessionMessageRecordAdapterPreservesAbsenceAndRejectsPresentBlankFacts(t *testing.T) {
 	t.Parallel()
 	record, err := sessionMessageRecordFromLLM(llm.Message{
@@ -149,16 +157,16 @@ func TestSessionMessageRecordAdapterPreservesAbsenceAndRejectsPresentBlankFacts(
 		t.Fatalf("restored absent facts became present: %#v", restored)
 	}
 
-	_, err = sessionMessageRecordFromLLM(llm.Message{
+	err = admitSessionPayload(sessionMessageRecordFromLLM(llm.Message{
 		Role:       llm.RoleUser,
 		Content:    textutil.Value("hello"),
 		SourcePath: textutil.Value(" \t"),
-	})
+	}))
 	if err == nil {
-		t.Fatal("adapter accepted a present blank source path")
+		t.Fatal("accepted a present blank source path")
 	}
 
-	_, err = sessionMessageRecordFromLLM(llm.Message{
+	err = admitSessionPayload(sessionMessageRecordFromLLM(llm.Message{
 		Role: llm.RoleAssistant,
 		ToolCalls: []llm.ToolCall{{
 			ID:          "call-1",
@@ -166,9 +174,9 @@ func TestSessionMessageRecordAdapterPreservesAbsenceAndRejectsPresentBlankFacts(
 			Custom:      true,
 			CustomInput: textutil.Value(" \t"),
 		}},
-	})
+	}))
 	if err == nil {
-		t.Fatal("adapter accepted a present blank custom tool input")
+		t.Fatal("accepted a present blank custom tool input")
 	}
 }
 
@@ -398,10 +406,7 @@ func TestSessionLocalAndCacheRecordAdaptersRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("adapt local entry: %v", err)
 	}
-	restoredLocal, err := storedLocalEntryFromSessionRecord(localRecord)
-	if err != nil {
-		t.Fatalf("restore local entry: %v", err)
-	}
+	restoredLocal := storedLocalEntryFromSessionRecord(localRecord)
 	if !reflect.DeepEqual(restoredLocal, localEntry) {
 		t.Fatalf("restored local entry = %#v, want %#v", restoredLocal, localEntry)
 	}
@@ -412,12 +417,12 @@ func TestSessionLocalAndCacheRecordAdaptersRoundTrip(t *testing.T) {
 	}); err == nil {
 		t.Fatal("local-entry adapter accepted unsupported runtime visibility")
 	}
-	if _, err := sessionLocalEntryRecordFromRuntime(storedLocalEntry{
+	if err := admitSessionPayload(sessionLocalEntryRecordFromRuntime(storedLocalEntry{
 		Visibility:    transcript.EntryVisibilityDetail,
 		Role:          "warning",
 		Text:          "invalid optional fact",
 		DiagnosticKey: textutil.Value(" \t"),
-	}); err == nil {
+	})); err == nil {
 		t.Fatal("local-entry adapter accepted a present blank diagnostic key")
 	}
 
@@ -428,10 +433,7 @@ func TestSessionLocalAndCacheRecordAdaptersRoundTrip(t *testing.T) {
 		ChunkCount:    2,
 		TerminalHash:  "256b21d39576a67ee3ad5ebf4aa6f1dbb55c50f8ecb04f913a4c0f3f8e91332d",
 	}
-	requestRecord, err := sessionCacheRequestRecordFromRuntime(request)
-	if err != nil {
-		t.Fatalf("adapt cache request: %v", err)
-	}
+	requestRecord := sessionCacheRequestRecordFromRuntime(request)
 	restoredRequest := persistedCacheRequestObservedFromSessionRecord(requestRecord)
 	if !reflect.DeepEqual(restoredRequest, request) {
 		t.Fatalf("restored cache request = %#v, want %#v", restoredRequest, request)
@@ -446,20 +448,14 @@ func TestSessionLocalAndCacheRecordAdaptersRoundTrip(t *testing.T) {
 
 		CachedInputTokens: textutil.Value(0),
 	}
-	responseRecord, err := sessionCacheResponseRecordFromRuntime(response)
-	if err != nil {
-		t.Fatalf("adapt cache response: %v", err)
-	}
+	responseRecord := sessionCacheResponseRecordFromRuntime(response)
 	restoredResponse := persistedCacheResponseObservedFromSessionRecord(responseRecord)
 	if !reflect.DeepEqual(restoredResponse, response) {
 		t.Fatalf("restored cache response = %#v, want %#v", restoredResponse, response)
 	}
 	absentResponse := response
 	absentResponse.CachedInputTokens = nil
-	absentResponseRecord, err := sessionCacheResponseRecordFromRuntime(absentResponse)
-	if err != nil {
-		t.Fatalf("adapt cache response with absent cached tokens: %v", err)
-	}
+	absentResponseRecord := sessionCacheResponseRecordFromRuntime(absentResponse)
 	if restored := persistedCacheResponseObservedFromSessionRecord(absentResponseRecord); restored.CachedInputTokens != nil {
 		t.Fatalf("absent cached-token fact became present: %#v", restored)
 	}
@@ -471,17 +467,14 @@ func TestSessionLocalAndCacheRecordAdaptersRoundTrip(t *testing.T) {
 		ObservedAt:        textutil.Value(time.Unix(1_720_000_000, 0).UTC()),
 		ProviderUsage:     &modelcontract.ProviderUsageEvidence{},
 	}
-	noCacheRecord, err := sessionCacheResponseRecordFromRuntime(noCacheResponse)
-	if err != nil {
-		t.Fatalf("adapt provider response without cache facts: %v", err)
-	}
+	noCacheRecord := sessionCacheResponseRecordFromRuntime(noCacheResponse)
 	if restored := persistedCacheResponseObservedFromSessionRecord(noCacheRecord); restored.CachedInputTokens != nil {
 		t.Fatalf("cached-token fact escaped cache-facts gate: %#v", restored)
 	}
 	negativeCachedInputTokens := -1
 	invalidResponse := response
 	invalidResponse.CachedInputTokens = &negativeCachedInputTokens
-	if _, err := sessionCacheResponseRecordFromRuntime(invalidResponse); err == nil {
+	if _, err := session.NewEventRecord(1, nil, sessionCacheResponseRecordFromRuntime(invalidResponse)); err == nil {
 		t.Fatal("cache-response adapter accepted negative cached input tokens")
 	}
 
@@ -491,22 +484,19 @@ func TestSessionLocalAndCacheRecordAdaptersRoundTrip(t *testing.T) {
 		CacheKey:        textutil.Value(request.CacheKey),
 		LostInputTokens: textutil.Value(42),
 	}
-	warningRecord, err := sessionCacheWarningRecordFromRuntime(warning)
-	if err != nil {
-		t.Fatalf("adapt cache warning: %v", err)
-	}
+	warningRecord := sessionCacheWarningRecordFromRuntime(warning)
 	restoredWarning := cacheWarningFromSessionRecord(warningRecord)
 	if !reflect.DeepEqual(restoredWarning, warning) {
 		t.Fatalf("restored cache warning = %#v, want %#v", restoredWarning, warning)
 	}
 	invalidWarning := warning
 	invalidWarning.CacheKey = textutil.Value(" \t")
-	if _, err := sessionCacheWarningRecordFromRuntime(invalidWarning); err == nil {
+	if _, err := session.NewEventRecord(1, nil, sessionCacheWarningRecordFromRuntime(invalidWarning)); err == nil {
 		t.Fatal("cache-warning adapter accepted a present blank cache key")
 	}
 	invalidWarning = warning
 	invalidWarning.Scope = ""
-	if _, err := sessionCacheWarningRecordFromRuntime(invalidWarning); err == nil {
+	if _, err := session.NewEventRecord(1, nil, sessionCacheWarningRecordFromRuntime(invalidWarning)); err == nil {
 		t.Fatal("cache-warning adapter accepted an absent required scope")
 	}
 }
@@ -525,7 +515,7 @@ func TestSessionHistoryReplacementRecordAdapterRejectsInvalidOptionalFacts(t *te
 
 	invalid := base
 	invalid.CompactionNumber = textutil.Value(0)
-	if _, err := sessionHistoryReplacementRecordFromRuntime(invalid); err == nil {
+	if err := admitSessionPayload(sessionHistoryReplacementRecordFromRuntime(invalid)); err == nil {
 		t.Fatal("history-replacement adapter accepted a present zero compaction number")
 	}
 
@@ -536,7 +526,7 @@ func TestSessionHistoryReplacementRecordAdapterRejectsInvalidOptionalFacts(t *te
 		Content:    textutil.Value("summary"),
 		SourcePath: textutil.Value(" \t"),
 	}})
-	if _, err := sessionHistoryReplacementRecordFromRuntime(invalid); err == nil {
+	if err := admitSessionPayload(sessionHistoryReplacementRecordFromRuntime(invalid)); err == nil {
 		t.Fatal("history-replacement adapter accepted a present blank provider source path")
 	}
 }
@@ -930,7 +920,15 @@ func TestSessionHistoryReplacementRecordAdapterGeneratesOnlyDerivableOutputRaw(t
 		if err != nil {
 			t.Fatalf("adapt %q output history: %v", item.Type, err)
 		}
-		restored, err := historyReplacementPayloadFromSessionRecord(record)
+		event, err := session.NewEventRecord(1, nil, record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := event.Payload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		restored, err := historyReplacementPayloadFromSessionRecord(payload.(session.HistoryReplacementRecord))
 		if err != nil {
 			t.Fatalf("restore %q output history: %v", item.Type, err)
 		}
@@ -940,11 +938,11 @@ func TestSessionHistoryReplacementRecordAdapterGeneratesOnlyDerivableOutputRaw(t
 		}
 	}
 
-	_, err := sessionHistoryReplacementRecordFromRuntime(historyReplacementPayload{
+	err := admitSessionPayload(sessionHistoryReplacementRecordFromRuntime(historyReplacementPayload{
 		Engine: "local",
 		Mode:   string(compactionModeAuto),
 		Items:  []llm.ResponseItem{{Type: llm.ResponseItemTypeOther}},
-	})
+	}))
 	var itemErr session.ProviderHistoryItemError
 	if !errors.As(err, &itemErr) {
 		t.Fatalf("missing opaque Raw error = %T %v, want ProviderHistoryItemError", err, err)

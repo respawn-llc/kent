@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"core/server/workflow"
+	"core/shared/textutil"
 )
 
 type CompactionEngine string
@@ -58,10 +59,12 @@ func (node CompactionCurrentNode) Reference() (workflow.CurrentNodeReference, er
 
 func normalizeCompactedOutput(record CompactedOutput) (CompactedOutput, error) {
 	var err error
-	if record.ContinuingCurrentNode != nil {
-		if _, err := record.ContinuingCurrentNode.Reference(); err != nil {
+	if node := textutil.Pointer(record.ContinuingCurrentNode); node != nil {
+		if _, err := node.Reference(); err != nil {
 			return CompactedOutput{}, fmt.Errorf("continuing Current Node: %w", err)
 		}
+		node.TransitionBranchKey = textutil.Pointer(node.TransitionBranchKey)
+		record.ContinuingCurrentNode = node
 	}
 	if len(record.Summary) == 0 {
 		return CompactedOutput{}, errors.New("compacted output summary is required")
@@ -77,14 +80,16 @@ func normalizeCompactedOutput(record CompactedOutput) (CompactedOutput, error) {
 		if strings.TrimSpace(instructions.Introduction) == "" || len(instructions.Messages) == 0 {
 			return CompactedOutput{}, errors.New("preserved instructions require an introduction and at least one original message")
 		}
-		for i, message := range instructions.Messages {
+		messages := slices.Clone(instructions.Messages)
+		for i, message := range messages {
+			messages[i].At = textutil.Pointer(message.At)
 			if strings.TrimSpace(message.Text) == "" {
 				return CompactedOutput{}, fmt.Errorf("preserved instructions message %d is blank", i+1)
 			}
 		}
 		record.PreservedInstructions = &CompactionPreservedInstructions{
 			Introduction: instructions.Introduction,
-			Messages:     slices.Clone(instructions.Messages),
+			Messages:     messages,
 		}
 	}
 	if record.PreservedUserMessage != nil {

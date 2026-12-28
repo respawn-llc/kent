@@ -8,6 +8,21 @@ import (
 	"core/shared/transcriptmodel"
 )
 
+func TestAppendStampsNormalizedQuestion(t *testing.T) {
+	now := time.Now()
+	records, err := buildAppendRecords([]EventRecordAppendInput{{Payload: ToolCompletionRecord{
+		CallID: "question", Name: " ask_question ", OutputKind: ToolOutputKindFunction,
+		Output: []byte(`"yes"`), Presentation: []byte(`{"ToolName":"ask_question","Question":"Continue?","Suggestions":["yes"]}`),
+		QuestionAnswer: &QuestionAnswerRecord{SelectedOptionNumber: intPointer(1)},
+	}}}, EventLogVersionV2, 0, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stamp := records[0].CommittedAtUnixMs(); stamp == nil || int64(*stamp) != now.UnixMilli() {
+		t.Fatalf("Question committed time = %v", stamp)
+	}
+}
+
 func TestCommittedTimeRangeAndEligibility(t *testing.T) {
 	content := "visible"
 	summary := MessageTypeCompactionSummary
@@ -27,9 +42,9 @@ func TestCommittedTimeRangeAndEligibility(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := eventPayloadEligibleForCommittedTime(test.p)
-			if err != nil || got != test.want {
-				t.Fatalf("eligible=%t err=%v want=%t", got, err, test.want)
+			got := eventPayloadEligibleForCommittedTime(test.p)
+			if got != test.want {
+				t.Fatalf("eligible=%t want=%t", got, test.want)
 			}
 		})
 	}
@@ -51,9 +66,9 @@ func TestCommittedTimeRangeAndEligibility(t *testing.T) {
 		{"replacement assistant", replacement(&assistant, nil), true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := eventPayloadEligibleForCommittedTime(HistoryReplacementRecord{Engine: "local", Mode: CompactionModeAuto, Items: []ProviderHistoryItem{test.item}})
-			if err != nil || got != test.want {
-				t.Fatalf("eligible=%t err=%v want=%t", got, err, test.want)
+			got := eventPayloadEligibleForCommittedTime(HistoryReplacementRecord{Engine: "local", Mode: CompactionModeAuto, Items: []ProviderHistoryItem{test.item}})
+			if got != test.want {
+				t.Fatalf("eligible=%t want=%t", got, test.want)
 			}
 		})
 	}
@@ -66,9 +81,9 @@ func TestCommittedTimeRangeAndEligibility(t *testing.T) {
 		{"replacement empty", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := eventPayloadEligibleForCommittedTime(HistoryReplacementRecord{Items: test.items})
-			if err != nil || got {
-				t.Fatalf("eligible=%t err=%v want=false", got, err)
+			got := eventPayloadEligibleForCommittedTime(HistoryReplacementRecord{Items: test.items})
+			if got {
+				t.Fatalf("eligible=%t want=false", got)
 			}
 		})
 	}

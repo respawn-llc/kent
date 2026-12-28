@@ -197,7 +197,7 @@ func (e *outputReducer) commitGenerationContextRaw(stepID string, record session
 	if !receipt.Committed {
 		return receipt, err
 	}
-	entries, installErr := e.installGenerationContext(appended, record)
+	entries, installErr := e.installGenerationContext(appended)
 	if installErr != nil {
 		return receipt, errors.Join(err, installErr)
 	}
@@ -229,11 +229,16 @@ func projectGenerationContext(record session.EventRecord, context session.Genera
 	return projection, err
 }
 
-func (e *Engine) installGenerationContext(record session.EventRecord, context session.GenerationContextRecord) ([]ChatEntry, error) {
+func (e *Engine) installGenerationContext(record session.EventRecord) ([]ChatEntry, error) {
 	pending, ok := e.generationContextSnapshot().(pendingGenerationContext)
 	if !ok {
 		return nil, errors.New("generation context has no pending compaction output")
 	}
+	payload, err := record.Payload()
+	if err != nil {
+		return nil, err
+	}
+	context := payload.(session.GenerationContextRecord)
 	projection, err := projectGenerationContext(record, context)
 	if err != nil {
 		return nil, err

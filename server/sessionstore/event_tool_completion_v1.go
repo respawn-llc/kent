@@ -109,9 +109,8 @@ func (ToolCompletionRecord) eventKind() EventKind {
 	return EventKindToolCompletion
 }
 
-func (r ToolCompletionRecord) validate() error {
-	_, err := normalizeToolCompletionRecord(r)
-	return err
+func (r ToolCompletionRecord) normalized() (EventRecordPayload, error) {
+	return normalizeToolCompletionRecord(r)
 }
 
 func normalizeToolCompletionRecord(record ToolCompletionRecord) (ToolCompletionRecord, error) {

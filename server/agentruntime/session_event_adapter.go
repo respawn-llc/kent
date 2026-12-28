@@ -30,21 +30,6 @@ func (e UnsupportedSessionProviderItemError) Unwrap() error {
 	return ErrUnsupportedSessionProviderItem
 }
 
-func normalizedSessionPayload[T session.EventRecordPayload](
-	record session.EventRecord,
-) (T, error) {
-	var zero T
-	payload, err := record.Payload()
-	if err != nil {
-		return zero, err
-	}
-	typed, ok := payload.(T)
-	if !ok {
-		return zero, fmt.Errorf("session event payload is %T", payload)
-	}
-	return typed, nil
-}
-
 func sessionMessageRecordFromLLM(message llm.Message) (session.MessageRecord, error) {
 	record := session.MessageRecord{
 		NativeResponse:       message.NativeResponse.Record(),
@@ -108,22 +93,10 @@ func sessionMessageRecordFromLLM(message llm.Message) (session.MessageRecord, er
 			})
 		}
 	}
-	normalized, err := session.NewEventRecord(1, nil, record)
-	if err != nil {
-		return session.MessageRecord{}, err
-	}
-	return normalizedSessionPayload[session.MessageRecord](normalized)
+	return record, nil
 }
 
 func llmMessageFromSessionRecord(record session.MessageRecord) (llm.Message, error) {
-	normalized, err := session.NewEventRecord(1, nil, record)
-	if err != nil {
-		return llm.Message{}, err
-	}
-	record, err = normalizedSessionPayload[session.MessageRecord](normalized)
-	if err != nil {
-		return llm.Message{}, err
-	}
 	message := llm.Message{
 		Role:                 llm.Role(record.Role),
 		MessageType:          convertOptionalString[session.MessageType, llm.MessageType](record.MessageType),
@@ -240,24 +213,12 @@ func sessionToolCompletionRecordFromRuntime(
 			record.ProviderItems = append(record.ProviderItems, snapshot)
 		}
 	}
-	normalized, err := session.NewEventRecord(1, nil, record)
-	if err != nil {
-		return session.ToolCompletionRecord{}, err
-	}
-	return normalizedSessionPayload[session.ToolCompletionRecord](normalized)
+	return record, nil
 }
 
 func storedToolCompletionFromSessionRecord(
 	record session.ToolCompletionRecord,
 ) (storedToolCompletion, error) {
-	normalized, err := session.NewEventRecord(1, nil, record)
-	if err != nil {
-		return storedToolCompletion{}, err
-	}
-	record, err = normalizedSessionPayload[session.ToolCompletionRecord](normalized)
-	if err != nil {
-		return storedToolCompletion{}, err
-	}
 	var presentation *transcript.ToolCallMeta
 	decoded := transcript.DecodeToolCallMeta(record.Presentation)
 	switch decoded.Kind {
@@ -353,11 +314,7 @@ func sessionLocalEntryRecordFromRuntime(
 		ConnectionFallback:     textutil.Pointer(entry.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(entry.ConnectionsUnavailable),
 	}
-	normalized, err := session.NewEventRecord(1, nil, record)
-	if err != nil {
-		return session.LocalEntryRecord{}, err
-	}
-	return normalizedSessionPayload[session.LocalEntryRecord](normalized)
+	return record, nil
 }
 
 func sessionEntryVisibilityFromRuntime(
@@ -398,17 +355,7 @@ func runtimeEntryVisibilityFromSession(
 	}
 }
 
-func storedLocalEntryFromSessionRecord(
-	record session.LocalEntryRecord,
-) (storedLocalEntry, error) {
-	normalized, err := session.NewEventRecord(1, nil, record)
-	if err != nil {
-		return storedLocalEntry{}, err
-	}
-	record, err = normalizedSessionPayload[session.LocalEntryRecord](normalized)
-	if err != nil {
-		return storedLocalEntry{}, err
-	}
+func storedLocalEntryFromSessionRecord(record session.LocalEntryRecord) storedLocalEntry {
 	text, _ := textutil.OptionalExact(record.Text)
 	return storedLocalEntry{
 		Visibility:             runtimeEntryVisibilityFromSession(record.Visibility),
@@ -425,12 +372,12 @@ func storedLocalEntryFromSessionRecord(
 		ReasoningOmission:      textutil.Pointer(record.ReasoningOmission),
 		ConnectionFallback:     textutil.Pointer(record.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(record.ConnectionsUnavailable),
-	}, nil
+	}
 }
 
 func sessionCacheRequestRecordFromRuntime(
 	observation persistedCacheRequestObserved,
-) (session.CacheRequestObservationRecord, error) {
+) session.CacheRequestObservationRecord {
 	record := session.CacheRequestObservationRecord{
 		DigestVersion: observation.DigestVersion,
 		CacheKey:      textutil.Value(observation.CacheKey),
@@ -439,16 +386,12 @@ func sessionCacheRequestRecordFromRuntime(
 		TerminalHash:  observation.TerminalHash,
 		MetadataHash:  textutil.Pointer(observation.MetadataHash),
 	}
-	normalized, err := session.NewEventRecord(1, nil, record)
-	if err != nil {
-		return session.CacheRequestObservationRecord{}, err
-	}
-	return normalizedSessionPayload[session.CacheRequestObservationRecord](normalized)
+	return record
 }
 
 func sessionCacheResponseRecordFromRuntime(
 	observation persistedCacheResponseObserved,
-) (session.CacheResponseObservationRecord, error) {
+) session.CacheResponseObservationRecord {
 	record := session.CacheResponseObservationRecord{}
 	if strings.TrimSpace(observation.CacheKey) != "" {
 		digestVersion := observation.DigestVersion
@@ -472,27 +415,19 @@ func sessionCacheResponseRecordFromRuntime(
 		usage := observation.ProviderUsage.Clone()
 		record.ProviderUsage = &usage
 	}
-	normalized, err := session.NewEventRecord(1, nil, record)
-	if err != nil {
-		return session.CacheResponseObservationRecord{}, err
-	}
-	return normalizedSessionPayload[session.CacheResponseObservationRecord](normalized)
+	return record
 }
 
 func sessionCacheWarningRecordFromRuntime(
 	warning transcript.CacheWarning,
-) (session.CacheWarningRecord, error) {
+) session.CacheWarningRecord {
 	record := session.CacheWarningRecord{
 		Scope:    session.CacheScope(warning.Scope),
 		Reason:   session.CacheWarningReason(warning.Reason),
 		CacheKey: textutil.Pointer(warning.CacheKey),
 	}
 	record.LostInputTokens = textutil.Pointer(warning.LostInputTokens)
-	normalized, err := session.NewEventRecord(1, nil, record)
-	if err != nil {
-		return session.CacheWarningRecord{}, err
-	}
-	return normalizedSessionPayload[session.CacheWarningRecord](normalized)
+	return record
 }
 
 func persistedCacheRequestObservedFromSessionRecord(
@@ -578,24 +513,12 @@ func sessionHistoryReplacementRecordFromRuntime(
 		}
 		record.Items = append(record.Items, historyItem)
 	}
-	normalized, err := session.NewEventRecord(1, nil, record)
-	if err != nil {
-		return session.HistoryReplacementRecord{}, err
-	}
-	return normalizedSessionPayload[session.HistoryReplacementRecord](normalized)
+	return record, nil
 }
 
 func historyReplacementPayloadFromSessionRecord(
 	record session.HistoryReplacementRecord,
 ) (historyReplacementPayload, error) {
-	normalized, err := session.NewEventRecord(1, nil, record)
-	if err != nil {
-		return historyReplacementPayload{}, err
-	}
-	record, err = normalizedSessionPayload[session.HistoryReplacementRecord](normalized)
-	if err != nil {
-		return historyReplacementPayload{}, err
-	}
 	payload := historyReplacementPayload{
 		CacheMetadata:                     append([]session.CacheMetadataObservation(nil), record.CacheMetadata...),
 		Engine:                            record.Engine,

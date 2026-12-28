@@ -113,10 +113,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 				}
 			}
 		case session.LocalEntryRecord:
-			entry, err := storedLocalEntryFromSessionRecord(payload)
-			if err != nil {
-				return fmt.Errorf("restore session local entry record: %w", err)
-			}
+			entry := storedLocalEntryFromSessionRecord(payload)
 			if entry.DiagnosticKey != nil {
 				e.diagnosticDedupeStore().RestoreLocal(*entry.DiagnosticKey)
 			}
@@ -160,7 +157,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			e.resetPromptCacheObservationBaselines()
 			reminderIssued = false
 		case session.GenerationContextRecord:
-			if _, err := e.installGenerationContext(record, payload); err != nil {
+			if _, err := e.installGenerationContext(record); err != nil {
 				return err
 			}
 		}

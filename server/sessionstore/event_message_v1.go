@@ -3,10 +3,12 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"core/shared/modelcontract"
 	"core/shared/runtimeids"
+	"core/shared/textutil"
 	"core/shared/transcriptmodel"
 )
 
@@ -126,9 +128,8 @@ func (MessageRecord) eventKind() EventKind {
 	return EventKindMessage
 }
 
-func (m MessageRecord) validate() error {
-	_, err := normalizeMessageRecord(m)
-	return err
+func (m MessageRecord) normalized() (EventRecordPayload, error) {
+	return normalizeMessageRecord(m)
 }
 
 func normalizeMessageRecord(message MessageRecord) (MessageRecord, error) {
@@ -161,13 +162,16 @@ func normalizeMessageRecord(message MessageRecord) (MessageRecord, error) {
 		if err := (&modelcontract.ReasoningAttribution{Type: body.ReasoningType}).Validate(); err != nil {
 			return MessageRecord{}, err
 		}
-		cloned := &NativeResponseBody{Format: body.Format, Items: make([][]byte, len(body.Items)), ReasoningType: body.ReasoningType}
+		cloned := &NativeResponseBody{Format: body.Format, Items: make([][]byte, len(body.Items)), ReasoningType: textutil.Pointer(body.ReasoningType)}
 		cloned.ReasoningPresentation = append([]NativeReasoningPresentation(nil), body.ReasoningPresentation...)
 		cloned.AssistantPresentation = append([]NativeAssistantPresentation(nil), body.AssistantPresentation...)
 		for i := range cloned.AssistantPresentation {
 			cloned.AssistantPresentation[i].TrailingWhitespace = append([]byte(nil), body.AssistantPresentation[i].TrailingWhitespace...)
 		}
-		for _, presentation := range cloned.ReasoningPresentation {
+		for i := range cloned.ReasoningPresentation {
+			presentation := &cloned.ReasoningPresentation[i]
+			presentation.DurationMs = textutil.Pointer(presentation.DurationMs)
+			presentation.KentTraceID = textutil.Pointer(presentation.KentTraceID)
 			if presentation.OutputIndex < 0 || presentation.OutputIndex >= int64(len(body.Items)) || presentation.PartIndex < 0 {
 				return MessageRecord{}, fmt.Errorf("invalid native reasoning presentation coordinate")
 			}
@@ -186,6 +190,7 @@ func normalizeMessageRecord(message MessageRecord) (MessageRecord, error) {
 	if len(message.QueueItemIDs) > 0 && message.Role != MessageRoleUser {
 		return MessageRecord{}, fmt.Errorf("source queue items require a user message")
 	}
+	message.QueueItemIDs = slices.Clone(message.QueueItemIDs)
 	seenIDs := make(map[string]struct{}, len(message.QueueItemIDs))
 	for _, id := range message.QueueItemIDs {
 		if _, err := runtimeids.ParseCanonicalUUIDv4(id, "queue_item_id"); err != nil {

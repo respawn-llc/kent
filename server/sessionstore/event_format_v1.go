@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"core/shared/invariant"
 	"core/shared/modelcontract"
 	"core/shared/runtimeids"
+	"core/shared/textutil"
 	"core/shared/transcriptmodel"
 )
 
@@ -90,7 +92,7 @@ const (
 
 type EventRecordPayload interface {
 	eventKind() EventKind
-	validate() error
+	normalized() (EventRecordPayload, error)
 }
 
 type EventRecord struct {
@@ -125,15 +127,12 @@ func newEventRecord(
 		if typed == nil {
 			return EventRecord{}, fmt.Errorf("event payload is required")
 		}
-		copied := *typed
-		copied.Suggestions = append([]string(nil), typed.Suggestions...)
-		payload = copied
+		payload = *typed
 	case *ReviewerErrorRecord:
 		if typed == nil {
 			return EventRecord{}, fmt.Errorf("event payload is required")
 		}
-		copied := *typed
-		payload = copied
+		payload = *typed
 	}
 	switch payload.(type) {
 	case ReviewerFeedbackRecord, ReviewerErrorRecord:
@@ -144,187 +143,24 @@ func newEventRecord(
 			return EventRecord{}, fmt.Errorf("%s payload step identity: %w", payload.eventKind(), err)
 		}
 	}
-	if err := payload.validate(); err != nil {
+	normalized, err := payload.normalized()
+	if err != nil {
 		return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), err)
 	}
 	if err := transcript.ValidateCommittedAtUnixMs(committedAtUnixMs); err != nil {
 		return EventRecord{}, err
 	}
-	eligible, err := eventPayloadEligibleForCommittedTime(payload)
-	if err != nil {
-		return EventRecord{}, fmt.Errorf("evaluate committed time eligibility: %w", err)
-	}
-	if committedAtUnixMs != nil && !eligible {
+	if committedAtUnixMs != nil && !eventPayloadEligibleForCommittedTime(normalized) {
 		return EventRecord{}, fmt.Errorf(
 			"committed time is not allowed for ineligible %s payload",
 			payload.eventKind(),
 		)
 	}
-	switch typed := payload.(type) {
-	case MessageRecord:
-		normalized, normalizeErr := normalizeMessageRecord(typed)
-		if normalizeErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-		}
-		payload = normalized
-	case ToolCompletionRecord:
-		normalized, normalizeErr := normalizeToolCompletionRecord(typed)
-		if normalizeErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-		}
-		payload = normalized
-	case LocalEntryRecord:
-		typed.Role = strings.TrimSpace(typed.Role)
-		var normalizeErr error
-		if typed.Text, normalizeErr = normalizeOptionalEventText("text", typed.Text); normalizeErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-		}
-		if typed.Text != nil {
-			trimmed := strings.TrimSpace(*typed.Text)
-			typed.Text = &trimmed
-		}
-		if typed.CondensedText, normalizeErr = normalizeOptionalEventText("condensed text", typed.CondensedText); normalizeErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-		}
-		if typed.DiagnosticKey, normalizeErr = normalizeOptionalEventIdentity("diagnostic key", typed.DiagnosticKey); normalizeErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-		}
-		if typed.NoticeID, normalizeErr = normalizeOptionalEventIdentity("notice identity", typed.NoticeID); normalizeErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-		}
-		if typed.AfterToolCallID, normalizeErr = normalizeOptionalEventIdentity("after-tool call identity", typed.AfterToolCallID); normalizeErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-		}
-		if typed.DurationMs != nil {
-			duration := *typed.DurationMs
-			typed.DurationMs = &duration
-		}
-		if typed.ToolOutputRepair != nil {
-			repair := *typed.ToolOutputRepair
-			typed.ToolOutputRepair = &repair
-		}
-		if typed.ProviderModelMismatch != nil {
-			mismatch := *typed.ProviderModelMismatch
-			mismatch.RequestedModel = strings.TrimSpace(mismatch.RequestedModel)
-			mismatch.ServedModel = strings.TrimSpace(mismatch.ServedModel)
-			typed.ProviderModelMismatch = &mismatch
-		}
-		if typed.ReasoningOmission != nil {
-			omission := *typed.ReasoningOmission
-			typed.ReasoningOmission = &omission
-		}
-		payload = typed
-	case ReviewerFeedbackRecord:
-		typed.Suggestions = append([]string(nil), typed.Suggestions...)
-		payload = typed
-	case ReviewerErrorRecord:
-		payload = typed
-	case HistoryReplacementRecord:
-		normalized, normalizeErr := normalizeHistoryReplacementRecord(typed)
-		if normalizeErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-		}
-		payload = normalized
-	case GenerationContextRecord:
-		normalized, normalizeErr := normalizeGenerationContextRecord(typed)
-		if normalizeErr != nil {
-			return EventRecord{}, normalizeErr
-		}
-		payload = normalized
-	case ConfigurationUpdateRecord:
-		normalized, normalizeErr := normalizeProviderHistoryItem(0, typed.Item)
-		if normalizeErr != nil {
-			return EventRecord{}, normalizeErr
-		}
-		payload = ConfigurationUpdateRecord{Item: normalized}
-	case CacheRequestObservationRecord:
-		if typed.CacheKey != nil {
-			key := strings.TrimSpace(*typed.CacheKey)
-			typed.CacheKey = &key
-		}
-		typed.TerminalHash = strings.TrimSpace(typed.TerminalHash)
-		if typed.MetadataHash != nil {
-			metadataHash := *typed.MetadataHash
-			typed.MetadataHash = &metadataHash
-		}
-		payload = typed
-	case CacheResponseObservationRecord:
-		if typed.CacheKey != nil {
-			cacheKey := strings.TrimSpace(*typed.CacheKey)
-			typed.CacheKey = &cacheKey
-		}
-		if typed.TerminalHash != nil {
-			terminalHash := strings.TrimSpace(*typed.TerminalHash)
-			typed.TerminalHash = &terminalHash
-		}
-		if typed.MetadataHash != nil {
-			metadataHash := *typed.MetadataHash
-			typed.MetadataHash = &metadataHash
-		}
-		if typed.DigestVersion != nil {
-			digestVersion := *typed.DigestVersion
-			typed.DigestVersion = &digestVersion
-		}
-		if typed.Scope != nil {
-			scope := *typed.Scope
-			typed.Scope = &scope
-		}
-		if typed.ChunkCount != nil {
-			chunkCount := *typed.ChunkCount
-			typed.ChunkCount = &chunkCount
-		}
-		if typed.OperationID != nil {
-			operationID, normalizeErr := normalizeOptionalEventIdentity("provider operation ID", typed.OperationID)
-			if normalizeErr != nil {
-				return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-			}
-			typed.OperationID = operationID
-		}
-		if typed.SessionID != nil {
-			sessionID, normalizeErr := normalizeOptionalEventIdentity("provider Session ID", typed.SessionID)
-			if normalizeErr != nil {
-				return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), normalizeErr)
-			}
-			typed.SessionID = sessionID
-		}
-		if typed.Purpose != nil {
-			purpose := *typed.Purpose
-			typed.Purpose = &purpose
-		}
-		if typed.ObservedAt != nil {
-			observedAt := *typed.ObservedAt
-			typed.ObservedAt = &observedAt
-		}
-		if typed.CachedInputTokens != nil {
-			cachedInputTokens := *typed.CachedInputTokens
-			typed.CachedInputTokens = &cachedInputTokens
-		}
-		if typed.ProviderUsage != nil {
-			usage := typed.ProviderUsage.Clone()
-			typed.ProviderUsage = &usage
-		}
-		payload = typed
-	case CacheWarningRecord:
-		cacheKey, cacheKeyErr := normalizeOptionalEventIdentity("cache key", typed.CacheKey)
-		if cacheKeyErr != nil {
-			return EventRecord{}, fmt.Errorf("%s payload: %w", payload.eventKind(), cacheKeyErr)
-		}
-		typed.CacheKey = cacheKey
-		if typed.LostInputTokens != nil {
-			lostInputTokens := *typed.LostInputTokens
-			typed.LostInputTokens = &lostInputTokens
-		}
-		payload = typed
-	}
 	record := EventRecord{
 		seq:               seq,
 		stepID:            normalizedStepID,
-		payload:           payload,
-		committedAtUnixMs: committedAtUnixMs,
-	}
-	if record.committedAtUnixMs != nil {
-		value := *record.committedAtUnixMs
-		record.committedAtUnixMs = &value
+		payload:           normalized,
+		committedAtUnixMs: textutil.Pointer(committedAtUnixMs),
 	}
 	return record, nil
 }
@@ -496,26 +332,70 @@ func (CacheWarningRecord) eventKind() EventKind {
 	return EventKindCacheWarning
 }
 
-func (r CacheWarningRecord) validate() error {
+func (r CacheWarningRecord) normalized() (EventRecordPayload, error) {
 	if err := validateCacheScope(r.Scope); err != nil {
-		return err
+		return nil, err
 	}
 	switch r.Reason {
 	case CacheWarningReasonCompaction, CacheWarningReasonNonPostfix, CacheWarningReasonReuseDropped:
 	default:
-		return fmt.Errorf("unsupported cache warning reason %q", r.Reason)
+		return nil, fmt.Errorf("unsupported cache warning reason %q", r.Reason)
 	}
-	if _, err := normalizeOptionalEventIdentity("cache key", r.CacheKey); err != nil {
-		return err
+	key, err := normalizeOptionalEventIdentity("cache key", r.CacheKey)
+	if err != nil {
+		return nil, err
 	}
+	r.CacheKey = key
 	if r.LostInputTokens != nil && *r.LostInputTokens <= 0 {
-		return fmt.Errorf("lost input tokens must be positive when present: %d", *r.LostInputTokens)
+		return nil, fmt.Errorf("lost input tokens must be positive when present: %d", *r.LostInputTokens)
 	}
-	return nil
+	r.LostInputTokens = textutil.Pointer(r.LostInputTokens)
+	return r, nil
 }
 
 func (CacheResponseObservationRecord) eventKind() EventKind {
 	return EventKindCacheResponse
+}
+
+func (r CacheResponseObservationRecord) normalized() (EventRecordPayload, error) {
+	if err := r.validate(); err != nil {
+		return nil, err
+	}
+	r.ConnectionID = textutil.Pointer(r.ConnectionID)
+	if r.CacheKey != nil {
+		cacheKey := strings.TrimSpace(*r.CacheKey)
+		r.CacheKey = &cacheKey
+	}
+	if r.TerminalHash != nil {
+		terminalHash := strings.TrimSpace(*r.TerminalHash)
+		r.TerminalHash = &terminalHash
+	}
+	r.MetadataHash = textutil.Pointer(r.MetadataHash)
+	r.DigestVersion = textutil.Pointer(r.DigestVersion)
+	r.Scope = textutil.Pointer(r.Scope)
+	r.ChunkCount = textutil.Pointer(r.ChunkCount)
+	if r.OperationID != nil {
+		operationID, normalizeErr := normalizeOptionalEventIdentity("provider operation ID", r.OperationID)
+		if normalizeErr != nil {
+			return nil, normalizeErr
+		}
+		r.OperationID = operationID
+	}
+	if r.SessionID != nil {
+		sessionID, normalizeErr := normalizeOptionalEventIdentity("provider Session ID", r.SessionID)
+		if normalizeErr != nil {
+			return nil, normalizeErr
+		}
+		r.SessionID = sessionID
+	}
+	r.Purpose = textutil.Pointer(r.Purpose)
+	r.ObservedAt = textutil.Pointer(r.ObservedAt)
+	r.CachedInputTokens = textutil.Pointer(r.CachedInputTokens)
+	if r.ProviderUsage != nil {
+		usage := r.ProviderUsage.Clone()
+		r.ProviderUsage = &usage
+	}
+	return r, nil
 }
 
 func (r CacheResponseObservationRecord) validate() error {
@@ -586,6 +466,19 @@ func (CacheRequestObservationRecord) eventKind() EventKind {
 	return EventKindCacheRequest
 }
 
+func (r CacheRequestObservationRecord) normalized() (EventRecordPayload, error) {
+	if err := r.validate(); err != nil {
+		return nil, err
+	}
+	if r.CacheKey != nil {
+		key := strings.TrimSpace(*r.CacheKey)
+		r.CacheKey = &key
+	}
+	r.TerminalHash = strings.TrimSpace(r.TerminalHash)
+	r.MetadataHash = textutil.Pointer(r.MetadataHash)
+	return r, nil
+}
+
 func (r CacheRequestObservationRecord) validate() error {
 	if r.DigestVersion != CacheDigestV1 {
 		return fmt.Errorf("unsupported cache digest version %d", r.DigestVersion)
@@ -635,13 +528,57 @@ func (HistoryReplacementRecord) eventKind() EventKind {
 	return EventKindHistoryReplace
 }
 
-func (r HistoryReplacementRecord) validate() error {
-	_, err := normalizeHistoryReplacementRecord(r)
-	return err
+func (r HistoryReplacementRecord) normalized() (EventRecordPayload, error) {
+	return normalizeHistoryReplacementRecord(r)
 }
 
 func (LocalEntryRecord) eventKind() EventKind {
 	return EventKindLocalEntry
+}
+
+func (r LocalEntryRecord) normalized() (EventRecordPayload, error) {
+	if err := r.validate(); err != nil {
+		return nil, err
+	}
+	r.Role = strings.TrimSpace(r.Role)
+	var normalizeErr error
+	if r.Text != nil {
+		trimmed := strings.TrimSpace(*r.Text)
+		r.Text = &trimmed
+	}
+	if r.CondensedText, normalizeErr = normalizeOptionalEventText("condensed text", r.CondensedText); normalizeErr != nil {
+		return nil, normalizeErr
+	}
+	if r.DiagnosticKey, normalizeErr = normalizeOptionalEventIdentity("diagnostic key", r.DiagnosticKey); normalizeErr != nil {
+		return nil, normalizeErr
+	}
+	if r.NoticeID, normalizeErr = normalizeOptionalEventIdentity("notice identity", r.NoticeID); normalizeErr != nil {
+		return nil, normalizeErr
+	}
+	if r.AfterToolCallID, normalizeErr = normalizeOptionalEventIdentity("after-tool call identity", r.AfterToolCallID); normalizeErr != nil {
+		return nil, normalizeErr
+	}
+	r.DurationMs = textutil.Pointer(r.DurationMs)
+	r.LocalNoticePayload = r.LocalNoticePayload.Clone()
+	r.ConnectionFallback = textutil.Pointer(r.ConnectionFallback)
+	if unavailable := textutil.Pointer(r.ConnectionsUnavailable); unavailable != nil {
+		unavailable.Diagnostics = slices.Clone(unavailable.Diagnostics)
+		unavailable.Members = slices.Clone(unavailable.Members)
+		for i := range unavailable.Members {
+			member := &unavailable.Members[i]
+			member.AvailableAt = textutil.Pointer(member.AvailableAt)
+		}
+		r.ConnectionsUnavailable = unavailable
+	}
+	r.ToolOutputRepair = textutil.Pointer(r.ToolOutputRepair)
+	if r.ProviderModelMismatch != nil {
+		mismatch := *r.ProviderModelMismatch
+		mismatch.RequestedModel = strings.TrimSpace(mismatch.RequestedModel)
+		mismatch.ServedModel = strings.TrimSpace(mismatch.ServedModel)
+		r.ProviderModelMismatch = &mismatch
+	}
+	r.ReasoningOmission = textutil.Pointer(r.ReasoningOmission)
+	return r, nil
 }
 
 func (r LocalEntryRecord) validate() error {
@@ -692,23 +629,24 @@ func (ReviewerFeedbackRecord) eventKind() EventKind {
 	return EventKindReviewerFeedback
 }
 
-func (r ReviewerFeedbackRecord) validate() error {
+func (r ReviewerFeedbackRecord) normalized() (EventRecordPayload, error) {
 	if r.ID.IsZero() {
-		return fmt.Errorf("reviewer feedback identity is required")
+		return nil, fmt.Errorf("reviewer feedback identity is required")
 	}
 	if len(r.Suggestions) == 0 {
-		return fmt.Errorf("reviewer feedback suggestions are required")
+		return nil, fmt.Errorf("reviewer feedback suggestions are required")
 	}
 	for index, suggestion := range r.Suggestions {
 		if strings.TrimSpace(suggestion) == "" {
-			return fmt.Errorf("reviewer feedback suggestion %d is required", index)
+			return nil, fmt.Errorf("reviewer feedback suggestion %d is required", index)
 		}
 	}
 	switch r.Visibility {
 	case EntryVisibilityOngoing, EntryVisibilityOngoingCollapsed:
-		return nil
+		r.Suggestions = append([]string(nil), r.Suggestions...)
+		return r, nil
 	default:
-		return fmt.Errorf("reviewer feedback visibility must be ongoing or ongoing_collapsed, got %q", r.Visibility)
+		return nil, fmt.Errorf("reviewer feedback visibility must be ongoing or ongoing_collapsed, got %q", r.Visibility)
 	}
 }
 
@@ -716,14 +654,14 @@ func (ReviewerErrorRecord) eventKind() EventKind {
 	return EventKindReviewerError
 }
 
-func (r ReviewerErrorRecord) validate() error {
+func (r ReviewerErrorRecord) normalized() (EventRecordPayload, error) {
 	if r.ID.IsZero() {
-		return fmt.Errorf("reviewer error identity is required")
+		return nil, fmt.Errorf("reviewer error identity is required")
 	}
 	if strings.TrimSpace(r.Detail) == "" {
-		return fmt.Errorf("reviewer error detail is required")
+		return nil, fmt.Errorf("reviewer error detail is required")
 	}
-	return nil
+	return r, nil
 }
 
 type eventRecordV1Envelope struct {
@@ -761,18 +699,9 @@ func encodeEventRecordPayloadV1(payload EventRecordPayload) ([]byte, error) {
 }
 
 func encodeEventRecord(
-	record EventRecord,
+	normalized EventRecord,
 	encodePayload func(EventRecordPayload) ([]byte, error),
 ) ([]byte, error) {
-	normalized, err := newEventRecord(
-		record.seq,
-		record.stepID,
-		record.payload,
-		record.committedAtUnixMs,
-	)
-	if err != nil {
-		return nil, err
-	}
 	payload, err := encodePayload(normalized.payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal %s payload: %w", normalized.payload.eventKind(), err)

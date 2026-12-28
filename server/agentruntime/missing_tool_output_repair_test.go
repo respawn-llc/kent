@@ -105,10 +105,7 @@ func TestMissingToolOutputRepairAppendsSyntheticOutputAndRetries(t *testing.T) {
 				completion = &got
 			}
 		case session.LocalEntryRecord:
-			got, err := storedLocalEntryFromSessionRecord(payload)
-			if err != nil {
-				t.Fatalf("restore local entry: %v", err)
-			}
+			got := storedLocalEntryFromSessionRecord(payload)
 			if got.Role == string(transcript.EntryRoleDeveloperErrorFeedback) {
 				warning = &got
 			}
@@ -726,10 +723,7 @@ func typedLiveRepairWarnings(
 		if !ok {
 			continue
 		}
-		stored, err := storedLocalEntryFromSessionRecord(entry)
-		if err != nil {
-			t.Fatalf("restore live-repair warning: %v", err)
-		}
+		stored := storedLocalEntryFromSessionRecord(entry)
 		if stored.Visibility == transcript.EntryVisibilityOngoing &&
 			stored.Role == string(transcript.EntryRoleDeveloperErrorFeedback) {
 			warnings = append(warnings, stored)

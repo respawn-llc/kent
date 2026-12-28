@@ -16,6 +16,31 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestEventOwnsSourceMessageFacts(t *testing.T) {
+	id, content := uuid.NewString(), "queued"
+	ids := []string{id}
+	user, err := NewEventRecord(1, nil, MessageRecord{Role: MessageRoleUser, Content: &content, QueueItemIDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids[0] = uuid.NewString()
+	if user.payload.(MessageRecord).QueueItemIDs[0] != id {
+		t.Error("queue identity changed after admission")
+	}
+	duration := int64(150)
+	assistant, err := NewEventRecord(2, nil, MessageRecord{Role: MessageRoleAssistant, NativeResponse: &NativeResponseBody{
+		Format: NativeResponseOpenAI, Items: [][]byte{[]byte(`{"type":"reasoning"}`)},
+		ReasoningPresentation: []NativeReasoningPresentation{{DurationMs: &duration}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	duration = -1
+	if *assistant.payload.(MessageRecord).NativeResponse.ReasoningPresentation[0].DurationMs != 150 {
+		t.Error("reasoning duration changed after admission")
+	}
+}
+
 func TestEventLogV1HeaderRoundTrip(t *testing.T) {
 	line, err := encodeEventLogHeaderV1()
 	if err != nil {

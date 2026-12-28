@@ -628,11 +628,7 @@ func persistedLocalEntryForTest(t *testing.T, event testPersistedEvent) storedLo
 	if !ok {
 		t.Fatalf("event %q payload type = %T, want session.LocalEntryRecord", event.Kind, mustSessionEventPayload(event.Record))
 	}
-	entry, err := storedLocalEntryFromSessionRecord(record)
-	if err != nil {
-		t.Fatalf("restore local entry record: %v", err)
-	}
-	return entry
+	return storedLocalEntryFromSessionRecord(record)
 }
 
 func persistedToolCompletionForTest(t *testing.T, event testPersistedEvent) storedToolCompletion {
@@ -704,23 +700,11 @@ func appendTestEvent(
 		}
 		record = adapted
 	case persistedCacheRequestObserved:
-		adapted, err := sessionCacheRequestRecordFromRuntime(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		record = adapted
+		record = sessionCacheRequestRecordFromRuntime(value)
 	case persistedCacheResponseObserved:
-		adapted, err := sessionCacheResponseRecordFromRuntime(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		record = adapted
+		record = sessionCacheResponseRecordFromRuntime(value)
 	case transcript.CacheWarning:
-		adapted, err := sessionCacheWarningRecordFromRuntime(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		record = adapted
+		record = sessionCacheWarningRecordFromRuntime(value)
 	case storedToolCompletion:
 		adapted, err := sessionToolCompletionRecordFromRuntime(value.Result, value.ProviderItems)
 		if err != nil {

@@ -129,12 +129,12 @@ func (s memorySnapshot) offset(index int) int64 {
 	return s.ends[index-1]
 }
 
-func (s memorySnapshot) PrepareAppend(records []session.EventRecord) (session.RecordAppendCandidate, error) {
-	prepared := make([]session.EventRecord, len(records))
+func (s memorySnapshot) PrepareAppend(batch session.RecordBatch) (session.RecordAppendCandidate, error) {
+	prepared := make([]session.EventRecord, batch.Len())
 	end := s.offset(len(s.records))
-	ends := make([]int64, len(records))
-	for i, record := range records {
-		stored, size, err := session.PrepareStoredEventRecord(s.version, record)
+	ends := make([]int64, batch.Len())
+	for i := range prepared {
+		stored, size, err := batch.StoredRecord(s.version, i)
 		if err != nil {
 			return session.RecordAppendCandidate{}, err
 		}

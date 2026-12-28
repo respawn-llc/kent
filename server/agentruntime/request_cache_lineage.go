@@ -288,10 +288,7 @@ func (e *Engine) observePromptCacheRequest(stepID string, prepared preparedCache
 	if e == nil || e.modelRequests().RequestCache() == nil || strings.TrimSpace(prepared.request.CacheKey) == "" {
 		return nil
 	}
-	record, err := sessionCacheRequestRecordFromRuntime(prepared.request)
-	if err != nil {
-		return fmt.Errorf("adapt cache request record: %w", err)
-	}
+	record := sessionCacheRequestRecordFromRuntime(prepared.request)
 	return e.steer(stepID, steering.CacheRequest[*outputReducer](record))
 }
 
@@ -461,22 +458,15 @@ func (e *Engine) observeProviderResponseWithProvenance(
 			}
 		}
 	}
-	record, err := sessionCacheResponseRecordFromRuntime(response)
-	if err != nil {
-		return fmt.Errorf("adapt cache response record: %w", err)
-	}
-	_, err = e.steerWithCommitReceiptRaw(provenance, steering.ProviderObservation[*outputReducer](record, warning))
+	record := sessionCacheResponseRecordFromRuntime(response)
+	_, err := e.steerWithCommitReceiptRaw(provenance, steering.ProviderObservation[*outputReducer](record, warning))
 	return err
 }
 
 func (out *outputReducer) ProviderObservation(response session.CacheResponseObservationRecord, warning *transcript.CacheWarning) error {
 	records := make([]session.EventRecordPayload, 0, 2)
 	if warning != nil {
-		record, recordErr := sessionCacheWarningRecordFromRuntime(*warning)
-		if recordErr != nil {
-			return fmt.Errorf("adapt cache warning record: %w", recordErr)
-		}
-		records = append(records, record)
+		records = append(records, sessionCacheWarningRecordFromRuntime(*warning))
 	}
 	records = append(records, response)
 	visibility := cacheWarningEntryVisibility(out.cfg.CacheWarningMode)
@@ -486,14 +476,18 @@ func (out *outputReducer) ProviderObservation(response session.CacheResponseObse
 	if !receipt.Committed {
 		return appendErr
 	}
+	if len(appended) != len(records) {
+		return errors.Join(appendErr, fmt.Errorf("provider observation appended %d records, want %d", len(appended), len(records)))
+	}
 	if response.CacheKey != nil {
-		out.modelRequests().RequestCache().RecordResponse(persistedCacheResponseObservedFromSessionRecord(response))
+		payload, err := appended[len(appended)-1].Payload()
+		if err != nil {
+			return errors.Join(appendErr, err)
+		}
+		out.modelRequests().RequestCache().RecordResponse(persistedCacheResponseObservedFromSessionRecord(payload.(session.CacheResponseObservationRecord)))
 	}
 	if warning == nil {
 		return appendErr
-	}
-	if len(appended) != len(records) {
-		return errors.Join(appendErr, fmt.Errorf("provider observation appended %d records, want %d", len(appended), len(records)))
 	}
 	warningProvenance, provenanceErr := transcriptProvenanceFromRecord(appended[0])
 	if provenanceErr != nil {
