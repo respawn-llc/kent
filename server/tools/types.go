@@ -8,6 +8,7 @@ import (
 	"core/shared/transcriptmodel"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -27,12 +28,16 @@ const (
 )
 
 type AskQuestionBatchMetadata struct {
-	Origin              AskQuestionOrigin
-	StepID              string
-	ToolCallID          runtimeids.ToolCallID
-	BatchToolCallIDs    []string
-	CandidateOrdinal    int
-	PreparedPromptCount int
+	Origin           AskQuestionOrigin
+	StepID           string
+	ToolCallID       runtimeids.ToolCallID
+	BatchToolCallIDs []string
+	CandidateOrdinal int
+}
+
+func (b AskQuestionBatchMetadata) Clone() *AskQuestionBatchMetadata {
+	b.BatchToolCallIDs = slices.Clone(b.BatchToolCallIDs)
+	return &b
 }
 
 type Result struct {

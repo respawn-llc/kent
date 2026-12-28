@@ -35,13 +35,6 @@ func validatedQuestionSuccessors(request tools.AskQuestionRequest) ([]string, er
 	if !normalizedQuestionBatchID(string(batch.ToolCallID)) || batch.ToolCallID != request.ToolCallID {
 		return invalid(fmt.Sprintf("metadata tool call id %q does not match request tool call id", batch.ToolCallID))
 	}
-	if batch.PreparedPromptCount != len(batch.BatchToolCallIDs) {
-		return invalid(fmt.Sprintf(
-			"prepared prompt count %d does not match tool call id count %d",
-			batch.PreparedPromptCount,
-			len(batch.BatchToolCallIDs),
-		))
-	}
 	if batch.CandidateOrdinal < 0 || batch.CandidateOrdinal >= len(batch.BatchToolCallIDs) {
 		return invalid(fmt.Sprintf(
 			"candidate ordinal %d is outside %d tool call ids",

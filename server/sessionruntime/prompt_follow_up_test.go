@@ -87,7 +87,6 @@ func newWatchedPrompt(t *testing.T, toolCallIDs []string) (*executionPromptStore
 	stepID := promptBatchStepID(t)
 	request := questionBatchValidationRequest(t)
 	request.QuestionBatch.BatchToolCallIDs = toolCallIDs
-	request.QuestionBatch.PreparedPromptCount = len(toolCallIDs)
 	installPromptBatchEntries(&store, promptBatchEntry(request, time.Unix(1, 0)))
 	return &store, stepID, subscribePromptFollowUpForTest(t, &store, stepID, "ask-1")
 }

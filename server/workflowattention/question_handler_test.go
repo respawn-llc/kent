@@ -108,12 +108,11 @@ func taskQuestionRequestForTest(t *testing.T) TaskQuestionRequest {
 			StepID:     "step-1",
 			ToolCallID: "ask-1",
 			QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-				Origin:              askquestion.AskQuestionOriginModelTool,
-				StepID:              "step-1",
-				ToolCallID:          "ask-1",
-				BatchToolCallIDs:    []string{"ask-1", "ask-2"},
-				CandidateOrdinal:    0,
-				PreparedPromptCount: 2,
+				Origin:           askquestion.AskQuestionOriginModelTool,
+				StepID:           "step-1",
+				ToolCallID:       "ask-1",
+				BatchToolCallIDs: []string{"ask-1", "ask-2"},
+				CandidateOrdinal: 0,
 			},
 		},
 	}

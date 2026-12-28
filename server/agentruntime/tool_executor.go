@@ -35,9 +35,7 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 	var questionBatch *tools.AskQuestionBatchMetadata
 	for _, prepared := range preparedCalls {
 		if prepared.askQuestionBatch != nil {
-			batch := *prepared.askQuestionBatch
-			batch.BatchToolCallIDs = append([]string(nil), batch.BatchToolCallIDs...)
-			questionBatch = &batch
+			questionBatch = prepared.askQuestionBatch.Clone()
 			break
 		}
 	}
@@ -382,12 +380,11 @@ func prepareExecutorToolCalls(engine *Engine, stepID string, workflowActive bool
 		toolCallIDs := append([]string(nil), askCandidateToolCallIDs...)
 		call := prepared[index].executableCall
 		prepared[index].askQuestionBatch = &tools.AskQuestionBatchMetadata{
-			Origin:              tools.AskQuestionOriginModelTool,
-			StepID:              stepID,
-			ToolCallID:          call.ID,
-			BatchToolCallIDs:    toolCallIDs,
-			CandidateOrdinal:    ordinal,
-			PreparedPromptCount: len(toolCallIDs),
+			Origin:           tools.AskQuestionOriginModelTool,
+			StepID:           stepID,
+			ToolCallID:       call.ID,
+			BatchToolCallIDs: toolCallIDs,
+			CandidateOrdinal: ordinal,
 		}
 	}
 	return prepared, nil

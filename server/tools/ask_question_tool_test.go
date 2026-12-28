@@ -163,12 +163,11 @@ func TestToolCallBarrierFailureRunsBatchCleanup(t *testing.T) {
 		Name:  toolspec.ToolAskQuestion,
 		Input: json.RawMessage(`{"question":"Continue?"}`),
 		AskQuestionBatch: &AskQuestionBatchMetadata{
-			Origin:              AskQuestionOriginModelTool,
-			StepID:              "step-1",
-			ToolCallID:          "queued-question",
-			BatchToolCallIDs:    []string{"queued-question"},
-			CandidateOrdinal:    0,
-			PreparedPromptCount: 1,
+			Origin:           AskQuestionOriginModelTool,
+			StepID:           "step-1",
+			ToolCallID:       "queued-question",
+			BatchToolCallIDs: []string{"queued-question"},
+			CandidateOrdinal: 0,
 		},
 		OnAskQuestionBatchSkipped: func(AskQuestionBatchMetadata) {
 			skipped++
@@ -202,12 +201,11 @@ func TestAskQuestionToolSkipsPreparedBatchWhenBrokerReturnsBeforeHandler(t *test
 		Name:  toolspec.ToolAskQuestion,
 		Input: mustAskQuestionInput(t, "two?"),
 		AskQuestionBatch: &AskQuestionBatchMetadata{
-			Origin:              AskQuestionOriginModelTool,
-			StepID:              "step-1",
-			ToolCallID:          "ask-2",
-			BatchToolCallIDs:    []string{"ask-1", "ask-2"},
-			CandidateOrdinal:    1,
-			PreparedPromptCount: 2,
+			Origin:           AskQuestionOriginModelTool,
+			StepID:           "step-1",
+			ToolCallID:       "ask-2",
+			BatchToolCallIDs: []string{"ask-1", "ask-2"},
+			CandidateOrdinal: 1,
 		},
 		OnAskQuestionBatchSkipped: func(batch AskQuestionBatchMetadata) {
 			skipped = append(skipped, batch)
@@ -241,12 +239,11 @@ func TestAskQuestionToolDeclineKeepsPreparedSuccessorsPending(t *testing.T) {
 		Name:  toolspec.ToolAskQuestion,
 		Input: mustAskQuestionInput(t, "one?"),
 		AskQuestionBatch: &AskQuestionBatchMetadata{
-			Origin:              AskQuestionOriginModelTool,
-			StepID:              "step-1",
-			ToolCallID:          "ask-1",
-			BatchToolCallIDs:    []string{"ask-1", "ask-2"},
-			CandidateOrdinal:    0,
-			PreparedPromptCount: 2,
+			Origin:           AskQuestionOriginModelTool,
+			StepID:           "step-1",
+			ToolCallID:       "ask-1",
+			BatchToolCallIDs: []string{"ask-1", "ask-2"},
+			CandidateOrdinal: 0,
 		},
 		OnAskQuestionBatchSkipped: func(batch AskQuestionBatchMetadata) {
 			skipped = append(skipped, batch)
@@ -526,12 +523,11 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 	})
 	tool := NewAskQuestionTool(b, func() bool { return true })
 	meta := &AskQuestionBatchMetadata{
-		Origin:              AskQuestionOriginModelTool,
-		StepID:              "step-1",
-		ToolCallID:          "ask-1",
-		BatchToolCallIDs:    []string{"ask-1", "ask-2"},
-		CandidateOrdinal:    0,
-		PreparedPromptCount: 2,
+		Origin:           AskQuestionOriginModelTool,
+		StepID:           "step-1",
+		ToolCallID:       "ask-1",
+		BatchToolCallIDs: []string{"ask-1", "ask-2"},
+		CandidateOrdinal: 0,
 	}
 	_, err := tool.Call(context.Background(), Call{
 		ID:               "ask-1",
@@ -543,7 +539,7 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}
-	if got.QuestionBatch == nil || got.QuestionBatch.StepID != "step-1" || got.QuestionBatch.PreparedPromptCount != 2 {
+	if got.QuestionBatch == nil || got.QuestionBatch.StepID != "step-1" || len(got.QuestionBatch.BatchToolCallIDs) != 2 {
 		t.Fatalf("broker metadata = %+v", got)
 	}
 	if got.Origin != AskQuestionOriginModelTool || got.StepID != "step-1" || got.ToolCallID != "ask-1" {
@@ -554,12 +550,11 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 func TestToolCallReportsPreparedBatchSkippedWhenQuestionsBecomeDisabled(t *testing.T) {
 	tool := NewAskQuestionTool(NewAskQuestionBroker(), func() bool { return false })
 	meta := &AskQuestionBatchMetadata{
-		Origin:              AskQuestionOriginModelTool,
-		StepID:              "step-1",
-		ToolCallID:          "ask-1",
-		BatchToolCallIDs:    []string{"ask-1"},
-		CandidateOrdinal:    0,
-		PreparedPromptCount: 1,
+		Origin:           AskQuestionOriginModelTool,
+		StepID:           "step-1",
+		ToolCallID:       "ask-1",
+		BatchToolCallIDs: []string{"ask-1"},
+		CandidateOrdinal: 0,
 	}
 	var skipped *AskQuestionBatchMetadata
 	res, err := tool.Call(context.Background(), Call{

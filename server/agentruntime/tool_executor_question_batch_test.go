@@ -154,7 +154,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 		select {
 		case request := <-pending:
 			seen[string(request.ToolCallID)] = true
-			if request.QuestionBatch == nil || request.QuestionBatch.PreparedPromptCount != len(calls) {
+			if request.QuestionBatch == nil || len(request.QuestionBatch.BatchToolCallIDs) != len(calls) {
 				t.Fatalf("Question has no original batch metadata: %+v", request)
 			}
 		case <-time.After(3 * time.Second):
@@ -227,7 +227,7 @@ func TestFiveSlowQuestionsEmitOneReminderOnlyWhenBatchResumes(t *testing.T) {
 	for range calls {
 		select {
 		case request := <-pending:
-			if request.QuestionBatch == nil || request.QuestionBatch.PreparedPromptCount != 5 {
+			if request.QuestionBatch == nil || len(request.QuestionBatch.BatchToolCallIDs) != 5 {
 				t.Fatal("Question missing batch identity")
 			}
 		case err := <-done:
@@ -348,7 +348,6 @@ func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.
 			t.Fatalf("prepared call %d step identity = %q, want step-1", index, call.askQuestionBatch.StepID)
 		}
 		if call.askQuestionBatch.CandidateOrdinal != index ||
-			call.askQuestionBatch.PreparedPromptCount != 2 ||
 			len(call.askQuestionBatch.BatchToolCallIDs) != 2 {
 			t.Fatalf("prepared call %d batch = %+v", index, call.askQuestionBatch)
 		}
