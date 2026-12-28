@@ -326,13 +326,12 @@ func (m *Manager) waitForExit(entry *processEntry) {
 	event := m.buildTerminalEvent(entry, eventType, snapshot)
 	m.emitCompletionEvent(entry, snapshot, event)
 	m.enforceCompletedRetention()
-	entry.signal()
 }
 
 func (m *Manager) buildTerminalEvent(entry *processEntry, eventType EventType, snapshot processSnapshot) processEvent {
 	fullOutput, readErr := readCapturedOutputLimited(entry.capture.Open, maxFullLogPostprocessBytes)
 	if readErr == nil {
-		processed, postprocessErr := m.applyPostprocessing(context.Background(), entry, fullOutput, snapshot.ExitCode, true, defaultLimit)
+		processed, postprocessErr := entry.applyPostprocessing(context.Background(), fullOutput, snapshot, defaultLimit)
 		if postprocessErr == nil && processed.Processed && strings.TrimSpace(processed.UnrecoverableError) == "" {
 			return newFinalizedBackgroundEvent(eventType, processed.Output, processed.Warning)
 		}
@@ -490,33 +489,30 @@ func (c *terminalEventCache) fallbackEvent(cause error) processEvent {
 	)
 }
 
-func (m *Manager) collectUntil(ctx context.Context, entry *processEntry, deadline time.Time) ([]byte, error) {
-	return m.observeUntil(ctx, entry, deadline, true)
-}
-
-func (m *Manager) waitUntil(ctx context.Context, entry *processEntry, deadline time.Time) error {
-	_, err := m.observeUntil(ctx, entry, deadline, false)
-	return err
-}
-
-func (m *Manager) observeUntil(ctx context.Context, entry *processEntry, deadline time.Time, collect bool) ([]byte, error) {
-	var collected bytes.Buffer
-	collectPending := func() {
-		pending := entry.drainPending()
-		if collect && len(pending) > 0 {
-			_, _ = collected.Write(pending)
+func (entry *processEntry) waitForOutput(ctx context.Context, duration time.Duration) error {
+	var timeout <-chan time.Time
+	if entry.isRunning() {
+		if duration <= 0 {
+			return nil
 		}
+		timeout = time.After(duration)
 	}
+	select {
+	case <-timeout:
+		return nil
+	case <-entry.outputFinalized:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) collectUntil(ctx context.Context, entry *processEntry, deadline time.Time) ([]byte, error) {
+	var collected bytes.Buffer
 	for {
-		collectPending()
+		collected.Write(entry.drainPending())
 		if !entry.isRunning() {
-			select {
-			case <-entry.outputFinalized:
-			case <-ctx.Done():
-				return collected.Bytes(), ctx.Err()
-			}
-			collectPending()
-			return collected.Bytes(), nil
+			return collected.Bytes(), entry.waitForOutput(ctx, 0)
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {

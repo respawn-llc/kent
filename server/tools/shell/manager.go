@@ -237,33 +237,22 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 	entry.interactMu.Lock()
 	defer entry.interactMu.Unlock()
 	snapshot, backgrounded := entry.transitionToBackground()
-	if !backgrounded {
-		if pending := entry.drainPending(); len(pending) > 0 {
-			output = append(output, pending...)
-		}
-		processed, err := m.applyPostprocessing(ctx, entry, string(output), snapshot.ExitCode, false, maxOutputChars)
-		if err != nil {
-			return processResult{}, err
-		}
-		display, truncated, _ := truncateWithTemplate(processed.Output, maxOutputChars, truncationBannerTemplate)
-		result.ExitCode = textutil.Pointer(snapshot.ExitCode)
-		result.Output = display
-		result.Truncated = truncated
-		result.Warning = processed.Warning
-		result.ToolError = processed.UnrecoverableError
-		return result, nil
+	if backgrounded {
+		m.notifyBackgroundListChange(snapshot)
+		m.emitEvent(snapshot, processEvent{Type: EventBackgrounded})
+		_ = deprioritizeManagedProcess(cmd.Process)
+	} else {
+		output = append(output, entry.drainPending()...)
 	}
-	m.notifyBackgroundListChange(snapshot)
-	m.emitEvent(snapshot, processEvent{Type: EventBackgrounded})
-	_ = deprioritizeManagedProcess(cmd.Process)
-	processed, err := m.applyPostprocessing(ctx, entry, string(output), nil, true, maxOutputChars)
+	processed, err := entry.applyPostprocessing(ctx, string(output), snapshot, maxOutputChars)
 	if err != nil {
 		return processResult{}, err
 	}
 	display, truncated, _ := truncateWithTemplate(processed.Output, maxOutputChars, truncationBannerTemplate)
-	result.Running = true
-	result.Backgrounded = true
-	result.MovedToBackground = true
+	result.ExitCode = textutil.Pointer(snapshot.ExitCode)
+	result.Running = snapshot.Running
+	result.Backgrounded = backgrounded
+	result.MovedToBackground = backgrounded
 	result.Output = display
 	result.Truncated = truncated
 	result.Warning = processed.Warning
@@ -355,7 +344,7 @@ func (m *Manager) writeStdin(ctx context.Context, req WriteRequest) (result proc
 	}
 
 	start := time.Now()
-	if err := m.waitUntil(ctx, entry, time.Now().Add(yieldTime)); err != nil {
+	if err := entry.waitForOutput(ctx, yieldTime); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return processResult{}, &PollingCanceledError{SessionID: id, Active: entry.snapshot().Running}
 		}
@@ -364,7 +353,7 @@ func (m *Manager) writeStdin(ctx context.Context, req WriteRequest) (result proc
 	snapshot := entry.snapshot()
 	harvestingCompletion := snapshot.Backgrounded && snapshot.ExitCode != nil
 	recentOutput, sourceTruncated := entry.recentOutputSnapshot()
-	processed, err := m.applyPostprocessing(ctx, entry, string(recentOutput), snapshot.ExitCode, snapshot.Backgrounded, maxRecentPreviewBytes)
+	processed, err := entry.applyPostprocessing(ctx, string(recentOutput), snapshot, maxRecentPreviewBytes)
 	if err != nil {
 		return processResult{}, err
 	}

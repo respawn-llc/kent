@@ -360,9 +360,11 @@ func (p *processEntry) writeOutput(chunk []byte) error {
 	if err := p.log.Write(chunk); err != nil {
 		return err
 	}
-	p.pendingOutput = append(p.pendingOutput, chunk...)
-	if len(p.pendingOutput) > maxPendingOutputBytes {
-		p.pendingOutput = append([]byte(nil), p.pendingOutput[len(p.pendingOutput)-maxPendingOutputBytes:]...)
+	if !p.backgrounded {
+		p.pendingOutput = append(p.pendingOutput, chunk...)
+		if len(p.pendingOutput) > maxPendingOutputBytes {
+			p.pendingOutput = append([]byte(nil), p.pendingOutput[len(p.pendingOutput)-maxPendingOutputBytes:]...)
+		}
 	}
 	p.recentOutput = append(p.recentOutput, chunk...)
 	if len(p.recentOutput) > maxRecentPreviewBytes {
@@ -418,10 +420,7 @@ func (p *processEntry) snapshot() processSnapshot {
 func (p *processEntry) drainPending() []byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.pendingOutput) == 0 {
-		return nil
-	}
-	out := append([]byte(nil), p.pendingOutput...)
+	out := p.pendingOutput
 	p.pendingOutput = nil
 	return out
 }
@@ -439,6 +438,7 @@ func (p *processEntry) transitionToBackground() (processSnapshot, bool) {
 		return p.snapshotLocked(), false
 	}
 	p.backgrounded = true
+	p.pendingOutput = nil
 	return p.publishSnapshotLocked(), true
 }
 
