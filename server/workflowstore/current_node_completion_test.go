@@ -720,14 +720,14 @@ func TestCompleteCurrentNodeJoinScriptCarriesBranchSourceToRetainedTarget(t *tes
 		returnToPlan.ContextSource = workflow.ContextSource{Kind: workflow.ContextSourcePreviousTarget}
 		returnToPlan.PromptTemplate = "Continue planning."
 		finishGroupID := testTransitionGroupID("group-synth-finish-" + workflowID.String())
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           finishGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(synth),
 			TransitionID: "finish",
 			DisplayName:  "Finish",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-synth-finish-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: finishGroupID,
@@ -811,14 +811,14 @@ func TestCompleteCurrentNodeRequiresTransitionIDForSeveralOutgoingTransitions(t 
 		source := nodeByKey(t, def, "plan")
 		done := nodeByKind(t, def, workflow.NodeKindTerminal)
 		groupID := testTransitionGroupID("group-alternate-" + workflowID.String())
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           groupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(source),
 			TransitionID: "alternate",
 			DisplayName:  "Alternate",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-alternate-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: groupID,
@@ -1344,14 +1344,14 @@ func newReworkContextCompletionFixture(t *testing.T, contextSource workflow.Cont
 	review := nodeByKey(t, definition, "review")
 	reworkGroupID := testTransitionGroupID("group-rework-" + workflowID.String())
 	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(_ workflow.Definition, req *WorkflowGraphSaveRequest) {
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           reworkGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(audit),
 			TransitionID: "rework",
 			DisplayName:  "Rework",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-rework-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: reworkGroupID,

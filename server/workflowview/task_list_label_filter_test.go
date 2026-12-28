@@ -62,7 +62,7 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 				startTransition = transition.ID
 			}
 		}
-		req.NodeGroups = append(req.NodeGroups, workflowstore.NodeGroupRecord{
+		req.NodeGroups = append(req.NodeGroups, workflow.NodeGroup{
 			ID: groupID, WorkflowID: fixture.workflowID, Key: "parallel", DisplayName: new("Delivery"),
 		})
 		for i := range req.Nodes {
@@ -80,8 +80,8 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 			}
 		}
 		req.TransitionGroups = append(req.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: otherTransition, WorkflowID: fixture.workflowID, SourceNodeID: otherID, TransitionID: "other_done", DisplayName: "Done"},
-			workflowstore.TransitionGroupRecord{ID: joinTransition, WorkflowID: fixture.workflowID, SourceNodeID: joinID, TransitionID: "joined", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: otherTransition, WorkflowID: fixture.workflowID, SourceNodeID: otherID, TransitionID: "other_done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: joinTransition, WorkflowID: fixture.workflowID, SourceNodeID: joinID, TransitionID: "joined", DisplayName: "Done"},
 		)
 		for _, edge := range []struct {
 			group  workflow.TransitionGroupID
@@ -92,7 +92,7 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 			if edge.target == otherID {
 				prompt = "Work."
 			}
-			req.Edges = append(req.Edges, workflowstore.EdgeRecord{
+			req.Edges = append(req.Edges, workflow.Edge{
 				ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: fixture.workflowID,
 				TransitionGroupID: edge.group, TargetNodeID: edge.target, Key: edge.key,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,

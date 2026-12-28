@@ -97,7 +97,7 @@ func controllerTaskFixtureInStoreWithGraph(
 	}
 	addGroup := func(source workflow.NodeID, key string) workflow.TransitionGroupID {
 		id := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
-		req.TransitionGroups = append(req.TransitionGroups, workflowstore.TransitionGroupRecord{ID: id, WorkflowID: record.ID, SourceNodeID: source, TransitionID: workflow.TransitionID(key), DisplayName: key})
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{ID: id, WorkflowID: record.ID, SourceNodeID: source, TransitionID: workflow.TransitionID(key), DisplayName: key})
 		return id
 	}
 	join := done
@@ -110,7 +110,7 @@ func controllerTaskFixtureInStoreWithGraph(
 		if target != done && target != join {
 			prompt = "Perform the work."
 		}
-		req.Edges = append(req.Edges, workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: record.ID, TransitionGroupID: group, Key: workflow.ModelKey(key), TargetNodeID: target,
+		req.Edges = append(req.Edges, workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: record.ID, TransitionGroupID: group, Key: workflow.ModelKey(key), TargetNodeID: target,
 			AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: prompt})
 	}
 	startGroup := addGroup(start, "start")

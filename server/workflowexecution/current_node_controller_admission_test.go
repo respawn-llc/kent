@@ -30,10 +30,10 @@ func TestCurrentNodeControllerStartsAutomaticSelfLoopBeforePriorWorkerReturns(t 
 	}
 	request := workflowstore.NewWorkflowGraphSaveRequest(definition, record.Version)
 	groupID := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
-	request.TransitionGroups = append(request.TransitionGroups, workflowstore.TransitionGroupRecord{
+	request.TransitionGroups = append(request.TransitionGroups, workflow.TransitionGroup{
 		ID: groupID, WorkflowID: record.ID, SourceNodeID: reference.NodeID, TransitionID: "repeat", DisplayName: "Repeat",
 	})
-	request.Edges = append(request.Edges, workflowstore.EdgeRecord{
+	request.Edges = append(request.Edges, workflow.Edge{
 		ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: record.ID, TransitionGroupID: groupID,
 		Key: "repeat", TargetNodeID: reference.NodeID, AssigneeSelection: workflow.AssigneeSelectionConfigured,
 		ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession,

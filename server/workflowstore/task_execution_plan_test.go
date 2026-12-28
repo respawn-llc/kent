@@ -86,7 +86,7 @@ func TestTaskStartFanoutPlacesEveryBranchWithItsOwnSessionAndSharedRoot(t *testi
 				sourceGroupID = group.ID
 			}
 		}
-		request.TransitionGroups = slices.DeleteFunc(request.TransitionGroups, func(group TransitionGroupRecord) bool {
+		request.TransitionGroups = slices.DeleteFunc(request.TransitionGroups, func(group workflow.TransitionGroup) bool {
 			return group.ID == startGroupID
 		})
 		for index := range request.TransitionGroups {
@@ -96,22 +96,22 @@ func TestTaskStartFanoutPlacesEveryBranchWithItsOwnSessionAndSharedRoot(t *testi
 				request.TransitionGroups[index].DisplayName = "Start"
 			}
 		}
-		request.Edges = slices.DeleteFunc(request.Edges, func(edge EdgeRecord) bool {
+		request.Edges = slices.DeleteFunc(request.Edges, func(edge workflow.Edge) bool {
 			return edge.TransitionGroupID == startGroupID
 		})
 		request.Edges = append(request.Edges,
-			EdgeRecord{
+			workflow.Edge{
 				ID: testEdgeID("edge-start-source-" + workflowID.String()), WorkflowID: workflowID,
 				TransitionGroupID: sourceGroupID, Key: "source", TargetNodeID: workflow.NodeIDOf(source),
 				AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
 				ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Work on this branch.",
 			},
 		)
-		request.TransitionGroups = append(request.TransitionGroups, TransitionGroupRecord{
+		request.TransitionGroups = append(request.TransitionGroups, workflow.TransitionGroup{
 			ID: testTransitionGroupID("group-source-join-" + workflowID.String()), WorkflowID: workflowID,
 			SourceNodeID: workflow.NodeIDOf(source), TransitionID: "source_done", DisplayName: "Join",
 		})
-		request.Edges = append(request.Edges, EdgeRecord{
+		request.Edges = append(request.Edges, workflow.Edge{
 			ID: testEdgeID("edge-source-join-" + workflowID.String()), WorkflowID: workflowID,
 			TransitionGroupID: testTransitionGroupID("group-source-join-" + workflowID.String()),
 			Key:               "source_done", TargetNodeID: workflow.NodeIDOf(join),

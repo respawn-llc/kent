@@ -95,7 +95,7 @@ func TestWorkflowGraphSaveAllowsRemovingNodeGroupWithoutConfirmation(t *testing.
 	f := newGraphSaveFixture(t, createFanoutJoinWorkflow)
 	removedGroupID := testGraphEntityID("group-parallel-" + f.workflowID.String())
 	added := f.request(f.record.Version, false, f.def)
-	added.NodeGroups = append(added.NodeGroups, NodeGroupRecord{
+	added.NodeGroups = append(added.NodeGroups, workflow.NodeGroup{
 		ID:          removedGroupID,
 		WorkflowID:  f.workflowID,
 		Key:         "parallel",
@@ -433,14 +433,14 @@ func TestWorkflowGraphSaveAllowsAddingTransitionFromActiveSource(t *testing.T) {
 			name: "transition group",
 			mutate: func(workflowID runtimeids.WorkflowID, agentID workflow.NodeID, spareDoneID workflow.NodeID, req *WorkflowGraphSaveRequest) {
 				groupID := testTransitionGroupID("group-added-" + workflowID.String())
-				req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+				req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 					ID:           groupID,
 					WorkflowID:   workflowID,
 					SourceNodeID: agentID,
 					TransitionID: "added",
 					DisplayName:  "Added",
 				})
-				req.Edges = append(req.Edges, EdgeRecord{
+				req.Edges = append(req.Edges, workflow.Edge{
 					ID:                testEdgeID("edge-added-" + workflowID.String()),
 					WorkflowID:        workflowID,
 					TransitionGroupID: groupID,
@@ -453,7 +453,7 @@ func TestWorkflowGraphSaveAllowsAddingTransitionFromActiveSource(t *testing.T) {
 		{
 			name: "edge",
 			mutate: func(workflowID runtimeids.WorkflowID, _ workflow.NodeID, spareDoneID workflow.NodeID, req *WorkflowGraphSaveRequest) {
-				req.Edges = append(req.Edges, EdgeRecord{
+				req.Edges = append(req.Edges, workflow.Edge{
 					ID:                testEdgeID("edge-added-" + workflowID.String()),
 					WorkflowID:        workflowID,
 					TransitionGroupID: testTransitionGroupID("group-done-" + workflowID.String()),
@@ -565,17 +565,17 @@ func TestWorkflowGraphSaveAllowsReassigningExistingEdgeToActiveSource(t *testing
 			NodeRecord{ID: spareBranchBID, WorkflowID: workflowID, Key: "spare_b", Kind: workflow.NodeKindAgent, DisplayName: "Spare B", SubagentRole: "coder"},
 		)
 		req.TransitionGroups = append(req.TransitionGroups,
-			TransitionGroupRecord{ID: spareRouteGroupID, WorkflowID: workflowID, SourceNodeID: planID, TransitionID: "spare", DisplayName: "Spare"},
-			TransitionGroupRecord{ID: spareSplitGroupID, WorkflowID: workflowID, SourceNodeID: spareSourceID, TransitionID: "spare_split", DisplayName: "Split"},
-			TransitionGroupRecord{ID: spareBranchAGroupID, WorkflowID: workflowID, SourceNodeID: spareBranchAID, TransitionID: "join_spare_a", DisplayName: "Join"},
-			TransitionGroupRecord{ID: spareBranchBGroupID, WorkflowID: workflowID, SourceNodeID: spareBranchBID, TransitionID: "join_spare_b", DisplayName: "Join"},
+			workflow.TransitionGroup{ID: spareRouteGroupID, WorkflowID: workflowID, SourceNodeID: planID, TransitionID: "spare", DisplayName: "Spare"},
+			workflow.TransitionGroup{ID: spareSplitGroupID, WorkflowID: workflowID, SourceNodeID: spareSourceID, TransitionID: "spare_split", DisplayName: "Split"},
+			workflow.TransitionGroup{ID: spareBranchAGroupID, WorkflowID: workflowID, SourceNodeID: spareBranchAID, TransitionID: "join_spare_a", DisplayName: "Join"},
+			workflow.TransitionGroup{ID: spareBranchBGroupID, WorkflowID: workflowID, SourceNodeID: spareBranchBID, TransitionID: "join_spare_b", DisplayName: "Join"},
 		)
 		req.Edges = append(req.Edges,
-			EdgeRecord{ID: testEdgeID("edge-spare-route-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareRouteGroupID, Key: "spare", TargetNodeID: spareSourceID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Route spare work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: reassignedEdgeID, WorkflowID: workflowID, TransitionGroupID: spareSplitGroupID, Key: "spare_a", TargetNodeID: spareBranchAID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare A.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-spare-split-b-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareSplitGroupID, Key: "spare_b", TargetNodeID: spareBranchBID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare B.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-spare-a-join-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareBranchAGroupID, Key: "join_a", TargetNodeID: joinID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-spare-b-join-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareBranchBGroupID, Key: "join_b", TargetNodeID: joinID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-route-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareRouteGroupID, Key: "spare", TargetNodeID: spareSourceID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Route spare work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: reassignedEdgeID, WorkflowID: workflowID, TransitionGroupID: spareSplitGroupID, Key: "spare_a", TargetNodeID: spareBranchAID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare A.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-split-b-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareSplitGroupID, Key: "spare_b", TargetNodeID: spareBranchBID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare B.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-a-join-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareBranchAGroupID, Key: "join_a", TargetNodeID: joinID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-b-join-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareBranchBGroupID, Key: "join_b", TargetNodeID: joinID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
 		)
 	})
 	task := createDefaultTask(t, ctx, store, binding.ProjectID)
@@ -617,14 +617,14 @@ func TestWorkflowGraphSaveAllowsReassigningExistingTransitionGroupToActiveSource
 			NodeRecord{ID: spareDoneID, WorkflowID: workflowID, Key: "spare_done", Kind: workflow.NodeKindTerminal, DisplayName: "Spare Done"},
 		)
 		req.TransitionGroups = append(req.TransitionGroups,
-			TransitionGroupRecord{ID: spareRouteGroupID, WorkflowID: workflowID, SourceNodeID: agentID, TransitionID: "spare", DisplayName: "Spare"},
-			TransitionGroupRecord{ID: spareKeepGroupID, WorkflowID: workflowID, SourceNodeID: spareAgentID, TransitionID: "spare_done", DisplayName: "Done"},
-			TransitionGroupRecord{ID: reassignedGroupID, WorkflowID: workflowID, SourceNodeID: spareAgentID, TransitionID: "spare_reassigned", DisplayName: "Spare Done"},
+			workflow.TransitionGroup{ID: spareRouteGroupID, WorkflowID: workflowID, SourceNodeID: agentID, TransitionID: "spare", DisplayName: "Spare"},
+			workflow.TransitionGroup{ID: spareKeepGroupID, WorkflowID: workflowID, SourceNodeID: spareAgentID, TransitionID: "spare_done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: reassignedGroupID, WorkflowID: workflowID, SourceNodeID: spareAgentID, TransitionID: "spare_reassigned", DisplayName: "Spare Done"},
 		)
 		req.Edges = append(req.Edges,
-			EdgeRecord{ID: testEdgeID("edge-spare-route-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareRouteGroupID, Key: "spare", TargetNodeID: spareAgentID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-spare-keep-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareKeepGroupID, Key: "done", TargetNodeID: workflow.NodeIDOf(done), ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-spare-reassigned-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: reassignedGroupID, Key: "spare_done", TargetNodeID: spareDoneID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-route-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareRouteGroupID, Key: "spare", TargetNodeID: spareAgentID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-keep-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareKeepGroupID, Key: "done", TargetNodeID: workflow.NodeIDOf(done), ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-reassigned-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: reassignedGroupID, Key: "spare_done", TargetNodeID: spareDoneID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
 		)
 	})
 	task := createDefaultTask(t, ctx, store, binding.ProjectID)
@@ -669,11 +669,11 @@ func TestWorkflowGraphSaveAllowsRemovingCompletedSessionNode(t *testing.T) {
 				req.Edges[index].PromptTemplate = "Review the work."
 			}
 		}
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID: reviewDoneGroupID, WorkflowID: workflowID, SourceNodeID: reviewID,
 			TransitionID: "finish", DisplayName: "Done",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID: reviewDoneEdgeID, WorkflowID: workflowID, TransitionGroupID: reviewDoneGroupID,
 			Key: "finish", TargetNodeID: workflow.NodeIDOf(done), ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
 		})
@@ -816,7 +816,7 @@ func TestWorkflowGraphSaveConfirmationIncludesNodeGroupCountAndImpactChangedEnti
 	f := newGraphSaveFixture(t, createFanoutJoinWorkflow)
 	nodeGroupID := testGraphEntityID("group-parallel-" + f.workflowID.String())
 	addGroup := f.request(f.record.Version, false, f.def)
-	addGroup.NodeGroups = append(addGroup.NodeGroups, NodeGroupRecord{
+	addGroup.NodeGroups = append(addGroup.NodeGroups, workflow.NodeGroup{
 		ID:          nodeGroupID,
 		WorkflowID:  f.workflowID,
 		Key:         "parallel",
@@ -1120,14 +1120,14 @@ func TestWorkflowGraphSaveAcceptsClientGeneratedTopologyIDsAndRejectsCollisions(
 		DisplayName:  "Client Generated",
 		SubagentRole: workflow.DefaultAgentRole,
 	})
-	req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+	req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 		ID:           groupID,
 		WorkflowID:   f.workflowID,
 		SourceNodeID: testNodeID("node-agent-" + f.workflowID.String()),
 		TransitionID: "client_generated",
 		DisplayName:  "Client Generated",
 	})
-	req.Edges = append(req.Edges, EdgeRecord{
+	req.Edges = append(req.Edges, workflow.Edge{
 		ID:                edgeID,
 		WorkflowID:        f.workflowID,
 		TransitionGroupID: groupID,
@@ -1189,7 +1189,7 @@ func TestWorkflowGraphSaveValidatesAndPersistsV1NodeGroups(t *testing.T) {
 	f := newGraphSaveFixture(t, createFanoutJoinWorkflow)
 	groupID := testGraphEntityID("group-parallel-" + f.workflowID.String())
 	req := f.request(f.record.Version, false, f.def)
-	req.NodeGroups = append(req.NodeGroups, NodeGroupRecord{ID: groupID, WorkflowID: f.workflowID, Key: "parallel", DisplayName: new("Parallel")})
+	req.NodeGroups = append(req.NodeGroups, workflow.NodeGroup{ID: groupID, WorkflowID: f.workflowID, Key: "parallel", DisplayName: new("Parallel")})
 	req.Nodes = setWorkflowGraphSaveNodeGroup(req.Nodes, testNodeID("node-impl-a-"+f.workflowID.String()), groupID)
 	req.Nodes = setWorkflowGraphSaveNodeGroup(req.Nodes, testNodeID("node-impl-b-"+f.workflowID.String()), groupID)
 	req.Nodes = setWorkflowGraphSaveNodeGroup(req.Nodes, testNodeID("node-join-"+f.workflowID.String()), groupID)
@@ -1221,7 +1221,7 @@ func TestWorkflowGraphSaveOptionalGroupNameRoundtrip(t *testing.T) {
 	f := newGraphSaveFixture(t, createFanoutJoinWorkflow)
 	groupID := testGraphEntityID("optional-group-" + f.workflowID.String())
 	req := f.request(f.record.Version, false, f.def)
-	req.NodeGroups = append(req.NodeGroups, NodeGroupRecord{ID: groupID, WorkflowID: f.workflowID, Key: "parallel"})
+	req.NodeGroups = append(req.NodeGroups, workflow.NodeGroup{ID: groupID, WorkflowID: f.workflowID, Key: "parallel"})
 	for _, key := range []string{"node-impl-a-", "node-impl-b-", "node-join-"} {
 		req.Nodes = setWorkflowGraphSaveNodeGroup(req.Nodes, testNodeID(key+f.workflowID.String()), groupID)
 	}
@@ -1257,11 +1257,11 @@ func TestWorkflowGraphSaveRejectsTerminalOutgoingTransition(t *testing.T) {
 	agentID := testNodeID("node-agent-" + f.workflowID.String())
 	groupID := testTransitionGroupID("group-invalid-terminal-" + f.workflowID.String())
 	req := f.request(f.record.Version, false, f.def)
-	req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+	req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 		ID: groupID, WorkflowID: f.workflowID, SourceNodeID: terminalID,
 		TransitionID: "invalid", DisplayName: "Invalid",
 	})
-	req.Edges = append(req.Edges, EdgeRecord{
+	req.Edges = append(req.Edges, workflow.Edge{
 		ID:         testEdgeID("edge-invalid-terminal-" + f.workflowID.String()),
 		WorkflowID: f.workflowID, TransitionGroupID: groupID,
 		Key: "invalid", TargetNodeID: agentID,
@@ -1294,11 +1294,11 @@ func TestWorkflowGraphSaveAcceptsAgentSelfLoop(t *testing.T) {
 	groupID := testTransitionGroupID("group-agent-loop-" + f.workflowID.String())
 	edgeID := testEdgeID("edge-agent-loop-" + f.workflowID.String())
 	req := f.request(f.record.Version, false, f.def)
-	req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+	req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 		ID: groupID, WorkflowID: f.workflowID, SourceNodeID: agentID,
 		TransitionID: "retry", DisplayName: "Retry",
 	})
-	req.Edges = append(req.Edges, EdgeRecord{
+	req.Edges = append(req.Edges, workflow.Edge{
 		ID: edgeID, WorkflowID: f.workflowID, TransitionGroupID: groupID,
 		Key: "retry", TargetNodeID: agentID,
 		AssigneeSelection: workflow.AssigneeSelectionPreviousNode,

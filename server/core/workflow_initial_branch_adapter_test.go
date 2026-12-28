@@ -274,18 +274,18 @@ func createCoreInitialBranchTask(t *testing.T, store *workflowstore.Store, proje
 			Kind: workflow.NodeKindAgent, DisplayName: "Agent", SubagentRole: "default",
 		})
 		request.TransitionGroups = append(request.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: nodeID(workflow.NodeKindStart), TransitionID: "start", DisplayName: "Start"},
-			workflowstore.TransitionGroupRecord{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: agentID, TransitionID: "done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: nodeID(workflow.NodeKindStart), TransitionID: "start", DisplayName: "Start"},
+			workflow.TransitionGroup{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: agentID, TransitionID: "done", DisplayName: "Done"},
 		)
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: workflow.EdgeID(uuid.NewString()), WorkflowID: created.ID,
 				TransitionGroupID: startGroupID, Key: "start", TargetNodeID: agentID,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured,
 				ThinkingSelection: workflow.ThinkingSelectionConfigured,
 				ContextMode:       workflow.ContextModeNewSession, PromptTemplate: "Do work.",
 			},
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: workflow.EdgeID(uuid.NewString()), WorkflowID: created.ID,
 				TransitionGroupID: doneGroupID, Key: "done", TargetNodeID: nodeID(workflow.NodeKindTerminal),
 				AssigneeSelection: workflow.AssigneeSelectionConfigured,

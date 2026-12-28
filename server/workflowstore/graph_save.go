@@ -30,10 +30,10 @@ type WorkflowGraphSaveRequest struct {
 	ExpectedRemovedEdgeCount            int64
 	ExpectedNodeTaskReferenceCount      int64
 	ExpectedEdgeTaskReferenceCount      int64
-	NodeGroups                          []NodeGroupRecord
+	NodeGroups                          []workflow.NodeGroup
 	Nodes                               []NodeRecord
-	TransitionGroups                    []TransitionGroupRecord
-	Edges                               []EdgeRecord
+	TransitionGroups                    []workflow.TransitionGroup
+	Edges                               []workflow.Edge
 }
 
 type WorkflowGraphSaveMetadata struct {
@@ -353,10 +353,10 @@ func (p workflowGraphSavePlan) workflowGraphSaveResult(saved bool) WorkflowGraph
 }
 
 type preparedWorkflowGraphSave struct {
-	nodeGroups       []NodeGroupRecord
+	nodeGroups       []workflow.NodeGroup
 	nodes            []NodeRecord
-	transitionGroups []TransitionGroupRecord
-	edges            []EdgeRecord
+	transitionGroups []workflow.TransitionGroup
+	edges            []workflow.Edge
 }
 
 type removedWorkflowGraphRows struct {
@@ -415,10 +415,10 @@ func workflowExecutionTargetPoliciesEqual(a workflow.ExecutionTargetPolicy, b wo
 
 func prepareWorkflowGraphSave(workflowID runtimeids.WorkflowID, displayName string, executionTargetPolicy workflow.ExecutionTargetPolicy, req WorkflowGraphSaveRequest) (preparedWorkflowGraphSave, workflow.Definition, error) {
 	prepared := preparedWorkflowGraphSave{
-		nodeGroups:       append([]NodeGroupRecord(nil), req.NodeGroups...),
+		nodeGroups:       append([]workflow.NodeGroup(nil), req.NodeGroups...),
 		nodes:            append([]NodeRecord(nil), req.Nodes...),
-		transitionGroups: append([]TransitionGroupRecord(nil), req.TransitionGroups...),
-		edges:            append([]EdgeRecord(nil), req.Edges...),
+		transitionGroups: append([]workflow.TransitionGroup(nil), req.TransitionGroups...),
+		edges:            append([]workflow.Edge(nil), req.Edges...),
 	}
 	for i, group := range prepared.nodeGroups {
 		group.ID = strings.TrimSpace(group.ID)
@@ -460,20 +460,20 @@ func validateWorkflowGraphAdditionIdentityOwnership(current preparedWorkflowGrap
 			currentTypes[id][entityType] = true
 		}
 	}
-	indexCurrent(WorkflowGraphEntityTypeNodeGroup, workflowGraphRecordIDs(current.nodeGroups, func(group NodeGroupRecord) string { return group.ID }))
+	indexCurrent(WorkflowGraphEntityTypeNodeGroup, workflowGraphRecordIDs(current.nodeGroups, func(group workflow.NodeGroup) string { return group.ID }))
 	indexCurrent(WorkflowGraphEntityTypeNode, workflowGraphRecordIDs(current.nodes, func(node NodeRecord) string { return string(node.ID) }))
-	indexCurrent(WorkflowGraphEntityTypeTransitionGroup, workflowGraphRecordIDs(current.transitionGroups, func(group TransitionGroupRecord) string { return string(group.ID) }))
-	indexCurrent(WorkflowGraphEntityTypeEdge, workflowGraphRecordIDs(current.edges, func(edge EdgeRecord) string { return string(edge.ID) }))
+	indexCurrent(WorkflowGraphEntityTypeTransitionGroup, workflowGraphRecordIDs(current.transitionGroups, func(group workflow.TransitionGroup) string { return string(group.ID) }))
+	indexCurrent(WorkflowGraphEntityTypeEdge, workflowGraphRecordIDs(current.edges, func(edge workflow.Edge) string { return string(edge.ID) }))
 
 	collections := []struct {
 		name       string
 		entityType workflowcontract.WorkflowGraphEntityType
 		ids        []string
 	}{
-		{"graph.node_groups", WorkflowGraphEntityTypeNodeGroup, workflowGraphRecordIDs(next.nodeGroups, func(group NodeGroupRecord) string { return group.ID })},
+		{"graph.node_groups", WorkflowGraphEntityTypeNodeGroup, workflowGraphRecordIDs(next.nodeGroups, func(group workflow.NodeGroup) string { return group.ID })},
 		{"graph.nodes", WorkflowGraphEntityTypeNode, workflowGraphRecordIDs(next.nodes, func(node NodeRecord) string { return string(node.ID) })},
-		{"graph.transition_groups", WorkflowGraphEntityTypeTransitionGroup, workflowGraphRecordIDs(next.transitionGroups, func(group TransitionGroupRecord) string { return string(group.ID) })},
-		{"graph.edges", WorkflowGraphEntityTypeEdge, workflowGraphRecordIDs(next.edges, func(edge EdgeRecord) string { return string(edge.ID) })},
+		{"graph.transition_groups", WorkflowGraphEntityTypeTransitionGroup, workflowGraphRecordIDs(next.transitionGroups, func(group workflow.TransitionGroup) string { return string(group.ID) })},
+		{"graph.edges", WorkflowGraphEntityTypeEdge, workflowGraphRecordIDs(next.edges, func(edge workflow.Edge) string { return string(edge.ID) })},
 	}
 	for _, collection := range collections {
 		for index, id := range collection.ids {
@@ -604,7 +604,7 @@ func workflowGraphEntityReferencesFromValidationErrors(errors []workflow.Validat
 // Slice position owns order. Only authored fields participate in change detection;
 // input bindings and output requirements are derived from the graph.
 func workflowGraphSavePreparedEqual(left, right preparedWorkflowGraphSave) bool {
-	return slices.EqualFunc(left.nodeGroups, right.nodeGroups, func(a, b NodeGroupRecord) bool {
+	return slices.EqualFunc(left.nodeGroups, right.nodeGroups, func(a, b workflow.NodeGroup) bool {
 		return a.ID == b.ID && a.WorkflowID == b.WorkflowID && a.Key == b.Key &&
 			textutil.EqualOptional(normalizeNodeGroupName(a.DisplayName), normalizeNodeGroupName(b.DisplayName))
 	}) && slices.EqualFunc(left.nodes, right.nodes, func(a, b NodeRecord) bool {
@@ -615,12 +615,12 @@ func workflowGraphSavePreparedEqual(left, right preparedWorkflowGraphSave) bool 
 			nodeCompletionMode(a) == nodeCompletionMode(b) &&
 			strings.TrimSpace(a.ScriptPath) == strings.TrimSpace(b.ScriptPath) &&
 			slices.Equal(a.JoinInputProviders, b.JoinInputProviders)
-	}) && slices.EqualFunc(left.transitionGroups, right.transitionGroups, func(a, b TransitionGroupRecord) bool {
+	}) && slices.EqualFunc(left.transitionGroups, right.transitionGroups, func(a, b workflow.TransitionGroup) bool {
 		return a.ID == b.ID && a.WorkflowID == b.WorkflowID && a.SourceNodeID == b.SourceNodeID &&
 			strings.TrimSpace(string(a.TransitionID)) == strings.TrimSpace(string(b.TransitionID)) &&
 			strings.TrimSpace(a.DisplayName) == strings.TrimSpace(b.DisplayName) &&
 			strings.TrimSpace(a.Description) == strings.TrimSpace(b.Description)
-	}) && slices.EqualFunc(left.edges, right.edges, func(a, b EdgeRecord) bool {
+	}) && slices.EqualFunc(left.edges, right.edges, func(a, b workflow.Edge) bool {
 		return a.ID == b.ID && a.WorkflowID == b.WorkflowID && a.Key == b.Key &&
 			a.TransitionGroupID == b.TransitionGroupID && a.TargetNodeID == b.TargetNodeID &&
 			workflow.CanonicalAssigneeSelection(a.AssigneeSelection) == workflow.CanonicalAssigneeSelection(b.AssigneeSelection) &&
@@ -755,7 +755,7 @@ func normalizeNodeGroupName(name *string) *string {
 	return new(strings.TrimSpace(*name))
 }
 
-func upsertWorkflowNodeGroup(ctx context.Context, q *sqlitegen.Queries, group NodeGroupRecord, op string) error {
+func upsertWorkflowNodeGroup(ctx context.Context, q *sqlitegen.Queries, group workflow.NodeGroup, op string) error {
 	id, err := runtimeids.GraphEntityIDBlob(group.ID)
 	if err != nil {
 		return err
@@ -814,7 +814,7 @@ func upsertWorkflowNode(ctx context.Context, q *sqlitegen.Queries, node NodeReco
 	return nil
 }
 
-func upsertWorkflowTransitionGroup(ctx context.Context, q *sqlitegen.Queries, group TransitionGroupRecord, sortOrder int64, op string) error {
+func upsertWorkflowTransitionGroup(ctx context.Context, q *sqlitegen.Queries, group workflow.TransitionGroup, sortOrder int64, op string) error {
 	id, err := runtimeids.GraphEntityIDBlob(string(group.ID))
 	if err != nil {
 		return err
@@ -835,7 +835,7 @@ func upsertWorkflowTransitionGroup(ctx context.Context, q *sqlitegen.Queries, gr
 	return expectAffectedRowCount(updated, err, op)
 }
 
-func upsertWorkflowEdge(ctx context.Context, q *sqlitegen.Queries, edge EdgeRecord, sortOrder int64, op string) error {
+func upsertWorkflowEdge(ctx context.Context, q *sqlitegen.Queries, edge workflow.Edge, sortOrder int64, op string) error {
 	id, err := runtimeids.GraphEntityIDBlob(string(edge.ID))
 	if err != nil {
 		return err

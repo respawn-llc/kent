@@ -179,18 +179,18 @@ func TestManualMovePreviewDescribesPriorJoinParameterRequirement(t *testing.T) {
 		req.TransitionGroups = mutateWorkflowGraphSaveTransitionGroup(
 			req.TransitionGroups,
 			doneGroupID,
-			func(group *TransitionGroupRecord) {
+			func(group *workflow.TransitionGroup) {
 				group.SourceNodeID = auditID
 			},
 		)
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           auditGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(synth),
 			TransitionID: "audit",
 			DisplayName:  "Audit",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-audit-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: auditGroupID,
@@ -236,14 +236,14 @@ func TestManualMovePreviewRequiresAndHonorsStableTransitionSelection(t *testing.
 		plan := nodeByKey(t, def, "plan")
 		target := nodeByKey(t, def, "implement")
 		groupID := testTransitionGroupID("group-alternate-" + workflowID.String())
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           groupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(plan),
 			TransitionID: "alternate",
 			DisplayName:  "Alternate",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-alternate-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: groupID,
@@ -685,19 +685,19 @@ func TestManualMovePreviewBlocksSerialDestinationInsideFanoutBranch(t *testing.T
 			NodeRecord{ID: detailAID, WorkflowID: workflowID, Key: "detail_a", Kind: workflow.NodeKindAgent, DisplayName: "Detail A", SubagentRole: "coder"},
 			NodeRecord{ID: detailBID, WorkflowID: workflowID, Key: "detail_b", Kind: workflow.NodeKindAgent, DisplayName: "Detail B", SubagentRole: "coder"},
 		)
-		req.TransitionGroups = mutateWorkflowGraphSaveTransitionGroup(req.TransitionGroups, joinAGroupID, func(group *TransitionGroupRecord) {
+		req.TransitionGroups = mutateWorkflowGraphSaveTransitionGroup(req.TransitionGroups, joinAGroupID, func(group *workflow.TransitionGroup) {
 			group.SourceNodeID = detailAID
 		})
-		req.TransitionGroups = mutateWorkflowGraphSaveTransitionGroup(req.TransitionGroups, joinBGroupID, func(group *TransitionGroupRecord) {
+		req.TransitionGroups = mutateWorkflowGraphSaveTransitionGroup(req.TransitionGroups, joinBGroupID, func(group *workflow.TransitionGroup) {
 			group.SourceNodeID = detailBID
 		})
 		req.TransitionGroups = append(req.TransitionGroups,
-			TransitionGroupRecord{ID: detailAGroupID, WorkflowID: workflowID, SourceNodeID: workflow.NodeIDOf(implA), TransitionID: "detail_a", DisplayName: "Detail"},
-			TransitionGroupRecord{ID: detailBGroupID, WorkflowID: workflowID, SourceNodeID: workflow.NodeIDOf(implB), TransitionID: "detail_b", DisplayName: "Detail"},
+			workflow.TransitionGroup{ID: detailAGroupID, WorkflowID: workflowID, SourceNodeID: workflow.NodeIDOf(implA), TransitionID: "detail_a", DisplayName: "Detail"},
+			workflow.TransitionGroup{ID: detailBGroupID, WorkflowID: workflowID, SourceNodeID: workflow.NodeIDOf(implB), TransitionID: "detail_b", DisplayName: "Detail"},
 		)
 		req.Edges = append(req.Edges,
-			EdgeRecord{ID: testEdgeID("edge-detail-a-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: detailAGroupID, Key: "detail_a", TargetNodeID: detailAID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Detail A."},
-			EdgeRecord{ID: testEdgeID("edge-detail-b-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: detailBGroupID, Key: "detail_b", TargetNodeID: detailBID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Detail B."},
+			workflow.Edge{ID: testEdgeID("edge-detail-a-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: detailAGroupID, Key: "detail_a", TargetNodeID: detailAID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Detail A."},
+			workflow.Edge{ID: testEdgeID("edge-detail-b-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: detailBGroupID, Key: "detail_b", TargetNodeID: detailBID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Detail B."},
 		)
 		_ = join
 	})
@@ -1416,14 +1416,14 @@ func appendManualMoveRetainedReviewEdge(
 ) workflow.EdgeID {
 	groupID := testTransitionGroupID("group-manual-" + identity + "-rework-" + workflowID.String())
 	edgeID := testEdgeID("edge-manual-" + identity + "-rework-" + workflowID.String())
-	req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+	req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 		ID:           groupID,
 		WorkflowID:   workflowID,
 		SourceNodeID: workflow.NodeIDOf(source),
 		TransitionID: "rework",
 		DisplayName:  "Rework",
 	})
-	req.Edges = append(req.Edges, EdgeRecord{
+	req.Edges = append(req.Edges, workflow.Edge{
 		ID:                edgeID,
 		WorkflowID:        workflowID,
 		TransitionGroupID: groupID,
