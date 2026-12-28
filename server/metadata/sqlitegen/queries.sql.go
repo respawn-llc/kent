@@ -10484,62 +10484,16 @@ func (q *Queries) WorkflowPriorParameters(ctx context.Context, arg WorkflowPrior
 	return items, nil
 }
 
-const workflowSourceCandidates = `-- name: WorkflowSourceCandidates :many
-
-WITH locations AS (
-    SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(?1 AS TEXT) AS path
-    UNION ALL
-    SELECT w.id AS workspace_id, a.value AS path
-    FROM json_each(CAST(?2 AS TEXT)) a
-    CROSS JOIN workspaces w ON w.canonical_root_path = a.key COLLATE kent_path_candidate_v1
-)
-SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id AND s.path = l.path COLLATE kent_path_candidate_v1
-`
-
-type WorkflowSourceCandidatesParams struct {
-	Path          string
-	LocationsJson string
-}
-
-func (q *Queries) WorkflowSourceCandidates(ctx context.Context, arg WorkflowSourceCandidatesParams) ([]WorkflowSource, error) {
-	rows, err := q.db.QueryContext(ctx, workflowSourceCandidates, arg.Path, arg.LocationsJson)
-	err = recordQueryError(ctx, err, workflowSourceCandidates, 2)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []WorkflowSource
-	for rows.Next() {
-		var i WorkflowSource
-		if err := recordQueryError(ctx, rows.Scan(
-			&i.WorkflowID,
-			&i.WorkspaceID,
-			&i.Path,
-			&i.AppliedHash,
-		), workflowSourceCandidates, 2); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := recordQueryError(ctx, rows.Close(), workflowSourceCandidates, 2); err != nil {
-		return nil, err
-	}
-	if err := recordQueryError(ctx, rows.Err(), workflowSourceCandidates, 2); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const workflowSourcesAtPath = `-- name: WorkflowSourcesAtPath :many
-
 WITH locations AS (
     SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(?1 AS TEXT) AS path
     UNION ALL
     SELECT w.id AS workspace_id, a.value AS path
     FROM json_each(CAST(?2 AS TEXT)) a
-    CROSS JOIN workspaces w ON w.canonical_root_path = a.key
+    CROSS JOIN workspaces w ON w.canonical_root_path = a.key COLLATE kent_workflow_path_v1
 )
-SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id AND s.path = l.path
+SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash FROM locations l CROSS JOIN workflow_sources s
+ON s.workspace_id IS l.workspace_id AND s.path = l.path COLLATE kent_workflow_path_v1
 `
 
 type WorkflowSourcesAtPathParams struct {

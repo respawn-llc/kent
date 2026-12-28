@@ -41,13 +41,11 @@ var registrationErr error
 
 func RegisterSQLiteExtensions() error {
 	registrationOnce.Do(func() {
-		// A broad candidate index only. File installation and Locate verify
-		// alternate spellings in the destination directory.
-		const pathCandidate = "kent_path_candidate_v1"
-		if err := sqlitedriver.RegisterCollationUtf8(pathCandidate, func(left, right string) int {
+		const workflowPath = "kent_workflow_path_v1"
+		if err := sqlitedriver.RegisterCollationUtf8(workflowPath, func(left, right string) int {
 			return collate.New(language.Und, collate.IgnoreCase).CompareString(left, right)
 		}); err != nil {
-			registrationErr = &RegistrationError{ExtensionName: pathCandidate, Cause: err}
+			registrationErr = &RegistrationError{ExtensionName: workflowPath, Cause: err}
 			return
 		}
 		if err := sqlitedriver.RegisterCollationUtf8(

@@ -34,6 +34,7 @@
 - When establishing a source from a Project, Kent must record the containing attached workspace and relative file path. If no attached workspace contains the file, Kent must record the absolute server-side path.
 - On first Apply without a Project, Kent must record the nearest known containing workspace and relative file path when only one Workspace uses that root. If no known workspace contains the file or multiple Workspaces use the nearest root, Kent must record the absolute server-side path.
 - Attaching a Workflow through an equivalent path must keep its existing source location. If that location is absolute, moving a linked Project's workspace must not retarget it.
+- Kent must compare Workflow source locations case-insensitively on every filesystem, including Workspace roots and relative paths.
 - Changing a Project's default workspace must not retarget existing links.
 - If an attached workspace's root changes, its relative Workflow links must follow that workspace.
 - If the Workspace a source follows is detached or its Project is deleted, Kent must keep the source at its last absolute server-side path without requiring Locate or blocking the removal.

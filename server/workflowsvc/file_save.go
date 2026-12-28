@@ -104,7 +104,7 @@ func (s *Service) saveFileCandidate(ctx context.Context, result *pb.FileSaveResp
 		blocked := errors.New("Workflow file installation blocked")
 		published, err := options.Write(path, candidate.Base.AuthoredBytes, mode, func(string) error {
 			if live == nil {
-				err := s.checkWorkflowSourceReservation(ctx, doc.ID, path)
+				_, err := s.metadata.ResolveWorkflowSource(ctx, doc.ID, path, candidate.WorkspaceID)
 				if err != nil && candidate.observeRevision(nil, err) == nil {
 					result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SOURCE_ERROR
 					return blocked

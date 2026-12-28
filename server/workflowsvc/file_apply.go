@@ -60,9 +60,6 @@ func (s *Service) LocateWorkflowFile(ctx context.Context, req *pb.FileLocateRequ
 		if err != nil || f.Source.Diagnostic != nil {
 			return f.Source, err
 		}
-		if err := s.checkWorkflowSourceReservation(owned, id, f.Source.Path); err != nil {
-			return f.Source, f.observeRevision(nil, err)
-		}
 		revision, err := s.store.LocateWorkflowFile(owned, f.applyRequest())
 		return f.Source, f.observeRevision(revision, err)
 	})

@@ -58,14 +58,20 @@ func TestAttachWorkflowFileSharesAppliedDefinitionAcrossProjects(t *testing.T) {
 	other := createWorkflowServiceValidWorkflow(t, ctx, s)
 	linkDefaultWorkflowServiceProject(t, ctx, s, second.ProjectID, other)
 	write(2, "External")
-	attached, err := s.AttachWorkflowFile(ctx, &pb.FileAttachRequest{ProjectId: second.ProjectID, Selection: &pb.FileSelection{Path: path, WorkspaceId: &second.WorkspaceID}}, settings)
+	alternate := filepath.Join(first.CanonicalRoot, "Shared.kwf")
+	if _, err := os.Stat(alternate); os.IsNotExist(err) {
+		if err := os.Link(path, alternate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attached, err := s.AttachWorkflowFile(ctx, &pb.FileAttachRequest{ProjectId: second.ProjectID, Selection: &pb.FileSelection{Path: alternate, WorkspaceId: &second.WorkspaceID}}, settings)
 	link := attached.GetApply().GetLink()
 	if err != nil || attached.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_ATTACHED || link.GetDefault() ||
 		link.GetWorkflowId() != id.String() || attached.GetSource().GetOutcome() != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE {
 		t.Fatalf("subsequent Attach: %+v %v", attached, err)
 	}
 	source, err = m.ResolveWorkflowSource(ctx, id, path, nil)
-	if err != nil || source.Location.WorkspaceID == nil || *source.Location.WorkspaceID != first.WorkspaceID {
+	if err != nil || source.Location.WorkspaceID == nil || *source.Location.WorkspaceID != first.WorkspaceID || source.Location.Path != "shared.kwf" {
 		t.Fatalf("equivalent Attach source anchor: %+v %v", source, err)
 	}
 	record, err := s.store.ListWorkflowProjectLinks(ctx, id)

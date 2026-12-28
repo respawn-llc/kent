@@ -38,11 +38,6 @@ func TestLocateWorkflowFileRespectsReservedDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT
-	if _, err := os.Stat(b.Path); errors.Is(err, fs.ErrNotExist) {
-		want = pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MATCHING
-	} else if err != nil {
-		t.Fatal(err)
-	}
 	status, err := s.LocateWorkflowFile(ctx, &pb.FileLocateRequest{WorkflowId: a.Draft.WorkflowId, Selection: &pb.FileSelection{Path: dest}})
 	if err != nil || status.GetOutcome() != want {
 		t.Fatalf("Locate: %+v %v, want %v", status, err, want)
@@ -51,29 +46,29 @@ func TestLocateWorkflowFileRespectsReservedDestination(t *testing.T) {
 
 func TestCreateWorkflowFileRespectsMissingSourceReservation(t *testing.T) {
 	t.Run("unrelated private directory", func(t *testing.T) {
-		testCreateAtMissingWorkflowSource(t, filepath.Join("private", "nested", "shared.kwf"), "other.kwf", false)
+		testCreateAtMissingWorkflowSource(t, filepath.Join("private", "nested", "shared.kwf"), "other.kwf", false, true)
 	})
 	t.Run("parent spelling", func(t *testing.T) {
-		testCreateAtMissingWorkflowSource(t, filepath.Join("Nested", "shared.kwf"), filepath.Join("nested", "shared.kwf"), false)
+		testCreateAtMissingWorkflowSource(t, filepath.Join("Nested", "shared.kwf"), filepath.Join("nested", "shared.kwf"), false, false)
 	})
 	t.Run("filename spelling", func(t *testing.T) {
-		testCreateAtMissingWorkflowSource(t, "shared.kwf", "Shared.kwf", false)
+		testCreateAtMissingWorkflowSource(t, "shared.kwf", "Shared.kwf", false, false)
 	})
 	t.Run("workspace root spelling", func(t *testing.T) {
-		testCreateAtMissingWorkflowSource(t, "shared.kwf", "shared.kwf", true)
+		testCreateAtMissingWorkflowSource(t, "shared.kwf", "shared.kwf", true, false)
 	})
 	t.Run("distinct parents", func(t *testing.T) {
-		testCreateAtMissingWorkflowSource(t, filepath.Join("one", "shared.kwf"), filepath.Join("two", "shared.kwf"), false)
+		testCreateAtMissingWorkflowSource(t, filepath.Join("one", "shared.kwf"), filepath.Join("two", "shared.kwf"), false, true)
 	})
 	t.Run("distinct filenames", func(t *testing.T) {
-		testCreateAtMissingWorkflowSource(t, "shared.kwf", "other.kwf", false)
+		testCreateAtMissingWorkflowSource(t, "shared.kwf", "other.kwf", false, true)
 	})
 	t.Run("unicode normalization", func(t *testing.T) {
-		testCreateAtMissingWorkflowSource(t, "caf\u00e9.kwf", "cafe\u0301.kwf", false)
+		testCreateAtMissingWorkflowSource(t, "caf\u00e9.kwf", "cafe\u0301.kwf", false, false)
 	})
 }
 
-func testCreateAtMissingWorkflowSource(t *testing.T, source, destination string, alternateRoot bool) {
+func testCreateAtMissingWorkflowSource(t *testing.T, source, destination string, alternateRoot, distinct bool) {
 	t.Helper()
 	ctx, s, project, m := newWorkflowServiceTestContextWithMetadata(t)
 	ownServiceTaskOperations(t, s)
@@ -98,11 +93,6 @@ func testCreateAtMissingWorkflowSource(t *testing.T, source, destination string,
 	}
 	data := fmt.Appendf(nil, "schema_version: 1\nrevision: 1\nid: %s\nname: Shared\nnodes: {start: {kind: start}}\n", runtimeids.NewWorkflowID())
 	if err := os.WriteFile(path, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err := os.Stat(alternate)
-	distinct := errors.Is(err, fs.ErrNotExist)
-	if err != nil && !distinct {
 		t.Fatal(err)
 	}
 	attached, err := s.AttachWorkflowFile(ctx, &pb.FileAttachRequest{

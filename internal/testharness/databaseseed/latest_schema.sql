@@ -10,8 +10,7 @@ CREATE TABLE workflow_sources (
     path TEXT NOT NULL CHECK (length(path) > 0),
     applied_hash BLOB NOT NULL CHECK (typeof(applied_hash) = 'blob' AND length(applied_hash) = 32)
 ) WITHOUT ROWID;
-CREATE INDEX workflow_sources_location_idx ON workflow_sources(workspace_id, path);
-CREATE INDEX workflow_sources_candidate_idx ON workflow_sources(workspace_id, path COLLATE kent_path_candidate_v1);
+CREATE INDEX workflow_sources_location_idx ON workflow_sources(workspace_id, path COLLATE kent_workflow_path_v1);
 
 CREATE TABLE connection_consumption (
     connection_id TEXT NOT NULL CHECK (length(connection_id) > 0),
@@ -750,7 +749,7 @@ CREATE INDEX workflow_nodes_workflow_sort_idx
 
 CREATE UNIQUE INDEX workspaces_project_canonical_root_idx ON workspaces(project_id, canonical_root_path);
 CREATE INDEX workspaces_root_idx ON workspaces(canonical_root_path);
-CREATE INDEX workspaces_root_candidate_idx ON workspaces(canonical_root_path COLLATE kent_path_candidate_v1);
+CREATE INDEX workspaces_workflow_root_idx ON workspaces(canonical_root_path COLLATE kent_workflow_path_v1);
 
 CREATE INDEX worktrees_workspace_idx ON worktrees(workspace_id);
 

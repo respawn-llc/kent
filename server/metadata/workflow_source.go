@@ -79,7 +79,7 @@ const (
 	LocateWorkflowSource
 )
 
-func workflowSourceLocations(path string) ([]byte, []string, error) {
+func workflowSourcesAtPath(ctx context.Context, q *sqlitegen.Queries, path string) ([]sqlitegen.WorkflowSource, []string, error) {
 	roots, err := ancestorPaths(path)
 	if err != nil {
 		return nil, nil, err
@@ -90,11 +90,6 @@ func workflowSourceLocations(path string) ([]byte, []string, error) {
 		relative = filepath.Join(filepath.Base(root), relative)
 	}
 	encoded, err := json.Marshal(locations)
-	return encoded, roots, err
-}
-
-func workflowSourcesAtPath(ctx context.Context, q *sqlitegen.Queries, path string) ([]sqlitegen.WorkflowSource, []string, error) {
-	encoded, roots, err := workflowSourceLocations(path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -112,35 +107,6 @@ func checkWorkflowSourceClaims(id runtimeids.WorkflowID, path string, claims []r
 		return WorkflowSourceConflict{ID: id, Path: path, Claims: claims, Reason: SourceUUIDChanged}
 	}
 	return nil
-}
-
-// CheckWorkflowSourceReservation verifies candidate spellings on the destination filesystem.
-func (s *Store) CheckWorkflowSourceReservation(ctx context.Context, id runtimeids.WorkflowID, path string, sameDestination func(string) (bool, error)) error {
-	encoded, _, err := workflowSourceLocations(path)
-	if err != nil {
-		return err
-	}
-	candidates, err := s.queries.WorkflowSourceCandidates(ctx, sqlitegen.WorkflowSourceCandidatesParams{
-		Path: path, LocationsJson: string(encoded),
-	})
-	if err != nil {
-		return err
-	}
-	var claims []runtimeids.WorkflowID
-	for _, candidate := range candidates {
-		candidatePath, err := absoluteWorkflowSourcePath(ctx, s.queries, candidate)
-		if err != nil {
-			return err
-		}
-		same, err := sameDestination(candidatePath)
-		if err != nil {
-			return err
-		}
-		if same {
-			claims = append(claims, candidate.WorkflowID)
-		}
-	}
-	return checkWorkflowSourceClaims(id, path, claims)
 }
 
 // ResolveWorkflowSource accepts the already resolved physical path, allowing
