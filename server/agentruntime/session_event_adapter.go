@@ -375,49 +375,6 @@ func storedLocalEntryFromSessionRecord(record session.LocalEntryRecord) storedLo
 	}
 }
 
-func sessionCacheRequestRecordFromRuntime(
-	observation persistedCacheRequestObserved,
-) session.CacheRequestObservationRecord {
-	record := session.CacheRequestObservationRecord{
-		DigestVersion: observation.DigestVersion,
-		CacheKey:      textutil.Value(observation.CacheKey),
-		Scope:         textutil.Value(session.CacheScope(observation.Scope)),
-		ChunkCount:    observation.ChunkCount,
-		TerminalHash:  observation.TerminalHash,
-		MetadataHash:  textutil.Pointer(observation.MetadataHash),
-	}
-	return record
-}
-
-func sessionCacheResponseRecordFromRuntime(
-	observation persistedCacheResponseObserved,
-) session.CacheResponseObservationRecord {
-	record := session.CacheResponseObservationRecord{}
-	if strings.TrimSpace(observation.CacheKey) != "" {
-		digestVersion := observation.DigestVersion
-		cacheKey := observation.CacheKey
-		scope := session.CacheScope(observation.Scope)
-		chunkCount := observation.ChunkCount
-		terminalHash := observation.TerminalHash
-		record.DigestVersion = &digestVersion
-		record.CacheKey = &cacheKey
-		record.Scope = &scope
-		record.ChunkCount = &chunkCount
-		record.TerminalHash = &terminalHash
-		record.MetadataHash = textutil.Pointer(observation.MetadataHash)
-		record.CachedInputTokens = textutil.Pointer(observation.CachedInputTokens)
-	}
-	record.OperationID = textutil.Pointer(observation.OperationID)
-	record.SessionID = textutil.Pointer(observation.SessionID)
-	record.Purpose = textutil.Pointer(observation.Purpose)
-	record.ObservedAt = textutil.Pointer(observation.ObservedAt)
-	if observation.ProviderUsage != nil {
-		usage := observation.ProviderUsage.Clone()
-		record.ProviderUsage = &usage
-	}
-	return record
-}
-
 func sessionCacheWarningRecordFromRuntime(
 	warning transcript.CacheWarning,
 ) session.CacheWarningRecord {
@@ -428,52 +385,6 @@ func sessionCacheWarningRecordFromRuntime(
 	}
 	record.LostInputTokens = textutil.Pointer(warning.LostInputTokens)
 	return record
-}
-
-func persistedCacheRequestObservedFromSessionRecord(
-	record session.CacheRequestObservationRecord,
-) persistedCacheRequestObserved {
-	return persistedCacheRequestObserved{
-		DigestVersion: record.DigestVersion,
-		CacheKey:      *record.CacheKey,
-		Scope:         transcript.CacheWarningScope(*record.Scope),
-		ChunkCount:    record.ChunkCount,
-		TerminalHash:  record.TerminalHash,
-		MetadataHash:  textutil.Pointer(record.MetadataHash),
-	}
-}
-
-func persistedCacheResponseObservedFromSessionRecord(
-	record session.CacheResponseObservationRecord,
-) persistedCacheResponseObserved {
-	observation := persistedCacheResponseObserved{
-		MetadataHash:      textutil.Pointer(record.MetadataHash),
-		CachedInputTokens: textutil.Pointer(record.CachedInputTokens),
-		OperationID:       textutil.Pointer(record.OperationID),
-		SessionID:         textutil.Pointer(record.SessionID),
-		Purpose:           textutil.Pointer(record.Purpose),
-		ObservedAt:        textutil.Pointer(record.ObservedAt),
-	}
-	if record.DigestVersion != nil {
-		observation.DigestVersion = *record.DigestVersion
-	}
-	if record.CacheKey != nil {
-		observation.CacheKey = *record.CacheKey
-	}
-	if record.Scope != nil {
-		observation.Scope = transcript.CacheWarningScope(*record.Scope)
-	}
-	if record.ChunkCount != nil {
-		observation.ChunkCount = *record.ChunkCount
-	}
-	if record.TerminalHash != nil {
-		observation.TerminalHash = *record.TerminalHash
-	}
-	if record.ProviderUsage != nil {
-		usage := record.ProviderUsage.Clone()
-		observation.ProviderUsage = &usage
-	}
-	return observation
 }
 
 func cacheWarningFromSessionRecord(record session.CacheWarningRecord) transcript.CacheWarning {

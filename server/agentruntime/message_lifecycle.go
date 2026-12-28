@@ -134,7 +134,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			// reconstructs the cache tracker state.
 		case session.CacheResponseObservationRecord:
 			if cache := e.modelRequests().RequestCache(); cache != nil && payload.CacheKey != nil {
-				cache.RecordResponse(persistedCacheResponseObservedFromSessionRecord(payload))
+				cache.RecordResponse(payload)
 			}
 		case session.HistoryReplacementRecord:
 			replacement, err := historyReplacementPayloadFromSessionRecord(payload)

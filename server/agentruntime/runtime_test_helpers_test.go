@@ -699,10 +699,6 @@ func appendTestEvent(
 			return session.EventRecord{}, session.CommitReceipt{}, err
 		}
 		record = adapted
-	case persistedCacheRequestObserved:
-		record = sessionCacheRequestRecordFromRuntime(value)
-	case persistedCacheResponseObserved:
-		record = sessionCacheResponseRecordFromRuntime(value)
 	case transcript.CacheWarning:
 		record = sessionCacheWarningRecordFromRuntime(value)
 	case storedToolCompletion:
@@ -711,9 +707,7 @@ func appendTestEvent(
 			return session.EventRecord{}, session.CommitReceipt{}, err
 		}
 		record = adapted
-	case session.ReviewerFeedbackRecord:
-		record = value
-	case session.ReviewerErrorRecord:
+	case session.EventRecordPayload:
 		record = value
 	default:
 		return session.EventRecord{}, session.CommitReceipt{},

@@ -105,10 +105,10 @@ func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) 
 	cacheDone := make(chan error, 1)
 	go func() {
 		cacheDone <- eng.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
-			request: persistedCacheRequestObserved{
-				DigestVersion: requestCacheDigestVersion,
-				CacheKey:      "session-1/cache-key",
-				Scope:         transcript.CacheWarningScopeConversation,
+			request: session.CacheRequestObservationRecord{
+				DigestVersion: session.CacheDigestV1,
+				CacheKey:      textutil.Value("session-1/cache-key"),
+				Scope:         textutil.Value(session.CacheScopeConversation),
 				ChunkCount:    1,
 				TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 			},
@@ -116,7 +116,7 @@ func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) 
 				Scope:  transcript.CacheWarningScopeConversation,
 				Reason: transcript.CacheWarningReasonNonPostfix,
 			},
-			previousCachedInputTokens: 10,
+			previousCachedInputTokens: textutil.Value(10),
 		}, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
 	}()
 	select {
@@ -186,10 +186,10 @@ func TestCacheWarningPublishesBeforeCommittedAssistant(t *testing.T) {
 	defer restoreStep()
 
 	if err := eng.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
-		request: persistedCacheRequestObserved{
-			DigestVersion: requestCacheDigestVersion,
-			CacheKey:      "session-1/cache-key",
-			Scope:         transcript.CacheWarningScopeConversation,
+		request: session.CacheRequestObservationRecord{
+			DigestVersion: session.CacheDigestV1,
+			CacheKey:      textutil.Value("session-1/cache-key"),
+			Scope:         textutil.Value(session.CacheScopeConversation),
 			ChunkCount:    1,
 			TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 		},
@@ -197,7 +197,7 @@ func TestCacheWarningPublishesBeforeCommittedAssistant(t *testing.T) {
 			Scope:  transcript.CacheWarningScopeConversation,
 			Reason: transcript.CacheWarningReasonNonPostfix,
 		},
-		previousCachedInputTokens: 10,
+		previousCachedInputTokens: textutil.Value(10),
 	}, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)}); err != nil {
 		t.Fatalf("observe cache warning: %v", err)
 	}

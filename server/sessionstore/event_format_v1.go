@@ -442,16 +442,9 @@ func (r CacheResponseObservationRecord) validate() error {
 		}
 		return nil
 	}
-	if r.DigestVersion == nil || r.CacheKey == nil || r.Scope == nil || r.ChunkCount == nil || r.TerminalHash == nil {
+	request := r.CacheRequest()
+	if request == nil {
 		return errors.New("cache response facts must be complete when present")
-	}
-	request := CacheRequestObservationRecord{
-		DigestVersion: *r.DigestVersion,
-		CacheKey:      r.CacheKey,
-		Scope:         r.Scope,
-		ChunkCount:    *r.ChunkCount,
-		TerminalHash:  *r.TerminalHash,
-		MetadataHash:  r.MetadataHash,
 	}
 	if err := request.validate(); err != nil {
 		return err
@@ -460,6 +453,21 @@ func (r CacheResponseObservationRecord) validate() error {
 		return fmt.Errorf("cached input tokens must not be negative: %d", *r.CachedInputTokens)
 	}
 	return nil
+}
+
+// CacheRequest returns the complete keyed lineage carried by this response, if present.
+func (r CacheResponseObservationRecord) CacheRequest() *CacheRequestObservationRecord {
+	if r.DigestVersion == nil || r.CacheKey == nil || r.Scope == nil || r.ChunkCount == nil || r.TerminalHash == nil {
+		return nil
+	}
+	return &CacheRequestObservationRecord{
+		DigestVersion: *r.DigestVersion,
+		CacheKey:      r.CacheKey,
+		Scope:         r.Scope,
+		ChunkCount:    *r.ChunkCount,
+		TerminalHash:  *r.TerminalHash,
+		MetadataHash:  r.MetadataHash,
+	}
 }
 
 func (CacheRequestObservationRecord) eventKind() EventKind {
@@ -475,6 +483,10 @@ func (r CacheRequestObservationRecord) normalized() (EventRecordPayload, error) 
 		r.CacheKey = &key
 	}
 	r.TerminalHash = strings.TrimSpace(r.TerminalHash)
+	r.Scope = textutil.Pointer(r.Scope)
+	r.Purpose = textutil.Pointer(r.Purpose)
+	r.ConnectionID = textutil.Pointer(r.ConnectionID)
+	r.OperationID = textutil.Pointer(r.OperationID)
 	r.MetadataHash = textutil.Pointer(r.MetadataHash)
 	return r, nil
 }

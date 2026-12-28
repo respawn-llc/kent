@@ -8,7 +8,6 @@ import (
 	"errors"
 	"reflect"
 	"testing"
-	"time"
 
 	"core/server/llm"
 	"core/server/sessionstore"
@@ -426,62 +425,10 @@ func TestSessionLocalAndCacheRecordAdaptersRoundTrip(t *testing.T) {
 		t.Fatal("local-entry adapter accepted a present blank diagnostic key")
 	}
 
-	request := persistedCacheRequestObserved{
-		DigestVersion: requestCacheDigestVersion,
-		CacheKey:      "cache-key-1",
-		Scope:         transcript.CacheWarningScopeConversation,
-		ChunkCount:    2,
-		TerminalHash:  "256b21d39576a67ee3ad5ebf4aa6f1dbb55c50f8ecb04f913a4c0f3f8e91332d",
-	}
-	requestRecord := sessionCacheRequestRecordFromRuntime(request)
-	restoredRequest := persistedCacheRequestObservedFromSessionRecord(requestRecord)
-	if !reflect.DeepEqual(restoredRequest, request) {
-		t.Fatalf("restored cache request = %#v, want %#v", restoredRequest, request)
-	}
-
-	response := persistedCacheResponseObserved{
-		DigestVersion: requestCacheDigestVersion,
-		CacheKey:      request.CacheKey,
-		Scope:         request.Scope,
-		ChunkCount:    request.ChunkCount,
-		TerminalHash:  request.TerminalHash,
-
-		CachedInputTokens: textutil.Value(0),
-	}
-	responseRecord := sessionCacheResponseRecordFromRuntime(response)
-	restoredResponse := persistedCacheResponseObservedFromSessionRecord(responseRecord)
-	if !reflect.DeepEqual(restoredResponse, response) {
-		t.Fatalf("restored cache response = %#v, want %#v", restoredResponse, response)
-	}
-	absentResponse := response
-	absentResponse.CachedInputTokens = nil
-	absentResponseRecord := sessionCacheResponseRecordFromRuntime(absentResponse)
-	if restored := persistedCacheResponseObservedFromSessionRecord(absentResponseRecord); restored.CachedInputTokens != nil {
-		t.Fatalf("absent cached-token fact became present: %#v", restored)
-	}
-	noCacheResponse := persistedCacheResponseObserved{
-		CachedInputTokens: textutil.Value(0),
-		OperationID:       textutil.Value(uuid.NewString()),
-		SessionID:         textutil.Value(uuid.NewString()),
-		Purpose:           textutil.Value(modelcontract.ProviderOperationPurposeGeneration),
-		ObservedAt:        textutil.Value(time.Unix(1_720_000_000, 0).UTC()),
-		ProviderUsage:     &modelcontract.ProviderUsageEvidence{},
-	}
-	noCacheRecord := sessionCacheResponseRecordFromRuntime(noCacheResponse)
-	if restored := persistedCacheResponseObservedFromSessionRecord(noCacheRecord); restored.CachedInputTokens != nil {
-		t.Fatalf("cached-token fact escaped cache-facts gate: %#v", restored)
-	}
-	negativeCachedInputTokens := -1
-	invalidResponse := response
-	invalidResponse.CachedInputTokens = &negativeCachedInputTokens
-	if _, err := session.NewEventRecord(1, nil, sessionCacheResponseRecordFromRuntime(invalidResponse)); err == nil {
-		t.Fatal("cache-response adapter accepted negative cached input tokens")
-	}
-
 	warning := transcript.CacheWarning{
 		Scope:           transcript.CacheWarningScopeReviewer,
 		Reason:          transcript.CacheWarningReasonReuseDropped,
-		CacheKey:        textutil.Value(request.CacheKey),
+		CacheKey:        textutil.Value("cache-key-1"),
 		LostInputTokens: textutil.Value(42),
 	}
 	warningRecord := sessionCacheWarningRecordFromRuntime(warning)

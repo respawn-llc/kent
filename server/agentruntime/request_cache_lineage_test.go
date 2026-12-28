@@ -190,10 +190,10 @@ func TestPromptCacheResponseAppliesLineageByCommitReceipt(t *testing.T) {
 		Model:            "gpt-6-sol",
 		CacheWarningMode: config.CacheWarningModeOff,
 	})
-	prepared := preparedCacheRequestObservation{request: persistedCacheRequestObserved{
-		DigestVersion: requestCacheDigestVersion,
-		CacheKey:      "cache-key",
-		Scope:         transcript.CacheWarningScopeConversation,
+	prepared := preparedCacheRequestObservation{request: session.CacheRequestObservationRecord{
+		DigestVersion: session.CacheDigestV1,
+		CacheKey:      textutil.Value("cache-key"),
+		Scope:         textutil.Value(session.CacheScopeConversation),
 		ChunkCount:    1,
 		TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 	}}
@@ -209,9 +209,9 @@ func TestPromptCacheResponseAppliesLineageByCommitReceipt(t *testing.T) {
 	}
 	tracker := eng.modelRequests().RequestCache()
 	tracker.mu.Lock()
-	lineage := tracker.lineage[prepared.request.CacheKey]
+	lineage := tracker.lineage[*prepared.request.CacheKey]
 	tracker.mu.Unlock()
-	if !lineage.hasResponse || !lineage.lastResponseHadReuse || lineage.lastCachedInputTokens != 7 {
+	if lineage.lastCachedInputTokens == nil || *lineage.lastCachedInputTokens != 7 {
 		t.Fatalf("committed cache response lineage = %+v", lineage)
 	}
 }
@@ -223,12 +223,12 @@ func TestHistoryReplacementPreservesReuseBaselineWhileSuppressingShapeWarning(t 
 	if _, err := tracker.Prepare(before, modelcontract.ProviderOperationPurposeGeneration); err != nil {
 		t.Fatalf("prepare pre-compaction request: %v", err)
 	}
-	tracker.RecordResponse(persistedCacheResponseObserved{
-		DigestVersion:     requestCacheDigestVersion,
-		CacheKey:          "cache-key",
-		Scope:             transcript.CacheWarningScopeConversation,
-		ChunkCount:        1,
-		TerminalHash:      "before",
+	tracker.RecordResponse(session.CacheResponseObservationRecord{
+		DigestVersion:     textutil.Value(session.CacheDigestV1),
+		CacheKey:          textutil.Value("cache-key"),
+		Scope:             textutil.Value(session.CacheScopeConversation),
+		ChunkCount:        textutil.Value(1),
+		TerminalHash:      textutil.Value("before"),
 		CachedInputTokens: textutil.Value(7),
 	})
 	tracker.ResetAfterHistoryReplacement("cache-key")
@@ -240,7 +240,7 @@ func TestHistoryReplacementPreservesReuseBaselineWhileSuppressingShapeWarning(t 
 	if after.exactWarning != nil {
 		t.Fatalf("post-compaction request emitted replacement-shape warning: %+v", after.exactWarning)
 	}
-	if !after.hasPreviousResponse || !after.previousHadReuse || after.previousCachedInputTokens != 7 {
+	if after.previousCachedInputTokens == nil || *after.previousCachedInputTokens != 7 {
 		t.Fatalf("post-compaction reuse baseline = %+v", after)
 	}
 	if !shouldWarnOnCacheReuseDrop(config.CacheWarningModeVerbose, after, llm.Usage{CachedInputTokens: textutil.Value(0)}) {
@@ -470,6 +470,26 @@ func TestBuildRequest_SkipsPromptCacheKeyForUnsupportedProvider(t *testing.T) {
 	if req.PromptCacheScope != "" {
 		t.Fatalf("PromptCacheScope = %q, want empty", req.PromptCacheScope)
 	}
+	err = withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return eng.observeProviderResponse(stepID, req, modelcontract.ProviderOperationPurposeGeneration,
+			preparedCacheRequestObservation{}, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(7)})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := collectTestEventRecords(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if response, ok := mustSessionEventPayload(event.Record).(session.CacheResponseObservationRecord); ok {
+			if response.ProviderUsage == nil || response.CacheKey != nil || response.CachedInputTokens != nil {
+				t.Fatalf("unkeyed provider observation = %+v", response)
+			}
+			return
+		}
+	}
+	t.Fatal("missing provider observation")
 }
 
 func TestBuildRequest_UsesBasePromptCacheKeyBeforeFirstCompactionWhenProviderSupportsIt(t *testing.T) {
@@ -1173,10 +1193,10 @@ func TestGenerateWithRetryClient_ReplayedCompactionResetsConversationAndReviewer
 func TestGenerateWithRetryClient_RestoreIgnoresRequestObservationWithoutResponse(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
-	if _, _, err := appendTestEvent(t, store, "legacy-request", persistedCacheRequestObserved{
-		DigestVersion: requestCacheDigestVersion,
-		CacheKey:      "cache-key-1",
-		Scope:         transcript.CacheWarningScopeConversation,
+	if _, _, err := appendTestEvent(t, store, "legacy-request", session.CacheRequestObservationRecord{
+		DigestVersion: session.CacheDigestV1,
+		CacheKey:      textutil.Value("cache-key-1"),
+		Scope:         textutil.Value(session.CacheScopeConversation),
 		ChunkCount:    1,
 		TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 	}); err != nil {
