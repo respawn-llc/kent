@@ -34,13 +34,10 @@ const (
 
 type preparedCompletedResponse struct {
 	next                completedResponseNext
-	resolution          completedResponseResolutionInstruction
-	response            llm.Response
 	phaseTurn           phaseProtocolTurn
 	assistant           llm.Message
 	assistantProvenance *TranscriptCommittedRowProvenance
 	resolutionOutcome   completedResponseResolutionOutcome
-	resolutionResolved  bool
 	acceptedCalls       acceptedResponseCalls
 	silentFinalAnswer   bool
 	executedToolCall    bool
@@ -254,19 +251,15 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			executedToolCall = true
 		}
 		patchEditsApplied = patchEditsApplied || prepared.patchEditsApplied
-		var resolution completedResponseResolutionOutcome
-		if prepared.resolutionResolved {
-			resolution = prepared.resolutionOutcome
-		} else {
-			resolution, err = e.resolveCompletedResponseStream(stepID, prepared.resolution)
-			if err != nil {
+		if prepared.next != completedResponseNextAccepted {
+			if _, err := e.resolveCompletedResponseStream(stepID, completedResponseAbortInstruction()); err != nil {
 				return stepLoopResult{}, err
 			}
 		}
 		assistantPhase, _ := textutil.OptionalValue(prepared.assistant.Phase)
 		if prepared.next != completedResponseNextAccepted || (prepared.assistant.NativeResponse == nil &&
 			transcript.ClassifyAssistantPhase(string(assistantPhase)) != transcript.AssistantPhaseFinal) {
-			if err := s.resolveReasoningDisposition(stepID, prepared.next, prepared.response.Reasoning); err != nil {
+			if err := s.resolveReasoningDisposition(stepID, prepared.next, resp.Reasoning); err != nil {
 				return stepLoopResult{}, err
 			}
 		}
@@ -286,30 +279,26 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 				return stepLoopResult{ExecutedToolCall: executedToolCall}, nil
 			}
 			continue
-		case completedResponseNextFinalAnswerToolsTerminal:
-			_, err = e.commitAcceptedResponseCandidate(stepID, candidate, mismatchWarningCommitted)
-			if err != nil {
-				return stepLoopResult{}, err
-			}
-			e.submitSessionNaming(prepared.response)
-			e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
-			return stepLoopResult{FinalAnswer: textutil.Value(prepared.assistant), ExecutedToolCall: true}, nil
-		case completedResponseNextAccepted:
+		case completedResponseNextAccepted, completedResponseNextFinalAnswerToolsTerminal:
 			mismatchWarningCommitted, err = e.commitAcceptedResponseCandidate(stepID, candidate, mismatchWarningCommitted)
 			if err != nil {
 				return stepLoopResult{}, err
+			}
+			if prepared.next == completedResponseNextFinalAnswerToolsTerminal {
+				e.submitSessionNaming(resp)
+				e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
+				return stepLoopResult{FinalAnswer: textutil.Value(prepared.assistant), ExecutedToolCall: true}, nil
 			}
 		default:
 			return stepLoopResult{}, errors.New("completed response preparation produced an invalid next action")
 		}
 
-		resp = prepared.response
 		phaseTurn := prepared.phaseTurn
 		assistantMsg := prepared.assistant
 		acceptedCalls := prepared.acceptedCalls
 		silentFinalAnswer := prepared.silentFinalAnswer
 		assistantProvenance := cloneTranscriptCommittedRowProvenance(prepared.assistantProvenance)
-		assistantEventEmitted := resolution.committedAssistantEventPublished
+		assistantEventEmitted := prepared.resolutionOutcome.committedAssistantEventPublished
 
 		if !silentFinalAnswer {
 			if phaseTurn.MissingAssistantPhase {
@@ -344,9 +333,10 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			} else if assistantMsg.NativeResponse == nil || !responseCompletesAfterTools(assistantMsg, phaseTurn, acceptedCalls) {
 				continue
 			}
+		} else {
+			e.submitSessionNaming(resp)
 		}
 
-		e.submitSessionNaming(resp)
 		if resp.EndTurn != nil && !*resp.EndTurn && !e.goalActive() && !e.currentNodeExecutionActive() {
 			if err := e.stepLifecycle.CompleteAgentStepBoundary(ctx); err != nil {
 				return stepLoopResult{}, err
@@ -525,10 +515,8 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 	e := s.engine
 	if e.WorkflowCompleted() {
 		return preparedCompletedResponse{
-			next:       completedResponseNextExternalWorkflowTerminal,
-			resolution: completedResponseAbortInstruction(),
-			response:   resp,
-			assistant:  resp.Assistant,
+			next:      completedResponseNextExternalWorkflowTerminal,
+			assistant: resp.Assistant,
 		}, nil
 	}
 
@@ -568,8 +556,6 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 	if rejection != nil {
 		return preparedCompletedResponse{
 			next:               completedResponseNextWorkflowPreflightRejected,
-			resolution:         completedResponseAbortInstruction(),
-			response:           resp,
 			phaseTurn:          phaseTurn,
 			assistant:          assistantMsg,
 			silentFinalAnswer:  silentFinalAnswer,
@@ -605,8 +591,6 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		if terminal {
 			return preparedCompletedResponse{
 				next:              completedResponseNextFinalAnswerToolsTerminal,
-				resolution:        completedResponseAbortInstruction(),
-				response:          resp,
 				phaseTurn:         phaseTurn,
 				assistant:         assistantMsg,
 				silentFinalAnswer: silentFinalAnswer,
@@ -672,10 +656,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 	}
 	return preparedCompletedResponse{
 		next:                completedResponseNextAccepted,
-		resolution:          completedResponseAbortInstruction(),
 		resolutionOutcome:   assistantCommitResult.resolution,
-		resolutionResolved:  true,
-		response:            resp,
 		phaseTurn:           phaseTurn,
 		assistant:           assistantMsg,
 		assistantProvenance: cloneTranscriptCommittedRowProvenance(assistantProvenance),
