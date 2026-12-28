@@ -167,20 +167,13 @@ func sessionToolCompletionRecordFromRuntime(
 	result tools.Result,
 	providerItems []llm.ResponseItem,
 ) (session.ToolCompletionRecord, error) {
-	outputKind := session.ToolOutputKindProviderItemOnly
-	if !result.ProviderItemOnly {
-		var err error
-		outputKind, err = sessionToolOutputKind(providerItems)
-		if err != nil {
-			return session.ToolCompletionRecord{}, err
-		}
-	} else if len(providerItems) != 0 {
+	if result.ProviderItemOnly && len(providerItems) != 0 {
 		return session.ToolCompletionRecord{}, errors.New("provider-hosted completion cannot contain tool output items")
 	}
 	record := session.ToolCompletionRecord{
 		CallID:              string(result.CallID),
 		Name:                string(result.Name),
-		OutputKind:          outputKind,
+		OutputKind:          session.ToolOutputKindProviderItemOnly,
 		IsError:             result.IsError,
 		Output:              append(json.RawMessage(nil), result.Output...),
 		Summary:             textutil.Pointer(result.Summary),
@@ -203,15 +196,12 @@ func sessionToolCompletionRecordFromRuntime(
 		}
 		record.Presentation = presentation
 	}
-	if len(providerItems) > 0 {
-		record.ProviderItems = make([]session.ToolCompletionProviderItem, 0, len(providerItems))
-		for index, item := range providerItems {
-			snapshot, snapshotErr := sessionProviderItemFromLLM(index, item)
-			if snapshotErr != nil {
-				return session.ToolCompletionRecord{}, snapshotErr
-			}
-			record.ProviderItems = append(record.ProviderItems, snapshot)
+	if !result.ProviderItemOnly {
+		kind, items, err := sessionToolOutput(providerItems)
+		if err != nil {
+			return session.ToolCompletionRecord{}, err
 		}
+		record.OutputKind, record.ProviderItems = kind, items
 	}
 	return record, nil
 }
@@ -417,13 +407,7 @@ func sessionHistoryReplacementRecordFromRuntime(
 		}
 		record.CompactedOutput = &output
 	}
-	for index, item := range payload.Items {
-		historyItem, err := sessionProviderHistoryItemFromLLM(index, item)
-		if err != nil {
-			return session.HistoryReplacementRecord{}, err
-		}
-		record.Items = append(record.Items, historyItem)
-	}
+	record.Items = sessionProviderHistory(payload.Items)
 	return record, nil
 }
 
@@ -447,20 +431,35 @@ func historyReplacementPayloadFromSessionRecord(
 		}
 		payload.Output = &output
 	}
-	for _, item := range record.Items {
-		restored := llmResponseItemFromSessionHistory(item)
-		if err := llm.RestoreRetainedItemFacts(&restored); err != nil {
-			return historyReplacementPayload{}, err
-		}
-		payload.Items = append(payload.Items, restored)
+	items, err := restoredProviderHistory(record.Items)
+	if err != nil {
+		return historyReplacementPayload{}, err
 	}
+	payload.Items = items
 	return payload, nil
 }
 
-func sessionProviderHistoryItemFromLLM(
-	index int,
-	item llm.ResponseItem,
-) (session.ProviderHistoryItem, error) {
+func restoredProviderHistory(history []session.ProviderHistoryItem) ([]llm.ResponseItem, error) {
+	var items []llm.ResponseItem
+	for _, item := range history {
+		restored := llmResponseItemFromSessionHistory(item)
+		if err := llm.RestoreRetainedItemFacts(&restored); err != nil {
+			return nil, err
+		}
+		items = append(items, restored)
+	}
+	return items, nil
+}
+
+func sessionProviderHistory(items []llm.ResponseItem) []session.ProviderHistoryItem {
+	var history []session.ProviderHistoryItem
+	for _, item := range items {
+		history = append(history, sessionProviderHistoryItemFromLLM(item))
+	}
+	return history
+}
+
+func sessionProviderHistoryItemFromLLM(item llm.ResponseItem) session.ProviderHistoryItem {
 	historyItem := session.ProviderHistoryItem{
 		Attribution:          item.Attribution.Clone(),
 		Type:                 session.ProviderHistoryItemType(item.Type),
@@ -505,7 +504,7 @@ func sessionProviderHistoryItemFromLLM(
 		llm.ResponseItemLinkKind,
 		session.ProviderItemLinkKind,
 	](item.LinkKind)
-	return historyItem, nil
+	return historyItem
 }
 
 func llmResponseItemFromSessionHistory(item session.ProviderHistoryItem) llm.ResponseItem {
@@ -549,9 +548,21 @@ func llmResponseItemFromSessionHistory(item session.ProviderHistoryItem) llm.Res
 	return responseItem
 }
 
-func sessionToolOutputKind(items []llm.ResponseItem) (session.ToolOutputKind, error) {
+func sessionToolOutput(items []llm.ResponseItem) (session.ToolOutputKind, []session.ToolCompletionProviderItem, error) {
+	snapshots := make([]session.ToolCompletionProviderItem, len(items))
 	var outputKind *session.ToolOutputKind
 	for index, item := range items {
+		if item.LinkKind != nil && *item.LinkKind != llm.ResponseItemLinkToolOutputAttachment {
+			return "", nil, UnsupportedSessionProviderItemError{Index: index, Type: item.Type}
+		}
+		snapshots[index] = session.ToolCompletionProviderItem{
+			Type:         session.ProviderInputItemType(item.Type),
+			Name:         textutil.Pointer(item.Name),
+			CallID:       textutil.Pointer(item.CallID),
+			Raw:          append(json.RawMessage(nil), item.Raw...),
+			LinkedCallID: textutil.Pointer(item.LinkedCallID),
+			LinkKind:     convertOptionalString[llm.ResponseItemLinkKind, session.ProviderItemLinkKind](item.LinkKind),
+		}
 		var kind session.ToolOutputKind
 		switch item.Type {
 		case llm.ResponseItemTypeFunctionCallOutput:
@@ -561,54 +572,17 @@ func sessionToolOutputKind(items []llm.ResponseItem) (session.ToolOutputKind, er
 		case llm.ResponseItemTypeOther:
 			continue
 		default:
-			return "", UnsupportedSessionProviderItemError{Index: index, Type: item.Type}
+			return "", nil, UnsupportedSessionProviderItemError{Index: index, Type: item.Type}
 		}
 		if outputKind != nil && *outputKind != kind {
-			return "", errors.New("provider completion contains mixed function and custom output items")
+			return "", nil, errors.New("provider completion contains mixed function and custom output items")
 		}
 		outputKind = &kind
 	}
 	if outputKind == nil {
-		return "", errors.New("provider completion output item is required")
+		return "", nil, errors.New("provider completion output item is required")
 	}
-	return *outputKind, nil
-}
-
-func sessionProviderItemFromLLM(
-	index int,
-	item llm.ResponseItem,
-) (session.ToolCompletionProviderItem, error) {
-	snapshot := session.ToolCompletionProviderItem{
-		Name:         textutil.Pointer(item.Name),
-		CallID:       textutil.Pointer(item.CallID),
-		Raw:          append(json.RawMessage(nil), item.Raw...),
-		LinkedCallID: textutil.Pointer(item.LinkedCallID),
-	}
-	switch item.Type {
-	case llm.ResponseItemTypeFunctionCallOutput:
-		snapshot.Type = session.ProviderInputItemTypeFunctionCallOutput
-	case llm.ResponseItemTypeCustomToolOutput:
-		snapshot.Type = session.ProviderInputItemTypeCustomToolOutput
-	case llm.ResponseItemTypeOther:
-		snapshot.Type = session.ProviderInputItemTypeOther
-	default:
-		return session.ToolCompletionProviderItem{}, UnsupportedSessionProviderItemError{
-			Index: index,
-			Type:  item.Type,
-		}
-	}
-	switch {
-	case item.LinkKind == nil:
-	case *item.LinkKind == llm.ResponseItemLinkToolOutputAttachment:
-		linkKind := session.ProviderItemLinkToolOutputAttachment
-		snapshot.LinkKind = &linkKind
-	default:
-		return session.ToolCompletionProviderItem{}, UnsupportedSessionProviderItemError{
-			Index: index,
-			Type:  item.Type,
-		}
-	}
-	return snapshot, nil
+	return *outputKind, snapshots, nil
 }
 
 func convertOptionalString[From ~string, To ~string](value *From) *To {

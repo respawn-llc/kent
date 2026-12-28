@@ -265,13 +265,11 @@ func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutpu
 		}
 		output.continuingCurrentNode = &reference
 	}
-	for _, item := range record.Summary {
-		restored := llmResponseItemFromSessionHistory(item)
-		if err := llm.RestoreRetainedItemFacts(&restored); err != nil {
-			return compactionOutput{}, err
-		}
-		output.summary = append(output.summary, restored)
+	summary, err := restoredProviderHistory(record.Summary)
+	if err != nil {
+		return compactionOutput{}, err
 	}
+	output.summary = summary
 	if record.PreservedUserMessage != nil {
 		message, err := llmMessageFromSessionRecord(*record.PreservedUserMessage)
 		if err != nil {
@@ -297,13 +295,7 @@ func compactedOutputRecord(output compactionOutput) (session.CompactedOutput, er
 			record.ContinuingCurrentNode.TransitionBranchKey = &branch
 		}
 	}
-	for index, item := range llm.PrepareResponsesInputItems(output.summary) {
-		stored, err := sessionProviderHistoryItemFromLLM(index, item)
-		if err != nil {
-			return session.CompactedOutput{}, err
-		}
-		record.Summary = append(record.Summary, stored)
-	}
+	record.Summary = sessionProviderHistory(llm.PrepareResponsesInputItems(output.summary))
 	if output.futureAgentMessage != nil {
 		stored, err := sessionMessageRecordFromLLM(*output.futureAgentMessage)
 		if err != nil {

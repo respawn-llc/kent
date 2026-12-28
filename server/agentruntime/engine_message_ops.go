@@ -471,10 +471,7 @@ func (e *outputReducer) appendPreparedModelInput(stepID *string, input steeringP
 	projections := make([]preparedMessageProjection, 0, len(input.prepared.prefix)+len(input.prepared.groups))
 	payloads := make([]session.EventRecordPayload, 0, len(input.prepared.prefix)+len(input.prepared.groups)+1)
 	if input.thinking.update != nil {
-		item, err := sessionProviderHistoryItemFromLLM(0, *input.thinking.update)
-		if err != nil {
-			return session.CommitReceipt{}, err
-		}
+		item := sessionProviderHistoryItemFromLLM(*input.thinking.update)
 		payloads = append(payloads, session.ConfigurationUpdateRecord{Item: item})
 	}
 	for _, message := range input.prepared.prefix {
