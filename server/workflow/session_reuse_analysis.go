@@ -64,18 +64,14 @@ func SessionReuseAssociationReferences(input SessionReuseAnalysisInput) []Curren
 		)
 	}
 
-	type referenceState struct {
-		nodeID NodeID
-		branch reuseBranch
-	}
-	initial := referenceState{
+	initial := reuseReference{
 		nodeID: input.CompletedCurrentNode.Reference.NodeID,
 		branch: reuseBranchForReference(input.CompletedCurrentNode.Reference),
 	}
-	visited := make(map[referenceState]struct{})
-	queue := make([]referenceState, 0, len(input.AcceptedBranches))
+	visited := make(map[reuseReference]struct{})
+	queue := make([]reuseReference, 0, len(input.AcceptedBranches))
 
-	appendContextReference := func(sourceState referenceState, targetBranch reuseBranch, edge Edge, target Node) {
+	appendContextReference := func(sourceState reuseReference, targetBranch reuseBranch, edge Edge, target Node) {
 		if target == nil {
 			return
 		}
@@ -104,7 +100,7 @@ func SessionReuseAssociationReferences(input SessionReuseAnalysisInput) []Curren
 		}
 	}
 
-	enqueue := func(state referenceState, edge Edge) {
+	enqueue := func(state reuseReference, edge Edge) {
 		target, exists := topology.nodesByID[edge.TargetNodeID]
 		if !exists {
 			return
@@ -116,7 +112,7 @@ func SessionReuseAssociationReferences(input SessionReuseAnalysisInput) []Curren
 			len(topology.edgesByGroup[edge.TransitionGroupID]),
 		)
 		appendContextReference(state, targetBranch, edge, target)
-		next := referenceState{nodeID: edge.TargetNodeID, branch: targetBranch}
+		next := reuseReference{nodeID: edge.TargetNodeID, branch: targetBranch}
 		if _, exists := visited[next]; exists {
 			return
 		}
@@ -150,8 +146,15 @@ func ClassifyWorkflowSessionReuse(input SessionReuseAnalysisInput) SessionReuseC
 		return SessionReuseNone
 	}
 
-	analyzer := newSessionReuseAnalyzer(input)
+	analyzer := newSessionReuseAnalyzer(input.Workflow)
 	analyzer.completedSessionID = completedSessionID
+	analyzer.retained = make(map[reuseReference]SessionReuseAssociation, len(input.RetainedAssociations))
+	for _, association := range input.RetainedAssociations {
+		ref := association.CurrentNode
+		if ref.TaskID == input.CompletedCurrentNode.Reference.TaskID {
+			analyzer.retained[reuseReference{nodeID: ref.NodeID, branch: reuseBranchForReference(ref)}] = association
+		}
+	}
 
 	initial := reusePathState{reusePathKey: reusePathKey{
 		nodeID:           input.CompletedCurrentNode.Reference.NodeID,
@@ -198,7 +201,7 @@ type reuseBranch struct {
 
 type reusePathState struct {
 	reusePathKey
-	overwritten map[reuseOverwriteKey]reuseOverwriteStatus
+	overwritten map[reuseReference]reuseOverwriteStatus
 }
 
 type reusePathKey struct {
@@ -221,7 +224,7 @@ const (
 	reuseJoinComplete
 )
 
-type reuseOverwriteKey struct {
+type reuseReference struct {
 	nodeID NodeID
 	branch reuseBranch
 }
@@ -244,7 +247,7 @@ type reuseGroup struct {
 }
 
 type sessionReuseAnalyzer struct {
-	input              SessionReuseAnalysisInput
+	retained           map[reuseReference]SessionReuseAssociation
 	completedSessionID runtimeids.SessionID
 	definitionTopology
 	staticValidation   bool
@@ -314,9 +317,9 @@ func (a sessionReuseAnalyzer) applyEdge(state reusePathState, edge Edge) (reuseT
 		targetLineage != reuseLineageAbsent &&
 		targetLineage != reuseLineageCompleted {
 		if targetState.overwritten == nil {
-			targetState.overwritten = make(map[reuseOverwriteKey]reuseOverwriteStatus)
+			targetState.overwritten = make(map[reuseReference]reuseOverwriteStatus)
 		}
-		targetState.overwritten[reuseOverwriteKey{
+		targetState.overwritten[reuseReference{
 			nodeID: edge.TargetNodeID,
 			branch: targetBranch,
 		}] = reuseOverwriteDefinite
@@ -419,17 +422,12 @@ func (a sessionReuseAnalyzer) associatedLineage(
 	nodeID NodeID,
 	optional bool,
 ) (reuseLineage, SessionReuseAssociation, bool) {
-	status, overwrittenPath := state.overwritten[reuseOverwriteKey{nodeID: nodeID, branch: branch}]
+	key := reuseReference{nodeID: nodeID, branch: branch}
+	status, overwrittenPath := state.overwritten[key]
 	if overwrittenPath && status == reuseOverwriteDefinite {
 		return reuseLineageOther, SessionReuseAssociation{}, true
 	}
-	for index := len(a.input.RetainedAssociations) - 1; index >= 0; index-- {
-		association := a.input.RetainedAssociations[index]
-		if association.CurrentNode.TaskID != a.input.CompletedCurrentNode.Reference.TaskID ||
-			association.CurrentNode.NodeID != nodeID ||
-			!sameReuseBranch(branch, association.CurrentNode) {
-			continue
-		}
+	if association, found := a.retained[key]; found {
 		if association.SessionID == a.completedSessionID {
 			if overwrittenPath && status == reuseOverwriteMaybe {
 				return reuseLineageUnknown, association, true
@@ -445,14 +443,6 @@ func (a sessionReuseAnalyzer) associatedLineage(
 		return reuseLineageOther, SessionReuseAssociation{}, false
 	}
 	return reuseLineageAbsent, SessionReuseAssociation{}, false
-}
-
-func sameReuseBranch(branch reuseBranch, reference CurrentNodeReference) bool {
-	associationBranch, associationScoped := reference.TransitionBranchKey()
-	if branch.scoped != associationScoped {
-		return false
-	}
-	return !branch.scoped || branch.key == associationBranch
 }
 
 func reuseBranchForReference(reference CurrentNodeReference) reuseBranch {
@@ -644,10 +634,10 @@ func reduceJoinState(left, right reusePathState) reusePathState {
 	return left
 }
 
-func mergeCompleteJoinOverwritten(left, right map[reuseOverwriteKey]reuseOverwriteStatus) map[reuseOverwriteKey]reuseOverwriteStatus {
+func mergeCompleteJoinOverwritten(left, right map[reuseReference]reuseOverwriteStatus) map[reuseReference]reuseOverwriteStatus {
 	merged := cloneOverwritten(left)
 	if merged == nil && len(right) > 0 {
-		merged = make(map[reuseOverwriteKey]reuseOverwriteStatus, len(right))
+		merged = make(map[reuseReference]reuseOverwriteStatus, len(right))
 	}
 	for key, status := range right {
 		if existing, found := merged[key]; !found || status == reuseOverwriteDefinite || existing == reuseOverwriteMaybe {
@@ -726,18 +716,18 @@ func (graph reuseGraph) canReachTerminalOrCAC() []bool {
 	return reachable
 }
 
-func cloneOverwritten(value map[reuseOverwriteKey]reuseOverwriteStatus) map[reuseOverwriteKey]reuseOverwriteStatus {
+func cloneOverwritten(value map[reuseReference]reuseOverwriteStatus) map[reuseReference]reuseOverwriteStatus {
 	if len(value) == 0 {
 		return nil
 	}
-	cloned := make(map[reuseOverwriteKey]reuseOverwriteStatus, len(value))
+	cloned := make(map[reuseReference]reuseOverwriteStatus, len(value))
 	for key, status := range value {
 		cloned[key] = status
 	}
 	return cloned
 }
 
-func mergeOverwritten(left, right map[reuseOverwriteKey]reuseOverwriteStatus) (map[reuseOverwriteKey]reuseOverwriteStatus, bool) {
+func mergeOverwritten(left, right map[reuseReference]reuseOverwriteStatus) (map[reuseReference]reuseOverwriteStatus, bool) {
 	if len(right) == 0 {
 		return left, false
 	}
@@ -766,7 +756,7 @@ func mergeOverwritten(left, right map[reuseOverwriteKey]reuseOverwriteStatus) (m
 	}
 	merged := cloneOverwritten(left)
 	if merged == nil {
-		merged = make(map[reuseOverwriteKey]reuseOverwriteStatus, len(right))
+		merged = make(map[reuseReference]reuseOverwriteStatus, len(right))
 	}
 	for key, leftStatus := range left {
 		rightStatus, exists := right[key]
@@ -843,7 +833,7 @@ func (i staticFanoutInvocation) aggregationKey() staticFanoutInvocationKey {
 }
 
 func validateStaticContinuationSources(def Definition, start NodeID) []EdgeID {
-	analyzer := newSessionReuseAnalyzer(SessionReuseAnalysisInput{Workflow: def})
+	analyzer := newSessionReuseAnalyzer(def)
 	analyzer.staticValidation = true
 	analyzer.staticInvalidEdges = make(map[EdgeID]struct{})
 	initial := reusePathState{reusePathKey: reusePathKey{
@@ -871,8 +861,7 @@ func RequiresExactActiveContinuationSource(def Definition, start NodeID) bool {
 	return len(validateStaticContinuationSources(def, start)) > 0
 }
 
-func newSessionReuseAnalyzer(input SessionReuseAnalysisInput) sessionReuseAnalyzer {
-	def := input.Workflow
+func newSessionReuseAnalyzer(def Definition) sessionReuseAnalyzer {
 	topology := newDefinitionTopology(def)
 	fanouts := make(map[TransitionGroupID]staticFanout)
 	for _, group := range def.TransitionGroups {
@@ -888,7 +877,7 @@ func newSessionReuseAnalyzer(input SessionReuseAnalysisInput) sessionReuseAnalyz
 			fanouts[group.ID] = staticFanout{joinID: joinID, siblings: siblings}
 		}
 	}
-	return sessionReuseAnalyzer{input: input, definitionTopology: topology, staticFanouts: fanouts}
+	return sessionReuseAnalyzer{definitionTopology: topology, staticFanouts: fanouts}
 }
 
 func (a sessionReuseAnalyzer) transferStaticContinuationSource(

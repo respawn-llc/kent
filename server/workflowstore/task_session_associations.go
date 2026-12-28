@@ -136,17 +136,8 @@ func loadSessionReuseAssociations(
 	references []workflow.CurrentNodeReference,
 ) ([]workflow.SessionReuseAssociation, error) {
 	associations := make([]workflow.SessionReuseAssociation, 0, len(references))
-	seen := make(map[workflow.CurrentNodeReferenceKey]struct{}, len(references))
 	lookupCtx := sqlitegen.WithExpectedNoRows(ctx)
 	for _, reference := range references {
-		key, err := reference.Key()
-		if err != nil {
-			return nil, err
-		}
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
 		association, err := latestTaskSessionForNode(lookupCtx, q, reference)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
