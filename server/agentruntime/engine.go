@@ -123,7 +123,7 @@ type Config struct {
 	StepLifecycle         StepLifecycle
 	LifecycleTaskFinished func()
 	RuntimeWriteAccepted  func()
-	LifecycleRuntimeAbort func() error
+	LifecycleRuntimeAbort func(error) error
 	SubmitAgentSteer      func(context.Context, AgentSteer) error
 }
 
@@ -475,8 +475,7 @@ func (e *Engine) closeAdmissionAfterRuntimeAbort() {
 	if e == nil {
 		return
 	}
-	e.closed.Store(true)
-	e.runtimeFIFO.BeginClose()
+	e.stepLifecycle.closeAdmissionAfterRuntimeAbort()
 }
 
 func (e *Engine) ensureLifecycle() {
@@ -529,7 +528,7 @@ func (e *Engine) finishLifecycleTask(runtimeAbort *resultGroupFatal, completed f
 		e.cfg.LifecycleTaskFinished()
 	}
 	if runtimeAbort != nil && e.cfg.LifecycleRuntimeAbort != nil {
-		e.surfaceRunError(e.cfg.LifecycleRuntimeAbort())
+		e.surfaceRunError(e.cfg.LifecycleRuntimeAbort(runtimeAbort))
 	}
 	if completed != nil {
 		completed()
@@ -562,19 +561,17 @@ func (e *Engine) handleRuntimeAbort(err error) {
 	e.stepLifecycle.requestRuntimeAbort(fatal)
 }
 
-func (e *Engine) abortIdleRuntime(fatal *resultGroupFatal) {
+func (e *Engine) finishRuntimeAbortWithoutStep(fatal *resultGroupFatal) {
 	if fatal == nil {
 		return
 	}
 	e.ensureLifecycle()
 	e.lifecycleMu.Lock()
-	if e.lifecycleClosed || e.closed.Load() {
+	if e.lifecycleClosed {
 		e.lifecycleMu.Unlock()
 		return
 	}
 	e.lifecycleWG.Add(1)
-	e.closed.Store(true)
-	e.runtimeFIFO.BeginClose()
 	e.lifecycleMu.Unlock()
 	if err := e.reportRuntimeAbortDiagnostic(fatal); err != nil {
 		e.surfaceRunErrorRaw(err)

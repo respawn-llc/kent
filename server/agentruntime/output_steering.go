@@ -524,8 +524,8 @@ func (e *Engine) resetReasoningAndClearStreamingState(stepID string) error {
 	if e == nil {
 		return nil
 	}
-	resetErr := e.steer(stepID, steering.ResetReasoningState[*outputReducer]())
-	clearErr := e.steer(stepID, steering.ClearStreamingState[*outputReducer]())
+	resetErr := e.steerRuntimeClose(stepID, steering.ResetReasoningState[*outputReducer]())
+	clearErr := e.steerRuntimeClose(stepID, steering.ClearStreamingState[*outputReducer]())
 	return errors.Join(resetErr, clearErr)
 }
 

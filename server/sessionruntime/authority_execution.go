@@ -66,6 +66,8 @@ type execution struct {
 
 	phase     executionPhase
 	admission executionAdmission
+	// Protected by resource.mu.
+	runtimeAbort error
 
 	protocolViolations int64
 	onRetire           func()
@@ -150,7 +152,12 @@ func (e *execution) finish(runErr error, stopErr error) {
 		}
 		e.resource.releasePin()
 		if abort {
-			closeErr = authority.retireExactResource(context.Background(), e.resource, runtime.QueuedUserMessageFailureClosing)
+			closeErr = authority.retireExactResource(
+				context.Background(),
+				e.resource,
+				runtime.QueuedUserMessageFailureClosing,
+				executionErr,
+			)
 		}
 	}
 	finalErr := executionErr
@@ -302,7 +309,7 @@ func (e *execution) cleanup() error {
 			),
 		)
 	}
-	cleanupErr := errors.Join(promptErr, bindingErr, pendingErr)
+	cleanupErr := errors.Join(promptErr, bindingErr, pendingErr, e.runtimeAbort)
 	if resource.askBroker != nil {
 		resource.askBroker.SetLifecycleAskHandler(nil)
 	}

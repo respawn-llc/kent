@@ -43,6 +43,7 @@ type exclusiveRunState struct {
 	stepID            string
 	startedAt         time.Time
 	closing           bool
+	runtimeAbortTaken bool
 	interrupted       bool
 	runtimeAbort      *resultGroupFatal
 	turnStateLifetime *llm.CodexTurnStateLifetime
@@ -65,6 +66,9 @@ func (s *defaultExclusiveStepLifecycle) reserve(pending *pendingOperationalWork)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.engine.closed.Load() {
+		return nil, ErrEngineClosed
+	}
 	if pending != nil {
 		pending.order = *s.engine.nextPendingWorkSteerAdmission()
 	}
@@ -138,6 +142,10 @@ func (s *defaultExclusiveStepLifecycle) run(ctx context.Context, options exclusi
 func (s *defaultExclusiveStepLifecycle) finishStep(stepID string, options exclusiveStepOptions, err error) error {
 	if fatal, ok := resultGroupFatalFromError(err); ok {
 		s.closeActiveStepQueue(stepID)
+		s.requestRuntimeAbort(fatal)
+		if requested := s.takeRuntimeAbort(stepID); requested != nil {
+			fatal = requested
+		}
 		return s.finishRuntimeAbort(stepID, options, fatal)
 	}
 	if isAgentStepKind(options.ActiveKind) {
@@ -185,13 +193,14 @@ func (s *defaultExclusiveStepLifecycle) requestRuntimeAbort(fatal *resultGroupFa
 		return
 	}
 	s.mu.Lock()
+	s.closeAdmissionAfterRuntimeAbortLocked()
 	run := s.active
 	if run == nil {
 		run = s.suspended
 	}
-	if run == nil || run.closing {
+	if run == nil || (run.closing && run.runtimeAbortTaken) {
 		s.mu.Unlock()
-		s.engine.abortIdleRuntime(fatal)
+		s.engine.finishRuntimeAbortWithoutStep(fatal)
 		return
 	}
 	if run.runtimeAbort == nil {
@@ -199,10 +208,20 @@ func (s *defaultExclusiveStepLifecycle) requestRuntimeAbort(fatal *resultGroupFa
 	}
 	cancel := run.cancel
 	s.mu.Unlock()
-	s.engine.runtimeFIFO.BeginClose()
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func (s *defaultExclusiveStepLifecycle) closeAdmissionAfterRuntimeAbort() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeAdmissionAfterRuntimeAbortLocked()
+}
+
+func (s *defaultExclusiveStepLifecycle) closeAdmissionAfterRuntimeAbortLocked() {
+	s.engine.closed.Store(true)
+	s.engine.runtimeFIFO.BeginClose()
 }
 
 func (s *defaultExclusiveStepLifecycle) takeRuntimeAbort(stepID string) *resultGroupFatal {
@@ -212,6 +231,7 @@ func (s *defaultExclusiveStepLifecycle) takeRuntimeAbort(stepID string) *resultG
 		if run == nil || run.stepID != stepID {
 			continue
 		}
+		run.runtimeAbortTaken = true
 		fatal := run.runtimeAbort
 		run.runtimeAbort = nil
 		return fatal
@@ -224,7 +244,6 @@ func (s *defaultExclusiveStepLifecycle) finishRuntimeAbort(
 	options exclusiveStepOptions,
 	fatal *resultGroupFatal,
 ) error {
-	s.engine.runtimeFIFO.BeginClose()
 	liveErr := error(fatal)
 	var ancillaryErr error
 	if resetErr := s.engine.resetReasoningAndClearStreamingState(stepID); resetErr != nil {
@@ -247,7 +266,6 @@ func (s *defaultExclusiveStepLifecycle) finishRuntimeAbort(
 	}
 	s.engine.surfaceRunErrorRaw(errors.Join(ancillaryErr, publicationErr))
 	ancillaryErr = errors.Join(ancillaryErr, s.engine.reportRuntimeAbortDiagnostic(fatal))
-	s.engine.closeAdmissionAfterRuntimeAbort()
 	return &resultGroupRuntimeAbort{
 		fatal:     fatal,
 		ancillary: errors.Join(ancillaryErr, publicationErr),
@@ -304,7 +322,7 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	if options.EmitRunState {
 		// StepEnded precedes live-turn finalization. Publish its completed state
 		// after finalization has cleared turn-owned activity such as Supervisor.
-		if activityErr := s.engine.steer(stepID, steering.RuntimeActivityChanged[*outputReducer]()); activityErr != nil {
+		if activityErr := s.engine.steerRuntimeClose(stepID, steering.RuntimeActivityChanged[*outputReducer]()); activityErr != nil {
 			activityErr = fmt.Errorf("publish finalized Runtime activity: %w", activityErr)
 			err = errors.Join(err, activityErr)
 			publicationErr = errors.Join(publicationErr, activityErr)
@@ -336,7 +354,7 @@ func (s *defaultExclusiveStepLifecycle) publishStepFinished(
 		state.Failure = err
 		state.RuntimeAborted = runtimeAbort != nil
 	}
-	_ = s.engine.steer(stepID, steering.RunStateChanged[*outputReducer](state))
+	_ = s.engine.steerRuntimeClose(stepID, steering.RunStateChanged[*outputReducer](state))
 }
 
 func (s *defaultExclusiveStepLifecycle) InterruptCurrent(beforeCancel func(*RunSnapshot)) (*RunSnapshot, error) {

@@ -86,7 +86,12 @@ func (a *Authority) withActivationAdmission(ctx context.Context, id runtimeids.S
 	}
 }
 
-func (a *Authority) retireExactResource(ctx context.Context, resource *agentResource, reason runtime.QueuedUserMessageFailureReason) error {
+func (a *Authority) retireExactResource(
+	ctx context.Context,
+	resource *agentResource,
+	reason runtime.QueuedUserMessageFailureReason,
+	runtimeAbort error,
+) error {
 	if resource == nil {
 		return nil
 	}
@@ -113,6 +118,13 @@ func (a *Authority) retireExactResource(ctx context.Context, resource *agentReso
 			descriptor.Ref.Generation(),
 			descriptor.State,
 		)
+	}
+	if runtimeAbort != nil && resource.current != nil {
+		resource.current.runtimeAbort = errors.Join(resource.current.runtimeAbort, runtimeAbort)
+		resource.current.cancel()
+		resource.signalLocked()
+		resource.mu.Unlock()
+		return nil
 	}
 	// A Worktree transition can abort while the outer Agent Step is ending.
 	// Mark the resource as draining before closeResource waits for that Step.

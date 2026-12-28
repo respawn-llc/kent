@@ -1016,6 +1016,9 @@ func TestExclusiveStepRuntimeAbortClosesAdmission(t *testing.T) {
 				func(_ context.Context, _ string) error {
 					if requestRuntimeAbort {
 						lifecycle.requestRuntimeAbort(fatal)
+						if !eng.closed.Load() {
+							t.Fatal("runtime abort returned before Engine admission closed")
+						}
 						return context.Canceled
 					}
 					return fatal

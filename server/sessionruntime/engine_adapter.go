@@ -223,8 +223,13 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 			resource.signalLocked()
 			resource.mu.Unlock()
 		},
-		LifecycleRuntimeAbort: func() error {
-			return a.retireExactResource(context.Background(), resource, runtime.QueuedUserMessageFailureClosing)
+		LifecycleRuntimeAbort: func(runtimeAbort error) error {
+			return a.retireExactResource(
+				context.Background(),
+				resource,
+				runtime.QueuedUserMessageFailureClosing,
+				runtimeAbort,
+			)
 		},
 		SubmitAgentSteer: func(ctx context.Context, steer runtime.AgentSteer) error {
 			descriptor, err := session.NewOpenSessionDescriptor(resource.ref.SessionID())

@@ -227,7 +227,7 @@ func (e *Engine) launchIndeterminateWorktreeLifecycleTask(task func(context.Cont
 			return
 		}
 		if e.cfg.LifecycleRuntimeAbort != nil {
-			e.surfaceRunErrorRaw(e.cfg.LifecycleRuntimeAbort())
+			e.surfaceRunErrorRaw(e.cfg.LifecycleRuntimeAbort(nil))
 		}
 		e.surfaceRunErrorRaw(indeterminate)
 	})
