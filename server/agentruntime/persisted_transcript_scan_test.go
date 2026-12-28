@@ -15,7 +15,7 @@ import (
 	patchformat "core/shared/transcriptmodel/patchformat"
 )
 
-func TestPersistedNativeShellInputRowsRecoverUnambiguousOriginalAlias(t *testing.T) {
+func TestPersistedNativeShellInputRowsRecoverOriginalAliasAndSurviveInterruption(t *testing.T) {
 	t.Parallel()
 	const inputText = "  first line\nsecond line  "
 	arguments, err := json.Marshal(struct {
@@ -82,6 +82,57 @@ func TestPersistedNativeShellInputRowsRecoverUnambiguousOriginalAlias(t *testing
 		if entry.ToolCall == nil || entry.ToolCall.ShellInput == nil || *entry.ToolCall.ShellInput != inputText {
 			t.Fatalf("saved Shell input entry = %+v, want exact input %q", entry, inputText)
 		}
+	}
+
+	selectedField := "stdin"
+	acceptedPresentation, err := transcript.TryEncodeAcceptedToolCallMeta(oldPresentation, &selectedField)
+	if err != nil {
+		t.Fatalf("encode accepted Shell input field reference: %v", err)
+	}
+	interruptedMessage := message
+	interruptedMessage.ToolCalls = append([]llm.ToolCall(nil), message.ToolCalls...)
+	interruptedMessage.ToolCalls[0].Presentation = acceptedPresentation
+	interruptedOutput, err := json.Marshal("interrupted")
+	if err != nil {
+		t.Fatalf("encode interrupted Shell output: %v", err)
+	}
+	interruptedScan := newStreamingTranscriptScan("")
+	interruptedEvents := []session.EventRecord{
+		mustPersistedScanEvent(t, "message", interruptedMessage),
+		mustPersistedScanEvent(t, "message", llm.Message{
+			Role:        llm.RoleDeveloper,
+			MessageType: textutil.Value(llm.MessageTypeInterruption),
+			Content:     textutil.Value(interruptMessage),
+		}),
+		mustPersistedScanEvent(t, "tool_completed", tools.Result{
+			CallID: "call-stdin", Name: toolspec.ToolWriteStdin,
+			IsError: true, Output: interruptedOutput, Presentation: &oldPresentation,
+		}),
+		mustPersistedScanEvent(t, "message", llm.Message{
+			Role: llm.RoleTool, ToolCallID: textutil.Value(runtimeids.ToolCallID("call-stdin")),
+			Name: textutil.Value(string(toolspec.ToolWriteStdin)), Content: textutil.Value(string(interruptedOutput)),
+		}),
+	}
+	for _, event := range interruptedEvents {
+		if err := interruptedScan.ApplyPersistedEvent(event); err != nil {
+			t.Fatalf("apply interrupted Shell input event %q: %v", mustSessionEventKind(event), err)
+		}
+	}
+	interruptedPage := interruptedScan.PageSnapshot()
+	foundInterruptedResult := false
+	for _, entry := range interruptedPage.Entries {
+		if entry.ToolCallID != "call-stdin" || entry.Role != "tool_result_error" {
+			continue
+		}
+		foundInterruptedResult = true
+		if entry.ToolCall == nil || entry.ToolCall.ShellInput == nil ||
+			*entry.ToolCall.ShellInput != inputText {
+			t.Fatalf("reopened interrupted Shell result = %+v, want exact input %q",
+				entry, inputText)
+		}
+	}
+	if !foundInterruptedResult {
+		t.Fatalf("reopened interrupted Shell result is missing: %+v", interruptedPage.Entries)
 	}
 }
 

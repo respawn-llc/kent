@@ -24,8 +24,9 @@ import (
 // An assistant turn's tool result can be persisted as a tool_completed event
 // (synthesized at render) and/or a RoleTool message (materialized at render).
 // Whether a call is materialized is only known once the turn's later events have
-// streamed in, so the assistant message is buffered until the turn closes (the
-// next non-tool event or end of stream) before its entries are emitted.
+// streamed in, so the assistant message is buffered until the turn closes. If an
+// interruption closes it before its result arrives, retain the call presentation
+// with the completion until the later RoleTool message is projected.
 type streamingTranscriptScan struct {
 	pageEntries      []ChatEntry
 	results          transcriptResults
@@ -118,7 +119,10 @@ func (s *streamingTranscriptScan) ApplyPersistedEvent(record session.EventRecord
 		if provenanceErr != nil {
 			return provenanceErr
 		}
-		s.results[callID] = transcriptResult{result: &completion.Result, provenance: &provenance}
+		result := s.results[callID]
+		result.result = &completion.Result
+		result.provenance = &provenance
+		s.results[callID] = result
 	case session.LocalEntryRecord:
 		entry, err := storedLocalEntryFromSessionRecord(payload)
 		if err != nil {
@@ -228,6 +232,9 @@ func (s *streamingTranscriptScan) applyReconstructedMessage(msg llm.Message, pro
 	}
 	s.closeTurn()
 	s.applyMessage(msg, provenance, stepID)
+	if msg.Role == llm.RoleTool {
+		delete(s.results, toolCallID)
+	}
 }
 
 func (turn *turnBuffer) ownsCall(callID runtimeids.ToolCallID) bool {
@@ -300,12 +307,10 @@ func (s *streamingTranscriptScan) closeTurn() {
 	sort.SliceStable(outputs, func(left, right int) bool {
 		return transcriptCommittedProvenanceBefore(outputs[left].provenance, outputs[right].provenance)
 	})
-	if !native {
-		for _, call := range assistant.message.ToolCalls {
-			result := s.results[call.ID]
-			result.callPresentation = persistedTranscriptToolCallMeta(call)
-			s.results[call.ID] = result
-		}
+	for _, call := range assistant.message.ToolCalls {
+		result := s.results[call.ID]
+		result.callPresentation = persistedTranscriptToolCallMeta(call)
+		s.results[call.ID] = result
 	}
 	s.applyMessage(
 		assistant.message,
@@ -328,7 +333,9 @@ func (s *streamingTranscriptScan) closeTurn() {
 		}
 	}
 	for _, call := range assistant.message.ToolCalls {
-		delete(s.results, call.ID)
+		if s.results[call.ID].result != nil {
+			delete(s.results, call.ID)
+		}
 	}
 	s.turn = turnBuffer{}
 }
