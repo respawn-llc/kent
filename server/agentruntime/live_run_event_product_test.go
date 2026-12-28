@@ -30,6 +30,9 @@ func TestHeadlessUserStepMustSucceedBeforeGoalWorkStarts(t *testing.T) {
 		Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 		StepLifecycle: func(_ string, step RunSnapshot) error {
 			if step.ActiveKind == ActiveKindUserTurn && step.Status == RunStatusCompleted {
+				if !engine.GoalLoopContinuationEnforced() {
+					t.Error("user Step accepted without Goal admission")
+				}
 				if engine.GoalLoopRunning() {
 					t.Error("Goal work started before successful publication")
 				}
@@ -42,12 +45,54 @@ func TestHeadlessUserStepMustSucceedBeforeGoalWorkStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil)
-	if !errors.Is(err, failure) || engine.GoalLoopRunning() {
+	if !errors.Is(err, failure) || engine.GoalLoopRunning() || engine.GoalLoopContinuationEnforced() {
 		t.Fatalf("failed Step: err=%v goal running=%v", err, engine.GoalLoopRunning())
 	}
 }
 
+func TestPauseBeforeHeadlessUserCompletionRefusesProgress(t *testing.T) {
+	store := mustCreateTestSession(t)
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	owner.Claim(store.Identity().ID, "held", leases.Options{})
+	client := newScriptedGoalLoopClient()
+	client.releaseCall(1)
+	client.releaseCall(2)
+	var progress int
+	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+		Model: "gpt-6-sol", Leases: owner, EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+		OnEvent: func(event Event) {
+			if event.Kind == EventRunFinalAccepted {
+				progress++
+			}
+		},
+	})
+	if _, err := engine.SetGoal(t.Context(), "work", session.GoalActorUser); err != nil {
+		t.Fatal(err)
+	}
+	client.response = func(call int, _ llm.Request) llm.Response {
+		if call == 1 {
+			if _, err := engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser); err != nil {
+				t.Error(err)
+			}
+			return finalTextResponse("candidate")
+		}
+		return finalTextResponse("")
+	}
+	if err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if progress != 0 || client.callCount() != 2 || owner.Inspect("held") != nil {
+		t.Fatalf("progress=%d calls=%d claims=%v", progress, client.callCount(), owner.Inspect("held"))
+	}
+}
+
 func TestStopBeforeHeadlessStepPublicationDiscardsGoalContinuation(t *testing.T) {
+	t.Run("before decision", func(t *testing.T) { testStopAtResponse(t, EventAssistantMessage) })
+	t.Run("after decision", func(t *testing.T) { testStopAtResponse(t, EventRunFinalAccepted) })
+}
+
+func testStopAtResponse(t *testing.T, stopAt EventKind) {
 	store := mustCreateTestSession(t)
 	owner := leases.New()
 	t.Cleanup(owner.Close)
@@ -57,10 +102,14 @@ func TestStopBeforeHeadlessStepPublicationDiscardsGoalContinuation(t *testing.T)
 	client.response = func(int, llm.Request) llm.Response { return finalTextResponse("answer") }
 	var engine *Engine
 	stopDone := make(chan bool, 1)
+	var terminal RunStatus
 	engine = mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
 		Model: "gpt-6-sol", Leases: owner, EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 		OnEvent: func(event Event) {
-			if event.Kind == EventRunFinalAccepted {
+			if event.RunState != nil && event.RunState.ActiveKind == ActiveKindUserTurn && event.RunState.Status != RunStatusRunning {
+				terminal = event.RunState.Status
+			}
+			if event.Kind == stopAt {
 				handle, err := engine.CaptureActiveRunResult()
 				if err != nil {
 					t.Fatal(err)
@@ -85,6 +134,9 @@ func TestStopBeforeHeadlessStepPublicationDiscardsGoalContinuation(t *testing.T)
 	}
 	stopped := <-stopDone
 	waitEngineLifecycleTasks(t, engine)
+	if terminal != RunStatusInterrupted {
+		t.Fatalf("Step status after Stop = %v", terminal)
+	}
 	if !stopped || client.callCount() != 1 || engine.GoalLoopRunning() || owner.Inspect("held") != nil {
 		t.Fatalf("stopped=%v calls=%d running=%v claims=%v", stopped, client.callCount(), engine.GoalLoopRunning(), owner.Inspect("held"))
 	}

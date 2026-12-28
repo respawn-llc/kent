@@ -416,25 +416,43 @@ func (e *Engine) StartGoalLoop() error {
 }
 
 func (e *Engine) startGoalLoop(firstTurnAlreadyPrompted bool) error {
-	start, err := e.prepareGoalLoop(firstTurnAlreadyPrompted)
-	if start != nil {
-		start()
-	}
-	return err
-}
-
-func (e *Engine) prepareGoalLoop(firstTurnAlreadyPrompted bool) (func(), error) {
 	if e == nil || !e.goalActive() || e.currentNodeExecutionActive() {
-		return nil, nil
+		return nil
 	}
 	if err := e.RequireGoalLoopStartAllowed(); err != nil {
-		return nil, err
+		return err
 	}
-	return func() {
-		if e.goalLoopState().Start() {
-			e.launchGoalLoopTask(firstTurnAlreadyPrompted)
-		}
-	}, nil
+	if e.goalLoopState().Start() {
+		e.launchGoalLoopTask(firstTurnAlreadyPrompted)
+	}
+	return nil
+}
+
+func (e *Engine) admitStepGoal(kind ActiveKind, prerequisiteErr error) (bool, error) {
+	if kind != ActiveKindUserTurn && kind != ActiveKindGoalLoop {
+		return false, nil
+	}
+	e.goalMutationMu.Lock()
+	defer e.goalMutationMu.Unlock()
+	if !e.goalActive() || e.currentNodeExecutionActive() {
+		return false, nil
+	}
+	if kind == ActiveKindGoalLoop {
+		return e.goalLoopState().ContinuationEnforced(), nil
+	}
+	if prerequisiteErr != nil {
+		return false, prerequisiteErr
+	}
+	return e.goalLoopState().Admit(), nil
+}
+
+func (e *Engine) publishGoalAdmission(success bool) {
+	e.goalMutationMu.Lock()
+	launch := e.goalLoopState().PublishAdmission(success && e.goalActive())
+	e.goalMutationMu.Unlock()
+	if launch {
+		e.launchGoalLoopTask(false)
+	}
 }
 
 func (e *Engine) launchGoalLoopTask(firstTurnAlreadyPrompted bool) {

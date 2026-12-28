@@ -38,7 +38,6 @@ type exclusiveStepWaiter struct {
 }
 
 type exclusiveRunState struct {
-	afterSuccess      func()
 	activeKind        ActiveKind
 	cancel            context.CancelFunc
 	stepID            string
@@ -148,7 +147,9 @@ func (s *defaultExclusiveStepLifecycle) finishStep(stepID string, options exclus
 		}
 		err = errors.Join(err, s.engine.takeApprovalCommentaryError(stepID))
 	}
-	s.closeActiveStepQueue(stepID)
+	if interrupted := s.closeActiveStepQueue(stepID); options.EmitRunState && interrupted && err == nil {
+		err = context.Canceled
+	}
 	if fatal, ok := resultGroupFatalFromError(err); ok {
 		return s.finishRuntimeAbort(stepID, options, fatal)
 	}
@@ -221,7 +222,7 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	runtimeAbort *resultGroupFatal,
 ) (error, error, func()) {
 	publishExternalLifecycle := s.activeOwnsExternalLifecycle()
-	stoppedStandaloneCompaction, afterSuccess, publicationErr := s.beginTerminalPublication(stepID, status)
+	stoppedStandaloneCompaction, publicationErr := s.beginTerminalPublication(stepID, status)
 	if publicationErr != nil {
 		err = errors.Join(err, publicationErr)
 	}
@@ -243,13 +244,12 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 			err = errors.Join(err, publishErr)
 		}
 	}
-	if status == RunStatusCompleted && err == nil && snapshot != nil {
-		if assistant != nil {
-			s.engine.maybeReserveEagerCompaction(snapshot.ActiveKind, *assistant)
-		}
-		if afterSuccess != nil {
-			afterSuccess()
-		}
+	success := status == RunStatusCompleted && err == nil && snapshot != nil
+	if success && assistant != nil {
+		s.engine.maybeReserveEagerCompaction(snapshot.ActiveKind, *assistant)
+	}
+	if options.ActiveKind == ActiveKindUserTurn {
+		s.engine.publishGoalAdmission(success)
 	}
 	var publishLiveRunFinished func()
 	if options.EmitRunState {
@@ -404,25 +404,29 @@ func (s *defaultExclusiveStepLifecycle) TurnStateLifetimeForStep(stepID string) 
 	return s.active.turnStateLifetime, true
 }
 
-func (s *defaultExclusiveStepLifecycle) ApplyForActiveStep(stepID string, apply func() error) error {
+func (s *defaultExclusiveStepLifecycle) applyForActiveStep(stepID string, interrupted error, apply func() error) error {
 	if s == nil || apply == nil {
 		return errors.New("active step authority action is required")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.active == nil || s.active.stepID != stepID || s.active.closing || s.active.interrupted {
+	if s.active == nil || s.active.stepID != stepID || s.active.closing {
 		return ErrActiveStepInactive
+	}
+	if s.active.interrupted {
+		return interrupted
 	}
 	return apply()
 }
 
-func (s *defaultExclusiveStepLifecycle) closeActiveStepQueue(stepID string) {
+func (s *defaultExclusiveStepLifecycle) closeActiveStepQueue(stepID string) (interrupted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active == nil || s.active.stepID != stepID {
-		return
+		return false
 	}
 	s.active.closing = true
+	return s.active.interrupted
 }
 
 func (s *defaultExclusiveStepLifecycle) begin(ctx context.Context, options exclusiveStepOptions, waitForNext bool) (context.Context, string, error) {
@@ -538,7 +542,7 @@ func (s *defaultExclusiveStepLifecycle) publishStepBegan(options exclusiveStepOp
 	if snapshot := s.Snapshot(); s.activeOwnsExternalLifecycle() && snapshot != nil && s.engine.cfg.StepLifecycle != nil {
 		if err := s.engine.cfg.StepLifecycle(s.engine.SessionID(), *snapshot); err != nil {
 			finished := s.snapshotWithFinishedAt(time.Now().UTC(), RunStatusFailed)
-			if _, _, cleanupErr := s.beginTerminalPublication(stepID, RunStatusFailed); cleanupErr != nil {
+			if _, cleanupErr := s.beginTerminalPublication(stepID, RunStatusFailed); cleanupErr != nil {
 				err = errors.Join(err, cleanupErr)
 			}
 			if options.EmitRunState {
@@ -595,15 +599,12 @@ func (s *defaultExclusiveStepLifecycle) scheduleIdleWork(scheduleQueuedUserWork 
 	}
 }
 
-func (s *defaultExclusiveStepLifecycle) beginTerminalPublication(stepID string, status RunStatus) (stoppedStandaloneCompaction bool, afterSuccess func(), err error) {
+func (s *defaultExclusiveStepLifecycle) beginTerminalPublication(stepID string, status RunStatus) (stoppedStandaloneCompaction bool, err error) {
 	s.mu.Lock()
 	s.waitForPublicationLocked()
 	var clearClaims bool
 	if active := s.active; active != nil && active.stepID == stepID {
 		clearClaims = active.interrupted || (status != RunStatusCompleted && isAgentStepKind(active.activeKind))
-		if !active.interrupted {
-			afterSuccess = active.afterSuccess
-		}
 		stoppedStandaloneCompaction = active.interrupted && active.activeKind == ActiveKindCompaction && s.suspended == nil
 	}
 	s.active = nil
@@ -612,7 +613,7 @@ func (s *defaultExclusiveStepLifecycle) beginTerminalPublication(stepID string, 
 	if clearClaims {
 		err = s.engine.ClearFailedExecutionClaims()
 	}
-	return stoppedStandaloneCompaction, afterSuccess, err
+	return stoppedStandaloneCompaction, err
 }
 
 func (s *defaultExclusiveStepLifecycle) finishTerminalPublication() {

@@ -23,10 +23,37 @@ func (s *goalLoopState) Stop() {
 	s.mu.Lock()
 	s.interruptPending = false
 	switch s.lifecycle {
+	case goalLoopLifecycleAdmitted:
+		s.releaseLocked()
 	case goalLoopLifecycleRunning, goalLoopLifecycleRestartPending:
 		s.lifecycle = goalLoopLifecycleStopping
 	}
 	s.mu.Unlock()
+}
+
+// The user Step owns publication. Until it succeeds, the Goal can keep the
+// Run open but cannot execute a model request.
+func (s *goalLoopState) Admit() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lifecycle == goalLoopLifecycleIdle && !s.interruptPending {
+		s.lifecycle = goalLoopLifecycleAdmitted
+	}
+	return s.continuationEnforcedLocked()
+}
+
+func (s *goalLoopState) PublishAdmission(accepted bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lifecycle != goalLoopLifecycleAdmitted {
+		return false
+	}
+	if !accepted {
+		s.releaseLocked()
+		return false
+	}
+	s.lifecycle = goalLoopLifecycleRunning
+	return true
 }
 
 func (s *goalLoopState) Start() bool {
@@ -44,7 +71,7 @@ func (s *goalLoopState) Start() bool {
 		}
 	}
 	switch s.lifecycle {
-	case goalLoopLifecycleRunning, goalLoopLifecycleRestartPending:
+	case goalLoopLifecycleAdmitted, goalLoopLifecycleRunning, goalLoopLifecycleRestartPending:
 		return false
 	case goalLoopLifecycleStopping:
 		s.lifecycle = goalLoopLifecycleRestartPending
@@ -61,19 +88,18 @@ func (s *goalLoopState) Finish(active bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.interruptPending = false
-	switch s.lifecycle {
-	case goalLoopLifecycleRestartPending:
-		if active {
-			s.lifecycle = goalLoopLifecycleRunning
-			return true
-		}
-		s.lifecycle = goalLoopLifecycleIdle
-	case goalLoopLifecycleStopping, goalLoopLifecycleRunning:
-		s.lifecycle = goalLoopLifecycleIdle
+	if s.lifecycle == goalLoopLifecycleRestartPending && active {
+		s.lifecycle = goalLoopLifecycleRunning
+		return true
 	}
+	s.releaseLocked()
+	return false
+}
+
+func (s *goalLoopState) releaseLocked() {
+	s.lifecycle = goalLoopLifecycleIdle
 	close(s.changed)
 	s.changed = make(chan struct{})
-	return false
 }
 
 func (s *goalLoopState) CanContinue() bool {
@@ -93,7 +119,7 @@ func (s *goalLoopState) Running() bool {
 
 func (s *goalLoopState) Wait(ctx context.Context) error {
 	s.mu.Lock()
-	for s.lifecycle.IsRunning() {
+	for s.lifecycle != goalLoopLifecycleIdle {
 		changed := s.changed
 		s.mu.Unlock()
 		select {
@@ -113,10 +139,14 @@ func (s *goalLoopState) ContinuationEnforced() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.continuationEnforcedLocked()
+}
+
+func (s *goalLoopState) continuationEnforcedLocked() bool {
 	if s.interruptPending {
 		return false
 	}
-	return s.lifecycle == goalLoopLifecycleRunning || s.lifecycle == goalLoopLifecycleRestartPending
+	return s.lifecycle == goalLoopLifecycleAdmitted || s.lifecycle == goalLoopLifecycleRunning || s.lifecycle == goalLoopLifecycleRestartPending
 }
 
 func (s *goalLoopState) MarkInterruptPending() {

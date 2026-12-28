@@ -32,30 +32,25 @@ const (
 // gate, then commit it against the same Step that Stop can interrupt.
 func (s *defaultExclusiveStepLifecycle) resolveResponse(stepID string, message llm.Message, provenance *TranscriptCommittedRowProvenance, ending, silent bool) (headlessFinishDecision, error) {
 	e := s.engine
-	var successor func()
-	var goalErr error
-	disposition := continueStep
+	var prerequisiteErr, goalErr error
 	if ending {
-		disposition = finishRun
-		if run := s.Snapshot(); run != nil && run.StepID == stepID {
-			switch run.ActiveKind {
-			case ActiveKindUserTurn:
-				successor, goalErr = e.prepareGoalLoop(false)
-				if successor != nil {
-					disposition = continueRun
-				}
-			case ActiveKindGoalLoop:
-				if e.GoalLoopContinuationEnforced() {
-					disposition = continueRun
-				}
-			}
+		if run := s.Snapshot(); run != nil && run.StepID == stepID && run.ActiveKind == ActiveKindUserTurn {
+			prerequisiteErr = e.RequireGoalLoopStartAllowed()
 		}
 	}
 	var decision headlessFinishDecision
 	var refusal *serverapi.ResourceBlockers
 	var progress bool
-	err := s.ApplyForActiveStep(stepID, func() error {
-		s.active.afterSuccess = successor
+	err := s.applyForActiveStep(stepID, context.Canceled, func() error {
+		disposition := continueStep
+		if ending {
+			disposition = finishRun
+			var admitted bool
+			admitted, goalErr = e.admitStepGoal(s.active.activeKind, prerequisiteErr)
+			if admitted {
+				disposition = continueRun
+			}
+		}
 		decision, refusal, progress = e.liveRun.resolveResponse(stepID, message, provenance, disposition, silent)
 		return nil
 	})

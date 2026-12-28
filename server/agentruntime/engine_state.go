@@ -187,7 +187,7 @@ func (e *Engine) ApplyForActiveStep(stepID string, apply func() error) error {
 	if e == nil {
 		return ErrActiveStepInactive
 	}
-	return e.stepLifecycle.ApplyForActiveStep(stepID, apply)
+	return e.stepLifecycle.applyForActiveStep(stepID, ErrActiveStepInactive, apply)
 }
 
 func (e *Engine) LastCommittedAssistantFinalAnswer() *string {
