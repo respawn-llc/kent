@@ -266,7 +266,16 @@ func (s *Starter) startCurrentNodeAgent(
 			},
 			Resource: resource,
 			Ask: func(askCtx context.Context, scope sessionruntime.ExecutionScope, askReq askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
-				return s.handleCurrentNodeAsk(askCtx, executionPromptAwaiter{authority: s.runtimeAuthority, scope: scope}, input, prepared.plan.Descriptor.SessionID().String(), askReq)
+				target, err := workflowattention.TaskQuestionTarget(input.Task, reference, prepared.plan.Descriptor.SessionID(), askReq)
+				if err != nil {
+					return nil, err
+				}
+				askReq.AttentionTarget = target
+				answer, err := s.runtimeAuthority.AwaitPromptResolution(askCtx, scope.ID(), askReq)
+				if askReq.Approval && s.attention != nil {
+					s.attention.MarkTaskApprovalQuestionCleared(*target, string(askReq.ToolCallID))
+				}
+				return answer, err
 			},
 			Runner: s.currentNodeAgentRunner(input, controller),
 		},
@@ -676,27 +685,6 @@ func workflowThinkingMutationFor(input workflowstore.CurrentNodeStartContext, se
 		return workflow.ClearThinking()
 	}
 	return workflow.KeepThinking()
-}
-
-type executionPromptAwaiter struct {
-	authority *sessionruntime.Authority
-	scope     sessionruntime.ExecutionScope
-}
-
-func (a executionPromptAwaiter) AwaitPromptResolution(ctx context.Context, _ string, req askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
-	return a.authority.AwaitPromptResolution(ctx, a.scope.ID(), req)
-}
-
-func currentNodeQuestionContext(input workflowstore.CurrentNodeStartContext, sessionID string) workflowattention.TaskQuestionContext {
-	return workflowattention.TaskQuestionContext{Task: input.Task, CurrentNode: input.CurrentNode.Reference, SessionID: sessionID}
-}
-
-func (s *Starter) handleCurrentNodeAsk(ctx context.Context, awaiter workflowattention.QuestionAwaiter, input workflowstore.CurrentNodeStartContext, sessionID string, askReq askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
-	context := currentNodeQuestionContext(input, sessionID)
-	if askReq.Approval {
-		return workflowattention.HandleTaskApprovalQuestion(ctx, awaiter, s.attention, workflowattention.TaskQuestionRequest{Context: context, Question: askReq})
-	}
-	return workflowattention.HandleTaskQuestion(ctx, awaiter, workflowattention.TaskQuestionRequest{Context: context, Question: askReq})
 }
 
 func BuildCurrentSessionTaskInstructions(ctx context.Context, store *metadata.Store, input workflowstore.CurrentNodeStartContext) (workflowruntime.TaskInstructions, error) {
