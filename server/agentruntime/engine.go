@@ -73,6 +73,7 @@ func normalizeCacheWarningMode(mode config.CacheWarningMode) (config.CacheWarnin
 }
 
 type Config struct {
+	Decision                        *CompactionDecision
 	InitialConnection               *PreparedConnection
 	ConnectionID                    *config.ConnectionID
 	ResolveConnection               ConnectionResolver
@@ -1146,12 +1147,8 @@ func generateWithRetryClient(
 			return client.generateObserved(ctx, observed, callbacks, finished)
 		},
 		llm.GenerationRetryOptions{
-			Schedule: schedule,
-			Policy:   generationRetryPolicy,
-			NonRetryable: func(err error) bool {
-				var observationErr *cacheObservationDispatchError
-				return errors.As(err, &observationErr)
-			},
+			Schedule:       schedule,
+			Policy:         generationRetryPolicy,
 			Callbacks:      callbacks,
 			OnAttemptReset: onAttemptReset, OnAttemptFinished: onAttemptFinished,
 		})

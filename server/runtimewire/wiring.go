@@ -56,6 +56,7 @@ type RuntimeDependencies struct {
 	EventLog                      session.MaterializedEventLog
 	ConnectionResolver            *authservice.ConnectionResolver
 	ConnectionRotation            *launch.ConnectionRotation
+	AdmitNano                     llm.NanoAdmission
 	Logger                        Logger
 	Background                    *shelltool.Manager
 	Context                       context.Context
@@ -212,7 +213,27 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 			namingConfig.ResumeTask = textutil.Value(meta.FirstPromptPreview)
 		}
 	}
+	decisionTarget, err := llm.ResolveDecisionTarget(config.App{Settings: active, Source: opts.Source})
+	if err != nil {
+		return nil, err
+	}
+	var decision *runtime.CompactionDecision
+	if decisionTarget != nil {
+		usageObserver := connectionUsageObserver(deps.Context, deps.ConnectionRotation, decisionTarget.ID)
+		timeout := time.Duration(active.Timeouts.ModelRequestSeconds) * time.Second
+		decision = &runtime.CompactionDecision{Target: *decisionTarget, Request: func(ctx context.Context, batch llm.DecisionBatch, dispatch func([]byte) error) (llm.DecisionResult, error) {
+			def, auth, err := resolver.ResolveDecision(ctx, decisionTarget.ID)
+			if err != nil {
+				return llm.DecisionResult{}, err
+			}
+			return llm.RequestDecision(ctx, def, decisionTarget.Model, auth, timeout, batch, dispatch, usageObserver)
+		}}
+		if decisionTarget.NanoFallback && active.Nano != nil && deps.AdmitNano != nil {
+			decision.Nano = llm.BindNanoDecision(active, deps.AdmitNano)
+		}
+	}
 	eng, err = runtime.New(store, deps.EventLog, preparedConnection.Client, toolRegistry, runtime.Config{
+		Decision:                        decision,
 		InitialConnection:               preparedConnection,
 		ResolveConnection:               deps.connectionMaterializer(opts, mainPurpose),
 		SessionNaming:                   namingConfig,

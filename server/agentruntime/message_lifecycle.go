@@ -78,7 +78,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			if err := rollbackLocator.ObserveMessage(record.Seq(), msg); err != nil {
 				return err
 			}
-			if err := e.transcriptRuntimeState().AppendMessage(stepIDPointer, msg); err != nil {
+			if err := e.transcriptRuntimeState().AppendMessage(stepIDPointer, msg, record.CommittedAtUnixMs()); err != nil {
 				return fmt.Errorf("restore session message projection: %w", err)
 			}
 			if msg.Role == llm.RoleAssistant && len(msg.ToolCalls) > 0 {
@@ -138,7 +138,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			// Cache requests are observational. The following response record
 			// reconstructs the cache tracker state.
 		case session.CacheResponseObservationRecord:
-			if cache := e.modelRequests().RequestCache(); cache != nil {
+			if cache := e.modelRequests().RequestCache(); cache != nil && payload.CacheKey != nil {
 				cache.RecordResponse(persistedCacheResponseObservedFromSessionRecord(payload))
 			}
 		case session.HistoryReplacementRecord:

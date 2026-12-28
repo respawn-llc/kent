@@ -487,9 +487,9 @@ func (e *Engine) applyResultGroupProjection(
 		}
 		callID := unit.completion.storedCompletion.CallID
 		e.transcriptRuntimeState().CompleteLiveTool(callID)
-		if err := e.applyPreparedMessageProjection(
+		if err := e.transcriptRuntimeState().AppendMessage(
 			textutil.OptionalExactString(stepID),
-			unit.output,
+			unit.output.message, records[unit.outputRecordIndex].CommittedAtUnixMs(),
 		); err != nil {
 			return fmt.Errorf(
 				"append result group output projection %q: %w",

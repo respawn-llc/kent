@@ -2,6 +2,7 @@ package runtimeview
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"core/server/agentruntime"
@@ -952,6 +953,25 @@ func transcriptReasoningTraceIdentityProjection(identity *runtime.TranscriptReas
 }
 
 func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowFact) (*transcriptpb.NoticeRow, error) {
+	if decision := fact.Decision; decision != nil {
+		var reason transcriptpb.NoticeReason
+		switch decision.Reason {
+		case transcript.DecisionFallback:
+			reason = transcriptpb.NoticeReason_NOTICE_REASON_DECISION_FALLBACK
+		case transcript.DecisionSelectionFailure:
+			reason = transcriptpb.NoticeReason_NOTICE_REASON_DECISION_SELECTION_FAILURE
+		case transcript.DecisionAuthentication:
+			reason = transcriptpb.NoticeReason_NOTICE_REASON_DECISION_AUTHENTICATION
+		default:
+			return nil, fmt.Errorf("unsupported Decision warning reason %q", decision.Reason)
+		}
+		return &transcriptpb.NoticeRow{
+			Reason:               reason,
+			Severity:             transcriptpb.NoticeSeverity_NOTICE_SEVERITY_WARNING,
+			StepId:               textutil.Pointer(stepID),
+			DecisionConnectionId: textutil.Value(string(decision.Connection)),
+		}, nil
+	}
 	reasons := map[string]transcriptpb.NoticeReason{
 		transcript.NoticeReasonCacheWarning:           transcriptpb.NoticeReason_NOTICE_REASON_CACHE_WARNING,
 		transcript.NoticeReasonCompaction:             transcriptpb.NoticeReason_NOTICE_REASON_COMPACTION,
@@ -963,6 +983,7 @@ func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowF
 		transcript.NoticeReasonReasoningOmission:      transcriptpb.NoticeReason_NOTICE_REASON_REASONING_OMISSION,
 		transcript.NoticeReasonConnectionFallback:     transcriptpb.NoticeReason_NOTICE_REASON_CONNECTION_FALLBACK,
 		transcript.NoticeReasonConnectionsUnavailable: transcriptpb.NoticeReason_NOTICE_REASON_CONNECTIONS_UNAVAILABLE,
+		transcript.NoticeReasonPreservedInstructions:  transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS,
 	}
 	reason := reasons[strings.TrimSpace(fact.Reason)]
 	severities := map[string]transcriptpb.NoticeSeverity{
@@ -976,15 +997,16 @@ func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowF
 		return nil, err
 	}
 	notice := &transcriptpb.NoticeRow{
-		Reason:         reason,
-		Severity:       severity,
-		StepId:         textutil.Pointer(stepID),
-		LegacyText:     optionalStringPointer(fact.LegacyText),
-		SourcePath:     textutil.OptionalTrimmedString(fact.SourcePath),
-		Worktree:       worktree,
-		CondensedText:  optionalNonBlankString(fact.CondensedText),
-		CompactLabel:   optionalNonBlankString(fact.CompactLabel),
-		ThinkingEffort: textutil.Pointer(fact.ThinkingEffort),
+		Reason:                reason,
+		Severity:              severity,
+		StepId:                textutil.Pointer(stepID),
+		LegacyText:            optionalStringPointer(fact.LegacyText),
+		SourcePath:            textutil.OptionalTrimmedString(fact.SourcePath),
+		Worktree:              worktree,
+		CondensedText:         optionalNonBlankString(fact.CondensedText),
+		CompactLabel:          optionalNonBlankString(fact.CompactLabel),
+		ThinkingEffort:        textutil.Pointer(fact.ThinkingEffort),
+		PreservedInstructions: slices.Clone(fact.PreservedInstructions),
 	}
 	if messageType := strings.TrimSpace(string(fact.MessageType)); messageType != "" {
 		typed, err := transcriptNoticeMessageType(llm.MessageType(messageType))

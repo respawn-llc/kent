@@ -98,12 +98,8 @@ func (p *PreparedRuntimeClient) takeIfBound(id config.ConnectionID, definition c
 // NewRuntimeClient keeps the same resolved connection on both construction
 // paths, including Workflow and Supervisor clients.
 func NewRuntimeClient(ctx context.Context, factory RuntimeClientFactory, rotation *launch.ConnectionRotation, request RuntimeClientRequest) (llm.Client, error) {
-	if rotation != nil {
-		connectionID := request.Connection.ID
-		request.UsageObserver = func(_ context.Context, model string, usage llm.Usage) {
-			// Bookkeeping belongs to the client's server-owned scope, not a model turn.
-			go rotation.RecordUsage(ctx, connectionID, model, usage)
-		}
+	if observer := connectionUsageObserver(ctx, rotation, request.Connection.ID); observer != nil {
+		request.UsageObserver = observer
 	}
 	if factory != nil {
 		request.EnabledTools = append([]toolspec.ID(nil), request.EnabledTools...)
@@ -141,4 +137,14 @@ func NewRuntimeClient(ctx context.Context, factory RuntimeClientFactory, rotatio
 		RequestCapabilities: &request.RequestCapabilities,
 		UsageObserver:       request.UsageObserver,
 	})
+}
+
+func connectionUsageObserver(ctx context.Context, rotation *launch.ConnectionRotation, id config.ConnectionID) llm.UsageObserver {
+	if rotation == nil {
+		return nil
+	}
+	return func(_ context.Context, model string, usage llm.Usage) {
+		// Bookkeeping belongs to the client's server-owned scope, not a model turn.
+		go rotation.RecordUsage(ctx, id, model, usage)
+	}
 }

@@ -222,7 +222,7 @@ func normalizeStoredLocalEntry(entry storedLocalEntry) (storedLocalEntry, error)
 	if entry.Role == "" {
 		return storedLocalEntry{}, errors.New("role is required")
 	}
-	if entry.Text == "" && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil {
+	if entry.Text == "" && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.Decision == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil {
 		return storedLocalEntry{}, errors.New("text or typed notice facts are required")
 	}
 	if entry.ToolOutputRepair != nil && !entry.ToolOutputRepair.Valid() {
@@ -259,6 +259,7 @@ func localEntryChatEntry(entry storedLocalEntry) *ChatEntry {
 		NoticeID:               noticeID,
 		ToolOutputRepair:       textutil.Pointer(entry.ToolOutputRepair),
 		ProviderModelMismatch:  textutil.Pointer(entry.ProviderModelMismatch),
+		LocalNoticePayload:     entry.LocalNoticePayload.Clone(),
 		ReasoningOmission:      textutil.Pointer(entry.ReasoningOmission),
 		ConnectionFallback:     textutil.Pointer(entry.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(entry.ConnectionsUnavailable),
@@ -322,10 +323,6 @@ func (e *Engine) prepareMessageProjection(stepID *string, msg llm.Message) (prep
 	return preparedMessageProjection{message: msg, record: record}, nil
 }
 
-func (e *Engine) applyPreparedMessageProjection(stepID *string, prepared preparedMessageProjection) error {
-	return e.transcriptRuntimeState().AppendMessage(stepID, prepared.message)
-}
-
 func (e *outputReducer) appendMessageRaw(
 	stepID *string,
 	msg llm.Message,
@@ -350,7 +347,7 @@ func (e *outputReducer) appendMessageRaw(
 	if provenanceErr != nil {
 		return receipt, errors.Join(appendErr, provenanceErr)
 	}
-	if projectionErr := e.applyPreparedMessageProjection(stepID, prepared); projectionErr != nil {
+	if projectionErr := e.transcriptRuntimeState().AppendMessage(stepID, prepared.message, provenance.CommittedAtUnixMs); projectionErr != nil {
 		return receipt, errors.Join(appendErr, fmt.Errorf("append message projection: %w", projectionErr))
 	}
 	if provenanceDestination != nil {
@@ -537,7 +534,7 @@ func (e *outputReducer) appendPreparedModelInput(stepID *string, input steeringP
 				UserMessageSeq: record.Seq(), CandidatePageEndByte: *appended.EndByteCursor,
 			})
 		}
-		if err := e.applyPreparedMessageProjection(stepID, projection); err != nil {
+		if err := e.transcriptRuntimeState().AppendMessage(stepID, projection.message, provenance.CommittedAtUnixMs); err != nil {
 			return appended.CommitReceipt, errors.Join(appendErr, err)
 		}
 		if i < len(input.prepared.prefix) {

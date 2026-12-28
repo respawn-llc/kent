@@ -358,7 +358,7 @@ func (r cacheObservedRequest) complete(evidence modelcontract.ProviderUsageEvide
 	if r.observeResponse == nil {
 		panic("cache-observed request has no response observer")
 	}
-	return r.observeResponse(evidence, usage)
+	return observationFailure(r.observeResponse(evidence, usage))
 }
 
 func cacheWarningEntryVisibility(mode config.CacheWarningMode) transcript.EntryVisibility {
@@ -461,11 +461,15 @@ func (e *Engine) observeProviderResponseWithProvenance(
 			}
 		}
 	}
-	_, err := e.steerWithCommitReceiptRaw(provenance, steering.ProviderObservation[*outputReducer](response, warning))
+	record, err := sessionCacheResponseRecordFromRuntime(response)
+	if err != nil {
+		return fmt.Errorf("adapt cache response record: %w", err)
+	}
+	_, err = e.steerWithCommitReceiptRaw(provenance, steering.ProviderObservation[*outputReducer](record, warning))
 	return err
 }
 
-func (out *outputReducer) ProviderObservation(response persistedCacheResponseObserved, warning *transcript.CacheWarning) error {
+func (out *outputReducer) ProviderObservation(response session.CacheResponseObservationRecord, warning *transcript.CacheWarning) error {
 	records := make([]session.EventRecordPayload, 0, 2)
 	if warning != nil {
 		record, recordErr := sessionCacheWarningRecordFromRuntime(*warning)
@@ -474,11 +478,7 @@ func (out *outputReducer) ProviderObservation(response persistedCacheResponseObs
 		}
 		records = append(records, record)
 	}
-	responseRecord, responseErr := sessionCacheResponseRecordFromRuntime(response)
-	if responseErr != nil {
-		return fmt.Errorf("adapt cache response record: %w", responseErr)
-	}
-	records = append(records, responseRecord)
+	records = append(records, response)
 	visibility := cacheWarningEntryVisibility(out.cfg.CacheWarningMode)
 	stepID := out.stepID()
 	appended, receipt, appendErr := out.writer.AppendRecordsAtomic(stepID, records)
@@ -486,7 +486,9 @@ func (out *outputReducer) ProviderObservation(response persistedCacheResponseObs
 	if !receipt.Committed {
 		return appendErr
 	}
-	out.modelRequests().RequestCache().RecordResponse(response)
+	if response.CacheKey != nil {
+		out.modelRequests().RequestCache().RecordResponse(persistedCacheResponseObservedFromSessionRecord(response))
+	}
 	if warning == nil {
 		return appendErr
 	}
