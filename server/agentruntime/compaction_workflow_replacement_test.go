@@ -19,6 +19,8 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+
+	"github.com/google/uuid"
 )
 
 func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest(t *testing.T) {
@@ -214,6 +216,20 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	if !fixture.engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("committed post-completion replacement did not expose a boundary")
 	}
+	noticeReceipt, noticeErr := fixture.engine.steerRuntimeWithCommitReceipt(
+		steering.BackgroundNotice[*outputReducer](BackgroundShellEvent{
+			Type:       BackgroundShellEventCompleted,
+			ID:         "workflow-shell",
+			ActivityID: uuid.New(),
+			NoticeText: "completed background shell",
+		}),
+	)
+	if noticeErr != nil || !noticeReceipt.Committed {
+		t.Fatalf("commit passive Background Notice: receipt=%+v error=%v", noticeReceipt, noticeErr)
+	}
+	if !fixture.engine.compaction.WorkflowPostCompletionBoundary() {
+		t.Fatal("passive Background Notice consumed the live post-completion boundary")
+	}
 
 	if err := fixture.engine.Close(); err != nil {
 		t.Fatalf("close source engine: %v", err)
@@ -221,7 +237,7 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	reopenedStore := mustOpenFileTestSession(t, fixture.store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if !reopened.compaction.WorkflowPostCompletionBoundary() {
-		t.Fatal("unconsumed post-completion boundary was not restored from active segment")
+		t.Fatal("passive Background Notice consumed the restored post-completion boundary")
 	}
 	if !reopened.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionDurableActivity) ||
 		reopened.compaction.WorkflowPostCompletionBoundary() {
@@ -670,6 +686,7 @@ func TestWorkflowPostCompletionActivityPolicyPreservesMetaAndConsumesActivity(t 
 		llm.MessageTypeHeadlessMode,
 		llm.MessageTypeHeadlessModeExit,
 		llm.MessageTypeActiveGoalContinuation,
+		llm.MessageTypeBackgroundNotice,
 		llm.MessageTypeWorkflowMode,
 		llm.MessageTypeWorktreeMode,
 		llm.MessageTypeWorktreeModeExit,

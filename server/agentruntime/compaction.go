@@ -472,7 +472,15 @@ func (e *Engine) compactNow(
 			}
 		}
 	}
-	replacementReceipt, replacementErr := e.replaceCompactedHistory(stepID, result.engine, mode, output)
+	var replacementReceipt session.CommitReceipt
+	var replacementErr error
+	func() {
+		e.outputMutationMu.Lock()
+		defer e.outputMutationMu.Unlock()
+		currentItems, _ := e.transcriptRuntimeState().SnapshotRequestItems()
+		output.summary = append(output.summary, backgroundNoticeItemsAfterSnapshot(input, currentItems)...)
+		replacementReceipt, replacementErr = e.replaceCompactedHistoryLocked(stepID, result.engine, mode, output)
+	}()
 	if !replacementReceipt.Committed {
 		if replacementErr == nil {
 			replacementErr = errors.New("history replacement returned an uncommitted receipt without an error")
@@ -514,6 +522,48 @@ func (e *Engine) compactNow(
 		finalizationErr = errors.Join(finalizationErr, err)
 	}
 	return result, replacementReceipt, finalizationErr
+}
+
+type backgroundNoticeIdentity struct {
+	activityID        string
+	activityIDPresent bool
+}
+
+func backgroundNoticeItemsAfterSnapshot(snapshot, current []llm.ResponseItem) []llm.ResponseItem {
+	captured := make(map[backgroundNoticeIdentity]int)
+	for _, item := range snapshot {
+		if identity, ok := backgroundNoticeIdentityOf(item); ok {
+			captured[identity]++
+		}
+	}
+
+	late := make([]llm.ResponseItem, 0)
+	for _, item := range current {
+		identity, ok := backgroundNoticeIdentityOf(item)
+		if !ok {
+			continue
+		}
+		if captured[identity] > 0 {
+			captured[identity]--
+			continue
+		}
+		late = append(late, item)
+	}
+	return llm.CloneResponseItems(late)
+}
+
+func backgroundNoticeIdentityOf(item llm.ResponseItem) (backgroundNoticeIdentity, bool) {
+	if item.Type != llm.ResponseItemTypeMessage ||
+		item.MessageType == nil ||
+		*item.MessageType != llm.MessageTypeBackgroundNotice {
+		return backgroundNoticeIdentity{}, false
+	}
+	identity := backgroundNoticeIdentity{}
+	if item.BackgroundActivityID != nil {
+		identity.activityID = *item.BackgroundActivityID
+		identity.activityIDPresent = true
+	}
+	return identity, true
 }
 
 func (e *Engine) emitLocalCompactionToolCallFeedback(stepID string, count int) error {

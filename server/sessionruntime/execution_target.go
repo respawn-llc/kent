@@ -479,7 +479,13 @@ func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shellt
 	resource.mu.Lock()
 	current := resource.current
 	resource.mu.Unlock()
-	if queueNotice && current == nil {
+	workflowExecution := false
+	if current != nil {
+		_, workflowExecution = current.scope.Workflow()
+	}
+	workflowNoticeOnly := queueNotice &&
+		(workflowExecution || (current == nil && resourceSessionHasWorkflowContract(resource)))
+	if queueNotice && current == nil && !workflowNoticeOnly {
 		delivered := false
 		err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
 			if recordErr := engine.RecordBackgroundShellUpdate(backgroundEvent); recordErr != nil {
@@ -491,17 +497,16 @@ func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shellt
 		if err != nil || !delivered {
 			return delivered, err
 		}
-		if resourceSessionHasWorkflowContract(resource) {
-			return true, nil
-		} else {
-			a.startBackgroundContinuation(resource, backgroundEvent)
-			return true, nil
-		}
+		a.startBackgroundContinuation(resource, backgroundEvent)
+		return true, nil
 	}
 	delivered := false
 	err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
-		engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
-		delivered = true
+		if workflowNoticeOnly {
+			delivered = engine.HandleBackgroundShellUpdateNoticeOnly(backgroundEvent)
+		} else {
+			delivered = engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
+		}
 		return nil
 	})
 	return delivered, err

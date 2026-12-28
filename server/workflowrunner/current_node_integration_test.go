@@ -40,6 +40,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	askquestion "core/server/tools"
+	"core/server/tools/shell"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowruntime"
@@ -81,6 +82,7 @@ type currentNodeRunnerFixture struct {
 	client           currentNodeRunnerClient
 	roles            testsetup.RoleResolver
 	persistenceGate  *sessiontest.PersistenceGate
+	background       *shell.Manager
 	controllerClose  error
 	events           currentNodeRunnerEvents
 	configLoaders    config.Loaders
@@ -161,7 +163,7 @@ func newMemoryCurrentNodeRunnerFixtureWithOptions(t *testing.T, options config.L
 	t.Helper()
 	return newCurrentNodeRunnerFixtureForConfig(t, NewScriptedClient(
 		llm.ProviderCapabilities{ProviderID: "test", SupportsResponsesAPI: true}, steps...,
-	), false, options, false, testsetup.OpenMemoryRecordStore)
+	), false, options, false, testsetup.OpenMemoryRecordStore, nil)
 }
 
 func newCurrentNodeRunnerFixtureWithLoadOptions(t *testing.T, options config.LoadOptions, steps ...ScriptedRuntimeStep) *currentNodeRunnerFixture {
@@ -175,6 +177,7 @@ func newCurrentNodeRunnerFixtureWithLoadOptions(t *testing.T, options config.Loa
 		options,
 		true,
 		testsetup.OpenStore,
+		nil,
 	)
 }
 
@@ -196,12 +199,24 @@ func newCurrentNodeRunnerFixtureWithClientAndPersistence(
 	loadOptions config.LoadOptions,
 ) *currentNodeRunnerFixture {
 	t.Helper()
-	return newCurrentNodeRunnerFixtureForConfig(t, client, withPersistenceGate, loadOptions, false, testsetup.OpenStore)
+	return newCurrentNodeRunnerFixtureForConfig(t, client, withPersistenceGate, loadOptions, false, testsetup.OpenStore, nil)
+}
+
+func newCurrentNodeRunnerFixtureWithBackground(
+	t *testing.T,
+	client currentNodeRunnerClient,
+	background *shell.Manager,
+) *currentNodeRunnerFixture {
+	t.Helper()
+	return newCurrentNodeRunnerFixtureForConfig(
+		t, client, false, config.LoadOptions{}, false, testsetup.OpenStore, background,
+	)
 }
 
 func newCurrentNodeRunnerFixtureForConfig(
 	t *testing.T, client currentNodeRunnerClient, withPersistenceGate bool, loadOptions config.LoadOptions, fromDisk bool,
 	openStore func(testing.TB, string) *metadata.Store,
+	background *shell.Manager,
 ) *currentNodeRunnerFixture {
 	t.Helper()
 	home := t.TempDir()
@@ -257,6 +272,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 		workspace:   binding.CanonicalRoot,
 		client:      client,
 		roles:       roles,
+		background:  background,
 	}
 	if !fromDisk {
 		fixture.setCurrentNodeConfig(base)
@@ -286,6 +302,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  storeOptions,
+		Background:                    background,
 		PromptFeed:                    fixture.runtimes,
 		EventFeed: func(resource runtimeids.SessionResourceRef, event agentruntime.Event) {
 			fixture.runtimes.PublishAuthorityRuntimeEvent(resource, event)
@@ -548,6 +565,7 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 		WorkspaceMembership:           f.metadata,
 		ProjectWorkspaceContextReader: f.metadata,
 		StoreOptions:                  storeOptions,
+		Background:                    f.background,
 		PromptFeed:                    f.runtimes,
 		EventFeed: func(resource runtimeids.SessionResourceRef, event agentruntime.Event) {
 			f.runtimes.PublishAuthorityRuntimeEvent(resource, event)
@@ -4333,7 +4351,7 @@ func TestWorkflowPostCompletionCompactsFanoutSourceBeforeBranchClones(t *testing
 				ScriptedFinalAnswer(`{"commentary":"branch a"}`),
 				ScriptedFinalAnswer(`{"commentary":"branch b"}`),
 			)
-			f := newCurrentNodeRunnerFixtureForConfig(t, client, false, config.LoadOptions{Tools: "patch"}, true, testsetup.OpenStore)
+			f := newCurrentNodeRunnerFixtureForConfig(t, client, false, config.LoadOptions{Tools: "patch"}, true, testsetup.OpenStore, nil)
 			f.cfg.Settings.CompactionMode = config.CompactionModeNative
 			f.changeConfig(t, f.cfg)
 			threshold := 1
@@ -4796,6 +4814,286 @@ func createCurrentNodeChainedWorkflow(t *testing.T, store *workflowstore.Store, 
 		currentNodeWorkflowStep{kind: workflow.NodeKindAgent, role: "coder", prompt: "First."},
 		currentNodeWorkflowStep{kind: workflow.NodeKindAgent, role: "coder", prompt: "Second."},
 	)
+}
+
+func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T) {
+	releaseShell := filepath.Join(t.TempDir(), "release-background-shell")
+	shellCommand := fmt.Sprintf(
+		"while [ ! -e %s ]; do sleep 0.01; done; printf 'background completion payload'",
+		workflowRunnerShellQuote(releaseShell),
+	)
+	shellInput, err := json.Marshal(map[string]any{
+		"cmd": shellCommand, "shell": "/bin/sh", "login": false, "yield_time_ms": 1,
+	})
+	if err != nil {
+		t.Fatalf("encode shell tool input: %v", err)
+	}
+	manager, err := shell.NewManager(
+		t.TempDir(),
+		shell.WithMinimumExecToBgTime(15*time.Millisecond),
+		shell.WithCloseTimeouts(20*time.Millisecond, 200*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("new background shell manager: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close background shell manager: %v", err)
+		}
+	})
+
+	questionCallID := runtimeids.ToolCallID("successor-question")
+	compactionClient := &gatedWorkflowCompactionClient{
+		compactingScriptedClient: NewCompactingScriptedClient(
+			llm.ProviderCapabilities{ProviderID: "test", SupportsResponsesAPI: true, SupportsResponsesCompact: true},
+			[]llm.CompactionResponse{workflowPostCompletionCompactionResponse("prepared Workflow summary")},
+			ScriptedToolBatch("start background shell", llm.ToolCall{
+				ID: "start-background-shell", Name: string(toolspec.ToolExecCommand), Input: shellInput,
+			}),
+			ScriptedToolBatch("complete source Node", llm.ToolCall{
+				ID: "complete-source", Name: string(toolspec.ToolCompleteNode),
+				Input: json.RawMessage(`{"transition":"next","commentary":"source complete"}`),
+			}),
+			ScriptedToolBatch("ask successor Question", llm.ToolCall{
+				ID: questionCallID, Name: string(toolspec.ToolAskQuestion),
+				Input: json.RawMessage(`{"question":"Should the successor continue?"}`),
+			}),
+			ScriptedToolBatch("complete successor Node", llm.ToolCall{
+				ID: "complete-successor", Name: string(toolspec.ToolCompleteNode),
+				Input: json.RawMessage(`{"transition":"done","commentary":"successor complete"}`),
+			}),
+		),
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	t.Cleanup(compactionClient.releaseCompaction)
+	f := newCurrentNodeRunnerFixtureWithBackground(t, compactionClient, manager)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
+	configureCompactionThinking(t, f)
+
+	workflowID := createCurrentNodeLinearWorkflow(t, f.store, "Background notice handoff",
+		[]currentNodeWorkflowStep{
+			{kind: workflow.NodeKindAgent, role: "coder", prompt: "Start a shell and complete this Node.", completionMode: string(config.WorkflowCompletionModeTool)},
+			{kind: workflow.NodeKindAgent, role: "coder", prompt: "Ask a Question and continue.", completionMode: string(config.WorkflowCompletionModeTool)},
+		},
+		[]currentNodeLinearTransition{{id: "next", mode: workflow.ContextModeCompactAndContinueSession}},
+	)
+	task := f.createTask(t, workflowID)
+	source := f.startTask(t, task)
+	sourceNodes := f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
+		return len(nodes) == 1 && nodes[0].Reference.Equal(source) && nodes[0].SessionID != nil
+	})
+	sessionID := *sourceNodes[0].SessionID
+
+	select {
+	case <-compactionClient.entered:
+	case <-time.After(currentNodeRunnerWait):
+		t.Fatal("source completion did not reach Workflow post-completion compaction")
+	}
+	if manager.Count() != 1 {
+		t.Fatalf("background shell count during compaction = %d, want one running shell", manager.Count())
+	}
+	if err := os.WriteFile(releaseShell, []byte("release"), 0o600); err != nil {
+		t.Fatalf("release background shell: %v", err)
+	}
+
+	noticeDeadline := time.NewTimer(currentNodeRunnerWait)
+	defer noticeDeadline.Stop()
+	for {
+		changed := f.events.subscribe()
+		noticeCommitted := false
+		if err := f.authority.WithCurrentRuntime(t.Context(), sessionID, func(_ context.Context, engine *agentruntime.Engine) error {
+			page, err := engine.TranscriptNewestSegmentPage()
+			if err != nil {
+				return err
+			}
+			for _, entry := range page.Snapshot.Entries {
+				if entry.MessageType == llm.MessageTypeBackgroundNotice {
+					noticeCommitted = true
+					break
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read transcript while compaction is gated: %v", err)
+		}
+		if noticeCommitted {
+			break
+		}
+		select {
+		case <-changed:
+		case <-noticeDeadline.C:
+			t.Fatal("background completion notice did not commit while Workflow compaction was gated")
+		}
+	}
+	compactionClient.releaseCompaction()
+
+	successorNodes := f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
+		return len(nodes) == 1 && !nodes[0].Reference.Equal(source) && nodes[0].SessionID != nil
+	})
+	successor := successorNodes[0].Reference
+	if *successorNodes[0].SessionID != sessionID {
+		t.Fatalf("successor Session = %s, want source Session %s", *successorNodes[0].SessionID, sessionID)
+	}
+	f.waitForModelRequests(t, 3)
+
+	transcript, err := f.runtimes.SubscribeSessionTranscript(t.Context(), &transcriptpb.SubscribeRequest{
+		SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: sessionID.String()}},
+	})
+	if err != nil {
+		t.Fatalf("subscribe successor Session transcript: %v", err)
+	}
+	t.Cleanup(func() { _ = transcript.Close() })
+	hydrationCtx, cancelHydration := context.WithTimeout(t.Context(), currentNodeRunnerWait)
+	hydrationMessage, err := transcript.Next(hydrationCtx)
+	cancelHydration()
+	if err != nil || hydrationMessage.Event.GetHydration() == nil {
+		t.Fatalf("hydrate successor Session transcript: event=%+v error=%v", hydrationMessage, err)
+	}
+
+	var pendingPrompt *transcriptpb.Prompt
+	for _, prompt := range hydrationMessage.Event.GetHydration().PendingPrompts {
+		if prompt.GetQuestion() != nil && prompt.GetQuestion().GetToolCallId() == string(questionCallID) {
+			pendingPrompt = prompt
+			break
+		}
+	}
+	questionCtx, cancelQuestion := context.WithTimeout(t.Context(), currentNodeRunnerWait)
+	defer cancelQuestion()
+	for pendingPrompt == nil {
+		message, err := transcript.Next(questionCtx)
+		if err != nil {
+			t.Fatalf("successor's first Question was not published: %v", err)
+		}
+		prompt := message.Event.GetPrompt()
+		if prompt != nil && prompt.Status == transcriptpb.PromptStatus_PROMPT_STATUS_PENDING &&
+			prompt.GetQuestion() != nil && prompt.GetQuestion().GetToolCallId() == string(questionCallID) {
+			pendingPrompt = prompt
+		}
+	}
+	pendingStepID, err := runtimeids.ParseStepID(pendingPrompt.GetQuestion().GetStepId())
+	if err != nil {
+		t.Fatalf("parse pending Question Step ID: %v", err)
+	}
+
+	var pendingScopeID runtimeids.ExecutionScopeID
+	taskExecutions, err := f.authority.CurrentWorkflowTaskExecutionSnapshots()
+	if err != nil {
+		t.Fatalf("read successor execution prompt state: %v", err)
+	}
+	foundPendingQuestion := false
+	for _, taskExecution := range taskExecutions[task.ID].Executions {
+		if !taskExecution.Ref.CurrentNode.Equal(successor) || taskExecution.Agent == nil {
+			continue
+		}
+		pending, ok := taskExecution.PendingPrompts[questionCallID]
+		if !ok || pending.Kind != sessionruntime.PendingPromptKindQuestion || pending.StepID != pendingPrompt.GetQuestion().GetStepId() {
+			continue
+		}
+		if len(taskExecution.PendingPrompts) != 1 {
+			t.Fatalf("successor pending prompts = %+v, want the first Question only", taskExecution.PendingPrompts)
+		}
+		pendingScopeID = taskExecution.Agent.ScopeID
+		foundPendingQuestion = true
+		break
+	}
+	if !foundPendingQuestion {
+		t.Fatalf("published Question %q does not belong to the successor's Exact Execution Scope", questionCallID)
+	}
+	execution, live := f.authority.SessionExecution(sessionID)
+	if !live || execution.Scope().ID() != pendingScopeID {
+		t.Fatalf("pending Question scope %s is not the live successor execution", pendingScopeID)
+	}
+	workflowRef, workflowScoped := execution.Scope().Workflow()
+	if !workflowScoped || !workflowRef.CurrentNode.Equal(successor) {
+		t.Fatalf("pending Question belongs to Workflow execution %+v, want successor %+v", workflowRef, successor)
+	}
+
+	requests := compactionClient.Requests()
+	if len(requests) != 3 {
+		t.Fatalf("provider request count before answering = %d, want source shell, source completion, and successor's first Question", len(requests))
+	}
+	successorRequest := requests[2]
+	hasBackgroundNotice := false
+	hasCompactionSummary := false
+	for _, item := range successorRequest.Items {
+		hasBackgroundNotice = hasBackgroundNotice ||
+			(item.Type == llm.ResponseItemTypeMessage &&
+				item.MessageType != nil &&
+				*item.MessageType == llm.MessageTypeBackgroundNotice)
+		hasCompactionSummary = hasCompactionSummary ||
+			item.Type == llm.ResponseItemTypeCompaction ||
+			(item.Type == llm.ResponseItemTypeMessage &&
+				item.MessageType != nil &&
+				*item.MessageType == llm.MessageTypeCompactionSummary)
+	}
+	if !hasBackgroundNotice || !hasCompactionSummary {
+		t.Fatalf(
+			"successor's first request has background notice=%t, prepared compaction summary=%t",
+			hasBackgroundNotice,
+			hasCompactionSummary,
+		)
+	}
+	if got := len(compactionClient.CompactionCalls()); got != 1 {
+		t.Fatalf("Workflow compaction calls = %d, want the one prepared summary reused by the successor", got)
+	}
+
+	answer := "accepted successor answer"
+	results, err := f.authority.ResolvePromptBatch(t.Context(), sessionID, pendingStepID, []sessionruntime.PromptAnswerCommand{{
+		ToolCallID: questionCallID,
+		Payload: sessionruntime.PromptQuestionAnswerCommand{
+			Answer: askquestion.AskQuestionAnswer{Freeform: textutil.Value(answer)},
+		},
+	}})
+	if err != nil || len(results) != 1 || results[0].Outcome != sessionruntime.PromptAnswerOutcomeResolved {
+		t.Fatalf("resolve successor Question = (%+v, %v)", results, err)
+	}
+	f.waitForTaskQuiescence(t, task.ID)
+
+	requests = compactionClient.Requests()
+	if len(requests) != 4 {
+		t.Fatalf("provider request count after answering = %d, want one successor follow-up request", len(requests))
+	}
+	answerReachedSuccessor := false
+	for _, item := range requests[3].Items {
+		if item.Type == llm.ResponseItemTypeFunctionCallOutput &&
+			item.CallID != nil &&
+			*item.CallID == string(questionCallID) &&
+			strings.Contains(string(item.Output), answer) {
+			answerReachedSuccessor = true
+		}
+	}
+	if !answerReachedSuccessor {
+		t.Fatalf("successor's follow-up request did not include the answer for Question %s", questionCallID)
+	}
+}
+
+type gatedWorkflowCompactionClient struct {
+	*compactingScriptedClient
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (c *gatedWorkflowCompactionClient) Compact(
+	ctx context.Context,
+	request llm.CompactionRequest,
+) (llm.CompactionResponse, error) {
+	select {
+	case c.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-c.release:
+	case <-ctx.Done():
+		return llm.CompactionResponse{}, context.Cause(ctx)
+	}
+	return c.compactingScriptedClient.Compact(ctx, request)
+}
+
+func (c *gatedWorkflowCompactionClient) releaseCompaction() {
+	c.once.Do(func() { close(c.release) })
 }
 
 func createCurrentNodeApprovalLoopWorkflow(
