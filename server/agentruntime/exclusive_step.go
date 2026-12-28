@@ -44,6 +44,7 @@ type exclusiveRunState struct {
 	startedAt         time.Time
 	closing           bool
 	interrupted       bool
+	runtimeAbort      *resultGroupFatal
 	turnStateLifetime *llm.CodexTurnStateLifetime
 }
 
@@ -135,6 +136,10 @@ func (s *defaultExclusiveStepLifecycle) run(ctx context.Context, options exclusi
 }
 
 func (s *defaultExclusiveStepLifecycle) finishStep(stepID string, options exclusiveStepOptions, err error) error {
+	if fatal, ok := resultGroupFatalFromError(err); ok {
+		s.closeActiveStepQueue(stepID)
+		return s.finishRuntimeAbort(stepID, options, fatal)
+	}
 	if isAgentStepKind(options.ActiveKind) {
 		if drainErr := s.engine.drainRuntimeOperations(context.Background()); drainErr != nil &&
 			!errors.Is(drainErr, ErrEngineClosed) {
@@ -143,6 +148,9 @@ func (s *defaultExclusiveStepLifecycle) finishStep(stepID string, options exclus
 		err = errors.Join(err, s.engine.takeApprovalCommentaryError(stepID))
 	}
 	s.closeActiveStepQueue(stepID)
+	if fatal := s.takeRuntimeAbort(stepID); fatal != nil {
+		err = errors.Join(err, fatal)
+	}
 	if fatal, ok := resultGroupFatalFromError(err); ok {
 		return s.finishRuntimeAbort(stepID, options, fatal)
 	}
@@ -172,11 +180,51 @@ func (s *defaultExclusiveStepLifecycle) finishStep(stepID string, options exclus
 	return err
 }
 
+func (s *defaultExclusiveStepLifecycle) requestRuntimeAbort(fatal *resultGroupFatal) bool {
+	if fatal == nil {
+		return false
+	}
+	s.mu.Lock()
+	run := s.active
+	if run == nil {
+		run = s.suspended
+	}
+	if run == nil || run.closing {
+		s.mu.Unlock()
+		return false
+	}
+	if run.runtimeAbort == nil {
+		run.runtimeAbort = fatal
+	}
+	cancel := run.cancel
+	s.mu.Unlock()
+	s.engine.runtimeFIFO.BeginClose()
+	if cancel != nil {
+		cancel()
+	}
+	return true
+}
+
+func (s *defaultExclusiveStepLifecycle) takeRuntimeAbort(stepID string) *resultGroupFatal {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, run := range []*exclusiveRunState{s.active, s.suspended} {
+		if run == nil || run.stepID != stepID {
+			continue
+		}
+		fatal := run.runtimeAbort
+		run.runtimeAbort = nil
+		return fatal
+	}
+	return nil
+}
+
 func (s *defaultExclusiveStepLifecycle) finishRuntimeAbort(
 	stepID string,
 	options exclusiveStepOptions,
 	fatal *resultGroupFatal,
 ) error {
+	s.engine.runtimeFIFO.BeginClose()
 	liveErr := error(fatal)
 	var ancillaryErr error
 	if resetErr := s.engine.resetReasoningAndClearStreamingState(stepID); resetErr != nil {
@@ -197,8 +245,15 @@ func (s *defaultExclusiveStepLifecycle) finishRuntimeAbort(
 	if publishLiveRunFinished != nil {
 		publishLiveRunFinished()
 	}
-	s.engine.surfaceRunError(errors.Join(ancillaryErr, publicationErr))
-	s.engine.SetStreamingError(runtimeAbortFeedbackMessage(fatal))
+	s.engine.surfaceRunErrorRaw(errors.Join(ancillaryErr, publicationErr))
+	message := runtimeAbortFeedbackMessage(fatal)
+	if message != "" {
+		if streamErr := s.engine.steerLifecycleClose(
+			steering.StreamingErrorUpdated[*outputReducer](&message),
+		); streamErr != nil {
+			ancillaryErr = errors.Join(ancillaryErr, streamErr)
+		}
+	}
 	s.engine.closeAdmissionAfterRuntimeAbort()
 	return &resultGroupRuntimeAbort{
 		fatal:     fatal,

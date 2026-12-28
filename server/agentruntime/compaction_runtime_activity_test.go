@@ -25,10 +25,7 @@ func TestActiveStepSnapshotProjectsAuthoritativeCompactionActivity(t *testing.T)
 		if active := engine.ActiveStepSnapshot(); active == nil || active.StepID != stepID || active.ActiveKind != ActiveKindCompaction {
 			t.Fatalf("compaction activity = %+v", active)
 		}
-		if err := engine.steer(
-			stepID,
-			steering.CompactionFinishedWithBackgroundNotices[*outputReducer](stepID, nil),
-		); err != nil {
+		if err := engine.steer(stepID, steering.CompactionFinished[*outputReducer]()); err != nil {
 			return err
 		}
 		if restored := engine.ActiveStepSnapshot(); restored == nil || restored.ActiveKind != ActiveKindUserTurn {

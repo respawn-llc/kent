@@ -362,8 +362,12 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, err
 	}
 	defer func() {
-		if finishErr := e.backgroundFlow.finishCompaction(stepID); finishErr != nil {
-			err = errors.Join(err, fmt.Errorf("finish compaction and commit deferred background notices: %w", finishErr))
+		if finishErr := e.steer(stepID, steering.CompactionFinished[*outputReducer]()); finishErr != nil {
+			if fatal, ok := resultGroupFatalFromError(finishErr); ok && fatal.Committed {
+				e.backgroundFlow.reportCommittedNoticeFailure(fatal)
+			} else {
+				err = errors.Join(err, fmt.Errorf("finish compaction and commit deferred background notices: %w", finishErr))
+			}
 		}
 	}()
 

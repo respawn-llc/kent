@@ -173,7 +173,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 		t.Fatalf("goal = %+v", snapshot.Goal)
 	}
 
-	if err := engine.steer(stepID, steering.CompactionFinishedWithBackgroundNotices[*outputReducer](stepID, nil),
+	if err := engine.steer(stepID, steering.CompactionFinished[*outputReducer](),
 		steering.CompactionCompleted[*outputReducer](compactionModeManual, "local", "openai", 8),
 	); err != nil {
 		t.Fatalf("steer terminal owner events: %v", err)

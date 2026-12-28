@@ -410,27 +410,16 @@ func (out *outputReducer) CompactionActivity(mode compactionMode, count int) err
 	return out.emitRaw(Event{Kind: EventRuntimeActivityChanged})
 }
 
-func (out *outputReducer) CompactionFinishedWithBackgroundNotices(
-	stepID string,
-	notices []BackgroundShellEvent,
-) error {
-	identity, err := runtimeids.ParseStepID(stepID)
+func (out *outputReducer) CompactionFinished() error {
+	stepID, err := out.requireExactStepID()
 	if err != nil {
 		return err
 	}
-	out.compaction.ClearActive(identity.String())
-	if err := out.emitRaw(Event{
-		Kind:   EventRuntimeActivityChanged,
-		StepID: &stepID,
-	}); err != nil {
+	out.compaction.ClearActive(stepID)
+	if err := out.emitRaw(Event{Kind: EventRuntimeActivityChanged}); err != nil {
 		return err
 	}
-	for _, notice := range notices {
-		if err := out.BackgroundNotice(notice); err != nil {
-			return err
-		}
-	}
-	return nil
+	return out.backgroundFlow.commitDeferredDeveloperNotices(out)
 }
 
 func (out *outputReducer) AgentActivity(completedAt time.Time) error {

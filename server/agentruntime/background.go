@@ -131,7 +131,10 @@ func (r runtimeReducer) BackgroundUpdate(_ context.Context, u backgroundUpdate) 
 	if notice != nil {
 		switch notice.policy {
 		case backgroundNoticePolicyCommitOnly:
-			b.commitStagedDeveloperNotice(notice)
+			if err := b.commitStagedDeveloperNotice(notice); err != nil {
+				b.abortRuntimeAfterBackgroundNoticeFailure(err)
+				return struct{}{}, err
+			}
 		case backgroundNoticePolicyScheduleTurn:
 			b.activateDeveloperNotice(notice)
 		default:
@@ -144,83 +147,158 @@ func (r runtimeReducer) BackgroundUpdate(_ context.Context, u backgroundUpdate) 
 	return struct{}{}, nil
 }
 
-func (b *defaultBackgroundNoticeScheduler) commitStagedDeveloperNotice(notice *queuedBackgroundNotice) {
+func (b *defaultBackgroundNoticeScheduler) commitStagedDeveloperNotice(notice *queuedBackgroundNotice) error {
 	b.engine.outputMutationMu.Lock()
+	defer b.engine.outputMutationMu.Unlock()
 	if b.engine.compaction.ActiveSnapshot() != nil {
 		b.markReady(notice)
-		b.engine.outputMutationMu.Unlock()
-		return
+		return nil
 	}
-	if !b.removePendingNotices(func(pending *queuedBackgroundNotice) bool {
+	if len(b.removePendingNotices(func(pending *queuedBackgroundNotice) bool {
 		return pending == notice
-	}) {
-		b.engine.outputMutationMu.Unlock()
-		return
+	})) == 0 {
+		return nil
 	}
 	receipt, err := b.engine.applySteering(
 		sessionSteeringProvenance(),
 		steering.BackgroundNotice[*outputReducer](notice.event),
 	)
-	b.engine.outputMutationMu.Unlock()
-	if err == nil && receipt.Committed {
-		return
+	return backgroundNoticeCommitError(receipt.Committed, err)
+}
+
+func backgroundNoticeCommitError(committed bool, err error) error {
+	if err == nil && committed {
+		return nil
 	}
 	if err == nil {
 		err = errors.New("background notice persistence did not commit")
 	}
-	b.engine.surfaceRunErrorRaw(err)
+	return &resultGroupFatal{Committed: committed, Cause: err}
 }
 
-func (b *defaultBackgroundNoticeScheduler) markReady(notice *queuedBackgroundNotice) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, pending := range b.pending {
+func (b *defaultBackgroundNoticeScheduler) abortRuntimeAfterBackgroundNoticeFailure(err error) {
+	fatal, isFatal := resultGroupFatalFromError(err)
+	if !isFatal {
+		b.engine.surfaceRunErrorRaw(err)
+		return
+	}
+	if fatal.Committed {
+		b.reportCommittedNoticeFailure(fatal)
+		return
+	}
+	if b.engine.stepLifecycle.requestRuntimeAbort(fatal) {
+		return
+	}
+	if !b.engine.launchLifecycleTask(func(context.Context) *resultGroupFatal {
+		message := runtimeAbortFeedbackMessage(fatal)
+		if message != "" {
+			if steerErr := b.engine.steerLifecycleClose(
+				steering.StreamingErrorUpdated[*outputReducer](&message),
+			); steerErr != nil {
+				b.engine.surfaceRunErrorRaw(steerErr)
+			}
+		}
+		b.engine.closeAdmissionAfterRuntimeAbort()
+		return fatal
+	}) {
+		b.engine.closeAdmissionAfterRuntimeAbort()
+	}
+}
+
+func (b *defaultBackgroundNoticeScheduler) reportCommittedNoticeFailure(fatal *resultGroupFatal) {
+	if fatal == nil {
+		return
+	}
+	message := runtimeAbortFeedbackMessage(fatal)
+	if message == "" {
+		return
+	}
+	if err := b.engine.steerLifecycleClose(
+		steering.StreamingErrorUpdated[*outputReducer](&message),
+	); err != nil {
+		b.engine.surfaceRunErrorRaw(err)
+	}
+}
+
+func (b *defaultBackgroundNoticeScheduler) markReadyLocked(notice *queuedBackgroundNotice) bool {
+	for index, pending := range b.pending {
 		if pending == notice {
+			if pending.ready {
+				return true
+			}
 			pending.ready = true
-			return
+			b.moveNoticeIntoReadyOrderLocked(index)
+			return true
 		}
+	}
+	return false
+}
+
+func (b *defaultBackgroundNoticeScheduler) moveNoticeIntoReadyOrderLocked(index int) {
+	for index > 0 && !b.pending[index-1].ready {
+		b.pending[index], b.pending[index-1] = b.pending[index-1], b.pending[index]
+		index--
 	}
 }
 
-func (b *defaultBackgroundNoticeScheduler) finishCompaction(stepID string) error {
-	b.engine.outputMutationMu.Lock()
-	defer b.engine.outputMutationMu.Unlock()
-
+func (b *defaultBackgroundNoticeScheduler) markReady(notice *queuedBackgroundNotice) bool {
 	b.mu.Lock()
-	deferred := make([]BackgroundShellEvent, 0)
-	pending := b.pending[:0]
-	for _, notice := range b.pending {
-		if notice.deferredUntilCompactionEnds() {
-			deferred = append(deferred, notice.event)
-		} else {
-			pending = append(pending, notice)
-		}
-	}
-	b.pending = pending
-	if !hasReadyBackgroundNotice(b.pending) {
-		b.scheduled = false
-	}
-	b.mu.Unlock()
-
-	receipt, err := b.engine.applySteering(
-		sessionSteeringProvenance(),
-		steering.CompactionFinishedWithBackgroundNotices[*outputReducer](stepID, deferred),
-	)
-	if err == nil && len(deferred) > 0 && !receipt.Committed {
-		err = errors.New("background notice persistence did not commit")
-	}
-	return err
+	defer b.mu.Unlock()
+	return b.markReadyLocked(notice)
 }
 
-func (b *defaultBackgroundNoticeScheduler) removePendingNotices(matches func(*queuedBackgroundNotice) bool) bool {
+func (b *defaultBackgroundNoticeScheduler) commitDeferredDeveloperNotices(out *outputReducer) error {
+	var postCommitErr error
+	for {
+		var deferred *queuedBackgroundNotice
+		removed := b.removePendingNotices(func(pending *queuedBackgroundNotice) bool {
+			if deferred != nil || !pending.deferredUntilCompactionEnds() {
+				return false
+			}
+			deferred = pending
+			return true
+		})
+		if len(removed) == 0 {
+			if postCommitErr != nil {
+				return &resultGroupFatal{Committed: true, Cause: postCommitErr}
+			}
+			return nil
+		}
+
+		sessionOut := outputReducer{
+			Engine:             out.Engine,
+			steeringProvenance: sessionSteeringProvenance(),
+			writer:             out.writer,
+		}
+		err := sessionOut.BackgroundNotice(deferred.event)
+		out.receipt = sessionOut.receipt
+		if err := backgroundNoticeCommitError(sessionOut.receipt.Committed, err); err != nil {
+			fatal, ok := resultGroupFatalFromError(err)
+			if !ok {
+				return err
+			}
+			if !fatal.Committed {
+				return &resultGroupFatal{
+					Committed: false,
+					Cause:     errors.Join(postCommitErr, fatal.Cause),
+				}
+			}
+			postCommitErr = errors.Join(postCommitErr, fatal.Cause)
+		}
+	}
+}
+
+func (b *defaultBackgroundNoticeScheduler) removePendingNotices(
+	matches func(*queuedBackgroundNotice) bool,
+) []*queuedBackgroundNotice {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	removed := false
+	var removed []*queuedBackgroundNotice
 	filtered := b.pending[:0]
 	for _, pending := range b.pending {
 		if matches(pending) {
-			removed = true
+			removed = append(removed, pending)
 			continue
 		}
 		filtered = append(filtered, pending)
@@ -329,6 +407,9 @@ func (b *defaultBackgroundNoticeScheduler) appendDeveloperNotice(
 	}
 	b.mu.Lock()
 	b.pending = append(b.pending, notice)
+	if ready {
+		b.moveNoticeIntoReadyOrderLocked(len(b.pending) - 1)
+	}
 	b.mu.Unlock()
 	return notice
 }
@@ -339,16 +420,9 @@ func (b *defaultBackgroundNoticeScheduler) activateDeveloperNotice(notice *queue
 	}
 	shouldSchedule := false
 	b.mu.Lock()
-	for _, pending := range b.pending {
-		if pending != notice {
-			continue
-		}
-		pending.ready = true
-		if pending.runnable() && !b.scheduled && !b.engine.stepLifecycle.IsBusy() {
-			b.scheduled = true
-			shouldSchedule = true
-		}
-		break
+	if b.markReadyLocked(notice) && notice.runnable() && !b.scheduled && !b.engine.stepLifecycle.IsBusy() {
+		b.scheduled = true
+		shouldSchedule = true
 	}
 	b.mu.Unlock()
 	if shouldSchedule {
@@ -373,37 +447,16 @@ func (b *defaultBackgroundNoticeScheduler) scheduleReadyNotice() {
 	}
 }
 
-func (b *defaultBackgroundNoticeScheduler) drainPendingNotices() []*queuedBackgroundNotice {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	pending := make([]*queuedBackgroundNotice, 0, len(b.pending))
-	staged := b.pending[:0]
-	for _, notice := range b.pending {
-		if notice.runnable() {
-			pending = append(pending, notice)
-		} else {
-			staged = append(staged, notice)
-		}
-	}
-	b.pending = staged
-	b.scheduled = false
-	return pending
-}
-
-func (b *defaultBackgroundNoticeScheduler) restorePendingNotices(notices []*queuedBackgroundNotice) {
-	if len(notices) == 0 {
-		return
-	}
-	b.mu.Lock()
-	b.pending = append(append([]*queuedBackgroundNotice(nil), notices...), b.pending...)
-	b.scheduled = false
-	b.mu.Unlock()
-}
-
 func (b *defaultBackgroundNoticeScheduler) flushPendingNotices(stepID string) (int, error) {
-	pending := b.drainPendingNotices()
+	pending := b.pendingSnapshot()
 	flushed := 0
-	for index, notice := range pending {
+	var postCommitErr error
+	for _, notice := range pending {
+		if len(b.removePendingNotices(func(pending *queuedBackgroundNotice) bool {
+			return pending == notice
+		})) == 0 {
+			continue
+		}
 		receipt, err := b.engine.steerWithCommitReceipt(
 			stepID,
 			steering.BackgroundNotice[*outputReducer](notice.event),
@@ -411,18 +464,22 @@ func (b *defaultBackgroundNoticeScheduler) flushPendingNotices(stepID string) (i
 		if receipt.Committed {
 			flushed++
 		}
-		if err != nil {
-			restore := pending[index:]
-			if receipt.Committed {
-				restore = pending[index+1:]
+		if err := backgroundNoticeCommitError(receipt.Committed, err); err != nil {
+			fatal, ok := resultGroupFatalFromError(err)
+			if !ok {
+				return flushed, err
 			}
-			b.restorePendingNotices(restore)
-			return flushed, err
+			if !fatal.Committed {
+				return flushed, &resultGroupFatal{
+					Committed: false,
+					Cause:     errors.Join(postCommitErr, fatal.Cause),
+				}
+			}
+			postCommitErr = errors.Join(postCommitErr, fatal.Cause)
 		}
-		if !receipt.Committed {
-			b.restorePendingNotices(pending[index:])
-			return flushed, fmt.Errorf("background notice persistence did not commit")
-		}
+	}
+	if postCommitErr != nil {
+		return flushed, &resultGroupFatal{Committed: true, Cause: postCommitErr}
 	}
 	return flushed, nil
 }
@@ -443,9 +500,9 @@ func (b *defaultBackgroundNoticeScheduler) ConsumePendingBackgroundNotice(sessio
 	if sessionID == "" {
 		return false
 	}
-	return b.removePendingNotices(func(notice *queuedBackgroundNotice) bool {
+	return len(b.removePendingNotices(func(notice *queuedBackgroundNotice) bool {
 		return strings.TrimSpace(notice.event.ID) == sessionID
-	})
+	})) > 0
 }
 
 func (b *defaultBackgroundNoticeScheduler) ScheduleIfIdle() {
@@ -515,7 +572,11 @@ func (b *defaultBackgroundNoticeScheduler) runQueuedNotices(ctx context.Context)
 		}
 		flushed, flushErr := b.flushPendingNotices(stepID)
 		if flushErr != nil {
-			return flushErr
+			fatal, isFatal := resultGroupFatalFromError(flushErr)
+			if !isFatal || !fatal.Committed {
+				return flushErr
+			}
+			b.reportCommittedNoticeFailure(fatal)
 		}
 		if flushed == 0 {
 			return nil
