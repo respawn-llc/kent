@@ -243,6 +243,26 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 		reopened.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("restored boundary did not have one successful consumption")
 	}
+	resumedRequest := buildActiveTurnRequestForTest(t, reopened, nil, true)
+	backgroundNotices, preparedSummaries := 0, 0
+	for _, item := range resumedRequest.Items {
+		if item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil &&
+			*item.MessageType == llm.MessageTypeBackgroundNotice {
+			backgroundNotices++
+		}
+		if item.Type == llm.ResponseItemTypeCompaction ||
+			item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil &&
+				*item.MessageType == llm.MessageTypeCompactionSummary {
+			preparedSummaries++
+		}
+	}
+	if backgroundNotices != 1 || preparedSummaries != 1 {
+		t.Fatalf(
+			"reopened request has background notices=%d and prepared summaries=%d, want one each",
+			backgroundNotices,
+			preparedSummaries,
+		)
+	}
 
 	stepID = runtimeTestStepID("ordinary-replacement")
 	stepID, restoreStep := holdActiveTestRun(t, reopened, ActiveKindUserTurn)
@@ -787,13 +807,11 @@ func commitWorkflowPostCompletionTestSummary(t *testing.T, engine *Engine) {
 				Content: textutil.Value("completed assignment"),
 			}}),
 		}
-		_, _, appendPosition := engine.transcriptRuntimeState().SnapshotRequestItemsWithAppendPosition()
 		_, err := engine.replaceCompactedHistory(
 			runtimeTestStepID("post-completion"),
 			string(session.CompactionEngineLocal),
 			compactionModeWorkflowPostCompletion,
 			output,
-			appendPosition,
 		)
 		return err
 	})

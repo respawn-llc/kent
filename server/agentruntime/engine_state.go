@@ -731,7 +731,6 @@ type historyReplacementPayload struct {
 	Items                             []llm.ResponseItem                 `json:"items"`
 	CacheMetadata                     []session.CacheMetadataObservation `json:"cache_metadata,omitempty"`
 	Output                            *compactionOutput                  `json:"-"`
-	backgroundNoticeAppendPosition    *int                               `json:"-"`
 }
 
 func (e *Engine) setLastUsage(usage llm.Usage) {

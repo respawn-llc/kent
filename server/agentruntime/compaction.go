@@ -340,8 +340,7 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, errCompactionDisabledModeNone
 	}
 
-	input, replacementEnd, appendPosition := e.transcriptRuntimeState().SnapshotRequestItemsWithAppendPosition()
-	if len(input) == 0 {
+	if !e.transcriptRuntimeState().HasRequestItems() {
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
 
@@ -366,7 +365,13 @@ func (e *Engine) compactNow(
 		if err := e.steer(stepID, steering.CompactionFinished[*outputReducer]()); err != nil {
 			e.surfaceRunError(fmt.Errorf("clear compaction activity: %w", err))
 		}
+		e.backgroundFlow.commitDeferredDeveloperNotices()
 	}()
+
+	input, replacementEnd := e.transcriptRuntimeState().SnapshotRequestItems()
+	if len(input) == 0 {
+		return compactionResult{}, session.CommitReceipt{}, nil
+	}
 	if err := e.steer(stepID, steering.CompactionStarted[*outputReducer](mode, providerID)); err != nil {
 		return compactionResult{}, session.CommitReceipt{}, err
 	}
@@ -472,7 +477,7 @@ func (e *Engine) compactNow(
 			}
 		}
 	}
-	replacementReceipt, replacementErr := e.replaceCompactedHistory(stepID, result.engine, mode, output, appendPosition)
+	replacementReceipt, replacementErr := e.replaceCompactedHistory(stepID, result.engine, mode, output)
 	if !replacementReceipt.Committed {
 		if replacementErr == nil {
 			replacementErr = errors.New("history replacement returned an uncommitted receipt without an error")

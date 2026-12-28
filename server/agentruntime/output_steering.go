@@ -314,7 +314,6 @@ func steerHistoryReplacementIntent(
 	compactionNumber int,
 	lastCommittedAssistantFinalAnswer *string,
 	output compactionOutput,
-	backgroundNoticeAppendPosition int,
 ) steeringIntent {
 	return historyReplacementIntent(historyReplacementPayload{
 		Engine:                            normalizeHistoryReplacementEngine(engine),
@@ -322,7 +321,6 @@ func steerHistoryReplacementIntent(
 		CompactionNumber:                  textutil.Value(compactionNumber),
 		LastCommittedAssistantFinalAnswer: textutil.Pointer(lastCommittedAssistantFinalAnswer),
 		Output:                            &output,
-		backgroundNoticeAppendPosition:    textutil.Value(backgroundNoticeAppendPosition),
 	})
 }
 
@@ -668,13 +666,6 @@ func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
 }
 
 func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacementPayload) (session.CommitReceipt, error) {
-	if payload.Output != nil && payload.backgroundNoticeAppendPosition != nil {
-		notices, err := e.transcriptRuntimeState().BackgroundNoticesAppendedSince(*payload.backgroundNoticeAppendPosition)
-		if err != nil {
-			return session.CommitReceipt{}, err
-		}
-		payload.Output.summary = append(payload.Output.summary, notices...)
-	}
 	projectedStart := e.CommittedTranscriptEntryCount()
 	payload.CommittedEntryStart = &projectedStart
 	payload.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()

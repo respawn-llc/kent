@@ -423,11 +423,11 @@ func (a *Authority) routeBackgroundEvent(event shelltool.Event) bool {
 	if resource == nil || resource.ref.Generation() != correlation.ResourceGeneration() {
 		return false
 	}
-	delivered, routeErr := a.deliverBackgroundEvent(resource, event)
-	if routeErr != nil && !errors.Is(routeErr, serverapi.ErrRuntimeUnavailable) && resource.logger != nil {
-		resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, routeErr.Error())
+	deliveryErr := a.deliverBackgroundEvent(resource, event)
+	if deliveryErr != nil && !errors.Is(deliveryErr, serverapi.ErrRuntimeUnavailable) && resource.logger != nil {
+		resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, deliveryErr.Error())
 	}
-	return delivered
+	return deliveryErr == nil
 }
 
 func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID, event shelltool.Event) bool {
@@ -444,19 +444,13 @@ func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID,
 		}
 		a.mu.Unlock()
 
-		delivered, routeErr := a.deliverBackgroundEvent(resource, event)
-		if !delivered && routeErr == nil {
-			routeErr = errors.New("background shell update was not admitted")
-		}
-		if delivered {
-			if routeErr != nil && resource.logger != nil {
-				resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, routeErr.Error())
-			}
+		deliveryErr := a.deliverBackgroundEvent(resource, event)
+		if deliveryErr == nil {
 			return true
 		}
-		if !errors.Is(routeErr, serverapi.ErrRuntimeUnavailable) {
+		if !errors.Is(deliveryErr, serverapi.ErrRuntimeUnavailable) {
 			if resource.logger != nil {
-				resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, routeErr.Error())
+				resource.logger.Logf("runtime.background.route.failed process_id=%s error=%q", event.Snapshot.ID, deliveryErr.Error())
 			}
 			return false
 		}
@@ -475,7 +469,7 @@ func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID,
 	}
 }
 
-func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shelltool.Event) (bool, error) {
+func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shelltool.Event) error {
 	backgroundEvent := runtimeBackgroundShellEvent(resource, event)
 	terminal := event.Type == shelltool.EventCompleted || event.Type == shelltool.EventKilled
 	queueNotice := terminal && !event.NoticeSuppressed
@@ -489,30 +483,35 @@ func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shellt
 	workflowNoticeOnly := queueNotice &&
 		(workflowExecution || (current == nil && resourceSessionHasWorkflowContract(resource)))
 	if queueNotice && current == nil && !workflowNoticeOnly {
-		delivered := false
 		err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
 			if recordErr := engine.RecordBackgroundShellUpdate(backgroundEvent); recordErr != nil {
 				return recordErr
 			}
-			delivered = true
 			return nil
 		})
-		if err != nil || !delivered {
-			return delivered, err
+		if err != nil {
+			return backgroundDeliveryError(err)
 		}
 		a.startBackgroundContinuation(resource, backgroundEvent)
-		return true, nil
-	}
-	delivered := false
-	err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
-		if workflowNoticeOnly {
-			delivered = engine.HandleBackgroundShellUpdateNoticeOnly(backgroundEvent)
-		} else {
-			delivered = engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
-		}
 		return nil
+	}
+	err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
+		var updateErr error
+		if workflowNoticeOnly {
+			updateErr = engine.HandleBackgroundShellUpdateNoticeOnly(backgroundEvent)
+		} else {
+			updateErr = engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
+		}
+		return backgroundDeliveryError(updateErr)
 	})
-	return delivered, err
+	return err
+}
+
+func backgroundDeliveryError(err error) error {
+	if errors.Is(err, runtime.ErrEngineClosed) {
+		return errors.Join(serverapi.ErrRuntimeUnavailable, err)
+	}
+	return err
 }
 
 func (a *Authority) startBackgroundContinuation(resource *agentResource, event runtime.BackgroundShellEvent) {

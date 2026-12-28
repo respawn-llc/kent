@@ -68,25 +68,26 @@ import (
 const currentNodeRunnerWait = 60 * time.Second
 
 type currentNodeRunnerFixture struct {
-	cfg              config.App
-	metadata         *metadata.Store
-	store            *workflowstore.Store
-	authority        *sessionruntime.Authority
-	runtimes         *registry.RuntimeRegistry
-	controller       *workflowexecution.CurrentNodeController
-	starter          *Starter
-	executionTargets *worktree.Service
-	projectID        string
-	workspaceID      string
-	workspace        string
-	client           currentNodeRunnerClient
-	roles            testsetup.RoleResolver
-	persistenceGate  *sessiontest.PersistenceGate
-	background       *shell.Manager
-	controllerClose  error
-	events           currentNodeRunnerEvents
-	configLoaders    config.Loaders
-	configSnapshot   atomic.Pointer[config.App]
+	cfg               config.App
+	metadata          *metadata.Store
+	store             *workflowstore.Store
+	authority         *sessionruntime.Authority
+	runtimes          *registry.RuntimeRegistry
+	controller        *workflowexecution.CurrentNodeController
+	starter           *Starter
+	executionTargets  *worktree.Service
+	projectID         string
+	workspaceID       string
+	workspace         string
+	client            currentNodeRunnerClient
+	roles             testsetup.RoleResolver
+	persistenceGate   *sessiontest.PersistenceGate
+	background        *shell.Manager
+	backgroundUpdates chan agentruntime.BackgroundShellEvent
+	controllerClose   error
+	events            currentNodeRunnerEvents
+	configLoaders     config.Loaders
+	configSnapshot    atomic.Pointer[config.App]
 
 	mu             sync.Mutex
 	clientRequests []runtimewire.RuntimeClientRequest
@@ -274,6 +275,9 @@ func newCurrentNodeRunnerFixtureForConfig(
 		roles:       roles,
 		background:  background,
 	}
+	if background != nil {
+		fixture.backgroundUpdates = make(chan agentruntime.BackgroundShellEvent, 32)
+	}
 	if !fromDisk {
 		fixture.setCurrentNodeConfig(base)
 		fixture.configLoaders = testsetup.ConfigSnapshotLoaders(func() config.App { return *fixture.configSnapshot.Load() })
@@ -305,6 +309,14 @@ func newCurrentNodeRunnerFixtureForConfig(
 		Background:                    background,
 		PromptFeed:                    fixture.runtimes,
 		EventFeed: func(resource runtimeids.SessionResourceRef, event agentruntime.Event) {
+			if fixture.backgroundUpdates != nil &&
+				event.Kind == agentruntime.EventBackgroundUpdated &&
+				event.Background != nil {
+				select {
+				case fixture.backgroundUpdates <- *event.Background:
+				default:
+				}
+			}
 			fixture.runtimes.PublishAuthorityRuntimeEvent(resource, event)
 			fixture.events.publish()
 		},
@@ -4898,33 +4910,17 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 		t.Fatalf("release background shell: %v", err)
 	}
 
-	noticeDeadline := time.NewTimer(currentNodeRunnerWait)
-	defer noticeDeadline.Stop()
+	completionDeadline := time.NewTimer(currentNodeRunnerWait)
+	defer completionDeadline.Stop()
+waitForCompletion:
 	for {
-		changed := f.events.subscribe()
-		noticeCommitted := false
-		if err := f.authority.WithCurrentRuntime(t.Context(), sessionID, func(_ context.Context, engine *agentruntime.Engine) error {
-			page, err := engine.TranscriptNewestSegmentPage()
-			if err != nil {
-				return err
-			}
-			for _, entry := range page.Snapshot.Entries {
-				if entry.MessageType == llm.MessageTypeBackgroundNotice {
-					noticeCommitted = true
-					break
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("read transcript while compaction is gated: %v", err)
-		}
-		if noticeCommitted {
-			break
-		}
 		select {
-		case <-changed:
-		case <-noticeDeadline.C:
-			t.Fatal("background completion notice did not commit while Workflow compaction was gated")
+		case event := <-f.backgroundUpdates:
+			if event.Type == agentruntime.BackgroundShellEventCompleted {
+				break waitForCompletion
+			}
+		case <-completionDeadline.C:
+			t.Fatal("background completion did not arrive while Workflow compaction was gated")
 		}
 	}
 	compactionClient.releaseCompaction()
@@ -5081,35 +5077,69 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 	if len(requests) != 4 {
 		t.Fatalf("provider request count after answering = %d, want one successor follow-up request", len(requests))
 	}
-	answerReachedSuccessor := false
+	var dispatchedQuestionResult json.RawMessage
+	dispatchedQuestionResultPresent := false
 	for _, item := range requests[3].Items {
 		if item.Type == llm.ResponseItemTypeFunctionCallOutput &&
 			item.CallID != nil &&
 			*item.CallID == string(questionCallID) {
-			answerReachedSuccessor = true
+			if dispatchedQuestionResultPresent {
+				t.Fatalf("successor follow-up contains duplicate results for Question %s", questionCallID)
+			}
+			dispatchedQuestionResult = append(json.RawMessage(nil), item.Output...)
+			dispatchedQuestionResultPresent = true
 		}
 	}
-	if !answerReachedSuccessor {
+	if !dispatchedQuestionResultPresent {
 		t.Fatalf("successor's follow-up request did not include the typed result for Question %s", questionCallID)
 	}
-	var storedAnswer *string
-	if err := f.authority.WithCurrentRuntime(t.Context(), sessionID, func(_ context.Context, engine *agentruntime.Engine) error {
-		page, err := engine.TranscriptNewestSegmentPage()
+
+	persistedSession, err := session.OpenByID(
+		f.cfg.PersistenceRoot,
+		sessionID.String(),
+		session.WithPersistedSessionResolver(f.metadata),
+	)
+	if err != nil {
+		t.Fatalf("open persisted successor Session: %v", err)
+	}
+	persistedLog, err := persistedSession.MaterializeEventLog()
+	if err != nil {
+		t.Fatalf("materialize successor Session event log: %v", err)
+	}
+	recentRecords, err := persistedLog.ReadRecentRecords(64)
+	if err != nil {
+		t.Fatalf("read recent successor Session records: %v", err)
+	}
+	var committedQuestionResult json.RawMessage
+	committedQuestionResultPresent := false
+	var committedAnswer *string
+	for _, record := range recentRecords.Records {
+		payload, err := record.Payload()
 		if err != nil {
-			return err
+			t.Fatalf("decode recent Session record: %v", err)
 		}
-		for _, entry := range page.Snapshot.Entries {
-			if entry.ToolCallID == questionCallID && entry.QuestionAnswer != nil {
-				storedAnswer = entry.QuestionAnswer.Freeform
-				break
+		if completion, ok := payload.(session.ToolCompletionRecord); ok &&
+			completion.CallID == string(questionCallID) {
+			if committedQuestionResultPresent {
+				t.Fatalf("Session contains duplicate completions for Question %s", questionCallID)
+			}
+			committedQuestionResult = append(json.RawMessage(nil), completion.Output...)
+			committedQuestionResultPresent = true
+			if completion.QuestionAnswer != nil {
+				committedAnswer = completion.QuestionAnswer.Freeform
 			}
 		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read typed successor answer: %v", err)
 	}
-	if storedAnswer == nil || *storedAnswer != answer {
-		t.Fatalf("stored result for Question %s = %v, want exact typed answer", questionCallID, storedAnswer)
+	if !committedQuestionResultPresent || !bytes.Equal(dispatchedQuestionResult, committedQuestionResult) {
+		t.Fatalf(
+			"successor dispatched result for Question %s differs from committed result: dispatched=%s committed=%s",
+			questionCallID,
+			dispatchedQuestionResult,
+			committedQuestionResult,
+		)
+	}
+	if committedAnswer == nil || *committedAnswer != answer {
+		t.Fatalf("committed result for Question %s = %v, want exact typed answer", questionCallID, committedAnswer)
 	}
 }
 
