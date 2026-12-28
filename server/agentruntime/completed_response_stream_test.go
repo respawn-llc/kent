@@ -745,7 +745,7 @@ func TestCompletedResponseFinalAnswerWithToolsFinalizesAfterToolPersistence(t *t
 			delta = event
 			deltaIndex = index
 		case EventToolCallStarted:
-			if event.ToolCall == nil || event.ToolCall.ID != callID {
+			if event.ToolCall == nil || event.ToolCall.ToolCallID != callID {
 				continue
 			}
 			if toolStart != nil {
@@ -911,7 +911,7 @@ func TestSubmitUserMessageFinalAnswerWithMixedToolCallsMaterializesAllToolsBefor
 		switch event.Kind {
 		case EventToolCallStarted:
 			if event.ToolCall != nil {
-				starts[string(event.ToolCall.ID)] = index
+				starts[string(event.ToolCall.ToolCallID)] = index
 			}
 		case EventToolCallCompleted:
 			if event.ToolResult != nil {

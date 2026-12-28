@@ -17,20 +17,9 @@ func NewWorkflowGraphSaveRequest(definition workflow.Definition, expectedVersion
 		request.NodeGroups = append(request.NodeGroups, group)
 	}
 	for _, node := range definition.Nodes {
-		groupID, groupPresent := workflow.NodeGroupID(node)
-		var groupIDPointer *string
-		if groupPresent {
-			groupIDPointer = &groupID
-		}
-		request.Nodes = append(request.Nodes, NodeRecord{
-			ID: workflow.NodeIDOf(node), WorkflowID: definition.ID, Key: workflow.NodeKey(node),
-			Kind: node.Kind(), DisplayName: workflow.NodeDisplayName(node),
-			GroupID:            groupIDPointer,
-			SubagentRole:       workflow.NodeSubagentRole(node),
-			CompletionMode:     workflow.NodeCompletionMode(node),
-			ScriptPath:         workflow.NodeScriptPath(node).String(),
-			JoinInputProviders: workflow.NodeJoinInputProviders(node),
-		})
+		record := nodeRecord(node)
+		record.WorkflowID = definition.ID
+		request.Nodes = append(request.Nodes, record)
 	}
 	for _, group := range definition.TransitionGroups {
 		group.WorkflowID = definition.ID

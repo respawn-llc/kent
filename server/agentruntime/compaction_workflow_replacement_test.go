@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -70,7 +71,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		stepID,
 		compactionModeWorkflowPostCompletion,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {
@@ -113,7 +114,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 	if workflowModes != 0 || compactionReminders != 0 {
 		t.Fatalf("dormant replacement retained workflow assignment meta: workflow_modes=%d reminders=%d", workflowModes, compactionReminders)
 	}
-	if _, err := engine.buildRequest(context.Background(), runtimeTestStepID("outgoing"), true); err == nil {
+	if _, err := engine.buildRequest(context.Background(), nil, true); err == nil {
 		t.Fatal("an unfinished workflow generation reached request assembly")
 	}
 
@@ -206,7 +207,7 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 			stepID,
 			compactionModeWorkflowPostCompletion,
 			compactionInstructionsInput{},
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -215,6 +216,13 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	}
 	if !fixture.engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("committed post-completion replacement did not expose a boundary")
+	}
+	if err := steerInActiveTestRun(t, fixture.engine, steering.CacheRequest[*outputReducer](session.CacheRequestObservationRecord{
+		DigestVersion: session.CacheDigestV1,
+		CacheKey:      textutil.Value(fixture.engine.SessionID()), Scope: textutil.Value(session.CacheScopeConversation),
+		ChunkCount: 1, TerminalHash: strings.Repeat("a", 64),
+	})); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := fixture.engine.Close(); err != nil {
@@ -384,7 +392,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 		stepID,
 		compactionModeWorkflowPostCompletion,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {
@@ -611,26 +619,6 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 	}
 }
 
-func TestWorkflowPostCompletionRestoreIgnoresCacheRequestObservation(t *testing.T) {
-	t.Parallel()
-	state := &compactionRuntimeState{}
-	mode := session.CompactionModeWorkflowPostCompletion
-	if err := state.SetHistoryReplacementMode(mode); err != nil {
-		t.Fatalf("set post-completion replacement mode: %v", err)
-	}
-
-	activity := workflowPostCompletionActivityForSessionRecord(session.CacheRequestObservationRecord{})
-	if activity != workflowPostCompletionNoActivity {
-		t.Fatalf("cache request observation activity = %d, want no activity", activity)
-	}
-	if state.ApplyWorkflowPostCompletionActivity(activity) {
-		t.Fatal("cache request observation consumed the post-completion boundary")
-	}
-	if !state.WorkflowPostCompletionBoundary() {
-		t.Fatal("cache request observation removed the post-completion boundary")
-	}
-}
-
 func TestWorkflowPostCompletionBoundarySurvivesLocalDiagnosticUntilGoalNotice(t *testing.T) {
 	t.Parallel()
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
@@ -852,7 +840,7 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 	}
 
 	compactionStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
-	if _, _, err := engine.compactNow(context.Background(), compactionStepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
+	if _, _, err := engine.compactNow(context.Background(), compactionStepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary); err != nil {
 		t.Fatalf("compact workflow context: %v", err)
 	}
 	restoreStep()
@@ -1003,6 +991,7 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 					t.Fatal(err)
 				}
 			}
+			completeManualEligibilityAgentStep(t, engine)
 			if err := test.compact(context.Background(), engine); err != nil {
 				t.Fatalf("compact workflow context: %v", err)
 			}
@@ -1073,6 +1062,7 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 	}...); err != nil {
 		t.Fatal(err)
 	}
+	completeManualEligibilityAgentStep(t, source)
 	if err := requestManualCompaction(source, t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1213,7 +1203,7 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		modelRequestRetriesAllowed,
+		llm.RetryOrdinary,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {

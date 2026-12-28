@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 
 	"core/prompts"
@@ -33,19 +32,16 @@ const (
 )
 
 type preparedCompletedResponse struct {
-	next                completedResponseNext
-	resolution          completedResponseResolutionInstruction
-	response            llm.Response
-	phaseTurn           phaseProtocolTurn
-	assistant           llm.Message
-	assistantProvenance *TranscriptCommittedRowProvenance
-	resolutionOutcome   completedResponseResolutionOutcome
-	resolutionResolved  bool
-	acceptedCalls       acceptedResponseCalls
-	silentFinalAnswer   bool
-	executedToolCall    bool
-	patchEditsApplied   bool
-	preflightRejection  *completedResponsePreflightRejection
+	next                    completedResponseNext
+	phaseTurn               phaseProtocolTurn
+	assistant               llm.Message
+	assistantProvenance     *TranscriptCommittedRowProvenance
+	assistantEventPublished bool
+	acceptedCalls           acceptedResponseCalls
+	silentFinalAnswer       bool
+	executedToolCall        bool
+	patchEditsApplied       bool
+	preflightRejection      *completedResponsePreflightRejection
 }
 
 type completedResponsePreflightRejection struct {
@@ -53,198 +49,94 @@ type completedResponsePreflightRejection struct {
 }
 
 type acceptedResponseCalls struct {
-	local  []llm.ToolCall
-	hosted []hostedToolExecution
-	order  []acceptedResponseCallRef
+	local   []executorToolCall
+	hosted  []hostedToolExecution
+	ordered []llm.ToolCall
 }
 
-type acceptedResponseCallSource uint8
-
-const (
-	acceptedResponseCallLocal acceptedResponseCallSource = iota + 1
-	acceptedResponseCallHosted
-)
-
-type acceptedResponseCallRef struct {
-	source acceptedResponseCallSource
-	index  int
-}
-
-func planAcceptedResponseCalls(
-	workflowActive bool,
-	phaseTurn *phaseProtocolTurn,
+func (e *Engine) planAcceptedResponseCalls(
+	local []llm.ToolCall,
+	hosted []hostedToolExecution,
 	outputItems []llm.ResponseItem,
 ) (acceptedResponseCalls, *completedResponsePreflightRejection, error) {
-	calls := acceptedResponseCalls{
-		local:  append([]llm.ToolCall(nil), phaseTurn.LocalToolCalls...),
-		hosted: append([]hostedToolExecution(nil), phaseTurn.HostedToolExecutions...),
+	if err := workflowPreflightError(e.currentNodeExecutionActive(), local, hosted); err != nil {
+		return acceptedResponseCalls{}, &completedResponsePreflightRejection{cause: err}, nil
 	}
-	phaseTurn.LocalToolCalls = nil
-	phaseTurn.HostedToolExecutions = nil
-	if rejection := classifyCompletedResponsePreflightRejection(
-		workflowActive,
-		calls,
-	); rejection != nil {
-		return acceptedResponseCalls{}, rejection, nil
-	}
-	if err := calls.establishCanonicalOrder(outputItems); err != nil {
+	prepared, err := prepareExecutorToolCalls(e, local)
+	if err != nil {
 		return acceptedResponseCalls{}, nil, err
 	}
-	return calls, nil, nil
+	calls, err := orderAcceptedCalls(prepared, hosted, outputItems)
+	return calls, nil, err
 }
 
 func (c acceptedResponseCalls) hasCalls() bool {
-	return len(c.local) > 0 || len(c.hosted) > 0
+	return len(c.ordered) > 0
 }
 
-func (c acceptedResponseCalls) toolCalls() []llm.ToolCall {
-	result := make([]llm.ToolCall, 0, len(c.order))
-	for _, ref := range c.order {
-		switch ref.source {
-		case acceptedResponseCallLocal:
-			result = append(result, c.local[ref.index])
-		case acceptedResponseCallHosted:
-			result = append(result, c.hosted[ref.index].Call)
-		default:
-			panic(fmt.Sprintf(
-				"accepted response call order contains unknown source %d at index %d",
-				ref.source,
-				ref.index,
-			))
-		}
+func orderAcceptedCalls(local []executorToolCall, hosted []hostedToolExecution, items []llm.ResponseItem) (acceptedResponseCalls, error) {
+	calls := acceptedResponseCalls{local: local, hosted: hosted}
+	calls.ordered = make([]llm.ToolCall, 0, len(local)+len(hosted))
+	for _, execution := range local {
+		calls.ordered = append(calls.ordered, execution.call)
 	}
-	return result
-}
-
-func (c *acceptedResponseCalls) establishCanonicalOrder(outputItems []llm.ResponseItem) error {
-	seenIDs := make(map[runtimeids.ToolCallID]struct{}, len(c.local)+len(c.hosted))
-	for _, call := range c.local {
-		if err := registerAcceptedCallID(seenIDs, call.ID); err != nil {
-			return err
-		}
+	for _, execution := range hosted {
+		calls.ordered = append(calls.ordered, execution.Call)
 	}
-	for _, hosted := range c.hosted {
-		if err := registerAcceptedCallID(seenIDs, hosted.Call.ID); err != nil {
-			return err
+	byID := make(map[runtimeids.ToolCallID]*llm.ToolCall, len(calls.ordered))
+	for i := range calls.ordered {
+		call := &calls.ordered[i]
+		if err := call.ID.Validate(); err != nil {
+			return acceptedResponseCalls{}, fmt.Errorf("accepted tool call ID: %w", err)
 		}
+		if _, exists := byID[call.ID]; exists {
+			return acceptedResponseCalls{}, fmt.Errorf("accepted tool call ID %q is duplicated", call.ID)
+		}
+		byID[call.ID] = call
+	}
+	if len(hosted) == 0 || len(local) == 0 {
+		return calls, nil
 	}
 
-	if len(c.hosted) == 0 {
-		c.order = make([]acceptedResponseCallRef, len(c.local))
-		for index := range c.local {
-			c.order[index] = acceptedResponseCallRef{
-				source: acceptedResponseCallLocal,
-				index:  index,
-			}
+	byPosition := make([]*llm.ToolCall, len(items))
+	for i := range hosted {
+		position, call := hosted[i].outputPosition, &hosted[i].Call
+		if position < 0 || position >= len(items) || byPosition[position] != nil {
+			return acceptedResponseCalls{}, fmt.Errorf("hosted tool call %q has invalid or duplicate output position %d", call.ID, position)
 		}
-		return nil
+		byPosition[position] = call
+		delete(byID, call.ID)
 	}
-	if len(c.local) == 0 {
-		c.order = make([]acceptedResponseCallRef, len(c.hosted))
-		for index := range c.hosted {
-			c.order[index] = acceptedResponseCallRef{
-				source: acceptedResponseCallHosted,
-				index:  index,
-			}
-		}
-		return nil
-	}
-
-	type positionedCall struct {
-		position int
-		ref      acceptedResponseCallRef
-	}
-	positioned := make([]positionedCall, 0, len(c.local)+len(c.hosted))
-	seenPositions := make(map[int]runtimeids.ToolCallID, len(c.local)+len(c.hosted))
-	for index, call := range c.local {
-		positions := outputPositionsForLocalCall(outputItems, call.ID)
-		if len(positions) != 1 {
-			return fmt.Errorf(
-				"mixed accepted local tool call %q has %d canonical output positions, want 1",
-				call.ID,
-				len(positions),
-			)
-		}
-		if err := registerAcceptedOutputPosition(seenPositions, positions[0], call.ID); err != nil {
-			return err
-		}
-		positioned = append(positioned, positionedCall{
-			position: positions[0],
-			ref: acceptedResponseCallRef{
-				source: acceptedResponseCallLocal,
-				index:  index,
-			},
-		})
-	}
-	for index, hosted := range c.hosted {
-		if err := registerAcceptedOutputPosition(
-			seenPositions,
-			hosted.outputPosition,
-			hosted.Call.ID,
-		); err != nil {
-			return err
-		}
-		positioned = append(positioned, positionedCall{
-			position: hosted.outputPosition,
-			ref: acceptedResponseCallRef{
-				source: acceptedResponseCallHosted,
-				index:  index,
-			},
-		})
-	}
-	sort.Slice(positioned, func(left, right int) bool {
-		return positioned[left].position < positioned[right].position
-	})
-	c.order = make([]acceptedResponseCallRef, len(positioned))
-	for index, call := range positioned {
-		c.order[index] = call.ref
-	}
-	return nil
-}
-
-func registerAcceptedCallID(seen map[runtimeids.ToolCallID]struct{}, callID runtimeids.ToolCallID) error {
-	if err := callID.Validate(); err != nil {
-		return fmt.Errorf("accepted tool call ID: %w", err)
-	}
-	if _, exists := seen[callID]; exists {
-		return fmt.Errorf("accepted tool call ID %q is duplicated", callID)
-	}
-	seen[callID] = struct{}{}
-	return nil
-}
-
-func outputPositionsForLocalCall(items []llm.ResponseItem, callID runtimeids.ToolCallID) []int {
-	var positions []int
-	for position, item := range items {
-		switch item.Type {
-		case llm.ResponseItemTypeFunctionCall, llm.ResponseItemTypeCustomToolCall:
-		default:
+	matched := make(map[runtimeids.ToolCallID]int, len(local))
+	for index, item := range items {
+		if item.Type != llm.ResponseItemTypeFunctionCall && item.Type != llm.ResponseItemTypeCustomToolCall {
 			continue
 		}
-		itemID, hasItemID := textutil.OptionalTrimmed(item.ID)
-		itemCallID, hasItemCallID := textutil.OptionalTrimmed(item.CallID)
-		if hasItemID && runtimeids.ToolCallID(itemID) == callID || hasItemCallID && runtimeids.ToolCallID(itemCallID) == callID {
-			positions = append(positions, position)
+		for _, candidate := range []*string{item.ID, item.CallID} {
+			id, ok := textutil.OptionalTrimmed(candidate)
+			call := byID[runtimeids.ToolCallID(id)]
+			if !ok || call == nil || byPosition[index] == call {
+				continue
+			}
+			if previous := byPosition[index]; previous != nil {
+				return acceptedResponseCalls{}, fmt.Errorf("accepted tool calls %q and %q share canonical output position %d", previous.ID, call.ID, index)
+			}
+			byPosition[index] = call
+			matched[call.ID]++
 		}
 	}
-	return positions
-}
-
-func registerAcceptedOutputPosition(
-	seen map[int]runtimeids.ToolCallID,
-	position int,
-	callID runtimeids.ToolCallID,
-) error {
-	if previousCallID, exists := seen[position]; exists {
-		return fmt.Errorf(
-			"accepted tool calls %q and %q share canonical output position %d",
-			previousCallID,
-			callID,
-			position,
-		)
+	for _, execution := range local {
+		if count := matched[execution.call.ID]; count != 1 {
+			return acceptedResponseCalls{}, fmt.Errorf("mixed accepted local tool call %q has %d canonical output positions, want 1", execution.call.ID, count)
+		}
 	}
-	seen[position] = callID
-	return nil
+	calls.ordered = make([]llm.ToolCall, 0, len(calls.ordered))
+	for _, call := range byPosition {
+		if call != nil {
+			calls.ordered = append(calls.ordered, *call)
+		}
+	}
+	return calls, nil
 }
 
 func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
@@ -317,7 +209,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		}
 		resp := candidate.response
 
-		prepared, err := s.prepareCompletedResponse(ctx, stepID, resp, options)
+		prepared, err := s.prepareCompletedResponse(ctx, stepID, resp)
 		if err != nil {
 			return stepLoopResult{}, err
 		}
@@ -325,19 +217,15 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			executedToolCall = true
 		}
 		patchEditsApplied = patchEditsApplied || prepared.patchEditsApplied
-		var resolution completedResponseResolutionOutcome
-		if prepared.resolutionResolved {
-			resolution = prepared.resolutionOutcome
-		} else {
-			resolution, err = e.resolveCompletedResponseStream(stepID, prepared.resolution)
-			if err != nil {
+		if prepared.next != completedResponseNextAccepted {
+			if err := e.steer(stepID, steering.DiscardCompletedResponse[*outputReducer]()); err != nil {
 				return stepLoopResult{}, err
 			}
 		}
 		assistantPhase, _ := textutil.OptionalValue(prepared.assistant.Phase)
 		if prepared.next != completedResponseNextAccepted || (prepared.assistant.NativeResponse == nil &&
 			transcript.ClassifyAssistantPhase(string(assistantPhase)) != transcript.AssistantPhaseFinal) {
-			if err := s.resolveReasoningDisposition(stepID, prepared.next, prepared.response.Reasoning); err != nil {
+			if err := s.resolveReasoningDisposition(stepID, prepared.next, resp.Reasoning); err != nil {
 				return stepLoopResult{}, err
 			}
 		}
@@ -357,32 +245,26 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 				return stepLoopResult{ExecutedToolCall: executedToolCall}, nil
 			}
 			continue
-		case completedResponseNextFinalAnswerToolsTerminal:
-			_, err = e.commitAcceptedResponseCandidate(stepID, candidate, mismatchWarningCommitted)
-			if err != nil {
-				return stepLoopResult{}, err
-			}
-			e.submitSessionNaming(prepared.response)
-			e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
-			return stepLoopResult{FinalAnswer: textutil.Value(prepared.assistant), ExecutedToolCall: true}, nil
-		case completedResponseNextAccepted:
+		case completedResponseNextAccepted, completedResponseNextFinalAnswerToolsTerminal:
 			mismatchWarningCommitted, err = e.commitAcceptedResponseCandidate(stepID, candidate, mismatchWarningCommitted)
 			if err != nil {
 				return stepLoopResult{}, err
+			}
+			if prepared.next == completedResponseNextFinalAnswerToolsTerminal {
+				e.submitSessionNaming(resp)
+				e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
+				return stepLoopResult{FinalAnswer: textutil.Value(prepared.assistant), ExecutedToolCall: true}, nil
 			}
 		default:
 			return stepLoopResult{}, errors.New("completed response preparation produced an invalid next action")
 		}
 
-		resp = prepared.response
 		phaseTurn := prepared.phaseTurn
 		assistantMsg := prepared.assistant
 		acceptedCalls := prepared.acceptedCalls
-		localToolCalls := acceptedCalls.local
-		hostedToolExecutions := acceptedCalls.hosted
 		silentFinalAnswer := prepared.silentFinalAnswer
 		assistantProvenance := cloneTranscriptCommittedRowProvenance(prepared.assistantProvenance)
-		assistantEventEmitted := resolution.committedAssistantEventPublished
+		assistantEventEmitted := prepared.assistantEventPublished
 
 		if !silentFinalAnswer {
 			if phaseTurn.MissingAssistantPhase {
@@ -417,11 +299,10 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			} else if assistantMsg.NativeResponse == nil || !responseCompletesAfterTools(assistantMsg, phaseTurn, acceptedCalls) {
 				continue
 			}
-			localToolCalls = nil
-			hostedToolExecutions = nil
+		} else {
+			e.submitSessionNaming(resp)
 		}
 
-		e.submitSessionNaming(resp)
 		if resp.EndTurn != nil && !*resp.EndTurn && !e.goalActive() && !e.currentNodeExecutionActive() {
 			if err := e.stepLifecycle.CompleteAgentStepBoundary(ctx); err != nil {
 				return stepLoopResult{}, err
@@ -455,77 +336,68 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			}
 		}
 
-		if len(localToolCalls) == 0 {
-			if phaseTurn.MissingAssistantPhase {
-				continue
+		if phaseTurn.MissingAssistantPhase {
+			continue
+		}
+		if phaseTurn.EnforcePhaseProtocol && !messagePhaseIs(assistantMsg, llm.MessagePhaseFinal) {
+			if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](commentaryWithoutToolCallsWarning)); err != nil {
+				return stepLoopResult{}, err
 			}
-			if phaseTurn.EnforcePhaseProtocol && !messagePhaseIs(assistantMsg, llm.MessagePhaseFinal) {
-				if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](commentaryWithoutToolCallsWarning)); err != nil {
+			continue
+		}
+		if e.messageFlow.HasPendingUserSteers() || e.backgroundFlow.HasPendingNotices() {
+			if err := e.stepLifecycle.DrainAgentStepBoundary(ctx); err != nil {
+				return stepLoopResult{}, err
+			}
+			continue
+		}
+		if execution, active := e.currentNodeExecutionConfig(); active && execution.Controller != nil {
+			content := ""
+			if assistantMsg.Content != nil {
+				content = strings.TrimSpace(*assistantMsg.Content)
+			}
+			if assistantMsg.Content != nil && content == "" && !silentFinalAnswer {
+				if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](workflowFinalWithoutContentWarning)); err != nil {
 					return stepLoopResult{}, err
 				}
 				continue
 			}
-			if e.messageFlow.HasPendingUserSteers() || e.backgroundFlow.HasPendingNotices() {
-				if len(localToolCalls) == 0 && len(hostedToolExecutions) == 0 {
-					if err := e.stepLifecycle.DrainAgentStepBoundary(ctx); err != nil {
-						return stepLoopResult{}, err
-					}
-				}
-				continue
-			}
-			if len(hostedToolExecutions) > 0 && !ordinaryTurnEnded {
-				_ = e.steer(stepID, steering.ConversationUpdated[*outputReducer]())
-				continue
-			}
-			if execution, active := e.currentNodeExecutionConfig(); active && execution.Controller != nil {
-				content := ""
-				if assistantMsg.Content != nil {
-					content = strings.TrimSpace(*assistantMsg.Content)
-				}
-				if assistantMsg.Content != nil && content == "" && !silentFinalAnswer {
-					if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](workflowFinalWithoutContentWarning)); err != nil {
-						return stepLoopResult{}, err
-					}
-					continue
-				}
-				if phaseTurn.EffectivePhase == nil || phaseTurn.EffectivePhase.IsAbsent() {
-					handled, terminal, err := s.handleWorkflowCompletionSubmission(ctx, stepID, content)
-					if err != nil {
-						return stepLoopResult{}, err
-					}
-					if terminal {
-						if silentFinalAnswer {
-							return stepLoopResult{ExecutedToolCall: executedToolCall}, nil
-						}
-						return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
-					}
-					if handled {
-						continue
-					}
-				}
-				if phaseTurn.EffectivePhase.Is(llm.MessagePhaseCommentary) {
-					continue
-				}
-			}
-
-			if silentFinalAnswer {
-				return stepLoopResult{SilentFinal: true, ExecutedToolCall: executedToolCall}, nil
-			}
-
-			effectiveReviewerFrequency, effectiveReviewerClient := e.reviewerTurnConfigSnapshot()
-			if !assistantEventEmitted {
-				if err := e.steer(stepID, steerCommittedAssistantMessageIntent(assistantMsg, assistantProvenance)); err != nil {
+			if phaseTurn.EffectivePhase == nil || phaseTurn.EffectivePhase.IsAbsent() {
+				handled, terminal, err := s.handleWorkflowCompletionSubmission(ctx, stepID, content)
+				if err != nil {
 					return stepLoopResult{}, err
 				}
-			}
-			if e.shouldRunReviewerTurn(effectiveReviewerFrequency, effectiveReviewerClient, patchEditsApplied) {
-				if err := e.startReviewer(ctx, stepID, effectiveReviewerClient); err != nil {
-					e.surfaceRunErrorForStep(stepID, err)
+				if terminal {
+					if silentFinalAnswer {
+						return stepLoopResult{ExecutedToolCall: executedToolCall}, nil
+					}
+					return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
+				}
+				if handled {
+					continue
 				}
 			}
-			return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
+			if phaseTurn.EffectivePhase.Is(llm.MessagePhaseCommentary) {
+				continue
+			}
 		}
 
+		if silentFinalAnswer {
+			return stepLoopResult{SilentFinal: true, ExecutedToolCall: executedToolCall}, nil
+		}
+
+		effectiveReviewerFrequency, effectiveReviewerClient := e.reviewerTurnConfigSnapshot()
+		if !assistantEventEmitted {
+			if err := e.steer(stepID, steerCommittedAssistantMessageIntent(assistantMsg, assistantProvenance)); err != nil {
+				return stepLoopResult{}, err
+			}
+		}
+		if e.shouldRunReviewerTurn(effectiveReviewerFrequency, effectiveReviewerClient, patchEditsApplied) {
+			if err := e.startReviewer(ctx, stepID, effectiveReviewerClient); err != nil {
+				e.surfaceRunErrorForStep(stepID, err)
+			}
+		}
+		return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
 	}
 }
 
@@ -579,7 +451,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	if err := s.engine.validateWorkflowInstructions(); err != nil {
 		return llm.Request{}, false, err
 	}
-	assembly, err := s.engine.assembleRequest(ctx, stepID, prepared.items, true, true)
+	assembly, err := s.engine.assembleRequest(ctx, prepared.items, true)
 	if err != nil {
 		return llm.Request{}, false, err
 	}
@@ -605,31 +477,28 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	return request, false, err
 }
 
-func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, stepID string, resp llm.Response, options stepLoopOptions) (preparedCompletedResponse, error) {
+func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, stepID string, resp llm.Response) (preparedCompletedResponse, error) {
 	e := s.engine
 	if e.WorkflowCompleted() {
 		return preparedCompletedResponse{
-			next:       completedResponseNextExternalWorkflowTerminal,
-			resolution: completedResponseAbortInstruction(),
-			response:   resp,
-			assistant:  resp.Assistant,
+			next:      completedResponseNextExternalWorkflowTerminal,
+			assistant: resp.Assistant,
 		}, nil
 	}
 
-	localToolCalls := append([]llm.ToolCall(nil), resp.ToolCalls...)
 	shape, err := e.lockedRequestShape()
 	if err != nil {
 		return preparedCompletedResponse{}, err
 	}
 	hostedToolExecutions := hostedToolExecutionsFromOutputItems(resp.OutputItems, tools.DefinitionsFor(shape.EnabledTools))
-	phaseTurn, err := e.applyPhaseProtocol(ctx, resp, resp.Assistant, localToolCalls, hostedToolExecutions)
+	phaseTurn, err := e.applyPhaseProtocol(ctx, resp)
 	if err != nil {
 		return preparedCompletedResponse{}, err
 	}
 	assistantMsg := phaseTurn.Assistant
-	acceptedCalls, rejection, err := planAcceptedResponseCalls(
-		e.currentNodeExecutionActive(),
-		&phaseTurn,
+	acceptedCalls, rejection, err := e.planAcceptedResponseCalls(
+		resp.ToolCalls,
+		hostedToolExecutions,
 		resp.OutputItems,
 	)
 	if err != nil {
@@ -646,15 +515,13 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 	if silentFinalAnswer && acceptedCalls.hasCalls() && resp.EndTurn == nil {
 		return preparedCompletedResponse{}, fmt.Errorf(
 			"provider returned a blank final answer with %d accepted tool calls",
-			len(acceptedCalls.order),
+			len(acceptedCalls.local)+len(acceptedCalls.hosted),
 		)
 	}
 
 	if rejection != nil {
 		return preparedCompletedResponse{
 			next:               completedResponseNextWorkflowPreflightRejected,
-			resolution:         completedResponseAbortInstruction(),
-			response:           resp,
 			phaseTurn:          phaseTurn,
 			assistant:          assistantMsg,
 			silentFinalAnswer:  silentFinalAnswer,
@@ -662,36 +529,13 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 			preflightRejection: rejection,
 		}, nil
 	}
-	preparedLocalCalls, err := prepareExecutorToolCalls(
-		e,
-		stepID,
-		e.currentNodeExecutionActive(),
-		acceptedCalls.local,
-	)
-	if err != nil {
-		return preparedCompletedResponse{}, err
-	}
-	for index := range preparedLocalCalls {
-		normalized, normalizeErr := normalizeToolCallForTranscriptChecked(
-			preparedLocalCalls[index].executableCall,
-			e.transcriptWorkingDir(),
-		)
-		if normalizeErr != nil {
-			return preparedCompletedResponse{}, fmt.Errorf(
-				"normalize accepted tool call presentation: %w",
-				normalizeErr,
-			)
-		}
-		acceptedCalls.local[index] = normalized
-	}
-	assistantMsg.ToolCalls = acceptedCalls.toolCalls()
-	phaseTurn.Assistant = assistantMsg
+	assistantMsg.ToolCalls = acceptedCalls.ordered
 
 	// Without a phase protocol, an answer with only completed hosted work is
 	// already final. Hosted observations do not require a model continuation.
 	patchEditsApplied := false
 	if assistantMsg.NativeResponse == nil && responseCompletesAfterTools(assistantMsg, phaseTurn, acceptedCalls) {
-		applied, terminal, err := s.materializeFinalAnswerToolCalls(ctx, stepID, acceptedCalls, options)
+		applied, terminal, err := s.materializeFinalAnswerToolCalls(ctx, stepID, acceptedCalls)
 		if err != nil {
 			return preparedCompletedResponse{}, err
 		}
@@ -699,8 +543,6 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		if terminal {
 			return preparedCompletedResponse{
 				next:              completedResponseNextFinalAnswerToolsTerminal,
-				resolution:        completedResponseAbortInstruction(),
-				response:          resp,
 				phaseTurn:         phaseTurn,
 				assistant:         assistantMsg,
 				silentFinalAnswer: silentFinalAnswer,
@@ -710,7 +552,6 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		}
 		assistantMsg.ToolCalls = nil
 		acceptedCalls = acceptedResponseCalls{}
-		phaseTurn.Assistant = assistantMsg
 		if err := e.steer(stepID, steering.ConversationUpdated[*outputReducer]()); err != nil {
 			return preparedCompletedResponse{}, err
 		}
@@ -761,31 +602,19 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		}
 	}
 	if !acceptedCalls.hasCalls() {
-		e.compaction.SetManualCompactionEligible(true)
-		e.persistManualCompactEligibilityBestEffort(stepID, true)
+		e.markAgentStepBoundary(stepID)
 	}
 	return preparedCompletedResponse{
-		next:                completedResponseNextAccepted,
-		resolution:          completedResponseAbortInstruction(),
-		resolutionOutcome:   assistantCommitResult.resolution,
-		resolutionResolved:  true,
-		response:            resp,
-		phaseTurn:           phaseTurn,
-		assistant:           assistantMsg,
-		assistantProvenance: cloneTranscriptCommittedRowProvenance(assistantProvenance),
-		acceptedCalls:       acceptedCalls,
-		silentFinalAnswer:   silentFinalAnswer,
-		executedToolCall:    executedToolCall,
-		patchEditsApplied:   patchEditsApplied,
+		next:                    completedResponseNextAccepted,
+		assistantEventPublished: assistantCommitResult.assistantEventPublished,
+		phaseTurn:               phaseTurn,
+		assistant:               assistantMsg,
+		assistantProvenance:     cloneTranscriptCommittedRowProvenance(assistantProvenance),
+		acceptedCalls:           acceptedCalls,
+		silentFinalAnswer:       silentFinalAnswer,
+		executedToolCall:        executedToolCall,
+		patchEditsApplied:       patchEditsApplied,
 	}, nil
-}
-
-func classifyCompletedResponsePreflightRejection(workflowActive bool, calls acceptedResponseCalls) *completedResponsePreflightRejection {
-	err := workflowPreflightError(workflowActive, calls.local, calls.hosted)
-	if err == nil {
-		return nil
-	}
-	return &completedResponsePreflightRejection{cause: err}
 }
 
 func responseCompletesAfterTools(assistant llm.Message, phase phaseProtocolTurn, calls acceptedResponseCalls) bool {
@@ -794,9 +623,9 @@ func responseCompletesAfterTools(assistant llm.Message, phase phaseProtocolTurn,
 		assistant.Content != nil && strings.TrimSpace(*assistant.Content) != "" && calls.hasCalls()
 }
 
-func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls, options stepLoopOptions) (bool, bool, error) {
+func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls) (bool, bool, error) {
 	e := s.engine
-	toolCallMessage := finalAnswerToolCalls(calls.toolCalls())
+	toolCallMessage := finalAnswerToolCalls(calls.ordered)
 	if err := e.steer(stepID, steering.FinalAnswerToolCalls[*outputReducer](toolCallMessage.ToolCalls)); err != nil {
 		return false, false, err
 	}

@@ -258,10 +258,7 @@ func assertDeletionMismatchFallback(t *testing.T, engine *Engine, store *session
 				completion = &value
 			}
 		case session.LocalEntryRecord:
-			value, restoreErr := storedLocalEntryFromSessionRecord(payload)
-			if restoreErr != nil {
-				t.Fatalf("restore local entry: %v", restoreErr)
-			}
+			value := storedLocalEntryFromSessionRecord(payload)
 			if value.AfterToolCallID != nil && *value.AfterToolCallID == result.CallID {
 				feedback = &value
 			}

@@ -191,7 +191,7 @@ func CloneResponseItems(items []ResponseItem) []ResponseItem {
 			copyItem.Raw = append(json.RawMessage(nil), item.Raw...)
 		}
 		if len(item.ReasoningSummary) > 0 {
-			copyItem.ReasoningSummary = append([]ReasoningEntry(nil), item.ReasoningSummary...)
+			copyItem.ReasoningSummary = appendReasoningEntries(nil, item.ReasoningSummary)
 		}
 		if len(item.VerbatimReasoning) > 0 {
 			copyItem.VerbatimReasoning = append([]string(nil), item.VerbatimReasoning...)
@@ -664,6 +664,20 @@ type ReasoningEntry struct {
 	Text             string                     `json:"text"`
 	SourceCoordinate *ReasoningSourceCoordinate `json:"-"`
 	ItemIdentity     *ReasoningItemIdentity     `json:"-"`
+}
+
+func (entry ReasoningEntry) clone() ReasoningEntry {
+	entry.Role = textutil.Pointer(entry.Role)
+	entry.SourceCoordinate = CloneReasoningSourceCoordinate(entry.SourceCoordinate)
+	entry.ItemIdentity = CloneReasoningItemIdentity(entry.ItemIdentity)
+	return entry
+}
+
+func appendReasoningEntries(dst, entries []ReasoningEntry) []ReasoningEntry {
+	for _, entry := range entries {
+		dst = append(dst, entry.clone())
+	}
+	return dst
 }
 
 type ReasoningSourceCoordinate struct {

@@ -47,7 +47,6 @@ type RuntimeInputs struct {
 	PreparedClient                      *PreparedRuntimeClient
 	ClientFactory                       RuntimeClientFactory
 	ReviewerClientFactory               RuntimeClientFactory
-	AskQuestionBatchSkipped             func(askquestion.AskQuestionBatchMetadata)
 	ProviderCapabilitiesOverride        *llm.ProviderCapabilities
 	SkipContinuationAgentRoleValidation bool
 }
@@ -268,7 +267,6 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		WorkflowPrompt:                  deps.WorkflowPrompt,
 		ProjectWorkspaceContextReader:   deps.ProjectWorkspaceContextReader,
 		BackgroundShellManager:          background,
-		AskQuestionBatchSkipped:         opts.AskQuestionBatchSkipped,
 		TranscriptWorkingDir:            workingDirectory,
 		GlobalConfigDir:                 resolver.PersistenceRoot(),
 		WorkflowPreCompactionTokenLimit: config.ResolveWorkflowPreCompactionTokens(active),

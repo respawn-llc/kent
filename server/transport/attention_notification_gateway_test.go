@@ -235,12 +235,11 @@ func gatewayTaskBatchAskRequest(askID string, projectID string, taskID string, s
 		StepID:     gatewayAttentionStepID,
 		Question:   "Task question?",
 		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:              askquestion.AskQuestionOriginModelTool,
-			StepID:              gatewayAttentionStepID,
-			ToolCallID:          runtimeids.ToolCallID(askID),
-			BatchToolCallIDs:    []string{askID},
-			CandidateOrdinal:    0,
-			PreparedPromptCount: 1,
+			Origin:           askquestion.AskQuestionOriginModelTool,
+			StepID:           gatewayAttentionStepID,
+			ToolCallID:       runtimeids.ToolCallID(askID),
+			BatchToolCallIDs: []string{askID},
+			CandidateOrdinal: 0,
 		},
 		AttentionTarget: &clientui.AttentionNotificationTarget{
 			Kind:          clientui.AttentionNotificationTargetWorkflowTask,

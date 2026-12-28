@@ -229,31 +229,25 @@ func (s *Service) publishTaskEvent(ctx context.Context, taskID workflow.TaskID, 
 	s.publishProjectWorkflowEvent(ctx, scope.ProjectID, scope.WorkflowID, workflowcontract.EventResourceTask, action, string(taskID), relatedIDs...)
 }
 
-func (s *Service) publishGlobalWorkflowEvent(ctx context.Context, workflowID runtimeids.WorkflowID, resource workflowcontract.EventResource, action workflowcontract.EventAction, primaryEntityID string, relatedIDs ...string) {
-	s.publishWorkflowEvent(ctx, workflowcontract.Event{
-		WorkflowID:      &workflowID,
-		Resource:        resource,
-		Action:          action,
-		PrimaryEntityID: primaryEntityID,
-		RelatedIDs:      relatedIDs,
-	})
-}
-
-func (s *Service) publishLinkedWorkflowEvent(ctx context.Context, workflowID runtimeids.WorkflowID, resource workflowcontract.EventResource, action workflowcontract.EventAction, primaryEntityID string, relatedIDs ...string) {
-	s.publishGlobalWorkflowEvent(ctx, workflowID, resource, action, primaryEntityID, relatedIDs...)
+func (s *Service) publishLinkedWorkflowEvent(ctx context.Context, workflowID runtimeids.WorkflowID, action workflowcontract.EventAction) {
+	event := s.publishWorkflowChange(ctx, workflowID, action)
 	links, err := s.store.ListWorkflowProjectLinks(ctx, workflowID)
 	if err != nil {
-		slog.Warn("list workflow project links for event failed", "workflow_id", workflowID.String(), "resource", resource, "action", action, "primary_entity_id", strings.TrimSpace(primaryEntityID), "related_ids", relatedIDs, "error", err)
-		return
+		slog.Warn("list workflow project links for event failed", "workflow_id", workflowID.String(), "action", action, "error", err)
 	}
-	seen := map[string]bool{}
+	s.publishProjectChanges(ctx, event, links)
+}
+
+func (s *Service) publishWorkflowChange(ctx context.Context, workflowID runtimeids.WorkflowID, action workflowcontract.EventAction) workflowcontract.Event {
+	event := workflowcontract.Event{WorkflowID: &workflowID, Resource: workflowcontract.EventResourceWorkflow, Action: action, PrimaryEntityID: workflowID.String()}
+	s.publishWorkflowEvent(ctx, event)
+	return event
+}
+
+func (s *Service) publishProjectChanges(ctx context.Context, event workflowcontract.Event, links []workflowstore.ProjectWorkflowLinkRecord) {
 	for _, link := range links {
-		projectID := strings.TrimSpace(link.ProjectID)
-		if projectID == "" || seen[projectID] {
-			continue
-		}
-		seen[projectID] = true
-		s.publishProjectWorkflowEvent(ctx, projectID, workflowID, resource, action, primaryEntityID, relatedIDs...)
+		event.ProjectID = &link.ProjectID
+		s.publishWorkflowEvent(ctx, event)
 	}
 }
 
@@ -265,7 +259,7 @@ func (s *Service) UpdateWorkflow(ctx context.Context, req *pb.UpdateRequest) (*p
 	if err := s.store.UpdateWorkflowInfo(ctx, workflowID, req.Name, req.Description); err != nil {
 		return nil, err
 	}
-	s.publishLinkedWorkflowEvent(ctx, workflowID, workflowcontract.EventResourceWorkflow, workflowcontract.EventActionUpdated, workflowID.String())
+	s.publishLinkedWorkflowEvent(ctx, workflowID, workflowcontract.EventActionUpdated)
 	return s.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 }
 
@@ -387,20 +381,12 @@ func (s *Service) DeleteWorkflow(ctx context.Context, req *pb.DeleteRequest) (*p
 	if err != nil {
 		return nil, err
 	}
-	taskIDs, err := s.store.ListWorkflowTaskIDs(ctx, workflowID)
-	if err != nil {
-		return nil, err
-	}
-	var response *pb.DeleteSuccess
-	err = s.taskMutations.RunMany(ctx, taskIDs, func(ctx context.Context) error {
+	return runWorkflowGraphMutation(ctx, s, workflowID, func(ctx context.Context) (*pb.DeleteSuccess, error) {
 		if err := s.ensureWorkflowTasksQuiescent(ctx, workflowID); err != nil {
-			return err
+			return nil, err
 		}
-		var err error
-		response, err = s.deleteWorkflow(ctx, req)
-		return err
+		return s.deleteWorkflow(ctx, workflowID, req)
 	})
-	return response, err
 }
 
 func (s *Service) ensureWorkflowTasksQuiescent(ctx context.Context, workflowID runtimeids.WorkflowID) error {
@@ -436,11 +422,7 @@ func runWorkflowGraphMutation[T any](ctx context.Context, service *Service, work
 	return result, err
 }
 
-func (s *Service) deleteWorkflow(ctx context.Context, req *pb.DeleteRequest) (*pb.DeleteSuccess, error) {
-	workflowID, err := runtimeids.WorkflowIDFromProto(req.WorkflowId)
-	if err != nil {
-		return nil, err
-	}
+func (s *Service) deleteWorkflow(ctx context.Context, workflowID runtimeids.WorkflowID, req *pb.DeleteRequest) (*pb.DeleteSuccess, error) {
 	links, err := s.store.ListWorkflowProjectLinks(ctx, workflowID)
 	if err != nil {
 		return nil, err
@@ -461,17 +443,9 @@ func (s *Service) deleteWorkflow(ctx context.Context, req *pb.DeleteRequest) (*p
 	if !resp.Deleted {
 		return resp, nil
 	}
-	s.finalizeWorkflowAttentionResolution(ctx, result)
-	s.publishGlobalWorkflowEvent(ctx, workflowID, workflowcontract.EventResourceWorkflow, workflowcontract.EventActionDeleted, workflowID.String())
-	seen := map[string]bool{}
-	for _, link := range links {
-		projectID := strings.TrimSpace(link.ProjectID)
-		if projectID == "" || seen[projectID] {
-			continue
-		}
-		seen[projectID] = true
-		s.publishProjectWorkflowEvent(ctx, projectID, workflowID, workflowcontract.EventResourceWorkflow, workflowcontract.EventActionDeleted, workflowID.String())
-	}
+	s.finalizeTaskAttentionResolution(result.TaskAttentionResolution)
+	event := s.publishWorkflowChange(ctx, workflowID, workflowcontract.EventActionDeleted)
+	s.publishProjectChanges(ctx, event, links)
 	return resp, nil
 }
 
@@ -601,7 +575,7 @@ func (s *Service) SaveWorkflowGraph(ctx context.Context, req *pb.GraphSaveReques
 		resp.Definition = definition
 		resp.CurrentVersion = result.Record.Version
 		if result.Changed {
-			s.publishLinkedWorkflowEvent(ctx, id, workflowcontract.EventResourceWorkflow, workflowcontract.EventActionGraphSaved, id.String())
+			s.publishLinkedWorkflowEvent(ctx, id, workflowcontract.EventActionGraphSaved)
 		}
 	}
 	return resp, nil
@@ -2050,10 +2024,6 @@ func (s *Service) deleteWorkflowTask(ctx context.Context, req *taskpb.DeleteRequ
 	return response, nil
 }
 
-func (s *Service) finalizeWorkflowAttentionResolution(ctx context.Context, result workflowstore.WorkflowDeleteResult) {
-	s.finalizeTaskAttentionResolution(result.TaskAttentionResolution)
-}
-
 func (s *Service) finalizeTaskAttentionResolution(resolution workflowstore.TaskAttentionResolution) {
 	if s == nil || s.attentionFinalizer == nil {
 		return
@@ -2175,7 +2145,7 @@ func (s *Service) ListWorkflowBoardNodeCards(ctx context.Context, req *taskpb.Bo
 }
 
 func (s *Service) SubscribeWorkflowProject(ctx context.Context, req *pb.ProjectSubscribeRequest) (apicontract.WorkflowEventSubscription, error) {
-	return s.events.subscribe(req.ProjectId, nil)
+	return s.events.subscribe(req.ProjectId, nil), nil
 }
 
 func (s *Service) SubscribeWorkflow(ctx context.Context, req *pb.WorkflowSubscribeRequest) (apicontract.WorkflowEventSubscription, error) {
@@ -2186,7 +2156,7 @@ func (s *Service) SubscribeWorkflow(ctx context.Context, req *pb.WorkflowSubscri
 	if err != nil {
 		return nil, err
 	}
-	return s.events.subscribe(nil, &workflowID)
+	return s.events.subscribe(nil, &workflowID), nil
 }
 
 func (s *Service) GetWorkflowTask(ctx context.Context, req *taskpb.GetRequest) (*taskpb.GetSuccess, error) {
@@ -2412,13 +2382,14 @@ func workflowGraphStoreSaveRequest(workflowID runtimeids.WorkflowID, expectedVer
 		}
 	}
 	if confirmation != nil {
-		req.Confirmed = true
-		req.ExpectedRemovedNodeGroupCount = confirmation.ExpectedRemovedNodeGroupCount
-		req.ExpectedRemovedNodeCount = confirmation.ExpectedRemovedNodeCount
-		req.ExpectedRemovedTransitionGroupCount = confirmation.ExpectedRemovedTransitionGroupCount
-		req.ExpectedRemovedEdgeCount = confirmation.ExpectedRemovedEdgeCount
-		req.ExpectedNodeTaskReferenceCount = confirmation.ExpectedNodeTaskReferenceCount
-		req.ExpectedEdgeTaskReferenceCount = confirmation.ExpectedEdgeTaskReferenceCount
+		req.Confirmation = &workflowstore.GraphImpactCounts{
+			RemovedNodeGroupCount:       confirmation.ExpectedRemovedNodeGroupCount,
+			RemovedNodeCount:            confirmation.ExpectedRemovedNodeCount,
+			RemovedTransitionGroupCount: confirmation.ExpectedRemovedTransitionGroupCount,
+			RemovedEdgeCount:            confirmation.ExpectedRemovedEdgeCount,
+			NodeTaskReferenceCount:      confirmation.ExpectedNodeTaskReferenceCount,
+			EdgeTaskReferenceCount:      confirmation.ExpectedEdgeTaskReferenceCount,
+		}
 	}
 	return req, nil
 }

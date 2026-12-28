@@ -183,7 +183,7 @@ func TestMetaContextProjectionUsesCanonicalStablePrefixAcrossEmissionOrders(t *t
 		t.Fatalf("canonical projection changed with emission order: forward=%+v reverse=%+v", got, want)
 	}
 
-	reviewerItems, err := buildReviewerRequestItemsWithBuilder(reviewerItemsFromMessages(base), builder)
+	reviewerItems, err := buildReviewerRequestItemsWithBuilder(llm.ItemsFromMessages(base), builder)
 	if err != nil {
 		t.Fatalf("build reviewer projection: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestReviewerReconstructionPlacesActiveGoalBeforeTranscriptBoundary(t *testi
 		Content:     textutil.Value("continuation"),
 	}
 	items, err := buildReviewerRequestItemsWithBuilder(
-		reviewerItemsFromMessages([]llm.Message{
+		llm.ItemsFromMessages([]llm.Message{
 			continuation,
 			{Role: llm.RoleUser, Content: textutil.Value("request")},
 		}),
@@ -267,7 +267,7 @@ func TestReviewerReconstructionPlacesActiveGoalBeforeTranscriptBoundary(t *testi
 func TestReviewerReconstructionUsesLatestMetaContextMode(t *testing.T) {
 	t.Parallel()
 	items, err := buildReviewerRequestItemsWithBuilder(
-		reviewerItemsFromMessages([]llm.Message{
+		llm.ItemsFromMessages([]llm.Message{
 			{
 				Role:        llm.RoleDeveloper,
 				MessageType: textutil.Value(llm.MessageTypeActiveGoalContinuation),
@@ -301,7 +301,7 @@ func TestReviewerReconstructionUsesLatestMetaContextMode(t *testing.T) {
 func TestReviewerReconstructionPreservesLatestWorkflowExit(t *testing.T) {
 	t.Parallel()
 	items, err := buildReviewerRequestItemsWithBuilder(
-		reviewerItemsFromMessages([]llm.Message{
+		llm.ItemsFromMessages([]llm.Message{
 			{
 				Role:        llm.RoleDeveloper,
 				MessageType: textutil.Value(llm.MessageTypeWorkflowMode),

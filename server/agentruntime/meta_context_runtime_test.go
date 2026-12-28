@@ -161,7 +161,7 @@ func assertFreshRequestMatchesCompactionProjection(t *testing.T, engine *Engine,
 	if err := engine.ensureMetaContextForRequest(context.Background(), stepID); err != nil {
 		t.Fatalf("ensure fresh meta context: %v", err)
 	}
-	freshRequest, err := engine.buildRequest(context.Background(), stepID, true)
+	freshRequest, err := engine.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build fresh request: %v", err)
 	}

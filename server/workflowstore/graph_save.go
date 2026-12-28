@@ -20,20 +20,14 @@ import (
 )
 
 type WorkflowGraphSaveRequest struct {
-	WorkflowID                          runtimeids.WorkflowID
-	ExpectedVersion                     int64
-	Metadata                            *WorkflowGraphSaveMetadata
-	Confirmed                           bool
-	ExpectedRemovedNodeGroupCount       int64
-	ExpectedRemovedNodeCount            int64
-	ExpectedRemovedTransitionGroupCount int64
-	ExpectedRemovedEdgeCount            int64
-	ExpectedNodeTaskReferenceCount      int64
-	ExpectedEdgeTaskReferenceCount      int64
-	NodeGroups                          []workflow.NodeGroup
-	Nodes                               []NodeRecord
-	TransitionGroups                    []workflow.TransitionGroup
-	Edges                               []workflow.Edge
+	WorkflowID       runtimeids.WorkflowID
+	ExpectedVersion  int64
+	Metadata         *WorkflowGraphSaveMetadata
+	Confirmation     *GraphImpactCounts
+	NodeGroups       []workflow.NodeGroup
+	Nodes            []NodeRecord
+	TransitionGroups []workflow.TransitionGroup
+	Edges            []workflow.Edge
 }
 
 type WorkflowGraphSaveMetadata struct {
@@ -43,11 +37,15 @@ type WorkflowGraphSaveMetadata struct {
 }
 
 type WorkflowGraphSaveImpact struct {
+	GraphImpactCounts
+	RemovedEntities []WorkflowGraphEntityReference
+}
+
+type GraphImpactCounts struct {
 	RemovedNodeGroupCount       int64
 	RemovedNodeCount            int64
 	RemovedTransitionGroupCount int64
 	RemovedEdgeCount            int64
-	RemovedEntities             []WorkflowGraphEntityReference
 	NodeTaskReferenceCount      int64
 	EdgeTaskReferenceCount      int64
 }
@@ -516,7 +514,7 @@ func workflowGraphSaveBlockers(req WorkflowGraphSaveRequest, impact WorkflowGrap
 		})
 	}
 	removedCount := impact.RemovedNodeCount + impact.RemovedTransitionGroupCount + impact.RemovedEdgeCount
-	if removedCount > 0 && !req.Confirmed {
+	if removedCount > 0 && req.Confirmation == nil {
 		blockers = append(blockers, WorkflowGraphSaveBlocker{
 			Code:             "confirmation_required",
 			Message:          "Workflow graph save removes graph rows. Confirm with the current impact before saving.",
@@ -524,7 +522,7 @@ func workflowGraphSaveBlockers(req WorkflowGraphSaveRequest, impact WorkflowGrap
 			AffectedEntities: workflowGraphSaveConfirmationEntities(impact.RemovedEntities),
 		})
 	}
-	if removedCount > 0 && req.Confirmed && !workflowGraphSaveConfirmationMatches(req, impact) {
+	if removedCount > 0 && req.Confirmation != nil && *req.Confirmation != impact.GraphImpactCounts {
 		blockers = append(blockers, WorkflowGraphSaveBlocker{
 			Code:             "impact_changed",
 			Message:          "Workflow graph changed while trying to save the new graph! Inspect the new topology and retry as needed.",
@@ -542,16 +540,6 @@ func workflowGraphSaveVersionChangedBlockers(version int64) []WorkflowGraphSaveB
 		Count:            version,
 		AffectedEntities: []WorkflowGraphEntityReference{},
 	}}
-}
-
-func workflowGraphSaveConfirmationMatches(req WorkflowGraphSaveRequest, impact WorkflowGraphSaveImpact) bool {
-	return req.Confirmed &&
-		req.ExpectedRemovedNodeGroupCount == impact.RemovedNodeGroupCount &&
-		req.ExpectedRemovedNodeCount == impact.RemovedNodeCount &&
-		req.ExpectedRemovedTransitionGroupCount == impact.RemovedTransitionGroupCount &&
-		req.ExpectedRemovedEdgeCount == impact.RemovedEdgeCount &&
-		req.ExpectedNodeTaskReferenceCount == impact.NodeTaskReferenceCount &&
-		req.ExpectedEdgeTaskReferenceCount == impact.EdgeTaskReferenceCount
 }
 
 func workflowGraphSaveHasBlocker(blockers []WorkflowGraphSaveBlocker, code string) bool {

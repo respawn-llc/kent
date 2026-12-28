@@ -83,7 +83,7 @@ func (t *HTTPTransport) Close() error {
 	return socket.Close()
 }
 
-func (t *HTTPTransport) generateWebsocket(ctx context.Context, request ResponsesRequest, callbacks StreamCallbacks) (result ResponsesResponse, err error) {
+func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Request, callbacks StreamCallbacks) (result ResponsesResponse, err error) {
 	t.generationMu.Lock()
 	defer t.generationMu.Unlock()
 	defer func() {
@@ -92,21 +92,14 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Responses
 			t.socket = nil
 		}
 	}()
-	var preparation responsesDispatchPreparation
-	if t.socket == nil {
-		preparation, err = t.prepareDispatch(ctx, request.SessionID, request.Model, request.CodexDispatch, request.FastMode)
-	} else {
-		if err = validateResponsesDispatchIdentity(request.SessionID, request.CodexDispatch); err == nil {
-			preparation, err = t.projectDispatch(*request.SessionID, request.Model, request.CodexDispatch, request.FastMode, t.socket.mode)
-		}
+	if err := request.validateDispatchIdentity(); err != nil {
+		return result, err
 	}
+	preparation, err := t.prepareDispatch(ctx, request, t.socket)
 	if err != nil {
 		return result, err
 	}
-	payload, err := t.buildDispatchPayload(request, preparation.mode, preparation.providerCaps, preparation.projection)
-	if err != nil {
-		return result, err
-	}
+	payload := preparation.payload
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return result, err
@@ -156,7 +149,7 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Responses
 	}
 	applyCodexClientMetadata(&create, preparation.projection, turnState)
 	var handshake *http.Response
-	evidence := t.providerUsageRequestEvidence(request, preparation, payload)
+	evidence := preparation.usageEvidence()
 	attempt := t.startProviderAttempt(ctx, request, preparation, evidence.RequestedServiceTier, providerAttemptGenerate)
 	if attempt != nil {
 		attempt.incremental = textutil.Value(create.PreviousResponseID.Valid())

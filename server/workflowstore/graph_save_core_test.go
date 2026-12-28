@@ -35,7 +35,9 @@ func newGraphSaveFixture(t *testing.T, create graphSaveWorkflowFactory) graphSav
 
 func (f graphSaveFixture) request(version int64, confirmed bool, def workflow.Definition) WorkflowGraphSaveRequest {
 	request := NewWorkflowGraphSaveRequest(def, version)
-	request.Confirmed = confirmed
+	if confirmed {
+		request.Confirmation = &GraphImpactCounts{}
+	}
 	return request
 }
 
@@ -860,7 +862,7 @@ func TestWorkflowGraphSaveConfirmationIncludesNodeGroupCountAndImpactChangedEnti
 	}
 
 	wrong := confirmWorkflowGraphSaveRequest(req, preview.Impact)
-	wrong.ExpectedRemovedNodeGroupCount--
+	wrong.Confirmation.RemovedNodeGroupCount--
 	blocked := f.save(t, wrong)
 	wantImpactChangedEntities := []WorkflowGraphEntityReference{
 		{EntityType: WorkflowGraphEntityTypeEdge, EntityID: string(edgeID)},

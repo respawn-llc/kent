@@ -105,10 +105,7 @@ func TestMissingToolOutputRepairAppendsSyntheticOutputAndRetries(t *testing.T) {
 				completion = &got
 			}
 		case session.LocalEntryRecord:
-			got, err := storedLocalEntryFromSessionRecord(payload)
-			if err != nil {
-				t.Fatalf("restore local entry: %v", err)
-			}
+			got := storedLocalEntryFromSessionRecord(payload)
 			if got.Role == string(transcript.EntryRoleDeveloperErrorFeedback) {
 				warning = &got
 			}
@@ -451,7 +448,7 @@ func TestCompactionMissingToolOutputRepairAppendsAndRetries(t *testing.T) {
 		if factoryErr != nil {
 			return factoryErr
 		}
-		_, _, compactErr := eng.compactRemote(ctx, stepID, eng.transcriptRuntimeState().SnapshotItems(), "", dispatchFactory, modelRequestSingleAttempt)
+		_, _, compactErr := eng.compactRemote(ctx, stepID, eng.transcriptRuntimeState().SnapshotItems(), "", dispatchFactory, llm.RetrySingleAttempt)
 		return compactErr
 	})
 	if err != nil {
@@ -502,7 +499,7 @@ func TestCompactionCheckpointContractErrorReturnsExactRepairedInput(t *testing.T
 			return factoryErr
 		}
 		var compactErr error
-		_, sentInput, compactErr = eng.compactRemote(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
+		_, sentInput, compactErr = eng.compactRemote(ctx, stepID, request.Items, "", dispatchFactory, llm.RetryOrdinary)
 		return compactErr
 	})
 	if !errors.Is(err, checkpointErr) {
@@ -539,6 +536,7 @@ func TestMalformedRemoteCompactionFallbackUsesMissingToolRepairedInput(t *testin
 		ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`),
 	})
 
+	completeManualEligibilityAgentStep(t, eng)
 	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
@@ -579,7 +577,7 @@ func TestGenerationMissingToolOutputRebuildKeepsIdentityAndAllocatesFreshState(t
 			_, generateErr := engine.generateWithMissingToolOutputRepair(ctx,
 				stepID,
 				func() (llm.Request, error) {
-					return engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
+					return engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
 				}, llm.StreamCallbacks{}, nil)
 			return generateErr
 		},
@@ -651,7 +649,7 @@ func TestCompactionMissingOutputAfterCollapsePanics(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, _, compactErr := eng.compactRemote(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
+		_, _, compactErr := eng.compactRemote(ctx, stepID, request.Items, "", dispatchFactory, llm.RetryOrdinary)
 		return compactErr
 	})
 }
@@ -725,10 +723,7 @@ func typedLiveRepairWarnings(
 		if !ok {
 			continue
 		}
-		stored, err := storedLocalEntryFromSessionRecord(entry)
-		if err != nil {
-			t.Fatalf("restore live-repair warning: %v", err)
-		}
+		stored := storedLocalEntryFromSessionRecord(entry)
 		if stored.Visibility == transcript.EntryVisibilityOngoing &&
 			stored.Role == string(transcript.EntryRoleDeveloperErrorFeedback) {
 			warnings = append(warnings, stored)

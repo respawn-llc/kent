@@ -136,10 +136,26 @@ type NodeRecord struct {
 	CompletionMode     string
 	ScriptPath         string
 	JoinInputProviders []workflow.JoinInputProvider
-	SortOrder          int64
+}
+
+func nodeRecord(node workflow.Node) NodeRecord {
+	identity := node.Identity()
+	var groupID *string
+	if id, ok := workflow.NodeGroupID(node); ok {
+		groupID = &id
+	}
+	return NodeRecord{
+		ID: identity.ID, WorkflowID: identity.WorkflowID, Key: identity.Key,
+		Kind: node.Kind(), DisplayName: identity.DisplayName, GroupID: groupID,
+		SubagentRole:       workflow.NodeSubagentRole(node),
+		CompletionMode:     workflow.NodeCompletionMode(node),
+		ScriptPath:         workflow.NodeScriptPath(node).String(),
+		JoinInputProviders: workflow.NodeJoinInputProviders(node),
+	}
 }
 
 func workflowNodeFromRecord(node NodeRecord) (workflow.Node, error) {
+	scriptPath, _ := workflow.PresentScriptPath(node.ScriptPath)
 	return workflow.NewNode(
 		workflow.NodeIdentity{
 			WorkflowID:  node.WorkflowID,
@@ -153,12 +169,7 @@ func workflowNodeFromRecord(node NodeRecord) (workflow.Node, error) {
 			SubagentRole:       node.SubagentRole,
 			CompletionMode:     node.CompletionMode,
 			JoinInputProviders: node.JoinInputProviders,
-			ScriptPath: func() workflow.OptionalScriptPath {
-				if scriptPath, ok := workflow.PresentScriptPath(node.ScriptPath); ok {
-					return scriptPath
-				}
-				return workflow.AbsentScriptPath()
-			}(),
+			ScriptPath:         scriptPath,
 		},
 	)
 }
@@ -456,39 +467,20 @@ func (s *Store) SetWorkflowEventPublisher(publisher WorkflowEventPublisher) {
 }
 
 func (s *Store) PublishWorkflowEvent(ctx context.Context, event workflowcontract.Event) error {
-	occurredAt := event.OccurredAtUnixMs
-	if occurredAt == 0 {
-		occurredAt = s.now().UnixMilli()
+	if event.OccurredAtUnixMs == 0 {
+		event.OccurredAtUnixMs = s.now().UnixMilli()
 	}
-	normalized := workflowcontract.Event{
-		ProjectID:        cloneWorkflowEventID(event.ProjectID),
-		WorkflowID:       cloneWorkflowEventWorkflowID(event.WorkflowID),
-		Resource:         event.Resource,
-		Action:           event.Action,
-		PrimaryEntityID:  event.PrimaryEntityID,
-		RelatedIDs:       append([]string(nil), event.RelatedIDs...),
-		OccurredAtUnixMs: occurredAt,
+	if event.ProjectID != nil {
+		event.ProjectID = new(*event.ProjectID)
 	}
+	if event.WorkflowID != nil {
+		event.WorkflowID = new(*event.WorkflowID)
+	}
+	event.RelatedIDs = append([]string(nil), event.RelatedIDs...)
 	s.eventMu.RLock()
 	sink := s.eventSink
 	s.eventMu.RUnlock()
-	return sink.PublishWorkflowEvent(ctx, normalized)
-}
-
-func cloneWorkflowEventID(id *string) *string {
-	if id == nil {
-		return nil
-	}
-	value := *id
-	return &value
-}
-
-func cloneWorkflowEventWorkflowID(id *runtimeids.WorkflowID) *runtimeids.WorkflowID {
-	if id == nil {
-		return nil
-	}
-	value := *id
-	return &value
+	return sink.PublishWorkflowEvent(ctx, event)
 }
 
 func (s *Store) GetDefinition(ctx context.Context, workflowID runtimeids.WorkflowID) (workflow.Definition, WorkflowRecord, error) {

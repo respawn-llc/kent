@@ -19,8 +19,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
-
-	"github.com/google/uuid"
 )
 
 type preparedFinalizedToolCompletion struct {
@@ -29,11 +27,6 @@ type preparedFinalizedToolCompletion struct {
 	hasBackgroundSession bool
 	feedback             *storedLocalEntry
 	records              []session.EventRecordPayload
-}
-
-type appliedFinalizedToolCompletion struct {
-	completionProvenance TranscriptCommittedRowProvenance
-	feedbackProvenance   *TranscriptCommittedRowProvenance
 }
 
 func (e *Engine) prepareFinalizedToolCompletion(
@@ -75,12 +68,11 @@ func (e *Engine) prepareFinalizedToolCompletion(
 }
 
 func (e *Engine) applyPreparedFinalizedToolCompletion(
-	stepID *string,
 	prepared preparedFinalizedToolCompletion,
 	records []session.EventRecord,
-) (appliedFinalizedToolCompletion, error) {
+) ([]Event, error) {
 	if len(records) != len(prepared.records) {
-		return appliedFinalizedToolCompletion{}, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"apply finalized tool completion received %d records, want %d",
 			len(records),
 			len(prepared.records),
@@ -88,43 +80,40 @@ func (e *Engine) applyPreparedFinalizedToolCompletion(
 	}
 	completionProvenance, err := transcriptProvenanceFromRecord(records[0])
 	if err != nil {
-		return appliedFinalizedToolCompletion{}, err
+		return nil, err
 	}
 	e.transcriptRuntimeState().RecordStoredToolCompletion(prepared.storedCompletion)
 	if prepared.hasBackgroundSession {
 		e.backgroundFlow.ConsumePendingBackgroundNotice(prepared.backgroundSessionID)
 	}
-	applied := appliedFinalizedToolCompletion{
-		completionProvenance: completionProvenance,
+	result := prepared.storedCompletion.Result
+	events := []Event{{
+		Kind: EventToolCallCompleted, StepID: records[0].StepID(), ToolResult: &result,
+		CommittedTranscriptChanged: true, CommittedProvenance: &completionProvenance,
+	}}
+	if prepared.feedback != nil {
+		provenance, err := transcriptProvenanceFromRecord(records[1])
+		if err != nil {
+			return nil, err
+		}
+		stepID := records[1].StepID()
+		entry := localEntryChatEntryForStep(*prepared.feedback, stepID)
+		e.transcriptRuntimeState().CountLocalEntry(*entry)
+		events = append(events, Event{
+			Kind: EventLocalEntryAdded, StepID: stepID, LocalEntry: entry,
+			CommittedTranscriptChanged: true, CommittedProvenance: &provenance,
+		})
 	}
-	if prepared.feedback == nil {
-		return applied, nil
-	}
-	feedbackProvenance, err := transcriptProvenanceFromRecord(records[1])
-	if err != nil {
-		return appliedFinalizedToolCompletion{}, err
-	}
-	e.transcriptRuntimeState().CountLocalEntry(
-		*localEntryChatEntryForStep(*prepared.feedback, stepID),
-	)
-	applied.feedbackProvenance = &feedbackProvenance
-	return applied, nil
+	e.transcriptRuntimeState().CompleteLiveTool(result.CallID)
+	return events, nil
 }
 
-func (e *Engine) publishCommittedFinalizedToolCompletion(
-	completionStepID *string, feedbackStepID *string,
-	completion preparedFinalizedToolCompletion,
-	completionProvenance, feedbackProvenance *TranscriptCommittedRowProvenance,
-) error {
-	result := cloneToolResult(completion.storedCompletion.Result)
-	e.transcriptRuntimeState().CompleteLiveTool(result.CallID)
-	err := e.emitRaw(Event{Kind: EventToolCallCompleted, ToolResult: &result,
-		CommittedTranscriptChanged: true, CommittedProvenance: cloneTranscriptCommittedRowProvenance(completionProvenance)}.withStepID(completionStepID))
-	if completion.feedback == nil {
-		return err
+func (e *Engine) publishToolCompletionEvent(event Event) error {
+	if event.ToolResult != nil {
+		result := cloneToolResult(*event.ToolResult)
+		event.ToolResult = &result
 	}
-	entry := localEntryChatEntryForStep(*completion.feedback, feedbackStepID)
-	return errors.Join(err, e.emitRaw(Event{Kind: EventLocalEntryAdded, LocalEntry: entry, CommittedTranscriptChanged: true, CommittedProvenance: cloneTranscriptCommittedRowProvenance(feedbackProvenance)}.withStepID(feedbackStepID)))
+	return e.emitRaw(event)
 }
 
 func (e *Engine) prepareStoredToolCompletion(
@@ -408,11 +397,10 @@ func (e *Engine) emitLiveToolAbortsRaw(reason string) error {
 	}
 	for index, start := range starts {
 		stepID := stepIDs[index]
-		call := llm.ToolCall{ID: start.ToolCallID, Name: start.ToolName}
 		if err := e.emitRaw(Event{
 			Kind:            EventToolCallAborted,
 			StepID:          exactStepIDPointer(stepID.String()),
-			ToolCall:        &call,
+			ToolCall:        &start,
 			ToolAbortReason: strings.TrimSpace(reason),
 		}); err != nil {
 			return err
@@ -474,10 +462,7 @@ func (e *outputReducer) appendPreparedModelInput(stepID *string, input steeringP
 	projections := make([]preparedMessageProjection, 0, len(input.prepared.prefix)+len(input.prepared.groups))
 	payloads := make([]session.EventRecordPayload, 0, len(input.prepared.prefix)+len(input.prepared.groups)+1)
 	if input.thinking.update != nil {
-		item, err := sessionProviderHistoryItemFromLLM(0, *input.thinking.update)
-		if err != nil {
-			return session.CommitReceipt{}, err
-		}
+		item := sessionProviderHistoryItemFromLLM(*input.thinking.update)
 		payloads = append(payloads, session.ConfigurationUpdateRecord{Item: item})
 	}
 	for _, message := range input.prepared.prefix {
@@ -661,45 +646,23 @@ func (e *Engine) FailQueuedUserMessages(reason QueuedUserMessageFailureReason) [
 	return messages
 }
 
-func (e *Engine) clearStreamingAssistantStateRaw() []AssistantStreamSnapshot {
-	return e.transcriptRuntimeState().ClearStreamingAssistantState()
-}
-
-func (e *Engine) emitStreamingAssistantTerminalRaw(
-	stepID string,
-	metadata *AssistantStreamMetadata,
-	streamID uuid.UUID,
-	abortReason *AssistantStreamAbortReason,
-	sourceState AssistantSourceState,
-) error {
-	abortReasonValue := ""
-	if abortReason != nil {
-		abortReasonValue = string(*abortReason)
-	}
-	return e.emitRaw(Event{
-		Kind:                        EventAssistantDeltaReset,
-		StepID:                      exactStepIDPointer(stepID),
-		AssistantStreamMetadata:     cloneAssistantStreamMetadata(metadata),
-		AssistantTranscriptStreamID: cloneTranscriptStreamID(&streamID),
-		AssistantStreamAbortReason:  abortReasonValue,
-		AssistantSourceState:        sourceState,
-	})
-}
-
 func (e *Engine) emitStreamingAssistantCleanupEventsRaw(
 	stepID string,
-	metadata *AssistantStreamMetadata,
-	streamID *uuid.UUID,
+	stream AssistantStreamSnapshot,
 	abortReason *AssistantStreamAbortReason,
-	sourceState AssistantSourceState,
 ) error {
-	emissionErrors := []error{
-		e.emitRaw(Event{Kind: EventConversationUpdated, StepID: exactStepIDPointer(stepID)}),
+	updated := e.emitRaw(Event{Kind: EventConversationUpdated, StepID: exactStepIDPointer(stepID)})
+	terminal := Event{
+		Kind:                        EventAssistantDeltaReset,
+		StepID:                      exactStepIDPointer(stepID),
+		AssistantStreamMetadata:     cloneAssistantStreamMetadata(&stream.Metadata),
+		AssistantTranscriptStreamID: &stream.StreamID,
+		AssistantSourceState:        stream.SourceState,
 	}
-	if streamID != nil {
-		emissionErrors = append(emissionErrors, e.emitStreamingAssistantTerminalRaw(stepID, metadata, *streamID, abortReason, sourceState))
+	if abortReason != nil {
+		terminal.AssistantStreamAbortReason = string(*abortReason)
 	}
-	return errors.Join(emissionErrors...)
+	return errors.Join(updated, e.emitRaw(terminal))
 }
 
 func (e *Engine) emitCommittedAssistantMessageRaw(stepID string, committed steeringCommittedAssistantMessage) error {
@@ -718,65 +681,26 @@ func (e *Engine) emitCommittedAssistantMessageEventRaw(stepID string, committed 
 	return e.emitRaw(event)
 }
 
-func (e *Engine) resolveCompletedResponseStreamRaw(stepID string, instruction completedResponseResolutionInstruction) (completedResponseResolutionOutcome, error) {
-	switch instruction.kind {
-	case completedResponseResolutionInstructionFinalize:
-		if instruction.committedAssistant == nil {
-			return completedResponseResolutionOutcome{}, errors.New("completed response finalize instruction requires a committed assistant row")
-		}
-		if instruction.abortReason != nil {
-			return completedResponseResolutionOutcome{}, errors.New("completed response finalize instruction cannot include an abort reason")
-		}
-	case completedResponseResolutionInstructionAbort:
-		if instruction.committedAssistant != nil {
-			return completedResponseResolutionOutcome{}, errors.New("completed response abort instruction cannot include a committed assistant row")
-		}
-		if instruction.abortReason == nil {
-			return completedResponseResolutionOutcome{}, errors.New("completed response abort instruction requires an abort reason")
-		}
-	default:
-		return completedResponseResolutionOutcome{}, errors.New("completed response stream resolution instruction is invalid")
-	}
-
-	cleared := e.clearStreamingAssistantStateRaw()
-	if instruction.kind == completedResponseResolutionInstructionFinalize {
-		committed := instruction.committedAssistant
+func (e *Engine) resolveCompletedResponseStreamRaw(stepID string, committed *steeringCommittedAssistantMessage) error {
+	cleared := e.transcriptRuntimeState().ClearStreamingAssistantState()
+	var reason *AssistantStreamAbortReason
+	if committed == nil {
+		reason = new(AssistantStreamAbortSuperseded)
+	} else {
 		var correlations []AssistantStreamCorrelation
 		for _, stream := range cleared {
 			correlations = append(correlations, AssistantStreamCorrelation{OutputIndex: textutil.Pointer(stream.Metadata.OutputIndex), StreamID: stream.StreamID, SourceState: stream.SourceState})
 		}
 		if err := e.emitCommittedAssistantMessageEventRaw(stepID, *committed, correlations); err != nil {
-			return completedResponseResolutionOutcome{}, err
+			return err
 		}
-		if len(cleared) == 0 {
-			return completedResponseResolutionOutcome{
-				kind:                             completedResponseResolutionAbsent,
-				committedAssistantEventPublished: true,
-			}, nil
-		}
-		var errs []error
-		for _, stream := range cleared {
-			errs = append(errs, e.emitStreamingAssistantCleanupEventsRaw(stepID, &stream.Metadata, &stream.StreamID, nil, stream.SourceState))
-		}
-		if err := errors.Join(errs...); err != nil {
-			return completedResponseResolutionOutcome{}, err
-		}
-		return completedResponseResolutionOutcome{
-			kind:                             completedResponseResolutionFinalized,
-			committedAssistantEventPublished: true,
-		}, nil
 	}
 
 	var errs []error
 	for _, stream := range cleared {
-		errs = append(errs, e.emitStreamingAssistantCleanupEventsRaw(stepID, &stream.Metadata, &stream.StreamID, instruction.abortReason, stream.SourceState))
+		errs = append(errs, e.emitStreamingAssistantCleanupEventsRaw(stepID, stream, reason))
 	}
-	if err := errors.Join(errs...); err != nil {
-		return completedResponseResolutionOutcome{}, err
-	}
-	return completedResponseResolutionOutcome{
-		kind: completedResponseResolutionDiscarded,
-	}, nil
+	return errors.Join(errs...)
 }
 
 func flushedUserMessageEvent(provenance *TranscriptCommittedRowProvenance, msg llm.Message, stepID *string) *Event {

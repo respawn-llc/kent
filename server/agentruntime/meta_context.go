@@ -338,23 +338,30 @@ func (b metaContextBuilder) Build(opts metaContextBuildOptions) (metaContextBuil
 	return result, nil
 }
 
-func metaContextSessionModeForMessages(messages []llm.Message) (metaContextSessionMode, error) {
+func scanMetaContext(items []llm.ResponseItem, transcriptItem func(llm.ResponseItem)) ([]llm.Message, metaContextSessionMode) {
+	var messages []llm.Message
 	mode := metaContextSessionModeOrdinary
-	for _, message := range messages {
-		classification, ok := classifyMetaContextMessage(message)
-		if !ok {
-			continue
+	for _, item := range items {
+		if item.Type == llm.ResponseItemTypeMessage && item.Role != nil && *item.Role == llm.RoleDeveloper {
+			message := item.Message()
+			if classification, ok := classifyMetaContextMessage(message); ok {
+				messages = append(messages, message)
+				switch classification.kind {
+				case metaContextKindActiveGoalContinuation:
+					mode = metaContextSessionModeGoal
+				case metaContextKindWorkflow:
+					mode = metaContextSessionModeWorkflow
+				case metaContextKindWorkflowExit:
+					mode = metaContextSessionModeWorkflowExit
+				}
+				continue
+			}
 		}
-		switch classification.kind {
-		case metaContextKindActiveGoalContinuation:
-			mode = metaContextSessionModeGoal
-		case metaContextKindWorkflow:
-			mode = metaContextSessionModeWorkflow
-		case metaContextKindWorkflowExit:
-			mode = metaContextSessionModeWorkflowExit
+		if transcriptItem != nil {
+			transcriptItem(item)
 		}
 	}
-	return mode, nil
+	return messages, mode
 }
 
 func activeGoalContinuationMetaMessage(goal session.GoalState) (llm.Message, bool) {

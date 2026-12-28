@@ -37,7 +37,7 @@ func TestWorkflowToolModeAdvertisesCompleteNodeWithRequiredChoice(t *testing.T) 
 		},
 	)
 
-	request, err := engine.buildRequest(context.Background(), "step", true)
+	request, err := engine.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build workflow request: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestWorkflowCanUseAutomaticToolChoice(t *testing.T) {
 				},
 			)
 
-			request, err := engine.buildRequest(context.Background(), "step", true)
+			request, err := engine.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatalf("build workflow request: %v", err)
 			}
@@ -117,7 +117,7 @@ func TestNonWorkflowRequestOmitsCompleteNodeWithAutomaticChoice(t *testing.T) {
 		},
 	)
 
-	request, err := engine.buildRequest(context.Background(), "step", true)
+	request, err := engine.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build non-workflow request: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestShellWorkflowUsesNativeWebSearchAsRequiredToolChoice(t *testing.T) {
 		},
 	)
 
-	request, err := engine.buildRequest(context.Background(), "step", true)
+	request, err := engine.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build shell workflow request: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestShellWorkflowRejectsRequiredChoiceWithoutEffectiveTools(t *testing.T) {
 		Controller: &externallyCompletedWorkflowController{},
 	})
 
-	if _, err := engine.buildRequest(context.Background(), "step", true); !errors.Is(err, llm.ErrInvalidRequest) {
+	if _, err := engine.buildRequest(context.Background(), nil, true); !errors.Is(err, llm.ErrInvalidRequest) {
 		t.Fatalf("build shell workflow request error = %v, want invalid request", err)
 	}
 	if len(client.calls) != 0 {
@@ -214,7 +214,7 @@ func TestShellWorkflowRejectsProviderWithoutRequiredToolChoice(t *testing.T) {
 		},
 	)
 
-	if _, err := engine.buildRequest(context.Background(), "step", true); !errors.Is(err, llm.ErrUnsupportedToolChoicePolicy) {
+	if _, err := engine.buildRequest(context.Background(), nil, true); !errors.Is(err, llm.ErrUnsupportedToolChoicePolicy) {
 		t.Fatalf("build shell workflow request error = %v, want unsupported tool choice", err)
 	}
 	if len(client.calls) != 0 {
@@ -243,7 +243,7 @@ func TestWorkflowRequestRejectsUnresolvedCompletionModeBeforeProviderDispatch(t 
 		},
 	)
 
-	if _, err := engine.buildRequest(context.Background(), "step", true); err == nil {
+	if _, err := engine.buildRequest(context.Background(), nil, true); err == nil {
 		t.Fatal("build workflow request with unresolved completion mode succeeded")
 	}
 	if len(client.calls) != 0 {
@@ -509,7 +509,7 @@ func TestRequestToolsRespectLockedVisionCapability(t *testing.T) {
 				},
 			)
 
-			request, err := engine.buildRequest(context.Background(), "step", true)
+			request, err := engine.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatalf("build request: %v", err)
 			}

@@ -17,14 +17,14 @@ type consumptionTransport struct {
 	cancelRequest context.CancelFunc
 }
 
-func (transport consumptionTransport) Generate(context.Context, llm.ResponsesRequest, llm.StreamCallbacks) (llm.ResponsesResponse, error) {
+func (transport consumptionTransport) Generate(context.Context, llm.Request, llm.StreamCallbacks) (llm.ResponsesResponse, error) {
 	transport.cancelRequest()
 	return llm.ResponsesResponse{Usage: llm.Usage{InputTokens: textutil.Value(100), CachedInputTokens: textutil.Value(80), OutputTokens: textutil.Value(3)},
 		ProviderEvidence: modelcontract.ProviderUsageEvidence{ServedModel: textutil.Value("gpt-5.6-luna")}, ProviderPhase: llm.AbsentProviderPhase()}, nil
 }
 
-func (consumptionTransport) Compact(context.Context, llm.ResponsesRequest) (llm.ResponsesCompactionResponse, error) {
-	return llm.ResponsesCompactionResponse{
+func (consumptionTransport) Compact(context.Context, llm.Request) (llm.CompactionResponse, error) {
+	return llm.CompactionResponse{
 		Usage:            llm.Usage{InputTokens: textutil.Value(20), OutputTokens: textutil.Value(1)},
 		ProviderEvidence: modelcontract.ProviderUsageEvidence{ServedModel: textutil.Value("gpt-5.6-luna")},
 	}, nil
