@@ -298,6 +298,26 @@ func (e rowEvidence) preservedKeys(final Definition) map[parameterPosition]bool 
 	return out
 }
 
+func (w *valueEdits) claim(target fieldTarget, f fieldEdit) bool {
+	prior, ok := w.values[target]
+	if !ok {
+		w.values[target] = f.next
+		return true
+	}
+	before, err := yaml.Marshal(prior)
+	if err != nil {
+		w.err = err
+		return false
+	}
+	after, err := yaml.Marshal(f.next)
+	if err != nil {
+		w.err = err
+	} else if !bytes.Equal(before, after) {
+		w.err = fmt.Errorf("conflicting edits to shared YAML field %q", f.key)
+	}
+	return false
+}
+
 func (w *valueEdits) fields(parent *yaml.RNode, fields ...fieldEdit) {
 	for _, f := range fields {
 		if w.err != nil || f.old == f.next {
@@ -307,28 +327,14 @@ func (w *valueEdits) fields(parent *yaml.RNode, fields ...fieldEdit) {
 			w.err = fmt.Errorf("missing containing mapping for %q", f.key)
 			return
 		}
-		target := fieldTarget{mapping: parent.YNode(), key: f.key}
-		if field := parent.Field(f.key); field != nil && f.next != nil {
-			target = fieldTarget{value: resolved(field.Value).YNode()}
-		}
-		if prior, ok := w.values[target]; ok {
-			before, err := yaml.Marshal(prior)
-			if err != nil {
-				w.err = err
-				return
-			}
-			after, err := yaml.Marshal(f.next)
-			if err != nil {
-				w.err = err
-				return
-			}
-			if !bytes.Equal(before, after) {
-				w.err = fmt.Errorf("conflicting edits to shared YAML field %q", f.key)
-				return
-			}
+		if !w.claim(fieldTarget{mapping: parent.YNode(), key: f.key}, f) {
 			continue
 		}
-		w.values[target] = f.next
+		if field := parent.Field(f.key); field != nil && f.next != nil {
+			if !w.claim(fieldTarget{value: resolved(field.Value).YNode()}, f) {
+				continue
+			}
+		}
 		w.apply = append(w.apply, func() error { return setField(parent, f.key, f.next) })
 	}
 }

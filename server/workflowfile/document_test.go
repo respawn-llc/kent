@@ -453,6 +453,16 @@ func TestSharedMappingAdditions(t *testing.T) {
 	}
 }
 
+func TestSharedMappingClearAndAssign(t *testing.T) {
+	d := openDraft(t, strings.Replace(sample, "  start: {kind: start}", "  start: &node {kind: start, name: initial}\n  copy: *node", 1))
+	start, copyNode := d.Nodes["start"], d.Nodes["copy"]
+	start.Name, copyNode.Name = nil, new("changed")
+	d.Nodes["start"], d.Nodes["copy"] = start, copyNode
+	if _, _, err := d.Render(Renames{}); err == nil {
+		t.Fatal("accepted a clear and assignment to one shared field")
+	}
+}
+
 func TestSharedScalarAcrossFieldTypes(t *testing.T) {
 	d := openDraft(t, strings.Replace(sample, "group: team", "name: &value team, group: *value", 1))
 	node := d.Nodes["work"]
