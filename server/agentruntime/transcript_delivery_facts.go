@@ -171,6 +171,7 @@ func TranscriptCommittedRowFactsFromEvent(evt Event) []TranscriptCommittedRowFac
 		if !ok {
 			return nil
 		}
+		fact.Provenance = cloneTranscriptCommittedRowProvenance(evt.LocalEntry.CommittedProvenance)
 		if fact.ReasoningTrace != nil {
 			fact.ReasoningTrace.ProvisionalIdentity = cloneTranscriptReasoningTraceIdentity(evt.ReasoningTraceIdentity)
 		}
@@ -178,7 +179,16 @@ func TranscriptCommittedRowFactsFromEvent(evt Event) []TranscriptCommittedRowFac
 	default:
 		return nil
 	}
+	stepID := cloneOptionalStepID(evt.StepID)
 	for index := range facts {
+		existing := cloneOptionalStepID(facts[index].StepID)
+		if existing != nil && stepID != nil && *existing != *stepID {
+			panic("transcript committed row step identity conflicts with its runtime event")
+		}
+		if stepID != nil {
+			existing = textutil.Pointer(stepID)
+		}
+		facts[index].StepID = existing
 		if evt.CommittedProvenance != nil {
 			facts[index].Provenance = cloneTranscriptCommittedRowProvenance(evt.CommittedProvenance)
 		}
@@ -189,27 +199,12 @@ func TranscriptCommittedRowFactsFromEvent(evt Event) []TranscriptCommittedRowFac
 			facts[index].User.RollbackTargetID = &targetID
 		}
 	}
-	facts = transcriptCommittedRowFactsForStep(evt.StepID, facts)
 	facts = locateTranscriptCommittedRowFacts(facts)
 	if evt.NativeToolCallLocator != nil {
 		for index := range facts {
 			if facts[index].Tool != nil {
 				facts[index].Locator = *evt.NativeToolCallLocator
 			}
-		}
-	}
-	return facts
-}
-
-func transcriptCommittedRowFactsForStep(stepID *string, facts []TranscriptCommittedRowFact) []TranscriptCommittedRowFact {
-	stepID = cloneOptionalStepID(stepID)
-	for index := range facts {
-		existing := cloneOptionalStepID(facts[index].StepID)
-		if existing != nil && stepID != nil && *existing != *stepID {
-			panic("transcript committed row step identity conflicts with its runtime event")
-		}
-		if stepID != nil {
-			facts[index].StepID = cloneOptionalStepID(stepID)
 		}
 	}
 	return facts
@@ -237,8 +232,7 @@ func locateTranscriptCommittedRowFacts(facts []TranscriptCommittedRowFact) []Tra
 			EventSequence: provenance.EventSequence,
 			RowOrdinal:    ordinal,
 		}
-		facts[index].Provenance = cloneTranscriptCommittedRowProvenance(provenance)
-		facts[index].Provenance.ProjectedOrdinal = nil
+		provenance.ProjectedOrdinal = nil
 		if facts[index].User != nil {
 			facts[index].User.QueueItemIDs = append([]string(nil), provenance.QueueItemIDs...)
 		}
@@ -260,6 +254,8 @@ func TranscriptCommittedRowFactsFromSnapshot(snapshot ChatSnapshot) []Transcript
 		}
 		fact, ok := transcriptCommittedRowFactFromChatEntry(entry)
 		if ok {
+			fact.StepID = cloneOptionalStepID(fact.StepID)
+			fact.Provenance = cloneTranscriptCommittedRowProvenance(entry.CommittedProvenance)
 			facts = append(facts, fact)
 		}
 	}
@@ -346,15 +342,6 @@ func transcriptGenericMessageRowFacts(msg llm.Message, correlation *AssistantStr
 }
 
 func transcriptCommittedRowFactFromChatEntry(entry ChatEntry) (TranscriptCommittedRowFact, bool) {
-	fact, ok := transcriptCommittedRowFactFromChatEntryUnlocated(entry)
-	if ok {
-		fact.StepID = cloneOptionalStepID(fact.StepID)
-		fact.Provenance = cloneTranscriptCommittedRowProvenance(entry.CommittedProvenance)
-	}
-	return fact, ok
-}
-
-func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (TranscriptCommittedRowFact, bool) {
 	visibility := normalizeRuntimeEntryVisibility(entry.Visibility)
 	if visibility == transcript.EntryVisibilityHidden {
 		return TranscriptCommittedRowFact{}, false
@@ -472,18 +459,6 @@ func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (Transcri
 }
 
 func transcriptNoticeRowFactFromChatEntry(entry ChatEntry) (TranscriptCommittedRowFact, bool) {
-	visibility := normalizeRuntimeEntryVisibility(entry.Visibility)
-	if visibility == transcript.EntryVisibilityHidden {
-		return TranscriptCommittedRowFact{}, false
-	}
-	fact, ok := transcriptNoticeRowFactFromChatEntryUnlocated(entry)
-	if ok {
-		fact.Provenance = cloneTranscriptCommittedRowProvenance(entry.CommittedProvenance)
-	}
-	return fact, ok
-}
-
-func transcriptNoticeRowFactFromChatEntryUnlocated(entry ChatEntry) (TranscriptCommittedRowFact, bool) {
 	visibility := normalizeRuntimeEntryVisibility(entry.Visibility)
 	if visibility == transcript.EntryVisibilityHidden {
 		return TranscriptCommittedRowFact{}, false
