@@ -39,11 +39,12 @@ func (o *Owner) Holdings(id runtimeids.SessionID) Holdings {
 			continue
 		}
 		snapshot.Current = append(snapshot.Current, Holding{name, *g})
-		last := previous[name]
-		if last.id != g.ID {
+		last, announced := previous[name]
+		sameGrant := announced && last.id == g.ID
+		if !sameGrant {
 			snapshot.Changed = true
 		}
-		if last.id != g.ID || !last.followedUp {
+		if !sameGrant || !last.followedUp {
 			snapshot.NeedsFollowUp = true
 		}
 	}
@@ -67,8 +68,20 @@ func (o *Owner) Announced(id runtimeids.SessionID, snapshot Holdings, followUp b
 	}
 	next := make(map[string]announcement, len(snapshot.Current))
 	for _, h := range snapshot.Current {
-		last := o.announced[id][h.Name]
-		next[h.Name] = announcement{h.Grant.ID, followUp || last.id == h.Grant.ID && last.followedUp}
+		last, announced := o.announced[id][h.Name]
+		next[h.Name] = announcement{h.Grant.ID, followUp || announced && last.id == h.Grant.ID && last.followedUp}
 	}
 	o.announced[id] = next
+}
+
+func (o *Owner) AnnouncedRelease(id runtimeids.SessionID, resources []string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	previous := o.announced[id]
+	for _, name := range resources {
+		delete(previous, name)
+	}
+	if len(previous) == 0 {
+		delete(o.announced, id)
+	}
 }

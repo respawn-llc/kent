@@ -3,7 +3,6 @@ package runtimecontrol
 import (
 	"context"
 	"errors"
-	"slices"
 
 	"core/server/leases"
 	"core/server/sessionruntime"
@@ -57,7 +56,7 @@ func (s *Service) ClaimResource(ctx context.Context, req *resourcepb.ClaimReques
 	failure := func(kind resourcepb.FailureKind, pool *resourcepb.Pool) error {
 		detail := &resourcepb.Failure{Kind: kind, Pool: pool}
 		if r.IgnoredMax {
-			detail.IgnoredMaxCapacity = &r.Pool.Capacity
+			detail.IgnoredMaxCapacity = r.Capacity
 		}
 		return &serverapi.ResourceError{Details: detail}
 	}
@@ -65,7 +64,7 @@ func (s *Service) ClaimResource(ctx context.Context, req *resourcepb.ClaimReques
 	case r.Cycle != nil:
 		err := s.cycleFailure(ctx, r.Cycle)
 		if e, ok := err.(*serverapi.ResourceError); ok && r.IgnoredMax {
-			e.Details.IgnoredMaxCapacity = &r.Pool.Capacity
+			e.Details.IgnoredMaxCapacity = r.Capacity
 		}
 		return nil, err
 	case r.Limited:
@@ -89,7 +88,7 @@ func (s *Service) ClaimResource(ctx context.Context, req *resourcepb.ClaimReques
 	if err != nil {
 		return nil, err
 	}
-	out := &resourcepb.ClaimSuccess{Name: req.Name, Capacity: r.Pool.Capacity, Grant: resourceGrant(*r.Grant, identity), Acquired: r.Acquired}
+	out := &resourcepb.ClaimSuccess{Name: req.Name, Capacity: *r.Capacity, Grant: resourceGrant(*r.Grant, resourceIdentity(identity)), Acquired: r.Acquired}
 	if r.IgnoredMax {
 		out.Warnings = append(out.Warnings, resourcepb.Warning_WARNING_CAPACITY_IGNORED)
 	}
@@ -130,8 +129,8 @@ func (s *Service) InspectResource(ctx context.Context, req *resourcepb.InspectRe
 func resourceIdentity(i runtimeids.SessionIdentity) *sharedpb.SessionIdentity {
 	return &sharedpb.SessionIdentity{SessionId: i.ID.String(), ShortId: protoapi.SessionShortIDToProto(i.ShortID)}
 }
-func resourceGrant(g leases.Grant, i runtimeids.SessionIdentity) *resourcepb.Grant {
-	return &resourcepb.Grant{Owner: resourceIdentity(i), GrantId: g.ID, Slot: g.Slot, Since: timestamppb.New(g.Since)}
+func resourceGrant(g leases.Grant, owner *sharedpb.SessionIdentity) *resourcepb.Grant {
+	return &resourcepb.Grant{Owner: owner, GrantId: g.ID, Slot: g.Slot, Since: timestamppb.New(g.Since)}
 }
 func (s *Service) resourcePool(ctx context.Context, v *leases.View) (*resourcepb.Pool, error) {
 	var ids []runtimeids.SessionID
@@ -145,17 +144,20 @@ func (s *Service) resourcePool(ctx context.Context, v *leases.View) (*resourcepb
 	if err != nil {
 		return nil, err
 	}
+	owners := make(map[runtimeids.SessionID]*sharedpb.SessionIdentity, len(identities))
+	for id, i := range identities {
+		owners[id] = resourceIdentity(i)
+	}
 	pool := &resourcepb.Pool{Name: v.Name, Capacity: v.Capacity}
-	var blockers []*sharedpb.SessionIdentity
 	for _, g := range v.Holders {
-		holder := resourceGrant(g, identities[g.Session])
-		pool.Holders = append(pool.Holders, holder)
-		blockers = append(blockers, holder.Owner)
+		pool.Holders = append(pool.Holders, resourceGrant(g, owners[g.Session]))
 	}
 	for _, q := range v.Queue {
-		owner := resourceIdentity(identities[q.Session])
-		pool.Queue = append(pool.Queue, &resourcepb.Waiter{Owner: owner, Deadline: timestamppb.New(q.Deadline), Blockers: slices.Clone(blockers)})
-		blockers = append(blockers, owner)
+		waiter := &resourcepb.Waiter{Owner: owners[q.Session], Deadline: timestamppb.New(q.Deadline)}
+		for id := range v.Blockers(q.Session) {
+			waiter.Blockers = append(waiter.Blockers, owners[id])
+		}
+		pool.Queue = append(pool.Queue, waiter)
 	}
 	return pool, nil
 }

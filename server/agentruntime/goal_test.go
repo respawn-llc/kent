@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 
 	"core/prompts"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -755,7 +756,7 @@ func TestSurfaceRunError(t *testing.T) {
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
 
 	t.Run("ignores benign terminations", func(t *testing.T) {
-		for _, benign := range []error{nil, context.Canceled, ErrAgentBusy, errGoalLoopInactive, ErrEngineClosed} {
+		for _, benign := range []error{nil, context.Canceled, ErrAgentBusy, ErrEngineClosed} {
 			engine.surfaceRunError(benign)
 		}
 
@@ -854,6 +855,50 @@ func TestGoalLoopStopsAfterPauseOrClearDuringActiveTurn(t *testing.T) {
 			}
 			if got := client.callCount(); got != 1 {
 				t.Fatalf("model calls = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestGoalPausedOrClearedBeforeModelPreservesLease(t *testing.T) {
+	for _, action := range []string{"pause", "clear"} {
+		t.Run(action, func(t *testing.T) {
+			store := mustCreateTestSession(t)
+			owner := leases.New()
+			t.Cleanup(owner.Close)
+			if owner.Claim(store.Identity().ID, "held", leases.Options{}).Grant == nil {
+				t.Fatal("could not acquire test lease")
+			}
+			client := &fakeClient{}
+			events := &liveRunEventCollector{}
+			var engine *Engine
+			engine = mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+				Leases: owner, EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}, OnEvent: events.accept,
+				StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+					if snapshot.ActiveKind != ActiveKindGoalLoop || snapshot.Status != RunStatusRunning {
+						return nil
+					}
+					if action == "clear" {
+						_, err := engine.ClearGoal(t.Context(), session.GoalActorUser)
+						return err
+					}
+					_, err := engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser)
+					return err
+				},
+			})
+			if _, err := engine.SetGoal(t.Context(), "continue working", session.GoalActorUser); err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.StartGoalLoop(); err != nil {
+				t.Fatal(err)
+			}
+			waitEngineLifecycleTasks(t, engine)
+			assertModelCallCount(t, client, 0)
+			if result := events.single(t); result.Status != RunStatusCompleted || result.Error != nil {
+				t.Fatalf("skipped Goal Step outcome = %+v", result)
+			}
+			if view := owner.Inspect("held"); view == nil || len(view.Holders) != 1 || view.Holders[0].Session != store.Identity().ID {
+				t.Fatalf("lease after Goal %s = %+v", action, view)
 			}
 		})
 	}
@@ -1385,7 +1430,8 @@ func (c *scriptedGoalLoopClient) waitStartedOrRunFinished(ctx context.Context, c
 		return nil
 	case <-run.Done():
 		result, err := run.Wait(ctx)
-		return fmt.Errorf("Run ended early with status %v and answer %q: %v", result.Status, messageContent(result.AssistantMessage), err)
+		content, _ := textutil.OptionalValue(result.AssistantMessage.Content)
+		return fmt.Errorf("Run ended early with status %v and answer %q: %v", result.Status, content, err)
 	case <-ctx.Done():
 		return context.Cause(ctx)
 	}

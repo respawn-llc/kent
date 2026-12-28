@@ -3,6 +3,7 @@ package runprompt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"core/server/agentruntime"
@@ -16,9 +17,11 @@ type runCompletion interface {
 	Complete(time.Duration) (*runpromptpb.Success, error)
 }
 
+var errRunCompletionTimeout = fmt.Errorf("run completion timeout: %w", context.DeadlineExceeded)
+
 func observationContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout > 0 {
-		return context.WithTimeout(ctx, timeout)
+		return context.WithTimeoutCause(ctx, timeout, errRunCompletionTimeout)
 	}
 	return context.WithCancel(ctx)
 }

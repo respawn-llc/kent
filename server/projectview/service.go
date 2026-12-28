@@ -452,7 +452,7 @@ func (s *Service) deleteProject(ctx context.Context, req *projectpb.DeleteProjec
 		}
 		if s.runtimeAuthority != nil && len(runtimeIDs) > 0 {
 			if owner := s.runtimeAuthority.Leases(); owner != nil {
-				owner.Clear(runtimeIDs...)
+				owner.RemoveSessions(runtimeIDs...)
 			}
 		}
 		if err := deleteProjectSessionArtifacts(persistenceRoot, projectID, otherSessionDirs...); err != nil {

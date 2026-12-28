@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"core/server/agentruntime/internal/steering"
-	"core/server/leases"
 )
 
 // ClearFailedExecutionClaims is called while the failed or interrupted
@@ -16,32 +15,37 @@ func (e *Engine) ClearFailedExecutionClaims() error {
 		return nil
 	}
 	sessionID := e.SessionIdentity().ID
-	var released, canceled []string
-	for _, resource := range e.cfg.Leases.Clear(sessionID) {
-		if slices.ContainsFunc(resource.Holders, func(grant leases.Grant) bool { return grant.Session == sessionID }) {
-			released = append(released, fmt.Sprintf("%q", resource.Name))
-		}
-		if slices.ContainsFunc(resource.Queue, func(waiter leases.Waiter) bool { return waiter.Session == sessionID }) {
-			canceled = append(canceled, fmt.Sprintf("%q", resource.Name))
-		}
-	}
-	if len(released) == 0 && len(canceled) == 0 {
+	cleared := e.cfg.Leases.Clear(sessionID)
+	if len(cleared.Released)+len(cleared.Canceled) == 0 {
 		return nil
+	}
+	if e.closed.Load() {
+		return fmt.Errorf("persist resource claim loss notice: %w", ErrEngineClosed)
 	}
 	var notice strings.Builder
 	notice.WriteString("The previous execution ended unsuccessfully. Kent cleared its resource claims.")
-	if len(released) > 0 {
-		slices.Sort(released)
-		notice.WriteString("\nReleased leases: " + strings.Join(released, ", ") + ".")
+	if len(cleared.Released) > 0 {
+		notice.WriteString("\nReleased leases: " + quotedResourceNames(cleared.Released) + ".")
 	}
-	if len(canceled) > 0 {
-		slices.Sort(canceled)
-		notice.WriteString("\nCanceled pending claims: " + strings.Join(canceled, ", ") + ".")
+	if len(cleared.Canceled) > 0 {
+		notice.WriteString("\nCanceled pending claims: " + quotedResourceNames(cleared.Canceled) + ".")
 	}
 	notice.WriteString("\nClaim these resources again if you still need them.")
-	if err := e.steerInterruption(steering.ModelFeedback[*outputReducer](notice.String())); err != nil {
+	receipt, err := e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.ModelFeedback[*outputReducer](notice.String()))
+	if receipt.Committed && len(cleared.Released) > 0 {
+		e.cfg.Leases.AnnouncedRelease(sessionID, cleared.Released)
+	}
+	if err != nil {
 		return fmt.Errorf("persist resource claim loss notice: %w", err)
 	}
-	e.cfg.Leases.Announced(sessionID, leases.Holdings{}, false)
 	return nil
+}
+
+func quotedResourceNames(names []string) string {
+	quoted := make([]string, 0, len(names))
+	for _, name := range names {
+		quoted = append(quoted, fmt.Sprintf("%q", name))
+	}
+	slices.Sort(quoted)
+	return strings.Join(quoted, ", ")
 }

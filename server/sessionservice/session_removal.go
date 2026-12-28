@@ -275,7 +275,7 @@ func (s *SessionLifecycleService) removeSessionUnderAdmission(
 		return err
 	}
 	if owner := s.authority.Leases(); owner != nil {
-		owner.Clear(sessionID)
+		owner.RemoveSessions(sessionID)
 	}
 	if err := session.RemovePreflightedSessionArtifacts(schedule); err != nil {
 		var removalErr *session.SessionArtifactRemovalError

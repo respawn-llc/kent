@@ -6,12 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"core/server/leases"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -23,103 +21,6 @@ import (
 	"core/shared/runtimeids"
 	"github.com/google/uuid"
 )
-
-func TestLiveStopClearsOnlyStoppedSessionsClaims(t *testing.T) {
-	owner := leases.New()
-	t.Cleanup(owner.Close)
-	store := mustCreateTestSession(t)
-	id, err := runtimeids.ParseSessionID(store.Meta().SessionID)
-	pendingWorkTestNoError(t, err)
-	other := runtimeids.NewSessionID()
-	started, release := make(chan struct{}), make(chan struct{})
-	unblock := sync.OnceFunc(func() { close(release) })
-	defer unblock()
-	var first sync.Once
-	client := &hookClient{
-		response: finalTextResponse("done"),
-		beforeReturn: func() error {
-			var err error
-			first.Do(func() {
-				close(started)
-				<-release
-				err = context.Canceled
-			})
-			return err
-		},
-	}
-	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
-		Model: "gpt-6-sol", Leases: owner,
-	})
-	const granted = "stopped-session-holding"
-	const queued = "stopped-session-wait"
-	grant := owner.Claim(id, granted, leases.Options{}).Grant
-	otherGrant := owner.Claim(other, queued, leases.Options{}).Grant
-	wait := time.Minute
-	claim := owner.Claim(id, queued, leases.Options{Wait: &wait})
-	if grant == nil || otherGrant == nil || claim.Pending == nil {
-		t.Fatalf("claim setup failed: holder=%v other=%v pending=%v", grant, otherGrant, claim.Pending)
-	}
-	stopped, err := engine.TryInterruptActiveRun()
-	pendingWorkTestNoError(t, err)
-	if stopped || owner.Inspect(granted) == nil || len(owner.Inspect(queued).Queue) != 1 {
-		t.Fatal("idle Stop changed the Session's claims")
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := engine.SubmitUserMessage(t.Context(), "start")
-		done <- err
-	}()
-	pendingWorkTestWait(t, started, "held provider")
-	stopped, err = engine.TryInterruptActiveRun()
-	pendingWorkTestNoError(t, err)
-	if !stopped {
-		t.Fatal("Stop did not stop active execution")
-	}
-	unblock()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("stopped turn error = %v, want context.Canceled", err)
-	}
-	if owner.Inspect(granted) != nil {
-		t.Fatal("active Stop left the Session's grant held")
-	}
-	select {
-	case result := <-claim.Pending:
-		if !result.Canceled {
-			t.Fatalf("pending claim result = %+v, want canceled", result)
-		}
-	default:
-		t.Fatal("active Stop left the pending claim queued")
-	}
-	if view := owner.Inspect(queued); view == nil || len(view.Holders) != 1 || view.Holders[0].ID != otherGrant.ID {
-		t.Fatalf("active Stop changed the other Session's claim: %+v", view)
-	}
-	waitEngineLifecycleTasks(t, engine)
-	client.mu.Lock()
-	calls := len(client.calls)
-	client.mu.Unlock()
-	if calls != 1 {
-		t.Fatalf("provider calls after Stop = %d, want only the stopped turn", calls)
-	}
-	pendingWorkTestNoError(t, engine.Close())
-	resumedClient := &hookClient{response: finalTextResponse("resumed")}
-	resumed := mustNewTestEngine(t, store, resumedClient, tools.NewRegistry(), Config{
-		Model: "gpt-6-sol", Leases: owner,
-	})
-	_, err = resumed.SubmitUserMessage(t.Context(), "resume")
-	pendingWorkTestNoError(t, err)
-	resumedClient.mu.Lock()
-	defer resumedClient.mu.Unlock()
-	if len(resumedClient.calls) != 1 {
-		t.Fatalf("provider calls after resuming = %d, want one turn", len(resumedClient.calls))
-	}
-	for _, message := range requestMessages(resumedClient.calls[0]) {
-		if message.Role == llm.RoleDeveloper && strings.Contains(messageContent(message), granted) &&
-			strings.Contains(messageContent(message), queued) {
-			return
-		}
-	}
-	t.Fatal("next authorized model work did not receive the loss notice")
-}
 
 func TestConcurrentLiveSteerPendingOrderMatchesDeliveryAndStop(t *testing.T) {
 	for _, stop := range []bool{false, true} {

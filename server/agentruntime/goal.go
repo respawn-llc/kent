@@ -23,7 +23,6 @@ const goalLoopBusyRetryDelay = 50 * time.Millisecond
 
 var ErrGoalRequiresAskQuestion = errors.New("active goal requires ask_question tool visibility; start with ask_question available or pause/clear the goal")
 var ErrGoalRequiresWorkflowExecution = errors.New("goal cannot start ordinary execution while its workflow activation is retained; resume the workflow task first")
-var errGoalLoopInactive = errors.New("goal loop inactive")
 var ErrAgentGoalStepInactive = errors.New("agent goal command originating step is no longer active")
 
 type GoalCommandDisposition uint8
@@ -417,26 +416,21 @@ func (e *Engine) StartGoalLoop() error {
 }
 
 func (e *Engine) startGoalLoop(firstTurnAlreadyPrompted bool) error {
-	if e == nil {
-		return nil
+	started, err := e.admitGoalLoop()
+	if started {
+		e.launchGoalLoopTask(firstTurnAlreadyPrompted)
 	}
-	if eligible, err := e.goalLoopStartEligibility(); !eligible {
-		return err
-	}
-	if !e.goalLoopState().Start() {
-		return nil
-	}
-
-	e.launchGoalLoopTask(firstTurnAlreadyPrompted)
-	return nil
+	return err
 }
 
-func (e *Engine) goalLoopStartEligibility() (bool, error) {
-	if !e.goalActive() || e.currentNodeExecutionActive() {
+func (e *Engine) admitGoalLoop() (bool, error) {
+	if e == nil || !e.goalActive() || e.currentNodeExecutionActive() {
 		return false, nil
 	}
-	err := e.RequireGoalLoopStartAllowed()
-	return err == nil, err
+	if err := e.RequireGoalLoopStartAllowed(); err != nil {
+		return false, err
+	}
+	return e.goalLoopState().Start(), nil
 }
 
 func (e *Engine) launchGoalLoopTask(firstTurnAlreadyPrompted bool) {
@@ -483,20 +477,14 @@ func (e *Engine) runGoalLoop(ctx context.Context, firstTurnAlreadyPrompted bool)
 func (e *Engine) runGoalTurn(ctx context.Context, appendNudge bool) (assistant llm.Message, err error) {
 	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindGoalLoop}, func(stepCtx context.Context, stepID string) error {
 		if !e.shouldContinueGoalLoop(stepCtx) {
-			if cause := context.Cause(stepCtx); cause != nil {
-				return cause
-			}
-			return errGoalLoopInactive
+			return context.Cause(stepCtx)
 		}
 		if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 			return err
 		}
 		goal, active := e.goalContinuation().activeGoal()
 		if !active {
-			if cause := context.Cause(stepCtx); cause != nil {
-				return cause
-			}
-			return errGoalLoopInactive
+			return context.Cause(stepCtx)
 		}
 		if appendNudge {
 			if err := e.steer(stepID, steering.GoalNudge[*outputReducer](goal)); err != nil {
@@ -507,9 +495,6 @@ func (e *Engine) runGoalTurn(ctx context.Context, appendNudge bool) (assistant l
 		assistant = msg
 		return runErr
 	})
-	if errors.Is(err, errGoalLoopInactive) {
-		return llm.Message{}, nil
-	}
 	return assistant, err
 }
 
@@ -562,7 +547,6 @@ func (e *Engine) surfaceRunErrorWith(
 		errors.Is(err, context.Canceled) ||
 		errors.Is(err, errPendingOperationalWorkRemoved) ||
 		errors.Is(err, ErrAgentBusy) ||
-		errors.Is(err, errGoalLoopInactive) ||
 		errors.Is(err, ErrEngineClosed) {
 		return
 	}
@@ -625,11 +609,8 @@ func (e *Engine) shouldContinueGoalLoop(ctx context.Context) bool {
 	return e.goalLoopState().CanContinue() && e.goalActive()
 }
 
-func (e *Engine) shouldHoldLiveRunForGoalLoopContinuation(snapshot *RunSnapshot) bool {
-	if snapshot.Status != RunStatusCompleted {
-		return false
-	}
-	return (snapshot.ActiveKind == ActiveKindGoalLoop || snapshot.ActiveKind == ActiveKindUserTurn) && e.GoalLoopContinuationEnforced()
+func (e *Engine) goalHoldsRun(kind ActiveKind) bool {
+	return (kind == ActiveKindGoalLoop || kind == ActiveKindUserTurn) && e.GoalLoopContinuationEnforced()
 }
 
 func (e *Engine) goalActive() bool {

@@ -28,9 +28,8 @@ type observationJSONTaskTarget struct {
 }
 type observationJSONAnswerTarget = observationJSONRunTarget
 type observationJSONError struct {
-	Code    string                   `json:"code"`
-	Message string                   `json:"message"`
-	Cycle   []resourceDependencyJSON `json:"cycle,omitempty"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 type observationJSONOutcome interface{ observationOutcome() }
 type observationJSONKind struct {
@@ -242,9 +241,9 @@ func projectRunWaitJSON(targetSessionID string, result *runtimepb.LiveWaitSucces
 		}},
 	}, 0
 }
-func emitRunWaitJSON(w io.Writer, target string, result *runtimepb.LiveWaitSuccess, err error, caller context.Context, closeFn func() error) int {
+func emitRunWaitJSON(w io.Writer, target string, result *runtimepb.LiveWaitSuccess, err error, caller context.Context, closeFn func() error, warnings ...string) int {
 	envelope, code := projectRunWaitJSON(target, result, err, caller)
-	return emitObservationJSONWithCleanup(w, envelope, code, nil, closeFn)
+	return emitObservationJSONWithCleanup(w, envelope, code, warnings, closeFn)
 }
 func projectTaskObservationJSON(targetTaskID string, response *taskpb.ObserveSuccess) (observationJSONEnvelope, int, error) {
 	outcomes := make([]observationJSONOutcome, 0, len(response.Outcomes))
@@ -297,12 +296,6 @@ func projectFailure(interrupted bool, reason string, diagnostic, sessionID, scri
 	return observationJSONExecutionError{observationJSONKind: observationJSONKind{Kind: "execution_error"}, Reason: reason, Diagnostic: diagnostic, SessionID: sessionID, ScriptPath: scriptPath, NodeKey: nodeKey}
 }
 func projectObservationError(operation observationOperation, target observationJSONTarget, caller context.Context, err error) (observationJSONEnvelope, int) {
-	if deadlock := serverapi.ResourceDeadlockDetails(err); deadlock != nil {
-		return observationJSONEnvelope{
-			Status: "error", Target: target,
-			Error: &observationJSONError{Code: "possible_deadlock", Message: runObservationDeadlockMessage, Cycle: resourceCycleResult(deadlock.Cycle)},
-		}, 1
-	}
 	code := "runtime"
 	var invalidResponse *client.InvalidResponseError
 	switch {
@@ -334,9 +327,13 @@ func projectObservationError(operation observationOperation, target observationJ
 	if code == "interrupted" {
 		exitCode = 130
 	}
+	message := runErrorMessage
+	if operation == observationOperationRunWait || operation == observationOperationRunWatch {
+		message = runObservationErrorMessage
+	}
 	return observationJSONEnvelope{
 		Status: "error", Target: target,
-		Error: &observationJSONError{Code: code, Message: runErrorMessage(err)},
+		Error: &observationJSONError{Code: code, Message: message(err)},
 	}, exitCode
 }
 func emitObservationError(w io.Writer, operation observationOperation, target observationJSONTarget, caller context.Context, err error, warnings []string, closeFn func() error) int {

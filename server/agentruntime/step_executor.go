@@ -360,6 +360,8 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			}
 			continue
 		case completedResponseNextFinalAnswerToolsTerminal:
+			// The exact Workflow execution already decided this terminal
+			// outcome. An attached final here has no committed response row.
 			_, err = e.commitAcceptedResponseCandidate(stepID, candidate, mismatchWarningCommitted)
 			if err != nil {
 				return stepLoopResult{}, err
@@ -376,177 +378,37 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			return stepLoopResult{}, errors.New("completed response preparation produced an invalid next action")
 		}
 
-		resp = prepared.response
-		phaseTurn := prepared.phaseTurn
 		assistantMsg := prepared.assistant
-		acceptedCalls := prepared.acceptedCalls
-		localToolCalls := acceptedCalls.local
-		hostedToolExecutions := acceptedCalls.hosted
-		silentFinalAnswer := prepared.silentFinalAnswer
 		assistantProvenance := cloneTranscriptCommittedRowProvenance(prepared.assistantProvenance)
 		assistantEventEmitted := resolution.committedAssistantEventPublished
-
-		if !silentFinalAnswer {
-			if phaseTurn.MissingAssistantPhase {
-				if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](missingAssistantPhaseWarning)); err != nil {
-					return stepLoopResult{}, err
-				}
-			}
+		silentFinalAnswer := prepared.silentFinalAnswer
+		effect, decision, err := s.applyCompletedResponse(ctx, stepID, prepared, assistantProvenance, &patchEditsApplied)
+		if err != nil {
+			return stepLoopResult{}, err
 		}
-		ordinaryTurnEnded := resp.EndTurn != nil && *resp.EndTurn && !e.goalActive() && !e.currentNodeExecutionActive()
-		decideResponse := func(ending, silent bool) (headlessFinishDecision, error) {
-			return e.liveRun.resolveHeadlessResponse(stepID, assistantMsg, assistantProvenance, ending, silent)
-		}
-		if acceptedCalls.hasCalls() {
-			continuesAfterCalls := ordinaryTurnEnded && len(acceptedCalls.local) > 0 ||
-				!ordinaryTurnEnded && (assistantMsg.NativeResponse == nil || !responseCompletesAfterTools(assistantMsg, phaseTurn, acceptedCalls))
-			if continuesAfterCalls {
-				if _, err := decideResponse(false, false); err != nil {
-					return stepLoopResult{}, err
-				}
-			}
-			applied, terminal, err := s.executeAcceptedToolCallsAndAppendResults(
-				ctx,
-				stepID,
-				acceptedCalls,
-			)
-			if err != nil {
-				return stepLoopResult{}, err
-			}
-			if err := e.stepLifecycle.CompleteAgentStepBoundary(ctx); err != nil {
-				return stepLoopResult{}, err
-			}
-			e.submitSessionNaming(resp)
-			patchEditsApplied = patchEditsApplied || applied
-			if terminal {
-				if !continuesAfterCalls {
-					if _, err := decideResponse(false, false); err != nil {
-						return stepLoopResult{}, err
-					}
-				}
-				e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
-				return stepLoopResult{ExecutedToolCall: true}, nil
-			}
-			if continuesAfterCalls {
-				continue
-			}
-			localToolCalls = nil
-			hostedToolExecutions = nil
-		}
-
-		e.submitSessionNaming(resp)
-		if resp.EndTurn != nil && !*resp.EndTurn && !e.goalActive() && !e.currentNodeExecutionActive() {
-			if _, err := decideResponse(false, false); err != nil {
-				return stepLoopResult{}, err
-			}
-			if err := e.stepLifecycle.CompleteAgentStepBoundary(ctx); err != nil {
+		switch effect {
+		case responseContinue:
+			continue
+		case responseDrainAndContinue:
+			if err := e.stepLifecycle.DrainAgentStepBoundary(ctx); err != nil {
 				return stepLoopResult{}, err
 			}
 			continue
-		}
-		if !ordinaryTurnEnded && assistantMsg.Content == nil && responseContainsProgress(resp) {
-			if err := e.stepLifecycle.CompleteAgentStepBoundary(ctx); err != nil {
-				return stepLoopResult{}, err
-			}
-			continue
-		}
-		if !ordinaryTurnEnded && assistantMsg.Content == nil {
-			return stepLoopResult{}, errors.New(
-				"provider contract violation: response contained no final content, tool calls, reasoning, or commentary",
-			)
-		}
-
-		if phaseTurn.EffectivePhase.Is(llm.MessagePhaseFinal) &&
-			assistantMsg.Content != nil &&
-			strings.TrimSpace(*assistantMsg.Content) != "" {
-			handled, terminal, err := s.handleWorkflowCompletionSubmission(ctx, stepID, *assistantMsg.Content)
-			if err != nil {
-				return stepLoopResult{}, err
-			}
-			if terminal {
-				if _, err := decideResponse(false, false); err != nil {
-					return stepLoopResult{}, err
-				}
-				return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
-			}
-			if handled {
-				continue
-			}
-		}
-
-		if len(localToolCalls) == 0 {
-			if phaseTurn.MissingAssistantPhase {
-				continue
-			}
-			if phaseTurn.EnforcePhaseProtocol && !messagePhaseIs(assistantMsg, llm.MessagePhaseFinal) {
-				if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](commentaryWithoutToolCallsWarning)); err != nil {
-					return stepLoopResult{}, err
-				}
-				continue
-			}
-			if e.messageFlow.HasPendingUserSteers() || e.backgroundFlow.HasPendingNotices() {
-				if _, err := decideResponse(false, false); err != nil {
-					return stepLoopResult{}, err
-				}
-				if len(localToolCalls) == 0 && len(hostedToolExecutions) == 0 {
-					if err := e.stepLifecycle.DrainAgentStepBoundary(ctx); err != nil {
-						return stepLoopResult{}, err
-					}
-				}
-				continue
-			}
-			if len(hostedToolExecutions) > 0 && !ordinaryTurnEnded {
-				_ = e.steer(stepID, steering.ConversationUpdated[*outputReducer]())
-				continue
-			}
-			if execution, active := e.currentNodeExecutionConfig(); active && execution.Controller != nil {
-				content := ""
-				if assistantMsg.Content != nil {
-					content = strings.TrimSpace(*assistantMsg.Content)
-				}
-				if assistantMsg.Content != nil && content == "" && !silentFinalAnswer {
-					if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](workflowFinalWithoutContentWarning)); err != nil {
-						return stepLoopResult{}, err
-					}
-					continue
-				}
-				if phaseTurn.EffectivePhase == nil || phaseTurn.EffectivePhase.IsAbsent() {
-					handled, terminal, err := s.handleWorkflowCompletionSubmission(ctx, stepID, content)
-					if err != nil {
-						return stepLoopResult{}, err
-					}
-					if terminal {
-						if silentFinalAnswer {
-							return stepLoopResult{ExecutedToolCall: executedToolCall}, nil
-						}
-						return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
-					}
-					if handled {
-						continue
-					}
-				}
-				if phaseTurn.EffectivePhase.Is(llm.MessagePhaseCommentary) {
-					continue
-				}
-			}
-
-			decision, err := decideResponse(true, silentFinalAnswer || !e.currentNodeExecutionActive() && isBlankFinalAnswer(assistantMsg))
-			if err != nil {
-				return stepLoopResult{}, err
-			}
-			if decision == headlessFinishRefused {
-				continue
-			}
-			if interactiveAnswer != nil && (silentFinalAnswer || isBlankFinalAnswer(assistantMsg)) {
-				return stepLoopResult{FinalAnswer: interactiveAnswer, ExecutedToolCall: executedToolCall}, nil
-			}
+		case responseWorkflowFinished:
+			return stepLoopResult{ExecutedToolCall: executedToolCall}, nil
+		case responseWorkflowFinal:
+			return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
+		case responseEndTurn:
 			if followed, err := e.announceResources(stepID, true); err != nil {
 				return stepLoopResult{}, err
 			} else if followed {
-				if !isBlankFinalAnswer(assistantMsg) {
+				if interactiveAnswer == nil && !isBlankFinalAnswer(assistantMsg) {
 					interactiveAnswer = textutil.Value(assistantMsg)
 				}
 				continue
+			}
+			if interactiveAnswer != nil {
+				return stepLoopResult{FinalAnswer: interactiveAnswer, ExecutedToolCall: executedToolCall}, nil
 			}
 			if silentFinalAnswer || decision == headlessFinishEmptyExit {
 				return stepLoopResult{SilentFinal: true, ExecutedToolCall: executedToolCall}, nil
@@ -567,6 +429,131 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		}
 
 	}
+}
+
+type completedResponseEffect uint8
+
+const (
+	responseContinue completedResponseEffect = iota
+	responseDrainAndContinue
+	responseEndTurn
+	responseWorkflowFinished
+	responseWorkflowFinal
+)
+
+func (s *defaultStepExecutor) applyCompletedResponse(
+	ctx context.Context, stepID string, prepared preparedCompletedResponse,
+	provenance *TranscriptCommittedRowProvenance, patchEditsApplied *bool,
+) (completedResponseEffect, headlessFinishDecision, error) {
+	e := s.engine
+	resp, phase, assistant, calls := prepared.response, prepared.phaseTurn, prepared.assistant, prepared.acceptedCalls
+	ordinary := !e.goalActive() && !e.currentNodeExecutionActive()
+	ordinaryTurnEnded := ordinary && resp.EndTurn != nil && *resp.EndTurn
+	toolContinuation := calls.hasCalls() && (ordinaryTurnEnded && len(calls.local) > 0 ||
+		!ordinaryTurnEnded && (assistant.NativeResponse == nil || !responseCompletesAfterTools(assistant, phase, calls)))
+
+	resolve := func(effect completedResponseEffect) (completedResponseEffect, headlessFinishDecision, error) {
+		silent := prepared.silentFinalAnswer || !e.currentNodeExecutionActive() && isBlankFinalAnswer(assistant)
+		decision, err := e.liveRun.resolveHeadlessResponse(stepID, assistant, provenance, effect == responseEndTurn, silent)
+		if decision == headlessFinishRefused {
+			effect = responseContinue
+		}
+		return effect, decision, err
+	}
+	if toolContinuation {
+		// A local tool can block on a Question. Deliver an already accepted
+		// response before executing the continuing tool.
+		if _, _, err := resolve(responseContinue); err != nil {
+			return responseContinue, headlessFinishUndecided, err
+		}
+	}
+	effect, err := s.executeCompletedResponse(ctx, stepID, prepared, patchEditsApplied, ordinaryTurnEnded, toolContinuation)
+	if err != nil || toolContinuation {
+		return effect, headlessFinishUndecided, err
+	}
+	return resolve(effect)
+}
+
+func (s *defaultStepExecutor) executeCompletedResponse(
+	ctx context.Context, stepID string, prepared preparedCompletedResponse,
+	patchEditsApplied *bool, ordinaryTurnEnded, toolContinuation bool,
+) (completedResponseEffect, error) {
+	e := s.engine
+	resp, phase, assistant, calls := prepared.response, prepared.phaseTurn, prepared.assistant, prepared.acceptedCalls
+	if !prepared.silentFinalAnswer && phase.MissingAssistantPhase {
+		if err := e.steer(stepID, steering.ModelFeedback[*outputReducer](missingAssistantPhaseWarning)); err != nil {
+			return responseContinue, err
+		}
+	}
+	if calls.hasCalls() {
+		applied, terminal, err := s.executeAcceptedToolCallsAndAppendResults(ctx, stepID, calls)
+		if err != nil {
+			return responseContinue, err
+		}
+		if err := e.stepLifecycle.CompleteAgentStepBoundary(ctx); err != nil {
+			return responseContinue, err
+		}
+		e.submitSessionNaming(resp)
+		*patchEditsApplied = *patchEditsApplied || applied
+		if terminal {
+			e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
+			return responseWorkflowFinished, nil
+		}
+		if toolContinuation {
+			return responseContinue, nil
+		}
+	}
+
+	e.submitSessionNaming(resp)
+	if resp.EndTurn != nil && !*resp.EndTurn && !e.goalActive() && !e.currentNodeExecutionActive() ||
+		!ordinaryTurnEnded && assistant.Content == nil && responseContainsProgress(resp) {
+		return responseContinue, e.stepLifecycle.CompleteAgentStepBoundary(ctx)
+	}
+	if !ordinaryTurnEnded && assistant.Content == nil {
+		return responseContinue, errors.New("provider contract violation: response contained no final content, tool calls, reasoning, or commentary")
+	}
+
+	content, _ := textutil.OptionalValue(assistant.Content)
+	content = strings.TrimSpace(content)
+	if phase.EffectivePhase.Is(llm.MessagePhaseFinal) && content != "" {
+		handled, terminal, err := s.handleWorkflowCompletionSubmission(ctx, stepID, content)
+		if terminal {
+			return responseWorkflowFinal, err
+		}
+		if handled || err != nil {
+			return responseContinue, err
+		}
+	}
+	if phase.MissingAssistantPhase {
+		return responseContinue, nil
+	}
+	if phase.EnforcePhaseProtocol && !messagePhaseIs(assistant, llm.MessagePhaseFinal) {
+		return responseContinue, e.steer(stepID, steering.ModelFeedback[*outputReducer](commentaryWithoutToolCallsWarning))
+	}
+	if e.messageFlow.HasPendingUserSteers() || e.backgroundFlow.HasPendingNotices() {
+		return responseDrainAndContinue, nil
+	}
+	if execution, active := e.currentNodeExecutionConfig(); active && execution.Controller != nil {
+		if assistant.Content != nil && content == "" && !prepared.silentFinalAnswer {
+			return responseContinue, e.steer(stepID, steering.ModelFeedback[*outputReducer](workflowFinalWithoutContentWarning))
+		}
+		if phase.EffectivePhase == nil || phase.EffectivePhase.IsAbsent() {
+			handled, terminal, err := s.handleWorkflowCompletionSubmission(ctx, stepID, content)
+			if terminal {
+				if prepared.silentFinalAnswer {
+					return responseWorkflowFinished, err
+				}
+				return responseWorkflowFinal, err
+			}
+			if handled || err != nil {
+				return responseContinue, err
+			}
+		}
+		if phase.EffectivePhase.Is(llm.MessagePhaseCommentary) {
+			return responseContinue, nil
+		}
+	}
+	return responseEndTurn, nil
 }
 
 func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(

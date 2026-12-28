@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/scriptedllm"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -699,6 +700,35 @@ func assertSupersededStreamPrecedesFinalContinuation(t *testing.T, events []Even
 			finalAssistantIndex,
 			events,
 		)
+	}
+}
+
+func TestHeadlessRunLeaseEscapeAfterFinalAnswerWithTools(t *testing.T) {
+	store := mustCreateTestSession(t)
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	if !owner.Claim(store.Identity().ID, "held", leases.Options{}).Acquired {
+		t.Fatal("could not acquire test lease")
+	}
+	const answer = "answer with attached tool"
+	step := scriptedllm.ToolBatch(answer, llm.ToolCall{
+		ID:    "attached-tool",
+		Name:  string(toolspec.ToolExecCommand),
+		Input: json.RawMessage(`{"cmd":"true"}`),
+	})
+	step.Response.Assistant.Phase = textutil.Value(llm.MessagePhaseFinal)
+	client := scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{step, scriptedllm.FinalAnswer("")}})
+	events := &liveRunEventCollector{}
+	engine := mustNewExecTestEngine(t, store, client, Config{
+		Model: "gpt-6-sol", Leases: owner, OnEvent: events.accept,
+	})
+	if err := engine.SubmitHeadlessPrompt(t.Context(), "finish", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	result := events.single(t)
+	if result.Status != RunStatusCompleted || result.EscapeProvenance == nil ||
+		messageContent(result.AssistantMessage) != answer || owner.Inspect("held") != nil {
+		t.Fatalf("tool-assisted empty exit result = %+v; lease = %+v", result, owner.Inspect("held"))
 	}
 }
 

@@ -36,19 +36,23 @@ func (c *liveRunCoordinator) resolveHeadlessResponse(stepID string, message llm.
 		group.candidate = &liveRunFinalCandidate{message, provenance}
 	}
 	var refusal *serverapi.ResourceBlockers
-	if ending && !c.hasPendingSteerLocked(group) && !e.goalContinuesAfterResponse(group.step.ActiveKind) {
-		if silent && group.finishWarned {
-			e.cfg.Leases.Clear(e.SessionIdentity().ID)
-			group.finishDecision = headlessFinishEmptyExit
-		} else {
-			refusal = c.headlessFinishBlockers()
-			if refusal == nil {
-				group.finishDecision = headlessFinishAccepted
-			}
+	var startGoal bool
+	var goalErr error
+	if ending {
+		if group.step.ActiveKind == ActiveKindUserTurn {
+			startGoal, goalErr = e.admitGoalLoop()
+		}
+		group.goalLoopHolding = e.goalHoldsRun(group.step.ActiveKind)
+		if !c.hasAcceptedContinuationLocked(group) {
+			refusal = c.decideHeadlessFinishLocked(group, silent)
 		}
 	}
 	decision := group.finishDecision
 	c.mu.Unlock()
+	if startGoal {
+		e.launchGoalLoopTask(false)
+	}
+	e.surfaceRunError(goalErr)
 	if refusal != nil {
 		return headlessFinishRefused, c.warnHeadlessFinish(stepID, refusal)
 	}
@@ -67,21 +71,19 @@ const (
 	headlessFinishRefused
 )
 
-func (e *Engine) goalContinuesAfterResponse(kind ActiveKind) bool {
-	switch kind {
-	case ActiveKindUserTurn:
-		// Terminal publication starts or resumes an eligible Goal loop.
-		eligible, _ := e.goalLoopStartEligibility()
-		return eligible || e.GoalLoopContinuationEnforced()
-	case ActiveKindGoalLoop:
-		return e.GoalLoopContinuationEnforced()
-	default:
-		return false
+func (c *liveRunCoordinator) decideHeadlessFinishLocked(group *liveRunGroup, silent bool) *serverapi.ResourceBlockers {
+	e := c.engine
+	id := e.SessionIdentity().ID
+	if silent && group.finishWarned {
+		e.cfg.Leases.Clear(id)
+		group.finishDecision = headlessFinishEmptyExit
+		return nil
 	}
-}
-
-func (c *liveRunCoordinator) headlessFinishBlockers() *serverapi.ResourceBlockers {
-	return c.engine.cfg.Leases.CheckCompletion(c.engine.SessionIdentity().ID)
+	blockers := e.cfg.Leases.CheckCompletion(id)
+	if blockers == nil {
+		group.finishDecision = headlessFinishAccepted
+	}
+	return blockers
 }
 
 func (c *liveRunCoordinator) warnHeadlessFinish(stepID string, blockers *serverapi.ResourceBlockers) error {

@@ -47,6 +47,7 @@ type Options struct {
 type Result struct {
 	Grant                             *Grant
 	Acquired, IgnoredMax, Overflow    bool
+	Capacity                          *uint64
 	Pool                              *View
 	Limited                           bool
 	Pending                           <-chan Result
@@ -77,6 +78,7 @@ func (o *Owner) Claim(s runtimeids.SessionID, name string, opt Options) Result {
 		}
 		o.pools[name] = p
 	}
+	r.Capacity = new(p.capacity)
 	r.Grant = p.held(s)
 	if p.waiting(s) != nil {
 		r.AlreadyPending = true
@@ -89,20 +91,21 @@ func (o *Owner) Claim(s runtimeids.SessionID, name string, opt Options) Result {
 			if !opt.Force {
 				if cycle := o.cycle(s, p.dependencies(s)); cycle != nil {
 					r.Cycle = cycle
-					r.Pool = o.Inspect(name)
 					return r
 				}
 			}
 			r.Pending = o.enqueue(p, s, *opt.Wait)
 			o.publish(p)
+			return r
 		} else if !full || opt.Force {
 			r.Overflow = full
 			r.Grant = o.grant(p, s, full)
 			r.Acquired = true
 			o.publish(p)
+		} else {
+			r.Pool = o.Inspect(name)
 		}
 	}
-	r.Pool = o.Inspect(name)
 	return r
 }
 func (o *Owner) grant(p *pool, s runtimeids.SessionID, overflow bool) *Grant {
@@ -129,10 +132,7 @@ func (o *Owner) publish(p *pool) {
 	}
 	holders := slices.Collect(maps.Values(p.holders))
 	slices.SortFunc(holders, func(a, b Grant) int { return a.Since.Compare(b.Since) })
-	v := &View{Name: p.name, Capacity: p.capacity, Holders: holders}
-	for _, q := range p.queue {
-		v.Queue = append(v.Queue, q.Waiter)
-	}
+	v := &View{Name: p.name, Capacity: p.capacity, Holders: holders, Queue: slices.Collect(p.waiters())}
 	o.views.Store(p.name, v)
 }
 func (o *Owner) Release(s runtimeids.SessionID, name string, id *uint64) bool {

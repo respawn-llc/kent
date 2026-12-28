@@ -25,6 +25,7 @@ import (
 	"core/server/authmanager"
 	"core/server/authservice"
 	"core/server/launch"
+	"core/server/leases"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -72,6 +73,50 @@ func (s *recordingPromptHistoryStore) RecordPromptHistoryEntry(_ context.Context
 		s.recorded <- entry
 	}
 	return nil
+}
+
+func TestHeadlessDisconnectKeepsAcceptedExecutionAndLease(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) { testHeadlessDisconnect(t, cause) })
+	}
+}
+
+func testHeadlessDisconnect(t *testing.T, cause error) {
+	started, release := make(chan struct{}), make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		modelstub.WriteCompletedResponseStream(w, "done", 1, 1)
+	}))
+	defer provider.Close()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	fixture := newSelectedRunPromptFixture(t, provider.URL, nil)
+	id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
+	owner := fixture.authority.Leases()
+	grant := owner.Claim(id, "device", leases.Options{}).Grant
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(context.Canceled)
+	done := make(chan error, 1)
+	req := requestfixture.RunPrompt(t, serverapi.RunPromptRequest{Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "work"})
+	go func() { _, err := fixture.client.RunPrompt(ctx, req, nil); done <- err }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("execution ended early: %v", err)
+	}
+	cancel(cause)
+	if err := <-done; !errors.Is(err, cause) {
+		t.Fatal(err)
+	}
+	handle, active := fixture.authority.SessionExecution(id)
+	if !active || !owner.Release(id, "device", &grant.ID) {
+		t.Fatal("disconnect ended execution or released its grant")
+	}
+	unblock()
+	if err := handle.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRunPromptActiveContinuationWaitsForAcceptingExecution(t *testing.T) {
@@ -457,6 +502,7 @@ func newObservedTestHeadlessRuntime(
 		testsetup.SessionNavigationBinding,
 	)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		Leases:                        leases.New(),
 		ConnectionResolver:            authservice.NewConnectionResolver(root, authManager, nil, config.Loaders{}),
 		Background:                    background,
 		StoreOptions:                  storeOptions,
@@ -549,8 +595,8 @@ func TestHeadlessRuntimeUsesServerManagedWorktreeNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepareRuntime: %v", err)
 	}
-	if err := runtimePlan.CloseWithFailure(true); err != nil {
-		t.Fatalf("CloseWithFailure: %v", err)
+	if err := runtimePlan.abandonSubmission(); err != nil {
+		t.Fatalf("wait for unused launch: %v", err)
 	}
 }
 
@@ -1491,8 +1537,6 @@ func TestInProcessRunPromptClientUsesSelectedSessionConnection(t *testing.T) {
 
 func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 	t.Run("post-final queued model work", func(t *testing.T) {
-		ctx, cancel := context.WithCancelCause(t.Context())
-		defer cancel(context.Canceled)
 		firstStarted, releaseFirst := make(chan struct{}), make(chan struct{})
 		queuedStarted, releaseQueued := make(chan struct{}), make(chan struct{})
 		var calls atomic.Int32
@@ -1517,8 +1561,8 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 		id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
 		done := make(chan error, 1)
 		go func() {
-			_, err := fixture.client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
-				Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "start",
+			_, err := fixture.client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+				Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "start", Timeout: 3 * time.Second,
 			}), nil)
 			done <- err
 		}()
@@ -1548,9 +1592,6 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("queued provider request did not start")
 		}
-		// Exercise deadline cleanup after queued work actually starts. The scope
-		// timer's expiry and real execution cleanup are tested with a virtual clock.
-		cancel(context.DeadlineExceeded)
 		select {
 		case err := <-done:
 			if !errors.Is(err, context.DeadlineExceeded) {

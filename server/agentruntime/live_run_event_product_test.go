@@ -147,7 +147,16 @@ func testHeadlessGoalLeaseEscape(t *testing.T, deferred bool) {
 	}
 }
 
-func TestHeadlessRunLeaseEscapeWithoutCandidateHasNoFinalAnswer(t *testing.T) {
+func TestHeadlessRunLeaseRefusesFinalDuringUnacceptedSteer(t *testing.T) {
+	t.Run("nonblank candidate", func(t *testing.T) {
+		testHeadlessRunLeaseRefusesFinalDuringUnacceptedSteer(t, "candidate offered during Steer admission")
+	})
+	t.Run("no candidate", func(t *testing.T) {
+		testHeadlessRunLeaseRefusesFinalDuringUnacceptedSteer(t, "")
+	})
+}
+
+func testHeadlessRunLeaseRefusesFinalDuringUnacceptedSteer(t *testing.T, candidate string) {
 	store := mustCreateTestSession(t)
 	owner := leases.New()
 	t.Cleanup(owner.Close)
@@ -155,10 +164,22 @@ func TestHeadlessRunLeaseEscapeWithoutCandidateHasNoFinalAnswer(t *testing.T) {
 		t.Fatal("could not acquire test lease")
 	}
 	client := newScriptedGoalLoopClient()
-	client.response = func(int, llm.Request) llm.Response { return finalTextResponse("") }
+	client.response = func(call int, _ llm.Request) llm.Response {
+		if call == 1 {
+			return finalTextResponse(candidate)
+		}
+		return finalTextResponse("")
+	}
 	events := &liveRunEventCollector{}
+	progress := make(chan struct{}, 1)
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
-		Model: "gpt-6-sol", Leases: owner, OnEvent: events.accept,
+		Model: "gpt-6-sol", Leases: owner,
+		OnEvent: func(event Event) {
+			events.accept(event)
+			if event.Kind == EventRunFinalAccepted {
+				progress <- struct{}{}
+			}
+		},
 	})
 	done := make(chan error, 1)
 	go func() {
@@ -182,25 +203,44 @@ func TestHeadlessRunLeaseEscapeWithoutCandidateHasNoFinalAnswer(t *testing.T) {
 		steerDone <- err
 	}()
 	pendingWorkTestWait(t, admitting, "Steer admission")
+	secondRequest := make(chan error, 1)
+	go func() { secondRequest <- client.waitStartedOrRunFinished(t.Context(), 2, handle) }()
 	client.releaseCall(1)
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-done:
+		t.Fatalf("blocked final finished its Step during unaccepted Steer admission: %v", err)
+	case err := <-secondRequest:
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-progress:
+		t.Fatal("blocked final was sent as accepted progress")
+	default:
 	}
 	declineSteer()
 	if err := <-steerDone; !errors.Is(err, context.Canceled) {
 		t.Fatalf("declined Steer error = %v, want canceled", err)
 	}
-	if err := client.waitStartedOrRunFinished(t.Context(), 2, handle); err != nil {
+	client.releaseCall(2)
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	client.releaseCall(2)
 	result, err := handle.Wait(t.Context())
-	if !errors.Is(err, ErrLiveRunNoFinalAnswer) || result.Status != RunStatusCompleted ||
-		result.ResultKind != LiveRunResultNoFinalAnswer {
+	if result.Status != RunStatusCompleted {
 		t.Fatalf("Run result = %+v, %v", result, err)
 	}
+	if candidate == "" {
+		if !errors.Is(err, ErrLiveRunNoFinalAnswer) || result.ResultKind != LiveRunResultNoFinalAnswer {
+			t.Fatalf("empty Run result = %+v, %v", result, err)
+		}
+	} else if err != nil || result.ResultKind != LiveRunResultAssistantFinalAnswer || result.EscapeProvenance == nil ||
+		messageContent(result.AssistantMessage) != candidate {
+		t.Fatalf("Run result with saved candidate = %+v, %v", result, err)
+	}
 	waitEngineLifecycleTasks(t, eng)
-	if event := events.single(t); event.GroupID != result.GroupID || event.ResultKind != LiveRunResultNoFinalAnswer {
+	if event := events.single(t); event.GroupID != result.GroupID || event.ResultKind != result.ResultKind {
 		t.Fatalf("observed Run result = %+v", event)
 	}
 	if owner.Inspect("held") != nil {

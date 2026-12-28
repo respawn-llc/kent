@@ -317,7 +317,7 @@ func (e *Engine) finishLiveRunStep(snapshot *RunSnapshot, err error) func() {
 	if e == nil || snapshot == nil {
 		return nil
 	}
-	stoppedQueueItems, publish := e.liveRun.finishStep(snapshot, err, e.shouldHoldLiveRunForGoalLoopContinuation(snapshot))
+	stoppedQueueItems, publish := e.liveRun.finishStep(snapshot, err)
 	e.failStoppedLiveRunQueueItems(stoppedQueueItems)
 	return publish
 }
@@ -417,7 +417,7 @@ func (c *liveRunCoordinator) beginStep(snapshot *RunSnapshot, options exclusiveS
 	return refusal
 }
 
-func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error, holdGoalLoop bool) (*liveRunGroup, func()) {
+func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error) (*liveRunGroup, func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	group := c.current
@@ -427,7 +427,7 @@ func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error, holdGo
 	}
 	group.step = *snapshot
 	group.err = err
-	group.goalLoopHolding = holdGoalLoop
+	group.goalLoopHolding = snapshot.Status == RunStatusCompleted && c.engine.goalHoldsRun(snapshot.ActiveKind)
 	group.workPerformed = group.workPerformed || group.stepToolStarts == liveStepToolStartsMultiple
 	var stopped *liveRunGroup
 	if snapshot.Status == RunStatusFailed || snapshot.Status == RunStatusInterrupted {
@@ -446,7 +446,7 @@ func (c *liveRunCoordinator) sealLocked() func() {
 	}
 	if group.step.Status == RunStatusCompleted && group.err == nil && group.headless &&
 		group.finishDecision == headlessFinishUndecided {
-		blockers := c.headlessFinishBlockers()
+		blockers := c.decideHeadlessFinishLocked(group, false)
 		if blockers != nil {
 			group.finishRefusal = blockers
 			return func() { c.engine.resumeHeadlessRun(group) }
@@ -578,12 +578,12 @@ func (c *liveRunCoordinator) bindClaim(claim *queuedUserMessageClaim) {
 }
 
 func (c *liveRunCoordinator) hasPendingContinuationLocked(g *liveRunGroup) bool {
-	return g.goalLoopHolding || g.finishRefusal != nil || c.hasPendingSteerLocked(g)
+	return g.reservations > 0 || g.finishRefusal != nil || c.hasAcceptedContinuationLocked(g)
 }
 
-func (c *liveRunCoordinator) hasPendingSteerLocked(g *liveRunGroup) bool {
+func (c *liveRunCoordinator) hasAcceptedContinuationLocked(g *liveRunGroup) bool {
 	// Queue participates in Stop, but only Steer extends a completed run.
-	return g.reservations > 0 || c.queue.hasSteerFor(g)
+	return g.goalLoopHolding || c.queue.hasSteerFor(g)
 }
 
 func (c *liveRunCoordinator) endAdmission(group *liveRunGroup) {

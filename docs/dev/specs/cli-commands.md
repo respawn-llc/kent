@@ -470,7 +470,8 @@
 - A flag-shaped token consumed as another flag's value cannot enable JSON mode.
 - Once JSON mode is recognizable, the command writes exactly one JSON object to stdout and writes no human text to stderr for success, usage failure, target resolution failure, connection or startup failure, observation failure, or observer cancellation.
 - A successful observed result contains `status`, `target`, and an always-present non-empty `outcomes` array.
-- An observation envelope may contain top-level `warnings` only for a remote-close failure after the command opened a remote.
+- Run wait and watch with `--force` must include the possible-deadlock override warning in the observation envelope's top-level `warnings` array.
+- The only other allowed top-level warning is a remote-close failure after the command opened a remote.
 - Run commands use the parsed requested Session as `target: {"session_id":"…"}` and as a Run Question's `answer_target`. They do not derive either identity from the response's top-level Session field.
 - Task commands use the resolved persistent Task as `target: {"task_id":"…"}` and do not derive it from the response or duplicate the Task Short ID.
 - A Task Question uses its typed Question Session as `answer_target` because one Task may expose Questions from different Sessions.

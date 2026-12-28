@@ -96,8 +96,13 @@ func (out resourceCommandOutput) change(field string, changed bool, name, succes
 type resourcePoolJSON struct {
 	Name     string               `json:"name"`
 	Capacity uint64               `json:"capacity"`
-	Holders  []resourceGrantJSON  `json:"holders"`
+	Holders  []resourceHolderJSON `json:"holders"`
 	Queue    []resourceWaiterJSON `json:"queue"`
+}
+
+type resourceHolderJSON struct {
+	resourceGrantJSON
+	OwnerShortID *int64 `json:"owner_short_id,omitempty"`
 }
 
 type resourceWaiterJSON struct {
@@ -109,11 +114,14 @@ type resourceWaiterJSON struct {
 func resourcePoolResult(pool *resourcepb.Pool) resourcePoolJSON {
 	result := resourcePoolJSON{
 		Name: pool.Name, Capacity: pool.Capacity,
-		Holders: make([]resourceGrantJSON, 0, len(pool.Holders)),
+		Holders: make([]resourceHolderJSON, 0, len(pool.Holders)),
 		Queue:   make([]resourceWaiterJSON, 0, len(pool.Queue)),
 	}
 	for _, grant := range pool.Holders {
-		result.Holders = append(result.Holders, resourceGrantResult(grant))
+		result.Holders = append(result.Holders, resourceHolderJSON{
+			resourceGrantJSON: resourceGrantResult(grant),
+			OwnerShortID:      grant.Owner.ShortId,
+		})
 	}
 	for _, waiter := range pool.Queue {
 		item := resourceWaiterJSON{

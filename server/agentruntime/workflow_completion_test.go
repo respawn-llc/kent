@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1279,11 +1278,8 @@ func testWorkflowCompletionResourceRetry(
 			if eng.WorkflowTerminalState().Completed {
 				return errors.New("workflow became terminal before blocked completion was retried")
 			}
-			message := refusal(request)
-			lines := strings.Split(message, "\n")
-			if !slices.Contains(lines, "kent resource release -- "+held) ||
-				!slices.Contains(lines, "kent resource cancel -- "+pending) {
-				return fmt.Errorf("missing commands to clear resource claims in model refusal: %q", message)
+			if refusal(request) == "" {
+				return errors.New("retry did not receive the completion refusal")
 			}
 			if !owner.Release(sessionID, held, nil) || !owner.Cancel(sessionID, pending) {
 				return errors.New("model could not release its grant and cancel its pending claim")

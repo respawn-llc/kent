@@ -2,9 +2,11 @@ package leases
 
 import (
 	"context"
-	"core/shared/runtimeids"
+	"iter"
 	"slices"
 	"time"
+
+	"core/shared/runtimeids"
 )
 
 func (r Result) Await(ctx context.Context) (Result, error) {
@@ -14,7 +16,7 @@ func (r Result) Await(ctx context.Context) (Result, error) {
 	select {
 	case out := <-r.Pending:
 		out.IgnoredMax = r.IgnoredMax
-		out.Pool = r.Pool
+		out.Capacity = r.Capacity
 		return out, nil
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
@@ -29,6 +31,16 @@ type request struct {
 	Waiter
 	timer *time.Timer
 	done  chan Result
+}
+
+func (p *pool) waiters() iter.Seq[Waiter] {
+	return func(yield func(Waiter) bool) {
+		for _, q := range p.queue {
+			if !yield(q.Waiter) {
+				return
+			}
+		}
+	}
 }
 
 func (p *pool) waiting(s runtimeids.SessionID) *request {
@@ -82,28 +94,53 @@ func (o *Owner) Cancel(s runtimeids.SessionID, name string) bool {
 	}
 	return false
 }
-func (o *Owner) Clear(sessions ...runtimeids.SessionID) []*View {
+
+type ClearedClaims struct {
+	Released []string
+	Canceled []string
+}
+
+func (o *Owner) Clear(s runtimeids.SessionID) ClearedClaims {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	var lost []*View
+	return o.clearClaims([]runtimeids.SessionID{s})
+}
+
+// RemoveSessions clears claims and delivery cursors after committed removal.
+func (o *Owner) RemoveSessions(sessions ...runtimeids.SessionID) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.clearClaims(sessions)
+	for _, s := range sessions {
+		delete(o.announced, s)
+	}
+}
+
+func (o *Owner) clearClaims(sessions []runtimeids.SessionID) ClearedClaims {
+	var cleared ClearedClaims
+	var changedPools []*pool
 	for _, p := range o.pools {
 		changed := false
 		for _, s := range sessions {
 			if q := p.waiting(s); q != nil {
 				p.finish(q, Result{Canceled: true})
+				cleared.Canceled = append(cleared.Canceled, p.name)
 				changed = true
 			}
 			if g := p.held(s); g != nil {
 				delete(p.holders, g.Slot)
+				cleared.Released = append(cleared.Released, p.name)
 				changed = true
 			}
 		}
 		if changed {
-			lost = append(lost, o.Inspect(p.name))
-			o.advance(p)
+			changedPools = append(changedPools, p)
 		}
 	}
-	return lost
+	for _, p := range changedPools {
+		o.advance(p)
+	}
+	return cleared
 }
 func (o *Owner) Close() {
 	o.mu.Lock()

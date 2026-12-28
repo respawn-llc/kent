@@ -243,17 +243,6 @@ func (p *headlessRuntimePlan) PromptHistoryText(fallback string) string {
 	return fallback
 }
 
-func (p *headlessRuntimePlan) CloseWithFailure(failed bool) error {
-	if p == nil || p.handle == nil {
-		return nil
-	}
-	var stopErr error
-	if failed {
-		stopErr = p.handle.Stop(context.Background())
-	}
-	return errors.Join(stopErr, p.handle.Close(context.Background()))
-}
-
 func (l *headlessPromptLauncher) prepareRuntime(ctx context.Context, plan launch.SessionPlan, progress serverapi.RunPromptProgressSink, agentSteer *runtime.AgentSteer) (*headlessRuntimePlan, error) {
 	prepared, err := l.runtimeLaunchRequest(plan, progress, agentSteer)
 	if err != nil {
@@ -320,8 +309,12 @@ func (l *headlessPromptLauncher) runtimeLaunchRequest(plan launch.SessionPlan, p
 		Resource:   sessionruntime.ReplaceAgentResource{},
 		Runner: func(runCtx context.Context, _ sessionruntime.ExecutionScope, bridge sessionruntime.AgentRuntimeBridge) error {
 			var submission headlessPromptSubmission
+			var submitted bool
 			select {
-			case submission = <-prepared.submission:
+			case submission, submitted = <-prepared.submission:
+				if !submitted {
+					return nil
+				}
 			case <-runCtx.Done():
 				return context.Cause(runCtx)
 			}
@@ -371,23 +364,27 @@ type headlessPromptRuntime struct {
 	history           promptHistoryStore
 }
 
+// Before handoff, let the unused runner finish without interrupting the Session.
+func (p *headlessRuntimePlan) abandonSubmission() error {
+	close(p.submission)
+	return p.handle.Wait(context.Background())
+}
+
 func (r *headlessPromptRuntime) Complete(timeout time.Duration) (response *runpromptpb.Success, err error) {
-	defer func() {
-		if err == nil && response != nil && response.GetQuestion() != nil {
-			return
-		}
-		err = errors.Join(err, r.plan.CloseWithFailure(err != nil))
-	}()
 	if r.history != nil {
 		if err := r.history.RecordPromptHistoryEntry(r.ctx, metadata.PromptHistoryEntry{
 			SessionID: r.plan.sessionID, Text: r.plan.PromptHistoryText(r.prompt),
 		}); err != nil {
-			return nil, err
+			return nil, errors.Join(err, r.plan.abandonSubmission())
 		}
 	}
 	ctx, cancel := observationContext(r.ctx, timeout)
 	defer cancel()
-	return r.submitUserMessage(ctx)
+	response, err = r.submitUserMessage(ctx)
+	if err != nil && errors.Is(context.Cause(ctx), errRunCompletionTimeout) {
+		err = errors.Join(err, r.plan.handle.Stop(context.Background()))
+	}
+	return response, err
 }
 
 func (r *headlessPromptRuntime) submitUserMessage(ctx context.Context) (*runpromptpb.Success, error) {
@@ -414,7 +411,7 @@ func (r *headlessPromptRuntime) submitUserMessage(ctx context.Context) (*runprom
 			return response, err
 		}
 	case <-ctx.Done():
-		return response, context.Cause(ctx)
+		return response, errors.Join(context.Cause(ctx), r.plan.abandonSubmission())
 	}
 	if !hasActive {
 		select {

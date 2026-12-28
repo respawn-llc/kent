@@ -1,6 +1,12 @@
 package leases
 
-import "core/shared/runtimeids"
+import (
+	"iter"
+	"maps"
+	"slices"
+
+	"core/shared/runtimeids"
+)
 
 type Dependency struct {
 	From, To runtimeids.SessionID
@@ -23,16 +29,30 @@ func (o *Owner) Observe(from, to runtimeids.SessionID, force bool) (func(), []De
 	return func() { o.mu.Lock(); defer o.mu.Unlock(); delete(o.observations, edge) }, nil
 }
 
+// Blockers reports the holders and FIFO predecessors of a waiter in this view.
+func (v *View) Blockers(s runtimeids.SessionID) iter.Seq[runtimeids.SessionID] {
+	return blockers(slices.Values(v.Holders), slices.Values(v.Queue), s)
+}
+
+func blockers(holders iter.Seq[Grant], queue iter.Seq[Waiter], s runtimeids.SessionID) iter.Seq[runtimeids.SessionID] {
+	return func(yield func(runtimeids.SessionID) bool) {
+		for g := range holders {
+			if !yield(g.Session) {
+				return
+			}
+		}
+		for q := range queue {
+			if q.Session == s || !yield(q.Session) {
+				return
+			}
+		}
+	}
+}
+
 func (p *pool) dependencies(s runtimeids.SessionID) []Dependency {
 	var edges []Dependency
-	for _, g := range p.holders {
-		edges = append(edges, Dependency{s, g.Session, &p.name})
-	}
-	for _, q := range p.queue {
-		if q.Session == s {
-			break
-		}
-		edges = append(edges, Dependency{s, q.Session, &p.name})
+	for blocker := range blockers(maps.Values(p.holders), p.waiters(), s) {
+		edges = append(edges, Dependency{s, blocker, &p.name})
 	}
 	return edges
 }
