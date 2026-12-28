@@ -96,7 +96,7 @@ func TestCommitDeletionFactsUseRemovedSnapshotAndDisappearOnRollback(t *testing.
 		}
 		id := patchformat.WholeFileDeletionOperationID{HunkOrdinal: 4}
 		facts, err := commitStagedFiles(nil, nil, map[string]wholeFileDeletionTarget{
-			target: {OperationIDs: []patchformat.WholeFileDeletionOperationID{id}},
+			target: {id},
 		})
 		if err != nil || len(facts) != 1 ||
 			facts[0].PhysicalGroup.FirstOperation != id ||
@@ -122,9 +122,9 @@ func TestCommitDeletionFactsUseRemovedSnapshotAndDisappearOnRollback(t *testing.
 		t.Cleanup(func() { _ = os.Remove(stage) })
 		facts, err := commitStagedFiles(
 			nil,
-			[]*patchFileState{{Exists: true, NewPath: blocker, Original: blocker, StagedPath: stage}},
+			[]*patchFileState{{NewPath: blocker, Original: blocker, StagedPath: stage}},
 			map[string]wholeFileDeletionTarget{
-				deleteTarget: {OperationIDs: []patchformat.WholeFileDeletionOperationID{{HunkOrdinal: 0}}},
+				deleteTarget: {{HunkOrdinal: 0}},
 			},
 		)
 		if err == nil || len(facts) != 0 {

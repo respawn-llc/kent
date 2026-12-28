@@ -617,8 +617,8 @@ func TestCommitStagedFilesRollsBackCommittedTargetsOnLaterFailure(t *testing.T) 
 	defer func() { _ = os.Remove(secondStage) }()
 
 	states := []*patchFileState{
-		{Exists: true, NewPath: first, Original: first, StagedPath: firstStage},
-		{Exists: true, NewPath: blockingDir, Original: blockingDir, StagedPath: secondStage},
+		{NewPath: first, Original: first, StagedPath: firstStage},
+		{NewPath: blockingDir, Original: blockingDir, StagedPath: secondStage},
 	}
 
 	_, err = commitStagedFiles(nil, states, nil)
@@ -677,7 +677,7 @@ func TestCommitStagedFilesRollsBackOnManagedWorktreeRevalidationFailure(t *testi
 
 	_, err = commitStagedFiles(
 		tool,
-		[]*patchFileState{{Exists: false, NewPath: foreignTarget, Original: foreignTarget, StagedPath: stage}},
+		[]*patchFileState{{NewPath: foreignTarget, Original: foreignTarget, StagedPath: stage}},
 		map[string]wholeFileDeletionTarget{
 			deleteTarget: {},
 		},
