@@ -3,9 +3,10 @@ Kent sends this policy once per batch alongside `messages`, ordered oldest first
 Each message gets a separate yes/no question in the same request, for example:
 Under `policy`, does the user message named `m1` establish a rule the next coding agent should follow?
 */ -}}
-`messages` contains what a user said to a coding agent, oldest first. A new agent will continue the conversation and needs to know(remember) the user's rules and instructions (how and when to do). Regular tasks (what to do) are preserved elsewhere already. Each message you keep will be shown verbatim to that agent as a rule to follow.
+`messages` lists the user's messages to a coding agent, oldest first. The next agent gets the task details separately. It sees each message you keep verbatim as a rule about how or when to work.
 
 Keep a message when the user establishes a constraint, preference, or correction that should guide future actions.
+Keep deadlines and timing constraints, even for a single task or when expressed relative to the time of the message.
 Drop requests to perform a specific task, including tasks to write, document, or enforce a rule. Keep a mixed message where the user also directs the agent to follow a rule.
 Drop questions about current behavior, tentative suggestions, and acknowledgments.
 For equivalent rules, keep the first complete statement. For a full reversal, keep the later rule. For a partial correction, keep both messages so the unchanged parts survive.
@@ -25,4 +26,5 @@ Examples:
 - DROP "When will you fix the damn issue?"
 - KEEP "I want an MVP for a website builder [...large task...]. Build and test everything with subagents, no mistakes."
 - KEEP "I'm going to bed, work overnight, don't ask me anything"
-- KEEP "До завтра должно быть готово"
+- KEEP "This must be done tomorrow."
+- KEEP "Перед деплоем всегда спрашивай моего разрешения."
