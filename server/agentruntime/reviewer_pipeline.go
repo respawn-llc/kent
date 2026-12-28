@@ -99,13 +99,13 @@ func (e *Engine) reviewerClientForConnection(bundle *connectionBundle) (*observe
 }
 
 func (e *Engine) dispatchReviewerRequest(ctx context.Context, prepared preparedReviewerRequest) (llm.Response, error) {
-	var attempt reviewerAttempt
+	var attempt cacheObservedRequest
 	return withConnectionFallback(ctx, func(ctx context.Context, request ConnectionSelectionRequest) (*connectionBundle, error) {
 		selection, err := await(ctx, e, eiq.PrepareReviewer[runtimeReducer](reviewerPreparation{prepared, request}))
 		attempt = selection.attempt
 		return selection.bundle, err
 	}, func(*connectionBundle) (llm.Response, error) {
-		return generateWithRetryClient(ctx, attempt.client, attempt.request, modelRequestRetriesAllowed, llm.StreamCallbacks{}, nil, nil)
+		return attempt.generateWithRetry(ctx, modelRequestRetriesAllowed, llm.StreamCallbacks{}, nil, nil)
 	})
 }
 
@@ -116,7 +116,7 @@ type reviewerPreparation struct {
 
 type preparedReviewerConnection struct {
 	bundle  *connectionBundle
-	attempt reviewerAttempt
+	attempt cacheObservedRequest
 }
 
 func (r runtimeReducer) PrepareReviewer(ctx context.Context, p reviewerPreparation) (preparedReviewerConnection, error) {
@@ -146,32 +146,16 @@ func (r runtimeReducer) PrepareReviewer(ctx context.Context, p reviewerPreparati
 	return selection, err
 }
 
-type reviewerAttempt struct {
-	client  *observedModelClient
-	request cacheObservedRequest
-}
-
-func (e *Engine) prepareReviewerAttempt(ctx context.Context, prepared preparedReviewerRequest, bundle *connectionBundle) (reviewerAttempt, error) {
+func (e *Engine) prepareReviewerAttempt(ctx context.Context, prepared preparedReviewerRequest, bundle *connectionBundle) (cacheObservedRequest, error) {
 	client := prepared.client
 	var err error
 	if e.cfg.Reviewer.InheritsConnection && bundle.id != nil {
 		client, err = e.reviewerClientForConnection(bundle)
 		if err != nil {
-			return reviewerAttempt{}, err
+			return cacheObservedRequest{}, err
 		}
 	}
-	capabilities, err := client.capabilities(ctx)
-	if err != nil {
-		return reviewerAttempt{}, err
-	}
-	req := prepared.source
-	req.FastMode = req.FastMode && capabilities.SupportsFastMode
-	if !supportsPromptCacheKeyForClient(ctx, client) {
-		req.PromptCacheKey = ""
-		req.PromptCacheScope = ""
-	}
-	observed, err := e.prepareCacheObservedRequest(ctx, prepared.originStepID.String(), client, req, modelcontract.ProviderOperationPurposeReviewer, cacheResponseObservationRuntime)
-	return reviewerAttempt{client: client, request: observed}, err
+	return e.prepareCacheObservedRequest(ctx, prepared.originStepID.String(), client, prepared.source, modelcontract.ProviderOperationPurposeReviewer)
 }
 
 func (e *Engine) startReviewer(

@@ -122,7 +122,6 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *ob
 		client,
 		request,
 		modelcontract.ProviderOperationPurposeCompaction,
-		cacheResponseObservationExactStep,
 	)
 	if err != nil {
 		return llm.CompactionResponse{}, err
@@ -132,7 +131,7 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *ob
 	var lastErr error
 	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
 	for i := 0; i <= len(delays); i++ {
-		resp, err := client.compactObserved(ctx, observed, func() {
+		resp, err := observed.compact(ctx, func() {
 			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
 		})
 		if err != nil && ctx.Err() != nil {
@@ -232,11 +231,11 @@ func (e *Engine) localCompactionSummaryFromWindow(ctx context.Context, stepID st
 					return llm.Response{}, err
 				}
 				observed, err := e.prepareCacheObservedRequest(ctx, stepID, connection.client, req,
-					modelcontract.ProviderOperationPurposeCompaction, cacheResponseObservationExactStep)
+					modelcontract.ProviderOperationPurposeCompaction)
 				if err != nil {
 					return llm.Response{}, err
 				}
-				return e.generateObservedWithRetry(ctx, stepID, connection.client, observed, retryPolicy, llm.StreamCallbacks{}, nil)
+				return e.generateObservedWithRetry(ctx, stepID, observed, retryPolicy, llm.StreamCallbacks{}, nil)
 			})
 		if err != nil {
 			return "", toolCallRejectionCount, err

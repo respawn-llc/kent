@@ -18,8 +18,8 @@ func observationFailure(err error) error {
 
 type observedModelClient struct {
 	close                func() error
-	generate             func(context.Context, cacheObservedRequest, llm.StreamCallbacks, func()) (llm.Response, error)
-	compact              func(context.Context, cacheObservedRequest, func()) (llm.CompactionResponse, error)
+	generate             func(context.Context, llm.Request, llm.StreamCallbacks) (llm.Response, error)
+	compact              func(context.Context, llm.CompactionRequest) (llm.CompactionResponse, error)
 	providerCapabilities func(context.Context) (llm.ProviderCapabilities, error)
 }
 
@@ -27,35 +27,9 @@ func newObservedModelClient(client llm.Client) *observedModelClient {
 	if client == nil {
 		return nil
 	}
-	observed := &observedModelClient{
-		generate: func(ctx context.Context, request cacheObservedRequest, callbacks llm.StreamCallbacks, onProviderReturn func()) (llm.Response, error) {
-			response, err := client.Generate(ctx, request.request, callbacks)
-			if onProviderReturn != nil {
-				onProviderReturn()
-			}
-			if err != nil {
-				return llm.Response{}, err
-			}
-			if err := request.complete(response.ProviderEvidence, response.Usage); err != nil {
-				return llm.Response{}, err
-			}
-			return response, nil
-		},
-	}
+	observed := &observedModelClient{generate: client.Generate}
 	if compactor, ok := client.(llm.CompactionClient); ok {
-		observed.compact = func(ctx context.Context, request cacheObservedRequest, onProviderReturn func()) (llm.CompactionResponse, error) {
-			response, err := compactor.Compact(ctx, request.request)
-			if onProviderReturn != nil {
-				onProviderReturn()
-			}
-			if err != nil {
-				return llm.CompactionResponse{}, err
-			}
-			if err := request.complete(response.ProviderEvidence, response.Usage); err != nil {
-				return llm.CompactionResponse{}, err
-			}
-			return response, nil
-		}
+		observed.compact = compactor.Compact
 	}
 	if provider, ok := client.(llm.ProviderCapabilitiesClient); ok {
 		observed.providerCapabilities = provider.ProviderCapabilities
@@ -73,12 +47,13 @@ func (c *observedModelClient) Close() error {
 	return c.close()
 }
 
-func (c *observedModelClient) generateObserved(ctx context.Context, request cacheObservedRequest, callbacks llm.StreamCallbacks, onProviderReturn func()) (llm.Response, error) {
+func (request cacheObservedRequest) generate(ctx context.Context, callbacks llm.StreamCallbacks, onProviderReturn func()) (llm.Response, error) {
+	c := request.client
 	if c == nil || c.generate == nil {
 		return llm.Response{}, errors.New("model generation client is unavailable")
 	}
-	response, err := c.generate(ctx, request, callbacks, onProviderReturn)
-	if err != nil {
+	response, err := c.generate(ctx, request.request, callbacks)
+	if err := request.finishAttempt(onProviderReturn, err, response.ProviderEvidence, response.Usage); err != nil {
 		return llm.Response{}, err
 	}
 	if err := stampProducedReasoning(&response, response.ProviderEvidence.ProviderID); err != nil {
@@ -87,12 +62,13 @@ func (c *observedModelClient) generateObserved(ctx context.Context, request cach
 	return response, nil
 }
 
-func (c *observedModelClient) compactObserved(ctx context.Context, request cacheObservedRequest, onProviderReturn func()) (llm.CompactionResponse, error) {
+func (request cacheObservedRequest) compact(ctx context.Context, onProviderReturn func()) (llm.CompactionResponse, error) {
+	c := request.client
 	if c == nil || c.compact == nil {
 		return llm.CompactionResponse{}, errors.New("model compaction client is unavailable")
 	}
-	response, err := c.compact(ctx, request, onProviderReturn)
-	if err != nil {
+	response, err := c.compact(ctx, request.request)
+	if err := request.finishAttempt(onProviderReturn, err, response.ProviderEvidence, response.Usage); err != nil {
 		return llm.CompactionResponse{}, err
 	}
 	if err := stampProducedItems(response.OutputItems, response.ProviderEvidence.ProviderID); err != nil {

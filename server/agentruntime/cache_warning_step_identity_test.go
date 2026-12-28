@@ -31,7 +31,7 @@ func TestCacheWarningStepIdentitySurvivesLiveSnapshotAndReopen(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return observed.complete(modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
+		return observed.finishAttempt(nil, nil, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
 	}); err != nil {
 		t.Fatal(err)
 	}

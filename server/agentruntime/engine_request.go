@@ -281,17 +281,6 @@ func (e *Engine) supportsPromptCacheKey(ctx context.Context) bool {
 	return llm.SupportsPromptCacheKeyProvider(caps)
 }
 
-func supportsPromptCacheKeyForClient(ctx context.Context, client *observedModelClient) bool {
-	if client == nil {
-		return false
-	}
-	caps, err := client.capabilities(ctx)
-	if err != nil {
-		return false
-	}
-	return llm.SupportsPromptCacheKeyProvider(caps)
-}
-
 func (e *Engine) enableNativeWebSearch(ctx context.Context) (bool, error) {
 	shape, err := e.lockedRequestShape()
 	if err != nil {

@@ -1092,24 +1092,21 @@ func (e *Engine) generateWithRetryPolicy(ctx context.Context, stepID string, cli
 		client,
 		req,
 		modelcontract.ProviderOperationPurposeGeneration,
-		cacheResponseObservationExactStep,
 	)
 	if err != nil {
 		return successfulRequestCandidate{}, err
 	}
-	resp, err := e.generateObservedWithRetry(ctx, stepID, client, observed, retryPolicy, callbacks, onAttemptReset)
+	resp, err := e.generateObservedWithRetry(ctx, stepID, observed, retryPolicy, callbacks, onAttemptReset)
 	if err != nil {
 		return successfulRequestCandidate{}, err
 	}
 	return newSuccessfulRequestCandidate(estimator, observed.request, resp), nil
 }
 
-func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, client *observedModelClient, observed cacheObservedRequest, retryPolicy modelRequestRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (llm.Response, error) {
+func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, observed cacheObservedRequest, retryPolicy modelRequestRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (llm.Response, error) {
 	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
-	response, err := generateWithRetryClient(
+	response, err := observed.generateWithRetry(
 		ctx,
-		client,
-		observed,
 		retryPolicy,
 		callbacks,
 		onAttemptReset,
@@ -1123,10 +1120,8 @@ func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, c
 	return response, err
 }
 
-func generateWithRetryClient(
+func (observed cacheObservedRequest) generateWithRetry(
 	ctx context.Context,
-	client *observedModelClient,
-	observed cacheObservedRequest,
 	retryPolicy modelRequestRetryPolicy,
 	callbacks llm.StreamCallbacks,
 	onAttemptReset func(),
@@ -1144,7 +1139,7 @@ func generateWithRetryClient(
 	}
 	return llm.GenerateWithRetry(ctx,
 		func(ctx context.Context, callbacks llm.StreamCallbacks, finished func()) (llm.Response, error) {
-			return client.generateObserved(ctx, observed, callbacks, finished)
+			return observed.generate(ctx, callbacks, finished)
 		},
 		llm.GenerationRetryOptions{
 			Schedule:       schedule,

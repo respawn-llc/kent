@@ -124,15 +124,15 @@ func TestPromptCacheLineageExcludesToolChoiceMode(t *testing.T) {
 func prepareCacheReuseDropResponse(ctx context.Context, eng *Engine, stepID string) (cacheObservedRequest, error) {
 	client := newObservedModelClient(&fakeClient{})
 	baseline, err := eng.prepareCacheObservedRequest(ctx, stepID, client, testPromptCacheRequest("cache-key", "alpha"),
-		modelcontract.ProviderOperationPurposeGeneration, cacheResponseObservationExactStep)
+		modelcontract.ProviderOperationPurposeGeneration)
 	if err != nil {
 		return cacheObservedRequest{}, err
 	}
-	if err := baseline.complete(modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(4)}); err != nil {
+	if err := baseline.finishAttempt(nil, nil, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(4)}); err != nil {
 		return cacheObservedRequest{}, err
 	}
 	return eng.prepareCacheObservedRequest(ctx, stepID, client, testPromptCacheRequest("cache-key", "alpha", "omega"),
-		modelcontract.ProviderOperationPurposeGeneration, cacheResponseObservationExactStep)
+		modelcontract.ProviderOperationPurposeGeneration)
 }
 
 func TestCacheWarningObservationUsesCacheWarningModeVisibility(t *testing.T) {
@@ -160,7 +160,7 @@ func TestCacheWarningObservationUsesCacheWarningModeVisibility(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return observed.complete(modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
+				return observed.finishAttempt(nil, nil, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
 			}); err != nil {
 				t.Fatalf("observe cache reuse drop: %v", err)
 			}

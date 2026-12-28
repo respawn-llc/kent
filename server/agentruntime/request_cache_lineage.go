@@ -46,14 +46,8 @@ type preparedCacheRequestObservation struct {
 	historyReplaced           bool
 }
 
-type cacheResponseObservationMode uint8
-
-const (
-	cacheResponseObservationExactStep cacheResponseObservationMode = iota
-	cacheResponseObservationRuntime
-)
-
 type cacheObservedRequest struct {
+	client          *observedModelClient
 	request         llm.Request
 	observeResponse func(modelcontract.ProviderUsageEvidence, llm.Usage) error
 }
@@ -252,12 +246,18 @@ func (e *Engine) prepareCacheObservedRequest(
 	client *observedModelClient,
 	request llm.Request,
 	purpose modelcontract.ProviderOperationPurpose,
-	responseMode cacheResponseObservationMode,
 ) (cacheObservedRequest, error) {
 	request.Purpose = textutil.Value(purpose)
 	destination, err := client.capabilities(ctx)
 	if err != nil {
 		return cacheObservedRequest{}, err
+	}
+	if purpose == modelcontract.ProviderOperationPurposeReviewer {
+		request.FastMode = request.FastMode && destination.SupportsFastMode
+		if !llm.SupportsPromptCacheKeyProvider(destination) {
+			request.PromptCacheKey = ""
+			request.PromptCacheScope = ""
+		}
 	}
 	var omitted int
 	request.Items, omitted, err = prepareRetainedContext(llm.CloneResponseItems(request.Items), destination)
@@ -280,23 +280,22 @@ func (e *Engine) prepareCacheObservedRequest(
 	if err := e.observePromptCacheRequest(stepID, prepared); err != nil {
 		return cacheObservedRequest{}, err
 	}
-	observeResponse := func(evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {
-		switch responseMode {
-		case cacheResponseObservationExactStep:
-			return e.observeProviderResponse(stepID, request, purpose, prepared, evidence, usage)
-		case cacheResponseObservationRuntime:
-			return e.observeProviderResponseRuntime(request, purpose, prepared, evidence, usage)
-		default:
-			panic(fmt.Sprintf("unsupported cache response observation mode %d", responseMode))
-		}
-	}
 	return cacheObservedRequest{
-		request:         request,
-		observeResponse: observeResponse,
+		client:  client,
+		request: request,
+		observeResponse: func(evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {
+			return e.observeProviderResponse(stepID, request, purpose, prepared, evidence, usage)
+		},
 	}, nil
 }
 
-func (r cacheObservedRequest) complete(evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {
+func (r cacheObservedRequest) finishAttempt(onProviderReturn func(), err error, evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {
+	if onProviderReturn != nil {
+		onProviderReturn()
+	}
+	if err != nil {
+		return err
+	}
 	if r.observeResponse == nil {
 		panic("cache-observed request has no response observer")
 	}
@@ -318,45 +317,14 @@ func (e *Engine) observeProviderResponse(
 	evidence modelcontract.ProviderUsageEvidence,
 	usage llm.Usage,
 ) error {
-	provenance, err := exactSteeringProvenance(stepID)
-	if err != nil {
-		return err
+	provenance := sessionSteeringProvenance()
+	if purpose != modelcontract.ProviderOperationPurposeReviewer {
+		var err error
+		provenance, err = exactSteeringProvenance(stepID)
+		if err != nil {
+			return err
+		}
 	}
-	return e.observeProviderResponseWithProvenance(
-		provenance,
-		request,
-		purpose,
-		prepared,
-		evidence,
-		usage,
-	)
-}
-
-func (e *Engine) observeProviderResponseRuntime(
-	request llm.Request,
-	purpose modelcontract.ProviderOperationPurpose,
-	prepared preparedCacheRequestObservation,
-	evidence modelcontract.ProviderUsageEvidence,
-	usage llm.Usage,
-) error {
-	return e.observeProviderResponseWithProvenance(
-		sessionSteeringProvenance(),
-		request,
-		purpose,
-		prepared,
-		evidence,
-		usage,
-	)
-}
-
-func (e *Engine) observeProviderResponseWithProvenance(
-	provenance steeringProvenance,
-	request llm.Request,
-	purpose modelcontract.ProviderOperationPurpose,
-	prepared preparedCacheRequestObservation,
-	evidence modelcontract.ProviderUsageEvidence,
-	usage llm.Usage,
-) error {
 	if e == nil {
 		return errors.New("provider response observer is unavailable")
 	}
