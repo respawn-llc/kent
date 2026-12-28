@@ -264,6 +264,8 @@ pub fn run() {
     let builder = main_window::install_single_instance_plugin(builder);
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(speech_linux::init());
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(attention::window_visibility_plugin());
     builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -278,8 +280,6 @@ pub fn run() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 attention::Owner::window_closed(window.app_handle(), window.label());
-                #[cfg(target_os = "linux")]
-                attention::Owner::window_destroyed(window);
                 speech::close_window(window);
                 if window.label() == "main" {
                     window.state::<main_window::State>().closed();
@@ -293,8 +293,6 @@ pub fn run() {
         })
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                #[cfg(target_os = "linux")]
-                attention::Owner::watch_window_visibility(&webview.window());
                 attention::Owner::window_closed(webview.app_handle(), webview.label());
                 speech::close_window(&webview.window());
             }

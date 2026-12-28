@@ -16,6 +16,11 @@ mod alert;
 use alert::{id_key, Alert};
 pub(super) use alert::{Chat, Target};
 
+#[cfg(target_os = "linux")]
+mod window_visibility;
+#[cfg(target_os = "linux")]
+pub(super) use window_visibility::plugin as window_visibility_plugin;
+
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq, Debug)]
@@ -28,6 +33,7 @@ enum Surface {
 struct Window {
     label: String,
     focused: bool,
+    minimized: bool,
     receiver: Option<ReceiverKey>,
     picker: Option<Chat>,
 }
@@ -54,7 +60,7 @@ fn select_surface(
     {
         Some(Surface::Native)
     } else {
-        toast_window(windows).and_then(|window| {
+        toast_window(windows, |_| true).and_then(|window| {
             window
                 .receiver
                 .as_ref()
@@ -63,10 +69,10 @@ fn select_surface(
     }
 }
 
-fn toast_window(windows: &[Window]) -> Option<&Window> {
+fn toast_window(windows: &[Window], suitable: impl Fn(&Window) -> bool) -> Option<&Window> {
     windows
         .iter()
-        .filter(|window| window.receiver.is_some())
+        .filter(|window| suitable(window) && window.receiver.is_some())
         .min_by_key(|window| {
             if window.focused {
                 0
@@ -83,8 +89,6 @@ pub(super) struct Owner {
     observation: RegistryLock<Observation>,
     delivery: Mutex<Delivery>,
     receivers: Receivers,
-    #[cfg(target_os = "linux")]
-    visibility_watchers: RegistryLock<HashMap<String, Vec<gtk::glib::SignalHandlerId>>>,
 }
 
 #[derive(Default)]
@@ -158,6 +162,7 @@ impl Receivers {
                         picker: receiver.and_then(|value| value.picker.clone()),
                         label,
                         focused,
+                        minimized: minimized(&window),
                     }
                 })
             })
@@ -274,7 +279,7 @@ impl Owner {
             return;
         }
         let windows = self.receivers.windows(app);
-        let Some(window) = toast_window(&windows) else {
+        let Some(window) = toast_window(&windows, |window| !window.minimized) else {
             return;
         };
         let mut observation = self.observation.lock().expect("Attention observation");
@@ -389,78 +394,6 @@ impl Owner {
     pub(super) fn window_focus_gained(app: AppHandle, label: String) {
         app.state::<Self>().report_failure(&app);
         Self::window_focused(app, label);
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(super) fn watch_window_visibility<R: tauri::Runtime>(window: &tauri::Window<R>) {
-        use gtk::{gdk::WindowState, prelude::*};
-
-        let native_window = match window.gtk_window() {
-            Ok(native_window) => native_window,
-            Err(error) => {
-                let cause = error.to_string();
-                log("Watch native window visibility", &cause);
-                debug_assert!(false, "Watch native window visibility: {cause}");
-                return;
-            }
-        };
-        let owner = window.state::<Self>();
-        let mut watchers = owner
-            .visibility_watchers
-            .lock()
-            .expect("Attention visibility watchers");
-        // Page reloads reuse the same GTK window and must reuse its lifecycle callbacks.
-        if watchers.contains_key(window.label()) {
-            return;
-        }
-
-        // GTK processes Tauri's show request later; these signals report actual map and restore.
-        let app = window.app_handle().clone();
-        let focused_window = window.clone();
-        let map_handler = native_window.connect_map(move |_| {
-            Owner::window_shown(&app);
-            report("Focus mapped native window", focused_window.set_focus());
-        });
-
-        let app = window.app_handle().clone();
-        let focused_window = window.clone();
-        let restore_handler = native_window.connect_window_state_event(move |_, event| {
-            if event.changed_mask().contains(WindowState::ICONIFIED)
-                && !event.new_window_state().contains(WindowState::ICONIFIED)
-            {
-                Owner::window_shown(&app);
-                report("Focus restored native window", focused_window.set_focus());
-            }
-            gtk::glib::Propagation::Proceed
-        });
-        watchers.insert(
-            window.label().to_owned(),
-            vec![map_handler, restore_handler],
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(super) fn window_destroyed<R: tauri::Runtime>(window: &tauri::Window<R>) {
-        let owner = window.state::<Self>();
-        let handlers = owner
-            .visibility_watchers
-            .lock()
-            .expect("Attention visibility watchers")
-            .remove(window.label());
-        if let Some(handlers) = handlers {
-            match window.gtk_window() {
-                Ok(native_window) => {
-                    for handler in handlers {
-                        native_window.disconnect(handler);
-                    }
-                }
-                Err(error) => {
-                    let cause = error.to_string();
-                    log("Unwatch native window visibility", &cause);
-                    debug_assert!(false, "Unwatch native window visibility: {cause}");
-                }
-            }
-        }
     }
 
     fn remove_receiver(app: &AppHandle, label: &str, expected: Option<&str>) {
@@ -789,6 +722,13 @@ fn focused<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
     window.is_focused().unwrap_or_else(|error| {
         log("Read attention window focus", &error.to_string());
         false
+    })
+}
+
+fn minimized<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
+    window.is_minimized().unwrap_or_else(|error| {
+        log("Read attention window minimized state", &error.to_string());
+        true
     })
 }
 
