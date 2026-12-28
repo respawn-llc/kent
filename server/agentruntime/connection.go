@@ -10,7 +10,7 @@ func (e *Engine) PrepareConnectionReplacement(replacement config.ConnectionRepla
 }
 
 func (e *Engine) PublishConnectionReplacement() error {
-	replacement := e.transcriptRuntimeState().ConnectionReplacement()
+	replacement := e.transcriptState.ConnectionReplacement()
 	if replacement == nil {
 		return nil
 	}

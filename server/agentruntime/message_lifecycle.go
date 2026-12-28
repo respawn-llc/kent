@@ -59,7 +59,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 		}
 		switch payload := payload.(type) {
 		case session.ConfigurationUpdateRecord:
-			e.transcriptRuntimeState().AppendConfigurationItem(llmResponseItemFromSessionHistory(payload.Item))
+			e.transcriptState.AppendConfigurationItem(llmResponseItemFromSessionHistory(payload.Item))
 		case session.MessageRecord:
 			if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh {
 				e.setGenerationContext(preparedGenerationContext{})
@@ -75,7 +75,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			if err := rollbackLocator.ObserveMessage(record.Seq(), msg); err != nil {
 				return err
 			}
-			if err := e.transcriptRuntimeState().AppendMessage(stepIDPointer, msg, record.CommittedAtUnixMs()); err != nil {
+			if err := e.transcriptState.AppendMessage(stepIDPointer, msg, record.CommittedAtUnixMs()); err != nil {
 				return fmt.Errorf("restore session message projection: %w", err)
 			}
 			e.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionMessageActivity(msg))
@@ -100,7 +100,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 				reminderIssued = true
 			}
 		case session.ToolCompletionRecord:
-			if err := e.transcriptRuntimeState().RestoreToolCompletionRecord(payload); err != nil {
+			if err := e.transcriptState.RestoreToolCompletionRecord(payload); err != nil {
 				return err
 			}
 			e.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionDurableActivity)
@@ -118,17 +118,17 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 				e.diagnosticDedupeStore().RestoreLocal(*entry.DiagnosticKey)
 			}
 			restored := *localEntryChatEntryForStep(entry, stepIDPointer)
-			e.transcriptRuntimeState().CountLocalEntry(restored)
+			e.transcriptState.CountLocalEntry(restored)
 		case session.ReviewerFeedbackRecord:
-			e.transcriptRuntimeState().CountLocalEntry(
+			e.transcriptState.CountLocalEntry(
 				reviewerFeedbackChatEntryFromSessionRecord(payload, stepID, nil),
 			)
 		case session.ReviewerErrorRecord:
-			e.transcriptRuntimeState().CountLocalEntry(
+			e.transcriptState.CountLocalEntry(
 				reviewerErrorChatEntryFromSessionRecord(payload, stepID, nil),
 			)
 		case session.CacheWarningRecord:
-			e.transcriptRuntimeState().CountCacheWarning(cacheWarningFromSessionRecord(payload))
+			e.transcriptState.CountCacheWarning(cacheWarningFromSessionRecord(payload))
 		case session.CacheRequestObservationRecord:
 			// Cache requests are observational. The following response record
 			// reconstructs the cache tracker state.
@@ -165,7 +165,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 		return fmt.Errorf("restore latest rollback candidate: %w", err)
 	}
 	if restoredRollbackCandidate != nil {
-		e.transcriptRuntimeState().SetLatestRollbackCandidate(*restoredRollbackCandidate)
+		e.transcriptState.SetLatestRollbackCandidate(*restoredRollbackCandidate)
 	}
 	e.compaction.SetSoonReminderIssued(reminderIssued)
 	e.compaction.SetManualCompactionEligible(manualEligible)

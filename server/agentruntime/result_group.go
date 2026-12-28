@@ -423,7 +423,7 @@ func (e *Engine) applyResultGroupProjection(
 	events := make([]Event, 0, len(records)-len(plan.units))
 	for _, unit := range plan.units {
 		callID := unit.completion.storedCompletion.CallID
-		if _, live := e.transcriptRuntimeState().liveTools.Lookup(callID); !live {
+		if _, live := e.transcriptState.liveTools.Lookup(callID); !live {
 			return fmt.Errorf("project committed result group: live tool call %q is unavailable", callID)
 		}
 	}
@@ -433,7 +433,7 @@ func (e *Engine) applyResultGroupProjection(
 			return err
 		}
 		callID := unit.completion.storedCompletion.CallID
-		if err := e.transcriptRuntimeState().AppendMessage(
+		if err := e.transcriptState.AppendMessage(
 			textutil.OptionalExactString(stepID),
 			unit.output.message, records[unit.outputRecordIndex].CommittedAtUnixMs(),
 		); err != nil {

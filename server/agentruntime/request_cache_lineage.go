@@ -348,7 +348,7 @@ func (out *outputReducer) ProviderObservation(response session.CacheResponseObse
 	if provenanceErr != nil {
 		return errors.Join(appendErr, provenanceErr)
 	}
-	out.transcriptRuntimeState().CountCacheWarning(*warning)
+	out.transcriptState.CountCacheWarning(*warning)
 	return errors.Join(appendErr, out.emitRaw(Event{
 		Kind:                       EventCacheWarning,
 		StepID:                     stepID,

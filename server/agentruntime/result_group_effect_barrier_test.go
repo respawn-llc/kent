@@ -67,7 +67,7 @@ func TestQuestionBarrierCommitsReadyHostedSiblingBeforeInteraction(t *testing.T)
 	var engine *Engine
 	var interactionErr error
 	broker.SetLifecycleAskHandler(func(_ context.Context, _ tools.AskQuestionRequest) (tools.AskQuestionResolution, error) {
-		if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot("hosted"); !found {
+		if _, found := engine.transcriptState.ToolCompletionSnapshot("hosted"); !found {
 			interactionErr = errors.New("Question became visible before the ready hosted sibling committed")
 			return nil, interactionErr
 		}
@@ -99,7 +99,7 @@ func TestQuestionBarrierCommitsReadyHostedSiblingBeforeInteraction(t *testing.T)
 	if len(results) != 1 || results[0].IsError {
 		t.Fatalf("Question results = %+v, want one successful result", results)
 	}
-	if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot("question"); !found {
+	if _, found := engine.transcriptState.ToolCompletionSnapshot("question"); !found {
 		t.Fatal("Question result did not commit at Step Boundary")
 	}
 }
@@ -136,7 +136,7 @@ func TestApprovalBarrierUsesRuntimeFlushBeforeNestedApprovalVisibility(t *testin
 	var engine *Engine
 	var interactionErr error
 	broker.SetLifecycleAskHandler(func(_ context.Context, _ tools.AskQuestionRequest) (tools.AskQuestionResolution, error) {
-		if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot("hosted"); !found {
+		if _, found := engine.transcriptState.ToolCompletionSnapshot("hosted"); !found {
 			interactionErr = errors.New("Approval became visible before the ready hosted sibling committed")
 			return nil, interactionErr
 		}
@@ -172,7 +172,7 @@ func TestApprovalBarrierUsesRuntimeFlushBeforeNestedApprovalVisibility(t *testin
 	if len(results) != 1 || results[0].IsError {
 		t.Fatalf("Approval results = %+v, want one successful result", results)
 	}
-	if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot("patch"); !found {
+	if _, found := engine.transcriptState.ToolCompletionSnapshot("patch"); !found {
 		t.Fatal("Approval result did not commit at Step Boundary")
 	}
 }

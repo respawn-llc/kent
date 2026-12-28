@@ -187,7 +187,7 @@ func TestAgentGoalPersistsBeforeReminderDrainsAfterToolCompletion(t *testing.T) 
 	if g := engine.Goal(); g == nil || g.Objective != "queued goal" || g.Status != session.GoalStatusActive {
 		t.Fatalf("goal after drain = %+v, want active 'queued goal'", g)
 	}
-	messages := engine.transcriptRuntimeState().SnapshotMessages()
+	messages := engine.transcriptState.SnapshotMessages()
 	assistantIdx, toolIdx, goalIdx := -1, -1, -1
 	for idx, msg := range messages {
 		if msg.Role == llm.RoleAssistant && len(msg.ToolCalls) == 1 && msg.ToolCalls[0].ID == "call-shell" {
@@ -652,7 +652,7 @@ func TestGoalTurnAppendsNudgePromptAndRunsModel(t *testing.T) {
 		t.Fatalf("SetGoal: %v", err)
 	}
 
-	engine.goalLoopState().Start()
+	engine.goalLoop.Start()
 	if _, err := engine.runGoalTurn(t.Context(), true); err != nil {
 		t.Fatalf("runGoalTurn: %v", err)
 	}
@@ -684,7 +684,7 @@ func TestGoalBlankFinalUsesRegularContinuationNudge(t *testing.T) {
 		t.Fatalf("SetGoal: %v", err)
 	}
 
-	engine.goalLoopState().Start()
+	engine.goalLoop.Start()
 	msg, err := engine.runGoalTurn(t.Context(), true)
 	if err != nil {
 		t.Fatalf("runGoalTurn: %v", err)
@@ -1435,7 +1435,7 @@ func waitGoalLoopRunning(t *testing.T, engine *Engine, want bool) {
 			t.Fatalf("wait for Goal loop: %v", err)
 		}
 	}
-	if running := engine.goalLoopState().Running(); running != want {
+	if running := engine.goalLoop.Running(); running != want {
 		t.Fatalf("goalLoopRunning = %t, want %t", running, want)
 	}
 }

@@ -123,7 +123,7 @@ func (e *Engine) steerMetaContextIfChangedWithReceipt(stepID string, messages []
 	if len(messages) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().SnapshotItems(), nil)
+	return e.steerNewMetaContext(stepID, messages, e.transcriptState.SnapshotItems(), nil)
 }
 
 func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems []llm.ResponseItem, warnings []string) (session.CommitReceipt, error) {
@@ -244,7 +244,7 @@ func (e *Engine) resolveWorkflowMetaContext(
 		return metaContextBuildOptions{}, false, errors.New("workflow prompt is unavailable")
 	}
 	kind, shouldInject, err := selectWorkflowTaskPrompt(
-		workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()),
+		workflowAssignmentIdentityFromItems(e.transcriptState.SnapshotItems()),
 		prompt.Identity(),
 		trigger,
 	)
@@ -438,7 +438,7 @@ func (e *Engine) steerMetaContextBuildResult(stepID string, metaResult metaConte
 	if e == nil || e.closed.Load() {
 		return session.CommitReceipt{}, ErrEngineClosed
 	}
-	return e.steerNewMetaContext(stepID, metaResult.Projection().Messages(), e.transcriptRuntimeState().SnapshotItems(), metaResult.SkillWarnings)
+	return e.steerNewMetaContext(stepID, metaResult.Projection().Messages(), e.transcriptState.SnapshotItems(), metaResult.SkillWarnings)
 }
 
 func (e *Engine) steerSessionMetaContextBuildResult(metaResult metaContextBuildResult) (session.CommitReceipt, error) {
@@ -499,7 +499,7 @@ func (e *Engine) generationMetaContextProjection(ctx context.Context, trigger wo
 	if err != nil {
 		return metaContextProjection{}, err
 	}
-	activeItems := e.transcriptRuntimeState().SnapshotItems()
+	activeItems := e.transcriptState.SnapshotItems()
 	for _, message := range switchMessages {
 		if latestActiveMetaContextMatches(activeItems, message) {
 			opts.WorktreeReminder = nil

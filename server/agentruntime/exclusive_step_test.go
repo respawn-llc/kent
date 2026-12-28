@@ -743,7 +743,7 @@ func TestExclusiveStepLifecycleInterruptPreservesPendingRecoveryUntilTerminalCle
 		t.Fatalf("expected canceled run, got %v", err)
 	}
 
-	messages := eng.transcriptRuntimeState().SnapshotMessages()
+	messages := eng.transcriptState.SnapshotMessages()
 	if len(messages) == 0 {
 		t.Fatal("expected interruption message")
 	}

@@ -258,7 +258,7 @@ func (out *outputReducer) appendReviewerRecord(stepID string, record session.Eve
 		return errors.Join(err, provenanceErr)
 	}
 	entry := project(&provenance)
-	out.transcriptRuntimeState().CountLocalEntry(entry)
+	out.transcriptState.CountLocalEntry(entry)
 	return errors.Join(err, out.emitRaw(Event{
 		Kind: EventLocalEntryAdded, StepID: &stepID, LocalEntry: &entry, LocalEntryProjected: true,
 		CommittedTranscriptChanged: true, CommittedProvenance: &provenance,
@@ -372,7 +372,7 @@ func (out *outputReducer) AgentActivity(completedAt time.Time) error {
 }
 
 func (out *outputReducer) ConnectionReplacement(replacement config.ConnectionReplacement) error {
-	out.transcriptRuntimeState().SetConnectionReplacement(replacement)
+	out.transcriptState.SetConnectionReplacement(replacement)
 	return nil
 }
 
@@ -412,7 +412,7 @@ func (out *outputReducer) ClearReasoningState() error {
 	if provenanceErr != nil {
 		return provenanceErr
 	}
-	out.transcriptRuntimeState().ClearReasoningState(stepID)
+	out.transcriptState.ClearReasoningState(stepID)
 	return nil
 }
 
@@ -421,7 +421,7 @@ func (out *outputReducer) ResetReasoningState() error {
 	if provenanceErr != nil {
 		return provenanceErr
 	}
-	out.transcriptRuntimeState().ResetReasoningTraces(stepID)
+	out.transcriptState.ResetReasoningTraces(stepID)
 	return out.emitRaw(Event{Kind: EventReasoningDeltaReset, StepID: &stepID})
 }
 
@@ -451,7 +451,7 @@ func (e *outputReducer) AssistantCommit(response steering.AssistantResponse, res
 	visible := VisibleChatEntriesFromMessage(message)
 	finalizes := committedAssistantMessageFinalizesStreaming(message, visible)
 	if finalizes {
-		streams, _ := e.transcriptRuntimeState().StreamingSnapshot()
+		streams, _ := e.transcriptState.StreamingSnapshot()
 		finalText := ""
 		if message.Content != nil {
 			finalText = *message.Content
@@ -496,7 +496,7 @@ func (e *outputReducer) AssistantDelta(delta llm.AssistantDelta) error {
 	if err != nil {
 		return err
 	}
-	appended := e.transcriptRuntimeState().AppendStreamingDelta(stepID, revision, e.CommittedTranscriptEntryCount(), delta)
+	appended := e.transcriptState.AppendStreamingDelta(stepID, revision, e.CommittedTranscriptEntryCount(), delta)
 	for _, superseded := range appended.superseded {
 		reason := AssistantStreamAbortSuperseded
 		if err := e.emitStreamingAssistantCleanupEventsRaw(stepID, superseded, &reason); err != nil {
@@ -522,7 +522,7 @@ func (e *outputReducer) AssistantSourceComplete(input llm.AssistantSource) error
 	if err != nil {
 		return err
 	}
-	source, err := e.transcriptRuntimeState().completeStreamingSource(
+	source, err := e.transcriptState.completeStreamingSource(
 		stepID, revision, e.CommittedTranscriptEntryCount(), input)
 	if err != nil {
 		return err
@@ -535,7 +535,7 @@ func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
 	if provenanceErr != nil {
 		return provenanceErr
 	}
-	identity, replaced, err := e.transcriptRuntimeState().SetReasoningState(stepID, delta)
+	identity, replaced, err := e.transcriptState.SetReasoningState(stepID, delta)
 	if err != nil {
 		return err
 	}
@@ -545,7 +545,7 @@ func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
 		if err := e.emitRaw(Event{Kind: EventReasoningDeltaReset, StepID: exactStepIDPointer(stepID)}); err != nil {
 			return err
 		}
-		_, traces := e.transcriptRuntimeState().ReasoningSnapshot()
+		_, traces := e.transcriptState.ReasoningSnapshot()
 		for _, trace := range traces {
 			retained := llm.ReasoningSummaryDelta{SourceCoordinate: &trace.Source, Text: trace.Text}
 			if err := e.emitRaw(Event{
@@ -567,7 +567,7 @@ func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
 func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacementPayload) (session.CommitReceipt, error) {
 	projectedStart := e.CommittedTranscriptEntryCount()
 	payload.CommittedEntryStart = &projectedStart
-	payload.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
+	payload.LatestRollbackCandidate = e.transcriptState.LatestRollbackCandidate()
 	payload.CacheMetadata = e.requestCache.SnapshotMetadata(e.promptCacheKeys()...)
 	record, adaptErr := sessionHistoryReplacementRecordFromRuntime(payload)
 	if adaptErr != nil {

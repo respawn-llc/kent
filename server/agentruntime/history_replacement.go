@@ -22,14 +22,14 @@ func (e *Engine) installHistoryReplacement(record session.EventRecord, replaceme
 	}
 	if replacement.Output != nil {
 		e.setGenerationContext(pendingGenerationContext{replacement: replacement})
-		e.transcriptRuntimeState().BeginGeneration(record.StepID(), *replacement.CommittedEntryStart, entries)
+		e.transcriptState.BeginGeneration(record.StepID(), *replacement.CommittedEntryStart, entries)
 	} else {
 		e.setGenerationContext(preparedGenerationContext{})
-		e.transcriptRuntimeState().ReplaceHistoryAtCommittedEntryStart(
+		e.transcriptState.ReplaceHistoryAtCommittedEntryStart(
 			record.StepID(), replacement.Items, replacement.CommittedEntryStart, entries,
 		)
 	}
-	e.transcriptRuntimeState().SeedLastCommittedAssistantFinalAnswerIfAbsent(replacement.LastCommittedAssistantFinalAnswer)
+	e.transcriptState.SeedLastCommittedAssistantFinalAnswerIfAbsent(replacement.LastCommittedAssistantFinalAnswer)
 	mode := session.CompactionMode(replacement.Mode)
 	if err := e.compaction.SetHistoryReplacementMode(mode); err != nil {
 		return nil, fmt.Errorf("install history replacement mode: %w", err)

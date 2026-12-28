@@ -448,7 +448,7 @@ func TestCompactionMissingToolOutputRepairAppendsAndRetries(t *testing.T) {
 		if factoryErr != nil {
 			return factoryErr
 		}
-		_, _, compactErr := eng.compactRemote(ctx, stepID, eng.transcriptRuntimeState().SnapshotItems(), "", dispatchFactory, llm.RetrySingleAttempt)
+		_, _, compactErr := eng.compactRemote(ctx, stepID, eng.transcriptState.SnapshotItems(), "", dispatchFactory, llm.RetrySingleAttempt)
 		return compactErr
 	})
 	if err != nil {
@@ -490,7 +490,7 @@ func TestCompactionCheckpointContractErrorReturnsExactRepairedInput(t *testing.T
 	request := llm.CompactionRequest{
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: llm.ToolChoiceModeAutomatic,
-		Items:          eng.transcriptRuntimeState().SnapshotItems(), ReasoningEffort: "high",
+		Items:          eng.transcriptState.SnapshotItems(), ReasoningEffort: "high",
 	}
 	var sentInput []llm.ResponseItem
 	err := withActiveTestRun(t, eng, ActiveKindCompaction, func(ctx context.Context, stepID string) error {
@@ -636,7 +636,7 @@ func TestCompactionMissingOutputAfterCollapsePanics(t *testing.T) {
 		Model:          "gpt-6-sol",
 		SessionID:      textutil.Value(store.Meta().SessionID),
 		ToolChoiceMode: llm.ToolChoiceModeAutomatic,
-		Items:          eng.transcriptRuntimeState().SnapshotItems(), ReasoningEffort: "high",
+		Items:          eng.transcriptState.SnapshotItems(), ReasoningEffort: "high",
 	}
 
 	defer func() {

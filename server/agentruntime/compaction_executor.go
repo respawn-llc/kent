@@ -90,7 +90,7 @@ func compactWithContextRepair[T any](
 			if repairErr != nil {
 				err = errors.Join(err, repairErr)
 			} else if repaired != 0 {
-				currentInput = llm.CloneResponseItems(e.transcriptRuntimeState().SnapshotItems())
+				currentInput = llm.CloneResponseItems(e.transcriptState.SnapshotItems())
 				// Try the appended outputs once before considering overflow repair.
 				resp, err = dispatch(currentInput)
 			}
@@ -136,7 +136,7 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client llm
 		}
 		if err == nil {
 			if ctx.Err() == nil {
-				e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+				e.recordAgentActivity(stepID, e.transcriptState.now())
 			}
 			return resp, nil
 		}

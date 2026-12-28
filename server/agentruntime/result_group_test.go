@@ -91,7 +91,7 @@ func prepareSimpleResultGroupCall(
 
 func recordResultGroupTestCallStart(t *testing.T, engine *Engine, stepID string, call llm.ToolCall) {
 	t.Helper()
-	if _, _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, call); err != nil {
+	if _, _, err := engine.transcriptState.RecordLiveToolStart(stepID, call); err != nil {
 		t.Fatalf("record live result group call %s: %v", call.ID, err)
 	}
 }
@@ -290,7 +290,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 		t.Fatalf("persist result group calls: %v", err)
 	}
 	for _, call := range normalized {
-		if _, _, err := engine.transcriptRuntimeState().RecordLiveToolStart(activeStepID, call); err != nil {
+		if _, _, err := engine.transcriptState.RecordLiveToolStart(activeStepID, call); err != nil {
 			t.Fatalf("record live tool %s: %v", call.ID, err)
 		}
 	}

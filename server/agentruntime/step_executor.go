@@ -429,7 +429,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	e := s.engine
 	defer e.messageFlow.ReleasePendingInputClaim(claim)
 	prepared := e.messageFlow.PreparePendingUserInjections(claim)
-	hasConversation, unansweredReminder := e.transcriptRuntimeState().idleResumeEvidence()
+	hasConversation, unansweredReminder := e.transcriptState.idleResumeEvidence()
 	compactionCount := e.compaction.Count()
 	lastActivity := e.store.ContextFacts().LastAgentActivityAt
 	if err := s.prepareModelTurn(ctx, stepID, prepared.items...); err != nil {
@@ -438,7 +438,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	if err := s.engine.prepareRequestGenerationContext(ctx, stepID); err != nil {
 		return llm.Request{}, false, err
 	}
-	now := e.transcriptRuntimeState().now()
+	now := e.transcriptState.now()
 	if hasConversation && !unansweredReminder && e.compaction.Count() == compactionCount &&
 		idleResumeEligible(e.cfg.IdleResumeReminderSeconds, lastActivity, now) {
 		prepared.prependRuntimeMessages([]llm.Message{{

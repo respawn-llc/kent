@@ -100,7 +100,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 
 	workflowModes := 0
 	compactionReminders := 0
-	for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range engine.transcriptState.SnapshotItems() {
 		if item.Type != llm.ResponseItemTypeMessage || item.MessageType == nil {
 			continue
 		}
@@ -849,7 +849,7 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 		mustTestCurrentNodeReference(t, "task", "node", &branchKey),
 	)
 	workflowModes := 0
-	for _, item := range engine.transcriptRuntimeState().SnapshotItems() {
+	for _, item := range engine.transcriptState.SnapshotItems() {
 		if item.Type == llm.ResponseItemTypeMessage &&
 			item.MessageType != nil &&
 			*item.MessageType == llm.MessageTypeWorkflowMode {

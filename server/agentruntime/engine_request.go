@@ -106,7 +106,7 @@ func (e *Engine) assembleRequest(ctx context.Context, extra []llm.ResponseItem, 
 	if err != nil {
 		return requestAssembly{}, err
 	}
-	items, replacementEnd := e.transcriptRuntimeState().SnapshotRequestItems()
+	items, replacementEnd := e.transcriptState.SnapshotRequestItems()
 	caps, err := e.providerCapabilities(ctx)
 	if err != nil {
 		return requestAssembly{}, err

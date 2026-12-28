@@ -188,7 +188,7 @@ func (e *Engine) executePreparedToolCall(
 	}
 	if toolID == toolspec.ToolCompleteNode {
 		result, err := e.executeCompleteNodeTool(ctx, stepID, call)
-		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+		e.recordAgentActivity(stepID, e.transcriptState.now())
 		return result, true, err
 	}
 	if prepared.inputErr != nil {
@@ -218,7 +218,7 @@ func (e *Engine) executePreparedToolCall(
 		}
 	}
 	if toolID != toolspec.ToolAskQuestion && approvalLifecycle.CountsAsToolActivity() {
-		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+		e.recordAgentActivity(stepID, e.transcriptState.now())
 	}
 	result.CallID = call.ID
 	result.Name = toolID

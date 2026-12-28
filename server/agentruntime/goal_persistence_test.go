@@ -25,7 +25,7 @@ func TestGoalPersistenceDoesNotWaitForModelBoundary(t *testing.T) {
 	if result.Disposition != GoalCommandApplied || result.ID == "" || engine.Goal() == nil || engine.Goal().ID != result.ID {
 		t.Fatalf("set did not return its durable goal: %+v", result)
 	}
-	for _, message := range engine.transcriptRuntimeState().SnapshotMessages() {
+	for _, message := range engine.transcriptState.SnapshotMessages() {
 		if message.MessageType != nil && *message.MessageType == llm.MessageTypeGoal {
 			t.Fatal("goal reminder entered the protected model step")
 		}
@@ -59,7 +59,7 @@ func TestGoalNoticeCommitFailureKeepsGoalAndSurfacesRuntimeFeedback(t *testing.T
 		t.Fatal("notice failure was not surfaced as Runtime feedback")
 	}
 	count := 0
-	for _, message := range engine.transcriptRuntimeState().SnapshotMessages() {
+	for _, message := range engine.transcriptState.SnapshotMessages() {
 		if message.MessageType != nil && *message.MessageType == llm.MessageTypeGoal {
 			count++
 		}
@@ -89,7 +89,7 @@ func TestGoalSetContinuesNoticeAfterCommittedMetadataIssue(t *testing.T) {
 		t.Fatalf("Set diagnostic surfaced duplicate Runtime feedback: %q", snapshot.StreamingError)
 	}
 	count := 0
-	for _, message := range engine.transcriptRuntimeState().SnapshotMessages() {
+	for _, message := range engine.transcriptState.SnapshotMessages() {
 		if message.MessageType != nil && *message.MessageType == llm.MessageTypeGoal {
 			count++
 		}

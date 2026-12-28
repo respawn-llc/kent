@@ -154,7 +154,6 @@ type Engine struct {
 	mu            sync.Mutex
 
 	lifecycleMu             sync.Mutex
-	lifecycleOnce           sync.Once
 	lifecycleCtx            context.Context
 	lifecycleCancel         context.CancelFunc
 	lifecycleWG             sync.WaitGroup
@@ -328,7 +327,7 @@ func New(
 		CompactionMode:                   config.CompactionMode(eng.cfg.CompactionMode),
 	}
 	eng.contextPolicy = chatcontext.ResolvePolicy(policySettings, providerCapabilities, store.Meta().Locked)
-	eng.ensureLifecycle()
+	eng.lifecycleCtx, eng.lifecycleCancel = context.WithCancel(context.Background())
 	eng.stepLifecycle = &defaultExclusiveStepLifecycle{engine: eng}
 	eng.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: eng}
 	eng.messageFlow = newDefaultMessageLifecycle(eng)
@@ -381,7 +380,7 @@ func New(
 
 func (e *Engine) pendingRecoveryDanglingToolCallIDs() map[runtimeids.ToolCallID]struct{} {
 	out := map[runtimeids.ToolCallID]struct{}{}
-	for _, call := range e.transcriptRuntimeState().danglingToolCalls() {
+	for _, call := range e.transcriptState.danglingToolCalls() {
 		callID := call.callID
 		if callID != "" {
 			out[callID] = struct{}{}
@@ -394,7 +393,6 @@ func (e *Engine) Close() error {
 	if e == nil {
 		return nil
 	}
-	e.ensureLifecycle()
 	e.runtimeFIFO.BeginClose()
 	interruptErr := e.Interrupt()
 	e.lifecycleMu.Lock()
@@ -404,11 +402,8 @@ func (e *Engine) Close() error {
 	}
 	e.lifecycleClosed = true
 	e.closed.Store(true)
-	cancel := e.lifecycleCancel
 	e.lifecycleMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	e.lifecycleCancel()
 	e.lifecycleWG.Wait()
 	e.runtimeFIFO.Close()
 	abortErr := e.steerLifecycleClose(steering.LiveToolAbort[*outputReducer]("canceled"))
@@ -425,7 +420,7 @@ func (e *Engine) BeginRetirement() bool {
 	}
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
-	if e.lifecycleClosed || e.closed.Load() {
+	if e.closed.Load() {
 		return true
 	}
 	if e.hasRetirementBlockers() || !e.runtimeFIFO.BeginCloseIfIdle() {
@@ -444,7 +439,7 @@ func (e *Engine) HasRetirementBlockers() bool {
 	}
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
-	if e.lifecycleClosed || e.closed.Load() {
+	if e.closed.Load() {
 		return false
 	}
 	return e.hasRetirementBlockers() || e.runtimeFIFO.Pending()
@@ -466,15 +461,6 @@ func (e *Engine) closeAdmissionAfterRuntimeAbort() {
 	e.runtimeFIFO.BeginClose()
 }
 
-func (e *Engine) ensureLifecycle() {
-	if e == nil {
-		return
-	}
-	e.lifecycleOnce.Do(func() {
-		e.lifecycleCtx, e.lifecycleCancel = context.WithCancel(context.Background())
-	})
-}
-
 func (e *Engine) launchLifecycleTask(task func(context.Context) *resultGroupFatal) bool {
 	return e.launchLifecycleTaskWithCompletion(task, nil)
 }
@@ -486,12 +472,8 @@ func (e *Engine) launchLifecycleTaskWithCompletion(
 	if e == nil || task == nil {
 		return false
 	}
-	if e.closed.Load() {
-		return false
-	}
-	e.ensureLifecycle()
 	e.lifecycleMu.Lock()
-	if e.lifecycleClosed || e.closed.Load() {
+	if e.closed.Load() {
 		e.lifecycleMu.Unlock()
 		return false
 	}
@@ -671,7 +653,7 @@ func (e *Engine) queueAction(ctx context.Context, lane runtimeinput.PendingWorkL
 
 func (e *Engine) acceptPendingMessage(ctx context.Context, item QueuedUserMessage, lane runtimeinput.PendingWorkLane, namingTask *string, autoStart bool, reserved *liveRunGroup) (QueuedUserMessage, error) {
 	e.lifecycleMu.Lock()
-	if e.closed.Load() || e.lifecycleClosed {
+	if e.closed.Load() {
 		e.lifecycleMu.Unlock()
 		return QueuedUserMessage{}, ErrEngineClosed
 	}
@@ -751,21 +733,21 @@ func (e *Engine) Interrupt() error {
 	goalLoopInterruptPending := false
 	interrupted, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot) {
 		if e.goalActive() && snapshot != nil && snapshot.ActiveKind == ActiveKindGoalLoop {
-			e.goalLoopState().MarkInterruptPending()
+			e.goalLoop.MarkInterruptPending()
 			goalLoopInterruptPending = true
 		}
 	})
 	if err != nil {
 		if goalLoopInterruptPending {
-			e.goalLoopState().ClearInterruptPending()
+			e.goalLoop.ClearInterruptPending()
 		}
 		return err
 	}
 	if goalLoopInterruptPending {
 		if e.goalActive() && interrupted != nil && interrupted.ActiveKind == ActiveKindGoalLoop {
-			e.goalLoopState().CommitInterrupt()
+			e.goalLoop.CommitInterrupt()
 		} else {
-			e.goalLoopState().ClearInterruptPending()
+			e.goalLoop.ClearInterruptPending()
 		}
 	}
 	return nil
@@ -1064,7 +1046,7 @@ func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, o
 		OnAttemptReset: onAttemptReset,
 	})
 	if err == nil && ctx.Err() == nil {
-		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+		e.recordAgentActivity(stepID, e.transcriptState.now())
 	}
 	return response, err
 }
@@ -1106,7 +1088,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 				),
 			)
 		}
-		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+		e.recordAgentActivity(stepID, e.transcriptState.now())
 		if err := e.steer(stepID, steerResultGroupReportIntent(
 			collector,
 			hosted.Result,

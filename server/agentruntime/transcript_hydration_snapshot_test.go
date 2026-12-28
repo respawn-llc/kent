@@ -88,7 +88,7 @@ func TestTranscriptHydrationSnapshotProjectsLiveAssistantStream(t *testing.T) {
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
-	engine.transcriptRuntimeState().AppendStreamingDelta(
+	engine.transcriptState.AppendStreamingDelta(
 		stepID,
 		4,
 		2,
@@ -118,7 +118,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsOwnerLiveFacts(t *testing.T
 		t.Fatalf("reasoning: %v", err)
 	}
 	for _, call := range []llm.ToolCall{{ID: "call-1", Name: "shell"}, {ID: "call-2", Name: "patch"}} {
-		if _, _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, call); err != nil {
+		if _, _, err := engine.transcriptState.RecordLiveToolStart(stepID, call); err != nil {
 			t.Fatalf("tool %s: %v", call.ID, err)
 		}
 	}
@@ -192,14 +192,14 @@ func TestEngineCloseAbortsLiveToolsWithTheirRecordedExactStep(t *testing.T) {
 	})
 	stepID := runtimeTestStepID("close-live-tool")
 	call := llm.ToolCall{ID: "call-close", Name: "shell"}
-	if _, _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, call); err != nil {
+	if _, _, err := engine.transcriptState.RecordLiveToolStart(stepID, call); err != nil {
 		t.Fatalf("record live tool: %v", err)
 	}
 
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close engine: %v", err)
 	}
-	if live := engine.transcriptRuntimeState().LiveToolSnapshot(); len(live) != 0 {
+	if live := engine.transcriptState.LiveToolSnapshot(); len(live) != 0 {
 		t.Fatalf("live tools after close = %+v, want none", live)
 	}
 	for _, event := range events {

@@ -25,7 +25,7 @@ func (e *Engine) overlayLiveStreaming(snapshot *ChatSnapshot) {
 	if e == nil || snapshot == nil {
 		return
 	}
-	streaming, streamingErr := e.transcriptRuntimeState().StreamingSnapshot()
+	streaming, streamingErr := e.transcriptState.StreamingSnapshot()
 	snapshot.Streaming = streaming
 	snapshot.StreamingError = streamingErr
 }
@@ -116,7 +116,7 @@ func (e *Engine) TranscriptSegmentPage(cursor int64) (TranscriptSegmentPage, err
 	if err != nil {
 		return TranscriptSegmentPage{}, err
 	}
-	page.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
+	page.LatestRollbackCandidate = e.transcriptState.LatestRollbackCandidate()
 	return page, nil
 }
 
@@ -128,7 +128,7 @@ func (e *Engine) TranscriptNewestSegmentPage() (TranscriptSegmentPage, error) {
 	if err != nil {
 		return TranscriptSegmentPage{}, err
 	}
-	page.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
+	page.LatestRollbackCandidate = e.transcriptState.LatestRollbackCandidate()
 	e.overlayLiveStreaming(&page.Snapshot)
 	return page, nil
 }
@@ -141,7 +141,7 @@ func (e *Engine) TranscriptSegmentPageForward(startOffset int64) (TranscriptSegm
 	if err != nil {
 		return TranscriptSegmentPage{}, err
 	}
-	page.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
+	page.LatestRollbackCandidate = e.transcriptState.LatestRollbackCandidate()
 	if !page.HasMoreBelow {
 		e.overlayLiveStreaming(&page.Snapshot)
 	}
@@ -159,7 +159,7 @@ func (e *Engine) CommittedTranscriptEntryCount() int {
 	if e == nil {
 		return 0
 	}
-	return e.transcriptRuntimeState().CommittedEntryCount()
+	return e.transcriptState.CommittedEntryCount()
 }
 
 func (e *Engine) ActiveRun() *RunSnapshot {
@@ -194,7 +194,7 @@ func (e *Engine) LastCommittedAssistantFinalAnswer() *string {
 	if e == nil {
 		return nil
 	}
-	return e.transcriptRuntimeState().LastCommittedAssistantFinalAnswer()
+	return e.transcriptState.LastCommittedAssistantFinalAnswer()
 }
 
 func messagePreservesLastCommittedAssistantFinalAnswer(message llm.Message) bool {
@@ -567,12 +567,12 @@ func (e *Engine) CompactionMode() string {
 func (e *Engine) initReviewerClient() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.reviewerRuntimeStateLocked().EnsureClient()
+	return e.reviewerState.EnsureClient()
 }
 
 func (e *Engine) reviewerTurnConfigSnapshot() (string, llm.Client) {
 	e.mu.Lock()
-	reviewerState := e.reviewerRuntimeStateLocked()
+	reviewerState := e.reviewerState
 	normalized, ok := NormalizeReviewerFrequency(e.cfg.Reviewer.Frequency)
 	if !ok {
 		normalized = "off"
@@ -652,7 +652,7 @@ func (e *Engine) SetTranscriptWorkingDir(workdir string) {
 	if e == nil {
 		return
 	}
-	e.transcriptRuntimeState().SetWorkingDir(workdir)
+	e.transcriptState.SetWorkingDir(workdir)
 }
 
 func (e *Engine) TranscriptWorkingDir() string {
@@ -685,7 +685,7 @@ func (e *Engine) transcriptWorkingDir() string {
 	if e == nil {
 		return ""
 	}
-	return e.transcriptRuntimeState().WorkingDir()
+	return e.transcriptState.WorkingDir()
 }
 
 func transcriptWorkingDir(primary string, fallback string) string {
@@ -779,29 +779,6 @@ func (e *Engine) nextUsage(usage llm.Usage, baselineEstimate int) *session.Usage
 	return next
 }
 
-func (e *Engine) reviewerRuntimeState() *reviewerRuntimeState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.reviewerRuntimeStateLocked()
-}
-
-func (e *Engine) reviewerRuntimeStateLocked() *reviewerRuntimeState {
-	if e.reviewerState == nil {
-		e.reviewerState = newReviewerRuntimeState(nil, nil)
-	}
-	return e.reviewerState
-}
-
-func (e *Engine) transcriptRuntimeState() *transcriptRuntimeState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.transcriptState == nil {
-		e.transcriptState = newTranscriptRuntimeState(transcriptWorkingDir(e.cfg.TranscriptWorkingDir, e.store.Meta().WorkspaceRoot))
-		e.transcriptState.bindTokenEstimator(e.connection.TokenEstimator)
-	}
-	return e.transcriptState
-}
-
 func (e *Engine) emitRaw(evt Event) error {
 	// Fail publication when the materialized log is unavailable or inconsistent.
 	if _, err := e.TranscriptRevision(); err != nil {
@@ -811,7 +788,7 @@ func (e *Engine) emitRaw(evt Event) error {
 		usage := e.ContextUsage()
 		evt.ContextUsage = &usage
 	}
-	e.transcriptRuntimeState().correlateNativeToolEvent(&evt)
+	e.transcriptState.correlateNativeToolEvent(&evt)
 	if e.cfg.OnEvent != nil {
 		e.cfg.OnEvent(evt)
 	}

@@ -22,7 +22,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 		defer restoreStep()
 		now := time.Unix(100, 0)
-		state := engine.transcriptRuntimeState()
+		state := engine.transcriptState
 		state.now = func() time.Time { return now }
 		executor := &defaultStepExecutor{engine: engine}
 		firstOutput, firstPart := int64(0), int64(0)
@@ -104,7 +104,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 		defer restoreStep()
 		now := time.Unix(200, 0)
-		engine.transcriptRuntimeState().now = func() time.Time { return now }
+		engine.transcriptState.now = func() time.Time { return now }
 		executor := &defaultStepExecutor{engine: engine}
 		output, part := int64(0), int64(0)
 		coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &output, PartIndex: &part}
@@ -152,7 +152,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 		defer restoreStep()
 		now := time.Unix(300, 0)
-		engine.transcriptRuntimeState().now = func() time.Time { return now }
+		engine.transcriptState.now = func() time.Time { return now }
 		executor := &defaultStepExecutor{engine: engine}
 		oldOutput, oldPart := int64(0), int64(0)
 		old := &llm.ReasoningSourceCoordinate{OutputIndex: &oldOutput, PartIndex: &oldPart}
@@ -258,7 +258,7 @@ func TestCompletedResponseAbortThenReasoningResetWithoutAssistantStream(t *testi
 	if err := (&defaultStepExecutor{engine: engine}).resetProvisionalReasoning(stepID); err != nil {
 		t.Fatalf("reset provisional reasoning: %v", err)
 	}
-	status, traces := engine.transcriptRuntimeState().ReasoningSnapshot()
+	status, traces := engine.transcriptState.ReasoningSnapshot()
 	if status == nil || status.Text != "Thinking" {
 		t.Fatalf("thinking status after discard = %+v, want retained", status)
 	}
@@ -346,7 +346,7 @@ func TestThinkingStatusReplacesProvisionalHeaderWithoutLosingRealReasoning(t *te
 			t.Fatal(err)
 		}
 	}
-	status, traces := engine.transcriptRuntimeState().ReasoningSnapshot()
+	status, traces := engine.transcriptState.ReasoningSnapshot()
 	if status == nil || len(traces) != 1 || traces[0].Text != "actual reasoning" {
 		t.Fatalf("status-only header survived as a trace: status=%+v traces=%+v", status, traces)
 	}
@@ -403,7 +403,7 @@ func TestReconcileReasoningRejectsInvalidCoordinateAndConsumesCommittedTrace(t *
 	}}); err != nil {
 		t.Fatalf("reconcile completed reasoning: %v", err)
 	}
-	_, traces := engine.transcriptRuntimeState().ReasoningSnapshot()
+	_, traces := engine.transcriptState.ReasoningSnapshot()
 	if len(traces) != 0 {
 		t.Fatalf("reasoning traces after committed reconciliation = %+v, want empty", traces)
 	}
@@ -434,7 +434,7 @@ func TestReconcileReasoningConsumesTraceAfterCommittedObserverError(t *testing.T
 	if !errors.Is(err, observerErr) {
 		t.Fatalf("reconciliation error = %v, want observer error", err)
 	}
-	_, traces := engine.transcriptRuntimeState().ReasoningSnapshot()
+	_, traces := engine.transcriptState.ReasoningSnapshot()
 	if len(traces) != 0 {
 		t.Fatalf("reasoning traces after committed observer error = %+v, want consumed", traces)
 	}
@@ -465,7 +465,7 @@ func TestReconcileReasoningRejectsCompletedIdentityConflictWithStream(t *testing
 	if err == nil {
 		t.Fatal("completed identity conflict was accepted")
 	}
-	_, traces := engine.transcriptRuntimeState().ReasoningSnapshot()
+	_, traces := engine.transcriptState.ReasoningSnapshot()
 	if len(traces) != 1 {
 		t.Fatalf("reasoning traces after identity conflict = %+v, want retained", traces)
 	}
@@ -494,7 +494,7 @@ func TestReconcileReasoningKeepsTraceWhenCommitIsNotDurable(t *testing.T) {
 	if err == nil {
 		t.Fatal("uncommitted reasoning persistence was accepted")
 	}
-	_, traces := engine.transcriptRuntimeState().ReasoningSnapshot()
+	_, traces := engine.transcriptState.ReasoningSnapshot()
 	if len(traces) != 1 {
 		t.Fatalf("reasoning traces after uncommitted persistence = %+v, want retained", traces)
 	}
@@ -651,7 +651,7 @@ func TestReasoningCumulativeUpdatesKeepIdentityAndPosition(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("steer provider reasoning: %v", err)
 	}
-	_, traces := engine.transcriptRuntimeState().ReasoningSnapshot()
+	_, traces := engine.transcriptState.ReasoningSnapshot()
 	if len(traces) != 1 || traces[0].Identity.Provider == nil {
 		t.Fatalf("provider first reasoning state = %+v", traces)
 	}
@@ -663,7 +663,7 @@ func TestReasoningCumulativeUpdatesKeepIdentityAndPosition(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("steer Kent reasoning: %v", err)
 	}
-	_, traces = engine.transcriptRuntimeState().ReasoningSnapshot()
+	_, traces = engine.transcriptState.ReasoningSnapshot()
 	if len(traces) != 2 || traces[1].Identity.Kent == nil {
 		t.Fatalf("Kent first reasoning state = %+v", traces)
 	}
@@ -685,7 +685,7 @@ func TestReasoningCumulativeUpdatesKeepIdentityAndPosition(t *testing.T) {
 		t.Fatalf("steer Kent cumulative reasoning: %v", err)
 	}
 
-	_, traces = engine.transcriptRuntimeState().ReasoningSnapshot()
+	_, traces = engine.transcriptState.ReasoningSnapshot()
 	if len(traces) != 2 ||
 		traces[0].Text != "provider cumulative" ||
 		traces[1].Text != "Kent cumulative" ||
@@ -720,7 +720,7 @@ func TestReasoningResetClearsEveryTraceAndRetainsStatus(t *testing.T) {
 	if err := (&defaultStepExecutor{engine: engine}).resetProvisionalReasoning(stepID); err != nil {
 		t.Fatalf("reset reasoning: %v", err)
 	}
-	status, traces := engine.transcriptRuntimeState().ReasoningSnapshot()
+	status, traces := engine.transcriptState.ReasoningSnapshot()
 	if status == nil || status.Text != "Thinking" || len(traces) != 0 {
 		t.Fatalf("reset state = status:%+v traces:%+v", status, traces)
 	}
@@ -793,7 +793,7 @@ func TestCorrelatedReasoningCommitEmitsOneRowAndConsumesIdentity(t *testing.T) {
 	if hydratedRows != 1 {
 		t.Fatalf("hydrated correlated reasoning rows = %d, want one", hydratedRows)
 	}
-	_, traces := engine.transcriptRuntimeState().ReasoningSnapshot()
+	_, traces := engine.transcriptState.ReasoningSnapshot()
 	if len(traces) != 0 {
 		t.Fatalf("consumed provisional traces = %+v", traces)
 	}

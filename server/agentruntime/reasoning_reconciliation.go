@@ -97,14 +97,14 @@ func (s *transcriptRuntimeState) resolveReasoningEntries(stepID string, entries 
 }
 
 func (s *defaultStepExecutor) reconcileReasoning(stepID string, entries []llm.ReasoningEntry) error {
-	resolved, err := s.engine.transcriptRuntimeState().resolveReasoningEntries(stepID, entries, true)
+	resolved, err := s.engine.transcriptState.resolveReasoningEntries(stepID, entries, true)
 	if err != nil {
 		return err
 	}
 	for _, entry := range resolved {
 		receipt, err := s.engine.steerWithCommitReceipt(stepID, steering.ReasoningTrace[*outputReducer](entry.entry.Text, entry.durationMs, entry.identity))
 		if receipt.Committed && entry.identity != nil {
-			if consumeErr := s.engine.transcriptRuntimeState().ConsumeReasoningTrace(stepID, entry.entry.SourceCoordinate); consumeErr != nil {
+			if consumeErr := s.engine.transcriptState.ConsumeReasoningTrace(stepID, entry.entry.SourceCoordinate); consumeErr != nil {
 				return consumeErr
 			}
 		}
@@ -121,7 +121,7 @@ func (s *defaultStepExecutor) reconcileReasoning(stepID string, entries []llm.Re
 func (s *defaultStepExecutor) prepareNativeReasoning(stepID string, native *llm.NativeResponse) (*llm.NativeResponse, error) {
 	// Stream-only summaries finish through the provisional display lifecycle.
 	// Only terminal-backed coordinates can carry durable presentation facts.
-	resolved, err := s.engine.transcriptRuntimeState().resolveReasoningEntries(stepID, native.ReasoningEntries(), false)
+	resolved, err := s.engine.transcriptState.resolveReasoningEntries(stepID, native.ReasoningEntries(), false)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +168,7 @@ func (s *defaultStepExecutor) resolveReasoningDisposition(
 }
 
 func (s *defaultStepExecutor) resetProvisionalReasoning(stepID string) error {
-	_, traces := s.engine.transcriptRuntimeState().ReasoningSnapshot()
+	_, traces := s.engine.transcriptState.ReasoningSnapshot()
 	if len(traces) == 0 {
 		return nil
 	}

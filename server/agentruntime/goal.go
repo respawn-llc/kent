@@ -151,21 +151,21 @@ func (e *Engine) GoalAvailability() (session.GoalAvailability, error) {
 }
 
 func (e *Engine) GoalLoopRunning() bool {
-	return e != nil && e.goalLoopState().Running()
+	return e != nil && e.goalLoop.Running()
 }
 
 func (e *Engine) WaitForGoalLoop(ctx context.Context) error {
 	if e == nil {
 		return nil
 	}
-	return e.goalLoopState().Wait(ctx)
+	return e.goalLoop.Wait(ctx)
 }
 
 func (e *Engine) GoalLoopContinuationEnforced() bool {
 	if e == nil {
 		return false
 	}
-	return e.goalLoopState().ContinuationEnforced() && e.goalActive()
+	return e.goalLoop.ContinuationEnforced() && e.goalActive()
 }
 
 func (e *Engine) ApplyGoal(_ context.Context, operation CurrentGoalOperation, policy GoalLoopPolicy) (GoalCommandResult, error) {
@@ -327,7 +327,7 @@ func (e *Engine) startGoalLoop(firstTurnAlreadyPrompted bool) error {
 	if err := e.RequireGoalLoopStartAllowed(); err != nil {
 		return err
 	}
-	if !e.goalLoopState().Start() {
+	if !e.goalLoop.Start() {
 		return nil
 	}
 
@@ -346,7 +346,7 @@ func (e *Engine) launchGoalLoopTask(firstTurnAlreadyPrompted bool) {
 }
 
 func (e *Engine) finishGoalLoop() {
-	if e.goalLoopState().Finish(e.goalActive()) {
+	if e.goalLoop.Finish(e.goalActive()) {
 		e.launchGoalLoopTask(true)
 		return
 	}
@@ -518,7 +518,7 @@ func (e *Engine) shouldContinueGoalLoop(ctx context.Context) bool {
 	if ctx != nil && ctx.Err() != nil {
 		return false
 	}
-	return e.goalLoopState().CanContinue() && e.goalActive()
+	return e.goalLoop.CanContinue() && e.goalActive()
 }
 
 func (e *Engine) shouldHoldLiveRunForGoalLoopContinuation(snapshot *RunSnapshot) bool {
@@ -534,15 +534,6 @@ func (e *Engine) goalActive() bool {
 	}
 	goal := e.store.Meta().Goal
 	return goal != nil && goal.Status == session.GoalStatusActive
-}
-
-func (e *Engine) goalLoopState() *goalLoopState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.goalLoop == nil {
-		e.goalLoop = newGoalLoopState()
-	}
-	return e.goalLoop
 }
 
 func (e *Engine) RequireGoalLoopStartAllowed() error {

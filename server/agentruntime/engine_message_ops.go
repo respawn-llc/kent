@@ -82,7 +82,7 @@ func (e *Engine) applyPreparedFinalizedToolCompletion(
 	if err != nil {
 		return nil, err
 	}
-	e.transcriptRuntimeState().RecordStoredToolCompletion(prepared.storedCompletion)
+	e.transcriptState.RecordStoredToolCompletion(prepared.storedCompletion)
 	if prepared.hasBackgroundSession {
 		e.backgroundFlow.ConsumePendingBackgroundNotice(prepared.backgroundSessionID)
 	}
@@ -98,13 +98,13 @@ func (e *Engine) applyPreparedFinalizedToolCompletion(
 		}
 		stepID := records[1].StepID()
 		entry := localEntryChatEntryForStep(*prepared.feedback, stepID)
-		e.transcriptRuntimeState().CountLocalEntry(*entry)
+		e.transcriptState.CountLocalEntry(*entry)
 		events = append(events, Event{
 			Kind: EventLocalEntryAdded, StepID: stepID, LocalEntry: entry,
 			CommittedTranscriptChanged: true, CommittedProvenance: &provenance,
 		})
 	}
-	e.transcriptRuntimeState().CompleteLiveTool(result.CallID)
+	e.transcriptState.CompleteLiveTool(result.CallID)
 	return events, nil
 }
 
@@ -155,7 +155,7 @@ func (e *Engine) providerItemsForToolCompletion(r tools.Result) []llm.ResponseIt
 	if callID == "" {
 		return nil
 	}
-	call, _ := e.transcriptRuntimeState().toolCallSnapshot(callID)
+	call, _ := e.transcriptState.toolCallSnapshot(callID)
 	name := firstNonEmpty(strings.TrimSpace(string(r.Name)), call.Name)
 	return llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 		Type:   llm.ToolOutputItemType(call.Custom),
@@ -187,7 +187,7 @@ func (e *outputReducer) appendPersistedLocalEntryRecordRaw(
 		}
 		provenance = &value
 		projected := localEntryChatEntryForStep(entry, stepID)
-		e.transcriptRuntimeState().CountLocalEntry(*projected)
+		e.transcriptState.CountLocalEntry(*projected)
 		e.emitRaw(Event{
 			Kind:                       EventLocalEntryAdded,
 			LocalEntry:                 projected,
@@ -304,7 +304,7 @@ func (e *Engine) prepareMessageProjection(stepID *string, msg llm.Message) (prep
 	if err != nil {
 		return preparedMessageProjection{}, err
 	}
-	if err := e.transcriptRuntimeState().ValidateMessage(stepID, msg); err != nil {
+	if err := e.transcriptState.ValidateMessage(stepID, msg); err != nil {
 		return preparedMessageProjection{}, fmt.Errorf("validate message projection: %w", err)
 	}
 	record, err := sessionMessageRecordFromLLM(msg)
@@ -338,7 +338,7 @@ func (e *outputReducer) appendMessageRaw(
 	if provenanceErr != nil {
 		return receipt, errors.Join(appendErr, provenanceErr)
 	}
-	if projectionErr := e.transcriptRuntimeState().AppendMessage(stepID, prepared.message, provenance.CommittedAtUnixMs); projectionErr != nil {
+	if projectionErr := e.transcriptState.AppendMessage(stepID, prepared.message, provenance.CommittedAtUnixMs); projectionErr != nil {
 		return receipt, errors.Join(appendErr, fmt.Errorf("append message projection: %w", projectionErr))
 	}
 	if provenanceDestination != nil {
@@ -374,7 +374,7 @@ func (e *outputReducer) appendPreparedMessageEvent(stepID *string, prepared prep
 				appended.Record.Seq(),
 			))
 		}
-		e.transcriptRuntimeState().SetLatestRollbackCandidate(rollbacktarget.CandidateLocator{
+		e.transcriptState.SetLatestRollbackCandidate(rollbacktarget.CandidateLocator{
 			UserMessageSeq:       appended.Record.Seq(),
 			CandidatePageEndByte: *appended.EndByteCursor,
 		})
@@ -386,7 +386,7 @@ func (e *Engine) emitLiveToolAbortsRaw(reason string) error {
 	if e == nil || e.store == nil {
 		return errors.New("runtime engine is required")
 	}
-	starts := e.transcriptRuntimeState().LiveToolSnapshot()
+	starts := e.transcriptState.LiveToolSnapshot()
 	stepIDs := make([]runtimeids.StepID, len(starts))
 	for index, start := range starts {
 		stepID, err := runtimeids.ParseStepID(start.StepID)
@@ -405,7 +405,7 @@ func (e *Engine) emitLiveToolAbortsRaw(reason string) error {
 		}); err != nil {
 			return err
 		}
-		e.transcriptRuntimeState().CompleteLiveTool(start.ToolCallID)
+		e.transcriptState.CompleteLiveTool(start.ToolCallID)
 	}
 	return nil
 }
@@ -497,7 +497,7 @@ func (e *outputReducer) appendPreparedModelInput(stepID *string, input steeringP
 		if err != nil {
 			return appended.CommitReceipt, errors.Join(appendErr, err)
 		}
-		e.transcriptRuntimeState().AppendConfigurationItem(*input.thinking.update)
+		e.transcriptState.AppendConfigurationItem(*input.thinking.update)
 		entry := configurationUpdateChatEntry(*input.thinking.update)
 		entry.StepID = cloneOptionalStepID(stepID)
 		entry.CommittedProvenance = &provenance
@@ -517,11 +517,11 @@ func (e *outputReducer) appendPreparedModelInput(stepID *string, input steeringP
 			if appended.EndByteCursor == nil {
 				panic("committed model input has no event-log byte cursor")
 			}
-			e.transcriptRuntimeState().SetLatestRollbackCandidate(rollbacktarget.CandidateLocator{
+			e.transcriptState.SetLatestRollbackCandidate(rollbacktarget.CandidateLocator{
 				UserMessageSeq: record.Seq(), CandidatePageEndByte: *appended.EndByteCursor,
 			})
 		}
-		if err := e.transcriptRuntimeState().AppendMessage(stepID, projection.message, provenance.CommittedAtUnixMs); err != nil {
+		if err := e.transcriptState.AppendMessage(stepID, projection.message, provenance.CommittedAtUnixMs); err != nil {
 			return appended.CommitReceipt, errors.Join(appendErr, err)
 		}
 		if i < len(input.prepared.prefix) {
@@ -682,7 +682,7 @@ func (e *Engine) emitCommittedAssistantMessageEventRaw(stepID string, committed 
 }
 
 func (e *Engine) resolveCompletedResponseStreamRaw(stepID string, committed *steeringCommittedAssistantMessage) error {
-	cleared := e.transcriptRuntimeState().ClearStreamingAssistantState()
+	cleared := e.transcriptState.ClearStreamingAssistantState()
 	var reason *AssistantStreamAbortReason
 	if committed == nil {
 		reason = new(AssistantStreamAbortSuperseded)

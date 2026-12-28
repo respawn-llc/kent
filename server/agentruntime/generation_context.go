@@ -54,7 +54,7 @@ func (output compactionOutput) estimateTokens(estimator llm.TokenEstimator) int 
 }
 
 func (e *Engine) estimatedProviderHistoryTokens() int {
-	estimated := e.transcriptRuntimeState().EstimatedProviderTokens()
+	estimated := e.transcriptState.EstimatedProviderTokens()
 	if pending, ok := e.generationContextSnapshot().(pendingGenerationContext); ok {
 		estimated += pending.replacement.Output.estimateTokens(e.connectionSnapshot().TokenEstimator)
 	}
@@ -143,7 +143,7 @@ func (e *Engine) prepareRequestGenerationContext(ctx context.Context, stepID str
 			}
 			// A target assignment already committed after the summary keeps its
 			// original row; preparing base context must not deliver it again.
-			if workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()) != nil {
+			if workflowAssignmentIdentityFromItems(e.transcriptState.SnapshotItems()) != nil {
 				trigger = workflowTaskPromptTriggerResumeDelivery
 			}
 			receipt, err := e.commitGenerationContext(ctx, stepID, pending, trigger)
@@ -251,7 +251,7 @@ func (e *Engine) installGenerationContext(record session.EventRecord) ([]ChatEnt
 		}
 		now = *context.ReminderDate
 	}
-	e.transcriptRuntimeState().prepareGeneration(output.items(projection.before, projection.after, now), projection.entries, output.preservedInstructions)
+	e.transcriptState.prepareGeneration(output.items(projection.before, projection.after, now), projection.entries, output.preservedInstructions)
 	e.setGenerationContext(preparedGenerationContext{})
 	return projection.entries, nil
 }

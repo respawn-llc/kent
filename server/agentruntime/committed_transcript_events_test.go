@@ -320,7 +320,7 @@ func TestResultGroupPublishesOneCommittedToolResult(t *testing.T) {
 	*result.Summary = "handler"
 	*events[start].ToolResult.CondensedText = "subscriber"
 	*events[start].ToolResult.Presentation.ShellExitCode = 1
-	stored, ok := eng.transcriptRuntimeState().ToolCompletionSnapshot(call.ID)
+	stored, ok := eng.transcriptState.ToolCompletionSnapshot(call.ID)
 	if !ok || *stored.Summary != "original" || *stored.CondensedText != "condensed" || *stored.Presentation.ShellExitCode != 0 {
 		t.Fatalf("committed result changed after delivery: %+v", stored)
 	}

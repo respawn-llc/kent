@@ -220,7 +220,7 @@ func TestFiveSlowQuestionsEmitOneReminderOnlyWhenBatchResumes(t *testing.T) {
 			}
 		},
 	})
-	engine.transcriptRuntimeState().now = func() time.Time { return time.Unix(0, clock.Load()) }
+	engine.transcriptState.now = func() time.Time { return time.Unix(0, clock.Load()) }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)

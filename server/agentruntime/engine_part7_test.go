@@ -99,7 +99,7 @@ func TestFastExecCommandCompletionDoesNotQueueBackgroundNotice(t *testing.T) {
 	if callCount != 2 {
 		t.Fatalf("model call count = %d, want 2", callCount)
 	}
-	for _, msg := range eng.transcriptRuntimeState().SnapshotMessages() {
+	for _, msg := range eng.transcriptState.SnapshotMessages() {
 		if msg.Role == llm.RoleDeveloper && msg.MessageType != nil && *msg.MessageType == llm.MessageTypeBackgroundNotice {
 			t.Fatalf("did not expect background notice for foreground exec_command completion: %+v", msg)
 		}
@@ -647,7 +647,7 @@ func TestBackgroundShellNoticeSameTurnNoopAddsNoAssistantMessage(t *testing.T) {
 	finalAssistantContents := make([]string, 0)
 	foundBackgroundNotice := false
 	noopFinalCount := 0
-	for _, persisted := range eng.transcriptRuntimeState().SnapshotMessages() {
+	for _, persisted := range eng.transcriptState.SnapshotMessages() {
 		if persisted.Role == llm.RoleAssistant && persisted.Phase != nil && *persisted.Phase == llm.MessagePhaseFinal {
 			finalAssistantContents = append(finalAssistantContents, messageContent(persisted))
 		}
@@ -659,10 +659,10 @@ func TestBackgroundShellNoticeSameTurnNoopAddsNoAssistantMessage(t *testing.T) {
 		}
 	}
 	if !foundBackgroundNotice {
-		t.Fatalf("expected persisted background notice, got %+v", eng.transcriptRuntimeState().SnapshotMessages())
+		t.Fatalf("expected persisted background notice, got %+v", eng.transcriptState.SnapshotMessages())
 	}
 	if noopFinalCount != 1 {
-		t.Fatalf("noop final count = %d, want 1; messages=%+v", noopFinalCount, eng.transcriptRuntimeState().SnapshotMessages())
+		t.Fatalf("noop final count = %d, want 1; messages=%+v", noopFinalCount, eng.transcriptState.SnapshotMessages())
 	}
 	if len(finalAssistantContents) != 1 || finalAssistantContents[0] != "" {
 		t.Fatalf("expected hidden persisted noop final assistant message, got %q", finalAssistantContents)

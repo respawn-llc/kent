@@ -51,7 +51,7 @@ func TestSuccessfulNoToolTurnsRemainActiveAcrossAnHour(t *testing.T) {
 		Model: "gpt-6-sol", IdleResumeReminderSeconds: textutil.Value(3600),
 	})
 	now := time.Now().Add(-4 * time.Hour)
-	engine.transcriptRuntimeState().now = func() time.Time { return now }
+	engine.transcriptState.now = func() time.Time { return now }
 	for turn := range 6 {
 		if turn == 5 {
 			if _, err := runStepLoopInActiveTestRun(t, t.Context(), engine); err != nil {
@@ -88,7 +88,7 @@ func TestIdleReminderPrecedesAccompanyingHumanInput(t *testing.T) {
 		Model: "gpt-6-sol", IdleResumeReminderSeconds: &threshold,
 	})
 	now := time.Now().Add(-3 * time.Hour)
-	engine.transcriptRuntimeState().now = func() time.Time { return now }
+	engine.transcriptState.now = func() time.Time { return now }
 	if _, err := engine.SubmitUserMessage(context.Background(), "first input"); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestFirstPostCompactionInputExcludesIdleReminder(t *testing.T) {
 		Model: "gpt-6-sol", CompactionMode: "local", IdleResumeReminderSeconds: &threshold,
 	})
 	now := time.Now().Add(-6 * time.Hour)
-	engine.transcriptRuntimeState().now = func() time.Time { return now }
+	engine.transcriptState.now = func() time.Time { return now }
 	if err := store.RecordAgentActivity(now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestIdleReminderReusesUnansweredTailOnRetry(t *testing.T) {
 	threshold := 3600
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol", IdleResumeReminderSeconds: &threshold})
 	now := time.Now().Add(-3 * time.Hour)
-	engine.transcriptRuntimeState().now = func() time.Time { return now }
+	engine.transcriptState.now = func() time.Time { return now }
 	if err := seedMessages(engine, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior work")}); err != nil {
 		t.Fatal(err)
 	}
@@ -315,8 +315,8 @@ func TestFreshGoalStartExcludesIdleReminder(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Add(2 * time.Hour)
-	engine.transcriptRuntimeState().now = func() time.Time { return now }
-	engine.goalLoopState().Start()
+	engine.transcriptState.now = func() time.Time { return now }
+	engine.goalLoop.Start()
 	if _, err := engine.runGoalTurn(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func TestFreshWorkflowPromptExcludesIdleReminder(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Add(2 * time.Hour)
-	engine.transcriptRuntimeState().now = func() time.Time { return now }
+	engine.transcriptState.now = func() time.Time { return now }
 	if _, err := engine.SubmitWorkflowTurn(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestReopenedSessionRetainsIdleEligibility(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first")}}}}
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol", IdleResumeReminderSeconds: textutil.Value(3600)})
-	engine.transcriptRuntimeState().now = func() time.Time { return time.Now().Add(-2 * time.Hour) }
+	engine.transcriptState.now = func() time.Time { return time.Now().Add(-2 * time.Hour) }
 	if _, err := engine.SubmitUserMessage(t.Context(), "first"); err != nil {
 		t.Fatal(err)
 	}
