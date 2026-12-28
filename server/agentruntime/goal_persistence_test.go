@@ -22,7 +22,7 @@ func TestGoalPersistenceDoesNotWaitForModelBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("set while model boundary is blocked: %v", err)
 	}
-	if !result.MetadataReceipt.Committed || result.ID == "" || engine.Goal() == nil || engine.Goal().ID != result.ID {
+	if result.Disposition != GoalCommandApplied || result.ID == "" || engine.Goal() == nil || engine.Goal().ID != result.ID {
 		t.Fatalf("set did not return its durable goal: %+v", result)
 	}
 	for _, message := range engine.transcriptRuntimeState().SnapshotMessages() {
@@ -43,7 +43,7 @@ func TestGoalNoticeCommitFailureKeepsGoalAndSurfacesRuntimeFeedback(t *testing.T
 		t.Fatal(err)
 	}
 	result, err := engine.ApplyGoal(t.Context(), CurrentGoalSet{Objective: "keep the committed objective", Actor: session.GoalActorUser}, GoalPreserveRuntime)
-	if err != nil || !result.MetadataReceipt.Committed {
+	if err != nil || result.Disposition != GoalCommandApplied {
 		t.Fatalf("SetGoal = %+v, %v", result, err)
 	}
 	gate.FailNext(errors.New("goal notice observer failed"))
@@ -79,8 +79,8 @@ func TestGoalSetContinuesNoticeAfterCommittedMetadataIssue(t *testing.T) {
 	if err == nil {
 		t.Fatal("SetGoal succeeded without reporting metadata observer failure")
 	}
-	if !result.MetadataReceipt.Committed {
-		t.Fatalf("metadata receipt = %+v, want committed", result.MetadataReceipt)
+	if result.Disposition != GoalCommandApplied {
+		t.Fatalf("metadata disposition = %+v, want committed", result.Disposition)
 	}
 	if err := engine.drainRuntimeOperations(t.Context()); err != nil {
 		t.Fatalf("drain notice after metadata issue: %v", err)

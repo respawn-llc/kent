@@ -859,36 +859,42 @@ func (s *Store) SetGoal(objective string, actor GoalActor) (GoalState, CommitRec
 	})
 }
 
-func (s *Store) SetGoalStatus(status GoalStatus, actor GoalActor) (GoalState, bool, CommitReceipt, error) {
-	return s.transitionGoalStatus(status, actor, nil)
+func (s *Store) SetGoalStatus(status GoalStatus) (GoalState, CommitReceipt, error) {
+	return s.transitionGoalStatus(status, nil)
 }
 
-func (s *Store) CompleteGoalIfActive(expectedID string, actor GoalActor) (GoalState, bool, CommitReceipt, error) {
-	return s.transitionGoalStatus(GoalStatusComplete, actor, func(current GoalState) bool {
-		return current.ID == expectedID && current.Status == GoalStatusActive
-	})
+func (s *Store) CompleteGoalIfActive(expectedID string) (GoalState, CommitReceipt, error) {
+	return s.transitionGoalStatus(GoalStatusComplete, &expectedID)
 }
 
-func (s *Store) transitionGoalStatus(
-	status GoalStatus,
-	actor GoalActor,
-	allow func(GoalState) bool,
-) (GoalState, bool, CommitReceipt, error) {
-	goal, receipt, err := s.changeGoal(func(next *Meta) (GoalState, bool, error) {
-		goal, transitioned, err := prepareGoalStatusState(next.Goal, status, actor, allow, storeTimestamp(s.options))
-		if transitioned {
-			next.Goal = cloneGoalState(&goal)
-		}
-		return goal, transitioned, err
-	})
-	return goal, receipt.Committed, receipt, err
-}
-
-func (s *Store) ClearGoal(actor GoalActor) (GoalState, CommitReceipt, error) {
+func (s *Store) transitionGoalStatus(status GoalStatus, expectedActiveID *string) (GoalState, CommitReceipt, error) {
+	normalized, err := normalizeGoalStatus(status)
+	if err != nil {
+		return GoalState{}, CommitReceipt{}, err
+	}
 	return s.changeGoal(func(next *Meta) (GoalState, bool, error) {
-		goal, err := prepareGoalClearState(next.Goal, actor)
+		goal := cloneGoalState(next.Goal)
+		if expectedActiveID != nil && (goal == nil || goal.ID != *expectedActiveID || goal.Status != GoalStatusActive) {
+			return GoalState{}, false, nil
+		}
+		if goal == nil {
+			return GoalState{}, false, errors.New("goal is not set")
+		}
+		goal.Status = normalized
+		goal.UpdatedAt = storeTimestamp(s.options)
+		next.Goal = goal
+		return *goal, true, nil
+	})
+}
+
+func (s *Store) ClearGoal() (GoalState, CommitReceipt, error) {
+	return s.changeGoal(func(next *Meta) (GoalState, bool, error) {
+		goal := cloneGoalState(next.Goal)
+		if goal == nil {
+			return GoalState{}, false, errors.New("goal is not set")
+		}
 		next.Goal = nil
-		return goal, true, err
+		return *goal, true, nil
 	})
 }
 
@@ -912,40 +918,6 @@ func (s *Store) changeGoal(change func(*Meta) (GoalState, bool, error)) (GoalSta
 		return GoalState{}, receipt, err
 	}
 	return goal, receipt, err
-}
-
-func prepareGoalStatusState(
-	current *GoalState,
-	status GoalStatus,
-	actor GoalActor,
-	allow func(GoalState) bool,
-	now time.Time,
-) (GoalState, bool, error) {
-	normalizedStatus, err := normalizeGoalStatus(status)
-	if err != nil {
-		return GoalState{}, false, err
-	}
-	current = cloneGoalState(current)
-	if current == nil {
-		if allow != nil {
-			return GoalState{}, false, nil
-		}
-		return GoalState{}, false, errors.New("goal is not set")
-	}
-	if allow != nil && !allow(*current) {
-		return GoalState{}, false, nil
-	}
-	current.Status = normalizedStatus
-	current.UpdatedAt = now.UTC().Round(0)
-	return *current, true, nil
-}
-
-func prepareGoalClearState(current *GoalState, actor GoalActor) (GoalState, error) {
-	current = cloneGoalState(current)
-	if current == nil {
-		return GoalState{}, errors.New("goal is not set")
-	}
-	return *current, nil
 }
 
 func storeTimestamp(options storeOptions) time.Time {

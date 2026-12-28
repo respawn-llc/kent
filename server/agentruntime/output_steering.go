@@ -204,11 +204,7 @@ func (out *outputReducer) PreparedModelInput(input steeringPreparedModelInput) e
 }
 
 func (out *outputReducer) GoalNoticeAndStatus(kind GoalNoticeKind, update GoalStatusUpdate) error {
-	var goal *session.GoalState
-	if !update.Cleared {
-		goal = &update.State
-	}
-	err := out.PersistedGoalNotice(kind, goal)
+	err := out.PersistedGoalNotice(kind, update.State)
 	if !out.receipt.Committed {
 		return err
 	}

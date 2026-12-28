@@ -77,7 +77,7 @@ func TestWorkflowToolModeCascadeSkipsGoalPausedDuringRace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	if _, _, _, err := store.SetGoalStatus(session.GoalStatusPaused, session.GoalActorUser); err != nil {
+	if _, _, err := store.SetGoalStatus(session.GoalStatusPaused); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
 	controller := &fakeWorkflowController{}

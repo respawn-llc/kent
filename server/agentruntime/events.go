@@ -206,8 +206,7 @@ func requireStepID(stepID *string, operation string) (string, error) {
 }
 
 type GoalStatusUpdate struct {
-	State   session.GoalState
-	Cleared bool
+	State *session.GoalState // nil for Clear
 }
 
 type RunState struct {

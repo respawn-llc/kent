@@ -9,36 +9,36 @@ func TestCompleteGoalIfActiveRespectsGuard(t *testing.T) {
 		t.Fatalf("SetGoal: %v", err)
 	}
 
-	if _, _, _, err := store.SetGoalStatus(GoalStatusPaused, GoalActorUser); err != nil {
+	if _, _, err := store.SetGoalStatus(GoalStatusPaused); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
-	goal, transitioned, _, err := store.CompleteGoalIfActive(active.ID, GoalActorSystem)
-	if err != nil || transitioned {
-		t.Fatalf("paused guard: goal=%+v transitioned=%v err=%v, want no transition", goal, transitioned, err)
+	goal, receipt, err := store.CompleteGoalIfActive(active.ID)
+	if err != nil || receipt.Committed {
+		t.Fatalf("paused guard: goal=%+v receipt.Committed=%v err=%v, want no transition", goal, receipt.Committed, err)
 	}
 	if store.Meta().Goal.Status != GoalStatusPaused {
 		t.Fatalf("paused goal mutated to %q", store.Meta().Goal.Status)
 	}
 
-	if _, _, _, err := store.SetGoalStatus(GoalStatusActive, GoalActorUser); err != nil {
+	if _, _, err := store.SetGoalStatus(GoalStatusActive); err != nil {
 		t.Fatalf("resume: %v", err)
 	}
-	if _, transitioned, _, err := store.CompleteGoalIfActive("some-other-id", GoalActorSystem); err != nil || transitioned {
-		t.Fatalf("id guard: transitioned=%v err=%v, want no transition for mismatched id", transitioned, err)
+	if _, receipt, err := store.CompleteGoalIfActive("some-other-id"); err != nil || receipt.Committed {
+		t.Fatalf("id guard: receipt.Committed=%v err=%v, want no transition for mismatched id", receipt.Committed, err)
 	}
 	if store.Meta().Goal.Status != GoalStatusActive {
 		t.Fatalf("active goal mutated to %q after id-mismatch", store.Meta().Goal.Status)
 	}
 
-	completed, transitioned, _, err := store.CompleteGoalIfActive(active.ID, GoalActorSystem)
-	if err != nil || !transitioned {
-		t.Fatalf("active match: transitioned=%v err=%v, want transition", transitioned, err)
+	completed, receipt, err := store.CompleteGoalIfActive(active.ID)
+	if err != nil || !receipt.Committed {
+		t.Fatalf("active match: receipt.Committed=%v err=%v, want transition", receipt.Committed, err)
 	}
 	if completed.Status != GoalStatusComplete || store.Meta().Goal.Status != GoalStatusComplete {
 		t.Fatalf("goal not completed: %+v", store.Meta().Goal)
 	}
 
-	if _, transitioned, _, err := store.CompleteGoalIfActive(active.ID, GoalActorSystem); err != nil || transitioned {
-		t.Fatalf("already complete: transitioned=%v err=%v, want no second transition", transitioned, err)
+	if _, receipt, err := store.CompleteGoalIfActive(active.ID); err != nil || receipt.Committed {
+		t.Fatalf("already complete: receipt.Committed=%v err=%v, want no second transition", receipt.Committed, err)
 	}
 }

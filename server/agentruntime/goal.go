@@ -35,10 +35,9 @@ const (
 
 type GoalCommandResult struct {
 	session.GoalState
-	Disposition     GoalCommandDisposition
-	Cleared         bool
-	Availability    *session.GoalAvailability
-	MetadataReceipt session.CommitReceipt
+	Disposition  GoalCommandDisposition
+	Cleared      bool
+	Availability *session.GoalAvailability
 }
 
 type CurrentGoalOperation interface {
@@ -47,7 +46,14 @@ type CurrentGoalOperation interface {
 }
 
 func (result GoalCommandResult) Accepted() bool {
-	return result.Disposition == GoalCommandNoop || result.MetadataReceipt.Committed
+	return result.Disposition == GoalCommandNoop || result.Disposition == GoalCommandApplied
+}
+
+func (result GoalCommandResult) currentGoal() *session.GoalState {
+	if result.Cleared {
+		return nil
+	}
+	return &result.GoalState
 }
 
 type CurrentGoalSet struct {
@@ -81,14 +87,10 @@ const (
 
 func ApplyDormantGoal(store *session.Store, operation CurrentGoalOperation) (GoalCommandResult, error) {
 	result, kind, err := persistGoal(store, operation, nil, goalLoopPassive)
-	if err != nil || !result.MetadataReceipt.Committed {
+	if err != nil || result.Disposition != GoalCommandApplied {
 		return result, err
 	}
-	goal := &result.GoalState
-	if result.Cleared {
-		goal = nil
-	}
-	_, err = SteerPersistedGoalNotice(store, kind, goal)
+	_, err = SteerPersistedGoalNotice(store, kind, result.currentGoal())
 	return result, err
 }
 
@@ -100,11 +102,13 @@ func persistGoal(store *session.Store, operation CurrentGoalOperation, live *Eng
 	if err != nil {
 		return GoalCommandResult{}, 0, err
 	}
-	result := GoalCommandResult{Disposition: GoalCommandApplied, Availability: &availability}
+	result := GoalCommandResult{Availability: &availability}
+	var receipt session.CommitReceipt
+	var kind GoalNoticeKind
 	switch op := operation.(type) {
 	case CurrentGoalSet:
-		result.GoalState, result.MetadataReceipt, err = store.SetGoal(op.Objective, op.Actor)
-		return result, GoalNoticeSet, err
+		kind = GoalNoticeSet
+		result.GoalState, receipt, err = store.SetGoal(op.Objective, op.Actor)
 	case CurrentGoalStatus:
 		if current := store.Meta().Goal; current != nil && current.Status == op.Status {
 			if live == nil || op.Status != session.GoalStatusActive || live.GoalLoopContinuationEnforced() || live.CurrentNodeExecutionConfigured() {
@@ -117,19 +121,19 @@ func persistGoal(store *session.Store, operation CurrentGoalOperation, live *Eng
 				return GoalCommandResult{}, GoalNoticeStatus, err
 			}
 		}
-		var transitioned bool
-		result.GoalState, transitioned, result.MetadataReceipt, err = store.SetGoalStatus(op.Status, op.Actor)
-		if err == nil && !transitioned {
-			result.Disposition = GoalCommandNoop
-		}
-		return result, GoalNoticeStatus, err
+		kind = GoalNoticeStatus
+		result.GoalState, receipt, err = store.SetGoalStatus(op.Status)
 	case CurrentGoalClear:
-		result.Cleared = true
-		result.GoalState, result.MetadataReceipt, err = store.ClearGoal(op.Actor)
-		return result, GoalNoticeClear, err
+		kind = GoalNoticeClear
+		result.GoalState, receipt, err = store.ClearGoal()
+		result.Cleared = receipt.Committed
 	default:
 		return GoalCommandResult{}, 0, errors.New("invalid goal mutation")
 	}
+	if receipt.Committed {
+		result.Disposition = GoalCommandApplied
+	}
+	return result, kind, err
 }
 
 func (e *Engine) Goal() *session.GoalState {
@@ -186,13 +190,10 @@ func (e *Engine) applyGoal(operation CurrentGoalOperation, policy GoalLoopPolicy
 		}
 	}
 	result, kind, err := persistGoal(e.store, operation, e, policy)
-	if !result.MetadataReceipt.Committed || (err != nil && kind != GoalNoticeSet) {
+	if result.Disposition != GoalCommandApplied || (err != nil && kind != GoalNoticeSet) {
 		return result, err
 	}
-	update := GoalStatusUpdate{State: result.GoalState}
-	if result.Cleared {
-		update = GoalStatusUpdate{Cleared: true}
-	}
+	update := GoalStatusUpdate{State: result.currentGoal()}
 	accepted, noticeErr := e.enqueueGoalNotice(kind, update)
 	if policy == GoalStartOrContinue && !result.Cleared && result.Status == session.GoalStatusActive {
 		return result, errors.Join(err, noticeErr, e.startGoalLoop(accepted))
@@ -255,7 +256,7 @@ func (r runtimeReducer) GoalNotice(ctx context.Context, n goalNotice) (struct{},
 	var err error
 	if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh && kind == GoalNoticeSet && !e.workflowPromptActive() {
 		err = e.initializeFreshMetaContext(ctx, func(result metaContextBuildResult) (session.CommitReceipt, error) {
-			message, err := goalNoticeMessage(kind, &update.State)
+			message, err := goalNoticeMessage(kind, update.State)
 			if err != nil {
 				return session.CommitReceipt{}, err
 			}
@@ -296,15 +297,15 @@ func (e *Engine) cascadeCompleteActiveGoalOnWorkflowCompletion(stepID string) {
 		reportErr(err)
 		return
 	}
-	completed, transitioned, _, err := e.store.CompleteGoalIfActive(goal.ID, session.GoalActorSystem)
+	completed, receipt, err := e.store.CompleteGoalIfActive(goal.ID)
 	if err != nil {
 		reportErr(err)
 		return
 	}
-	if !transitioned {
+	if !receipt.Committed {
 		return
 	}
-	if _, err := e.enqueueGoalNotice(GoalNoticeStatus, GoalStatusUpdate{State: completed}); err != nil {
+	if _, err := e.enqueueGoalNotice(GoalNoticeStatus, GoalStatusUpdate{State: &completed}); err != nil {
 		reportErr(err)
 	}
 }

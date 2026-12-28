@@ -1640,7 +1640,7 @@ func TestServiceShowGoalReturnsPersistedGoalWithoutRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	goal, _, _, err = store.SetGoalStatus(session.GoalStatusPaused, session.GoalActorUser)
+	goal, _, err = store.SetGoalStatus(session.GoalStatusPaused)
 	if err != nil {
 		t.Fatalf("SetGoalStatus: %v", err)
 	}

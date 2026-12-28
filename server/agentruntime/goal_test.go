@@ -96,7 +96,7 @@ func TestGoalSetEmitsCommittedGoalFeedbackEvent(t *testing.T) {
 	if statusEvt.Kind != EventGoalStatusUpdated || statusEvt.GoalStatus == nil {
 		t.Fatalf("status event = %+v, want goal status update", statusEvt)
 	}
-	if statusEvt.GoalStatus.Cleared || statusEvt.GoalStatus.State.Objective != "ship goal mode" || statusEvt.GoalStatus.State.Status != session.GoalStatusActive {
+	if statusEvt.GoalStatus.State == nil || statusEvt.GoalStatus.State.Objective != "ship goal mode" || statusEvt.GoalStatus.State.Status != session.GoalStatusActive {
 		t.Fatalf("status payload = %+v, want active goal", statusEvt.GoalStatus)
 	}
 }
@@ -108,7 +108,7 @@ func TestCommittedGoalReminderSurvivesCallerCancellation(t *testing.T) {
 	}
 	caller, cancel := context.WithCancel(t.Context())
 	result, err := engine.ApplyGoal(caller, CurrentGoalSet{Objective: "accepted after disconnect", Actor: session.GoalActorUser}, GoalPreserveRuntime)
-	if err != nil || !result.MetadataReceipt.Committed {
+	if err != nil || result.Disposition != GoalCommandApplied {
 		t.Fatalf("SetGoal = %+v, %v", result, err)
 	}
 	cancel()
@@ -138,8 +138,8 @@ func TestExactGoalWriteCanBeInterruptedAtAcceptance(t *testing.T) {
 	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer finish()
 	result, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalSet{Objective: "active goal", Actor: session.GoalActorAgent})
-	if err != nil || !result.MetadataReceipt.Committed || !stopped || stopErr != nil {
-		t.Fatalf("Goal commit = %v, %v; Stop = %v, %v", result.MetadataReceipt, err, stopped, stopErr)
+	if err != nil || result.Disposition != GoalCommandApplied || !stopped || stopErr != nil {
+		t.Fatalf("Goal commit = %v, %v; Stop = %v, %v", result.Disposition, err, stopped, stopErr)
 	}
 }
 
@@ -152,7 +152,7 @@ func TestAgentGoalPersistsBeforeReminderDrainsAfterToolCompletion(t *testing.T) 
 	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer finish()
 	result, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalSet{Objective: "queued goal", Actor: session.GoalActorAgent})
-	if err != nil || !result.MetadataReceipt.Committed {
+	if err != nil || result.Disposition != GoalCommandApplied {
 		t.Fatalf("ApplyGoalForStep = %+v, %v", result, err)
 	}
 	if g := engine.Goal(); g == nil || g.ID != result.ID {
@@ -220,7 +220,7 @@ func TestQueuedAgentShellGoalCompleteSeesQueuedSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	accepted, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalStatus{Status: session.GoalStatusComplete, Actor: session.GoalActorAgent})
-	if err != nil || !accepted.MetadataReceipt.Committed {
+	if err != nil || accepted.Disposition != GoalCommandApplied {
 		t.Fatalf("ApplyGoalForStep = %+v, %v", accepted, err)
 	}
 	if accepted.Objective != "queued goal" || accepted.Status != session.GoalStatusComplete {
@@ -284,7 +284,7 @@ func TestUserGoalPersistsDuringActiveStep(t *testing.T) {
 	defer finish()
 
 	accepted, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalSet{Objective: "queued user goal", Actor: session.GoalActorUser})
-	if err != nil || !accepted.MetadataReceipt.Committed {
+	if err != nil || accepted.Disposition != GoalCommandApplied {
 		t.Fatalf("ApplyGoalForStep = %+v, %v", accepted, err)
 	}
 	if accepted.Objective != "queued user goal" || accepted.Status != session.GoalStatusActive {
@@ -473,7 +473,7 @@ func assertGoalStatusEventObjective(t *testing.T, events []Event, start int, obj
 		t.Fatalf("event[%d] = %+v, want committed feedback", start, events[start])
 	}
 	status := events[start+1]
-	if status.Kind != EventGoalStatusUpdated || status.GoalStatus == nil || status.GoalStatus.State.Objective != objective {
+	if status.Kind != EventGoalStatusUpdated || status.GoalStatus == nil || status.GoalStatus.State == nil || status.GoalStatus.State.Objective != objective {
 		t.Fatalf("event[%d] = %+v, want goal status objective %q", start+1, status, objective)
 	}
 }
@@ -492,8 +492,8 @@ func assertGoalFeedbackThenStatusEvent(t *testing.T, events []Event, start int, 
 	if status.Kind != EventGoalStatusUpdated || status.GoalStatus == nil {
 		t.Fatalf("event[%d] = %+v, want goal status event", start+1, status)
 	}
-	if status.GoalStatus.Cleared != cleared {
-		t.Fatalf("cleared = %t, want %t", status.GoalStatus.Cleared, cleared)
+	if (status.GoalStatus.State == nil) != cleared {
+		t.Fatalf("cleared = %t, want %t", (status.GoalStatus.State == nil), cleared)
 	}
 	if cleared {
 		return
