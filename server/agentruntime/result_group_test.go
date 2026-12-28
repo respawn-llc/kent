@@ -98,7 +98,7 @@ func recordResultGroupTestCallStart(t *testing.T, engine *Engine, stepID string,
 
 func reportAndFlushSingleResult(t *testing.T, engine *Engine, stepID string, call llm.ToolCall, result tools.Result) error {
 	t.Helper()
-	collector, err := newResultGroupCollector([]resultGroupCallIdentity{resultGroupIdentityFromToolCall(call)})
+	collector, err := newResultGroupCollector([]llm.ToolCall{call})
 	if err != nil {
 		t.Fatalf("new result group for %s: %v", call.ID, err)
 	}
@@ -124,12 +124,9 @@ func reportAndFlushResult(engine *Engine, stepID string, collector *resultGroupC
 
 func testResultGroupCollector(t *testing.T, callIDs ...string) *resultGroupCollector {
 	t.Helper()
-	roster := make([]resultGroupCallIdentity, len(callIDs))
+	roster := make([]llm.ToolCall, len(callIDs))
 	for index, callID := range callIDs {
-		roster[index] = resultGroupCallIdentity{
-			CallID:     runtimeids.ToolCallID(callID),
-			OutputKind: session.ToolOutputKindFunction,
-		}
+		roster[index] = llm.ToolCall{ID: runtimeids.ToolCallID(callID)}
 	}
 	collector, err := newResultGroupCollector(roster)
 	if err != nil {
@@ -297,10 +294,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 			t.Fatalf("record live tool %s: %v", call.ID, err)
 		}
 	}
-	collector, err := newResultGroupCollector([]resultGroupCallIdentity{
-		{CallID: "first", OutputKind: session.ToolOutputKindFunction},
-		{CallID: "second", OutputKind: session.ToolOutputKindFunction},
-	})
+	collector, err := newResultGroupCollector(calls)
 	if err != nil {
 		t.Fatalf("new result group collector: %v", err)
 	}

@@ -86,7 +86,7 @@ func (e *Engine) applyPreparedFinalizedToolCompletion(
 	if prepared.hasBackgroundSession {
 		e.backgroundFlow.ConsumePendingBackgroundNotice(prepared.backgroundSessionID)
 	}
-	result := cloneToolResult(prepared.storedCompletion.Result)
+	result := prepared.storedCompletion.Result
 	events := []Event{{
 		Kind: EventToolCallCompleted, StepID: records[0].StepID(), ToolResult: &result,
 		CommittedTranscriptChanged: true, CommittedProvenance: &completionProvenance,
@@ -106,6 +106,14 @@ func (e *Engine) applyPreparedFinalizedToolCompletion(
 	}
 	e.transcriptRuntimeState().CompleteLiveTool(result.CallID)
 	return events, nil
+}
+
+func (e *Engine) publishToolCompletionEvent(event Event) error {
+	if event.ToolResult != nil {
+		result := cloneToolResult(*event.ToolResult)
+		event.ToolResult = &result
+	}
+	return e.emitRaw(event)
 }
 
 func (e *Engine) prepareStoredToolCompletion(

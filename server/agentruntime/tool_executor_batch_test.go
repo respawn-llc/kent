@@ -100,7 +100,11 @@ func (e *Engine) executeToolCalls(ctx context.Context, stepID string, calls []ll
 	if err != nil {
 		return nil, err
 	}
-	return e.executeAcceptedToolCalls(ctx, stepID, acceptedResponseCalls{local: local})
+	accepted, err := orderAcceptedCalls(local, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return e.executeAcceptedToolCalls(ctx, stepID, accepted)
 }
 
 func (e *Engine) executeAcceptedToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls) ([]tools.Result, error) {

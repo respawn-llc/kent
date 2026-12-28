@@ -195,14 +195,11 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 			CustomInput: &customInput,
 		},
 	}
-	accepted := acceptedResponseCalls{local: []executorToolCall{{call: calls[0]}, {call: calls[1]}}}
+	accepted := acceptedResponseCalls{ordered: calls}
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	persistAcceptedToolCallIntents(t, engine, stepID, accepted)
-	collector, err := newResultGroupCollector([]resultGroupCallIdentity{
-		resultGroupIdentityFromToolCall(calls[0]),
-		resultGroupIdentityFromToolCall(calls[1]),
-	})
+	collector, err := newResultGroupCollector(calls)
 	if err != nil {
 		t.Fatalf("new crash collector: %v", err)
 	}

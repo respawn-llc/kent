@@ -184,7 +184,7 @@ func (e *outputReducer) repairMissingToolOutputsByAppendingRaw(
 			continue
 		}
 		for _, event := range events {
-			projectionErr = errors.Join(projectionErr, e.emitRaw(event))
+			projectionErr = errors.Join(projectionErr, e.publishToolCompletionEvent(event))
 		}
 	}
 	return len(dangling), errors.Join(appendErr, projectionErr)

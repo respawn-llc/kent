@@ -386,7 +386,11 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = executor.materializeFinalAnswerToolCalls(context.Background(), stepID, acceptedResponseCalls{local: local})
+	accepted, err := orderAcceptedCalls(local, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = executor.materializeFinalAnswerToolCalls(context.Background(), stepID, accepted)
 	if err != nil {
 		t.Fatalf("materialize final-answer tool calls: %v", err)
 	}

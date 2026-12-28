@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 
 	"core/prompts"
@@ -50,9 +49,9 @@ type completedResponsePreflightRejection struct {
 }
 
 type acceptedResponseCalls struct {
-	local          []executorToolCall
-	hosted         []hostedToolExecution
-	mixedPositions map[runtimeids.ToolCallID]int
+	local   []executorToolCall
+	hosted  []hostedToolExecution
+	ordered []llm.ToolCall
 }
 
 func (e *Engine) planAcceptedResponseCalls(
@@ -67,108 +66,77 @@ func (e *Engine) planAcceptedResponseCalls(
 	if err != nil {
 		return acceptedResponseCalls{}, nil, err
 	}
-	calls := acceptedResponseCalls{local: prepared, hosted: hosted}
-	if err := calls.establishCanonicalOrder(outputItems); err != nil {
-		return acceptedResponseCalls{}, nil, err
-	}
-	return calls, nil, nil
+	calls, err := orderAcceptedCalls(prepared, hosted, outputItems)
+	return calls, nil, err
 }
 
 func (c acceptedResponseCalls) hasCalls() bool {
-	return len(c.local) > 0 || len(c.hosted) > 0
+	return len(c.ordered) > 0
 }
 
-func (c acceptedResponseCalls) toolCalls() []llm.ToolCall {
-	result := make([]llm.ToolCall, len(c.local), len(c.local)+len(c.hosted))
-	for i, local := range c.local {
-		result[i] = local.call
+func orderAcceptedCalls(local []executorToolCall, hosted []hostedToolExecution, items []llm.ResponseItem) (acceptedResponseCalls, error) {
+	calls := acceptedResponseCalls{local: local, hosted: hosted}
+	calls.ordered = make([]llm.ToolCall, 0, len(local)+len(hosted))
+	for _, execution := range local {
+		calls.ordered = append(calls.ordered, execution.call)
 	}
-	for _, hosted := range c.hosted {
-		result = append(result, hosted.Call)
+	for _, execution := range hosted {
+		calls.ordered = append(calls.ordered, execution.Call)
 	}
-	if c.mixedPositions != nil {
-		sort.Slice(result, func(i, j int) bool {
-			return c.mixedPositions[result[i].ID] < c.mixedPositions[result[j].ID]
-		})
-	}
-	return result
-}
-
-func (c *acceptedResponseCalls) establishCanonicalOrder(outputItems []llm.ResponseItem) error {
-	seenIDs := make(map[runtimeids.ToolCallID]struct{}, len(c.local)+len(c.hosted))
-	for _, local := range c.local {
-		if err := registerAcceptedCallID(seenIDs, local.call.ID); err != nil {
-			return err
+	byID := make(map[runtimeids.ToolCallID]*llm.ToolCall, len(calls.ordered))
+	for i := range calls.ordered {
+		call := &calls.ordered[i]
+		if err := call.ID.Validate(); err != nil {
+			return acceptedResponseCalls{}, fmt.Errorf("accepted tool call ID: %w", err)
 		}
-	}
-	for _, hosted := range c.hosted {
-		if err := registerAcceptedCallID(seenIDs, hosted.Call.ID); err != nil {
-			return err
+		if _, exists := byID[call.ID]; exists {
+			return acceptedResponseCalls{}, fmt.Errorf("accepted tool call ID %q is duplicated", call.ID)
 		}
+		byID[call.ID] = call
+	}
+	if len(hosted) == 0 || len(local) == 0 {
+		return calls, nil
 	}
 
-	if len(c.hosted) == 0 || len(c.local) == 0 {
-		return nil
-	}
-
-	byPosition := make(map[int]runtimeids.ToolCallID, len(seenIDs))
-	c.mixedPositions = make(map[runtimeids.ToolCallID]int, len(seenIDs))
-	register := func(position int, id runtimeids.ToolCallID) error {
-		if previous, exists := byPosition[position]; exists {
-			return fmt.Errorf("accepted tool calls %q and %q share canonical output position %d", previous, id, position)
+	byPosition := make([]*llm.ToolCall, len(items))
+	for i := range hosted {
+		position, call := hosted[i].outputPosition, &hosted[i].Call
+		if position < 0 || position >= len(items) || byPosition[position] != nil {
+			return acceptedResponseCalls{}, fmt.Errorf("hosted tool call %q has invalid or duplicate output position %d", call.ID, position)
 		}
-		byPosition[position] = id
-		c.mixedPositions[id] = position
-		return nil
+		byPosition[position] = call
+		delete(byID, call.ID)
 	}
-	for _, local := range c.local {
-		call := local.call
-		positions := outputPositionsForLocalCall(outputItems, call.ID)
-		if len(positions) != 1 {
-			return fmt.Errorf(
-				"mixed accepted local tool call %q has %d canonical output positions, want 1",
-				call.ID,
-				len(positions),
-			)
-		}
-		if err := register(positions[0], call.ID); err != nil {
-			return err
-		}
-	}
-	for _, hosted := range c.hosted {
-		if err := register(hosted.outputPosition, hosted.Call.ID); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func registerAcceptedCallID(seen map[runtimeids.ToolCallID]struct{}, callID runtimeids.ToolCallID) error {
-	if err := callID.Validate(); err != nil {
-		return fmt.Errorf("accepted tool call ID: %w", err)
-	}
-	if _, exists := seen[callID]; exists {
-		return fmt.Errorf("accepted tool call ID %q is duplicated", callID)
-	}
-	seen[callID] = struct{}{}
-	return nil
-}
-
-func outputPositionsForLocalCall(items []llm.ResponseItem, callID runtimeids.ToolCallID) []int {
-	var positions []int
-	for position, item := range items {
-		switch item.Type {
-		case llm.ResponseItemTypeFunctionCall, llm.ResponseItemTypeCustomToolCall:
-		default:
+	matched := make(map[runtimeids.ToolCallID]int, len(local))
+	for index, item := range items {
+		if item.Type != llm.ResponseItemTypeFunctionCall && item.Type != llm.ResponseItemTypeCustomToolCall {
 			continue
 		}
-		itemID, hasItemID := textutil.OptionalTrimmed(item.ID)
-		itemCallID, hasItemCallID := textutil.OptionalTrimmed(item.CallID)
-		if hasItemID && runtimeids.ToolCallID(itemID) == callID || hasItemCallID && runtimeids.ToolCallID(itemCallID) == callID {
-			positions = append(positions, position)
+		for _, candidate := range []*string{item.ID, item.CallID} {
+			id, ok := textutil.OptionalTrimmed(candidate)
+			call := byID[runtimeids.ToolCallID(id)]
+			if !ok || call == nil || byPosition[index] == call {
+				continue
+			}
+			if previous := byPosition[index]; previous != nil {
+				return acceptedResponseCalls{}, fmt.Errorf("accepted tool calls %q and %q share canonical output position %d", previous.ID, call.ID, index)
+			}
+			byPosition[index] = call
+			matched[call.ID]++
 		}
 	}
-	return positions
+	for _, execution := range local {
+		if count := matched[execution.call.ID]; count != 1 {
+			return acceptedResponseCalls{}, fmt.Errorf("mixed accepted local tool call %q has %d canonical output positions, want 1", execution.call.ID, count)
+		}
+	}
+	calls.ordered = make([]llm.ToolCall, 0, len(calls.ordered))
+	for _, call := range byPosition {
+		if call != nil {
+			calls.ordered = append(calls.ordered, *call)
+		}
+	}
+	return calls, nil
 }
 
 func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
@@ -561,7 +529,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 			preflightRejection: rejection,
 		}, nil
 	}
-	assistantMsg.ToolCalls = acceptedCalls.toolCalls()
+	assistantMsg.ToolCalls = acceptedCalls.ordered
 
 	// Without a phase protocol, an answer with only completed hosted work is
 	// already final. Hosted observations do not require a model continuation.
@@ -657,7 +625,7 @@ func responseCompletesAfterTools(assistant llm.Message, phase phaseProtocolTurn,
 
 func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls) (bool, bool, error) {
 	e := s.engine
-	toolCallMessage := finalAnswerToolCalls(calls.toolCalls())
+	toolCallMessage := finalAnswerToolCalls(calls.ordered)
 	if err := e.steer(stepID, steering.FinalAnswerToolCalls[*outputReducer](toolCallMessage.ToolCalls)); err != nil {
 		return false, false, err
 	}

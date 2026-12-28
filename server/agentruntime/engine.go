@@ -1161,7 +1161,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 ) ([]tools.Result, bool, error) {
 	prepared := calls.local
 	prepareQuestionBatch(e, stepID, prepared)
-	collector, err := newResultGroupCollector(resultGroupRosterFromAcceptedCalls(calls))
+	collector, err := newResultGroupCollector(calls.ordered)
 	if err != nil {
 		return nil, false, err
 	}

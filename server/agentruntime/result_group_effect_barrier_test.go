@@ -8,7 +8,6 @@ import (
 
 	"core/server/llm"
 	"core/server/tools"
-	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -27,22 +26,26 @@ func barrierAcceptedCalls(t *testing.T, engine *Engine, local llm.ToolCall) acce
 	if err != nil {
 		t.Fatal(err)
 	}
-	return acceptedResponseCalls{
-		hosted: []hostedToolExecution{{
-			Call: llm.ToolCall{
-				ID:    "hosted",
-				Name:  string(toolspec.ToolWebSearch),
-				Input: json.RawMessage(`{"query":"kent"}`),
-			},
-			Result: tools.Result{
-				CallID: "hosted",
-				Name:   toolspec.ToolWebSearch,
-				Output: json.RawMessage(`{"ok":true}`),
-			},
-		}},
-		local:          prepared,
-		mixedPositions: map[runtimeids.ToolCallID]int{"hosted": 0, local.ID: 1},
+	hosted := []hostedToolExecution{{
+		Call: llm.ToolCall{
+			ID:    "hosted",
+			Name:  string(toolspec.ToolWebSearch),
+			Input: json.RawMessage(`{"query":"kent"}`),
+		},
+		Result: tools.Result{
+			CallID: "hosted",
+			Name:   toolspec.ToolWebSearch,
+			Output: json.RawMessage(`{"ok":true}`),
+		},
+	}}
+	calls, err := orderAcceptedCalls(prepared, hosted, []llm.ResponseItem{
+		{Type: llm.ResponseItemTypeOther},
+		{Type: llm.ResponseItemTypeFunctionCall, CallID: textutil.Value(string(local.ID))},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	return calls
 }
 
 func persistAcceptedToolCallIntents(
@@ -52,7 +55,7 @@ func persistAcceptedToolCallIntents(
 	calls acceptedResponseCalls,
 ) {
 	t.Helper()
-	ordered := calls.toolCalls()
+	ordered := calls.ordered
 	if err := seedMessages(engine, textutil.Value(runtimeTestStepID(stepID)), steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, ToolCalls: ordered}); err != nil {
 		t.Fatalf("persist accepted tool-call intents: %v", err)
 	}

@@ -55,10 +55,7 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 			t.Fatalf("start tool %q: %v", call.ID, err)
 		}
 	}
-	collector, err := newResultGroupCollector([]resultGroupCallIdentity{
-		resultGroupIdentityFromToolCall(calls[0]),
-		resultGroupIdentityFromToolCall(calls[1]),
-	})
+	collector, err := newResultGroupCollector(calls)
 	if err != nil {
 		t.Fatalf("new semantic close collector: %v", err)
 	}
@@ -141,9 +138,7 @@ func TestSemanticCloseSteeringFailureAbortsResultGroupWithoutPanicking(t *testin
 		Name:  string(toolspec.ToolExecCommand),
 		Input: json.RawMessage(`{"cmd":"true"}`),
 	}
-	collector, err := newResultGroupCollector([]resultGroupCallIdentity{
-		resultGroupIdentityFromToolCall(call),
-	})
+	collector, err := newResultGroupCollector([]llm.ToolCall{call})
 	if err != nil {
 		t.Fatalf("new semantic-close collector: %v", err)
 	}

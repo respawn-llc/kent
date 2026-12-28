@@ -13,13 +13,9 @@ import (
 	"core/shared/textutil"
 )
 
-type resultGroupCallIdentity struct {
-	CallID     runtimeids.ToolCallID
-	OutputKind session.ToolOutputKind
-}
-
 type resultGroupSlot struct {
-	call   resultGroupCallIdentity
+	callID runtimeids.ToolCallID
+	custom bool
 	result *tools.Result
 }
 
@@ -87,30 +83,21 @@ type resultGroupCollector struct {
 	fatal  atomic.Pointer[resultGroupFatal]
 }
 
-func newResultGroupCollector(roster []resultGroupCallIdentity) (*resultGroupCollector, error) {
+func newResultGroupCollector(roster []llm.ToolCall) (*resultGroupCollector, error) {
 	if len(roster) == 0 {
 		return nil, errors.New("result group roster is required")
 	}
 	slots := make([]resultGroupSlot, len(roster))
 	byID := make(map[runtimeids.ToolCallID]*resultGroupSlot, len(roster))
 	for ordinal, call := range roster {
-		if call.CallID == "" {
+		if call.ID == "" {
 			return nil, fmt.Errorf("result group call %d ID is required", ordinal)
 		}
-		if _, exists := byID[call.CallID]; exists {
-			return nil, fmt.Errorf("result group call ID %q is duplicated", call.CallID)
+		if _, exists := byID[call.ID]; exists {
+			return nil, fmt.Errorf("result group call ID %q is duplicated", call.ID)
 		}
-		switch call.OutputKind {
-		case session.ToolOutputKindFunction, session.ToolOutputKindCustom:
-		default:
-			return nil, fmt.Errorf(
-				"result group call %q has invalid output kind %q",
-				call.CallID,
-				call.OutputKind,
-			)
-		}
-		slots[ordinal] = resultGroupSlot{call: call}
-		byID[call.CallID] = &slots[ordinal]
+		slots[ordinal] = resultGroupSlot{callID: call.ID, custom: call.Custom}
+		byID[call.ID] = &slots[ordinal]
 	}
 	return &resultGroupCollector{
 		slots: slots,
@@ -215,7 +202,7 @@ func (c *resultGroupCollector) requireCompleteForClose() error {
 			return fmt.Errorf(
 				"result group close found empty slot ordinal=%d call_id=%q cursor=%d slots=%d",
 				index,
-				c.slots[index].call.CallID,
+				c.slots[index].callID,
 				c.cursor,
 				len(c.slots),
 			)
@@ -319,26 +306,6 @@ type resultGroupProjectionPlan struct {
 	units    []resultGroupPreparedUnit
 }
 
-func resultGroupRosterFromAcceptedCalls(calls acceptedResponseCalls) []resultGroupCallIdentity {
-	ordered := calls.toolCalls()
-	roster := make([]resultGroupCallIdentity, len(ordered))
-	for index, call := range ordered {
-		roster[index] = resultGroupIdentityFromToolCall(call)
-	}
-	return roster
-}
-
-func resultGroupIdentityFromToolCall(call llm.ToolCall) resultGroupCallIdentity {
-	outputKind := session.ToolOutputKindFunction
-	if call.Custom {
-		outputKind = session.ToolOutputKindCustom
-	}
-	return resultGroupCallIdentity{
-		CallID:     call.ID,
-		OutputKind: outputKind,
-	}
-}
-
 func (e *outputReducer) flushResultGroup(
 	stepID string,
 	collector *resultGroupCollector,
@@ -417,7 +384,7 @@ func (e *Engine) prepareResultGroupProjection(
 	for _, slot := range ready {
 		completion, err := e.prepareFinalizedToolCompletion(e.finalizeLiveToolCompletion(cloneToolResult(*slot.result)))
 		if err != nil {
-			return resultGroupProjectionPlan{}, fmt.Errorf("prepare result group completion %q: %w", slot.call.CallID, err)
+			return resultGroupProjectionPlan{}, fmt.Errorf("prepare result group completion %q: %w", slot.callID, err)
 		}
 		prepared := resultGroupPreparedUnit{completion: completion, completionStart: len(plan.payloads)}
 		plan.payloads = append(plan.payloads, completion.records...)
@@ -427,11 +394,11 @@ func (e *Engine) prepareResultGroupProjection(
 			Content:     textutil.Value(string(result.Output)),
 			ToolCallID:  textutil.Value(result.CallID),
 			Name:        textutil.Value(string(result.Name)),
-			MessageType: llm.ToolOutputMessageType(slot.call.OutputKind == session.ToolOutputKindCustom),
+			MessageType: llm.ToolOutputMessageType(slot.custom),
 		}
 		preparedOutput, err := e.prepareMessageProjection(textutil.OptionalExactString(stepID), output)
 		if err != nil {
-			return resultGroupProjectionPlan{}, fmt.Errorf("prepare result group output %q: %w", slot.call.CallID, err)
+			return resultGroupProjectionPlan{}, fmt.Errorf("prepare result group output %q: %w", slot.callID, err)
 		}
 		prepared.output = preparedOutput
 		prepared.outputRecordIndex = len(plan.payloads)
@@ -479,7 +446,7 @@ func (e *Engine) applyResultGroupProjection(
 		events = append(events, applied...)
 	}
 	for _, event := range events {
-		if err := e.emitRaw(event); err != nil {
+		if err := e.publishToolCompletionEvent(event); err != nil {
 			return err
 		}
 	}
