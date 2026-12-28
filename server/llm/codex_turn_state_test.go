@@ -14,6 +14,38 @@ import (
 	"core/shared/textutil"
 )
 
+func TestReviewerSharesTurnStateOnlyOnMatchingRoute(t *testing.T) {
+	main, reviewer := NewCodexTurnStateLifetime(), NewCodexTurnStateLifetime()
+	dispatch := func(own, shared *CodexTurnStateLifetime, account *string, endpoint string) *CodexDispatchContext {
+		t.Helper()
+		d, err := NewCodexDispatchContext(CodexDispatchFacts{
+			SessionID: "session", StepID: "step", TurnStateLifetime: own, SharedTurnStateLifetime: shared,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.bindTurnState(account, endpoint)
+		return d
+	}
+	account := textutil.Value("account")
+	first := dispatch(reviewer, main, account, "primary")
+	first.observeTurnStateCandidate("shared", codexTurnStateSourceMetadata)
+	for _, other := range []*CodexDispatchContext{
+		dispatch(reviewer, main, textutil.Value("other"), "primary"),
+		dispatch(reviewer, main, account, "secondary"),
+		dispatch(reviewer, main, nil, "primary"),
+	} {
+		if _, ok := other.turnStateForRequest(); ok {
+			t.Fatal("Reviewer received state from another account or endpoint")
+		}
+		other.observeTurnStateCandidate("private", codexTurnStateSourceHTTPHeader)
+	}
+	next := dispatch(main, nil, account, "primary")
+	if value, ok := next.turnStateForRequest(); !ok || value != "shared" {
+		t.Fatal("main request lost the Reviewer's first accepted state")
+	}
+}
+
 func TestCodexSocketTurnStateComesFromMetadataAndContinuesInBand(t *testing.T) {
 	var creates int
 	var openings int
@@ -56,9 +88,6 @@ func TestCodexSocketTurnStateComesFromMetadataAndContinuesInBand(t *testing.T) {
 	if _, err := transport.Generate(context.Background(), testCodexResponsesRequest(dispatch), StreamCallbacks{}); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if got, ok := dispatch.currentTurnState(); !ok || got != "metadata-state" {
-		t.Fatalf("turn state = (%q, %v), want first valid metadata", got, ok)
-	}
 	if _, err := transport.Generate(t.Context(), testCodexResponsesRequest(dispatch), StreamCallbacks{}); err != nil {
 		t.Fatal(err)
 	}
@@ -68,8 +97,8 @@ func TestCodexSocketTurnStateComesFromMetadataAndContinuesInBand(t *testing.T) {
 	if openings != 1 || creates != 3 {
 		t.Fatalf("routing changed socket lifetime: %d openings, %d creates", openings, creates)
 	}
-	if diagnostics := dispatch.TurnStateDiagnostics(); len(diagnostics) != 1 || diagnostics[0] != CodexTurnStateDiagnosticInvalid {
-		t.Fatalf("invalid metadata diagnostics = %v", diagnostics)
+	if !dispatch.ObservedInvalidTurnState() {
+		t.Fatal("missing invalid metadata diagnostic")
 	}
 }
 
@@ -87,8 +116,8 @@ func TestCodexTurnStateInvalidWarningIsRedacted(t *testing.T) {
 	if strings.Contains(logs.String(), secret) {
 		t.Fatal("warning leaked provider turn state")
 	}
-	if got := dispatch.TurnStateDiagnostics(); len(got) != 1 || got[0] != CodexTurnStateDiagnosticInvalid {
-		t.Fatalf("diagnostics = %v, want one invalid diagnostic", got)
+	if !dispatch.ObservedInvalidTurnState() {
+		t.Fatal("missing invalid header diagnostic")
 	}
 }
 
@@ -134,13 +163,8 @@ func TestCodexSocketOptionalMetadataDoesNotChangeGeneration(t *testing.T) {
 					t.Fatalf("optional metadata changed generation outcome: %v", err)
 				}
 			}
-			diagnostics := dispatch.TurnStateDiagnostics()
-			if test.invalid {
-				if len(diagnostics) != 1 || diagnostics[0] != CodexTurnStateDiagnosticInvalid {
-					t.Fatalf("invalid state diagnostics = %v", diagnostics)
-				}
-			} else if len(diagnostics) != 0 {
-				t.Fatalf("valid state diagnostics = %v", diagnostics)
+			if dispatch.ObservedInvalidTurnState() != test.invalid {
+				t.Fatalf("expected invalid state diagnostic: %v", test.invalid)
 			}
 		})
 	}

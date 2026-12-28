@@ -129,11 +129,9 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *ob
 
 	delays := remoteCompactionDelays(retryPolicy)
 	var lastErr error
-	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
+	reportTurnState := e.turnStateReporter(stepID, observed.request.CodexDispatch)
 	for i := 0; i <= len(delays); i++ {
-		resp, err := observed.compact(ctx, func() {
-			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
-		})
+		resp, err := observed.compact(ctx, reportTurnState)
 		if err != nil && ctx.Err() != nil {
 			return llm.CompactionResponse{}, ctx.Err()
 		}

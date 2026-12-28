@@ -1067,15 +1067,12 @@ func (e *Engine) generateWithRetryClient(ctx context.Context, stepID string, cli
 }
 
 func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, observed cacheObservedRequest, retryPolicy llm.GenerationRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (llm.Response, error) {
-	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
 	response, err := llm.GenerateWithRetry(ctx, observed.generate, llm.GenerationRetryOptions{
-		Schedule:       generationRetrySchedule,
-		Policy:         retryPolicy,
-		Callbacks:      callbacks,
-		OnAttemptReset: onAttemptReset,
-		OnAttemptFinished: func() {
-			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
-		},
+		Schedule:          generationRetrySchedule,
+		Policy:            retryPolicy,
+		Callbacks:         callbacks,
+		OnAttemptReset:    onAttemptReset,
+		OnAttemptFinished: e.turnStateReporter(stepID, observed.request.CodexDispatch),
 	})
 	if err == nil && ctx.Err() == nil {
 		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
