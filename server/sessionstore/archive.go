@@ -120,7 +120,8 @@ func validateArchiveOutsideWebPDirectory(sessionDir, outputPath string) error {
 		if err != nil {
 			return &ArchivePathError{Path: outputPath, Err: err}
 		}
-		if resolved == privateDir || childPath == privateDir {
+		relative, relErr := filepath.Rel(privateDir, resolved)
+		if (relErr == nil && filepath.IsLocal(relative)) || childPath == privateDir {
 			return &InvalidArchiveOutputPathError{Path: outputPath, Reason: InvalidArchiveOutputPathReasonPrivateImageDirectory}
 		}
 		if ancestor == filepath.Dir(ancestor) {
