@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"core/server/tools"
+	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 	patchformat "core/shared/transcriptmodel/patchformat"
@@ -44,31 +45,14 @@ func (t *Tool) Call(ctx context.Context, c tools.Call) (tools.Result, error) {
 
 	doc, err := patchformat.Parse(in.Patch)
 	if err != nil {
-		patchErr := malformedFailure(err.Error())
-		return tools.ErrorResultWith(c, patchErr.Error(), func(any) (json.RawMessage, error) {
-			return json.Marshal(errorPayload(patchErr))
-		}), nil
+		return patchErrorResult(c, malformedFailure(err.Error()))
 	}
 	if len(doc.Hunks) == 0 {
-		patchErr := malformedFailure("No files were modified.")
-		return tools.ErrorResultWith(c, patchErr.Error(), func(any) (json.RawMessage, error) {
-			return json.Marshal(errorPayload(patchErr))
-		}), nil
+		return patchErrorResult(c, malformedFailure("No files were modified."))
 	}
 	deletionFacts, err := t.apply(ctx, doc)
 	if err != nil {
-		if errors.Is(err, tools.ErrForeignManagedWorktreeEdit) {
-			return tools.ErrorResult(c, tools.ForeignManagedWorktreeEditDeniedMessage), nil
-		}
-		result := tools.ErrorResultWith(c, err.Error(), func(any) (json.RawMessage, error) {
-			return json.Marshal(errorPayload(err))
-		})
-		var patchFailure *failure
-		if errors.As(err, &patchFailure) && patchFailure.Kind == failureKindContentMismatch {
-			summary := "Mismatch between file and model-supplied content"
-			result.Summary = &summary
-		}
-		return result, nil
+		return patchErrorResult(c, err)
 	}
 
 	body, _ := json.Marshal(map[string]any{
@@ -82,6 +66,22 @@ func (t *Tool) Call(ctx context.Context, c tools.Call) (tools.Result, error) {
 		}
 	}
 	return result, nil
+}
+
+func patchErrorResult(c tools.Call, err error) (tools.Result, error) {
+	if errors.Is(err, tools.ErrForeignManagedWorktreeEdit) {
+		return tools.ErrorResult(c, tools.ForeignManagedWorktreeEditDeniedMessage), nil
+	}
+	payload := errorPayload(err)
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return tools.Result{}, err
+	}
+	summary := payload.Error
+	if payload.Kind == failureKindContentMismatch {
+		summary = "Mismatch between file and model-supplied content"
+	}
+	return tools.Result{CallID: c.ID, Name: c.Name, Output: body, IsError: true, Summary: textutil.OptionalExactString(summary)}, nil
 }
 
 func (t *Tool) apply(

@@ -120,9 +120,18 @@ func TestCommitDeletionFactsUseRemovedSnapshotAndDisappearOnRollback(t *testing.
 			t.Fatalf("stage failing write: %v", err)
 		}
 		t.Cleanup(func() { _ = os.Remove(stage) })
+		nested := filepath.Join(deleteTarget, "nested", "child.txt")
+		childStage, err := createStagedFile(filepath.Join(workspace, "child.txt"), []byte("replacement"), 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(childStage) })
 		facts, err := commitStagedFiles(
 			nil,
-			[]*patchFileState{{NewPath: blocker, Original: blocker, StagedPath: stage}},
+			[]*patchFileState{
+				{NewPath: nested, Original: nested, StagedPath: childStage},
+				{NewPath: blocker, Original: blocker, StagedPath: stage},
+			},
 			map[string]wholeFileDeletionTarget{
 				deleteTarget: {{HunkOrdinal: 0}},
 			},

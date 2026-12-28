@@ -45,10 +45,6 @@ func (f *failure) Error() string {
 	if f == nil {
 		return "Patch failed."
 	}
-	return f.message()
-}
-
-func (f *failure) message() string {
 	path := strings.TrimSpace(f.Path)
 	reason := strings.TrimSpace(f.Reason)
 	lineRef := ""
@@ -215,11 +211,7 @@ func attachFailureReasonContext(err error, context string) error {
 }
 
 func errorPayload(err error) failurePayload {
-	message := "Patch failed."
-	if err != nil {
-		message = err.Error()
-	}
-	payload := failurePayload{Error: message}
+	payload := failurePayload{Error: err.Error()}
 	var f *failure
 	if !errors.As(err, &f) || f == nil {
 		return payload

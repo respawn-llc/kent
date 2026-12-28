@@ -2,6 +2,7 @@ package patch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -297,6 +298,12 @@ func TestConflictingPatchRestoresFileReplacedByDirectory(t *testing.T) {
 `)
 	if !result.IsError {
 		t.Fatal("accepted a file as another target's parent")
+	}
+	var conflict struct {
+		Kind failureKind `json:"kind"`
+	}
+	if err := json.Unmarshal(result.Output, &conflict); err != nil || conflict.Kind != failureKindMalformedSyntax {
+		t.Fatalf("expected conflicting patch rejection, got %s: %v", result.Output, err)
 	}
 	assertPatchFileContent(t, original, "original\n")
 	if _, err := os.Stat(filepath.Join(dir, "z")); !errors.Is(err, os.ErrNotExist) {

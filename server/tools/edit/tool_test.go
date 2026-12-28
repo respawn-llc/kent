@@ -3,7 +3,6 @@ package edit
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -284,14 +283,9 @@ func TestOutsideWorkspaceDenialReturnsTypedOuterOutcome(t *testing.T) {
 	if !result.IsError || result.CallID != "call" || result.Name != toolspec.ToolEdit || result.QuestionAnswer != nil {
 		t.Fatalf("terminal denied result = %+v", result)
 	}
-	denial := editFileAccessFailure(tools.FileAccessOutcome{
-		Kind: tools.FileAccessDeniedByUser, Request: tools.FileAccessRequest{RequestedPath: target},
-		Commentary: &commentary,
-	})
-	var typed failure
-	if !errors.As(denial, &typed) || typed.denialCommentary == nil ||
-		typed.denialCommentary.Value() == nil || *typed.denialCommentary.Value() != commentary {
-		t.Fatalf("typed edit denial commentary = %+v", typed.denialCommentary)
+	message := toolResultText(t, result)
+	if !strings.HasSuffix(message, "\n"+tools.DenialCommentaryMarker+" "+commentary) || result.Summary == nil || *result.Summary != message {
+		t.Fatalf("edit denial commentary missing from terminal result: %+v", result)
 	}
 	assertEditTestFileContent(t, target, "old\n")
 }

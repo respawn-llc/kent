@@ -278,13 +278,8 @@ func readImageOutsideWorkspaceApprovalFailed(req tools.FileAccessRequest, err er
 	return errors.New(message)
 }
 
-type outsideWorkspaceUserDeniedError struct {
-	request      tools.FileAccessRequest
-	presentation tools.DenialCommentaryPresentation
-}
-
-func (e outsideWorkspaceUserDeniedError) Error() string {
-	path := readImageOutsideWorkspacePath(e.request)
+func readImageOutsideWorkspaceUserDenied(req tools.FileAccessRequest, commentary *string) error {
+	path := readImageOutsideWorkspacePath(req)
 
 	var builder strings.Builder
 	builder.WriteString("view_image path outside workspace rejected by user")
@@ -294,21 +289,15 @@ func (e outsideWorkspaceUserDeniedError) Error() string {
 	}
 	builder.WriteString(".")
 	builder.WriteString(" User rejected the approval request for this tool call.")
-	message := e.presentation.AppendQuoted(builder.String())
-	if e.presentation.Value() != nil {
+	message := (tools.DenialCommentaryPresentation{Commentary: commentary}).AppendQuoted(builder.String())
+	if commentary != nil {
 		message += "."
 	}
 	message += " Do not attempt to circumvent, hack around, or re-execute the same path. Treat this rejection as authoritative."
 	if instruction := strings.TrimSpace(outsideWorkspaceRejectionInstruction); instruction != "" {
 		message += " " + instruction
 	}
-	return message
-}
-
-func readImageOutsideWorkspaceUserDenied(req tools.FileAccessRequest, commentary *string) error {
-	return outsideWorkspaceUserDeniedError{
-		request: req, presentation: tools.DenialCommentaryPresentation{Commentary: commentary},
-	}
+	return errors.New(message)
 }
 
 func readImageOutsideWorkspacePath(req tools.FileAccessRequest) string {

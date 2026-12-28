@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -376,16 +377,10 @@ func TestCall_OutsideWorkspaceRejectionIncludesReadSpecificGuidance(t *testing.T
 	if !result.IsError || result.CallID != "call-deny-guidance" || result.Name != toolspec.ToolViewImage || result.QuestionAnswer != nil {
 		t.Fatalf("terminal denied result = %+v", result)
 	}
-	outcome := tools.FileAccessOutcome{
-		Kind:       tools.FileAccessDeniedByUser,
-		Request:    tools.FileAccessRequest{RequestedPath: outside, ResolvedPath: outside},
-		Commentary: &commentary,
-	}
-	err := readImageFileAccessFailure(outcome)
-	var typed outsideWorkspaceUserDeniedError
-	if !errors.As(err, &typed) || typed.presentation.Value() == nil ||
-		*typed.presentation.Value() != commentary {
-		t.Fatalf("typed view_image denial commentary = %+v", typed.presentation.Value())
+	message := toolError(t, result)
+	_, line, found := strings.Cut(message, "\n")
+	if !found || !strings.HasPrefix(line, tools.DenialCommentaryMarker+" "+strconv.Quote(commentary)) || result.Summary == nil || *result.Summary != message {
+		t.Fatalf("image denial commentary missing from terminal result: %+v", result)
 	}
 }
 

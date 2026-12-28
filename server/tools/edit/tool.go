@@ -54,10 +54,10 @@ func (t *Tool) Call(ctx context.Context, c tools.Call) (tools.Result, error) {
 		return editErrorResult(c, fmt.Errorf("invalid input: %w", err)), nil
 	}
 	if strings.TrimSpace(in.Path) == "" {
-		return editErrorResult(c, failf("path is required.")), nil
+		return editErrorResult(c, fmt.Errorf("path is required.")), nil
 	}
 	if in.OldString == in.NewString {
-		return editErrorResult(c, failf("old_string and new_string must be different.")), nil
+		return editErrorResult(c, fmt.Errorf("old_string and new_string must be different.")), nil
 	}
 	resolved, err := t.resolvePath(ctx, in.Path)
 	if err != nil {
@@ -72,7 +72,7 @@ func (t *Tool) Call(ctx context.Context, c tools.Call) (tools.Result, error) {
 	if resolved.symlink {
 		message = "ok; warning: edited through symlink, real path is " + resolved.real + "; use that path directly next time"
 	}
-	return editSuccessResult(c, message), nil
+	return editResult(c, message), nil
 }
 
 func (t *Tool) apply(ctx context.Context, path resolvedPath, in tools.EditInput) error {
@@ -86,29 +86,29 @@ func (t *Tool) apply(ctx context.Context, path resolvedPath, in tools.EditInput)
 	}
 	info, statErr := os.Stat(path.real)
 	if statErr == nil && info.IsDir() {
-		return failf("path is a directory: %s.", path.real)
+		return fmt.Errorf("path is a directory: %s.", path.real)
 	}
 	if in.OldString == "" {
 		return t.create(path, in.NewString, info, statErr)
 	}
 	if errors.Is(statErr, os.ErrNotExist) {
-		return failf("old_string matched 0 occurrences in %s. Provide exact current text or more context.", path.real)
+		return fmt.Errorf("old_string matched 0 occurrences in %s. Provide exact current text or more context.", path.real)
 	}
 	if statErr != nil {
-		return failf("stat path %s: %v", path.real, statErr)
+		return fmt.Errorf("stat path %s: %v", path.real, statErr)
 	}
 	if !info.Mode().IsRegular() {
-		return failf("path is not a regular file: %s.", path.real)
+		return fmt.Errorf("path is not a regular file: %s.", path.real)
 	}
 	if info.Size() > maxEditableBytes {
-		return failf("maximum editable text file size is 100 MiB.")
+		return fmt.Errorf("maximum editable text file size is 100 MiB.")
 	}
 	if err := rejectBinaryExtension(path.real); err != nil {
 		return err
 	}
 	original, err := os.ReadFile(path.real)
 	if err != nil {
-		return failf("read %s: %v", path.real, err)
+		return fmt.Errorf("read %s: %v", path.real, err)
 	}
 	text, bom, err := decodeText(original, path.real)
 	if err != nil {
@@ -116,7 +116,7 @@ func (t *Tool) apply(ctx context.Context, path resolvedPath, in tools.EditInput)
 	}
 	selection, err := selectReplacement(text, in)
 	if err != nil {
-		return failf("%s in %s. Provide exact current text or more context.", err.Error(), path.real)
+		return fmt.Errorf("%s in %s. Provide exact current text or more context.", err.Error(), path.real)
 	}
 	updatedText := applyReplacement(text, selection)
 	next := []byte(updatedText)
@@ -124,10 +124,10 @@ func (t *Tool) apply(ctx context.Context, path resolvedPath, in tools.EditInput)
 		next = append([]byte(utf8BOM), next...)
 	}
 	if bytes.Equal(next, original) {
-		return failf("replacement produced no changes.")
+		return fmt.Errorf("replacement produced no changes.")
 	}
 	if len(next) > maxEditableBytes {
-		return failf("maximum editable text file size is 100 MiB.")
+		return fmt.Errorf("maximum editable text file size is 100 MiB.")
 	}
 	if err := writeAtomicallyIfUnchanged(path.real, next, info, func() error {
 		return t.validateManagedWorktreeMutation(path)
@@ -139,13 +139,13 @@ func (t *Tool) apply(ctx context.Context, path resolvedPath, in tools.EditInput)
 
 func (t *Tool) create(path resolvedPath, newText string, info os.FileInfo, statErr error) error {
 	if len([]byte(newText)) > maxEditableBytes {
-		return failf("maximum editable text file size is 100 MiB.")
+		return fmt.Errorf("maximum editable text file size is 100 MiB.")
 	}
 	if err := rejectBinaryExtension(path.real); err != nil {
 		return err
 	}
 	if hasMixedLineEndings(newText) {
-		return failf("create content uses mixed line endings.")
+		return fmt.Errorf("create content uses mixed line endings.")
 	}
 	if err := rejectBinaryBytes([]byte(newText), path.real); err != nil {
 		return err
@@ -153,28 +153,28 @@ func (t *Tool) create(path resolvedPath, newText string, info os.FileInfo, statE
 	existingBOM := false
 	if statErr == nil {
 		if info.IsDir() {
-			return failf("path is a directory: %s.", path.real)
+			return fmt.Errorf("path is a directory: %s.", path.real)
 		}
 		if !info.Mode().IsRegular() {
-			return failf("path is not a regular file: %s.", path.real)
+			return fmt.Errorf("path is not a regular file: %s.", path.real)
 		}
 		if info.Size() > maxEditableBytes {
-			return failf("maximum editable text file size is 100 MiB.")
+			return fmt.Errorf("maximum editable text file size is 100 MiB.")
 		}
 		data, err := os.ReadFile(path.real)
 		if err != nil {
-			return failf("read %s: %v", path.real, err)
+			return fmt.Errorf("read %s: %v", path.real, err)
 		}
 		text, bom, err := decodeText(data, path.real)
 		if err != nil {
 			return err
 		}
 		if strings.TrimSpace(text) != "" {
-			return failf("target file already contains text: %s.", path.real)
+			return fmt.Errorf("target file already contains text: %s.", path.real)
 		}
 		existingBOM = bom
 	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return failf("stat path %s: %v", path.real, statErr)
+		return fmt.Errorf("stat path %s: %v", path.real, statErr)
 	}
 	next := []byte(newText)
 	if existingBOM && !strings.HasPrefix(newText, utf8BOM) {
@@ -206,7 +206,7 @@ func decodeText(data []byte, path string) (string, bool, error) {
 		data = data[len(utf8BOM):]
 	}
 	if len(data) > maxEditableBytes {
-		return "", false, failf("maximum editable text file size is 100 MiB.")
+		return "", false, fmt.Errorf("maximum editable text file size is 100 MiB.")
 	}
 	if err := rejectBinaryBytes(data, path); err != nil {
 		return "", false, err
@@ -216,10 +216,10 @@ func decodeText(data []byte, path string) (string, bool, error) {
 
 func rejectBinaryBytes(data []byte, path string) error {
 	if bytes.Contains(data, []byte{0}) {
-		return failf("binary file rejected: %s.", path)
+		return fmt.Errorf("binary file rejected: %s.", path)
 	}
 	if !utf8.Valid(data) {
-		return failf("invalid UTF-8 text file: %s.", path)
+		return fmt.Errorf("invalid UTF-8 text file: %s.", path)
 	}
 	prefix := data
 	if len(prefix) > 8192 {
@@ -227,7 +227,7 @@ func rejectBinaryBytes(data []byte, path string) error {
 	}
 	for _, b := range prefix {
 		if b < 0x20 && b != '\t' && b != '\n' && b != '\r' {
-			return failf("binary file rejected: %s.", path)
+			return fmt.Errorf("binary file rejected: %s.", path)
 		}
 	}
 	return nil
@@ -236,7 +236,7 @@ func rejectBinaryBytes(data []byte, path string) error {
 func rejectBinaryExtension(path string) error {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tiff", ".pdf", ".zip", ".gz", ".tgz", ".xz", ".bz2", ".7z", ".rar", ".tar", ".mp3", ".mp4", ".mov", ".avi", ".mkv", ".exe", ".dll", ".dylib", ".so", ".a", ".o", ".class", ".jar", ".wasm", ".woff", ".woff2", ".ttf", ".otf", ".sqlite", ".sqlite3", ".db":
-		return failf("binary file extension rejected: %s.", path)
+		return fmt.Errorf("binary file extension rejected: %s.", path)
 	default:
 		return nil
 	}
@@ -269,18 +269,18 @@ func writeAtomicallyIfUnchanged(path string, data []byte, before os.FileInfo, be
 	if before != nil {
 		current, err := os.Stat(path)
 		if err != nil {
-			return failf("target changed before commit: %s.", path)
+			return fmt.Errorf("target changed before commit: %s.", path)
 		}
 		if current.Size() != before.Size() || !current.ModTime().Equal(before.ModTime()) || current.Mode().Perm() != before.Mode().Perm() {
-			return failf("target changed before commit: %s.", path)
+			return fmt.Errorf("target changed before commit: %s.", path)
 		}
 	} else if _, err := os.Stat(path); err == nil {
-		return failf("target appeared before commit: %s.", path)
+		return fmt.Errorf("target appeared before commit: %s.", path)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return failf("stat path %s: %v", path, err)
+		return fmt.Errorf("stat path %s: %v", path, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return failf("create parent dir for %s: %v", path, err)
+		return fmt.Errorf("create parent dir for %s: %v", path, err)
 	}
 	if beforeMutation != nil {
 		if err := beforeMutation(); err != nil {
@@ -308,7 +308,7 @@ func writeAtomicallyIfUnchanged(path string, data []byte, before os.FileInfo, be
 
 func (t *Tool) resolvePath(ctx context.Context, requested string) (resolvedPath, error) {
 	if runtime.GOOS == "windows" && (strings.HasPrefix(requested, `\\`) || strings.HasPrefix(requested, `//`)) {
-		return resolvedPath{}, failf("UNC paths are not allowed.")
+		return resolvedPath{}, fmt.Errorf("UNC paths are not allowed.")
 	}
 	cleaned, err := t.fileAccess.LexicalPath(requested)
 	if err != nil {
@@ -356,7 +356,7 @@ func (t *Tool) isUserSymlink(cleaned string, real string) bool {
 func resolveRealTarget(cleaned string) (string, error) {
 	real, err := config.ResolveExistingAncestorRealPath(cleaned)
 	if err != nil {
-		return "", failf("resolve path %q: %v", cleaned, err)
+		return "", fmt.Errorf("resolve path %q: %v", cleaned, err)
 	}
 	return real, nil
 }

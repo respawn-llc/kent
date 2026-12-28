@@ -32,15 +32,12 @@ func newApplyState(tool *Tool, ctx context.Context) *applyState {
 	}
 }
 
-func (s *applyState) hasDeletedAncestor(path string) bool {
-	for current := filepath.Dir(path); current != "" && current != path; current = filepath.Dir(current) {
-		if _, ok := s.deleteTargets[current]; ok {
+func hasAncestor[T any](paths map[string]T, path string) bool {
+	for parent := filepath.Dir(path); parent != path; parent = filepath.Dir(path) {
+		if _, ok := paths[parent]; ok {
 			return true
 		}
-		next := filepath.Dir(current)
-		if next == current {
-			break
-		}
+		path = parent
 	}
 	return false
 }
@@ -133,7 +130,7 @@ func (s *applyState) addFile(op patchformat.AddFile) error {
 		return targetExistsFailure(op.Path, "patch already referenced this path earlier in the same patch")
 	}
 	_, allowReplacement := s.deleteTargets[target]
-	allowBlockedAncestor := s.hasDeletedAncestor(target)
+	allowBlockedAncestor := hasAncestor(s.deleteTargets, target)
 	if _, err := os.Stat(target); err == nil {
 		if !allowReplacement {
 			return targetExistsFailure(op.Path, "cannot add a file over an existing path")
@@ -205,7 +202,7 @@ func (s *applyState) updateFile(op patchformat.UpdateFile) error {
 		return targetExistsFailure(op.MoveTo, "patch already referenced the move destination earlier in the same patch")
 	}
 	_, allowReplacement := s.deleteTargets[moveTarget]
-	allowBlockedAncestor := s.hasDeletedAncestor(moveTarget)
+	allowBlockedAncestor := hasAncestor(s.deleteTargets, moveTarget)
 	if _, err := os.Stat(moveTarget); err == nil {
 		if !allowReplacement {
 			return targetExistsFailure(op.MoveTo, "cannot move onto an existing path")
@@ -223,6 +220,11 @@ func (s *applyState) updateFile(op patchformat.UpdateFile) error {
 
 func (s *applyState) prepareCommitStates() ([]*patchFileState, error) {
 	states := sortedCommitStates(s.state)
+	for _, file := range states {
+		if hasAncestor(s.state, file.NewPath) {
+			return nil, malformedFailure(fmt.Sprintf("another output file is a parent of %s", file.NewPath))
+		}
+	}
 	for _, fileState := range states {
 		if err := revalidateCommitPath(s.tool, fileState.NewPath); err != nil {
 			cleanupStagedFiles(states)
