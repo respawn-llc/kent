@@ -764,7 +764,7 @@ func activeKindInterruptibleByLiveStop(kind ActiveKind) bool {
 
 func (e *Engine) Interrupt() error {
 	goalLoopInterruptPending := false
-	interrupted, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot) {
+	interrupted, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot, _ interruptionTarget) {
 		if e.goalActive() && snapshot != nil && snapshot.ActiveKind == ActiveKindGoalLoop {
 			e.goalLoopState().MarkInterruptPending()
 			goalLoopInterruptPending = true

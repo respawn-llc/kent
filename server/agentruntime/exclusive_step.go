@@ -294,7 +294,14 @@ func (s *defaultExclusiveStepLifecycle) publishStepFinished(
 	_ = s.engine.steer(stepID, steering.RunStateChanged[*outputReducer](state))
 }
 
-func (s *defaultExclusiveStepLifecycle) InterruptCurrent(beforeCancel func(*RunSnapshot)) (*RunSnapshot, error) {
+type interruptionTarget uint8
+
+const (
+	interruptStep interruptionTarget = iota
+	interruptRetainedRun
+)
+
+func (s *defaultExclusiveStepLifecycle) InterruptCurrent(beforeCancel func(*RunSnapshot, interruptionTarget)) (*RunSnapshot, error) {
 	s.mu.Lock()
 	active := s.active
 	suspended := s.suspended
@@ -302,14 +309,14 @@ func (s *defaultExclusiveStepLifecycle) InterruptCurrent(beforeCancel func(*RunS
 		// Terminal publication temporarily has no active Step while its Live Run
 		// is still being finalized. Only settled idle state can be reconciled.
 		if s.publicationDepth == 0 && beforeCancel != nil {
-			beforeCancel(nil)
+			beforeCancel(nil, interruptRetainedRun)
 		}
 		s.mu.Unlock()
 		return nil, nil
 	}
 	if active != nil && (!activeKindInterruptibleByLiveStop(active.activeKind) || active.closing) {
 		if !active.closing && beforeCancel != nil {
-			beforeCancel(cloneRunSnapshot(s.snapshotLocked()))
+			beforeCancel(cloneRunSnapshot(s.snapshotLocked()), interruptRetainedRun)
 		}
 		s.mu.Unlock()
 		return nil, nil
@@ -320,7 +327,7 @@ func (s *defaultExclusiveStepLifecycle) InterruptCurrent(beforeCancel func(*RunS
 	}
 	snapshot := cloneRunSnapshot(s.snapshotLocked())
 	if beforeCancel != nil {
-		beforeCancel(cloneRunSnapshot(snapshot))
+		beforeCancel(cloneRunSnapshot(snapshot), interruptStep)
 	}
 	if active != nil {
 		active.interrupted = true
@@ -340,17 +347,17 @@ func (s *defaultExclusiveStepLifecycle) InterruptCurrent(beforeCancel func(*RunS
 	if !s.runCurrentLocked(active) && !s.runCurrentLocked(suspended) {
 		s.finishPublicationLocked()
 		s.mu.Unlock()
-		return nil, nil
+		return snapshot, nil
 	}
 	s.mu.Unlock()
-	err := s.persistInterruption()
+	defer s.endPublication()
+	return snapshot, s.persistInterruption()
+}
+
+func (s *defaultExclusiveStepLifecycle) endPublication() {
 	s.mu.Lock()
 	s.finishPublicationLocked()
 	s.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	return snapshot, nil
 }
 
 func (s *defaultExclusiveStepLifecycle) persistInterruption() error {

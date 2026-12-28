@@ -116,7 +116,7 @@ func (e *Engine) removePendingWork(id runtimeids.QueueItemID) (runtimeinput.Pend
 	if !removed {
 		return runtimeinput.PendingWorkRestoration{}, &runtimeinput.PendingWorkRemovalError{ItemID: id}
 	}
-	e.liveRun.inputsChanged()
+	e.liveRun.settle()
 	item, err := pendingWorkMessage(message)
 	if err != nil {
 		return runtimeinput.PendingWorkRestoration{}, err

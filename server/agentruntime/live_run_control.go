@@ -187,9 +187,10 @@ func (e *Engine) TryInterruptActiveRun() (bool, error) {
 		stoppedMessages    []QueuedUserMessage
 		goalLoop           bool
 		orphaned           bool
+		publishLoss        func() error
 	)
 	tracker := goalLoopInterruptTracker{engine: e}
-	interruptedSnapshot, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot) {
+	interruptedSnapshot, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot, target interruptionTarget) {
 		var stoppedRun *liveRunGroup
 		if snapshot == nil {
 			liveRunInterrupted, stoppedRun, goalLoop = e.liveRun.interruptWhere(func(group *liveRunGroup) bool {
@@ -210,6 +211,9 @@ func (e *Engine) TryInterruptActiveRun() (bool, error) {
 		if goalLoop && !tracker.pending {
 			e.goalLoopState().Stop()
 		}
+		if liveRunInterrupted && target == interruptRetainedRun {
+			publishLoss = e.stepLifecycle.beginRetainedStopLocked()
+		}
 	})
 	tracker.resolve(err, interruptedSnapshot)
 	if len(stoppedMessages) != 0 {
@@ -221,18 +225,10 @@ func (e *Engine) TryInterruptActiveRun() (bool, error) {
 		_, feedback := runtimeErrorFeedback(diagnostic)
 		err = errors.Join(err, e.steerInterruption(feedback))
 	}
-	if interruptedSnapshot == nil {
-		// A retained Run can be stopped between Steps or during maintenance.
-		// Only an interrupted Step performs its own terminal cleanup.
-		if liveRunInterrupted {
-			err = errors.Join(err, e.ClearFailedExecutionClaims())
-		}
-		return liveRunInterrupted, err
+	if publishLoss != nil {
+		err = errors.Join(err, publishLoss())
 	}
-	if err != nil {
-		return true, err
-	}
-	return true, nil
+	return liveRunInterrupted || interruptedSnapshot != nil, err
 }
 
 type goalLoopInterruptTracker struct {
@@ -373,7 +369,7 @@ func (e *Engine) removeStoppedLiveRunQueueItems(remove func() []QueuedUserMessag
 	if len(removed) == 0 {
 		return
 	}
-	e.liveRun.inputsChanged()
+	e.liveRun.settle()
 	e.publishPendingWorkChanged()
 }
 
@@ -598,11 +594,6 @@ func (c *liveRunCoordinator) endAdmission(group *liveRunGroup) {
 	if c.current == group {
 		group.reservations--
 	}
-}
-
-func (c *liveRunCoordinator) inputsChanged() {
-	c.mu.Lock()
-	c.settleAndUnlock()
 }
 
 func (c *liveRunCoordinator) interrupt() (bool, *liveRunGroup, bool) {

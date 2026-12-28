@@ -10,6 +10,8 @@ import (
 
 	"core/server/leases"
 	"core/server/llm"
+	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	"core/shared/runtimeids"
 )
@@ -94,7 +96,8 @@ func TestSteerDuringLeaseFollowUpSuppliesRunAnswer(t *testing.T) {
 }
 
 func TestStopReleasesRetainedRunClaimsDuringMaintenance(t *testing.T) {
-	store := mustCreateTestSession(t)
+	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	owner := leases.New()
 	t.Cleanup(owner.Close)
 	id := store.Identity().ID
@@ -124,10 +127,16 @@ func TestStopReleasesRetainedRunClaimsDuringMaintenance(t *testing.T) {
 	})
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestWait(t, started, "maintenance")
-	stopped, err := engine.TryInterruptActiveRun()
-	if err != nil || !stopped {
-		t.Fatalf("Stop: stopped=%v err=%v", stopped, err)
-	}
+	persisting, allowPersistence := gate.BlockNext()
+	defer allowPersistence()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		if stopped, err := engine.TryInterruptActiveRun(); err != nil || !stopped {
+			t.Errorf("Stop: stopped=%v err=%v", stopped, err)
+		}
+	}()
+	pendingWorkTestWait(t, returned, "Stop admission during blocked persistence")
 	if _, err := handle.Wait(t.Context()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("retained Run: %v", err)
 	}
@@ -138,6 +147,8 @@ func TestStopReleasesRetainedRunClaimsDuringMaintenance(t *testing.T) {
 		t.Fatalf("wait outcome: %+v", result)
 	}
 	unblock()
+	pendingWorkTestWait(t, persisting, "claim loss persistence")
+	allowPersistence()
 	pendingWorkTestNoError(t, <-done)
 }
 
