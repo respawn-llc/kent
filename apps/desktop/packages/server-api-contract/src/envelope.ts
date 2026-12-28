@@ -1,35 +1,26 @@
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { type Envelope, EnvelopeSchema } from "./gen/kent/api/shared/foundation_pb.js";
-import { decodeUnvalidated, encode, validate } from "./message.js";
-
-export class CorrelatedEnvelopeError extends Error {
-  constructor(
-    readonly frame: "call" | "reply",
-    readonly correlation: string,
-    readonly validationError: Error,
-  ) {
-    super(validationError.message, { cause: validationError });
-    this.name = "CorrelatedEnvelopeError";
-  }
-}
+import { decode, decodeUnvalidated, encode } from "./message.js";
 
 export function decodeEnvelope(bytes: Uint8Array): Envelope {
-  const envelope = decodeUnvalidated(EnvelopeSchema, bytes);
+  return decode(EnvelopeSchema, bytes);
+}
+
+export function decodeEnvelopeCorrelation(
+  bytes: Uint8Array,
+): Readonly<{ correlation: string; frame: "call" | "result" | "transportFailure" }> | undefined {
+  let envelope: Envelope;
   try {
-    return validate(EnvelopeSchema, envelope);
-  } catch (error) {
-    const frame = envelope.frame;
-    if (
-      error instanceof Error &&
-      (frame.case === "call" || frame.case === "result" || frame.case === "transportFailure")
-    ) {
-      const correlation = frame.value.correlation;
-      if (correlation !== undefined && correlation.trim().length > 0) {
-        throw new CorrelatedEnvelopeError(frame.case === "call" ? "call" : "reply", correlation, error);
-      }
-    }
-    throw error;
+    envelope = decodeUnvalidated(EnvelopeSchema, bytes);
+  } catch {
+    return undefined;
   }
+  const frame = envelope.frame;
+  if (frame.case !== "call" && frame.case !== "result" && frame.case !== "transportFailure") return undefined;
+  const correlation = frame.value.correlation;
+  return correlation === undefined || correlation.trim().length === 0
+    ? undefined
+    : { correlation, frame: frame.case };
 }
 
 export function encodeEnvelope(envelope: MessageInitShape<typeof EnvelopeSchema>): Uint8Array {
