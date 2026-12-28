@@ -91,10 +91,6 @@ func (s *Store) PrepareSessionSnapshot(ctx context.Context, snapshot session.Per
 	if target.WorktreeReminder != nil {
 		snapshot.Meta.WorktreeReminder = session.CloneWorktreeReminderState(target.WorktreeReminder)
 	}
-	location := sessionLocation{
-		workspaceRoot: workspace.CanonicalRootPath,
-		cwdRelpath:    normalizeSessionCwdRelpath(target.CwdRelpath),
-	}
 	var worktreeID sql.NullString
 	if target.Worktree != nil {
 		worktree, err := sessionWorktreeForWorkspace(ctx, s.queries, target.Worktree.ID, workspace.ID)
@@ -102,10 +98,9 @@ func (s *Store) PrepareSessionSnapshot(ctx context.Context, snapshot session.Per
 			return PreparedSessionSnapshot{}, err
 		}
 		worktreeID = sql.NullString{String: worktree.ID, Valid: true}
-		location.worktreeRoot = worktree.CanonicalRootPath
 	}
 	insert, err := s.prepareSessionInsert(
-		snapshot, location, workspace.ProjectID, sql.NullString{String: workspace.ID, Valid: true}, worktreeID,
+		snapshot, normalizeSessionCwdRelpath(target.CwdRelpath), workspace.ProjectID, sql.NullString{String: workspace.ID, Valid: true}, worktreeID,
 	)
 	if err != nil {
 		return PreparedSessionSnapshot{}, err

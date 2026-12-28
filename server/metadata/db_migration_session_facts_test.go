@@ -156,3 +156,52 @@ VALUES (?, 'b6cde320-4ef9-4a2d-b263-f878616fbc1b', ?, '  draft content
 		}
 	}
 }
+
+func TestSessionFactsCutoverPreservesModeOnlyWorktreeReminder(t *testing.T) {
+	root := t.TempDir()
+	db, err := openDatabaseAtVersionForTest(t, 111)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspaceRoot := filepath.Join(root, "workspace")
+	worktreeRoot := filepath.Join(root, "worktree")
+	execSeed(t, db, "project", `INSERT INTO projects (id, display_name, created_at_unix_ms, updated_at_unix_ms)
+VALUES ('b6cde320-4ef9-4a2d-b263-f878616fbc1b', 'Project', 1000, 1000)`)
+	execSeed(t, db, "workspace", `INSERT INTO workspaces (id, project_id, canonical_root_path, created_at_unix_ms, updated_at_unix_ms)
+VALUES ('workspace', 'b6cde320-4ef9-4a2d-b263-f878616fbc1b', ?, 1000, 1000)`, workspaceRoot)
+	execSeed(t, db, "worktree", `INSERT INTO worktrees (id, workspace_id, canonical_root_path, created_at_unix_ms, updated_at_unix_ms)
+VALUES ('worktree', 'workspace', ?, 1000, 1000)`, worktreeRoot)
+
+	id := runtimeids.NewSessionID().String()
+	relpath := filepath.Join("sessions", id)
+	if err := os.MkdirAll(filepath.Join(root, relpath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	execSeed(t, db, "Session", `INSERT INTO sessions
+(id, project_id, workspace_id, worktree_id, cwd_relpath, artifact_relpath, metadata_json, created_at_unix_ms, updated_at_unix_ms)
+VALUES (?, 'b6cde320-4ef9-4a2d-b263-f878616fbc1b', 'workspace', 'worktree', 'pkg', ?, '{"worktree_reminder":"enter"}', 1000, 1000)`, id, relpath)
+	store := migrateMetadataTestStore(t, root, db)
+
+	if err := store.UpdateSessionExecutionTarget(t.Context(), SessionExecutionTargetUpdate{
+		SessionID:  id,
+		Workspace:  &SessionExecutionTargetUpdateWorkspace{ID: "workspace"},
+		CwdRelpath: ".",
+	}); err != nil {
+		t.Fatalf("change execution target after migration: %v", err)
+	}
+	reopened, err := session.OpenByID(root, id, store.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatalf("reopen migrated Session: %v", err)
+	}
+	want := session.WorktreeReminderState{
+		Mode: session.WorktreeReminderModeEnter,
+		WorktreeContext: session.WorktreeContext{
+			WorktreePath:  worktreeRoot,
+			WorkspaceRoot: workspaceRoot,
+			EffectiveCwd:  filepath.Join(worktreeRoot, "pkg"),
+		},
+	}
+	if reminder := reopened.Meta().WorktreeReminder; reminder == nil || !session.WorktreeReminderStateEqual(*reminder, want) {
+		t.Fatalf("reopened Worktree reminder = %+v, want %+v", reminder, want)
+	}
+}

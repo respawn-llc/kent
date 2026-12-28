@@ -281,14 +281,6 @@ func resolvePersistedSessionRecord(persistenceRoot, sessionID string, storeOpts 
 	return ResolvePersistedSessionRecord(context.Background(), storeOpts.resolver, sessionID)
 }
 
-func resolvePersistedSessionMetaForDir(sessionDir string, storeOpts storeOptions) (*Meta, error) {
-	record, err := resolvePersistedSessionRecordForDir(sessionDir, storeOpts)
-	if err != nil {
-		return nil, err
-	}
-	return record.Meta, nil
-}
-
 func resolvePersistedSessionRecordForDir(sessionDir string, storeOpts storeOptions) (PersistedSessionRecord, error) {
 	if storeOpts.resolver == nil {
 		return PersistedSessionRecord{}, ErrPersistedSessionResolverRequired
@@ -302,25 +294,29 @@ func resolvePersistedSessionRecordForDir(sessionDir string, storeOpts storeOptio
 	if err := validatePersistedSessionRecord(sessionID, record); err != nil {
 		return PersistedSessionRecord{}, err
 	}
-	if err := validatePersistedSessionDir(cleanDir, record.SessionDir); err != nil {
-		return PersistedSessionRecord{}, fmt.Errorf(
-			"session %q scoped dir %q does not match authoritative dir %q: %w",
-			sessionID,
-			cleanDir,
-			record.SessionDir,
-			errResolverRecordSessionDirMismatch,
-		)
+	if err := validateScopedSessionDir(sessionID, cleanDir, record.SessionDir); err != nil {
+		return PersistedSessionRecord{}, err
 	}
 	return record, nil
 }
 
+func validateScopedSessionDir(sessionID, expectedDir, authoritativeDir string) error {
+	if err := validatePersistedSessionDir(expectedDir, authoritativeDir); err != nil {
+		return fmt.Errorf(
+			"session %q scoped dir %q does not match authoritative dir %q: %w",
+			sessionID,
+			expectedDir,
+			authoritativeDir,
+			errResolverRecordSessionDirMismatch,
+		)
+	}
+	return nil
+}
+
 func validatePersistedSessionRecord(sessionID string, record PersistedSessionRecord) error {
 	id := strings.TrimSpace(sessionID)
-	if strings.TrimSpace(record.SessionDir) == "" {
-		return fmt.Errorf("session %q: %w", id, errResolverRecordMissingSessionDir)
-	}
-	if !filepath.IsAbs(record.SessionDir) || filepath.Clean(record.SessionDir) != record.SessionDir {
-		return fmt.Errorf("session %q: %w", id, errResolverRecordRelativeSessionDir)
+	if err := validateResolvedSessionDir(id, record.SessionDir); err != nil {
+		return err
 	}
 	if record.Meta == nil {
 		return fmt.Errorf("session %q: %w", id, errResolverRecordMissingMetadata)
@@ -338,6 +334,16 @@ func validatePersistedSessionRecord(sessionID string, record PersistedSessionRec
 			record.Meta.SessionID,
 			errResolverRecordSessionIDMismatch,
 		)
+	}
+	return nil
+}
+
+func validateResolvedSessionDir(sessionID, dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return fmt.Errorf("session %q: %w", sessionID, errResolverRecordMissingSessionDir)
+	}
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return fmt.Errorf("session %q: %w", sessionID, errResolverRecordRelativeSessionDir)
 	}
 	return nil
 }
@@ -976,7 +982,7 @@ func storeTimestamp(options storeOptions) time.Time {
 func (s *Store) SetUsageState(state *UsageState) (CommitReceipt, error) {
 	normalized := normalizeUsageState(state)
 	receipt, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
-		if usageStatesEqual(meta.UsageState, normalized) && s.persistence != storeInitialized {
+		if meta.UsageState.Equal(normalized) && s.persistence != storeInitialized {
 			return metadataUnchanged, nil
 		}
 
@@ -1169,7 +1175,7 @@ func normalizeUsageState(state *UsageState) *UsageState {
 	return &normalized
 }
 
-func usageStatesEqual(left, right *UsageState) bool {
+func (left *UsageState) Equal(right *UsageState) bool {
 	left = normalizeUsageState(left)
 	right = normalizeUsageState(right)
 	if left == nil || right == nil {

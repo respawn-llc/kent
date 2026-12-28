@@ -1137,12 +1137,12 @@ func TestResolvePersistedSessionRoundTripsRequiredStructuredMetadata(t *testing.
 	store, cfg, binding := newMetadataTestStore(t)
 	sess := createMetadataTestSession(t, store, cfg, binding)
 	reminder := &session.WorktreeReminderState{
-		Mode: session.WorktreeReminderModeEnter,
+		Mode: session.WorktreeReminderModeExit,
 		WorktreeContext: session.WorktreeContext{
 			Branch:        session.OptionalWorktreeBranch("feature/reminder"),
 			WorktreePath:  "/tmp/wt-reminder",
-			WorkspaceRoot: cfg.WorkspaceRoot,
-			EffectiveCwd:  "/tmp/wt-reminder/pkg",
+			WorkspaceRoot: binding.CanonicalRoot,
+			EffectiveCwd:  binding.CanonicalRoot,
 		},
 	}
 	if err := sess.SetWorktreeReminderState(reminder); err != nil {
@@ -1158,14 +1158,29 @@ func TestResolvePersistedSessionRoundTripsRequiredStructuredMetadata(t *testing.
 	}
 	appendMetadataMessage(t, sess, "step-2", session.MessageRoleUser, "establish conversation")
 
-	record, err := store.ResolvePersistedSession(t.Context(), sess.Meta().SessionID)
+	targetCwd, err := os.MkdirTemp(binding.CanonicalRoot, "new-cwd-")
 	if err != nil {
-		t.Fatalf("ResolvePersistedSession: %v", err)
+		t.Fatalf("create new working directory: %v", err)
 	}
-	meta := record.Meta
-	if meta == nil {
-		t.Fatal("resolved metadata is nil")
+	if err := store.UpdateSessionExecutionTarget(t.Context(), SessionExecutionTargetUpdate{
+		SessionID:  sess.Meta().SessionID,
+		Workspace:  &SessionExecutionTargetUpdateWorkspace{ID: binding.WorkspaceID},
+		CwdRelpath: filepath.Base(targetCwd),
+	}); err != nil {
+		t.Fatalf("UpdateSessionExecutionTarget: %v", err)
 	}
+	target, err := store.ResolveSessionExecutionTarget(t.Context(), sess.Meta().SessionID)
+	if err != nil {
+		t.Fatalf("ResolveSessionExecutionTarget: %v", err)
+	}
+	if target.EffectiveWorkdir != targetCwd {
+		t.Fatalf("effective working directory = %q, want %q", target.EffectiveWorkdir, targetCwd)
+	}
+	reopened, err := session.OpenByID(cfg.PersistenceRoot, sess.Meta().SessionID, store.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatalf("session.OpenByID: %v", err)
+	}
+	meta := reopened.Meta()
 	if !meta.ConversationEstablished {
 		t.Fatal("conversation establishment did not round-trip through SQLite")
 	}

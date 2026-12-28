@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -282,8 +283,17 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 		return recordAppendOutcome{}, err
 	}
 	defer joinRecordMutationRelease(&resultErr, release)
-	currentMeta, err := resolvePersistedSessionMetaForDir(location.Dir, s.options)
+	if s.options.resolveAppendState == nil {
+		return recordAppendOutcome{}, errors.New("Session append state resolver is required")
+	}
+	current, err := s.options.resolveAppendState(context.Background(), location.SessionID)
 	if err != nil {
+		return recordAppendOutcome{}, err
+	}
+	if err := validateResolvedSessionDir(location.SessionID, current.SessionDir); err != nil {
+		return recordAppendOutcome{}, err
+	}
+	if err := validateScopedSessionDir(location.SessionID, location.Dir, current.SessionDir); err != nil {
 		return recordAppendOutcome{}, err
 	}
 	s.mu.Lock()
@@ -307,7 +317,7 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 			s.meta.LastSequence,
 		)
 	}
-	if currentMeta.LastSequence != snapshot.Revision() {
+	if current.LastSequence != snapshot.Revision() {
 		s.mu.Unlock()
 		return recordAppendOutcome{}, errors.New("Session transcript advanced through another writer")
 	}

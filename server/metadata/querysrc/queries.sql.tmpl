@@ -1787,7 +1787,7 @@ WHERE workspace_id = sqlc.arg(workspace_id);
 -- name: PreserveDetachedSessionLocations :exec
 UPDATE sessions
 SET detached_workspace_root = sqlc.narg(detached_workspace_root),
-    detached_workspace_container = sqlc.narg(detached_workspace_container)
+    detached_workspace_container = NULL
 WHERE workspace_id = sqlc.arg(workspace_id);
 
 -- name: ListWorktreesByWorkspaceID :many
@@ -1978,29 +1978,14 @@ INSERT INTO sessions (
     sqlc.narg(manual_compact_eligible)
 );
 
--- name: UpdateSessionSequence :exec
+-- name: UpdateSessionProgress :exec
 UPDATE sessions
-SET last_sequence = sqlc.arg(last_sequence)
-WHERE id = sqlc.arg(session_id);
-
--- name: UpdateSessionModelRequestCount :exec
-UPDATE sessions
-SET model_request_count = sqlc.arg(model_request_count)
-WHERE id = sqlc.arg(session_id);
-
--- name: UpdateSessionFirstPromptPreview :exec
-UPDATE sessions
-SET first_prompt_preview = sqlc.arg(first_prompt_preview)
-WHERE id = sqlc.arg(session_id);
-
--- name: UpdateSessionUsage :exec
-UPDATE sessions
-SET usage_state_json = sqlc.narg(usage_state_json)
-WHERE id = sqlc.arg(session_id);
-
--- name: UpdateSessionConversationEstablished :exec
-UPDATE sessions
-SET conversation_established = sqlc.arg(conversation_established)
+SET last_sequence = COALESCE(sqlc.narg(last_sequence), last_sequence),
+    model_request_count = COALESCE(sqlc.narg(model_request_count), model_request_count),
+    first_prompt_preview = COALESCE(sqlc.narg(first_prompt_preview), first_prompt_preview),
+    conversation_established = COALESCE(sqlc.narg(conversation_established), conversation_established),
+    usage_state_json = CASE WHEN CAST(sqlc.arg(update_usage) AS INTEGER)
+                            THEN sqlc.narg(usage_state_json) ELSE usage_state_json END
 WHERE id = sqlc.arg(session_id);
 
 -- name: UpdateSessionRecency :exec
@@ -2385,6 +2370,11 @@ WHERE source_task_id IN (
 DELETE FROM projects
 WHERE id = sqlc.arg(project_id);
 
+-- name: GetSessionAppendState :one
+SELECT artifact_relpath, last_sequence
+FROM sessions
+WHERE id = sqlc.arg(id);
+
 -- name: GetSessionRecordByID :one
 SELECT
     s.id,
@@ -2431,9 +2421,6 @@ SELECT
     s.last_agent_activity_at_unix_ms,
     s.workspace_id,
     w.canonical_root_path AS workspace_root,
-    s.worktree_id,
-    wt.canonical_root_path AS worktree_root,
-    s.cwd_relpath,
     c.session_id AS contract_session_id,
     c.model,
     c.temperature,
@@ -2472,7 +2459,6 @@ SELECT
     r.failure_diagnostic AS rebind_failure_diagnostic
 FROM sessions s
 LEFT JOIN workspaces w ON w.id = s.workspace_id
-LEFT JOIN worktrees wt ON wt.id = s.worktree_id
 LEFT JOIN session_contracts c ON c.session_id = s.id
 LEFT JOIN session_drafts d ON d.session_id = s.id
 LEFT JOIN session_goals g ON g.session_id = s.id

@@ -46,7 +46,7 @@ func changedSessionFacts(prior, next sessionFacts) sessionFactChanges {
 	mark(sessionModelRequestCount, prior.Progress.ModelRequestCount != next.Progress.ModelRequestCount)
 	mark(sessionFirstPromptPreview, prior.Progress.FirstPromptPreview != next.Progress.FirstPromptPreview)
 	mark(sessionConversationEstablished, prior.Progress.ConversationEstablished != next.Progress.ConversationEstablished)
-	mark(sessionUsage, !sessionUsageEqual(prior.Usage, next.Usage))
+	mark(sessionUsage, !prior.Usage.Equal(next.Usage))
 	mark(sessionRecency, prior.Progress.UpdatedAtUnixMs != next.Progress.UpdatedAtUnixMs)
 	mark(sessionSettings, prior.Settings != next.Settings)
 	mark(sessionWorktreeSwitchReminder, prior.Switch != next.Switch)
@@ -79,15 +79,15 @@ type sessionInsert struct {
 
 func (s *Store) prepareSessionInsert(
 	snapshot session.PersistedStoreSnapshot,
-	location sessionLocation,
+	cwdRelpath string,
 	projectID string,
 	workspaceID, worktreeID sql.NullString,
 ) (sessionInsert, error) {
-	facts, err := normalizeSessionFacts(snapshot.Meta, location)
+	facts, err := normalizeSessionFacts(snapshot.Meta)
 	if err != nil {
 		return sessionInsert{}, err
 	}
-	params, err := s.sessionInsertParams(snapshot, facts, projectID, workspaceID, worktreeID, location.cwdRelpath)
+	params, err := s.sessionInsertParams(snapshot, facts, projectID, workspaceID, worktreeID, cwdRelpath)
 	if err != nil {
 		return sessionInsert{}, err
 	}
@@ -113,43 +113,25 @@ func (c sessionFactChanges) write(ctx context.Context, q *sqlitegen.Queries, nex
 			return fmt.Errorf("mark Session visible on launch: %w", err)
 		}
 	}
-	if c&sessionSequence != 0 {
-		if err := q.UpdateSessionSequence(ctx, sqlitegen.UpdateSessionSequenceParams{
-			SessionID: id, LastSequence: next.Progress.LastSequence,
-		}); err != nil {
-			return fmt.Errorf("update Session sequence: %w", err)
+	const progress = sessionSequence | sessionModelRequestCount | sessionFirstPromptPreview | sessionConversationEstablished | sessionUsage
+	if c&progress != 0 {
+		params := sqlitegen.UpdateSessionProgressParams{
+			SessionID:               id,
+			LastSequence:            sql.NullInt64{Int64: next.Progress.LastSequence, Valid: c&sessionSequence != 0},
+			ModelRequestCount:       sql.NullInt64{Int64: next.Progress.ModelRequestCount, Valid: c&sessionModelRequestCount != 0},
+			FirstPromptPreview:      sql.NullString{String: next.Progress.FirstPromptPreview, Valid: c&sessionFirstPromptPreview != 0},
+			ConversationEstablished: sql.NullInt64{Int64: next.Progress.ConversationEstablished, Valid: c&sessionConversationEstablished != 0},
+			UpdateUsage:             boolToInt64(c&sessionUsage != 0),
 		}
-	}
-	if c&sessionModelRequestCount != 0 {
-		if err := q.UpdateSessionModelRequestCount(ctx, sqlitegen.UpdateSessionModelRequestCountParams{
-			SessionID: id, ModelRequestCount: next.Progress.ModelRequestCount,
-		}); err != nil {
-			return fmt.Errorf("update Session model request count: %w", err)
+		if c&sessionUsage != 0 {
+			usage, err := encodeSessionUsage(next.Usage)
+			if err != nil {
+				return err
+			}
+			params.UsageStateJson = usage
 		}
-	}
-	if c&sessionFirstPromptPreview != 0 {
-		if err := q.UpdateSessionFirstPromptPreview(ctx, sqlitegen.UpdateSessionFirstPromptPreviewParams{
-			SessionID: id, FirstPromptPreview: next.Progress.FirstPromptPreview,
-		}); err != nil {
-			return fmt.Errorf("update Session first prompt preview: %w", err)
-		}
-	}
-	if c&sessionConversationEstablished != 0 {
-		if err := q.UpdateSessionConversationEstablished(ctx, sqlitegen.UpdateSessionConversationEstablishedParams{
-			SessionID: id, ConversationEstablished: next.Progress.ConversationEstablished,
-		}); err != nil {
-			return fmt.Errorf("update Session conversation established: %w", err)
-		}
-	}
-	if c&sessionUsage != 0 {
-		usage, err := encodeSessionUsage(next.Usage)
-		if err != nil {
-			return err
-		}
-		if err := q.UpdateSessionUsage(ctx, sqlitegen.UpdateSessionUsageParams{
-			SessionID: id, UsageStateJson: usage,
-		}); err != nil {
-			return fmt.Errorf("update Session usage: %w", err)
+		if err := q.UpdateSessionProgress(ctx, params); err != nil {
+			return fmt.Errorf("update Session progress: %w", err)
 		}
 	}
 	if c&sessionRecency != 0 {

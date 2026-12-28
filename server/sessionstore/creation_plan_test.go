@@ -193,10 +193,7 @@ func TestCommittedCreationPreservesExistingConversation(t *testing.T) {
 	if _, err := os.Stat(snapshot.SessionDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("preparation created artifacts: %v", err)
 	}
-	options := []StoreOption{
-		WithPersistenceObserver(sessionTestPersistence),
-		WithPersistedSessionResolver(sessionTestPersistence),
-	}
+	options := sessionTestPersistence.options()
 	if _, err := MaterializeCommittedCreation(t.Context(), plan, options...); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("uncommitted creation = %v", err)
 	}
@@ -317,7 +314,7 @@ func TestCommittedCreationRejectsDamagedEstablishedArtifacts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			options := []StoreOption{WithPersistenceObserver(sessionTestPersistence), WithPersistedSessionResolver(sessionTestPersistence)}
+			options := sessionTestPersistence.options()
 			store, err := MaterializeCreation(t.Context(), plan, options...)
 			if err != nil {
 				t.Fatal(err)

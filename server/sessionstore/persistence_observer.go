@@ -44,6 +44,11 @@ type PersistenceObserver interface {
 	ObservePersistedStore(ctx context.Context, snapshot PersistedStoreSnapshot) (CommitReceipt, error)
 }
 
+type AppendState struct {
+	SessionDir   string
+	LastSequence int64
+}
+
 type PersistedEventLogReconciliation struct {
 	SessionID               string
 	ObservedLastSequence    int64

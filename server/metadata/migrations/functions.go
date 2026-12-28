@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -72,6 +73,22 @@ var registerMetadataSQLiteFunctionsErr error
 
 func registerMetadataSQLiteFunctions() error {
 	registerMetadataSQLiteFunctionsOnce.Do(func() {
+		registerMetadataSQLiteFunctionsErr = sqlitedriver.RegisterDeterministicScalarFunction(
+			"kent_migration_workspace_name_v1", 1,
+			func(_ *sqlitedriver.FunctionContext, args []driver.Value) (driver.Value, error) {
+				if args[0] == nil {
+					return nil, nil
+				}
+				root, err := migrationStringArgument(args[0], "Workspace root")
+				if err != nil {
+					return nil, err
+				}
+				return filepath.Base(root), nil
+			},
+		)
+		if registerMetadataSQLiteFunctionsErr != nil {
+			return
+		}
 		registerMetadataSQLiteFunctionsErr = sqlitedriver.RegisterDeterministicScalarFunction(
 			migrationCurrentInputValuesFunction,
 			10,

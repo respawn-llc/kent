@@ -276,6 +276,7 @@ func (s *Store) sessionStoreOptions(observer sessionObserver) []session.StoreOpt
 	return []session.StoreOption{
 		session.WithPersistenceObserver(observer),
 		session.WithPersistedSessionResolver(s),
+		session.WithAppendStateResolver(s.resolveSessionAppendState),
 		session.WithSessionContextFactWriter(s),
 		session.WithRecordStorage(s.sessionRecords),
 	}
@@ -602,7 +603,6 @@ func updateSessionExecutionTarget(ctx context.Context, q *sqlitegen.Queries, upd
 		return errors.New("session id is required")
 	}
 	workspaceID := sql.NullString{}
-	location := sessionLocation{cwdRelpath: normalizeSessionCwdRelpath(update.CwdRelpath)}
 	if update.Workspace != nil {
 		trimmedWorkspaceID := strings.TrimSpace(update.Workspace.ID)
 		if trimmedWorkspaceID == "" {
@@ -619,11 +619,9 @@ func updateSessionExecutionTarget(ctx context.Context, q *sqlitegen.Queries, upd
 		if trimmedWorktreeID == "" {
 			return ErrWorktreeIDRequired
 		}
-		worktree, err := sessionWorktreeForWorkspace(ctx, q, trimmedWorktreeID, workspaceID.String)
-		if err != nil {
+		if _, err := sessionWorktreeForWorkspace(ctx, q, trimmedWorktreeID, workspaceID.String); err != nil {
 			return err
 		}
-		location.worktreeRoot = worktree.CanonicalRootPath
 		worktreeID = sql.NullString{String: trimmedWorktreeID, Valid: true}
 	}
 	var expectedWorktreeID sql.NullString
@@ -633,21 +631,14 @@ func updateSessionExecutionTarget(ctx context.Context, q *sqlitegen.Queries, upd
 		}
 		expectedWorktreeID = sql.NullString{String: *update.ExpectedWorktreeID, Valid: true}
 	}
-	if update.WorktreeReminder != nil && workspaceID.Valid {
-		workspace, err := q.GetWorkspaceByID(ctx, workspaceID.String)
-		if err != nil {
-			return fmt.Errorf("get session execution workspace: %w", err)
-		}
-		location.workspaceRoot = workspace.CanonicalRootPath
-	}
-	reminder, err := sessionWorktreeSwitch(trimmedSessionID, update.WorktreeReminder, location)
+	reminder, err := sessionWorktreeSwitch(trimmedSessionID, update.WorktreeReminder)
 	if err != nil {
 		return err
 	}
 	params := sqlitegen.UpdateSessionExecutionTargetByIDParams{
 		WorkspaceID:                   workspaceID,
 		WorktreeID:                    worktreeID,
-		CwdRelpath:                    location.cwdRelpath,
+		CwdRelpath:                    normalizeSessionCwdRelpath(update.CwdRelpath),
 		SessionID:                     trimmedSessionID,
 		ExpectedWorktreeID:            expectedWorktreeID,
 		UpdateWorktreeReminder:        boolToInt64(update.WorktreeReminder != nil),
@@ -1099,9 +1090,8 @@ func (s *Store) UnlinkProjectWorkspaceWithRuntimeBlockers(ctx context.Context, p
 		return nil, err
 	}
 	if err := q.PreserveDetachedSessionLocations(ctx, sqlitegen.PreserveDetachedSessionLocationsParams{
-		WorkspaceID:                sql.NullString{String: workspace.ID, Valid: true},
-		DetachedWorkspaceRoot:      optionalNonemptySessionFact(workspace.CanonicalRootPath),
-		DetachedWorkspaceContainer: optionalNonemptySessionFact(filepath.Base(workspace.CanonicalRootPath)),
+		WorkspaceID:           sql.NullString{String: workspace.ID, Valid: true},
+		DetachedWorkspaceRoot: optionalNonemptySessionFact(workspace.CanonicalRootPath),
 	}); err != nil {
 		return nil, fmt.Errorf("preserve detached session locations: %w", err)
 	}
@@ -1957,6 +1947,21 @@ func (s *Store) ResolvePersistedSession(ctx context.Context, sessionID string) (
 	return record.PersistedSessionRecord, err
 }
 
+func (s *Store) resolveSessionAppendState(ctx context.Context, sessionID string) (session.AppendState, error) {
+	row, err := s.queries.GetSessionAppendState(ctx, sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return session.AppendState{}, fmt.Errorf("%w: %q", session.ErrSessionNotFound, sessionID)
+	}
+	if err != nil {
+		return session.AppendState{}, fmt.Errorf("get Session append state: %w", err)
+	}
+	dir, err := sessionArtifactPathWithinRoot(s.persistenceRoot, row.ArtifactRelpath)
+	if err != nil {
+		return session.AppendState{}, err
+	}
+	return session.AppendState{SessionDir: dir, LastSequence: row.LastSequence}, nil
+}
+
 type sessionRecord struct {
 	session.PersistedSessionRecord
 	launchVisible bool
@@ -2214,10 +2219,9 @@ func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.Pers
 }
 
 type sessionWriteIntent struct {
-	facts    sessionFacts
-	changes  sessionFactChanges
-	location sessionLocation
-	insert   bool
+	facts   sessionFacts
+	changes sessionFactChanges
+	insert  bool
 }
 
 func (s *Store) upsertSessionSnapshotWithQueries(
@@ -2246,22 +2250,17 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 		if !target.WorkspaceID.Valid {
 			workspaceRoot = target.DetachedWorkspaceRoot
 		}
-		location := sessionLocation{
-			workspaceRoot: workspaceRoot.String,
-			worktreeRoot:  target.WorktreeRoot.String,
-			cwdRelpath:    target.CwdRelpath,
-		}
 		if strings.TrimSpace(workspaceRoot.String) == "" {
 			return sessionWriteIntent{}, fmt.Errorf("session %q: %w", snapshot.Meta.SessionID, errSessionWorkspaceRootRequired)
 		}
 		if !target.WorkspaceID.Valid && strings.TrimSpace(sessionWorkspaceContainer(workspaceRoot.String, target.DetachedWorkspaceContainer)) == "" {
 			return sessionWriteIntent{}, fmt.Errorf("session %q: %w", snapshot.Meta.SessionID, errSessionWorkspaceContainerRequired)
 		}
-		priorFacts, err := sessionEditFacts(*prior, location, workspaceRoot)
+		priorFacts, err := sessionEditFacts(*prior, workspaceRoot)
 		if err != nil {
 			return sessionWriteIntent{}, err
 		}
-		next, err := sessionEditFacts(snapshot.Meta, location, workspaceRoot)
+		next, err := sessionEditFacts(snapshot.Meta, workspaceRoot)
 		if err != nil {
 			return sessionWriteIntent{}, err
 		}
@@ -2269,7 +2268,7 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 		if err := changes.write(ctx, q, next); err != nil {
 			return sessionWriteIntent{}, err
 		}
-		return sessionWriteIntent{facts: next, changes: changes, location: location}, nil
+		return sessionWriteIntent{facts: next, changes: changes}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return sessionWriteIntent{}, fmt.Errorf("get existing session execution target: %w", err)
@@ -2298,9 +2297,8 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 	if err != nil {
 		return sessionWriteIntent{}, err
 	}
-	location := sessionLocation{workspaceRoot: binding.CanonicalRoot, cwdRelpath: "."}
 	insert, err := s.prepareSessionInsert(
-		snapshot, location, binding.ProjectID, sql.NullString{String: binding.WorkspaceID, Valid: true}, sql.NullString{},
+		snapshot, ".", binding.ProjectID, sql.NullString{String: binding.WorkspaceID, Valid: true}, sql.NullString{},
 	)
 	if err != nil {
 		return sessionWriteIntent{}, err
@@ -2308,10 +2306,10 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 	if err := insert.write(ctx, q); err != nil {
 		return sessionWriteIntent{}, err
 	}
-	return sessionWriteIntent{facts: insert.facts, changes: allSessionFacts, location: location, insert: true}, nil
+	return sessionWriteIntent{facts: insert.facts, changes: allSessionFacts, insert: true}, nil
 }
 
-func sessionEditFacts(meta session.Meta, location sessionLocation, workspaceRoot sql.NullString) (sessionFacts, error) {
+func sessionEditFacts(meta session.Meta, workspaceRoot sql.NullString) (sessionFacts, error) {
 	if meta.WorktreeReminder != nil && workspaceRoot.Valid && meta.WorkspaceRoot != workspaceRoot.String {
 		sameRoot, err := canonicalWorkspaceRootsEqual(meta.WorkspaceRoot, workspaceRoot.String)
 		if err != nil {
@@ -2321,7 +2319,7 @@ func sessionEditFacts(meta session.Meta, location sessionLocation, workspaceRoot
 			meta.WorktreeReminder = nil
 		}
 	}
-	return normalizeSessionFacts(meta, location)
+	return normalizeSessionFacts(meta)
 }
 
 func nullableContextFactInt(value *int) sql.NullInt64 {
@@ -2690,7 +2688,7 @@ func (s *Store) resolveSessionCommit(ctx context.Context, expected sessionWriteI
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	persisted, err := normalizeSessionFacts(*record.Meta, expected.location)
+	persisted, err := normalizeSessionFacts(*record.Meta)
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}

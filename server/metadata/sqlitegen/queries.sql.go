@@ -2112,6 +2112,25 @@ func (q *Queries) GetProjectWorkflowUnlinkState(ctx context.Context, projectID s
 	return i, err
 }
 
+const getSessionAppendState = `-- name: GetSessionAppendState :one
+SELECT artifact_relpath, last_sequence
+FROM sessions
+WHERE id = ?1
+`
+
+type GetSessionAppendStateRow struct {
+	ArtifactRelpath string
+	LastSequence    int64
+}
+
+func (q *Queries) GetSessionAppendState(ctx context.Context, id string) (GetSessionAppendStateRow, error) {
+	row := q.db.QueryRowContext(ctx, getSessionAppendState, id)
+	var i GetSessionAppendStateRow
+	err := recordQueryError(ctx, row.Scan(&i.ArtifactRelpath, &i.LastSequence), getSessionAppendState, 1)
+
+	return i, err
+}
+
 const getSessionChatSettingsTaskIdentity = `-- name: GetSessionChatSettingsTaskIdentity :one
 SELECT
     task.id AS task_id,
@@ -2278,9 +2297,6 @@ SELECT
     s.last_agent_activity_at_unix_ms,
     s.workspace_id,
     w.canonical_root_path AS workspace_root,
-    s.worktree_id,
-    wt.canonical_root_path AS worktree_root,
-    s.cwd_relpath,
     c.session_id AS contract_session_id,
     c.model,
     c.temperature,
@@ -2319,7 +2335,6 @@ SELECT
     r.failure_diagnostic AS rebind_failure_diagnostic
 FROM sessions s
 LEFT JOIN workspaces w ON w.id = s.workspace_id
-LEFT JOIN worktrees wt ON wt.id = s.worktree_id
 LEFT JOIN session_contracts c ON c.session_id = s.id
 LEFT JOIN session_drafts d ON d.session_id = s.id
 LEFT JOIN session_goals g ON g.session_id = s.id
@@ -2373,9 +2388,6 @@ type GetSessionRecordByIDRow struct {
 	LastAgentActivityAtUnixMs       sql.NullInt64
 	WorkspaceID                     sql.NullString
 	WorkspaceRoot                   sql.NullString
-	WorktreeID                      sql.NullString
-	WorktreeRoot                    sql.NullString
-	CwdRelpath                      string
 	ContractSessionID               sql.NullString
 	Model                           sql.NullString
 	Temperature                     sql.NullFloat64
@@ -2462,9 +2474,6 @@ func (q *Queries) GetSessionRecordByID(ctx context.Context, sessionID string) (G
 		&i.LastAgentActivityAtUnixMs,
 		&i.WorkspaceID,
 		&i.WorkspaceRoot,
-		&i.WorktreeID,
-		&i.WorktreeRoot,
-		&i.CwdRelpath,
 		&i.ContractSessionID,
 		&i.Model,
 		&i.Temperature,
@@ -8860,19 +8869,18 @@ func (q *Queries) OngoingBranchSession(ctx context.Context, arg OngoingBranchSes
 const preserveDetachedSessionLocations = `-- name: PreserveDetachedSessionLocations :exec
 UPDATE sessions
 SET detached_workspace_root = ?1,
-    detached_workspace_container = ?2
-WHERE workspace_id = ?3
+    detached_workspace_container = NULL
+WHERE workspace_id = ?2
 `
 
 type PreserveDetachedSessionLocationsParams struct {
-	DetachedWorkspaceRoot      sql.NullString
-	DetachedWorkspaceContainer sql.NullString
-	WorkspaceID                sql.NullString
+	DetachedWorkspaceRoot sql.NullString
+	WorkspaceID           sql.NullString
 }
 
 func (q *Queries) PreserveDetachedSessionLocations(ctx context.Context, arg PreserveDetachedSessionLocationsParams) error {
-	_, err := q.db.ExecContext(ctx, preserveDetachedSessionLocations, arg.DetachedWorkspaceRoot, arg.DetachedWorkspaceContainer, arg.WorkspaceID)
-	err = recordQueryError(ctx, err, preserveDetachedSessionLocations, 3)
+	_, err := q.db.ExecContext(ctx, preserveDetachedSessionLocations, arg.DetachedWorkspaceRoot, arg.WorkspaceID)
+	err = recordQueryError(ctx, err, preserveDetachedSessionLocations, 2)
 	return err
 }
 
@@ -9595,23 +9603,6 @@ func (q *Queries) UpdateSessionContextFacts(ctx context.Context, arg UpdateSessi
 	return result.RowsAffected()
 }
 
-const updateSessionConversationEstablished = `-- name: UpdateSessionConversationEstablished :exec
-UPDATE sessions
-SET conversation_established = ?1
-WHERE id = ?2
-`
-
-type UpdateSessionConversationEstablishedParams struct {
-	ConversationEstablished int64
-	SessionID               string
-}
-
-func (q *Queries) UpdateSessionConversationEstablished(ctx context.Context, arg UpdateSessionConversationEstablishedParams) error {
-	_, err := q.db.ExecContext(ctx, updateSessionConversationEstablished, arg.ConversationEstablished, arg.SessionID)
-	err = recordQueryError(ctx, err, updateSessionConversationEstablished, 2)
-	return err
-}
-
 const updateSessionExecutionTargetByID = `-- name: UpdateSessionExecutionTargetByID :execrows
 UPDATE sessions
 SET
@@ -9678,23 +9669,6 @@ func (q *Queries) UpdateSessionExecutionTargetByID(ctx context.Context, arg Upda
 	return result.RowsAffected()
 }
 
-const updateSessionFirstPromptPreview = `-- name: UpdateSessionFirstPromptPreview :exec
-UPDATE sessions
-SET first_prompt_preview = ?1
-WHERE id = ?2
-`
-
-type UpdateSessionFirstPromptPreviewParams struct {
-	FirstPromptPreview string
-	SessionID          string
-}
-
-func (q *Queries) UpdateSessionFirstPromptPreview(ctx context.Context, arg UpdateSessionFirstPromptPreviewParams) error {
-	_, err := q.db.ExecContext(ctx, updateSessionFirstPromptPreview, arg.FirstPromptPreview, arg.SessionID)
-	err = recordQueryError(ctx, err, updateSessionFirstPromptPreview, 2)
-	return err
-}
-
 const updateSessionIdentity = `-- name: UpdateSessionIdentity :execrows
 UPDATE sessions
 SET name = ?1,
@@ -9748,20 +9722,39 @@ func (q *Queries) UpdateSessionManualCompactEligibility(ctx context.Context, arg
 	return result.RowsAffected()
 }
 
-const updateSessionModelRequestCount = `-- name: UpdateSessionModelRequestCount :exec
+const updateSessionProgress = `-- name: UpdateSessionProgress :exec
 UPDATE sessions
-SET model_request_count = ?1
-WHERE id = ?2
+SET last_sequence = COALESCE(?1, last_sequence),
+    model_request_count = COALESCE(?2, model_request_count),
+    first_prompt_preview = COALESCE(?3, first_prompt_preview),
+    conversation_established = COALESCE(?4, conversation_established),
+    usage_state_json = CASE WHEN CAST(?5 AS INTEGER)
+                            THEN ?6 ELSE usage_state_json END
+WHERE id = ?7
 `
 
-type UpdateSessionModelRequestCountParams struct {
-	ModelRequestCount int64
-	SessionID         string
+type UpdateSessionProgressParams struct {
+	LastSequence            sql.NullInt64
+	ModelRequestCount       sql.NullInt64
+	FirstPromptPreview      sql.NullString
+	ConversationEstablished sql.NullInt64
+	UpdateUsage             int64
+	UsageStateJson          sql.NullString
+	SessionID               string
 }
 
-func (q *Queries) UpdateSessionModelRequestCount(ctx context.Context, arg UpdateSessionModelRequestCountParams) error {
-	_, err := q.db.ExecContext(ctx, updateSessionModelRequestCount, arg.ModelRequestCount, arg.SessionID)
-	err = recordQueryError(ctx, err, updateSessionModelRequestCount, 2)
+func (q *Queries) UpdateSessionProgress(ctx context.Context, arg UpdateSessionProgressParams) error {
+	_, err := q.db.ExecContext(ctx, updateSessionProgress,
+		arg.LastSequence,
+		arg.ModelRequestCount,
+		arg.FirstPromptPreview,
+		arg.ConversationEstablished,
+		arg.UpdateUsage,
+		arg.UsageStateJson,
+		arg.SessionID,
+	)
+	err = recordQueryError(ctx, err, updateSessionProgress, 7)
+
 	return err
 }
 
@@ -9779,23 +9772,6 @@ type UpdateSessionRecencyParams struct {
 func (q *Queries) UpdateSessionRecency(ctx context.Context, arg UpdateSessionRecencyParams) error {
 	_, err := q.db.ExecContext(ctx, updateSessionRecency, arg.UpdatedAtUnixMs, arg.SessionID)
 	err = recordQueryError(ctx, err, updateSessionRecency, 2)
-	return err
-}
-
-const updateSessionSequence = `-- name: UpdateSessionSequence :exec
-UPDATE sessions
-SET last_sequence = ?1
-WHERE id = ?2
-`
-
-type UpdateSessionSequenceParams struct {
-	LastSequence int64
-	SessionID    string
-}
-
-func (q *Queries) UpdateSessionSequence(ctx context.Context, arg UpdateSessionSequenceParams) error {
-	_, err := q.db.ExecContext(ctx, updateSessionSequence, arg.LastSequence, arg.SessionID)
-	err = recordQueryError(ctx, err, updateSessionSequence, 2)
 	return err
 }
 
@@ -9860,23 +9836,6 @@ func (q *Queries) UpdateSessionSettings(ctx context.Context, arg UpdateSessionSe
 		return 0, err
 	}
 	return result.RowsAffected()
-}
-
-const updateSessionUsage = `-- name: UpdateSessionUsage :exec
-UPDATE sessions
-SET usage_state_json = ?1
-WHERE id = ?2
-`
-
-type UpdateSessionUsageParams struct {
-	UsageStateJson sql.NullString
-	SessionID      string
-}
-
-func (q *Queries) UpdateSessionUsage(ctx context.Context, arg UpdateSessionUsageParams) error {
-	_, err := q.db.ExecContext(ctx, updateSessionUsage, arg.UsageStateJson, arg.SessionID)
-	err = recordQueryError(ctx, err, updateSessionUsage, 2)
-	return err
 }
 
 const updateSessionWorktreeReminder = `-- name: UpdateSessionWorktreeReminder :execrows

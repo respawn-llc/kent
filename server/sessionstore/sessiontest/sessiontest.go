@@ -94,6 +94,7 @@ func (p *Persistence) Options() []session.StoreOption {
 	return []session.StoreOption{
 		session.WithPersistenceObserver(p),
 		session.WithPersistedSessionResolver(p),
+		session.WithAppendStateResolver(p.resolveAppendState),
 		session.WithSessionContextFactWriter(p),
 		session.WithRecordStorage(p.recordStorage),
 	}
@@ -212,6 +213,14 @@ func (p *Persistence) ResolvePersistedSession(_ context.Context, sessionID strin
 		return session.PersistedSessionRecord{}, session.ErrSessionNotFound
 	}
 	return record, nil
+}
+
+func (p *Persistence) resolveAppendState(ctx context.Context, sessionID string) (session.AppendState, error) {
+	record, err := p.ResolvePersistedSession(ctx, sessionID)
+	if err != nil {
+		return session.AppendState{}, err
+	}
+	return session.AppendState{SessionDir: record.SessionDir, LastSequence: record.Meta.LastSequence}, nil
 }
 
 func (*Persistence) ChatSettingsTaskIdentityForSession(

@@ -413,6 +413,52 @@ func TestStaleEventViewDoesNotEraseNewerCommittedUsage(t *testing.T) {
 	}
 }
 
+func TestTranscriptAppendWithAlreadyHydratedSession(t *testing.T) {
+	t.Parallel()
+	metadataStore, cfg, binding := newMetadataTestStore(t)
+	created := createMetadataTestSession(t, metadataStore, cfg, binding)
+	staleLog, err := created.MaterializeEventLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := metadataStore.ResolvePersistedSession(t.Context(), created.Meta().SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := session.OpenResolved(record, append(metadataStore.AuthoritativeSessionStoreOptions(), session.WithPersistedSessionResolver(nil))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := opened.MaterializeEventLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := log.BorrowTranscriptWriter()
+	defer writer.Release()
+	appended, receipt, err := writer.AppendRecord(nil, session.MessageRecord{
+		Role:    session.MessageRoleUser,
+		Content: metadataStringPointer("input"),
+	})
+	if err != nil || !receipt.Committed {
+		t.Fatalf("append to hydrated Session: receipt=%+v error=%v", receipt, err)
+	}
+	staleWriter := staleLog.BorrowTranscriptWriter()
+	defer staleWriter.Release()
+	if _, receipt, err := staleWriter.AppendRecord(nil, session.MessageRecord{
+		Role:    session.MessageRoleUser,
+		Content: metadataStringPointer("stale input"),
+	}); err == nil || receipt.Committed {
+		t.Fatalf("append through stale Session: receipt=%+v error=%v", receipt, err)
+	}
+	reopened, err := session.Open(created.Dir(), metadataStore.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Meta().LastSequence; got != appended.Seq() {
+		t.Fatalf("reopened Session sequence = %d, want %d", got, appended.Seq())
+	}
+}
+
 func TestConcurrentSessionPersistencePublishesSnapshotsInMutationOrder(t *testing.T) {
 	t.Parallel()
 	metadataStore, cfg, binding := newMetadataTestStore(t)

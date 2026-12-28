@@ -251,7 +251,6 @@ func (s *Store) CommitSessionWorkspaceRetarget(ctx context.Context, plan Session
 	if err != nil {
 		return SessionWorkspaceRetargetResult{}, err
 	}
-	location := sessionLocation{workspaceRoot: binding.CanonicalRoot, cwdRelpath: "."}
 	var targetWorktreeID sql.NullString
 	if plan.TargetWorktreeID != nil {
 		worktreeID := strings.TrimSpace(*plan.TargetWorktreeID)
@@ -264,13 +263,12 @@ func (s *Store) CommitSessionWorkspaceRetarget(ctx context.Context, plan Session
 			return SessionWorkspaceRetargetResult{}, errors.New("target worktree changed while rebinding")
 		}
 		targetWorktreeID = sql.NullString{String: worktreeID, Valid: true}
-		location.worktreeRoot = worktree.CanonicalRootPath
 	}
 	rebind, err := sessionRebindFacts(plan.SessionID, plan.RebindReminder)
 	if err != nil {
 		return SessionWorkspaceRetargetResult{}, err
 	}
-	worktreeSwitch, err := sessionWorktreeSwitch(plan.SessionID, plan.WorktreeReminder, location)
+	worktreeSwitch, err := sessionWorktreeSwitch(plan.SessionID, plan.WorktreeReminder)
 	if err != nil {
 		return SessionWorkspaceRetargetResult{}, err
 	}

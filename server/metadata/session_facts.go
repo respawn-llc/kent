@@ -14,7 +14,6 @@ import (
 	"core/shared/config"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 	"core/shared/toolspec"
 
 	"github.com/google/uuid"
@@ -109,7 +108,7 @@ func (s *Store) sessionInsertParams(
 	return params, nil
 }
 
-func normalizeSessionFacts(meta session.Meta, location sessionLocation) (sessionFacts, error) {
+func normalizeSessionFacts(meta session.Meta) (sessionFacts, error) {
 	category, err := nullableSessionCategory(meta.SessionID, meta.Category)
 	if err != nil {
 		return sessionFacts{}, err
@@ -155,7 +154,7 @@ func normalizeSessionFacts(meta session.Meta, location sessionLocation) (session
 	if state := meta.ActiveWorkflowAssignmentState; state != nil {
 		settings.AssignmentIdentity = NullableString(state.Identity)
 	}
-	worktreeSwitch, err := sessionWorktreeSwitch(meta.SessionID, meta.WorktreeReminder, location)
+	worktreeSwitch, err := sessionWorktreeSwitch(meta.SessionID, meta.WorktreeReminder)
 	if err != nil {
 		return sessionFacts{}, err
 	}
@@ -322,15 +321,13 @@ func sessionMetaFromRecordRow(row sqlitegen.GetSessionRecordByIDRow, tools []sql
 	if row.AssignmentInitialized != 0 {
 		assignment = &session.ActiveWorkflowAssignmentState{Identity: OptionalString(row.AssignmentIdentity)}
 	}
-	location := sessionLocation{
-		workspaceRoot: row.WorkspaceRoot.String, worktreeRoot: row.WorktreeRoot.String, cwdRelpath: row.CwdRelpath,
-	}
+	workspaceRoot := row.WorkspaceRoot.String
 	var workspaceName sql.NullString
 	if !row.WorkspaceID.Valid {
-		location.workspaceRoot = row.DetachedWorkspaceRoot.String
+		workspaceRoot = row.DetachedWorkspaceRoot.String
 		workspaceName = row.DetachedWorkspaceContainer
 	}
-	switchReminder, err := worktreeReminderFromRow(row, location)
+	switchReminder, err := worktreeReminderFromRow(row)
 	if err != nil {
 		return session.Meta{}, err
 	}
@@ -351,8 +348,8 @@ func sessionMetaFromRecordRow(row sqlitegen.GetSessionRecordByIDRow, tools []sql
 		ProtectedInputDraft:             OptionalString(row.ProtectedInputDraft),
 		PreviousSessionID:               previousSessionID,
 		ParentAgentSessionID:            parentAgentSessionID,
-		WorkspaceRoot:                   location.workspaceRoot,
-		WorkspaceContainer:              sessionWorkspaceContainer(location.workspaceRoot, workspaceName),
+		WorkspaceRoot:                   workspaceRoot,
+		WorkspaceContainer:              sessionWorkspaceContainer(workspaceRoot, workspaceName),
 		Continuation:                    settings.continuation,
 		ConnectionID:                    settings.connection,
 		ChatSettings:                    settings.chat,
@@ -380,20 +377,6 @@ func normalizeSessionUsage(usage *session.UsageState) *session.UsageState {
 		return nil
 	}
 	return usage
-}
-
-func sessionUsageEqual(left, right *session.UsageState) bool {
-	if left == nil || right == nil {
-		return left == right
-	}
-	return textutil.EqualOptional(left.InputTokens, right.InputTokens) &&
-		textutil.EqualOptional(left.OutputTokens, right.OutputTokens) &&
-		textutil.EqualOptional(left.CachedInputTokens, right.CachedInputTokens) &&
-		textutil.EqualOptional(left.ReportedContextTokens, right.ReportedContextTokens) &&
-		left.WindowTokens == right.WindowTokens &&
-		left.EstimatedProviderTokens == right.EstimatedProviderTokens &&
-		left.TotalInputTokens == right.TotalInputTokens &&
-		left.TotalCachedInputTokens == right.TotalCachedInputTokens
 }
 
 func encodeSessionUsage(usage *session.UsageState) (sql.NullString, error) {
@@ -527,7 +510,7 @@ func (l sessionLocation) effectiveCwd() string {
 }
 
 func sessionWorktreeSwitch(
-	id string, reminder *session.WorktreeReminderState, location sessionLocation,
+	id string, reminder *session.WorktreeReminderState,
 ) (sqlitegen.UpdateSessionWorktreeReminderParams, error) {
 	params := sqlitegen.UpdateSessionWorktreeReminderParams{SessionID: id}
 	if reminder == nil {
@@ -542,27 +525,23 @@ func sessionWorktreeSwitch(
 		params.WorktreeReminderContextID = sql.NullString{String: normalized.ContextID.String(), Valid: true}
 	}
 	params.WorktreeReminderBranch = NullableString(normalized.Branch)
-	if normalized.Mode == session.WorktreeReminderModeExit || normalized.WorktreePath != location.worktreeRoot {
-		params.WorktreeReminderWorktreePath = sql.NullString{String: normalized.WorktreePath, Valid: true}
-	}
-	if normalized.WorkspaceRoot != location.workspaceRoot {
-		params.WorktreeReminderWorkspaceRoot = sql.NullString{String: normalized.WorkspaceRoot, Valid: true}
-	}
-	if normalized.EffectiveCwd != location.effectiveCwd() {
-		params.WorktreeReminderEffectiveCwd = sql.NullString{String: normalized.EffectiveCwd, Valid: true}
-	}
+	params.WorktreeReminderWorktreePath = sql.NullString{String: normalized.WorktreePath, Valid: true}
+	params.WorktreeReminderWorkspaceRoot = sql.NullString{String: normalized.WorkspaceRoot, Valid: true}
+	params.WorktreeReminderEffectiveCwd = sql.NullString{String: normalized.EffectiveCwd, Valid: true}
 	return params, nil
 }
 
-func worktreeReminderFromRow(row sqlitegen.GetSessionRecordByIDRow, location sessionLocation) (*session.WorktreeReminderState, error) {
+func worktreeReminderFromRow(row sqlitegen.GetSessionRecordByIDRow) (*session.WorktreeReminderState, error) {
 	if !row.WorktreeReminderMode.Valid {
 		return nil, nil
 	}
 	reminder := session.WorktreeReminderState{
 		Mode: session.WorktreeReminderMode(row.WorktreeReminderMode.String),
 		WorktreeContext: session.WorktreeContext{
-			Branch:       OptionalString(row.WorktreeReminderBranch),
-			WorktreePath: location.worktreeRoot, WorkspaceRoot: location.workspaceRoot, EffectiveCwd: location.effectiveCwd(),
+			Branch:        OptionalString(row.WorktreeReminderBranch),
+			WorktreePath:  row.WorktreeReminderWorktreePath.String,
+			WorkspaceRoot: row.WorktreeReminderWorkspaceRoot.String,
+			EffectiveCwd:  row.WorktreeReminderEffectiveCwd.String,
 		},
 	}
 	if row.WorktreeReminderContextID.Valid {
@@ -571,15 +550,6 @@ func worktreeReminderFromRow(row sqlitegen.GetSessionRecordByIDRow, location ses
 			return nil, fmt.Errorf("decode session worktree reminder context id: %w", err)
 		}
 		reminder.ContextID = &contextID
-	}
-	if row.WorktreeReminderWorktreePath.Valid || reminder.Mode == session.WorktreeReminderModeExit {
-		reminder.WorktreePath = row.WorktreeReminderWorktreePath.String
-	}
-	if row.WorktreeReminderWorkspaceRoot.Valid {
-		reminder.WorkspaceRoot = row.WorktreeReminderWorkspaceRoot.String
-	}
-	if row.WorktreeReminderEffectiveCwd.Valid {
-		reminder.EffectiveCwd = row.WorktreeReminderEffectiveCwd.String
 	}
 	normalized, err := session.NormalizeWorktreeReminderState(reminder)
 	if err != nil {

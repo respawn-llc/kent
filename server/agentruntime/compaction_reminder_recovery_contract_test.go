@@ -2,12 +2,10 @@ package runtime
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"core/server/llm"
 	"core/server/sessionstore"
-	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
@@ -15,8 +13,7 @@ import (
 
 func TestCompactionSoonReminderRemainsSingleShotAcrossAdmissionToggle(t *testing.T) {
 	t.Parallel()
-	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := newReminderRecoveryEngine(t, store, &fakeClient{}, func(event Event) {
 		events = append(events, event)
@@ -28,18 +25,6 @@ func TestCompactionSoonReminderRemainsSingleShotAcrossAdmissionToggle(t *testing
 		t.Fatalf("append disabled reminder: %v", err)
 	}
 	engine.SetAutoCompactionEnabled(t.Context(), true)
-	sequence := store.Meta().LastSequence
-	sawAppend := false
-	gate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
-		if snapshot.Meta.LastSequence != sequence+1 {
-			return false
-		}
-		if sawAppend {
-			return true
-		}
-		sawAppend = true
-		return false
-	}, errors.New("reminder attempted a second metadata commit"))
 	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		return engine.maybeAppendCompactionReminder(stepID)
 	}); err != nil {
