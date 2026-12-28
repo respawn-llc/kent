@@ -331,25 +331,26 @@ func (out *outputReducer) HistoryReplacement(payload historyReplacementPayload) 
 	return out.record(out.replaceHistoryRaw(stepID, payload))
 }
 
-func steerResultGroupReportIntent(collector *resultGroupCollector, callID runtimeids.ToolCallID, unit tools.Result) steeringIntent {
-	return steering.ResultGroupReport[*outputReducer](collector, callID, unit, nil)
+func steerResultGroupReportIntent(collector *resultGroupCollector, unit tools.Result) steeringIntent {
+	return steering.ResultGroupReport[*outputReducer](collector, unit, nil)
 }
 
-func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, callID runtimeids.ToolCallID, unit tools.Result, batch *tools.AskQuestionBatchMetadata) error {
+func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, unit tools.Result, batch *tools.AskQuestionBatchMetadata) error {
+	// Candidate readiness advances even when the Result Group rejects this report.
 	if batch != nil {
-		if err := out.emitStepEvent(Event{Kind: EventQuestionCandidateFinished, FinishedQuestionCandidate: &callID}); err != nil {
+		if err := out.emitStepEvent(Event{Kind: EventQuestionCandidateFinished, FinishedQuestionCandidate: &unit.CallID}); err != nil {
 			return err
 		}
 	}
 	if collector == nil {
 		return errors.New("result group report requires collector")
 	}
-	err := collector.report(callID, unit)
+	err := collector.report(unit)
 	if err != nil {
 		if collector.state != resultGroupCollectorActive {
 			return err
 		}
-		fatal, abortErr := collector.abortOperational(fmt.Errorf("report result group call %q: %w", callID, err))
+		fatal, abortErr := collector.abortOperational(fmt.Errorf("report result group call %q: %w", unit.CallID, err))
 		if abortErr != nil {
 			return errors.Join(err, abortErr)
 		}

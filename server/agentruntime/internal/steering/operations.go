@@ -5,7 +5,6 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/config"
-	"core/shared/runtimeids"
 	"core/shared/transcriptmodel"
 	"time"
 )
@@ -51,21 +50,20 @@ func HistoryReplacement[R interface{ HistoryReplacement(H) error }, H any](paylo
 }
 
 type resultGroupReport[R interface {
-	ResultGroupReport(C, runtimeids.ToolCallID, tools.Result, *tools.AskQuestionBatchMetadata) error
+	ResultGroupReport(C, tools.Result, *tools.AskQuestionBatchMetadata) error
 }, C any] struct {
 	collector C
-	callID    runtimeids.ToolCallID
 	unit      tools.Result
 	batch     *tools.AskQuestionBatchMetadata
 }
 
 func (i resultGroupReport[R, C]) dispatch(r R) error {
-	return r.ResultGroupReport(i.collector, i.callID, i.unit, i.batch)
+	return r.ResultGroupReport(i.collector, i.unit, i.batch)
 }
 func ResultGroupReport[R interface {
-	ResultGroupReport(C, runtimeids.ToolCallID, tools.Result, *tools.AskQuestionBatchMetadata) error
-}, C any](collector C, callID runtimeids.ToolCallID, unit tools.Result, batch *tools.AskQuestionBatchMetadata) Intent[R] {
-	return Intent[R]{op: resultGroupReport[R, C]{collector, callID, unit, batch}, priority: normal}
+	ResultGroupReport(C, tools.Result, *tools.AskQuestionBatchMetadata) error
+}, C any](collector C, unit tools.Result, batch *tools.AskQuestionBatchMetadata) Intent[R] {
+	return Intent[R]{op: resultGroupReport[R, C]{collector, unit, batch}, priority: normal}
 }
 
 type resultGroupOperationalFailure[R interface{ ResultGroupOperationalFailure(C, error) error }, C any] struct {

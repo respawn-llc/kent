@@ -1248,7 +1248,6 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
 		if err := e.steer(stepID, steerResultGroupReportIntent(
 			collector,
-			hosted.Call.ID,
 			hosted.Result,
 		)); err != nil {
 			return abortBeforeLocalExecution(
@@ -1339,7 +1338,6 @@ func (e *Engine) coordinateAcceptedResponsePostJoin(
 			)
 			if err := e.steer(stepID, steerResultGroupReportIntent(
 				collector,
-				call.ID,
 				interrupted,
 			)); err != nil {
 				if fatal := collector.fatalSnapshot(); fatal != nil {

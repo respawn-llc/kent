@@ -102,7 +102,6 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 			}
 			report := steering.ResultGroupReport[*outputReducer](
 				collector,
-				executableCall.ID,
 				res,
 				prepared.askQuestionBatch,
 			)

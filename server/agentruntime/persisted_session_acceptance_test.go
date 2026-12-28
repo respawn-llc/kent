@@ -219,7 +219,6 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 	}
 	if err := engine.steer(runtimeTestStepID(stepID), steerResultGroupReportIntent(
 		collector,
-		calls[1].ID,
 		laterResult,
 	),
 	); err != nil {

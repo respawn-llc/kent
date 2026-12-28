@@ -11,19 +11,16 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/textutil"
-	"core/shared/toolspec"
 )
 
 type resultGroupCallIdentity struct {
 	CallID     runtimeids.ToolCallID
-	Name       toolspec.ID
 	OutputKind session.ToolOutputKind
 }
 
 type resultGroupSlot struct {
-	ordinal int
-	call    resultGroupCallIdentity
-	result  *tools.Result
+	call   resultGroupCallIdentity
+	result *tools.Result
 }
 
 type resultGroupCollectorState uint8
@@ -112,10 +109,7 @@ func newResultGroupCollector(roster []resultGroupCallIdentity) (*resultGroupColl
 				call.OutputKind,
 			)
 		}
-		slots[ordinal] = resultGroupSlot{
-			ordinal: ordinal,
-			call:    call,
-		}
+		slots[ordinal] = resultGroupSlot{call: call}
 	}
 	return &resultGroupCollector{
 		slots: slots,
@@ -123,10 +117,8 @@ func newResultGroupCollector(roster []resultGroupCallIdentity) (*resultGroupColl
 	}, nil
 }
 
-func (c *resultGroupCollector) report(
-	callID runtimeids.ToolCallID,
-	unit tools.Result,
-) error {
+func (c *resultGroupCollector) report(unit tools.Result) error {
+	callID := unit.CallID
 	if c == nil {
 		return errors.New("result group collector is required")
 	}
@@ -221,7 +213,7 @@ func (c *resultGroupCollector) requireCompleteForClose() error {
 		if c.slots[index].result == nil {
 			return fmt.Errorf(
 				"result group close found empty slot ordinal=%d call_id=%q cursor=%d slots=%d",
-				c.slots[index].ordinal,
+				index,
 				c.slots[index].call.CallID,
 				c.cursor,
 				len(c.slots),
@@ -357,7 +349,6 @@ func resultGroupIdentityFromToolCall(call llm.ToolCall) resultGroupCallIdentity 
 	}
 	return resultGroupCallIdentity{
 		CallID:     call.ID,
-		Name:       toolspec.ID(call.Name),
 		OutputKind: outputKind,
 	}
 }
@@ -444,9 +435,6 @@ func (e *Engine) prepareResultGroupProjection(
 		units:    make([]resultGroupPreparedUnit, 0, len(ready)),
 	}
 	for _, slot := range ready {
-		if slot.result.CallID != slot.call.CallID {
-			return resultGroupProjectionPlan{}, fmt.Errorf("result group unit call %q does not match slot %q at ordinal %d", slot.result.CallID, slot.call.CallID, slot.ordinal)
-		}
 		completion, err := e.prepareFinalizedToolCompletion(e.finalizeLiveToolCompletion(cloneToolResult(*slot.result)))
 		if err != nil {
 			return resultGroupProjectionPlan{}, fmt.Errorf("prepare result group completion %q: %w", slot.call.CallID, err)

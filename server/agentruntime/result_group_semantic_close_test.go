@@ -69,7 +69,6 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 	}
 	if err := engine.steer(stepID, steerResultGroupReportIntent(
 		collector,
-		first.CallID,
 		first,
 	)); err != nil {
 		t.Fatalf("report completed cell: %v", err)
