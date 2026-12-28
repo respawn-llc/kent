@@ -18,6 +18,7 @@ import {
   decodeDescriptorResponse,
   descriptorResponseFromEnvelope,
   encodeDescriptorCall,
+  subscriptionStartDecodeFailure,
 } from "./descriptorRpc";
 import {
   ContractError,
@@ -226,7 +227,7 @@ export async function runSocketDescriptorSubscription<
         }
       } catch (cause) {
         const failure = handleDescriptorSubscriptionFailure(
-          cause,
+          acknowledged ? cause : subscriptionStartDecodeFailure(method, correlation, cause),
           operation,
           (error) => {
             handler.onError(error);

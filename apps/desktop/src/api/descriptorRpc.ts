@@ -1,10 +1,10 @@
 import {
   decode,
-  decodeUnvalidated,
+  CorrelatedEnvelopeError,
+  decodeEnvelope,
   encode,
   encodeEnvelope,
   operationName,
-  validate,
   validateResultErrorDetail,
   type DescMethod,
   type MessageShape,
@@ -12,7 +12,6 @@ import {
 } from "@app/server-api-contract";
 import { ConnectionService } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import {
-  EnvelopeSchema,
   type Envelope,
   type Result,
   type TransportFailure,
@@ -54,30 +53,32 @@ export function encodeDescriptorCall<Method extends DescMethod>(
 }
 
 export function decodeDescriptorResponse(bytes: Uint8Array): DescriptorResponse | InvalidFrame {
-  let envelope: Envelope | undefined;
   try {
-    envelope = decodeUnvalidated(EnvelopeSchema, bytes);
-    return descriptorResponseFromEnvelope(validate(EnvelopeSchema, envelope));
+    return descriptorResponseFromEnvelope(decodeEnvelope(bytes));
   } catch (cause) {
+    if (cause instanceof CorrelatedEnvelopeError) {
+      return {
+        kind: cause.frame === "reply" ? "malformed_reply" : "invalid_frame",
+        correlation: cause.correlation,
+        error: cause.validationError,
+      };
+    }
     const error =
       cause instanceof Error ? cause : new TransportError("Binary response decoding failed.", { cause });
-    return invalidDescriptorFrame(envelope?.frame, error);
+    return { kind: "invalid_frame", correlation: undefined, error };
   }
 }
 
-function invalidDescriptorFrame(
-  frame: Envelope["frame"] | undefined,
-  error: Error,
-): InvalidFrame | DescriptorResponse {
-  if (frame?.case === "call" || frame?.case === "result" || frame?.case === "transportFailure") {
-    const correlation = frame.value.correlation;
-    if (correlation !== undefined && correlation.trim().length > 0) {
-      return frame.case === "call"
-        ? { kind: "invalid_frame", correlation, error }
-        : { kind: "malformed_reply", correlation, error };
-    }
+export function subscriptionStartDecodeFailure(
+  method: DescMethod,
+  correlation: string,
+  cause: unknown,
+): unknown {
+  if (!(cause instanceof CorrelatedEnvelopeError)) return cause;
+  if (cause.frame === "reply" && cause.correlation === correlation) {
+    return malformedReplyError(method, cause.validationError);
   }
-  return { kind: "invalid_frame", correlation: undefined, error };
+  return cause.validationError;
 }
 
 export function descriptorResponseFromEnvelope(
@@ -114,12 +115,10 @@ export function completeDescriptorResponse<Method extends DescMethod>(
   if (response.correlation !== expectedCorrelation) {
     throw new TransportError(`${operation} response correlation does not match its request.`);
   }
-  const phase = method.parent === ConnectionService ? "connection_setup" : "request";
   if (response.kind === "malformed_reply") {
-    throw new InvalidResponseError(phase, `${operation} response envelope was invalid.`, {
-      cause: response.error,
-    });
+    throw malformedReplyError(method, response.error);
   }
+  const phase = responsePhase(method);
   if (response.kind === "transport_failure") {
     throw new RequestTransportError(
       phase === "connection_setup" ? "connection_setup_rejection" : "peer_rejection",
@@ -139,6 +138,20 @@ export function completeDescriptorResponse<Method extends DescMethod>(
   } catch (cause) {
     throw new InvalidResponseError(phase, `${operation} response did not match GUI contract.`, { cause });
   }
+}
+
+function responsePhase(method: DescMethod): InvalidResponseError["phase"] {
+  return method.parent === ConnectionService ? "connection_setup" : "request";
+}
+
+function malformedReplyError(method: DescMethod, cause: Error): InvalidResponseError {
+  return new InvalidResponseError(
+    responsePhase(method),
+    `${operationName(method)} response envelope was invalid.`,
+    {
+      cause,
+    },
+  );
 }
 
 export function binaryFrameBytes(data: unknown): Uint8Array | undefined {

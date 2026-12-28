@@ -558,6 +558,16 @@ describe("RpcWebSocketTransport", () => {
     expect(events).toEqual(["task-1"]);
   });
 
+  it("reports a malformed matching subscription start reply", async () => {
+    const failure = deferred<Error>();
+    const { socket } = subscribeProject({ onError: failure.resolve });
+    await setupMockSocket(socket);
+    malformedBinaryAck(socket, 1);
+
+    expect(await failure.promise).toBeInstanceOf(InvalidResponseError);
+    expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+  });
+
   it("rejects subscriptions on handshake protocol mismatch before sending the subscribe method", async () => {
     const errors: Error[] = [];
     const errorReported = deferred<Error>();

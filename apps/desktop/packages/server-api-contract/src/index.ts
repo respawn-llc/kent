@@ -1,8 +1,8 @@
 export { create } from "@bufbuild/protobuf";
 export { ValidationError, type Violation } from "@bufbuild/protovalidate";
 export type { DescMessage, DescMethod, Message, MessageShape, MessageValidType } from "@bufbuild/protobuf";
-export { decodeEnvelope, encodeEnvelope } from "./envelope.js";
-export { decode, decodeUnvalidated, encode, validate } from "./message.js";
+export { CorrelatedEnvelopeError, decodeEnvelope, encodeEnvelope } from "./envelope.js";
+export { decode, encode, validate } from "./message.js";
 export {
   operationName,
   subscriptionAssociations,
