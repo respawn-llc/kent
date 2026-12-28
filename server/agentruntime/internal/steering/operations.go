@@ -105,11 +105,26 @@ func CompactionActivity[R interface{ CompactionActivity(M, int) error }, M any](
 	return Intent[R]{op: compactionActivity[R, M]{mode, count}, priority: runtimeEvent}
 }
 
-type compactionFinished[R interface{ CompactionFinished() error }] struct{}
+type compactionFinishedWithBackgroundNotices[
+	R interface{ CompactionFinishedWithBackgroundNotices(string, []T) error },
+	T any,
+] struct {
+	stepID  string
+	notices []T
+}
 
-func (i compactionFinished[R]) dispatch(r R) error { return r.CompactionFinished() }
-func CompactionFinished[R interface{ CompactionFinished() error }]() Intent[R] {
-	return Intent[R]{op: compactionFinished[R]{}, priority: runtimeEvent}
+func (i compactionFinishedWithBackgroundNotices[R, T]) dispatch(r R) error {
+	return r.CompactionFinishedWithBackgroundNotices(i.stepID, i.notices)
+}
+
+func CompactionFinishedWithBackgroundNotices[
+	R interface{ CompactionFinishedWithBackgroundNotices(string, []T) error },
+	T any,
+](stepID string, notices []T) Intent[R] {
+	return Intent[R]{
+		op:       compactionFinishedWithBackgroundNotices[R, T]{stepID: stepID, notices: notices},
+		priority: runtimeEvent,
+	}
 }
 
 type agentActivity[R interface{ AgentActivity(time.Time) error }] struct{ completedAt time.Time }

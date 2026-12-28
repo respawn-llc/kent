@@ -362,10 +362,9 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, err
 	}
 	defer func() {
-		if err := e.steer(stepID, steering.CompactionFinished[*outputReducer]()); err != nil {
-			e.surfaceRunError(fmt.Errorf("clear compaction activity: %w", err))
+		if finishErr := e.backgroundFlow.finishCompaction(stepID); finishErr != nil {
+			err = errors.Join(err, fmt.Errorf("finish compaction and commit deferred background notices: %w", finishErr))
 		}
-		e.backgroundFlow.commitDeferredDeveloperNotices()
 	}()
 
 	input, replacementEnd := e.transcriptRuntimeState().SnapshotRequestItems()

@@ -436,7 +436,7 @@ func TestFlushPendingUserInjectionsRestoresOnlyLaterNoticeAfterCommittedObserver
 		t.Fatalf("flush error = %v, want observer failure", err)
 	}
 	pending := scheduler.pendingSnapshot()
-	if len(pending) != 1 || pending[0].sessionID != "second" {
+	if len(pending) != 1 || pending[0].event.ID != "second" {
 		t.Fatalf("pending notices after committed failure = %+v", pending)
 	}
 }
