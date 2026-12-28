@@ -34,7 +34,6 @@ type CurrentNodeCompletionResult struct {
 	AutomaticIntents           []CurrentNodeAutomaticIntent
 	PendingApproval            *workflow.PendingApproval
 	SessionReuseClassification workflow.SessionReuseClassification
-	legacyFallbacks            []legacyContinuationSourceFallbackDetail
 }
 
 type CurrentNodeCompletionOutcome struct {

@@ -98,6 +98,7 @@ func (s *Store) planTransition(
 	if len(issues) != 0 {
 		return plan, result, CompletionValidationError{Issues: issues}
 	}
+	var materialized transitionMaterialization
 	var arrival *sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams
 	var before []sqlitegen.TaskActiveFanoutBranch
 	if len(targets) == 1 && targets[0].Node.Kind() == workflow.NodeKindJoin {
@@ -106,14 +107,15 @@ func (s *Store) planTransition(
 			return plan, result, err
 		}
 		arrival = &sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams{}
-		result, err = s.planCurrentNodeJoinArrival(ctx, definition, joinWiring, current, targets[0].Edge, values, arrival, before)
+		materialized, err = s.planCurrentNodeJoinArrival(ctx, definition, joinWiring, current, targets[0].Edge, values, arrival, before)
 	} else {
-		result, err = s.planTransitionTargets(ctx, definition, source, current, group, targets, values, commentary, approved)
+		materialized, err = s.planTransitionTargets(ctx, definition, source, current, group, targets, values, commentary, approved)
 	}
 	if err != nil {
 		return plan, result, err
 	}
-	result.Handoff, err = completionHandoff(definition, group, source, targets, result.Mutation.Created)
+	result.PendingApproval = materialized.pendingApproval
+	result.Handoff, err = completionHandoff(definition, group, source, targets, materialized.targets)
 	if err != nil {
 		return plan, result, err
 	}
@@ -123,9 +125,9 @@ func (s *Store) planTransition(
 		if err != nil {
 			return plan, result, err
 		}
-		plan, err = s.planTaskExecution(ctx, task, record.Version, definition, sources, result.Mutation.Created, nil)
+		plan, err = s.planTaskExecution(ctx, task, record.Version, definition, sources, materialized.targets, nil)
 	} else {
-		plan, err = s.materializeTaskExecutionPlan(ctx, task, record, definition, sources, result.Mutation.Created, nil)
+		plan, err = s.materializeTaskExecutionPlan(ctx, task, record, definition, sources, materialized.targets, nil)
 	}
 	if err != nil {
 		return plan, result, err
@@ -133,16 +135,22 @@ func (s *Store) planTransition(
 	plan.approval = approved
 	plan.joinArrival = arrival
 	plan.joinBefore = before
-	plan.legacyFallbacks = result.legacyFallbacks
+	plan.legacyFallbacks = materialized.legacyFallbacks
 	return plan, result, nil
+}
+
+type transitionMaterialization struct {
+	targets         []workflow.CurrentNode
+	pendingApproval *workflow.PendingApproval
+	legacyFallbacks []legacyContinuationSourceFallbackDetail
 }
 
 func (s *Store) planTransitionTargets(
 	ctx context.Context, definition workflow.Definition, source workflow.Node, current workflow.CurrentNode,
 	group workflow.TransitionGroup, targets []currentNodeCompletionTarget, values map[string]string,
 	commentary string, approved *workflow.PendingApproval,
-) (CurrentNodeCompletionResult, error) {
-	var result CurrentNodeCompletionResult
+) (transitionMaterialization, error) {
+	var result transitionMaterialization
 	if len(targets) > 1 && current.Reference.IsBranchScoped() {
 		return result, errors.New("nested fan-out current node completion is not supported")
 	}
@@ -180,9 +188,9 @@ func (s *Store) planTransitionTargets(
 		if err != nil {
 			return result, err
 		}
-		result.PendingApproval = &approval
+		result.pendingApproval = &approval
 	} else {
-		result.Mutation = workflow.CurrentNodeMutationResult{Removed: []workflow.CurrentNodeReference{current.Reference}, Created: created}
+		result.targets = created
 	}
 	return result, nil
 }
