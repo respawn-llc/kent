@@ -478,7 +478,7 @@ func (f currentNodeViewFixture) startCurrentNodePrompt(
 		if snapshotErr != nil {
 			return false
 		}
-		executions := snapshots[started.task.ID].Executions
+		executions := snapshots[started.task.ID]
 		return len(executions) == 1 && executions[0].HasPendingPromptKind(pendingKind)
 	}, "timed out waiting for live workflow prompt")
 	return currentNodeViewPrompt{

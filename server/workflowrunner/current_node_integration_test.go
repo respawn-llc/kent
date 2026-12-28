@@ -710,7 +710,7 @@ func (f *currentNodeRunnerFixture) workflowExecutionOwned(reference workflow.Cur
 	if err != nil {
 		return false, err
 	}
-	for _, execution := range snapshots[reference.TaskID].Executions {
+	for _, execution := range snapshots[reference.TaskID] {
 		if execution.Ref.CurrentNode.Equal(reference) {
 			return true, nil
 		}

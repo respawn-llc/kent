@@ -219,8 +219,8 @@ func TestTaskDetailMaterializesAndOrdersLiveScripts(t *testing.T) {
 	slices.Reverse(executions)
 
 	detail := taskDetailWithObservation(t, fixture, workflowexecution.WorkflowTaskExecutionObservation{
-		Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
-			started.task.ID: {Executions: executions},
+		Executions: sessionruntime.TaskExecutions{
+			started.task.ID: executions,
 		},
 		Quiescence: map[workflow.TaskID]bool{started.task.ID: false},
 	})
@@ -278,8 +278,8 @@ func TestTaskDetailProjectsLiveAgentStates(t *testing.T) {
 				execution.PendingPrompts = sessionruntime.PendingPromptReferences{"question": {Kind: sessionruntime.PendingPromptKindQuestion}}
 			}
 			detail := taskDetailWithObservation(t, fixture, workflowexecution.WorkflowTaskExecutionObservation{
-				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
-					started.task.ID: {Executions: []sessionruntime.TaskExecution{execution}},
+				Executions: sessionruntime.TaskExecutions{
+					started.task.ID: {execution},
 				},
 				Quiescence: map[workflow.TaskID]bool{started.task.ID: false},
 			})
@@ -636,21 +636,19 @@ func TestTaskListPreservesAllLiveAttentionThroughCanonicalStatus(t *testing.T) {
 		fixture.store,
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
-				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
-					started.task.ID: {
-						Executions: []sessionruntime.TaskExecution{{
-							Ref: sessionruntime.WorkflowExecutionRef{
-								ProjectID:   fixture.binding.ProjectID,
-								WorkflowID:  fixture.workflowID,
-								CurrentNode: started.currentNode,
-							},
-							Agent: &sessionruntime.TaskAgentExecutionTarget{SessionID: sessionID},
-							PendingPrompts: sessionruntime.PendingPromptReferences{
-								"question": {Kind: sessionruntime.PendingPromptKindQuestion},
-								"approval": {Kind: sessionruntime.PendingPromptKindSessionApproval},
-							},
-						}},
-					},
+				Executions: sessionruntime.TaskExecutions{
+					started.task.ID: {{
+						Ref: sessionruntime.WorkflowExecutionRef{
+							ProjectID:   fixture.binding.ProjectID,
+							WorkflowID:  fixture.workflowID,
+							CurrentNode: started.currentNode,
+						},
+						Agent: &sessionruntime.TaskAgentExecutionTarget{SessionID: sessionID},
+						PendingPrompts: sessionruntime.PendingPromptReferences{
+							"question": {Kind: sessionruntime.PendingPromptKindQuestion},
+							"approval": {Kind: sessionruntime.PendingPromptKindSessionApproval},
+						},
+					}},
 				},
 			},
 		},
@@ -716,10 +714,10 @@ func TestTaskListPagesFollowStatusPrecedence(t *testing.T) {
 		fixture.store,
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
-				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
-					done.task.ID:    {Executions: []sessionruntime.TaskExecution{doneExecution}},
-					running.task.ID: {Executions: []sessionruntime.TaskExecution{runningExecution}},
-					queued.task.ID:  {Executions: []sessionruntime.TaskExecution{queuedExecution}},
+				Executions: sessionruntime.TaskExecutions{
+					done.task.ID:    {doneExecution},
+					running.task.ID: {runningExecution},
+					queued.task.ID:  {queuedExecution},
 				},
 			},
 		},
