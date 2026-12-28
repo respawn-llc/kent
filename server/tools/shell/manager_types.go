@@ -83,18 +83,10 @@ type completionOutput struct {
 }
 
 type terminalEventCache struct {
-	eventType        EventType
-	snapshot         processSnapshot
-	noticeSuppressed bool
-	completion       *terminalCompletionCache
-	err              error
-}
-
-type terminalCompletionCache struct {
-	source   completionOutputSource
+	snapshot processSnapshot
+	metadata processEvent
 	artifact completionArtifact
-	warning  postprocess.Warning
-	removed  int
+	err      error
 }
 
 func newFinalizedBackgroundEvent(eventType EventType, output string, warning postprocess.Warning, noticeSuppressed bool) processEvent {
@@ -415,36 +407,8 @@ func (p *processEntry) recentOutputSnapshot() ([]byte, bool) {
 	return append([]byte(nil), p.recentOutput...), p.recentOutputTruncated
 }
 
-func (p *processEntry) setExited(exitCode int, state string) {
-	p.mu.Lock()
-	p.recordExitLocked(exitCode, state)
-	stdin, log := p.detachResourcesLocked()
-	p.publishSnapshotLocked()
-	p.mu.Unlock()
-	closeDetachedResources(stdin, log)
-	p.finalizeOutput()
-}
-
-func (p *processEntry) isBackgrounded() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.backgrounded
-}
-
 func (p *processEntry) closeOnExit(exitCode int, state string) processSnapshot {
 	p.mu.Lock()
-	p.recordExitLocked(exitCode, state)
-	stdin, log := p.detachResourcesLocked()
-	p.mu.Unlock()
-	closeDetachedResources(stdin, log)
-	p.mu.Lock()
-	snapshot := p.publishSnapshotLocked()
-	p.mu.Unlock()
-	p.finalizeOutput()
-	return snapshot
-}
-
-func (p *processEntry) recordExitLocked(exitCode int, state string) {
 	p.running = false
 	p.finishedAt = time.Now().UTC()
 	p.lastUpdatedAt = p.finishedAt
@@ -453,6 +417,14 @@ func (p *processEntry) recordExitLocked(exitCode int, state string) {
 	if p.killRequested {
 		p.state = "killed"
 	}
+	stdin, log := p.detachResourcesLocked()
+	p.mu.Unlock()
+	closeDetachedResources(stdin, log)
+	p.mu.Lock()
+	snapshot := p.publishSnapshotLocked()
+	p.mu.Unlock()
+	p.finalizeOutput()
+	return snapshot
 }
 
 func (p *processEntry) snapshot() processSnapshot {

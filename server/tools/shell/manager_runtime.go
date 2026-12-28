@@ -314,12 +314,11 @@ func (m *Manager) waitForExit(entry *processEntry) {
 	err := entry.cmd.Wait()
 	m.releaseProcessSlot()
 	exitCode, state := processExitState(err)
-	if !entry.isBackgrounded() {
-		entry.setExited(exitCode, state)
+	snapshot := entry.closeOnExit(exitCode, state)
+	if !snapshot.Backgrounded {
 		m.releaseEntry(entry.id)
 		return
 	}
-	snapshot := entry.closeOnExit(exitCode, state)
 	m.notifyBackgroundListChange(snapshot)
 	eventType := EventCompleted
 	if snapshot.State == "killed" {
@@ -387,16 +386,13 @@ func fallbackBackgroundEvent(open outputReader, eventType EventType, rawOutput b
 func (m *Manager) emitCompletionEvent(entry *processEntry, snapshot processSnapshot, event processEvent) {
 	entry.interactMu.Lock()
 	defer entry.interactMu.Unlock()
-	delivered := m.emitEvent(snapshot, event)
-	entry.mu.Lock()
-	entry.terminalDelivered = entry.terminalDelivered || delivered
-	entry.mu.Unlock()
-	if delivered {
-		return
+	var pending *terminalEventCache
+	if !m.emitEvent(snapshot, event) {
+		pending = cacheTerminalEvent(entry, snapshot, event)
 	}
-	cached := cacheTerminalEvent(entry, snapshot, event)
 	entry.mu.Lock()
-	entry.terminalEvent = cached
+	entry.terminalEvent = pending
+	entry.terminalDelivered = pending == nil
 	entry.mu.Unlock()
 }
 
@@ -423,94 +419,62 @@ func (m *Manager) retryTerminalEvent(entry *processEntry, ownerSessionID string)
 		m.enforceCompletedRetention()
 	}()
 	entry.mu.Lock()
-	if entry.ownerSessionID != ownerSessionID ||
-		entry.terminalDelivered {
-		entry.mu.Unlock()
-		return
-	}
 	cached := entry.terminalEvent
 	entry.mu.Unlock()
-	if cached == nil {
+	if cached == nil || cached.snapshot.OwnerSessionID != ownerSessionID {
 		return
 	}
-	event := cached.event()
-	delivered := m.emitEvent(cached.snapshot, event)
-	entry.mu.Lock()
-	entry.terminalDelivered = entry.terminalDelivered || delivered
-	if delivered {
+	if m.emitEvent(cached.snapshot, cached.event()) {
+		entry.mu.Lock()
+		entry.terminalDelivered = true
 		entry.terminalEvent = nil
-	}
-	entry.mu.Unlock()
-	if delivered {
+		entry.mu.Unlock()
 		cached.release()
 	}
 }
 
 func (c *terminalEventCache) release() {
-	if c.completion != nil && c.completion.artifact != nil {
-		c.completion.artifact.Release()
+	if c.artifact != nil {
+		c.artifact.Release()
 	}
 }
 
 func cacheTerminalEvent(entry *processEntry, snapshot processSnapshot, event processEvent) *terminalEventCache {
-	cached := &terminalEventCache{
-		eventType:        event.Type,
-		snapshot:         snapshot,
-		noticeSuppressed: event.NoticeSuppressed,
-	}
-	if event.completion == nil {
+	cached := &terminalEventCache{metadata: event, snapshot: snapshot}
+	if event.completion == nil || event.completion.output.command == "" {
 		return cached
 	}
-	completion := &terminalCompletionCache{
-		source:  event.completion.source,
-		warning: event.completion.output.warning,
-		removed: event.completion.removed,
-	}
-	cached.completion = completion
-	output := event.completion.output.command
-	if output == "" {
-		return cached
-	}
+	completion := *event.completion
+	output := completion.output.command
+	completion.output.command = ""
+	cached.metadata.completion = &completion
 	if len(output) > maxFullLogPostprocessBytes {
 		cached.err = fmt.Errorf("postprocessed terminal output exceeds cache limit %d", maxFullLogPostprocessBytes)
 		return cached
 	}
 	artifact, err := entry.capture.RetainCompletion(output)
-	completion.artifact = artifact
+	cached.artifact = artifact
 	if err != nil {
 		cached.err = fmt.Errorf("cache postprocessed terminal output: %w", err)
-		return cached
 	}
 	return cached
 }
 
 func (c *terminalEventCache) event() processEvent {
-	if c == nil {
-		panic("terminal event cache is required")
-	}
 	if c.err != nil {
 		return c.fallbackEvent(c.err)
 	}
-	event := processEvent{
-		Type:             c.eventType,
-		NoticeSuppressed: c.noticeSuppressed,
-	}
-	if c.completion == nil {
+	event := c.metadata
+	if c.artifact == nil {
 		return event
 	}
-	output := ""
-	if c.completion.artifact != nil {
-		cachedOutput, err := c.completion.artifact.Read()
-		if err != nil {
-			return c.fallbackEvent(fmt.Errorf("read cached postprocessed terminal output: %w", err))
-		}
-		output = cachedOutput
+	output, err := c.artifact.Read()
+	if err != nil {
+		return c.fallbackEvent(fmt.Errorf("read cached postprocessed terminal output: %w", err))
 	}
-	event.completion = &completionOutput{
-		source:  c.completion.source,
-		output:  newVisibleShellOutput(output, c.completion.warning),
-		removed: c.completion.removed,
-	}
+	completion := *event.completion
+	completion.output.command = output
+	event.completion = &completion
 	return event
 }
 
@@ -518,16 +482,16 @@ func (c *terminalEventCache) fallbackEvent(cause error) processEvent {
 	warning, err := postprocess.NewWarning(fmt.Sprintf("background terminal delivery cache failed: %v", cause))
 	if err != nil {
 		return processEvent{
-			Type:             c.eventType,
-			NoticeSuppressed: c.noticeSuppressed,
+			Type:             c.metadata.Type,
+			NoticeSuppressed: c.metadata.NoticeSuppressed,
 		}
 	}
 	return newFallbackBackgroundEvent(
-		c.eventType,
+		c.metadata.Type,
 		limitModelVisibleFallbackOutput(c.snapshot.RecentOutput, c.snapshot.RawOutput),
 		warning,
 		1,
-		c.noticeSuppressed,
+		c.metadata.NoticeSuppressed,
 	)
 }
 

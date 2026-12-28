@@ -271,7 +271,7 @@ func TestModelVisibleFallbackPreviewsLimitCommandOutputLines(t *testing.T) {
 	if got := fallbackPreview(t, rawEvent.publish(rawSnapshot)); got != long {
 		t.Fatalf("raw fallback preview = %q", got)
 	}
-	cache := &terminalEventCache{eventType: EventCompleted, snapshot: processSnapshot{RecentOutput: long}}
+	cache := &terminalEventCache{metadata: processEvent{Type: EventCompleted}, snapshot: processSnapshot{RecentOutput: long}}
 	cached := cache.fallbackEvent(errors.New("cache unavailable"))
 	if got := fallbackPreview(t, cached.publish(snapshot)); got != want {
 		t.Fatalf("cache fallback preview = %q", got)
