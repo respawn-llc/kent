@@ -3,6 +3,7 @@ package workflowsvc
 import (
 	"context"
 	"core/shared/apicontract"
+	"core/shared/workflowcontract"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -26,7 +27,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
-	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -64,7 +64,7 @@ type preparedInitiatingActionTarget struct {
 	candidate                *workflowstore.ExecutionTargetCandidate
 	retainedWorktree         *worktreepb.RegisteredFacts
 	retainedPreviousWorktree *worktreepb.RetainedPreviousWorktree
-	setupResult              *worktree.WorktreeSetupResult
+	setupResult              worktree.WorktreeSetupResult
 }
 
 type initiatingActionTargetPreflight struct {
@@ -829,7 +829,7 @@ func (s *Service) startWorkflowTask(ctx context.Context, req *taskpb.StartReques
 		return nil, workflowTaskStartError(err)
 	}
 	if target.context.Task.ExecutionTarget == nil && !target.explicit &&
-		target.context.Policy.Mode == workflow.ExecutionTargetModeAskOnFirstExecution {
+		target.context.Policy.Mode == workflowcontract.ExecutionTargetModeAskOnFirstExecution {
 		return &taskpb.StartSuccess{
 			Outcome: &taskpb.StartSuccess_SelectionRequired{SelectionRequired: serverapi.NewWorkflowPolicyTargetSelectionRequirement()},
 		}, nil
@@ -893,7 +893,7 @@ func workflowTaskExecutionSelection(value *taskpb.ExecutionTargetSelection) *wor
 		return nil
 	}
 	mode := protoapi.WorkflowExecutionTargetMode.FromProto(value.Mode)
-	return &workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetMode(mode), CustomRef: value.CustomRef}
+	return &workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetMode(mode), CustomRef: value.CustomRef}
 }
 
 func (s *Service) preflightInitiatingActionTarget(
@@ -920,7 +920,7 @@ func (s *Service) preflightTaskStartTarget(
 		return initiatingActionTargetPreflight{}, err
 	}
 	if preflight.explicit &&
-		preflight.selection.Mode == workflow.ExecutionTargetModeDefaultBranch &&
+		preflight.selection.Mode == workflowcontract.ExecutionTargetModeDefaultBranch &&
 		preflight.context.Task.ExecutionTarget == nil {
 		snapshot, selectionRequired, err := s.resolveTaskStartExecutionTarget(ctx, preflight)
 		if err != nil {
@@ -946,10 +946,10 @@ func (s *Service) prepareInitiatingActionTargetSelection(
 	}
 	if targetContext.Task.ExecutionTarget != nil {
 		selection := workflow.ExecutionTargetSelection{Mode: targetContext.Task.ExecutionTarget.Mode}
-		if selection.Mode == workflow.ExecutionTargetModeCustomRef {
+		if selection.Mode == workflowcontract.ExecutionTargetModeCustomRef {
 			selection.CustomRef = targetContext.Task.ExecutionTarget.RequestedRef
 		}
-		if targetContext.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeNone {
+		if targetContext.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeNone {
 			if s.executionTargets == nil {
 				return initiatingActionTargetPreflight{}, errExecutionTargetInfrastructureRequired
 			}
@@ -962,7 +962,7 @@ func (s *Service) prepareInitiatingActionTargetSelection(
 				}
 				if explicit != nil {
 					preflight.selection = *explicit
-					if explicit.Mode == workflow.ExecutionTargetModeNone && requestedBranchName != nil {
+					if explicit.Mode == workflowcontract.ExecutionTargetModeNone && requestedBranchName != nil {
 						return initiatingActionTargetPreflight{}, &serverapi.WorkflowTaskInitialBranchError{
 							Reason: serverapi.WorkflowTaskInitialBranchErrorReasonNoManagedTarget, BranchName: *requestedBranchName,
 						}
@@ -986,7 +986,7 @@ func (s *Service) prepareInitiatingActionTargetSelection(
 		Mode:      targetContext.Policy.Mode,
 		CustomRef: targetContext.Policy.CustomRef,
 	}
-	if explicit == nil && targetContext.Policy.Mode == workflow.ExecutionTargetModeAskOnFirstExecution {
+	if explicit == nil && targetContext.Policy.Mode == workflowcontract.ExecutionTargetModeAskOnFirstExecution {
 		return initiatingActionTargetPreflight{
 			context:   targetContext,
 			selection: selection,
@@ -995,7 +995,7 @@ func (s *Service) prepareInitiatingActionTargetSelection(
 	if explicit != nil {
 		selection = *explicit
 	}
-	if selection.Mode != workflow.ExecutionTargetModeNone || targetContext.Task.ManagedWorktreeID != nil {
+	if selection.Mode != workflowcontract.ExecutionTargetModeNone || targetContext.Task.ManagedWorktreeID != nil {
 		if s.executionTargets == nil {
 			return initiatingActionTargetPreflight{}, errExecutionTargetInfrastructureRequired
 		}
@@ -1015,7 +1015,7 @@ func (s *Service) preflightInitiatingActionInitialBranch(
 	if preflight.originalUnavailable != nil ||
 		(preflight.context.Task.ExecutionTarget == nil &&
 			!preflight.explicit &&
-			preflight.context.Policy.Mode == workflow.ExecutionTargetModeAskOnFirstExecution) {
+			preflight.context.Policy.Mode == workflowcontract.ExecutionTargetModeAskOnFirstExecution) {
 		return preflight, nil
 	}
 	branchAssertion, pendingBranchReplaced, err := s.preflightInitialTaskBranch(
@@ -1035,7 +1035,7 @@ func (s *Service) preflightInitialTaskBranch(
 	selection workflow.ExecutionTargetSelection,
 	requestedBranchName *string,
 ) (*string, bool, error) {
-	if selection.Mode == workflow.ExecutionTargetModeNone {
+	if selection.Mode == workflowcontract.ExecutionTargetModeNone {
 		if requestedBranchName != nil {
 			return nil, false, &serverapi.WorkflowTaskInitialBranchError{
 				Reason:     serverapi.WorkflowTaskInitialBranchErrorReasonNoManagedTarget,
@@ -1106,11 +1106,11 @@ func (s *Service) resolveInitiatingActionTarget(
 		return preflight.resolvedSnapshot, nil, nil
 	}
 	targetContext := preflight.context
-	if !preflight.explicit && targetContext.Policy.Mode == workflow.ExecutionTargetModeAskOnFirstExecution {
+	if !preflight.explicit && targetContext.Policy.Mode == workflowcontract.ExecutionTargetModeAskOnFirstExecution {
 		return nil, serverapi.NewWorkflowPolicyTargetSelectionRequirement(), nil
 	}
 	selection := preflight.selection
-	if selection.Mode == workflow.ExecutionTargetModeNone {
+	if selection.Mode == workflowcontract.ExecutionTargetModeNone {
 		return &workflowstore.ExecutionTargetSnapshot{
 			Mode: selection.Mode, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		}, nil, nil
@@ -1122,7 +1122,7 @@ func (s *Service) resolveInitiatingActionTarget(
 				return nil, requirement, nil
 			}
 		}
-		if preflight.explicit && selection.Mode == workflow.ExecutionTargetModeCustomRef {
+		if preflight.explicit && selection.Mode == workflowcontract.ExecutionTargetModeCustomRef {
 			if resolutionErr, ok := explicitExecutionTargetResolutionError(selection, err); ok {
 				return nil, nil, resolutionErr
 			}
@@ -1148,7 +1148,7 @@ func (s *Service) resolveTaskStartExecutionTarget(
 	preflight initiatingActionTargetPreflight,
 ) (*workflowstore.ExecutionTargetSnapshot, *taskpb.SelectionRequired, error) {
 	snapshot, selectionRequired, err := s.resolveInitiatingActionTarget(ctx, preflight)
-	if err == nil || !preflight.explicit || preflight.selection.Mode != workflow.ExecutionTargetModeDefaultBranch {
+	if err == nil || !preflight.explicit || preflight.selection.Mode != workflowcontract.ExecutionTargetModeDefaultBranch {
 		return snapshot, selectionRequired, err
 	}
 	if resolutionErr, ok := explicitExecutionTargetResolutionError(preflight.selection, err); ok {
@@ -1166,7 +1166,7 @@ func (s *Service) materializeInitiatingActionTarget(
 	targetContext := preflight.context
 	taskID := targetContext.Task.ID
 	if preflight.restoring() {
-		if targetContext.Task.ExecutionTarget.Mode == workflow.ExecutionTargetModeNone {
+		if targetContext.Task.ExecutionTarget.Mode == workflowcontract.ExecutionTargetModeNone {
 			return preparedInitiatingActionTarget{}, nil
 		}
 		return preparedInitiatingActionTarget{}, s.executionTargets.RestoreExecutionTarget(ctx, workflow.ExecutionTargetRestoreRequest{
@@ -1177,7 +1177,7 @@ func (s *Service) materializeInitiatingActionTarget(
 		return preparedInitiatingActionTarget{}, errors.New("a resolved execution target is required")
 	}
 	root := workflowstore.ExecutionRoot{SourceWorkspaceID: targetContext.SourceWorkspaceID, SourceWorkspaceRoot: targetContext.SourceWorkspaceRoot}
-	if snapshot.Mode == workflow.ExecutionTargetModeNone && targetContext.Task.ManagedWorktreeID == nil {
+	if snapshot.Mode == workflowcontract.ExecutionTargetModeNone && targetContext.Task.ManagedWorktreeID == nil {
 		return preparedInitiatingActionTarget{candidate: &workflowstore.ExecutionTargetCandidate{Snapshot: *snapshot, Root: root}}, nil
 	}
 	purpose := worktree.TaskExecutionRootInitial
@@ -1187,7 +1187,7 @@ func (s *Service) materializeInitiatingActionTarget(
 	request := worktree.TaskExecutionRootPreparationRequest{
 		Purpose: purpose, TaskID: taskID, SetupOperationID: setupOperationID, Snapshot: *snapshot,
 	}
-	if snapshot.Mode != workflow.ExecutionTargetModeNone {
+	if snapshot.Mode != workflowcontract.ExecutionTargetModeNone {
 		request.BranchName = preflight.initialBranchAssertion
 	}
 	materialization, materializationErr := s.executionTargets.PrepareTaskExecutionRoot(ctx, request)
@@ -1196,26 +1196,10 @@ func (s *Service) materializeInitiatingActionTarget(
 		retainedPreviousWorktree: materialization.RetainedPreviousWorktree,
 		setupResult:              materialization.SetupResult,
 	}
-	if materialization.SetupResult != nil {
-		if validationErr := materialization.SetupResult.Validate(); validationErr != nil {
-			return prepared, errors.Join(materializationErr, validationErr)
-		}
-		if failed := materialization.SetupResult.Failed; failed != nil {
-			if materializationErr != nil {
-				return prepared, materializationErr
-			}
-			if failed.RetainedWorktree != nil && failed.ScriptPath != nil {
-				retained := worktreecontract.NewSetupRetainedError(
-					failed.RetainedWorktree, *failed.ScriptPath, failed.Diagnostic,
-					failed.RetainedPreviousWorktree, errors.New(failed.Diagnostic),
-				)
-				retained.Details.RecoveryDisposition = failed.RecoveryDisposition
-				return prepared, retained
-			}
-			return prepared, errors.New(failed.Diagnostic)
-		}
+	if errors.Is(materializationErr, worktreecontract.ErrWorktreeSetupRetained) {
+		return prepared, materializationErr
 	}
-	if snapshot.Mode != workflow.ExecutionTargetModeNone {
+	if snapshot.Mode != workflowcontract.ExecutionTargetModeNone {
 		root.Managed = materialization.ManagedRoot()
 		if root.Managed == nil {
 			if materializationErr == nil {
@@ -1266,7 +1250,7 @@ func configuredExecutionTargetUnavailable(
 		Mode:  selection.Mode,
 		Cause: cause,
 	}
-	if selection.Mode == workflow.ExecutionTargetModeCustomRef {
+	if selection.Mode == workflowcontract.ExecutionTargetModeCustomRef {
 		requestedRef := *selection.CustomRef
 		unavailable.RequestedRef = &requestedRef
 	}
@@ -1276,10 +1260,7 @@ func configuredExecutionTargetUnavailable(
 func configuredTargetSelectionRequirementFromUnavailable(
 	unavailable workflow.ConfiguredExecutionTargetUnavailable,
 ) *taskpb.SelectionRequired {
-	return serverapi.NewWorkflowConfiguredTargetSelectionRequirement(
-		serverapi.WorkflowExecutionTargetMode(unavailable.Mode), unavailable.RequestedRef,
-		serverapi.WorkflowExecutionTargetUnavailableCause(unavailable.Cause),
-	)
+	return protoapi.NewWorkflowConfiguredTargetSelectionRequirement(unavailable.Mode, unavailable.RequestedRef, unavailable.Cause)
 }
 
 func configuredTargetResumeSelection(nodes []workflow.CurrentNode) *taskpb.SelectionRequired {
@@ -1296,28 +1277,16 @@ func configuredTargetResumeSelection(nodes []workflow.CurrentNode) *taskpb.Selec
 	return nil
 }
 
-func executionTargetUnavailableCause(err error) (workflow.ExecutionTargetUnavailableCause, bool) {
+func executionTargetUnavailableCause(err error) (workflowcontract.ExecutionTargetUnavailableCause, bool) {
 	var revisionErr *worktree.GitRevisionResolutionError
 	if errors.As(err, &revisionErr) {
-		switch revisionErr.Kind {
-		case worktree.GitRevisionResolutionErrorInvalidRevision:
-			return workflow.ExecutionTargetUnavailableCauseInvalidRevision, true
-		case worktree.GitRevisionResolutionErrorNonCommit:
-			return workflow.ExecutionTargetUnavailableCauseNonCommit, true
-		case worktree.GitRevisionResolutionErrorGitFailure:
-			return workflow.ExecutionTargetUnavailableCauseGitFailure, true
+		if code, ok := executionTargetResolutionCodeForRevision(revisionErr.Kind); ok {
+			return code, true
 		}
 	}
 	var defaultBranchErr *worktree.GitDefaultBranchResolutionError
 	if errors.As(err, &defaultBranchErr) {
-		switch defaultBranchErr.Kind {
-		case worktree.GitDefaultBranchResolutionErrorMissing:
-			return workflow.ExecutionTargetUnavailableCauseDefaultBranchMissing, true
-		case worktree.GitDefaultBranchResolutionErrorAmbiguous:
-			return workflow.ExecutionTargetUnavailableCauseDefaultBranchAmbiguous, true
-		case worktree.GitDefaultBranchResolutionErrorGitFailure:
-			return workflow.ExecutionTargetUnavailableCauseGitFailure, true
-		}
+		return executionTargetResolutionCodeForDefaultBranch(defaultBranchErr.Kind)
 	}
 	return "", false
 }
@@ -1328,7 +1297,7 @@ func explicitExecutionTargetResolutionError(
 ) (*serverapi.WorkflowExecutionTargetResolutionError, bool) {
 	var target serverapi.WorkflowExecutionTargetResolutionTarget
 	switch selection.Mode {
-	case workflow.ExecutionTargetModeCustomRef:
+	case workflowcontract.ExecutionTargetModeCustomRef:
 		if selection.CustomRef == nil {
 			return nil, false
 		}
@@ -1342,7 +1311,7 @@ func explicitExecutionTargetResolutionError(
 		}
 		target = serverapi.WorkflowExecutionTargetResolutionCustomRef{RequestedRef: *selection.CustomRef}
 		return &serverapi.WorkflowExecutionTargetResolutionError{Target: target, Code: code}, true
-	case workflow.ExecutionTargetModeDefaultBranch:
+	case workflowcontract.ExecutionTargetModeDefaultBranch:
 		var defaultBranchErr *worktree.GitDefaultBranchResolutionError
 		if errors.As(err, &defaultBranchErr) {
 			code, ok := executionTargetResolutionCodeForDefaultBranch(defaultBranchErr.Kind)
@@ -1373,14 +1342,14 @@ func explicitExecutionTargetResolutionError(
 
 func executionTargetResolutionCodeForRevision(
 	kind worktree.GitRevisionResolutionErrorKind,
-) (serverapi.WorkflowExecutionTargetResolutionErrorCode, bool) {
+) (workflowcontract.ExecutionTargetUnavailableCause, bool) {
 	switch kind {
 	case worktree.GitRevisionResolutionErrorInvalidRevision:
-		return serverapi.WorkflowExecutionTargetResolutionErrorInvalidRevision, true
+		return workflowcontract.ExecutionTargetUnavailableCauseInvalidRevision, true
 	case worktree.GitRevisionResolutionErrorNonCommit:
-		return serverapi.WorkflowExecutionTargetResolutionErrorNonCommit, true
+		return workflowcontract.ExecutionTargetUnavailableCauseNonCommit, true
 	case worktree.GitRevisionResolutionErrorGitFailure:
-		return serverapi.WorkflowExecutionTargetResolutionErrorGitFailure, true
+		return workflowcontract.ExecutionTargetUnavailableCauseGitFailure, true
 	default:
 		return "", false
 	}
@@ -1388,14 +1357,14 @@ func executionTargetResolutionCodeForRevision(
 
 func executionTargetResolutionCodeForDefaultBranch(
 	kind worktree.GitDefaultBranchResolutionErrorKind,
-) (serverapi.WorkflowExecutionTargetResolutionErrorCode, bool) {
+) (workflowcontract.ExecutionTargetUnavailableCause, bool) {
 	switch kind {
 	case worktree.GitDefaultBranchResolutionErrorMissing:
-		return serverapi.WorkflowExecutionTargetResolutionErrorDefaultBranchMissing, true
+		return workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchMissing, true
 	case worktree.GitDefaultBranchResolutionErrorAmbiguous:
-		return serverapi.WorkflowExecutionTargetResolutionErrorDefaultBranchAmbiguous, true
+		return workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchAmbiguous, true
 	case worktree.GitDefaultBranchResolutionErrorGitFailure:
-		return serverapi.WorkflowExecutionTargetResolutionErrorGitFailure, true
+		return workflowcontract.ExecutionTargetUnavailableCauseGitFailure, true
 	default:
 		return "", false
 	}
@@ -1890,9 +1859,6 @@ func (s *Service) completeWorkflowTask(ctx context.Context, req *taskpb.Complete
 			return nil, serverapi.ErrWorkflowTaskCompleteTargetNotFound
 		}
 		return nil, err
-	}
-	if !outcome.IsApplied() {
-		return nil, errors.New("current node completion returned no applied result")
 	}
 	completed := outcome.CommittedResult
 	var taskID workflow.TaskID
@@ -2465,7 +2431,7 @@ func workflowExecutionTargetPolicyFromAPI(policy *pb.ExecutionTargetConfiguratio
 		customRef = &value
 	}
 	return workflow.ExecutionTargetPolicy{
-		Mode:      workflow.ExecutionTargetMode(mode),
+		Mode:      workflowcontract.ExecutionTargetMode(mode),
 		CustomRef: customRef,
 	}.Canonical()
 }

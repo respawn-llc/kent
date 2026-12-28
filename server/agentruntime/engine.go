@@ -151,9 +151,8 @@ type ContextUsage struct {
 }
 
 type Engine struct {
-	sessionNaming    *pendingSessionNaming
-	mu               sync.Mutex
-	workflowTerminal WorkflowTerminalState
+	sessionNaming *pendingSessionNaming
+	mu            sync.Mutex
 
 	lifecycleMu             sync.Mutex
 	lifecycleOnce           sync.Once
@@ -173,7 +172,6 @@ type Engine struct {
 	registry                    *tools.Registry
 	cfg                         Config
 	reviewerSuggestionsContract jsoncontract.Structured
-	workflowPromptContract      *workflowruntime.CompletionContract
 	// outputMutationMu keeps durable transcript writes, runtime projections, and
 	// event emission in one order for concurrent steering producers.
 	outputMutationMu sync.Mutex
@@ -253,13 +251,12 @@ func New(
 	}
 	cfg.SupportedThinkingValues = slices.Clone(cfg.SupportedThinkingValues)
 	cfg.ModelCapabilities = textutil.Pointer(cfg.ModelCapabilities)
-	var workflowPromptContract *workflowruntime.CompletionContract
 	if cfg.WorkflowPrompt != nil {
-		prepared, err := newWorkflowPromptCompletionContract(cfg.WorkflowPrompt)
-		if err != nil {
+		prompt := cloneWorkflowPrompt(*cfg.WorkflowPrompt)
+		if _, err := workflowruntime.CompletionJSONSchema(prompt.Contract); err != nil {
 			return nil, fmt.Errorf("prepare runtime workflow prompt completion contract: %w", err)
 		}
-		workflowPromptContract = &prepared
+		cfg.WorkflowPrompt = &prompt
 	}
 	reviewerSuggestionsContract, err := prepareReviewerSuggestionsContract(
 		jsoncontract.NewPreparer(cfg.Debug),
@@ -306,7 +303,6 @@ func New(
 		registry:                    registry,
 		cfg:                         cfg,
 		reviewerSuggestionsContract: reviewerSuggestionsContract,
-		workflowPromptContract:      workflowPromptContract,
 		diagnostics:                 newDiagnosticDedupeStore(),
 		usageState:                  newUsageTrackingState(),
 		goalLoop:                    newGoalLoopState(),
@@ -881,8 +877,8 @@ func (e *Engine) SubmitWorkflowTurn(ctx context.Context) (result WorkflowTurnRes
 		result.Assistant = msg
 		return runErr
 	})
-	if terminal := e.WorkflowTerminalState(); terminal.Completed {
-		completion := terminal.Completion
+	if terminal := e.workflowCompletion(); terminal != nil {
+		completion := *terminal
 		result.Completion = &completion
 	}
 	e.surfaceRunError(err)
@@ -1285,7 +1281,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 	if err != nil {
 		return postJoin.results, false, err
 	}
-	return postJoin.results, e.WorkflowTerminalState().Completed, postJoin.semanticErr
+	return postJoin.results, e.WorkflowCompleted(), postJoin.semanticErr
 }
 
 func (e *Engine) coordinateAcceptedResponsePostJoinForOwner(

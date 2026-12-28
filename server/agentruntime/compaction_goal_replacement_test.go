@@ -59,9 +59,11 @@ func TestCompactionOmitsActiveGoalContinuationWhenGoalIsNotActive(t *testing.T) 
 			mustCreateTestSession(t),
 			workflowClient,
 			&workflowruntime.CurrentNodeExecutionConfig{
-				ScopeID:        runtimeids.NewExecutionScopeID(),
-				CompletionMode: workflowruntime.CompletionModeTool,
-				Controller:     &externallyCompletedWorkflowController{},
+				PromptContract: workflowruntime.PromptContract{
+					CompletionMode: workflowruntime.CompletionModeTool,
+				},
+				ScopeID:    runtimeids.NewExecutionScopeID(),
+				Controller: &externallyCompletedWorkflowController{},
 			},
 			Config{Model: "gpt-6-sol"},
 		)

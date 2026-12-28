@@ -185,13 +185,13 @@ func workflowGraphSaveRemovedImpact(removed removedWorkflowGraphRows) WorkflowGr
 	}
 }
 
-func workflowEdgeHistoryReinterpretingChange(current EdgeRecord, next EdgeRecord) bool {
+func workflowEdgeHistoryReinterpretingChange(current workflow.Edge, next workflow.Edge) bool {
 	return current.TransitionGroupID != next.TransitionGroupID ||
 		current.TargetNodeID != next.TargetNodeID
 }
 
-func workflowGraphEdgesByID(edges []EdgeRecord) map[workflow.EdgeID]EdgeRecord {
-	out := make(map[workflow.EdgeID]EdgeRecord, len(edges))
+func workflowGraphEdgesByID(edges []workflow.Edge) map[workflow.EdgeID]workflow.Edge {
+	out := make(map[workflow.EdgeID]workflow.Edge, len(edges))
 	for _, edge := range edges {
 		out[edge.ID] = edge
 	}

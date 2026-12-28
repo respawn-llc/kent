@@ -3,6 +3,7 @@ package workflowsvc
 import (
 	"context"
 	"core/server/worktreeservice"
+	"core/shared/workflowcontract"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -134,7 +135,7 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 	ref := "refs/heads/" + existingBranch
 	targets := &recordingExecutionTargetInfrastructure{
 		resolution: workflowstore.ExecutionTargetSnapshot{
-			Mode: workflow.ExecutionTargetModeHead, RequestedRef: &requestedRef,
+			Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &requestedRef,
 			CommitOID: &commitOID, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		},
 		materializeErr: &serverapi.WorkflowTaskInitialBranchError{
@@ -187,7 +188,7 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 	materializedBranch := ""
 	targets := &recordingExecutionTargetInfrastructure{
 		resolution: workflowstore.ExecutionTargetSnapshot{
-			Mode: workflow.ExecutionTargetModeHead, RequestedRef: &requestedRef,
+			Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &requestedRef,
 			CommitOID: &commitOID, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		},
 	}

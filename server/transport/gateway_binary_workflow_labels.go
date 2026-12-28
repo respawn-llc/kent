@@ -68,7 +68,7 @@ func binaryWorkflowTaskLabelFailureDetail(taskID *string, err error) proto.Messa
 	case errors.As(err, &foreign):
 		return &taskpb.LabelErrorDetails{
 			Reason:    taskpb.LabelErrorReason_LABEL_ERROR_REASON_WRONG_PROJECT,
-			ProjectId: &foreign.TaskProjectID, TaskId: &foreign.TaskID, LabelId: &foreign.LabelID,
+			ProjectId: &foreign.ProjectID, TaskId: (*string)(foreign.TaskID), LabelId: &foreign.LabelID,
 		}
 	case errors.As(err, &mutation):
 		field := mutation.Field

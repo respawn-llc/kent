@@ -111,8 +111,7 @@ func registerGatewayBinarySubscription[
 		}
 		return gatewayBinaryStreamSubscriber[Event]{sub}, nil
 	}
-	bindings[associated.Subscribe.Name] = binding
-	return nil
+	return gatewayRegistration(bindings).register(binding)
 }
 
 type gatewayBinaryStreamSubscriber[Event proto.Message] struct {

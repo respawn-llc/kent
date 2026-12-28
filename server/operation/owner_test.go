@@ -23,19 +23,20 @@ func TestShutdownPreservesIndependentFailureJoinedWithCancellation(t *testing.T)
 			owner := NewOperationOwner()
 			started := make(chan struct{})
 			failure := errors.New("cleanup failed")
-			work, err := owner.Start(t.Context(), func(scope OperationScope) error {
-				close(started)
-				<-scope.Context().Done()
-				return fmt.Errorf("operation cleanup: %w", errors.Join(test.cancellation(scope.Context()), failure))
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			work := make(chan error, 1)
+			go func() {
+				_, err := Run(t.Context(), owner, func(scope OperationScope) (struct{}, error) {
+					close(started)
+					<-scope.Context().Done()
+					return struct{}{}, fmt.Errorf("operation cleanup: %w", errors.Join(test.cancellation(scope.Context()), failure))
+				})
+				work <- err
+			}()
 			<-started
 			if err := owner.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err := work.Await(t.Context()); !errors.Is(err, failure) {
+			if err := <-work; !errors.Is(err, failure) {
 				t.Fatalf("operation result lost independent failure: %v", err)
 			}
 			records := logs.Records()
@@ -92,16 +93,17 @@ func TestOperationOwnerShutdownRejectsCancelsAndJoins(t *testing.T) {
 	started := make(chan struct{})
 	canceled := make(chan error, 1)
 	allowExit := make(chan struct{})
-	operation, err := owner.Start(t.Context(), func(scope OperationScope) error {
-		close(started)
-		<-scope.Context().Done()
-		canceled <- context.Cause(scope.Context())
-		<-allowExit
-		return context.Cause(scope.Context())
-	})
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := Run(t.Context(), owner, func(scope OperationScope) (struct{}, error) {
+			close(started)
+			<-scope.Context().Done()
+			canceled <- context.Cause(scope.Context())
+			<-allowExit
+			return struct{}{}, context.Cause(scope.Context())
+		})
+		result <- err
+	}()
 	<-started
 
 	closed := make(chan error, 1)
@@ -114,14 +116,14 @@ func TestOperationOwnerShutdownRejectsCancelsAndJoins(t *testing.T) {
 		t.Fatalf("Close returned before operation joined: %v", err)
 	default:
 	}
-	if _, err := owner.Start(t.Context(), func(OperationScope) error { return nil }); !errors.Is(err, ErrOperationOwnerClosed) {
+	if _, err := Run(t.Context(), owner, func(OperationScope) (struct{}, error) { return struct{}{}, nil }); !errors.Is(err, ErrOperationOwnerClosed) {
 		t.Fatalf("Start after shutdown error = %v, want closed owner", err)
 	}
 	close(allowExit)
 	if err := <-closed; err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if err := operation.Await(t.Context()); !errors.Is(err, ErrOperationOwnerClosed) {
+	if err := <-result; !errors.Is(err, ErrOperationOwnerClosed) {
 		t.Fatalf("operation result = %v, want shutdown cancellation", err)
 	}
 	if records := logs.Records(); len(records) != 0 {

@@ -689,7 +689,7 @@ func TestWorktreeCommandRejectedManagementLeavesStateUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	remote, err := client.DialConfiguredRemoteForProjectWorkspaceID(context.Background(), cfg.Connection(), f.b.ProjectID, f.b.WorkspaceID)
+	remote, err := client.DialRemoteForProjectWorkspaceID(context.Background(), client.ConfiguredTarget(cfg.Connection()), f.b.ProjectID, f.b.WorkspaceID)
 	if err != nil {
 		t.Fatal(err)
 	}

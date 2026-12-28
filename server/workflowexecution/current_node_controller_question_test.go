@@ -57,7 +57,7 @@ func TestCurrentNodeControllerTaskInterruptClosesWaitingQuestionAndRunningScope(
 		_ = pending.handle.Wait(context.Background())
 	})
 
-	runningHandle := startLiveTestWorkflowScript(t, fixture.controller, fixture.authority, running, sessionruntime.DetachedScriptExecutionRequest{
+	runningHandle := startLiveTestWorkflowScript(t, fixture.authority, running, sessionruntime.DetachedScriptExecutionRequest{
 		Command: sessionruntime.ScriptCommand{
 			Path: shellPath,
 			Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
@@ -216,7 +216,7 @@ func TestCurrentNodeControllerArbitratesPendingApproval(t *testing.T) {
 					t.Skipf("sh executable unavailable: %v", lookupErr)
 				}
 				siblingReference := currentNodeReferenceForControllerTest(t, test.id, "node-running-sibling")
-				sibling = startLiveTestWorkflowScript(t, fixture.controller, fixture.authority, siblingReference, sessionruntime.DetachedScriptExecutionRequest{
+				sibling = startLiveTestWorkflowScript(t, fixture.authority, siblingReference, sessionruntime.DetachedScriptExecutionRequest{
 					Command: sessionruntime.ScriptCommand{Path: shellPath, Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"}},
 				})
 				waitForRunningCurrentNode(t, fixture.authority, siblingReference)
@@ -366,7 +366,7 @@ func TestCurrentNodeControllerManualMoveCancelsWaitingQuestionAndStopsSibling(t 
 		pending.handle.RequestStop()
 		_ = pending.handle.Wait(context.Background())
 	})
-	runningHandle := startLiveTestWorkflowScript(t, fixture.controller, fixture.authority, running, sessionruntime.DetachedScriptExecutionRequest{
+	runningHandle := startLiveTestWorkflowScript(t, fixture.authority, running, sessionruntime.DetachedScriptExecutionRequest{
 		Command: sessionruntime.ScriptCommand{
 			Path: shellPath,
 			Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},

@@ -25,10 +25,11 @@ func TestWorkflowToolModeAdvertisesCompleteNodeWithRequiredChoice(t *testing.T) 
 		mustCreateTestSession(t),
 		&fakeClient{},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        scopeID,
-			Contract:       workflowruntime.CompletionContract{},
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+			},
+			ScopeID:    scopeID,
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{
 			Model:        "gpt-6-sol",
@@ -79,11 +80,12 @@ func TestWorkflowCanUseAutomaticToolChoice(t *testing.T) {
 				mustCreateTestSession(t),
 				client,
 				&workflowruntime.CurrentNodeExecutionConfig{
-					ScopeID:                scopeID,
-					Contract:               workflowruntime.CompletionContract{},
-					CompletionMode:         mode,
-					UseAutomaticToolChoice: true,
-					Controller:             &externallyCompletedWorkflowController{},
+					PromptContract: workflowruntime.PromptContract{
+						CompletionMode:         mode,
+						UseAutomaticToolChoice: true,
+					},
+					ScopeID:    scopeID,
+					Controller: &externallyCompletedWorkflowController{},
 				},
 				Config{
 					Model:        "gpt-6-sol",
@@ -135,10 +137,11 @@ func TestShellWorkflowUsesNativeWebSearchAsRequiredToolChoice(t *testing.T) {
 		mustCreateTestSession(t),
 		&fakeClient{},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        scopeID,
-			Contract:       workflowruntime.CompletionContract{},
-			CompletionMode: workflowruntime.CompletionModeShellCommand,
-			Controller:     &externallyCompletedWorkflowController{},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeShellCommand,
+			},
+			ScopeID:    scopeID,
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{
 			Model:         "gpt-6-sol",
@@ -172,10 +175,11 @@ func TestShellWorkflowRejectsRequiredChoiceWithoutEffectiveTools(t *testing.T) {
 		},
 	)
 	publishTestWorkflowExecution(t, engine, &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID:        scopeID,
-		Contract:       workflowruntime.CompletionContract{},
-		CompletionMode: workflowruntime.CompletionModeShellCommand,
-		Controller:     &externallyCompletedWorkflowController{},
+		PromptContract: workflowruntime.PromptContract{
+			CompletionMode: workflowruntime.CompletionModeShellCommand,
+		},
+		ScopeID:    scopeID,
+		Controller: &externallyCompletedWorkflowController{},
 	})
 
 	if _, err := engine.buildRequest(context.Background(), "step", true); !errors.Is(err, llm.ErrInvalidRequest) {
@@ -198,10 +202,11 @@ func TestShellWorkflowRejectsProviderWithoutRequiredToolChoice(t *testing.T) {
 		mustCreateTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        scopeID,
-			Contract:       workflowruntime.CompletionContract{},
-			CompletionMode: workflowruntime.CompletionModeShellCommand,
-			Controller:     &externallyCompletedWorkflowController{},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeShellCommand,
+			},
+			ScopeID:    scopeID,
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{
 			Model:        "gpt-6-sol",
@@ -226,10 +231,11 @@ func TestWorkflowRequestRejectsUnresolvedCompletionModeBeforeProviderDispatch(t 
 		mustCreateTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        scopeID,
-			Contract:       workflowruntime.CompletionContract{},
-			CompletionMode: workflowruntime.CompletionMode("unknown"),
-			Controller:     &externallyCompletedWorkflowController{},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionMode("unknown"),
+			},
+			ScopeID:    scopeID,
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{
 			Model:        "gpt-6-sol",
@@ -287,14 +293,16 @@ func TestWorkflowRejectsDuplicateCompletionBeforeExecutingMixedToolCalls(t *test
 		},
 	)
 	publishTestWorkflowExecution(t, engine, &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID: scopeID,
-		Contract: workflowruntime.CompletionContract{
-			Transitions: []workflowruntime.CompletionTransition{{
-				ID:         "done",
-				Parameters: []workflow.Parameter{{Key: "summary"}},
-			}},
+		PromptContract: workflowruntime.PromptContract{
+			Contract: workflowruntime.CompletionContract{
+				Transitions: []workflow.CompletionTransition{{
+					ID:         "done",
+					Parameters: []workflow.Parameter{{Key: "summary"}},
+				}},
+			},
+			CompletionMode: workflowruntime.CompletionModeTool,
 		},
-		CompletionMode:               workflowruntime.CompletionModeTool,
+		ScopeID:                      scopeID,
 		MaxInvalidCompletionAttempts: 2,
 		Controller:                   controller,
 	})
@@ -332,8 +340,7 @@ func TestWorkflowRejectsDuplicateCompletionBeforeExecutingMixedToolCalls(t *test
 		sideEffectResult.Terminal {
 		t.Fatalf("accepted side-effect result = %+v", sideEffectResult)
 	}
-	if terminal := engine.WorkflowTerminalState(); !terminal.Completed ||
-		terminal.Source != WorkflowCompletionSourceTool {
+	if terminal := engine.workflowCompletion(); terminal == nil {
 		t.Fatalf("workflow terminal state = %+v, want tool completion", terminal)
 	}
 }
@@ -351,15 +358,17 @@ func TestStructuredWorkflowCompletionStopsAfterSingleProviderDispatch(t *testing
 		mustCreateTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: scopeID,
-			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflowruntime.CompletionTransition{{
-					ID:         "done",
-					Parameters: []workflow.Parameter{{Key: "summary"}},
-				}},
+			PromptContract: workflowruntime.PromptContract{
+				Contract: workflowruntime.CompletionContract{
+					Transitions: []workflow.CompletionTransition{{
+						ID:         "done",
+						Parameters: []workflow.Parameter{{Key: "summary"}},
+					}},
+				},
+				CompletionMode: workflowruntime.CompletionModeStructuredOutput,
 			},
-			CompletionMode: workflowruntime.CompletionModeStructuredOutput,
-			Controller:     controller,
+			ScopeID:    scopeID,
+			Controller: controller,
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -376,8 +385,7 @@ func TestStructuredWorkflowCompletionStopsAfterSingleProviderDispatch(t *testing
 	if got := controller.completions.Load(); got != 1 {
 		t.Fatalf("structured workflow completions = %d, want one", got)
 	}
-	if terminal := engine.WorkflowTerminalState(); !terminal.Completed ||
-		terminal.Source != WorkflowCompletionSourceStructuredOutput {
+	if terminal := engine.workflowCompletion(); terminal == nil {
 		t.Fatalf("structured workflow terminal state = %+v", terminal)
 	}
 }
@@ -395,15 +403,17 @@ func TestUnstructuredWorkflowCompletionRecordsParsedRequest(t *testing.T) {
 		mustCreateTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: scopeID,
-			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflowruntime.CompletionTransition{{
-					ID:         "done",
-					Parameters: []workflow.Parameter{{Key: "summary"}},
-				}},
+			PromptContract: workflowruntime.PromptContract{
+				Contract: workflowruntime.CompletionContract{
+					Transitions: []workflow.CompletionTransition{{
+						ID:         "done",
+						Parameters: []workflow.Parameter{{Key: "summary"}},
+					}},
+				},
+				CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
 			},
-			CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
-			Controller:     controller,
+			ScopeID:    scopeID,
+			Controller: controller,
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -425,8 +435,7 @@ func TestUnstructuredWorkflowCompletionRecordsParsedRequest(t *testing.T) {
 		request.Provenance.StepID.IsZero() {
 		t.Fatalf("unstructured workflow completion request = %+v", request)
 	}
-	if terminal := engine.WorkflowTerminalState(); !terminal.Completed ||
-		terminal.Source != WorkflowCompletionSourceUnstructured {
+	if terminal := engine.workflowCompletion(); terminal == nil {
 		t.Fatalf("unstructured workflow terminal state = %+v", terminal)
 	}
 }
@@ -564,7 +573,7 @@ func TestRequestToolsUseActiveProviderCapabilitiesForPatchShape(t *testing.T) {
 		},
 	)
 
-	requestTools, err := engine.requestTools(context.Background(), "")
+	requestTools, err := engine.requestTools(nil)
 	if err != nil {
 		t.Fatalf("request tools: %v", err)
 	}
@@ -623,16 +632,8 @@ func (c *workflowCompletionAccountingController) CompleteAgentCurrentNode(
 	return applyWorkflowCompletionForTest(
 		c.externallyCompletedWorkflowController.engine,
 		request,
-		workflowruntime.CompletionResult{State: workflowruntime.CompletionStateApplied},
+		workflowruntime.CompletionResult{},
 	)
-}
-
-func (c *workflowCompletionAccountingController) CompleteScriptCurrentNode(
-	context.Context,
-	workflowruntime.ScriptCompletionRequest,
-) (workflowruntime.CompletionResult, error) {
-	err := errors.New("unexpected Script completion")
-	return workflowruntime.CompletionResult{}, err
 }
 
 func (c *workflowCompletionAccountingController) CompletionRequests() []workflowruntime.AgentCompletionRequest {

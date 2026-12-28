@@ -12,10 +12,9 @@ func NewWorkflowGraphSaveRequest(definition workflow.Definition, expectedVersion
 		ExpectedVersion: expectedVersion,
 	}
 	for index, group := range definition.NodeGroups {
-		request.NodeGroups = append(request.NodeGroups, NodeGroupRecord{
-			ID: group.ID, WorkflowID: definition.ID, Key: group.Key,
-			DisplayName: group.DisplayName, SortOrder: int64(index * 100),
-		})
+		group.WorkflowID = definition.ID
+		group.SortOrder = int64(index * 100)
+		request.NodeGroups = append(request.NodeGroups, group)
 	}
 	for _, node := range definition.Nodes {
 		groupID, groupPresent := workflow.NodeGroupID(node)
@@ -34,23 +33,15 @@ func NewWorkflowGraphSaveRequest(definition workflow.Definition, expectedVersion
 		})
 	}
 	for _, group := range definition.TransitionGroups {
-		request.TransitionGroups = append(request.TransitionGroups, TransitionGroupRecord{
-			ID: group.ID, WorkflowID: definition.ID, SourceNodeID: group.SourceNodeID,
-			TransitionID: group.TransitionID, DisplayName: group.DisplayName,
-			Description: group.Description,
-		})
+		group.WorkflowID = definition.ID
+		request.TransitionGroups = append(request.TransitionGroups, group)
 	}
 	for _, edge := range definition.Edges {
-		request.Edges = append(request.Edges, EdgeRecord{
-			ID: edge.ID, WorkflowID: definition.ID, TransitionGroupID: edge.TransitionGroupID,
-			Key: edge.Key, TargetNodeID: edge.TargetNodeID,
-			AssigneeSelection: edge.AssigneeSelection, ThinkingSelection: edge.ThinkingSelection,
-			RequiresApproval: edge.RequiresApproval, ContextMode: edge.ContextMode,
-			ContextSource: edge.ContextSource, PromptTemplate: edge.PromptTemplate,
-			Parameters:         slices.Clone(edge.Parameters),
-			InputBindings:      slices.Clone(edge.InputBindings),
-			OutputRequirements: slices.Clone(edge.OutputRequirements),
-		})
+		edge.WorkflowID = definition.ID
+		edge.Parameters = slices.Clone(edge.Parameters)
+		edge.InputBindings = slices.Clone(edge.InputBindings)
+		edge.OutputRequirements = slices.Clone(edge.OutputRequirements)
+		request.Edges = append(request.Edges, edge)
 	}
 	return request
 }

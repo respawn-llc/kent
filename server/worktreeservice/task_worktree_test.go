@@ -24,12 +24,13 @@ import (
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 )
 
 func taskTargetSnapshot(revision GitRevision) workflowstore.ExecutionTargetSnapshot {
 	return workflowstore.ExecutionTargetSnapshot{
-		Mode: workflow.ExecutionTargetModeHead, RequestedRef: &revision.RequestedRef,
+		Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &revision.RequestedRef,
 		ResolvedRef: revision.CanonicalRef, CommitOID: &revision.CommitOID,
 		Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 	}
@@ -218,9 +219,9 @@ func TestRestoreLockedTaskWorktreeRejectsExistingOutsideNamespaceRoot(t *testing
 		t.Fatalf("UpdateWorktreeCanonicalRoot: %v", err)
 	}
 
-	inspectionErr := env.service.InspectLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
-	var unavailable *LockedTaskWorktreeError
-	if !errors.As(inspectionErr, &unavailable) || unavailable.Cause != LockedTaskWorktreeCauseInvalidRoot {
+	inspectionErr := env.service.InspectExecutionTarget(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
+	var unavailable *serverapi.WorkflowLockedExecutionTargetError
+	if !errors.As(inspectionErr, &unavailable) || unavailable.Cause != serverapi.WorkflowLockedExecutionTargetCauseInvalidRoot {
 		t.Fatalf("unsafe root inspection = %v, want invalid-root selection cause", inspectionErr)
 	}
 	_, err = env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
@@ -405,7 +406,7 @@ func TestPrepareTaskExecutionRootNoneTargetRetainsModifiedRoot(t *testing.T) {
 	}
 	replacement, err := env.service.PrepareTaskExecutionRoot(env.ctx, TaskExecutionRootPreparationRequest{
 		TaskID:   task.ID,
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 	})
 	if err != nil {
 		t.Fatalf("PrepareTaskExecutionRoot replacement: %v", err)
@@ -472,8 +473,8 @@ func TestRestoreLockedTaskWorktreeRejectsDifferentRepository(t *testing.T) {
 	initGitRepo(t, taskWorktreeRoot(materialized.Worktree))
 
 	_, err := env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
-	var lockedErr *LockedTaskWorktreeError
-	if !errors.As(err, &lockedErr) || lockedErr.Cause != LockedTaskWorktreeCauseInvalidRoot {
+	var lockedErr *lockedTaskWorktreeError
+	if !errors.As(err, &lockedErr) || lockedErr.Cause != serverapi.WorkflowLockedExecutionTargetCauseInvalidRoot {
 		t.Fatalf("RestoreLockedTaskWorktree error = %v, want invalid-root locked target error", err)
 	}
 }
@@ -489,8 +490,8 @@ func TestRestoreLockedTaskWorktreeRejectsNonGitRoot(t *testing.T) {
 	}
 
 	_, err := env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
-	var lockedErr *LockedTaskWorktreeError
-	if !errors.As(err, &lockedErr) || lockedErr.Cause != LockedTaskWorktreeCauseInvalidRoot {
+	var lockedErr *lockedTaskWorktreeError
+	if !errors.As(err, &lockedErr) || lockedErr.Cause != serverapi.WorkflowLockedExecutionTargetCauseInvalidRoot {
 		t.Fatalf("RestoreLockedTaskWorktree error = %v, want invalid-root locked target error", err)
 	}
 }
@@ -507,8 +508,8 @@ func TestRestoreLockedTaskWorktreeReportsInaccessibleRoot(t *testing.T) {
 	}
 
 	_, err := env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
-	var lockedErr *LockedTaskWorktreeError
-	if !errors.As(err, &lockedErr) || lockedErr.Cause != LockedTaskWorktreeCauseRootInaccessible {
+	var lockedErr *lockedTaskWorktreeError
+	if !errors.As(err, &lockedErr) || lockedErr.Cause != serverapi.WorkflowLockedExecutionTargetCauseRootInaccessible {
 		t.Fatalf("RestoreLockedTaskWorktree error = %v, want root-inaccessible locked target error", err)
 	}
 }
@@ -526,8 +527,8 @@ func TestRestoreLockedTaskWorktreeMapsGitFailure(t *testing.T) {
 	})
 
 	_, err := env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
-	var lockedErr *LockedTaskWorktreeError
-	if !errors.As(err, &lockedErr) || lockedErr.Cause != LockedTaskWorktreeCauseGitFailure {
+	var lockedErr *lockedTaskWorktreeError
+	if !errors.As(err, &lockedErr) || lockedErr.Cause != serverapi.WorkflowLockedExecutionTargetCauseGitFailure {
 		t.Fatalf("RestoreLockedTaskWorktree error = %v, want Git-failure locked target error", err)
 	}
 }
@@ -554,8 +555,8 @@ func TestRestoreLockedTaskWorktreeRequiresSelectionForRegisteredMissingRoot(t *t
 	_, err = env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{
 		TaskID: task.ID,
 	})
-	var locked *LockedTaskWorktreeError
-	if !errors.As(err, &locked) || locked.Cause != LockedTaskWorktreeCauseConflict {
+	var locked *lockedTaskWorktreeError
+	if !errors.As(err, &locked) || locked.Cause != serverapi.WorkflowLockedExecutionTargetCauseConflict {
 		t.Fatalf("RestoreLockedTaskWorktree error = %v, want selection without registration deletion", err)
 	}
 	if _, statErr := os.Stat(oldRoot); !errors.Is(statErr, os.ErrNotExist) {
@@ -580,8 +581,8 @@ func TestRestoreLockedTaskWorktreeReportsMissingBranchWithoutRecreatingFromSnaps
 	}
 
 	_, err := env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
-	var locked *LockedTaskWorktreeError
-	if !errors.As(err, &locked) || locked.Cause != LockedTaskWorktreeCauseMissingBranch {
+	var locked *lockedTaskWorktreeError
+	if !errors.As(err, &locked) || locked.Cause != serverapi.WorkflowLockedExecutionTargetCauseMissingBranch {
 		t.Fatalf("RestoreLockedTaskWorktree error = %v, want selection without a deleted-branch suggestion", err)
 	}
 	if exists, branchErr := env.service.git.BranchExists(env.ctx, env.workspaceRoot, task.ShortID); branchErr != nil {
@@ -620,8 +621,8 @@ func TestRestoreLockedTaskWorktreeRebindsHealthyDeterministicRoot(t *testing.T) 
 	}
 
 	_, err = env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
-	var lockedErr *LockedTaskWorktreeError
-	if !errors.As(err, &lockedErr) || lockedErr.Cause != LockedTaskWorktreeCauseConflict {
+	var lockedErr *lockedTaskWorktreeError
+	if !errors.As(err, &lockedErr) || lockedErr.Cause != serverapi.WorkflowLockedExecutionTargetCauseConflict {
 		t.Fatalf("RestoreLockedTaskWorktree error = %v, want conflict without Task ownership evidence", err)
 	}
 	row, err := env.store.Queries().GetTask(env.ctx, string(task.ID))
@@ -656,8 +657,8 @@ func TestRestoreLockedTaskWorktreeRejectsDetachedUnboundExistingRoot(t *testing.
 	_, err = env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{
 		TaskID: task.ID,
 	})
-	var lockedErr *LockedTaskWorktreeError
-	if !errors.As(err, &lockedErr) || lockedErr.Cause != LockedTaskWorktreeCauseConflict {
+	var lockedErr *lockedTaskWorktreeError
+	if !errors.As(err, &lockedErr) || lockedErr.Cause != serverapi.WorkflowLockedExecutionTargetCauseConflict {
 		t.Fatalf("RestoreLockedTaskWorktree error = %v, want conflict for unclaimed occupied root", err)
 	}
 	row, err := env.store.Queries().GetTask(env.ctx, string(task.ID))
@@ -716,8 +717,8 @@ func TestRestoreLockedTaskWorktreeDoesNotInferUnboundBranchFromOldRecord(t *test
 	}
 
 	_, err = env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
-	var locked *LockedTaskWorktreeError
-	if !errors.As(err, &locked) || locked.Cause != LockedTaskWorktreeCauseMissingBranch {
+	var locked *lockedTaskWorktreeError
+	if !errors.As(err, &locked) || locked.Cause != serverapi.WorkflowLockedExecutionTargetCauseMissingBranch {
 		t.Fatalf("RestoreLockedTaskWorktree error = %v, want selection without inferred Task ownership", err)
 	}
 	if exists, branchErr := env.service.git.BranchExists(env.ctx, env.workspaceRoot, "operator-renamed"); branchErr != nil {
@@ -748,8 +749,8 @@ func TestRestoreLockedTaskWorktreeDoesNotInferUnboundBranchFromTaskShortID(t *te
 	}
 
 	_, err = env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
-	var locked *LockedTaskWorktreeError
-	if !errors.As(err, &locked) || locked.Cause != LockedTaskWorktreeCauseMissingBranch {
+	var locked *lockedTaskWorktreeError
+	if !errors.As(err, &locked) || locked.Cause != serverapi.WorkflowLockedExecutionTargetCauseMissingBranch {
 		t.Fatalf("RestoreLockedTaskWorktree error = %v, want selection without short-id inference", err)
 	}
 	if exists, branchErr := env.service.git.BranchExists(env.ctx, env.workspaceRoot, task.ShortID); branchErr != nil {
@@ -817,8 +818,8 @@ func TestRestoreLockedTaskWorktreeReportsConflictingDeterministicRootRecord(t *t
 	}
 
 	_, err = env.service.RestoreLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
-	var lockedErr *LockedTaskWorktreeError
-	if !errors.As(err, &lockedErr) || lockedErr.Cause != LockedTaskWorktreeCauseConflict {
+	var lockedErr *lockedTaskWorktreeError
+	if !errors.As(err, &lockedErr) || lockedErr.Cause != serverapi.WorkflowLockedExecutionTargetCauseConflict {
 		t.Fatalf("RestoreLockedTaskWorktree error = %v, want conflict locked target error", err)
 	}
 }
@@ -1349,7 +1350,7 @@ func TestPrepareTaskExecutionRootRetriesCleanRetainedRootExplicitly(t *testing.T
 		t.Fatalf("setup attempt count = %q, want 1", got)
 	}
 	retried, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base)
-	if err != nil || retried.SetupResult == nil || retried.SetupResult.Completed == nil {
+	if err != nil || retried.SetupResult != SetupCompleted {
 		t.Fatalf("explicit setup retry = %+v, %v", retried, err)
 	}
 	if taskWorktreeID(retried.Worktree) != taskWorktreeID(first.Worktree) || taskWorktreeRoot(retried.Worktree) != taskWorktreeRoot(first.Worktree) {
@@ -1518,10 +1519,9 @@ func TestPrepareTaskExecutionRootFinalSetupFailureRetainsCurrentRootAndBinding(t
 	if got := waitForFileText(t, countPath); got != "1" {
 		t.Fatalf("setup attempt count = %q, want 1", got)
 	}
-	if materialized.SetupResult == nil || materialized.SetupResult.Failed == nil ||
-		materialized.SetupResult.Failed.GetCause().GetProcessExit() == nil ||
-		materialized.SetupResult.Failed.GetCause().GetProcessExit().GetExitCode() != 3 {
-		t.Fatalf("setup result = %+v, want process exit 3", materialized.SetupResult)
+	if failed := TaskSetupFailure(err); failed.GetCause().GetProcessExit().GetExitCode() != 3 ||
+		failed.GetRetainedWorktree().GetKent().GetWorktreeId() != taskWorktreeID(materialized.Worktree) {
+		t.Fatalf("setup result = %+v, want process exit 3", failed)
 	}
 	row, err := env.store.Queries().GetTask(env.ctx, string(task.ID))
 	if err != nil {
@@ -1715,9 +1715,9 @@ func TestDeleteWorktreeRemovesNotStartedTaskRegistration(t *testing.T) {
 				t.Fatalf("execution target commit = %+v, want retained %q", after.ExecutionTargetCommitOid, revision.CommitOID)
 			}
 			if scenario.returnedToStart {
-				err := env.service.InspectLockedTaskWorktree(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
-				var unavailable *LockedTaskWorktreeError
-				if !errors.As(err, &unavailable) {
+				err := env.service.InspectExecutionTarget(env.ctx, workflow.ExecutionTargetRestoreRequest{TaskID: task.ID})
+				var unavailable *serverapi.WorkflowLockedExecutionTargetError
+				if !errors.As(err, &unavailable) || unavailable.Cause != serverapi.WorkflowLockedExecutionTargetCauseMissingBranch {
 					t.Fatalf("deleted target inspection = %v, want explicit replacement selection", err)
 				}
 			}
@@ -1784,7 +1784,7 @@ func TestDeleteWorktreeAllowsTerminalTaskManagedWorktree(t *testing.T) {
 		t.Fatalf("MaterializeInitialTaskWorktree: %v", err)
 	}
 	plan, err := workflowStore.PlanTaskStart(env.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: env.binding.WorkspaceID, SourceWorkspaceRoot: env.workspaceRoot},
 	})
 	if err != nil {
@@ -1950,7 +1950,7 @@ func lockTaskWorktreeExecutionTarget(t *testing.T, env *serviceTestEnv, store *w
 	commitOID := resolvedTarget.CommitOID
 	plan, err := store.PlanTaskStart(env.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
 		Snapshot: workflowstore.ExecutionTargetSnapshot{
-			Mode:         workflow.ExecutionTargetModeHead,
+			Mode:         workflowcontract.ExecutionTargetModeHead,
 			RequestedRef: &requestedRef,
 			ResolvedRef:  resolvedTarget.CanonicalRef,
 			CommitOID:    &commitOID,
@@ -2041,12 +2041,12 @@ func createTaskWorktreeTestTaskWithSource(t *testing.T, env *serviceTestEnv, sou
 			Kind: workflow.NodeKindAgent, DisplayName: "Implement", SubagentRole: "workflow-test",
 		})
 		request.TransitionGroups = append(request.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: startID, TransitionID: "start", DisplayName: "Start"},
-			workflowstore.TransitionGroupRecord{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: agentID, TransitionID: "done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: startID, TransitionID: "start", DisplayName: "Start"},
+			workflow.TransitionGroup{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: agentID, TransitionID: "done", DisplayName: "Done"},
 		)
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: startGroupID, Key: "start", TargetNodeID: agentID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do work"},
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: doneGroupID, Key: "done", TargetNodeID: doneID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: startGroupID, Key: "start", TargetNodeID: agentID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do work"},
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: doneGroupID, Key: "done", TargetNodeID: doneID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
 		)
 	})
 	if _, err := store.LinkWorkflowWithDefaultPolicy(env.ctx, env.binding.ProjectID, created.ID, workflowstore.WorkflowLinkDefaultAlways); err != nil {

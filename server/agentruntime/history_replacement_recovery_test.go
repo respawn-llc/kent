@@ -784,12 +784,13 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 		}},
 	}
 	engine := mustNewWorkflowTestEngine(t, store, client, &workflowruntime.CurrentNodeExecutionConfig{
+		PromptContract: workflowruntime.PromptContract{
+			CompletionMode: workflowruntime.CompletionModeTool,
+			Instructions:   workflowruntime.TaskInstructions{CurrentNode: mustTestCurrentNodeReference(t, "task-1", "node-1", nil)},
+		},
 		ScopeID:             scopeID,
-		Contract:            workflowruntime.CompletionContract{},
-		CompletionMode:      workflowruntime.CompletionModeTool,
 		Controller:          &externallyCompletedWorkflowController{},
 		TaskAwarenessSource: awareness,
-		Instructions:        workflowruntime.TaskInstructions{CurrentNode: mustTestCurrentNodeReference(t, "task-1", "node-1", nil)},
 	}, Config{Model: "gpt-6-sol"})
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
@@ -909,10 +910,11 @@ func TestWorkflowBudgetResetFailureKeepsCommittedReplacementLive(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := mustNewWorkflowTestEngine(t, store, &fakeClient{}, &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID:        scopeID,
-		Contract:       workflowruntime.CompletionContract{},
-		CompletionMode: workflowruntime.CompletionModeTool,
-		Controller:     controller,
+		PromptContract: workflowruntime.PromptContract{
+			CompletionMode: workflowruntime.CompletionModeTool,
+		},
+		ScopeID:    scopeID,
+		Controller: controller,
 	}, Config{
 		Model: "gpt-6-sol",
 		OnEvent: func(event Event) {
@@ -962,9 +964,6 @@ type workflowBudgetResetFailureController struct {
 	err error
 }
 
-func (c *workflowBudgetResetFailureController) ResetProtocolViolationBudget(
-	context.Context,
-	workflowruntime.ViolationResetRequest,
-) error {
+func (c *workflowBudgetResetFailureController) ResetProtocolViolationBudget(runtimeids.ExecutionScopeID) error {
 	return c.err
 }

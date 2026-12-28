@@ -33,7 +33,6 @@ import (
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeinput"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -404,9 +403,12 @@ model_context_window = 16000
 		return session.Open(store.Dir(), persistence.Options()...)
 	}}
 	wiring, err := runtimewire.NewRuntimeWiring(runtimewire.RuntimeInputs{
-		Settings: app.Settings, FilesystemContext: runtimewirefixture.FilesystemContext(t, root), MainWorkspaceRoot: root,
-		Client: client, Sources: app.Source.Sources,
-		QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(true),
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings: app.Settings, Source: app.Source,
+			QuestionsEnabled: true, AutoCompactionEnabled: true,
+		},
+		FilesystemContext: runtimewirefixture.FilesystemContext(t, root), MainWorkspaceRoot: root,
+		Client: client,
 	}, runtimewire.RuntimeDependencies{
 		Store: store, EventLog: log, ConnectionResolver: resolver, AdmitNano: admit, OnEvent: delivery.onEvent,
 		WorkspaceMembership: metadata, ProjectWorkspaceContextReader: metadata,

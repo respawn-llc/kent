@@ -458,7 +458,7 @@ func (e *Engine) compactNow(
 	output := compactionOutput{
 		summary: result.items,
 	}
-	if mode != compactionModeWorkflowPostCompletion && !e.WorkflowTerminalState().Completed {
+	if mode != compactionModeWorkflowPostCompletion && !e.WorkflowCompleted() {
 		if execution, active := e.currentNodeExecutionConfig(); active {
 			node := execution.Instructions.CurrentNode
 			output.continuingCurrentNode = &node

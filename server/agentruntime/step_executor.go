@@ -607,7 +607,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 
 func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, stepID string, resp llm.Response, options stepLoopOptions) (preparedCompletedResponse, error) {
 	e := s.engine
-	if e.WorkflowTerminalState().Completed {
+	if e.WorkflowCompleted() {
 		return preparedCompletedResponse{
 			next:       completedResponseNextExternalWorkflowTerminal,
 			resolution: completedResponseAbortInstruction(),
@@ -851,7 +851,7 @@ func (s *defaultStepExecutor) executeAcceptedToolCallsAndAppendResults(
 }
 
 func (s *defaultStepExecutor) workflowDurableCompletionTerminal(_ context.Context, stepID string) (bool, error) {
-	if !s.engine.WorkflowTerminalState().Completed {
+	if !s.engine.WorkflowCompleted() {
 		return false, nil
 	}
 	if err := s.engine.resetReasoningAndClearStreamingState(stepID); err != nil {
@@ -866,7 +866,7 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 	if !active || execution.Controller == nil {
 		return false, false, nil
 	}
-	mode, err := e.workflowCompletionMode(ctx)
+	mode, err := e.workflowCompletionMode(&execution.PromptContract)
 	if err != nil {
 		return false, false, err
 	}
@@ -883,7 +883,7 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 		terminal, nudgeErr := s.appendWorkflowInvalidCompletionNudge(ctx, stepID, errors.New("normal final answers do not complete shell-command workflow nodes"))
 		return true, terminal, nudgeErr
 	case workflowruntime.CompletionModeTool:
-		record, recordErr := e.recordWorkflowProtocolViolation(ctx, workflowruntime.ViolationKindInvalidCompletion, content)
+		record, recordErr := e.recordWorkflowProtocolViolation(ctx, content)
 		if recordErr != nil {
 			return true, false, recordErr
 		}
@@ -901,44 +901,27 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 		terminal, nudgeErr := s.appendWorkflowInvalidCompletionNudge(ctx, stepID, err)
 		return true, terminal, nudgeErr
 	}
-	completed, completeErr := s.completeCurrentNodeExecutionFromParsed(ctx, stepID, parsed)
-	if completeErr != nil && !completed.IsApplied() {
+	if _, completeErr := e.completeWorkflowCurrentNode(ctx, stepID, parsed); completeErr != nil {
 		if !isWorkflowCompletionValidationError(completeErr) {
 			return true, true, completeErr
 		}
 		terminal, nudgeErr := s.appendWorkflowInvalidCompletionNudge(ctx, stepID, completeErr)
 		return true, terminal, nudgeErr
 	}
-	if completeErr != nil {
-		if err := e.steer(
-			stepID,
-			steering.OperatorFeedback[*outputReducer](completeErr.Error(), nil),
-		); err != nil {
-			return true, true, err
-		}
-	}
 	e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
 	return true, true, nil
 }
 
-func (s *defaultStepExecutor) completeCurrentNodeExecutionFromParsed(
-	ctx context.Context,
-	stepID string,
-	parsed workflowruntime.ParsedCompletion,
-) (workflowruntime.CompletionResult, error) {
-	return s.engine.completeWorkflowCurrentNode(ctx, stepID, parsed)
-}
-
 func (s *defaultStepExecutor) appendWorkflowInvalidCompletionNudge(ctx context.Context, stepID string, err error) (bool, error) {
 	e := s.engine
-	record, recordErr := e.recordWorkflowProtocolViolation(ctx, workflowruntime.ViolationKindInvalidCompletion, err.Error())
+	record, recordErr := e.recordWorkflowProtocolViolation(ctx, err.Error())
 	if recordErr != nil {
 		return false, recordErr
 	}
 	if record.Interrupted {
 		return true, nil
 	}
-	instructions, instructionsErr := e.currentWorkflowCompletionInstructions(ctx)
+	instructions, instructionsErr := e.currentWorkflowCompletionInstructions()
 	if instructionsErr != nil {
 		return false, instructionsErr
 	}
@@ -955,12 +938,12 @@ func (s *defaultStepExecutor) appendWorkflowInvalidCompletionNudge(ctx context.C
 	return false, e.steer(stepID, steering.ModelFeedback[*outputReducer](content))
 }
 
-func (e *Engine) currentWorkflowCompletionInstructions(ctx context.Context) (string, error) {
+func (e *Engine) currentWorkflowCompletionInstructions() (string, error) {
 	execution, active := e.currentNodeExecutionConfig()
 	if !active {
 		return "", nil
 	}
-	mode, err := e.workflowCompletionMode(ctx)
+	mode, err := e.workflowCompletionMode(&execution.PromptContract)
 	if err != nil {
 		return "", err
 	}

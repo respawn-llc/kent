@@ -37,16 +37,7 @@ func (c *completeNodeBarrierController) CompleteAgentCurrentNode(
 	}
 	return applyWorkflowCompletionForTest(c.engine, req, workflowruntime.CompletionResult{
 		TransitionID: "done",
-		State:        workflowruntime.CompletionStateApplied,
 	})
-}
-
-func (c *completeNodeBarrierController) CompleteScriptCurrentNode(
-	context.Context,
-	workflowruntime.ScriptCompletionRequest,
-) (workflowruntime.CompletionResult, error) {
-	err := errors.New("unexpected Script completion")
-	return workflowruntime.CompletionResult{}, err
 }
 
 func completeNodeBarrierAcceptedCalls(input json.RawMessage) acceptedResponseCalls {

@@ -49,15 +49,15 @@ func TestConsumptionFollowsServingConnection(t *testing.T) {
 	requestContext, cancelRequest := context.WithCancel(t.Context())
 	defer cancelRequest()
 	clients := make(map[config.ConnectionID]llm.Client)
-	factory := RuntimeClientFactoryFunc(func(_ context.Context, request RuntimeClientRequest) (llm.Client, error) {
+	factory := func(_ context.Context, request RuntimeClientRequest) (llm.Client, error) {
 		client := llm.NewResponsesClient(consumptionTransport{cancelRequest: cancelRequest}, request.UsageObserver)
 		clients[request.Connection.ID] = client
 		return client, nil
-	})
+	}
 	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
-		Settings:          settings,
 		FilesystemContext: runtimeWireFilesystemContext(t, root),
 		ClientFactory:     factory,
+		RuntimeSettings:   runtimeWireSettings(settings),
 	}, RuntimeDependencies{
 		Store:              sessionStore,
 		Context:            t.Context(),

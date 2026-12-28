@@ -98,7 +98,7 @@ func workflowGraphSaveNodeRecord(t *testing.T, nodes []NodeRecord, nodeID workfl
 	return nil
 }
 
-func workflowGraphSaveEdgeRecord(t *testing.T, edges []EdgeRecord, edgeID workflow.EdgeID) *EdgeRecord {
+func workflowGraphSaveEdgeRecord(t *testing.T, edges []workflow.Edge, edgeID workflow.EdgeID) *workflow.Edge {
 	t.Helper()
 	for index := range edges {
 		if edges[index].ID == edgeID {
@@ -156,8 +156,8 @@ func removeWorkflowGraphSaveNode(nodes []NodeRecord, nodeID workflow.NodeID) []N
 	return filtered
 }
 
-func removeWorkflowGraphSaveTransitionGroupByID(groups []TransitionGroupRecord, groupID workflow.TransitionGroupID) []TransitionGroupRecord {
-	filtered := make([]TransitionGroupRecord, 0, len(groups))
+func removeWorkflowGraphSaveTransitionGroupByID(groups []workflow.TransitionGroup, groupID workflow.TransitionGroupID) []workflow.TransitionGroup {
+	filtered := make([]workflow.TransitionGroup, 0, len(groups))
 	for _, group := range groups {
 		if group.ID != groupID {
 			filtered = append(filtered, group)
@@ -166,8 +166,8 @@ func removeWorkflowGraphSaveTransitionGroupByID(groups []TransitionGroupRecord, 
 	return filtered
 }
 
-func removeWorkflowGraphSaveEdge(edges []EdgeRecord, edgeID workflow.EdgeID) []EdgeRecord {
-	filtered := make([]EdgeRecord, 0, len(edges))
+func removeWorkflowGraphSaveEdge(edges []workflow.Edge, edgeID workflow.EdgeID) []workflow.Edge {
+	filtered := make([]workflow.Edge, 0, len(edges))
 	for _, edge := range edges {
 		if edge.ID != edgeID {
 			filtered = append(filtered, edge)
@@ -176,8 +176,8 @@ func removeWorkflowGraphSaveEdge(edges []EdgeRecord, edgeID workflow.EdgeID) []E
 	return filtered
 }
 
-func mutateWorkflowGraphSaveTransitionGroup(groups []TransitionGroupRecord, groupID workflow.TransitionGroupID, mutate func(*TransitionGroupRecord)) []TransitionGroupRecord {
-	changed := make([]TransitionGroupRecord, 0, len(groups))
+func mutateWorkflowGraphSaveTransitionGroup(groups []workflow.TransitionGroup, groupID workflow.TransitionGroupID, mutate func(*workflow.TransitionGroup)) []workflow.TransitionGroup {
+	changed := make([]workflow.TransitionGroup, 0, len(groups))
 	for _, group := range groups {
 		if group.ID == groupID {
 			mutate(&group)

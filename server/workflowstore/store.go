@@ -163,14 +163,6 @@ func workflowNodeFromRecord(node NodeRecord) (workflow.Node, error) {
 	)
 }
 
-type NodeGroupRecord struct {
-	ID          string
-	WorkflowID  runtimeids.WorkflowID
-	Key         workflow.ModelKey
-	DisplayName *string
-	SortOrder   int64
-}
-
 type WorkflowEventPublisher interface {
 	PublishWorkflowEvent(context.Context, workflowcontract.Event) error
 }
@@ -179,34 +171,6 @@ type noopWorkflowEventPublisher struct{}
 
 func (noopWorkflowEventPublisher) PublishWorkflowEvent(context.Context, workflowcontract.Event) error {
 	return nil
-}
-
-type TransitionGroupRecord struct {
-	ID           workflow.TransitionGroupID
-	WorkflowID   runtimeids.WorkflowID
-	SourceNodeID workflow.NodeID
-	TransitionID workflow.TransitionID
-	DisplayName  string
-	Description  string
-	SortOrder    int64
-}
-
-type EdgeRecord struct {
-	ID                 workflow.EdgeID
-	WorkflowID         runtimeids.WorkflowID
-	TransitionGroupID  workflow.TransitionGroupID
-	Key                workflow.ModelKey
-	TargetNodeID       workflow.NodeID
-	AssigneeSelection  workflow.AssigneeSelection
-	ThinkingSelection  workflow.ThinkingSelection
-	RequiresApproval   bool
-	ContextMode        workflow.ContextMode
-	ContextSource      workflow.ContextSource
-	InputBindings      []workflow.InputBinding
-	PromptTemplate     string
-	Parameters         []workflow.Parameter
-	OutputRequirements []workflow.OutputRequirement
-	SortOrder          int64
 }
 
 type ProjectWorkflowLinkRecord struct {
@@ -258,36 +222,28 @@ type TaskRecord struct {
 // Current Node and the latest Workflow definition. It deliberately has no
 // historical execution identity or frozen execution snapshot.
 type CurrentNodeStartContext struct {
-	Task                           TaskRecord
-	Workflow                       WorkflowRecord
-	Node                           NodeRecord
-	CurrentNode                    workflow.CurrentNode
-	EnteringEdge                   workflow.Edge
-	SourceNodeKind                 workflow.NodeKind
-	ContextMode                    workflow.ContextMode
-	SourceSessionID                *runtimeids.SessionID
-	PromptSessionID                *runtimeids.SessionID
-	PriorSessionIDs                map[workflow.ModelKey]*runtimeids.SessionID
-	IsFanoutBranch                 bool
-	AcceptedTransitionPath         AcceptedTransitionPath
-	TransitionIDs                  []string
-	TransitionOptions              []TransitionOption
-	HasContinueSessionOutgoingEdge bool
-	TransitionPrompt               string
-	ParameterValues                map[string]string
-	ExecutionRoot                  *ExecutionRoot
+	Task                      TaskRecord
+	Workflow                  WorkflowRecord
+	Node                      NodeRecord
+	CurrentNode               workflow.CurrentNode
+	EnteringEdge              workflow.Edge
+	SourceNodeKind            workflow.NodeKind
+	ContextMode               workflow.ContextMode
+	SourceSessionID           *runtimeids.SessionID
+	PromptSessionID           *runtimeids.SessionID
+	PriorSessionIDs           map[workflow.ModelKey]*runtimeids.SessionID
+	IsFanoutBranch            bool
+	AcceptedTransitionPath    AcceptedTransitionPath
+	TransitionOptions         []workflow.CompletionTransition
+	CompletionSchemaMayChange func(context.Context) (bool, error)
+	TransitionPrompt          string
+	ParameterValues           map[string]string
+	ExecutionRoot             *ExecutionRoot
 }
 
 type AcceptedTransitionPath struct {
 	SourceNodeDisplayName string
 	TargetNodeDisplayName string
-}
-
-type TransitionOption struct {
-	ID          string
-	DisplayName string
-	Description string
-	Parameters  []workflow.Parameter
 }
 
 type CommentRecord struct {
@@ -616,7 +572,7 @@ func workflowRecordFromRow(row workflowRecordRow) WorkflowRecord {
 		Description: row.Description,
 		Version:     row.Version,
 		ExecutionTargetPolicy: workflow.ExecutionTargetPolicy{
-			Mode:      workflow.ExecutionTargetMode(row.ExecutionTargetPolicy),
+			Mode:      workflowcontract.ExecutionTargetMode(row.ExecutionTargetPolicy),
 			CustomRef: metadata.OptionalString(row.ExecutionTargetCustomRef),
 		}.Canonical(),
 	}

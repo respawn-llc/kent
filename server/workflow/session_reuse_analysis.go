@@ -36,8 +36,16 @@ type SessionReuseAnalysisInput struct {
 // references whose retained associations can affect the analysis. It follows
 // only Context Source forms that consult retained provenance.
 func SessionReuseAssociationReferences(input SessionReuseAnalysisInput) []CurrentNodeReference {
+	return sessionAssociationReferences(input, newDefinitionTopology(input.Workflow))
+}
+
+func CompletionSessionReferences(def Definition, current CurrentNode) []CurrentNodeReference {
+	topology := newDefinitionTopology(def)
+	return sessionAssociationReferences(SessionReuseAnalysisInput{CompletedCurrentNode: current, AcceptedBranches: topology.outgoingByNode[current.Reference.NodeID], Workflow: def}, topology)
+}
+
+func sessionAssociationReferences(input SessionReuseAnalysisInput, topology definitionTopology) []CurrentNodeReference {
 	taskID := input.CompletedCurrentNode.Reference.TaskID
-	topology := newDefinitionTopology(input.Workflow)
 
 	references := make([]CurrentNodeReference, 0, len(input.Workflow.Edges)+1)
 	seen := make(map[CurrentNodeReferenceKey]struct{}, cap(references))
@@ -64,18 +72,14 @@ func SessionReuseAssociationReferences(input SessionReuseAnalysisInput) []Curren
 		)
 	}
 
-	type referenceState struct {
-		nodeID NodeID
-		branch reuseBranch
-	}
-	initial := referenceState{
+	initial := reuseReference{
 		nodeID: input.CompletedCurrentNode.Reference.NodeID,
 		branch: reuseBranchForReference(input.CompletedCurrentNode.Reference),
 	}
-	visited := make(map[referenceState]struct{})
-	queue := make([]referenceState, 0, len(input.AcceptedBranches))
+	visited := make(map[reuseReference]struct{})
+	queue := make([]reuseReference, 0, len(input.AcceptedBranches))
 
-	appendContextReference := func(sourceState referenceState, targetBranch reuseBranch, edge Edge, target Node) {
+	appendContextReference := func(sourceState reuseReference, targetBranch reuseBranch, edge Edge, target Node) {
 		if target == nil {
 			return
 		}
@@ -104,7 +108,7 @@ func SessionReuseAssociationReferences(input SessionReuseAnalysisInput) []Curren
 		}
 	}
 
-	enqueue := func(state referenceState, edge Edge) {
+	enqueue := func(state reuseReference, edge Edge) {
 		target, exists := topology.nodesByID[edge.TargetNodeID]
 		if !exists {
 			return
@@ -116,7 +120,7 @@ func SessionReuseAssociationReferences(input SessionReuseAnalysisInput) []Curren
 			len(topology.edgesByGroup[edge.TransitionGroupID]),
 		)
 		appendContextReference(state, targetBranch, edge, target)
-		next := referenceState{nodeID: edge.TargetNodeID, branch: targetBranch}
+		next := reuseReference{nodeID: edge.TargetNodeID, branch: targetBranch}
 		if _, exists := visited[next]; exists {
 			return
 		}
@@ -150,16 +154,23 @@ func ClassifyWorkflowSessionReuse(input SessionReuseAnalysisInput) SessionReuseC
 		return SessionReuseNone
 	}
 
-	analyzer := newSessionReuseAnalyzer(input)
+	analyzer := newSessionReuseAnalyzer(input.Workflow)
 	analyzer.completedSessionID = completedSessionID
+	analyzer.retained = make(map[reuseReference]SessionReuseAssociation, len(input.RetainedAssociations))
+	for _, association := range input.RetainedAssociations {
+		ref := association.CurrentNode
+		if ref.TaskID == input.CompletedCurrentNode.Reference.TaskID {
+			analyzer.retained[reuseReference{nodeID: ref.NodeID, branch: reuseBranchForReference(ref)}] = association
+		}
+	}
 
-	initial := reusePathState{
+	initial := reusePathState{reusePathKey: reusePathKey{
 		nodeID:           input.CompletedCurrentNode.Reference.NodeID,
 		branch:           reuseBranchForReference(input.CompletedCurrentNode.Reference),
 		currentLineage:   reuseLineageCompleted,
 		completedDormant: acceptedBranchesFanout(input.AcceptedBranches),
 		joinMode:         reuseJoinPartial,
-	}
+	}}
 	if sourceSessionID, exact := input.CompletedCurrentNode.ContinuationSource.ExactSessionID(); exact {
 		initial.activeSourceSessionID = sourceSessionID
 		initial.activeSourceKnown = true
@@ -167,26 +178,13 @@ func ClassifyWorkflowSessionReuse(input SessionReuseAnalysisInput) SessionReuseC
 		initial.activeSourceSessionID = completedSessionID
 		initial.activeSourceKnown = true
 	}
-	initialTransitions := make([]reuseTransition, 0, len(input.AcceptedBranches))
-	for _, edge := range input.AcceptedBranches {
-		transition, ok := analyzer.applyEdge(initial, edge)
-		if ok {
-			if fanout, exists := analyzer.staticFanouts[edge.TransitionGroupID]; exists {
-				transition.target.staticInvocation = staticFanoutInvocation{
-					groupID: edge.TransitionGroupID, incomingBranch: initial.branch,
-					entry: fanoutEntryState(initial), sibling: TransitionBranchKey(edge.Key), joinID: fanout.joinID,
-				}
-				transition.target.joinMode = reuseJoinComplete
-			}
-			initialTransitions = append(initialTransitions, transition)
-		}
-	}
+	initialTransitions := analyzer.transitions(initial, input.AcceptedBranches)
 	if len(initialTransitions) == 0 {
 		return SessionReuseNone
 	}
 
 	graph := analyzer.buildGraph(initialTransitions)
-	if analyzer.guaranteedAccepted(initialTransitions, graph) {
+	if graph.guaranteedAccepted(initialTransitions) {
 		return SessionReuseGuaranteedCACReuse
 	}
 	if graph.possibleReuse {
@@ -210,6 +208,11 @@ type reuseBranch struct {
 }
 
 type reusePathState struct {
+	reusePathKey
+	overwritten map[reuseReference]reuseOverwriteStatus
+}
+
+type reusePathKey struct {
 	nodeID                NodeID
 	branch                reuseBranch
 	currentLineage        reuseLineage
@@ -217,7 +220,6 @@ type reusePathState struct {
 	activeSourceKnown     bool
 	completedDormant      bool
 	dormancyBlocked       bool
-	overwritten           map[reuseOverwriteKey]reuseOverwriteStatus
 	staticSource          staticContinuationSource
 	staticInvocation      staticFanoutInvocation
 	joinMode              reuseJoinMode
@@ -230,7 +232,7 @@ const (
 	reuseJoinComplete
 )
 
-type reuseOverwriteKey struct {
+type reuseReference struct {
 	nodeID NodeID
 	branch reuseBranch
 }
@@ -253,7 +255,7 @@ type reuseGroup struct {
 }
 
 type sessionReuseAnalyzer struct {
-	input              SessionReuseAnalysisInput
+	retained           map[reuseReference]SessionReuseAssociation
 	completedSessionID runtimeids.SessionID
 	definitionTopology
 	staticValidation   bool
@@ -267,7 +269,7 @@ func (a sessionReuseAnalyzer) applyEdge(state reusePathState, edge Edge) (reuseT
 		return reuseTransition{}, false
 	}
 	groupEdges := a.edgesByGroup[edge.TransitionGroupID]
-	targetBranch := a.nextBranch(state.branch, edge, target, len(groupEdges))
+	targetBranch := nextReuseBranch(state.branch, edge, target, len(groupEdges))
 	if a.staticValidation {
 		if target.Kind() == NodeKindAgent {
 			requiresMergedSource := CanonicalContextSource(edge.ContextSource).Kind != ContextSourceSelectedNode &&
@@ -278,7 +280,7 @@ func (a sessionReuseAnalyzer) applyEdge(state reusePathState, edge Edge) (reuseT
 				a.staticInvalidEdges[edge.ID] = struct{}{}
 			}
 		}
-		return reuseTransition{target: reusePathState{
+		return reuseTransition{target: reusePathState{reusePathKey: reusePathKey{
 			nodeID: edge.TargetNodeID,
 			branch: targetBranch,
 			staticSource: a.transferStaticContinuationSource(
@@ -289,7 +291,7 @@ func (a sessionReuseAnalyzer) applyEdge(state reusePathState, edge Edge) (reuseT
 				edge,
 				target,
 			),
-		}}, true
+		}}}, true
 	}
 	targetLineage, activeSourceSessionID, activeSourceKnown, selected := a.targetContext(state, edge, target, targetBranch)
 	if !selected {
@@ -308,22 +310,24 @@ func (a sessionReuseAnalyzer) applyEdge(state reusePathState, edge Edge) (reuseT
 		completedDormant = true
 	}
 	targetState := reusePathState{
-		nodeID:                edge.TargetNodeID,
-		branch:                targetBranch,
-		currentLineage:        targetLineage,
-		activeSourceSessionID: activeSourceSessionID,
-		activeSourceKnown:     activeSourceKnown,
-		completedDormant:      completedDormant,
-		dormancyBlocked:       dormancyBlocked,
-		overwritten:           cloneOverwritten(state.overwritten),
+		reusePathKey: reusePathKey{
+			nodeID:                edge.TargetNodeID,
+			branch:                targetBranch,
+			currentLineage:        targetLineage,
+			activeSourceSessionID: activeSourceSessionID,
+			activeSourceKnown:     activeSourceKnown,
+			completedDormant:      completedDormant,
+			dormancyBlocked:       dormancyBlocked,
+		},
+		overwritten: cloneOverwritten(state.overwritten),
 	}
 	if target.Kind() == NodeKindAgent &&
 		targetLineage != reuseLineageAbsent &&
 		targetLineage != reuseLineageCompleted {
 		if targetState.overwritten == nil {
-			targetState.overwritten = make(map[reuseOverwriteKey]reuseOverwriteStatus)
+			targetState.overwritten = make(map[reuseReference]reuseOverwriteStatus)
 		}
-		targetState.overwritten[reuseOverwriteKey{
+		targetState.overwritten[reuseReference{
 			nodeID: edge.TargetNodeID,
 			branch: targetBranch,
 		}] = reuseOverwriteDefinite
@@ -426,17 +430,12 @@ func (a sessionReuseAnalyzer) associatedLineage(
 	nodeID NodeID,
 	optional bool,
 ) (reuseLineage, SessionReuseAssociation, bool) {
-	status, overwrittenPath := state.overwritten[reuseOverwriteKey{nodeID: nodeID, branch: branch}]
+	key := reuseReference{nodeID: nodeID, branch: branch}
+	status, overwrittenPath := state.overwritten[key]
 	if overwrittenPath && status == reuseOverwriteDefinite {
 		return reuseLineageOther, SessionReuseAssociation{}, true
 	}
-	for index := len(a.input.RetainedAssociations) - 1; index >= 0; index-- {
-		association := a.input.RetainedAssociations[index]
-		if association.CurrentNode.TaskID != a.input.CompletedCurrentNode.Reference.TaskID ||
-			association.CurrentNode.NodeID != nodeID ||
-			!sameReuseBranch(branch, association.CurrentNode) {
-			continue
-		}
+	if association, found := a.retained[key]; found {
 		if association.SessionID == a.completedSessionID {
 			if overwrittenPath && status == reuseOverwriteMaybe {
 				return reuseLineageUnknown, association, true
@@ -452,14 +451,6 @@ func (a sessionReuseAnalyzer) associatedLineage(
 		return reuseLineageOther, SessionReuseAssociation{}, false
 	}
 	return reuseLineageAbsent, SessionReuseAssociation{}, false
-}
-
-func sameReuseBranch(branch reuseBranch, reference CurrentNodeReference) bool {
-	associationBranch, associationScoped := reference.TransitionBranchKey()
-	if branch.scoped != associationScoped {
-		return false
-	}
-	return !branch.scoped || branch.key == associationBranch
 }
 
 func reuseBranchForReference(reference CurrentNodeReference) reuseBranch {
@@ -478,10 +469,6 @@ func acceptedBranchesFanout(edges []Edge) bool {
 		}
 	}
 	return true
-}
-
-func (a sessionReuseAnalyzer) nextBranch(current reuseBranch, edge Edge, target Node, groupEdgeCount int) reuseBranch {
-	return nextReuseBranch(current, edge, target, groupEdgeCount)
 }
 
 func nextReuseBranch(current reuseBranch, edge Edge, target Node, groupEdgeCount int) reuseBranch {
@@ -506,63 +493,52 @@ func transitionBranchPointer(reference CurrentNodeReference) *TransitionBranchKe
 }
 
 type reuseGraph struct {
-	states        []reusePathState
+	ids           map[reusePathKey]int
 	groups        [][]reuseGroup
 	possibleReuse bool
 }
 
 func (a sessionReuseAnalyzer) buildGraph(initial []reuseTransition) reuseGraph {
-	graph := reuseGraph{}
-	processed := make(map[int]bool)
+	graph := reuseGraph{ids: make(map[reusePathKey]int)}
+	var states []reusePathState
+	var queue []int
+	var queued []bool
 	joinArrivals := make(map[staticFanoutInvocationKey]map[TransitionBranchKey]reusePathState)
 	// Overwritten provenance is merged by union when structural path states
 	// converge. This deliberately trades some possible-reuse precision for a
 	// bounded worklist instead of enumerating every overwrite subset.
-	addState := func(state reusePathState) (int, bool) {
-		if id, exists := graphStateID(state, graph.states); exists {
-			merged, changed := mergeOverwritten(graph.states[id].overwritten, state.overwritten)
-			if changed {
-				graph.states[id].overwritten = merged
-				graph.groups[id] = nil
-				processed[id] = false
-				return id, true
+	enqueue := func(state reusePathState) {
+		id, exists := graph.ids[state.reusePathKey]
+		if exists {
+			merged, changed := mergeOverwritten(states[id].overwritten, state.overwritten)
+			if !changed {
+				return
 			}
-			return id, false
+			states[id].overwritten = merged
+			if queued[id] {
+				return
+			}
+		} else {
+			id = len(states)
+			graph.ids[state.reusePathKey] = id
+			states = append(states, state)
+			graph.groups = append(graph.groups, nil)
+			queued = append(queued, false)
 		}
-		id := len(graph.states)
-		graph.states = append(graph.states, state)
-		graph.groups = append(graph.groups, nil)
-		processed[id] = false
-		return id, true
-	}
-	queue := make([]int, 0, len(initial))
-	queued := make(map[int]struct{}, len(initial))
-	enqueue := func(stateID int) {
-		if _, exists := queued[stateID]; exists {
-			return
-		}
-		queued[stateID] = struct{}{}
-		queue = append(queue, stateID)
+		queued[id] = true
+		queue = append(queue, id)
 	}
 	for _, transition := range initial {
 		if transition.possibleReuse {
 			graph.possibleReuse = true
 		}
-		stateID, _ := addState(transition.target)
-		enqueue(stateID)
+		enqueue(transition.target)
 	}
 	for len(queue) > 0 {
 		stateID := queue[0]
 		queue = queue[1:]
-		delete(queued, stateID)
-		if processed[stateID] {
-			continue
-		}
-		processed[stateID] = true
-		groups := a.stateGroups(graph.states[stateID])
-		if groups == nil {
-			groups = []reuseGroup{}
-		}
+		queued[stateID] = false
+		groups := a.stateGroups(states[stateID])
 		graph.groups[stateID] = groups
 		for _, group := range groups {
 			for _, transition := range group.transitions {
@@ -610,10 +586,7 @@ func (a sessionReuseAnalyzer) buildGraph(initial []reuseTransition) reuseGraph {
 					transition.target.staticInvocation = staticFanoutInvocation{}
 					transition.target.joinMode = reuseJoinPartial
 				}
-				targetID, changed := addState(transition.target)
-				if changed {
-					enqueue(targetID)
-				}
+				enqueue(transition.target)
 			}
 		}
 	}
@@ -627,26 +600,29 @@ func (a sessionReuseAnalyzer) stateGroups(state reusePathState) []reuseGroup {
 	}
 	result := make([]reuseGroup, 0, len(groups))
 	for _, group := range groups {
-		edges := a.edgesByGroup[group.ID]
-		transitions := make([]reuseTransition, 0, len(edges))
-		fanout, completeFanout := a.staticFanouts[group.ID]
-		for _, edge := range edges {
-			transition, ok := a.applyEdge(state, edge)
-			if ok {
-				if completeFanout {
-					transition.target.staticInvocation = staticFanoutInvocation{
-						groupID: group.ID, incomingBranch: state.branch,
-						entry: fanoutEntryState(state), sibling: TransitionBranchKey(edge.Key), joinID: fanout.joinID,
-					}
-					transition.target.joinMode = reuseJoinComplete
-				} else {
-					transition.target.staticInvocation = state.staticInvocation
-					transition.target.joinMode = state.joinMode
-				}
-				transitions = append(transitions, transition)
-			}
+		result = append(result, reuseGroup{transitions: a.transitions(state, a.edgesByGroup[group.ID])})
+	}
+	return result
+}
+
+func (a sessionReuseAnalyzer) transitions(state reusePathState, edges []Edge) []reuseTransition {
+	result := make([]reuseTransition, 0, len(edges))
+	for _, edge := range edges {
+		transition, ok := a.applyEdge(state, edge)
+		if !ok {
+			continue
 		}
-		result = append(result, reuseGroup{transitions: transitions})
+		if fanout, exists := a.staticFanouts[edge.TransitionGroupID]; exists {
+			transition.target.staticInvocation = staticFanoutInvocation{
+				groupID: edge.TransitionGroupID, incomingBranch: state.branch,
+				entry: fanoutEntryState(state), sibling: TransitionBranchKey(edge.Key), joinID: fanout.joinID,
+			}
+			transition.target.joinMode = reuseJoinComplete
+		} else {
+			transition.target.staticInvocation = state.staticInvocation
+			transition.target.joinMode = state.joinMode
+		}
+		result = append(result, transition)
 	}
 	return result
 }
@@ -666,10 +642,10 @@ func reduceJoinState(left, right reusePathState) reusePathState {
 	return left
 }
 
-func mergeCompleteJoinOverwritten(left, right map[reuseOverwriteKey]reuseOverwriteStatus) map[reuseOverwriteKey]reuseOverwriteStatus {
+func mergeCompleteJoinOverwritten(left, right map[reuseReference]reuseOverwriteStatus) map[reuseReference]reuseOverwriteStatus {
 	merged := cloneOverwritten(left)
 	if merged == nil && len(right) > 0 {
-		merged = make(map[reuseOverwriteKey]reuseOverwriteStatus, len(right))
+		merged = make(map[reuseReference]reuseOverwriteStatus, len(right))
 	}
 	for key, status := range right {
 		if existing, found := merged[key]; !found || status == reuseOverwriteDefinite || existing == reuseOverwriteMaybe {
@@ -679,115 +655,87 @@ func mergeCompleteJoinOverwritten(left, right map[reuseOverwriteKey]reuseOverwri
 	return merged
 }
 
-func (a sessionReuseAnalyzer) guaranteedAccepted(initial []reuseTransition, graph reuseGraph) bool {
-	if len(initial) > 1 {
-		for _, transition := range initial {
-			if transition.guaranteedCAC || a.guaranteedState(transition.target, graph) {
+func (graph reuseGraph) guaranteedAccepted(initial []reuseTransition) bool {
+	// Start with all paths that have an exit. A cycle can keep its guarantee
+	// when every decision still has a branch that guarantees reuse.
+	guaranteed := graph.canReachTerminalOrCAC()
+	anyGuaranteed := func(transitions []reuseTransition) bool {
+		for _, transition := range transitions {
+			id, found := graph.ids[transition.target.reusePathKey]
+			if transition.guaranteedCAC || (found && guaranteed[id]) {
 				return true
 			}
 		}
 		return false
 	}
-	transition := initial[0]
-	return transition.guaranteedCAC || a.guaranteedState(transition.target, graph)
-}
-
-func (a sessionReuseAnalyzer) guaranteedState(state reusePathState, graph reuseGraph) bool {
-	stateID, exists := graphStateID(state, graph.states)
-	if !exists {
-		return false
-	}
-	canReach := make([]bool, len(graph.states))
-	for id := range graph.states {
-		canReach[id] = a.canReachTerminalOrCAC(id, graph)
-	}
-	guaranteed := append([]bool(nil), canReach...)
 	for changed := true; changed; {
 		changed = false
 		for id, groups := range graph.groups {
-			next := false
-			if len(groups) > 0 {
-				next = true
-				for _, group := range groups {
-					groupGuaranteed := false
-					for _, transition := range group.transitions {
-						if transition.guaranteedCAC {
-							groupGuaranteed = true
-							break
-						}
-						targetID, targetExists := graphStateID(transition.target, graph.states)
-						if targetExists && guaranteed[targetID] {
-							groupGuaranteed = true
-							break
-						}
-					}
-					if !groupGuaranteed {
-						next = false
-						break
-					}
-				}
+			if !guaranteed[id] {
+				continue
 			}
-			if !canReach[id] {
-				next = false
-			}
-			if next != guaranteed[id] {
-				guaranteed[id] = next
+			if len(groups) == 0 {
+				guaranteed[id] = false
 				changed = true
+				continue
+			}
+			for _, group := range groups {
+				if !anyGuaranteed(group.transitions) {
+					guaranteed[id] = false
+					changed = true
+					break
+				}
 			}
 		}
 	}
-	return guaranteed[stateID]
+	return anyGuaranteed(initial)
 }
 
-func (a sessionReuseAnalyzer) canReachTerminalOrCAC(stateID int, graph reuseGraph) bool {
-	visited := make(map[int]struct{}, len(graph.states))
-	queue := []int{stateID}
-	for len(queue) > 0 {
-		id := queue[0]
-		queue = queue[1:]
-		if _, exists := visited[id]; exists {
-			continue
+func (graph reuseGraph) canReachTerminalOrCAC() []bool {
+	parents := make([][]int, len(graph.groups))
+	reachable := make([]bool, len(graph.groups))
+	var queue []int
+	mark := func(id int) {
+		if !reachable[id] {
+			reachable[id] = true
+			queue = append(queue, id)
 		}
-		visited[id] = struct{}{}
-		if len(graph.groups[id]) == 0 {
-			return true
+	}
+	for id, groups := range graph.groups {
+		if len(groups) == 0 {
+			mark(id)
 		}
-		for _, group := range graph.groups[id] {
+		for _, group := range groups {
 			for _, transition := range group.transitions {
 				if transition.guaranteedCAC {
-					return true
-				}
-				targetID, exists := graphStateID(transition.target, graph.states)
-				if exists {
-					queue = append(queue, targetID)
+					mark(id)
+				} else if target, found := graph.ids[transition.target.reusePathKey]; found {
+					parents[target] = append(parents[target], id)
 				}
 			}
 		}
 	}
-	return false
-}
-
-func graphStateID(state reusePathState, states []reusePathState) (int, bool) {
-	for id, candidate := range states {
-		if sameReusePathState(candidate, state) {
-			return id, true
+	for len(queue) > 0 {
+		for _, parent := range parents[queue[0]] {
+			mark(parent)
 		}
+		queue = queue[1:]
 	}
-	return 0, false
+	return reachable
 }
 
-func cloneOverwritten(value map[reuseOverwriteKey]reuseOverwriteStatus) map[reuseOverwriteKey]reuseOverwriteStatus {
+func cloneOverwritten(value map[reuseReference]reuseOverwriteStatus) map[reuseReference]reuseOverwriteStatus {
 	if len(value) == 0 {
 		return nil
 	}
-	cloned := make(map[reuseOverwriteKey]reuseOverwriteStatus, len(value))
+	cloned := make(map[reuseReference]reuseOverwriteStatus, len(value))
 	for key, status := range value {
 		cloned[key] = status
 	}
 	return cloned
 }
 
-func mergeOverwritten(left, right map[reuseOverwriteKey]reuseOverwriteStatus) (map[reuseOverwriteKey]reuseOverwriteStatus, bool) {
+func mergeOverwritten(left, right map[reuseReference]reuseOverwriteStatus) (map[reuseReference]reuseOverwriteStatus, bool) {
 	if len(right) == 0 {
 		return left, false
 	}
@@ -816,7 +764,7 @@ func mergeOverwritten(left, right map[reuseOverwriteKey]reuseOverwriteStatus) (m
 	}
 	merged := cloneOverwritten(left)
 	if merged == nil {
-		merged = make(map[reuseOverwriteKey]reuseOverwriteStatus, len(right))
+		merged = make(map[reuseReference]reuseOverwriteStatus, len(right))
 	}
 	for key, leftStatus := range left {
 		rightStatus, exists := right[key]
@@ -832,22 +780,6 @@ func mergeOverwritten(left, right map[reuseOverwriteKey]reuseOverwriteStatus) (m
 		}
 	}
 	return merged, true
-}
-
-func sameReusePathState(left, right reusePathState) bool {
-	if left.nodeID != right.nodeID ||
-		left.branch != right.branch ||
-		left.currentLineage != right.currentLineage ||
-		left.activeSourceSessionID != right.activeSourceSessionID ||
-		left.activeSourceKnown != right.activeSourceKnown ||
-		left.staticSource != right.staticSource ||
-		left.staticInvocation != right.staticInvocation ||
-		left.joinMode != right.joinMode ||
-		left.completedDormant != right.completedDormant ||
-		left.dormancyBlocked != right.dormancyBlocked {
-		return false
-	}
-	return true
 }
 
 type staticContinuationSourceKind uint8
@@ -909,13 +841,13 @@ func (i staticFanoutInvocation) aggregationKey() staticFanoutInvocationKey {
 }
 
 func validateStaticContinuationSources(def Definition, start NodeID) []EdgeID {
-	analyzer := newSessionReuseAnalyzer(SessionReuseAnalysisInput{Workflow: def})
+	analyzer := newSessionReuseAnalyzer(def)
 	analyzer.staticValidation = true
 	analyzer.staticInvalidEdges = make(map[EdgeID]struct{})
-	initial := reusePathState{
+	initial := reusePathState{reusePathKey: reusePathKey{
 		nodeID:       start,
 		staticSource: staticContinuationSource{kind: staticContinuationSourceAbsent},
-	}
+	}}
 	transitions := make([]reuseTransition, 0, len(analyzer.groupsBySource[start]))
 	for _, group := range analyzer.stateGroups(initial) {
 		transitions = append(transitions, group.transitions...)
@@ -937,8 +869,7 @@ func RequiresExactActiveContinuationSource(def Definition, start NodeID) bool {
 	return len(validateStaticContinuationSources(def, start)) > 0
 }
 
-func newSessionReuseAnalyzer(input SessionReuseAnalysisInput) sessionReuseAnalyzer {
-	def := input.Workflow
+func newSessionReuseAnalyzer(def Definition) sessionReuseAnalyzer {
 	topology := newDefinitionTopology(def)
 	fanouts := make(map[TransitionGroupID]staticFanout)
 	for _, group := range def.TransitionGroups {
@@ -954,7 +885,7 @@ func newSessionReuseAnalyzer(input SessionReuseAnalysisInput) sessionReuseAnalyz
 			fanouts[group.ID] = staticFanout{joinID: joinID, siblings: siblings}
 		}
 	}
-	return sessionReuseAnalyzer{input: input, definitionTopology: topology, staticFanouts: fanouts}
+	return sessionReuseAnalyzer{definitionTopology: topology, staticFanouts: fanouts}
 }
 
 func (a sessionReuseAnalyzer) transferStaticContinuationSource(

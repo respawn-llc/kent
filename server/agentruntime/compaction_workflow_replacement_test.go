@@ -35,10 +35,12 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        scopeID,
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			},
+			ScopeID:    scopeID,
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Decision: testCompactionDecision(), Model: "gpt-6-sol"},
 	)
@@ -407,22 +409,18 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 	}
 }
 
-func workflowAssignmentForCompactionTest() WorkflowAssignment {
+func workflowAssignmentForCompactionTest() workflowruntime.PromptContract {
 	reference := workflow.CurrentNodeReference{
 		TaskID: "task-assignment-receipt",
 		NodeID: "node-assignment-receipt",
 	}
-	return WorkflowAssignment{
-		ContextMode:    workflow.ContextModeNewSession,
+	return workflowruntime.PromptContract{
 		CompletionMode: workflowruntime.CompletionModeTool,
-		Prompt: workflowruntime.PromptContract{
-			Identity:       workflowruntime.CurrentNodePromptIdentity(reference),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode:      reference,
-				WorkflowID:       runtimeids.NewWorkflowID(),
-				TransitionPrompt: "Perform the assigned workflow step.",
-			},
+		Instructions: workflowruntime.TaskInstructions{
+			ContextMode:      string(workflow.ContextModeNewSession),
+			CurrentNode:      reference,
+			WorkflowID:       runtimeids.NewWorkflowID(),
+			TransitionPrompt: "Perform the assigned workflow step.",
 		},
 	}
 }
@@ -435,12 +433,14 @@ func TestWorkflowPostCompletionBoundarySurvivesFailedWorkflowRequest(t *testing.
 		mustCreateFileTestSession(t),
 		&fakeClient{errors: []error{requestErr}},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        runtimeids.NewExecutionScopeID(),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
+				},
 			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -574,15 +574,17 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: runtimeids.NewExecutionScopeID(),
-			Contract: workflowruntime.CompletionContract{
-				Transitions: []workflowruntime.CompletionTransition{{ID: "done"}},
+			PromptContract: workflowruntime.PromptContract{
+				Contract: workflowruntime.CompletionContract{
+					Transitions: []workflow.CompletionTransition{{ID: "done"}},
+				},
+				CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
+				},
 			},
-			CompletionMode: workflowruntime.CompletionModeUnstructuredOutput,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: mustTestCurrentNodeReference(t, "task", "node", nil),
-			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -827,11 +829,13 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &branchKey)},
+			},
 			ScopeID:             scopeID,
-			CompletionMode:      workflowruntime.CompletionModeTool,
 			Controller:          &externallyCompletedWorkflowController{},
 			TaskAwarenessSource: source,
-			Instructions:        workflowruntime.TaskInstructions{CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &branchKey)},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -943,19 +947,21 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 				mustCreateFileTestSession(t),
 				client,
 				&workflowruntime.CurrentNodeExecutionConfig{
-					ScopeID: scopeID,
-					Contract: workflowruntime.CompletionContract{
-						Transitions: []workflowruntime.CompletionTransition{{
-							ID:         "done",
-							Parameters: []workflow.Parameter{{Key: "summary"}},
-						}},
+					PromptContract: workflowruntime.PromptContract{
+						Contract: workflowruntime.CompletionContract{
+							Transitions: []workflow.CompletionTransition{{
+								ID:         "done",
+								Parameters: []workflow.Parameter{{Key: "summary"}},
+							}},
+						},
+						CompletionMode: workflowruntime.CompletionModeTool,
+						Instructions: workflowruntime.TaskInstructions{
+							CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &currentBranchKey),
+							TaskShortID: "KENT-42", TransitionPrompt: "Continue the current assignment.",
+						},
 					},
-					CompletionMode: workflowruntime.CompletionModeTool,
-					Controller:     controller,
-					Instructions: workflowruntime.TaskInstructions{
-						CurrentNode: mustTestCurrentNodeReference(t, "task", "node", &currentBranchKey),
-						TaskShortID: "KENT-42", TransitionPrompt: "Continue the current assignment.",
-					},
+					ScopeID:    scopeID,
+					Controller: controller,
 				},
 				Config{Model: "gpt-6-sol", OnEvent: func(event Event) {
 					if event.Kind == EventCompactionCompleted {
@@ -1084,10 +1090,13 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 	})}}
 	target := mustNewWorkflowTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client,
 		&workflowruntime.CurrentNodeExecutionConfig{
+			PromptContract: workflowruntime.PromptContract{
+				Instructions:   instructions,
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Contract:       workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "done"}}},
+			},
 			ScopeID: runtimeids.NewExecutionScopeID(), TaskPromptDelivery: workflowruntime.TaskPromptDeliveryResume,
-			Instructions: instructions, Controller: &fakeWorkflowController{}, CompletionMode: workflowruntime.CompletionModeTool,
-			Contract: workflowruntime.CompletionContract{Transitions: []workflowruntime.CompletionTransition{{ID: "done"}}},
-		}, Config{Model: "gpt-6-sol", CompactionMode: "native"})
+			Controller: &fakeWorkflowController{}}, Config{Model: "gpt-6-sol", CompactionMode: "native"})
 	if _, err := target.SubmitWorkflowContinuationTurn(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -1127,15 +1136,17 @@ func TestWorkflowHandoffRequestDeliversOneAssignmentAndWorktreeContext(t *testin
 		}),
 	}}
 	engine := mustNewWorkflowTestEngine(t, store, client, &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID:        runtimeids.NewExecutionScopeID(),
-		CompletionMode: workflowruntime.CompletionModeTool,
-		Controller:     &fakeWorkflowController{},
-		Contract: workflowruntime.CompletionContract{
-			Transitions: []workflowruntime.CompletionTransition{{ID: "done"}},
+		PromptContract: workflowruntime.PromptContract{
+			CompletionMode: workflowruntime.CompletionModeTool,
+			Contract: workflowruntime.CompletionContract{
+				Transitions: []workflow.CompletionTransition{{ID: "done"}},
+			},
+			Instructions: workflowruntime.TaskInstructions{
+				CurrentNode: reference, TaskShortID: "KENT-42", TransitionPrompt: "Continue the active assignment.",
+			},
 		},
-		Instructions: workflowruntime.TaskInstructions{
-			CurrentNode: reference, TaskShortID: "KENT-42", TransitionPrompt: "Continue the active assignment.",
-		},
+		ScopeID:    runtimeids.NewExecutionScopeID(),
+		Controller: &fakeWorkflowController{},
 	}, Config{Model: "gpt-6-sol", CompactionMode: "local"})
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: new("seed")}); err != nil {
 		t.Fatal(err)
@@ -1164,6 +1175,7 @@ func TestWorkflowHandoffRequestDeliversOneAssignmentAndWorktreeContext(t *testin
 
 func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 	t.Parallel()
+	scopeID := runtimeids.NewExecutionScopeID()
 	controller := &workflowProtocolBudgetController{}
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{
 		remoteCompactionReplacement(1_000, 100, 200_000),
@@ -1173,8 +1185,10 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:                      runtimeids.NewExecutionScopeID(),
-			CompletionMode:               workflowruntime.CompletionModeTool,
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+			},
+			ScopeID:                      scopeID,
 			MaxInvalidCompletionAttempts: 3,
 			Controller:                   controller,
 		},
@@ -1186,7 +1200,6 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 	for want := int64(1); want <= 2; want++ {
 		violation, err := engine.recordWorkflowProtocolViolation(
 			context.Background(),
-			workflowruntime.ViolationKindInvalidCompletion,
 			"invalid completion",
 		)
 		if err != nil || violation.Count != want {
@@ -1206,13 +1219,12 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 	if err != nil || !receipt.Committed {
 		t.Fatalf("compact workflow context: receipt=%+v error=%v", receipt, err)
 	}
-	if controller.resetSessionID == nil || controller.resetSessionID.String() != engine.SessionID() {
-		t.Fatalf("workflow protocol budget reset Session = %v, want %s", controller.resetSessionID, engine.SessionID())
+	if controller.resetScope != scopeID {
+		t.Fatalf("workflow protocol budget reset scope = %v, want %s", controller.resetScope, scopeID)
 	}
 
 	violation, err := engine.recordWorkflowProtocolViolation(
 		context.Background(),
-		workflowruntime.ViolationKindInvalidCompletion,
 		"invalid completion",
 	)
 	if err != nil || violation.Count != 1 {
@@ -1233,7 +1245,7 @@ func (p *workflowTaskAwarenessProbe) TaskAwareness(context.Context, workflow.Tas
 type workflowProtocolBudgetController struct {
 	externallyCompletedWorkflowController
 	violationCount atomic.Int64
-	resetSessionID *runtimeids.SessionID
+	resetScope     runtimeids.ExecutionScopeID
 }
 
 func (c *workflowProtocolBudgetController) RecordProtocolViolation(
@@ -1243,11 +1255,8 @@ func (c *workflowProtocolBudgetController) RecordProtocolViolation(
 	return workflowruntime.ViolationResult{Count: c.violationCount.Add(1)}, nil
 }
 
-func (c *workflowProtocolBudgetController) ResetProtocolViolationBudget(
-	_ context.Context,
-	request workflowruntime.ViolationResetRequest,
-) error {
-	c.resetSessionID = request.SessionID
+func (c *workflowProtocolBudgetController) ResetProtocolViolationBudget(scopeID runtimeids.ExecutionScopeID) error {
+	c.resetScope = scopeID
 	c.violationCount.Store(0)
 	return nil
 }

@@ -512,13 +512,15 @@ func newLockedRoleOverridePlan(t *testing.T, workspace string, settings config.S
 	}
 	effective := EffectiveSettings(settings, store.Meta().Locked)
 	return sessionPlanWithSnapshot(SessionPlan{
-		ActiveSettings:      effective,
 		BaseSettings:        effective,
-		EnabledTools:        []toolspec.ID{toolspec.ToolExecCommand},
 		ConfiguredModelName: locked.Model,
 		WorkspaceRoot:       workspace,
-		Source:              source,
 		BaseSource:          source,
+		RuntimeSettings: RuntimeSettings{
+			ActiveSettings: effective,
+			EnabledTools:   []toolspec.ID{toolspec.ToolExecCommand},
+			Source:         source,
+		},
 	}, store), store
 }
 

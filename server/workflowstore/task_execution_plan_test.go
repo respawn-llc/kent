@@ -14,6 +14,7 @@ import (
 	"core/server/workflow"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
+	"core/shared/workflowcontract"
 )
 
 func TestTaskStartPlanKeepsBacklogUntilAtomicAdmission(t *testing.T) {
@@ -30,7 +31,7 @@ func TestTaskStartPlanKeepsBacklogUntilAtomicAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan, err := fixture.store.PlanTaskStart(fixture.ctx, fixture.task.ID, &ExecutionTargetCandidate{
-		Snapshot: ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: ExecutionTargetProvenanceResolved},
+		Snapshot: ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: ExecutionTargetProvenanceResolved},
 		Root:     ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 	})
 	if err != nil {
@@ -85,7 +86,7 @@ func TestTaskStartFanoutPlacesEveryBranchWithItsOwnSessionAndSharedRoot(t *testi
 				sourceGroupID = group.ID
 			}
 		}
-		request.TransitionGroups = slices.DeleteFunc(request.TransitionGroups, func(group TransitionGroupRecord) bool {
+		request.TransitionGroups = slices.DeleteFunc(request.TransitionGroups, func(group workflow.TransitionGroup) bool {
 			return group.ID == startGroupID
 		})
 		for index := range request.TransitionGroups {
@@ -95,22 +96,22 @@ func TestTaskStartFanoutPlacesEveryBranchWithItsOwnSessionAndSharedRoot(t *testi
 				request.TransitionGroups[index].DisplayName = "Start"
 			}
 		}
-		request.Edges = slices.DeleteFunc(request.Edges, func(edge EdgeRecord) bool {
+		request.Edges = slices.DeleteFunc(request.Edges, func(edge workflow.Edge) bool {
 			return edge.TransitionGroupID == startGroupID
 		})
 		request.Edges = append(request.Edges,
-			EdgeRecord{
+			workflow.Edge{
 				ID: testEdgeID("edge-start-source-" + workflowID.String()), WorkflowID: workflowID,
 				TransitionGroupID: sourceGroupID, Key: "source", TargetNodeID: workflow.NodeIDOf(source),
 				AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
 				ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Work on this branch.",
 			},
 		)
-		request.TransitionGroups = append(request.TransitionGroups, TransitionGroupRecord{
+		request.TransitionGroups = append(request.TransitionGroups, workflow.TransitionGroup{
 			ID: testTransitionGroupID("group-source-join-" + workflowID.String()), WorkflowID: workflowID,
 			SourceNodeID: workflow.NodeIDOf(source), TransitionID: "source_done", DisplayName: "Join",
 		})
-		request.Edges = append(request.Edges, EdgeRecord{
+		request.Edges = append(request.Edges, workflow.Edge{
 			ID: testEdgeID("edge-source-join-" + workflowID.String()), WorkflowID: workflowID,
 			TransitionGroupID: testTransitionGroupID("group-source-join-" + workflowID.String()),
 			Key:               "source_done", TargetNodeID: workflow.NodeIDOf(join),
@@ -493,7 +494,7 @@ func TestManualMoveFanoutCutoverRollsBackEverySessionOnInvalidLastBinding(t *tes
 		t.Fatalf("partial cutover changed Task: %+v, %v", current, err)
 	}
 	targetContext, err := store.GetTaskExecutionTargetContext(ctx, task.ID)
-	if err != nil || targetContext.Task.ExecutionTarget == nil || targetContext.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeNone {
+	if err != nil || targetContext.Task.ExecutionTarget == nil || targetContext.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeNone {
 		t.Fatalf("partial cutover changed target: %+v, %v", targetContext, err)
 	}
 	result, err := store.CommitManualMove(ctx, plan, sessions)
@@ -610,7 +611,7 @@ func TestTaskStartRevalidatesRegisteredManagedRootBeforeCutover(t *testing.T) {
 	}
 	ref, commit := "HEAD", "prepared-commit"
 	candidate := &ExecutionTargetCandidate{
-		Snapshot: ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeHead, RequestedRef: &ref, CommitOID: &commit, Provenance: ExecutionTargetProvenanceResolved},
+		Snapshot: ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &ref, CommitOID: &commit, Provenance: ExecutionTargetProvenanceResolved},
 		Root: ExecutionRoot{
 			SourceWorkspaceID: binding.WorkspaceID, SourceWorkspaceRoot: binding.CanonicalRoot,
 			Managed: &ManagedExecutionRoot{WorktreeID: worktree.ID, Root: worktree.CanonicalRoot},

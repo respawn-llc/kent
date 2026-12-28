@@ -96,23 +96,20 @@ func (d *TaskDetail) GetTaskByShortID(ctx context.Context, shortID string) (*tas
 	if strings.TrimSpace(taskIDs[0]) == "" {
 		return nil, ErrTaskIDRequired
 	}
-	return d.GetTask(ctx, taskIDs[0])
+	return d.task(ctx, taskIDs[0])
 }
 
 func (d *TaskDetail) task(ctx context.Context, taskID string) (*taskpb.TaskDetail, error) {
-	projectionTaskID := workflow.TaskID(taskID)
-	observation, err := d.projection.Observe([]workflow.TaskID{projectionTaskID})
+	ids := []workflow.TaskID{workflow.TaskID(taskID)}
+	observation, err := d.projection.Observe(ids)
 	if err != nil {
 		return nil, err
 	}
-	results, err := d.projection.Project(ctx, observation, d.queries, []workflow.TaskID{projectionTaskID})
+	results, err := d.projection.project(ctx, observation, d.queries, ids, nil)
 	if err != nil {
 		return nil, err
 	}
-	projected, ok := results[projectionTaskID]
-	if !ok {
-		return nil, fmt.Errorf("task status projection omitted Task %q", taskID)
-	}
+	projected := results[0]
 	projectedDependencies, err := d.dependencies.projectTaskDependencies(ctx, taskID, observation)
 	if err != nil {
 		return nil, err

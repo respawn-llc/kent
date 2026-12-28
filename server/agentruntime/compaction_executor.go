@@ -188,11 +188,11 @@ func (e *Engine) compactionRequestFromItems(ctx context.Context, items []llm.Res
 	if err != nil {
 		return llm.CompactionRequest{}, err
 	}
-	workflowMode, err := e.workflowCompletionMode(ctx)
+	prompt, err := e.requestWorkflowPrompt()
 	if err != nil {
 		return llm.CompactionRequest{}, err
 	}
-	requestTools, err := e.requestTools(ctx, workflowMode)
+	requestTools, err := e.requestTools(prompt)
 	if err != nil {
 		return llm.CompactionRequest{}, err
 	}

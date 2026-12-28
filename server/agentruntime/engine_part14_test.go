@@ -295,11 +295,17 @@ func TestReopenedManualCompactionKeepsOrderedSelectedMessages(t *testing.T) {
 	if _, err := eng.SetGoal(t.Context(), "survive process reopen", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
+	if err := eng.drainRuntimeOperations(t.Context()); err != nil {
+		t.Fatalf("drain goal setup: %v", err)
+	}
 	want := []string{"  please keep tests green\n", "also keep fixtures small\n\n---\n\nincluding this separator"}
 	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: &want[0]}, llm.Message{Role: llm.RoleUser, Content: &want[1]}); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
 	scheduleManualCompactionAndWait(t, eng)
+	if err := eng.Close(); err != nil {
+		t.Fatalf("close original engine: %v", err)
+	}
 
 	reopenedStore, err := runtimeTestSessionPersistence.Open(store.Dir())
 	if err != nil {
