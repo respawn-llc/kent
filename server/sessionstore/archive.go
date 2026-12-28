@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"core/shared/config"
 	"core/shared/fileinstall"
@@ -108,27 +109,67 @@ func validateArchiveOutsideWebPDirectory(sessionDir, outputPath string) error {
 		return &ArchivePathError{Path: sessionDir, Err: err}
 	}
 	privateDir := filepath.Join(root, webpArtifactDirectory)
-	// Publishing through a link inside the folder also loses the requested
-	// output path, even if the link points to a file outside the Session.
-	child := filepath.Base(outputPath)
-	for ancestor := filepath.Dir(outputPath); ; ancestor = filepath.Dir(ancestor) {
-		resolved, err := config.CanonicalPathIdentity(ancestor)
-		if err != nil {
-			return &ArchivePathError{Path: outputPath, Err: err}
+	// A symlink inside the private directory can make an external destination
+	// reachable only until cleanup. Inspect it before following its target.
+	linksRemaining := 255
+	var checkDirectory func(base, directory string) (string, error)
+	checkDirectory = func(base, directory string) (string, error) {
+		volume := filepath.VolumeName(directory)
+		components := directory[len(volume):]
+		if volume != "" || (len(components) > 0 && os.IsPathSeparator(components[0])) {
+			if volume == "" {
+				volume = filepath.VolumeName(base)
+			}
+			base = volume + string(os.PathSeparator)
 		}
-		childPath, err := config.CanonicalLexicalPathIdentity(filepath.Join(resolved, child))
-		if err != nil {
-			return &ArchivePathError{Path: outputPath, Err: err}
+		for _, component := range strings.FieldsFunc(components, func(r rune) bool {
+			return r == '/' || r == rune(os.PathSeparator)
+		}) {
+			if component == "." || component == ".." {
+				if component == ".." {
+					base = filepath.Dir(base)
+				}
+				continue
+			}
+			entry := filepath.Join(base, component)
+			key, err := config.CanonicalLexicalPathIdentity(entry)
+			if err != nil {
+				return "", err
+			}
+			if key == privateDir {
+				return "", &InvalidArchiveOutputPathError{Path: outputPath, Reason: InvalidArchiveOutputPathReasonPrivateImageDirectory}
+			}
+			info, err := os.Lstat(entry)
+			if errors.Is(err, os.ErrNotExist) || (err == nil && info.Mode()&os.ModeSymlink == 0) {
+				base = entry
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			if linksRemaining == 0 {
+				return "", errors.New("too many symbolic links in archive destination")
+			}
+			linksRemaining--
+			target, err := os.Readlink(entry)
+			if err != nil {
+				return "", err
+			}
+			base, err = checkDirectory(base, target)
+			if err != nil {
+				return "", err
+			}
 		}
-		relative, relErr := filepath.Rel(privateDir, resolved)
-		if (relErr == nil && filepath.IsLocal(relative)) || childPath == privateDir {
-			return &InvalidArchiveOutputPathError{Path: outputPath, Reason: InvalidArchiveOutputPathReasonPrivateImageDirectory}
-		}
-		if ancestor == filepath.Dir(ancestor) {
-			return nil
-		}
-		child = filepath.Base(ancestor)
+		return base, nil
 	}
+	if _, err := checkDirectory("", filepath.Dir(outputPath)); err != nil {
+		var invalid *InvalidArchiveOutputPathError
+		if errors.As(err, &invalid) {
+			return err
+		}
+		return &ArchivePathError{Path: outputPath, Err: err}
+	}
+	return nil
 }
 
 func PreflightSessionArchiveDestination(outputPath string) error {
