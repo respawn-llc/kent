@@ -176,6 +176,20 @@ func TestSyncExecutionTargetAfterCompactionDeliversSwitch(t *testing.T) {
 func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newFileSessionRuntimeFixture(t)
+		workspaceConfig := filepath.Join(fixture.config.WorkspaceRoot, config.ConfigDirName)
+		if err := os.MkdirAll(workspaceConfig, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workspaceConfig, "config.toml"), []byte(`
+[subagents.worker.tools]
+patch = false
+shell = true
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := fixture.store.SetContinuationContext(session.ContinuationContext{AgentRole: new("worker")}); err != nil {
+			t.Fatal(err)
+		}
 		client := &sessionRuntimeTestLLMClient{responses: []llm.Response{
 			{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}},
 			{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}},
@@ -183,8 +197,12 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("after reopening"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}},
 			{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("fork answer"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}},
 		}}
+		var firstRuntimeSources map[string]config.Origin
 		fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-			RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+			RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, req runtimewire.RuntimeClientRequest) (llm.Client, error) {
+				if req.Purpose == runtimewire.RuntimeClientPurposeMain && firstRuntimeSources == nil {
+					firstRuntimeSources = req.Sources
+				}
 				return client, nil
 			}),
 		})
@@ -213,6 +231,12 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, tool := range []string{"tools.patch", "tools.shell"} {
+			origin := firstRuntimeSources[tool]
+			if origin.Kind != config.SourceCLI || origin.Option == nil || *origin.Option != "--tools" {
+				t.Fatalf("first activation attribution for %s: %+v, want --tools", tool, origin)
+			}
+		}
 		record, err := fixture.metadata.ResolvePersistedSession(t.Context(), id.String())
 		if err != nil {
 			t.Fatal(err)
@@ -229,6 +253,16 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if !reflect.DeepEqual(projected.EnabledTools, []toolspec.ID{toolspec.ToolPatch}) {
 			t.Fatalf("prepared later list replaced an unlocked Session selection: %v", projected.EnabledTools)
 		}
+		checkReusedSource := func(sources map[string]config.Origin) {
+			t.Helper()
+			for _, tool := range []string{"tools.patch", "tools.shell"} {
+				origin := sources[tool]
+				if origin.Kind != config.SourceSession || origin.Option != nil || origin.RetainedSessionID == nil || *origin.RetainedSessionID != id {
+					t.Fatalf("reused list attribution for %s: %+v, want owning Session %s", tool, origin, id)
+				}
+			}
+		}
+		checkReusedSource(projected.Source.Sources)
 		t.Setenv("KENT_TOOLS", "")
 		if err := fixture.authority.WithCurrentRuntime(t.Context(), id, func(ctx context.Context, engine *runtimepkg.Engine) error {
 			if _, err := engine.SubmitUserMessage(ctx, "first"); err != nil {
@@ -269,9 +303,13 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if reopened.Continuation == nil || reopened.Continuation.AgentRole == nil || *reopened.Continuation.AgentRole != "worker" {
+				t.Fatalf("reopen lost the persisted Agent role: %+v", reopened.Continuation)
+			}
 			if !reflect.DeepEqual(reopened.EnabledTools, []toolspec.ID{toolspec.ToolPatch}) {
 				t.Fatalf("reopen with tools %q changed the first list: %v", tools, reopened.EnabledTools)
 			}
+			checkReusedSource(reopened.Source.Sources)
 			if err := fixture.api.ActivateSessionRuntime(t.Context(), reopened); err != nil {
 				t.Fatal(err)
 			}
@@ -282,10 +320,6 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		}
 		if !reflect.DeepEqual(reopened.EnabledTools, []toolspec.ID{toolspec.ToolPatch}) {
 			t.Fatalf("later activation replaced the retained selection: %v", reopened.EnabledTools)
-		}
-		origin := reopened.Source.Sources["tools.patch"]
-		if origin.Kind != config.SourceCLI || origin.Option == nil || *origin.Option != "--tools" || origin.RetainedSessionID == nil || *origin.RetainedSessionID != id {
-			t.Fatalf("retained selection lost its original source or Session ownership: %+v", origin)
 		}
 		if err := fixture.authority.WithCurrentRuntime(t.Context(), id, func(ctx context.Context, engine *runtimepkg.Engine) error {
 			_, err := engine.SubmitUserMessage(ctx, "after reopening")

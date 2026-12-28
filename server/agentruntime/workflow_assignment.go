@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"core/prompts"
@@ -25,7 +24,7 @@ type WorkflowAssignment struct {
 }
 
 type WorkflowAssignmentSnapshot struct {
-	message  *llm.Message
+	message  llm.Message
 	thinking workflow.ThinkingMutation
 }
 
@@ -45,24 +44,6 @@ type PersistedWorkflowAssignmentContext struct {
 
 type WorkflowAssignmentSteer struct {
 	deferred eiq.Deferred[session.CommitReceipt]
-}
-
-func PersistedWorkflowAssignmentIdentity(store *session.Store) (*string, error) {
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
-	if err != nil {
-		return nil, err
-	}
-	if assignment == nil ||
-		assignment.MessageType == nil ||
-		*assignment.MessageType != session.MessageTypeWorkflowMode ||
-		assignment.SourcePath == nil {
-		return nil, nil
-	}
-	identity := strings.TrimSpace(*assignment.SourcePath)
-	if identity == "" {
-		return nil, nil
-	}
-	return &identity, nil
 }
 
 func (e *Engine) ActiveWorkflowAssignmentIdentity(ctx context.Context) (*string, error) {
@@ -104,7 +85,7 @@ func NewWorkflowAssignmentSnapshot(assignment WorkflowAssignment) (WorkflowAssig
 	if err != nil {
 		return WorkflowAssignmentSnapshot{}, err
 	}
-	return WorkflowAssignmentSnapshot{message: &message}, nil
+	return WorkflowAssignmentSnapshot{message: message}, nil
 }
 
 func (e *Engine) SteerWorkflowAssignmentSnapshot(snapshot WorkflowAssignmentSnapshot) (WorkflowAssignmentSteer, error) {
@@ -199,53 +180,12 @@ func (r runtimeReducer) RestoreAssignment(ctx context.Context, snapshot Workflow
 			return session.CommitReceipt{}, err
 		}
 	}
-	return e.steerWithCommitReceiptRaw(sessionSteeringProvenance(), steering.MetaContext[*outputReducer](contextPayload(snapshot.restorationMessage())))
-}
-
-func CapturePersistedWorkflowAssignment(
-	store *session.Store,
-) (WorkflowAssignmentSnapshot, bool, error) {
-	if store == nil {
-		return WorkflowAssignmentSnapshot{}, false, errors.New("session store is required")
-	}
-	activeAssignment, err := store.ActiveWorkflowAssignmentProjection()
-	if err != nil {
-		return WorkflowAssignmentSnapshot{}, false, err
-	}
-	snapshot := WorkflowAssignmentSnapshot{}
-	if activeAssignment != nil {
-		message, err := llmMessageFromSessionRecord(*activeAssignment)
-		if err != nil {
-			return WorkflowAssignmentSnapshot{}, false, err
-		}
-		snapshot.message = &message
-	}
-	if err := validateWorkflowAssignmentSnapshot(snapshot); err != nil {
-		return WorkflowAssignmentSnapshot{}, false, err
-	}
-	return snapshot, true, nil
+	return e.steerWorkflowAssignmentMessage(snapshot.message)
 }
 
 func (s WorkflowAssignmentSnapshot) WithThinkingMutation(mutation workflow.ThinkingMutation) WorkflowAssignmentSnapshot {
 	s.thinking = mutation
 	return s
-}
-
-func SteerPersistedWorkflowAssignmentSnapshot(
-	store *session.Store,
-	snapshot WorkflowAssignmentSnapshot,
-) (WorkflowAssignmentSteer, error) {
-	if store == nil {
-		return WorkflowAssignmentSteer{}, errors.New("session store is required")
-	}
-	if err := validateWorkflowAssignmentSnapshot(snapshot); err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	engine, err := newPersistedSteeringEngine(store)
-	if err != nil {
-		return WorkflowAssignmentSteer{}, err
-	}
-	return completePersistedWorkflowAssignment(engine, snapshot.restorationMessage()), nil
 }
 
 func validateWorkflowAssignmentSnapshot(snapshot WorkflowAssignmentSnapshot) error {
@@ -254,24 +194,10 @@ func validateWorkflowAssignmentSnapshot(snapshot WorkflowAssignmentSnapshot) err
 			return err
 		}
 	}
-	if snapshot.message != nil &&
-		(snapshot.message.MessageType == nil || *snapshot.message.MessageType != llm.MessageTypeWorkflowMode) {
+	if snapshot.message.MessageType == nil || *snapshot.message.MessageType != llm.MessageTypeWorkflowMode {
 		return errors.New("workflow assignment snapshot is required")
 	}
 	return nil
-}
-
-func (s WorkflowAssignmentSnapshot) restorationMessage() llm.Message {
-	if s.message != nil {
-		return *s.message
-	}
-	return llm.Message{
-		Role:        llm.RoleDeveloper,
-		MessageType: textutil.Value(llm.MessageTypeWorkflowModeExit),
-		Content: textutil.Value(
-			"The preceding Workflow assignment was discarded. There is no current executable Workflow Node until a later assignment arrives.",
-		),
-	}
 }
 
 func SteerPersistedWorkflowAssignment(
@@ -296,7 +222,7 @@ func SteerPersistedWorkflowAssignmentForResume(
 	if store == nil {
 		return WorkflowAssignmentSteer{}, errors.New("session store is required")
 	}
-	currentIdentity, err := PersistedWorkflowAssignmentIdentity(store)
+	currentIdentity, err := store.ActiveWorkflowAssignmentIdentity()
 	if err != nil {
 		return WorkflowAssignmentSteer{}, err
 	}

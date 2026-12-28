@@ -96,7 +96,8 @@ func (a *Authority) buildAgentResource(
 	if plan == nil {
 		return nil, ErrAgentRuntimePlanRequired
 	}
-	if err := store.AdoptToolSelection(plan.options.ExplicitToolSelection); err != nil {
+	adopted, err := store.AdoptToolSelection(plan.options.ExplicitToolSelection)
+	if err != nil {
 		return nil, err
 	}
 	// An Agent change clears the previous locked tool contract.
@@ -106,9 +107,15 @@ func (a *Authority) buildAgentResource(
 		}
 	}
 	if meta := store.Meta(); meta.RetainedToolSelection != nil {
-		effective, err := launch.ApplyRetainedToolSelection(config.App{Settings: plan.options.Settings, Source: config.SourceReport{Sources: plan.options.Sources}}, meta)
-		if err != nil {
-			return nil, err
+		effective := config.App{Settings: plan.options.Settings, Source: config.SourceReport{Sources: plan.options.Sources}}
+		if adopted {
+			selection := plan.options.ExplicitToolSelection
+			effective.Settings, effective.Source.Sources = config.OverlayToolSelection(effective.Settings, effective.Source.Sources, selection.Tools, selection.Origin)
+		} else {
+			effective, err = launch.ApplyRetainedToolSelection(effective, meta)
+			if err != nil {
+				return nil, err
+			}
 		}
 		copiedPlan := *plan
 		copiedPlan.options.Settings, copiedPlan.options.Sources = effective.Settings, effective.Source.Sources

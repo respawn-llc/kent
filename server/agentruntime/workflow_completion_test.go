@@ -762,12 +762,11 @@ func TestWorkflowModePromptResumeRestoresMissingCurrentNodeAssignmentBeforeModel
 			),
 		),
 		beforeReturn: func() error {
-			assignment, err := store.ActiveWorkflowAssignmentProjection()
+			assignment, err := store.ActiveWorkflowAssignmentIdentity()
 			if err != nil {
 				return err
 			}
-			if assignment == nil || assignment.SourcePath == nil ||
-				*assignment.SourcePath != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode) {
+			if assignment == nil || *assignment != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode) {
 				return errors.New("provider request observed before Workflow assignment commit")
 			}
 			providerSawAssignment = true
@@ -798,12 +797,11 @@ func TestWorkflowModePromptResumeRestoresMissingCurrentNodeAssignmentBeforeModel
 	if got := counter.calls.Load(); got != 1 {
 		t.Fatalf("TaskAwareness calls = %d, want one restored assignment", got)
 	}
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
+	assignment, err := store.ActiveWorkflowAssignmentIdentity()
 	if err != nil {
 		t.Fatalf("load restored assignment projection: %v", err)
 	}
-	if assignment == nil || assignment.SourcePath == nil ||
-		*assignment.SourcePath != *assignments[0].SourcePath {
+	if assignment == nil || *assignment != *assignments[0].SourcePath {
 		t.Fatalf("restored assignment projection = %+v, want request assignment", assignment)
 	}
 }
@@ -838,12 +836,12 @@ func TestWorkflowModePromptResumeRetriesAssignmentPersistenceBeforeProvider(t *t
 	if afterFailureAssignments < beforeAssignments || afterFailureAssignments > beforeAssignments+1 {
 		t.Fatalf("Workflow assignment records after failed Resume = %d, want %d or %d", afterFailureAssignments, beforeAssignments, beforeAssignments+1)
 	}
-	assignmentAfterFailure, err := store.ActiveWorkflowAssignmentProjection()
+	assignmentAfterFailure, err := store.ActiveWorkflowAssignmentIdentity()
 	if err != nil {
 		t.Fatalf("load failed assignment projection: %v", err)
 	}
-	if assignmentAfterFailure != nil && (assignmentAfterFailure.SourcePath == nil ||
-		*assignmentAfterFailure.SourcePath != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode)) {
+	if assignmentAfterFailure != nil &&
+		*assignmentAfterFailure != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode) {
 		t.Fatalf("failed assignment projection = %+v, want absent or exact Current Node assignment", assignmentAfterFailure)
 	}
 
@@ -858,12 +856,11 @@ func TestWorkflowModePromptResumeRetriesAssignmentPersistenceBeforeProvider(t *t
 	if got := workflowModeRecordCount(t, store); got != wantAfterRetry {
 		t.Fatalf("Workflow assignment records after retry = %d, want %d", got, wantAfterRetry)
 	}
-	assignment, err := store.ActiveWorkflowAssignmentProjection()
+	assignment, err := store.ActiveWorkflowAssignmentIdentity()
 	if err != nil {
 		t.Fatalf("load retried assignment projection: %v", err)
 	}
-	if assignment == nil || assignment.SourcePath == nil ||
-		*assignment.SourcePath != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode) {
+	if assignment == nil || *assignment != workflowruntime.CurrentNodePromptIdentity(workflowCfg.Instructions.CurrentNode) {
 		t.Fatalf("retried assignment projection = %+v, want exact Current Node assignment", assignment)
 	}
 }

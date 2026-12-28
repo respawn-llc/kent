@@ -210,8 +210,8 @@ func newSessionDeletionFixture(t *testing.T) *sessionDeletionFixture {
 func insertSessionDeletionRecord(t *testing.T, store *Store, binding Binding, sessionID string, now int64) {
 	t.Helper()
 	execSeed(t, store.db, "Session", `INSERT INTO sessions (
-    id, project_id, workspace_id, artifact_relpath, created_at_unix_ms, updated_at_unix_ms, metadata_json
-) VALUES (?, ?, ?, ?, ?, ?, '{}')`,
+    id, project_id, workspace_id, artifact_relpath, created_at_unix_ms, updated_at_unix_ms
+) VALUES (?, ?, ?, ?, ?, ?)`,
 		sessionID,
 		binding.ProjectID,
 		binding.WorkspaceID,

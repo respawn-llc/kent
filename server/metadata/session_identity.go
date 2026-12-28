@@ -56,22 +56,17 @@ func (s *Store) ResolveSessionTarget(ctx context.Context, target *sharedpb.Sessi
 	return s.ResolveSessionSelector(ctx, selector)
 }
 
-// Both creation paths already hold the metadata write lock in their transaction.
-func persistSessionWithShortID(ctx context.Context, q *sqlitegen.Queries, params sqlitegen.UpsertSessionParams) error {
-	_, err := q.GetSessionShortID(sqlitegen.WithExpectedNoRows(ctx), params.ID)
+// The caller already holds the metadata write lock in its transaction.
+func insertSessionWithShortID(ctx context.Context, q *sqlitegen.Queries, params sqlitegen.InsertSessionParams) error {
+	value, err := q.AllocateSessionShortID(ctx, runtimeids.MaxSessionShortID)
 	if errors.Is(err, sql.ErrNoRows) {
-		value, err := q.AllocateSessionShortID(ctx, runtimeids.MaxSessionShortID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("Session short ID sequence exhausted")
-		}
-		if err != nil {
-			return fmt.Errorf("allocate Session short ID: %w", err)
-		}
-		params.ShortID = sql.NullInt64{Int64: value, Valid: true}
-	} else if err != nil {
-		return fmt.Errorf("read Session short ID: %w", err)
+		return errors.New("Session short ID sequence exhausted")
 	}
-	return q.UpsertSession(ctx, params)
+	if err != nil {
+		return fmt.Errorf("allocate Session short ID: %w", err)
+	}
+	params.ShortID = sql.NullInt64{Int64: value, Valid: true}
+	return q.InsertSession(ctx, params)
 }
 
 func sessionShortID(value sql.NullInt64) (*runtimeids.SessionShortID, error) {

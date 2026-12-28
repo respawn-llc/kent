@@ -849,65 +849,6 @@ func TestForkAtUserMessageCopiesGoalSnapshot(t *testing.T) {
 	}
 }
 
-func TestForkAtUserMessageDerivesReminderIssuedFromReplayedHistory(t *testing.T) {
-	user := func(content string) EventRecordPayload {
-		return sessionTestMessage(MessageRoleUser, content)
-	}
-	compactionSoonReminder := MessageTypeCompactionSoonReminder
-	compactSoon := "compact soon"
-	reminder := MessageRecord{
-		Role:        MessageRoleDeveloper,
-		MessageType: &compactionSoonReminder,
-		Content:     &compactSoon,
-	}
-	replacement := func(engine string, mode CompactionMode) EventRecordPayload {
-		return HistoryReplacementRecord{Engine: engine, Mode: mode}
-	}
-	cases := []struct {
-		name              string
-		events            []EventRecordPayload
-		forkAtUser        int
-		persistedReminder bool
-		wantReminder      bool
-	}{
-		{"before reminder", []EventRecordPayload{user("u1"), reminder, user("u2")}, 1, true, false},
-		{"after reminder", []EventRecordPayload{user("u1"), reminder, user("u2")}, 2, true, true},
-		{"typed history replacement clears reminder", []EventRecordPayload{
-			user("u1"),
-			reminder,
-			replacement("local", CompactionModeAuto),
-			user("u2"),
-		}, 2, false, false},
-		{"typed handoff replacement clears reminder", []EventRecordPayload{
-			user("u1"), reminder, replacement("remote", CompactionModeHandoff), user("u2"),
-		}, 2, false, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			parent := newSessionTestStore(t)
-			parentLog := mustMaterializeSessionTestEventLog(t, parent)
-			stepID := "replay"
-			if _, receipt, err := parentLog.BorrowTranscriptWriter().AppendRecordsAtomic(&stepID, tc.events); err != nil {
-				t.Fatalf("append typed replay fixture: %v", err)
-			} else if !receipt.Committed {
-				t.Fatal("typed replay fixture was not committed")
-			}
-			if tc.persistedReminder {
-				if err := parent.SetCompactionSoonReminderIssued(true); err != nil {
-					t.Fatalf("persist reminder state: %v", err)
-				}
-			}
-			forked, _, err := ForkAtUserMessage(parentLog, userMessageSeqAt(t, parent, tc.forkAtUser), tc.name, testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
-			if err != nil {
-				t.Fatalf("fork: %v", err)
-			}
-			if got := forked.Meta().CompactionSoonReminderIssued; got != tc.wantReminder {
-				t.Fatalf("reminder-issued = %v, want %v", got, tc.wantReminder)
-			}
-		})
-	}
-}
-
 func TestForkAtUserMessageCopiesWorktreeReminderTarget(t *testing.T) {
 	parent := newSessionTestStore(t)
 	appendSessionTestRecord(t, parent, "s1", sessionTestMessage(MessageRoleUser, "u1"))

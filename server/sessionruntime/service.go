@@ -169,7 +169,11 @@ func SessionRuntimeOptions(plan launch.SessionPlan, baseDir string, mode launch.
 	if target == nil || target.WorkspaceRoot == "" || target.EffectiveWorkdir == "" {
 		return AgentRuntimePlanOptions{}, fmt.Errorf("session %q requires a workspace and working directory", plan.Descriptor.SessionID())
 	}
-	options, err := RuntimeOptionsForRoot(plan, baseDir, executionRoots(target))
+	roots, err := executionRoots(target)
+	if err != nil {
+		return AgentRuntimePlanOptions{}, err
+	}
+	options, err := RuntimeOptionsForRoot(plan, baseDir, roots)
 	if err != nil {
 		return AgentRuntimePlanOptions{}, err
 	}

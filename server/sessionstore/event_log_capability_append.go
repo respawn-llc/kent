@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -391,7 +392,11 @@ func advanceAppendedRecordMetadata(meta *Meta, records []EventRecord) error {
 	if err := advanceConversationFreshnessFromRecords(meta, records); err != nil {
 		return err
 	}
-	return advanceActiveWorkflowAssignmentFromRecords(meta, records)
+	state, err := advanceActiveWorkflowAssignmentFromRecords(meta.ActiveWorkflowAssignmentState, records)
+	if err == nil {
+		meta.ActiveWorkflowAssignmentState = state
+	}
+	return err
 }
 
 func projectEventPayloadForVersion(version int, payload EventRecordPayload) (EventRecordPayload, error) {
@@ -410,67 +415,53 @@ func projectEventPayloadForVersion(version int, payload EventRecordPayload) (Eve
 	}
 }
 
-func advanceActiveWorkflowAssignmentFromRecords(meta *Meta, records []EventRecord) error {
-	applyMessage := func(message MessageRecord) error {
-		if message.MessageType == nil {
-			return nil
+func advanceActiveWorkflowAssignmentFromRecords(
+	state *ActiveWorkflowAssignmentState,
+	records []EventRecord,
+) (*ActiveWorkflowAssignmentState, error) {
+	applyMessage := func(messageType *MessageType, sourcePath *string) {
+		if messageType == nil {
+			return
 		}
-		switch *message.MessageType {
+		switch *messageType {
 		case MessageTypeWorkflowMode:
-			normalized, err := normalizeMessageRecord(message)
-			if err != nil {
-				return err
+			state = &ActiveWorkflowAssignmentState{}
+			if sourcePath != nil {
+				if identity := strings.TrimSpace(*sourcePath); identity != "" {
+					state.Identity = &identity
+				}
 			}
-			meta.ActiveWorkflowAssignment = &normalized
-			meta.ActiveWorkflowAssignmentState = &ActiveWorkflowAssignmentState{}
 		case MessageTypeWorkflowModeExit:
-			meta.ActiveWorkflowAssignment = nil
-			meta.ActiveWorkflowAssignmentState = &ActiveWorkflowAssignmentState{}
+			state = &ActiveWorkflowAssignmentState{}
 		}
-		return nil
 	}
 	for _, record := range records {
 		payload, err := record.Payload()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		switch value := payload.(type) {
 		case MessageRecord:
-			if err := applyMessage(value); err != nil {
-				return err
-			}
+			applyMessage(value.MessageType, value.SourcePath)
 		case GenerationContextRecord:
 			for _, messages := range [][]MessageRecord{value.BeforeSummary, value.AfterSummary} {
 				for _, message := range messages {
-					if err := applyMessage(message); err != nil {
-						return err
-					}
+					applyMessage(message.MessageType, message.SourcePath)
 				}
 			}
 		case HistoryReplacementRecord:
-			meta.ActiveWorkflowAssignment = nil
-			meta.ActiveWorkflowAssignmentState = &ActiveWorkflowAssignmentState{}
+			state = &ActiveWorkflowAssignmentState{}
 			for _, item := range value.Items {
 				if item.Type != ProviderHistoryItemTypeMessage ||
 					item.Role == nil ||
-					*item.Role != MessageRoleDeveloper ||
-					item.MessageType == nil {
+					*item.Role != MessageRoleDeveloper {
 					continue
 				}
-				if err := applyMessage(MessageRecord{
-					Role:            *item.Role,
-					MessageType:     item.MessageType,
-					SourcePath:      item.SourcePath,
-					WorktreeContext: item.WorktreeContext,
-					Content:         item.Content,
-					CompactContent:  item.CompactContent,
-				}); err != nil {
-					return err
-				}
+				applyMessage(item.MessageType, item.SourcePath)
 			}
 		}
 	}
-	return nil
+	return state, nil
 }
 
 func captureFirstPromptPreviewFromRecords(meta *Meta, records []EventRecord) error {

@@ -5,11 +5,13 @@ import (
 	"core/prompts"
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -119,7 +121,9 @@ func TestReopenedSessionRestoresCompactionSoonReminderIssuedState(t *testing.T) 
 		t.Fatalf("append reminder: %v", err)
 	}
 
-	reopenedStore, err := runtimeTestSessionPersistence.Open(store.Dir())
+	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
+	gate.FailNext(errors.New("restoring reminder evidence attempted a metadata commit"))
+	reopenedStore, err := runtimeTestSessionPersistence.Open(store.Dir(), session.WithPersistenceObserver(gate))
 	if err != nil {
 		t.Fatalf("re-open store: %v", err)
 	}
@@ -133,61 +137,11 @@ func TestReopenedSessionRestoresCompactionSoonReminderIssuedState(t *testing.T) 
 	if !restored.compaction.SoonReminderIssued() {
 		t.Fatal("expected reopened session to restore reminder-issued state")
 	}
-	if !reopenedStore.Meta().CompactionSoonReminderIssued {
-		t.Fatal("expected reopened session meta to persist reminder-issued state")
-	}
 	if err := restored.maybeAppendCompactionReminder("step-restore"); err != nil {
 		t.Fatalf("reminder after reopen: %v", err)
 	}
 	if reminders := countCompactionSoonReminderWarnings(restored, restored.ChatSnapshot()); reminders != 1 {
 		t.Fatalf("expected reopened session to avoid duplicate reminder, got %d entries=%+v", reminders, restored.ChatSnapshot().Entries)
-	}
-}
-
-func TestForkedSessionBeforeReminderDoesNotCopyReminderIssuedState(t *testing.T) {
-	t.Parallel()
-	store := mustCreateFileTestSession(t)
-
-	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
-		Model:                 "gpt-6-sol",
-		ContextWindowTokens:   2_000,
-		AutoCompactTokenLimit: 1_000,
-		CompactionMode:        "local",
-	})
-	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
-		t.Fatalf("append seed message: %v", err)
-	}
-	if err := eng.persistCompactionSoonReminderIssued(true); err != nil {
-		t.Fatalf("persist reminder-issued state: %v", err)
-	}
-
-	forkedStore, _, err := session.ForkAtUserMessage(mustMaterializeTestEventLog(t, store), userMessageSeqAt(t, store, 1), "Parent -> edit", sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
-	if err != nil {
-		t.Fatalf("fork session: %v", err)
-	}
-	if forkedStore.Meta().CompactionSoonReminderIssued {
-		t.Fatal("expected fork before reminder to clear reminder-issued state")
-	}
-	forked := mustNewTestEngine(t, forkedStore, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
-		Model:                 "gpt-6-sol",
-		ContextWindowTokens:   2_000,
-		AutoCompactTokenLimit: 1_000,
-		CompactionMode:        "local",
-	})
-	if err != nil {
-		t.Fatalf("restore forked engine: %v", err)
-	}
-	forked.setLastUsage(llm.Usage{InputTokens: textutil.Value(890), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 890, MeasurementPoint: llm.ContextMeasurementInput}})
-	if forked.compaction.SoonReminderIssued() {
-		t.Fatal("expected forked session before reminder to start with cleared reminder-issued state")
-	}
-	if err := withActiveTestRun(t, forked, ActiveKindUserTurn, func(_ context.Context, forkStepID string) error {
-		return forked.maybeAppendCompactionReminder(forkStepID)
-	}); err != nil {
-		t.Fatalf("reminder after fork: %v", err)
-	}
-	if reminders := countCompactionSoonReminderWarnings(forked, forked.ChatSnapshot()); reminders != 1 {
-		t.Fatalf("expected fork before reminder to allow a fresh reminder, got %d entries=%+v", reminders, forked.ChatSnapshot().Entries)
 	}
 }
 
@@ -212,38 +166,6 @@ func TestForkedSessionDoesNotCopyPersistedUsageState(t *testing.T) {
 	}
 	if forkedStore.Meta().UsageState != nil {
 		t.Fatalf("expected forked session usage state cleared, got %+v", forkedStore.Meta().UsageState)
-	}
-}
-
-func TestForkedSessionAfterReminderPreservesCompactionSoonReminderIssuedState(t *testing.T) {
-	t.Parallel()
-	store := mustCreateFileTestSession(t)
-
-	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
-		Model:                 "gpt-6-sol",
-		ContextWindowTokens:   2_000,
-		AutoCompactTokenLimit: 1_000,
-		CompactionMode:        "local",
-	})
-	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
-		t.Fatalf("append seed message: %v", err)
-	}
-	if err := eng.persistCompactionSoonReminderIssued(true); err != nil {
-		t.Fatalf("persist reminder-issued state: %v", err)
-	}
-	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionSoonReminder), Content: textutil.Value("compact soon")}); err != nil {
-		t.Fatalf("append reminder message: %v", err)
-	}
-	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("after reminder")}); err != nil {
-		t.Fatalf("append second user message: %v", err)
-	}
-
-	forkedStore, _, err := session.ForkAtUserMessage(mustMaterializeTestEventLog(t, store), userMessageSeqAt(t, store, 2), "Parent -> edit", sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
-	if err != nil {
-		t.Fatalf("fork session: %v", err)
-	}
-	if !forkedStore.Meta().CompactionSoonReminderIssued {
-		t.Fatal("expected fork after reminder to preserve reminder-issued state")
 	}
 }
 

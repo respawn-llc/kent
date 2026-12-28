@@ -422,7 +422,6 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 		}
 		staged.LastSequence = log.lastSequence
 		staged.HeadlessActive = derived.headlessActive
-		staged.CompactionSoonReminderIssued = derived.reminderIssued
 		cloneSnapshot = &PersistedStoreSnapshot{SessionDir: record.SessionDir, Meta: staged, ContextFacts: record.ContextFacts}
 	}
 	// Link installs the completed file atomically without replacing anything

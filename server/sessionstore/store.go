@@ -255,13 +255,6 @@ func openPersistedSession(
 	if err := normalizeMetaChatSettings(&s.meta); err != nil {
 		return nil, fmt.Errorf("validate session Chat settings: %w", err)
 	}
-	if s.meta.ActiveWorkflowAssignment != nil {
-		assignment, err := normalizeMessageRecord(*s.meta.ActiveWorkflowAssignment)
-		if err != nil {
-			return nil, fmt.Errorf("validate active workflow assignment: %w", err)
-		}
-		s.meta.ActiveWorkflowAssignment = &assignment
-	}
 	if err := normalizeMetaWorktreeReminder(&s.meta); err != nil {
 		return nil, fmt.Errorf("validate session worktree context: %w", err)
 	}
@@ -479,8 +472,7 @@ func (s *Store) PromptFacingMetadataSnapshot() PromptFacingMetadataSnapshot {
 		ChatSettings:                  cloneChatSettingsOverrides(meta.ChatSettings),
 		Locked:                        cloneLockedContract(meta.Locked),
 		WorkflowSnapshot:              cloneWorkflowSnapshot(meta.WorkflowSnapshot),
-		ActiveWorkflowAssignment:      cloneMessageRecord(meta.ActiveWorkflowAssignment),
-		ActiveWorkflowAssignmentState: cloneActiveWorkflowAssignmentState(meta.ActiveWorkflowAssignmentState),
+		ActiveWorkflowAssignmentState: meta.ActiveWorkflowAssignmentState,
 	}
 }
 
@@ -500,7 +492,6 @@ func (s *Store) RestorePromptFacingMetadata(snapshot PromptFacingMetadataSnapsho
 		meta.ChatSettings = settings
 		meta.Locked = cloneLockedContract(snapshot.Locked)
 		meta.WorkflowSnapshot = cloneWorkflowSnapshot(snapshot.WorkflowSnapshot)
-		meta.ActiveWorkflowAssignment = cloneMessageRecord(snapshot.ActiveWorkflowAssignment)
 		meta.ActiveWorkflowAssignmentState = cloneActiveWorkflowAssignmentState(snapshot.ActiveWorkflowAssignmentState)
 		meta.UpdatedAt = time.Now().UTC()
 		return nil
@@ -557,6 +548,10 @@ func (s *Store) commitMetadataLocked(next Meta, publishLog func()) (CommitReceip
 	// Inputs to an edit and the observer can both retain nested pointers.
 	next = cloneMeta(next)
 	snapshot := PersistedStoreSnapshot{SessionDir: s.sessionDir, Meta: cloneMeta(next), ContextFacts: s.initialContextFacts.Clone()}
+	if s.persistence == storeCommitted {
+		prior := cloneMeta(s.meta)
+		snapshot.PriorCommittedMeta = &prior
+	}
 	s.mu.Unlock()
 	receipt, err := s.options.observer.ObservePersistedStore(context.Background(), snapshot)
 	if !receipt.Committed {
@@ -749,19 +744,6 @@ func validateMetaCategory(meta *Meta) error {
 	}
 	meta.Category = sessionCategoryPointer(category)
 	return nil
-}
-
-func (s *Store) SetCompactionSoonReminderIssued(issued bool) error {
-	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
-		if meta.CompactionSoonReminderIssued == issued && s.persistence != storeInitialized {
-			return metadataUnchanged, nil
-		}
-
-		meta.CompactionSoonReminderIssued = issued
-		meta.UpdatedAt = time.Now().UTC()
-		return persistMetadata, nil
-	})
-	return err
 }
 
 func (s *Store) SetWorktreeReminderState(state *WorktreeReminderState) error {

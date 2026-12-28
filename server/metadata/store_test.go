@@ -395,30 +395,6 @@ VALUES ('task-root-workspace', 'link-1', 1, 1, 'BLD-1', 'Root', 'Body', ?, ?, ?,
 		}
 		assertNoWorkspaceUnlinkBlocker(t, blockers, "missing_history_snapshot")
 	})
-
-	t.Run("missing retained session snapshot", func(t *testing.T) {
-		ctx := context.Background()
-		store, _, binding := newMetadataTestStore(t)
-		attached, err := store.AttachWorkspaceToProject(ctx, binding.ProjectID, t.TempDir())
-		if err != nil {
-			t.Fatalf("AttachWorkspaceToProject: %v", err)
-		}
-		now := time.Now().UTC().UnixMilli()
-		execSeed(t, store.db, "session missing workspace snapshot", `INSERT INTO sessions (
-	id, project_id, workspace_id, artifact_relpath, created_at_unix_ms, updated_at_unix_ms, metadata_json
-)
-VALUES ('session-missing-workspace-snapshot', ?, ?, 'session-missing-workspace-snapshot', ?, ?, '{}')`,
-			binding.ProjectID, attached.WorkspaceID, now, now)
-
-		blockers, err := store.UnlinkProjectWorkspaceWithRuntimeBlockers(ctx, binding.ProjectID, attached.WorkspaceID, nil, nil)
-		if err != nil {
-			t.Fatalf("UnlinkProjectWorkspace: %v", err)
-		}
-		assertWorkspaceUnlinkBlocker(t, blockers, "missing_history_snapshot")
-		assertWorkspaceRetainedAfterBlockedUnlink(t, store, ctx, binding.ProjectID, attached.WorkspaceID, retainedWorkspaceRecords{
-			SessionID: metadataStringPointer("session-missing-workspace-snapshot"),
-		})
-	})
 }
 
 type retainedWorkspaceRecords struct {
@@ -652,8 +628,10 @@ func TestUnlinkProjectWorkspacePreservesTerminalHistoryWithoutWorktreeDependency
 	execSeed(t, store.db, "terminal source task", `INSERT INTO tasks (id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id, title, body, source_workspace_id, created_at_unix_ms, updated_at_unix_ms, metadata_json)
 VALUES ('task-terminal-workspace', 'link-1', 1, 1, 'BLD-1', 'Terminal', '', ?, ?, ?, json_object('source_workspace_snapshot', json_object('workspace_id', ?, 'display_name', ?, 'root_path', ?)))`, attached.WorkspaceID, now, now, attached.WorkspaceID, attached.WorkspaceName, attached.CanonicalRoot)
 	insertTaskCurrentNode(t, store.db, "task-terminal-workspace", "node-done", nil)
-	execSeed(t, store.db, "historical workspace session", `INSERT INTO sessions (id, project_id, workspace_id, artifact_relpath, name, first_prompt_preview, input_draft, previous_session_id, parent_agent_session_id, created_at_unix_ms, updated_at_unix_ms, last_sequence, model_request_count, launch_visible, cwd_relpath, continuation_json, locked_json, usage_state_json, metadata_json)
-VALUES ('session-terminal-workspace', ?, ?, ?, 'Historical', '', '', NULL, NULL, ?, ?, 0, 1, 1, '.', '{}', '{}', '{}', json_object('workspace_root', ?, 'workspace_container', ?))`, binding.ProjectID, attached.WorkspaceID, filepath.ToSlash(filepath.Join("projects", binding.ProjectID, "sessions", "session-terminal-workspace")), now, now, attached.CanonicalRoot, "sessions")
+	execSeed(t, store.db, "historical workspace session", `INSERT INTO sessions (
+id, project_id, workspace_id, artifact_relpath, name, created_at_unix_ms, updated_at_unix_ms, model_request_count, launch_visible
+) VALUES ('session-terminal-workspace', ?, ?, ?, 'Historical', ?, ?, 1, 1)`,
+		binding.ProjectID, attached.WorkspaceID, filepath.ToSlash(filepath.Join("projects", binding.ProjectID, "sessions", "session-terminal-workspace")), now, now)
 
 	blockers, err := store.UnlinkProjectWorkspaceWithRuntimeBlockers(ctx, binding.ProjectID, attached.WorkspaceID, nil, nil)
 	if err != nil {
@@ -685,8 +663,9 @@ VALUES ('session-terminal-workspace', ?, ?, ?, 'Historical', '', '', NULL, NULL,
 	if err != nil {
 		t.Fatalf("ResolvePersistedSession after unlink: %v", err)
 	}
-	if record.Meta.WorkspaceRoot != attached.CanonicalRoot || record.Meta.WorkspaceContainer != "sessions" {
-		t.Fatalf("session workspace snapshot = %q/%q, want %q/%q", record.Meta.WorkspaceRoot, record.Meta.WorkspaceContainer, attached.CanonicalRoot, "sessions")
+	container := filepath.Base(attached.CanonicalRoot)
+	if record.Meta.WorkspaceRoot != attached.CanonicalRoot || record.Meta.WorkspaceContainer != container {
+		t.Fatalf("session workspace snapshot = %q/%q, want %q/%q", record.Meta.WorkspaceRoot, record.Meta.WorkspaceContainer, attached.CanonicalRoot, container)
 	}
 }
 

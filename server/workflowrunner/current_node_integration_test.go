@@ -809,12 +809,10 @@ func (f *currentNodeRunnerFixture) failWhenWorkflowAssignmentPersists(
 	t.Helper()
 	matched := new(atomic.Bool)
 	f.persistenceGate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
-		assignment := snapshot.Meta.ActiveWorkflowAssignment
+		assignment := snapshot.Meta.ActiveWorkflowAssignmentState
 		if assignment == nil ||
-			assignment.MessageType == nil ||
-			*assignment.MessageType != session.MessageTypeWorkflowMode ||
-			assignment.SourcePath == nil ||
-			*assignment.SourcePath != identity {
+			assignment.Identity == nil ||
+			*assignment.Identity != identity {
 			return false
 		}
 		matched.Store(true)
@@ -925,7 +923,8 @@ func (f *currentNodeRunnerFixture) waitForManualCompaction(
 		if err != nil {
 			t.Fatalf("resolve manually compacted Session: %v", err)
 		}
-		if len(client.CompactionCalls()) == 1 && record.Meta != nil && record.Meta.ActiveWorkflowAssignment == nil {
+		if len(client.CompactionCalls()) == 1 && record.Meta != nil &&
+			record.Meta.ActiveWorkflowAssignmentState != nil && record.Meta.ActiveWorkflowAssignmentState.Identity == nil {
 			return
 		}
 		select {
@@ -2162,7 +2161,8 @@ func TestStartBindsSessionBeforeAssignmentAndWaitsForAssignmentBeforeProvider(t 
 	task := f.createTask(t, workflowID)
 	assignmentPending, releaseAssignment := f.persistenceGate.BlockWhen(
 		func(snapshot session.PersistedStoreSnapshot) bool {
-			return snapshot.Meta.ActiveWorkflowAssignment != nil
+			state := snapshot.Meta.ActiveWorkflowAssignmentState
+			return state != nil && state.Identity != nil
 		},
 	)
 	t.Cleanup(releaseAssignment)
@@ -2207,7 +2207,8 @@ func TestUncommittedInitialAssignmentRetainsExactSessionForExplicitResume(t *tes
 	workflowID := createCurrentNodeAgentWorkflow(t, f.store)
 	task := f.createTask(t, workflowID)
 	f.persistenceGate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
-		return snapshot.Meta.LastSequence > 0 && snapshot.Meta.ActiveWorkflowAssignment == nil
+		state := snapshot.Meta.ActiveWorkflowAssignmentState
+		return snapshot.Meta.LastSequence > 0 && state != nil && state.Identity == nil
 	}, cause)
 
 	currentNode := f.startTask(t, task)
@@ -2300,7 +2301,8 @@ func TestManualMoveAssignmentFailureInterruptsCommittedDestination(t *testing.T)
 		t.Fatal("workflow has no Agent target")
 	}
 	f.persistenceGate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
-		return snapshot.Meta.LastSequence > 0 && snapshot.Meta.ActiveWorkflowAssignment == nil
+		state := snapshot.Meta.ActiveWorkflowAssignmentState
+		return snapshot.Meta.LastSequence > 0 && state != nil && state.Identity == nil
 	}, cause)
 	prepared, err := f.store.PrepareManualMove(context.Background(), workflowstore.ManualMoveRequest{
 		TaskID:       task.ID,
@@ -3790,13 +3792,13 @@ func TestTaskResumeRetriesDormantAssignmentFailureThroughWorkflowOwner(t *testin
 			t.Fatalf("failed Task Resume interruption detail = %+v, want Workflow runtime failure", nodes[0].Scheduling.Interruption.Detail)
 		}
 		afterFailureAssignments := f.workflowAssignmentRecordCount(t, sessionID)
-		var afterFailureProjection *session.MessageRecord
+		var afterFailureProjection *string
 		_, err := f.authority.WithDormantSessionStore(
 			context.Background(),
 			descriptor,
 			func(_ context.Context, store *session.Store) error {
 				var projectionErr error
-				afterFailureProjection, projectionErr = store.ActiveWorkflowAssignmentProjection()
+				afterFailureProjection, projectionErr = store.ActiveWorkflowAssignmentIdentity()
 				return projectionErr
 			},
 		)
@@ -3990,7 +3992,8 @@ func TestInitialStartCommittedAssignmentDiagnosticInterruptsWithoutStartingRunti
 		llm.ProviderCapabilities{ProviderID: "test", SupportsResponsesAPI: true},
 	))
 	f.persistenceGate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
-		if snapshot.Meta.ActiveWorkflowAssignment == nil {
+		state := snapshot.Meta.ActiveWorkflowAssignmentState
+		if state == nil || state.Identity == nil {
 			return false
 		}
 		return !diagnosticMatched.Swap(true)

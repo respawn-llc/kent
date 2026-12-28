@@ -109,8 +109,8 @@ func TestServiceDeletesProjectWithoutDecodingSessionMetadata(t *testing.T) {
 		t.Fatalf("create session: %v", err)
 	}
 	if _, err := store.DB().ExecContext(t.Context(),
-		"UPDATE sessions SET continuation_json = ? WHERE id = ?",
-		`{"agent_role":""}`,
+		"UPDATE sessions SET continuation_agent_role = ? WHERE id = ?",
+		"",
 		created.Meta().SessionID,
 	); err != nil {
 		t.Fatalf("persist malformed continuation metadata: %v", err)

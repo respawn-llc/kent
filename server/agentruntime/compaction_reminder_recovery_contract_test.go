@@ -2,10 +2,12 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
@@ -13,7 +15,8 @@ import (
 
 func TestCompactionSoonReminderRemainsSingleShotAcrossAdmissionToggle(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	var events []Event
 	engine := newReminderRecoveryEngine(t, store, &fakeClient{}, func(event Event) {
 		events = append(events, event)
@@ -25,6 +28,18 @@ func TestCompactionSoonReminderRemainsSingleShotAcrossAdmissionToggle(t *testing
 		t.Fatalf("append disabled reminder: %v", err)
 	}
 	engine.SetAutoCompactionEnabled(t.Context(), true)
+	sequence := store.Meta().LastSequence
+	sawAppend := false
+	gate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
+		if snapshot.Meta.LastSequence != sequence+1 {
+			return false
+		}
+		if sawAppend {
+			return true
+		}
+		sawAppend = true
+		return false
+	}, errors.New("reminder attempted a second metadata commit"))
 	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		return engine.maybeAppendCompactionReminder(stepID)
 	}); err != nil {
@@ -56,10 +71,9 @@ func TestReopenPreservesCompactionSoonReminderAdmission(t *testing.T) {
 	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := newReminderRecoveryEngine(t, reopenedStore, &fakeClient{}, nil)
 	seedReminderUsage(t, reopened)
-	if !reopened.compaction.SoonReminderIssued() || !reopenedStore.Meta().CompactionSoonReminderIssued {
-		t.Fatalf("reopened reminder state = runtime:%v persisted:%v", reopened.compaction.SoonReminderIssued(), reopenedStore.Meta().CompactionSoonReminderIssued)
-	}
-	if err := reopened.maybeAppendCompactionReminder("reopened"); err != nil {
+	if err := withActiveTestRun(t, reopened, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return reopened.maybeAppendCompactionReminder(stepID)
+	}); err != nil {
 		t.Fatalf("append reopened reminder: %v", err)
 	}
 	if reminders := boundedReminderRecords(t, reopenedStore); reminders != 1 {
@@ -74,21 +88,35 @@ func TestForkBeforeReminderDoesNotInheritReminderAdmission(t *testing.T) {
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist fork anchor: %v", err)
 	}
-	if err := engine.persistCompactionSoonReminderIssued(true); err != nil {
-		t.Fatalf("persist reminder admission: %v", err)
+	anchor := boundedLatestUserSequence(t, store)
+	seedReminderUsage(t, engine)
+	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return engine.maybeAppendCompactionReminder(stepID)
+	}); err != nil {
+		t.Fatalf("append parent reminder: %v", err)
 	}
 
 	forkedStore, _, err := session.ForkAtUserMessage(
 		mustMaterializeTestEventLog(t, store),
-		boundedLatestUserSequence(t, store),
+		anchor,
 		"fork",
 		sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 
 	if err != nil {
 		t.Fatalf("fork before reminder: %v", err)
 	}
-	if forkedStore.Meta().CompactionSoonReminderIssued {
-		t.Fatal("fork before reminder inherited reminder admission")
+	if reminders := boundedReminderRecords(t, forkedStore); reminders != 0 {
+		t.Fatalf("fork before reminder inherited %d reminder records", reminders)
+	}
+	forked := newReminderRecoveryEngine(t, forkedStore, &fakeClient{}, nil)
+	seedReminderUsage(t, forked)
+	if err := withActiveTestRun(t, forked, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return forked.maybeAppendCompactionReminder(stepID)
+	}); err != nil {
+		t.Fatalf("append reminder in fork: %v", err)
+	}
+	if reminders := boundedReminderRecords(t, forkedStore); reminders != 1 {
+		t.Fatalf("forked reminder records = %d, want one fresh reminder", reminders)
 	}
 }
 
@@ -118,8 +146,12 @@ func TestForkAfterReminderPreservesReminderAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fork after reminder: %v", err)
 	}
-	if !forkedStore.Meta().CompactionSoonReminderIssued {
-		t.Fatal("fork after reminder lost reminder admission")
+	forked := newReminderRecoveryEngine(t, forkedStore, &fakeClient{}, nil)
+	seedReminderUsage(t, forked)
+	if err := withActiveTestRun(t, forked, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return forked.maybeAppendCompactionReminder(stepID)
+	}); err != nil {
+		t.Fatalf("check reminder in fork: %v", err)
 	}
 	if reminders := boundedReminderRecords(t, forkedStore); reminders != 1 {
 		t.Fatalf("forked bounded reminder records = %d, want one", reminders)

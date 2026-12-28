@@ -388,7 +388,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 	if err != nil || !receipt.Committed {
 		t.Fatalf("actual workflow compaction: receipt=%+v error=%v", receipt, err)
 	}
-	if assignment, err := engine.store.ActiveWorkflowAssignmentProjection(); err != nil {
+	if assignment, err := engine.store.ActiveWorkflowAssignmentIdentity(); err != nil {
 		t.Fatalf("load assignment after compaction: %v", err)
 	} else if assignment != nil {
 		t.Fatalf("assignment after post-completion compaction = %+v, want absent", assignment)

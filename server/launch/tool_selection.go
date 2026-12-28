@@ -14,9 +14,8 @@ func ApplyRetainedToolSelection(app config.App, meta session.Meta) (config.App, 
 	if err != nil {
 		return config.App{}, err
 	}
-	selection := *meta.RetainedToolSelection
-	selection.Origin.RetainedSessionID = &id
-	app.Settings, app.Source.Sources = config.OverlayToolSelection(app.Settings, app.Source.Sources, selection)
+	origin := config.Origin{Kind: config.SourceSession, Property: config.PropertyAddress{Key: "tools"}, RetainedSessionID: &id}
+	app.Settings, app.Source.Sources = config.OverlayToolSelection(app.Settings, app.Source.Sources, meta.RetainedToolSelection.Tools, origin)
 	return app, nil
 }
 

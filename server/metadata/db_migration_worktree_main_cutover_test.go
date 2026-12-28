@@ -79,15 +79,12 @@ WHERE id = 'worktree-same-root'`).Scan(&worktreeCount); err != nil {
 		target.EffectiveWorkdir != filepath.Join(workspaceRoot, "pkg") {
 		t.Fatalf("converted Session target = %+v, want source Workspace with preserved relative directory", target)
 	}
-	var reminderType sql.NullString
-	if err := store.DB().QueryRowContext(t.Context(), `
-SELECT json_type(metadata_json, '$.worktree_reminder')
-FROM sessions
-WHERE id = 'session-main-cutover'`).Scan(&reminderType); err != nil {
+	record, err := store.ResolvePersistedSession(t.Context(), "session-main-cutover")
+	if err != nil {
 		t.Fatalf("read converted Session reminder: %v", err)
 	}
-	if reminderType.Valid {
-		t.Fatalf("converted Session reminder type = %q, want absent", reminderType.String)
+	if record.Meta.WorktreeReminder != nil {
+		t.Fatalf("converted Session reminder = %+v, want absent", record.Meta.WorktreeReminder)
 	}
 
 	var managedID, mode, requestedRef, resolvedRef, commitOID, provenance sql.NullString

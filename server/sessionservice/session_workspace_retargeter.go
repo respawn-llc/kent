@@ -297,7 +297,7 @@ func (s *SessionWorkspaceRetargeter) applyWorkspaceRetarget(
 			return metadata.SessionWorkspaceRetargetResult{}, err
 		}
 	}
-	workingDirectoryChanged := sourceTarget.EffectiveWorkdir != currentPlan.TargetExecutionRoot
+	workingDirectoryChanged := sourceTarget.WorkspaceId == nil || sourceTarget.EffectiveWorkdir != currentPlan.TargetExecutionRoot
 	if currentPlan.CrossProject() || workingDirectoryChanged {
 		workingDirectory := currentPlan.TargetExecutionRoot
 		currentPlan.RebindReminder = &session.SessionRebindReminder{

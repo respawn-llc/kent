@@ -1,11 +1,3 @@
-CREATE TABLE workflow_sources (
-    workflow_id BLOB PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
-    workspace_id TEXT REFERENCES workspaces(id),
-    path TEXT NOT NULL CHECK (length(path) > 0),
-    applied_hash BLOB NOT NULL CHECK (typeof(applied_hash) = 'blob' AND length(applied_hash) = 32)
-) WITHOUT ROWID;
-CREATE INDEX workflow_sources_location_idx ON workflow_sources(workspace_id, path);
-
 CREATE TABLE connection_consumption (
     connection_id TEXT NOT NULL CHECK (length(connection_id) > 0),
     hour_start_unix INTEGER NOT NULL,
@@ -53,6 +45,48 @@ CREATE TABLE "projects" (
     primary_workspace_id TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE session_contracts (
+    session_id TEXT NOT NULL PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    model TEXT,
+    temperature REAL NOT NULL,
+    max_output_token INTEGER NOT NULL,
+    system_prompt TEXT NOT NULL,
+    has_system_prompt INTEGER NOT NULL CHECK (has_system_prompt IN (0, 1)),
+    reviewer_prompt TEXT NOT NULL,
+    has_reviewer_prompt INTEGER NOT NULL CHECK (has_reviewer_prompt IN (0, 1)),
+    has_enabled_tools INTEGER NOT NULL CHECK (has_enabled_tools IN (0, 1)),
+    web_search_mode TEXT,
+    tool_preambles INTEGER CHECK (tool_preambles IN (0, 1)),
+    supports_reasoning_effort INTEGER NOT NULL CHECK (supports_reasoning_effort IN (0, 1)),
+    supports_vision_inputs INTEGER NOT NULL CHECK (supports_vision_inputs IN (0, 1)),
+    provider_id TEXT,
+    supports_responses_api INTEGER NOT NULL CHECK (supports_responses_api IN (0, 1)),
+    supports_responses_compact INTEGER NOT NULL CHECK (supports_responses_compact IN (0, 1)),
+    supports_prompt_cache_key INTEGER NOT NULL CHECK (supports_prompt_cache_key IN (0, 1)),
+    has_supports_prompt_cache_key INTEGER NOT NULL CHECK (has_supports_prompt_cache_key IN (0, 1)),
+    supports_native_web_search INTEGER NOT NULL CHECK (supports_native_web_search IN (0, 1)),
+    supports_reasoning_encrypted INTEGER NOT NULL CHECK (supports_reasoning_encrypted IN (0, 1)),
+    supports_server_side_context_edit INTEGER NOT NULL CHECK (supports_server_side_context_edit IN (0, 1)),
+    supports_provider_verbosity INTEGER CHECK (supports_provider_verbosity IN (0, 1)),
+    is_openai_first_party INTEGER NOT NULL CHECK (is_openai_first_party IN (0, 1)),
+    locked_at TEXT
+);
+
+CREATE TABLE session_drafts (
+    session_id TEXT NOT NULL PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    input_draft TEXT NOT NULL,
+    protected_input_draft TEXT
+);
+
+CREATE TABLE session_goals (
+    session_id TEXT NOT NULL PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    goal_id TEXT NOT NULL,
+    objective TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE "session_prompt_history_entries" (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -60,10 +94,29 @@ CREATE TABLE "session_prompt_history_entries" (
     created_at_unix_ms INTEGER NOT NULL
 );
 
+CREATE TABLE session_rebind_reminders (
+    session_id TEXT NOT NULL PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('succeeded', 'failed')),
+    source_project_id TEXT NOT NULL,
+    source_project_name TEXT NOT NULL,
+    target_project_id TEXT NOT NULL,
+    target_project_name TEXT NOT NULL,
+    working_directory TEXT,
+    failure_diagnostic TEXT
+);
+
 CREATE TABLE session_short_id_sequence (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     next_value INTEGER NOT NULL CHECK (next_value > 0 AND next_value <= 9007199254740992)
 );
+
+CREATE TABLE session_tools (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('locked', 'retained')),
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    tool_id TEXT NOT NULL CHECK (length(tool_id) > 0),
+    PRIMARY KEY (session_id, kind, ordinal)
+) WITHOUT ROWID;
 
 CREATE TABLE "session_workflow_node_associations" (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -82,7 +135,6 @@ CREATE TABLE "sessions" (
     artifact_relpath TEXT NOT NULL,
     name TEXT,
     first_prompt_preview TEXT NOT NULL DEFAULT '',
-    input_draft TEXT NOT NULL DEFAULT '',
     category TEXT CHECK (category IS NULL OR category IN ('main', 'subagent')),
     created_at_unix_ms INTEGER NOT NULL,
     updated_at_unix_ms INTEGER NOT NULL,
@@ -90,10 +142,6 @@ CREATE TABLE "sessions" (
     model_request_count INTEGER NOT NULL DEFAULT 0,
     launch_visible INTEGER NOT NULL DEFAULT 0,
     cwd_relpath TEXT NOT NULL DEFAULT '.',
-    continuation_json TEXT NOT NULL DEFAULT '{}',
-    locked_json TEXT NOT NULL DEFAULT '{}',
-    usage_state_json TEXT NOT NULL DEFAULT '{}',
-    metadata_json TEXT NOT NULL DEFAULT '{}',
     previous_session_id TEXT
         CHECK (previous_session_id IS NULL OR length(trim(previous_session_id)) > 0),
     parent_agent_session_id TEXT
@@ -103,9 +151,10 @@ CREATE TABLE "sessions" (
         CHECK (completed_compaction_count IS NULL OR completed_compaction_count >= 0),
     manual_compact_eligible INTEGER
         CHECK (manual_compact_eligible IS NULL OR manual_compact_eligible IN (0, 1)),
-    protected_input_draft TEXT
-, short_id INTEGER
-    CHECK (short_id > 0 AND short_id <= 9007199254740991), last_agent_activity_at_unix_ms INTEGER);
+    short_id INTEGER
+    CHECK (short_id > 0 AND short_id <= 9007199254740991), last_agent_activity_at_unix_ms INTEGER, continuation_agent_role TEXT, connection_id TEXT, chat_supervisor TEXT, chat_thinking TEXT, chat_fast INTEGER CHECK (chat_fast IN (0, 1)), chat_questions INTEGER CHECK (chat_questions IN (0, 1)), chat_auto_compaction INTEGER CHECK (chat_auto_compaction IN (0, 1)), original_thinking_effort TEXT, conversation_established INTEGER NOT NULL DEFAULT 0 CHECK (conversation_established IN (0, 1)), headless_active INTEGER NOT NULL DEFAULT 0 CHECK (headless_active IN (0, 1)), generated_recovered_warning_issued INTEGER NOT NULL DEFAULT 0 CHECK (generated_recovered_warning_issued IN (0, 1)), workflow_completion_mode TEXT
+    CHECK (workflow_completion_mode IN ('structured_output', 'tool', 'shell_command', 'unstructured_output')), retained_tools_present INTEGER NOT NULL DEFAULT 0 CHECK (retained_tools_present IN (0, 1)), assignment_initialized INTEGER NOT NULL DEFAULT 0 CHECK (assignment_initialized IN (0, 1)), assignment_identity TEXT
+    CHECK (assignment_identity IS NULL OR (assignment_initialized = 1 AND length(assignment_identity) > 0)), detached_workspace_root TEXT, detached_workspace_container TEXT, worktree_reminder_mode TEXT CHECK (worktree_reminder_mode IN ('enter', 'exit')), worktree_reminder_context_id TEXT, worktree_reminder_branch TEXT, worktree_reminder_worktree_path TEXT, worktree_reminder_workspace_root TEXT, worktree_reminder_effective_cwd TEXT, usage_state_json TEXT);
 
 CREATE TABLE "task_active_fanout_branches" (
     task_id TEXT NOT NULL REFERENCES task_active_fanouts(task_id) ON DELETE CASCADE,
@@ -402,6 +451,13 @@ CREATE TABLE workflow_parameters (
     description TEXT NOT NULL,
     purpose TEXT NOT NULL CHECK (purpose IN ('ordinary', 'target_assignee', 'target_thinking')),
     PRIMARY KEY (edge_id, sort_order)
+) WITHOUT ROWID;
+
+CREATE TABLE workflow_sources (
+    workflow_id BLOB PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
+    workspace_id TEXT REFERENCES workspaces(id),
+    path TEXT NOT NULL CHECK (length(path) > 0),
+    applied_hash BLOB NOT NULL CHECK (typeof(applied_hash) = 'blob' AND length(applied_hash) = 32)
 ) WITHOUT ROWID;
 
 CREATE TABLE "workflow_transition_groups" (
@@ -741,7 +797,10 @@ CREATE UNIQUE INDEX workflow_nodes_one_start_idx
 CREATE INDEX workflow_nodes_workflow_sort_idx
     ON workflow_nodes(workflow_id, sort_order);
 
+CREATE INDEX workflow_sources_location_idx ON workflow_sources(workspace_id, path);
+
 CREATE UNIQUE INDEX workspaces_project_canonical_root_idx ON workspaces(project_id, canonical_root_path);
+
 CREATE INDEX workspaces_root_idx ON workspaces(canonical_root_path);
 
 CREATE INDEX worktrees_workspace_idx ON worktrees(workspace_id);

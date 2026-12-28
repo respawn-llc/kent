@@ -205,7 +205,8 @@ func (a *Authority) selectResource(
 	}
 	if resource != nil && plan != nil {
 		if err := resource.withStoreUnderAdmission(ctx, func(_ context.Context, store *session.Store) error {
-			return store.AdoptToolSelection(plan.options.ExplicitToolSelection)
+			_, err := store.AdoptToolSelection(plan.options.ExplicitToolSelection)
+			return err
 		}); err != nil {
 			return nil, err
 		}

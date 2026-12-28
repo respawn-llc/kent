@@ -23,8 +23,9 @@ func (s *Store) PrepareSessionExecutionTarget(ctx context.Context, update Sessio
 	}
 	row := sqlitegen.GetSessionExecutionTargetByIDRow{
 		SessionID: update.SessionID, ProjectID: workspace.ProjectID,
-		WorkspaceID: workspace.ID, WorkspaceRoot: workspace.CanonicalRootPath,
-		CwdRelpath: update.CwdRelpath,
+		WorkspaceID:   sql.NullString{String: workspace.ID, Valid: true},
+		WorkspaceRoot: sql.NullString{String: workspace.CanonicalRootPath, Valid: true},
+		CwdRelpath:    update.CwdRelpath,
 	}
 	if update.Worktree != nil {
 		worktree, err := sessionWorktreeForWorkspace(ctx, s.queries, update.Worktree.ID, workspace.ID)
@@ -37,29 +38,29 @@ func (s *Store) PrepareSessionExecutionTarget(ctx context.Context, update Sessio
 	return sessionExecutionTargetFromRow(row)
 }
 
-// PreparedSessionSnapshot contains serialized Session facts, not a second
-// persistence owner. Only the caller's cutover transaction publishes them.
+// PreparedSessionSnapshot holds typed values for the caller's cutover transaction.
 type PreparedSessionSnapshot struct {
 	id        runtimeids.SessionID
-	params    sqlitegen.UpsertSessionParams
+	insert    sessionInsert
 	workspace sqlitegen.Workspace
 }
 
 func (p PreparedSessionSnapshot) SessionID() runtimeids.SessionID { return p.id }
 
 func (p PreparedSessionSnapshot) ExecutionTarget() SessionExecutionTargetUpdate {
+	params := p.insert.params
 	target := SessionExecutionTargetUpdate{
 		SessionID:  p.id.String(),
-		Workspace:  &SessionExecutionTargetUpdateWorkspace{ID: p.params.WorkspaceID.String},
-		CwdRelpath: p.params.CwdRelpath,
+		Workspace:  &SessionExecutionTargetUpdateWorkspace{ID: params.WorkspaceID.String},
+		CwdRelpath: params.CwdRelpath,
 	}
-	if p.params.WorktreeID.Valid {
-		target.Worktree = &SessionExecutionTargetUpdateWorktree{ID: p.params.WorktreeID.String}
+	if params.WorktreeID.Valid {
+		target.Worktree = &SessionExecutionTargetUpdateWorktree{ID: params.WorktreeID.String}
 	}
 	return target
 }
 
-// PrepareSessionSnapshot performs path validation and serialization before the
+// PrepareSessionSnapshot performs path validation and normalization before the
 // database-only cutover. Target ownership is checked again by the transaction.
 func (s *Store) PrepareSessionSnapshot(ctx context.Context, snapshot session.PersistedStoreSnapshot, target SessionExecutionTargetUpdate) (PreparedSessionSnapshot, error) {
 	id, err := runtimeids.ParseSessionID(snapshot.Meta.SessionID)
@@ -90,36 +91,39 @@ func (s *Store) PrepareSessionSnapshot(ctx context.Context, snapshot session.Per
 	if target.WorktreeReminder != nil {
 		snapshot.Meta.WorktreeReminder = session.CloneWorktreeReminderState(target.WorktreeReminder)
 	}
-	params, err := s.serializeSessionSnapshot(snapshot)
+	location := sessionLocation{
+		workspaceRoot: workspace.CanonicalRootPath,
+		cwdRelpath:    normalizeSessionCwdRelpath(target.CwdRelpath),
+	}
+	var worktreeID sql.NullString
+	if target.Worktree != nil {
+		worktree, err := sessionWorktreeForWorkspace(ctx, s.queries, target.Worktree.ID, workspace.ID)
+		if err != nil {
+			return PreparedSessionSnapshot{}, err
+		}
+		worktreeID = sql.NullString{String: worktree.ID, Valid: true}
+		location.worktreeRoot = worktree.CanonicalRootPath
+	}
+	insert, err := s.prepareSessionInsert(
+		snapshot, location, workspace.ProjectID, sql.NullString{String: workspace.ID, Valid: true}, worktreeID,
+	)
 	if err != nil {
 		return PreparedSessionSnapshot{}, err
 	}
-	params.ProjectID = workspace.ProjectID
-	params.WorkspaceID = sql.NullString{String: workspace.ID, Valid: true}
-	params.CwdRelpath = normalizeSessionCwdRelpath(target.CwdRelpath)
-	if target.Worktree != nil {
-		if strings.TrimSpace(target.Worktree.ID) == "" {
-			return PreparedSessionSnapshot{}, ErrWorktreeIDRequired
-		}
-		params.WorktreeID = sql.NullString{String: target.Worktree.ID, Valid: true}
-	}
-	prepared := PreparedSessionSnapshot{id: id, params: params, workspace: workspace}
-	if err := prepared.validateTarget(ctx, s.queries); err != nil {
-		return PreparedSessionSnapshot{}, err
-	}
-	return prepared, nil
+	return PreparedSessionSnapshot{id: id, insert: insert, workspace: workspace}, nil
 }
 
 func (p PreparedSessionSnapshot) validateTarget(ctx context.Context, q *sqlitegen.Queries) error {
-	workspace, err := q.GetWorkspaceByID(ctx, p.params.WorkspaceID.String)
+	params := p.insert.params
+	workspace, err := q.GetWorkspaceByID(ctx, params.WorkspaceID.String)
 	if err != nil {
 		return err
 	}
 	if workspace.ProjectID != p.workspace.ProjectID || workspace.CanonicalRootPath != p.workspace.CanonicalRootPath {
 		return errors.New("prepared Session workspace changed before cutover")
 	}
-	if p.params.WorktreeID.Valid {
-		_, err = sessionWorktreeForWorkspace(ctx, q, p.params.WorktreeID.String, workspace.ID)
+	if params.WorktreeID.Valid {
+		_, err = sessionWorktreeForWorkspace(ctx, q, params.WorktreeID.String, workspace.ID)
 		return err
 	}
 	return nil
@@ -157,7 +161,7 @@ func InsertPreparedSession(ctx context.Context, tx *sql.Tx, prepared PreparedSes
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err := persistSessionWithShortID(ctx, q, prepared.params); err != nil {
+	if err := prepared.insert.write(ctx, q); err != nil {
 		return fmt.Errorf("insert prepared Session: %w", err)
 	}
 	return nil

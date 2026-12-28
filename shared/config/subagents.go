@@ -180,7 +180,8 @@ func OverlaySubagentRoleProviderSettings(base App, role SubagentRole) (Settings,
 
 func overlaySubagentRoleSettings(base Settings, sources map[string]Origin, role SubagentRole, include func(string) bool, includeDynamicSettings bool) (Settings, map[string]Origin) {
 	return overlayDeclaredSettings(base, sources, role.Settings, role.Sources, func(key string, _ Origin) bool {
-		return include(key) && !sources[key].OverridesRole(key)
+		origin := sources[key]
+		return include(key) && !origin.OverridesRole(key) && !(origin.Kind == SourceSession && origin.Property.Key == "tools")
 	}, includeDynamicSettings)
 }
 

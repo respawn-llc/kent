@@ -36,6 +36,8 @@ type PersistedStoreSnapshot struct {
 	SessionDir   string
 	Meta         Meta
 	ContextFacts SessionContextFacts
+	// PriorCommittedMeta is isolated change evidence supplied by the live Session writer.
+	PriorCommittedMeta *Meta
 }
 
 type PersistenceObserver interface {

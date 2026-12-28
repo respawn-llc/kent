@@ -14,6 +14,7 @@ import (
 	"core/server/tools"
 	shelltool "core/server/tools/shell"
 	"core/shared/clientui"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
@@ -761,21 +762,28 @@ func rebindResourceContext(resource *agentResource, engine *runtime.Engine, cont
 	return nil
 }
 
-func executionRoots(target *worktreepb.SessionExecutionTarget) runtimewire.ExecutionRoots {
+func executionRoots(target *worktreepb.SessionExecutionTarget) (runtimewire.ExecutionRoots, error) {
+	if target.GetWorkspaceAvailability() == projectpb.ProjectAvailability_PROJECT_AVAILABILITY_UNLINKED {
+		return runtimewire.ExecutionRoots{}, serverapi.ErrWorkspaceNotRegistered
+	}
 	roots := runtimewire.ExecutionRoots{Workspace: target.WorkspaceRoot, Workdir: target.EffectiveWorkdir}
 	if target.Worktree != nil {
 		roots.Worktree = &target.Worktree.Root
 	}
-	return roots
+	return roots, nil
 }
 
 func rebindResourceExecutionTarget(resource *agentResource, engine *runtime.Engine, target *worktreepb.SessionExecutionTarget) error {
 	if resource == nil || engine == nil {
 		return errors.New("active runtime resource is required")
 	}
+	roots, err := executionRoots(target)
+	if err != nil {
+		return err
+	}
 	if resource.localTools != nil {
 		current := resource.localTools.FilesystemContext()
-		next, err := executionRoots(target).Rebind(current.Access.ProjectID, current.ManagedWorktree)
+		next, err := roots.Rebind(current.Access.ProjectID, current.ManagedWorktree)
 		if err != nil {
 			return err
 		}
