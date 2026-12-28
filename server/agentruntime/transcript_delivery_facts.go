@@ -266,37 +266,6 @@ func TranscriptCommittedRowFactsFromSnapshot(snapshot ChatSnapshot) []Transcript
 	return locateTranscriptCommittedRowFacts(facts)
 }
 
-func TranscriptToolStartFactsFromEvent(evt Event) []TranscriptLiveToolStart {
-	facts, err := TranscriptToolStartFactsFromEventChecked(evt)
-	if err != nil {
-		panic(err)
-	}
-	return facts
-}
-
-func TranscriptToolStartFactsFromEventChecked(evt Event) ([]TranscriptLiveToolStart, error) {
-	switch evt.Kind {
-	case EventToolCallStarted:
-		if evt.ToolCall == nil {
-			return nil, nil
-		}
-		stepID, err := requireStepID(evt.StepID, "project live tool start")
-		if err != nil {
-			return nil, err
-		}
-		start, err := transcriptLiveToolStartFromCallChecked(stepID, *evt.ToolCall)
-		if err != nil {
-			return nil, err
-		}
-		if start.ToolCallID == "" {
-			return nil, nil
-		}
-		return []TranscriptLiveToolStart{start}, nil
-	default:
-		return nil, nil
-	}
-}
-
 func transcriptCommittedRowFactsFromMessage(msg llm.Message, correlations []AssistantStreamCorrelation) []TranscriptCommittedRowFact {
 	if msg.NativeResponse == nil {
 		return transcriptGenericMessageRowFacts(msg, assistantStreamForOutput(correlations, nil))

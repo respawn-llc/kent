@@ -19,7 +19,7 @@ type transcriptRuntimeState struct {
 	mu  sync.Mutex
 	cwd string
 	*chatStore
-	liveTools               *transcriptLiveToolLedger
+	liveTools               transcriptLiveToolLedger
 	reasoning               *transcriptReasoningAggregate
 	latestRollbackCandidate *rollbacktarget.CandidateLocator
 	connectionReplacement   *config.ConnectionReplacement
@@ -55,7 +55,6 @@ func newTranscriptRuntimeState(cwd string) *transcriptRuntimeState {
 	return &transcriptRuntimeState{
 		cwd:       strings.TrimSpace(cwd),
 		chatStore: newChatStore(),
-		liveTools: newTranscriptLiveToolLedger(),
 		now:       time.Now,
 	}
 }
@@ -116,20 +115,16 @@ func (s *transcriptRuntimeState) LatestRollbackCandidate() *rollbacktarget.Candi
 	return textutil.Pointer(s.latestRollbackCandidate)
 }
 
-func (s *transcriptRuntimeState) RecordLiveToolStart(stepID string, call llm.ToolCall) (liveToolStartChange, error) {
-	start, err := transcriptLiveToolStartFromCallChecked(stepID, call)
+func (s *transcriptRuntimeState) RecordLiveToolStart(stepID string, call llm.ToolCall) (TranscriptLiveToolStart, liveToolStartChange, error) {
+	start, err := transcriptLiveToolStartFromCall(stepID, call)
 	if err != nil {
-		return liveToolStartUnchanged, err
+		return TranscriptLiveToolStart{}, liveToolStartUnchanged, err
 	}
-	return s.liveTools.RecordStart(start)
+	return start, s.liveTools.RecordStart(start), nil
 }
 
 func (s *transcriptRuntimeState) CompleteLiveTool(callID runtimeids.ToolCallID) {
 	s.liveTools.Complete(callID)
-}
-
-func (s *transcriptRuntimeState) SeedLiveTools(starts []TranscriptLiveToolStart) {
-	s.liveTools.Seed(starts)
 }
 
 func (s *transcriptRuntimeState) ToolCallSnapshot(callID runtimeids.ToolCallID) (llm.ToolCall, bool, error) {

@@ -406,11 +406,10 @@ func (e *Engine) emitLiveToolAbortsRaw(reason string) error {
 	}
 	for index, start := range starts {
 		stepID := stepIDs[index]
-		call := llm.ToolCall{ID: start.ToolCallID, Name: start.ToolName}
 		if err := e.emitRaw(Event{
 			Kind:            EventToolCallAborted,
 			StepID:          exactStepIDPointer(stepID.String()),
-			ToolCall:        &call,
+			ToolCall:        &start,
 			ToolAbortReason: strings.TrimSpace(reason),
 		}); err != nil {
 			return err

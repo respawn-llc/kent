@@ -2,7 +2,6 @@ package registry
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -875,10 +874,8 @@ func TestTranscriptHydrationRetiresStepOwnedStateWhenCanonicalRuntimeBecomesIdle
 	if err := registry.PublishAuthorityRuntimeEvent(ref, runtime.Event{
 		Kind:   runtime.EventToolCallStarted,
 		StepID: textutil.Value(registryTestStepID),
-		ToolCall: &llm.ToolCall{
-			ID:    "tool-1",
-			Name:  "exec_command",
-			Input: json.RawMessage(`{"cmd":"sleep 1"}`),
+		ToolCall: &runtime.TranscriptLiveToolStart{
+			StepID: registryTestStepID, ToolCallID: "tool-1", ToolName: "exec_command",
 		},
 	}); err != nil {
 		t.Fatalf("publish in-flight tool: %v", err)

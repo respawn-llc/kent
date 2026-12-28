@@ -14,17 +14,13 @@ import (
 
 func TestToolStartProjectsShellCommandWithoutPresentation(t *testing.T) {
 	t.Parallel()
-	starts := TranscriptToolStartFactsFromEvent(Event{
-		Kind:   EventToolCallStarted,
-		StepID: exactStepIDPointer(runtimeTestStepID("shell")),
-		ToolCall: &llm.ToolCall{
-			ID:    "call-1",
-			Name:  string(toolspec.ToolExecCommand),
-			Input: json.RawMessage(`{"command":"pwd"}`),
-		},
+	start, err := transcriptLiveToolStartFromCall(runtimeTestStepID("shell"), llm.ToolCall{
+		ID:    "call-1",
+		Name:  string(toolspec.ToolExecCommand),
+		Input: json.RawMessage(`{"command":"pwd"}`),
 	})
-	if len(starts) != 1 || starts[0].Presentation == nil || !starts[0].Presentation.IsShell || starts[0].Presentation.Command != "pwd" {
-		t.Fatalf("expected one live shell command, got %+v", starts)
+	if err != nil || start.Presentation == nil || !start.Presentation.IsShell || start.Presentation.Command != "pwd" {
+		t.Fatalf("live shell command: %+v, err=%v", start, err)
 	}
 }
 
