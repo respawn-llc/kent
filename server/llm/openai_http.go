@@ -97,6 +97,9 @@ func (t *HTTPTransport) Generate(ctx context.Context, request Request, callbacks
 	if t.registration.Variant.generationProtocol == responsesWebsocket {
 		return t.generateWebsocket(ctx, request, callbacks)
 	}
+	if err := request.validateDispatchIdentity(); err != nil {
+		return ResponsesResponse{}, err
+	}
 	preparation, err := t.prepareDispatch(ctx, request, nil)
 	if err != nil {
 		return ResponsesResponse{}, err
@@ -223,7 +226,7 @@ func responseFromStreamAccumulator(
 	rawResp *http.Response,
 	requestEvidence modelcontract.ProviderUsageEvidence,
 ) (ResponsesResponse, error) {
-	response, err := accumulator.Response()
+	response, err := accumulator.Response(requestEvidence)
 	if err != nil {
 		return ResponsesResponse{}, fmt.Errorf(
 			"read responses stream events: %w",
@@ -233,10 +236,6 @@ func responseFromStreamAccumulator(
 	response.ProviderEvidence.ServedModel = servedModelMetadata(rawResp, optionalStringValue(response.ProviderEvidence.ServedModel))
 	response.attemptDiagnostic = accumulator.attempt
 	response.ReasoningIncluded = reasoningIncludedMetadata(rawResp)
-	response.ProviderEvidence.ProviderID = requestEvidence.ProviderID
-	response.ProviderEvidence.RequestedModel = requestEvidence.RequestedModel
-	response.ProviderEvidence.RequestedServiceTier = requestEvidence.RequestedServiceTier
-	response.ProviderEvidence.RequestedHostedTools = requestEvidence.RequestedHostedTools
 	return response, nil
 }
 
@@ -331,15 +330,18 @@ func (t *HTTPTransport) streamingHTTPClient() *http.Client {
 
 func (t *HTTPTransport) Compact(ctx context.Context, request Request) (result CompactionResponse, err error) {
 	defer func() { t.identifyProviderError(err) }()
+	if err := request.validateDispatchIdentity(); err != nil {
+		return CompactionResponse{}, err
+	}
+	if variant := t.registration.Variant; !variant.Capabilities.SupportsResponsesCompact {
+		return CompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", variant.ProviderID)
+	}
 	if t.Client == nil {
 		t.Client = NewHTTPClient(120 * time.Second)
 	}
 	preparation, err := t.prepareDispatch(ctx, request, nil)
 	if err != nil {
 		return CompactionResponse{}, err
-	}
-	if !preparation.variant.Capabilities.SupportsResponsesCompact {
-		return CompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", preparation.variant.ProviderID)
 	}
 	return preparation.variant.ResponsesPolicy.compact(ctx, t, request, preparation)
 }
@@ -358,18 +360,19 @@ func codexTurnStateObserver(projection *codexDispatchProjection, dispatch *Codex
 	return dispatch
 }
 
+func (request Request) validateDispatchIdentity() error {
+	if request.SessionID == nil {
+		return fmt.Errorf("%w: Session identity is required for dispatch", ErrInvalidRequest)
+	}
+	return validateSessionDispatchPairing(request.SessionID, request.CodexDispatch)
+}
+
 func (t *HTTPTransport) prepareDispatch(
 	ctx context.Context,
 	request Request,
 	socket *responsesGenerationSocket,
 ) (responsesDispatchPreparation, error) {
-	if request.SessionID == nil {
-		return responsesDispatchPreparation{}, fmt.Errorf("%w: Session identity is required for dispatch", ErrInvalidRequest)
-	}
 	dispatch := request.CodexDispatch
-	if err := validateSessionDispatchPairing(request.SessionID, dispatch); err != nil {
-		return responsesDispatchPreparation{}, err
-	}
 	variant := t.registration.Variant
 	preparation := responsesDispatchPreparation{variant: variant}
 	if socket != nil {

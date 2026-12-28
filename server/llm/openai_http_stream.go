@@ -309,7 +309,7 @@ func (a *responseStreamAccumulator) recordReasoningAccumulatorError() {
 	}
 }
 
-func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
+func (a *responseStreamAccumulator) Response(requestEvidence modelcontract.ProviderUsageEvidence) (ResponsesResponse, error) {
 	if a.completed == nil {
 		return ResponsesResponse{}, fmt.Errorf("Responses output requested before completion")
 	}
@@ -367,7 +367,7 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 	finalReasoningItems = mergeReasoningItems(parsed.ReasoningItems, finalReasoningItems)
 	finalOutputItems := repairAssistantOutputItems(parsedItems, assistant)
 
-	providerEvidence, evidenceErr := providerUsageEvidenceFromResponse(*a.completed, parsed.HostedSearches)
+	providerEvidence, evidenceErr := providerUsageEvidenceFromResponse(requestEvidence, *a.completed, parsed.HostedSearches)
 	if evidenceErr != nil {
 		return ResponsesResponse{}, evidenceErr
 	}
@@ -416,10 +416,10 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 }
 
 func providerUsageEvidenceFromResponse(
+	evidence modelcontract.ProviderUsageEvidence,
 	response responses.Response,
 	searches []responses.ResponseFunctionWebSearch,
 ) (modelcontract.ProviderUsageEvidence, error) {
-	evidence := modelcontract.ProviderUsageEvidence{}
 	if id := strings.TrimSpace(response.ID); id != "" {
 		evidence.ResponseID = textutil.Value(id)
 	}

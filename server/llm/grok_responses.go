@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"core/shared/textutil"
-
 	openai "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
@@ -102,13 +100,10 @@ func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport
 		return CompactionResponse{}, err
 	}
 	items := parsed.CanonicalItems
-	evidence, err := providerUsageEvidenceFromResponse(response, parsed.HostedSearches)
+	evidence, err := providerUsageEvidenceFromResponse(preparation.usageEvidence(), response, parsed.HostedSearches)
 	if err != nil {
 		return CompactionResponse{}, err
 	}
-	evidence.ProviderID = textutil.Value(preparation.variant.ProviderID)
-	evidence.RequestedModel = request.Model
-	evidence.RequestedServiceTier = preparation.usageEvidence().RequestedServiceTier
 	usage, err := preparation.variant.ResponsesPolicy.usage(response.Usage, transport.ContextWindowTokens)
 	if err != nil {
 		return CompactionResponse{}, err

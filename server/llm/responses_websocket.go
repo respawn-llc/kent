@@ -92,6 +92,9 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Request, 
 			t.socket = nil
 		}
 	}()
+	if err := request.validateDispatchIdentity(); err != nil {
+		return result, err
+	}
 	preparation, err := t.prepareDispatch(ctx, request, t.socket)
 	if err != nil {
 		return result, err
