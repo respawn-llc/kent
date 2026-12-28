@@ -330,7 +330,7 @@ func (s *streamingTranscriptScan) closeTurn() {
 		if result.result != nil ||
 			result.materialized ||
 			result.callPresentation == nil ||
-			result.callPresentation.ShellInput == nil {
+			(result.callPresentation.ShellInput == nil && result.callPresentation.ShellSessionID == nil) {
 			delete(s.results, call.ID)
 		}
 	}

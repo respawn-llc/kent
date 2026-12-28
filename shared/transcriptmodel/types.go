@@ -63,8 +63,10 @@ type ToolCallMeta struct {
 	UserInitiated  bool
 	Command        string
 	CompactText    string
-	// ShellInput is derived from the accepted executable input for live presentation.
+	// Shell interaction facts come from the accepted arguments.
 	ShellInput             *string `json:"-"`
+	ShellSessionID         *int64  `json:"-"`
+	ShellPollMs            *int64  `json:"-"`
 	InlineMeta             string
 	TimeoutLabel           string
 	PatchPresentation      *patchformat.Presentation

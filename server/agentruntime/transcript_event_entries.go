@@ -68,7 +68,7 @@ func toolResultWithCallPresentation(
 	result tools.Result,
 	callPresentation *transcript.ToolCallMeta,
 ) tools.Result {
-	if callPresentation == nil || callPresentation.ShellInput == nil {
+	if callPresentation == nil || (callPresentation.ShellInput == nil && callPresentation.ShellSessionID == nil) {
 		return result
 	}
 	result = cloneToolResult(result)
@@ -77,6 +77,8 @@ func toolResultWithCallPresentation(
 		return result
 	}
 	result.Presentation.ShellInput = textutil.Pointer(callPresentation.ShellInput)
+	result.Presentation.ShellSessionID = textutil.Pointer(callPresentation.ShellSessionID)
+	result.Presentation.ShellPollMs = textutil.Pointer(callPresentation.ShellPollMs)
 	return result
 }
 

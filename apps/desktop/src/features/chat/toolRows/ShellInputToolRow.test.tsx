@@ -25,6 +25,7 @@ function shellInputItem(input: string | undefined, output: string): TranscriptTo
         isShell: true,
         command: summary,
         compactText: summary,
+        shellSessionId: 12n,
         shellInput: input,
       },
     },
@@ -60,6 +61,11 @@ it("shows exact Shell input before output and copies the complete result only", 
     </TestAppProviders>,
   );
 
+  expect(
+    screen.getByText(appI18n.t("chat.toolRows.sentToShell", { id: "12", input }), {
+      normalizer: (value) => value,
+    }),
+  ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: appI18n.t("chat.toolRows.expand") }));
   const exactText = (value: string) => value;
   expect(screen.getByText(appI18n.t("chat.toolRows.input"))).toBeInTheDocument();
@@ -89,6 +95,7 @@ it("omits the Input section for a Shell poll", async () => {
     </TestAppProviders>,
   );
 
+  expect(screen.getByText(appI18n.t("chat.toolRows.polledShell", { id: "12" }))).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: appI18n.t("chat.toolRows.expand") }));
   expect(screen.queryByText(appI18n.t("chat.toolRows.input"))).not.toBeInTheDocument();
   expect(screen.getByText(appI18n.t("chat.toolRows.output"))).toBeInTheDocument();

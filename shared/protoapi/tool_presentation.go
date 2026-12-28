@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	"core/shared/textutil"
 	"core/shared/transcriptmodel"
 	"core/shared/transcriptmodel/patchformat"
 )
@@ -30,10 +31,9 @@ func ToolPresentationFromProto(toolName string, presentation *transcriptpb.ToolP
 		OutputTruncated:        presentation.OutputTruncated,
 		MovedToBackground:      presentation.MovedToBackground,
 	}
-	if presentation.ShellInput != nil {
-		input := *presentation.ShellInput
-		out.ShellInput = &input
-	}
+	out.ShellInput = textutil.Pointer(presentation.ShellInput)
+	out.ShellSessionID = textutil.Pointer(presentation.ShellSessionId)
+	out.ShellPollMs = textutil.Pointer(presentation.ShellPollMs)
 	switch presentation.Presentation {
 	case transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_DEFAULT:
 		out.Presentation = transcript.ToolPresentationDefault

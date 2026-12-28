@@ -34,6 +34,8 @@ function fixture(
     foundInWebPage: vi.fn((url: string, pattern: string) => JSON.stringify({ url, pattern })),
     webActivity: "web",
     searchingWeb: "pending-web-activity",
+    sentToShell: String,
+    polledShell: String,
     input: "input label",
     output: "output label",
     viewedImage: (path: string) => path,

@@ -136,7 +136,7 @@ func projectToolCallTranscriptPresentation(
 				input = normalizeRuntimeToolInput(*call.CustomInput)
 			}
 		}
-		meta.ShellInput = tools.WriteStdinInputFromCall(input, selectedField)
+		tools.ProjectWriteStdinArguments(meta, input, selectedField)
 	}
 	return toolCallTranscriptProjection{
 		meta:                    meta,

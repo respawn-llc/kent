@@ -20,12 +20,13 @@ func TestMalformedWebSearchDisplaysInput(t *testing.T) {
 
 func TestSavedShellInputUsesAcceptedEmptyFieldWithoutFallingThrough(t *testing.T) {
 	selectedField := "input"
-	input := WriteStdinInputFromCall(
+	var meta transcript.ToolCallMeta
+	ProjectWriteStdinArguments(&meta,
 		json.RawMessage(`{"session_id":12,"input":"","stdin":"text"}`),
 		&selectedField,
 	)
-	if input != nil {
-		t.Fatalf("saved Shell input = %q, want absent for selected empty field", *input)
+	if meta.ShellInput != nil {
+		t.Fatalf("saved Shell input = %q, want absent for selected empty field", *meta.ShellInput)
 	}
 }
 

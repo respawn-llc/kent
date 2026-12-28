@@ -445,6 +445,7 @@ func TestPersistedShellInputMatchesAcceptedLiveInputAtSharedLocator(t *testing.T
 		t.Fatal("live Shell input start did not expose the accepted exact value")
 	}
 	if livePendingToolRow == nil || livePendingToolRow.GetToolCall().GetPresentation() == nil ||
+		livePendingToolRow.GetToolCall().GetPresentation().GetShellSessionId() != 12 ||
 		livePendingToolRow.GetToolCall().GetPresentation().ShellInput == nil ||
 		*livePendingToolRow.GetToolCall().GetPresentation().ShellInput != decodedInput.Chars {
 		t.Fatalf("live pending Shell input = %v, want %q", livePendingToolRow, decodedInput.Chars)
@@ -469,6 +470,7 @@ func TestPersistedShellInputMatchesAcceptedLiveInputAtSharedLocator(t *testing.T
 	}
 	if persistedToolRow == nil || persistedToolRowIndex == nil ||
 		persistedToolRow.GetTool().Presentation == nil ||
+		persistedToolRow.GetTool().Presentation.GetShellSessionId() != 12 ||
 		persistedToolRow.GetTool().Presentation.ShellInput == nil ||
 		*persistedToolRow.GetTool().Presentation.ShellInput != decodedInput.Chars {
 		t.Fatalf("bounded saved Shell input completion = %v", persistedToolRow)

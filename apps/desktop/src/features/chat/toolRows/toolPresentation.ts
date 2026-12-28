@@ -115,6 +115,8 @@ export type ToolPresentationStrings = Readonly<{
   foundInWebPage(url: string, pattern: string): string;
   webActivity: string;
   searchingWeb: string;
+  sentToShell(id: bigint, input: string): string;
+  polledShell(id: bigint, ms?: bigint): string;
   input: string;
   output: string;
   viewedImage(path: string): string;
@@ -372,13 +374,20 @@ function resolveShellInput(
   context: ResolutionContext,
   strings: ToolPresentationStrings,
 ): Extract<ToolPresentation, Readonly<{ kind: "shell-input" }>> {
+  const { shellSessionId, shellInput, shellPollMs } = context.meta ?? {};
+  const compact =
+    shellSessionId === undefined
+      ? (meaningful(context.meta?.compactText) ?? context.input ?? context.tool.toolName ?? null)
+      : shellInput
+        ? strings.sentToShell(shellSessionId, shellInput)
+        : strings.polledShell(shellSessionId, shellPollMs);
   return {
     kind: "shell-input",
-    body: textSections(context.meta?.shellInput, context.output, {
+    body: textSections(shellInput, context.output, {
       input: strings.input,
       output: strings.output,
     }),
-    compact: meaningful(context.meta?.compactText) ?? context.input ?? context.tool.toolName ?? null,
+    compact,
     copyPayload: buildToolCopyPayload("output-only", undefined, context.committed?.text),
     icon: "terminal",
     iconTone: toolIconTone(context.item, context.meta),

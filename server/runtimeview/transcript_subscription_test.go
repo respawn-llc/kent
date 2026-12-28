@@ -333,6 +333,9 @@ func TestShellInputPollPresentationOmitsInput(t *testing.T) {
 	if projected.ShellInput != nil {
 		t.Fatalf("poll Shell input = %q, want absent", *projected.ShellInput)
 	}
+	if projected.GetShellSessionId() != 12 || projected.GetShellPollMs() != 1000 {
+		t.Fatalf("poll lost its target or wait: %v", projected)
+	}
 	if projected.GetCompactText() != expectedSummary {
 		t.Fatalf("poll compact summary = %q, want supplied summary %q", projected.GetCompactText(), expectedSummary)
 	}
