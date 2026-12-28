@@ -8,6 +8,21 @@ import (
 	"core/server/sessionstore"
 )
 
+func TestNativeToolArgumentsAreDetachedFromExecutableCall(t *testing.T) {
+	raw := []byte(`{"type":"function_call","call_id":"call","name":"inspect","arguments":"{\"count\":1}"}`)
+	message, err := MessageFromNativeResponse(session.NativeResponseBody{
+		Format: session.NativeResponseOpenAI, Items: [][]byte{raw},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message.ToolCalls[0].Input[0] = '!'
+	item := ItemsFromMessages([]Message{message})[0]
+	if !bytes.Equal(item.Arguments, []byte(`{"count":1}`)) || !bytes.Equal(item.Raw, raw) {
+		t.Fatalf("execution changed retained input: %s (%s)", item.Arguments, item.Raw)
+	}
+}
+
 func TestNativeReasoningPresentationSeparatesThinkingStatus(t *testing.T) {
 	for _, body := range []string{"", "Reasoning body"} {
 		t.Run(fmt.Sprintf("body=%t", body != ""), func(t *testing.T) {

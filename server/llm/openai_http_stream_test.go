@@ -443,6 +443,26 @@ func TestGenerate_MapsResponseIncompleteEventToProviderAPIError(t *testing.T) {
 	}
 }
 
+func TestGenerateRejectsUnidentifiableFinalizedCall(t *testing.T) {
+	for _, typ := range []string{"function_call", "custom_tool_call"} {
+		transport := newOpenAIRawStreamTestTransport(t, strings.Join([]string{
+			`event: response.output_item.done`,
+			fmt.Sprintf(`data: {"type":"response.output_item.done","output_index":0,"item":{"type":%q}}`, typ),
+			``,
+			`event: response.completed`,
+			`data: {"type":"response.completed","response":{"id":"response","output":[]}}`,
+			``, ``,
+		}, "\n"))
+		_, err := transport.Generate(t.Context(), ResponsesRequest{
+			SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high",
+		}, StreamCallbacks{})
+		var providerErr *ProviderAPIError
+		if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderContract {
+			t.Fatalf("finalized %s without a name or identity: %v", typ, err)
+		}
+	}
+}
+
 func TestGenerate_MapsResponseIncompleteWithoutReasonToProviderContractError(t *testing.T) {
 	transport := newOpenAIRawStreamTestTransport(t, strings.Join([]string{
 		`event: response.incomplete`,

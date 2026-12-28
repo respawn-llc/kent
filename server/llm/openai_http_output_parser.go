@@ -20,12 +20,6 @@ type parsedResponseOutput struct {
 	ReasoningItems    []ReasoningItem
 }
 
-// OutputIndex identifies a live provider source; slice position is finalization arrival order.
-type indexedResponseOutputItem struct {
-	Item        responses.ResponseOutputItemUnion
-	OutputIndex int64
-}
-
 func parseOutputItems(items []responses.ResponseOutputItemUnion, policy responsesPolicy) (parsedResponseOutput, error) {
 	parsed := parsedResponseOutput{CanonicalItems: make([]ResponseItem, 0, len(items))}
 	for index, item := range items {
@@ -217,7 +211,7 @@ func (p *parsedResponseOutput) addCall(source ResponseItem, id, callID, name, in
 		source.CustomInput = textutil.OptionalExactString(input)
 		call.CustomInput = textutil.Pointer(source.CustomInput)
 	} else {
-		source.Arguments = call.Input
+		source.Arguments = bytes.Clone(call.Input)
 	}
 	p.CanonicalItems = append(p.CanonicalItems, source)
 	p.ToolCalls = append(p.ToolCalls, call)
