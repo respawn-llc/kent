@@ -247,23 +247,31 @@ func (e *Engine) prepareCacheObservedRequest(
 	request llm.Request,
 	purpose modelcontract.ProviderOperationPurpose,
 ) (cacheObservedRequest, error) {
-	request.Purpose = textutil.Value(purpose)
+	provenance, err := exactSteeringProvenance(stepID)
+	if err != nil {
+		return cacheObservedRequest{}, err
+	}
 	destination, err := client.capabilities(ctx)
 	if err != nil {
 		return cacheObservedRequest{}, err
 	}
-	if purpose == modelcontract.ProviderOperationPurposeReviewer {
-		request.FastMode = request.FastMode && destination.SupportsFastMode
-		if !llm.SupportsPromptCacheKeyProvider(destination) {
-			request.PromptCacheKey = ""
-			request.PromptCacheScope = ""
-		}
-	}
-	var omitted int
-	request.Items, omitted, err = prepareRetainedContext(llm.CloneResponseItems(request.Items), destination)
+	return e.prepareObservedDispatch(stepID, provenance, client, destination, request, purpose)
+}
+
+func (e *Engine) prepareObservedDispatch(
+	stepID string,
+	provenance steeringProvenance,
+	client *observedModelClient,
+	destination llm.ProviderCapabilities,
+	request llm.Request,
+	purpose modelcontract.ProviderOperationPurpose,
+) (cacheObservedRequest, error) {
+	request.Purpose = textutil.Value(purpose)
+	items, omitted, err := prepareRetainedContext(llm.CloneResponseItems(request.Items), destination)
 	if err != nil {
 		return cacheObservedRequest{}, err
 	}
+	request.Items = items
 	if omitted > 0 {
 		receipt, err := e.steerWithCommitReceipt(stepID, steering.ReasoningOmission[*outputReducer](omitted))
 		if err != nil {
@@ -284,7 +292,7 @@ func (e *Engine) prepareCacheObservedRequest(
 		client:  client,
 		request: request,
 		observeResponse: func(evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {
-			return e.observeProviderResponse(stepID, request, purpose, prepared, evidence, usage)
+			return e.observeProviderResponse(provenance, request, purpose, prepared, evidence, usage)
 		},
 	}, nil
 }
@@ -310,21 +318,13 @@ func cacheWarningEntryVisibility(mode config.CacheWarningMode) transcript.EntryV
 }
 
 func (e *Engine) observeProviderResponse(
-	stepID string,
+	provenance steeringProvenance,
 	request llm.Request,
 	purpose modelcontract.ProviderOperationPurpose,
 	prepared preparedCacheRequestObservation,
 	evidence modelcontract.ProviderUsageEvidence,
 	usage llm.Usage,
 ) error {
-	provenance := sessionSteeringProvenance()
-	if purpose != modelcontract.ProviderOperationPurposeReviewer {
-		var err error
-		provenance, err = exactSteeringProvenance(stepID)
-		if err != nil {
-			return err
-		}
-	}
 	if e == nil {
 		return errors.New("provider response observer is unavailable")
 	}

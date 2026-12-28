@@ -94,7 +94,7 @@ func TestGenerateWithRetryRejectsNonRetriableModelErrorsWithoutRetry(t *testing.
 			client := &fakeClient{errors: []error{test.cause}}
 
 			_, err := engine.generateWithRetryClient(context.Background(),
-				"",
+				runtimeTestStepID(test.name),
 				newObservedModelClient(client),
 				llm.Request{Model: "gpt-6-sol", ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}, llm.StreamCallbacks{}, nil)
 			if !errors.Is(err, test.cause) {

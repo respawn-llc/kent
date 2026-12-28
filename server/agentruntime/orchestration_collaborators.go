@@ -39,9 +39,8 @@ type stepLoopResult struct {
 
 type preparedReviewerRequest struct {
 	originStepID runtimeids.StepID
-	client       *observedModelClient
-	source       llm.Request
 	connection   *connectionBundle
+	source       llm.Request
 }
 
 type phaseProtocolTurn struct {

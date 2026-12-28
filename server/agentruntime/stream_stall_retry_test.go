@@ -80,7 +80,7 @@ func TestGenerateWithRetryRetryPolicyByToolChoice(t *testing.T) {
 				eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 				retriable := &countingFailingStreamClient{err: tt.err}
 
-				if _, err := eng.generateWithRetryClient(context.Background(), "step-1", newObservedModelClient(retriable), tt.request, llm.StreamCallbacks{}, nil); err == nil {
+				if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("step-1"), newObservedModelClient(retriable), tt.request, llm.StreamCallbacks{}, nil); err == nil {
 					t.Fatal("expected retry-policy failure to surface")
 				}
 				if got := retriable.calls.Load(); got != tt.wantAttempts {

@@ -15,6 +15,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/config"
+	"core/shared/llmerrors"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -50,6 +51,42 @@ func TestBuildReviewerTranscriptMessagesSummarizesViewImagePayloads(t *testing.T
 	}
 	if strings.Contains(messageContent(got[1]), "base64") || strings.Contains(messageContent(got[1]), "data:application/pdf") {
 		t.Fatalf("expected reviewer transcript to omit binary payloads, got %q", messageContent(got[1]))
+	}
+}
+
+func TestExplicitReviewerSurfacesRemovedConnectionOnce(t *testing.T) {
+	t.Parallel()
+	removed := &llmerrors.ConnectionRemovedError{ID: "removed"}
+	client := &fakeClient{errors: []error{&llm.AuthError{ConnectionID: &removed.ID, Err: removed}}}
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+		Model:    "gpt-6-sol",
+		Reviewer: ReviewerConfig{Model: "gpt-6-sol", ConnectionID: &removed.ID},
+	})
+	_, err := runReviewerSuggestionsInActiveTestRun(t, t.Context(), engine, client)
+	if !errors.Is(err, removed) || len(client.calls) != 1 {
+		t.Fatalf("Reviewer calls = %d, failure = %v", len(client.calls), err)
+	}
+}
+
+func TestInheritedReviewerReportsSelectionFailureForRemovedConnection(t *testing.T) {
+	t.Parallel()
+	selectionFailure := errors.New("no eligible replacement")
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+		Model:        "gpt-6-sol",
+		ConnectionID: textutil.Value(config.ConnectionID("removed")),
+		ResolveConnection: func(context.Context, ConnectionSelectionRequest) (*PreparedConnection, error) {
+			return nil, selectionFailure
+		},
+		Reviewer: ReviewerConfig{
+			Model: "gpt-6-sol", InheritsConnection: true,
+			ConnectionClientFactory: func(config.ConnectionID) (llm.Client, error) {
+				return nil, errors.New("removed credentials")
+			},
+		},
+	})
+	_, err := runReviewerSuggestionsInActiveTestRun(t, t.Context(), engine, &fakeClient{})
+	if !errors.Is(err, selectionFailure) {
+		t.Fatalf("Reviewer failure = %v, want Session selection error", err)
 	}
 }
 

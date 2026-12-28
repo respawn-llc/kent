@@ -200,7 +200,7 @@ func TestPromptCacheResponseAppliesLineageByCommitReceipt(t *testing.T) {
 	gate.FailAfterCommit(observerErr)
 
 	err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-		return eng.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, prepared, modelcontract.ProviderUsageEvidence{}, llm.Usage{
+		return eng.observeProviderResponse(steeringProvenance{exactStep: textutil.Value(typedTestStepID(t, stepID))}, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, prepared, modelcontract.ProviderUsageEvidence{}, llm.Usage{
 			CachedInputTokens: textutil.Value(7),
 		})
 	})
@@ -471,7 +471,7 @@ func TestBuildRequest_SkipsPromptCacheKeyForUnsupportedProvider(t *testing.T) {
 		t.Fatalf("PromptCacheScope = %q, want empty", req.PromptCacheScope)
 	}
 	err = withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-		return eng.observeProviderResponse(stepID, req, modelcontract.ProviderOperationPurposeGeneration,
+		return eng.observeProviderResponse(steeringProvenance{exactStep: textutil.Value(typedTestStepID(t, stepID))}, req, modelcontract.ProviderOperationPurposeGeneration,
 			preparedCacheRequestObservation{}, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(7)})
 	})
 	if err != nil {
