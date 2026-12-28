@@ -34,7 +34,9 @@ func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepareQuestionBatch(engine, calls)
+	if err := prepareQuestionBatch(engine, calls); err != nil {
+		t.Fatal(err)
+	}
 
 	err = engine.executePreparedToolCalls(t.Context(), step, calls, testResultGroupCollector(t, "different-call"))
 	if err == nil || finished.Load() != 1 {
@@ -155,7 +157,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 		select {
 		case request := <-pending:
 			seen[string(request.ToolCallID)] = true
-			if request.QuestionBatch == nil || len(request.QuestionBatch.BatchToolCallIDs) != len(calls) {
+			if request.QuestionBatch == nil || len(request.QuestionBatch.ToolCallIDs()) != len(calls) {
 				t.Fatalf("Question has no original batch metadata: %+v", request)
 			}
 		case <-time.After(3 * time.Second):
@@ -228,7 +230,7 @@ func TestFiveSlowQuestionsEmitOneReminderOnlyWhenBatchResumes(t *testing.T) {
 	for range calls {
 		select {
 		case request := <-pending:
-			if request.QuestionBatch == nil || len(request.QuestionBatch.BatchToolCallIDs) != 5 {
+			if request.QuestionBatch == nil || len(request.QuestionBatch.ToolCallIDs()) != 5 {
 				t.Fatal("Question missing batch identity")
 			}
 		case err := <-done:
@@ -340,17 +342,18 @@ func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.
 	if err != nil {
 		t.Fatalf("prepareExecutorToolCalls: %v", err)
 	}
-	prepareQuestionBatch(engine, prepared)
+	if err := prepareQuestionBatch(engine, prepared); err != nil {
+		t.Fatal(err)
+	}
 	for index, call := range prepared {
 		if call.askQuestionBatch == nil {
 			t.Fatalf("prepared call %d has no question batch", index)
 		}
-		if call.askQuestionBatch.CandidateOrdinal != index ||
-			len(call.askQuestionBatch.BatchToolCallIDs) != 2 {
+		if position, ok := call.askQuestionBatch.Position(call.call.ID); !ok || position != index {
 			t.Fatalf("prepared call %d batch = %+v", index, call.askQuestionBatch)
 		}
-		if call.askQuestionBatch.BatchToolCallIDs[index] != string(call.call.ID) {
-			t.Fatalf("prepared call %d prompt order = %v", index, call.askQuestionBatch.BatchToolCallIDs)
+		if !call.askQuestionBatch.Matches([]string{"ask-1", "ask-2"}) {
+			t.Fatalf("prepared call %d prompt order = %v", index, call.askQuestionBatch.ToolCallIDs())
 		}
 	}
 }

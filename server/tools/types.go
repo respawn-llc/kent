@@ -27,13 +27,39 @@ const (
 )
 
 type AskQuestionBatchMetadata struct {
-	BatchToolCallIDs []string
-	CandidateOrdinal int
+	ids       []string
+	positions map[runtimeids.ToolCallID]int
 }
 
-func (b AskQuestionBatchMetadata) Clone() *AskQuestionBatchMetadata {
-	b.BatchToolCallIDs = slices.Clone(b.BatchToolCallIDs)
-	return &b
+func NewQuestionBatch(ids []string) (*AskQuestionBatchMetadata, error) {
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("prepared Question batch is empty")
+	}
+	positions := make(map[runtimeids.ToolCallID]int, len(ids))
+	for i, raw := range ids {
+		id := runtimeids.ToolCallID(raw)
+		if err := id.Validate(); err != nil {
+			return nil, err
+		}
+		if _, exists := positions[id]; exists {
+			return nil, fmt.Errorf("prepared Question batch repeats tool call %q", id)
+		}
+		positions[id] = i
+	}
+	return &AskQuestionBatchMetadata{ids: slices.Clone(ids), positions: positions}, nil
+}
+
+func (b *AskQuestionBatchMetadata) ToolCallIDs() []string {
+	return slices.Clone(b.ids)
+}
+
+func (b *AskQuestionBatchMetadata) Position(id runtimeids.ToolCallID) (int, bool) {
+	index, ok := b.positions[id]
+	return index, ok
+}
+
+func (b *AskQuestionBatchMetadata) Matches(ids []string) bool {
+	return slices.Equal(b.ids, ids)
 }
 
 type Result struct {

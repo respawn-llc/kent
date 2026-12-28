@@ -476,13 +476,15 @@ func shortRegistryContext(t *testing.T) context.Context {
 
 func taskBatchAskRequest(sessionID, id string) askquestion.AskQuestionRequest {
 	currentNodeID := "node-1"
+	batch, err := askquestion.NewQuestionBatch([]string{"ask-1", "ask-2"})
+	if err != nil {
+		panic(err)
+	}
 	return askquestion.AskQuestionRequest{
-		ToolCallID: runtimeids.ToolCallID(id),
-		StepID:     registryTestStepID,
-		Question:   "Proceed?",
-		QuestionBatch: &askquestion.AskQuestionBatchMetadata{BatchToolCallIDs: []string{"ask-1", "ask-2"},
-			CandidateOrdinal: 0,
-		},
+		ToolCallID:    runtimeids.ToolCallID(id),
+		StepID:        registryTestStepID,
+		Question:      "Proceed?",
+		QuestionBatch: batch,
 		AttentionTarget: &clientui.AttentionNotificationTarget{
 			Kind:          clientui.AttentionNotificationTargetWorkflowTask,
 			WorkflowID:    registryTestWorkflowID(),

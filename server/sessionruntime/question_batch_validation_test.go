@@ -15,18 +15,8 @@ func TestQuestionBatchMetadataValidationIsIdenticalForDirectAndObservedResolutio
 		mutate func(*tools.AskQuestionRequest)
 	}{
 		{name: "request origin", mutate: func(request *tools.AskQuestionRequest) { request.Origin = "" }},
-		{name: "candidate ordinal", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.CandidateOrdinal = 2 }},
 		{name: "candidate identity", mutate: func(request *tools.AskQuestionRequest) {
-			request.QuestionBatch.BatchToolCallIDs = []string{"other", "ask-2"}
-		}},
-		{name: "blank candidate id", mutate: func(request *tools.AskQuestionRequest) {
-			request.QuestionBatch.BatchToolCallIDs = []string{"", "ask-2"}
-		}},
-		{name: "non-normalized candidate id", mutate: func(request *tools.AskQuestionRequest) {
-			request.QuestionBatch.BatchToolCallIDs = []string{" ask-1 ", "ask-2"}
-		}},
-		{name: "duplicate candidate id", mutate: func(request *tools.AskQuestionRequest) {
-			request.QuestionBatch.BatchToolCallIDs = []string{"ask-1", "ask-1"}
+			request.QuestionBatch = testQuestionBatch(t, "other", "ask-2")
 		}},
 	}
 	for _, test := range tests {
@@ -44,30 +34,13 @@ func TestQuestionBatchMetadataValidationIsIdenticalForDirectAndObservedResolutio
 		})
 	}
 }
-func TestQuestionBatchOwnsSuccessorIdentity(t *testing.T) {
-	request := questionBatchValidationRequest(t)
-	got, err := validatedQuestionSuccessors(request)
-	if err != nil {
-		t.Fatalf("validate QuestionBatch: %v", err)
-	}
-	request.QuestionBatch.BatchToolCallIDs[1] = "mutated"
-	if want := []string{"ask-2"}; !equalPromptBatchStrings(got, want) {
-		t.Fatalf("successor IDs = %v, want immutable %v", got, want)
-	}
-	store, _ := newPromptBatchStore(t)
-	stepID := promptBatchStepID(t)
-	installPromptBatchEntries(&store, promptBatchEntry(questionBatchValidationRequest(t), time.Unix(1, 0)))
-	resolveWatchedPrompt(t, &store, stepID)
-	if len(store.promptFollowUps) != 0 {
-		t.Fatalf("direct batch allocated follow-up state: %+v", store.promptFollowUps)
-	}
-}
 func questionBatchValidationRequest(t *testing.T) tools.AskQuestionRequest {
 	t.Helper()
-	request := batchedPromptRequest("ask-1", 0)
-	request.StepID = promptBatchStepID(t).String()
-	request.Suggestions = []string{"one", "two"}
-	return request
+	return tools.AskQuestionRequest{
+		ToolCallID: "ask-1", Question: "ask-1", Origin: tools.AskQuestionOriginModelTool,
+		StepID: promptBatchStepID(t).String(), Suggestions: []string{"one", "two"},
+		QuestionBatch: testQuestionBatch(t, "ask-1", "ask-2"),
+	}
 }
 func resolveMalformedQuestionBatch(t *testing.T, request tools.AskQuestionRequest, watched bool) error {
 	t.Helper()

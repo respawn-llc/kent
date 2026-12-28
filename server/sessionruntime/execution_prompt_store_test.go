@@ -195,16 +195,13 @@ func TestPendingPublicationFailureReleasesClaimedApproval(t *testing.T) {
 	})
 }
 
-func batchedPromptRequest(id string, ordinal int) tools.AskQuestionRequest {
-	return tools.AskQuestionRequest{
-		ToolCallID: runtimeids.ToolCallID(id),
-		Question:   id,
-		Origin:     tools.AskQuestionOriginModelTool,
-		StepID:     "step-1",
-		QuestionBatch: &tools.AskQuestionBatchMetadata{BatchToolCallIDs: []string{"ask-1", "ask-2"},
-			CandidateOrdinal: ordinal,
-		},
+func testQuestionBatch(t *testing.T, ids ...string) *tools.AskQuestionBatchMetadata {
+	t.Helper()
+	batch, err := tools.NewQuestionBatch(ids)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return batch
 }
 
 func requirePromptPending(t *testing.T, store *executionPromptStore, requestID string) {

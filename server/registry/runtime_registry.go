@@ -361,7 +361,7 @@ func (r *RuntimeRegistry) publishRuntimeEvent(entry *authorityRuntimeEntry, evt 
 				if evt.StepID == nil {
 					err = fmt.Errorf("prepared Question batch has no Step")
 				} else {
-					err = entry.prepareBatch(*evt.StepID, batch.BatchToolCallIDs)
+					err = entry.prepareBatch(*evt.StepID, batch)
 					changed = err == nil
 				}
 			} else if evt.StepID == nil || evt.FinishedQuestionCandidate == nil {

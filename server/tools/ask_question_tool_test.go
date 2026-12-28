@@ -146,6 +146,30 @@ func TestAskRejectsInvalidRequestBeforeEffectBarrier(t *testing.T) {
 	}
 }
 
+func questionBatchForTest(t *testing.T, ids ...string) *AskQuestionBatchMetadata {
+	t.Helper()
+	batch, err := NewQuestionBatch(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return batch
+}
+
+func TestQuestionBatchOwnsValidOrderedIdentities(t *testing.T) {
+	for _, ids := range [][]string{nil, {"", "second"}, {" first ", "second"}, {"first", "first"}} {
+		if _, err := NewQuestionBatch(ids); err == nil {
+			t.Fatalf("accepted invalid Question roster %q", ids)
+		}
+	}
+	ids := []string{"first", "second"}
+	batch := questionBatchForTest(t, ids...)
+	ids[0] = "mutated"
+	batch.ToolCallIDs()[1] = "mutated"
+	if !batch.Matches([]string{"first", "second"}) {
+		t.Fatalf("roster changed: %v", batch.ToolCallIDs())
+	}
+}
+
 func TestToolCallBarrierFailureReturnsQuestionError(t *testing.T) {
 	b := NewAskQuestionBroker()
 	barrierErr := errors.New("flush failed")
@@ -158,12 +182,10 @@ func TestToolCallBarrierFailureReturnsQuestionError(t *testing.T) {
 		return barrierErr
 	})
 	result, err := NewAskQuestionTool(b, func() bool { return true }).Call(ctx, Call{
-		ID:    "queued-question",
-		Name:  toolspec.ToolAskQuestion,
-		Input: json.RawMessage(`{"question":"Continue?"}`),
-		AskQuestionBatch: &AskQuestionBatchMetadata{BatchToolCallIDs: []string{"queued-question"},
-			CandidateOrdinal: 0,
-		},
+		ID:               "queued-question",
+		Name:             toolspec.ToolAskQuestion,
+		Input:            json.RawMessage(`{"question":"Continue?"}`),
+		AskQuestionBatch: questionBatchForTest(t, "queued-question"),
 	})
 	if err != nil {
 		t.Fatalf("Call: %v", err)
@@ -185,12 +207,10 @@ func TestAskQuestionToolDoesNotInvokeHandlerAfterCancellation(t *testing.T) {
 	cancel()
 
 	result, err := tool.Call(ctx, Call{
-		ID:    "ask-2",
-		Name:  toolspec.ToolAskQuestion,
-		Input: mustAskQuestionInput(t, "two?"),
-		AskQuestionBatch: &AskQuestionBatchMetadata{BatchToolCallIDs: []string{"ask-1", "ask-2"},
-			CandidateOrdinal: 1,
-		},
+		ID:               "ask-2",
+		Name:             toolspec.ToolAskQuestion,
+		Input:            mustAskQuestionInput(t, "two?"),
+		AskQuestionBatch: questionBatchForTest(t, "ask-1", "ask-2"),
 	})
 	if err != nil {
 		t.Fatalf("Call returned unexpected handler error: %v", err)
@@ -209,12 +229,10 @@ func TestAskQuestionToolDeclineReturnsCanceledQuestionResult(t *testing.T) {
 	tool := NewAskQuestionTool(broker, func() bool { return true })
 
 	result, err := tool.Call(context.Background(), Call{
-		ID:    "ask-1",
-		Name:  toolspec.ToolAskQuestion,
-		Input: mustAskQuestionInput(t, "one?"),
-		AskQuestionBatch: &AskQuestionBatchMetadata{BatchToolCallIDs: []string{"ask-1", "ask-2"},
-			CandidateOrdinal: 0,
-		},
+		ID:               "ask-1",
+		Name:             toolspec.ToolAskQuestion,
+		Input:            mustAskQuestionInput(t, "one?"),
+		AskQuestionBatch: questionBatchForTest(t, "ask-1", "ask-2"),
 	})
 	if err != nil {
 		t.Fatalf("Call returned unexpected error: %v", err)
@@ -486,9 +504,7 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 		return testQuestionAnswer("answer"), nil
 	})
 	tool := NewAskQuestionTool(b, func() bool { return true })
-	meta := &AskQuestionBatchMetadata{BatchToolCallIDs: []string{"ask-1", "ask-2"},
-		CandidateOrdinal: 0,
-	}
+	meta := questionBatchForTest(t, "ask-1", "ask-2")
 	_, err := tool.Call(context.Background(), Call{
 		ID:               "ask-1",
 		Name:             toolspec.ToolAskQuestion,
@@ -499,7 +515,7 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}
-	if got.QuestionBatch == nil || len(got.QuestionBatch.BatchToolCallIDs) != 2 {
+	if got.QuestionBatch == nil || !got.QuestionBatch.Matches([]string{"ask-1", "ask-2"}) {
 		t.Fatalf("broker metadata = %+v", got)
 	}
 	if got.Origin != AskQuestionOriginModelTool || got.StepID != "step-1" || got.ToolCallID != "ask-1" {
@@ -509,9 +525,7 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 
 func TestToolCallReturnsErrorWhenQuestionsBecomeDisabled(t *testing.T) {
 	tool := NewAskQuestionTool(NewAskQuestionBroker(), func() bool { return false })
-	meta := &AskQuestionBatchMetadata{BatchToolCallIDs: []string{"ask-1"},
-		CandidateOrdinal: 0,
-	}
+	meta := questionBatchForTest(t, "ask-1")
 	res, err := tool.Call(context.Background(), Call{
 		ID:               "ask-1",
 		Name:             toolspec.ToolAskQuestion,

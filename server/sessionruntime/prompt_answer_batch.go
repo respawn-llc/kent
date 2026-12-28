@@ -29,19 +29,22 @@ type PromptAnswerResult struct {
 }
 
 type preparedPromptAnswer struct {
-	index      int
-	entry      *executionPromptEntry
-	delivery   executionPromptResult
-	stepID     runtimeids.StepID
-	successors []string
+	index    int
+	entry    *executionPromptEntry
+	delivery executionPromptResult
+	stepID   runtimeids.StepID
 }
 
 func SameStepPendingPromptOrderLess(left tools.AskQuestionRequest, leftCreatedAt time.Time, right tools.AskQuestionRequest, rightCreatedAt time.Time) bool {
 	if (left.QuestionBatch != nil) != (right.QuestionBatch != nil) {
 		return left.QuestionBatch != nil
 	}
-	if left.QuestionBatch != nil && left.QuestionBatch.CandidateOrdinal != right.QuestionBatch.CandidateOrdinal {
-		return left.QuestionBatch.CandidateOrdinal < right.QuestionBatch.CandidateOrdinal
+	if left.QuestionBatch != nil {
+		i, leftKnown := left.QuestionBatch.Position(left.ToolCallID)
+		j, rightKnown := right.QuestionBatch.Position(right.ToolCallID)
+		if leftKnown && rightKnown && i != j {
+			return i < j
+		}
 	}
 	if leftCreatedAt.Equal(rightCreatedAt) {
 		return left.ToolCallID < right.ToolCallID
@@ -95,17 +98,15 @@ func (s *executionPromptStore) resolvePromptBatch(
 			s.mu.RUnlock()
 			return nil, err
 		}
-		successors, err := validatedQuestionSuccessors(entry.snapshot.Request)
-		if err != nil {
+		if err := validateQuestionBatch(entry.snapshot.Request); err != nil {
 			s.mu.RUnlock()
 			return nil, err
 		}
 		prepared = append(prepared, preparedPromptAnswer{
-			index:      index,
-			entry:      entry,
-			delivery:   delivery,
-			stepID:     stepID,
-			successors: successors,
+			index:    index,
+			entry:    entry,
+			delivery: delivery,
+			stepID:   stepID,
 		})
 	}
 	s.mu.RUnlock()
@@ -142,7 +143,7 @@ func (s *executionPromptStore) resolveQuestion(answer preparedPromptAnswer) (boo
 	s.mu.Lock()
 	removed := s.removePromptEntryLocked(string(id), entry)
 	if removed {
-		s.resolvePromptFollowUpLocked(answer.stepID, id, answer.successors)
+		s.resolvePromptFollowUpLocked(answer)
 	}
 	s.mu.Unlock()
 	if !removed {
@@ -155,6 +156,19 @@ func (s *executionPromptStore) resolveQuestion(answer preparedPromptAnswer) (boo
 	err := s.publishResolved(entry.snapshot)
 	entry.response <- answer.delivery
 	return true, err
+}
+
+func validateQuestionBatch(request tools.AskQuestionRequest) error {
+	if request.QuestionBatch == nil {
+		return nil
+	}
+	if request.Origin != tools.AskQuestionOriginModelTool {
+		return PromptBatchInvariantError{ToolCallID: string(request.ToolCallID), Detail: "invalid Question origin"}
+	}
+	if _, ok := request.QuestionBatch.Position(request.ToolCallID); !ok {
+		return PromptBatchInvariantError{ToolCallID: string(request.ToolCallID), Detail: "Question missing from prepared batch"}
+	}
+	return nil
 }
 
 func (a *Authority) resolveExactApproval(

@@ -74,17 +74,17 @@ func (s *executionPromptStore) subscribePromptFollowUp(
 	return subscription, nil
 }
 
-func (s *executionPromptStore) resolvePromptFollowUpLocked(
-	stepID runtimeids.StepID,
-	toolCallID runtimeids.ToolCallID,
-	successors []string,
-) {
-	key := promptFollowUpKey{stepID, toolCallID}
+func (s *executionPromptStore) resolvePromptFollowUpLocked(answer preparedPromptAnswer) {
+	req := answer.entry.snapshot.Request
+	key := promptFollowUpKey{answer.stepID, req.ToolCallID}
 	state := s.promptFollowUps[key]
 	if state == nil {
 		return
 	}
-	state.successors = successors
+	if batch := req.QuestionBatch; batch != nil {
+		index, _ := batch.Position(req.ToolCallID)
+		state.successors = batch.ToolCallIDs()[index+1:]
+	}
 	if len(state.successors) == 0 {
 		s.emitPromptFollowUpLocked(key, promptpb.FollowUpKind_FOLLOW_UP_KIND_NO_PREPARED_SUCCESSOR)
 		return

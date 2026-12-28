@@ -501,22 +501,21 @@ func TestCurrentNodeControllerReleasesTaskMutationLaneAfterAcceptingAnswer(t *te
 	reference := currentNodeReferenceForControllerTest(t, "task-question-permit", "node-question")
 	firstID := uuid.NewString()
 	secondID := uuid.NewString()
+	batch, batchErr := askquestion.NewQuestionBatch([]string{firstID, secondID})
+	if batchErr != nil {
+		t.Fatal(batchErr)
+	}
 	stepID := uuid.NewString()
 	first := askquestion.AskQuestionRequest{
-		ToolCallID: runtimeids.ToolCallID(firstID),
-		StepID:     stepID,
-		Origin:     askquestion.AskQuestionOriginModelTool,
-		Question:   "First?",
-		QuestionBatch: &askquestion.AskQuestionBatchMetadata{BatchToolCallIDs: []string{firstID, secondID},
-			CandidateOrdinal: 0,
-		},
+		ToolCallID:    runtimeids.ToolCallID(firstID),
+		StepID:        stepID,
+		Origin:        askquestion.AskQuestionOriginModelTool,
+		Question:      "First?",
+		QuestionBatch: batch,
 	}
 	second := first
 	second.ToolCallID = runtimeids.ToolCallID(secondID)
 	second.Question = "Second?"
-	second.QuestionBatch = &askquestion.AskQuestionBatchMetadata{BatchToolCallIDs: []string{firstID, secondID},
-		CandidateOrdinal: 1,
-	}
 	firstResult := make(chan currentNodePromptResult, 1)
 	secondResult := make(chan currentNodePromptResult, 1)
 	allowSuccessor := make(chan struct{}, 1)
@@ -634,14 +633,16 @@ func TestCurrentNodeControllerReleasesTaskMutationLaneAfterAcceptingAnswer(t *te
 func TestCurrentNodeControllerMalformedPreparedBatchResolvesAwaiterWithInvariantError(t *testing.T) {
 	fixture := newCurrentNodeQuestionFixture(t)
 	reference := currentNodeReferenceForControllerTest(t, "task-question-invalid-batch", "node-question")
+	batch, batchErr := askquestion.NewQuestionBatch([]string{uuid.NewString()})
+	if batchErr != nil {
+		t.Fatal(batchErr)
+	}
 	request := askquestion.AskQuestionRequest{
-		ToolCallID: runtimeids.ToolCallID(uuid.NewString()),
-		StepID:     uuid.NewString(),
-		Origin:     askquestion.AskQuestionOriginModelTool,
-		Question:   "Proceed?",
-		QuestionBatch: &askquestion.AskQuestionBatchMetadata{BatchToolCallIDs: []string{uuid.NewString()},
-			CandidateOrdinal: 0,
-		},
+		ToolCallID:    runtimeids.ToolCallID(uuid.NewString()),
+		StepID:        uuid.NewString(),
+		Origin:        askquestion.AskQuestionOriginModelTool,
+		Question:      "Proceed?",
+		QuestionBatch: batch,
 	}
 	pending := fixture.startPendingPrompt(t, reference, request)
 	fixture.waitForPendingPrompt(t, reference.TaskID, string(request.ToolCallID))

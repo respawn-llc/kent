@@ -120,7 +120,7 @@ func projectPendingPromptResourceForTest(
 		return
 	}
 	if batch := request.QuestionBatch; batch != nil && (entry.batch == nil || entry.batch.stepID != request.StepID) {
-		if err := entry.prepareBatch(request.StepID, batch.BatchToolCallIDs); err != nil {
+		if err := entry.prepareBatch(request.StepID, batch); err != nil {
 			panic(err)
 		}
 	}

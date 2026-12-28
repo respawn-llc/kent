@@ -30,7 +30,7 @@ func (e *Engine) executePreparedToolCalls(
 	var questionBatch *tools.AskQuestionBatchMetadata
 	for _, prepared := range preparedCalls {
 		if prepared.askQuestionBatch != nil {
-			questionBatch = prepared.askQuestionBatch.Clone()
+			questionBatch = prepared.askQuestionBatch
 			break
 		}
 	}
@@ -289,7 +289,7 @@ func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall) ([]executorT
 	return prepared, nil
 }
 
-func prepareQuestionBatch(engine *Engine, prepared []executorToolCall) {
+func prepareQuestionBatch(engine *Engine, prepared []executorToolCall) error {
 	var candidates []*executorToolCall
 	var ids []string
 	for i := range prepared {
@@ -303,12 +303,17 @@ func prepareQuestionBatch(engine *Engine, prepared []executorToolCall) {
 		candidates = append(candidates, candidate)
 		ids = append(ids, string(candidate.call.ID))
 	}
-	for ordinal, candidate := range candidates {
-		candidate.askQuestionBatch = &tools.AskQuestionBatchMetadata{
-			BatchToolCallIDs: append([]string(nil), ids...),
-			CandidateOrdinal: ordinal,
-		}
+	if len(candidates) == 0 {
+		return nil
 	}
+	batch, err := tools.NewQuestionBatch(ids)
+	if err != nil {
+		return err
+	}
+	for _, candidate := range candidates {
+		candidate.askQuestionBatch = batch
+	}
+	return nil
 }
 
 func registeredToolIDs(engine *Engine) []toolspec.ID {

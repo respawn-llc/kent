@@ -60,7 +60,7 @@ func HandleTaskQuestion(ctx context.Context, awaiter QuestionAwaiter, req TaskQu
 	if askReq.Origin != askquestion.AskQuestionOriginModelTool || askReq.QuestionBatch == nil {
 		return nil, fmt.Errorf("workflow task question missing batch metadata: operation=ask_question task_id=%s node_id=%s step_id=%s call_id=%s approval=%t", req.Context.Task.ID, req.Context.CurrentNode.NodeID, askReq.StepID, askReq.ToolCallID, askReq.Approval)
 	}
-	askReq.AttentionTarget = taskQuestionAttentionTarget(req.Context, append([]string(nil), askReq.QuestionBatch.BatchToolCallIDs...))
+	askReq.AttentionTarget = taskQuestionAttentionTarget(req.Context, askReq.QuestionBatch.ToolCallIDs())
 	return awaiter.AwaitPromptResolution(ctx, req.Context.SessionID, askReq)
 }
 

@@ -3,7 +3,6 @@ package registry
 import (
 	"fmt"
 	"maps"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -22,25 +21,20 @@ type pendingQuestionBatch struct {
 	attentionPublished bool
 }
 
-func (e *authorityRuntimeEntry) prepareBatch(stepID string, toolCallIDs []string) error {
+func (e *authorityRuntimeEntry) prepareBatch(stepID string, batch *askquestion.AskQuestionBatchMetadata) error {
 	if _, err := runtimeids.ParseStepID(stepID); err != nil {
 		return err
 	}
+	toolCallIDs := batch.ToolCallIDs()
 	if len(toolCallIDs) == 0 {
 		return fmt.Errorf("prepared Question batch is empty")
 	}
 	unmaterialized := make(map[string]struct{}, len(toolCallIDs))
 	for _, id := range toolCallIDs {
-		if err := runtimeids.ToolCallID(id).Validate(); err != nil {
-			return err
-		}
-		if _, exists := unmaterialized[id]; exists {
-			return fmt.Errorf("prepared Question batch repeats tool call %q", id)
-		}
 		unmaterialized[id] = struct{}{}
 	}
 	e.batch = &pendingQuestionBatch{
-		stepID: stepID, toolCallIDs: slices.Clone(toolCallIDs), unmaterialized: unmaterialized,
+		stepID: stepID, toolCallIDs: toolCallIDs, unmaterialized: unmaterialized,
 	}
 	return nil
 }
@@ -82,7 +76,7 @@ func (e *authorityRuntimeEntry) beginPrompt(scopeID runtimeids.ExecutionScopeID,
 	toolCallID := strings.TrimSpace(string(req.ToolCallID))
 	if req.QuestionBatch != nil {
 		batch := e.batch
-		if batch == nil || batch.stepID != req.StepID || !slices.Equal(batch.toolCallIDs, req.QuestionBatch.BatchToolCallIDs) {
+		if batch == nil || batch.stepID != req.StepID || !req.QuestionBatch.Matches(batch.toolCallIDs) {
 			return runtimeview.PendingPromptSnapshot{}, false
 		}
 		if _, awaiting := batch.unmaterialized[toolCallID]; !awaiting {
