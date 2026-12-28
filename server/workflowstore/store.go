@@ -136,10 +136,26 @@ type NodeRecord struct {
 	CompletionMode     string
 	ScriptPath         string
 	JoinInputProviders []workflow.JoinInputProvider
-	SortOrder          int64
+}
+
+func nodeRecord(node workflow.Node) NodeRecord {
+	identity := node.Identity()
+	var groupID *string
+	if id, ok := workflow.NodeGroupID(node); ok {
+		groupID = &id
+	}
+	return NodeRecord{
+		ID: identity.ID, WorkflowID: identity.WorkflowID, Key: identity.Key,
+		Kind: node.Kind(), DisplayName: identity.DisplayName, GroupID: groupID,
+		SubagentRole:       workflow.NodeSubagentRole(node),
+		CompletionMode:     workflow.NodeCompletionMode(node),
+		ScriptPath:         workflow.NodeScriptPath(node).String(),
+		JoinInputProviders: workflow.NodeJoinInputProviders(node),
+	}
 }
 
 func workflowNodeFromRecord(node NodeRecord) (workflow.Node, error) {
+	scriptPath, _ := workflow.PresentScriptPath(node.ScriptPath)
 	return workflow.NewNode(
 		workflow.NodeIdentity{
 			WorkflowID:  node.WorkflowID,
@@ -153,12 +169,7 @@ func workflowNodeFromRecord(node NodeRecord) (workflow.Node, error) {
 			SubagentRole:       node.SubagentRole,
 			CompletionMode:     node.CompletionMode,
 			JoinInputProviders: node.JoinInputProviders,
-			ScriptPath: func() workflow.OptionalScriptPath {
-				if scriptPath, ok := workflow.PresentScriptPath(node.ScriptPath); ok {
-					return scriptPath
-				}
-				return workflow.AbsentScriptPath()
-			}(),
+			ScriptPath:         scriptPath,
 		},
 	)
 }

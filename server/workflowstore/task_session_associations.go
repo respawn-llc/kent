@@ -429,14 +429,15 @@ func (s *Store) resolveMaterializedCurrentNodeStartContext(
 			}
 		}
 	}
-	nodeRecord, err := nodeRecordFromCurrentDefinition(node)
-	if err != nil {
-		return CurrentNodeStartContext{}, err
+	record := nodeRecord(node)
+	if record.WorkflowID.IsZero() {
+		return CurrentNodeStartContext{}, errors.New("current definition node workflow id is required")
 	}
+	record.DisplayName = workflow.NodeDisplayLabel(node)
 	return CurrentNodeStartContext{
 		Task:            task,
 		Workflow:        workflowRecord,
-		Node:            nodeRecord,
+		Node:            record,
 		CurrentNode:     currentNode,
 		EnteringEdge:    enteringEdge,
 		SourceNodeKind:  sourceNode.Kind(),
@@ -556,33 +557,6 @@ func parameterByKey(parameters []workflow.Parameter, key string) (workflow.Param
 		}
 	}
 	return workflow.Parameter{}, false
-}
-
-func nodeRecordFromCurrentDefinition(node workflow.Node) (NodeRecord, error) {
-	workflowID := workflow.NodeWorkflowID(node)
-	if workflowID == nil || workflowID.IsZero() {
-		return NodeRecord{}, errors.New("current definition node workflow id is required")
-	}
-	scriptPath := ""
-	if path := workflow.NodeScriptPath(node); path.IsPresent() {
-		scriptPath = path.String()
-	}
-	var groupIDPointer *string
-	if groupID, present := workflow.NodeGroupID(node); present {
-		groupIDPointer = &groupID
-	}
-	return NodeRecord{
-		ID:                 workflow.NodeIDOf(node),
-		WorkflowID:         *workflowID,
-		Key:                workflow.NodeKey(node),
-		Kind:               node.Kind(),
-		DisplayName:        workflow.NodeDisplayLabel(node),
-		GroupID:            groupIDPointer,
-		SubagentRole:       workflow.NodeSubagentRole(node),
-		CompletionMode:     workflow.NodeCompletionMode(node),
-		ScriptPath:         scriptPath,
-		JoinInputProviders: workflow.NodeJoinInputProviders(node),
-	}, nil
 }
 
 func latestTaskSessionForNode(ctx context.Context, q *sqlitegen.Queries, currentNode workflow.CurrentNodeReference) (TaskSessionAssociation, error) {
