@@ -63,12 +63,6 @@ func PlanTransitionParameterContract(request TransitionParameterContractRequest)
 	return plan.Contract, nil
 }
 
-// PlanTransitionProtectedParameterConsumption derives the protected-parameter
-// consumption policy without validating the Edge's ordinary parameter shape.
-func PlanTransitionProtectedParameterConsumption(request TransitionParameterContractRequest) ProtectedParameterConsumption {
-	return resolveTransitionSelectionPolicy(request).consumption
-}
-
 func (p transitionSelectionPolicy) parameterContract(request TransitionParameterContractRequest) (TransitionParameterContract, error) {
 	planned := TransitionParameterContract{
 		Consumption: p.consumption,

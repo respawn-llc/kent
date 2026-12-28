@@ -114,7 +114,7 @@ func deriveWiring(
 		if source.Kind() == NodeKindStart || source.Kind() == NodeKindJoin {
 			continue
 		}
-		requiredFields := filterProtectedParameterFields(edge, edgeParameterFields(edge), policy.consumption)
+		requiredFields := edgeParameterFields(edge, &policy.consumption)
 		if len(requiredFields) == 0 {
 			continue
 		}
@@ -257,16 +257,17 @@ func (w *DerivedWiring) deriveJoinAggregateParameters(
 	groupOrder := []TransitionGroupID{}
 	seenGroup := map[TransitionGroupID]bool{}
 	for _, edge := range incomingEdges {
-		fields := edgeParameterFields(edge)
+		var consumption *ProtectedParameterConsumption
 		if group, exists := groupsByID[edge.TransitionGroupID]; exists {
 			if source, exists := nodesByID[group.SourceNodeID]; exists {
 				policy := resolveTransitionSelectionPolicy(TransitionParameterContractRequest{
 					Edge: edge, SourceKind: source.Kind(), TargetKind: join.Kind(),
 					TargetRole: NodeSubagentRole(join), Catalog: catalog,
 				})
-				fields = filterProtectedParameterFields(edge, fields, policy.consumption)
+				consumption = &policy.consumption
 			}
 		}
+		fields := edgeParameterFields(edge, consumption)
 		if len(fields) == 0 {
 			continue
 		}
@@ -308,31 +309,6 @@ func (w *DerivedWiring) deriveJoinAggregateParameters(
 		}
 	}
 	w.joinOutputFieldsByNode[NodeIDOf(join)] = aggregate
-}
-
-func filterProtectedParameterFields(
-	edge Edge,
-	fields []OutputField,
-	consumption ProtectedParameterConsumption,
-) []OutputField {
-	filtered := make([]OutputField, 0, len(fields))
-	for _, field := range fields {
-		parameter, protected := edgeParameterByKey(edge, field.Name)
-		if protected && consumption.ForParameter(parameter) != ProtectedParameterConsumptionRequiredValidate {
-			continue
-		}
-		filtered = append(filtered, field)
-	}
-	return filtered
-}
-
-func edgeParameterByKey(edge Edge, key string) (Parameter, bool) {
-	for _, parameter := range edge.Parameters {
-		if strings.TrimSpace(parameter.Key) == strings.TrimSpace(key) {
-			return parameter, true
-		}
-	}
-	return Parameter{}, false
 }
 
 func (w *DerivedWiring) deriveParameterDependencies(
@@ -623,15 +599,21 @@ func (w *DerivedWiring) addDiagnostic(code ValidationErrorCode, message string, 
 	w.Diagnostics = append(w.Diagnostics, ref)
 }
 
-func edgeParameterFields(edge Edge) []OutputField {
+func edgeParameterFields(edge Edge, consumption *ProtectedParameterConsumption) []OutputField {
 	fields := make([]OutputField, 0, len(edge.Parameters))
+	// Drafts can have duplicate keys. The first declaration determines visibility.
+	visible := make(map[string]bool, len(edge.Parameters))
 	for _, parameter := range edge.Parameters {
 		key := strings.TrimSpace(parameter.Key)
-		description := strings.TrimSpace(parameter.Description)
 		if key == "" {
 			continue
 		}
-		fields = append(fields, OutputField{Name: key, Description: description})
+		if _, seen := visible[key]; !seen {
+			visible[key] = consumption == nil || consumption.ForParameter(parameter) == ProtectedParameterConsumptionRequiredValidate
+		}
+		if visible[key] {
+			fields = append(fields, OutputField{Name: key, Description: strings.TrimSpace(parameter.Description)})
+		}
 	}
 	return fields
 }

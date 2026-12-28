@@ -3,6 +3,7 @@ package workflow
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -955,7 +956,7 @@ func (s *validationState) validatePromptPlaceholders() {
 			s.addHard(CodeInvalidTemplatePlaceholder, invalid.Message, invalidRef)
 		}
 		target, targetExists := s.nodesByID[edge.TargetNodeID]
-		currentParams := edgeParameterNameSet(edge)
+		var currentParams map[string]bool
 		source, sourceExists := s.edgeSource(edge)
 		if refs.SessionID && (!sourceExists || source.Kind() != NodeKindAgent) {
 			sessionRef := ref
@@ -966,6 +967,8 @@ func (s *validationState) validatePromptPlaceholders() {
 			currentParams = outputFieldNameSet(derived.JoinOutputFieldsForNode(NodeIDOf(source)))
 		} else if sourceExists && targetExists && !s.resumesIncomingEdge(edge) {
 			currentParams = s.promptParameterNameSet(edge, source, target)
+		} else {
+			currentParams = edgeParameterNameSet(edge)
 		}
 		// Resume checks protected input availability after resolving the saved
 		// Session's effective model, rather than the definition's fallback.
@@ -989,7 +992,7 @@ func (s *validationState) validatePromptPlaceholders() {
 
 func (s *validationState) promptParameterNameSet(edge Edge, source Node, target Node) map[string]bool {
 	names := edgeParameterNameSet(edge)
-	consumption := PlanTransitionProtectedParameterConsumption(TransitionParameterContractRequest{
+	policy := resolveTransitionSelectionPolicy(TransitionParameterContractRequest{
 		Edge:       edge,
 		SourceKind: source.Kind(),
 		TargetKind: target.Kind(),
@@ -1004,7 +1007,7 @@ func (s *validationState) promptParameterNameSet(edge Edge, source Node, target 
 		if CanonicalParameterPurpose(parameter.Purpose) == ParameterPurposeOrdinary {
 			continue
 		}
-		if retainedSessionPossible || consumption.ForParameter(parameter) != ProtectedParameterConsumptionRequiredValidate {
+		if retainedSessionPossible || policy.consumption.ForParameter(parameter) != ProtectedParameterConsumptionRequiredValidate {
 			delete(names, strings.TrimSpace(parameter.Key))
 		}
 	}
@@ -1123,30 +1126,17 @@ func (s *validationState) transitionGroupParameterSet(groupID TransitionGroupID,
 	// Transitions leaving a join node declare no per-edge parameters; their
 	// effective parameters are the join's aggregated output fields, so resolve
 	// those when the group's source is a join.
-	if group, exists := s.groupsByID[groupID]; exists {
-		if source, sourceExists := s.nodesByID[group.SourceNodeID]; sourceExists && source.Kind() == NodeKindJoin {
-			for _, field := range derived.JoinOutputFieldsForNode(NodeIDOf(source)) {
-				name := strings.TrimSpace(field.Name)
-				if name != "" {
-					out[name] = true
-				}
-			}
-		}
+	group, exists := s.groupsByID[groupID]
+	source, sourceExists := s.nodesByID[group.SourceNodeID]
+	if exists && sourceExists && source.Kind() == NodeKindJoin {
+		out = outputFieldNameSet(derived.JoinOutputFieldsForNode(NodeIDOf(source)))
 	}
 	for _, edge := range s.edgesByGroup[groupID] {
-		group := s.groupsByID[groupID]
-		source, sourceExists := s.nodesByID[group.SourceNodeID]
 		target, targetExists := s.nodesByID[edge.TargetNodeID]
 		if sourceExists && targetExists {
-			for key := range s.promptParameterNameSet(edge, source, target) {
-				out[key] = true
-			}
-			continue
-		}
-		for _, parameter := range edge.Parameters {
-			if key := strings.TrimSpace(parameter.Key); key != "" {
-				out[key] = true
-			}
+			maps.Copy(out, s.promptParameterNameSet(edge, source, target))
+		} else {
+			maps.Copy(out, edgeParameterNameSet(edge))
 		}
 	}
 	return out
