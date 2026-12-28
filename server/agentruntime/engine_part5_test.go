@@ -139,7 +139,7 @@ func TestReviewerSystemPromptFileMissingFailsWithoutSnapshot(t *testing.T) {
 		t.Fatalf("ensure locked: %v", err)
 	}
 	err := withActiveTestRunContext(t, t.Context(), eng, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
-		_, err := eng.prepareReviewerRequest(ctx, stepID, newObservedModelClient(&fakeClient{}))
+		_, err := eng.prepareReviewerRequest(ctx, typedTestStepID(t, stepID), newObservedModelClient(&fakeClient{}))
 		return err
 	})
 	if !errors.Is(err, errReadReviewerSystemPromptFile) {

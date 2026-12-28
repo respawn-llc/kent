@@ -86,6 +86,15 @@ const runtimeTestSynchronizationTimeout = 30 * time.Second
 
 var runtimeTestStepIDs sync.Map
 
+func typedTestStepID(t *testing.T, seed string) runtimeids.StepID {
+	t.Helper()
+	id, err := runtimeids.ParseStepID(runtimeTestStepID(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func runtimeTestStepID(seed string) string {
 	if parsed, err := runtimeids.ParseStepID(seed); err == nil {
 		return parsed.String()
@@ -549,19 +558,18 @@ func runReviewerSuggestionsInActiveTestRun(
 	ctx context.Context,
 	engine *Engine,
 	client llm.Client,
-) (reviewerSuggestionsResult, error) {
+) ([]string, error) {
 	t.Helper()
 	var prepared preparedReviewerRequest
 	err := withActiveTestRunContext(t, ctx, engine, ActiveKindUserTurn, func(runCtx context.Context, stepID string) error {
 		var err error
-		prepared, err = engine.prepareReviewerRequest(runCtx, stepID, newObservedModelClient(client))
+		prepared, err = engine.prepareReviewerRequest(runCtx, typedTestStepID(t, stepID), newObservedModelClient(client))
 		return err
 	})
 	if err != nil {
-		return reviewerSuggestionsResult{}, err
+		return nil, err
 	}
-	result := engine.runReviewer(ctx, prepared)
-	return result.suggestions, result.err
+	return engine.runReviewer(ctx, prepared)
 }
 
 func runStepLoopInActiveTestRun(

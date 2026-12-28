@@ -13,10 +13,6 @@ import (
 	"core/shared/transcriptmodel"
 )
 
-type reviewerSuggestionsResult struct {
-	Suggestions []string
-}
-
 type reviewerRequestConfig struct {
 	Model             string
 	ThinkingLevel     string

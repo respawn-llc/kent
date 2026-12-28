@@ -44,11 +44,6 @@ type preparedReviewerRequest struct {
 	connection   *connectionBundle
 }
 
-type reviewerProviderResult struct {
-	suggestions reviewerSuggestionsResult
-	err         error
-}
-
 type phaseProtocolTurn struct {
 	Assistant             llm.Message
 	EffectivePhase        *llm.ProviderPhase
