@@ -328,12 +328,11 @@ func TestOrdinaryCompletionRecordsActivityBeforeSiblingQuestionAnswer(t *testing
 }
 
 func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.T) {
-	engine := &Engine{
-		registry: newTestToolRegistry(t, tools.HandlerRegistration{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
+		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID:      toolspec.ToolAskQuestion,
 			Handler: questionBatchTestHandler{},
-		}),
-	}
+		}), Config{Model: "gpt-6-sol"})
 	prepared, err := prepareExecutorToolCalls(engine, []llm.ToolCall{
 		{ID: "ask-1", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"First?"}`)},
 		{ID: "ask-2", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Second?"}`)},

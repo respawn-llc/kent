@@ -378,17 +378,15 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 		engine: eng,
 	}
 
-	_, _, err := executor.materializeFinalAnswerToolCalls(
-		context.Background(),
-		stepID,
-		acceptedResponseCalls{
-			local: []executorToolCall{{toolID: toolspec.ToolExecCommand, knownTool: true, call: llm.ToolCall{
-				ID:    "call-1",
-				Name:  string(toolspec.ToolExecCommand),
-				Input: json.RawMessage(`{"cmd":"pwd"}`),
-			}}},
-		},
-	)
+	local, err := prepareExecutorToolCalls(eng, []llm.ToolCall{{
+		ID:    "call-1",
+		Name:  string(toolspec.ToolExecCommand),
+		Input: json.RawMessage(`{"cmd":"pwd"}`),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = executor.materializeFinalAnswerToolCalls(context.Background(), stepID, acceptedResponseCalls{local: local})
 	if err != nil {
 		t.Fatalf("materialize final-answer tool calls: %v", err)
 	}

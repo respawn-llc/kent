@@ -33,16 +33,16 @@ const (
 )
 
 type preparedCompletedResponse struct {
-	next                completedResponseNext
-	phaseTurn           phaseProtocolTurn
-	assistant           llm.Message
-	assistantProvenance *TranscriptCommittedRowProvenance
-	resolutionOutcome   completedResponseResolutionOutcome
-	acceptedCalls       acceptedResponseCalls
-	silentFinalAnswer   bool
-	executedToolCall    bool
-	patchEditsApplied   bool
-	preflightRejection  *completedResponsePreflightRejection
+	next                    completedResponseNext
+	phaseTurn               phaseProtocolTurn
+	assistant               llm.Message
+	assistantProvenance     *TranscriptCommittedRowProvenance
+	assistantEventPublished bool
+	acceptedCalls           acceptedResponseCalls
+	silentFinalAnswer       bool
+	executedToolCall        bool
+	patchEditsApplied       bool
+	preflightRejection      *completedResponsePreflightRejection
 }
 
 type completedResponsePreflightRejection struct {
@@ -56,12 +56,10 @@ type acceptedResponseCalls struct {
 }
 
 func (e *Engine) planAcceptedResponseCalls(
-	phaseTurn *phaseProtocolTurn,
+	local []llm.ToolCall,
+	hosted []hostedToolExecution,
 	outputItems []llm.ResponseItem,
 ) (acceptedResponseCalls, *completedResponsePreflightRejection, error) {
-	local, hosted := phaseTurn.LocalToolCalls, phaseTurn.HostedToolExecutions
-	phaseTurn.LocalToolCalls = nil
-	phaseTurn.HostedToolExecutions = nil
 	if err := workflowPreflightError(e.currentNodeExecutionActive(), local, hosted); err != nil {
 		return acceptedResponseCalls{}, &completedResponsePreflightRejection{cause: err}, nil
 	}
@@ -252,7 +250,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		}
 		patchEditsApplied = patchEditsApplied || prepared.patchEditsApplied
 		if prepared.next != completedResponseNextAccepted {
-			if _, err := e.resolveCompletedResponseStream(stepID, completedResponseAbortInstruction()); err != nil {
+			if err := e.steer(stepID, steering.DiscardCompletedResponse[*outputReducer]()); err != nil {
 				return stepLoopResult{}, err
 			}
 		}
@@ -298,7 +296,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		acceptedCalls := prepared.acceptedCalls
 		silentFinalAnswer := prepared.silentFinalAnswer
 		assistantProvenance := cloneTranscriptCommittedRowProvenance(prepared.assistantProvenance)
-		assistantEventEmitted := prepared.resolutionOutcome.committedAssistantEventPublished
+		assistantEventEmitted := prepared.assistantEventPublished
 
 		if !silentFinalAnswer {
 			if phaseTurn.MissingAssistantPhase {
@@ -520,19 +518,19 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		}, nil
 	}
 
-	localToolCalls := append([]llm.ToolCall(nil), resp.ToolCalls...)
 	shape, err := e.lockedRequestShape()
 	if err != nil {
 		return preparedCompletedResponse{}, err
 	}
 	hostedToolExecutions := hostedToolExecutionsFromOutputItems(resp.OutputItems, tools.DefinitionsFor(shape.EnabledTools))
-	phaseTurn, err := e.applyPhaseProtocol(ctx, resp, resp.Assistant, localToolCalls, hostedToolExecutions)
+	phaseTurn, err := e.applyPhaseProtocol(ctx, resp)
 	if err != nil {
 		return preparedCompletedResponse{}, err
 	}
 	assistantMsg := phaseTurn.Assistant
 	acceptedCalls, rejection, err := e.planAcceptedResponseCalls(
-		&phaseTurn,
+		resp.ToolCalls,
+		hostedToolExecutions,
 		resp.OutputItems,
 	)
 	if err != nil {
@@ -563,21 +561,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 			preflightRejection: rejection,
 		}, nil
 	}
-	for index := range acceptedCalls.local {
-		normalized, normalizeErr := normalizeToolCallForTranscriptChecked(
-			acceptedCalls.local[index].call,
-			e.transcriptWorkingDir(),
-		)
-		if normalizeErr != nil {
-			return preparedCompletedResponse{}, fmt.Errorf(
-				"normalize accepted tool call presentation: %w",
-				normalizeErr,
-			)
-		}
-		acceptedCalls.local[index].call = normalized
-	}
 	assistantMsg.ToolCalls = acceptedCalls.toolCalls()
-	phaseTurn.Assistant = assistantMsg
 
 	// Without a phase protocol, an answer with only completed hosted work is
 	// already final. Hosted observations do not require a model continuation.
@@ -600,7 +584,6 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		}
 		assistantMsg.ToolCalls = nil
 		acceptedCalls = acceptedResponseCalls{}
-		phaseTurn.Assistant = assistantMsg
 		if err := e.steer(stepID, steering.ConversationUpdated[*outputReducer]()); err != nil {
 			return preparedCompletedResponse{}, err
 		}
@@ -655,15 +638,15 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		e.persistManualCompactEligibilityBestEffort(stepID, true)
 	}
 	return preparedCompletedResponse{
-		next:                completedResponseNextAccepted,
-		resolutionOutcome:   assistantCommitResult.resolution,
-		phaseTurn:           phaseTurn,
-		assistant:           assistantMsg,
-		assistantProvenance: cloneTranscriptCommittedRowProvenance(assistantProvenance),
-		acceptedCalls:       acceptedCalls,
-		silentFinalAnswer:   silentFinalAnswer,
-		executedToolCall:    executedToolCall,
-		patchEditsApplied:   patchEditsApplied,
+		next:                    completedResponseNextAccepted,
+		assistantEventPublished: assistantCommitResult.assistantEventPublished,
+		phaseTurn:               phaseTurn,
+		assistant:               assistantMsg,
+		assistantProvenance:     cloneTranscriptCommittedRowProvenance(assistantProvenance),
+		acceptedCalls:           acceptedCalls,
+		silentFinalAnswer:       silentFinalAnswer,
+		executedToolCall:        executedToolCall,
+		patchEditsApplied:       patchEditsApplied,
 	}, nil
 }
 

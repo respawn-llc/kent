@@ -143,16 +143,13 @@ func CommittedAssistantMessage[R interface{ CommittedAssistantMessage(M) error }
 	return Intent[R]{op: committedAssistantMessage[R, M]{committed}, priority: runtimeEvent}
 }
 
-type completedResponseResolution[R interface{ CompletedResponseResolution(I, O) error }, I, O any] struct {
-	instruction I
-	outcome     O
-}
+type discardCompletedResponse[R interface{ DiscardCompletedResponse() error }] struct{}
 
-func (i completedResponseResolution[R, I, O]) dispatch(r R) error {
-	return r.CompletedResponseResolution(i.instruction, i.outcome)
+func (i discardCompletedResponse[R]) dispatch(r R) error {
+	return r.DiscardCompletedResponse()
 }
-func CompletedResponseResolution[R interface{ CompletedResponseResolution(I, O) error }, I, O any](instruction I, outcome O) Intent[R] {
-	return Intent[R]{op: completedResponseResolution[R, I, O]{instruction, outcome}, priority: runtimeEvent}
+func DiscardCompletedResponse[R interface{ DiscardCompletedResponse() error }]() Intent[R] {
+	return Intent[R]{op: discardCompletedResponse[R]{}, priority: runtimeEvent}
 }
 
 type clearStreamingState[R interface{ ClearStreamingState() error }] struct{}

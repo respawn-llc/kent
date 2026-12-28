@@ -252,12 +252,8 @@ func TestCompletedResponseAbortThenReasoningResetWithoutAssistantStream(t *testi
 		t.Fatalf("seed reasoning trace: %v", err)
 	}
 
-	outcome, err := engine.resolveCompletedResponseStream(stepID, completedResponseAbortInstruction())
-	if err != nil {
+	if err := engine.steer(stepID, steering.DiscardCompletedResponse[*outputReducer]()); err != nil {
 		t.Fatalf("discard completed response: %v", err)
-	}
-	if outcome.kind != completedResponseResolutionDiscarded {
-		t.Fatalf("discard outcome = %+v, want discarded without stream", outcome)
 	}
 	if err := (&defaultStepExecutor{engine: engine}).resetProvisionalReasoning(stepID); err != nil {
 		t.Fatalf("reset provisional reasoning: %v", err)

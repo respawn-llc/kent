@@ -52,8 +52,6 @@ type reviewerProviderResult struct {
 type phaseProtocolTurn struct {
 	Assistant             llm.Message
 	EffectivePhase        *llm.ProviderPhase
-	LocalToolCalls        []llm.ToolCall
-	HostedToolExecutions  []hostedToolExecution
 	EnforcePhaseProtocol  bool
 	MissingAssistantPhase bool
 }

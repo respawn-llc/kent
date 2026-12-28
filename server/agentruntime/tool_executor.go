@@ -65,24 +65,11 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 			break
 		}
 		executableCall := prepared.call
-		transcriptCall, normalizeErr := normalizeToolCallForTranscriptChecked(
-			executableCall,
-			e.transcriptWorkingDir(),
-		)
-		if normalizeErr != nil {
-			abort(i, fmt.Errorf(
-				"normalize tool call presentation (call_id=%s tool=%s): %w",
-				executableCall.ID,
-				executableCall.Name,
-				normalizeErr,
-			))
-			break
-		}
 		var batch *tools.AskQuestionBatchMetadata
 		if i == 0 {
 			batch = questionBatch
 		}
-		if err := e.steer(stepID, steering.ToolStarted[*outputReducer](transcriptCall, batch)); err != nil {
+		if err := e.steer(stepID, steering.ToolStarted[*outputReducer](executableCall, batch)); err != nil {
 			abort(i, fmt.Errorf(
 				"persist tool started (call_id=%s tool=%s): %w",
 				executableCall.ID,
@@ -293,8 +280,12 @@ func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall) ([]executorT
 				}
 			}
 		}
+		normalized, err := normalizeToolCallForTranscriptChecked(executableCall, engine.transcriptWorkingDir())
+		if err != nil {
+			return nil, fmt.Errorf("normalize accepted tool call presentation: %w", err)
+		}
 		prepared = append(prepared, executorToolCall{
-			call:      executableCall,
+			call:      normalized,
 			toolID:    toolID,
 			knownTool: knownTool,
 			inputErr:  inputErr,
