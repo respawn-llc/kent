@@ -350,7 +350,7 @@ A model that evaluates named questions against shared input and returns typed an
 
 ### User message carried across compaction
 
-A user message carried across a compaction boundary in the model working set. Kent projects each such message into the transcript in provider order with detail-only visibility.
+A user message carried across a compaction boundary in the model working set. See [User instructions across compaction](core-runtime-tools.md#user-instructions-across-compaction) for transcript presentation.
 
 ### Transcript Mode
 

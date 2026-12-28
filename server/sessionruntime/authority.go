@@ -13,6 +13,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/authservice"
 	"core/server/launch"
+	"core/server/llm"
 	"core/server/runlog"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
@@ -28,6 +29,7 @@ var ErrExecutionNoLongerLive = errors.New("exact execution scope is no longer li
 var ErrAgentRuntimePlanRequired = errors.New("agent runtime plan is required")
 
 type AuthorityOptions struct {
+	AdmitNano                     llm.NanoAdmission
 	SubmitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
 	ConnectionRotation            *launch.ConnectionRotation
 	ConnectionResolver            *authservice.ConnectionResolver

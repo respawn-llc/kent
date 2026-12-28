@@ -40,7 +40,7 @@ func (s *chatStore) ToolCompletionCount() int {
 func TestLocalEntriesCountWithoutChangingProviderHistory(t *testing.T) {
 	t.Parallel()
 	chat := newChatStoreWithCWD(t.TempDir())
-	if err := chat.AppendMessage(nil, llm.Message{Role: llm.RoleUser, Content: textutil.Value("request")}); err != nil {
+	if err := chat.AppendMessage(nil, llm.Message{Role: llm.RoleUser, Content: textutil.Value("request")}, nil); err != nil {
 		t.Fatal(err)
 	}
 	before := chat.SnapshotItems()
@@ -213,7 +213,7 @@ func TestHistoryReplacementRebasesDanglingToolCallStepOwnership(t *testing.T) {
 	items := llm.ItemsFromMessages([]llm.Message{message})
 
 	live := newChatStoreWithCWD(t.TempDir())
-	if err := live.AppendMessage(textutil.OptionalExactString(chatStoreTestStepID), message); err != nil {
+	if err := live.AppendMessage(textutil.OptionalExactString(chatStoreTestStepID), message, nil); err != nil {
 		t.Fatalf("append live message: %v", err)
 	}
 	live.replaceHistory(replacementStepID, items)

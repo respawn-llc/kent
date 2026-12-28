@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -107,10 +108,12 @@ type TranscriptNoticeRowFact struct {
 	Compaction             *TranscriptCompactionNoticeFact
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice
+	PreservedInstructions  []string
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
 	ThinkingEffort         *string
+	transcript.LocalNoticePayload
 }
 
 type TranscriptReviewerFeedbackRowFact struct {
@@ -626,6 +629,15 @@ func transcriptToolEntryHasRecoverableText(entry ChatEntry) bool {
 }
 
 func transcriptNoticeEntryIntegrity(entry ChatEntry) transcript.RowIntegrity {
+	if len(entry.PreservedInstructions) > 0 {
+		return transcript.RowIntegrityValid
+	}
+	if entry.Decision != nil {
+		if entry.Decision.Valid() {
+			return transcript.RowIntegrityValid
+		}
+		return transcript.RowIntegrityUnrecoverableMalformed
+	}
 	if entry.ConnectionsUnavailable != nil {
 		if entry.ConnectionsUnavailable.Valid() {
 			return transcript.RowIntegrityValid
@@ -763,6 +775,22 @@ func firstNonBlankTranscriptValue(values ...string) string {
 }
 
 func localEntryNoticeFact(entry ChatEntry) TranscriptCommittedRowFact {
+	if len(entry.PreservedInstructions) > 0 {
+		return TranscriptCommittedRowFact{
+			Kind: TranscriptCommittedRowFactNotice,
+			Notice: &TranscriptNoticeRowFact{
+				Reason:                transcript.NoticeReasonPreservedInstructions,
+				Severity:              transcript.NoticeSeverityInfo,
+				PreservedInstructions: slices.Clone(entry.PreservedInstructions),
+			},
+		}
+	}
+	if entry.Decision != nil {
+		return TranscriptCommittedRowFact{
+			Kind: TranscriptCommittedRowFactNotice, Visibility: entry.Visibility,
+			Notice: &TranscriptNoticeRowFact{LocalNoticePayload: entry.LocalNoticePayload},
+		}
+	}
 	if entry.ConnectionsUnavailable != nil {
 		return TranscriptCommittedRowFact{
 			Kind: TranscriptCommittedRowFactNotice, Visibility: entry.Visibility,

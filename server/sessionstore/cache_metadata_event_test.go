@@ -10,16 +10,16 @@ func TestCacheMetadataObservationValidationAndRoundTrip(t *testing.T) {
 	for _, hash := range []*string{nil, stringPointer(strings.Repeat("a", 64)), stringPointer(""), stringPointer("not-a-digest"), stringPointer(strings.Repeat("a", 62))} {
 		request := CacheRequestObservationRecord{
 			DigestVersion: CacheDigestV1,
-			CacheKey:      "cache-key",
-			Scope:         CacheScopeConversation,
+			CacheKey:      pointerTo("cache-key"),
+			Scope:         pointerTo(CacheScopeConversation),
 			ChunkCount:    2,
 			TerminalHash:  strings.Repeat("b", 64),
 			MetadataHash:  hash,
 		}
 		for _, payload := range []EventRecordPayload{request, CacheResponseObservationRecord{
 			DigestVersion: &request.DigestVersion,
-			CacheKey:      &request.CacheKey,
-			Scope:         &request.Scope,
+			CacheKey:      request.CacheKey,
+			Scope:         request.Scope,
 			ChunkCount:    &request.ChunkCount,
 			TerminalHash:  &request.TerminalHash,
 			MetadataHash:  hash,

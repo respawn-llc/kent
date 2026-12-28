@@ -9,16 +9,11 @@ import (
 	"core/server/llm"
 )
 
-type cacheObservationDispatchError struct {
-	cause error
-}
-
-func (e *cacheObservationDispatchError) Error() string {
-	return fmt.Sprintf("record model response cache observation: %v", e.cause)
-}
-
-func (e *cacheObservationDispatchError) Unwrap() error {
-	return e.cause
+func observationFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", llm.ErrProviderObservation, err)
 }
 
 type observedModelClient struct {
@@ -42,7 +37,7 @@ func newObservedModelClient(client llm.Client) *observedModelClient {
 				return llm.Response{}, err
 			}
 			if err := request.complete(response.ProviderEvidence, response.Usage); err != nil {
-				return llm.Response{}, &cacheObservationDispatchError{cause: err}
+				return llm.Response{}, err
 			}
 			return response, nil
 		},
@@ -57,7 +52,7 @@ func newObservedModelClient(client llm.Client) *observedModelClient {
 				return llm.CompactionResponse{}, err
 			}
 			if err := request.complete(response.ProviderEvidence, response.Usage); err != nil {
-				return llm.CompactionResponse{}, &cacheObservationDispatchError{cause: err}
+				return llm.CompactionResponse{}, err
 			}
 			return response, nil
 		}

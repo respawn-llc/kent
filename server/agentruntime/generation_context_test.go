@@ -130,7 +130,7 @@ func TestCompactionKindsLeaveContextPendingUntilLiveDispatch(t *testing.T) {
 					client.responses = append([]llm.Response{finalOutputItemResponse("summary")}, client.responses...)
 				}
 				engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
-					Model: "gpt-6-sol", CompactionMode: providerMode,
+					Decision: testCompactionDecision(), Model: "gpt-6-sol", CompactionMode: providerMode,
 				})
 				if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 					t.Fatal(err)

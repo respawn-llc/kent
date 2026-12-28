@@ -4574,17 +4574,23 @@ func TestCurrentNodeContinuationWithActiveTranscriptSubscriberDoesNotBlockLaterA
 		t.Fatalf("subscribe source transcript: %v", err)
 	}
 	t.Cleanup(func() { _ = transcript.Close() })
+	hydrationCtx, cancelHydration := context.WithTimeout(t.Context(), currentNodeRunnerWait)
+	_, err = transcript.Next(hydrationCtx)
+	cancelHydration()
+	if err != nil {
+		t.Fatalf("hydrate source transcript: %v", err)
+	}
 
 	releaseSource.Do(func() { close(sourceResponseRelease) })
-	successorNodes := f.waitForCurrentNode(t, continuedTask.ID, func(nodes []workflow.CurrentNode) bool {
-		return len(nodes) == 1 && !nodes[0].Reference.Equal(source)
-	})
-	successor := successorNodes[0].Reference
 	select {
 	case <-successorResponseStarted:
 	case <-time.After(currentNodeRunnerWait):
 		t.Fatal("continued Session successor did not reach its model turn")
 	}
+	successorNodes := f.waitForCurrentNode(t, continuedTask.ID, func(nodes []workflow.CurrentNode) bool {
+		return len(nodes) == 1 && !nodes[0].Reference.Equal(source)
+	})
+	successor := successorNodes[0].Reference
 	owned, err := f.workflowExecutionOwned(successor)
 	if err != nil || !owned {
 		t.Fatalf("successor Current Node Workflow execution authority = %t, %v", owned, err)

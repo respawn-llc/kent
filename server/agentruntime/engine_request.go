@@ -165,20 +165,10 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 		}
 	}
 
-	prompt, err := e.requestWorkflowPrompt()
+	req, err := e.generationRequestShape(ctx, locked, allowTools, refreshPrompt)
 	if err != nil {
 		return requestAssembly{}, err
 	}
-	var requestTools []llm.Tool
-	if allowTools {
-		requestTools, err = e.requestTools(prompt)
-		if err != nil {
-			return requestAssembly{}, err
-		}
-	} else {
-		requestTools = []llm.Tool{}
-	}
-
 	items, replacementEnd := e.transcriptRuntimeState().SnapshotRequestItems()
 	caps, err := e.providerCapabilities(ctx)
 	if err != nil {
@@ -195,36 +185,7 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 	if thinking.update != nil {
 		items = append(items, *thinking.update)
 	}
-	if len(extra) > 0 {
-		items = append(items, llm.CloneResponseItems(extra)...)
-	}
-	systemPrompt := ""
-	if refreshPrompt {
-		systemPrompt, err = e.systemPrompt(locked)
-	} else {
-		systemPrompt, err = e.systemPromptWithoutBackfill(locked)
-	}
-	if err != nil {
-		return requestAssembly{}, err
-	}
-	nativeWebSearch := false
-	if allowTools {
-		nativeWebSearch, err = e.enableNativeWebSearch(ctx)
-		if err != nil {
-			return requestAssembly{}, err
-		}
-	}
-	toolChoiceMode := llm.ToolChoiceModeAutomatic
-	if allowTools {
-		toolChoiceMode = toolChoiceModeForWorkflowCompletion(prompt)
-	}
-	req, err := llm.RequestFromLockedContract(locked, systemPrompt, items, requestTools, llm.ToolControls{
-		ChoiceMode:            toolChoiceMode,
-		EnableNativeWebSearch: nativeWebSearch,
-	})
-	if err != nil {
-		return requestAssembly{}, err
-	}
+	req.Items = append(items, llm.CloneResponseItems(extra)...)
 	req.ReasoningEffort = thinking.effort
 	req.FastMode = e.FastModeEnabled()
 	if e.supportsPromptCacheKey(ctx) {
@@ -233,22 +194,62 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 			req.PromptCacheScope = transcript.CacheWarningScopeConversation
 		}
 	}
-	if prompt != nil {
-		if prompt.CompletionMode == workflowruntime.CompletionModeStructuredOutput {
-			output, outputErr := workflowruntime.StructuredOutput(prompt.Contract)
-			if outputErr != nil {
-				return requestAssembly{}, outputErr
-			}
-			req.StructuredOutput = output
-		}
-		if err := req.Validate(); err != nil {
-			return requestAssembly{}, err
-		}
-	}
-	if err := e.validateToolChoiceSupport(ctx, toolChoiceMode); err != nil {
+	if err := req.Validate(); err != nil {
 		return requestAssembly{}, err
 	}
 	return requestAssembly{request: req, thinking: thinking}, nil
+}
+
+func (e *Engine) generationRequestShape(ctx context.Context, locked session.LockedContract, allowTools, refreshPrompt bool) (llm.Request, error) {
+	prompt, err := e.requestWorkflowPrompt()
+	if err != nil {
+		return llm.Request{}, err
+	}
+	var requestTools []llm.Tool
+	if allowTools {
+		requestTools, err = e.requestTools(prompt)
+		if err != nil {
+			return llm.Request{}, err
+		}
+	} else {
+		requestTools = []llm.Tool{}
+	}
+
+	systemPrompt := ""
+	if refreshPrompt {
+		systemPrompt, err = e.systemPrompt(locked)
+	} else {
+		systemPrompt, err = e.systemPromptWithoutBackfill(locked)
+	}
+	if err != nil {
+		return llm.Request{}, err
+	}
+	nativeWebSearch := false
+	if allowTools {
+		nativeWebSearch, err = e.enableNativeWebSearch(ctx)
+		if err != nil {
+			return llm.Request{}, err
+		}
+	}
+	toolChoiceMode := llm.ToolChoiceModeAutomatic
+	if allowTools {
+		toolChoiceMode = toolChoiceModeForWorkflowCompletion(prompt)
+	}
+	req, err := llm.RequestFromLockedContract(locked, systemPrompt, nil, requestTools, llm.ToolControls{
+		ChoiceMode:            toolChoiceMode,
+		EnableNativeWebSearch: nativeWebSearch,
+	})
+	if err != nil {
+		return llm.Request{}, err
+	}
+	if prompt != nil && prompt.CompletionMode == workflowruntime.CompletionModeStructuredOutput {
+		output, outputErr := workflowruntime.StructuredOutput(prompt.Contract)
+		if outputErr != nil {
+			return llm.Request{}, outputErr
+		}
+		req.StructuredOutput = output
+	}
+	return req, e.validateToolChoiceSupport(ctx, toolChoiceMode)
 }
 
 func (a requestAssembly) contextFree() llm.Request {
