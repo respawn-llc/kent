@@ -88,7 +88,6 @@ function MainNativeAttention() {
 function useAttentionChatOpening() {
   const { openSessionChat } = useAppNavigation();
   const router = useRouter();
-  useAtomMount(chatQuestionBatchSelection);
   const selectBatch = useAtomSet(chatQuestionBatchSelection);
   return useStableCallback(async (target: SessionChatTarget, uuid?: string) => {
     if (uuid === undefined) return openSessionChat(target);
