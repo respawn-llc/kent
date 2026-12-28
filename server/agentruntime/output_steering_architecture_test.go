@@ -95,15 +95,13 @@ func TestResultGroupFlushConsumesWorkflowPostCompletionBoundaryOnlyAfterCommit(t
 		t.Fatalf("set workflow post-completion boundary: %v", err)
 	}
 	collector := testResultGroupCollector(t, "first", "second")
-	var secondOutcome *resultGroupReportOutcome
-	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "second", testResultGroupUnit("second"), &secondOutcome), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "second", testResultGroupUnit("second")), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
 		t.Fatalf("flush blocked later result: %v", err)
 	}
 	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("non-committing Result Group flush consumed the boundary")
 	}
-	var firstOutcome *resultGroupReportOutcome
-	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "first", testResultGroupUnit("first"), &firstOutcome), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "first", testResultGroupUnit("first")), steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
 		t.Fatalf("flush committed Result Group: %v", err)
 	}
 	if engine.compaction.WorkflowPostCompletionBoundary() {

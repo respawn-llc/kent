@@ -67,14 +67,12 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 		Name:   toolspec.ToolExecCommand,
 		Output: json.RawMessage(`{"ok":true}`),
 	}
-	var outcome *resultGroupReportOutcome
 	if err := engine.steer(stepID, steerResultGroupReportIntent(
 		collector,
 		first.CallID,
-		resultGroupUnit{result: first},
-		&outcome,
-	)); err != nil || outcome == nil || *outcome != resultGroupReportAccepted {
-		t.Fatalf("report completed cell = outcome:%v err:%v", outcome, err)
+		first,
+	)); err != nil {
+		t.Fatalf("report completed cell: %v", err)
 	}
 
 	postJoin, err := engine.coordinateAcceptedResponsePostJoin(

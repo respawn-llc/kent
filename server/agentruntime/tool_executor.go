@@ -118,12 +118,10 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 				callErrs[idx] = callErr
 				return
 			}
-			var outcome *resultGroupReportOutcome
 			report := steering.ResultGroupReport[*outputReducer](
 				collector,
 				tc.ID,
-				resultGroupUnit{result: res},
-				&outcome,
+				res,
 				askBatch,
 			)
 			if err := e.steer(stepID, report); err != nil {
@@ -148,21 +146,6 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 				return
 			}
 			if fatal := collector.fatalSnapshot(); fatal != nil {
-				return
-			}
-			if outcome == nil || *outcome != resultGroupReportAccepted {
-				failure := fmt.Errorf(
-					"result group ignored tool result without fatal (call_id=%s tool=%s)",
-					tc.ID,
-					res.Name,
-				)
-				fatal := e.abortResultGroupForOperationalFailure(
-					stepID,
-					collector,
-					failure,
-				)
-				cancelExecution()
-				callErrs[idx] = fatal
 				return
 			}
 			callErrs[idx] = callErr

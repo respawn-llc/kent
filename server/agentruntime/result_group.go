@@ -20,14 +20,10 @@ type resultGroupCallIdentity struct {
 	OutputKind session.ToolOutputKind
 }
 
-type resultGroupUnit struct {
-	result tools.Result
-}
-
 type resultGroupSlot struct {
 	ordinal int
 	call    resultGroupCallIdentity
-	result  *resultGroupUnit
+	result  *tools.Result
 }
 
 type resultGroupCollectorState uint8
@@ -36,13 +32,6 @@ const (
 	resultGroupCollectorActive resultGroupCollectorState = iota + 1
 	resultGroupCollectorAborted
 	resultGroupCollectorClosed
-)
-
-type resultGroupReportOutcome uint8
-
-const (
-	resultGroupReportAccepted resultGroupReportOutcome = iota + 1
-	resultGroupReportIgnoredAfterAbort
 )
 
 type resultGroupFatal struct {
@@ -136,20 +125,19 @@ func newResultGroupCollector(roster []resultGroupCallIdentity) (*resultGroupColl
 
 func (c *resultGroupCollector) report(
 	callID runtimeids.ToolCallID,
-	unit resultGroupUnit,
-) (*resultGroupReportOutcome, error) {
+	unit tools.Result,
+) error {
 	if c == nil {
-		return nil, errors.New("result group collector is required")
+		return errors.New("result group collector is required")
 	}
 	switch c.state {
 	case resultGroupCollectorAborted:
-		outcome := resultGroupReportIgnoredAfterAbort
-		return &outcome, nil
+		return nil
 	case resultGroupCollectorClosed:
-		return nil, errors.New("result group collector is closed")
+		return errors.New("result group collector is closed")
 	case resultGroupCollectorActive:
 	default:
-		return nil, fmt.Errorf("result group collector has invalid state %d", c.state)
+		return fmt.Errorf("result group collector has invalid state %d", c.state)
 	}
 	for index := range c.slots {
 		slot := &c.slots[index]
@@ -157,28 +145,24 @@ func (c *resultGroupCollector) report(
 			continue
 		}
 		if slot.result != nil {
-			return nil, fmt.Errorf("result group call %q was already reported", callID)
+			return fmt.Errorf("result group call %q was already reported", callID)
 		}
-		copyUnit := cloneResultGroupUnit(unit)
+		copyUnit := cloneToolResult(unit)
 		slot.result = &copyUnit
-		outcome := resultGroupReportAccepted
-		return &outcome, nil
+		return nil
 	}
-	return nil, fmt.Errorf("result group call %q is not in the roster", callID)
+	return fmt.Errorf("result group call %q is not in the roster", callID)
 }
 
-func (c *resultGroupCollector) readyPrefix() []resultGroupUnit {
+func (c *resultGroupCollector) readyPrefix() []resultGroupSlot {
 	if c == nil || c.state != resultGroupCollectorActive {
 		return nil
 	}
-	result := make([]resultGroupUnit, 0, len(c.slots)-c.cursor)
-	for index := c.cursor; index < len(c.slots); index++ {
-		if c.slots[index].result == nil {
-			break
-		}
-		result = append(result, cloneResultGroupUnit(*c.slots[index].result))
+	end := c.cursor
+	for end < len(c.slots) && c.slots[end].result != nil {
+		end++
 	}
-	return result
+	return c.slots[c.cursor:end]
 }
 
 func (c *resultGroupCollector) result(callID runtimeids.ToolCallID) (tools.Result, bool, error) {
@@ -192,7 +176,7 @@ func (c *resultGroupCollector) result(callID runtimeids.ToolCallID) (tools.Resul
 		if slot.result == nil {
 			return tools.Result{}, false, nil
 		}
-		return cloneToolResult(slot.result.result), true, nil
+		return cloneToolResult(*slot.result), true, nil
 	}
 	return tools.Result{}, false, fmt.Errorf("result group call %q is not in the roster", callID)
 }
@@ -329,9 +313,6 @@ func (c *resultGroupCollector) close() error {
 		c.state = resultGroupCollectorClosed
 		return nil
 	case resultGroupCollectorActive:
-		if err := c.requireCompleteForClose(); err != nil {
-			return err
-		}
 		if c.cursor != len(c.slots) {
 			return fmt.Errorf(
 				"result group close cursor=%d slots=%d",
@@ -346,10 +327,6 @@ func (c *resultGroupCollector) close() error {
 	default:
 		return fmt.Errorf("result group collector has invalid state %d", c.state)
 	}
-}
-
-func cloneResultGroupUnit(unit resultGroupUnit) resultGroupUnit {
-	return resultGroupUnit{result: cloneToolResult(unit.result)}
 }
 
 type resultGroupPreparedUnit struct {
@@ -399,7 +376,7 @@ func (e *outputReducer) flushResultGroup(
 	if len(ready) == 0 {
 		return nil
 	}
-	plan, err := e.prepareResultGroupProjection(stepID, collector, ready)
+	plan, err := e.prepareResultGroupProjection(stepID, ready)
 	if err != nil {
 		collector.abort(resultGroupFatal{Committed: false, Cause: err})
 		return collector.fatalSnapshot()
@@ -452,34 +429,25 @@ func (e *outputReducer) closeResultGroup(
 	if err := collector.requireCompleteForClose(); err != nil {
 		return err
 	}
-	if len(collector.readyPrefix()) > 0 {
-		if err := e.flushResultGroup(stepID, collector); err != nil {
-			closeErr := collector.close()
-			return errors.Join(err, closeErr)
-		}
+	if err := e.flushResultGroup(stepID, collector); err != nil {
+		return errors.Join(err, collector.close())
 	}
 	return collector.close()
 }
 
 func (e *Engine) prepareResultGroupProjection(
 	stepID string,
-	collector *resultGroupCollector,
-	units []resultGroupUnit,
+	ready []resultGroupSlot,
 ) (resultGroupProjectionPlan, error) {
 	plan := resultGroupProjectionPlan{
-		payloads: make([]session.EventRecordPayload, 0, len(units)*2),
-		units:    make([]resultGroupPreparedUnit, 0, len(units)),
+		payloads: make([]session.EventRecordPayload, 0, len(ready)*2),
+		units:    make([]resultGroupPreparedUnit, 0, len(ready)),
 	}
-	for index, unit := range units {
-		slotIndex := collector.cursor + index
-		if slotIndex >= len(collector.slots) {
-			return resultGroupProjectionPlan{}, fmt.Errorf("result group projection slot %d exceeds roster %d", slotIndex, len(collector.slots))
+	for _, slot := range ready {
+		if slot.result.CallID != slot.call.CallID {
+			return resultGroupProjectionPlan{}, fmt.Errorf("result group unit call %q does not match slot %q at ordinal %d", slot.result.CallID, slot.call.CallID, slot.ordinal)
 		}
-		slot := collector.slots[slotIndex]
-		if unit.result.CallID != slot.call.CallID {
-			return resultGroupProjectionPlan{}, fmt.Errorf("result group unit call %q does not match slot %q at ordinal %d", unit.result.CallID, slot.call.CallID, slot.ordinal)
-		}
-		completion, err := e.prepareFinalizedToolCompletion(e.finalizeLiveToolCompletion(unit.result))
+		completion, err := e.prepareFinalizedToolCompletion(e.finalizeLiveToolCompletion(cloneToolResult(*slot.result)))
 		if err != nil {
 			return resultGroupProjectionPlan{}, fmt.Errorf("prepare result group completion %q: %w", slot.call.CallID, err)
 		}

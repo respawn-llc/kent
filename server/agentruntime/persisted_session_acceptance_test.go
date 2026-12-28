@@ -217,15 +217,13 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 		Name:   toolspec.ToolPatch,
 		Output: json.RawMessage(`{"ok":"completed only in memory"}`),
 	}
-	var outcome *resultGroupReportOutcome
 	if err := engine.steer(runtimeTestStepID(stepID), steerResultGroupReportIntent(
 		collector,
 		calls[1].ID,
-		resultGroupUnit{result: laterResult},
-		&outcome,
+		laterResult,
 	),
-	); err != nil || outcome == nil || *outcome != resultGroupReportAccepted {
-		t.Fatalf("report later crash result = outcome:%v error:%v", outcome, err)
+	); err != nil {
+		t.Fatalf("report later crash result: %v", err)
 	}
 	if collector.cursor != 0 || len(collector.readyPrefix()) != 0 {
 		t.Fatalf(

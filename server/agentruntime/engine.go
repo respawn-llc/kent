@@ -1243,13 +1243,11 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 				),
 			)
 		}
-		var outcome *resultGroupReportOutcome
 		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
 		if err := e.steer(stepID, steerResultGroupReportIntent(
 			collector,
 			hosted.Call.ID,
-			resultGroupUnit{result: hosted.Result},
-			&outcome,
+			hosted.Result,
 		)); err != nil {
 			return abortBeforeLocalExecution(
 				fmt.Errorf(
@@ -1262,15 +1260,6 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 		}
 		if fatal := collector.fatalSnapshot(); fatal != nil {
 			return abortBeforeLocalExecution(fatal)
-		}
-		if outcome == nil || *outcome != resultGroupReportAccepted {
-			return abortBeforeLocalExecution(
-				fmt.Errorf(
-					"result group ignored hosted result without fatal (call_id=%s tool=%s)",
-					hosted.Call.ID,
-					hosted.Call.Name,
-				),
-			)
 		}
 	}
 	executeErr := e.toolFlow.ExecuteToolCalls(ctx, stepID, prepared, collector)
@@ -1346,12 +1335,10 @@ func (e *Engine) coordinateAcceptedResponsePostJoin(
 				call.ID,
 				toolspec.ID(call.Name),
 			)
-			var outcome *resultGroupReportOutcome
 			if err := e.steer(stepID, steerResultGroupReportIntent(
 				collector,
 				call.ID,
-				resultGroupUnit{result: interrupted},
-				&outcome,
+				interrupted,
 			)); err != nil {
 				if fatal := collector.fatalSnapshot(); fatal != nil {
 					break
@@ -1361,15 +1348,6 @@ func (e *Engine) coordinateAcceptedResponsePostJoin(
 					call.ID,
 					call.Name,
 					err,
-				))
-				break
-			}
-			if outcome == nil || *outcome != resultGroupReportAccepted {
-				e.abortResultGroupForOperationalFailure(stepID, collector, fmt.Errorf(
-					"semantic close result group ignored interrupted tool result without fatal (call_id=%s tool=%s outcome=%v)",
-					call.ID,
-					call.Name,
-					outcome,
 				))
 				break
 			}

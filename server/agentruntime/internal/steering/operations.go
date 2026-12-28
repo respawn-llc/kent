@@ -51,22 +51,21 @@ func HistoryReplacement[R interface{ HistoryReplacement(H) error }, H any](paylo
 }
 
 type resultGroupReport[R interface {
-	ResultGroupReport(C, runtimeids.ToolCallID, U, O, *tools.AskQuestionBatchMetadata) error
-}, C, U, O any] struct {
+	ResultGroupReport(C, runtimeids.ToolCallID, tools.Result, *tools.AskQuestionBatchMetadata) error
+}, C any] struct {
 	collector C
 	callID    runtimeids.ToolCallID
-	unit      U
-	outcome   O
+	unit      tools.Result
 	batch     *tools.AskQuestionBatchMetadata
 }
 
-func (i resultGroupReport[R, C, U, O]) dispatch(r R) error {
-	return r.ResultGroupReport(i.collector, i.callID, i.unit, i.outcome, i.batch)
+func (i resultGroupReport[R, C]) dispatch(r R) error {
+	return r.ResultGroupReport(i.collector, i.callID, i.unit, i.batch)
 }
 func ResultGroupReport[R interface {
-	ResultGroupReport(C, runtimeids.ToolCallID, U, O, *tools.AskQuestionBatchMetadata) error
-}, C, U, O any](collector C, callID runtimeids.ToolCallID, unit U, outcome O, batch *tools.AskQuestionBatchMetadata) Intent[R] {
-	return Intent[R]{op: resultGroupReport[R, C, U, O]{collector, callID, unit, outcome, batch}, priority: normal}
+	ResultGroupReport(C, runtimeids.ToolCallID, tools.Result, *tools.AskQuestionBatchMetadata) error
+}, C any](collector C, callID runtimeids.ToolCallID, unit tools.Result, batch *tools.AskQuestionBatchMetadata) Intent[R] {
+	return Intent[R]{op: resultGroupReport[R, C]{collector, callID, unit, batch}, priority: normal}
 }
 
 type resultGroupOperationalFailure[R interface{ ResultGroupOperationalFailure(C, error) error }, C any] struct {

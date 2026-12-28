@@ -102,7 +102,7 @@ func reportAndFlushSingleResult(t *testing.T, engine *Engine, stepID string, cal
 	if err != nil {
 		t.Fatalf("new result group for %s: %v", call.ID, err)
 	}
-	return reportAndFlushResult(engine, stepID, collector, resultGroupUnit{result: result})
+	return reportAndFlushResult(engine, stepID, collector, result)
 }
 
 func reportAndFlushSimpleResultGroup(
@@ -114,13 +114,11 @@ func reportAndFlushSimpleResultGroup(
 	return reportAndFlushResult(engine, runtimeTestStepID(stepID), collector, testResultGroupUnit(callID))
 }
 
-func reportAndFlushResult(engine *Engine, stepID string, collector *resultGroupCollector, unit resultGroupUnit) error {
-	var outcome *resultGroupReportOutcome
+func reportAndFlushResult(engine *Engine, stepID string, collector *resultGroupCollector, unit tools.Result) error {
 	return engine.steer(stepID, steerResultGroupReportIntent(
 		collector,
-		unit.result.CallID,
+		unit.CallID,
 		unit,
-		&outcome,
 	), steering.ResultGroupFlush[*outputReducer](collector),
 	)
 }
@@ -142,13 +140,11 @@ func testResultGroupCollector(t *testing.T, callIDs ...string) *resultGroupColle
 	return collector
 }
 
-func testResultGroupUnit(callID string) resultGroupUnit {
-	return resultGroupUnit{
-		result: tools.Result{
-			CallID: runtimeids.ToolCallID(callID),
-			Name:   toolspec.ToolExecCommand,
-			Output: []byte(`{"ok":true}`),
-		},
+func testResultGroupUnit(callID string) tools.Result {
+	return tools.Result{
+		CallID: runtimeids.ToolCallID(callID),
+		Name:   toolspec.ToolExecCommand,
+		Output: []byte(`{"ok":true}`),
 	}
 }
 
@@ -166,7 +162,7 @@ func countHydratedToolRows(rows []TranscriptCommittedRowFact, callID string) int
 
 func TestResultGroupCollectorEarlierEmptySlotBlocksReadyLaterResult(t *testing.T) {
 	collector := testResultGroupCollector(t, "first", "second")
-	if _, err := collector.report("second", testResultGroupUnit("second")); err != nil {
+	if err := collector.report("second", testResultGroupUnit("second")); err != nil {
 		t.Fatalf("report second result: %v", err)
 	}
 
@@ -177,10 +173,10 @@ func TestResultGroupCollectorEarlierEmptySlotBlocksReadyLaterResult(t *testing.T
 
 func TestResultGroupCollectorReleasesContiguousReadyPrefix(t *testing.T) {
 	collector := testResultGroupCollector(t, "first", "second", "third")
-	if _, err := collector.report("first", testResultGroupUnit("first")); err != nil {
+	if err := collector.report("first", testResultGroupUnit("first")); err != nil {
 		t.Fatalf("report first result: %v", err)
 	}
-	if _, err := collector.report("second", testResultGroupUnit("second")); err != nil {
+	if err := collector.report("second", testResultGroupUnit("second")); err != nil {
 		t.Fatalf("report second result: %v", err)
 	}
 
@@ -195,7 +191,7 @@ func TestResultGroupCollectorReleasesContiguousReadyPrefix(t *testing.T) {
 func TestResultGroupCollectorCursorAdvanceStartsNextPrefix(t *testing.T) {
 	collector := testResultGroupCollector(t, "first", "second", "third")
 	for _, callID := range []string{"first", "second", "third"} {
-		if _, err := collector.report(runtimeids.ToolCallID(callID), testResultGroupUnit(callID)); err != nil {
+		if err := collector.report(runtimeids.ToolCallID(callID), testResultGroupUnit(callID)); err != nil {
 			t.Fatalf("report %s result: %v", callID, err)
 		}
 	}
@@ -211,18 +207,18 @@ func TestResultGroupCollectorCursorAdvanceStartsNextPrefix(t *testing.T) {
 
 func TestResultGroupCollectorRejectsDuplicateReport(t *testing.T) {
 	collector := testResultGroupCollector(t, "first")
-	if _, err := collector.report("first", testResultGroupUnit("first")); err != nil {
+	if err := collector.report("first", testResultGroupUnit("first")); err != nil {
 		t.Fatalf("report first result: %v", err)
 	}
 
-	if _, err := collector.report("first", testResultGroupUnit("first")); err == nil {
+	if err := collector.report("first", testResultGroupUnit("first")); err == nil {
 		t.Fatal("duplicate report succeeded")
 	}
 }
 
 func TestResultGroupCollectorRejectsEmptySlotAtClose(t *testing.T) {
 	collector := testResultGroupCollector(t, "first", "second")
-	if _, err := collector.report("first", testResultGroupUnit("first")); err != nil {
+	if err := collector.report("first", testResultGroupUnit("first")); err != nil {
 		t.Fatalf("report first result: %v", err)
 	}
 
@@ -238,12 +234,12 @@ func TestResultGroupCollectorFatalAbortKeepsFirstCauseAndIgnoresReports(t *testi
 	collector.abort(resultGroupFatal{Committed: false, Cause: firstCause})
 	collector.abort(resultGroupFatal{Committed: true, Cause: secondCause})
 
-	outcome, err := collector.report("first", testResultGroupUnit("first"))
+	err := collector.report("first", testResultGroupUnit("first"))
 	if err != nil {
 		t.Fatalf("report after abort: %v", err)
 	}
-	if outcome == nil || *outcome != resultGroupReportIgnoredAfterAbort {
-		t.Fatalf("report outcome = %v, want ignored after abort", outcome)
+	if _, present, err := collector.result("first"); err != nil || present {
+		t.Fatalf("late report after abort: present=%v error=%v", present, err)
 	}
 	fatal := collector.fatalSnapshot()
 	if fatal == nil || fatal.Committed || !errors.Is(fatal.Cause, firstCause) {
@@ -256,7 +252,7 @@ func TestResultGroupCollectorFatalAbortKeepsFirstCauseAndIgnoresReports(t *testi
 
 func TestResultGroupCollectorRejectsReportAfterClose(t *testing.T) {
 	collector := testResultGroupCollector(t, "first")
-	if _, err := collector.report("first", testResultGroupUnit("first")); err != nil {
+	if err := collector.report("first", testResultGroupUnit("first")); err != nil {
 		t.Fatalf("report first result: %v", err)
 	}
 	if err := collector.advanceReadyPrefix(1); err != nil {
@@ -266,7 +262,7 @@ func TestResultGroupCollectorRejectsReportAfterClose(t *testing.T) {
 		t.Fatalf("close collector: %v", err)
 	}
 
-	if _, err := collector.report("first", testResultGroupUnit("first")); err == nil {
+	if err := collector.report("first", testResultGroupUnit("first")); err == nil {
 		t.Fatal("report after close succeeded")
 	}
 }
@@ -314,16 +310,14 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 	gate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
 		return snapshot.Meta.LastSequence != sequenceBefore+4
 	}, errors.New("ready prefix must commit all four records together"))
-	var secondOutcome *resultGroupReportOutcome
 	if err := engine.steer(activeStepID, steerResultGroupReportIntent(
 		collector,
 		"second",
-		resultGroupUnit{result: tools.Result{
+		tools.Result{
 			CallID: "second",
 			Name:   toolspec.ToolExecCommand,
 			Output: []byte(`{"second":true}`),
-		}},
-		&secondOutcome,
+		},
 	), steering.ResultGroupFlush[*outputReducer](collector),
 	); err != nil {
 		t.Fatalf("report later result: %v", err)
@@ -336,16 +330,14 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 			collector.cursor,
 		)
 	}
-	var firstOutcome *resultGroupReportOutcome
 	if err := engine.steer(activeStepID, steerResultGroupReportIntent(
 		collector,
 		"first",
-		resultGroupUnit{result: tools.Result{
+		tools.Result{
 			CallID: "first",
 			Name:   toolspec.ToolExecCommand,
 			Output: []byte(`{"first":true}`),
-		}},
-		&firstOutcome,
+		},
 	), steering.ResultGroupFlush[*outputReducer](collector),
 	); err != nil {
 		t.Fatalf("report first result and flush prefix: %v", err)

@@ -331,21 +331,20 @@ func (out *outputReducer) HistoryReplacement(payload historyReplacementPayload) 
 	return out.record(out.replaceHistoryRaw(stepID, payload))
 }
 
-func steerResultGroupReportIntent(collector *resultGroupCollector, callID runtimeids.ToolCallID, unit resultGroupUnit, outcome **resultGroupReportOutcome) steeringIntent {
-	unit = cloneResultGroupUnit(unit)
-	return steering.ResultGroupReport[*outputReducer](collector, callID, unit, outcome, nil)
+func steerResultGroupReportIntent(collector *resultGroupCollector, callID runtimeids.ToolCallID, unit tools.Result) steeringIntent {
+	return steering.ResultGroupReport[*outputReducer](collector, callID, unit, nil)
 }
 
-func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, callID runtimeids.ToolCallID, unit resultGroupUnit, outcome **resultGroupReportOutcome, batch *tools.AskQuestionBatchMetadata) error {
+func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, callID runtimeids.ToolCallID, unit tools.Result, batch *tools.AskQuestionBatchMetadata) error {
 	if batch != nil {
 		if err := out.emitStepEvent(Event{Kind: EventQuestionCandidateFinished, FinishedQuestionCandidate: &callID}); err != nil {
 			return err
 		}
 	}
-	if collector == nil || outcome == nil {
-		return errors.New("result group report requires collector and outcome destination")
+	if collector == nil {
+		return errors.New("result group report requires collector")
 	}
-	reported, err := collector.report(callID, unit)
+	err := collector.report(callID, unit)
 	if err != nil {
 		if collector.state != resultGroupCollectorActive {
 			return err
@@ -356,7 +355,6 @@ func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, cal
 		}
 		return fatal
 	}
-	*outcome = reported
 	return nil
 }
 
