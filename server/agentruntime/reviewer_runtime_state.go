@@ -17,10 +17,10 @@ type reviewerRuntimeState struct {
 	factory    func() (llm.Client, error)
 	active     *runtimeids.StepID
 	phase      runtimepb.ReviewerActivity
-	connection *connectionBundle
+	connection *PreparedConnection
 }
 
-func (s *reviewerRuntimeState) clientForConnection(bundle *connectionBundle, factory func() (llm.Client, error)) (llm.Client, error) {
+func (s *reviewerRuntimeState) clientForConnection(bundle *PreparedConnection, factory func() (llm.Client, error)) (llm.Client, error) {
 	s.mu.Lock()
 	if s.connection == bundle {
 		client := s.client

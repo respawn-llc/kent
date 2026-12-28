@@ -308,7 +308,7 @@ func (e *Engine) estimatedCurrentTokenUsage(preview ...llm.ResponseItem) int {
 	if e != nil {
 		estimated = e.estimatedProviderHistoryTokens()
 	}
-	estimated += llm.EstimateItemsTokens(e.connectionSnapshot().estimator, preview)
+	estimated += llm.EstimateItemsTokens(e.connectionSnapshot().TokenEstimator, preview)
 	if e.modelRequests().TokenUsage() != nil {
 		if baseline, ok := e.modelRequests().TokenUsage().estimateCurrentContextTokens(estimated); ok {
 			return baseline
@@ -345,11 +345,11 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
 
-	providerID := e.connectionSnapshot().transportCapabilities.ProviderID
+	providerID := e.connectionSnapshot().TransportCapabilities.ProviderID
 
 	compactionFailure := func(result compactionResult, err error) error {
 		feedbackErr := e.emitLocalCompactionToolCallFeedback(stepID, result.localToolCallRejectionCount)
-		provider := e.connectionSnapshot().transportCapabilities.ProviderID
+		provider := e.connectionSnapshot().TransportCapabilities.ProviderID
 		notice := steering.CompactionFailed[*outputReducer](mode, result.engine, provider, err)
 		return errors.Join(err, feedbackErr, e.steer(stepID, notice))
 	}

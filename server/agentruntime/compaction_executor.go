@@ -24,11 +24,11 @@ var (
 func (e *Engine) compactRemote(ctx context.Context, stepID string, input []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryPolicy llm.GenerationRetryPolicy) (compactionResult, []llm.ResponseItem, error) {
 	resp, sentInput, repairStats, err := compactWithContextRepair(e, stepID, input, func(items []llm.ResponseItem) (llm.CompactionResponse, error) {
 		return withConnectionFallback(ctx,
-			func(ctx context.Context, selection ConnectionSelectionRequest) (*connectionBundle, error) {
+			func(ctx context.Context, selection ConnectionSelectionRequest) (*PreparedConnection, error) {
 				return e.selectConnection(ctx, stepID, selection)
 			},
-			func(connection *connectionBundle) (llm.CompactionResponse, error) {
-				if _, ok := connection.client.(llm.CompactionClient); !ok {
+			func(connection *PreparedConnection) (llm.CompactionResponse, error) {
+				if _, ok := connection.Client.(llm.CompactionClient); !ok {
 					return llm.CompactionResponse{}, errors.New("llm client does not support remote compaction")
 				}
 				req, err := e.compactionRequest(ctx, items, instructions)
@@ -39,7 +39,7 @@ func (e *Engine) compactRemote(ctx context.Context, stepID string, input []llm.R
 				if err != nil {
 					return llm.CompactionResponse{}, err
 				}
-				return e.compactWithRetry(ctx, stepID, connection.client, req, retryPolicy)
+				return e.compactWithRetry(ctx, stepID, connection.Client, req, retryPolicy)
 			})
 	})
 	if err != nil {
@@ -103,7 +103,7 @@ func compactWithContextRepair[T any](
 		}
 
 		targetSavedTokens := compactionOverflowRepairTargetTokens(contextWindowTokens, attempt+1)
-		nextInput, repaired := collapseCompactionOverflowToolPayloadsAfterSavings(e.connectionSnapshot().estimator, currentInput, targetSavedTokens, repairStats.EstimatedSavedTokens)
+		nextInput, repaired := collapseCompactionOverflowToolPayloadsAfterSavings(e.connectionSnapshot().TokenEstimator, currentInput, targetSavedTokens, repairStats.EstimatedSavedTokens)
 		if !repaired.Collapsed() {
 			// Only known tool payloads are safe to collapse here. Ordinary
 			// conversation history must not be trimmed or request-shaped at
@@ -216,10 +216,10 @@ func (e *Engine) localCompactionSummaryFromWindow(ctx context.Context, stepID st
 	toolCallRejectionCount := 0
 	for attempt := 0; ; attempt++ {
 		resp, err := withConnectionFallback(ctx,
-			func(ctx context.Context, selection ConnectionSelectionRequest) (*connectionBundle, error) {
+			func(ctx context.Context, selection ConnectionSelectionRequest) (*PreparedConnection, error) {
 				return e.selectConnection(ctx, stepID, selection)
 			},
-			func(connection *connectionBundle) (llm.Response, error) {
+			func(connection *PreparedConnection) (llm.Response, error) {
 				req, err := e.compactionRequestFromItems(ctx, items)
 				if err != nil {
 					return llm.Response{}, err
@@ -228,7 +228,7 @@ func (e *Engine) localCompactionSummaryFromWindow(ctx context.Context, stepID st
 				if err != nil {
 					return llm.Response{}, err
 				}
-				observed, err := e.prepareCacheObservedRequest(ctx, stepID, connection.client, req,
+				observed, err := e.prepareCacheObservedRequest(ctx, stepID, connection.Client, req,
 					modelcontract.ProviderOperationPurposeCompaction)
 				if err != nil {
 					return llm.Response{}, err

@@ -167,7 +167,7 @@ type Engine struct {
 
 	store                       *session.Store
 	eventLog                    session.MaterializedEventLog
-	connection                  *connectionBundle
+	connection                  *PreparedConnection
 	registry                    *tools.Registry
 	cfg                         Config
 	reviewerSuggestionsContract jsoncontract.Structured
@@ -285,7 +285,7 @@ func New(
 			TransportCapabilities: transportCapabilities, RawImageOriginalDetail: cfg.RawImageOriginalDetail,
 		}
 	}
-	connection := newConnectionBundle(*prepared)
+	connection := prepared.snapshot()
 	cfg.InitialConnection = nil
 	if cfg.Reviewer.InheritsConnection && reviewerState.client != nil {
 		reviewerState.connection = connection
@@ -319,8 +319,8 @@ func New(
 		eng.sessionNaming = &pendingSessionNaming{config: *cfg.SessionNaming}
 		eng.cfg.SessionNaming = nil
 	}
-	eng.transcriptState.bindTokenEstimator(connection.estimator)
-	providerCapabilities := connection.requestCapabilities
+	eng.transcriptState.bindTokenEstimator(connection.TokenEstimator)
+	providerCapabilities := connection.RequestCapabilities
 	if eng.cfg.ModelCapabilities == nil {
 		capabilities := llm.LockedModelCapabilitiesForModel(cfg.Model, providerCapabilities)
 		eng.cfg.ModelCapabilities = &capabilities
@@ -423,7 +423,7 @@ func (e *Engine) Close() error {
 	abortErr := e.steerLifecycleClose(steering.LiveToolAbort[*outputReducer]("canceled"))
 	var main llm.Client
 	if connection := e.connectionSnapshot(); connection != nil {
-		main = connection.client
+		main = connection.Client
 	}
 	return errors.Join(interruptErr, abortErr, closeModelClient(main), closeModelClient(e.reviewerState.Client()))
 }
@@ -949,7 +949,7 @@ func (e *Engine) ensureLocked() (session.LockedContract, error) {
 	if locked, ok := e.lockedContractState().Snapshot(); ok {
 		return locked, nil
 	}
-	providerContract := e.connectionSnapshot().requestCapabilities
+	providerContract := e.connectionSnapshot().RequestCapabilities
 
 	lock := session.LockedContract{
 		Model:             e.cfg.Model,
@@ -1004,15 +1004,15 @@ func (e *Engine) ensureLocked() (session.LockedContract, error) {
 // returned unchanged.
 func (e *Engine) generateWithMissingToolOutputRepair(ctx context.Context, stepID string, rebuild func() (llm.Request, error), callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
 	return withConnectionFallback(ctx,
-		func(ctx context.Context, selection ConnectionSelectionRequest) (*connectionBundle, error) {
+		func(ctx context.Context, selection ConnectionSelectionRequest) (*PreparedConnection, error) {
 			return e.selectConnection(ctx, stepID, selection)
 		},
-		func(connection *connectionBundle) (successfulRequestCandidate, error) {
+		func(connection *PreparedConnection) (successfulRequestCandidate, error) {
 			return e.generateRepairAttempt(ctx, stepID, connection, rebuild, callbacks, onAttemptReset)
 		})
 }
 
-func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, connection *connectionBundle, rebuild func() (llm.Request, error), callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
+func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, connection *PreparedConnection, rebuild func() (llm.Request, error), callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
 	for {
 		req, err := rebuild()
 		if err != nil {
@@ -1025,7 +1025,7 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 				return successfulRequestCandidate{}, err
 			}
 		}
-		candidate, err := e.generateWithRetryClient(ctx, stepID, connection.client, req, callbacks, onAttemptReset)
+		candidate, err := e.generateWithRetryClient(ctx, stepID, connection.Client, req, callbacks, onAttemptReset)
 		if err == nil {
 			return candidate, nil
 		}
@@ -1048,7 +1048,7 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 }
 
 func (e *Engine) generateWithRetryClient(ctx context.Context, stepID string, client llm.Client, req llm.Request, callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
-	estimator := e.connectionSnapshot().estimator
+	estimator := e.connectionSnapshot().TokenEstimator
 	observed, err := e.prepareCacheObservedRequest(
 		ctx,
 		stepID,

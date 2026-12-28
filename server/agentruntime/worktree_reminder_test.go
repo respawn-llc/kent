@@ -963,7 +963,7 @@ func TestSubmitUserMessageMaterializesWorktreeReminderBeforeModelFailure(t *test
 
 	successClient := &fakeClient{responses: []llm.Response{finalOutputItemResponse("ok")}}
 	connection := *eng.connectionSnapshot()
-	connection.client = successClient
+	connection.Client = successClient
 	eng.mu.Lock()
 	eng.connection = &connection
 	eng.mu.Unlock()

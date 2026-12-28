@@ -30,7 +30,7 @@ func (e *Engine) fitCompactionInstructions(ctx context.Context, out *compactionO
 	known := append(continuationPrefix(engine, projection), projection.Environment...)
 	request.Items = append(llm.ItemsFromMessages(known), preview...)
 	budget := int(e.contextPolicy.ContextWindowTokens) - request.MaxTokens
-	return out.fitSelectedMessages(e.connectionSnapshot().estimator, request, budget)
+	return out.fitSelectedMessages(e.connectionSnapshot().TokenEstimator, request, budget)
 }
 
 func (out *compactionOutput) fitSelectedMessages(estimator llm.TokenEstimator, request llm.Request, budget int) error {

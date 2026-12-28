@@ -473,7 +473,7 @@ func (e *Engine) requestTools(prompt *workflowruntime.PromptContract) ([]llm.Too
 		return nil, nil
 	}
 	out := make([]llm.Tool, 0, len(defs))
-	caps := e.connectionSnapshot().transportCapabilities
+	caps := e.connectionSnapshot().TransportCapabilities
 	customPatchSupported := caps.SupportsResponsesAPI && caps.IsOpenAIFirstParty
 	for _, d := range defs {
 		tool := llm.Tool{Name: string(d.ID), Description: d.Description, Schema: d.Schema}

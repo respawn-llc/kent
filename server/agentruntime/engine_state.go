@@ -515,7 +515,7 @@ func (e *Engine) FastModeEnabled() bool {
 }
 
 func (e *Engine) FastModeAvailable() bool {
-	return llm.SupportsFastModeProvider(e.connectionSnapshot().transportCapabilities)
+	return llm.SupportsFastModeProvider(e.connectionSnapshot().TransportCapabilities)
 }
 
 func (e *Engine) ReviewerFrequency() string {
@@ -837,7 +837,7 @@ func (e *Engine) transcriptRuntimeState() *transcriptRuntimeState {
 	defer e.mu.Unlock()
 	if e.transcriptState == nil {
 		e.transcriptState = newTranscriptRuntimeState(transcriptWorkingDir(e.cfg.TranscriptWorkingDir, e.store.Meta().WorkspaceRoot))
-		e.transcriptState.bindTokenEstimator(e.connection.estimator)
+		e.transcriptState.bindTokenEstimator(e.connection.TokenEstimator)
 	}
 	return e.transcriptState
 }

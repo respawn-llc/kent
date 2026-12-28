@@ -26,7 +26,7 @@ func TestGenerateWithRetryPropagatesContextCancellation(t *testing.T) {
 	go func() {
 		_, err := engine.generateWithRetryClient(ctx,
 			runtimeTestStepID("step"),
-			engine.connectionSnapshot().client,
+			engine.connectionSnapshot().Client,
 			llm.Request{ToolChoiceMode: llm.ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, llm.StreamCallbacks{}, nil)
 		done <- err
 	}()

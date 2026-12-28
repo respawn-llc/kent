@@ -43,7 +43,7 @@ func (e *Engine) prepareReviewerRequest(
 	}
 	return preparedReviewerRequest{
 		originStepID: originStepID,
-		connection:   &connectionBundle{id: e.cfg.Reviewer.ConnectionID, client: reviewerClient},
+		connection:   &PreparedConnection{ID: e.cfg.Reviewer.ConnectionID, Client: reviewerClient},
 		source:       req,
 	}, nil
 }
@@ -65,19 +65,19 @@ func (e *Engine) runReviewer(
 	return parseReviewerSuggestionsObject(e.reviewerSuggestionsContract, *resp.Assistant.Content), nil
 }
 
-func (e *Engine) reviewerClientForConnection(bundle *connectionBundle) (llm.Client, error) {
+func (e *Engine) reviewerClientForConnection(bundle *PreparedConnection) (llm.Client, error) {
 	return e.reviewerRuntimeState().clientForConnection(bundle, func() (llm.Client, error) {
-		return e.cfg.Reviewer.ConnectionClientFactory(*bundle.id)
+		return e.cfg.Reviewer.ConnectionClientFactory(*bundle.ID)
 	})
 }
 
 func (e *Engine) dispatchReviewerRequest(ctx context.Context, prepared preparedReviewerRequest) (llm.Response, error) {
 	var attempt cacheObservedRequest
-	return withConnectionFallback(ctx, func(ctx context.Context, request ConnectionSelectionRequest) (*connectionBundle, error) {
+	return withConnectionFallback(ctx, func(ctx context.Context, request ConnectionSelectionRequest) (*PreparedConnection, error) {
 		selection, err := await(ctx, e, eiq.PrepareReviewer[runtimeReducer](reviewerPreparation{prepared, request}))
 		attempt = selection.attempt
 		return selection.bundle, err
-	}, func(*connectionBundle) (llm.Response, error) {
+	}, func(*PreparedConnection) (llm.Response, error) {
 		return llm.GenerateWithRetry(ctx, attempt.generate, llm.GenerationRetryOptions{Schedule: generationRetrySchedule})
 	})
 }
@@ -88,7 +88,7 @@ type reviewerPreparation struct {
 }
 
 type preparedReviewerConnection struct {
-	bundle  *connectionBundle
+	bundle  *PreparedConnection
 	attempt cacheObservedRequest
 }
 
@@ -98,7 +98,7 @@ func (r runtimeReducer) PrepareReviewer(ctx context.Context, p reviewerPreparati
 	var selection preparedReviewerConnection
 	var err error
 	if e.cfg.Reviewer.InheritsConnection {
-		selection.bundle, err = e.selectConnectionWithPreparation(ctx, prepared.originStepID.String(), request, func(bundle *connectionBundle) error {
+		selection.bundle, err = e.selectConnectionWithPreparation(ctx, prepared.originStepID.String(), request, func(bundle *PreparedConnection) error {
 			var err error
 			selection.attempt, err = e.prepareReviewerAttempt(ctx, prepared, bundle)
 			return err
@@ -106,8 +106,8 @@ func (r runtimeReducer) PrepareReviewer(ctx context.Context, p reviewerPreparati
 		return selection, err
 	}
 	selection.bundle = prepared.connection
-	if request.Reason != ConnectionRemoved && selection.bundle.id != nil && e.cfg.Reviewer.ResolveConnection != nil {
-		request.Current = *selection.bundle.id
+	if request.Reason != ConnectionRemoved && selection.bundle.ID != nil && e.cfg.Reviewer.ResolveConnection != nil {
+		request.Current = *selection.bundle.ID
 		replacement, err := e.cfg.Reviewer.ResolveConnection(ctx, request)
 		if err != nil {
 			return preparedReviewerConnection{}, err
@@ -120,10 +120,10 @@ func (r runtimeReducer) PrepareReviewer(ctx context.Context, p reviewerPreparati
 	return selection, err
 }
 
-func (e *Engine) prepareReviewerAttempt(ctx context.Context, prepared preparedReviewerRequest, bundle *connectionBundle) (cacheObservedRequest, error) {
-	client := prepared.connection.client
+func (e *Engine) prepareReviewerAttempt(ctx context.Context, prepared preparedReviewerRequest, bundle *PreparedConnection) (cacheObservedRequest, error) {
+	client := prepared.connection.Client
 	var err error
-	if e.cfg.Reviewer.InheritsConnection && bundle.id != nil {
+	if e.cfg.Reviewer.InheritsConnection && bundle.ID != nil {
 		client, err = e.reviewerClientForConnection(bundle)
 		if err != nil {
 			return cacheObservedRequest{}, err

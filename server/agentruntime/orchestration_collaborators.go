@@ -39,7 +39,7 @@ type stepLoopResult struct {
 
 type preparedReviewerRequest struct {
 	originStepID runtimeids.StepID
-	connection   *connectionBundle
+	connection   *PreparedConnection
 	source       llm.Request
 }
 
