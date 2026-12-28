@@ -2,17 +2,18 @@ import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import type { ChatApi, ChatSessionTarget, PromptAnswerBatchInput } from "@/api";
-import { chatQuestionBatchSelection, queryAtom, type ChatRuntimeOwner } from "@/app-facade";
+import type { ChatApi, PromptAnswerBatchInput } from "@/api";
+import { queryAtom, type ChatRuntimeOwner } from "@/app-facade";
 import {
   emptyPickerState,
-  isPickerDraftComplete,
   pickerBatch,
   transitionPicker,
   type PickerAction,
   type PickerState,
 } from "./promptPickerState";
 import { pickerAnswer } from "./pickerAnswer";
+
+export type PickerInput = Readonly<{ action: PickerAction; focusField?: () => void }>;
 
 export function createPromptPickerViewModel({
   owner,
@@ -74,18 +75,15 @@ export function createPromptPickerViewModel({
     return { observer, request: queryAtom(observer) };
   });
   const request = Atom.make((get) => get(get(requests).request));
-  const dispatch = Atom.fn<{ action: PickerAction; focusField?: () => void }>()(
+  const dispatch = Atom.fn<PickerInput>()(
     (input, get) =>
       Effect.gen(function* () {
         const { observer } = get(requests);
-        if (interactionRestricted !== undefined && get(interactionRestricted) && input.action.kind !== "sync")
-          return;
-        if (
-          observer.getCurrentResult().isPending &&
-          input.action.kind !== "navigate" &&
-          input.action.kind !== "sync"
-        )
-          return;
+        const selection = input.action.kind === "select-notified-question";
+        if (!selection && input.action.kind !== "sync") {
+          if (interactionRestricted !== undefined && get(interactionRestricted)) return;
+          if (observer.getCurrentResult().isPending && input.action.kind !== "navigate") return;
+        }
         const previous = get(state);
         const transition = transitionPicker(previous, get(runtime).pendingPrompts, input.action);
         get.set(state, transition.state);
@@ -108,22 +106,5 @@ export function createPromptPickerViewModel({
   const observation: Atom.Atom<PickerState> = state;
   const prompts = Atom.make((get) => get(runtime).pendingPrompts);
   const transcript = Atom.make((get) => get(runtime).observation.kind);
-  const selectAttentionBatch = Atom.fnSync<ChatSessionTarget>()((target, get) => {
-    const intent = get(chatQuestionBatchSelection);
-    if (intent === null || intent.target.projectID !== target.projectID ||
-        intent.target.sessionID !== target.sessionID) return;
-    const snapshot = get(runtime);
-    if (snapshot.observation.kind === "loading") return;
-    get.set(chatQuestionBatchSelection, null);
-    if (snapshot.observation.kind !== "observing") return;
-    const previous = get(state);
-    const first = pickerBatch(snapshot.pendingPrompts).find((prompt) => {
-      if (prompt.kind !== "ordinary" || prompt.questionBatchNotificationID !== intent.uuid) return false;
-      const draft = previous.drafts.get(prompt.toolCallID);
-      return draft !== undefined && !isPickerDraftComplete(draft);
-    });
-    if (first !== undefined && first.toolCallID !== previous.current)
-      get.set(state, { ...previous, current: first.toolCallID });
-  });
-  return { state: observation, request, dispatch, prompts, transcript, selectAttentionBatch } as const;
+  return { state: observation, request, dispatch, prompts, transcript } as const;
 }

@@ -370,6 +370,16 @@ message AttentionNotificationID {
     (buf.validate.field).string.min_len = 1,
     (buf.validate.field).string.(kent.api.shared.nonblank) = true
   ];
+  option (buf.validate.message).cel = {
+    id: "kent.workflow_task.session_question_batch_uuid"
+    message: "Session Question batch ID must be canonical lowercase UUID v4 text"
+    expression:
+      "this.kind != 5 || (size(this.uuid) == 36 && "
+      "[8, 13, 18, 23].all(i, this.uuid.charAt(i) == '-') && "
+      "size(this.uuid.replace('-', '')) == 32 && "
+      "this.uuid.replace('-', '').split('').all(c, (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) && "
+      "this.uuid.charAt(14) == '4' && this.uuid.charAt(19) in ['8', '9', 'a', 'b'])"
+  };
 }
 
 message WorkflowApprovalState {
@@ -489,7 +499,8 @@ message AttentionNotification {
       "(this.id.kind == 2 && has(this.approval)) || "
       "(this.id.kind == 3 && has(this.workflow_approval)) || "
       "(this.id.kind == 4 && has(this.interrupted_current_node)) || "
-      "(this.id.kind == 5 && has(this.question) && has(this.target.session_prompt))"
+      "(this.id.kind == 5 && has(this.question) && has(this.target.session_prompt) && "
+      "this.question.display_count > 1 && !has(this.question.access_file_count))"
   };
   option (buf.validate.message).cel = {
     id: "kent.workflow_task.notification_approval_target"

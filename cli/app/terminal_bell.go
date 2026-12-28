@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"core/cli/tui/transcriptrender"
 	"core/shared/clientui"
@@ -177,14 +178,26 @@ func (h *bellHooks) onAttentionNotification(evt clientui.AttentionNotificationEv
 	if body == "" {
 		body = attentionNotificationFallbackBody(*notification)
 	}
-	if notification.ID.Kind == clientui.AttentionNotificationKindSessionQuestionBatch {
-		body = fmt.Sprintf("%d questions · %s", notification.Question.DisplayCount, body)
-	}
-	message := h.formatMessage(attentionNotificationTitle(*notification) + ": " + body)
 	if h.focusedForAttention() {
 		h.notifier.Bell()
 		return
 	}
+	label := attentionNotificationTitle(*notification)
+	if notification.ID.Kind == clientui.AttentionNotificationKindSessionQuestionBatch {
+		description := fmt.Sprintf("%s: %d questions", label, notification.Question.DisplayCount)
+		title := terminalNotificationSingleLine(h.notificationSessionTitle())
+		if title == "" {
+			title = defaultSessionTitle
+		}
+		title = truncateNotificationText(title, terminalNotificationPreviewLimit-utf8.RuneCountInString(": "+description))
+		message := title + ": " + description
+		if available := terminalNotificationPreviewLimit - utf8.RuneCountInString(message+" · "); available > 3 {
+			message += " · " + truncateNotificationText(terminalNotificationSingleLine(body), available)
+		}
+		h.notifier.Notify(message)
+		return
+	}
+	message := h.formatMessage(label + ": " + body)
 	h.notifier.Notify(message)
 }
 
@@ -283,11 +296,14 @@ func notificationMarkdownPreview(
 }
 
 func (h *bellHooks) formatMessage(message string) string {
-	title := defaultSessionTitle
+	return formatTerminalNotificationMessage(h.notificationSessionTitle(), message)
+}
+
+func (h *bellHooks) notificationSessionTitle() string {
 	if h != nil && h.title != nil {
-		title = h.title()
+		return h.title()
 	}
-	return formatTerminalNotificationMessage(title, message)
+	return defaultSessionTitle
 }
 
 func formatTerminalNotificationMessage(title, message string) string {
@@ -296,11 +312,15 @@ func formatTerminalNotificationMessage(title, message string) string {
 		title = defaultSessionTitle
 	}
 	composed := terminalNotificationSingleLine(title + ": " + message)
-	runes := []rune(composed)
-	if len(runes) <= terminalNotificationPreviewLimit {
-		return composed
+	return truncateNotificationText(composed, terminalNotificationPreviewLimit)
+}
+
+func truncateNotificationText(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
 	}
-	return string(runes[:terminalNotificationPreviewLimit-3]) + "..."
+	return string(runes[:limit-3]) + "..."
 }
 
 func terminalNotificationSingleLine(text string) string {

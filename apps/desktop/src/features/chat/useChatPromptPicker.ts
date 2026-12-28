@@ -1,12 +1,20 @@
-import { useLayoutEffect, useMemo } from "react";
+import { useContext, useLayoutEffect, useMemo } from "react";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
+import * as Effect from "effect/Effect";
 import { useQueryClient } from "@tanstack/react-query";
 import { errorMessage, type ChatSettingsTarget } from "@/api";
-import { chatQuestionBatchSelection, useAppServices, useOptionalChatRuntimeOwner } from "@/app-facade";
+import {
+  ChatQuestionBatchLocation,
+  chatQuestionBatchSelection,
+  useAppServices,
+  useOptionalChatRuntimeOwner,
+} from "@/app-facade";
 import { showStatusToast } from "@/ui";
 import { appI18n } from "@/i18n";
-import { createPromptPickerViewModel } from "./PromptPickerViewModel";
+import { createPromptPickerViewModel, type PickerInput } from "./PromptPickerViewModel";
+
+const noPickerDispatch = Atom.fn<PickerInput>()(() => Effect.void);
 
 export function useChatPromptPicker(
   target: ChatSettingsTarget | null,
@@ -43,7 +51,6 @@ export function useChatPromptPicker(
       dispatch: model.dispatch,
       prompts: get(model.prompts),
       transcript: get(model.transcript),
-      selectAttentionBatch: model.selectAttentionBatch,
     }));
   }, [owner, client, api, logger, target, interactionRestricted]);
   const commentary = useMemo(
@@ -54,21 +61,22 @@ export function useChatPromptPicker(
       }),
     [presentation],
   );
-  const selectAttentionBatch = useMemo(
-    () =>
-      Atom.fnSync()((_, get) => {
-        const current = get(presentation);
-        if (current !== null) get.set(current.selectAttentionBatch, current.target);
-      }),
-    [presentation],
-  );
   const editCommentary = useAtomSet(commentary);
-  const selectBatch = useAtomSet(selectAttentionBatch);
-  const intent = useAtomValue(chatQuestionBatchSelection);
   const picker = useAtomValue(presentation);
-  const transcript = picker?.transcript;
+  const location = useContext(ChatQuestionBatchLocation);
+  const intent = useAtomValue(chatQuestionBatchSelection);
+  const setIntent = useAtomSet(chatQuestionBatchSelection);
+  const dispatch = useAtomSet(picker?.dispatch ?? noPickerDispatch);
   useLayoutEffect(() => {
-    if (intent !== null && transcript !== undefined && transcript !== "loading") selectBatch(undefined);
-  }, [intent, transcript, selectBatch]);
+    if (intent === null || picker === null || intent.location !== location ||
+        intent.target.projectID !== picker.target.projectID || intent.target.sessionID !== picker.target.sessionID ||
+        (picker.transcript === "loading" && picker.prompts.length === 0)) return;
+    let accepted = false;
+    setIntent((current) => {
+      accepted = current === intent;
+      return accepted ? null : current;
+    });
+    if (accepted) dispatch({ action: { kind: "select-notified-question", uuid: intent.uuid } });
+  }, [intent, location, picker, dispatch, setIntent]);
   return picker === null ? null : { ...picker, editCommentary };
 }

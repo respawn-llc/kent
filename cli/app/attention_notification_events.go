@@ -33,14 +33,13 @@ func (m *uiModel) notifyPendingTranscriptPromptActivation() {
 		(m.surface() != uiSurfaceOngoingTranscript && m.surface() != uiSurfaceAsk) ||
 		m.inputMode() != uiInputModeAsk ||
 		m.ask.current == nil ||
-		m.ask.activeProjection == nil ||
-		m.ask.activeProjection.pendingActivationPreview == nil {
+		m.ask.activeProjection == nil {
 		return
 	}
-	projectedPreview := *m.ask.activeProjection.pendingActivationPreview
+	preview := m.ask.activeProjection.pendingActivationPreview
 	m.ask.activeProjection.pendingActivationPreview = nil
 	prompt := m.ask.current.prompt
-	if m.promptAttention == nil || prompt.Status != transcriptpb.PromptStatus_PROMPT_STATUS_PENDING {
+	if prompt.Status != transcriptpb.PromptStatus_PROMPT_STATUS_PENDING {
 		return
 	}
 	id := clientui.AttentionNotificationID{
@@ -49,15 +48,19 @@ func (m *uiModel) notifyPendingTranscriptPromptActivation() {
 	}
 	count := 1
 	if noticeID := prompt.QuestionBatchNotificationId; noticeID != nil {
-		if last := m.ask.lastNotifiedQuestionBatch; last != nil && *last == *noticeID {
+		if last := m.ask.lastShownQuestionBatch; last != nil && *last == *noticeID {
 			return
 		}
-		m.ask.lastNotifiedQuestionBatch = noticeID
+		m.ask.lastShownQuestionBatch = noticeID
 		id = clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindSessionQuestionBatch, UUID: *noticeID}
 		count = len(prompt.GetQuestion().GetBatch().GetToolCallIds())
 	} else if transcriptPromptIsApproval(prompt) {
 		id.Kind = clientui.AttentionNotificationKindApproval
 	}
+	if preview == nil || m.promptAttention == nil {
+		return
+	}
+	projectedPreview := *preview
 	notification := clientui.AttentionNotification{
 		ID:         id,
 		OccurredAt: transcriptPromptCreatedAt(prompt),
