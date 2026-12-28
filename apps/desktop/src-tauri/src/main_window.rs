@@ -228,7 +228,11 @@ fn show_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<()
             .run_on_main_thread(move || {
                 let result = shown_window
                     .gtk_window()
-                    .map(|native_window| native_window.present())
+                    .map(|native_window| {
+                        // Popups start with a hidden webview container inside the toplevel.
+                        native_window.show_all();
+                        native_window.present();
+                    })
                     .map_err(|error| error.to_string());
                 sender
                     .send(result)
