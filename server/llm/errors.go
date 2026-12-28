@@ -65,6 +65,11 @@ func IsAuthenticationError(err error) bool {
 
 func IsUsageExhaustionError(err error) bool { return llmerrors.IsUsageExhaustionError(err) }
 
+func IsLongRetryError(err error) bool {
+	var providerErr *ProviderAPIError
+	return errors.As(err, &providerErr) && providerErr.Code == UnifiedErrorCodeProviderOverload
+}
+
 func IsNonRetriableModelError(err error) bool {
 	return errors.Is(err, ErrInvalidRequest) || errors.Is(err, ErrUnsupportedToolChoicePolicy) || llmerrors.IsNonRetriableModelError(err)
 }

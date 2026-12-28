@@ -55,8 +55,14 @@ func newDeepSeekErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: providerID, decode: decodeResponsesErrorPayload,
 		classify: func(status *int, code, _ string) UnifiedErrorCode {
-			if status != nil && *status == http.StatusPaymentRequired {
-				return UnifiedErrorCodeUsageExhausted
+			// https://api-docs.deepseek.com/quick_start/error_codes/
+			if status != nil {
+				switch *status {
+				case http.StatusPaymentRequired:
+					return UnifiedErrorCodeUsageExhausted
+				case http.StatusServiceUnavailable:
+					return UnifiedErrorCodeProviderOverload
+				}
 			}
 			return classifyResponsesErrorCode(status, code)
 		},
