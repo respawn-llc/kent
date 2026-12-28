@@ -94,7 +94,9 @@ func (p *Persistence) Options() []session.StoreOption {
 	return []session.StoreOption{
 		session.WithPersistenceObserver(p),
 		session.WithPersistedSessionResolver(p),
-		session.WithAppendStateResolver(recordstore.Project(p.ResolvePersistedSession, session.PersistedSessionRecord.AppendState)),
+		session.WithAppendStateResolver(recordstore.Project(p.ResolvePersistedSession, func(record session.PersistedSessionRecord) session.AppendState {
+			return session.AppendState{SessionDir: record.SessionDir, LastSequence: record.Meta.LastSequence}
+		})),
 		session.WithSessionContextFactWriter(p),
 		session.WithRecordStorage(p.recordStorage),
 	}

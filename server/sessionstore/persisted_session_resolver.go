@@ -20,7 +20,7 @@ type PersistedSessionRecord struct {
 	ContextFacts SessionContextFacts
 }
 
-func (r PersistedSessionRecord) AppendState() AppendState {
+func (r PersistedSessionRecord) appendState() AppendState {
 	return AppendState{SessionDir: r.SessionDir, LastSequence: r.Meta.LastSequence}
 }
 

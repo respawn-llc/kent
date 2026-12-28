@@ -112,7 +112,7 @@ func (p *testSessionMetadata) ResolvePersistedSession(_ context.Context, session
 }
 
 func withTestAppendState(resolver PersistedSessionResolver) StoreOption {
-	return WithAppendStateResolver(recordstore.Project(resolver.ResolvePersistedSession, PersistedSessionRecord.AppendState))
+	return WithAppendStateResolver(recordstore.Project(resolver.ResolvePersistedSession, PersistedSessionRecord.appendState))
 }
 
 func (p *testSessionMetadata) sharedStore() *recordstore.Store[PersistedSessionRecord] {
