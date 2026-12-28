@@ -127,23 +127,18 @@ func (s *transcriptRuntimeState) CompleteLiveTool(callID runtimeids.ToolCallID) 
 	s.liveTools.Complete(callID)
 }
 
-func (s *transcriptRuntimeState) ToolCallSnapshot(callID runtimeids.ToolCallID) (llm.ToolCall, bool, error) {
+func (s *transcriptRuntimeState) ToolPresentation(callID runtimeids.ToolCallID) (*transcript.ToolCallMeta, error) {
 	if start, ok := s.liveTools.Lookup(callID); ok && start.Presentation != nil {
-		presentation, err := transcript.TryEncodeToolCallMeta(*start.Presentation)
-		if err != nil {
-			return llm.ToolCall{}, false, fmt.Errorf(
-				"encode live tool call presentation snapshot: %w",
-				err,
-			)
+		if !start.Presentation.Valid() {
+			return nil, fmt.Errorf("invalid live tool presentation for %q", callID)
 		}
-		return llm.ToolCall{
-			ID:           start.ToolCallID,
-			Name:         start.ToolName,
-			Presentation: presentation,
-		}, true, nil
+		return start.Presentation, nil
 	}
 	call, ok := s.toolCallSnapshot(callID)
-	return call, ok, nil
+	if !ok {
+		return nil, nil
+	}
+	return transcriptToolCallMetaChecked(call, s.WorkingDir())
 }
 
 func (s *transcriptRuntimeState) LiveToolSnapshot() []TranscriptLiveToolStart {
