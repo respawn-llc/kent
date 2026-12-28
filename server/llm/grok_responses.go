@@ -88,7 +88,7 @@ func (grokResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, re
 	return applyResponseTextConfig(request, "", out)
 }
 
-func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request ResponsesRequest, preparation responsesDispatchPreparation, windowTokens int) (ResponsesCompactionResponse, error) {
+func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request ResponsesRequest, preparation responsesDispatchPreparation) (ResponsesCompactionResponse, error) {
 	payload, err := transport.buildPayload(request, preparation.mode, preparation.providerCaps)
 	if err != nil {
 		return ResponsesCompactionResponse{}, err
@@ -117,7 +117,7 @@ func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport
 	evidence.ProviderID = textutil.Value(preparation.variant.ProviderID)
 	evidence.RequestedModel = request.Model
 	evidence.RequestedServiceTier = transport.providerUsageRequestEvidence(request, preparation, payload).RequestedServiceTier
-	usage, err := preparation.variant.ResponsesPolicy.usage(response.Usage, windowTokens)
+	usage, err := preparation.variant.ResponsesPolicy.usage(response.Usage, transport.ContextWindowTokens)
 	if err != nil {
 		return ResponsesCompactionResponse{}, err
 	}

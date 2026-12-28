@@ -18,7 +18,6 @@ import (
 	"core/shared/textutil"
 
 	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
 )
 
@@ -112,54 +111,47 @@ func (t *HTTPTransport) Generate(ctx context.Context, request ResponsesRequest, 
 	if err != nil {
 		return ResponsesResponse{}, err
 	}
-	compressionOption := requestCompressionOption(preparation.variant)
+	return t.streamResponses(ctx, request, preparation, payload, callbacks, providerAttemptGenerate)
+}
 
+func (t *HTTPTransport) streamResponses(
+	ctx context.Context,
+	request ResponsesRequest,
+	preparation responsesDispatchPreparation,
+	payload responses.ResponseNewParams,
+	callbacks StreamCallbacks,
+	operation providerAttemptOperation,
+) (result ResponsesResponse, err error) {
+	variant := preparation.variant
 	service := responses.NewResponseService(
 		option.WithBaseURL(t.serviceBaseURL()),
 		option.WithHTTPClient(t.streamingHTTPClient()),
 		option.WithMaxRetries(0),
 	)
 	reqOpts := t.buildRequestOptions(request, preparation)
-	reqOpts = append(reqOpts, compressionOption)
 	var rawResp *http.Response
-	reqOpts = append(reqOpts, option.WithResponseInto(&rawResp))
+	reqOpts = append(reqOpts, requestCompressionOption(variant), option.WithResponseInto(&rawResp))
 
 	requestEvidence := t.providerUsageRequestEvidence(request, preparation, payload)
-	attempt := t.startProviderAttempt(ctx, request, preparation, requestEvidence.RequestedServiceTier, providerAttemptGenerate)
-	if err := request.ObserveAttempt.beforeSend(payload); err != nil {
+	attempt := t.startProviderAttempt(ctx, request, preparation, requestEvidence.RequestedServiceTier, operation)
+	streamCtx := ctx
+	readOperation := "read responses stream events"
+	if operation == providerAttemptCompact {
+		watchdog := newStreamIdleWatchdog(ctx, t.Client.Timeout)
+		defer watchdog.stop()
+		streamCtx = watchdog.ctx
+		callbacks.OnStreamActivity = watchdog.ping
+		readOperation = "read responses compaction stream events"
+	} else if err := request.ObserveAttempt.beforeSend(payload); err != nil {
 		return ResponsesResponse{}, err
 	}
-	stream := service.NewStreaming(ctx, payload, reqOpts...)
+	defer func() { attempt.finish(ctx, rawResp, err) }()
+	stream := service.NewStreaming(streamCtx, payload, reqOpts...)
 	defer func() { _ = stream.Close() }()
 
-	turnStateObserver := codexTurnStateObserver(preparation.projection, request.CodexDispatch)
-	return consumeResponsesStream(
-		ctx,
-		stream,
-		rawResp,
-		turnStateObserver,
-		preparation.variant,
-		t.ContextWindowTokens,
-		callbacks,
-		requestEvidence,
-		attempt,
-	)
-}
-
-func consumeResponsesStream(
-	ctx context.Context,
-	stream *ssestream.Stream[responses.ResponseStreamEventUnion],
-	rawResp *http.Response,
-	dispatch *CodexDispatchContext,
-	variant ProviderVariantContract,
-	windowTokens int,
-	callbacks StreamCallbacks,
-	requestEvidence modelcontract.ProviderUsageEvidence,
-	attempt *providerAttemptDiagnostic,
-) (result ResponsesResponse, err error) {
-	defer func() { attempt.finish(ctx, rawResp, err) }()
+	dispatch := codexTurnStateObserver(preparation.projection, request.CodexDispatch)
 	providerID := variant.ProviderID
-	accumulator := newResponseStreamAccumulator(callbacks, windowTokens, variant.ResponsesPolicy)
+	accumulator := newResponseStreamAccumulator(callbacks, t.ContextWindowTokens, variant.ResponsesPolicy)
 	accumulator.attempt = attempt
 	headersObserved := false
 	var eventValidationErr error
@@ -172,9 +164,9 @@ func consumeResponsesStream(
 		event := stream.Current()
 		// The generated union decoder accepts some non-string discriminator values.
 		var eventType string
-		if !event.JSON.Type.Valid() ||
+		if operation == providerAttemptGenerate && (!event.JSON.Type.Valid() ||
 			json.Unmarshal([]byte(event.JSON.Type.Raw()), &eventType) != nil ||
-			eventType == "" {
+			eventType == "") {
 			eventValidationErr = newOpenAIProviderContractError(
 				providerID,
 				rawResp,
@@ -184,68 +176,63 @@ func consumeResponsesStream(
 		}
 		accumulator.Consume(event)
 		if err := accumulator.Err(providerID, newResponsesStatus(rawResp)); err != nil {
-			return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(err, rawResp, "read responses stream events")
+			return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(err, rawResp, readOperation)
 		}
 	}
 	observeCodexTurnStateResponseHeader(dispatch, rawResp, &headersObserved)
 	streamErr := stream.Err()
-	if eventValidationErr != nil {
-		streamErr = eventValidationErr
+	if operation == providerAttemptCompact {
+		if streamErr != nil {
+			if errors.Is(context.Cause(streamCtx), ErrModelStreamStalled) {
+				return ResponsesResponse{}, fmt.Errorf("model stream stalled: %w", ErrModelStreamStalled)
+			}
+			return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(streamErr, rawResp, readOperation)
+		}
+		if !accumulator.hasCompleted() {
+			return ResponsesResponse{}, newOpenAIProviderContractError(providerID, rawResp, errors.New(openAIResponsesStreamEndedBeforeTerminalMessage))
+		}
+	} else {
+		if eventValidationErr != nil {
+			streamErr = eventValidationErr
+		}
+		if err := generationStreamError(ctx, providerID, rawResp, accumulator.hasCompleted(), streamErr); err != nil {
+			return ResponsesResponse{}, err
+		}
 	}
-	if streamErr != nil {
-		err := streamErr
-		if accumulator.hasCompleted() && !callerCanceledStreamRead(ctx) {
-			return responseFromStreamAccumulator(accumulator, providerID, rawResp, requestEvidence)
-		}
-		if rawResp != nil && rawResp.StatusCode >= 300 {
-			return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(err, rawResp, "read responses stream events")
-		}
-		if rawResp != nil && isResponsesStreamFramingError(err) {
-			return ResponsesResponse{}, fmt.Errorf(
-				"read responses stream events: %w",
-				newOpenAIProviderContractError(
-					providerID,
-					rawResp,
-					fmt.Errorf("%s: %w", openAIResponsesStreamEndedBeforeTerminalMessage, err),
-				),
-			)
-		}
-		if rawResp != nil && isResponsesStreamReadTruncation(err) {
-			return ResponsesResponse{}, fmt.Errorf(
-				"read responses stream events: %w",
-				newOpenAIResponsesStreamPrematureEndError(
-					providerID,
-					rawResp,
-					fmt.Errorf("%s: %w", openAIResponsesStreamEndedBeforeTerminalMessage, err),
-				),
-			)
-		}
-		return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(err, rawResp, "read responses stream events")
+	response, err := responseFromStreamAccumulator(accumulator, providerID, rawResp, requestEvidence)
+	if err != nil {
+		return ResponsesResponse{}, err
 	}
-	if !accumulator.hasCompleted() {
-		if rawResp == nil {
-			return ResponsesResponse{}, fmt.Errorf("read responses stream events: %w", errors.New(openAIResponsesStreamEndedBeforeTerminalMessage))
+	if operation == providerAttemptCompact {
+		checkpoint, err := requireSingleEncryptedCompactionOutput(response.OutputItems)
+		if err != nil {
+			return ResponsesResponse{}, newOpenAIProviderContractError(providerID, rawResp, err)
 		}
-		if rawResp.StatusCode < 300 {
-			return ResponsesResponse{}, fmt.Errorf(
-				"read responses stream events: %w",
-				newOpenAIResponsesStreamPrematureEndError(
-					providerID,
-					rawResp,
-					errors.New(openAIResponsesStreamEndedBeforeTerminalMessage),
-				),
-			)
-		}
-		return ResponsesResponse{}, fmt.Errorf(
-			"read responses stream events: %w",
-			newOpenAIProviderContractError(
-				providerID,
-				rawResp,
-				errors.New(openAIResponsesStreamEndedBeforeTerminalMessage),
-			),
-		)
+		response.OutputItems = []ResponseItem{checkpoint}
 	}
-	return responseFromStreamAccumulator(accumulator, providerID, rawResp, requestEvidence)
+	return response, nil
+}
+
+func generationStreamError(ctx context.Context, providerID string, rawResp *http.Response, completed bool, err error) error {
+	if completed && (err == nil || !callerCanceledStreamRead(ctx)) {
+		return nil
+	}
+	cause := errors.New(openAIResponsesStreamEndedBeforeTerminalMessage)
+	if err != nil {
+		if rawResp == nil || rawResp.StatusCode >= 300 ||
+			(!isResponsesStreamFramingError(err) && !isResponsesStreamReadTruncation(err)) {
+			return newResponsesRequestErrorMapper(providerID).Map(err, rawResp, "read responses stream events")
+		}
+		cause = fmt.Errorf("%s: %w", openAIResponsesStreamEndedBeforeTerminalMessage, err)
+	}
+	if rawResp != nil {
+		if rawResp.StatusCode >= 300 || isResponsesStreamFramingError(err) {
+			cause = newOpenAIProviderContractError(providerID, rawResp, cause)
+		} else {
+			cause = newOpenAIResponsesStreamPrematureEndError(providerID, rawResp, cause)
+		}
+	}
+	return fmt.Errorf("read responses stream events: %w", cause)
 }
 
 func responseFromStreamAccumulator(
@@ -381,7 +368,7 @@ func (t *HTTPTransport) Compact(ctx context.Context, request ResponsesRequest) (
 	if !preparation.variant.Capabilities.SupportsResponsesCompact {
 		return ResponsesCompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", preparation.providerCaps.ProviderID)
 	}
-	return preparation.variant.ResponsesPolicy.compact(ctx, t, request, preparation, t.ContextWindowTokens)
+	return preparation.variant.ResponsesPolicy.compact(ctx, t, request, preparation)
 }
 
 func (t *HTTPTransport) identifyProviderError(err error) {
@@ -449,76 +436,6 @@ func (t *HTTPTransport) projectDispatch(sessionID string, model string, dispatch
 		variant:      variant,
 		providerCaps: providerCaps,
 		projection:   projection,
-	}, nil
-}
-
-func (t *HTTPTransport) compactResponsesTriggerV2(ctx context.Context, request ResponsesRequest, authHeader string, mode OpenAIAuthMode, variant ProviderVariantContract, providerCaps ProviderCapabilities, windowTokens int, projection *codexDispatchProjection) (result ResponsesCompactionResponse, err error) {
-	payload, err := t.requestPayloadBuilder(providerCaps, variant.ResponsesPolicy).BuildCompactV2(request, mode)
-	if err != nil {
-		return ResponsesCompactionResponse{}, err
-	}
-	applyCodexClientMetadata(&payload, projection, nil)
-	compressionOption := requestCompressionOption(variant)
-	service := responses.NewResponseService(
-		option.WithBaseURL(t.serviceBaseURL()),
-		option.WithHTTPClient(t.streamingHTTPClient()),
-		option.WithMaxRetries(0),
-	)
-	reqOpts := t.buildRequestOptions(request, responsesDispatchPreparation{authHeader: authHeader, mode: mode, variant: variant, providerCaps: providerCaps, projection: projection})
-	reqOpts = append(reqOpts, compressionOption)
-	var rawResp *http.Response
-	reqOpts = append(reqOpts, option.WithResponseInto(&rawResp))
-	watchdog := newStreamIdleWatchdog(ctx, t.Client.Timeout)
-	defer watchdog.stop()
-	requestEvidence := t.providerUsageRequestEvidence(
-		request,
-		responsesDispatchPreparation{mode: mode, variant: variant, providerCaps: providerCaps},
-		payload,
-	)
-	attempt := t.startProviderAttempt(ctx, request, responsesDispatchPreparation{
-		mode: mode, variant: variant, projection: projection,
-	}, requestEvidence.RequestedServiceTier, providerAttemptCompact)
-	defer func() { attempt.finish(ctx, rawResp, err) }()
-	stream := service.NewStreaming(watchdog.ctx, payload, reqOpts...)
-	defer func() { _ = stream.Close() }()
-
-	accumulator := newResponseStreamAccumulator(StreamCallbacks{}, windowTokens, variant.ResponsesPolicy)
-	accumulator.attempt = attempt
-	turnStateObserver := codexTurnStateObserver(projection, request.CodexDispatch)
-	headersObserved := false
-	observeCodexTurnStateResponseHeader(turnStateObserver, rawResp, &headersObserved)
-	for stream.Next() {
-		observeCodexTurnStateResponseHeader(turnStateObserver, rawResp, &headersObserved)
-		watchdog.ping()
-		event := stream.Current()
-		accumulator.Consume(event)
-		if err := accumulator.Err(variant.ProviderID, newResponsesStatus(rawResp)); err != nil {
-			return ResponsesCompactionResponse{}, newResponsesRequestErrorMapper(variant.ProviderID).Map(err, rawResp, "read responses compaction stream events")
-		}
-	}
-	observeCodexTurnStateResponseHeader(turnStateObserver, rawResp, &headersObserved)
-	if err := stream.Err(); err != nil {
-		if errors.Is(context.Cause(watchdog.ctx), ErrModelStreamStalled) {
-			return ResponsesCompactionResponse{}, fmt.Errorf("model stream stalled: %w", ErrModelStreamStalled)
-		}
-		return ResponsesCompactionResponse{}, newResponsesRequestErrorMapper(variant.ProviderID).Map(err, rawResp, "read responses compaction stream events")
-	}
-	if !accumulator.hasCompleted() {
-		return ResponsesCompactionResponse{}, newOpenAIProviderContractError(variant.ProviderID, rawResp, errors.New(openAIResponsesStreamEndedBeforeTerminalMessage))
-	}
-	response, err := responseFromStreamAccumulator(accumulator, variant.ProviderID, rawResp, requestEvidence)
-	if err != nil {
-		return ResponsesCompactionResponse{}, err
-	}
-	checkpoint, err := requireSingleEncryptedCompactionOutput(response.OutputItems)
-	if err != nil {
-		return ResponsesCompactionResponse{}, newOpenAIProviderContractError(variant.ProviderID, rawResp, err)
-	}
-	checkpoint = CloneResponseItems([]ResponseItem{checkpoint})[0]
-	return ResponsesCompactionResponse{
-		OutputItems:      []ResponseItem{checkpoint},
-		Usage:            response.Usage,
-		ProviderEvidence: response.ProviderEvidence,
 	}, nil
 }
 

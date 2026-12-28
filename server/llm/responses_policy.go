@@ -13,7 +13,7 @@ import (
 // The registry selects protocol differences; the Responses engine owns ordered
 // input serialization, streaming, cancellation, and tool-call reconciliation.
 type responsesPolicy interface {
-	compact(context.Context, *HTTPTransport, ResponsesRequest, responsesDispatchPreparation, int) (ResponsesCompactionResponse, error)
+	compact(context.Context, *HTTPTransport, ResponsesRequest, responsesDispatchPreparation) (ResponsesCompactionResponse, error)
 	usage(responses.ResponseUsage, int) (Usage, error)
 	configurePayload(responsesRequestPayloadBuilder, ResponsesRequest, OpenAIAuthMode, *responses.ResponseNewParams) error
 	requestHeaders(string, ResponsesRequest, responsesDispatchPreparation) http.Header
@@ -35,8 +35,21 @@ func (openAIResponsesPolicy) usage(raw responses.ResponseUsage, window int) (Usa
 	return usage, nil
 }
 
-func (openAIResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request ResponsesRequest, preparation responsesDispatchPreparation, windowTokens int) (ResponsesCompactionResponse, error) {
-	return transport.compactResponsesTriggerV2(ctx, request, preparation.authHeader, preparation.mode, preparation.variant, preparation.providerCaps, windowTokens, preparation.projection)
+func (policy openAIResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request ResponsesRequest, preparation responsesDispatchPreparation) (ResponsesCompactionResponse, error) {
+	payload, err := transport.requestPayloadBuilder(preparation.providerCaps, policy).BuildCompactV2(request, preparation.mode)
+	if err != nil {
+		return ResponsesCompactionResponse{}, err
+	}
+	applyCodexClientMetadata(&payload, preparation.projection, nil)
+	response, err := transport.streamResponses(ctx, request, preparation, payload, StreamCallbacks{}, providerAttemptCompact)
+	if err != nil {
+		return ResponsesCompactionResponse{}, err
+	}
+	return ResponsesCompactionResponse{
+		OutputItems:      response.OutputItems,
+		Usage:            response.Usage,
+		ProviderEvidence: response.ProviderEvidence,
+	}, nil
 }
 
 func (openAIResponsesPolicy) reasoningDelta(entry ReasoningEntry) ReasoningSummaryDelta {

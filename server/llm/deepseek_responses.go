@@ -20,7 +20,7 @@ func (deepseekResponsesPolicy) usage(raw responses.ResponseUsage, window int) (U
 	return openAIResponsesPolicy{}.usage(raw, window)
 }
 
-func (deepseekResponsesPolicy) compact(context.Context, *HTTPTransport, ResponsesRequest, responsesDispatchPreparation, int) (ResponsesCompactionResponse, error) {
+func (deepseekResponsesPolicy) compact(context.Context, *HTTPTransport, ResponsesRequest, responsesDispatchPreparation) (ResponsesCompactionResponse, error) {
 	return ResponsesCompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", config.ConnectionDeepSeekAPIKey)
 }
 
