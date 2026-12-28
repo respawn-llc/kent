@@ -147,14 +147,12 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 					item.Attribution = producingEvidence.infer(item.Attribution, stepIDPointer, modelcontract.ProviderOperationPurposeCompaction)
 				}
 			}
-			e.resetLocalDiagnostics()
 			manualEligible = false
 			clear(generationsByStep)
 			if _, err := e.installHistoryReplacement(record, replacement); err != nil {
 				return err
 			}
 			rollbackLocator.ObserveCompaction(replacement.LatestRollbackCandidate)
-			e.resetPromptCacheObservationBaselines()
 			reminderIssued = false
 		case session.GenerationContextRecord:
 			if _, err := e.installGenerationContext(record); err != nil {

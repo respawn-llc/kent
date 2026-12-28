@@ -231,7 +231,7 @@ func TestHistoryReplacementPreservesReuseBaselineWhileSuppressingShapeWarning(t 
 		TerminalHash:      textutil.Value("before"),
 		CachedInputTokens: textutil.Value(7),
 	})
-	tracker.ResetAfterHistoryReplacement("cache-key")
+	tracker.ReplaceHistory(nil, "cache-key")
 
 	after, err := tracker.Prepare(cacheLineageRequest("cache-key", transcript.CacheWarningScopeConversation, "after"), modelcontract.ProviderOperationPurposeGeneration)
 	if err != nil {
