@@ -304,7 +304,7 @@ func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, uni
 	}
 	err := collector.report(unit)
 	if err != nil {
-		if collector.state != resultGroupCollectorActive {
+		if collector.closed {
 			return err
 		}
 		return collector.abortOperational(fmt.Errorf("report result group call %q: %w", unit.CallID, err))

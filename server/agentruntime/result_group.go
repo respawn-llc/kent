@@ -19,14 +19,6 @@ type resultGroupSlot struct {
 	result *tools.Result
 }
 
-type resultGroupCollectorState uint8
-
-const (
-	resultGroupCollectorActive resultGroupCollectorState = iota + 1
-	resultGroupCollectorAborted
-	resultGroupCollectorClosed
-)
-
 type resultGroupFatal struct {
 	Committed bool
 	Cause     error
@@ -79,7 +71,7 @@ type resultGroupCollector struct {
 	slots  []resultGroupSlot
 	byID   map[runtimeids.ToolCallID]*resultGroupSlot
 	cursor int
-	state  resultGroupCollectorState
+	closed bool
 	fatal  atomic.Pointer[resultGroupFatal]
 }
 
@@ -102,7 +94,6 @@ func newResultGroupCollector(roster []llm.ToolCall) (*resultGroupCollector, erro
 	return &resultGroupCollector{
 		slots: slots,
 		byID:  byID,
-		state: resultGroupCollectorActive,
 	}, nil
 }
 
@@ -111,14 +102,11 @@ func (c *resultGroupCollector) report(unit tools.Result) error {
 	if c == nil {
 		return errors.New("result group collector is required")
 	}
-	switch c.state {
-	case resultGroupCollectorAborted:
-		return nil
-	case resultGroupCollectorClosed:
+	if c.closed {
 		return errors.New("result group collector is closed")
-	case resultGroupCollectorActive:
-	default:
-		return fmt.Errorf("result group collector has invalid state %d", c.state)
+	}
+	if c.fatal.Load() != nil {
+		return nil
 	}
 	slot, err := c.slot(callID)
 	if err != nil {
@@ -133,7 +121,7 @@ func (c *resultGroupCollector) report(unit tools.Result) error {
 }
 
 func (c *resultGroupCollector) readyPrefix() []resultGroupSlot {
-	if c == nil || c.state != resultGroupCollectorActive {
+	if c == nil || c.closed || c.fatal.Load() != nil {
 		return nil
 	}
 	end := c.cursor
@@ -161,41 +149,9 @@ func (c *resultGroupCollector) result(callID runtimeids.ToolCallID) (*tools.Resu
 	return slot.result, nil
 }
 
-func (c *resultGroupCollector) advanceReadyPrefix(count int) error {
-	if c == nil {
-		return errors.New("result group collector is required")
-	}
-	if c.state != resultGroupCollectorActive {
-		return fmt.Errorf(
-			"result group collector cannot advance in state %d",
-			c.state,
-		)
-	}
-	ready := c.readyPrefix()
-	if count <= 0 || count > len(ready) {
-		return fmt.Errorf(
-			"result group cursor advance %d exceeds ready prefix %d at cursor %d",
-			count,
-			len(ready),
-			c.cursor,
-		)
-	}
-	c.cursor += count
-	return nil
-}
-
 func (c *resultGroupCollector) requireCompleteForClose() error {
-	if c == nil {
-		return errors.New("result group collector is required")
-	}
-	if c.state == resultGroupCollectorAborted {
-		return nil
-	}
-	if c.state != resultGroupCollectorActive {
-		return fmt.Errorf(
-			"result group collector cannot prepare close in state %d",
-			c.state,
-		)
+	if c.closed {
+		return errors.New("result group collector is already closed")
 	}
 	for index := c.cursor; index < len(c.slots); index++ {
 		if c.slots[index].result == nil {
@@ -215,9 +171,7 @@ func (c *resultGroupCollector) abort(fatal resultGroupFatal) *resultGroupFatal {
 	if fatal.Cause == nil {
 		panic("result group fatal cause is required")
 	}
-	if c.fatal.CompareAndSwap(nil, &fatal) {
-		c.state = resultGroupCollectorAborted
-	}
+	c.fatal.CompareAndSwap(nil, &fatal)
 	return c.fatalSnapshot()
 }
 
@@ -225,11 +179,8 @@ func (c *resultGroupCollector) abortOperational(cause error) error {
 	if fatal := c.fatalSnapshot(); fatal != nil {
 		return fatal
 	}
-	if c.state != resultGroupCollectorActive {
-		return fmt.Errorf(
-			"result group collector cannot abort operationally in state %d",
-			c.state,
-		)
+	if c.closed {
+		return errors.New("result group collector is closed")
 	}
 	return c.abort(resultGroupFatal{Cause: cause})
 }
@@ -273,25 +224,14 @@ func (c *resultGroupCollector) close() error {
 	if c == nil {
 		return errors.New("result group collector is required")
 	}
-	switch c.state {
-	case resultGroupCollectorAborted:
-		c.state = resultGroupCollectorClosed
-		return nil
-	case resultGroupCollectorActive:
-		if c.cursor != len(c.slots) {
-			return fmt.Errorf(
-				"result group close cursor=%d slots=%d",
-				c.cursor,
-				len(c.slots),
-			)
-		}
-		c.state = resultGroupCollectorClosed
-		return nil
-	case resultGroupCollectorClosed:
+	if c.closed {
 		return errors.New("result group collector is already closed")
-	default:
-		return fmt.Errorf("result group collector has invalid state %d", c.state)
 	}
+	if c.fatal.Load() == nil && c.cursor != len(c.slots) {
+		return fmt.Errorf("result group close cursor=%d slots=%d", c.cursor, len(c.slots))
+	}
+	c.closed = true
+	return nil
 }
 
 type resultGroupPreparedUnit struct {
@@ -335,15 +275,7 @@ func (e *outputReducer) flushResultGroup(
 		}
 		return collector.abort(fatal)
 	}
-	if err := collector.advanceReadyPrefix(len(ready)); err != nil {
-		panic(fmt.Sprintf(
-			"committed result group failed cursor advance (step_id=%q results=%d records=%d error=%v)",
-			stepID,
-			len(ready),
-			len(records),
-			err,
-		))
-	}
+	collector.cursor += len(ready)
 	if projectionErr := e.applyResultGroupProjection(stepID, plan, records); projectionErr != nil {
 		return collector.abort(resultGroupFatal{Committed: true, Cause: projectionErr})
 	}

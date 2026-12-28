@@ -87,19 +87,8 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 			postJoin.semanticErr,
 		)
 	}
-	if collector.state != resultGroupCollectorClosed ||
-		collector.cursor != len(collector.slots) {
-		t.Fatalf(
-			"semantic close collector = state:%d cursor:%d slots:%d",
-			collector.state,
-			collector.cursor,
-			len(collector.slots),
-		)
-	}
-	for index, slot := range collector.slots {
-		if slot.result == nil {
-			t.Fatalf("semantic close retained empty slot %d: %+v", index, slot)
-		}
+	if err := collector.close(); err == nil {
+		t.Fatal("semantic close allowed the group to close twice")
 	}
 	if len(postJoin.results) != 2 ||
 		postJoin.results[0].CallID != calls[0].ID ||

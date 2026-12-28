@@ -183,23 +183,6 @@ func TestResultGroupCollectorReleasesContiguousReadyPrefix(t *testing.T) {
 	}
 }
 
-func TestResultGroupCollectorCursorAdvanceStartsNextPrefix(t *testing.T) {
-	collector := testResultGroupCollector(t, "first", "second", "third")
-	for _, callID := range []string{"first", "second", "third"} {
-		if err := collector.report(testResultGroupUnit(callID)); err != nil {
-			t.Fatalf("report %s result: %v", callID, err)
-		}
-	}
-	if err := collector.advanceReadyPrefix(2); err != nil {
-		t.Fatalf("advance ready prefix: %v", err)
-	}
-
-	ready := collector.readyPrefix()
-	if len(ready) != 1 || ready[0].result.CallID != "third" {
-		t.Fatalf("ready prefix after advance = %+v, want third", ready)
-	}
-}
-
 func TestResultGroupCollectorRejectsDuplicateReport(t *testing.T) {
 	collector := testResultGroupCollector(t, "first")
 	if err := collector.report(testResultGroupUnit("first")); err != nil {
@@ -243,20 +226,9 @@ func TestResultGroupCollectorFatalAbortKeepsFirstCauseAndIgnoresReports(t *testi
 	if ready := collector.readyPrefix(); len(ready) != 0 {
 		t.Fatalf("aborted collector ready prefix = %+v, want empty", ready)
 	}
-}
-
-func TestResultGroupCollectorRejectsReportAfterClose(t *testing.T) {
-	collector := testResultGroupCollector(t, "first")
-	if err := collector.report(testResultGroupUnit("first")); err != nil {
-		t.Fatalf("report first result: %v", err)
-	}
-	if err := collector.advanceReadyPrefix(1); err != nil {
-		t.Fatalf("advance ready prefix: %v", err)
-	}
 	if err := collector.close(); err != nil {
-		t.Fatalf("close collector: %v", err)
+		t.Fatal(err)
 	}
-
 	if err := collector.report(testResultGroupUnit("first")); err == nil {
 		t.Fatal("report after close succeeded")
 	}
@@ -340,6 +312,9 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 			collector.cursor,
 			sequenceBefore+4,
 		)
+	}
+	if err := engine.steer(activeStepID, steering.ResultGroupClose[*outputReducer](collector)); err != nil {
+		t.Fatalf("close flushed group: %v", err)
 	}
 	var completed []string
 	for _, event := range events {
