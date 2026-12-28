@@ -14,7 +14,45 @@ import (
 	"core/shared/runtimeids"
 )
 
+func TestLocateWorkflowFileRespectsReservedDestination(t *testing.T) {
+	ctx, s, project, m := newWorkflowServiceTestContextWithMetadata(t)
+	ownServiceTaskOperations(t, s)
+	settings := chatcontext.NewFixedRootWorkspaceResolver(m, "", config.LoadOptions{}, config.Load)
+	create := func(name string) *pb.FileSaveResponse_Saved {
+		t.Helper()
+		result, err := s.CreateWorkflowFile(ctx, &pb.FileCreateRequest{
+			ProjectId: &project.ProjectID, Name: name,
+			Destination: &pb.FileSelection{Path: filepath.Join(project.CanonicalRoot, name+".kwf")},
+		}, settings)
+		if err != nil || result.GetOutcome() != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED {
+			t.Fatalf("Create: %+v %v", result, err)
+		}
+		return result.Saved
+	}
+	a, b := create("original"), create("reserved")
+	if err := os.Rename(b.Path, b.Path+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(project.CanonicalRoot, "Reserved.kwf")
+	if err := os.Rename(a.Path, dest); err != nil {
+		t.Fatal(err)
+	}
+	want := pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT
+	if _, err := os.Stat(b.Path); errors.Is(err, fs.ErrNotExist) {
+		want = pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MATCHING
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.LocateWorkflowFile(ctx, &pb.FileLocateRequest{WorkflowId: a.Draft.WorkflowId, Selection: &pb.FileSelection{Path: dest}})
+	if err != nil || status.GetOutcome() != want {
+		t.Fatalf("Locate: %+v %v, want %v", status, err, want)
+	}
+}
+
 func TestCreateWorkflowFileRespectsMissingSourceReservation(t *testing.T) {
+	t.Run("unrelated private directory", func(t *testing.T) {
+		testCreateAtMissingWorkflowSource(t, filepath.Join("private", "nested", "shared.kwf"), "other.kwf", false)
+	})
 	t.Run("parent spelling", func(t *testing.T) {
 		testCreateAtMissingWorkflowSource(t, filepath.Join("Nested", "shared.kwf"), filepath.Join("nested", "shared.kwf"), false)
 	})
@@ -75,6 +113,16 @@ func testCreateAtMissingWorkflowSource(t *testing.T, source, destination string,
 	}
 	if err := os.Rename(path, filepath.Join(project.CanonicalRoot, "moved.kwf")); err != nil {
 		t.Fatal(err)
+	}
+	if dir := filepath.Join(project.CanonicalRoot, "private"); filepath.Dir(filepath.Dir(path)) == dir {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 	created, err := s.CreateWorkflowFile(ctx, &pb.FileCreateRequest{
 		Destination: &pb.FileSelection{Path: alternate}, Name: "Another",

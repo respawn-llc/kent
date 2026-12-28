@@ -109,22 +109,22 @@ WHERE canonical_root_path = (
     ORDER BY CAST(a.key AS INTEGER) LIMIT 1
 ) LIMIT 2;
 
--- name: WorkflowSourcesAtPath :many
+{{define "workflowSourceLocations"}}
 WITH locations AS (
     SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(sqlc.arg(path) AS TEXT) AS path
     UNION ALL
     SELECT w.id AS workspace_id, a.value AS path
     FROM json_each(CAST(sqlc.arg(locations_json) AS TEXT)) a
-    CROSS JOIN workspaces w ON w.canonical_root_path = a.key
+    CROSS JOIN workspaces w ON w.canonical_root_path = a.key{{.}}
 )
-SELECT s.* FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id AND s.path = l.path;
+SELECT s.* FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id AND s.path = l.path{{.}};
+{{end}}
 
--- name: WorkflowSourceLocationPage :many
-SELECT s.workflow_id, s.path, w.canonical_root_path
-FROM workflow_sources s LEFT JOIN workspaces w ON w.id = s.workspace_id
-WHERE s.workflow_id > COALESCE(sqlc.narg(after_id), zeroblob(0))
-ORDER BY s.workflow_id
-LIMIT sqlc.arg(page_size);
+-- name: WorkflowSourcesAtPath :many
+{{template "workflowSourceLocations" ""}}
+
+-- name: WorkflowSourceCandidates :many
+{{template "workflowSourceLocations" " COLLATE kent_path_candidate_v1"}}
 
 -- name: GetWorkflowSource :one
 SELECT * FROM workflow_sources WHERE workflow_id = ?;

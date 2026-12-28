@@ -45,6 +45,11 @@ func (s *Service) checkWorkflowSourceReservation(ctx context.Context, id runtime
 		if candidateName == name {
 			return true, nil
 		}
+		if file, err := os.Lstat(path); err == nil {
+			return sameFileAt(file, candidate)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
 		if probe.info == nil {
 			p, err := openFilenameProbe(parent, name)
 			if err != nil {
@@ -53,12 +58,16 @@ func (s *Service) checkWorkflowSourceReservation(ctx context.Context, id runtime
 			probe = p
 		}
 		alias := filepath.Join(parent, strings.TrimSuffix(candidateName, workflowfile.Extension)+probe.extension)
-		info, err := os.Lstat(alias)
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		return err == nil && os.SameFile(probe.info, info), err
+		return sameFileAt(probe.info, alias)
 	})
+}
+
+func sameFileAt(file fs.FileInfo, path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && os.SameFile(file, info), err
 }
 
 type filenameProbe struct {

@@ -10484,50 +10484,54 @@ func (q *Queries) WorkflowPriorParameters(ctx context.Context, arg WorkflowPrior
 	return items, nil
 }
 
-const workflowSourceLocationPage = `-- name: WorkflowSourceLocationPage :many
-SELECT s.workflow_id, s.path, w.canonical_root_path
-FROM workflow_sources s LEFT JOIN workspaces w ON w.id = s.workspace_id
-WHERE s.workflow_id > COALESCE(?1, zeroblob(0))
-ORDER BY s.workflow_id
-LIMIT ?2
+const workflowSourceCandidates = `-- name: WorkflowSourceCandidates :many
+
+WITH locations AS (
+    SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(?1 AS TEXT) AS path
+    UNION ALL
+    SELECT w.id AS workspace_id, a.value AS path
+    FROM json_each(CAST(?2 AS TEXT)) a
+    CROSS JOIN workspaces w ON w.canonical_root_path = a.key COLLATE kent_path_candidate_v1
+)
+SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id AND s.path = l.path COLLATE kent_path_candidate_v1
 `
 
-type WorkflowSourceLocationPageParams struct {
-	AfterID  *runtimeids.WorkflowID
-	PageSize int64
+type WorkflowSourceCandidatesParams struct {
+	Path          string
+	LocationsJson string
 }
 
-type WorkflowSourceLocationPageRow struct {
-	WorkflowID        runtimeids.WorkflowID
-	Path              string
-	CanonicalRootPath sql.NullString
-}
-
-func (q *Queries) WorkflowSourceLocationPage(ctx context.Context, arg WorkflowSourceLocationPageParams) ([]WorkflowSourceLocationPageRow, error) {
-	rows, err := q.db.QueryContext(ctx, workflowSourceLocationPage, arg.AfterID, arg.PageSize)
-	err = recordQueryError(ctx, err, workflowSourceLocationPage, 2)
+func (q *Queries) WorkflowSourceCandidates(ctx context.Context, arg WorkflowSourceCandidatesParams) ([]WorkflowSource, error) {
+	rows, err := q.db.QueryContext(ctx, workflowSourceCandidates, arg.Path, arg.LocationsJson)
+	err = recordQueryError(ctx, err, workflowSourceCandidates, 2)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []WorkflowSourceLocationPageRow
+	var items []WorkflowSource
 	for rows.Next() {
-		var i WorkflowSourceLocationPageRow
-		if err := recordQueryError(ctx, rows.Scan(&i.WorkflowID, &i.Path, &i.CanonicalRootPath), workflowSourceLocationPage, 2); err != nil {
+		var i WorkflowSource
+		if err := recordQueryError(ctx, rows.Scan(
+			&i.WorkflowID,
+			&i.WorkspaceID,
+			&i.Path,
+			&i.AppliedHash,
+		), workflowSourceCandidates, 2); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
 	}
-	if err := recordQueryError(ctx, rows.Close(), workflowSourceLocationPage, 2); err != nil {
+	if err := recordQueryError(ctx, rows.Close(), workflowSourceCandidates, 2); err != nil {
 		return nil, err
 	}
-	if err := recordQueryError(ctx, rows.Err(), workflowSourceLocationPage, 2); err != nil {
+	if err := recordQueryError(ctx, rows.Err(), workflowSourceCandidates, 2); err != nil {
 		return nil, err
 	}
 	return items, nil
 }
 
 const workflowSourcesAtPath = `-- name: WorkflowSourcesAtPath :many
+
 WITH locations AS (
     SELECT CAST(NULL AS TEXT) AS workspace_id, CAST(?1 AS TEXT) AS path
     UNION ALL

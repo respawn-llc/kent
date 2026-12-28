@@ -79,7 +79,7 @@ const (
 	LocateWorkflowSource
 )
 
-func workflowSourcesAtPath(ctx context.Context, q *sqlitegen.Queries, path string) ([]sqlitegen.WorkflowSource, []string, error) {
+func workflowSourceLocations(path string) ([]byte, []string, error) {
 	roots, err := ancestorPaths(path)
 	if err != nil {
 		return nil, nil, err
@@ -90,6 +90,11 @@ func workflowSourcesAtPath(ctx context.Context, q *sqlitegen.Queries, path strin
 		relative = filepath.Join(filepath.Base(root), relative)
 	}
 	encoded, err := json.Marshal(locations)
+	return encoded, roots, err
+}
+
+func workflowSourcesAtPath(ctx context.Context, q *sqlitegen.Queries, path string) ([]sqlitegen.WorkflowSource, []string, error) {
+	encoded, roots, err := workflowSourceLocations(path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -109,38 +114,33 @@ func checkWorkflowSourceClaims(id runtimeids.WorkflowID, path string, claims []r
 	return nil
 }
 
-// CheckWorkflowSourceReservation compares persisted coordinates using the
-// caller's filesystem comparison. Release each bounded read before doing I/O.
+// CheckWorkflowSourceReservation verifies candidate spellings on the destination filesystem.
 func (s *Store) CheckWorkflowSourceReservation(ctx context.Context, id runtimeids.WorkflowID, path string, sameDestination func(string) (bool, error)) error {
-	const pageSize = 128
-	args := sqlitegen.WorkflowSourceLocationPageParams{PageSize: pageSize}
+	encoded, _, err := workflowSourceLocations(path)
+	if err != nil {
+		return err
+	}
+	candidates, err := s.queries.WorkflowSourceCandidates(ctx, sqlitegen.WorkflowSourceCandidatesParams{
+		Path: path, LocationsJson: string(encoded),
+	})
+	if err != nil {
+		return err
+	}
 	var claims []runtimeids.WorkflowID
-	for {
-		page, err := s.queries.WorkflowSourceLocationPage(ctx, args)
+	for _, candidate := range candidates {
+		candidatePath, err := absoluteWorkflowSourcePath(ctx, s.queries, candidate)
 		if err != nil {
 			return err
 		}
-		for _, candidate := range page {
-			candidatePath := candidate.Path
-			if candidate.CanonicalRootPath.Valid {
-				candidatePath = filepath.Join(candidate.CanonicalRootPath.String, candidatePath)
-			}
-			same, err := sameDestination(candidatePath)
-			if err != nil {
-				return err
-			}
-			if same {
-				claims = append(claims, candidate.WorkflowID)
-				if len(claims) == 2 {
-					return checkWorkflowSourceClaims(id, path, claims)
-				}
-			}
+		same, err := sameDestination(candidatePath)
+		if err != nil {
+			return err
 		}
-		if len(page) < pageSize {
-			return checkWorkflowSourceClaims(id, path, claims)
+		if same {
+			claims = append(claims, candidate.WorkflowID)
 		}
-		args.AfterID = &page[len(page)-1].WorkflowID
 	}
+	return checkWorkflowSourceClaims(id, path, claims)
 }
 
 // ResolveWorkflowSource accepts the already resolved physical path, allowing
