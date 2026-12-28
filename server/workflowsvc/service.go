@@ -230,16 +230,21 @@ func (s *Service) publishTaskEvent(ctx context.Context, taskID workflow.TaskID, 
 }
 
 func (s *Service) publishLinkedWorkflowEvent(ctx context.Context, workflowID runtimeids.WorkflowID, action workflowcontract.EventAction) {
+	event := s.publishWorkflowChange(ctx, workflowID, action)
 	links, err := s.store.ListWorkflowProjectLinks(ctx, workflowID)
 	if err != nil {
 		slog.Warn("list workflow project links for event failed", "workflow_id", workflowID.String(), "action", action, "error", err)
 	}
-	s.publishWorkflowChange(ctx, workflowID, action, links)
+	s.publishProjectChanges(ctx, event, links)
 }
 
-func (s *Service) publishWorkflowChange(ctx context.Context, workflowID runtimeids.WorkflowID, action workflowcontract.EventAction, links []workflowstore.ProjectWorkflowLinkRecord) {
+func (s *Service) publishWorkflowChange(ctx context.Context, workflowID runtimeids.WorkflowID, action workflowcontract.EventAction) workflowcontract.Event {
 	event := workflowcontract.Event{WorkflowID: &workflowID, Resource: workflowcontract.EventResourceWorkflow, Action: action, PrimaryEntityID: workflowID.String()}
 	s.publishWorkflowEvent(ctx, event)
+	return event
+}
+
+func (s *Service) publishProjectChanges(ctx context.Context, event workflowcontract.Event, links []workflowstore.ProjectWorkflowLinkRecord) {
 	for _, link := range links {
 		event.ProjectID = &link.ProjectID
 		s.publishWorkflowEvent(ctx, event)
@@ -439,7 +444,8 @@ func (s *Service) deleteWorkflow(ctx context.Context, workflowID runtimeids.Work
 		return resp, nil
 	}
 	s.finalizeTaskAttentionResolution(result.TaskAttentionResolution)
-	s.publishWorkflowChange(ctx, workflowID, workflowcontract.EventActionDeleted, links)
+	event := s.publishWorkflowChange(ctx, workflowID, workflowcontract.EventActionDeleted)
+	s.publishProjectChanges(ctx, event, links)
 	return resp, nil
 }
 

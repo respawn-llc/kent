@@ -51,10 +51,6 @@ func (b *workflowProjectEventBroker) PublishWorkflowEvent(_ context.Context, eve
 	if b == nil {
 		return nil
 	}
-	occurredAt := event.OccurredAtUnixMs
-	if occurredAt == 0 {
-		occurredAt = time.Now().UTC().UnixMilli()
-	}
 	resource, err := protoapi.WorkflowEventResource.Encode(string(event.Resource))
 	if err != nil {
 		return err
@@ -71,8 +67,8 @@ func (b *workflowProjectEventBroker) PublishWorkflowEvent(_ context.Context, eve
 	projected := &pb.ProjectEvent{
 		ProjectId: event.ProjectID, WorkflowId: workflowID,
 		Resource: resource, Action: action, PrimaryEntityId: event.PrimaryEntityID,
-		RelatedIds: append([]string(nil), event.RelatedIDs...),
-		OccurredAt: timestamppb.New(time.UnixMilli(occurredAt)),
+		RelatedIds: event.RelatedIDs,
+		OccurredAt: timestamppb.New(time.UnixMilli(event.OccurredAtUnixMs)),
 	}
 	b.publish(projected)
 	return nil
