@@ -718,6 +718,7 @@ type storedLocalEntry struct {
 	// AfterToolCallID keeps atomically persisted operator feedback visually
 	// attached after the tool result that caused it.
 	AfterToolCallID *runtimeids.ToolCallID `json:"after_tool_call_id,omitempty"`
+	transcript.LocalNoticePayload
 }
 
 type historyReplacementPayload struct {

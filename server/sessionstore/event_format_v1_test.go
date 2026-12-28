@@ -545,6 +545,34 @@ func TestEventLogV1TypedRepairNoticePersistsNullText(t *testing.T) {
 	}
 }
 
+func TestEventLogV2PreservesSavedDecisionWarning(t *testing.T) {
+	saved := []byte(`{"seq":1,"kind":"local_entry","payload":{"visibility":"ongoing","role":"warning","text":null,"decision":{"reason":"decision_authentication","connection":"nano"}}}`)
+	record, err := decodeEventRecordV2(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := mustEventRecordPayload(record).(LocalEntryRecord)
+	expected := transcript.DecisionNotice{Reason: transcript.DecisionAuthentication, Connection: "nano"}
+	if entry.Decision == nil || *entry.Decision != expected {
+		t.Fatalf("saved Decision warning = %+v, want %+v", entry.Decision, expected)
+	}
+	encoded, err := encodeEventRecordV2(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(data []byte) map[string]any {
+		t.Helper()
+		var object map[string]any
+		if err := json.Unmarshal(data, &object); err != nil {
+			t.Fatal(err)
+		}
+		return object
+	}
+	if !reflect.DeepEqual(decode(saved), decode(encoded)) {
+		t.Fatalf("Decision warning record changed on round-trip:\nsaved: %s\nencoded: %s", saved, encoded)
+	}
+}
+
 func TestEventLogV1LocalEntryRejectsMultipleTypedNoticeFacts(t *testing.T) {
 	_, err := NewEventRecord(1, nil, LocalEntryRecord{
 		Visibility: EntryVisibilityDetail, Role: "warning",
@@ -747,8 +775,8 @@ func TestEventLogV1CacheRequestObservationRoundTrip(t *testing.T) {
 	terminalHash := strings.Repeat("a", 64)
 	record, err := NewEventRecord(5, nil, CacheRequestObservationRecord{
 		DigestVersion: 1,
-		CacheKey:      "session-cache-key",
-		Scope:         CacheScopeConversation,
+		CacheKey:      pointerTo("session-cache-key"),
+		Scope:         pointerTo(CacheScopeConversation),
 		ChunkCount:    4,
 		TerminalHash:  terminalHash,
 	})
@@ -768,7 +796,7 @@ func TestEventLogV1CacheRequestObservationRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatalf("payload type = %T, want CacheRequestObservationRecord", mustEventRecordPayload(decoded))
 	}
-	if observation.CacheKey != "session-cache-key" || observation.Scope != CacheScopeConversation ||
+	if observation.CacheKey == nil || *observation.CacheKey != "session-cache-key" || observation.Scope == nil || *observation.Scope != CacheScopeConversation ||
 		observation.ChunkCount != 4 || observation.TerminalHash != terminalHash {
 		t.Fatalf("observation = %#v", observation)
 	}
@@ -902,22 +930,22 @@ func TestEventLogV1RejectsInvalidRecordContracts(t *testing.T) {
 		{name: "unknown compaction mode", seq: 1, payload: HistoryReplacementRecord{Engine: "local", Mode: "scheduled"}},
 		{name: "unknown cache digest", seq: 1, payload: CacheRequestObservationRecord{
 			DigestVersion: 2,
-			CacheKey:      "cache",
-			Scope:         CacheScopeConversation,
+			CacheKey:      pointerTo("cache"),
+			Scope:         pointerTo(CacheScopeConversation),
 			ChunkCount:    1,
 			TerminalHash:  terminalHash,
 		}},
 		{name: "invalid cache terminal hash", seq: 1, payload: CacheRequestObservationRecord{
 			DigestVersion: 1,
-			CacheKey:      "cache",
-			Scope:         CacheScopeConversation,
+			CacheKey:      pointerTo("cache"),
+			Scope:         pointerTo(CacheScopeConversation),
 			ChunkCount:    1,
 			TerminalHash:  "not-a-sha256-digest",
 		}},
 		{name: "missing cache chunks", seq: 1, payload: CacheRequestObservationRecord{
 			DigestVersion: 1,
-			CacheKey:      "cache",
-			Scope:         CacheScopeConversation,
+			CacheKey:      pointerTo("cache"),
+			Scope:         pointerTo(CacheScopeConversation),
 			TerminalHash:  terminalHash,
 		}},
 		{name: "negative cached tokens", seq: 1, payload: cacheResponseObservationFixture(
