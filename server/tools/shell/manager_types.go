@@ -53,20 +53,18 @@ const (
 )
 
 type Event struct {
-	Type             EventType
-	Snapshot         Snapshot
-	NoticeSuppressed bool
-	completion       *completionOutput
+	Type       EventType
+	Snapshot   Snapshot
+	completion *completionOutput
 }
 
 type processEvent struct {
-	Type             EventType
-	NoticeSuppressed bool
-	completion       *completionOutput
+	Type       EventType
+	completion *completionOutput
 }
 
 func (e processEvent) publish(snapshot Snapshot) Event {
-	return Event{Type: e.Type, Snapshot: snapshot, NoticeSuppressed: e.NoticeSuppressed, completion: e.completion}
+	return Event{Type: e.Type, Snapshot: snapshot, completion: e.completion}
 }
 
 type completionOutputSource uint8
@@ -89,14 +87,14 @@ type terminalEventCache struct {
 	err      error
 }
 
-func newFinalizedBackgroundEvent(eventType EventType, output string, warning postprocess.Warning, noticeSuppressed bool) processEvent {
+func newFinalizedBackgroundEvent(eventType EventType, output string, warning postprocess.Warning) processEvent {
 	return newTerminalBackgroundEvent(eventType, completionOutput{
 		source: completionOutputFinalized,
 		output: newVisibleShellOutput(output, warning),
-	}, noticeSuppressed)
+	})
 }
 
-func newFallbackBackgroundEvent(eventType EventType, output string, warning postprocess.Warning, removed int, noticeSuppressed bool) processEvent {
+func newFallbackBackgroundEvent(eventType EventType, output string, warning postprocess.Warning, removed int) processEvent {
 	if removed < 0 {
 		panic("background fallback removal count must not be negative")
 	}
@@ -104,10 +102,10 @@ func newFallbackBackgroundEvent(eventType EventType, output string, warning post
 		source:  completionOutputFallback,
 		output:  newVisibleShellOutput(output, warning),
 		removed: removed,
-	}, noticeSuppressed)
+	})
 }
 
-func newTerminalBackgroundEvent(eventType EventType, output completionOutput, noticeSuppressed bool) processEvent {
+func newTerminalBackgroundEvent(eventType EventType, output completionOutput) processEvent {
 	switch eventType {
 	case EventCompleted, EventKilled:
 	default:
@@ -119,9 +117,8 @@ func newTerminalBackgroundEvent(eventType EventType, output completionOutput, no
 		panic(fmt.Sprintf("terminal background event requires known output source, got %d", output.source))
 	}
 	return processEvent{
-		Type:             eventType,
-		NoticeSuppressed: noticeSuppressed,
-		completion:       &output,
+		Type:       eventType,
+		completion: &output,
 	}
 }
 

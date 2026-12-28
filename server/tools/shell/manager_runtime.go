@@ -335,7 +335,7 @@ func (m *Manager) buildTerminalEvent(entry *processEntry, eventType EventType, s
 	if readErr == nil {
 		processed, postprocessErr := m.applyPostprocessing(context.Background(), entry, fullOutput, snapshot.ExitCode, true, defaultLimit)
 		if postprocessErr == nil && processed.Processed && strings.TrimSpace(processed.UnrecoverableError) == "" {
-			return newFinalizedBackgroundEvent(eventType, processed.Output, processed.Warning, false)
+			return newFinalizedBackgroundEvent(eventType, processed.Output, processed.Warning)
 		}
 		warning := processed.Warning
 		if postprocessErr != nil {
@@ -380,7 +380,7 @@ func fallbackBackgroundEvent(open outputReader, eventType EventType, rawOutput b
 	if truncated {
 		removed = 1
 	}
-	return newFallbackBackgroundEvent(eventType, preview, warning, removed, false), nil
+	return newFallbackBackgroundEvent(eventType, preview, warning, removed), nil
 }
 
 func (m *Manager) emitCompletionEvent(entry *processEntry, snapshot processSnapshot, event processEvent) {
@@ -481,17 +481,13 @@ func (c *terminalEventCache) event() processEvent {
 func (c *terminalEventCache) fallbackEvent(cause error) processEvent {
 	warning, err := postprocess.NewWarning(fmt.Sprintf("background terminal delivery cache failed: %v", cause))
 	if err != nil {
-		return processEvent{
-			Type:             c.metadata.Type,
-			NoticeSuppressed: c.metadata.NoticeSuppressed,
-		}
+		return processEvent{Type: c.metadata.Type}
 	}
 	return newFallbackBackgroundEvent(
 		c.metadata.Type,
 		limitModelVisibleFallbackOutput(c.snapshot.RecentOutput, c.snapshot.RawOutput),
 		warning,
 		1,
-		c.metadata.NoticeSuppressed,
 	)
 }
 

@@ -158,7 +158,8 @@ func TestTerminalBackgroundUpdateQueuesAcrossClosingOrInterruptedStep(t *testing
 					Type:  BackgroundShellEventCompleted,
 					ID:    "shell",
 					State: "completed",
-				}, true)
+				})
+
 				close(done)
 			}()
 			deadline := time.Now().Add(runtimeTestSynchronizationTimeout)
@@ -210,7 +211,7 @@ func TestTerminalBackgroundUpdateDoesNotQueueWhenRuntimeIsClosed(t *testing.T) {
 		Type:  BackgroundShellEventCompleted,
 		ID:    "shell",
 		State: "completed",
-	}, true)
+	})
 
 	if engine.backgroundFlow.HasPendingNotices() {
 		t.Fatal("closed Runtime retained a notice for an unrecorded background completion")

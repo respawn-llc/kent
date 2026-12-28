@@ -72,6 +72,9 @@ func (c *backgroundCompletionGatedClient) Generate(ctx context.Context, req llm.
 func forwardBackgroundEvents(t *testing.T, manager *shelltool.Manager, eng *Engine, ownerSessionID string, completed chan<- struct{}) {
 	t.Helper()
 	manager.SetEventHandler(func(evt shelltool.Event) bool {
+		if strings.TrimSpace(evt.Snapshot.OwnerSessionID) != ownerSessionID {
+			return false
+		}
 		summary, err := shelltool.SummarizeBackgroundEvent(evt, shelltool.BackgroundNoticeOptions{MaxChars: 16_000, SuccessOutputMode: shelltool.BackgroundOutputDefault})
 		if err != nil {
 			t.Errorf("SummarizeBackgroundEvent: %v", err)
@@ -87,8 +90,7 @@ func forwardBackgroundEvents(t *testing.T, manager *shelltool.Manager, eng *Engi
 			Type: backgroundShellEventTypeForTest(evt.Type), ID: evt.Snapshot.ID, State: evt.Snapshot.State,
 			Command: evt.Snapshot.Command, Workdir: evt.Snapshot.Workdir, LogPath: evt.Snapshot.LogPath,
 			Preview: preview, PreviewRemoved: previewRemoved, ExitCode: exitCode,
-			NoticeSuppressed: evt.NoticeSuppressed,
-		}, strings.TrimSpace(evt.Snapshot.OwnerSessionID) == ownerSessionID && !evt.NoticeSuppressed)
+		})
 		if evt.Type == shelltool.EventCompleted {
 			close(completed)
 		}
@@ -160,7 +162,7 @@ func TestMultipleBackgroundShellNoticesFlushTogetherOnFirstAvailableSlot(t *test
 		},
 	} {
 		go func() {
-			eng.HandleBackgroundShellUpdate(update, true)
+			eng.HandleBackgroundShellUpdate(update)
 			updateDone <- update.ID
 		}()
 	}

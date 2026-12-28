@@ -473,12 +473,10 @@ func (a *Authority) routeTerminalBackgroundEvent(sessionID runtimeids.SessionID,
 
 func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shelltool.Event) (bool, error) {
 	backgroundEvent := runtimeBackgroundShellEvent(resource, event)
-	terminal := event.Type == shelltool.EventCompleted || event.Type == shelltool.EventKilled
-	queueNotice := terminal && !event.NoticeSuppressed
 	resource.mu.Lock()
 	current := resource.current
 	resource.mu.Unlock()
-	if queueNotice && current == nil {
+	if backgroundEvent.Type.IsTerminal() && current == nil {
 		delivered := false
 		err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
 			if recordErr := engine.RecordBackgroundShellUpdate(backgroundEvent); recordErr != nil {
@@ -499,7 +497,7 @@ func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shellt
 	}
 	delivered := false
 	err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
-		engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
+		engine.HandleBackgroundShellUpdate(backgroundEvent)
 		delivered = true
 		return nil
 	})
@@ -608,7 +606,6 @@ func runtimeBackgroundShellEvent(resource *agentResource, event shelltool.Event)
 		PreviewRemoved:    previewRemoved,
 		ExitCode:          event.Snapshot.ExitCode,
 		UserRequestedKill: event.Snapshot.KillRequested,
-		NoticeSuppressed:  event.NoticeSuppressed,
 	}
 }
 

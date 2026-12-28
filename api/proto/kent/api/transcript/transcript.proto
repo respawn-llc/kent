@@ -996,7 +996,6 @@ message BackgroundActivity {
   optional string preview = 9 [(buf.validate.field).string.min_len = 1];
   optional int64 exit_code = 10;
   bool user_requested_kill = 11;
-  bool notice_suppressed = 12;
   optional Diagnostic diagnostic = 13;
   option (buf.validate.message).cel = {
     id: "kent.transcript.background_text_nonblank"

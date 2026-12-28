@@ -30,10 +30,6 @@ type queuedBackgroundNotice struct {
 	ready     bool
 }
 
-func (e *Engine) HandleBackgroundShellUpdate(evt BackgroundShellEvent, queueNotice bool) {
-	e.backgroundFlow.HandleBackgroundShellUpdate(evt, queueNotice)
-}
-
 func (e *Engine) RecordBackgroundShellUpdate(evt BackgroundShellEvent) error {
 	return e.backgroundFlow.RecordBackgroundShellUpdate(evt)
 }
@@ -56,14 +52,14 @@ func (e *Engine) SteerBackgroundContinuationFailure(err error) error {
 	return steerErr
 }
 
-func (b *defaultBackgroundNoticeScheduler) HandleBackgroundShellUpdate(evt BackgroundShellEvent, queueNotice bool) {
-	queueNotice = queueNotice && evt.Type.IsTerminal()
+func (e *Engine) HandleBackgroundShellUpdate(evt BackgroundShellEvent) {
+	b := e.backgroundFlow
 	var notice *queuedBackgroundNotice
-	if queueNotice {
+	if evt.Type.IsTerminal() {
 		notice = b.appendDeveloperNotice(evt, false)
 	}
-	_, accepted := sendIntent(b.engine, eiq.BackgroundUpdate[runtimeReducer](backgroundUpdate{evt, notice}))
-	if !accepted && queueNotice {
+	_, accepted := sendIntent(e, eiq.BackgroundUpdate[runtimeReducer](backgroundUpdate{evt, notice}))
+	if !accepted && notice != nil {
 		b.ConsumePendingBackgroundNotice(evt.ID)
 	}
 }
