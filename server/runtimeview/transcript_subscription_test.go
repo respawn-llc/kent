@@ -319,6 +319,33 @@ func TestTranscriptCompactionProjectionCarriesTypedFactsWithoutServerPresentatio
 	}
 }
 
+func TestTranscriptPreservedInstructionsRoundTrip(t *testing.T) {
+	instructions := []string{"Keep tests green.\nPreserve this line break.", "  Keep indentation."}
+	notice, err := transcriptNoticeFromFact(nil, &runtime.TranscriptNoticeRowFact{
+		Reason:                transcript.NoticeReasonPreservedInstructions,
+		Severity:              transcript.NoticeSeverityInfo,
+		PreservedInstructions: instructions,
+	})
+	if err != nil {
+		t.Fatalf("project preserved instructions: %v", err)
+	}
+	if err := protoapi.Validate(notice); err != nil {
+		t.Fatalf("validate preserved instructions: %v", err)
+	}
+	encoded, err := proto.Marshal(notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := new(transcriptpb.NoticeRow)
+	if err := proto.Unmarshal(encoded, decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Reason != transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS ||
+		!reflect.DeepEqual(decoded.PreservedInstructions, instructions) {
+		t.Fatalf("decoded notice = %v", decoded)
+	}
+}
+
 func TestTranscriptPendingWorkTechnicalRestorationProjection(t *testing.T) {
 	itemID := runtimeids.NewQueueItemID()
 	restoration := runtimeinput.PendingWorkTechnicalRestoration{

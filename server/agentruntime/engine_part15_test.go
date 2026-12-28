@@ -119,6 +119,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		"/bin/sh", "-c", "read line",
 	)
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
+		Decision:               testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		GlobalConfigDir:        globalConfigDir,
 		BackgroundShellManager: manager,
@@ -201,6 +202,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 
 	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{
+		Decision:               testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		GlobalConfigDir:        globalConfigDir,
 		BackgroundShellManager: manager,
@@ -263,6 +265,7 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 	}
 	t.Cleanup(releaseCompaction)
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
+		Decision:               testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 		GlobalConfigDir:        globalConfigDir,

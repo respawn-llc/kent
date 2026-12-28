@@ -280,10 +280,7 @@ func TestHistoryReplacementPublishesPreservedUserMessageBeforeFollowingLocalEntr
 	)
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	carryover, ok := compactionPreservedUserMessage("carryover")
-	if !ok {
-		t.Fatal("expected typed compaction-preserved user message")
-	}
+	carryover := llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionPreservedUserMessage), Content: textutil.Value("carryover")}
 	if err := engine.steer(activeStepID, steerTestPreparedHistoryIntent("local", compactionModeManual, 1, nil, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{
 		{
 			Role:        llm.RoleUser,
