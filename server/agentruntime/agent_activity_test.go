@@ -43,7 +43,7 @@ func TestOrdinaryToolCompletionRecordsActivity(t *testing.T) {
 			stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 			defer restore()
 			before := time.Now()
-			_, err := executeToolCallsForTest(context.Background(), engine, stepID, []llm.ToolCall{{
+			_, err := engine.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
 				ID: "work", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`),
 			}})
 			if !errors.Is(err, handlerErr) {
@@ -72,7 +72,7 @@ func TestInterruptedToolWithoutCompletedOutcomeDoesNotRecordActivity(t *testing.
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := executeToolCallsForTest(ctx, engine, stepID, []llm.ToolCall{{
+		_, err := engine.executeToolCalls(ctx, stepID, []llm.ToolCall{{
 			ID: "interrupted", Name: string(toolspec.ToolPatch),
 			Custom: true, CustomInput: textutil.Value("pending"),
 		}})
@@ -97,7 +97,7 @@ func TestModelActivityIncludesSilentResponsesAndExcludesFailures(t *testing.T) {
 		{name: "tool calls", response: llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant},
 			ToolCalls: []llm.ToolCall{{ID: "call", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`)}}}},
 		{name: "reasoning", response: llm.Response{Reasoning: []llm.ReasoningEntry{{Text: "working"}}}},
-		{name: "failed", err: errors.New("failed")},
+		{name: "failed", err: llm.ErrInvalidRequest},
 		{name: "canceled", err: context.Canceled},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -110,8 +110,8 @@ func TestModelActivityIncludesSilentResponsesAndExcludesFailures(t *testing.T) {
 			engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 			stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 			defer restore()
-			_, err := engine.generateWithRetryPolicy(t.Context(), stepID, engine.connectionSnapshot().client,
-				llm.Request{Model: "gpt-6-sol"}, modelRequestSingleAttempt, llm.StreamCallbacks{}, nil)
+			_, err := engine.generateWithRetryClient(t.Context(), stepID, engine.connectionSnapshot().Client,
+				llm.Request{Model: "gpt-6-sol"}, llm.StreamCallbacks{}, nil)
 			if (err != nil) != (test.err != nil) {
 				t.Fatalf("generation error = %v", err)
 			}
@@ -140,7 +140,7 @@ func TestActivityWriteFailureSurfacesWithoutReplayingTool(t *testing.T) {
 	}
 	stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restore()
-	results, err := executeToolCallsForTest(t.Context(), engine, stepID, []llm.ToolCall{{
+	results, err := engine.executeToolCalls(t.Context(), stepID, []llm.ToolCall{{
 		ID: "completed", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`),
 	}})
 	if err != nil {
@@ -233,7 +233,7 @@ func TestAccessApprovalWaitOnlyCountsSubsequentExecutedWork(t *testing.T) {
 			), Config{Model: "gpt-6-sol"})
 			stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 			defer restore()
-			if _, err := executeToolCallsForTest(t.Context(), engine, stepID, []llm.ToolCall{{
+			if _, err := engine.executeToolCalls(t.Context(), stepID, []llm.ToolCall{{
 				ID: "approval", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`),
 			}}); err != nil {
 				t.Fatal(err)

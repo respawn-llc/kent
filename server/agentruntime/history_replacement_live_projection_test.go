@@ -34,6 +34,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
+	completeManualEligibilityAgentStep(t, engine)
 	scheduleManualCompactionAndWait(t, engine)
 
 	liveFacts := make([]TranscriptCommittedRowFact, 0)

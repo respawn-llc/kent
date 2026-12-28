@@ -423,6 +423,13 @@ func (edge Edge) Canonical() Edge {
 	return edge
 }
 
+type CompletionTransition struct {
+	ID          string
+	DisplayName string
+	Description string
+	Parameters  []Parameter
+}
+
 type Parameter struct {
 	Key         string           `json:"key"`
 	Description string           `json:"description"`

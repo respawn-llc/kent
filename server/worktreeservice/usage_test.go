@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
 	"core/server/agentruntime"
@@ -371,7 +372,9 @@ func startWorktreeUsageSessionExecution(
 	enabledTools []toolspec.ID,
 ) sessionruntime.ExecutionHandle {
 	t.Helper()
-	plan := deleteActivityRuntimePlanWithTools(t, env, worktreeRoot, client, "off", nil, enabledTools, nil)
+	options := deleteActivityOptions(t, env, worktreeRoot, client)
+	options.EnabledTools = enabledTools
+	plan := sessionfixture.Plan(t, options)
 	handle, err := env.authority.StartAgentExecution(context.Background(), sessionruntime.AgentExecutionRequest{
 		Descriptor: openDeleteActivitySessionDescriptor(t, sessionID),
 		Runtime:    &plan,

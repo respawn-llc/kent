@@ -38,49 +38,6 @@ func newTestToolRegistry(t testing.TB, registrations ...tools.HandlerRegistratio
 	return toolfixture.NewRegistry(t, registrations...)
 }
 
-func prepareAcceptedResponseCallsForTest(
-	engine *Engine,
-	stepID string,
-	calls acceptedResponseCalls,
-) (preparedAcceptedResponseCalls, error) {
-	return prepareAcceptedResponseCalls(
-		engine,
-		stepID,
-		engine.currentNodeExecutionActive(),
-		calls,
-		nil,
-	)
-}
-
-func executeAcceptedResponseCallsForTest(
-	ctx context.Context,
-	engine *Engine,
-	stepID string,
-	calls acceptedResponseCalls,
-) ([]tools.Result, error) {
-	prepared, err := prepareAcceptedResponseCallsForTest(engine, stepID, calls)
-	if err != nil {
-		return nil, err
-	}
-	results, _, err := engine.executeAcceptedToolCallsCoordinated(ctx, stepID, prepared)
-	return results, err
-}
-
-func executeToolCallsForTest(
-	ctx context.Context,
-	engine *Engine,
-	stepID string,
-	calls []llm.ToolCall,
-) ([]tools.Result, error) {
-	accepted := acceptedResponseCalls{
-		local: append([]llm.ToolCall(nil), calls...),
-	}
-	if err := accepted.establishCanonicalOrder(nil); err != nil {
-		return nil, err
-	}
-	return executeAcceptedResponseCallsForTest(ctx, engine, stepID, accepted)
-}
-
 func codexTurnIDForDispatch(t testing.TB, dispatch *llm.CodexDispatchContext) string {
 	t.Helper()
 	if dispatch == nil {
@@ -129,6 +86,15 @@ const runtimeTestSynchronizationTimeout = 30 * time.Second
 
 var runtimeTestStepIDs sync.Map
 
+func typedTestStepID(t *testing.T, seed string) runtimeids.StepID {
+	t.Helper()
+	id, err := runtimeids.ParseStepID(runtimeTestStepID(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func runtimeTestStepID(seed string) string {
 	if parsed, err := runtimeids.ParseStepID(seed); err == nil {
 		return parsed.String()
@@ -142,10 +108,10 @@ func runtimeTestStepID(seed string) string {
 
 func withGenerateRetryDelays(t *testing.T, delays []time.Duration) {
 	t.Helper()
-	previous := generateRetryDelays
-	generateRetryDelays = append([]time.Duration(nil), delays...)
+	previous := generationRetrySchedule.Failures
+	generationRetrySchedule.Failures = append([]time.Duration(nil), delays...)
 	t.Cleanup(func() {
-		generateRetryDelays = previous
+		generationRetrySchedule.Failures = previous
 	})
 }
 
@@ -227,7 +193,7 @@ func compactNowInActiveTestRun(
 			stepID,
 			mode,
 			instructions,
-			modelRequestRetriesAllowed,
+			llm.RetryOrdinary,
 		)
 		return compactErr
 	})
@@ -520,7 +486,6 @@ func mustNewTestEngine(t *testing.T, store *session.Store, client llm.Client, re
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
-	engine.compaction.SetManualCompactionEligible(true)
 	t.Cleanup(func() {
 		if closeErr := engine.Close(); closeErr != nil && !errors.Is(closeErr, ErrEngineClosed) {
 			t.Errorf("close engine: %v", closeErr)
@@ -581,7 +546,7 @@ func generateInActiveTestRun(
 	t.Helper()
 	var response llm.Response
 	err := withActiveTestRunContext(t, ctx, engine, ActiveKindUserTurn, func(runCtx context.Context, stepID string) error {
-		candidate, err := engine.generateWithRetryClient(runCtx, stepID, newObservedModelClient(client), request, llm.StreamCallbacks{}, nil)
+		candidate, err := engine.generateWithRetryClient(runCtx, stepID, client, request, llm.StreamCallbacks{}, nil)
 		response = candidate.response
 		return err
 	})
@@ -593,19 +558,18 @@ func runReviewerSuggestionsInActiveTestRun(
 	ctx context.Context,
 	engine *Engine,
 	client llm.Client,
-) (reviewerSuggestionsResult, error) {
+) ([]string, error) {
 	t.Helper()
 	var prepared preparedReviewerRequest
 	err := withActiveTestRunContext(t, ctx, engine, ActiveKindUserTurn, func(runCtx context.Context, stepID string) error {
 		var err error
-		prepared, err = engine.prepareReviewerRequest(runCtx, stepID, newObservedModelClient(client))
+		prepared, err = engine.prepareReviewerRequest(runCtx, typedTestStepID(t, stepID), client)
 		return err
 	})
 	if err != nil {
-		return reviewerSuggestionsResult{}, err
+		return nil, err
 	}
-	result := engine.runReviewer(ctx, prepared)
-	return result.suggestions, result.err
+	return engine.runReviewer(ctx, prepared)
 }
 
 func runStepLoopInActiveTestRun(
@@ -672,11 +636,7 @@ func persistedLocalEntryForTest(t *testing.T, event testPersistedEvent) storedLo
 	if !ok {
 		t.Fatalf("event %q payload type = %T, want session.LocalEntryRecord", event.Kind, mustSessionEventPayload(event.Record))
 	}
-	entry, err := storedLocalEntryFromSessionRecord(record)
-	if err != nil {
-		t.Fatalf("restore local entry record: %v", err)
-	}
-	return entry
+	return storedLocalEntryFromSessionRecord(record)
 }
 
 func persistedToolCompletionForTest(t *testing.T, event testPersistedEvent) storedToolCompletion {
@@ -747,33 +707,15 @@ func appendTestEvent(
 			return session.EventRecord{}, session.CommitReceipt{}, err
 		}
 		record = adapted
-	case persistedCacheRequestObserved:
-		adapted, err := sessionCacheRequestRecordFromRuntime(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		record = adapted
-	case persistedCacheResponseObserved:
-		adapted, err := sessionCacheResponseRecordFromRuntime(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		record = adapted
 	case transcript.CacheWarning:
-		adapted, err := sessionCacheWarningRecordFromRuntime(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		record = adapted
+		record = sessionCacheWarningRecordFromRuntime(value)
 	case storedToolCompletion:
 		adapted, err := sessionToolCompletionRecordFromRuntime(value.Result, value.ProviderItems)
 		if err != nil {
 			return session.EventRecord{}, session.CommitReceipt{}, err
 		}
 		record = adapted
-	case session.ReviewerFeedbackRecord:
-		record = value
-	case session.ReviewerErrorRecord:
+	case session.EventRecordPayload:
 		record = value
 	default:
 		return session.EventRecord{}, session.CommitReceipt{},
@@ -953,4 +895,19 @@ func messageContent(message llm.Message) string {
 		panic("test expected message content to be present")
 	}
 	return *message.Content
+}
+
+func (e *Engine) buildActiveTurnDispatchRequest(ctx context.Context, stepID string, extra []llm.ResponseItem, allowTools bool) (llm.Request, error) {
+	factory, err := e.activeDispatchRequestFactory(stepID, llm.CodexRequestKindTurn.Optional())
+	if err != nil {
+		return llm.Request{}, err
+	}
+	if err := e.prepareRequestGenerationContext(ctx, stepID); err != nil {
+		return llm.Request{}, err
+	}
+	request, err := e.buildRequest(ctx, extra, allowTools)
+	if err != nil {
+		return llm.Request{}, err
+	}
+	return factory.generation(request)
 }

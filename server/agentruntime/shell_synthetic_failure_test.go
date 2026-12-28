@@ -117,7 +117,7 @@ func TestInterruptedShellOutputsArePlaintext(t *testing.T) {
 				name = "bash"
 			}
 			go func() {
-				_, err := executeToolCallsForTest(ctx, engine, stepID, []llm.ToolCall{
+				_, err := engine.executeToolCalls(ctx, stepID, []llm.ToolCall{
 					{ID: "started", Name: name, Input: input},
 				})
 				done <- err

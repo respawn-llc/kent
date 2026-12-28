@@ -191,7 +191,7 @@ func TestExecuteToolCallsCommitsCompletionDiagnosticInResultGroup(t *testing.T) 
 	gate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
 		return snapshot.Meta.LastSequence != sequenceBefore+3
 	}, errors.New("completion and diagnostic must commit all three records together"))
-	results, err := executeToolCallsForTest(t.Context(), engine, stepID, []llm.ToolCall{call})
+	results, err := engine.executeToolCalls(t.Context(), stepID, []llm.ToolCall{call})
 	if err != nil {
 		t.Fatalf("execute mismatched deletion tool: %v", err)
 	}
@@ -261,10 +261,7 @@ func assertDeletionMismatchFallback(t *testing.T, engine *Engine, store *session
 				completion = &value
 			}
 		case session.LocalEntryRecord:
-			value, restoreErr := storedLocalEntryFromSessionRecord(payload)
-			if restoreErr != nil {
-				t.Fatalf("restore local entry: %v", restoreErr)
-			}
+			value := storedLocalEntryFromSessionRecord(payload)
 			if value.AfterToolCallID != nil && *value.AfterToolCallID == result.CallID {
 				feedback = &value
 			}

@@ -864,7 +864,7 @@ func TestCacheWarningObservationPublishesAndPropagatesCommittedAppendError(t *te
 			return err
 		}
 		observer.armed = true
-		return observed.complete(modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
+		return observed.finishAttempt(nil, nil, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
 	})
 	if !errors.Is(err, errProbeCommittedObserverFailure) {
 		t.Fatalf("cache observation error = %v, want committed append observer error propagated", err)

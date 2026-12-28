@@ -370,10 +370,9 @@ func TestPersistedShellInputMatchesAcceptedLiveInputAtSharedLocator(t *testing.T
 		scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{
 			{
 				Response: llm.Response{
-					Assistant:   assistant,
-					ToolCalls:   assistant.ToolCalls,
-					OutputItems: assistant.NativeResponse.PresentationItems(),
-					Usage:       llm.Usage{WindowTokens: 200000},
+					Assistant: assistant,
+					ToolCalls: assistant.ToolCalls,
+					Usage:     llm.Usage{WindowTokens: 200000},
 				},
 			},
 			{
@@ -421,10 +420,9 @@ func TestPersistedShellInputMatchesAcceptedLiveInputAtSharedLocator(t *testing.T
 	foundLiveStart := false
 	for _, event := range events {
 		if event.Kind == runtime.EventToolCallStarted {
-			starts := runtime.TranscriptToolStartFactsFromEvent(event)
-			if len(starts) == 1 && starts[0].Presentation != nil &&
-				starts[0].Presentation.ShellInput != nil &&
-				*starts[0].Presentation.ShellInput == decodedInput.Chars {
+			if start := event.ToolCall; start != nil && start.Presentation != nil &&
+				start.Presentation.ShellInput != nil &&
+				*start.Presentation.ShellInput == decodedInput.Chars {
 				foundLiveStart = true
 			}
 		}

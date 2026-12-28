@@ -30,9 +30,9 @@ func TestConnectionReplacementIsHydratedAfterCoreActivation(t *testing.T) {
 	t.Cleanup(model.unblock)
 	app := openCoreTestApp(t, cfg, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return model, nil
-		}),
+		},
 	}, testsetup.StaticConfigLoaders(cfg))
 	store := createCoreSettingsSession(t, app, cfg, binding.ProjectID)
 	if err := store.SetConnectionID("removed"); err != nil {

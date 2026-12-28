@@ -17,7 +17,7 @@ func VisibleChatEntriesFromMessage(msg llm.Message) []ChatEntry {
 
 func visibleChatEntriesFromMessage(msg llm.Message, completions transcriptResults) []ChatEntry {
 	if msg.NativeResponse != nil {
-		projected := nativeResponseEntries(msg, completions)
+		projected := nativeResponseEntries(msg, completions, callArgumentsOriginal)
 		entries := make([]ChatEntry, len(projected))
 		for i, row := range projected {
 			entries[i] = row.Entry
@@ -35,7 +35,7 @@ func visibleChatEntriesFromMessage(msg llm.Message, completions transcriptResult
 			entries = append(entries, entry)
 		}
 		for _, call := range msg.ToolCalls {
-			callPresentation := toolCallPresentation(call, completions)
+			callPresentation := toolCallPresentation(call, completions, callArgumentsOriginal)
 			entries = append(entries, formatPersistedToolCallWithMeta(call, callPresentation))
 			if completion := completions[call.ID]; completion.result != nil && !completion.materialized {
 				entries = append(entries, toolResultChatEntry(
@@ -57,11 +57,11 @@ func visibleChatEntriesFromMessage(msg llm.Message, completions transcriptResult
 	return entries
 }
 
-func toolCallPresentation(call llm.ToolCall, completions transcriptResults) *transcript.ToolCallMeta {
+func toolCallPresentation(call llm.ToolCall, completions transcriptResults, source callArgumentsSource) *transcript.ToolCallMeta {
 	if result, exists := completions[call.ID]; exists && result.callPresentation != nil {
 		return result.callPresentation
 	}
-	return persistedTranscriptToolCallMeta(call)
+	return transcriptCallMeta(call, source)
 }
 
 func toolResultWithCallPresentation(

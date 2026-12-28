@@ -34,9 +34,6 @@ type CurrentNodeCompletionResult struct {
 	AutomaticIntents           []CurrentNodeAutomaticIntent
 	PendingApproval            *workflow.PendingApproval
 	SessionReuseClassification workflow.SessionReuseClassification
-	SourceSessionID            *runtimeids.SessionID
-	PostCompletionEligible     bool
-	legacyFallbacks            []legacyContinuationSourceFallbackDetail
 }
 
 type CurrentNodeCompletionOutcome struct {
@@ -53,33 +50,25 @@ func completionTargetEdges(targets []currentNodeCompletionTarget) []workflow.Edg
 	return edges
 }
 
-func completeCurrentNodePostTurnFacts(
+func classifyCompletedSessionReuse(
 	ctx context.Context,
 	q *sqlitegen.Queries,
 	definition workflow.Definition,
 	currentSource workflow.CurrentNode,
 	acceptedBranches []workflow.Edge,
-	postCompletionEligible bool,
-	result CurrentNodeCompletionResult,
-) (CurrentNodeCompletionResult, error) {
+) (workflow.SessionReuseClassification, error) {
 	analysis := workflow.SessionReuseAnalysisInput{
 		Workflow:             definition,
-		AcceptedBranches:     append([]workflow.Edge(nil), acceptedBranches...),
+		AcceptedBranches:     acceptedBranches,
 		CompletedCurrentNode: currentSource,
 	}
 	references := workflow.SessionReuseAssociationReferences(analysis)
 	associations, err := loadSessionReuseAssociations(ctx, q, references)
 	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+		return workflow.SessionReuseNone, err
 	}
 	analysis.RetainedAssociations = associations
-	result.SessionReuseClassification = workflow.ClassifyWorkflowSessionReuse(analysis)
-	if currentSource.SessionID != nil {
-		sourceSessionID := *currentSource.SessionID
-		result.SourceSessionID = &sourceSessionID
-	}
-	result.PostCompletionEligible = postCompletionEligible
-	return result, nil
+	return workflow.ClassifyWorkflowSessionReuse(analysis), nil
 }
 
 func prepareCurrentNodeCompletionRequest(req CurrentNodeCompletionRequest) (CurrentNodeCompletionRequest, error) {

@@ -211,7 +211,7 @@ func (e *Engine) compactContext(
 			}
 			return err
 		}
-		_, compactReceipt, err := e.compactNow(stepCtx, stepID, mode, instructions, modelRequestRetriesAllowed)
+		_, compactReceipt, err := e.compactNow(stepCtx, stepID, mode, instructions, llm.RetryOrdinary)
 		receipt = compactReceipt
 		return err
 	})
@@ -251,7 +251,7 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, assistant ll
 			if !e.eagerCompactionEligible() {
 				return nil
 			}
-			_, _, compactErr := e.compactNow(stepCtx, stepID, compactionModeAuto, compactionInstructionsInput{}, modelRequestSingleAttempt)
+			_, _, compactErr := e.compactNow(stepCtx, stepID, compactionModeAuto, compactionInstructionsInput{}, llm.RetrySingleAttempt)
 			return compactErr
 		})
 		e.surfaceRunError(err)
@@ -271,7 +271,7 @@ func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, preview
 		if len(preview) == 0 {
 			return nil, nil
 		}
-		assembly, err := e.assembleRequest(ctx, stepID, preview, true, true)
+		assembly, err := e.assembleRequest(ctx, preview, true)
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +287,7 @@ func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, preview
 	if !e.compactionBudget(projected...).forced() {
 		return nil
 	}
-	if _, _, err := e.compactNow(ctx, stepID, compactionModeAuto, compactionInstructionsInput{}, modelRequestRetriesAllowed, projected...); err != nil {
+	if _, _, err := e.compactNow(ctx, stepID, compactionModeAuto, compactionInstructionsInput{}, llm.RetryOrdinary, projected...); err != nil {
 		return fmt.Errorf("auto compaction failed: %w", err)
 	}
 	if e.compactionBudget(projected...).forced() {
@@ -308,7 +308,7 @@ func (e *Engine) estimatedCurrentTokenUsage(preview ...llm.ResponseItem) int {
 	if e != nil {
 		estimated = e.estimatedProviderHistoryTokens()
 	}
-	estimated += llm.EstimateItemsTokens(e.connectionSnapshot().estimator, preview)
+	estimated += llm.EstimateItemsTokens(e.connectionSnapshot().TokenEstimator, preview)
 	if e.modelRequests().TokenUsage() != nil {
 		if baseline, ok := e.modelRequests().TokenUsage().estimateCurrentContextTokens(estimated); ok {
 			return baseline
@@ -322,7 +322,7 @@ func (e *Engine) compactNow(
 	stepID string,
 	mode compactionMode,
 	instructionsInput compactionInstructionsInput,
-	retryPolicy modelRequestRetryPolicy,
+	retryPolicy llm.GenerationRetryPolicy,
 	preview ...llm.ResponseItem,
 ) (_ compactionResult, receipt session.CommitReceipt, err error) {
 	defer func() {
@@ -345,11 +345,11 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
 
-	providerID := e.connectionSnapshot().transportCapabilities.ProviderID
+	providerID := e.connectionSnapshot().TransportCapabilities.ProviderID
 
 	compactionFailure := func(result compactionResult, err error) error {
 		feedbackErr := e.emitLocalCompactionToolCallFeedback(stepID, result.localToolCallRejectionCount)
-		provider := e.connectionSnapshot().transportCapabilities.ProviderID
+		provider := e.connectionSnapshot().TransportCapabilities.ProviderID
 		notice := steering.CompactionFailed[*outputReducer](mode, result.engine, provider, err)
 		return errors.Join(err, feedbackErr, e.steer(stepID, notice))
 	}
@@ -427,7 +427,7 @@ func (e *Engine) compactNow(
 			}
 			slog.LogAttrs(ctx, slog.LevelError, "remote compaction returned a malformed checkpoint", attrs...)
 
-			if retryPolicy == modelRequestRetriesAllowed {
+			if retryPolicy == llm.RetryOrdinary {
 				localFactory, factoryErr := e.localCompactionDispatchRequestFactory(stepID)
 				if factoryErr != nil {
 					err = errors.Join(err, factoryErr)
@@ -458,7 +458,7 @@ func (e *Engine) compactNow(
 	output := compactionOutput{
 		summary: result.items,
 	}
-	if mode != compactionModeWorkflowPostCompletion && !e.WorkflowTerminalState().Completed {
+	if mode != compactionModeWorkflowPostCompletion && !e.WorkflowCompleted() {
 		if execution, active := e.currentNodeExecutionConfig(); active {
 			node := execution.Instructions.CurrentNode
 			output.continuingCurrentNode = &node
@@ -554,7 +554,7 @@ func (e *Engine) applyPendingHandoffIfNeeded(ctx context.Context, stepID string,
 	if err != nil {
 		return false, err
 	}
-	_, _, err = e.compactNow(ctx, stepID, compactionModeHandoff, instructions, modelRequestRetriesAllowed, preview...)
+	_, _, err = e.compactNow(ctx, stepID, compactionModeHandoff, instructions, llm.RetryOrdinary, preview...)
 	return err == nil, err
 }
 

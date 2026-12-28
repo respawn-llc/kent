@@ -73,10 +73,9 @@ func testAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T,
 	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{
-			Assistant:   assistant,
-			ToolCalls:   assistant.ToolCalls,
-			OutputItems: assistant.NativeResponse.PresentationItems(),
-			Usage:       llm.Usage{WindowTokens: 200000},
+			Assistant: assistant,
+			ToolCalls: assistant.ToolCalls,
+			Usage:     llm.Usage{WindowTokens: 200000},
 		},
 		{
 			Assistant: llm.Message{
@@ -99,9 +98,8 @@ func testAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T,
 		Config{Model: "gpt-6-sol", OnEvent: func(event Event) {
 			switch event.Kind {
 			case EventToolCallStarted:
-				facts := TranscriptToolStartFactsFromEvent(event)
-				if len(facts) == 1 {
-					started <- facts[0].Presentation
+				if event.ToolCall != nil {
+					started <- event.ToolCall.Presentation
 				}
 			case EventToolCallCompleted:
 				if event.ToolResult != nil {

@@ -6,13 +6,10 @@ import (
 	"core/server/agentruntime/internal/steering"
 )
 
-func (e *Engine) persistManualCompactEligibilityBestEffort(stepID string, eligible bool) {
-	if e == nil || e.store == nil {
-		return
-	}
-	if err := e.store.SetManualCompactEligibility(eligible); err != nil {
+func (e *Engine) markAgentStepBoundary(stepID string) {
+	e.compaction.SetManualCompactionEligible(true)
+	if err := e.store.SetManualCompactEligibility(true); err != nil {
 		e.reportContextFactPersistenceError(stepID, "manual Compact eligibility", err)
-		return
 	}
 }
 

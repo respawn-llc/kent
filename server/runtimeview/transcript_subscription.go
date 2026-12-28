@@ -158,16 +158,9 @@ func transcriptToolStartsFromRuntime(starts []runtime.TranscriptLiveToolStart) (
 	}
 	out := make([]*transcriptpb.ToolStart, 0, len(starts))
 	for index, start := range starts {
-		presentation, err := transcriptToolPresentation(start.ToolName, start.Presentation)
+		projected, err := transcriptToolStart(start)
 		if err != nil {
 			return nil, fmt.Errorf("in-flight tool %d: %w", index, err)
-		}
-		projected := &transcriptpb.ToolStart{
-			OutputIndex:  textutil.Pointer(start.OutputIndex),
-			StepId:       strings.TrimSpace(start.StepID),
-			ToolCallId:   strings.TrimSpace(string(start.ToolCallID)),
-			ToolName:     strings.TrimSpace(start.ToolName),
-			Presentation: presentation,
 		}
 		out = append(out, projected)
 	}
@@ -280,11 +273,14 @@ func (e TranscriptEvent) messages(identities map[runtimeids.SessionID]runtimeids
 		reset := &transcriptpb.ReasoningTraceReset{StepId: stepID}
 		return []*transcriptpb.Event{{Payload: &transcriptpb.Event_ReasoningTraceReset{ReasoningTraceReset: reset}}}, nil
 	case runtime.EventToolCallStarted:
-		starts, err := runtime.TranscriptToolStartFactsFromEventChecked(evt)
+		if evt.ToolCall == nil {
+			return nil, nil
+		}
+		start, err := transcriptToolStart(*evt.ToolCall)
 		if err != nil {
 			return nil, err
 		}
-		return transcriptToolStartMessages(starts)
+		return []*transcriptpb.Event{{Payload: &transcriptpb.Event_ToolStart{ToolStart: start}}}, nil
 	case runtime.EventToolCallAborted:
 		return transcriptToolAbortMessages(evt)
 	case runtime.EventQueuedUserMessageStatus:
@@ -607,20 +603,18 @@ func transcriptAssistantSourceState(state runtime.AssistantSourceState) transcri
 	}
 }
 
-func transcriptToolStartMessages(starts []runtime.TranscriptLiveToolStart) ([]*transcriptpb.Event, error) {
-	projected, err := transcriptToolStartsFromRuntime(starts)
+func transcriptToolStart(start runtime.TranscriptLiveToolStart) (*transcriptpb.ToolStart, error) {
+	presentation, err := transcriptToolPresentation(start.ToolName, start.Presentation)
 	if err != nil {
 		return nil, err
 	}
-	if len(projected) == 0 {
-		return nil, nil
-	}
-	out := make([]*transcriptpb.Event, 0, len(projected))
-	for index := range projected {
-		start := projected[index]
-		out = append(out, &transcriptpb.Event{Payload: &transcriptpb.Event_ToolStart{ToolStart: start}})
-	}
-	return out, nil
+	return &transcriptpb.ToolStart{
+		OutputIndex:  textutil.Pointer(start.OutputIndex),
+		StepId:       strings.TrimSpace(start.StepID),
+		ToolCallId:   strings.TrimSpace(string(start.ToolCallID)),
+		ToolName:     strings.TrimSpace(start.ToolName),
+		Presentation: presentation,
+	}, nil
 }
 
 func transcriptToolAbortMessages(evt runtime.Event) ([]*transcriptpb.Event, error) {
@@ -637,7 +631,7 @@ func transcriptToolAbortMessages(evt runtime.Event) ([]*transcriptpb.Event, erro
 	}
 	abort := &transcriptpb.ToolAbort{
 		StepId:     stepID,
-		ToolCallId: strings.TrimSpace(string(evt.ToolCall.ID)),
+		ToolCallId: strings.TrimSpace(string(evt.ToolCall.ToolCallID)),
 		Reason:     reason,
 	}
 	if reason == transcriptpb.ToolAbortReason_TOOL_ABORT_REASON_FAILED {

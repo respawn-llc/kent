@@ -17,6 +17,37 @@ import (
 	"core/shared/textutil"
 )
 
+func TestGrokCLIRejectsNativeCompactionBeforeBuildingPayload(t *testing.T) {
+	transport := newTestHTTPTransport(t, oauthStaticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionGrokCLIProxy}))
+	_, err := transport.Compact(t.Context(), Request{
+		SessionID: textutil.Value("fixture"), Model: "grok-4.7", ReasoningEffort: "high",
+		ToolChoiceMode: ToolChoiceModeAutomatic, Items: []ResponseItem{unmaterializedViewImageInputFileOutput()},
+	})
+	if err == nil || errors.Is(err, ErrResponsesInputItemUnprepared) {
+		t.Fatalf("unsupported native compaction reached payload preparation: %v", err)
+	}
+}
+
+func TestGrokCompactionReportsRequestedHostedTools(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"compact","output":[]}`)
+	}))
+	defer server.Close()
+	transport := newTestHTTPTransport(t, oauthStaticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionGrokOAuthAPI}))
+	transport.Client = newRewritingHTTPClient(t, server)
+	result, err := transport.Compact(t.Context(), Request{
+		SessionID: textutil.Value("fixture"), Model: "grok-4.7", ReasoningEffort: "high",
+		EnableNativeWebSearch: true, ToolChoiceMode: ToolChoiceModeAutomatic,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tools := result.ProviderEvidence.RequestedHostedTools; len(tools) != 1 || tools[0].Type != "web_search" {
+		t.Fatalf("requested hosted tools = %+v", tools)
+	}
+}
+
 func TestGrokToollessRequestOmitsToolChoice(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serveResponsesTestWebsocket(t, w, r, func(raw json.RawMessage) []string {
@@ -549,7 +580,7 @@ func TestGrokDispatchUsesSelectedRouteAndSupportedPayload(t *testing.T) {
 			}
 			mode := OpenAIAuthMode{}
 			mode.IsOAuth = protocol != config.ConnectionGrokAPIKey
-			raw, err := MarshalResponsesWirePayload(selected, RequestAsResponses(request), true, "high", mode,
+			raw, err := MarshalResponsesWirePayload(selected, request, true, "high", mode,
 				ProviderCapabilities{ProviderID: "chatgpt-codex", SupportsResponsesAPI: true, SupportsNativeWebSearch: true, SupportsFastMode: true})
 			if err != nil {
 				t.Fatal(err)

@@ -53,6 +53,19 @@ func TestManualCompactionRejectsTooSoonBeforeScheduling(t *testing.T) {
 }
 
 func TestManualCompactionAcceptsAfterAgentStepBoundary(t *testing.T) {
+	store := mustCreateFileTestSession(t)
+	cfg := Config{Model: "gpt-6-sol", CompactionMode: "local"}
+	first := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{{
+		Assistant: llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal)},
+		EndTurn:   textutil.Value(true),
+	}}}, newTestToolRegistry(t), cfg)
+	outcome, err := first.SubmitUserMessageWithOutcomeWithHooks(t.Context(), "finish silently", nil, nil)
+	if err != nil || outcome.Kind != UserTurnResultSilentFinal {
+		t.Fatalf("silent turn: outcome=%v err=%v", outcome.Kind, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
 	client := &fakeCompactionClient{
 		responses: []llm.Response{{
 			Assistant: llm.Message{
@@ -61,11 +74,7 @@ func TestManualCompactionAcceptsAfterAgentStepBoundary(t *testing.T) {
 			},
 		}},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
-		Model:          "gpt-6-sol",
-		CompactionMode: "local",
-	})
-	completeManualEligibilityAgentStep(t, engine)
+	engine := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, newTestToolRegistry(t), cfg)
 
 	scheduleManualCompactionAndWait(t, engine)
 	client.mu.Lock()

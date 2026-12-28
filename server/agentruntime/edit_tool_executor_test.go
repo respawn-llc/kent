@@ -27,7 +27,7 @@ func TestExecuteToolCallsCanonicalizesEditAliases(t *testing.T) {
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	results, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{{
+	results, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
 		ID:    "call-replace",
 		Name:  "replace",
 		Input: json.RawMessage(`{"path":"a.go","old_string":"old","new_string":"new"}`),
@@ -48,27 +48,16 @@ func TestExecuteToolCallsCanonicalizesEditAliases(t *testing.T) {
 	if persistedSummary != "edited file" {
 		t.Fatalf("persisted edit summary = %q, want %q", persistedSummary, "edited file")
 	}
-	var started *llm.ToolCall
+	var started *TranscriptLiveToolStart
 	for _, evt := range events {
-		if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ID == "call-replace" {
+		if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ToolCallID == "call-replace" {
 			started = evt.ToolCall
 		}
 	}
 	if started == nil {
 		t.Fatalf("events = %+v, want started event", events)
 	}
-	projection, err := projectToolCallTranscriptPresentation(
-		*started,
-		store.Meta().WorkspaceRoot,
-		callArgumentsExecutable,
-	)
-	if err != nil {
-		t.Fatalf("project started Edit call: %v", err)
-	}
-	meta := projection.meta
-	if meta == nil {
-		t.Fatal("started Edit call has no presentation metadata")
-	}
+	meta := started.Presentation
 	if got := meta.ToolName; got != string(toolspec.ToolEdit) {
 		t.Fatalf("started tool name = %q, want edit", got)
 	}
@@ -101,7 +90,7 @@ func TestExecuteToolCallsCanonicalizesHiddenToolAndParameterAliases(t *testing.T
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	results, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{{
+	results, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
 		ID:    "call-run-command",
 		Name:  "run-command",
 		Input: json.RawMessage(`{"script":"echo hi","working-directory":"."}`),
@@ -115,16 +104,16 @@ func TestExecuteToolCallsCanonicalizesHiddenToolAndParameterAliases(t *testing.T
 	if got := string(handler.input); got != `{"cmd":"echo hi","workdir":"."}` {
 		t.Fatalf("handler input = %s, want canonical input", got)
 	}
-	var started *llm.ToolCall
+	var started *TranscriptLiveToolStart
 	for _, evt := range events {
-		if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ID == "call-run-command" {
+		if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ToolCallID == "call-run-command" {
 			started = evt.ToolCall
 		}
 	}
 	if started == nil {
 		t.Fatalf("events = %+v, want started event", events)
 	}
-	if started.Name != string(toolspec.ToolExecCommand) || string(started.Input) != `{"cmd":"echo hi","workdir":"."}` {
+	if started.ToolName != string(toolspec.ToolExecCommand) || started.Presentation == nil || started.Presentation.Command != "echo hi" {
 		t.Fatalf("started call = %+v, want canonical name and input", *started)
 	}
 	facts := mustNewestTranscriptFacts(t, eng)
@@ -156,7 +145,7 @@ func TestExecuteToolCallsRetainsCanonicalInvalidInputAndSkipsHandler(t *testing.
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	results, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{{
+	results, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
 		ID:    "call-ask-invalid",
 		Name:  "ask",
 		Input: json.RawMessage(`{"text":"Continue?","choices":"not-an-array"}`),
@@ -194,7 +183,7 @@ func TestExecuteToolCallsRetainsCanonicalInvalidExecInputAndSkipsHandler(t *test
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	results, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{{
+	results, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
 		ID:    "call-exec-invalid",
 		Name:  "run-command",
 		Input: json.RawMessage(`{"script":"echo hi","pty":"not-a-bool"}`),
@@ -325,7 +314,7 @@ func TestExecuteToolCallsAcceptsCustomEditJSONAndRejectsPlainText(t *testing.T) 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolEdit, Handler: &capturingTool{name: toolspec.ToolEdit}}), Config{Model: "claude", EnabledTools: []toolspec.ID{toolspec.ToolEdit}})
 
 	jsonStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
-	okResults, err := executeToolCallsForTest(context.Background(), eng, jsonStepID, []llm.ToolCall{{
+	okResults, err := eng.executeToolCalls(context.Background(), jsonStepID, []llm.ToolCall{{
 		ID:          "call-json",
 		Name:        "edit",
 		Custom:      true,
@@ -341,7 +330,7 @@ func TestExecuteToolCallsAcceptsCustomEditJSONAndRejectsPlainText(t *testing.T) 
 
 	textStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
-	badResults, err := executeToolCallsForTest(context.Background(), eng, textStepID, []llm.ToolCall{{
+	badResults, err := eng.executeToolCalls(context.Background(), textStepID, []llm.ToolCall{{
 		ID:          "call-text",
 		Name:        "edit",
 		Custom:      true,

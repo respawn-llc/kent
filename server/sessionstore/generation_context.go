@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"core/shared/textutil"
 )
 
 // GenerationContextRecord contains only context captured when live model work
@@ -17,15 +19,15 @@ type GenerationContextRecord struct {
 
 func (GenerationContextRecord) eventKind() EventKind { return EventKindGenerationContext }
 
-func (r GenerationContextRecord) validate() error {
-	_, err := normalizeGenerationContextRecord(r)
-	return err
+func (r GenerationContextRecord) normalized() (EventRecordPayload, error) {
+	return normalizeGenerationContextRecord(r)
 }
 
 func normalizeGenerationContextRecord(record GenerationContextRecord) (GenerationContextRecord, error) {
 	if len(record.BeforeSummary)+len(record.AfterSummary) == 0 {
 		return GenerationContextRecord{}, errors.New("generation context requires messages")
 	}
+	record.ReminderDate = textutil.Pointer(record.ReminderDate)
 	for _, segment := range []*[]MessageRecord{&record.BeforeSummary, &record.AfterSummary} {
 		messages := make([]MessageRecord, len(*segment))
 		for i, message := range *segment {

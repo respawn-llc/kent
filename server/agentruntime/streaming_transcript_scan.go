@@ -124,10 +124,7 @@ func (s *streamingTranscriptScan) ApplyPersistedEvent(record session.EventRecord
 		result.provenance = &provenance
 		s.results[callID] = result
 	case session.LocalEntryRecord:
-		entry, err := storedLocalEntryFromSessionRecord(payload)
-		if err != nil {
-			return fmt.Errorf("restore session local entry record: %w", err)
-		}
+		entry := storedLocalEntryFromSessionRecord(payload)
 		provenance, provenanceErr := transcriptProvenanceFromRecord(record)
 		if provenanceErr != nil {
 			return provenanceErr
@@ -193,26 +190,22 @@ func (s *streamingTranscriptScan) ApplyPersistedEvent(record session.EventRecord
 		if err != nil {
 			return fmt.Errorf("restore session history replacement record: %w", err)
 		}
-		provenance, provenanceErr := transcriptProvenanceFromRecord(record)
-		if provenanceErr != nil {
-			return provenanceErr
-		}
 		replacement.Items = llm.PrepareResponsesInputItems(replacement.Items)
-		entries := transcriptEntriesFromHistoryReplacement(replacement)
-		for index := range entries {
-			entries[index].StepID = cloneOptionalStepID(stepID)
+		entries, err := committedCompactionEntries(record, transcriptEntriesFromHistoryReplacement(replacement))
+		if err != nil {
+			return err
 		}
-		for _, entry := range assignHistoryReplacementEntryProvenance(entries, &provenance) {
+		for _, entry := range entries {
 			s.appendEntry(entry)
 		}
 		s.lastCommittedAssistantFinalAnswer = textutil.Pointer(replacement.LastCommittedAssistantFinalAnswer)
 	case session.GenerationContextRecord:
 		s.closeTurn()
-		entries, err := generationContextEntries(record, payload)
+		projection, err := projectGenerationContext(record, payload)
 		if err != nil {
 			return err
 		}
-		for _, entry := range entries {
+		for _, entry := range projection.entries {
 			s.appendEntry(entry)
 		}
 	}
@@ -309,7 +302,7 @@ func (s *streamingTranscriptScan) closeTurn() {
 	})
 	for _, call := range assistant.message.ToolCalls {
 		result := s.results[call.ID]
-		result.callPresentation = persistedTranscriptToolCallMeta(call)
+		result.callPresentation = transcriptCallMeta(call, callArgumentsOriginal)
 		s.results[call.ID] = result
 	}
 	s.applyMessage(

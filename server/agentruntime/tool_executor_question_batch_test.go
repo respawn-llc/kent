@@ -28,17 +28,15 @@ func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
 		}})
 	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer release()
-	calls, err := prepareAcceptedResponseCallsForTest(engine, step, acceptedResponseCalls{
-		local: []llm.ToolCall{
-			{ID: "candidate", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
-		},
-		order: []acceptedResponseCallRef{{source: acceptedResponseCallLocal, index: 0}},
-	})
+	calls, err := prepareExecutorToolCalls(engine, []llm.ToolCall{
+		{ID: "candidate", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	prepareQuestionBatch(engine, step, calls)
 	executor := defaultToolExecutor{engine: engine}
-	err = executor.ExecuteToolCalls(t.Context(), step, calls.local, testResultGroupCollector(t, "different-call"))
+	err = executor.ExecuteToolCalls(t.Context(), step, calls, testResultGroupCollector(t, "different-call"))
 	if err == nil || finished.Load() != 1 {
 		t.Fatalf("rejected report: err=%v, finished=%d", err, finished.Load())
 	}
@@ -79,7 +77,7 @@ func TestSkippedQuestionCandidatePublishesFinishedBeforeEarlierQuestionAnswer(t 
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := executeToolCallsForTest(ctx, engine, stepID, []llm.ToolCall{
+		_, err := engine.executeToolCalls(ctx, stepID, []llm.ToolCall{
 			{ID: "pending", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
 			{ID: "skipped", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
 		})
@@ -146,7 +144,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		results, err := executeToolCallsForTest(ctx, engine, stepID, calls)
+		results, err := engine.executeToolCalls(ctx, stepID, calls)
 		if err == nil && len(results) != len(calls) {
 			err = fmt.Errorf("got %d results, want %d", len(results), len(calls))
 		}
@@ -157,7 +155,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 		select {
 		case request := <-pending:
 			seen[string(request.ToolCallID)] = true
-			if request.QuestionBatch == nil || request.QuestionBatch.PreparedPromptCount != len(calls) {
+			if request.QuestionBatch == nil || len(request.QuestionBatch.BatchToolCallIDs) != len(calls) {
 				t.Fatalf("Question has no original batch metadata: %+v", request)
 			}
 		case <-time.After(3 * time.Second):
@@ -230,7 +228,7 @@ func TestFiveSlowQuestionsEmitOneReminderOnlyWhenBatchResumes(t *testing.T) {
 	for range calls {
 		select {
 		case request := <-pending:
-			if request.QuestionBatch == nil || request.QuestionBatch.PreparedPromptCount != 5 {
+			if request.QuestionBatch == nil || len(request.QuestionBatch.BatchToolCallIDs) != 5 {
 				t.Fatal("Question missing batch identity")
 			}
 		case err := <-done:
@@ -299,7 +297,7 @@ func TestOrdinaryCompletionRecordsActivityBeforeSiblingQuestionAnswer(t *testing
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := executeToolCallsForTest(ctx, engine, stepID, []llm.ToolCall{
+		_, err := engine.executeToolCalls(ctx, stepID, []llm.ToolCall{
 			{ID: "ask", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
 			{ID: "work", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"true"}`)},
 		})
@@ -330,19 +328,19 @@ func TestOrdinaryCompletionRecordsActivityBeforeSiblingQuestionAnswer(t *testing
 }
 
 func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.T) {
-	engine := &Engine{
-		registry: newTestToolRegistry(t, tools.HandlerRegistration{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
+		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID:      toolspec.ToolAskQuestion,
 			Handler: questionBatchTestHandler{},
-		}),
-	}
-	prepared, err := prepareExecutorToolCalls(engine, "step-1", false, []llm.ToolCall{
+		}), Config{Model: "gpt-6-sol"})
+	prepared, err := prepareExecutorToolCalls(engine, []llm.ToolCall{
 		{ID: "ask-1", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"First?"}`)},
 		{ID: "ask-2", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Second?"}`)},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("prepareExecutorToolCalls: %v", err)
 	}
+	prepareQuestionBatch(engine, "step-1", prepared)
 	for index, call := range prepared {
 		if call.askQuestionBatch == nil {
 			t.Fatalf("prepared call %d has no question batch", index)
@@ -351,7 +349,6 @@ func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.
 			t.Fatalf("prepared call %d step identity = %q, want step-1", index, call.askQuestionBatch.StepID)
 		}
 		if call.askQuestionBatch.CandidateOrdinal != index ||
-			call.askQuestionBatch.PreparedPromptCount != 2 ||
 			len(call.askQuestionBatch.BatchToolCallIDs) != 2 {
 			t.Fatalf("prepared call %d batch = %+v", index, call.askQuestionBatch)
 		}

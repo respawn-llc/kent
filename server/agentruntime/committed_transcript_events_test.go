@@ -104,11 +104,11 @@ func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) 
 
 	cacheDone := make(chan error, 1)
 	go func() {
-		cacheDone <- eng.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
-			request: persistedCacheRequestObserved{
-				DigestVersion: requestCacheDigestVersion,
-				CacheKey:      "session-1/cache-key",
-				Scope:         transcript.CacheWarningScopeConversation,
+		cacheDone <- eng.observeProviderResponse(steeringProvenance{exactStep: textutil.Value(typedTestStepID(t, stepID))}, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
+			request: session.CacheRequestObservationRecord{
+				DigestVersion: session.CacheDigestV1,
+				CacheKey:      textutil.Value("session-1/cache-key"),
+				Scope:         textutil.Value(session.CacheScopeConversation),
 				ChunkCount:    1,
 				TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 			},
@@ -116,7 +116,7 @@ func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) 
 				Scope:  transcript.CacheWarningScopeConversation,
 				Reason: transcript.CacheWarningReasonNonPostfix,
 			},
-			previousCachedInputTokens: 10,
+			previousCachedInputTokens: textutil.Value(10),
 		}, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
 	}()
 	select {
@@ -185,11 +185,11 @@ func TestCacheWarningPublishesBeforeCommittedAssistant(t *testing.T) {
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if err := eng.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
-		request: persistedCacheRequestObserved{
-			DigestVersion: requestCacheDigestVersion,
-			CacheKey:      "session-1/cache-key",
-			Scope:         transcript.CacheWarningScopeConversation,
+	if err := eng.observeProviderResponse(steeringProvenance{exactStep: textutil.Value(typedTestStepID(t, stepID))}, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
+		request: session.CacheRequestObservationRecord{
+			DigestVersion: session.CacheDigestV1,
+			CacheKey:      textutil.Value("session-1/cache-key"),
+			Scope:         textutil.Value(session.CacheScopeConversation),
 			ChunkCount:    1,
 			TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 		},
@@ -197,7 +197,7 @@ func TestCacheWarningPublishesBeforeCommittedAssistant(t *testing.T) {
 			Scope:  transcript.CacheWarningScopeConversation,
 			Reason: transcript.CacheWarningReasonNonPostfix,
 		},
-		previousCachedInputTokens: 10,
+		previousCachedInputTokens: textutil.Value(10),
 	}, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)}); err != nil {
 		t.Fatalf("observe cache warning: %v", err)
 	}
@@ -378,30 +378,19 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 		engine: eng,
 	}
 
-	accepted, err := prepareAcceptedResponseCallsForTest(
-		eng,
-		stepID,
-		acceptedResponseCalls{
-			local: []llm.ToolCall{{
-				ID:    "call-1",
-				Name:  string(toolspec.ToolExecCommand),
-				Input: json.RawMessage(`{"cmd":"pwd"}`),
-			}},
-			order: []acceptedResponseCallRef{{
-				source: acceptedResponseCallLocal,
-				index:  0,
-			}},
-		},
-	)
+	local, err := prepareExecutorToolCalls(eng, []llm.ToolCall{{
+		ID:    "call-1",
+		Name:  string(toolspec.ToolExecCommand),
+		Input: json.RawMessage(`{"cmd":"pwd"}`),
+	}}, nil)
 	if err != nil {
-		t.Fatalf("prepare final-answer tool calls: %v", err)
+		t.Fatal(err)
 	}
-	_, _, err = executor.materializeFinalAnswerToolCalls(
-		context.Background(),
-		stepID,
-		accepted,
-		stepLoopOptions{},
-	)
+	accepted, err := orderAcceptedCalls(local, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = executor.materializeFinalAnswerToolCalls(context.Background(), stepID, accepted)
 	if err != nil {
 		t.Fatalf("materialize final-answer tool calls: %v", err)
 	}

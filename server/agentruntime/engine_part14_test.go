@@ -270,6 +270,7 @@ func TestManualLocalCompactionOmitsCarryoverWithoutNewUserMessageSincePreviousCo
 		t.Fatalf("append previous compaction summary: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 
 	buildActiveTurnRequestForTest(t, eng, nil, true)
@@ -302,6 +303,7 @@ func TestReopenedManualCompactionKeepsOrderedSelectedMessages(t *testing.T) {
 	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: &want[0]}, llm.Message{Role: llm.RoleUser, Content: &want[1]}); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	if err := eng.Close(); err != nil {
 		t.Fatalf("close original engine: %v", err)

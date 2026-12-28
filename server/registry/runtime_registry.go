@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -40,7 +41,6 @@ type RuntimeRegistry struct {
 	blockingActivitySessions   map[*authorityRuntimeEntry]struct{}
 	attentionBroker            *attentionnotify.Broker
 	attentionNavigation        func(context.Context, string) (*sessionlaunchpb.SessionNavigationBinding, error)
-	questionBatches            *attentionnotify.QuestionBatchTracker
 	workflowEventPublisher     func(context.Context, workflowcontract.Event) error
 	executionTargetResolver    func(context.Context, string) (*worktreepb.SessionExecutionTarget, error)
 	backgroundProcessSnapshots func() []shelltool.Snapshot
@@ -146,6 +146,7 @@ func (r *RuntimeRegistry) ResourceDraining(_ context.Context, resource sessionru
 	entry.mainView.Store(nil)
 	pending := entry.prompts()
 	entry.pending.Store(nil)
+	r.resolveQuestionBatchAttention(entry)
 	entry.batch = nil
 	entry.publicationMu.Unlock()
 
@@ -371,10 +372,17 @@ func (r *RuntimeRegistry) publishRuntimeEvent(entry *authorityRuntimeEntry, evt 
 		}
 		if changed {
 			r.publishQuestionBatchPending(entry, *evt.StepID)
+			r.finishQuestionBatchIfIdle(entry)
 		}
 		entry.publicationMu.Unlock()
 		if err != nil {
 			return err
+		}
+	}
+	if evt.Kind == runtime.EventRunStateChanged && evt.StepID != nil && evt.RunState != nil {
+		switch evt.RunState.Status {
+		case runtime.RunStatusCompleted, runtime.RunStatusInterrupted, runtime.RunStatusFailed:
+			r.finishStepQuestionBatch(entry, *evt.StepID)
 		}
 	}
 	if evt.Kind == runtime.EventRuntimeActivityChanged {
@@ -406,6 +414,21 @@ func (r *RuntimeRegistry) publishRuntimeEvent(entry *authorityRuntimeEntry, evt 
 		})
 	}
 	return nil
+}
+
+func (r *RuntimeRegistry) finishStepQuestionBatch(entry *authorityRuntimeEntry, stepID string) {
+	entry.publicationMu.Lock()
+	defer entry.publicationMu.Unlock()
+	batch := entry.batch
+	if batch == nil || batch.stepID != stepID {
+		return
+	}
+	if len(batch.unmaterialized) > 0 {
+		clear(batch.unmaterialized)
+		entry.storePrompts(maps.Clone(entry.prompts()))
+		r.publishQuestionBatchPending(entry, stepID)
+	}
+	r.finishQuestionBatchIfIdle(entry)
 }
 
 func (r *RuntimeRegistry) publishQuestionBatchPending(entry *authorityRuntimeEntry, stepID string) {
@@ -726,7 +749,7 @@ func (r *RuntimeRegistry) PromptPendingScope(scope sessionruntime.ExecutionScope
 		} else {
 			publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventPending)
 		}
-		r.publishAttentionPending(id, snapshot)
+		r.publishPromptAttention(entry, snapshot)
 		wakeErr = r.publishTaskQuestionWaitingForScope(scope, snapshot)
 	}
 	entry.publicationMu.Unlock()
@@ -768,6 +791,7 @@ func (r *RuntimeRegistry) PromptResolvedScope(scope sessionruntime.ExecutionScop
 	if resolved {
 		publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventResolved)
 		r.publishAttentionResolved(id, snapshot)
+		r.finishQuestionBatchIfIdle(entry)
 	}
 	entry.publicationMu.Unlock()
 	if resolved {

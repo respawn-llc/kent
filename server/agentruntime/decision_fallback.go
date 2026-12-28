@@ -14,8 +14,7 @@ import (
 
 func (e *Engine) decideBatch(ctx context.Context, step string, b llm.DecisionBatch) (result llm.DecisionResult, nativeOverflow bool, err error) {
 	d := e.cfg.Decision
-	schedule := llm.GenerationRetrySchedule{Failures: generateRetryDelays, StreamStalls: idleStallRetryDelays}
-	native, nativeErr := llm.RetryDecision(ctx, schedule, func() (llm.DecisionResult, error) { return e.nativeDecision(ctx, step, b) })
+	native, nativeErr := llm.RetryDecision(ctx, generationRetrySchedule, func() (llm.DecisionResult, error) { return e.nativeDecision(ctx, step, b) })
 	if nativeErr == nil {
 		return native, false, nil
 	}

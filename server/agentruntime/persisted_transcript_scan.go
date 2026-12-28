@@ -84,15 +84,15 @@ func formatPersistedToolCallWithMeta(call llm.ToolCall, meta *transcript.ToolCal
 	}
 }
 
-func persistedTranscriptToolCallMeta(call llm.ToolCall) *transcript.ToolCallMeta {
+func transcriptCallMeta(call llm.ToolCall, source callArgumentsSource) *transcript.ToolCallMeta {
 	projection, err := projectToolCallTranscriptPresentation(
 		call,
 		"",
-		callArgumentsOriginal,
+		source,
 	)
 	if err != nil {
 		panic(fmt.Sprintf(
-			"persisted tool call %q presentation projection failed: %v",
+			"tool call %q presentation projection failed: %v",
 			call.ID,
 			err,
 		))

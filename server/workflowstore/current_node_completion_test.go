@@ -425,12 +425,8 @@ func TestCompleteCurrentNodeInfersOnlyOutgoingFanoutTransition(t *testing.T) {
 			t.Fatalf("fan-out automatic intent = %+v, want Agent Node kind", intent)
 		}
 	}
-	if completed.SourceSessionID == nil || *completed.SourceSessionID != *source.SessionID || completed.SessionReuseClassification != workflow.SessionReuseNone {
-		t.Fatalf(
-			"fan-out post-turn facts = session %v classification %q, want exact source/none",
-			completed.SourceSessionID,
-			completed.SessionReuseClassification,
-		)
+	if completed.SessionReuseClassification != workflow.SessionReuseNone {
+		t.Fatalf("fan-out Session reuse = %q, want none", completed.SessionReuseClassification)
 	}
 }
 
@@ -548,12 +544,8 @@ func TestCompleteCurrentNodeJoinContinuationReturnsTargetNodeKind(t *testing.T) 
 		t.Fatalf("CompleteCurrentNode second join arrival: %v", err)
 	}
 	assertCompletionHandoffEncodes(t, joined.Handoff)
-	if joined.SourceSessionID == nil || *joined.SourceSessionID != *second.SessionID || joined.SessionReuseClassification != workflow.SessionReuseNone {
-		t.Fatalf(
-			"Join post-turn facts = session %v classification %q, want exact source/none",
-			joined.SourceSessionID,
-			joined.SessionReuseClassification,
-		)
+	if joined.SessionReuseClassification != workflow.SessionReuseNone {
+		t.Fatalf("Join Session reuse = %q, want none", joined.SessionReuseClassification)
 	}
 	if len(joined.AutomaticIntents) != 1 {
 		t.Fatalf("join continuation automatic intents = %+v, want one synth successor", joined.AutomaticIntents)
@@ -728,14 +720,14 @@ func TestCompleteCurrentNodeJoinScriptCarriesBranchSourceToRetainedTarget(t *tes
 		returnToPlan.ContextSource = workflow.ContextSource{Kind: workflow.ContextSourcePreviousTarget}
 		returnToPlan.PromptTemplate = "Continue planning."
 		finishGroupID := testTransitionGroupID("group-synth-finish-" + workflowID.String())
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           finishGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(synth),
 			TransitionID: "finish",
 			DisplayName:  "Finish",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-synth-finish-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: finishGroupID,
@@ -819,14 +811,14 @@ func TestCompleteCurrentNodeRequiresTransitionIDForSeveralOutgoingTransitions(t 
 		source := nodeByKey(t, def, "plan")
 		done := nodeByKind(t, def, workflow.NodeKindTerminal)
 		groupID := testTransitionGroupID("group-alternate-" + workflowID.String())
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           groupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(source),
 			TransitionID: "alternate",
 			DisplayName:  "Alternate",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-alternate-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: groupID,
@@ -887,9 +879,6 @@ func TestCompleteCurrentNodeApprovalUsesCurrentSettingsAndRetainsSource(t *testi
 		t.Fatal("pending approval completion omitted approval projection")
 	}
 	assertCompletionHandoffEncodes(t, completed.Handoff)
-	if completed.SourceSessionID == nil || *completed.SourceSessionID != sourceSessionID {
-		t.Fatalf("pending Approval source Session = %v, want %q", completed.SourceSessionID, sourceSessionID)
-	}
 	if completed.SessionReuseClassification != workflow.SessionReuseThresholdPossibleReuse {
 		t.Fatalf(
 			"pending Approval reuse classification = %q, want %q",
@@ -1174,9 +1163,6 @@ func TestCompleteCurrentNodeCompactAndContinueSessionUsesImmediateSourceSession(
 		*completed.Mutation.Created[0].SessionID != fixture.sessionID {
 		t.Fatalf("compact-and-continue target = %+v, want source session %q", completed.Mutation.Created, fixture.sessionID)
 	}
-	if completed.SourceSessionID == nil || *completed.SourceSessionID != fixture.sessionID {
-		t.Fatalf("completion source Session = %v, want %q", completed.SourceSessionID, fixture.sessionID)
-	}
 	if completed.SessionReuseClassification != workflow.SessionReuseNone {
 		t.Fatalf("direct compact continuation classification = %q, want none before source dormancy", completed.SessionReuseClassification)
 	}
@@ -1358,14 +1344,14 @@ func newReworkContextCompletionFixture(t *testing.T, contextSource workflow.Cont
 	review := nodeByKey(t, definition, "review")
 	reworkGroupID := testTransitionGroupID("group-rework-" + workflowID.String())
 	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(_ workflow.Definition, req *WorkflowGraphSaveRequest) {
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           reworkGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(audit),
 			TransitionID: "rework",
 			DisplayName:  "Rework",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-rework-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: reworkGroupID,

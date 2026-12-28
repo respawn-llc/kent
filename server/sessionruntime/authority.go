@@ -249,24 +249,23 @@ func (a *Authority) WithExactExecution(handle ExecutionHandle, operation func() 
 	return operation()
 }
 
-func (a *Authority) withExactExecution(scopeID runtimeids.ExecutionScopeID, operation func(*execution) error) error {
-	handle, ok := a.ExecutionByScope(scopeID)
-	if !ok {
-		return ErrExecutionNoLongerLive
-	}
-	return a.WithExactExecution(handle, func() error {
-		return operation(handle.(*execution))
-	})
-}
-
-func (a *Authority) CompleteAgentStep(
+func (a *Authority) CompleteWorkflowExecution(
 	ctx context.Context,
-	scopeID runtimeids.ExecutionScopeID,
-	stepID runtimeids.StepID,
+	handle ExecutionHandle,
+	stepID *runtimeids.StepID,
 	operation func() (workflowruntime.CompletionResult, error),
 ) (workflowruntime.CompletionResult, error) {
 	var result workflowruntime.CompletionResult
-	err := a.withExactExecution(scopeID, func(exact *execution) error {
+	err := a.WithExactExecution(handle, func() error {
+		exact := handle.(*execution)
+		if stepID == nil {
+			if exact.scope.Kind() != ExecutionScopeScript || exact.phase != executionPhaseFinalizing {
+				return ErrExecutionNoLongerLive
+			}
+			var err error
+			result, err = operation()
+			return err
+		}
 		if exact.scope.Kind() != ExecutionScopeAgent ||
 			exact.phase != executionPhaseRunning ||
 			exact.resource == nil {
@@ -276,27 +275,10 @@ func (a *Authority) CompleteAgentStep(
 			ctx,
 			func(_ context.Context, engine *runtime.Engine) error {
 				var completionErr error
-				result, completionErr = engine.ApplyWorkflowAgentCompletion(scopeID, stepID, operation)
+				result, completionErr = engine.ApplyWorkflowAgentCompletion(exact.scope.ID(), *stepID, operation)
 				return completionErr
 			},
 		)
-	})
-	return result, err
-}
-
-func (a *Authority) CompleteFinalizingScript(
-	scopeID runtimeids.ExecutionScopeID,
-	operation func() (workflowruntime.CompletionResult, error),
-) (workflowruntime.CompletionResult, error) {
-	var result workflowruntime.CompletionResult
-	err := a.withExactExecution(scopeID, func(exact *execution) error {
-		if exact.scope.Kind() != ExecutionScopeScript ||
-			exact.phase != executionPhaseFinalizing {
-			return ErrExecutionNoLongerLive
-		}
-		var err error
-		result, err = operation()
-		return err
 	})
 	return result, err
 }

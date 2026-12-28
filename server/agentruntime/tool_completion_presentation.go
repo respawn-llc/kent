@@ -42,7 +42,7 @@ func (e *Engine) finalizeLiveToolCompletion(result tools.Result) finalizedToolCo
 			result.Name,
 		))
 	}
-	callMeta, ok, snapshotErr := e.transcriptRuntimeState().ToolCallPresentationSnapshot(result.CallID)
+	callMeta, snapshotErr := e.transcriptRuntimeState().ToolPresentation(result.CallID)
 	if snapshotErr != nil {
 		panic(fmt.Sprintf(
 			"tool result presentation invariant violated: authoritative call presentation is invalid (call_id=%q tool=%q): %v",
@@ -51,26 +51,22 @@ func (e *Engine) finalizeLiveToolCompletion(result tools.Result) finalizedToolCo
 			snapshotErr,
 		))
 	}
-	if !ok {
+	if callMeta == nil {
 		panic(fmt.Sprintf(
 			"tool result presentation invariant violated: authoritative call is unavailable at completion boundary (call_id=%q tool=%q)",
 			result.CallID,
 			result.Name,
 		))
 	}
-	if callMeta == nil {
-		panic(fmt.Sprintf(
-			"tool result presentation invariant violated: authoritative call presentation is unavailable at completion boundary (call_id=%q tool=%q)",
-			result.CallID,
-			result.Name,
-		))
+	outcome := transcript.ToolResultPresentationOutcomeSuccessful
+	if result.IsError {
+		outcome = transcript.ToolResultPresentationOutcomeFailed
 	}
-	finalized, mismatch := toolResultWithTranscriptPresentation(
-		result,
-		callMeta,
-	)
+	finalized, mismatch := transcript.ApplyToolResultPresentationDelta(*callMeta, result.PresentationDelta, outcome)
+	result.PresentationDelta = nil
 	if mismatch == nil {
-		return finalizedToolCompletion{Result: finalized}
+		result.Presentation = &finalized
+		return finalizedToolCompletion{Result: result}
 	}
 	failure := toolCompletionPresentationPanic{
 		CallID:   result.CallID,
@@ -81,7 +77,6 @@ func (e *Engine) finalizeLiveToolCompletion(result tools.Result) finalizedToolCo
 		panic(failure)
 	}
 
-	result.PresentationDelta = nil
 	fallback := transcript.NormalizeToolCallMeta(*callMeta)
 	result.Presentation = &fallback
 	callID := result.CallID
@@ -100,32 +95,4 @@ func (e *Engine) finalizeLiveToolCompletion(result tools.Result) finalizedToolCo
 			AfterToolCallID: &callID,
 		},
 	}
-}
-
-func toolResultWithTranscriptPresentation(
-	result tools.Result,
-	callMeta *transcript.ToolCallMeta,
-) (tools.Result, *patchformat.WholeFileDeletionFactMismatch) {
-	if callMeta == nil {
-		panic(fmt.Sprintf(
-			"tool result presentation invariant violated: call metadata is unavailable (call_id=%q tool=%q)",
-			result.CallID,
-			result.Name,
-		))
-	}
-	outcome := transcript.ToolResultPresentationOutcomeSuccessful
-	if result.IsError {
-		outcome = transcript.ToolResultPresentationOutcomeFailed
-	}
-	finalized, mismatch := transcript.ApplyToolResultPresentationDelta(
-		*callMeta,
-		result.PresentationDelta,
-		outcome,
-	)
-	if mismatch != nil {
-		return result, mismatch
-	}
-	result.PresentationDelta = nil
-	result.Presentation = &finalized
-	return result, nil
 }

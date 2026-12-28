@@ -11,6 +11,7 @@ import (
 	"core/server/workflow"
 	"core/shared/config"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 )
 
 func TestManualMoveBacklogAcrossLinkedWorkflows(t *testing.T) {
@@ -679,7 +680,7 @@ func TestManualMoveForwardExecutableAgentReplacesSerialCurrentNode(t *testing.T)
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
-	if targetContext.Task.ExecutionTarget == nil || targetContext.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeNone {
+	if targetContext.Task.ExecutionTarget == nil || targetContext.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeNone {
 		t.Fatalf("execution target after manual move = %+v, want locked none target", targetContext.Task.ExecutionTarget)
 	}
 }
@@ -702,14 +703,14 @@ func TestManualMoveRepairsCurrentNodeWhoseEnteringEdgeWasRetargetedToRequestedTa
 			SubagentRole: "coder",
 		})
 		request.TransitionGroups = append(request.TransitionGroups,
-			TransitionGroupRecord{
+			workflow.TransitionGroup{
 				ID:           gateGroupID,
 				WorkflowID:   workflowID,
 				SourceNodeID: workflow.NodeIDOf(plan),
 				TransitionID: "gate",
 				DisplayName:  "Gate",
 			},
-			TransitionGroupRecord{
+			workflow.TransitionGroup{
 				ID:           continueGroupID,
 				WorkflowID:   workflowID,
 				SourceNodeID: gateNodeID,
@@ -718,7 +719,7 @@ func TestManualMoveRepairsCurrentNodeWhoseEnteringEdgeWasRetargetedToRequestedTa
 			},
 		)
 		request.Edges = append(request.Edges,
-			EdgeRecord{
+			workflow.Edge{
 				ID:                testEdgeID("edge-manual-move-repair-gate-" + workflowID.String()),
 				WorkflowID:        workflowID,
 				TransitionGroupID: gateGroupID,
@@ -729,7 +730,7 @@ func TestManualMoveRepairsCurrentNodeWhoseEnteringEdgeWasRetargetedToRequestedTa
 				AssigneeSelection: workflow.AssigneeSelectionConfigured,
 				ThinkingSelection: workflow.ThinkingSelectionConfigured,
 			},
-			EdgeRecord{
+			workflow.Edge{
 				ID:                testEdgeID("edge-manual-move-repair-continue-" + workflowID.String()),
 				WorkflowID:        workflowID,
 				TransitionGroupID: continueGroupID,
@@ -921,7 +922,7 @@ func TestManualMoveForwardExecutableReplacesApprovalWithoutStartingTarget(t *tes
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
-	if targetContext.Task.ExecutionTarget == nil || targetContext.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeNone {
+	if targetContext.Task.ExecutionTarget == nil || targetContext.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeNone {
 		t.Fatalf("execution target after manual move = %+v, want locked none target", targetContext.Task.ExecutionTarget)
 	}
 
@@ -1223,7 +1224,7 @@ func TestManualMoveFinalRevalidationReturnsNoOpWithoutExecutionTargetMutation(t 
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
-	if targetContext.Task.ExecutionTarget == nil || targetContext.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeNone {
+	if targetContext.Task.ExecutionTarget == nil || targetContext.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeNone {
 		t.Fatalf("execution target after final no-op = %+v, want unchanged", targetContext.Task.ExecutionTarget)
 	}
 }

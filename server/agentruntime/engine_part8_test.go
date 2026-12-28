@@ -581,7 +581,7 @@ func TestAskQuestionToolCallsMaterializeConcurrentlyAndReturnDeclaredOrder(t *te
 		err     error
 	}, 1)
 	go func() {
-		results, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{
+		results, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{
 			{ID: "call-ask-1", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"First?"}`)},
 			{ID: "call-ask-2", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Second?"}`)},
 		})
@@ -639,7 +639,7 @@ func TestWorkflowPromptCapableToolCallsDoNotBlockAskQuestion(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{
+		_, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{
 			{ID: "call-patch", Name: string(toolspec.ToolPatch), Input: json.RawMessage(`{"patch":"*** Begin Patch\n*** Add File: serialized-prompt-tool.txt\n+done\n*** End Patch\n"}`)},
 			{ID: "call-ask", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Continue?"}`)},
 		})
@@ -752,7 +752,7 @@ func TestExecuteToolCallsAppliesToolCompletionByCommitReceipt(t *testing.T) {
 			stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 			defer restoreStep()
 
-			_, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{{
+			_, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
 				ID: "call-1", Name: tc.callName, Input: json.RawMessage(`{}`),
 			}})
 			var fatal *resultGroupFatal
@@ -773,7 +773,7 @@ func TestExecuteToolCallsAppliesToolCompletionByCommitReceipt(t *testing.T) {
 			stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 			defer restoreStep()
 
-			_, err := executeToolCallsForTest(context.Background(), eng, stepID, []llm.ToolCall{{
+			_, err := eng.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
 				ID: "call-1", Name: tc.callName, Input: json.RawMessage(`{}`),
 			}})
 			var fatal *resultGroupFatal

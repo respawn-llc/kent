@@ -90,7 +90,7 @@ func TestPatchToolCallStartedUsesTranscriptWorkingDir(t *testing.T) {
 		TranscriptWorkingDir: "/worktree",
 		OnEvent: func(evt Event) {
 			if evt.Kind == EventToolCallStarted && evt.ToolCall != nil {
-				started = transcript.DecodeAcceptedToolCallMeta(evt.ToolCall.Presentation).Meta
+				started = evt.ToolCall.Presentation
 			}
 		},
 	})

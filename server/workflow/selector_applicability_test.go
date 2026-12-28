@@ -100,23 +100,20 @@ func TestAssigneeSelectionIsInapplicableToOtherContinueContextSources(t *testing
 }
 
 func TestThinkingSelectionIsUnavailableForFiniteNonReasoningRoles(t *testing.T) {
-	applicability := workflow.ResolveEdgeSelectorApplicability(
-		workflow.Edge{AssigneeSelection: workflow.AssigneeSelectionPreviousNode, ThinkingSelection: workflow.ThinkingSelectionPreviousNode},
-		workflow.NodeKindAgent,
-		workflow.NodeKindAgent,
-		false,
-		selectorCatalog{
-			explicit: []workflow.TargetAgentRole{{
-				Identity:              "tool",
-				ExplicitAgentCallable: true,
-				Thinking: workflow.ThinkingCapability{
-					Finite: true,
-					Levels: []string{"low", "high"},
-				},
-			}},
-		},
-		"tool",
-	)
+	def := serialAgentTargetWorkflow(t)
+	edge := edgeByIDForValidationTest(t, &def, "edge_done")
+	edge.AssigneeSelection = workflow.AssigneeSelectionPreviousNode
+	edge.ThinkingSelection = workflow.ThinkingSelectionPreviousNode
+	applicability := workflow.DeriveWiringWithCatalog(def, selectorCatalog{
+		explicit: []workflow.TargetAgentRole{{
+			Identity:              "tool",
+			ExplicitAgentCallable: true,
+			Thinking: workflow.ThinkingCapability{
+				Finite: true,
+				Levels: []string{"low", "high"},
+			},
+		}},
+	}).SelectorApplicabilityForEdge(edge.ID)
 	if applicability.Thinking.Available || applicability.Thinking.Reason != workflow.SelectorApplicabilityNoThinkingSupport {
 		t.Fatalf("thinking applicability = %+v, want unavailable no_thinking_support", applicability.Thinking)
 	}

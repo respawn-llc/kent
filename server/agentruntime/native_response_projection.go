@@ -33,32 +33,24 @@ func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) e
 func nativeResponseEntries(
 	message llm.Message,
 	results transcriptResults,
+	source callArgumentsSource,
 ) []nativeResponseEntry {
 	calls := make(map[runtimeids.ToolCallID]llm.ToolCall, len(message.ToolCalls))
 	for _, call := range message.ToolCalls {
 		calls[call.ID] = call
 	}
 	var projected []nativeResponseEntry
-	presentation := message.NativeResponse.ReasoningPresentation()
 	for _, item := range message.NativeResponse.PresentationItems() {
 		if item.Type == llm.ResponseItemTypeReasoning {
 			for _, summary := range item.ReasoningSummary {
 				if summary.Text == "" {
 					continue
 				}
-				entry := ChatEntry{Role: string(transcript.EntryRoleReasoning), Visibility: transcript.EntryVisibilityDetail, Text: summary.Text}
+				entry := ChatEntry{Role: string(transcript.EntryRoleReasoning), Visibility: transcript.EntryVisibilityDetail, Text: summary.Text, DurationMs: summary.DurationMs}
 				var identity *TranscriptReasoningTraceIdentity
-				for _, fact := range presentation {
-					if fact.OutputIndex != item.OutputIndex || summary.SourceCoordinate == nil || summary.SourceCoordinate.PartIndex == nil || fact.PartIndex != *summary.SourceCoordinate.PartIndex {
-						continue
-					}
-					entry.DurationMs = fact.DurationMs
-					if fact.KentTraceID != nil {
-						identity = &TranscriptReasoningTraceIdentity{Kent: fact.KentTraceID}
-					}
-					break
-				}
-				if identity == nil && summary.ItemIdentity != nil {
+				if summary.KentTraceID != nil {
+					identity = &TranscriptReasoningTraceIdentity{Kent: summary.KentTraceID}
+				} else if summary.ItemIdentity != nil {
 					identity = &TranscriptReasoningTraceIdentity{Provider: summary.ItemIdentity}
 				}
 				projected = append(projected, nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: entry, ReasoningIdentity: identity})
@@ -75,17 +67,9 @@ func nativeResponseEntries(
 			}
 			continue
 		}
-		id := item.CallID
-		if id == nil {
-			id = item.ID
-		}
-		if id != nil {
-			if call, exists := calls[runtimeids.ToolCallID(*id)]; exists {
-				callForPresentation := call
-				if len(item.Arguments) > 0 {
-					callForPresentation.Input = item.Arguments
-				}
-				callPresentation := toolCallPresentation(callForPresentation, results)
+		if item.CallID != nil {
+			if call, exists := calls[runtimeids.ToolCallID(*item.CallID)]; exists {
+				callPresentation := toolCallPresentation(call, results, source)
 				callEntry := formatPersistedToolCallWithMeta(call, callPresentation)
 				if result := results[call.ID].result; result != nil {
 					projected = append(projected,
