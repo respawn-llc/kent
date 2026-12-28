@@ -229,7 +229,8 @@ fn show_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<()
                 let result = shown_window
                     .gtk_window()
                     .map(|native_window| {
-                        // Popups start with a hidden webview container inside the toplevel.
+                        // Popups start with hidden content and focus acceptance disabled.
+                        native_window.set_accept_focus(true);
                         native_window.show_all();
                         native_window.present();
                     })
