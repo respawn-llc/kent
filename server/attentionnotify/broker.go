@@ -18,21 +18,17 @@ const defaultBufferSize = 64
 
 type Broker struct {
 	mu          sync.Mutex
-	nextID      uint64
 	nextSeq     uint64
 	bufferSize  int
 	closed      bool
-	subscribers map[uint64]*Subscription
+	subscribers map[*Subscription]struct{}
 }
 
 type Subscription struct {
 	sessionID *string
 	ch        chan clientui.AttentionNotificationEvent
-	onClose   func()
-
-	mu   sync.Mutex
-	err  error
-	done bool
+	broker    *Broker
+	err       error
 }
 
 type Option func(*Broker)
@@ -48,7 +44,7 @@ func WithBufferSize(size int) Option {
 func NewBroker(options ...Option) *Broker {
 	broker := &Broker{
 		bufferSize:  defaultBufferSize,
-		subscribers: map[uint64]*Subscription{},
+		subscribers: map[*Subscription]struct{}{},
 	}
 	for _, option := range options {
 		if option != nil {
@@ -70,22 +66,13 @@ func (b *Broker) subscribe(sessionID *string) (*Subscription, error) {
 	if b == nil {
 		return nil, fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
-	sub := &Subscription{sessionID: sessionID, ch: make(chan clientui.AttentionNotificationEvent, b.bufferSize)}
+	sub := &Subscription{broker: b, sessionID: sessionID, ch: make(chan clientui.AttentionNotificationEvent, b.bufferSize)}
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.subscribers[sub] = struct{}{}
 	if b.closed {
-		b.mu.Unlock()
-		sub.closeWithError(io.EOF)
-		return sub, nil
+		b.closeLocked(sub, io.EOF)
 	}
-	id := b.nextID
-	b.nextID++
-	sub.onClose = func() {
-		b.mu.Lock()
-		delete(b.subscribers, id)
-		b.mu.Unlock()
-	}
-	b.subscribers[id] = sub
-	b.mu.Unlock()
 	return sub, nil
 }
 
@@ -130,22 +117,20 @@ func (b *Broker) publish(sessionID *string, event clientui.AttentionNotification
 		return fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.closed {
-		b.mu.Unlock()
 		return io.EOF
 	}
 	b.nextSeq++
 	event.Sequence = b.nextSeq
-	subs := make([]*Subscription, 0, len(b.subscribers))
-	for _, sub := range b.subscribers {
-		if sub.sessionID == nil || (sessionID != nil && *sub.sessionID == *sessionID) {
-			subs = append(subs, sub)
+	for sub := range b.subscribers {
+		if sub.sessionID != nil && (sessionID == nil || *sub.sessionID != *sessionID) {
+			continue
 		}
-	}
-	b.mu.Unlock()
-	for _, sub := range subs {
-		if !sub.publish(event) {
-			sub.closeWithError(serverapi.ErrStreamGap)
+		select {
+		case sub.ch <- event:
+		default:
+			b.closeLocked(sub, serverapi.ErrStreamGap)
 		}
 	}
 	return nil
@@ -156,36 +141,18 @@ func (b *Broker) Close(err error) {
 		return
 	}
 	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
+	defer b.mu.Unlock()
 	b.closed = true
-	subs := make([]*Subscription, 0, len(b.subscribers))
-	for id, sub := range b.subscribers {
-		subs = append(subs, sub)
-		delete(b.subscribers, id)
-	}
-	b.mu.Unlock()
-	for _, sub := range subs {
-		sub.closeWithError(err)
+	for sub := range b.subscribers {
+		b.closeLocked(sub, err)
 	}
 }
 
-func (s *Subscription) publish(event clientui.AttentionNotificationEvent) bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.done {
-		return false
-	}
-	select {
-	case s.ch <- event:
-		return true
-	default:
-		return false
+func (b *Broker) closeLocked(sub *Subscription, err error) {
+	if _, active := b.subscribers[sub]; active {
+		delete(b.subscribers, sub)
+		sub.err = err
+		close(sub.ch)
 	}
 }
 
@@ -200,8 +167,6 @@ func (s *Subscription) Next(ctx context.Context) (clientui.AttentionNotification
 		if ok {
 			return event, nil
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		if s.err != nil {
 			return clientui.AttentionNotificationEvent{}, serverapi.NormalizeStreamError(s.err)
 		}
@@ -213,28 +178,10 @@ func (s *Subscription) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.closeWithError(io.EOF)
+	s.broker.mu.Lock()
+	s.broker.closeLocked(s, io.EOF)
+	s.broker.mu.Unlock()
 	return nil
-}
-
-func (s *Subscription) closeWithError(err error) {
-	if s == nil {
-		return
-	}
-	var onClose func()
-	s.mu.Lock()
-	if s.done {
-		s.mu.Unlock()
-		return
-	}
-	s.done = true
-	s.err = err
-	close(s.ch)
-	onClose = s.onClose
-	s.mu.Unlock()
-	if onClose != nil {
-		onClose()
-	}
 }
 
 var ErrBatchNotFound = errors.New("question batch is not registered")
