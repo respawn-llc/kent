@@ -251,8 +251,14 @@ func keyValue(key Key) any {
 	return key
 }
 
+type fieldTarget struct {
+	value   *yaml.Node
+	mapping *yaml.Node
+	key     string
+}
+
 type valueEdits struct {
-	values map[*yaml.Node]any
+	values map[fieldTarget]any
 	apply  []func() error
 	err    error
 	rowEvidence
@@ -301,14 +307,28 @@ func (w *valueEdits) fields(parent *yaml.RNode, fields ...fieldEdit) {
 			w.err = fmt.Errorf("missing containing mapping for %q", f.key)
 			return
 		}
+		target := fieldTarget{mapping: parent.YNode(), key: f.key}
 		if field := parent.Field(f.key); field != nil && f.next != nil {
-			target := resolved(field.Value).YNode()
-			if prior, ok := w.values[target]; ok && prior != f.next {
+			target = fieldTarget{value: resolved(field.Value).YNode()}
+		}
+		if prior, ok := w.values[target]; ok {
+			before, err := yaml.Marshal(prior)
+			if err != nil {
+				w.err = err
+				return
+			}
+			after, err := yaml.Marshal(f.next)
+			if err != nil {
+				w.err = err
+				return
+			}
+			if !bytes.Equal(before, after) {
 				w.err = fmt.Errorf("conflicting edits to shared YAML field %q", f.key)
 				return
 			}
-			w.values[target] = f.next
+			continue
 		}
+		w.values[target] = f.next
 		w.apply = append(w.apply, func() error { return setField(parent, f.key, f.next) })
 	}
 }
@@ -333,7 +353,7 @@ func branchKey(ref BranchRef) workflow.BranchKey {
 }
 
 func editValues(root *yaml.RNode, old, next Definition, kept workflow.KeyPairs, edit Renames) (rowEvidence, error) {
-	w := &valueEdits{values: map[*yaml.Node]any{}, rowEvidence: rowEvidence{map[*yaml.Node]map[int]int{}, map[parameterPosition]parameterOrigin{}}}
+	w := &valueEdits{values: map[fieldTarget]any{}, rowEvidence: rowEvidence{map[*yaml.Node]map[int]int{}, map[parameterPosition]parameterOrigin{}}}
 	w.fields(root, fieldEdit{"name", old.Name, next.Name}, fieldEdit{"description", old.Description, next.Description})
 	editObject(w, root, "execution_target_policy", old.ExecutionTargetPolicy, next.ExecutionTargetPolicy, func(a, b ExecutionTarget) []fieldEdit {
 		return []fieldEdit{{"mode", a.Mode, b.Mode}, {"custom_ref", optional(a.CustomRef), optional(b.CustomRef)}}

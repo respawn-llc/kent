@@ -441,6 +441,36 @@ func TestParameterPositionsAfterNull(t *testing.T) {
 	}
 }
 
+func TestSharedMappingAdditions(t *testing.T) {
+	d := openDraft(t, strings.Replace(sample, "  start: {kind: start}", "  start: &node {kind: start}\n  copy: *node", 1))
+	for _, key := range []Key{"start", "copy"} {
+		node := d.Nodes[key]
+		node.Name = new(string(key))
+		d.Nodes[key] = node
+	}
+	if _, _, err := d.Render(Renames{}); err == nil {
+		t.Fatal("accepted different names for one shared mapping")
+	}
+}
+
+func TestSharedScalarAcrossFieldTypes(t *testing.T) {
+	d := openDraft(t, strings.Replace(sample, "group: team", "name: &value team, group: *value", 1))
+	node := d.Nodes["work"]
+	node.Name, node.Group = new("other"), new(Key("other"))
+	d.Nodes["work"] = node
+	raw, _, err := d.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work := got.Nodes["work"]; *work.Name != "other" || *work.Group != "other" {
+		t.Fatal(work)
+	}
+}
+
 func TestSharedParameterDescription(t *testing.T) {
 	input := strings.Replace(sample, "{key: two}, {key: one}", "{key: two, description: &desc original}, {key: one, description: *desc}", 1)
 	d := openDraft(t, input)
