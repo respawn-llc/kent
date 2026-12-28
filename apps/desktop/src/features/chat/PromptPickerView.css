@@ -30,9 +30,19 @@
   max-height: var(--chat-composer-form-max-height);
 }
 
+/* Preserve the mounted form's geometry while showing only the Question in the fold. */
+.chat-prompt-picker[data-collapsed="true"] .chat-prompt-picker-controls,
+.chat-prompt-picker[data-collapsed="true"] .chat-prompt-picker-commentary {
+  visibility: hidden;
+}
+
 .chat-prompt-picker[data-collapsed="true"] {
   height: calc(3.5lh + var(--space-2));
   flex: 0 0 calc(3.5lh + var(--space-2));
+}
+
+.chat-prompt-picker-scroll {
+  scroll-behavior: smooth;
 }
 
 .chat-prompt-picker-fold-loading {
@@ -47,27 +57,29 @@
   min-height: 0;
   flex: 0 1 auto;
   justify-content: flex-start;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    black 0,
+    black calc(100% - 2lh - var(--space-2)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(to bottom, black 0, black calc(100% - 2lh - var(--space-2)), transparent 100%);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 200%;
+  mask-size: 100% 200%;
+  transition:
+    -webkit-mask-size var(--motion-reveal),
+    mask-size var(--motion-reveal);
 }
 
-.chat-prompt-picker-size::after {
-  position: absolute;
-  z-index: 1;
-  inset-inline: 0;
-  bottom: 0;
-  height: calc(2lh + var(--space-2));
-  background: linear-gradient(to bottom, transparent, var(--color-island-1));
-  content: "";
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--motion-reveal);
-}
-
-.chat-prompt-picker-size-folded::after {
-  opacity: 1;
+.chat-prompt-picker-size-folded {
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-prompt-picker-size::after {
+  .chat-prompt-picker-size {
     transition: none;
   }
 }

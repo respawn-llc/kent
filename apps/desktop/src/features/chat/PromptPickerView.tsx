@@ -66,7 +66,7 @@ function PromptPickerContent({
   }, []);
   useLayoutEffect(() => {
     if (!collapsed) return;
-    if (scrollRegion.current !== null) scrollRegion.current.scrollTop = 0;
+    scrollRegion.current?.scrollTo({ top: 0 });
     const active = document.activeElement;
     if (active instanceof HTMLElement && form.current?.contains(active)) active.blur();
   }, [collapsed]);
@@ -105,7 +105,7 @@ function PromptPickerContent({
       onKeyDownCapture={keyDown}
     >
       <div className="chat-prompt-picker-layout" ref={form} inert={collapsed}>
-        <ScrollRegion className="flex-1" ref={scrollRegion}>
+        <ScrollRegion className="chat-prompt-picker-scroll flex-1" ref={scrollRegion}>
           <div className="grid min-w-0 gap-[var(--space-3)]">
             <div
               className="prompt-picker-content"
@@ -207,7 +207,7 @@ function PromptPickerContent({
           placeholder={t("task.answerPlaceholder")}
           ref={field}
           readOnly={disabled}
-          className={disabled ? "opacity-60" : undefined}
+          className={disabled ? "chat-prompt-picker-commentary opacity-60" : "chat-prompt-picker-commentary"}
           value={draft.commentary}
           onChange={(event) => {
             act({ kind: "commentary", text: event.target.value });
