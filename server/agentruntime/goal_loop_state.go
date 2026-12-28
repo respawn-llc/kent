@@ -23,13 +23,27 @@ func (s *goalLoopState) Stop() {
 	}
 	s.mu.Lock()
 	s.interruptPending = false
-	s.pending = nil
+	s.cancelPendingLocked()
 	if s.lifecycle.IsRunning() {
 		s.lifecycle = goalLoopLifecycleStopping
-	} else {
-		s.signalIdleLocked()
 	}
 	s.mu.Unlock()
+}
+
+func (s *goalLoopState) CancelPending() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelPendingLocked()
+}
+
+func (s *goalLoopState) cancelPendingLocked() {
+	if s.pending == nil {
+		return
+	}
+	s.pending = nil
+	if !s.lifecycle.IsRunning() {
+		s.signalIdleLocked()
+	}
 }
 
 // A user Step can request continuation while a stopped runner unwinds.
@@ -59,11 +73,11 @@ func (s *goalLoopState) PublishAdmission(accepted bool) *goalLaunch {
 	if s.pending == nil || s.pending.timing != goalLaunchAfterPublication {
 		return nil
 	}
-	if accepted {
-		s.pending.timing = goalLaunchReady
-	} else {
-		s.pending = nil
+	if !accepted {
+		s.cancelPendingLocked()
+		return nil
 	}
+	s.pending.timing = goalLaunchReady
 	return s.launchReadyLocked()
 }
 

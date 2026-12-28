@@ -222,6 +222,11 @@ func (e *Engine) TryInterruptActiveRun() (bool, error) {
 		err = errors.Join(err, e.steerInterruption(feedback))
 	}
 	if interruptedSnapshot == nil {
+		// A retained Run can be stopped between Steps or during maintenance.
+		// Only an interrupted Step performs its own terminal cleanup.
+		if liveRunInterrupted {
+			err = errors.Join(err, e.ClearFailedExecutionClaims())
+		}
 		return liveRunInterrupted, err
 	}
 	if err != nil {
@@ -489,7 +494,7 @@ func (c *liveRunCoordinator) settleAndUnlock() {
 	}
 }
 
-func (c *liveRunCoordinator) finishGoalLoop() {
+func (c *liveRunCoordinator) settle() {
 	c.mu.Lock()
 	c.settleAndUnlock()
 }

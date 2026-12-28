@@ -49,6 +49,10 @@ func (result GoalCommandResult) Accepted() bool {
 		result.NoticeReceipt.Committed
 }
 
+func (result GoalCommandResult) endsContinuation() bool {
+	return result.MetadataReceipt.Committed && (result.Cleared || result.Status != session.GoalStatusActive)
+}
+
 type CurrentGoalSet struct {
 	Objective string
 	Actor     session.GoalActor
@@ -150,12 +154,19 @@ func (e *Engine) mutateGoal(apply func() (GoalCommandResult, error)) (GoalComman
 	if e.closed.Load() {
 		return GoalCommandResult{}, ErrEngineClosed
 	}
-	return apply()
+	result, err := apply()
+	if result.endsContinuation() {
+		e.goalLoopState().CancelPending()
+	}
+	return result, err
 }
 
 // Stop can hold the Session resource while interrupting the active Step.
 // Notify the Session only after releasing both the Goal and Step locks.
 func (e *Engine) publishGoalMutation(result GoalCommandResult, err error) (GoalCommandResult, error) {
+	if result.endsContinuation() {
+		e.liveRun.settle()
+	}
 	if result.Accepted() {
 		e.runtimeWriteAccepted()
 	}
@@ -470,7 +481,7 @@ func (e *Engine) finishGoalLoop() {
 		e.launchGoalLoopTask(launch)
 		return
 	}
-	e.liveRun.finishGoalLoop()
+	e.liveRun.settle()
 }
 
 func (e *Engine) runGoalLoop(ctx context.Context, firstTurnAlreadyPrompted bool) *resultGroupFatal {

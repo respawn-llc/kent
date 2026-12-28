@@ -93,6 +93,54 @@ func TestSteerDuringLeaseFollowUpSuppliesRunAnswer(t *testing.T) {
 	}
 }
 
+func TestStopReleasesRetainedRunClaimsDuringMaintenance(t *testing.T) {
+	store := mustCreateTestSession(t)
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	id := store.Identity().ID
+	owner.Claim(id, "held", leases.Options{})
+	owner.Claim(runtimeids.NewSessionID(), "busy", leases.Options{})
+	pending := owner.Claim(id, "busy", leases.Options{Wait: new(time.Minute)}).Pending
+	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol", Leases: owner})
+	scheduled, started, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	done := make(chan error, 1)
+	var handle *LiveRunWaitHandle
+	err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{
+		EmitRunState: true, ActiveKind: ActiveKindUserTurn,
+	}, func(context.Context, string) error {
+		go func() {
+			done <- engine.RunExecutionTargetTransition(t.Context(), func() { close(scheduled) }, func() error {
+				close(started)
+				<-release
+				return nil
+			})
+		}()
+		pendingWorkTestWait(t, scheduled, "workspace transition")
+		var err error
+		_, handle, _, err = engine.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "continue", nil)
+		return err
+	})
+	pendingWorkTestNoError(t, err)
+	pendingWorkTestWait(t, started, "maintenance")
+	stopped, err := engine.TryInterruptActiveRun()
+	if err != nil || !stopped {
+		t.Fatalf("Stop: stopped=%v err=%v", stopped, err)
+	}
+	if _, err := handle.Wait(t.Context()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("retained Run: %v", err)
+	}
+	if owner.Inspect("held") != nil || len(owner.Inspect("busy").Queue) != 0 {
+		t.Fatal("interrupted Run retained resource claims")
+	}
+	if result := <-pending; !result.Canceled {
+		t.Fatalf("wait outcome: %+v", result)
+	}
+	unblock()
+	pendingWorkTestNoError(t, <-done)
+}
+
 func TestLiveStopClearsOnlyStoppedSessionsClaims(t *testing.T) {
 	owner := leases.New()
 	t.Cleanup(owner.Close)

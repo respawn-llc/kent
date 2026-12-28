@@ -99,7 +99,7 @@ func TestExplicitGoalStartSurvivesUserStepPublicationFailure(t *testing.T) {
 }
 
 func TestUserStepDuringStoppedGoalHandoff(t *testing.T) {
-	for _, finish := range []string{"before publication", "after publication"} {
+	for _, finish := range []string{"before publication", "after publication", "pause", "clear"} {
 		t.Run(finish, func(t *testing.T) {
 			store := mustCreateTestSession(t)
 			client := newScriptedGoalLoopClient()
@@ -135,6 +135,27 @@ func TestUserStepDuringStoppedGoalHandoff(t *testing.T) {
 			client.releaseCall(1)
 			if err := <-done; err != nil {
 				t.Fatal(err)
+			}
+			if finish == "pause" || finish == "clear" {
+				if finish == "pause" {
+					_, err = engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser)
+				} else {
+					_, err = engine.ClearGoal(t.Context(), session.GoalActorUser)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-handle.Done():
+				default:
+					t.Error("inactive Goal held the Run open")
+				}
+				engine.finishGoalLoop()
+				waitEngineLifecycleTasks(t, engine)
+				if client.callCount() != 1 {
+					t.Fatalf("provider calls = %d, want only the user turn", client.callCount())
+				}
+				return
 			}
 			if finish == "after publication" {
 				engine.finishGoalLoop()
