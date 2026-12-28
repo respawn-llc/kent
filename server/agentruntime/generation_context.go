@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"time"
 
 	"core/prompts"
 	"core/server/agentruntime/internal/steering"
@@ -49,7 +50,7 @@ type compactionOutput struct {
 }
 
 func (output compactionOutput) estimateTokens(estimator llm.TokenEstimator) int {
-	return llm.EstimateItemsTokens(estimator, output.items(nil, nil))
+	return llm.EstimateItemsTokens(estimator, output.items(nil, nil, time.Now()))
 }
 
 func (e *Engine) estimatedProviderHistoryTokens() int {
@@ -60,13 +61,13 @@ func (e *Engine) estimatedProviderHistoryTokens() int {
 	return estimated
 }
 
-func (output compactionOutput) items(before, after []llm.Message) []llm.ResponseItem {
+func (output compactionOutput) items(before, after []llm.Message, now time.Time) []llm.ResponseItem {
 	items := llm.ItemsFromMessages(before)
 	items = append(items, output.summary...)
 	items = append(items, llm.ItemsFromMessages(after)...)
 	var continuation []llm.Message
 	if output.preservedInstructions != nil {
-		continuation = append(continuation, selectedUserReminder(*output.preservedInstructions))
+		continuation = append(continuation, selectedUserReminder(*output.preservedInstructions, now))
 	}
 	for _, message := range []*llm.Message{output.preservedUserMessage, output.futureAgentMessage} {
 		if message != nil {
@@ -80,7 +81,11 @@ func (output compactionOutput) preservedMessages() []string {
 	if output.preservedInstructions == nil {
 		return nil
 	}
-	return output.preservedInstructions.Messages
+	texts := make([]string, len(output.preservedInstructions.Messages))
+	for i, message := range output.preservedInstructions.Messages {
+		texts[i] = message.Text
+	}
+	return texts
 }
 
 func continuationPrefix(engine session.CompactionEngine, meta metaContextProjection) []llm.Message {
@@ -162,6 +167,9 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	record, err := prepareGenerationContext(session.CompactionEngine(pending.replacement.Engine), meta, e.compactionRunningShellReminder())
 	if err != nil {
 		return session.CommitReceipt{}, err
+	}
+	if pending.replacement.Output.preservedInstructions != nil {
+		record.ReminderDate = textutil.Value(time.Now())
 	}
 	receipt, err := e.steerWithCommitReceipt(stepID, steering.GenerationContext[*outputReducer](record))
 	if err != nil {
@@ -245,7 +253,14 @@ func (e *Engine) installGenerationContext(record session.EventRecord, context se
 		return nil, err
 	}
 	output := pending.replacement.Output
-	e.transcriptRuntimeState().prepareGeneration(output.items(before, after), entries, output.preservedInstructions)
+	var now time.Time
+	if output.preservedInstructions != nil {
+		if context.ReminderDate == nil {
+			return nil, errors.New("preserved instructions require a generation date")
+		}
+		now = *context.ReminderDate
+	}
+	e.transcriptRuntimeState().prepareGeneration(output.items(before, after, now), entries, output.preservedInstructions)
 	e.setGenerationContext(preparedGenerationContext{})
 	return entries, nil
 }

@@ -331,7 +331,7 @@ func TestReopenedCompactionUsesSavedReminderIntroduction(t *testing.T) {
 			summary: llm.ItemsFromMessages([]llm.Message{{
 				Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionSummary), Content: textutil.Value("summary"),
 			}}),
-			preservedInstructions: &session.CompactionPreservedInstructions{Introduction: introduction, Messages: instructions},
+			preservedInstructions: &session.CompactionPreservedInstructions{Introduction: introduction, Messages: []session.PreservedInstruction{{Text: instructions[0]}, {Text: instructions[1]}}},
 		})
 		return err
 	})

@@ -3,12 +3,14 @@ package session
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // GenerationContextRecord contains only context captured when live model work
 // starts. The preceding compaction owns its output; intervening events retain
 // their own identities and are not copied into this record.
 type GenerationContextRecord struct {
+	ReminderDate  *time.Time      `json:"reminder_date,omitempty"`
 	BeforeSummary []MessageRecord `json:"before_summary"`
 	AfterSummary  []MessageRecord `json:"after_summary"`
 }

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"time"
 
 	"core/prompts"
 	"core/server/llm"
@@ -42,11 +43,12 @@ func (out *compactionOutput) fitSelectedMessages(estimator llm.TokenEstimator, r
 	withoutReminder := *out
 	withoutReminder.preservedInstructions = nil
 	available := budget - overhead - withoutReminder.estimateTokens(estimator)
-	fits := func(messages []string) bool {
+	now := time.Now()
+	fits := func(messages []session.PreservedInstruction) bool {
 		if len(messages) == 0 {
 			return true
 		}
-		reminder := selectedUserReminder(session.CompactionPreservedInstructions{Introduction: instructions.Introduction, Messages: messages})
+		reminder := selectedUserReminder(session.CompactionPreservedInstructions{Introduction: instructions.Introduction, Messages: messages}, now)
 		return llm.EstimateItemsTokens(estimator, llm.ItemsFromMessages([]llm.Message{reminder})) <= available
 	}
 	if fits(messages) {
@@ -55,15 +57,15 @@ func (out *compactionOutput) fitSelectedMessages(estimator llm.TokenEstimator, r
 	type ranked struct{ index, size int }
 	order := make([]ranked, len(messages))
 	for i, text := range messages {
-		order[i] = ranked{i, estimator.EstimateText(text)}
+		order[i] = ranked{i, estimator.EstimateText(text.Text)}
 	}
 	slices.SortStableFunc(order, func(a, b ranked) int { return cmp.Compare(b.size, a.size) })
 	ranks := make([]int, len(order))
 	for rank, v := range order {
 		ranks[v.index] = rank
 	}
-	survivors := func(drop int) []string {
-		kept := make([]string, 0, len(messages)-drop)
+	survivors := func(drop int) []session.PreservedInstruction {
+		kept := make([]session.PreservedInstruction, 0, len(messages)-drop)
 		for i, text := range messages {
 			if ranks[i] >= drop {
 				kept = append(kept, text)
@@ -82,6 +84,7 @@ func (out *compactionOutput) fitSelectedMessages(estimator llm.TokenEstimator, r
 }
 
 type decisionQuestion struct {
+	index                       int
 	candidate                   llm.DecisionCandidate
 	instructions                string
 	stateTokens, questionTokens int
@@ -89,13 +92,14 @@ type decisionQuestion struct {
 
 var decisionPolicyTokens = (llm.DefaultTokenEstimator{}).EstimateText(prompts.CompactionDecisionPolicy) + 8
 
-func eligibleDecisionQuestions(limits llm.DecisionLimits, messages []string) []decisionQuestion {
+func eligibleDecisionQuestions(limits llm.DecisionLimits, messages []session.PreservedInstruction) []decisionQuestion {
 	estimator := llm.DefaultTokenEstimator{}
 	var result []decisionQuestion
-	for i, text := range messages {
+	for i, message := range messages {
+		text := message.Text
 		name := "m" + strconv.Itoa(i+1)
 		instructions := fmt.Sprintf("Under `policy`, does the user message named `%s` establish a rule the next coding agent should follow?", name)
-		q := decisionQuestion{llm.DecisionCandidate{Name: name, Text: text}, instructions, estimator.EstimateText(text) + 8, estimator.EstimateText(instructions) + 8}
+		q := decisionQuestion{i, llm.DecisionCandidate{Name: name, Text: text}, instructions, estimator.EstimateText(text) + 8, estimator.EstimateText(instructions) + 8}
 		if decisionBatchFits(limits, 1, q.stateTokens, q.questionTokens, q.questionTokens) {
 			result = append(result, q)
 		}
@@ -118,16 +122,16 @@ func decisionBatchFits(limits llm.DecisionLimits, count, state, questions, large
 	return state+questions+8 <= budget*9/10
 }
 
-func (e *Engine) selectInstructions(ctx context.Context, step string, messages []string) ([]string, error) {
+func (e *Engine) selectInstructions(ctx context.Context, step string, messages []session.PreservedInstruction) ([]session.PreservedInstruction, error) {
 	d := e.cfg.Decision
 	if d == nil {
 		return nil, nil
 	}
 	eligible := eligibleDecisionQuestions(d.Target.Limits, messages)
-	var selected []string
+	var selected []session.PreservedInstruction
 	if len(eligible) <= 2 {
 		for _, q := range eligible {
-			selected = append(selected, q.candidate.Text)
+			selected = append(selected, messages[q.index])
 		}
 		return selected, nil
 	}
@@ -154,7 +158,7 @@ func (e *Engine) selectInstructions(ctx context.Context, step string, messages [
 		}
 		for _, q := range questions {
 			if result.Answers[q.candidate.Name] >= d.Target.Threshold {
-				selected = append(selected, q.candidate.Text)
+				selected = append(selected, messages[q.index])
 			}
 		}
 		return nil

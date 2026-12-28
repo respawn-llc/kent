@@ -78,7 +78,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			if err := rollbackLocator.ObserveMessage(record.Seq(), msg); err != nil {
 				return err
 			}
-			if err := e.transcriptRuntimeState().AppendMessage(stepIDPointer, msg); err != nil {
+			if err := e.transcriptRuntimeState().AppendMessage(stepIDPointer, msg, record.CommittedAtUnixMs()); err != nil {
 				return fmt.Errorf("restore session message projection: %w", err)
 			}
 			if msg.Role == llm.RoleAssistant && len(msg.ToolCalls) > 0 {

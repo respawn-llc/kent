@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -119,8 +120,9 @@ func (s *chatStore) toolCallLocked(id runtimeids.ToolCallID) *workingToolCall {
 type chatStore struct {
 	mu sync.RWMutex
 
-	providerItems []llm.ResponseItem
-	compact       *compactionCheckpoint
+	providerItems    []llm.ResponseItem
+	userInstructions []session.PreservedInstruction
+	compact          *compactionCheckpoint
 
 	calls                             map[runtimeids.ToolCallID]*workingToolCall
 	streaming                         []AssistantStreamSnapshot
@@ -193,7 +195,7 @@ func (s *chatStore) ValidateMessage(stepID *string, msg llm.Message) error {
 	return s.validateMessageLocked(stepID, msg)
 }
 
-func (s *chatStore) AppendMessage(stepID *string, msg llm.Message) error {
+func (s *chatStore) AppendMessage(stepID *string, msg llm.Message, at *transcript.CommittedAtUnixMs) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var err error
@@ -205,6 +207,18 @@ func (s *chatStore) AppendMessage(stepID *string, msg llm.Message) error {
 		return err
 	}
 	providerItems := llm.ItemsFromMessages([]llm.Message{msg})
+	for _, item := range providerItems {
+		if isCompactionBoundaryItem(item) {
+			s.userInstructions = nil
+		}
+		if item.Type == llm.ResponseItemTypeMessage && item.Role != nil && *item.Role == llm.RoleUser && item.MessageType == nil && item.Content != nil && strings.TrimSpace(*item.Content) != "" {
+			message := session.PreservedInstruction{Text: *item.Content}
+			if at != nil {
+				message.At = textutil.Value(time.UnixMilli(at.UnixMs()))
+			}
+			s.userInstructions = append(s.userInstructions, message)
+		}
+	}
 	if msg.Role == llm.RoleTool && msg.ToolCallID != nil {
 		if call := s.calls[*msg.ToolCallID]; call != nil && call.completion != nil && call.completion.ProviderItemOnly {
 			providerItems = nil
@@ -252,15 +266,15 @@ func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEn
 	s.providerTokenEstimateDirty = true
 }
 
-func (s *chatStore) compactionPreservedInstructions() *session.CompactionPreservedInstructions {
+func (s *chatStore) compactionCandidates() (*session.CompactionPreservedInstructions, []session.PreservedInstruction) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.compact == nil || s.compact.preservedInstructions == nil {
-		return nil
+		return nil, slices.Clone(s.userInstructions)
 	}
 	instructions := *s.compact.preservedInstructions
 	instructions.Messages = slices.Clone(instructions.Messages)
-	return &instructions
+	return &instructions, slices.Concat(instructions.Messages, s.userInstructions)
 }
 
 func (s *chatStore) installWorkingSetLocked(checkpoint *compactionCheckpoint, committedEntryStart *int, projectedEntries []ChatEntry) {
@@ -272,6 +286,7 @@ func (s *chatStore) installWorkingSetLocked(checkpoint *compactionCheckpoint, co
 	s.transcriptEntryCount += len(projectedEntries)
 	s.compact = checkpoint
 	s.providerItems = nil
+	s.userInstructions = nil
 	s.providerTokenEstimateDirty = true
 }
 

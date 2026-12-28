@@ -26,7 +26,7 @@ func TestCompactedOutputCodecSupportedVersions(t *testing.T) {
 						Summary: []ProviderHistoryItem{item},
 						PreservedInstructions: &CompactionPreservedInstructions{
 							Introduction: "  Original introduction.\n\nSecond paragraph.\n",
-							Messages:     []string{"first", " \n second \n\n---\n\n message\n"},
+							Messages:     []PreservedInstruction{{Text: "first"}, {Text: " \n second \n\n---\n\n message\n"}},
 						},
 					},
 				}
@@ -112,13 +112,13 @@ func TestCompactedOutputValidation(t *testing.T) {
 			record.CompactedOutput.PreservedUserMessage = &MessageRecord{Role: MessageRoleDeveloper}
 		}},
 		{"blank preserved instructions introduction", func(record *HistoryReplacementRecord) {
-			record.CompactedOutput.PreservedInstructions = &CompactionPreservedInstructions{Introduction: " \n", Messages: []string{"original"}}
+			record.CompactedOutput.PreservedInstructions = &CompactionPreservedInstructions{Introduction: " \n", Messages: []PreservedInstruction{{Text: "original"}}}
 		}},
 		{"missing preserved instructions messages", func(record *HistoryReplacementRecord) {
 			record.CompactedOutput.PreservedInstructions = &CompactionPreservedInstructions{Introduction: "original introduction"}
 		}},
 		{"blank preserved instructions message", func(record *HistoryReplacementRecord) {
-			record.CompactedOutput.PreservedInstructions = &CompactionPreservedInstructions{Introduction: "original introduction", Messages: []string{"first", " "}}
+			record.CompactedOutput.PreservedInstructions = &CompactionPreservedInstructions{Introduction: "original introduction", Messages: []PreservedInstruction{{Text: "first"}, {Text: " "}}}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

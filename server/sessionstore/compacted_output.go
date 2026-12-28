@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"core/server/workflow"
 )
@@ -36,8 +37,13 @@ type CompactedOutput struct {
 }
 
 type CompactionPreservedInstructions struct {
-	Introduction string   `json:"introduction"`
-	Messages     []string `json:"messages"`
+	Introduction string                 `json:"introduction"`
+	Messages     []PreservedInstruction `json:"messages"`
+}
+
+type PreservedInstruction struct {
+	Text string     `json:"text"`
+	At   *time.Time `json:"at,omitempty"`
 }
 
 type CompactionCurrentNode struct {
@@ -72,7 +78,7 @@ func normalizeCompactedOutput(record CompactedOutput) (CompactedOutput, error) {
 			return CompactedOutput{}, errors.New("preserved instructions require an introduction and at least one original message")
 		}
 		for i, message := range instructions.Messages {
-			if strings.TrimSpace(message) == "" {
+			if strings.TrimSpace(message.Text) == "" {
 				return CompactedOutput{}, fmt.Errorf("preserved instructions message %d is blank", i+1)
 			}
 		}

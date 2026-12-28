@@ -371,8 +371,11 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, err
 	}
 	instructions := compactionInstructionsForMode(mode, instructionsInput)
-	priorInstructions := e.transcriptRuntimeState().compactionPreservedInstructions()
-	candidates := e.compactionCandidates(input, replacementEnd, priorInstructions)
+	var priorInstructions *session.CompactionPreservedInstructions
+	var candidates []session.PreservedInstruction
+	if e.cfg.Decision != nil {
+		priorInstructions, candidates = e.transcriptRuntimeState().compactionCandidates()
+	}
 	var result compactionResult
 	remote := e.contextPolicy.CompactionMode == contextpb.CompactionMode_COMPACTION_MODE_PROVIDER_NATIVE
 	var dispatchFactory dispatchRequestFactory
@@ -540,32 +543,6 @@ func (e *Engine) emitLocalCompactionToolCallFeedback(stepID string, count int) e
 		err = errors.Join(err, e.steer(stepID, steering.OperatorFeedback[*outputReducer](localCompactionToolsDisabledMessage, textutil.OptionalExactString("Model attempted to call tools during compaction"))))
 	}
 	return err
-}
-
-func (e *Engine) compactionCandidates(items []llm.ResponseItem, replacementEnd *int, prior *session.CompactionPreservedInstructions) []string {
-	if e.cfg.Decision == nil {
-		return nil
-	}
-	var candidates []string
-	if prior != nil {
-		candidates = prior.Messages
-	}
-	if replacementEnd != nil {
-		items = items[*replacementEnd:]
-	} else {
-		for i := len(items) - 1; i >= 0; i-- {
-			if isCompactionBoundaryItem(items[i]) {
-				items = items[i+1:]
-				break
-			}
-		}
-	}
-	for _, item := range items {
-		if item.Type == llm.ResponseItemTypeMessage && item.Role != nil && *item.Role == llm.RoleUser && item.MessageType == nil && item.Content != nil && strings.TrimSpace(*item.Content) != "" {
-			candidates = append(candidates, *item.Content)
-		}
-	}
-	return candidates
 }
 
 func (e *Engine) applyPendingHandoffIfNeeded(ctx context.Context, stepID string, preview ...llm.ResponseItem) (bool, error) {

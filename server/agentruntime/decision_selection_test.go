@@ -11,12 +11,32 @@ import (
 	"time"
 
 	"core/server/llm"
+	"core/server/sessionstore"
 	"core/server/tools"
 	"core/server/workflowruntime"
 	"core/shared/config"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
 )
+
+func TestPreservedReminderGroupsOriginalTimes(t *testing.T) {
+	today := time.Date(2026, 12, 29, 9, 5, 0, 0, time.Local)
+	yesterday := today.Add(-10 * time.Hour)
+	messages := []session.PreservedInstruction{{Text: "a", At: &yesterday}, {Text: "b", At: &yesterday}, {Text: "c", At: &today}}
+	for _, tc := range []struct {
+		messages []session.PreservedInstruction
+		want     string
+	}{
+		{messages[2:], "09:05 c"},
+		{messages[:2], "2026-12-28\n23:05 a\n23:05 b"},
+		{messages, "2026-12-28\n23:05 a\n23:05 b\n2026-12-29\n09:05 c"},
+	} {
+		reminder := selectedUserReminder(session.CompactionPreservedInstructions{Introduction: "intro", Messages: tc.messages}, today)
+		if *reminder.Content != "intro\n\n"+tc.want {
+			t.Errorf("formatted times: %q", *reminder.Content)
+		}
+	}
+}
 
 func TestCompactionSelectionUsesInclusiveCutoff(t *testing.T) {
 	var calls int
@@ -227,8 +247,9 @@ func TestDecisionRetriesThenUsesConfiguredNano(t *testing.T) {
 	eng := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: d})
 	step, done := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer done()
-	got, err := eng.selectInstructions(t.Context(), step, []string{"a", "b", "c"})
-	if err != nil || calls != 2 || nano != 1 || !slices.Equal(got, []string{"b", "c"}) {
+	input := []session.PreservedInstruction{{Text: "a"}, {Text: "b"}, {Text: "c"}}
+	got, err := eng.selectInstructions(t.Context(), step, input)
+	if err != nil || calls != 2 || nano != 1 || !slices.Equal(got, input[1:]) {
 		t.Fatalf("native=%d nano=%d selected=%v err=%v", calls, nano, got, err)
 	}
 }
@@ -255,8 +276,9 @@ func TestCompactionDecisionSplitsOverflow(t *testing.T) {
 	eng := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: d})
 	step, done := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer done()
-	got, err := eng.selectInstructions(t.Context(), step, []string{"first", "oversize", "third", "fourth"})
-	if err != nil || !slices.Equal(got, []string{"first", "third", "fourth"}) || len(batches) != 5 {
+	input := []session.PreservedInstruction{{Text: "first"}, {Text: "oversize"}, {Text: "third"}, {Text: "fourth"}}
+	got, err := eng.selectInstructions(t.Context(), step, input)
+	if err != nil || !slices.Equal(got, []session.PreservedInstruction{input[0], input[2], input[3]}) || len(batches) != 5 {
 		t.Fatalf("batches=%v got=%v err=%v", batches, got, err)
 	}
 }

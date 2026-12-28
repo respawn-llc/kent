@@ -191,12 +191,17 @@ func TestCompactionCandidatesUseOrdinaryUserPrompts(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			eng := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{}, Config{Decision: testCompactionDecision()})
-			got := eng.compactionCandidates(test.items, nil, nil)
+			for _, message := range llm.MessagesFromItems(test.items) {
+				if err := eng.transcriptRuntimeState().AppendMessage(nil, message, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, got := eng.transcriptRuntimeState().compactionCandidates()
 			if (got != nil) != (test.want != nil) {
 				t.Fatalf("carryover prompt presence = %t, want %t", got != nil, test.want != nil)
 			}
-			if got != nil && (len(got) != 1 || got[0] != *test.want) {
-				t.Fatalf("carryover prompt = %q, want %q", got, *test.want)
+			if got != nil && (len(got) != 1 || got[0].Text != *test.want) {
+				t.Fatalf("carryover prompt = %v, want %q", got, *test.want)
 			}
 		})
 	}
