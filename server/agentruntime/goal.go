@@ -356,6 +356,9 @@ func (r runtimeReducer) GoalNotice(ctx context.Context, n goalNotice) (struct{},
 			}
 			return receipt, errors.Join(contextErr, e.steerOrdered(sessionSteeringProvenance(), steering.GoalStatusUpdated[*outputReducer](update)))
 		})
+	} else if e.backgroundFlow.deferSessionMutationDuringCompaction(
+		steering.GoalNoticeAndStatus[*outputReducer](kind, update),
+	) {
 	} else {
 		err = e.steerOrdered(sessionSteeringProvenance(), steering.GoalNoticeAndStatus[*outputReducer](kind, update))
 	}
@@ -539,7 +542,7 @@ func (e *Engine) surfaceRunErrorRaw(err error) {
 	e.surfaceRunErrorWith(
 		err,
 		func(intent steeringIntent) error {
-			return e.steerOrdered(sessionSteeringProvenance(), intent)
+			return e.steerOrderedClose(sessionSteeringProvenance(), intent)
 		},
 	)
 }

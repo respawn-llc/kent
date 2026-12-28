@@ -4923,6 +4923,12 @@ waitForCompletion:
 			t.Fatal("background completion did not arrive while Workflow compaction was gated")
 		}
 	}
+	if err := f.authority.WithCurrentRuntime(t.Context(), sessionID, func(ctx context.Context, engine *agentruntime.Engine) error {
+		_, err := engine.SetGoal(ctx, "preserve notice order through compaction", session.GoalActorUser)
+		return err
+	}); err != nil {
+		t.Fatalf("set Goal after background completion during compaction: %v", err)
+	}
 	compactionClient.releaseCompaction()
 
 	successorNodes := f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
@@ -5113,10 +5119,20 @@ waitForCompletion:
 	var committedQuestionResult json.RawMessage
 	committedQuestionResultPresent := false
 	var committedAnswer *string
+	var backgroundNoticeSequence int64
+	var goalNoticeSequence int64
 	for _, record := range recentRecords.Records {
 		payload, err := record.Payload()
 		if err != nil {
 			t.Fatalf("decode recent Session record: %v", err)
+		}
+		if message, ok := payload.(session.MessageRecord); ok && message.MessageType != nil {
+			switch *message.MessageType {
+			case session.MessageTypeBackgroundNotice:
+				backgroundNoticeSequence = record.Seq()
+			case session.MessageTypeGoal:
+				goalNoticeSequence = record.Seq()
+			}
 		}
 		if completion, ok := payload.(session.ToolCompletionRecord); ok &&
 			completion.CallID == string(questionCallID) {
@@ -5140,6 +5156,13 @@ waitForCompletion:
 	}
 	if committedAnswer == nil || *committedAnswer != answer {
 		t.Fatalf("committed result for Question %s = %v, want exact typed answer", questionCallID, committedAnswer)
+	}
+	if backgroundNoticeSequence == 0 || goalNoticeSequence == 0 || backgroundNoticeSequence >= goalNoticeSequence {
+		t.Fatalf(
+			"Session notice sequence = background %d, Goal %d; want the earlier shell completion before the later Goal notice",
+			backgroundNoticeSequence,
+			goalNoticeSequence,
+		)
 	}
 }
 
