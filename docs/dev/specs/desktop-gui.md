@@ -83,6 +83,10 @@ The browser is an unsupported developer fixture for checking shared UI when cont
 - Removing a Worktree must not reset the list's scroll position. Restoring focus after removal must not scroll the list to the focused control.
 - Deletion preparation, deletion, and refresh failures with a loaded list must use temporary error notifications without replacing the list. Failed deletion must restore the affected row's actions. Reopening the popup must permit a new attempt.
 
+## Transcript during compaction
+
+- Desktop must show committed rows at the live end of the transcript as they arrive, including during compaction. Refreshing the transcript after compaction must keep those rows in order across the page boundary.
+
 ## Transcript configuration notices
 
 - Desktop must show the committed Thinking-update entries defined in Model Requests And Cache Continuity in its ordinary transcript.
