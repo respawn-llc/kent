@@ -64,8 +64,11 @@ it("shows exact Shell input before output and copies the complete result only", 
   const exactText = (value: string) => value;
   expect(screen.getByText(appI18n.t("chat.toolRows.input"))).toBeInTheDocument();
   expect(screen.getByText(appI18n.t("chat.toolRows.output"))).toBeInTheDocument();
-  expect(screen.getByText(input, { exact: true, normalizer: exactText })).toBeInTheDocument();
-  expect(screen.getByText(output, { exact: true, normalizer: exactText })).toBeInTheDocument();
+  const inputText = screen.getByText(input, { exact: true, normalizer: exactText });
+  const outputText = screen.getByText(output, { exact: true, normalizer: exactText });
+  expect(inputText).toBeInTheDocument();
+  expect(outputText).toBeInTheDocument();
+  expect(inputText.compareDocumentPosition(outputText) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
 
   await user.click(screen.getByRole("button", { name: appI18n.t("chat.toolRows.copy") }));
   await waitFor(() => {
