@@ -1280,7 +1280,7 @@ func TestTaskSetupObservationPublishesRetryReadyFailure(t *testing.T) {
 	setupOperationID := worktreecontract.NewSetupOperationID()
 	recorder := &workflowTaskSetupEventRecorder{}
 	observation, err := newTaskSetupObservation(
-		setupOperationID,
+		setupOperationID.String(),
 		workflow.ExecutionTargetSelection{Mode: workflowcontract.ExecutionTargetModeNone},
 		recorder,
 	)

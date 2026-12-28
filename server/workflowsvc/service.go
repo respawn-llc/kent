@@ -720,15 +720,18 @@ func (s *Service) updateWorkflowTask(ctx context.Context, req *taskpb.UpdateRequ
 }
 
 func (s *Service) StartWorkflowTask(ctx context.Context, req *taskpb.StartRequest) (*taskpb.StartSuccess, error) {
-	if err := s.authorizeWorkflowTaskMutation(ctx, workflow.TaskID(req.TaskId), req.InvokingSessionId); err != nil {
+	return observeTaskLaunch(ctx, s, workflow.TaskID(req.TaskId), req.InvokingSessionId, func(ctx context.Context, taskID workflow.TaskID) (*taskpb.StartSuccess, error) {
+		return s.startWorkflowTask(ctx, taskID, req)
+	})
+}
+
+func observeTaskLaunch[T any](ctx context.Context, s *Service, taskID workflow.TaskID, invokingSessionID *string, launch func(context.Context, workflow.TaskID) (*T, error)) (*T, error) {
+	if err := s.authorizeWorkflowTaskMutation(ctx, taskID, invokingSessionID); err != nil {
 		return nil, err
 	}
-	if s.currentNodeExecution == nil {
-		return nil, errors.New("current node workflow execution is required")
-	}
-	return observeTaskOperation(ctx, s.currentNodeExecution, func(ctx context.Context) (*taskpb.StartSuccess, error) {
-		return workflowexecution.RunTaskMutation(ctx, s.taskMutations, workflow.TaskID(req.TaskId), func(ctx context.Context) (*taskpb.StartSuccess, error) {
-			return s.startWorkflowTask(ctx, req)
+	return observeTaskOperation(ctx, s.currentNodeExecution, func(ctx context.Context) (*T, error) {
+		return workflowexecution.RunTaskMutation(ctx, s.taskMutations, taskID, func(ctx context.Context) (*T, error) {
+			return launch(ctx, taskID)
 		})
 	})
 }
@@ -770,8 +773,7 @@ func (s *Service) dependencyConfirmation(ctx context.Context, taskID workflow.Ta
 	return &taskpb.DependencyConfirmationRequired{UnsatisfiedDependencyCount: value}, nil
 }
 
-func (s *Service) startWorkflowTask(ctx context.Context, req *taskpb.StartRequest) (*taskpb.StartSuccess, error) {
-	taskID := workflow.TaskID(req.TaskId)
+func (s *Service) startWorkflowTask(ctx context.Context, taskID workflow.TaskID, req *taskpb.StartRequest) (*taskpb.StartSuccess, error) {
 	selection := workflowTaskExecutionSelection(req.ExecutionTarget)
 	if err := s.store.ValidateTaskStart(ctx, taskID); err != nil {
 		var conflict workflowstore.TaskStartConflictError
@@ -808,11 +810,7 @@ func (s *Service) startWorkflowTask(ctx context.Context, req *taskpb.StartReques
 			Outcome: &taskpb.StartSuccess_SelectionRequired{SelectionRequired: serverapi.NewWorkflowPolicyTargetSelectionRequirement()},
 		}, nil
 	}
-	setupOperationID, err := worktreecontract.SetupOperationIDFromProto(req.SetupOperationId)
-	if err != nil {
-		return nil, err
-	}
-	observation, err := newTaskSetupObservation(setupOperationID, target.selection, s.setupEvents)
+	observation, err := newTaskSetupObservation(req.SetupOperationId, target.selection, s.setupEvents)
 	if err != nil {
 		return nil, err
 	}
@@ -822,7 +820,7 @@ func (s *Service) startWorkflowTask(ctx context.Context, req *taskpb.StartReques
 	}
 	var prepared preparedInitiatingActionTarget
 	if err == nil {
-		prepared, err = s.materializeInitiatingActionTarget(ctx, &setupOperationID, target, snapshot)
+		prepared, err = s.materializeInitiatingActionTarget(ctx, &observation.setupOperationID, target, snapshot)
 		var unavailable *serverapi.WorkflowLockedExecutionTargetError
 		if target.restoring() && errors.As(err, &unavailable) {
 			return &taskpb.StartSuccess{Outcome: &taskpb.StartSuccess_SelectionRequired{
@@ -896,8 +894,11 @@ func (s *Service) preflightTaskStartTarget(
 	if preflight.explicit &&
 		preflight.selection.Mode == workflowcontract.ExecutionTargetModeDefaultBranch &&
 		preflight.context.Task.ExecutionTarget == nil {
-		snapshot, selectionRequired, err := s.resolveTaskStartExecutionTarget(ctx, preflight)
+		snapshot, selectionRequired, err := s.resolveInitiatingActionTarget(ctx, preflight)
 		if err != nil {
+			if resolutionErr, ok := explicitExecutionTargetResolutionError(preflight.selection, err); ok {
+				return initiatingActionTargetPreflight{}, resolutionErr
+			}
 			return initiatingActionTargetPreflight{}, err
 		}
 		if selectionRequired != nil {
@@ -1115,20 +1116,6 @@ func (s *Service) resolveInitiatingActionTarget(
 		}
 	}
 	return &snapshot, nil, nil
-}
-
-func (s *Service) resolveTaskStartExecutionTarget(
-	ctx context.Context,
-	preflight initiatingActionTargetPreflight,
-) (*workflowstore.ExecutionTargetSnapshot, *taskpb.SelectionRequired, error) {
-	snapshot, selectionRequired, err := s.resolveInitiatingActionTarget(ctx, preflight)
-	if err == nil || !preflight.explicit || preflight.selection.Mode != workflowcontract.ExecutionTargetModeDefaultBranch {
-		return snapshot, selectionRequired, err
-	}
-	if resolutionErr, ok := explicitExecutionTargetResolutionError(preflight.selection, err); ok {
-		return nil, nil, resolutionErr
-	}
-	return nil, nil, err
 }
 
 func (s *Service) materializeInitiatingActionTarget(
@@ -1376,16 +1363,8 @@ func (s *Service) InterruptWorkflowTask(ctx context.Context, req *taskpb.Interru
 }
 
 func (s *Service) ResumeWorkflowTask(ctx context.Context, req *taskpb.ResumeRequest) (*taskpb.ResumeSuccess, error) {
-	if err := s.authorizeWorkflowTaskMutation(ctx, workflow.TaskID(req.TaskId), req.InvokingSessionId); err != nil {
-		return nil, err
-	}
-	if s.currentNodeExecution == nil {
-		return nil, errors.New("current node workflow execution is required")
-	}
-	response, err := observeTaskOperation(ctx, s.currentNodeExecution, func(ctx context.Context) (*taskpb.ResumeSuccess, error) {
-		return workflowexecution.RunTaskMutation(ctx, s.taskMutations, workflow.TaskID(req.TaskId), func(ctx context.Context) (*taskpb.ResumeSuccess, error) {
-			return s.resumeWorkflowTaskAuthorized(ctx, req, workflow.TaskID(req.TaskId))
-		})
+	response, err := observeTaskLaunch(ctx, s, workflow.TaskID(req.TaskId), req.InvokingSessionId, func(ctx context.Context, taskID workflow.TaskID) (*taskpb.ResumeSuccess, error) {
+		return s.resumeWorkflowTaskAuthorized(ctx, req, taskID)
 	})
 	return response, workflowContextSelectionError(err)
 }
@@ -1442,11 +1421,7 @@ func (s *Service) resumeWorkflowTaskAuthorized(
 			return nil, err
 		}
 	}
-	setupOperationID, err := worktreecontract.SetupOperationIDFromProto(req.SetupOperationId)
-	if err != nil {
-		return nil, err
-	}
-	observation, err := newTaskSetupObservation(setupOperationID, target.selection, s.setupEvents)
+	observation, err := newTaskSetupObservation(req.SetupOperationId, target.selection, s.setupEvents)
 	if err != nil {
 		return nil, err
 	}
@@ -1459,7 +1434,7 @@ func (s *Service) resumeWorkflowTaskAuthorized(
 			Outcome: &taskpb.ResumeSuccess_SelectionRequired{SelectionRequired: required},
 		}, nil
 	}
-	prepared, err := s.prepareExistingTaskTarget(ctx, target, &setupOperationID, snapshot)
+	prepared, err := s.prepareExistingTaskTarget(ctx, target, &observation.setupOperationID, snapshot)
 	if err != nil {
 		observation.finish(prepared, err)
 		return nil, err
@@ -1547,9 +1522,6 @@ func (s *Service) approveWorkflowTask(ctx context.Context, req *taskpb.ApproveRe
 func (s *Service) MoveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest) (*taskpb.MoveSuccess, error) {
 	if err := s.authorizeWorkflowTaskMutation(ctx, workflow.TaskID(req.TaskId), req.InvokingSessionId); err != nil {
 		return nil, err
-	}
-	if s.currentNodeExecution == nil {
-		return nil, errors.New("current node workflow execution is required")
 	}
 	return observeTaskOperation(ctx, s.currentNodeExecution, func(ctx context.Context) (*taskpb.MoveSuccess, error) {
 		return s.moveWorkflowTask(ctx, req)
