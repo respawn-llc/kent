@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/sessionruntime"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
@@ -15,6 +16,8 @@ import (
 type runCompletion interface {
 	Complete(time.Duration) (*runpromptpb.Success, error)
 }
+
+var errContinuationTimeout = errors.New("Run continuation timed out")
 
 func observationContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout > 0 {
@@ -30,9 +33,21 @@ type runObservation struct {
 	stopProgress func()
 	observer     LiveRunObserver
 	response     *runpromptpb.Success
+	capture      *runtime.QueuedInputCapture
+	execution    sessionruntime.ExecutionHandle
+	cancel       context.CancelFunc
 }
 
-func (o *runObservation) Complete(timeout time.Duration) (*runpromptpb.Success, error) {
+func (o *runObservation) Complete(timeout time.Duration) (response *runpromptpb.Success, err error) {
+	if o.cancel != nil {
+		defer o.cancel()
+		defer func() {
+			if err != nil && errors.Is(context.Cause(o.ctx), errContinuationTimeout) {
+				err = errors.Join(context.DeadlineExceeded, o.execution.Stop(context.Background()))
+			}
+		}()
+		return o.observe(o.ctx)
+	}
 	ctx, cancel := observationContext(o.ctx, timeout)
 	defer cancel()
 	return o.observe(ctx)
@@ -44,6 +59,18 @@ func (o *runObservation) observe(ctx context.Context) (*runpromptpb.Success, err
 	}
 	if o.observer == nil {
 		return o.response, errors.New("headless live run observer is required")
+	}
+	if o.capture != nil {
+		handle, err := o.capture.Wait(ctx, o.execution.Done())
+		if err != nil {
+			if errors.Is(err, runtime.ErrNoActiveLiveRun) {
+				if executionErr := o.execution.Wait(ctx); executionErr != nil {
+					return o.response, executionErr
+				}
+			}
+			return o.response, err
+		}
+		o.handle = handle
 	}
 	observed, err := o.observer.ObserveLiveRun(ctx, o.identity.ID, o.handle)
 	if err != nil {

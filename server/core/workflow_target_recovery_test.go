@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
@@ -20,14 +22,17 @@ import (
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
+	"core/server/transport"
 	"core/server/workflow"
 	"core/server/workflowconfig"
 	"core/server/workflowstore"
+	"core/shared/client"
 	"core/shared/config"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
+	"core/shared/protocol"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
@@ -58,6 +63,10 @@ func newTaskRecoveryFixtureWithResumeSteps(
 	t *testing.T,
 	resumeSteps ...scriptedllm.Step,
 ) *taskRecoveryFixture {
+	return newTaskRecoveryFixtureWithRetirementGate(t, nil, resumeSteps...)
+}
+
+func newTaskRecoveryFixtureWithRetirementGate(t *testing.T, retirement *testsetup.StartBarrier, resumeSteps ...scriptedllm.Step) *taskRecoveryFixture {
 	t.Helper()
 	if len(resumeSteps) == 0 {
 		t.Fatal("task recovery fixture requires at least one resumed response")
@@ -83,6 +92,11 @@ func newTaskRecoveryFixtureWithResumeSteps(
 	firstStep := scriptedllm.FinalAnswer(`{"transition":"done","commentary":"completed"}`)
 	firstStep.BeforeResponse = func(ctx context.Context) error {
 		waitErr := first.ArriveAndWait(ctx)
+		if waitErr != nil && retirement != nil {
+			if err := retirement.ArriveAndWait(t.Context()); err != nil {
+				return errors.Join(waitErr, err)
+			}
+		}
 		target, err := f.store.GetTaskExecutionTargetContext(context.Background(), f.task.ID)
 		if err != nil {
 			return errors.Join(waitErr, err)
@@ -159,6 +173,70 @@ func newTaskRecoveryFixtureWithResumeSteps(
 	}
 	f.task, f.original = target.Task, original
 	return f
+}
+
+func TestWorkflowResumeReportsStoppingUntilInterruptedExecutionRetires(t *testing.T) {
+	for _, sessionOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("session_only=%t", sessionOnly), func(t *testing.T) {
+			retirement := testsetup.NewStartBarrier()
+			f := newTaskRecoveryFixtureWithRetirementGate(t, retirement, scriptedllm.FinalAnswer(`{"commentary":"completed"}`))
+			defer retirement.Unblock()
+			gateway, err := transport.NewGateway(f.app, protocol.ServerIdentity{ProtocolVersion: protocol.Version, ServerID: "workflow-resume-test", PID: os.Getpid()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gateway.Close()
+			endpoint := httptest.NewServer(gateway.Handler())
+			defer endpoint.Close()
+			remote, err := client.DialRemoteURL(t.Context(), "ws"+endpoint.URL[len("http"):])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = remote.Close() }()
+			nodes, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
+			if err != nil || len(nodes) != 1 || nodes[0].SessionID == nil {
+				t.Fatalf("running Current Node: %+v, %v", nodes, err)
+			}
+			id := *nodes[0].SessionID
+			old, live := f.app.runtimeAuthority.SessionExecution(id)
+			if !live {
+				t.Fatal("initial execution is absent")
+			}
+			req := &taskpb.InterruptRequest{TaskId: string(f.task.ID)}
+			if sessionOnly {
+				req.SessionId = requestfixture.Selector(t, id.String())
+			}
+			finished := make(chan error, 1)
+			go func() {
+				_, err := f.app.WorkflowClient().InterruptWorkflowTask(t.Context(), req)
+				finished <- err
+			}()
+			f.waitInterrupted(t)
+			select {
+			case <-retirement.Entered():
+			case <-time.After(10 * time.Second):
+				t.Fatal("execution did not reach retirement barrier")
+			}
+			response, err := remote.ResumeWorkflowTask(t.Context(), &taskpb.ResumeRequest{
+				TaskId: string(f.task.ID), SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+			})
+			var stopping *serverapi.WorkflowTaskResumeStoppingError
+			if response != nil || !errors.As(err, &stopping) || stopping.TaskID != string(f.task.ID) {
+				t.Fatalf("Resume while stopping = %+v, %v", response, err)
+			}
+			if current, _ := f.app.runtimeAuthority.SessionExecution(id); current != old {
+				t.Fatal("Resume replaced the stopping execution")
+			}
+			retirement.Unblock()
+			if err := <-finished; err != nil {
+				t.Fatal(err)
+			}
+			if result := f.resume(t, nil, nil); result.GetApplied() == nil {
+				t.Fatalf("explicit retry after retirement = %+v", result)
+			}
+			waitRecoveryModel(t, f.second, f.store, f.task.ID)
+		})
+	}
 }
 
 func (f *taskRecoveryFixture) interruptAndDelete(t *testing.T) {

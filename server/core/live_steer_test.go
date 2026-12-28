@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -90,6 +91,48 @@ func requireCommittedSteer(t *testing.T, app *Core, sessionID, text, queueID str
 	}
 }
 
+func TestRunContinuationValidationPrecedesWorkflowReactivation(t *testing.T) {
+	f := newTaskRecoveryFixture(t)
+	node := f.interrupt(t)
+	id := *node.SessionID
+	before, err := f.app.MetadataStore().ResolvePersistedSession(t.Context(), id.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherWorkspace := t.TempDir()
+	other := testsetup.ProjectForWorkspace(t, f.app.MetadataStore(), otherWorkspace)
+	for _, tc := range []struct {
+		project, workspace, thinking string
+	}{
+		{project: other.ProjectID, workspace: otherWorkspace},
+		{project: f.binding.ProjectID, workspace: f.binding.CanonicalRoot, thinking: "unsupported"},
+	} {
+		run, err := f.app.RunPromptClientForProjectWorkspace(t.Context(), tc.project, tc.workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		result, err := run.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+			Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "reject before reactivation",
+			Overrides: serverapi.RunPromptOverrides{ThinkingLevel: tc.thinking},
+		}), nil)
+		cancel()
+		if result != nil || err == nil || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("invalid continuation = %+v, %v", result, err)
+		}
+		if _, live := f.app.runtimeAuthority.SessionExecution(id); live {
+			t.Fatal("validation failure restarted the Workflow execution")
+		}
+	}
+	after, err := f.app.MetadataStore().ResolvePersistedSession(t.Context(), id.String())
+	if err != nil || !reflect.DeepEqual(before.Meta.ChatSettings, after.Meta.ChatSettings) {
+		t.Fatalf("validation failure changed settings: %v", err)
+	}
+	if current := f.waitInterrupted(t); !current.Reference.Equal(node.Reference) {
+		t.Fatalf("validation failure moved the Current Node: %+v", current)
+	}
+}
+
 func TestAgentLiveSteerInterruptedAfterSelection(t *testing.T) {
 	f := newTaskRecoveryFixture(t)
 	nodes, err := f.store.ListCurrentNodes(t.Context(), f.task.ID)
@@ -112,9 +155,8 @@ func TestAgentLiveSteerInterruptedAfterSelection(t *testing.T) {
 		t.Fatalf("select active Workflow execution: %v", err)
 	}
 	f.interrupt(t)
-	handle, changed, err := a.ContinueAgentExecution(t.Context(), sessionruntime.WorkflowContinuation{
-		Target: prepared,
-		Join: func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
+	handle, changed, err := a.AcceptContinuation(t.Context(), sessionruntime.ContinuationInput{Session: id, Workflow: prepared,
+		Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error {
 			t.Fatal("agent steer entered an execution after interruption")
 			return nil
 		},

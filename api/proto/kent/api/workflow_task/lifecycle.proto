@@ -953,9 +953,14 @@ message InterruptError {
   }
 }
 
+message ResumeStoppingDetails {
+  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
 message ResumeError {
   string code = 1 [(buf.validate.field).string.min_len = 1, (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE];
   oneof detail {
+    ResumeStoppingDetails stopping = 13 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "stopping"}];
     kent.api.server.ServerNotReadyDetails server_not_ready = 11 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "server_not_ready"}];
     kent.api.auth.AuthRequiredDetails auth_required = 12 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "auth_required"}];
     kent.api.worktree.SetupRetainedDetails setup_retained = 9 [(kent.api.shared.kent_result_field) = {role: RESULT_FIELD_ROLE_ERROR_DETAIL error_code: "setup_retained"}];

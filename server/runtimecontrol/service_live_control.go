@@ -68,14 +68,17 @@ type PreparedLiveSteer struct {
 	Identity   runtimeids.SessionIdentity
 	Text       string
 	AgentSteer *runtime.AgentSteer
+	history    func(context.Context) error
 }
 
-func (p PreparedLiveSteer) HistoryText() string {
+func (p PreparedLiveSteer) historyText() string {
 	if p.AgentSteer != nil {
 		return *p.AgentSteer.Message().Content
 	}
 	return p.Text
 }
+
+func (p PreparedLiveSteer) RecordHistory(ctx context.Context) error { return p.history(ctx) }
 
 func (s *Service) AgentSteerForCaller(ctx context.Context, caller *string, text string) (*runtime.AgentSteer, error) {
 	if caller == nil {
@@ -107,23 +110,23 @@ func (s *Service) PrepareSessionSteer(ctx context.Context, identity runtimeids.S
 	if err != nil {
 		return PreparedLiveSteer{}, err
 	}
-	return PreparedLiveSteer{Identity: identity, Text: text, AgentSteer: steer}, nil
+	prepared := PreparedLiveSteer{Identity: identity, Text: text, AgentSteer: steer}
+	historyText := prepared.historyText()
+	var once sync.Once
+	var historyErr error
+	prepared.history = func(ctx context.Context) error {
+		once.Do(func() { historyErr = s.recordPromptHistory(ctx, identity.ID.String(), historyText) })
+		return historyErr
+	}
+	return prepared, nil
 }
 
 // SubmitLiveSteer records the accepted representation once for both live control
 // and Run continuation. The returned handle belongs to the accepting execution.
-func (s *Service) SubmitLiveSteer(ctx context.Context, queueItemID string, prepared PreparedLiveSteer, engine *runtime.Engine, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, *runtime.LiveRunWaitHandle, bool, error) {
-	var item runtime.QueuedUserMessage
-	var handle *runtime.LiveRunWaitHandle
-	var accepted bool
-	var err error
-	if prepared.AgentSteer != nil {
-		item, handle, accepted, err = engine.QueueAgentSteerForActiveRun(ctx, queueItemID, *prepared.AgentSteer, accept)
-	} else {
-		item, handle, accepted, err = engine.QueueUserMessageForActiveRun(ctx, queueItemID, prepared.Text, accept)
-	}
+func (s *Service) SubmitLiveSteer(ctx context.Context, queueItemID string, prepared PreparedLiveSteer, engine *runtime.Engine, owner runtime.QueueInputOwner, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, *runtime.LiveRunWaitHandle, bool, error) {
+	item, handle, accepted, err := engine.QueueSteerForActiveRun(ctx, queueItemID, prepared.Text, prepared.AgentSteer, owner, accept)
 	if accepted {
-		if historyErr := s.recordPromptHistory(context.WithoutCancel(ctx), prepared.Identity.ID.String(), prepared.HistoryText()); historyErr != nil {
+		if historyErr := prepared.RecordHistory(context.WithoutCancel(ctx)); historyErr != nil {
 			engine.ReportPromptHistoryPersistError(historyErr.Error())
 		}
 	}

@@ -112,7 +112,7 @@ type TaskResumePreflight struct {
 }
 
 func (c *CurrentNodeController) ResumeTask(ctx context.Context, taskID workflow.TaskID, candidate *workflowstore.ExecutionTargetCandidate) (TaskResumeResult, error) {
-	result, _, err := c.resumeTask(ctx, taskID, candidate, nil)
+	result, _, err := c.resumeTask(ctx, taskID, candidate, nil, nil)
 	return result, err
 }
 
@@ -175,14 +175,15 @@ func (c *CurrentNodeController) EnsureSessionExecution(
 	if err != nil || node == nil {
 		return sessionruntime.WorkflowSessionExecution{}, err
 	}
-	if handle, err := c.authority.LiveWorkflowAgentExecution(sessionID, node.Reference); !errors.Is(err, sessionruntime.ErrSessionWorkflowActivationActive) {
-		return sessionruntime.WorkflowSessionExecution{Handle: handle}, err
-	}
+	return c.EnsureSelectedSessionExecution(ctx, sessionID, node.Reference)
+}
+
+func (c *CurrentNodeController) EnsureSelectedSessionExecution(ctx context.Context, sessionID runtimeids.SessionID, selected workflow.CurrentNodeReference) (sessionruntime.WorkflowSessionExecution, error) {
 	result, completion, err := c.resumeTask(
 		ctx,
-		node.Reference.TaskID,
+		selected.TaskID,
 		nil,
-		&node.Reference,
+		&selected, &sessionID,
 	)
 	if err != nil {
 		return sessionruntime.WorkflowSessionExecution{}, err
@@ -195,41 +196,43 @@ func (c *CurrentNodeController) EnsureSessionExecution(
 		if waitErr != nil {
 			return sessionruntime.WorkflowSessionExecution{}, fmt.Errorf("reactivate workflow Session %s: %w", sessionID, waitErr)
 		}
-		handle, err = c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, node.Reference)
+		handle, err = c.authority.ValidateLiveWorkflowAgentExecution(handle, sessionID, selected)
 		return sessionruntime.WorkflowSessionExecution{Handle: handle, Resumed: err == nil && result.Outcome == TaskResumeApplied}, err
 	}
-	handle, err := c.authority.LiveWorkflowAgentExecution(sessionID, node.Reference)
+	handle, err := c.authority.LiveWorkflowAgentExecution(sessionID, selected)
 	if errors.Is(err, sessionruntime.ErrSessionWorkflowActivationActive) {
 		err = sessionruntime.ErrExecutionNoLongerLive
 	}
 	return sessionruntime.WorkflowSessionExecution{Handle: handle}, err
 }
 
-func (c *CurrentNodeController) SessionWorkflowNeedsResume(ctx context.Context, id runtimeids.SessionID, selected workflow.CurrentNodeReference) (bool, error) {
-	node, err := c.sessionExecutionNode(ctx, id)
-	if err != nil {
-		return false, err
+func (c *CurrentNodeController) SelectWorkflowSteer(ctx context.Context, id runtimeids.SessionID) (*sessionruntime.WorkflowSteerSelection, error) {
+	taskID, err := c.store.TaskIDForSession(ctx, id)
+	if err != nil || taskID == nil {
+		return nil, err
 	}
-	if node == nil || !node.Reference.Equal(selected) {
-		return false, sessionruntime.ErrExecutionNoLongerLive
-	}
-	return c.currentNodeNeedsResume(ctx, *node)
-}
-
-func (c *CurrentNodeController) currentNodeNeedsResume(ctx context.Context, node workflow.CurrentNode) (bool, error) {
-	if node.Scheduling == nil {
-		return false, nil
-	}
-	switch node.Scheduling.State {
-	case workflow.CurrentNodeSchedulingInterrupted:
-		// An interrupted Node may still have a retiring execution handle.
-		return true, nil
-	case workflow.CurrentNodeSchedulingReady, workflow.CurrentNodeSchedulingAdmitted:
-	default:
-		return false, nil
-	}
-	live, admission, err := c.currentNodeExecution(ctx, node)
-	return live == nil && admission == nil, err
+	return runCurrentNodeTaskMutation(ctx, c, *taskID, func(ctx context.Context) (*sessionruntime.WorkflowSteerSelection, error) {
+		node, err := c.sessionExecutionNode(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if node == nil {
+			if handle, live := c.authority.SessionExecution(id); live {
+				if ref, scoped := handle.Scope().Workflow(); scoped {
+					return &sessionruntime.WorkflowSteerSelection{Reference: ref.CurrentNode, Live: handle}, nil
+				}
+			}
+			return nil, nil
+		}
+		live, admission, err := c.currentNodeExecution(ctx, *node)
+		if err != nil {
+			return nil, err
+		}
+		if node.Scheduling.State == workflow.CurrentNodeSchedulingInterrupted {
+			return &sessionruntime.WorkflowSteerSelection{Reference: node.Reference, NeedsResume: true}, nil
+		}
+		return &sessionruntime.WorkflowSteerSelection{Reference: node.Reference, Live: live, NeedsResume: live == nil && admission == nil}, nil
+	})
 }
 
 // A committed Node can be owned by its admission until the execution publishes.
@@ -341,17 +344,34 @@ type taskResumeClassification struct {
 	validationErr  error
 }
 
+func (c *CurrentNodeController) ensureResumeAvailable(taskID workflow.TaskID) error {
+	c.mu.Lock()
+	err := c.ensureTaskAvailableLocked(taskID)
+	var scopes []runtimeids.ExecutionScopeID
+	if errors.Is(err, ErrTaskExecutionNotQuiescent) {
+		for id, fence := range c.interrupts.byScope {
+			if fence.taskID == taskID {
+				scopes = append(scopes, id)
+			}
+		}
+	}
+	c.mu.Unlock()
+	for _, scope := range scopes {
+		if c.authority.ExecutionStopping(scope) {
+			return &serverapi.WorkflowTaskResumeStoppingError{TaskID: string(taskID)}
+		}
+	}
+	return err
+}
+
 func (c *CurrentNodeController) classifyTaskResume(
 	ctx context.Context,
 	taskID workflow.TaskID,
 	selected *workflow.CurrentNodeReference,
 ) (taskResumeClassification, error) {
-	c.mu.Lock()
-	if err := c.ensureTaskAvailableLocked(taskID); err != nil {
-		c.mu.Unlock()
+	if err := c.ensureResumeAvailable(taskID); err != nil {
 		return taskResumeClassification{}, err
 	}
-	c.mu.Unlock()
 	var targets []workflow.CurrentNodeReference
 	if selected != nil {
 		targets = append(targets, *selected)
@@ -362,6 +382,7 @@ func (c *CurrentNodeController) classifyTaskResume(
 	}
 	var result taskResumeClassification
 	var candidates []workflow.CurrentNodeReference
+	var stopping bool
 	for _, node := range nodes {
 		if node.Scheduling == nil {
 			continue
@@ -369,6 +390,10 @@ func (c *CurrentNodeController) classifyTaskResume(
 		switch node.Scheduling.State {
 		case workflow.CurrentNodeSchedulingReady, workflow.CurrentNodeSchedulingAdmitted, workflow.CurrentNodeSchedulingInterrupted:
 		default:
+			continue
+		}
+		if node.Scheduling.State == workflow.CurrentNodeSchedulingInterrupted && c.authority.WorkflowNodeStopping(node.Reference) {
+			stopping = true
 			continue
 		}
 		live, admission, err := c.currentNodeExecution(ctx, node)
@@ -403,6 +428,9 @@ func (c *CurrentNodeController) classifyTaskResume(
 			}
 		}
 	}
+	if len(result.resumable) == 0 && stopping && result.validationErr == nil {
+		return taskResumeClassification{}, &serverapi.WorkflowTaskResumeStoppingError{TaskID: string(taskID)}
+	}
 	if len(result.resumable) != 0 || len(result.alreadyResumed) != 0 || result.validationErr != nil {
 		return result, nil
 	}
@@ -424,12 +452,22 @@ func (c *CurrentNodeController) resumeTask(
 	taskID workflow.TaskID,
 	candidate *workflowstore.ExecutionTargetCandidate,
 	watch *workflow.CurrentNodeReference,
+	watchedSession *runtimeids.SessionID,
 ) (TaskResumeResult, *currentNodeAdmissionCompletion, error) {
 	if c == nil {
 		return TaskResumeResult{}, nil, errors.New("current node workflow controller is required")
 	}
 	var watchedCompletion *currentNodeAdmissionCompletion
 	result, err := runCurrentNodeTaskMutation(ctx, c, taskID, func(ctx context.Context) (TaskResumeResult, error) {
+		if watchedSession != nil {
+			node, err := c.sessionExecutionNode(ctx, *watchedSession)
+			if err != nil {
+				return TaskResumeResult{}, err
+			}
+			if node == nil || !node.Reference.Equal(*watch) {
+				return TaskResumeResult{}, sessionruntime.ErrExecutionNoLongerLive
+			}
+		}
 		classification, err := c.classifyTaskResume(ctx, taskID, watch)
 		if err != nil {
 			return TaskResumeResult{}, err

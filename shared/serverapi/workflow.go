@@ -72,6 +72,14 @@ func (e *WorkflowTaskMutationSelfTargetError) Error() string {
 
 type WorkflowTaskStartConflictReason string
 
+type WorkflowTaskResumeStoppingError struct {
+	TaskID string
+}
+
+func (e *WorkflowTaskResumeStoppingError) Error() string {
+	return fmt.Sprintf("workflow task %q has a stopping execution", e.TaskID)
+}
+
 const WorkflowTaskStartConflictAlreadyStarted WorkflowTaskStartConflictReason = "already_started"
 
 type WorkflowTaskStartConflictError struct {

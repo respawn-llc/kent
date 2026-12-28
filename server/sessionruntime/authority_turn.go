@@ -95,6 +95,12 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 }
 
 func (a *Authority) publishAgentExecution(resource *agentResource, workflow *WorkflowAgentExecution, askHandler ExecutionAskHandler, admission executionAdmission) (*execution, error) {
+	return a.prepareAgentExecution(resource, workflow, askHandler, admission, nil)
+}
+
+type preparedExecutionCommit func(*execution, func()) error
+
+func (a *Authority) prepareAgentExecution(resource *agentResource, workflow *WorkflowAgentExecution, askHandler ExecutionAskHandler, admission executionAdmission, commit preparedExecutionCommit) (*execution, error) {
 	sessionID := resource.ref.SessionID()
 	a.mu.Lock()
 	if a.closed {
@@ -185,27 +191,52 @@ func (a *Authority) publishAgentExecution(resource *agentResource, workflow *Wor
 	if workflow != nil {
 		execution.onRetire = workflow.OnRetire
 	}
-	if resource.askBroker != nil {
-		if askHandler == nil {
-			askHandler = func(ctx context.Context, scope ExecutionScope, req tools.AskQuestionRequest) (tools.AskQuestionResolution, error) {
-				return a.AwaitPromptResolution(ctx, scope.ID(), req)
+	register := func() {
+		if resource.askBroker != nil {
+			if askHandler == nil {
+				askHandler = func(ctx context.Context, scope ExecutionScope, req tools.AskQuestionRequest) (tools.AskQuestionResolution, error) {
+					return a.AwaitPromptResolution(ctx, scope.ID(), req)
+				}
 			}
+			resource.askBroker.SetLifecycleAskHandler(func(ctx context.Context, req tools.AskQuestionRequest) (tools.AskQuestionResolution, error) {
+				return askHandler(ctx, execution.scope, req)
+			})
 		}
-		resource.askBroker.SetLifecycleAskHandler(func(ctx context.Context, req tools.AskQuestionRequest) (tools.AskQuestionResolution, error) {
-			return askHandler(ctx, execution.scope, req)
-		})
+		// The pin covers cleanup through the final log write, beyond current membership.
+		resource.pins++
+		resource.current = execution
+		if admission == executionAccepted {
+			resource.idleDeadline = nil
+		}
+		resource.signalLocked()
+		a.byScope[scope.ID()] = execution
 	}
-	// The pin covers cleanup through the final log write, beyond current membership.
-	resource.pins++
-	resource.current = execution
-	if admission == executionAccepted {
-		resource.idleDeadline = nil
+	if commit == nil {
+		register()
+		resource.mu.Unlock()
+		a.mu.Unlock()
+		return execution, nil
 	}
-	resource.signalLocked()
 	resource.mu.Unlock()
-	a.byScope[scope.ID()] = execution
 	a.mu.Unlock()
-	return execution, nil
+	var registered bool
+	err = commit(execution, func() {
+		a.mu.Lock()
+		resource.mu.Lock()
+		register()
+		registered = true
+		resource.mu.Unlock()
+		a.mu.Unlock()
+	})
+	if !registered {
+		cancel()
+		if resource.localTools != nil {
+			err = errors.Join(err, resource.localTools.BindExecutionCorrelation(nil))
+		}
+		err = errors.Join(err, workflowBinding.Close())
+		return nil, err
+	}
+	return execution, err
 }
 
 func validateWorkflowAgentExecution(request *WorkflowAgentExecution) error {
@@ -227,9 +258,36 @@ type turnAdmission struct {
 	release  func()
 }
 
+type turnAdmissionWait struct {
+	wait func(context.Context) error
+}
+
+func (*turnAdmissionWait) Error() string { return "waiting for turn admission" }
+
 func (a *Authority) admitSession(ctx context.Context, sessionID runtimeids.SessionID) (func(), error) {
+	return a.acquireSessionAdmission(ctx, sessionID, false)
+}
+
+func (a *Authority) acquireSessionAdmission(ctx context.Context, sessionID runtimeids.SessionID, try bool) (func(), error) {
 	gate, releaseReference := a.gateFor(sessionID)
-	if err := gate.lock.LockContext(ctx); err != nil {
+	if err := context.Cause(ctx); err != nil {
+		releaseReference()
+		return nil, err
+	}
+	if try {
+		if !gate.lock.TryLock() {
+			releaseReference()
+			return nil, &turnAdmissionWait{wait: func(ctx context.Context) error {
+				gate, release := a.gateFor(sessionID)
+				defer release()
+				if err := gate.lock.LockContext(ctx); err != nil {
+					return err
+				}
+				gate.lock.Unlock()
+				return nil
+			}}
+		}
+	} else if err := gate.lock.LockContext(ctx); err != nil {
 		releaseReference()
 		return nil, err
 	}
@@ -246,7 +304,11 @@ func (a *Authority) admitSession(ctx context.Context, sessionID runtimeids.Sessi
 
 // Turn joining and execution removal share the turn lock, inside the Session gate.
 func (a *Authority) admitCurrentTurn(ctx context.Context, sessionID runtimeids.SessionID) (*turnAdmission, error) {
-	releaseGate, err := a.admitSession(ctx, sessionID)
+	return a.acquireCurrentTurn(ctx, sessionID, false)
+}
+
+func (a *Authority) acquireCurrentTurn(ctx context.Context, sessionID runtimeids.SessionID, try bool) (*turnAdmission, error) {
+	releaseGate, err := a.acquireSessionAdmission(ctx, sessionID, try)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +317,18 @@ func (a *Authority) admitCurrentTurn(ctx context.Context, sessionID runtimeids.S
 	a.mu.Unlock()
 	var current *execution
 	if resource != nil {
-		resource.turnMu.Lock()
+		if try {
+			if !resource.turnMu.TryLock() {
+				releaseGate()
+				return nil, &turnAdmissionWait{wait: func(ctx context.Context) error {
+					resource.turnMu.Lock()
+					resource.turnMu.Unlock()
+					return context.Cause(ctx)
+				}}
+			}
+		} else {
+			resource.turnMu.Lock()
+		}
 		resource.mu.Lock()
 		current = resource.current
 		resource.mu.Unlock()
@@ -323,7 +396,7 @@ func (r agentTurnResult) retry(ctx context.Context) (bool, error) {
 	return false, r.err
 }
 
-type turnOperation func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error
+type turnOperation func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error
 
 func (a *turnAdmission) submit(
 	ctx context.Context,
@@ -370,7 +443,7 @@ func (a *turnAdmission) submit(
 		if err := context.Cause(ctxRun); err != nil {
 			return err
 		}
-		return run(ctxRun, engine, admit)
+		return run(ctxRun, engine, current.scope.ID(), admit)
 	})
 	stop()
 	cancel()
@@ -393,225 +466,188 @@ func (a *turnAdmission) submit(
 	return result
 }
 
-// ContinueAgentExecution chooses active steering or idle launch at the same
-// boundary as RunCurrentTurn. changed asks the caller to refresh preparation
-// outside the joining locks; no input has been accepted in that case.
-type ContinuationCandidate interface {
-	continuationCandidate()
-}
-
-type ActiveContinuation struct {
-	Resource runtimeids.SessionResourceRef
-	Join     func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error
-}
-
-func (ActiveContinuation) continuationCandidate() {}
-
-type IdleContinuation struct {
-	Request AgentExecutionRequest
-}
-
-func (IdleContinuation) continuationCandidate() {}
-
-type ActiveSteerContinuation struct{ ActiveContinuation }
-
-type IdleSteerContinuation struct {
-	IdleContinuation
-	Accept func(context.Context, ExecutionHandle) error
-}
-
-type WorkflowContinuation struct {
-	Target *WorkflowSteerTarget
-	Join   func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error
-}
-
-func (WorkflowContinuation) continuationCandidate() {}
-
 func commitContinuation(commit func() (bool, error)) (bool, error) { return commit() }
 
-func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate ContinuationCandidate) (handle ExecutionHandle, changed bool, err error) {
-	if a == nil {
-		return nil, false, errors.New("session runtime authority is required")
-	}
-	switch candidate := candidate.(type) {
-	case WorkflowContinuation:
-		handle, err := a.continueWorkflowExecution(ctx, candidate)
-		return handle, false, err
-	case ActiveSteerContinuation:
-		return a.continueOrdinarySteer(ctx, candidate.Resource.SessionID(), candidate.ActiveContinuation, nil)
-	case IdleSteerContinuation:
-		if candidate.Accept == nil {
-			return nil, false, errors.New("idle Steer acceptance is required")
-		}
-		return a.continueOrdinarySteer(ctx, candidate.Request.Descriptor.SessionID(), candidate.IdleContinuation, candidate.Accept)
-	default:
-		return a.continueAgentExecution(ctx, candidate, false)
-	}
+// ContinuationInput uses the same acceptance boundary for a send and an
+// observing Run. Only the idle candidate supplies a Runtime plan.
+type ContinuationInput struct {
+	Session  runtimeids.SessionID
+	Resource *runtimeids.SessionResourceRef
+	Idle     *AgentExecutionRequest
+	Workflow *WorkflowSteerTarget
+	Prepare  func(context.Context, runtimeids.SessionResourceRef) (context.Context, error)
+	Observe  func(runtime.Event)
+	Detach   func(func())
+	Submit   func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error
 }
 
-func (a *Authority) continueOrdinarySteer(ctx context.Context, id runtimeids.SessionID, candidate ContinuationCandidate, acceptInitial func(context.Context, ExecutionHandle) error) (handle ExecutionHandle, changed bool, err error) {
-	admit := func(ctx context.Context) error {
+func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationInput) (ExecutionHandle, bool, error) {
+	var resource *runtimeids.SessionResourceRef
+	if input.Idle != nil {
 		var err error
-		handle, changed, err = a.continueAgentExecution(ctx, candidate, true)
-		if err == nil && !changed && acceptInitial != nil {
-			err = acceptInitial(ctx, handle)
-		}
-		return err
-	}
-	if owner := a.workflowSessionOwner(); owner != nil {
-		err = owner.AdmitOrdinarySteer(ctx, id, admit)
-	} else {
-		err = admit(ctx)
-	}
-	return handle, changed, err
-}
-
-func (a *Authority) continueAgentExecution(ctx context.Context, candidate ContinuationCandidate, ordinarySteer bool) (handle ExecutionHandle, changed bool, err error) {
-	var request AgentExecutionRequest
-	var preparedResource *runtimeids.SessionResourceRef
-	var join turnOperation
-	switch candidate := candidate.(type) {
-	case ActiveContinuation:
-		preparedResource, join = &candidate.Resource, candidate.Join
-	case IdleContinuation:
-		request = candidate.Request
-	default:
-		return nil, false, errors.New("continuation candidate is required")
-	}
-	var id runtimeids.SessionID
-	if preparedResource != nil {
-		if err := preparedResource.Validate(); err != nil {
-			return nil, false, err
-		}
-		if join == nil {
-			return nil, false, errors.New("continuation join callback is required")
-		}
-		id = preparedResource.SessionID()
-	} else {
-		if err := request.Descriptor.Validate(); err != nil {
-			return nil, false, err
-		}
-		if request.Resource == nil || request.Runner == nil {
-			return nil, false, errors.New("idle continuation execution request is required")
-		}
-		id = request.Descriptor.SessionID()
-	}
-	for {
-		var admission *turnAdmission
-		var err error
-		if ordinarySteer {
-			admission, err = a.admitCurrentTurn(ctx, id)
-		} else {
-			admission, err = a.admitAgentTurn(ctx, id, a.prepareSessionExecution)
-		}
+		resource, err = a.prepareIdleContinuation(ctx, input.Session, *input.Idle)
 		if err != nil {
 			return nil, false, err
 		}
-		if ordinarySteer && admission.current != nil {
-			if _, scoped := admission.current.scope.Workflow(); scoped {
-				admission.release()
-				return nil, false, serverapi.ErrWorkflowSteerScopeClosed
+		if resource != nil && input.Prepare != nil {
+			ctx, err = input.Prepare(ctx, *resource)
+			if err != nil {
+				return nil, false, err
 			}
-			if context.Cause(admission.current.ctx) != nil {
-				admission.release()
-				if err := admission.current.awaitDone(ctx); err != nil {
-					return nil, false, err
+		}
+	}
+	for {
+		var execution ExecutionHandle
+		var changed bool
+		attempt := func(ctx context.Context) error {
+			admission, err := a.acquireCurrentTurn(ctx, input.Session, true)
+			if err != nil {
+				return err
+			}
+			defer admission.release()
+			current := admission.current
+			if input.Workflow != nil {
+				if current == nil || current != input.Workflow.workflow.Handle || context.Cause(current.ctx) != nil {
+					return ErrExecutionNoLongerLive
 				}
-				return nil, true, nil
-			}
-		}
-		if admission.current == nil {
-			if preparedResource != nil {
-				admission.release()
-				return nil, true, nil
-			}
-			handle, err := a.startAgentExecutionUnderAdmission(ctx, request)
-			admission.release()
-			if wait, busy := err.(*replacementWait); busy {
-				if err := wait.untilChange(ctx); err != nil {
-					return nil, false, err
+			} else if current != nil {
+				if _, scoped := current.scope.Workflow(); scoped {
+					return serverapi.ErrWorkflowSteerScopeClosed
 				}
-				return nil, true, nil
+				if context.Cause(current.ctx) != nil {
+					return &turnAdmissionWait{wait: current.awaitDone}
+				}
 			}
-			return handle, false, err
-		}
-		if preparedResource == nil || *preparedResource != admission.resource.ref {
-			admission.release()
-			return nil, true, nil
-		}
-		result := admission.submit(ctx, commitContinuation, join)
-		if result.accepted {
-			return result.owner, false, result.err
-		}
-		if retry, err := result.retry(ctx); !retry || err != nil {
-			if err == nil {
-				return nil, false, errors.New("continuation returned without accepting input")
+			if input.Idle != nil {
+				if current != nil || resource == nil || admission.resource == nil || *resource != admission.resource.ref {
+					changed = true
+					return nil
+				}
+				execution, err = a.acceptIdleContinuation(ctx, admission.resource, input)
+				return err
 			}
-			return nil, false, err
+			if current == nil || input.Workflow == nil && (input.Resource == nil || *input.Resource != admission.resource.ref) {
+				changed = true
+				return nil
+			}
+			result := admission.submit(ctx, commitContinuation, func(ctx context.Context, engine *runtime.Engine, _ runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
+				if input.Workflow != nil {
+					accept = a.workflowContinuationAcceptance(current, engine, accept)
+					if _, err := accept(func() (bool, error) { return false, nil }); err != nil {
+						return err
+					}
+				}
+				return input.Submit(ctx, engine, current.scope.ID(), accept)
+			})
+			if result.accepted {
+				execution = result.owner
+				return result.err
+			}
+			if context.Cause(current.ctx) != nil {
+				if input.Workflow != nil {
+					return ErrExecutionNoLongerLive
+				}
+				return &turnAdmissionWait{wait: current.awaitDone}
+			}
+			var unavailable *runtime.LiveRunAdmissionUnavailable
+			if errors.As(result.err, &unavailable) {
+				return &turnAdmissionWait{wait: func(ctx context.Context) error {
+					return unavailable.Wait(ctx, current.done)
+				}}
+			}
+			if result.err == nil {
+				return errors.New("continuation returned without accepting input")
+			}
+			return result.err
 		}
-		if ordinarySteer {
-			return nil, true, nil
+		var err error
+		if owner := a.workflowSessionOwner(); owner != nil && input.Workflow == nil {
+			err = owner.AdmitOrdinarySteer(ctx, input.Session, attempt)
+		} else {
+			err = attempt(ctx)
 		}
+		if wait, waiting := err.(*turnAdmissionWait); waiting {
+			if err := wait.wait(ctx); err != nil {
+				return nil, false, err
+			}
+			continue
+		}
+		if input.Workflow != nil && errors.Is(err, ErrExecutionNoLongerLive) {
+			ref, _ := input.Workflow.workflow.Handle.Scope().Workflow()
+			err = a.rejectSelectedWorkflowSteer(ctx, input.Session, input.Workflow.caller, ref.CurrentNode)
+		}
+		return execution, changed, err
 	}
 }
 
-func (a *Authority) continueWorkflowExecution(ctx context.Context, candidate WorkflowContinuation) (ExecutionHandle, error) {
-	if candidate.Target == nil || candidate.Join == nil {
-		return nil, errors.New("Workflow continuation requires a selected execution and join callback")
-	}
-	selected := candidate.Target.workflow.Handle
-	resource, _ := selected.Scope().Resource()
-	ref, _ := selected.Scope().Workflow()
-	id := resource.SessionID()
-	reject := func() error {
-		return a.rejectSelectedWorkflowSteer(ctx, id, candidate.Target.caller, ref.CurrentNode)
-	}
+func (a *Authority) prepareIdleContinuation(ctx context.Context, id runtimeids.SessionID, request AgentExecutionRequest) (*runtimeids.SessionResourceRef, error) {
 	for {
-		admission, err := a.admitCurrentTurn(ctx, id)
+		release, err := a.admitSession(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		current := admission.current
-		if current == nil || current != selected || context.Cause(current.ctx) != nil {
-			admission.release()
-			return nil, reject()
+		if _, live := a.SessionExecution(id); live {
+			release()
+			return nil, nil
 		}
-		result := admission.submit(ctx, commitContinuation, func(joinCtx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
-			checkOpen := func(operation func() error) error {
-				return a.WithExactExecution(selected, func() error {
-					current.prompts.mu.RLock()
-					closed := current.prompts.closed
-					current.prompts.mu.RUnlock()
-					if closed || context.Cause(current.ctx) != nil || engine.WorkflowTerminalState().Completed {
-						return ErrExecutionNoLongerLive
+		resource, err := a.selectResource(ctx, request.Descriptor, request.Runtime, request.Resource, nil)
+		release()
+		if wait, busy := err.(*replacementWait); busy {
+			if err := wait.untilChange(ctx); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &resource.ref, nil
+	}
+}
+
+func (a *Authority) acceptIdleContinuation(ctx context.Context, resource *agentResource, input ContinuationInput) (ExecutionHandle, error) {
+	execution, err := a.prepareAgentExecution(resource, nil, nil, executionAccepted, func(prepared *execution, register func()) error {
+		return resource.withEngine(ctx, func(ctx context.Context, engine *runtime.Engine) error {
+			return input.Submit(ctx, engine, prepared.scope.ID(), func(commit func() (bool, error)) (bool, error) {
+				if err := context.Cause(prepared.ctx); err != nil {
+					return false, err
+				}
+				accepted, err := commit()
+				if accepted {
+					if input.Observe != nil && input.Detach != nil {
+						stop := resource.observeExecutionEvents(prepared.scope.ID(), input.Observe)
+						input.Detach(stop)
 					}
-					return operation()
-				})
-			}
-			if err := checkOpen(func() error { return nil }); err != nil {
-				return err
-			}
-			return candidate.Join(joinCtx, engine, func(commit func() (bool, error)) (accepted bool, err error) {
-				err = checkOpen(func() error {
-					var commitErr error
-					accepted, commitErr = accept(commit)
-					return commitErr
-				})
+					register()
+				}
 				return accepted, err
 			})
 		})
-		if result.accepted {
-			return result.owner, result.err
+	})
+	if execution == nil {
+		if err == nil {
+			err = errors.New("idle continuation returned without accepting input")
 		}
-		if errors.Is(result.err, ErrExecutionNoLongerLive) || context.Cause(current.ctx) != nil {
-			return nil, reject()
-		}
-		if retry, err := result.retry(ctx); !retry || err != nil {
-			if err == nil {
-				err = errors.New("Workflow continuation returned without accepting input")
+		return nil, err
+	}
+	go execution.finish(err, nil)
+	return execution, err
+}
+
+func (a *Authority) workflowContinuationAcceptance(current *execution, engine *runtime.Engine, accept runtime.CommandAcceptance) runtime.CommandAcceptance {
+	return func(commit func() (bool, error)) (accepted bool, err error) {
+		err = a.WithExactExecution(current, func() error {
+			current.prompts.mu.RLock()
+			closed := current.prompts.closed
+			current.prompts.mu.RUnlock()
+			if closed || context.Cause(current.ctx) != nil || engine.WorkflowTerminalState().Completed {
+				return ErrExecutionNoLongerLive
 			}
-			return nil, err
-		}
+			var err error
+			accepted, err = accept(commit)
+			return err
+		})
+		return accepted, err
 	}
 }
 
@@ -621,7 +657,9 @@ func (a *Authority) RunCurrentTurn(
 	accept runtime.CommandAcceptance,
 	run func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error,
 ) error {
-	return a.runCurrentTurn(ctx, descriptor, accept, nil, run)
+	return a.runCurrentTurn(ctx, descriptor, accept, nil, func(ctx context.Context, engine *runtime.Engine, _ runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
+		return run(ctx, engine, accept)
+	})
 }
 
 func (a *Authority) runCurrentTurn(
@@ -689,5 +727,7 @@ func (a *Authority) runIdleAgentTurn(
 		admission.release()
 		return runtimeUnavailableErr(descriptor.SessionID().String())
 	}
-	return admission.submit(ctx, accept, run).err
+	return admission.submit(ctx, accept, func(ctx context.Context, engine *runtime.Engine, _ runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
+		return run(ctx, engine, accept)
+	}).err
 }

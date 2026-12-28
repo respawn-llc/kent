@@ -64,46 +64,47 @@ type WorkflowSteerTarget struct {
 	workflow WorkflowSessionExecution
 }
 
+type WorkflowSteerSelection struct {
+	Reference   workflow.CurrentNodeReference
+	Live        ExecutionHandle
+	NeedsResume bool
+}
+
+func (a *Authority) SelectWorkflowSteer(ctx context.Context, id runtimeids.SessionID) (*WorkflowSteerSelection, error) {
+	if owner := a.workflowSessionOwner(); owner != nil {
+		return owner.SelectWorkflowSteer(ctx, id)
+	}
+	if handle, live := a.SessionExecution(id); live {
+		if ref, scoped := handle.Scope().Workflow(); scoped {
+			return &WorkflowSteerSelection{Reference: ref.CurrentNode, Live: handle}, nil
+		}
+	}
+	return nil, nil
+}
+
 func (s *WorkflowSteerTarget) WorkflowExecution() WorkflowSessionExecution { return s.workflow }
 
 func (a *Authority) PrepareWorkflowSteer(ctx context.Context, id runtimeids.SessionID, caller LiveSteerCaller) (*WorkflowSteerTarget, error) {
+	selected, err := a.SelectWorkflowSteer(ctx, id)
+	if err != nil || selected == nil {
+		return nil, err
+	}
+	return a.PrepareSelectedWorkflowSteer(ctx, id, caller, *selected)
+}
+
+func (a *Authority) PrepareSelectedWorkflowSteer(ctx context.Context, id runtimeids.SessionID, caller LiveSteerCaller, selected WorkflowSteerSelection) (*WorkflowSteerTarget, error) {
 	result := &WorkflowSteerTarget{caller: caller}
-	if handle, live := a.SessionExecution(id); live {
-		if _, workflow := handle.Scope().Workflow(); workflow {
-			result.workflow.Handle = handle
-			return result, nil
-		}
-	}
-	owner := a.workflowSessionOwner()
-	if owner == nil {
-		return nil, nil
-	}
-	if caller == AgentLiveSteer {
-		node, err := owner.ResolveSessionWorkflow(ctx, id)
-		if err != nil || node == nil {
-			return nil, err
-		}
-		handle, err := a.LiveWorkflowAgentExecution(id, node.Reference)
-		if err != nil {
-			if errors.Is(err, ErrSessionWorkflowActivationActive) {
-				needsResume, checkErr := owner.SessionWorkflowNeedsResume(ctx, id, node.Reference)
-				if errors.Is(checkErr, ErrExecutionNoLongerLive) {
-					return nil, serverapi.ErrWorkflowSteerScopeClosed
-				}
-				if checkErr != nil {
-					return nil, checkErr
-				}
-				if needsResume {
-					return nil, &serverapi.WorkflowSteerResumeRequired{TaskID: string(node.Reference.TaskID)}
-				}
-				return nil, err
-			}
-			return nil, a.rejectSelectedWorkflowSteer(ctx, id, caller, node.Reference)
-		}
-		result.workflow.Handle = handle
+	if selected.Live != nil {
+		result.workflow.Handle = selected.Live
 		return result, nil
 	}
-	execution, err := owner.EnsureSessionExecution(ctx, id)
+	if caller == AgentLiveSteer {
+		if selected.NeedsResume {
+			return nil, &serverapi.WorkflowSteerResumeRequired{TaskID: string(selected.Reference.TaskID)}
+		}
+		return nil, ErrSessionWorkflowActivationActive
+	}
+	execution, err := a.workflowSessionOwner().EnsureSelectedSessionExecution(ctx, id, selected.Reference)
 	if errors.Is(err, ErrExecutionNoLongerLive) {
 		err = serverapi.ErrWorkflowSteerScopeClosed
 	}
@@ -115,12 +116,12 @@ func (a *Authority) PrepareWorkflowSteer(ctx context.Context, id runtimeids.Sess
 }
 
 func (a *Authority) rejectSelectedWorkflowSteer(ctx context.Context, id runtimeids.SessionID, caller LiveSteerCaller, selected workflow.CurrentNodeReference) error {
-	if owner := a.workflowSessionOwner(); caller == AgentLiveSteer && owner != nil {
-		needsResume, err := owner.SessionWorkflowNeedsResume(ctx, id, selected)
+	if caller == AgentLiveSteer {
+		target, err := a.SelectWorkflowSteer(ctx, id)
 		if err != nil && !errors.Is(err, ErrExecutionNoLongerLive) {
 			return err
 		}
-		if needsResume {
+		if target != nil && target.Reference.Equal(selected) && target.NeedsResume {
 			return &serverapi.WorkflowSteerResumeRequired{TaskID: string(selected.TaskID)}
 		}
 	}
@@ -135,8 +136,8 @@ func (a *Authority) SubmitAgentInput(
 	accept runtime.CommandAcceptance,
 ) (runtime.QueuedUserMessage, error) {
 	return a.submitAgentInput(ctx, descriptor, accept, lane,
-		func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, error) {
-			return engine.AdmitUserInput(ctx, lane, input, accept)
+		func(ctx context.Context, engine *runtime.Engine, scope runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, error) {
+			return engine.AdmitExecutionInput(ctx, lane, input, nil, runtime.QueueInputOwner{Scope: &scope}, accept)
 		})
 }
 
@@ -149,7 +150,7 @@ func (a *Authority) AdmitShellInput(
 	accept runtime.CommandAcceptance,
 ) (runtime.QueuedUserMessage, error) {
 	return a.submitAgentInput(ctx, descriptor, accept, lane,
-		func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, error) {
+		func(ctx context.Context, engine *runtime.Engine, _ runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, error) {
 			return engine.QueueShellInput(ctx, id, command, lane, accept)
 		})
 }
@@ -159,7 +160,7 @@ func (a *Authority) submitAgentInput(
 	descriptor session.SessionDescriptor,
 	accept runtime.CommandAcceptance,
 	lane runtimeinput.PendingWorkLane,
-	submit func(context.Context, *runtime.Engine, runtime.CommandAcceptance) (runtime.QueuedUserMessage, error),
+	submit func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) (runtime.QueuedUserMessage, error),
 ) (runtime.QueuedUserMessage, error) {
 	var result runtime.QueuedUserMessage
 	prepare := a.prepareSessionExecution
@@ -170,9 +171,9 @@ func (a *Authority) submitAgentInput(
 	default:
 		return result, errors.New("invalid Pending Work lane")
 	}
-	err := a.runCurrentTurn(ctx, descriptor, accept, prepare, func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
+	err := a.runCurrentTurn(ctx, descriptor, accept, prepare, func(ctx context.Context, engine *runtime.Engine, scope runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
 		var err error
-		result, err = submit(ctx, engine, accept)
+		result, err = submit(ctx, engine, scope, accept)
 		return err
 	})
 	return result, err

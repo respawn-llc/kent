@@ -1333,6 +1333,100 @@ func TestCompletedWorkflowSessionAllowsOrdinaryHeadlessContinuation(t *testing.T
 	}
 }
 
+func TestIdleContinuationOrdersAcceptanceAgainstSameSessionApproval(t *testing.T) {
+	successor := testsetup.NewStartBarrier()
+	next := ScriptedFinalAnswer(`{"commentary":"done"}`)
+	next.BeforeResponse = successor.ArriveAndWait
+	f := newCurrentNodeRunnerFixture(t,
+		ScriptedFinalAnswer(`{"transition":"next","commentary":"ready"}`),
+		ScriptedFinalAnswer("ordinary answer"), next,
+	)
+	defer successor.Unblock()
+	workflowID := createCurrentNodeLinearWorkflow(t, f.store, "Continue the retained Session",
+		[]currentNodeWorkflowStep{
+			{kind: workflow.NodeKindAgent, role: "coder", prompt: "Request approval."},
+			{kind: workflow.NodeKindAgent, role: "coder", prompt: "Continue after approval."},
+		}, []currentNodeLinearTransition{{id: "next", mode: workflow.ContextModeContinueSession, requiresApproval: true}})
+	task := f.createTask(t, workflowID)
+	source := f.startTask(t, task)
+	approval := f.waitForPendingApproval(t, task.ID)
+	f.waitForTaskQuiescence(t, task.ID)
+	association, err := f.store.LatestTaskSessionForNode(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := association.SessionID
+	f.openRetainedRuntime(t, id)
+	descriptor, err := session.NewOpenSessionDescriptor(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeInput := func(itemID runtimeids.QueueItemID, text string) sessionruntime.ContinuationInput {
+		return sessionruntime.ContinuationInput{Session: id, Idle: &sessionruntime.AgentExecutionRequest{Descriptor: descriptor, Resource: sessionruntime.CurrentAgentResource{}},
+			Submit: func(ctx context.Context, engine *agentruntime.Engine, scope runtimeids.ExecutionScopeID, accept agentruntime.CommandAcceptance) error {
+				item, err := engine.AdmitExecutionInput(ctx, runtimeinput.PendingWorkLaneSteer, agentruntime.QueuedUserInput{
+					ID: itemID.String(), ExecutionText: text, CanonicalPresentation: text,
+				}, nil, agentruntime.QueueInputOwner{Scope: &scope}, accept)
+				if err == nil && item.ID != itemID.String() {
+					return errors.New("continuation replaced the Queue Item ID")
+				}
+				return err
+			}}
+	}
+	firstID := runtimeids.NewQueueItemID()
+	handle, changed, err := f.authority.AcceptContinuation(t.Context(), makeInput(firstID, "before Approval"))
+	if err != nil || changed {
+		t.Fatalf("ordinary acceptance before Approval: %v, %v", changed, err)
+	}
+	if err := handle.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.waitForAssistantFinal(t, id, "ordinary answer")
+
+	preparing := testsetup.NewStartBarrier()
+	defer preparing.Unblock()
+	stale := makeInput(runtimeids.NewQueueItemID(), "stale send")
+	stale.Prepare = func(ctx context.Context, _ runtimeids.SessionResourceRef) (context.Context, error) {
+		return ctx, preparing.ArriveAndWait(ctx)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), currentNodeRunnerWait)
+	defer cancel()
+	receipt := testsetup.Start(func() (sessionruntime.ExecutionHandle, error) {
+		handle, _, err := f.authority.AcceptContinuation(ctx, stale)
+		return handle, err
+	})
+	select {
+	case <-preparing.Entered():
+	case <-ctx.Done():
+		t.Fatal("ordinary continuation did not prepare")
+	}
+	if _, err := f.controller.ApplyPendingApproval(ctx, approval.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-successor.Entered():
+	case <-ctx.Done():
+		t.Fatal("replacement Workflow execution did not start")
+	}
+	running, live := f.authority.SessionExecution(id)
+	if !live {
+		t.Fatal("successor did not use the retained Session")
+	}
+	ref, scoped := running.Scope().Workflow()
+	if !scoped || ref.CurrentNode.Equal(source) {
+		t.Fatalf("same-Session successor scope = %+v", running.Scope())
+	}
+	preparing.Unblock()
+	select {
+	case result := <-receipt:
+		if result.Value != nil || !errors.Is(result.Err, serverapi.ErrWorkflowSteerScopeClosed) {
+			t.Fatalf("stale send after Approval = %+v", result)
+		}
+	case <-ctx.Done():
+		t.Fatal("stale send did not reject")
+	}
+}
+
 func TestSteerDuringWorkflowAssignmentToActiveChat(t *testing.T) {
 	gate := newActualManualCompactionResponseGate()
 	chat := ScriptedFinalAnswer("ordinary answer")

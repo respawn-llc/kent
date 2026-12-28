@@ -239,7 +239,7 @@ func (e *execution) awaitModelWorkAndLockAdmission() (release func(), workErr er
 			// Scheduled model work uses the runtime lifecycle, so stop its
 			// continuations before joining the canceled execution.
 			engine.CancelScheduledModelWork()
-			_, interruptErr := engine.TryInterruptActiveRun()
+			_, interruptErr := engine.TryInterruptActiveRunForExecution(e.scope.ID())
 			workErr = errors.Join(workErr, interruptErr)
 			waitCtx = context.WithoutCancel(e.ctx)
 		}

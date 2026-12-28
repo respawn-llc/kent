@@ -642,6 +642,11 @@ func taskResumeSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 			if writeTaskSetupObservationError(taskSetupObservedActionResume, stderr, positionals[0], recoveryProject, err) {
 				return 1
 			}
+			var stopping *serverapi.WorkflowTaskResumeStoppingError
+			if errors.As(err, &stopping) {
+				fmt.Fprintf(stderr, "Task %s still has an active run (stopping).\n", positionals[0])
+				return 1
+			}
 			if writeTaskSetupFailure(stderr, taskSetupObservedActionResume, positionals[0], recoveryProject, executionTarget, err) {
 				return 1
 			}

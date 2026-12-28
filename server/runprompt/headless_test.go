@@ -1491,8 +1491,7 @@ func TestInProcessRunPromptClientUsesSelectedSessionConnection(t *testing.T) {
 
 func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 	t.Run("post-final queued model work", func(t *testing.T) {
-		ctx, cancel := context.WithCancelCause(t.Context())
-		defer cancel(context.Canceled)
+		ctx := t.Context()
 		firstStarted, releaseFirst := make(chan struct{}), make(chan struct{})
 		queuedStarted, releaseQueued := make(chan struct{}), make(chan struct{})
 		var calls atomic.Int32
@@ -1500,11 +1499,12 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 			if calls.Add(1) == 1 {
 				close(firstStarted)
 				<-releaseFirst
+				modelstub.WriteCompletedResponseStream(w, "first result", 1, 1)
 			} else {
 				close(queuedStarted)
 				<-releaseQueued
+				modelstub.WriteCompletedResponseStream(w, "queued result", 1, 1)
 			}
-			modelstub.WriteCompletedResponseStream(w, "done", 1, 1)
 		}))
 		var firstOnce sync.Once
 		unblockFirst := func() { firstOnce.Do(func() { close(releaseFirst) }) }
@@ -1515,13 +1515,11 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 		}()
 		fixture := newSelectedRunPromptFixture(t, server.URL, nil)
 		id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
-		done := make(chan error, 1)
-		go func() {
-			_, err := fixture.client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+		done := testsetup.Start(func() (*runpromptpb.Success, error) {
+			return fixture.client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
 				Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "start",
 			}), nil)
-			done <- err
-		}()
+		})
 		select {
 		case <-firstStarted:
 		case <-time.After(10 * time.Second):
@@ -1548,19 +1546,16 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("queued provider request did not start")
 		}
-		// Exercise deadline cleanup after queued work actually starts. The scope
-		// timer's expiry and real execution cleanup are tested with a virtual clock.
-		cancel(context.DeadlineExceeded)
 		select {
-		case err := <-done:
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("RunPrompt error = %v, want deadline exceeded", err)
+		case result := <-done:
+			if result.Err != nil || result.Value.GetFinalAnswer() != "first result" {
+				t.Fatalf("RunPrompt outcome = %+v, %v", result.Value, result.Err)
 			}
 		case <-time.After(4 * time.Second):
-			t.Fatal("RunPrompt did not finish deadline cleanup while waiting for queued model work")
+			t.Fatal("RunPrompt waited for the later Queue result")
 		}
-		if _, active := fixture.authority.SessionExecution(id); active {
-			t.Fatal("deadline cleanup retained the queued execution")
+		if _, active := fixture.authority.SessionExecution(id); !active {
+			t.Fatal("RunPrompt stopped the later Queue input")
 		}
 	})
 
@@ -2357,7 +2352,8 @@ func TestInProcessRunPromptClientUnregistersRuntimeAfterCompletion(t *testing.T)
 		t.Fatal("timed out waiting for /responses request")
 	}
 	sessionID := mustRunPromptSessionID(t, store.Meta().SessionID)
-	if _, active := authority.SessionExecution(sessionID); !active {
+	execution, active := authority.SessionExecution(sessionID)
+	if !active {
 		t.Fatal("expected headless execution active while request is in flight")
 	}
 	releaseOnce.Do(func() { close(release) })
@@ -2368,6 +2364,11 @@ func TestInProcessRunPromptClientUnregistersRuntimeAfterCompletion(t *testing.T)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("RunPrompt did not finish")
+	}
+	retired, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := execution.Wait(retired); err != nil {
+		t.Fatalf("wait for the headless execution: %v", err)
 	}
 	if _, active := authority.SessionExecution(sessionID); active {
 		t.Fatal("expected headless execution to finalize after completion")

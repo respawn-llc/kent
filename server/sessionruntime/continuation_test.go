@@ -14,6 +14,13 @@ import (
 	"core/shared/textutil"
 )
 
+func submitContinuationTestInput(ctx context.Context, engine *runtime.Engine, scope runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
+	_, err := engine.AdmitExecutionInput(ctx, runtimeinput.PendingWorkLaneSteer, runtime.QueuedUserInput{
+		ID: runtimeids.NewQueueItemID().String(), ExecutionText: "continue",
+	}, nil, runtime.QueueInputOwner{Scope: &scope}, accept)
+	return err
+}
+
 func TestExecutionStopJoinsQueuedModelWork(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	id := lifecycleSessionID(t, fixture)
@@ -194,8 +201,8 @@ func TestContinuationWakesWhenStartingLiveGroupBecomesReady(t *testing.T) {
 	var observer *runtime.LiveRunWaitHandle
 	done := make(chan error, 1)
 	go func() {
-		joined, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{
-			Resource: ref, Join: func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
+		joined, changed, err := fixture.authority.AcceptContinuation(t.Context(), ContinuationInput{Session: id,
+			Resource: &ref, Submit: func(ctx context.Context, engine *runtime.Engine, _ runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
 				_, handle, _, err := engine.QueueUserMessageForActiveRun(ctx, runtimeids.NewQueueItemID().String(), "redirect", accept)
 				if errors.Is(err, runtime.ErrNoActiveLiveRun) {
 					attemptedOnce.Do(func() { close(attempted) })
@@ -263,8 +270,8 @@ func TestContinuationReservationPrecedesExecutionFinalization(t *testing.T) {
 	}
 	<-client.firstStarted
 	var observer *runtime.LiveRunWaitHandle
-	joined, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{
-		Resource: ref, Join: func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
+	joined, changed, err := fixture.authority.AcceptContinuation(t.Context(), ContinuationInput{Session: id,
+		Resource: &ref, Submit: func(ctx context.Context, engine *runtime.Engine, _ runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
 			_, handle, _, err := engine.QueueUserMessageForActiveRun(ctx, runtimeids.NewQueueItemID().String(), "redirect",
 				func(commit func() (bool, error)) (bool, error) {
 					// Reservation is held while the original worker attempts cleanup.
@@ -318,8 +325,8 @@ func TestContinuationAfterFinalizationChoosesIdleLaunch(t *testing.T) {
 	if err := original.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	_, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{Resource: ref,
-		Join: func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
+	_, changed, err := fixture.authority.AcceptContinuation(t.Context(), ContinuationInput{Session: id, Resource: &ref,
+		Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error {
 			t.Fatal("finished execution accepted input")
 			return nil
 		}})
@@ -332,7 +339,7 @@ func TestContinuationAfterFinalizationChoosesIdleLaunch(t *testing.T) {
 	}}}
 	replacementPlan := authorityTestRuntimePlan(t, fixture, replacementClient)
 	request.Runtime, request.Resource = &replacementPlan, ReplaceAgentResource{}
-	continued, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), IdleContinuation{Request: request})
+	continued, changed, err := fixture.authority.AcceptContinuation(t.Context(), ContinuationInput{Session: id, Idle: &request, Submit: submitContinuationTestInput})
 	if err != nil || changed {
 		t.Fatalf("idle admission = %v, changed=%t, err=%v", continued, changed, err)
 	}
@@ -371,13 +378,13 @@ func TestContinuationCompetingStartRetainsAcceptingResource(t *testing.T) {
 	otherClient := &sessionRuntimeTestLLMClient{}
 	otherPlan := authorityTestRuntimePlan(t, fixture, otherClient)
 	request.Runtime, request.Resource = &otherPlan, ReplaceAgentResource{}
-	_, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), IdleContinuation{Request: request})
+	_, changed, err := fixture.authority.AcceptContinuation(t.Context(), ContinuationInput{Session: id, Idle: &request, Submit: submitContinuationTestInput})
 	if err != nil || !changed {
 		t.Fatalf("refresh = %t, err=%v", changed, err)
 	}
 	var observer *runtime.LiveRunWaitHandle
-	joined, changed, err := fixture.authority.ContinueAgentExecution(t.Context(), ActiveContinuation{Resource: ref,
-		Join: func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
+	joined, changed, err := fixture.authority.AcceptContinuation(t.Context(), ContinuationInput{Session: id, Resource: &ref,
+		Submit: func(ctx context.Context, engine *runtime.Engine, _ runtimeids.ExecutionScopeID, accept runtime.CommandAcceptance) error {
 			_, handle, _, err := engine.QueueUserMessageForActiveRun(ctx, runtimeids.NewQueueItemID().String(), "redirect", accept)
 			observer = handle
 			return err

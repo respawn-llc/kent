@@ -64,7 +64,8 @@ type Authority struct {
 type WorkflowSessionExecutionOwner interface {
 	ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNode, error)
 	EnsureSessionExecution(context.Context, runtimeids.SessionID) (WorkflowSessionExecution, error)
-	SessionWorkflowNeedsResume(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) (bool, error)
+	SelectWorkflowSteer(context.Context, runtimeids.SessionID) (*WorkflowSteerSelection, error)
+	EnsureSelectedSessionExecution(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) (WorkflowSessionExecution, error)
 	AdmitOrdinarySteer(context.Context, runtimeids.SessionID, func(context.Context) error) error
 }
 
@@ -213,6 +214,27 @@ func (a *Authority) ExecutionByScope(id runtimeids.ExecutionScopeID) (ExecutionH
 		return nil, false
 	}
 	return execution, true
+}
+
+func (a *Authority) ExecutionStopping(scopeID runtimeids.ExecutionScopeID) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return executionStopping(a.byScope[scopeID])
+}
+
+func (a *Authority) WorkflowNodeStopping(ref workflow.CurrentNodeReference) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, execution := range a.byScope {
+		if scope, ok := execution.scope.Workflow(); ok && scope.CurrentNode.Equal(ref) && executionStopping(execution) {
+			return true
+		}
+	}
+	return false
+}
+
+func executionStopping(execution *execution) bool {
+	return execution != nil && context.Cause(execution.ctx) != nil
 }
 
 func lockExactExecutions(executions []*execution) {

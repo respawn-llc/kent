@@ -3,7 +3,9 @@ package sessionruntime
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"core/server/agentruntime"
 	"core/server/llm"
@@ -16,7 +18,9 @@ import (
 
 type preparedWorkflowSession struct {
 	node   *workflow.CurrentNode
+	live   ExecutionHandle
 	ensure func(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
+	admit  func(context.Context, func(context.Context) error) error
 }
 
 func TestTurnReturnsIndependentCancellation(t *testing.T) {
@@ -69,10 +73,97 @@ func (s preparedWorkflowSession) ResolveSessionWorkflow(context.Context, runtime
 }
 
 func (s preparedWorkflowSession) AdmitOrdinarySteer(ctx context.Context, _ runtimeids.SessionID, admit func(context.Context) error) error {
+	if s.admit != nil {
+		return s.admit(ctx, admit)
+	}
 	if s.node != nil {
 		return serverapi.ErrWorkflowSteerScopeClosed
 	}
 	return admit(ctx)
+}
+
+func TestOrdinaryContinuationYieldsWorkflowCutoverDuringSessionContention(t *testing.T) {
+	for _, lockName := range []string{"session", "turn"} {
+		t.Run(lockName, func(t *testing.T) {
+			f := newSessionRuntimeFixture(t)
+			a := f.authority
+			id := lifecycleSessionID(t, f)
+			plan := authorityTestRuntimePlan(t, f, &sessionRuntimeTestLLMClient{})
+			openLifecycleRuntime(t, a, id, &plan)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			lane := make(chan struct{}, 1)
+			lane <- struct{}{}
+			selected := false
+			attempted := make(chan struct{}, 1)
+			a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{admit: func(ctx context.Context, admit func(context.Context) error) error {
+				select {
+				case <-lane:
+				case <-ctx.Done():
+					return context.Cause(ctx)
+				}
+				defer func() { lane <- struct{}{} }()
+				if selected {
+					return serverapi.ErrWorkflowSteerScopeClosed
+				}
+				select {
+				case attempted <- struct{}{}:
+				default:
+				}
+				return admit(ctx)
+			}})
+			var release func()
+			continuation := make(chan error, 1)
+			go func() {
+				_, _, err := a.AcceptContinuation(ctx, ContinuationInput{Session: id,
+					Idle: &AgentExecutionRequest{Descriptor: mustOpenSessionDescriptor(t, id), Resource: CurrentAgentResource{}},
+					Prepare: func(ctx context.Context, _ runtimeids.SessionResourceRef) (context.Context, error) {
+						if lockName == "session" {
+							var err error
+							release, err = a.admitSession(ctx, id)
+							if err != nil {
+								return nil, err
+							}
+						} else {
+							a.mu.Lock()
+							resource := a.resources[id]
+							a.mu.Unlock()
+							resource.turnMu.Lock()
+							release = resource.turnMu.Unlock
+						}
+						return ctx, nil
+					},
+					Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error {
+						return errors.New("stale ordinary input reached acceptance")
+					},
+				})
+				continuation <- err
+			}()
+			select {
+			case <-attempted:
+			case <-ctx.Done():
+				t.Fatal("continuation did not attempt admission")
+			}
+			release = sync.OnceFunc(release)
+			defer release()
+			select {
+			case <-lane:
+			case <-ctx.Done():
+				t.Fatal("Workflow cutover waited for Session admission")
+			}
+			selected = true
+			lane <- struct{}{}
+			release()
+			select {
+			case err := <-continuation:
+				if !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
+					t.Fatalf("ordinary send after cutover: %v", err)
+				}
+			case <-ctx.Done():
+				t.Fatal("stale continuation did not reject")
+			}
+		})
+	}
 }
 
 func (s preparedWorkflowSession) EnsureSessionExecution(ctx context.Context, id runtimeids.SessionID) (WorkflowSessionExecution, error) {
@@ -80,8 +171,15 @@ func (s preparedWorkflowSession) EnsureSessionExecution(ctx context.Context, id 
 	return WorkflowSessionExecution{Handle: handle}, err
 }
 
-func (s preparedWorkflowSession) SessionWorkflowNeedsResume(context.Context, runtimeids.SessionID, workflow.CurrentNodeReference) (bool, error) {
-	return false, nil
+func (s preparedWorkflowSession) SelectWorkflowSteer(context.Context, runtimeids.SessionID) (*WorkflowSteerSelection, error) {
+	if s.node == nil {
+		return nil, nil
+	}
+	return &WorkflowSteerSelection{Reference: s.node.Reference, Live: s.live}, nil
+}
+
+func (s preparedWorkflowSession) EnsureSelectedSessionExecution(ctx context.Context, id runtimeids.SessionID, _ workflow.CurrentNodeReference) (WorkflowSessionExecution, error) {
+	return s.EnsureSessionExecution(ctx, id)
 }
 
 func TestAgentInputResolvesOwnershipAgainAfterPreparedExecutionRetires(t *testing.T) {
@@ -154,8 +252,6 @@ func TestWorkflowSteerDoesNotFollowSuccessorInSameSession(t *testing.T) {
 	resource := openLifecycleRuntime(t, a, id, &plan)
 	original := workflowExecutionRefForTest(t, "steer-task", "original-node", nil)
 	successor := workflowExecutionRefForTest(t, "steer-task", "successor-node", nil)
-	// Durable selection already advanced while the original execution still owns its Session.
-	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{})
 	descriptor := mustOpenSessionDescriptor(t, id)
 	start := func(reference WorkflowExecutionRef) ExecutionHandle {
 		t.Helper()
@@ -174,6 +270,7 @@ func TestWorkflowSteerDoesNotFollowSuccessorInSameSession(t *testing.T) {
 		return handle
 	}
 	first := start(original)
+	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{node: &workflow.CurrentNode{Reference: original.CurrentNode}, live: first})
 	prepared, err := a.PrepareWorkflowSteer(t.Context(), id, AgentLiveSteer)
 	if err != nil || prepared == nil || prepared.WorkflowExecution().Handle != first {
 		t.Fatalf("selected original Workflow execution: %v", err)
@@ -186,9 +283,8 @@ func TestWorkflowSteerDoesNotFollowSuccessorInSameSession(t *testing.T) {
 	if nextResource != resource {
 		t.Fatal("successor did not reuse the original Runtime")
 	}
-	handle, changed, err := a.ContinueAgentExecution(t.Context(), WorkflowContinuation{
-		Target: prepared,
-		Join: func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
+	handle, changed, err := a.AcceptContinuation(t.Context(), ContinuationInput{Session: id, Workflow: prepared, Resource: &resource,
+		Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error {
 			t.Fatal("steer reached the successor")
 			return nil
 		},
@@ -213,15 +309,9 @@ func TestOrdinarySteerRejectsNewWorkflowBindingBeforePublication(t *testing.T) {
 	a.SetWorkflowSessionExecutionOwner(preparedWorkflowSession{
 		node: &workflow.CurrentNode{Reference: reference, Scheduling: &workflow.CurrentNodeScheduling{State: workflow.CurrentNodeSchedulingAdmitted}},
 	})
-	handle, changed, err := a.ContinueAgentExecution(t.Context(), IdleSteerContinuation{IdleContinuation: IdleContinuation{
-		Request: AgentExecutionRequest{
-			Descriptor: mustOpenSessionDescriptor(t, id), Resource: CurrentAgentResource{},
-			Runner: func(ctx context.Context, _ ExecutionScope, _ AgentRuntimeBridge) error {
-				<-ctx.Done()
-				return context.Cause(ctx)
-			},
-		},
-	}, Accept: func(context.Context, ExecutionHandle) error {
+	handle, changed, err := a.AcceptContinuation(t.Context(), ContinuationInput{Session: id, Idle: &AgentExecutionRequest{
+		Descriptor: mustOpenSessionDescriptor(t, id), Resource: CurrentAgentResource{},
+	}, Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error {
 		t.Fatal("ordinary execution accepted input after Workflow took ownership")
 		return nil
 	}})

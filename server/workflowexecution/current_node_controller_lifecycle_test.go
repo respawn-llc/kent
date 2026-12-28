@@ -246,6 +246,7 @@ func TestWorkflowSteerAdmissionDuringApprovalCutover(t *testing.T) {
 	}
 	mutations := NewTaskMutationCoordinator()
 	controller := newCurrentNodeControllerWithConfigForTest(t, store, runner, authority, mutations, CurrentNodeControllerConfig{AgentConcurrency: 1})
+	authority.SetWorkflowSessionExecutionOwner(controller)
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(runner.release) }) }
 	t.Cleanup(func() {
@@ -284,28 +285,6 @@ func TestWorkflowSteerAdmissionDuringApprovalCutover(t *testing.T) {
 	}
 	id := *source[0].SessionID
 
-	acceptance := testsetup.NewStartBarrier()
-	defer acceptance.Unblock()
-	ordinary := testsetup.Start(func() (struct{}, error) {
-		return struct{}{}, controller.AdmitOrdinarySteer(ctx, id, acceptance.ArriveAndWait)
-	})
-	select {
-	case <-acceptance.Entered():
-	case <-ctx.Done():
-		t.Fatal("pending Approval source did not admit ordinary conversation")
-	}
-	competing, stopCompeting := context.WithCancel(ctx)
-	stopCompeting()
-	if err := mutations.Run(competing, reference.TaskID, func(context.Context) error {
-		return errors.New("Task mutation entered during ordinary acceptance")
-	}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("competing Task mutation during ordinary acceptance: %v", err)
-	}
-	acceptance.Unblock()
-	if result := <-ordinary; result.Err != nil {
-		t.Fatalf("ordinary conversation at pending Approval: %v", result.Err)
-	}
-
 	approved := testsetup.Start(func() (workflowstore.PendingApprovalApplyResult, error) {
 		return controller.ApplyPendingApproval(ctx, approval.ID)
 	})
@@ -317,6 +296,9 @@ func TestWorkflowSteerAdmissionDuringApprovalCutover(t *testing.T) {
 	nodes, err := store.Store.ListCurrentNodes(ctx, reference.TaskID)
 	if err != nil || len(nodes) != 1 || nodes[0].SessionID == nil || *nodes[0].SessionID != id || !nodes[0].Reference.Equal(reference) {
 		t.Fatalf("committed target Session: %+v, %v", nodes, err)
+	}
+	if target, err := authority.PrepareWorkflowSteer(ctx, id, sessionruntime.AgentLiveSteer); target != nil || !errors.Is(err, sessionruntime.ErrSessionWorkflowActivationActive) {
+		t.Fatalf("agent steer during Approval assignment = %v, %v", target, err)
 	}
 	resumed, err := controller.ResumeTask(ctx, reference.TaskID, nil)
 	if err != nil || resumed.Outcome != TaskResumeNoOp {

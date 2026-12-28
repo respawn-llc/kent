@@ -141,6 +141,7 @@ func binaryTaskApproveFailure(request *taskpb.ApproveRequest, err error) proto.M
 }
 
 func binaryTaskExecutionDetail(err error) proto.Message {
+	var stopping *serverapi.WorkflowTaskResumeStoppingError
 	var self *serverapi.WorkflowTaskMutationSelfTargetError
 	var conflict *serverapi.WorkflowTaskStartConflictError
 	var resolution *serverapi.WorkflowExecutionTargetResolutionError
@@ -149,6 +150,8 @@ func binaryTaskExecutionDetail(err error) proto.Message {
 	var contextSelection *serverapi.WorkflowTaskContextSelectionRequiredError
 	var retained *worktreecontract.SetupRetainedError
 	switch {
+	case errors.As(err, &stopping):
+		return &taskpb.ResumeStoppingDetails{TaskId: stopping.TaskID}
 	case errors.As(err, &self):
 		return &taskpb.SelfTargetDetails{TaskId: self.TaskID}
 	case errors.As(err, &conflict) && conflict.Reason == serverapi.WorkflowTaskStartConflictAlreadyStarted:

@@ -468,7 +468,7 @@ func liveSteerRuntimeControlAsync(
 		var item runtime.QueuedUserMessage
 		err = service.withLiveExecutionRuntime(ctx, prepared.Identity.ID, func(ctx context.Context, engine *runtime.Engine) error {
 			var err error
-			item, _, _, err = service.SubmitLiveSteer(ctx, request.QueueItemId, prepared, engine, nil)
+			item, _, _, err = service.SubmitLiveSteer(ctx, request.QueueItemId, prepared, engine, runtime.QueueInputOwner{}, nil)
 			return err
 		})
 		done <- runtimeControlLiveSteerResult{item: item, err: err}
@@ -1244,7 +1244,7 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			history.SetRecordContextError(context.Canceled)
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
-			_, handle, accepted, err := service.SubmitLiveSteer(ctx, runtimeids.NewQueueItemID().String(), prepared, engine, func(commit func() (bool, error)) (bool, error) {
+			_, handle, accepted, err := service.SubmitLiveSteer(ctx, runtimeids.NewQueueItemID().String(), prepared, engine, runtime.QueueInputOwner{}, func(commit func() (bool, error)) (bool, error) {
 				committed, err := commit()
 				stop()
 				return committed, err
@@ -1257,7 +1257,7 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			if err != nil || outcome.Status != runtime.RunStatusCompleted {
 				t.Fatalf("outcome = %+v, err=%v", outcome, err)
 			}
-			if count := history.CountText(prepared.HistoryText()); count != 1 {
+			if count := history.CountText(prepared.historyText()); count != 1 {
 				t.Fatalf("accepted history count = %d", count)
 			}
 		})

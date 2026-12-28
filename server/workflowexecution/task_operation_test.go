@@ -438,9 +438,8 @@ func TestWorkflowSteerRequiresTaskResumeWhileInterruptedExecutionRetires(t *test
 	if current, published := live.authority.SessionExecution(id); !published || current != handle {
 		t.Fatal("interrupted execution retired before the test could steer")
 	}
-	_, _, err = live.authority.ContinueAgentExecution(t.Context(), sessionruntime.WorkflowContinuation{
-		Target: selected,
-		Join: func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
+	_, _, err = live.authority.AcceptContinuation(t.Context(), sessionruntime.ContinuationInput{Session: id, Workflow: selected,
+		Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) error {
 			t.Fatal("agent input reached the interrupted execution")
 			return nil
 		},
@@ -448,6 +447,10 @@ func TestWorkflowSteerRequiresTaskResumeWhileInterruptedExecutionRetires(t *test
 	var resume *serverapi.WorkflowSteerResumeRequired
 	if !errors.As(err, &resume) || resume.TaskID != string(f.task.ID) {
 		t.Fatalf("steer during interrupted execution retirement: %v", err)
+	}
+	var stopping *serverapi.WorkflowTaskResumeStoppingError
+	if result, err := controller.ResumeTask(t.Context(), f.task.ID, nil); !errors.As(err, &stopping) || stopping.TaskID != string(f.task.ID) {
+		t.Fatalf("Resume while interrupted execution retires = %+v, %v", result, err)
 	}
 }
 
