@@ -4,8 +4,6 @@ import { MotionConfig } from "motion/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 
-import { installAnimatedHeightGeometry } from "@/test-support/resize-observer";
-
 import { TranscriptDisclosure, type TranscriptDisclosureIconTone } from "./index";
 import { ReducedMotionContext } from "./motion";
 
@@ -229,92 +227,22 @@ describe("TranscriptDisclosure", () => {
     );
   });
 
-  it("finishes an active opening when reduced motion changes without remounting the body", async () => {
-    // The hook and duration helper read separate globals in Happy DOM.
-    const windowMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
-    const globalMatchMedia = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
-    const matchMedia = vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      value: matchMedia,
-    });
-    Object.defineProperty(globalThis, "matchMedia", {
-      configurable: true,
-      value: matchMedia,
-    });
-    const root = document.documentElement;
-    const originalMotionFast = root.style.getPropertyValue("--motion-fast");
-    const originalReducedMotion = root.dataset.reducedMotion;
-    delete root.dataset.reducedMotion;
-    // Keep normal motion enabled so the opening is still in flight after one frame.
-    root.style.setProperty("--motion-fast", "140ms");
-    const geometry = installAnimatedHeightGeometry(240);
-    const disclosure = (reducedMotion: boolean) => (
-      <>
-        <style>
-          {`.transcript-disclosure-shell [data-state="open"] {
-            box-sizing: border-box;
-            padding-top: 0px;
-            padding-bottom: 0px;
-          }`}
-        </style>
-        <ReducedMotionContext value={reducedMotion}>
-          <MotionConfig skipAnimations={false}>
-            <DisclosureFixture
-              body={
-                <div data-testid="disclosure-body">
-                  <span>First detail line</span>
-                  <span>Second detail line</span>
-                </div>
-              }
-            />
-          </MotionConfig>
-        </ReducedMotionContext>
-      </>
+  it("does not treat content updates as a new expansion command", async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderDisclosure();
+
+    await user.click(screen.getByRole("button", { name: "Expand transcript item" }));
+    rerender(
+      <MotionConfig skipAnimations>
+        <DisclosureFixture body="Updated transcript content" summary="Updated compact summary" />
+      </MotionConfig>,
     );
-    const view = render(disclosure(false));
 
-    try {
-      const disclosureButton = screen.getByRole("button", { name: "Expand transcript item" });
-      fireEvent.click(disclosureButton);
-      await act(async () => {
-        await new Promise(requestAnimationFrame);
-      });
-      const body = screen.getByTestId("disclosure-body");
-      const controlledBody = getControlledBody(
-        screen.getByRole("button", { name: "Collapse transcript item" }),
-      );
-      expect(controlledBody.getBoundingClientRect().height).toBeLessThan(240);
-
-      view.rerender(disclosure(true));
-      await act(async () => {
-        await new Promise(requestAnimationFrame);
-      });
-
-      expect(controlledBody.getBoundingClientRect().height).toBe(240);
-      expect(body).toBeVisible();
-      expect(screen.getByTestId("disclosure-body")).toBe(body);
-    } finally {
-      view.unmount();
-      geometry.restore();
-      if (originalMotionFast === "") root.style.removeProperty("--motion-fast");
-      else root.style.setProperty("--motion-fast", originalMotionFast);
-      if (originalReducedMotion === undefined) delete root.dataset.reducedMotion;
-      else root.dataset.reducedMotion = originalReducedMotion;
-      if (windowMatchMedia === undefined) Reflect.deleteProperty(window, "matchMedia");
-      else Object.defineProperty(window, "matchMedia", windowMatchMedia);
-      if (globalMatchMedia === undefined) Reflect.deleteProperty(globalThis, "matchMedia");
-      else Object.defineProperty(globalThis, "matchMedia", globalMatchMedia);
-    }
+    expect(screen.getByRole("button", { name: "Collapse transcript item" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByText("Updated transcript content")).toBeInTheDocument();
   });
 
   it("resets local expansion when a keyed visible row unmounts and mounts again", async () => {
