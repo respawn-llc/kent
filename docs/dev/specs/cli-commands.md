@@ -330,7 +330,7 @@
 - Run must distinguish invalid selections from internal failures through a structured selection rejection. Clients must explain how to correct the selection.
 - Continuation failure must not undo a successful settings change. Saving settings for a dormant Session must not create a Runtime. Saving settings for a live Session must use the ordinary live settings behavior. The change must not affect other Sessions.
 - Run must not apply a saved existing-Session Thinking selection again as a temporary launch override. Omitting `--thinking-level` must use ordinary continuation behavior. This rule must not change New-Session creation behavior.
-- New unnamed Sessions are named `<session-id> subagent`.
+- Session naming follows [Automatic Session Naming](core-runtime-tools.md#automatic-session-naming).
 - Without `--timeout`, Run must add no run-completion deadline.
 - When `--timeout` is given, the full run-completion timeout must start after launch preparation and prompt-history saving finish, immediately before prompt submission and result waiting.
 - Connection, preparation, prompt-history saving, response cleanup, and teardown must use their existing operation limits independently of `--timeout`.

@@ -142,13 +142,16 @@ func TestRunPromptCreatesSessionAndPersistsDurableTranscript(t *testing.T) {
 	if last == nil || last.Content != finalAnswer {
 		t.Fatalf("last progress event = %+v, want assistant result", progresses[len(progresses)-1])
 	}
-	if result.SessionName != nil {
-		t.Fatalf("unconfigured nano generated a headless name: %v", result.SessionName)
-	}
-
 	cfg := loadAppTestConfig(t, workspace, config.LoadOptions{})
 	store := openAuthoritativeAppSession(t, metadataStore, result.Identity.ID.String())
 	meta := store.Meta()
+	wantSessionName := session.FormatAutomaticSessionName(config.DefaultSubagentRole, *result.Identity)
+	if result.SessionName == nil || *result.SessionName != wantSessionName {
+		t.Fatalf("RunPrompt session name = %v, want %q", result.SessionName, wantSessionName)
+	}
+	if meta.Name == nil || *meta.Name != wantSessionName {
+		t.Fatalf("saved session name = %v, want %q", meta.Name, wantSessionName)
+	}
 	wantWorkspaceRoot, err := config.CanonicalWorkspaceRoot(cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("CanonicalWorkspaceRoot: %v", err)

@@ -1,6 +1,6 @@
 import { transcriptSource, type ChatTranscriptHandler } from "@/test-support/chat-runtime";
 import { render } from "@testing-library/react";
-import { vi } from "bun:test";
+import { vi, type Mock } from "bun:test";
 import { MotionConfig } from "motion/react";
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
@@ -12,6 +12,7 @@ import {
   RouterContextProvider,
 } from "@tanstack/react-router";
 import type { ChatSettingsRead, InitialChatSettings } from "@/api";
+import type { ChatRuntimeApi } from "@/app-facade";
 import { createTestServices, TestAppProviders, type TestAppServices } from "@/test-support/app-services";
 import { deferred, mainViewRead, target as sessionTarget, transcriptPage } from "@/test-support/chat-runtime";
 import {
@@ -139,7 +140,7 @@ function renderDestination(
 }
 
 function sessionWithPrompts(
-  configure?: (services: TestAppServices) => void,
+  configure?: (services: TestAppServices, getMainView: Mock<ChatRuntimeApi["getMainView"]>) => void,
   selected: ChatDestinationOpening = { kind: "session", ...sessionTarget },
   contextualContent?: ReactNode,
   skipAnimations = true,
@@ -152,7 +153,7 @@ function sessionWithPrompts(
   const settings = vi.spyOn(services.api.chat, "getSettings").mockResolvedValue(sessionSettingsRead());
   vi.spyOn(services.api.chat, "getDraft").mockResolvedValue({ input: "", protectedInput: null });
   vi.spyOn(services.api.chat, "persistDraft").mockResolvedValue();
-  vi.spyOn(services.api.chat, "getMainView").mockResolvedValue(mainViewRead());
+  const getMainView = vi.spyOn(services.api.chat, "getMainView").mockResolvedValue(mainViewRead());
   vi.spyOn(services.api.chat, "getTranscriptPage").mockResolvedValue(transcriptPage(null));
   const pending = vi.spyOn(services.api.chat, "listPendingWork").mockResolvedValue({ items: [] });
   const handlers: ChatTranscriptHandler[] = [];
@@ -165,7 +166,7 @@ function sessionWithPrompts(
   const response = deferred<PromptAnswerBatchResponse>();
   const answer = vi.spyOn(services.api.chat, "answerPromptBatch").mockReturnValue(response.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  configure?.(services);
+  configure?.(services, getMainView);
   const view = renderDestination(services, client, selected, { contextualContent, skipAnimations });
   return { ...view, services, handlers, settings, pending, answer, client, response };
 }
