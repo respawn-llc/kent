@@ -27,6 +27,7 @@ func TestPendingWorkProjectsAcceptedMessageAndCompactionOrder(t *testing.T) {
 	admission := runtimeinput.ManualCompactionAdmission{
 		Guidance: &guidance,
 	}
+	completeManualEligibilityAgentStep(t, engine)
 	if err := engine.CompactContextAdmissionWithAcceptance(
 		context.Background(),
 		admission,
@@ -204,6 +205,7 @@ func TestRemovePendingWorkRestoresTypedMessageAndCompactionInput(t *testing.T) {
 	admission := runtimeinput.ManualCompactionAdmission{
 		Guidance: &guidance,
 	}
+	completeManualEligibilityAgentStep(t, engine)
 	if err := engine.CompactContextAdmissionWithAcceptance(
 		context.Background(),
 		admission,

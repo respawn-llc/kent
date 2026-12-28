@@ -93,8 +93,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 				if len(expected) > 0 && !userShellGeneration {
 					generationsByStep[stepID] = append(generationsByStep[stepID], expected)
 				}
-			} else if msg.Role == llm.RoleAssistant &&
-				((msg.Content != nil && strings.TrimSpace(*msg.Content) != "") || len(msg.ReasoningItems) > 0) {
+			} else if msg.Role == llm.RoleAssistant {
 				manualEligible = true
 			}
 			if isCompactionSoonReminderMessage(msg) {

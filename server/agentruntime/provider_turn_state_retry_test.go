@@ -365,7 +365,7 @@ func TestReviewerSharesMainAgentTurnProviderTurnState(t *testing.T) {
 	for turn := range 2 {
 		err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
 			sendMain := func() error {
-				request, err := engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
+				request, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
 				if err != nil {
 					return err
 				}
@@ -501,7 +501,7 @@ func TestReviewerMismatchedRouteKeepsInvocationStateIsolated(t *testing.T) {
 				},
 			})
 			err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
-				mainRequest, err := engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
+				mainRequest, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
 				if err != nil {
 					return err
 				}
@@ -518,7 +518,7 @@ func TestReviewerMismatchedRouteKeepsInvocationStateIsolated(t *testing.T) {
 					reviewerRequest, llm.StreamCallbacks{}, nil); err != nil {
 					return err
 				}
-				followupRequest, err := engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
+				followupRequest, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
 				if err != nil {
 					return err
 				}
@@ -586,7 +586,7 @@ func TestLocalCompactionKeepsRoutingStateSeparateFromMainTurn(t *testing.T) {
 		if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this turn")}); err != nil {
 			return err
 		}
-		mainRequest, err := engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
+		mainRequest, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
 		if err != nil {
 			return err
 		}
@@ -596,7 +596,7 @@ func TestLocalCompactionKeepsRoutingStateSeparateFromMainTurn(t *testing.T) {
 		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
 			return err
 		}
-		followupRequest, err := engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
+		followupRequest, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
 		if err != nil {
 			return err
 		}
@@ -675,7 +675,7 @@ func TestRemoteCompactionRetryAndLocalFallbackKeepTurnStateScopes(t *testing.T) 
 		if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact within this turn")}); err != nil {
 			return err
 		}
-		request, err := engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
+		request, err := engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
 		if err != nil {
 			return err
 		}
@@ -685,7 +685,7 @@ func TestRemoteCompactionRetryAndLocalFallbackKeepTurnStateScopes(t *testing.T) 
 		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
 			return err
 		}
-		request, err = engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
+		request, err = engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
 		if err != nil {
 			return err
 		}
@@ -862,7 +862,7 @@ func TestGenerationMissingOutputRebuildIgnoresRejectedHandshakeTurnState(t *test
 	seedDanglingToolCall(t, engine, llm.ToolCall{ID: "missing", Name: "exec_command", Input: []byte(`{}`)})
 	err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn}, func(ctx context.Context, stepID string) error {
 		_, err := engine.generateWithMissingToolOutputRepair(ctx, stepID, func() (llm.Request, error) {
-			return engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
+			return engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
 		}, llm.StreamCallbacks{}, nil)
 		return err
 	})

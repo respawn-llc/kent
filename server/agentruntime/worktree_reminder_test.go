@@ -525,6 +525,7 @@ func TestResumePreparesCompactedWorktreeContextOnce(t *testing.T) {
 			if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: new("seed")}); err != nil {
 				t.Fatal(err)
 			}
+			completeManualEligibilityAgentStep(t, engine)
 			if err := requestManualCompaction(engine, t.Context(), ""); err != nil {
 				t.Fatal(err)
 			}

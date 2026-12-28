@@ -539,6 +539,7 @@ func TestMalformedRemoteCompactionFallbackUsesMissingToolRepairedInput(t *testin
 		ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`),
 	})
 
+	completeManualEligibilityAgentStep(t, eng)
 	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
@@ -579,7 +580,7 @@ func TestGenerationMissingToolOutputRebuildKeepsIdentityAndAllocatesFreshState(t
 			_, generateErr := engine.generateWithMissingToolOutputRepair(ctx,
 				stepID,
 				func() (llm.Request, error) {
-					return engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
+					return engine.stepFlow.buildActiveTurnRequestAtBoundary(ctx, stepID, stepLoopOptions{}, new(bool))
 				}, llm.StreamCallbacks{}, nil)
 			return generateErr
 		},

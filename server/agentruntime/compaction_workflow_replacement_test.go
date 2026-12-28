@@ -991,6 +991,7 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 					t.Fatal(err)
 				}
 			}
+			completeManualEligibilityAgentStep(t, engine)
 			if err := test.compact(context.Background(), engine); err != nil {
 				t.Fatalf("compact workflow context: %v", err)
 			}
@@ -1061,6 +1062,7 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 	}...); err != nil {
 		t.Fatal(err)
 	}
+	completeManualEligibilityAgentStep(t, source)
 	if err := requestManualCompaction(source, t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}

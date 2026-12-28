@@ -140,6 +140,7 @@ func TestRemoteCompactionCollapsesToolPayloadAfterOverflowAndPersistsCacheWarnin
 		t.Fatalf("seed cache lineage: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	if len(client.compactionCalls) != 2 {
 		t.Fatalf("compaction calls = %d, want overflow repair retry", len(client.compactionCalls))
@@ -241,6 +242,7 @@ func TestRemoteCompactionDoesNotRepairUnsupportedViewImagePayload(t *testing.T) 
 	eng.cfg.OnEvent = func(event Event) {
 		events = append(events, event)
 	}
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	if !hasEventKind(events, EventCompactionFailed) {
 		t.Fatalf("unsupported view-image compaction events = %+v, want failed event", events)
@@ -287,6 +289,7 @@ func TestRemoteCompactionFailsFastWhenOverflowHasNoCollapsibleToolPayload(t *tes
 	eng.cfg.OnEvent = func(event Event) {
 		events = append(events, event)
 	}
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	if !hasEventKind(events, EventCompactionFailed) {
 		t.Fatalf("ordinary-history overflow events = %+v, want failed event", events)
@@ -322,6 +325,7 @@ func TestCompactionTransientRetryObservesCacheLineageOnce(t *testing.T) {
 	}
 	restoreStep()
 
+	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	if len(client.compactionCalls) != 2 {
 		t.Fatalf("compaction calls = %d, want one transient retry", len(client.compactionCalls))

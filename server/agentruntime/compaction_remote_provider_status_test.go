@@ -163,6 +163,7 @@ func TestMalformedRemoteCompactionFallbackUsesOverflowRepairedInput(t *testing.T
 		t.Fatalf("persist tool output: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
@@ -321,6 +322,7 @@ func testGrokCompactionCacheDispatch(t *testing.T, protocol config.ConnectionPro
 	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact")}); err != nil {
 		t.Fatal(err)
 	}
+	completeManualEligibilityAgentStep(t, engine)
 	scheduleManualCompactionAndWait(t, engine)
 	if len(client.request.Tools) != 1 || len(wire.Tools) != 1 || wire.CacheKey != engine.SessionID() ||
 		wire.Tier != "priority" || wire.Instructions != client.request.SystemPrompt || wire.Instructions == "" ||
@@ -383,6 +385,7 @@ func testRemoteCompactionInheritsEffectiveFastMode(t *testing.T) {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
@@ -411,6 +414,7 @@ func TestRemoteCompactionPreservesNativeWebSearchDeclaration(t *testing.T) {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
@@ -441,6 +445,7 @@ func TestRemoteCompactionTransientRetryReusesUnchangedDispatchState(t *testing.T
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
@@ -813,6 +818,7 @@ func newRemoteCompactionFixture(
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	restoreStep()
+	completeManualEligibilityAgentStep(t, engine)
 	return store, client, engine
 }
 

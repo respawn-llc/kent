@@ -634,8 +634,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		}
 	}
 	if !acceptedCalls.hasCalls() {
-		e.compaction.SetManualCompactionEligible(true)
-		e.persistManualCompactEligibilityBestEffort(stepID, true)
+		e.markAgentStepBoundary(stepID)
 	}
 	return preparedCompletedResponse{
 		next:                    completedResponseNextAccepted,

@@ -676,6 +676,7 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 		)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	scheduleManualCompactionAndWait(t, engine)
 	if engine.compaction.SoonReminderIssued() || store.Meta().CompactionSoonReminderIssued {
 		t.Fatalf(

@@ -87,6 +87,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	scheduleManualCompactionAndWait(t, engine)
 	request := buildActiveTurnRequestForTest(t, engine, nil, true)
 	messageTypes := make([]llm.MessageType, 0, len(request.Items))
@@ -138,6 +139,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 	if notices != 1 {
 		t.Fatalf("persisted native reminder notices = %d, want one", notices)
 	}
+	completeManualEligibilityAgentStep(t, reopened)
 	scheduleManualCompactionAndWait(t, reopened)
 	if len(reopenedClient.compactionCalls) != 1 {
 		t.Fatalf("recompaction requests = %d", len(reopenedClient.compactionCalls))
