@@ -896,7 +896,7 @@ func (e *Engine) executeUserShell(ctx context.Context, stepID string, command ru
 	}
 	_, registered := e.registry.Get(toolspec.ToolExecCommand)
 	result, completed, execErr := e.executePreparedToolCall(ctx, stepID, executorToolCall{
-		call: call, executableCall: call, toolID: toolspec.ToolExecCommand, knownTool: true,
+		call: call, toolID: toolspec.ToolExecCommand, knownTool: true,
 	})
 	if !completed {
 		if execErr == nil {
@@ -1162,15 +1162,8 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 	stepID string,
 	calls acceptedResponseCalls,
 ) ([]tools.Result, bool, error) {
-	prepared, err := prepareExecutorToolCalls(
-		e,
-		stepID,
-		e.currentNodeExecutionActive(),
-		calls.local,
-	)
-	if err != nil {
-		return nil, false, err
-	}
+	prepared := calls.local
+	prepareQuestionBatch(e, stepID, prepared)
 	collector, err := newResultGroupCollector(resultGroupRosterFromAcceptedCalls(calls))
 	if err != nil {
 		return nil, false, err

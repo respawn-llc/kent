@@ -382,13 +382,12 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 		context.Background(),
 		stepID,
 		acceptedResponseCalls{
-			local: []llm.ToolCall{{
+			local: []executorToolCall{{toolID: toolspec.ToolExecCommand, knownTool: true, call: llm.ToolCall{
 				ID:    "call-1",
 				Name:  string(toolspec.ToolExecCommand),
 				Input: json.RawMessage(`{"cmd":"pwd"}`),
-			}},
+			}}},
 		},
-		stepLoopOptions{},
 	)
 	if err != nil {
 		t.Fatalf("materialize final-answer tool calls: %v", err)

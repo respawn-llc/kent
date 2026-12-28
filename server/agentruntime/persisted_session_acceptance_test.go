@@ -195,7 +195,7 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 			CustomInput: &customInput,
 		},
 	}
-	accepted := acceptedResponseCalls{local: calls}
+	accepted := acceptedResponseCalls{local: []executorToolCall{{call: calls[0]}, {call: calls[1]}}}
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	persistAcceptedToolCallIntents(t, engine, stepID, accepted)
@@ -441,7 +441,7 @@ func runPersistedEffectRecoveryCase(
 	)
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	calls := barrierAcceptedCalls(fixture.call)
+	calls := barrierAcceptedCalls(t, engine, fixture.call)
 	persistAcceptedToolCallIntents(t, engine, stepID, calls)
 	cause := errors.New("persisted effect barrier failure")
 	switch failure {

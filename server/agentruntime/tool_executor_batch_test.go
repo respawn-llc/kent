@@ -96,7 +96,11 @@ type toolExecutionProbe struct {
 }
 
 func (e *Engine) executeToolCalls(ctx context.Context, stepID string, calls []llm.ToolCall) ([]tools.Result, error) {
-	return e.executeAcceptedToolCalls(ctx, stepID, acceptedResponseCalls{local: calls})
+	local, err := prepareExecutorToolCalls(e, calls)
+	if err != nil {
+		return nil, err
+	}
+	return e.executeAcceptedToolCalls(ctx, stepID, acceptedResponseCalls{local: local})
 }
 
 func (e *Engine) executeAcceptedToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls) ([]tools.Result, error) {

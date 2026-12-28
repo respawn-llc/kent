@@ -13,15 +13,20 @@ import (
 	"core/shared/toolspec"
 )
 
-func questionBarrierAcceptedCalls() acceptedResponseCalls {
-	return barrierAcceptedCalls(llm.ToolCall{
+func questionBarrierAcceptedCalls(t *testing.T, engine *Engine) acceptedResponseCalls {
+	return barrierAcceptedCalls(t, engine, llm.ToolCall{
 		ID:    "question",
 		Name:  string(toolspec.ToolAskQuestion),
 		Input: json.RawMessage(`{"question":"Continue?"}`),
 	})
 }
 
-func barrierAcceptedCalls(local llm.ToolCall) acceptedResponseCalls {
+func barrierAcceptedCalls(t *testing.T, engine *Engine, local llm.ToolCall) acceptedResponseCalls {
+	t.Helper()
+	prepared, err := prepareExecutorToolCalls(engine, []llm.ToolCall{local})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return acceptedResponseCalls{
 		hosted: []hostedToolExecution{{
 			Call: llm.ToolCall{
@@ -35,20 +40,9 @@ func barrierAcceptedCalls(local llm.ToolCall) acceptedResponseCalls {
 				Output: json.RawMessage(`{"ok":true}`),
 			},
 		}},
-		local:          []llm.ToolCall{local},
+		local:          prepared,
 		mixedPositions: map[runtimeids.ToolCallID]int{"hosted": 0, local.ID: 1},
 	}
-}
-
-func twoQuestionBarrierAcceptedCalls() acceptedResponseCalls {
-	calls := questionBarrierAcceptedCalls()
-	calls.local = append(calls.local, llm.ToolCall{
-		ID:    "question-2",
-		Name:  string(toolspec.ToolAskQuestion),
-		Input: json.RawMessage(`{"question":"Continue again?"}`),
-	})
-	calls.mixedPositions["question-2"] = 2
-	return calls
 }
 
 func persistAcceptedToolCallIntents(
@@ -91,7 +85,7 @@ func TestQuestionBarrierCommitsReadyHostedSiblingBeforeInteraction(t *testing.T)
 	results, err := engine.executeAcceptedToolCalls(
 		context.Background(),
 		stepID,
-		questionBarrierAcceptedCalls(),
+		questionBarrierAcceptedCalls(t, engine),
 	)
 	if err != nil {
 		t.Fatalf("execute accepted calls: %v", err)
@@ -159,7 +153,7 @@ func TestApprovalBarrierUsesRuntimeFlushBeforeNestedApprovalVisibility(t *testin
 	)
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	calls := barrierAcceptedCalls(llm.ToolCall{
+	calls := barrierAcceptedCalls(t, engine, llm.ToolCall{
 		ID:    "patch",
 		Name:  string(toolspec.ToolPatch),
 		Input: json.RawMessage(`{"patch":"*** Begin Patch\n*** Add File: approval-barrier.txt\n+approved\n*** End Patch\n"}`),

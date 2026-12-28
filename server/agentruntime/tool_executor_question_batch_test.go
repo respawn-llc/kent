@@ -28,12 +28,13 @@ func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
 		}})
 	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer release()
-	calls, err := prepareExecutorToolCalls(engine, step, false, []llm.ToolCall{
+	calls, err := prepareExecutorToolCalls(engine, []llm.ToolCall{
 		{ID: "candidate", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	prepareQuestionBatch(engine, step, calls)
 	executor := defaultToolExecutor{engine: engine}
 	err = executor.ExecuteToolCalls(t.Context(), step, calls, testResultGroupCollector(t, "different-call"))
 	if err == nil || finished.Load() != 1 {
@@ -333,13 +334,14 @@ func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.
 			Handler: questionBatchTestHandler{},
 		}),
 	}
-	prepared, err := prepareExecutorToolCalls(engine, "step-1", false, []llm.ToolCall{
+	prepared, err := prepareExecutorToolCalls(engine, []llm.ToolCall{
 		{ID: "ask-1", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"First?"}`)},
 		{ID: "ask-2", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Second?"}`)},
 	})
 	if err != nil {
 		t.Fatalf("prepareExecutorToolCalls: %v", err)
 	}
+	prepareQuestionBatch(engine, "step-1", prepared)
 	for index, call := range prepared {
 		if call.askQuestionBatch == nil {
 			t.Fatalf("prepared call %d has no question batch", index)

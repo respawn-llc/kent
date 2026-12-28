@@ -64,7 +64,7 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 			callErrs[i] = fatal
 			break
 		}
-		executableCall := prepared.executableCall
+		executableCall := prepared.call
 		transcriptCall, normalizeErr := normalizeToolCallForTranscriptChecked(
 			executableCall,
 			e.transcriptWorkingDir(),
@@ -185,7 +185,7 @@ func (e *Engine) executePreparedToolCall(
 	stepID string,
 	prepared executorToolCall,
 ) (tools.Result, bool, error) {
-	call, toolID := prepared.executableCall, prepared.toolID
+	call, toolID := prepared.call, prepared.toolID
 	ctx = tools.WithExecutionIdentity(ctx, tools.ExecutionIdentity{
 		StepID: stepID, ToolCallID: call.ID,
 		SessionShortID: e.store.Identity().ShortID,
@@ -251,17 +251,14 @@ func toolResultHasCompletedOutcome(result tools.Result) bool {
 
 type executorToolCall struct {
 	call             llm.ToolCall
-	executableCall   llm.ToolCall
 	toolID           toolspec.ID
 	knownTool        bool
 	inputErr         error
 	askQuestionBatch *tools.AskQuestionBatchMetadata
 }
 
-func prepareExecutorToolCalls(engine *Engine, stepID string, workflowActive bool, calls []llm.ToolCall) ([]executorToolCall, error) {
+func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall) ([]executorToolCall, error) {
 	prepared := make([]executorToolCall, 0, len(calls))
-	askCandidateIndexes := make([]int, 0)
-	askCandidateToolCallIDs := make([]string, 0)
 	registeredTools := registeredToolIDs(engine)
 	for i := range calls {
 		call := calls[i]
@@ -297,39 +294,38 @@ func prepareExecutorToolCalls(engine *Engine, stepID string, workflowActive bool
 			}
 		}
 		prepared = append(prepared, executorToolCall{
-			call:           call,
-			executableCall: executableCall,
-			toolID:         toolID,
-			knownTool:      knownTool,
-			inputErr:       inputErr,
+			call:      executableCall,
+			toolID:    toolID,
+			knownTool: knownTool,
+			inputErr:  inputErr,
 		})
-		if !knownTool || toolID != toolspec.ToolAskQuestion || !askQuestionMaterializable(engine) {
-			continue
-		}
-		if inputErr != nil {
-			continue
-		}
-		if _, err := tools.DecodeAskQuestionToolRequest(executableCall.ID, executableCall.Input); err != nil {
-			continue
-		}
-		askCandidateIndexes = append(askCandidateIndexes, len(prepared)-1)
-		askCandidateToolCallIDs = append(askCandidateToolCallIDs, string(executableCall.ID))
 	}
-	if len(askCandidateIndexes) == 0 {
-		return prepared, nil
+	return prepared, nil
+}
+
+func prepareQuestionBatch(engine *Engine, stepID string, prepared []executorToolCall) {
+	var candidates []*executorToolCall
+	var ids []string
+	for i := range prepared {
+		candidate := &prepared[i]
+		if !candidate.knownTool || candidate.toolID != toolspec.ToolAskQuestion || candidate.inputErr != nil || !askQuestionMaterializable(engine) {
+			continue
+		}
+		if _, err := tools.DecodeAskQuestionToolRequest(candidate.call.ID, candidate.call.Input); err != nil {
+			continue
+		}
+		candidates = append(candidates, candidate)
+		ids = append(ids, string(candidate.call.ID))
 	}
-	for ordinal, index := range askCandidateIndexes {
-		toolCallIDs := append([]string(nil), askCandidateToolCallIDs...)
-		call := prepared[index].executableCall
-		prepared[index].askQuestionBatch = &tools.AskQuestionBatchMetadata{
+	for ordinal, candidate := range candidates {
+		candidate.askQuestionBatch = &tools.AskQuestionBatchMetadata{
 			Origin:           tools.AskQuestionOriginModelTool,
 			StepID:           stepID,
-			ToolCallID:       call.ID,
-			BatchToolCallIDs: toolCallIDs,
+			ToolCallID:       candidate.call.ID,
+			BatchToolCallIDs: append([]string(nil), ids...),
 			CandidateOrdinal: ordinal,
 		}
 	}
-	return prepared, nil
 }
 
 func registeredToolIDs(engine *Engine) []toolspec.ID {
