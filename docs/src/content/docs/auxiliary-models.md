@@ -37,7 +37,7 @@ Set `reviewer.verbose_output = true` to show the full supervisor feedback in the
 
 ## Decision models
 
-Decision models specialize in answering focused questions, like whether a request needs your approval. They let Kent automate routine judgment calls at low cost. You can run one locally to keep those decisions on your machine or use a hosted API.
+Decision models specialize in answering focused questions and estimating how confident they are in each answer. You can delegate routine judgment calls to a model you choose independently of your coding agent. Run it locally to keep decision requests on your machine, or use a hosted API to avoid running a model yourself.
 
 ### Jev via the TypeSafe API
 
