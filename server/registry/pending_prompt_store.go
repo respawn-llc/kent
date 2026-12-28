@@ -16,12 +16,12 @@ import (
 
 type pendingQuestionBatch struct {
 	stepID             string
-	toolCallIDs        []string
+	roster             askquestion.QuestionBatch
 	unmaterialized     map[string]struct{}
 	attentionPublished bool
 }
 
-func (e *authorityRuntimeEntry) prepareBatch(stepID string, batch *askquestion.AskQuestionBatchMetadata) error {
+func (e *authorityRuntimeEntry) prepareBatch(stepID string, batch askquestion.QuestionBatch) error {
 	if _, err := runtimeids.ParseStepID(stepID); err != nil {
 		return err
 	}
@@ -34,7 +34,7 @@ func (e *authorityRuntimeEntry) prepareBatch(stepID string, batch *askquestion.A
 		unmaterialized[id] = struct{}{}
 	}
 	e.batch = &pendingQuestionBatch{
-		stepID: stepID, toolCallIDs: toolCallIDs, unmaterialized: unmaterialized,
+		stepID: stepID, roster: batch, unmaterialized: unmaterialized,
 	}
 	return nil
 }
@@ -60,7 +60,7 @@ func (e *authorityRuntimeEntry) storePrompts(pending pendingPrompts) {
 	}
 	if batch := e.batch; batch != nil {
 		projection := &clientui.QuestionBatch{
-			ToolCallIDs: batch.toolCallIDs, UnmaterializedCount: uint32(len(batch.unmaterialized)),
+			ToolCallIDs: batch.roster.ToolCallIDs(), UnmaterializedCount: uint32(len(batch.unmaterialized)),
 		}
 		for i, item := range pending {
 			if item.Request.StepID == batch.stepID {
@@ -76,7 +76,7 @@ func (e *authorityRuntimeEntry) beginPrompt(scopeID runtimeids.ExecutionScopeID,
 	toolCallID := strings.TrimSpace(string(req.ToolCallID))
 	if req.QuestionBatch != nil {
 		batch := e.batch
-		if batch == nil || batch.stepID != req.StepID || !req.QuestionBatch.Matches(batch.toolCallIDs) {
+		if batch == nil || batch.stepID != req.StepID || !batch.roster.Equal(req.QuestionBatch) {
 			return runtimeview.PendingPromptSnapshot{}, false
 		}
 		if _, awaiting := batch.unmaterialized[toolCallID]; !awaiting {

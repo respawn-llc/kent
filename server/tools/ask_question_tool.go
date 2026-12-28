@@ -31,7 +31,7 @@ type AskQuestionRequest struct {
 	Origin                 AskQuestionOrigin                     `json:"-"`
 	StepID                 string                                `json:"-"`
 	ToolCallID             runtimeids.ToolCallID                 `json:"-"`
-	QuestionBatch          *AskQuestionBatchMetadata             `json:"-"`
+	QuestionBatch          QuestionBatch                         `json:"-"`
 	AttentionTarget        *clientui.AttentionNotificationTarget `json:"-"`
 }
 

@@ -195,7 +195,7 @@ func TestPendingPublicationFailureReleasesClaimedApproval(t *testing.T) {
 	})
 }
 
-func testQuestionBatch(t *testing.T, ids ...string) *tools.AskQuestionBatchMetadata {
+func testQuestionBatch(t *testing.T, ids ...string) tools.QuestionBatch {
 	t.Helper()
 	batch, err := tools.NewQuestionBatch(ids)
 	if err != nil {

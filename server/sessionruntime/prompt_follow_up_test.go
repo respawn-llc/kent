@@ -74,6 +74,10 @@ func TestPromptFollowUpSingleOwnerLifecycle(t *testing.T) {
 	})
 	t.Run("retirement preserves unread event", func(t *testing.T) {
 		store, stepID, subscription := newWatchedPrompt(t, []string{"ask-1", "ask-2"})
+		other := questionBatchValidationRequest(t)
+		other.StepID = "fbd37ea2-f1e6-44e0-a0ce-031100b5ff62"
+		other.ToolCallID = "ask-2"
+		installPromptBatchEntries(store, promptBatchEntry(other, time.Now()))
 		resolveWatchedPrompt(t, store, stepID)
 		if err := store.Close(context.Canceled); err != nil {
 			t.Fatalf("Close: %v", err)

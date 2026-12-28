@@ -292,7 +292,7 @@ func steerResultGroupReportIntent(collector *resultGroupCollector, unit tools.Re
 	return steering.ResultGroupReport[*outputReducer](collector, unit, nil)
 }
 
-func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, unit tools.Result, batch *tools.AskQuestionBatchMetadata) error {
+func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, unit tools.Result, batch tools.QuestionBatch) error {
 	// Candidate readiness advances even when the Result Group rejects this report.
 	if batch != nil {
 		if err := out.emitStepEvent(Event{Kind: EventQuestionCandidateFinished, FinishedQuestionCandidate: &unit.CallID}); err != nil {

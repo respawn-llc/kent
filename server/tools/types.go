@@ -17,7 +17,7 @@ type Call struct {
 	Name             toolspec.ID
 	Input            json.RawMessage
 	StepID           string
-	AskQuestionBatch *AskQuestionBatchMetadata
+	AskQuestionBatch QuestionBatch
 }
 
 type AskQuestionOrigin string
@@ -26,12 +26,20 @@ const (
 	AskQuestionOriginModelTool AskQuestionOrigin = "model_tool"
 )
 
-type AskQuestionBatchMetadata struct {
+type QuestionBatch interface {
+	ToolCallIDs() []string
+	Position(runtimeids.ToolCallID) (int, bool)
+	Len() int
+	Equal(QuestionBatch) bool
+	roster() *questionBatch
+}
+
+type questionBatch struct {
 	ids       []string
 	positions map[runtimeids.ToolCallID]int
 }
 
-func NewQuestionBatch(ids []string) (*AskQuestionBatchMetadata, error) {
+func NewQuestionBatch(ids []string) (QuestionBatch, error) {
 	if len(ids) == 0 {
 		return nil, fmt.Errorf("prepared Question batch is empty")
 	}
@@ -46,20 +54,24 @@ func NewQuestionBatch(ids []string) (*AskQuestionBatchMetadata, error) {
 		}
 		positions[id] = i
 	}
-	return &AskQuestionBatchMetadata{ids: slices.Clone(ids), positions: positions}, nil
+	return &questionBatch{ids: slices.Clone(ids), positions: positions}, nil
 }
 
-func (b *AskQuestionBatchMetadata) ToolCallIDs() []string {
+func (b *questionBatch) ToolCallIDs() []string {
 	return slices.Clone(b.ids)
 }
 
-func (b *AskQuestionBatchMetadata) Position(id runtimeids.ToolCallID) (int, bool) {
+func (b *questionBatch) Position(id runtimeids.ToolCallID) (int, bool) {
 	index, ok := b.positions[id]
 	return index, ok
 }
 
-func (b *AskQuestionBatchMetadata) Matches(ids []string) bool {
-	return slices.Equal(b.ids, ids)
+func (b *questionBatch) Len() int { return len(b.ids) }
+
+func (b *questionBatch) roster() *questionBatch { return b }
+
+func (b *questionBatch) Equal(other QuestionBatch) bool {
+	return other != nil && (b == other.roster() || slices.Equal(b.ids, other.roster().ids))
 }
 
 type Result struct {

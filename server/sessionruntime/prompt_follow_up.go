@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 
+	"core/server/tools"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -18,10 +18,11 @@ type promptFollowUpKey struct {
 }
 
 type promptFollowUpSubscription struct {
-	store      *executionPromptStore
-	key        promptFollowUpKey
-	successors []string
-	events     chan *promptpb.FollowUpEvent
+	store    *executionPromptStore
+	key      promptFollowUpKey
+	batch    tools.QuestionBatch
+	position int
+	events   chan *promptpb.FollowUpEvent
 }
 
 func (a *Authority) SubscribePromptFollowUp(
@@ -81,29 +82,33 @@ func (s *executionPromptStore) resolvePromptFollowUpLocked(answer preparedPrompt
 	if state == nil {
 		return
 	}
-	if batch := req.QuestionBatch; batch != nil {
-		index, _ := batch.Position(req.ToolCallID)
-		state.successors = batch.ToolCallIDs()[index+1:]
+	state.batch = req.QuestionBatch
+	if state.batch != nil {
+		state.position, _ = state.batch.Position(req.ToolCallID)
 	}
-	if len(state.successors) == 0 {
+	if state.batch == nil || state.position+1 == state.batch.Len() {
 		s.emitPromptFollowUpLocked(key, promptpb.FollowUpKind_FOLLOW_UP_KIND_NO_PREPARED_SUCCESSOR)
 		return
 	}
-	for _, successorID := range state.successors {
-		if _, pending := s.pending[successorID]; pending {
+	for id, pending := range s.pending {
+		if state.isSuccessor(pending.snapshot.Request.StepID, id) {
 			s.emitPromptFollowUpLocked(key, promptpb.FollowUpKind_FOLLOW_UP_KIND_SUCCESSOR_READY)
 			return
 		}
 	}
 }
 
-func (s *executionPromptStore) observePromptFollowUpsLocked(rawStepID string, successorID string) {
-	stepID, err := runtimeids.ParseStepID(rawStepID)
-	if err != nil {
-		return
+func (s *promptFollowUpSubscription) isSuccessor(stepID, id string) bool {
+	if s.batch == nil || s.key.stepID.String() != stepID {
+		return false
 	}
+	position, ok := s.batch.Position(runtimeids.ToolCallID(id))
+	return ok && position > s.position
+}
+
+func (s *executionPromptStore) observePromptFollowUpsLocked(rawStepID string, successorID string) {
 	for key, state := range s.promptFollowUps {
-		if key.stepID == stepID && slices.Contains(state.successors, successorID) {
+		if state.isSuccessor(rawStepID, successorID) {
 			s.emitPromptFollowUpLocked(key, promptpb.FollowUpKind_FOLLOW_UP_KIND_SUCCESSOR_READY)
 		}
 	}

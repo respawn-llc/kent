@@ -17,7 +17,7 @@ func (out *outputReducer) emitStepEvent(event Event) error {
 	return out.emitRaw(event)
 }
 
-func (out *outputReducer) ToolStarted(call llm.ToolCall, batch *tools.AskQuestionBatchMetadata) error {
+func (out *outputReducer) ToolStarted(call llm.ToolCall, batch tools.QuestionBatch) error {
 	return out.publishToolStart(call, Event{PreparedQuestionBatch: batch, CommittedTranscriptChanged: true})
 }
 

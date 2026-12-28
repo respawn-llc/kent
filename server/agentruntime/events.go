@@ -151,7 +151,7 @@ type Event struct {
 	Message                      llm.Message
 	ModelResponse                *ModelResponseTrace
 	ToolCall                     *TranscriptLiveToolStart
-	PreparedQuestionBatch        *tools.AskQuestionBatchMetadata
+	PreparedQuestionBatch        tools.QuestionBatch
 	FinishedQuestionCandidate    *runtimeids.ToolCallID
 	ToolResult                   *tools.Result
 	ToolAbortReason              string

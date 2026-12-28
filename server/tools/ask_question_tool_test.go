@@ -146,7 +146,7 @@ func TestAskRejectsInvalidRequestBeforeEffectBarrier(t *testing.T) {
 	}
 }
 
-func questionBatchForTest(t *testing.T, ids ...string) *AskQuestionBatchMetadata {
+func questionBatchForTest(t *testing.T, ids ...string) QuestionBatch {
 	t.Helper()
 	batch, err := NewQuestionBatch(ids)
 	if err != nil {
@@ -163,9 +163,12 @@ func TestQuestionBatchOwnsValidOrderedIdentities(t *testing.T) {
 	}
 	ids := []string{"first", "second"}
 	batch := questionBatchForTest(t, ids...)
+	clone := (AskQuestionRequest{QuestionBatch: batch}).Clone()
+	clone.QuestionBatch = questionBatchForTest(t, "replacement")
+	clone.QuestionBatch.ToolCallIDs()[0] = "mutated"
 	ids[0] = "mutated"
 	batch.ToolCallIDs()[1] = "mutated"
-	if !batch.Matches([]string{"first", "second"}) {
+	if !batch.Equal(questionBatchForTest(t, "first", "second")) || batch.Equal(clone.QuestionBatch) {
 		t.Fatalf("roster changed: %v", batch.ToolCallIDs())
 	}
 }
@@ -515,7 +518,7 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}
-	if got.QuestionBatch == nil || !got.QuestionBatch.Matches([]string{"ask-1", "ask-2"}) {
+	if got.QuestionBatch == nil || !got.QuestionBatch.Equal(meta) {
 		t.Fatalf("broker metadata = %+v", got)
 	}
 	if got.Origin != AskQuestionOriginModelTool || got.StepID != "step-1" || got.ToolCallID != "ask-1" {

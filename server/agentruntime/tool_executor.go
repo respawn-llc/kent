@@ -24,7 +24,7 @@ func (e *Engine) executePreparedToolCalls(
 	stepID string,
 	preparedCalls []executorToolCall,
 	collector *resultGroupCollector,
-	questionBatch *tools.AskQuestionBatchMetadata,
+	questionBatch tools.QuestionBatch,
 ) error {
 	callErrs := make([]error, len(preparedCalls))
 	wg := sync.WaitGroup{}
@@ -54,7 +54,7 @@ func (e *Engine) executePreparedToolCalls(
 			break
 		}
 		executableCall := prepared.call
-		var announcement *tools.AskQuestionBatchMetadata
+		var announcement tools.QuestionBatch
 		if i == 0 {
 			announcement = questionBatch
 		}
@@ -68,7 +68,7 @@ func (e *Engine) executePreparedToolCalls(
 			break
 		}
 		wg.Go(func() {
-			var batch *tools.AskQuestionBatchMetadata
+			var batch tools.QuestionBatch
 			if questionBatch != nil {
 				if _, candidate := questionBatch.Position(executableCall.ID); candidate {
 					batch = questionBatch
@@ -166,7 +166,7 @@ func (e *Engine) executePreparedToolCall(
 	ctx context.Context,
 	stepID string,
 	prepared executorToolCall,
-	batch *tools.AskQuestionBatchMetadata,
+	batch tools.QuestionBatch,
 ) (tools.Result, bool, error) {
 	call, toolID := prepared.call, prepared.toolID
 	ctx = tools.WithExecutionIdentity(ctx, tools.ExecutionIdentity{
@@ -289,7 +289,7 @@ func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall) ([]executorT
 	return prepared, nil
 }
 
-func prepareQuestionBatch(engine *Engine, prepared []executorToolCall) (*tools.AskQuestionBatchMetadata, error) {
+func prepareQuestionBatch(engine *Engine, prepared []executorToolCall) (tools.QuestionBatch, error) {
 	var ids []string
 	for i := range prepared {
 		candidate := &prepared[i]

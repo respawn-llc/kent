@@ -5,6 +5,7 @@ import (
 	"core/shared/runtimeids"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -152,7 +153,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 		select {
 		case request := <-pending:
 			seen[string(request.ToolCallID)] = true
-			if request.QuestionBatch == nil || !request.QuestionBatch.Matches([]string{"ask-0", "ask-1", "ask-2", "ask-3", "ask-4"}) {
+			if request.QuestionBatch == nil || !slices.Equal(request.QuestionBatch.ToolCallIDs(), []string{"ask-0", "ask-1", "ask-2", "ask-3", "ask-4"}) {
 				t.Fatalf("Question has no original batch metadata: %+v", request)
 			}
 		case <-time.After(3 * time.Second):
