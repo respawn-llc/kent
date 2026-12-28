@@ -33,21 +33,8 @@ type resolvedPath struct {
 	symlink bool
 }
 
-func New(filesystemContext tools.FilesystemContext, opts ...Option) (*Tool, error) {
-	settings := options{}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&settings)
-		}
-	}
-	fileAccess, err := tools.NewFileAccessPolicy(tools.FileAccessPolicyConfig{
-		Permissions:           settings.permissions,
-		Context:               filesystemContext,
-		Mode:                  tools.FileAccessMutation,
-		AllowOutsideWorkspace: settings.allowOutsideWorkspace,
-		Approver:              settings.outsideWorkspaceApprover,
-		PathDenyPolicy:        settings.pathDenyPolicy,
-	})
+func New(config tools.FileAccessPolicyConfig) (*Tool, error) {
+	fileAccess, err := tools.NewFileAccessPolicy(tools.FileAccessMutation, config)
 	if err != nil {
 		return nil, err
 	}

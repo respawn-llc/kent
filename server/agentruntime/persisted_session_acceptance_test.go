@@ -546,10 +546,7 @@ func newPersistedEffectFixture(
 		if err := os.WriteFile(path, contents, 0o644); err != nil {
 			t.Fatalf("write patch fixture: %v", err)
 		}
-		handler, err := patchtool.New(
-			filesystemContext,
-			patchtool.WithOutsideWorkspaceApprover(approver),
-		)
+		handler, err := patchtool.New(tools.FileAccessPolicyConfig{Context: filesystemContext, Approver: approver})
 		if err != nil {
 			t.Fatalf("new patch tool: %v", err)
 		}
@@ -573,10 +570,7 @@ func newPersistedEffectFixture(
 		if err := os.WriteFile(path, contents, 0o644); err != nil {
 			t.Fatalf("write edit fixture: %v", err)
 		}
-		handler, err := edittool.New(
-			filesystemContext,
-			edittool.WithOutsideWorkspaceApprover(approver),
-		)
+		handler, err := edittool.New(tools.FileAccessPolicyConfig{Context: filesystemContext, Approver: approver})
 		if err != nil {
 			t.Fatalf("new edit tool: %v", err)
 		}
@@ -605,11 +599,10 @@ func newPersistedEffectFixture(
 		if err := os.WriteFile(path, contents, 0o644); err != nil {
 			t.Fatalf("write view-image fixture: %v", err)
 		}
-		handler, err := readimagetool.New(
-			filesystemContext,
-			func() bool { return true },
-			readimagetool.WithOutsideWorkspaceApprover(approver),
-		)
+		handler, err := readimagetool.New(readimagetool.Config{
+			Access:    tools.FileAccessPolicyConfig{Context: filesystemContext, Approver: approver},
+			Supported: func() bool { return true },
+		})
 		if err != nil {
 			t.Fatalf("new view-image tool: %v", err)
 		}

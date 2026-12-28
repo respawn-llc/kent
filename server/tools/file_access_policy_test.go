@@ -38,9 +38,9 @@ func filesystemContextForTest(t *testing.T, workingDirectory string) FilesystemC
 	return context
 }
 
-func newFileAccessPolicyForTest(t *testing.T, config FileAccessPolicyConfig) *FileAccessPolicy {
+func newFileAccessPolicyForTest(t *testing.T, mode FileAccessMode, config FileAccessPolicyConfig) *FileAccessPolicy {
 	t.Helper()
-	policy, err := NewFileAccessPolicy(config)
+	policy, err := NewFileAccessPolicy(mode, config)
 	if err != nil {
 		t.Fatalf("new file access policy: %v", err)
 	}
@@ -77,8 +77,8 @@ func TestFileAccessLearnsAttachedRootUntilRuntimeEnds(t *testing.T) {
 		}
 		return &secondary, nil
 	})
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
-		Context: filesystemContextForTest(t, working), Mode: FileAccessMutation, Permissions: permissions,
+	policy := newFileAccessPolicyForTest(t, FileAccessMutation, FileAccessPolicyConfig{
+		Context: filesystemContextForTest(t, working), Permissions: permissions,
 	})
 	for _, name := range []string{"first.txt", "after-detach.txt"} {
 		path := filepath.Join(secondary.RealPath, name)
@@ -99,8 +99,8 @@ func TestFileAccessRetriesMembershipAfterUncachedMiss(t *testing.T) {
 		}
 		return nil, nil
 	})
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
-		Context: filesystemContextForTest(t, t.TempDir()), Mode: FileAccessRead, Permissions: permissions,
+	policy := newFileAccessPolicyForTest(t, FileAccessRead, FileAccessPolicyConfig{
+		Context: filesystemContextForTest(t, t.TempDir()), Permissions: permissions,
 	})
 	path := filepath.Join(secondary.RealPath, "file.txt")
 	if outcome := prepareAccess(policy, t.Context(), []FileAccessTarget{{RequestedPath: path, ResolvedPath: path}}); outcome.Kind != FileAccessDeniedOutsideWorkspace {
@@ -130,8 +130,8 @@ func TestFileAccessSessionApprovalPrecedesMetadata(t *testing.T) {
 	permissions := NewWorkspacePermissions(func(context.Context, string, string) (*FilesystemRoot, error) {
 		return nil, errors.New("metadata unavailable")
 	})
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
-		Context: filesystemContextForTest(t, t.TempDir()), Mode: FileAccessRead,
+	policy := newFileAccessPolicyForTest(t, FileAccessRead, FileAccessPolicyConfig{
+		Context:     filesystemContextForTest(t, t.TempDir()),
 		Permissions: permissions, Approver: cachedFileAccessApproval{},
 	})
 	path := filepath.Join(nonTemporaryDirectoryForTest(t), "file.txt")
@@ -144,7 +144,7 @@ func TestFileAccessPolicyTrustsExecutionTargetAndProjectWorkspaceRoots(t *testin
 	executionTarget := t.TempDir()
 	projectRoot := nonTemporaryDirectoryForTest(t)
 	outside := nonTemporaryDirectoryForTest(t)
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessRead, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, executionTarget),
 		Permissions: NewWorkspacePermissions(func(_ context.Context, _ string, path string) (*FilesystemRoot, error) {
 			root := filesystemRootForTest(t, projectRoot)
@@ -154,7 +154,6 @@ func TestFileAccessPolicyTrustsExecutionTargetAndProjectWorkspaceRoots(t *testin
 			}
 			return &root, nil
 		}),
-		Mode: FileAccessRead,
 	})
 	targets := []struct {
 		requested string
@@ -210,9 +209,8 @@ func TestFileAccessPolicyConfiguredAndTemporaryAllowancesBypassApproval(t *testi
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			approvalCalls := 0
-			policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+			policy := newFileAccessPolicyForTest(t, FileAccessMutation, FileAccessPolicyConfig{
 				Context:               filesystemContextForTest(t, workspace),
-				Mode:                  FileAccessMutation,
 				AllowOutsideWorkspace: test.configured,
 				Approver: testFileAccessApprover(func(context.Context, []FileAccessTarget) (FileAccessApproval, error) {
 					approvalCalls++
@@ -236,9 +234,8 @@ func TestFileAccessPolicyAllowOnceIsExactAndCallScoped(t *testing.T) {
 	first := filepath.Join(outsideRoot, "first.txt")
 	second := filepath.Join(outsideRoot, "second.txt")
 	approvalCalls := 0
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessMutation, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, workspace),
-		Mode:    FileAccessMutation,
 		Approver: testFileAccessApprover(func(context.Context, []FileAccessTarget) (FileAccessApproval, error) {
 			approvalCalls++
 			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
@@ -269,9 +266,8 @@ func TestFileAccessCallRejectsChangedAndUndisclosedTargetsWithoutAnotherApproval
 		}
 	}
 	approvalCalls := 0
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessRead, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, workspace),
-		Mode:    FileAccessRead,
 		Approver: testFileAccessApprover(func(context.Context, []FileAccessTarget) (FileAccessApproval, error) {
 			approvalCalls++
 			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
@@ -310,9 +306,8 @@ func TestFileAccessCallPreservesDistinctAliasesWhileSharingCanonicalAuthorizatio
 	}
 	approvalCalls := 0
 	var approvalRequest []FileAccessTarget
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessRead, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, workspace),
-		Mode:    FileAccessRead,
 		Approver: testFileAccessApprover(func(_ context.Context, request []FileAccessTarget) (FileAccessApproval, error) {
 			approvalCalls++
 			approvalRequest = request
@@ -361,9 +356,8 @@ func TestFileAccessPolicyApprovalKindsProduceClosedReasons(t *testing.T) {
 		{name: "cached session", kind: FileAccessApprovalSessionCached, reason: FileAccessReasonSessionAllow},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+			policy := newFileAccessPolicyForTest(t, FileAccessRead, FileAccessPolicyConfig{
 				Context: filesystemContextForTest(t, workspace),
-				Mode:    FileAccessRead,
 				Approver: testFileAccessApprover(func(context.Context, []FileAccessTarget) (FileAccessApproval, error) {
 					return FileAccessApproval{Kind: test.kind}, nil
 				}),
@@ -400,9 +394,8 @@ func TestFileAccessPolicySurfacesDenialAndApprovalFailure(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+			policy := newFileAccessPolicyForTest(t, FileAccessRead, FileAccessPolicyConfig{
 				Context:  filesystemContextForTest(t, workspace),
-				Mode:     FileAccessRead,
 				Approver: test.approver,
 			})
 			call, outcome := policy.PrepareCall(t.Context(), []FileAccessTarget{
@@ -439,9 +432,8 @@ func TestFileAccessPolicyPathDenyWinsBeforeEveryAllowPath(t *testing.T) {
 		t.Fatalf("compile policy: %v", err)
 	}
 	approvalCalls := 0
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessMutation, FileAccessPolicyConfig{
 		Context:               filesystemContextForTest(t, workspace),
-		Mode:                  FileAccessMutation,
 		AllowOutsideWorkspace: true,
 		Approver: testFileAccessApprover(func(context.Context, []FileAccessTarget) (FileAccessApproval, error) {
 			approvalCalls++
@@ -476,9 +468,8 @@ func TestFileAccessPolicyPathDenyChecksLexicalRequestedPath(t *testing.T) {
 		t.Fatalf("compile policy: %v", err)
 	}
 	approvalCalls := 0
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessMutation, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, workspace),
-		Mode:    FileAccessMutation,
 		Approver: testFileAccessApprover(func(context.Context, []FileAccessTarget) (FileAccessApproval, error) {
 			approvalCalls++
 			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
@@ -508,9 +499,8 @@ func TestFileAccessPolicyPathIdentityFailurePrecedesApproval(t *testing.T) {
 		t.Fatalf("compile policy: %v", err)
 	}
 	approvalCalls := 0
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessMutation, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, workspace),
-		Mode:    FileAccessMutation,
 		Approver: testFileAccessApprover(func(context.Context, []FileAccessTarget) (FileAccessApproval, error) {
 			approvalCalls++
 			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
@@ -548,9 +538,8 @@ func TestFileAccessPolicyMutationDeniesForeignManagedWorktreeBeforeApproval(t *t
 	filesystemContext := filesystemContextForTest(t, current)
 	filesystemContext.ManagedWorktree = managed
 	approvalCalls := 0
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessMutation, FileAccessPolicyConfig{
 		Context: filesystemContext,
-		Mode:    FileAccessMutation,
 		Approver: testFileAccessApprover(func(context.Context, []FileAccessTarget) (FileAccessApproval, error) {
 			approvalCalls++
 			return FileAccessApproval{Kind: FileAccessApprovalAllowOnce}, nil
@@ -585,9 +574,8 @@ func TestFileAccessPolicyReadDoesNotApplyMutationPolicy(t *testing.T) {
 	}
 	filesystemContext := filesystemContextForTest(t, current)
 	filesystemContext.ManagedWorktree = managed
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessRead, FileAccessPolicyConfig{
 		Context:               filesystemContext,
-		Mode:                  FileAccessRead,
 		AllowOutsideWorkspace: true,
 	})
 	target := filepath.Join(foreign, "file.png")
@@ -610,9 +598,8 @@ func TestFileAccessPolicyMutationRevalidationIsManagedWorktreeOnly(t *testing.T)
 	if err != nil {
 		t.Fatalf("compile path deny policy: %v", err)
 	}
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessMutation, FileAccessPolicyConfig{
 		Context:        filesystemContextForTest(t, workspace),
-		Mode:           FileAccessMutation,
 		PathDenyPolicy: denyPolicy,
 	})
 	if err := policy.ValidateMutationTarget(filepath.Join(deniedRoot, "file.txt")); err != nil {
@@ -626,13 +613,16 @@ func TestFileAccessPolicyRejectsInvalidConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compile path deny policy: %v", err)
 	}
-	for _, config := range []FileAccessPolicyConfig{
-		{Context: FilesystemContext{}, Mode: FileAccessRead},
-		{Context: context},
-		{Context: context, Mode: FileAccessRead, PathDenyPolicy: denyPolicy},
+	for _, tc := range []struct {
+		mode   FileAccessMode
+		config FileAccessPolicyConfig
+	}{
+		{FileAccessRead, FileAccessPolicyConfig{}},
+		{99, FileAccessPolicyConfig{Context: context}},
+		{FileAccessRead, FileAccessPolicyConfig{Context: context, PathDenyPolicy: denyPolicy}},
 	} {
-		if _, err := NewFileAccessPolicy(config); err == nil {
-			t.Fatalf("accepted invalid config: %+v", config)
+		if _, err := NewFileAccessPolicy(tc.mode, tc.config); err == nil {
+			t.Fatalf("accepted invalid config: %+v", tc)
 		}
 	}
 }
@@ -644,9 +634,8 @@ func TestFileAccessPolicySymlinkEscapeIsOutsideTrustedRoot(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessRead, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, workspace),
-		Mode:    FileAccessRead,
 	})
 	requested := filepath.Join(link, "file.txt")
 	resolved := filepath.Join(outside, "file.txt")
@@ -666,9 +655,8 @@ func TestFileAccessPolicyCaseAliasUsesFilesystemIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve case alias: %v", err)
 	}
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessRead, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, workspace),
-		Mode:    FileAccessRead,
 	})
 	for _, target := range []struct {
 		requested string

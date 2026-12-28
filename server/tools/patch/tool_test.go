@@ -32,14 +32,13 @@ func TestAbsoluteForeignManagedWorktreePatchIsDeniedBeforeMove(t *testing.T) {
 	approvalCalls := 0
 	filesystemContext := runtimewirefixture.FilesystemContext(t, filepath.Join(currentRoot, "nested"))
 	filesystemContext.ManagedWorktree = pathContext
-	tool := newPatchTestToolWithContext(
-		t,
-		filesystemContext,
-		WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{
+		Context: filesystemContext,
+		Approver: runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
 			approvalCalls++
 			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalAllowOnce}, nil
-		})),
-	)
+		}),
+	})
 	if err := os.MkdirAll(foreignRoot, 0o755); err != nil {
 		t.Fatalf("mkdir foreign root: %v", err)
 	}
@@ -79,7 +78,7 @@ func TestPatchDeniesEveryForeignAbsoluteTargetKind(t *testing.T) {
 	}
 	filesystemContext := runtimewirefixture.FilesystemContext(t, filepath.Join(currentRoot, "nested"))
 	filesystemContext.ManagedWorktree = pathContext
-	tool := newPatchTestToolWithContext(t, filesystemContext)
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{Context: filesystemContext})
 	update := filepath.Join(foreignRoot, "update.txt")
 	deletePath := filepath.Join(foreignRoot, "delete.txt")
 	missingDeletePath := filepath.Join(foreignRoot, "missing-delete.txt")
@@ -132,7 +131,7 @@ func TestPatchResolvesRelativePathsBeforeManagedWorktreePolicy(t *testing.T) {
 	}
 	filesystemContext := runtimewirefixture.FilesystemContext(t, workingDirectory)
 	filesystemContext.ManagedWorktree = managed
-	tool := newPatchTestToolWithContext(t, filesystemContext, WithAllowOutsideWorkspace(true))
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{Context: filesystemContext, AllowOutsideWorkspace: true})
 
 	currentResult := callPatch(t, tool, "relative-current", "*** Begin Patch\n*** Update File: ../current.txt\n-before\n+after\n*** End Patch\n")
 	if currentResult.IsError {
@@ -674,7 +673,7 @@ func TestCommitStagedFilesRollsBackOnManagedWorktreeRevalidationFailure(t *testi
 	}
 	filesystemContext := runtimewirefixture.FilesystemContext(t, currentWorkspace)
 	filesystemContext.ManagedWorktree = pathContext
-	tool := newPatchTestToolWithContext(t, filesystemContext)
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{Context: filesystemContext})
 
 	_, err = commitStagedFiles(
 		tool,
@@ -709,7 +708,7 @@ func TestPrepareCommitStatesRevalidatesBeforeStagingForeignTargets(t *testing.T)
 	}
 	filesystemContext := runtimewirefixture.FilesystemContext(t, currentWorkspace)
 	filesystemContext.ManagedWorktree = pathContext
-	tool := newPatchTestToolWithContext(t, filesystemContext)
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{Context: filesystemContext})
 	currentTarget := filepath.Join(currentRoot, "current.txt")
 	foreignTarget := filepath.Join(foreignRoot, "foreign.txt")
 	state := &applyState{
@@ -745,10 +744,13 @@ func TestOutsideWorkspaceEditRejectionContainsSteeringMessage(t *testing.T) {
 	}
 
 	approveCalls := 0
-	tool := newPatchTestTool(t, workspace, WithOutsideWorkspaceApprover(runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
-		approveCalls++
-		return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny}, nil
-	})))
+	tool := newPatchTestToolWithContext(t, tools.FileAccessPolicyConfig{
+		Context: runtimewirefixture.FilesystemContext(t, workspace),
+		Approver: runtimewirefixture.FileAccessApprover(func(context.Context, []tools.FileAccessTarget) (tools.FileAccessApproval, error) {
+			approveCalls++
+			return tools.FileAccessApproval{Kind: tools.FileAccessApprovalDeny}, nil
+		}),
+	})
 
 	result := callPatch(t, tool, "deny-outside", "*** Begin Patch\n*** Update File: "+target+"\n-start\n+done\n*** End Patch\n")
 	if !result.IsError {

@@ -23,8 +23,8 @@ func TestWorkspaceAuthorityFailureUsesDiagnosticPolicy(t *testing.T) {
 			if err := store.Close(); err != nil {
 				t.Fatal(err)
 			}
-			policy, err := tools.NewFileAccessPolicy(tools.FileAccessPolicyConfig{
-				Context: filesystem, Mode: tools.FileAccessMutation,
+			policy, err := tools.NewFileAccessPolicy(tools.FileAccessMutation, tools.FileAccessPolicyConfig{
+				Context:     filesystem,
 				Approver:    NewOutsideWorkspaceApprover(tools.NewAskQuestionBroker()),
 				Permissions: tools.NewWorkspacePermissions(workspaceRootLookup(store, debug)),
 			})
@@ -60,8 +60,8 @@ func TestWorkspaceAuthorityPoolWaitCanBeCanceledWithoutApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	policy, err := tools.NewFileAccessPolicy(tools.FileAccessPolicyConfig{
-		Context: filesystem, Mode: tools.FileAccessMutation,
+	policy, err := tools.NewFileAccessPolicy(tools.FileAccessMutation, tools.FileAccessPolicyConfig{
+		Context:     filesystem,
 		Approver:    NewOutsideWorkspaceApprover(tools.NewAskQuestionBroker()),
 		Permissions: tools.NewWorkspacePermissions(workspaceRootLookup(store, true)),
 	})

@@ -21,9 +21,8 @@ func newFileAccessPolicyHarnessForTest(
 ) *fileAccessPolicyHarness {
 	t.Helper()
 	harness := &fileAccessPolicyHarness{}
-	harness.policy = newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	harness.policy = newFileAccessPolicyForTest(t, mode, FileAccessPolicyConfig{
 		Context:               filesystemContextForTest(t, workspace),
-		Mode:                  mode,
 		AllowOutsideWorkspace: false,
 		Approver: testFileAccessApprover(func(context.Context, []FileAccessTarget) (FileAccessApproval, error) {
 			harness.approvalCalls++
@@ -116,9 +115,8 @@ func TestPreparedCacheTargetRetainsAuthorizationAfterCacheDisappears(t *testing.
 	}
 	target := filepath.Join(cacheRoot, "new-run", "created.md")
 	approvalCalls := 0
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessMutation, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
-		Mode:    FileAccessMutation,
 		Approver: testFileAccessApprover(func(_ context.Context, request []FileAccessTarget) (FileAccessApproval, error) {
 			approvalCalls++
 			if len(request) != 1 || request[0].ResolvedPath != target {
@@ -166,9 +164,8 @@ func TestPreparedCacheGrantRemainsUsableAfterApprovalForOtherTarget(t *testing.T
 	cacheTarget := filepath.Join(cacheRoot, "new-run", "created.md")
 	outsideTarget := filepath.Join(nonTemporaryDirectoryForTest(t), "outside.md")
 	approvalCalls := 0
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessMutation, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
-		Mode:    FileAccessMutation,
 		Approver: testFileAccessApprover(func(_ context.Context, request []FileAccessTarget) (FileAccessApproval, error) {
 			approvalCalls++
 			if len(request) != 1 || request[0].ResolvedPath != outsideTarget {
@@ -518,9 +515,8 @@ func TestFileAccessCallDoesNotShareAuthorizationAcrossCaseDistinctPaths(t *testi
 		t.Fatalf("approval calls for distinct target = %d, want 1", harness.approvalCalls)
 	}
 
-	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+	policy := newFileAccessPolicyForTest(t, FileAccessMutation, FileAccessPolicyConfig{
 		Context: filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
-		Mode:    FileAccessMutation,
 	})
 	call, outcome := policy.PrepareCall(t.Context(), []FileAccessTarget{{
 		RequestedPath: cacheTarget,

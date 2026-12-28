@@ -47,42 +47,11 @@ type OutsideWorkspaceAudit struct {
 
 type OutsideWorkspaceAuditLogger func(OutsideWorkspaceAudit)
 
-type options struct {
-	permissions              *tools.WorkspacePermissions
-	allowOutsideWorkspace    bool
-	outsideWorkspaceApprover tools.FileAccessApprover
-	outsideWorkspaceAudit    OutsideWorkspaceAuditLogger
-	rawImageOriginalDetail   func() bool
-}
-
-func WithWorkspacePermissions(permissions *tools.WorkspacePermissions) Option {
-	return func(options *options) { options.permissions = permissions }
-}
-
-type Option func(*options)
-
-func WithAllowOutsideWorkspace(allow bool) Option {
-	return func(options *options) {
-		options.allowOutsideWorkspace = allow
-	}
-}
-
-func WithOutsideWorkspaceApprover(approver tools.FileAccessApprover) Option {
-	return func(options *options) {
-		options.outsideWorkspaceApprover = approver
-	}
-}
-
-func WithOutsideWorkspaceAuditLogger(logger OutsideWorkspaceAuditLogger) Option {
-	return func(options *options) {
-		options.outsideWorkspaceAudit = logger
-	}
-}
-
-func WithRawImageOriginalDetail(enabled func() bool) Option {
-	return func(options *options) {
-		options.rawImageOriginalDetail = enabled
-	}
+type Config struct {
+	Access                 tools.FileAccessPolicyConfig
+	Supported              func() bool
+	RawImageOriginalDetail func() bool
+	Audit                  OutsideWorkspaceAuditLogger
 }
 
 type input struct {
@@ -102,31 +71,19 @@ type contentItem struct {
 	Filename string  `json:"filename,omitempty"`
 }
 
-func New(filesystemContext tools.FilesystemContext, supported func() bool, opts ...Option) (*Tool, error) {
-	if supported == nil {
+func New(config Config) (*Tool, error) {
+	if config.Supported == nil {
 		return nil, errors.New("view_image requires the current model capability")
 	}
-	settings := options{}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&settings)
-		}
-	}
-	fileAccess, err := tools.NewFileAccessPolicy(tools.FileAccessPolicyConfig{
-		Permissions:           settings.permissions,
-		Context:               filesystemContext,
-		Mode:                  tools.FileAccessRead,
-		AllowOutsideWorkspace: settings.allowOutsideWorkspace,
-		Approver:              settings.outsideWorkspaceApprover,
-	})
+	fileAccess, err := tools.NewFileAccessPolicy(tools.FileAccessRead, config.Access)
 	if err != nil {
 		return nil, err
 	}
 	return &Tool{
 		fileAccess:             fileAccess,
-		outsideWorkspaceAudit:  settings.outsideWorkspaceAudit,
-		rawImageOriginalDetail: settings.rawImageOriginalDetail,
-		supported:              supported,
+		outsideWorkspaceAudit:  config.Audit,
+		rawImageOriginalDetail: config.RawImageOriginalDetail,
+		supported:              config.Supported,
 	}, nil
 }
 
