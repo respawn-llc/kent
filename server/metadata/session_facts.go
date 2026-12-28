@@ -101,10 +101,6 @@ func (s *Store) sessionInsertParams(
 		CompletedCompactionCount:        nullableContextFactInt(snapshot.ContextFacts.CompletedCompactionCount),
 		ManualCompactEligible:           nullableContextFactBool(snapshot.ContextFacts.ManualCompactEligible),
 	}
-	if !workspaceID.Valid {
-		params.DetachedWorkspaceRoot = optionalNonemptySessionFact(strings.TrimSpace(snapshot.Meta.WorkspaceRoot))
-		params.DetachedWorkspaceContainer = optionalNonemptySessionFact(strings.TrimSpace(snapshot.Meta.WorkspaceContainer))
-	}
 	return params, nil
 }
 

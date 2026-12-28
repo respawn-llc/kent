@@ -65,6 +65,8 @@ VALUES (?, 'b6cde320-4ef9-4a2d-b263-f878616fbc1b', ?, '  draft content
 ', '', ?, ?, ?, 1000, 1000)`, fixture.id.String(),
 			relpath, fixture.locked, fixture.metadata, fixture.role)
 	}
+	execSeed(t, db, "historical usage needing correction", `UPDATE sessions
+SET usage_state_json = '{"total_input_tokens":42,"total_cached_input_tokens":43}' WHERE id = ?`, withAssignment.String())
 	store := migrateMetadataTestStore(t, root, db)
 	open := func(id runtimeids.SessionID) *session.Store {
 		t.Helper()
@@ -146,6 +148,9 @@ VALUES (?, 'b6cde320-4ef9-4a2d-b263-f878616fbc1b', ?, '  draft content
 		opened := open(id)
 		check(id, opened.Meta())
 		usage := session.UsageState{TotalInputTokens: 42}
+		if id == withAssignment {
+			usage.TotalCachedInputTokens = 42
+		}
 		if receipt, err := opened.SetUsageState(&usage); err != nil || !receipt.Committed {
 			t.Fatalf("persist usage for Session %s: %+v, %v", id, receipt, err)
 		}
@@ -157,7 +162,7 @@ VALUES (?, 'b6cde320-4ef9-4a2d-b263-f878616fbc1b', ?, '  draft content
 	}
 }
 
-func TestSessionFactsCutoverPreservesModeOnlyWorktreeReminder(t *testing.T) {
+func TestSessionFactsCutoverPreservesEntryReminderAcrossLeave(t *testing.T) {
 	root := t.TempDir()
 	db, err := openDatabaseAtVersionForTest(t, 111)
 	if err != nil {
@@ -179,7 +184,9 @@ VALUES ('worktree', 'workspace', ?, 1000, 1000)`, worktreeRoot)
 	}
 	execSeed(t, db, "Session", `INSERT INTO sessions
 (id, project_id, workspace_id, worktree_id, cwd_relpath, artifact_relpath, metadata_json, created_at_unix_ms, updated_at_unix_ms)
-VALUES (?, 'b6cde320-4ef9-4a2d-b263-f878616fbc1b', 'workspace', 'worktree', 'pkg', ?, '{"worktree_reminder":"enter"}', 1000, 1000)`, id, relpath)
+VALUES (?, 'b6cde320-4ef9-4a2d-b263-f878616fbc1b', 'workspace', 'worktree', 'pkg', ?,
+    json_object('worktree_reminder', json_object('mode', 'enter', 'worktree_path', ?, 'workspace_root', ?, 'effective_cwd', ?)),
+    1000, 1000)`, id, relpath, worktreeRoot, workspaceRoot, filepath.Join(worktreeRoot, "pkg"))
 	store := migrateMetadataTestStore(t, root, db)
 
 	if err := store.UpdateSessionExecutionTarget(t.Context(), SessionExecutionTargetUpdate{

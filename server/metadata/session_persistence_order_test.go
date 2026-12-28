@@ -413,7 +413,7 @@ func TestStaleEventViewDoesNotEraseNewerCommittedUsage(t *testing.T) {
 	}
 }
 
-func TestTranscriptAppendWithAlreadyHydratedSession(t *testing.T) {
+func TestTranscriptAppendRejectsStaleWriterAfterAnotherSessionHandleCommits(t *testing.T) {
 	t.Parallel()
 	metadataStore, cfg, binding := newMetadataTestStore(t)
 	created := createMetadataTestSession(t, metadataStore, cfg, binding)
@@ -421,11 +421,7 @@ func TestTranscriptAppendWithAlreadyHydratedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := metadataStore.ResolvePersistedSession(t.Context(), created.Meta().SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opened, err := session.OpenResolved(record, append(metadataStore.AuthoritativeSessionStoreOptions(), session.WithPersistedSessionResolver(nil))...)
+	opened, err := session.Open(created.Dir(), metadataStore.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2504,16 +2504,11 @@ func sessionExecutionTargetFromRow(row sqlitegen.GetSessionExecutionTargetByIDRo
 		}
 	}
 	workspaceAvailability := clientui.ProjectAvailabilityUnlinked
-	workspaceName := displayNameForPath(location.workspaceRoot)
 	if row.WorkspaceID.Valid {
 		workspaceAvailability = clientui.ProjectAvailability(availabilityForOptionalPath(location.workspaceRoot))
 	} else {
 		// The read model carries the last known location for detached Session history.
 		location.workspaceRoot = row.DetachedWorkspaceRoot.String
-		workspaceName = row.DetachedWorkspaceContainer.String
-		if !row.DetachedWorkspaceContainer.Valid {
-			workspaceName = displayNameForPath(location.workspaceRoot)
-		}
 	}
 	availability, err := protoapi.ProjectAvailabilityToProto(workspaceAvailability)
 	if err != nil {
@@ -2521,7 +2516,7 @@ func sessionExecutionTargetFromRow(row sqlitegen.GetSessionExecutionTargetByIDRo
 	}
 	return &worktreepb.SessionExecutionTarget{
 		WorkspaceId:           OptionalString(row.WorkspaceID),
-		WorkspaceName:         workspaceName,
+		WorkspaceName:         sessionWorkspaceContainer(location.workspaceRoot, row.DetachedWorkspaceContainer),
 		WorkspaceRoot:         location.workspaceRoot,
 		WorkspaceAvailability: availability,
 		Worktree:              worktree,

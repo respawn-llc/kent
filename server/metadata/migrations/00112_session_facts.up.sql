@@ -93,27 +93,17 @@ CREATE TABLE session_rebind_reminders (
 CREATE TEMP VIEW session_facts_before_cutover AS
 WITH old_sessions AS (
     SELECT
-        s.id, s.workspace_id, s.worktree_id, s.cwd_relpath, s.input_draft, s.protected_input_draft,
+        s.id, s.workspace_id, s.input_draft, s.protected_input_draft,
         NULLIF(trim(s.metadata_json, char(9, 10, 13, 32)), '') AS metadata,
         NULLIF(trim(s.continuation_json, char(9, 10, 13, 32)), '') AS continuation,
         NULLIF(trim(s.locked_json, char(9, 10, 13, 32)), '') AS contract,
         NULLIF(trim(s.old_usage_state_json, char(9, 10, 13, 32)), '') AS usage
     FROM sessions s
-), old_targets AS (
-    SELECT old.*,
-        CASE WHEN old.workspace_id IS NULL
-             THEN NULLIF(trim(old.metadata ->> '$.workspace_root', char(9, 10, 13, 32)), '')
-             ELSE w.canonical_root_path END AS workspace_root,
-        wt.canonical_root_path AS worktree_root
-    FROM old_sessions old
-    LEFT JOIN workspaces w ON w.id = old.workspace_id
-    LEFT JOIN worktrees wt ON wt.id = old.worktree_id
 )
 SELECT old.*,
-    CASE WHEN old.cwd_relpath = '.' THEN COALESCE(old.worktree_root, old.workspace_root)
-         ELSE rtrim(COALESCE(old.worktree_root, old.workspace_root), '/') || '/' || old.cwd_relpath
-    END AS effective_cwd
-FROM old_targets old;
+    CASE WHEN old.workspace_id IS NULL
+         THEN NULLIF(trim(old.metadata ->> '$.workspace_root', char(9, 10, 13, 32)), '') END AS workspace_root
+FROM old_sessions old;
 
 UPDATE sessions AS s
 SET continuation_agent_role = old.continuation ->> '$.agent_role',
@@ -137,20 +127,16 @@ SET continuation_agent_role = old.continuation ->> '$.agent_role',
     assignment_identity = CASE WHEN (old.metadata ->> '$.active_workflow_assignment.message_type') = 'workflow_mode'
                                THEN NULLIF(trim(old.metadata ->> '$.active_workflow_assignment.source_path', char(9, 10, 13, 32)), '')
                           END,
-    detached_workspace_root = CASE WHEN old.workspace_id IS NULL THEN old.workspace_root END,
+    detached_workspace_root = old.workspace_root,
     detached_workspace_container = CASE WHEN old.workspace_id IS NULL
         THEN NULLIF(NULLIF(trim(old.metadata ->> '$.workspace_container', char(9, 10, 13, 32)), ''),
                     kent_migration_workspace_name_v1(old.workspace_root)) END,
-    worktree_reminder_mode = COALESCE(old.metadata ->> '$.worktree_reminder.mode', old.metadata ->> '$.worktree_reminder'),
+    worktree_reminder_mode = old.metadata ->> '$.worktree_reminder.mode',
     worktree_reminder_context_id = old.metadata ->> '$.worktree_reminder.context_id',
     worktree_reminder_branch = old.metadata ->> '$.worktree_reminder.branch',
-    -- Legacy reminders can omit paths. Resolve them once against the old target.
-    worktree_reminder_worktree_path = CASE WHEN (old.metadata ->> '$.worktree_reminder') IS NOT NULL
-        THEN COALESCE(old.metadata ->> '$.worktree_reminder.worktree_path', old.worktree_root) END,
-    worktree_reminder_workspace_root = CASE WHEN (old.metadata ->> '$.worktree_reminder') IS NOT NULL
-        THEN COALESCE(old.metadata ->> '$.worktree_reminder.workspace_root', old.workspace_root) END,
-    worktree_reminder_effective_cwd = CASE WHEN (old.metadata ->> '$.worktree_reminder') IS NOT NULL
-        THEN COALESCE(old.metadata ->> '$.worktree_reminder.effective_cwd', old.effective_cwd) END,
+    worktree_reminder_worktree_path = old.metadata ->> '$.worktree_reminder.worktree_path',
+    worktree_reminder_workspace_root = old.metadata ->> '$.worktree_reminder.workspace_root',
+    worktree_reminder_effective_cwd = old.metadata ->> '$.worktree_reminder.effective_cwd',
     usage_state_json = CASE
         WHEN (old.usage ->> '$.input_tokens') IS NOT NULL
           OR (old.usage ->> '$.output_tokens') IS NOT NULL

@@ -483,7 +483,7 @@ func TestAppendTypedRecordPersistsFirstPromptPreview(t *testing.T) {
 func TestSetListingMetadataPersistsNameAndFirstPromptPreview(t *testing.T) {
 	root := t.TempDir()
 	observer := &recordingPersistenceObserver{}
-	store, err := Create(root, "workspace-x", "/tmp/work", testSessionCategory, WithPersistenceObserver(observer), WithPersistedSessionResolver(observer))
+	store, err := Create(root, "workspace-x", "/tmp/work", testSessionCategory, observer.options()...)
 	if err != nil {
 		t.Fatalf("create store: %v", err)
 	}
@@ -672,9 +672,7 @@ func TestAppendTypedBatchReportsCommittedObserverFailure(t *testing.T) {
 		"workspace",
 		t.TempDir(),
 		testSessionCategory,
-		WithPersistenceObserver(observer),
-		WithPersistedSessionResolver(observer),
-		WithAppendStateResolver(observer.resolveAppendState),
+		observer.options()...,
 	)
 	if err != nil {
 		t.Fatalf("create observed store: %v", err)

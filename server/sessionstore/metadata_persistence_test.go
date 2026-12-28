@@ -32,6 +32,10 @@ type recordingPersistenceObserver struct {
 	err            error
 }
 
+func (r *recordingPersistenceObserver) options() []StoreOption {
+	return []StoreOption{WithPersistenceObserver(r), WithPersistedSessionResolver(r), withTestAppendState(r)}
+}
+
 func (r *recordingPersistenceObserver) ObservePersistedStore(_ context.Context, snapshot PersistedStoreSnapshot) (CommitReceipt, error) {
 	r.called = true
 	r.snapshot = snapshot
@@ -43,14 +47,6 @@ func (r *recordingPersistenceObserver) ResolvePersistedSession(_ context.Context
 		return PersistedSessionRecord{}, ErrSessionNotFound
 	}
 	return PersistedSessionRecord{SessionDir: r.snapshot.SessionDir, Meta: cloneTestMeta(&r.snapshot.Meta), ContextFacts: r.snapshot.ContextFacts.Clone()}, nil
-}
-
-func (r *recordingPersistenceObserver) resolveAppendState(ctx context.Context, sessionID string) (AppendState, error) {
-	record, err := r.ResolvePersistedSession(ctx, sessionID)
-	if err != nil {
-		return AppendState{}, err
-	}
-	return AppendState{SessionDir: record.SessionDir, LastSequence: record.Meta.LastSequence}, nil
 }
 
 func (r *recordingPersistenceObserver) ObserveEventLogReconciliation(_ context.Context, reconciliation PersistedEventLogReconciliation) error {
@@ -208,7 +204,7 @@ func TestCommittedEventMetadataDurabilityHasNoSyntheticDeadline(t *testing.T) {
 		testSessionCategory,
 		WithPersistenceObserver(observer),
 		WithPersistedSessionResolver(persistence),
-		WithAppendStateResolver(persistence.resolveAppendState),
+		withTestAppendState(persistence),
 	)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -357,8 +353,7 @@ func TestMetadataPersistencePublishesObserver(t *testing.T) {
 
 func TestForkAtUserMessagePreservesPersistenceObserver(t *testing.T) {
 	observer := &recordingPersistenceObserver{}
-	parent, err := Create(t.TempDir(), "workspace-x", "/tmp/work", testSessionCategory,
-		WithPersistenceObserver(observer), WithPersistedSessionResolver(observer), WithAppendStateResolver(observer.resolveAppendState))
+	parent, err := Create(t.TempDir(), "workspace-x", "/tmp/work", testSessionCategory, observer.options()...)
 	if err != nil {
 		t.Fatalf("create parent: %v", err)
 	}

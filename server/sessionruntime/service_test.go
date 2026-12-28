@@ -609,8 +609,7 @@ func TestAppendRecoveredWarningCommitsMarkerWithEventBeforeObserverFailure(t *te
 		filepath.Base(projectSessionsDir),
 		workspaceRoot,
 		sessioncontract.SessionCategoryMain,
-		session.WithPersistenceObserver(gate),
-		session.WithPersistedSessionResolver(persistence),
+		append(persistence.Options(), session.WithPersistenceObserver(gate))...,
 	)
 	if err != nil {
 		t.Fatalf("create gated session: %v", err)

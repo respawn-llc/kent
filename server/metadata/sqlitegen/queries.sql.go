@@ -3367,8 +3367,6 @@ INSERT INTO sessions (
     retained_tools_present,
     assignment_initialized,
     assignment_identity,
-    detached_workspace_root,
-    detached_workspace_container,
     worktree_reminder_mode,
     worktree_reminder_context_id,
     worktree_reminder_branch,
@@ -3418,9 +3416,7 @@ INSERT INTO sessions (
     ?38,
     ?39,
     ?40,
-    ?41,
-    ?42,
-    ?43
+    ?41
 )
 `
 
@@ -3458,8 +3454,6 @@ type InsertSessionParams struct {
 	RetainedToolsPresent            int64
 	AssignmentInitialized           int64
 	AssignmentIdentity              sql.NullString
-	DetachedWorkspaceRoot           sql.NullString
-	DetachedWorkspaceContainer      sql.NullString
 	WorktreeReminderMode            sql.NullString
 	WorktreeReminderContextID       sql.NullString
 	WorktreeReminderBranch          sql.NullString
@@ -3505,8 +3499,6 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.RetainedToolsPresent,
 		arg.AssignmentInitialized,
 		arg.AssignmentIdentity,
-		arg.DetachedWorkspaceRoot,
-		arg.DetachedWorkspaceContainer,
 		arg.WorktreeReminderMode,
 		arg.WorktreeReminderContextID,
 		arg.WorktreeReminderBranch,
@@ -3516,7 +3508,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.CompletedCompactionCount,
 		arg.ManualCompactEligible,
 	)
-	err = recordQueryError(ctx, err, insertSession, 43)
+	err = recordQueryError(ctx, err, insertSession, 41)
 
 	return err
 }

@@ -20,6 +20,10 @@ type PersistedSessionRecord struct {
 	ContextFacts SessionContextFacts
 }
 
+func (r PersistedSessionRecord) AppendState() AppendState {
+	return AppendState{SessionDir: r.SessionDir, LastSequence: r.Meta.LastSequence}
+}
+
 // PersistedSessionResolver resolves authoritative persisted session metadata.
 // ResolvePersistedSession must return a fully normalized SessionDir and a
 // populated Meta on success, or a zero-value PersistedSessionRecord with a

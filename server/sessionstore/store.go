@@ -1176,8 +1176,6 @@ func normalizeUsageState(state *UsageState) *UsageState {
 }
 
 func (left *UsageState) Equal(right *UsageState) bool {
-	left = normalizeUsageState(left)
-	right = normalizeUsageState(right)
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}

@@ -270,10 +270,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 			metadata: metadataStore,
 		}
 		fixture.persistenceGate = sessiontest.NewPersistenceGate(persisted)
-		storeOptions = []session.StoreOption{
-			session.WithPersistenceObserver(fixture.persistenceGate),
-			session.WithPersistedSessionResolver(persisted),
-		}
+		storeOptions = append(storeOptions, session.WithPersistenceObserver(fixture.persistenceGate))
 	}
 	fixture.runtimes = registry.NewRuntimeRegistry(nil)
 	connectionRotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
