@@ -39,8 +39,7 @@ func TestResultGroupToolCompletionLocatorsMatchLiveDeliveryAndReopen(t *testing.
 	}
 	before := len(events)
 	for _, result := range results {
-		var outcome *resultGroupReportOutcome
-		if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, result.CallID, resultGroupUnit{result: result}, &outcome)); err != nil {
+		if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, result)); err != nil {
 			t.Fatalf("report result %s: %v", result.CallID, err)
 		}
 	}

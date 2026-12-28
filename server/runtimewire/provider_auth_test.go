@@ -15,6 +15,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/authmanager"
 	"core/server/authservice"
+
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/config"
@@ -61,9 +62,9 @@ func newExpiredConnectionRuntime(t *testing.T, factory RuntimeClientFactory) *ex
 	globalDir := t.TempDir()
 	fixture.resolver = authservice.NewConnectionResolver(globalDir, manager, nil, config.Loaders{})
 	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
-		Settings:          active,
 		FilesystemContext: runtimeWireFilesystemContext(t, root),
 		ClientFactory:     factory,
+		RuntimeSettings:   runtimeWireSettings(active),
 	}, RuntimeDependencies{
 		Store:              store,
 		ConnectionResolver: fixture.resolver,
@@ -169,8 +170,8 @@ func TestRuntimeNativeThinkingUsesActualConnectionDespiteLockedProvider(t *testi
 			active.Connection = config.SingleConnection(id)
 			active.Connections = map[config.ConnectionID]config.ProviderConnection{id: test.actual}
 			wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
-				Settings:          active,
 				FilesystemContext: runtimeWireFilesystemContext(t, root),
+				RuntimeSettings:   runtimeWireSettings(active),
 			}, RuntimeDependencies{Store: store})
 			if err != nil {
 				t.Fatal(err)
@@ -228,7 +229,7 @@ func TestRuntimeAcceptsNextTurnAfterConnectionReauthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &http.Client{Transport: httpclient.NewURLRewriteTransport(target, server.Client().Transport, "")}
-	fixture := newExpiredConnectionRuntime(t, RuntimeClientFactoryFunc(func(ctx context.Context, request RuntimeClientRequest) (llm.Client, error) {
+	fixture := newExpiredConnectionRuntime(t, func(ctx context.Context, request RuntimeClientRequest) (llm.Client, error) {
 		provider, err := llm.ResolveProviderConnection(request.Connection.Definition)
 		if err != nil {
 			return nil, err
@@ -238,7 +239,7 @@ func TestRuntimeAcceptsNextTurnAfterConnectionReauthentication(t *testing.T) {
 			HTTPClient: client, ContextWindowTokens: request.ActiveSettings.ModelContextWindow,
 			ProviderCapabilitiesOverride: &provider.Capabilities, RequestCapabilities: &request.RequestCapabilities,
 		})
-	}))
+	})
 	if _, err := fixture.wiring.Engine.SubmitUserMessage(t.Context(), "failed turn"); !errors.Is(err, auth.ErrOAuthRefreshFailed) {
 		t.Fatalf("expired request failure = %v", err)
 	}

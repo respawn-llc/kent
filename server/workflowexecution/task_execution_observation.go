@@ -57,13 +57,7 @@ func (c *CurrentNodeController) ObserveWorkflowTaskExecutions(taskIDs []workflow
 			closed:            c.closed,
 		}
 		if c.agentCapacityActive >= c.agentConcurrency {
-			for entry := c.automaticQueue.lanes[currentNodeAutomaticAgentLane].first; entry != nil; entry = entry.policyNext {
-				taskID := entry.start.reference.TaskID
-				snapshot.concurrencyQueued[taskID] = append(
-					snapshot.concurrencyQueued[taskID],
-					entry.start.reference,
-				)
-			}
+			c.automaticQueue.collectQueuedAgents(snapshot.concurrencyQueued)
 		}
 		for taskID, references := range snapshot.concurrencyQueued {
 			sort.Slice(references, func(i, j int) bool {

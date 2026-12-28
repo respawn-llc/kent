@@ -78,6 +78,9 @@ endpoint = "http://localhost:1234/v1"
 [connections.b]
 protocol = "responses"
 endpoint = "http://localhost:1234/v1"
+[connections.decision]
+protocol = "system_one"
+endpoint = "http://localhost:1234/v1"
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -97,10 +100,24 @@ endpoint = "http://localhost:1234/v1"
 		if err != nil {
 			t.Fatal(err)
 		}
+		eligibility := make(map[string]bool, len(catalog.GetConnections()))
+		for _, definition := range catalog.GetConnections() {
+			eligibility[definition.GetId()] = definition.GetGenerationEligible()
+		}
+		if want := (map[string]bool{"a": true, "b": true, "decision": false}); !reflect.DeepEqual(eligibility, want) {
+			t.Fatalf("catalog generation eligibility = %v, want %v", eligibility, want)
+		}
 		if catalog.DefaultSelection == nil || !reflect.DeepEqual(catalog.DefaultSelection.Ids, []string{"a", "unknown", "b"}) ||
 			catalog.WorkspaceSelection == nil || !reflect.DeepEqual(catalog.WorkspaceSelection.Ids, []string{"b", "unknown"}) {
 			t.Fatalf("configured selections = %+v", catalog)
 		}
+	}
+	_, err = service.ConfigureConnection(t.Context(), &authpb.ConfigureConnectionRequest{
+		Change: &authpb.ConfigureConnectionRequest_DefaultConnectionId{DefaultConnectionId: "decision"},
+	})
+	var invalidDefault *config.ConnectionReferenceError
+	if !errors.As(err, &invalidDefault) || invalidDefault.Connection == nil || *invalidDefault.Connection != "decision" {
+		t.Fatalf("Decision-only default edit = %v, want invalid connection reference", err)
 	}
 	if _, err := service.ConfigureConnection(t.Context(), &authpb.ConfigureConnectionRequest{
 		Change: &authpb.ConfigureConnectionRequest_DefaultConnectionId{DefaultConnectionId: "b"},

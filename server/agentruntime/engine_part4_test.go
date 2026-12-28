@@ -295,7 +295,7 @@ func TestSubmitUserMessageCommentaryAndToolOrderMatchesSnapshot(t *testing.T) {
 		if evt.Kind == EventAssistantMessage && messageContent(evt.Message) == "working" {
 			assistantIdx = idx
 		}
-		if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ID == "call_shell_1" {
+		if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ToolCallID == "call_shell_1" {
 			toolStartIdx = idx
 		}
 		if evt.Kind == EventToolCallCompleted && evt.ToolResult != nil && evt.ToolResult.CallID == "call_shell_1" {

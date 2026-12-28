@@ -13,14 +13,7 @@ import (
 	"core/shared/runtimeids"
 )
 
-func completeReviewerActivityError(e *Engine, stepID string) error {
-	if err := e.completeReviewerActivity(stepID); err != nil {
-		return fmt.Errorf("complete Reviewer activity: %w", err)
-	}
-	return nil
-}
-
-func (e *Engine) shouldRunReviewerTurn(frequency string, reviewerClient *observedModelClient, patchEditsApplied bool) bool {
+func (e *Engine) shouldRunReviewerTurn(frequency string, reviewerClient llm.Client, patchEditsApplied bool) bool {
 	if e.liveRun.supervisorTriggered() || reviewerClient == nil {
 		return false
 	}
@@ -38,74 +31,54 @@ func (e *Engine) shouldRunReviewerTurn(frequency string, reviewerClient *observe
 
 func (e *Engine) prepareReviewerRequest(
 	ctx context.Context,
-	stepID string,
-	reviewerClient *observedModelClient,
+	originStepID runtimeids.StepID,
+	reviewerClient llm.Client,
 ) (preparedReviewerRequest, error) {
 	if reviewerClient == nil {
 		return preparedReviewerRequest{}, errors.New("Reviewer client is required")
 	}
-	originStepID, err := runtimeids.ParseStepID(stepID)
-	if err != nil {
-		return preparedReviewerRequest{}, err
-	}
-	bundle := e.connectionSnapshot()
-	if e.cfg.Reviewer.InheritsConnection && bundle.id != nil {
-		reviewerClient, err = e.reviewerClientForConnection(bundle)
-		if err != nil {
-			return preparedReviewerRequest{}, err
-		}
-	} else {
-		bundle = &connectionBundle{id: e.cfg.Reviewer.ConnectionID, client: reviewerClient}
-	}
-	req, err := e.buildReviewerDispatchRequest(ctx, stepID)
+	req, err := e.buildReviewerDispatchRequest(ctx, originStepID.String())
 	if err != nil {
 		return preparedReviewerRequest{}, fmt.Errorf("build Reviewer request: %w", err)
 	}
 	return preparedReviewerRequest{
 		originStepID: originStepID,
-		client:       reviewerClient,
+		connection:   &PreparedConnection{ID: e.cfg.Reviewer.ConnectionID, Client: reviewerClient},
 		source:       req,
-		connection:   bundle,
 	}, nil
 }
 
 func (e *Engine) runReviewer(
 	ctx context.Context,
 	prepared preparedReviewerRequest,
-) reviewerProviderResult {
+) ([]string, error) {
 	resp, err := e.dispatchReviewerRequest(ctx, prepared)
 	if err != nil {
-		return reviewerProviderResult{err: err}
+		return nil, err
 	}
 	if ctx.Err() == nil {
 		e.recordAgentActivity(prepared.originStepID.String(), e.transcriptRuntimeState().now())
 	}
-	result := reviewerSuggestionsResult{}
-	if resp.Assistant.Content != nil {
-		result.Suggestions = parseReviewerSuggestionsObject(
-			e.reviewerSuggestionsContract,
-			*resp.Assistant.Content,
-		)
+	if resp.Assistant.Content == nil {
+		return nil, nil
 	}
-	return reviewerProviderResult{
-		suggestions: result,
-	}
+	return parseReviewerSuggestionsObject(e.reviewerSuggestionsContract, *resp.Assistant.Content), nil
 }
 
-func (e *Engine) reviewerClientForConnection(bundle *connectionBundle) (*observedModelClient, error) {
+func (e *Engine) reviewerClientForConnection(bundle *PreparedConnection) (llm.Client, error) {
 	return e.reviewerRuntimeState().clientForConnection(bundle, func() (llm.Client, error) {
-		return e.cfg.Reviewer.ConnectionClientFactory(*bundle.id)
+		return e.cfg.Reviewer.ConnectionClientFactory(*bundle.ID)
 	})
 }
 
 func (e *Engine) dispatchReviewerRequest(ctx context.Context, prepared preparedReviewerRequest) (llm.Response, error) {
-	var attempt reviewerAttempt
-	return withConnectionFallback(ctx, func(ctx context.Context, request ConnectionSelectionRequest) (*connectionBundle, error) {
+	var attempt cacheObservedRequest
+	return withConnectionFallback(ctx, func(ctx context.Context, request ConnectionSelectionRequest) (*PreparedConnection, error) {
 		selection, err := await(ctx, e, eiq.PrepareReviewer[runtimeReducer](reviewerPreparation{prepared, request}))
 		attempt = selection.attempt
 		return selection.bundle, err
-	}, func(*connectionBundle) (llm.Response, error) {
-		return generateWithRetryClient(ctx, attempt.client, attempt.request, modelRequestRetriesAllowed, llm.StreamCallbacks{}, nil, nil)
+	}, func(*PreparedConnection) (llm.Response, error) {
+		return llm.GenerateWithRetry(ctx, attempt.generate, llm.GenerationRetryOptions{Schedule: generationRetrySchedule})
 	})
 }
 
@@ -115,25 +88,26 @@ type reviewerPreparation struct {
 }
 
 type preparedReviewerConnection struct {
-	bundle  *connectionBundle
-	attempt reviewerAttempt
+	bundle  *PreparedConnection
+	attempt cacheObservedRequest
 }
 
 func (r runtimeReducer) PrepareReviewer(ctx context.Context, p reviewerPreparation) (preparedReviewerConnection, error) {
 	e := r.engine
 	prepared, request := p.prepared, p.request
-	selection := preparedReviewerConnection{bundle: prepared.connection}
+	var selection preparedReviewerConnection
 	var err error
 	if e.cfg.Reviewer.InheritsConnection {
-		selection.bundle, err = e.selectConnectionWithPreparation(ctx, prepared.originStepID.String(), request, func(bundle *connectionBundle) error {
+		selection.bundle, err = e.selectConnectionWithPreparation(ctx, prepared.originStepID.String(), request, func(bundle *PreparedConnection) error {
 			var err error
 			selection.attempt, err = e.prepareReviewerAttempt(ctx, prepared, bundle)
 			return err
 		})
 		return selection, err
 	}
-	if request.Reason != ConnectionRemoved && selection.bundle.id != nil && e.cfg.Reviewer.ResolveConnection != nil {
-		request.Current = *selection.bundle.id
+	selection.bundle = prepared.connection
+	if request.Reason != ConnectionRemoved && selection.bundle.ID != nil && e.cfg.Reviewer.ResolveConnection != nil {
+		request.Current = *selection.bundle.ID
 		replacement, err := e.cfg.Reviewer.ResolveConnection(ctx, request)
 		if err != nil {
 			return preparedReviewerConnection{}, err
@@ -146,97 +120,79 @@ func (r runtimeReducer) PrepareReviewer(ctx context.Context, p reviewerPreparati
 	return selection, err
 }
 
-type reviewerAttempt struct {
-	client  *observedModelClient
-	request cacheObservedRequest
-}
-
-func (e *Engine) prepareReviewerAttempt(ctx context.Context, prepared preparedReviewerRequest, bundle *connectionBundle) (reviewerAttempt, error) {
-	client := prepared.client
+func (e *Engine) prepareReviewerAttempt(ctx context.Context, prepared preparedReviewerRequest, bundle *PreparedConnection) (cacheObservedRequest, error) {
+	client := prepared.connection.Client
 	var err error
-	if e.cfg.Reviewer.InheritsConnection && bundle.id != nil {
+	if e.cfg.Reviewer.InheritsConnection && bundle.ID != nil {
 		client, err = e.reviewerClientForConnection(bundle)
 		if err != nil {
-			return reviewerAttempt{}, err
+			return cacheObservedRequest{}, err
 		}
 	}
-	capabilities, err := client.capabilities(ctx)
+	destination, err := modelCapabilities(ctx, client)
 	if err != nil {
-		return reviewerAttempt{}, err
+		return cacheObservedRequest{}, err
 	}
-	req := prepared.source
-	req.FastMode = req.FastMode && capabilities.SupportsFastMode
-	if !supportsPromptCacheKeyForClient(ctx, client) {
-		req.PromptCacheKey = ""
-		req.PromptCacheScope = ""
+	request := prepared.source
+	request.FastMode = request.FastMode && destination.SupportsFastMode
+	if !llm.SupportsPromptCacheKeyProvider(destination) {
+		request.PromptCacheKey = ""
+		request.PromptCacheScope = ""
 	}
-	observed, err := e.prepareCacheObservedRequest(ctx, prepared.originStepID.String(), client, req, modelcontract.ProviderOperationPurposeReviewer, cacheResponseObservationRuntime)
-	return reviewerAttempt{client: client, request: observed}, err
+	return e.prepareObservedDispatch(prepared.originStepID.String(), sessionSteeringProvenance(),
+		client, destination, request, modelcontract.ProviderOperationPurposeReviewer)
 }
 
 func (e *Engine) startReviewer(
 	ctx context.Context,
 	stepID string,
-	reviewerClient *observedModelClient,
+	reviewerClient llm.Client,
 ) error {
 	if e.ReviewerActive() {
 		return nil
 	}
-	prepared, prepareErr := e.prepareReviewerRequest(ctx, stepID, reviewerClient)
-	if prepareErr != nil {
-		var err error
-		prepared.originStepID, err = runtimeids.ParseStepID(stepID)
-		if err != nil {
-			return err
-		}
+	origin, err := runtimeids.ParseStepID(stepID)
+	if err != nil {
+		return err
 	}
-	if prepareErr == nil && !e.reserveReviewerActivity(stepID) {
+	prepared, prepareErr := e.prepareReviewerRequest(ctx, origin, reviewerClient)
+	if prepareErr == nil && !e.reserveReviewerActivity(origin) {
 		if e.closed.Load() {
 			return ErrEngineClosed
 		}
 		return nil
 	}
 	if !e.launchLifecycleTask(func(lifecycleCtx context.Context) *resultGroupFatal {
-		result := reviewerProviderResult{err: prepareErr}
+		result := reviewerCompletion{origin: origin, err: prepareErr}
 		if prepareErr == nil {
-			started, err := e.startReviewerActivity(stepID)
-			if err != nil {
-				e.releaseReviewerActivity(stepID)
-				e.surfaceRunError(fmt.Errorf("start Reviewer activity: %w", err))
+			started, err := e.startReviewerActivity(origin)
+			if err != nil || !started {
+				e.releaseReviewerActivity(origin)
+				if err != nil {
+					e.surfaceRunError(fmt.Errorf("start Reviewer activity: %w", err))
+				}
 				return nil
 			}
-			if !started {
-				e.releaseReviewerActivity(stepID)
-				return nil
-			}
-			result = e.runReviewer(lifecycleCtx, prepared)
+			result.suggestions, result.err = e.runReviewer(lifecycleCtx, prepared)
 		}
-		_, applyErr := await(context.WithoutCancel(lifecycleCtx), e, eiq.ApplyReviewer[runtimeReducer](reviewerCompletion{prepared, result}))
-		if applyErr == nil && result.err == nil && len(result.suggestions.Suggestions) != 0 {
+		_, applyErr := await(context.WithoutCancel(lifecycleCtx), e, eiq.ApplyReviewer[runtimeReducer](result))
+		if applyErr == nil && result.err == nil && len(result.suggestions) != 0 {
 			if e.cfg.SubmitAgentSteer == nil {
 				applyErr = errors.New("Agent steer submission is not configured")
 			} else {
-				applyErr = e.cfg.SubmitAgentSteer(lifecycleCtx, supervisorSteer(result.suggestions.Suggestions))
+				applyErr = e.cfg.SubmitAgentSteer(lifecycleCtx, supervisorSteer(result.suggestions))
 			}
 		}
-		completionErr := completeReviewerActivityError(e, stepID)
-		if applyErr == nil {
-			if completionErr != nil {
-				e.surfaceRunError(completionErr)
-			}
-			return nil
+		completionErr := e.completeReviewerActivity(origin)
+		if applyErr != nil && !errors.Is(applyErr, ErrEngineClosed) && !errors.Is(applyErr, context.Canceled) {
+			e.surfaceRunError(fmt.Errorf("apply Reviewer result: %w", errors.Join(applyErr, completionErr)))
+		} else if completionErr != nil {
+			e.surfaceRunError(completionErr)
 		}
-		if errors.Is(applyErr, ErrEngineClosed) || errors.Is(applyErr, context.Canceled) {
-			if completionErr != nil {
-				e.surfaceRunError(completionErr)
-			}
-			return nil
-		}
-		e.surfaceRunError(fmt.Errorf("apply Reviewer result: %w", errors.Join(applyErr, completionErr)))
 		return nil
 	}) {
 		if prepareErr == nil {
-			e.releaseReviewerActivity(stepID)
+			e.releaseReviewerActivity(origin)
 		}
 		return ErrEngineClosed
 	}
@@ -244,35 +200,27 @@ func (e *Engine) startReviewer(
 }
 
 type reviewerCompletion struct {
-	prepared preparedReviewerRequest
-	result   reviewerProviderResult
+	origin      runtimeids.StepID
+	suggestions []string
+	err         error
 }
 
 func (r runtimeReducer) ApplyReviewer(_ context.Context, c reviewerCompletion) (struct{}, error) {
-	e := r.engine
-	return struct{}{}, e.applyReviewerProviderResult(c.prepared, c.result)
-}
-
-func (e *Engine) applyReviewerProviderResult(
-	prepared preparedReviewerRequest,
-	result reviewerProviderResult,
-) error {
-	originProvenance := steeringProvenance{exactStep: &prepared.originStepID}
-	if result.err != nil {
-		return e.steerOrdered(
-			originProvenance, steering.ReviewerError[*outputReducer](result.err.Error()),
+	originProvenance := steeringProvenance{exactStep: &c.origin}
+	if c.err != nil {
+		return struct{}{}, r.engine.steerOrdered(
+			originProvenance, steering.ReviewerError[*outputReducer](c.err.Error()),
 		)
 	}
-	suggestions := result.suggestions.Suggestions
-	if len(suggestions) == 0 {
-		return nil
+	if len(c.suggestions) == 0 {
+		return struct{}{}, nil
 	}
 
-	if err := e.steerOrdered(
+	if err := r.engine.steerOrdered(
 		originProvenance,
-		steerReviewerFeedbackIntent(suggestions),
+		steerReviewerFeedbackIntent(c.suggestions),
 	); err != nil {
-		return fmt.Errorf("persist Reviewer feedback: %w", err)
+		return struct{}{}, fmt.Errorf("persist Reviewer feedback: %w", err)
 	}
-	return nil
+	return struct{}{}, nil
 }

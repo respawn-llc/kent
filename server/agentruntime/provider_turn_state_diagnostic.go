@@ -7,30 +7,20 @@ import (
 	"core/server/llm"
 )
 
-func (e *Engine) publishProviderTurnStateDiagnostics(
-	stepID string,
-	dispatch *llm.CodexDispatchContext,
-	published map[llm.CodexTurnStateDiagnosticCategory]struct{},
-) {
-	if e == nil || dispatch == nil {
-		return
-	}
-	for _, category := range dispatch.TurnStateDiagnostics() {
-		if _, exists := published[category]; exists {
-			continue
-		}
-		if category != llm.CodexTurnStateDiagnosticInvalid {
-			panic("unknown provider turn-state diagnostic category")
+func (e *Engine) turnStateReporter(stepID string, dispatch *llm.CodexDispatchContext) func() {
+	return func() {
+		if !dispatch.ObservedInvalidTurnState() {
+			return
 		}
 		if err := e.steer(stepID, steering.ProviderTurnStateInvalid[*outputReducer]()); err != nil {
 			slog.Error(
 				"publish provider turn-state diagnostic",
-				"category", category,
+				"category", EventProviderTurnStateInvalid,
 				"step_id", stepID,
 				"error", err,
 			)
-			continue
+			return
 		}
-		published[category] = struct{}{}
+		dispatch = nil
 	}
 }

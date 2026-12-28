@@ -17,6 +17,7 @@ import (
 	"core/internal/testharness/runtimewirefixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
@@ -1566,13 +1567,15 @@ func TestAgentExecutionBindsAndClearsShellCorrelation(t *testing.T) {
 	settings.Reviewer.Frequency = "off"
 	plan, err := NewAgentRuntimePlan(AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			Settings:              settings,
-			EnabledTools:          []toolspec.ID{toolspec.ToolExecCommand},
-			MainWorkspaceRoot:     fixture.config.WorkspaceRoot,
-			FilesystemContext:     runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Client:                client,
+			MainWorkspaceRoot: fixture.config.WorkspaceRoot,
+			FilesystemContext: runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
+			Client:            client,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				EnabledTools:          []toolspec.ID{toolspec.ToolExecCommand},
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	})
 	if err != nil {
@@ -1681,10 +1684,12 @@ func TestExecutionCleanupAlwaysReleasesWorkflowBinding(t *testing.T) {
 			}
 			workflowRef := workflowExecutionRefForTest(t, "task-cleanup-binding", "node-cleanup-binding", nil)
 			executionConfig := &workflowruntime.CurrentNodeExecutionConfig{
-				ScopeID: runtimeids.NewExecutionScopeID(),
-				Instructions: workflowruntime.TaskInstructions{
-					CurrentNode: workflowRef.CurrentNode,
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{
+						CurrentNode: workflowRef.CurrentNode,
+					},
 				},
+				ScopeID: runtimeids.NewExecutionScopeID(),
 			}
 			plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 			attachment, err := fixture.authority.OpenRuntime(context.Background(), RuntimeOpenRequest{
@@ -1760,10 +1765,12 @@ func TestOrdinaryExecutionCannotStartWithRetainedWorkflowActivation(t *testing.T
 	)
 	if err := fixture.authority.WithRuntime(context.Background(), attachment, func(_ context.Context, engine *runtime.Engine) error {
 		binding, publicationErr := engine.BindCurrentNodeExecution(&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: runtimeids.NewExecutionScopeID(),
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: workflowRef.CurrentNode,
+			PromptContract: workflowruntime.PromptContract{
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: workflowRef.CurrentNode,
+				},
 			},
+			ScopeID: runtimeids.NewExecutionScopeID(),
 		})
 		if publicationErr != nil {
 			return publicationErr
@@ -3088,9 +3095,11 @@ func startWorkflowAgentExecutionForTest(
 	t.Helper()
 	if request.Config == nil {
 		request.Config = &workflowruntime.CurrentNodeExecutionConfig{
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: request.Workflow.CurrentNode,
-				WorkflowID:  request.Workflow.WorkflowID,
+			PromptContract: workflowruntime.PromptContract{
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: request.Workflow.CurrentNode,
+					WorkflowID:  request.Workflow.WorkflowID,
+				},
 			},
 		}
 	}
@@ -3128,31 +3137,6 @@ func workflowExecutionRefForTestPointer(
 	return &ref
 }
 
-func TestNewAgentRuntimePlanRequiresEffectiveSessionSettings(t *testing.T) {
-	root := t.TempDir()
-	options := AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     root,
-			FilesystemContext:     runtimeTestFilesystemContext(t, root),
-			QuestionsEnabled:      textutil.Value(false),
-			AutoCompactionEnabled: textutil.Value(false),
-		},
-	}
-	if _, err := NewAgentRuntimePlan(options); err != nil {
-		t.Fatalf("explicitly disabled Session Questions and Auto-compaction: %v", err)
-	}
-	noQuestions := options
-	noQuestions.QuestionsEnabled = nil
-	if _, err := NewAgentRuntimePlan(noQuestions); err == nil {
-		t.Fatal("accepted a plan missing effective Session Questions")
-	}
-	noAutoCompaction := options
-	noAutoCompaction.AutoCompactionEnabled = nil
-	if _, err := NewAgentRuntimePlan(noAutoCompaction); err == nil {
-		t.Fatal("accepted a plan missing effective Session Auto-compaction")
-	}
-}
-
 func authorityTestRuntimePlan(t *testing.T, fixture sessionRuntimeFixture, client llm.Client, onEvent ...func(runtime.Event)) AgentRuntimePlan {
 	projectID, err := fixture.metadata.ResolveSessionProjectID(t.Context(), fixture.store.Meta().SessionID)
 	if err != nil {
@@ -3166,12 +3150,14 @@ func authorityTestRuntimePlan(t *testing.T, fixture sessionRuntimeFixture, clien
 	settings.Reviewer.Frequency = "off"
 	options := AgentRuntimePlanOptions{
 		RuntimeInputs: runtimewire.RuntimeInputs{
-			Settings:              settings,
-			MainWorkspaceRoot:     fixture.config.WorkspaceRoot,
-			FilesystemContext:     filesystem,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Client:                client,
+			MainWorkspaceRoot: fixture.config.WorkspaceRoot,
+			FilesystemContext: filesystem,
+			Client:            client,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
 	}
 	if len(onEvent) != 0 {

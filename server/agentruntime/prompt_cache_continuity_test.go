@@ -36,13 +36,13 @@ func (r *mutablePromptFacingSnapshotReloader) ReloadPromptFacingSnapshotConfig(c
 func TestBuildRequest_ReopenPreservesPromptCachePrefix(t *testing.T) {
 	fixture := newPromptCacheContinuityFixture(t)
 	fixture.assertPersistedProjectionParity(t)
-	originalReq, err := fixture.engine.buildRequest(context.Background(), "", true)
+	originalReq, err := fixture.engine.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build original request: %v", err)
 	}
 	reloaded, reopenedStore := fixture.reopen(t)
 	assertPersistedProjectionMatchesRuntime(t, capturePersistedProjectionFromStore(t, reopenedStore), captureRuntimeProjection(t, reloaded))
-	reloadedReq, err := reloaded.buildRequest(context.Background(), "", true)
+	reloadedReq, err := reloaded.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build reloaded request: %v", err)
 	}
@@ -349,7 +349,7 @@ func TestBuildRequest_ReopenPreservesShellStringToolOutputPayload(t *testing.T) 
 		EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand},
 		ToolPreambles: false,
 	})
-	reopenedFollowup, err := reopened.buildRequest(context.Background(), "", true)
+	reopenedFollowup, err := reopened.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build reopened request: %v", err)
 	}

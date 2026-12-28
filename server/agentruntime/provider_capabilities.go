@@ -7,5 +7,5 @@ import (
 )
 
 func (e *Engine) providerCapabilities(ctx context.Context) (llm.ProviderCapabilities, error) {
-	return e.connectionSnapshot().requestCapabilities, nil
+	return e.connectionSnapshot().RequestCapabilities, nil
 }

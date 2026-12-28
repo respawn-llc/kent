@@ -16,9 +16,10 @@ import (
 )
 
 type pendingQuestionBatch struct {
-	stepID         string
-	toolCallIDs    []string
-	unmaterialized map[string]struct{}
+	stepID             string
+	toolCallIDs        []string
+	unmaterialized     map[string]struct{}
+	attentionPublished bool
 }
 
 func (e *authorityRuntimeEntry) prepareBatch(stepID string, toolCallIDs []string) error {
@@ -61,9 +62,6 @@ func (e *authorityRuntimeEntry) finishCandidate(stepID, toolCallID string) bool 
 func (e *authorityRuntimeEntry) storePrompts(pending map[string]runtimeview.PendingPromptSnapshot) {
 	if len(pending) == 0 {
 		e.pending.Store(nil)
-		if e.batch != nil && len(e.batch.unmaterialized) == 0 {
-			e.batch = nil
-		}
 		return
 	}
 	if batch := e.batch; batch != nil {
@@ -85,6 +83,9 @@ func (e *authorityRuntimeEntry) beginPrompt(scopeID runtimeids.ExecutionScopeID,
 	if req.QuestionBatch != nil {
 		batch := e.batch
 		if batch == nil || batch.stepID != req.StepID || !slices.Equal(batch.toolCallIDs, req.QuestionBatch.BatchToolCallIDs) {
+			return runtimeview.PendingPromptSnapshot{}, false
+		}
+		if _, awaiting := batch.unmaterialized[toolCallID]; !awaiting {
 			return runtimeview.PendingPromptSnapshot{}, false
 		}
 		delete(batch.unmaterialized, toolCallID)

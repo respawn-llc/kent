@@ -51,7 +51,7 @@ func TestEnsureTaskQuiescentRejectsPublishedExactExecution(t *testing.T) {
 		}
 		fixture := newCurrentNodeQuestionFixture(t)
 		reference := currentNodeReferenceForControllerTest(t, "task-live-script", "node-script")
-		handle := startLiveTestWorkflowScript(t, fixture.controller, fixture.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
+		handle := startLiveTestWorkflowScript(t, fixture.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 			Command: sessionruntime.ScriptCommand{
 				Path: shellPath,
 				Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
@@ -79,7 +79,7 @@ func TestEnsureTaskQuiescentRejectsPublishedExactExecution(t *testing.T) {
 		reference := currentNodeReferenceForControllerTest(t, "task-finalizing-script", "node-script")
 		finalizeEntered := make(chan struct{})
 		releaseFinalize := make(chan struct{})
-		handle := startLiveTestWorkflowScript(t, fixture.controller, fixture.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
+		handle := startLiveTestWorkflowScript(t, fixture.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 			Command: sessionruntime.ScriptCommand{Path: shellPath, Args: []string{"-c", "exit 0"}},
 			Finalize: func(context.Context, sessionruntime.ExecutionScope, sessionruntime.ScriptResult, error) error {
 				close(finalizeEntered)
@@ -186,7 +186,7 @@ func (r retainedSessionReactivationPublicationRunner) PrepareCurrentNode(_ conte
 	if err != nil {
 		return CurrentNodePreparation{}, err
 	}
-	start := func(ctx context.Context, _ workflowruntime.TaskPromptDelivery, onRetire func(), controller workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
+	start := func(ctx context.Context, _ workflowruntime.TaskPromptDelivery, onRetire func(), controller *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
 		return r.authority.StartAgentExecution(ctx, sessionruntime.AgentExecutionRequest{
 			Descriptor: descriptor,
 			Workflow: &sessionruntime.WorkflowAgentExecution{
@@ -196,13 +196,15 @@ func (r retainedSessionReactivationPublicationRunner) PrepareCurrentNode(_ conte
 					CurrentNode: reference,
 				},
 				Config: &workflowruntime.CurrentNodeExecutionConfig{
-					Contract:       workflowruntime.CompletionContract{Transitions: []workflowruntime.CompletionTransition{{ID: "next"}}},
-					CompletionMode: workflowruntime.CompletionModeTool,
-					Controller:     controller,
-					Instructions: workflowruntime.TaskInstructions{
-						WorkflowID:  currentNodeControllerTestWorkflowID,
-						CurrentNode: reference,
+					PromptContract: workflowruntime.PromptContract{
+						Contract:       workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "next"}}},
+						CompletionMode: workflowruntime.CompletionModeTool,
+						Instructions: workflowruntime.TaskInstructions{
+							WorkflowID:  currentNodeControllerTestWorkflowID,
+							CurrentNode: reference,
+						},
 					},
+					Controller: controller,
 				},
 				OnRetire: onRetire,
 			},
@@ -220,7 +222,7 @@ func (r retainedSessionReactivationPublicationRunner) PrepareCurrentNode(_ conte
 func (retainedSessionReactivationPublicationRunner) PrepareScriptPublication(
 	context.Context,
 	workflow.CurrentNodeReference,
-	workflowruntime.Controller,
+	*CurrentNodeController,
 ) (CurrentNodeScriptPublication, error) {
 	return nil, nil
 }
@@ -552,7 +554,6 @@ func mustAgentCompletionStepID(t *testing.T, raw string) runtimeids.StepID {
 }
 
 func TestCurrentNodeControllerRejectsProtocolViolationsAfterScopeRetires(t *testing.T) {
-	sessionID := runtimeids.NewSessionID()
 	store := &currentNodeControllerStore{}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
 	controller := newCurrentNodeControllerForTest(t, store, &countingCurrentNodeRunner{}, authority, 1)
@@ -561,19 +562,14 @@ func TestCurrentNodeControllerRejectsProtocolViolationsAfterScopeRetires(t *test
 		_ = authority.Close(context.Background())
 	})
 	request := workflowruntime.ViolationRequest{
-		ScopeID:   runtimeids.NewExecutionScopeID(),
-		SessionID: &sessionID,
-		Kind:      workflowruntime.ViolationKindInvalidCompletion,
-		MaxCount:  2,
+		ScopeID:  runtimeids.NewExecutionScopeID(),
+		MaxCount: 2,
 	}
 
 	if _, err := controller.RecordProtocolViolation(context.Background(), request); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
 		t.Fatalf("record retired-scope protocol violation error = %v, want %v", err, sessionruntime.ErrExecutionNoLongerLive)
 	}
-	if err := controller.ResetProtocolViolationBudget(context.Background(), workflowruntime.ViolationResetRequest{
-		ScopeID:   request.ScopeID,
-		SessionID: &sessionID,
-	}); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
+	if err := controller.ResetProtocolViolationBudget(request.ScopeID); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
 		t.Fatalf("reset retired-scope protocol violation error = %v, want %v", err, sessionruntime.ErrExecutionNoLongerLive)
 	}
 }

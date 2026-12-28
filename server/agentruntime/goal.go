@@ -372,7 +372,7 @@ func (e *Engine) cascadeCompleteActiveGoalOnWorkflowCompletion(stepID string) {
 	if e == nil || e.store == nil {
 		return
 	}
-	if !e.WorkflowTerminalState().Completed {
+	if !e.WorkflowCompleted() {
 		return
 	}
 	e.goalMutationMu.Lock()
