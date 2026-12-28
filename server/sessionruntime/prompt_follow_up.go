@@ -44,9 +44,6 @@ func (s *executionPromptStore) subscribePromptFollowUp(
 	stepID runtimeids.StepID,
 	toolCallID runtimeids.ToolCallID,
 ) (serverapi.PromptFollowUpSubscription, error) {
-	if s == nil || s.authority == nil {
-		return nil, errors.New("session runtime authority is required")
-	}
 	resource, ok := s.scope.Resource()
 	if !ok {
 		return nil, errors.New("prompt follow-up requires an agent Session scope")

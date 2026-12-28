@@ -12,6 +12,12 @@ import (
 	"core/shared/runtimeids"
 )
 
+func (s *executionPromptStore) ResolvePromptBatch(ctx context.Context, stepID runtimeids.StepID, commands []PromptAnswerCommand) ([]PromptAnswerResult, error) {
+	return s.resolvePromptBatch(ctx, stepID, commands, func(answer preparedPromptAnswer) (bool, error) {
+		return s.resolveApproval(ctx, answer, nil)
+	})
+}
+
 func TestExecutionPromptStoreResolvePromptBatchValidatesAllMatchingEntriesBeforeMutation(t *testing.T) {
 	store, feed := newPromptBatchStore(t)
 	stepID := promptBatchStepID(t)

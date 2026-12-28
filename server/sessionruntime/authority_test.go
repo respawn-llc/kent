@@ -2639,7 +2639,7 @@ func TestPromptStoreMutationsDoNotRequireAuthorityLock(t *testing.T) {
 		&workflowRef,
 	)
 	feed := make(authorityPromptFeed, 2)
-	store := newExecutionPromptStore(authority, scope, feed)
+	store := newExecutionPromptStore(scope, feed)
 	request := tools.AskQuestionRequest{
 		ToolCallID: runtimeids.ToolCallID(uuid.NewString()), StepID: uuid.NewString(), Question: "Proceed?",
 	}

@@ -224,7 +224,19 @@ func newExecutionPromptStoreForTest(t *testing.T, feed ExecutionPromptFeed) exec
 	resource := runtimeids.NewSessionResourceRef(sessionID, 1)
 
 	scope := newAgentExecutionScope(runtimeids.NewExecutionScopeID(), resource, nil)
-	return newExecutionPromptStore(&Authority{}, scope, feed)
+	return newExecutionPromptStore(scope, feed)
+}
+
+func (s *executionPromptStore) hasPending() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.pending) != 0
+}
+
+func (s *executionPromptStore) hasPendingID(requestID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.pending[requestID] != nil
 }
 
 type gatedPromptFeed struct {

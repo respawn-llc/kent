@@ -90,14 +90,6 @@ func (a *Authority) ResolvePromptBatch(
 	})
 }
 
-func (s *executionPromptStore) ResolvePromptBatch(
-	ctx context.Context,
-	stepID runtimeids.StepID,
-	commands []PromptAnswerCommand,
-) ([]PromptAnswerResult, error) {
-	return s.resolvePromptBatch(ctx, stepID, commands, nil)
-}
-
 func (s *executionPromptStore) resolvePromptBatch(
 	ctx context.Context,
 	stepID runtimeids.StepID,
@@ -106,9 +98,6 @@ func (s *executionPromptStore) resolvePromptBatch(
 ) ([]PromptAnswerResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	if s == nil || s.authority == nil {
-		return nil, errors.New("session runtime authority is required")
 	}
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
@@ -152,10 +141,10 @@ func (s *executionPromptStore) resolvePromptBatch(
 		}
 		var resolved bool
 		var err error
-		if answer.entry.snapshot.Request.Approval && resolveApproval != nil {
+		if answer.entry.snapshot.Request.Approval {
 			resolved, err = resolveApproval(answer)
 		} else {
-			resolved, err = s.resolvePreparedPromptAnswer(ctx, answer)
+			resolved, err = s.resolveQuestion(answer)
 		}
 		if resolved {
 			results[answer.index].Outcome = PromptAnswerOutcomeResolved
@@ -167,13 +156,7 @@ func (s *executionPromptStore) resolvePromptBatch(
 	return results, nil
 }
 
-func (s *executionPromptStore) resolvePreparedPromptAnswer(ctx context.Context, answer preparedPromptAnswer) (bool, error) {
-	if answer.entry.snapshot.Request.Approval {
-		if answer.entry.approval == nil {
-			return false, errors.New("pending Approval lifecycle is required")
-		}
-		return s.resolveApproval(ctx, answer, nil)
-	}
+func (s *executionPromptStore) resolveQuestion(answer preparedPromptAnswer) (bool, error) {
 	entry := answer.entry
 	id := entry.snapshot.Request.ToolCallID
 	s.mu.Lock()
