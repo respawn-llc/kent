@@ -10492,7 +10492,7 @@ WITH locations AS (
     FROM json_each(CAST(?2 AS TEXT)) a
     CROSS JOIN workspaces w ON w.canonical_root_path = a.key COLLATE kent_workflow_path_v1
 )
-SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash FROM locations l CROSS JOIN workflow_sources s
+SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash, CAST(l.path AS TEXT) AS selected_path FROM locations l CROSS JOIN workflow_sources s
 ON s.workspace_id IS l.workspace_id AND s.path = l.path COLLATE kent_workflow_path_v1
 `
 
@@ -10501,21 +10501,30 @@ type WorkflowSourcesAtPathParams struct {
 	LocationsJson string
 }
 
-func (q *Queries) WorkflowSourcesAtPath(ctx context.Context, arg WorkflowSourcesAtPathParams) ([]WorkflowSource, error) {
+type WorkflowSourcesAtPathRow struct {
+	WorkflowID   runtimeids.WorkflowID
+	WorkspaceID  sql.NullString
+	Path         string
+	AppliedHash  []byte
+	SelectedPath string
+}
+
+func (q *Queries) WorkflowSourcesAtPath(ctx context.Context, arg WorkflowSourcesAtPathParams) ([]WorkflowSourcesAtPathRow, error) {
 	rows, err := q.db.QueryContext(ctx, workflowSourcesAtPath, arg.Path, arg.LocationsJson)
 	err = recordQueryError(ctx, err, workflowSourcesAtPath, 2)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []WorkflowSource
+	var items []WorkflowSourcesAtPathRow
 	for rows.Next() {
-		var i WorkflowSource
+		var i WorkflowSourcesAtPathRow
 		if err := recordQueryError(ctx, rows.Scan(
 			&i.WorkflowID,
 			&i.WorkspaceID,
 			&i.Path,
 			&i.AppliedHash,
+			&i.SelectedPath,
 		), workflowSourcesAtPath, 2); err != nil {
 			return nil, err
 		}

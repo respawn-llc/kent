@@ -91,8 +91,17 @@ func TestAttachWorkflowFileSharesAppliedDefinitionAcrossProjects(t *testing.T) {
 	if err != nil || status.Path != moved || status.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE || status.GetAppliedRevision() != 1 {
 		t.Fatalf("Locate: %+v %v", status, err)
 	}
-	status, err = s.WorkflowFileSourceStatus(ctx, isolatedTarget(&pb.FileSelection{Path: moved, WorkspaceId: &second.WorkspaceID}))
-	if err != nil || status.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE {
+	renamed := filepath.Join(first.CanonicalRoot, "Moved.kwf")
+	if err := os.Rename(moved, renamed); err != nil {
+		t.Fatal(err)
+	}
+	moved = renamed
+	selection.Path = filepath.Base(moved)
+	if _, err := s.LocateWorkflowFile(ctx, &pb.FileLocateRequest{WorkflowId: id.String(), Selection: selection}); err != nil {
+		t.Fatal(err)
+	}
+	status, err = s.WorkflowFileSourceStatus(ctx, &pb.FileTarget{Target: &pb.FileTarget_Project{Project: &pb.FileTarget_ProjectTarget{LinkId: link.Id, WorkspaceId: &second.WorkspaceID}}})
+	if err != nil || status.Path != moved || status.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE || status.GetAppliedRevision() != 1 {
 		t.Fatalf("Project 2 source: %+v %v", status, err)
 	}
 	record, err = s.store.ListWorkflowProjectLinks(ctx, id)

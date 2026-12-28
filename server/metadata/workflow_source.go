@@ -79,7 +79,7 @@ const (
 	LocateWorkflowSource
 )
 
-func workflowSourcesAtPath(ctx context.Context, q *sqlitegen.Queries, path string) ([]sqlitegen.WorkflowSource, []string, error) {
+func workflowSourcesAtPath(ctx context.Context, q *sqlitegen.Queries, path string) ([]sqlitegen.WorkflowSourcesAtPathRow, []string, error) {
 	roots, err := ancestorPaths(path)
 	if err != nil {
 		return nil, nil, err
@@ -157,6 +157,9 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 	if len(matches) == 1 {
 		m := matches[0]
 		result.Location.Path = m.Path
+		if phase == LocateWorkflowSource && m.SelectedPath != m.Path {
+			result.Location.Path, result.Relocated = m.SelectedPath, true
+		}
 		result.AppliedHash = m.AppliedHash
 		if m.WorkspaceID.Valid {
 			result.Location.WorkspaceID = &m.WorkspaceID.String
