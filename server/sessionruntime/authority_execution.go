@@ -165,12 +165,28 @@ func (e *execution) finish(runErr error, stopErr error) {
 	close(e.done)
 }
 
-func runtimeAbortFromError(err error) (bool, error) {
-	type runtimeAbort interface {
-		RuntimeAbortDisposition() (committed bool, cause error)
-	}
-	var abort runtimeAbort
+type runtimeAbortDisposition interface {
+	RuntimeAbortDisposition() (committed bool, cause error)
+}
+
+func runtimeAbortDispositionFromError(err error) (runtimeAbortDisposition, bool) {
+	var abort runtimeAbortDisposition
 	if !errors.As(err, &abort) {
+		return nil, false
+	}
+	return abort, true
+}
+
+// IsRuntimeAbort reports whether err carries the Runtime-abort disposition used
+// by the Session Runtime owner to retire a failed Engine.
+func IsRuntimeAbort(err error) bool {
+	_, ok := runtimeAbortDispositionFromError(err)
+	return ok
+}
+
+func runtimeAbortFromError(err error) (bool, error) {
+	abort, ok := runtimeAbortDispositionFromError(err)
+	if !ok {
 		return false, nil
 	}
 	_, cause := abort.RuntimeAbortDisposition()

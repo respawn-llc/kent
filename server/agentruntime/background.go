@@ -132,7 +132,7 @@ func (r runtimeReducer) BackgroundUpdate(_ context.Context, u backgroundUpdate) 
 		switch notice.policy {
 		case backgroundNoticePolicyCommitOnly:
 			if err := b.commitStagedDeveloperNotice(notice); err != nil {
-				b.abortRuntimeAfterBackgroundNoticeFailure(err)
+				b.engine.handleRuntimeAbort(err)
 				return struct{}{}, err
 			}
 		case backgroundNoticePolicyScheduleTurn:
@@ -163,61 +163,30 @@ func (b *defaultBackgroundNoticeScheduler) commitStagedDeveloperNotice(notice *q
 		sessionSteeringProvenance(),
 		steering.BackgroundNotice[*outputReducer](notice.event),
 	)
-	return backgroundNoticeCommitError(receipt.Committed, err)
+	return backgroundNoticeWriteOutcomeFromReceipt(receipt.Committed, err).runtimeAbort()
 }
 
-func backgroundNoticeCommitError(committed bool, err error) error {
-	if err == nil && committed {
-		return nil
-	}
-	if err == nil {
+type backgroundNoticeWriteOutcome struct {
+	committed bool
+	err       error
+}
+
+func backgroundNoticeWriteOutcomeFromReceipt(committed bool, err error) backgroundNoticeWriteOutcome {
+	if err == nil && !committed {
 		err = errors.New("background notice persistence did not commit")
 	}
-	return &resultGroupFatal{Committed: committed, Cause: err}
+	return backgroundNoticeWriteOutcome{committed: committed, err: err}
 }
 
-func (b *defaultBackgroundNoticeScheduler) abortRuntimeAfterBackgroundNoticeFailure(err error) {
-	fatal, isFatal := resultGroupFatalFromError(err)
-	if !isFatal {
-		b.engine.surfaceRunErrorRaw(err)
-		return
+func (outcome backgroundNoticeWriteOutcome) runtimeAbort() error {
+	if outcome.err == nil {
+		return nil
 	}
-	if fatal.Committed {
-		b.reportCommittedNoticeFailure(fatal)
-		return
-	}
-	if b.engine.stepLifecycle.requestRuntimeAbort(fatal) {
-		return
-	}
-	if !b.engine.launchLifecycleTask(func(context.Context) *resultGroupFatal {
-		message := runtimeAbortFeedbackMessage(fatal)
-		if message != "" {
-			if steerErr := b.engine.steerLifecycleClose(
-				steering.StreamingErrorUpdated[*outputReducer](&message),
-			); steerErr != nil {
-				b.engine.surfaceRunErrorRaw(steerErr)
-			}
-		}
-		b.engine.closeAdmissionAfterRuntimeAbort()
-		return fatal
-	}) {
-		b.engine.closeAdmissionAfterRuntimeAbort()
-	}
+	return &resultGroupFatal{Committed: outcome.committed, Cause: outcome.err}
 }
 
-func (b *defaultBackgroundNoticeScheduler) reportCommittedNoticeFailure(fatal *resultGroupFatal) {
-	if fatal == nil {
-		return
-	}
-	message := runtimeAbortFeedbackMessage(fatal)
-	if message == "" {
-		return
-	}
-	if err := b.engine.steerLifecycleClose(
-		steering.StreamingErrorUpdated[*outputReducer](&message),
-	); err != nil {
-		b.engine.surfaceRunErrorRaw(err)
-	}
+func (outcome backgroundNoticeWriteOutcome) ordinaryError() error {
+	return outcome.err
 }
 
 func (b *defaultBackgroundNoticeScheduler) markReadyLocked(notice *queuedBackgroundNotice) bool {
@@ -272,18 +241,15 @@ func (b *defaultBackgroundNoticeScheduler) commitDeferredDeveloperNotices(out *o
 		}
 		err := sessionOut.BackgroundNotice(deferred.event)
 		out.receipt = sessionOut.receipt
-		if err := backgroundNoticeCommitError(sessionOut.receipt.Committed, err); err != nil {
-			fatal, ok := resultGroupFatalFromError(err)
-			if !ok {
-				return err
-			}
-			if !fatal.Committed {
+		outcome := backgroundNoticeWriteOutcomeFromReceipt(sessionOut.receipt.Committed, err)
+		if outcome.err != nil {
+			if !outcome.committed {
 				return &resultGroupFatal{
 					Committed: false,
-					Cause:     errors.Join(postCommitErr, fatal.Cause),
+					Cause:     errors.Join(postCommitErr, outcome.err),
 				}
 			}
-			postCommitErr = errors.Join(postCommitErr, fatal.Cause)
+			postCommitErr = errors.Join(postCommitErr, outcome.err)
 		}
 	}
 }
@@ -447,16 +413,26 @@ func (b *defaultBackgroundNoticeScheduler) scheduleReadyNotice() {
 	}
 }
 
+func (b *defaultBackgroundNoticeScheduler) drainPendingNotices() []*queuedBackgroundNotice {
+	return b.removePendingNotices(func(notice *queuedBackgroundNotice) bool {
+		return notice.runnable()
+	})
+}
+
+func (b *defaultBackgroundNoticeScheduler) restorePendingNotices(notices []*queuedBackgroundNotice) {
+	if len(notices) == 0 {
+		return
+	}
+	b.mu.Lock()
+	b.pending = append(append([]*queuedBackgroundNotice(nil), notices...), b.pending...)
+	b.scheduled = false
+	b.mu.Unlock()
+}
+
 func (b *defaultBackgroundNoticeScheduler) flushPendingNotices(stepID string) (int, error) {
-	pending := b.pendingSnapshot()
+	pending := b.drainPendingNotices()
 	flushed := 0
-	var postCommitErr error
-	for _, notice := range pending {
-		if len(b.removePendingNotices(func(pending *queuedBackgroundNotice) bool {
-			return pending == notice
-		})) == 0 {
-			continue
-		}
+	for index, notice := range pending {
 		receipt, err := b.engine.steerWithCommitReceipt(
 			stepID,
 			steering.BackgroundNotice[*outputReducer](notice.event),
@@ -464,22 +440,15 @@ func (b *defaultBackgroundNoticeScheduler) flushPendingNotices(stepID string) (i
 		if receipt.Committed {
 			flushed++
 		}
-		if err := backgroundNoticeCommitError(receipt.Committed, err); err != nil {
-			fatal, ok := resultGroupFatalFromError(err)
-			if !ok {
-				return flushed, err
+		outcome := backgroundNoticeWriteOutcomeFromReceipt(receipt.Committed, err)
+		if outcome.err != nil {
+			restore := pending[index:]
+			if outcome.committed {
+				restore = pending[index+1:]
 			}
-			if !fatal.Committed {
-				return flushed, &resultGroupFatal{
-					Committed: false,
-					Cause:     errors.Join(postCommitErr, fatal.Cause),
-				}
-			}
-			postCommitErr = errors.Join(postCommitErr, fatal.Cause)
+			b.restorePendingNotices(restore)
+			return flushed, outcome.ordinaryError()
 		}
-	}
-	if postCommitErr != nil {
-		return flushed, &resultGroupFatal{Committed: true, Cause: postCommitErr}
 	}
 	return flushed, nil
 }
@@ -572,11 +541,7 @@ func (b *defaultBackgroundNoticeScheduler) runQueuedNotices(ctx context.Context)
 		}
 		flushed, flushErr := b.flushPendingNotices(stepID)
 		if flushErr != nil {
-			fatal, isFatal := resultGroupFatalFromError(flushErr)
-			if !isFatal || !fatal.Committed {
-				return flushErr
-			}
-			b.reportCommittedNoticeFailure(fatal)
+			return flushErr
 		}
 		if flushed == 0 {
 			return nil

@@ -180,9 +180,9 @@ func (s *defaultExclusiveStepLifecycle) finishStep(stepID string, options exclus
 	return err
 }
 
-func (s *defaultExclusiveStepLifecycle) requestRuntimeAbort(fatal *resultGroupFatal) bool {
+func (s *defaultExclusiveStepLifecycle) requestRuntimeAbort(fatal *resultGroupFatal) {
 	if fatal == nil {
-		return false
+		return
 	}
 	s.mu.Lock()
 	run := s.active
@@ -191,7 +191,8 @@ func (s *defaultExclusiveStepLifecycle) requestRuntimeAbort(fatal *resultGroupFa
 	}
 	if run == nil || run.closing {
 		s.mu.Unlock()
-		return false
+		s.engine.abortIdleRuntime(fatal)
+		return
 	}
 	if run.runtimeAbort == nil {
 		run.runtimeAbort = fatal
@@ -202,7 +203,6 @@ func (s *defaultExclusiveStepLifecycle) requestRuntimeAbort(fatal *resultGroupFa
 	if cancel != nil {
 		cancel()
 	}
-	return true
 }
 
 func (s *defaultExclusiveStepLifecycle) takeRuntimeAbort(stepID string) *resultGroupFatal {
@@ -246,14 +246,7 @@ func (s *defaultExclusiveStepLifecycle) finishRuntimeAbort(
 		publishLiveRunFinished()
 	}
 	s.engine.surfaceRunErrorRaw(errors.Join(ancillaryErr, publicationErr))
-	message := runtimeAbortFeedbackMessage(fatal)
-	if message != "" {
-		if streamErr := s.engine.steerLifecycleClose(
-			steering.StreamingErrorUpdated[*outputReducer](&message),
-		); streamErr != nil {
-			ancillaryErr = errors.Join(ancillaryErr, streamErr)
-		}
-	}
+	ancillaryErr = errors.Join(ancillaryErr, s.engine.reportRuntimeAbortDiagnostic(fatal))
 	s.engine.closeAdmissionAfterRuntimeAbort()
 	return &resultGroupRuntimeAbort{
 		fatal:     fatal,

@@ -418,7 +418,7 @@ func prepareWriteStdinResultGroupCall(t *testing.T, engine *Engine, stepID strin
 	return call
 }
 
-func TestFlushPendingBackgroundNoticesContinuesAfterCommittedObserverFailure(t *testing.T) {
+func TestFlushPendingUserInjectionsRestoresOnlyLaterNoticeAfterCommittedObserverFailure(t *testing.T) {
 	observerErr := errors.New("background notice observer failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
 	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
@@ -436,17 +436,7 @@ func TestFlushPendingBackgroundNoticesContinuesAfterCommittedObserverFailure(t *
 		t.Fatalf("flush error = %v, want observer failure", err)
 	}
 	pending := scheduler.pendingSnapshot()
-	if len(pending) != 0 {
-		t.Fatalf("pending notices after committed observer failure = %+v, want both commits settled", pending)
-	}
-	committedNoticeIDs := map[string]bool{}
-	for _, message := range engine.transcriptRuntimeState().SnapshotMessages() {
-		if message.MessageType == nil || *message.MessageType != llm.MessageTypeBackgroundNotice || message.Name == nil {
-			continue
-		}
-		committedNoticeIDs[*message.Name] = true
-	}
-	if !committedNoticeIDs["first"] || !committedNoticeIDs["second"] {
-		t.Fatalf("committed background notice IDs = %+v, want both ordered completions", committedNoticeIDs)
+	if len(pending) != 1 || pending[0].event.ID != "second" {
+		t.Fatalf("pending notices after committed failure = %+v", pending)
 	}
 }

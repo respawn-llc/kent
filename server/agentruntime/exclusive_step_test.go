@@ -1015,9 +1015,7 @@ func TestExclusiveStepRuntimeAbortClosesAdmission(t *testing.T) {
 				},
 				func(_ context.Context, _ string) error {
 					if requestRuntimeAbort {
-						if !lifecycle.requestRuntimeAbort(fatal) {
-							t.Fatal("runtime abort was not attached to the active Step")
-						}
+						lifecycle.requestRuntimeAbort(fatal)
 						return context.Canceled
 					}
 					return fatal
