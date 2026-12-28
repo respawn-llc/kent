@@ -42,11 +42,10 @@ func DefaultGenerationRetrySchedule() GenerationRetrySchedule {
 type GenerationAttempt func(context.Context, StreamCallbacks, func()) (Response, error)
 
 type GenerationRetryOptions struct {
-	Schedule          GenerationRetrySchedule
-	Policy            GenerationRetryPolicy
-	Callbacks         StreamCallbacks
-	OnAttemptReset    func()
-	OnAttemptFinished func()
+	Schedule       GenerationRetrySchedule
+	Policy         GenerationRetryPolicy
+	Callbacks      StreamCallbacks
+	OnAttemptReset func()
 }
 
 // GenerateWithRetry owns generation-attempt policy; callers retain observation
@@ -100,9 +99,6 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		}
 		return attempt(ctx, callbacks, func() {
 			done.Store(true)
-			if options.OnAttemptFinished != nil {
-				options.OnAttemptFinished()
-			}
 		})
 	})
 }

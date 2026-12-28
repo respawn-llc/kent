@@ -78,7 +78,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 		next = replacement.snapshot()
 		release = next.Client
 		defer func() { resultErr = errors.Join(resultErr, closeModelClient(release)) }()
-		if err := ValidateSessionProviderChange(e.eventLog, replacement.TransportCapabilities); err != nil {
+		if err := ValidateSessionProviderChange(e.eventLog, next.TransportCapabilities); err != nil {
 			return nil, err
 		}
 	}
@@ -90,7 +90,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 	if replacement == nil {
 		return next, nil
 	}
-	if err := e.store.SetConnectionID(*replacement.ID); err != nil {
+	if err := e.store.SetConnectionID(*next.ID); err != nil {
 		return nil, err
 	}
 	e.mu.Lock()
@@ -98,7 +98,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 	e.transcriptState.bindTokenEstimator(next.TokenEstimator)
 	e.mu.Unlock()
 	release = current.Client
-	notice := config.ConnectionReplacement{Previous: *current.ID, Current: *replacement.ID}
+	notice := config.ConnectionReplacement{Previous: *current.ID, Current: *next.ID}
 	if err := e.steer(stepID, steering.ConnectionFallback[*outputReducer](notice)); err != nil {
 		return nil, err
 	}

@@ -761,6 +761,30 @@ func TestStandaloneCompactionStartsWithoutPriorAgentTurnState(t *testing.T) {
 	}
 }
 
+func TestReviewerReportsInvalidTurnStateOnce(t *testing.T) {
+	server := httptest.NewServer(nativeResponsesSocketHandler(t, func(json.RawMessage) []string {
+		const invalid = `{"type":"response.metadata","headers":{"x-codex-turn-state":" bad"}}`
+		return append([]string{invalid, invalid}, runtimeFinalAnswerEvents(`{"suggestions":[]}`)...)
+	}))
+	t.Cleanup(server.Close)
+	client := llm.NewResponsesClient(newProviderTurnStateTransport(t, server, "account-1"), nil)
+	var diagnostics int
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
+		Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol", Client: client},
+		OnEvent: func(event Event) {
+			if event.Kind == EventProviderTurnStateInvalid {
+				diagnostics++
+			}
+		},
+	})
+	if _, err := runReviewerSuggestionsInActiveTestRun(t, t.Context(), engine, client); err != nil {
+		t.Fatal(err)
+	}
+	if diagnostics != 1 {
+		t.Fatalf("invalid turn state diagnostics: %d", diagnostics)
+	}
+}
+
 func TestInvalidProviderTurnStateDoesNotChangeSuccessfulModelOutcome(t *testing.T) {
 	var requestedStates []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {

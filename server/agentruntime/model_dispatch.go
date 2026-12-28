@@ -38,13 +38,13 @@ func (request cacheObservedRequest) generate(ctx context.Context, callbacks llm.
 	return response, nil
 }
 
-func (request cacheObservedRequest) compact(ctx context.Context, onProviderReturn func()) (llm.CompactionResponse, error) {
+func (request cacheObservedRequest) compact(ctx context.Context) (llm.CompactionResponse, error) {
 	c, ok := request.client.(llm.CompactionClient)
 	if !ok {
 		return llm.CompactionResponse{}, errors.New("model compaction client is unavailable")
 	}
 	response, err := c.Compact(ctx, request.request)
-	if err := request.finishAttempt(onProviderReturn, err, response.ProviderEvidence, response.Usage); err != nil {
+	if err := request.finishAttempt(nil, err, response.ProviderEvidence, response.Usage); err != nil {
 		return llm.CompactionResponse{}, err
 	}
 	if err := stampProducedItems(response.OutputItems, response.ProviderEvidence.ProviderID); err != nil {

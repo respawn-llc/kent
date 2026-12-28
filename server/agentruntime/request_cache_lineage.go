@@ -47,9 +47,9 @@ type preparedCacheRequestObservation struct {
 }
 
 type cacheObservedRequest struct {
-	client          llm.Client
-	request         llm.Request
-	observeResponse func(modelcontract.ProviderUsageEvidence, llm.Usage) error
+	client        llm.Client
+	request       llm.Request
+	finishAttempt func(func(), error, modelcontract.ProviderUsageEvidence, llm.Usage) error
 }
 
 type requestCacheTracker struct {
@@ -288,26 +288,21 @@ func (e *Engine) prepareObservedDispatch(
 	if err := e.observePromptCacheRequest(stepID, prepared); err != nil {
 		return cacheObservedRequest{}, err
 	}
+	reportTurnState := e.turnStateReporter(stepID, request.CodexDispatch)
 	return cacheObservedRequest{
 		client:  client,
 		request: request,
-		observeResponse: func(evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {
-			return e.observeProviderResponse(provenance, request, purpose, prepared, evidence, usage)
+		finishAttempt: func(onProviderReturn func(), err error, evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {
+			if onProviderReturn != nil {
+				onProviderReturn()
+			}
+			reportTurnState()
+			if err != nil {
+				return err
+			}
+			return observationFailure(e.observeProviderResponse(provenance, request, purpose, prepared, evidence, usage))
 		},
 	}, nil
-}
-
-func (r cacheObservedRequest) finishAttempt(onProviderReturn func(), err error, evidence modelcontract.ProviderUsageEvidence, usage llm.Usage) error {
-	if onProviderReturn != nil {
-		onProviderReturn()
-	}
-	if err != nil {
-		return err
-	}
-	if r.observeResponse == nil {
-		panic("cache-observed request has no response observer")
-	}
-	return observationFailure(r.observeResponse(evidence, usage))
 }
 
 func cacheWarningEntryVisibility(mode config.CacheWarningMode) transcript.EntryVisibility {
