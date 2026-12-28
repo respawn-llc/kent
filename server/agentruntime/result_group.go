@@ -157,20 +157,16 @@ func (c *resultGroupCollector) readyPrefix() []resultGroupSlot {
 	return c.slots[c.cursor:end]
 }
 
-func (c *resultGroupCollector) result(callID runtimeids.ToolCallID) (tools.Result, bool, error) {
+func (c *resultGroupCollector) result(callID runtimeids.ToolCallID) (*tools.Result, error) {
 	if c == nil {
-		return tools.Result{}, false, errors.New("result group collector is required")
+		return nil, errors.New("result group collector is required")
 	}
 	for _, slot := range c.slots {
-		if slot.call.CallID != callID {
-			continue
+		if slot.call.CallID == callID {
+			return slot.result, nil
 		}
-		if slot.result == nil {
-			return tools.Result{}, false, nil
-		}
-		return cloneToolResult(*slot.result), true, nil
 	}
-	return tools.Result{}, false, fmt.Errorf("result group call %q is not in the roster", callID)
+	return nil, fmt.Errorf("result group call %q is not in the roster", callID)
 }
 
 func (c *resultGroupCollector) advanceReadyPrefix(count int) error {
@@ -289,11 +285,10 @@ func (e *Engine) abortResultGroupForOperationalFailure(
 	steerErr := e.steerRuntimeClose(
 		stepID, steering.ResultGroupOperationalFailure[*outputReducer](collector, cause),
 	)
-	fatal := collector.fatalSnapshot()
-	if fatal == nil {
-		fatal, _ = collector.abortOperational(errors.Join(cause, steerErr))
+	if fatal := collector.fatalSnapshot(); fatal != nil {
+		return fatal
 	}
-	return fatal
+	return &resultGroupFatal{Cause: errors.Join(cause, steerErr)}
 }
 
 func (c *resultGroupCollector) close() error {

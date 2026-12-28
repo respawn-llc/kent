@@ -1205,18 +1205,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 		return nil, false, err
 	}
 	abortBeforeLocalExecution := func(cause error) ([]tools.Result, bool, error) {
-		fatal := e.abortResultGroupForOperationalFailure(
-			stepID,
-			collector,
-			cause,
-		)
-		postJoin, coordinateErr := e.coordinateAcceptedResponsePostJoin(
-			stepID,
-			prepared,
-			collector,
-			fatal,
-		)
-		return postJoin.results, false, coordinateErr
+		return nil, false, e.abortResultGroupForOperationalFailure(stepID, collector, cause)
 	}
 	for _, ref := range executionCalls.order {
 		if ref.source != acceptedResponseCallHosted {
@@ -1324,12 +1313,14 @@ func (e *Engine) coordinateAcceptedResponsePostJoin(
 	executeErr error,
 ) (acceptedResponsePostJoinOutcome, error) {
 	if collector.fatalSnapshot() == nil {
+		if fatal, ok := resultGroupFatalFromError(executeErr); ok {
+			return acceptedResponsePostJoinOutcome{}, fatal
+		}
 		for _, preparedCall := range prepared {
 			call := preparedCall.call
-			if _, completed, resultErr := collector.result(call.ID); resultErr != nil {
-				e.abortResultGroupForOperationalFailure(stepID, collector, resultErr)
-				break
-			} else if completed {
+			if result, resultErr := collector.result(call.ID); resultErr != nil {
+				return acceptedResponsePostJoinOutcome{}, e.abortResultGroupForOperationalFailure(stepID, collector, resultErr)
+			} else if result != nil {
 				continue
 			}
 			interrupted := missingToolOutputInterruptedResult(
@@ -1340,16 +1331,12 @@ func (e *Engine) coordinateAcceptedResponsePostJoin(
 				collector,
 				interrupted,
 			)); err != nil {
-				if fatal := collector.fatalSnapshot(); fatal != nil {
-					break
-				}
-				e.abortResultGroupForOperationalFailure(stepID, collector, fmt.Errorf(
+				return acceptedResponsePostJoinOutcome{}, e.abortResultGroupForOperationalFailure(stepID, collector, fmt.Errorf(
 					"semantic close failed to report interrupted tool result (call_id=%s tool=%s): %w",
 					call.ID,
 					call.Name,
 					err,
 				))
-				break
 			}
 		}
 	}
@@ -1378,17 +1365,17 @@ func resultGroupResultsForPreparedCalls(
 ) ([]tools.Result, error) {
 	results := make([]tools.Result, len(prepared))
 	for index, preparedCall := range prepared {
-		result, found, err := collector.result(preparedCall.call.ID)
+		result, err := collector.result(preparedCall.call.ID)
 		if err != nil {
 			return nil, err
 		}
-		if !found {
+		if result == nil {
 			return nil, fmt.Errorf(
 				"result group call %q has no completed result after close",
 				preparedCall.call.ID,
 			)
 		}
-		results[index] = result
+		results[index] = cloneToolResult(*result)
 	}
 	return results, nil
 }

@@ -112,6 +112,21 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 	}
 }
 
+func TestPostJoinPreservesOperationalAbortBeforeMissingResultSynthesis(t *testing.T) {
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	collector := testResultGroupCollector(t, "failed")
+	cause := errors.New("tool start failed")
+	fatal := &resultGroupFatal{Cause: cause}
+	_, err := engine.coordinateAcceptedResponsePostJoin(
+		runtimeTestStepID("failed-start"),
+		[]executorToolCall{{call: llm.ToolCall{ID: "failed", Name: string(toolspec.ToolExecCommand)}}},
+		collector, errors.Join(context.Canceled, fatal),
+	)
+	if !errors.Is(err, cause) {
+		t.Fatalf("operational failure lost at join: %v", err)
+	}
+}
+
 func TestSemanticCloseSteeringFailureAbortsResultGroupWithoutPanicking(t *testing.T) {
 	t.Parallel()
 	engine := mustNewTestEngine(
@@ -135,7 +150,7 @@ func TestSemanticCloseSteeringFailureAbortsResultGroupWithoutPanicking(t *testin
 	engine.closed.Store(true)
 
 	_, err = engine.coordinateAcceptedResponsePostJoin(
-		"step",
+		runtimeTestStepID("shutdown"),
 		[]executorToolCall{{call: call, toolID: toolspec.ToolExecCommand, knownTool: true}},
 		collector,
 		context.Canceled,

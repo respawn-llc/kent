@@ -236,8 +236,8 @@ func TestResultGroupCollectorFatalAbortKeepsFirstCauseAndIgnoresReports(t *testi
 	if err != nil {
 		t.Fatalf("report after abort: %v", err)
 	}
-	if _, present, err := collector.result("first"); err != nil || present {
-		t.Fatalf("late report after abort: present=%v error=%v", present, err)
+	if result, err := collector.result("first"); err != nil || result != nil {
+		t.Fatalf("late report after abort: result=%v error=%v", result, err)
 	}
 	fatal := collector.fatalSnapshot()
 	if fatal == nil || fatal.Committed || !errors.Is(fatal.Cause, firstCause) {
