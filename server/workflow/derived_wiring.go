@@ -99,33 +99,22 @@ func deriveWiring(
 			targetKind = target.Kind()
 			targetRole = NodeSubagentRole(target)
 		}
-		selector := EdgeSelectorApplicability{
-			Assignee: SelectorApplicability{Reason: SelectorApplicabilityTopology},
-			Thinking: SelectorApplicability{Reason: SelectorApplicabilityTopology},
-		}
-		if sourceExists && targetExists {
-			selector = ResolveEdgeSelectorApplicability(
-				edge,
-				source.Kind(),
-				targetKind,
-				fanOut,
-				catalog,
-				targetRole,
-			)
-		}
-		derived.selectorApplicabilityByEdge[edge.ID] = selector
-		if !sourceExists || source.Kind() == NodeKindStart || source.Kind() == NodeKindJoin {
+		if !sourceExists {
+			derived.selectorApplicabilityByEdge[edge.ID] = EdgeSelectorApplicability{
+				Assignee: SelectorApplicability{Reason: SelectorApplicabilityTopology},
+				Thinking: SelectorApplicability{Reason: SelectorApplicabilityTopology},
+			}
 			continue
 		}
-		requiredFields := edgeParameterFields(edge)
-		requiredFields = filterProtectedParameterFields(edge, requiredFields, protectedParameterConsumptionForEdge(
-			edge,
-			source.Kind(),
-			targetKind,
-			targetRole,
-			fanOut,
-			catalog,
-		))
+		policy := resolveTransitionSelectionPolicy(TransitionParameterContractRequest{
+			Edge: edge, SourceKind: source.Kind(), TargetKind: targetKind,
+			TargetRole: targetRole, FanOut: fanOut, Catalog: catalog,
+		})
+		derived.selectorApplicabilityByEdge[edge.ID] = policy.applicability
+		if source.Kind() == NodeKindStart || source.Kind() == NodeKindJoin {
+			continue
+		}
+		requiredFields := filterProtectedParameterFields(edge, edgeParameterFields(edge), policy.consumption)
 		if len(requiredFields) == 0 {
 			continue
 		}
@@ -271,14 +260,11 @@ func (w *DerivedWiring) deriveJoinAggregateParameters(
 		fields := edgeParameterFields(edge)
 		if group, exists := groupsByID[edge.TransitionGroupID]; exists {
 			if source, exists := nodesByID[group.SourceNodeID]; exists {
-				fields = filterProtectedParameterFields(edge, fields, protectedParameterConsumptionForEdge(
-					edge,
-					source.Kind(),
-					join.Kind(),
-					NodeSubagentRole(join),
-					false,
-					catalog,
-				))
+				policy := resolveTransitionSelectionPolicy(TransitionParameterContractRequest{
+					Edge: edge, SourceKind: source.Kind(), TargetKind: join.Kind(),
+					TargetRole: NodeSubagentRole(join), Catalog: catalog,
+				})
+				fields = filterProtectedParameterFields(edge, fields, policy.consumption)
 			}
 		}
 		if len(fields) == 0 {
@@ -322,24 +308,6 @@ func (w *DerivedWiring) deriveJoinAggregateParameters(
 		}
 	}
 	w.joinOutputFieldsByNode[NodeIDOf(join)] = aggregate
-}
-
-func protectedParameterConsumptionForEdge(
-	edge Edge,
-	sourceKind NodeKind,
-	targetKind NodeKind,
-	targetRole string,
-	fanOut bool,
-	catalog TargetAgentCatalog,
-) ProtectedParameterConsumption {
-	return PlanTransitionProtectedParameterConsumption(TransitionParameterContractRequest{
-		Edge:       edge,
-		SourceKind: sourceKind,
-		TargetKind: targetKind,
-		TargetRole: targetRole,
-		FanOut:     fanOut,
-		Catalog:    catalog,
-	})
 }
 
 func filterProtectedParameterFields(
