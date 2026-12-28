@@ -29,11 +29,6 @@ type preparedFinalizedToolCompletion struct {
 	records              []session.EventRecordPayload
 }
 
-type appliedFinalizedToolCompletion struct {
-	completionProvenance TranscriptCommittedRowProvenance
-	feedbackProvenance   *TranscriptCommittedRowProvenance
-}
-
 func (e *Engine) prepareFinalizedToolCompletion(
 	completion finalizedToolCompletion,
 ) (preparedFinalizedToolCompletion, error) {
@@ -73,12 +68,11 @@ func (e *Engine) prepareFinalizedToolCompletion(
 }
 
 func (e *Engine) applyPreparedFinalizedToolCompletion(
-	stepID *string,
 	prepared preparedFinalizedToolCompletion,
 	records []session.EventRecord,
-) (appliedFinalizedToolCompletion, error) {
+) ([]Event, error) {
 	if len(records) != len(prepared.records) {
-		return appliedFinalizedToolCompletion{}, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"apply finalized tool completion received %d records, want %d",
 			len(records),
 			len(prepared.records),
@@ -86,43 +80,32 @@ func (e *Engine) applyPreparedFinalizedToolCompletion(
 	}
 	completionProvenance, err := transcriptProvenanceFromRecord(records[0])
 	if err != nil {
-		return appliedFinalizedToolCompletion{}, err
+		return nil, err
 	}
 	e.transcriptRuntimeState().RecordStoredToolCompletion(prepared.storedCompletion)
 	if prepared.hasBackgroundSession {
 		e.backgroundFlow.ConsumePendingBackgroundNotice(prepared.backgroundSessionID)
 	}
-	applied := appliedFinalizedToolCompletion{
-		completionProvenance: completionProvenance,
+	result := cloneToolResult(prepared.storedCompletion.Result)
+	events := []Event{{
+		Kind: EventToolCallCompleted, StepID: records[0].StepID(), ToolResult: &result,
+		CommittedTranscriptChanged: true, CommittedProvenance: &completionProvenance,
+	}}
+	if prepared.feedback != nil {
+		provenance, err := transcriptProvenanceFromRecord(records[1])
+		if err != nil {
+			return nil, err
+		}
+		stepID := records[1].StepID()
+		entry := localEntryChatEntryForStep(*prepared.feedback, stepID)
+		e.transcriptRuntimeState().CountLocalEntry(*entry)
+		events = append(events, Event{
+			Kind: EventLocalEntryAdded, StepID: stepID, LocalEntry: entry,
+			CommittedTranscriptChanged: true, CommittedProvenance: &provenance,
+		})
 	}
-	if prepared.feedback == nil {
-		return applied, nil
-	}
-	feedbackProvenance, err := transcriptProvenanceFromRecord(records[1])
-	if err != nil {
-		return appliedFinalizedToolCompletion{}, err
-	}
-	e.transcriptRuntimeState().CountLocalEntry(
-		*localEntryChatEntryForStep(*prepared.feedback, stepID),
-	)
-	applied.feedbackProvenance = &feedbackProvenance
-	return applied, nil
-}
-
-func (e *Engine) publishCommittedFinalizedToolCompletion(
-	completionStepID *string, feedbackStepID *string,
-	completion preparedFinalizedToolCompletion,
-	completionProvenance, feedbackProvenance *TranscriptCommittedRowProvenance,
-) error {
-	result := cloneToolResult(completion.storedCompletion.Result)
 	e.transcriptRuntimeState().CompleteLiveTool(result.CallID)
-	err := e.emitRaw(Event{Kind: EventToolCallCompleted, ToolResult: &result,
-		CommittedTranscriptChanged: true, CommittedProvenance: cloneTranscriptCommittedRowProvenance(completionProvenance)}.withStepID(completionStepID))
-	if completion.feedback == nil {
-		return err
-	}
-	entry := localEntryChatEntryForStep(*completion.feedback, feedbackStepID)
-	return errors.Join(err, e.emitRaw(Event{Kind: EventLocalEntryAdded, LocalEntry: entry, CommittedTranscriptChanged: true, CommittedProvenance: cloneTranscriptCommittedRowProvenance(feedbackProvenance)}.withStepID(feedbackStepID)))
+	return events, nil
 }
 
 func (e *Engine) prepareStoredToolCompletion(

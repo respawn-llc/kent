@@ -311,11 +311,7 @@ func (out *outputReducer) ResultGroupReport(collector *resultGroupCollector, uni
 		if collector.state != resultGroupCollectorActive {
 			return err
 		}
-		fatal, abortErr := collector.abortOperational(fmt.Errorf("report result group call %q: %w", unit.CallID, err))
-		if abortErr != nil {
-			return errors.Join(err, abortErr)
-		}
-		return fatal
+		return collector.abortOperational(fmt.Errorf("report result group call %q: %w", unit.CallID, err))
 	}
 	return nil
 }
@@ -324,11 +320,7 @@ func (out *outputReducer) ResultGroupOperationalFailure(collector *resultGroupCo
 	if collector == nil || cause == nil {
 		return errors.New("result group failure requires collector and cause")
 	}
-	fatal, err := collector.abortOperational(cause)
-	if err != nil {
-		return err
-	}
-	return fatal
+	return collector.abortOperational(cause)
 }
 
 func (out *outputReducer) ResultGroupFlush(collector *resultGroupCollector) error {
@@ -668,8 +660,4 @@ func cloneToolResult(result tools.Result) tools.Result {
 	copyResult.QuestionAnswer = cloneAskQuestionAnswer(result.QuestionAnswer)
 	copyResult.AnsweredBySessionID = cloneOptionalRuntimeSessionID(result.AnsweredBySessionID)
 	return copyResult
-}
-
-func (e *Engine) emitResultGroupProjectionEvent(event Event) error {
-	return e.emitRaw(event)
 }
