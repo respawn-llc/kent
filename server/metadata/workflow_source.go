@@ -140,9 +140,10 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 			return result, err
 		}
 	}
+	needAnchor := len(matches) == 0 || phase == LocateWorkflowSource && matches[0].ExactRoot == 0
 	var anchor *sqlitegen.Workspace
-	if phase == PrepareWorkflowSource || len(matches) == 0 {
-		result.ValidationRoot, anchor, err = workflowContext(ctx, q, roots, selectedWorkspace, project, len(matches) == 0)
+	if phase == PrepareWorkflowSource || needAnchor {
+		result.ValidationRoot, anchor, err = workflowContext(ctx, q, roots, selectedWorkspace, project, needAnchor)
 		if err != nil {
 			return result, err
 		}
@@ -156,15 +157,18 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 	}
 	if len(matches) == 1 {
 		m := matches[0]
-		result.Location.Path = m.Path
-		if phase == LocateWorkflowSource && m.SelectedPath != m.Path {
-			result.Location.Path, result.Relocated = m.SelectedPath, true
-		}
 		result.AppliedHash = m.AppliedHash
-		if m.WorkspaceID.Valid {
-			result.Location.WorkspaceID = &m.WorkspaceID.String
+		if !needAnchor {
+			result.Location = WorkflowLocation{Path: m.Path, WorkspaceID: OptionalString(m.WorkspaceID)}
+			if phase == LocateWorkflowSource {
+				result.Location.Path = m.SelectedPath
+				result.Relocated = m.SelectedPath != m.Path
+			}
+			return result, nil
 		}
-	} else if anchor != nil {
+		result.Relocated = true
+	}
+	if anchor != nil {
 		result.Location.WorkspaceID = &anchor.ID
 		result.Location.Path, err = filepath.Rel(anchor.CanonicalRootPath, path)
 	}

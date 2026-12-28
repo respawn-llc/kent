@@ -16,6 +16,44 @@ func isolatedTarget(selection *pb.FileSelection) *pb.FileTarget {
 	return &pb.FileTarget{Target: &pb.FileTarget_Isolated{Isolated: selection}}
 }
 
+func TestLocateWorkflowFileAcrossWorkspaceRootSpellings(t *testing.T) {
+	ctx, s, first, m := newWorkflowServiceTestContextWithMetadata(t)
+	ownServiceTaskOperations(t, s)
+	settings := chatcontext.NewFixedRootWorkspaceResolver(m, "", config.LoadOptions{}, config.Load)
+	root := filepath.Join(first.CanonicalRoot, "workspace")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	project, err := m.CreateProjectForWorkspaceWithKey(ctx, root, "Nested", "NESTED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.CreateWorkflowFile(ctx, &pb.FileCreateRequest{
+		ProjectId: &project.ProjectID, Name: "Shared",
+		Destination: &pb.FileSelection{Path: filepath.Join(root, "shared.kwf")},
+	}, settings)
+	if err != nil || created.GetApply().GetLink() == nil {
+		t.Fatal(created, err)
+	}
+	dest := filepath.Join(first.CanonicalRoot, "Workspace", "shared.kwf")
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(created.Saved.Path, dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LocateWorkflowFile(ctx, &pb.FileLocateRequest{
+		WorkflowId: created.Saved.Draft.WorkflowId, Selection: &pb.FileSelection{Path: dest},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	target := &pb.FileTarget{Target: &pb.FileTarget_Project{Project: &pb.FileTarget_ProjectTarget{LinkId: created.Apply.Link.Id}}}
+	opened, err := s.OpenWorkflowFile(ctx, target, settings)
+	if err != nil || opened.GetSource().GetPath() != dest || opened.GetSource().GetAppliedRevision() != 1 || opened.GetEdit() == nil {
+		t.Fatalf("linked Open: %+v %v", opened.GetSource(), err)
+	}
+}
+
 func TestAttachWorkflowFileSharesAppliedDefinitionAcrossProjects(t *testing.T) {
 	ctx, s, first, m := newWorkflowServiceTestContextWithMetadata(t)
 	ownServiceTaskOperations(t, s)
