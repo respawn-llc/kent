@@ -9,6 +9,7 @@ import {
   RadioGroup,
   ScrollRegion,
   Spinner,
+  useReducedMotion,
 } from "@/ui";
 import { StaticMarkdown, PromptOptionRow } from "@/ui/markdown";
 import { usePathFormatter } from "@/app-facade";
@@ -61,15 +62,16 @@ function PromptPickerContent({
   const focusedAnswerElement = useRef<HTMLElement | null>(null);
   const previousCurrent = useRef(state.current);
   const field = editorRef ?? localField;
+  const reducedMotion = useReducedMotion();
   useLayoutEffect(() => {
     answerArea.current?.focus();
   }, []);
   useLayoutEffect(() => {
     if (!collapsed) return;
-    scrollRegion.current?.scrollTo({ top: 0 });
+    scrollRegion.current?.scrollTo({ top: 0, behavior: reducedMotion ? "instant" : "smooth" });
     const active = document.activeElement;
     if (active instanceof HTMLElement && form.current?.contains(active)) active.blur();
-  }, [collapsed]);
+  }, [collapsed, reducedMotion]);
   useLayoutEffect(() => {
     if (previousCurrent.current !== state.current) {
       const focusWasLost =

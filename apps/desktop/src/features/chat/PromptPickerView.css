@@ -30,10 +30,15 @@
   max-height: var(--chat-composer-form-max-height);
 }
 
-/* Preserve the mounted form's geometry while showing only the Question in the fold. */
+.chat-prompt-picker-controls,
+.chat-prompt-picker-commentary {
+  clip-path: inset(0);
+  transition: clip-path var(--motion-reveal);
+}
+
 .chat-prompt-picker[data-collapsed="true"] .chat-prompt-picker-controls,
 .chat-prompt-picker[data-collapsed="true"] .chat-prompt-picker-commentary {
-  visibility: hidden;
+  clip-path: inset(0 0 100% 0);
 }
 
 .chat-prompt-picker[data-collapsed="true"] {
@@ -80,6 +85,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .chat-prompt-picker-size {
+    transition: none;
+  }
+
+  .chat-prompt-picker-controls,
+  .chat-prompt-picker-commentary {
     transition: none;
   }
 }
