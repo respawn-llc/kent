@@ -1359,6 +1359,14 @@ func TestPrepareTaskExecutionRootRetriesCleanRetainedRootExplicitly(t *testing.T
 	if got := waitForFileText(t, countPath); got != "2" {
 		t.Fatalf("total attempts across two actions = %q, want 2", got)
 	}
+	// Later preparation can fail after setup but before the Task is started.
+	reused, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base)
+	if err != nil || taskWorktreeID(reused.Worktree) != taskWorktreeID(retried.Worktree) {
+		t.Fatalf("reuse prepared checkout = %+v, %v", reused, err)
+	}
+	if got := waitForFileText(t, countPath); got != "2" {
+		t.Fatalf("setup ran again after success: %q attempts", got)
+	}
 }
 
 func TestPrepareTaskExecutionRootRetriesIgnoredOrEmptyChangedRootInPlace(t *testing.T) {

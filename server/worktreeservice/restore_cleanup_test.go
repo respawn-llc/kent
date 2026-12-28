@@ -10,6 +10,29 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
+func TestInitialBindingFailureRollsBackWorktreeRegistration(t *testing.T) {
+	env := newServiceTestEnv(t)
+	task, _ := createTaskWorktreeTestTask(t, env)
+	base := resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)
+	if _, err := env.store.DB().ExecContext(env.ctx, `
+		CREATE TRIGGER fail_binding BEFORE UPDATE OF managed_worktree_id ON tasks
+		BEGIN SELECT RAISE(ABORT, 'binding failed'); END;
+		CREATE TRIGGER protect_worktrees BEFORE DELETE ON worktrees
+		BEGIN SELECT RAISE(ABORT, 'cannot delete'); END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base); err == nil {
+		t.Fatal("Start succeeded despite binding failure")
+	}
+	if _, err := env.store.DB().ExecContext(env.ctx, `DROP TRIGGER fail_binding`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base); err != nil {
+		t.Fatalf("retry after binding failure: %v", err)
+	}
+}
+
 func TestRestoreLockedTaskWorktreeRetainsOriginalBindingAfterWriteFailure(t *testing.T) {
 	failures := map[string]string{
 		"registration": `
