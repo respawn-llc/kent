@@ -38,7 +38,7 @@ func TestBuildReviewerTranscriptMessagesSummarizesViewImagePayloads(t *testing.T
 		},
 	}
 
-	got := buildReviewerTranscriptMessages(messages)
+	_, _, got := reviewerInput(llm.ItemsFromMessages(messages))
 	if len(got) != 2 {
 		t.Fatalf("reviewer transcript messages = %d, want 2 (%+v)", len(got), got)
 	}
@@ -184,7 +184,7 @@ func TestReviewerRebuildRetainsGenerationSkillsWithoutMutatingMainTranscript(t *
 		persistedSkills,
 		{Role: llm.RoleUser, Content: textutil.Value("request")},
 	}
-	items := reviewerItemsFromMessages(messages)
+	items := llm.ItemsFromMessages(messages)
 	original := llm.CloneResponseItems(items)
 	disabledPolicy := config.ResolveSkillPolicy(config.Settings{SkillToggles: map[string]bool{"review-skill": false}})
 	rebuilt, err := buildReviewerRequestItemsWithBuilder(

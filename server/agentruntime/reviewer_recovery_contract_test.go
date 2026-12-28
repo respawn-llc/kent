@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"strings"
 	"testing"
 
 	"core/server/llm"
@@ -46,14 +47,13 @@ func TestLocalEntryDoesNotMutateChatOnAppendFailure(t *testing.T) {
 }
 
 func TestBuildReviewerTranscriptMessagesKeepsOrphanToolOutputEntry(t *testing.T) {
-	items := buildReviewerTranscriptItems([]llm.ResponseItem{{
+	_, _, messages := reviewerInput([]llm.ResponseItem{{
 		Type:   llm.ResponseItemTypeFunctionCallOutput,
 		CallID: textutil.Value("orphan-call"),
 		Name:   textutil.Value("tool"),
 		Output: []byte(`{"ok":true}`),
 	}})
-	if len(items) != 1 || items[0].Type != llm.ResponseItemTypeMessage ||
-		items[0].Role == nil || *items[0].Role != llm.RoleUser {
-		t.Fatalf("orphan tool output Reviewer projection = %+v", items)
+	if len(messages) != 1 || messages[0].Role != llm.RoleUser || !strings.Contains(messageContent(messages[0]), `"ok"`) {
+		t.Fatalf("orphan tool output Reviewer projection = %+v", messages)
 	}
 }

@@ -23,7 +23,7 @@ func (e *Engine) fitCompactionInstructions(ctx context.Context, out *compactionO
 	if err != nil {
 		return err
 	}
-	meta, _ := splitMetaContextItems(input)
+	meta, _ := scanMetaContext(input, nil)
 	collector := newMetaContextCollector(nil)
 	collector.addMessages(meta)
 	projection := collector.result().Projection()
