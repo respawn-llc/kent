@@ -253,13 +253,11 @@ func TestBackgroundFinalAnswerAppliesRuntimeMutationAtStepBoundary(t *testing.T)
 		Model:                   "gpt-6-sol",
 		SupportedThinkingValues: []string{"low", "medium"},
 	})
-	scheduler := engine.backgroundFlow
-	scheduler.queueDeveloperNotice(BackgroundShellEvent{Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "background process completed"}, false)
-
 	backgroundDone := make(chan error, 1)
 	go func() {
-		_, err := scheduler.runQueuedNotices(t.Context())
-		backgroundDone <- err
+		backgroundDone <- engine.RunBackgroundShellContinuation(t.Context(), BackgroundShellEvent{
+			Type: BackgroundShellEventCompleted, ID: "shell", NoticeText: "background process completed",
+		})
 	}()
 	select {
 	case <-providerStarted:

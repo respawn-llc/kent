@@ -197,10 +197,14 @@ func TestRetainedStopPublicationHandsOffBackgroundCompletion(t *testing.T) {
 	}
 	pendingWorkTestWait(t, persisting, "claim loss persistence")
 	engine.finishGoalLoop()
-	pendingWorkTestNoError(t, engine.RunBackgroundShellContinuation(t.Context(), BackgroundShellEvent{
-		Type: BackgroundShellEventCompleted, ID: "shell", State: "completed",
-	}))
+	done := make(chan error, 1)
+	go func() {
+		done <- engine.RunBackgroundShellContinuation(t.Context(), BackgroundShellEvent{
+			Type: BackgroundShellEventCompleted, ID: "shell", State: "completed",
+		})
+	}()
 	allowPersistence()
+	pendingWorkTestNoError(t, <-done)
 	waitEngineLifecycleTasks(t, engine)
 	if len(client.calls) != 1 {
 		t.Fatalf("background provider calls = %d, want one", len(client.calls))

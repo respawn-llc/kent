@@ -42,7 +42,6 @@ func (s *defaultExclusiveStepLifecycle) beginRetainedStopLocked() func() error {
 				slog.Error("publish retained Run claim loss", "error", err)
 			}
 			s.endPublication()
-			s.scheduleIdleWork(true)
 			return nil
 		}) {
 			s.endPublication()

@@ -1898,6 +1898,58 @@ func TestIdleSessionStartsBackgroundContinuation(t *testing.T) {
 	}
 }
 
+func TestBackgroundContinuationKeepsItsExecutionThroughStepAdmission(t *testing.T) {
+	event := runtimewirefixture.BackgroundCompletionEvent(t, t.Context(), "1000", runtimeids.NewSessionID().String(), t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newSessionRuntimeFixture(t)
+		sessionID := lifecycleSessionID(t, fixture)
+		client := make(lifecycleRequestCaptureClient)
+		plan := authorityTestRuntimePlan(t, fixture, &client)
+		attachment := openLifecycleRuntime(t, fixture.authority, sessionID, &plan)
+		started, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		done := make(chan error, 1)
+		go func() {
+			done <- fixture.authority.WithCurrentRuntime(t.Context(), sessionID, func(ctx context.Context, engine *runtime.Engine) error {
+				return engine.RunWhenIdle(ctx, runtime.ActiveKindRuntimeMaintenance, func() error {
+					close(started)
+					<-release
+					return nil
+				})
+			})
+		}()
+		<-started
+		event.Snapshot.OwnerSessionID = sessionID.String()
+		correlation, err := runtimeids.NewExecutionCorrelation(runtimeids.NewExecutionScopeID(), attachment.Generation())
+		if err != nil {
+			t.Fatal(err)
+		}
+		event.Snapshot.ExecutionCorrelation = &correlation
+		if !fixture.authority.routeBackgroundEvent(event) {
+			t.Fatal("terminal background event was not delivered")
+		}
+		synctest.Wait()
+		waiting, live := fixture.authority.SessionExecution(sessionID)
+		if !live {
+			t.Error("background execution retired before Step admission")
+		}
+		unblock()
+		synctest.Wait()
+		running, live := fixture.authority.SessionExecution(sessionID)
+		client.await(t)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !live || waiting == nil || running.Scope().ID() != waiting.Scope().ID() {
+			t.Fatal("provider request lost its admitting execution")
+		}
+		if err := running.Wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestBackgroundCompletionAfterFinalStepStartsContinuationAfterExecutionRetires(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	sessionID := lifecycleSessionID(t, fixture)

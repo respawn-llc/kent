@@ -113,16 +113,20 @@ func (b *defaultBackgroundNoticeScheduler) QueueBackgroundShellContinuation(evt 
 	if !evt.Type.IsTerminal() {
 		return
 	}
-	b.queueDeveloperNotice(evt, true)
+	b.appendDeveloperNotice(evt, true)
+	b.ScheduleIfIdle()
 }
 
 func (b *defaultBackgroundNoticeScheduler) RunBackgroundShellContinuation(ctx context.Context, evt BackgroundShellEvent) error {
 	if !evt.Type.IsTerminal() {
 		return nil
 	}
-	b.queueDeveloperNotice(evt, false)
-	_, err := b.runQueuedNotices(ctx)
-	return err
+	// The caller owns an execution scope. Keep it through Step admission and
+	// delivery, including when an earlier Step is publishing its result.
+	return b.engine.stepLifecycle.RunNext(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindBackground}, func(stepCtx context.Context, stepID string) error {
+		b.appendDeveloperNotice(evt, true)
+		return b.runNoticeStep(stepCtx, stepID)
+	})
 }
 
 func backgroundShellDeveloperNotice(evt BackgroundShellEvent) llm.Message {
@@ -166,14 +170,6 @@ func formatBackgroundShellCompact(evt BackgroundShellEvent) string {
 	return text
 }
 
-func (b *defaultBackgroundNoticeScheduler) queueDeveloperNotice(evt BackgroundShellEvent, schedule bool) {
-	b.appendDeveloperNotice(evt, true)
-	if !schedule || b.engine.stepLifecycle.IsBusy() {
-		return
-	}
-	b.scheduleReadyNotice()
-}
-
 func (b *defaultBackgroundNoticeScheduler) appendDeveloperNotice(evt BackgroundShellEvent, ready bool) *queuedBackgroundNotice {
 	evt.ExitCode = textutil.Pointer(evt.ExitCode)
 	notice := &queuedBackgroundNotice{
@@ -191,40 +187,15 @@ func (b *defaultBackgroundNoticeScheduler) activateDeveloperNotice(notice *queue
 	if notice == nil {
 		return
 	}
-	shouldSchedule := false
 	b.mu.Lock()
 	for _, pending := range b.pending {
-		if pending != notice {
-			continue
+		if pending == notice {
+			pending.ready = true
+			break
 		}
-		pending.ready = true
-		if !b.scheduled && !b.engine.stepLifecycle.IsBusy() {
-			b.scheduled = true
-			shouldSchedule = true
-		}
-		break
 	}
 	b.mu.Unlock()
-	if shouldSchedule {
-		if !b.engine.launchLifecycleTask(b.processQueuedNotices) {
-			b.clearScheduled()
-		}
-	}
-}
-
-func (b *defaultBackgroundNoticeScheduler) scheduleReadyNotice() {
-	shouldSchedule := false
-	b.mu.Lock()
-	if hasReadyBackgroundNotice(b.pending) && !b.scheduled {
-		b.scheduled = true
-		shouldSchedule = true
-	}
-	b.mu.Unlock()
-	if shouldSchedule {
-		if !b.engine.launchLifecycleTask(b.processQueuedNotices) {
-			b.clearScheduled()
-		}
-	}
+	b.ScheduleIfIdle()
 }
 
 func (b *defaultBackgroundNoticeScheduler) drainPendingNotices() []*queuedBackgroundNotice {
@@ -355,7 +326,7 @@ func harvestedBackgroundCompletionSessionID(res tools.Result) (string, bool, err
 }
 
 func (b *defaultBackgroundNoticeScheduler) processQueuedNotices(ctx context.Context) *resultGroupFatal {
-	if _, err := b.runQueuedNotices(ctx); err != nil {
+	if err := b.runQueuedNotices(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil
 		}
@@ -369,34 +340,31 @@ func (b *defaultBackgroundNoticeScheduler) processQueuedNotices(ctx context.Cont
 	return nil
 }
 
-func (b *defaultBackgroundNoticeScheduler) runQueuedNotices(ctx context.Context) (assistant llm.Message, err error) {
+func (b *defaultBackgroundNoticeScheduler) runQueuedNotices(ctx context.Context) error {
 	if len(b.pendingSnapshot()) == 0 {
 		b.clearScheduled()
-		return llm.Message{}, nil
+		return nil
 	}
-	err = b.engine.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindBackground}, func(stepCtx context.Context, stepID string) error {
-		if err := b.engine.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
-			return err
-		}
-		flushed, flushErr := b.flushPendingNotices(stepID)
-		if flushErr != nil {
-			return flushErr
-		}
-		if flushed == 0 {
-			return nil
-		}
-		msg, runErr := b.engine.runStepLoop(stepCtx, stepID)
-		assistant = msg
-		return runErr
-	})
-	if err != nil && b.HasPendingNotices() {
+	err := b.engine.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindBackground}, b.runNoticeStep)
+	if err != nil {
 		b.clearScheduled()
 	}
 	if errors.Is(err, ErrAgentBusy) {
-		b.clearScheduled()
-		return llm.Message{}, nil
+		return nil
 	}
-	return assistant, err
+	return err
+}
+
+func (b *defaultBackgroundNoticeScheduler) runNoticeStep(ctx context.Context, stepID string) error {
+	if err := b.engine.ensureMetaContextForRequest(ctx, stepID); err != nil {
+		return err
+	}
+	flushed, err := b.flushPendingNotices(stepID)
+	if err != nil || flushed == 0 {
+		return err
+	}
+	_, err = b.engine.runStepLoop(ctx, stepID)
+	return err
 }
 
 func (b *defaultBackgroundNoticeScheduler) pendingSnapshot() []*queuedBackgroundNotice {
