@@ -472,47 +472,6 @@ func (s *Store) LockedContract() *LockedContract {
 	return cloneLockedContract(s.meta.Locked)
 }
 
-func (s *Store) PromptFacingMetadataSnapshot() PromptFacingMetadataSnapshot {
-	meta := s.Meta()
-	if meta.ChatSettings != nil {
-		meta.ChatSettings.Thinking = nil
-	}
-	return PromptFacingMetadataSnapshot{
-		ConnectionID:                  meta.ConnectionID,
-		Name:                          meta.Name,
-		FirstPromptPreview:            meta.FirstPromptPreview,
-		Continuation:                  cloneContinuationContext(meta.Continuation),
-		ChatSettings:                  cloneChatSettingsOverrides(meta.ChatSettings),
-		Locked:                        cloneLockedContract(meta.Locked),
-		WorkflowSnapshot:              cloneWorkflowSnapshot(meta.WorkflowSnapshot),
-		ActiveWorkflowAssignment:      cloneMessageRecord(meta.ActiveWorkflowAssignment),
-		ActiveWorkflowAssignmentState: cloneActiveWorkflowAssignmentState(meta.ActiveWorkflowAssignmentState),
-	}
-}
-
-func (s *Store) RestorePromptFacingMetadata(snapshot PromptFacingMetadataSnapshot) error {
-	return s.mutateAndPersist(func(meta *Meta) error {
-		meta.Name = textutil.Pointer(snapshot.Name)
-		meta.ConnectionID = textutil.Pointer(snapshot.ConnectionID)
-		meta.FirstPromptPreview = snapshot.FirstPromptPreview
-		meta.Continuation = cloneContinuationContext(snapshot.Continuation)
-		settings := cloneChatSettingsOverrides(snapshot.ChatSettings)
-		if meta.ChatSettings != nil && meta.ChatSettings.Thinking != nil {
-			if settings == nil {
-				settings = &ChatSettingsOverrides{}
-			}
-			settings.Thinking = meta.ChatSettings.Thinking
-		}
-		meta.ChatSettings = settings
-		meta.Locked = cloneLockedContract(snapshot.Locked)
-		meta.WorkflowSnapshot = cloneWorkflowSnapshot(snapshot.WorkflowSnapshot)
-		meta.ActiveWorkflowAssignment = cloneMessageRecord(snapshot.ActiveWorkflowAssignment)
-		meta.ActiveWorkflowAssignmentState = cloneActiveWorkflowAssignmentState(snapshot.ActiveWorkflowAssignmentState)
-		meta.UpdatedAt = time.Now().UTC()
-		return nil
-	})
-}
-
 func (s *Store) mutateAndPersist(mutator func(*Meta) error) error {
 	_, err := s.updateMetadata(func(next *Meta) (metadataEdit, error) {
 		if err := s.requireMetadataPersistenceLocked(); err != nil {

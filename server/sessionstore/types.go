@@ -236,17 +236,3 @@ func (m Meta) EffectiveCategory() sessioncontract.SessionCategory {
 // ActiveWorkflowAssignmentState marks an authoritative projection, including
 // the valid state where no executable Workflow assignment is active.
 type ActiveWorkflowAssignmentState struct{}
-
-// PromptFacingMetadataSnapshot captures metadata that Session planning may
-// change before a Workflow assignment commits.
-type PromptFacingMetadataSnapshot struct {
-	ConnectionID                  *config.ConnectionID
-	Name                          *string
-	FirstPromptPreview            string
-	Continuation                  *ContinuationContext
-	ChatSettings                  *ChatSettingsOverrides
-	Locked                        *LockedContract
-	WorkflowSnapshot              *WorkflowSnapshot
-	ActiveWorkflowAssignment      *MessageRecord
-	ActiveWorkflowAssignmentState *ActiveWorkflowAssignmentState
-}
