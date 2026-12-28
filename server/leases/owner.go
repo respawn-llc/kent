@@ -16,10 +16,15 @@ type Owner struct {
 	views        sync.Map
 	observations map[*Dependency]struct{}
 	announced    map[runtimeids.SessionID]map[string]announcement
+	lost         map[runtimeids.SessionID]*ClearedClaims
 }
 
 func New() *Owner {
-	return &Owner{pools: make(map[string]*pool), announced: make(map[runtimeids.SessionID]map[string]announcement)}
+	return &Owner{
+		pools:     make(map[string]*pool),
+		announced: make(map[runtimeids.SessionID]map[string]announcement),
+		lost:      make(map[runtimeids.SessionID]*ClearedClaims),
+	}
 }
 
 type pool struct {

@@ -127,7 +127,7 @@ func TestStopReleasesRetainedRunClaimsDuringMaintenance(t *testing.T) {
 	})
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestWait(t, started, "maintenance")
-	persisting, allowPersistence := gate.BlockNext()
+	_, allowPersistence := gate.BlockNext()
 	defer allowPersistence()
 	returned := make(chan struct{})
 	go func() {
@@ -147,12 +147,11 @@ func TestStopReleasesRetainedRunClaimsDuringMaintenance(t *testing.T) {
 		t.Fatalf("wait outcome: %+v", result)
 	}
 	unblock()
-	pendingWorkTestWait(t, persisting, "claim loss persistence")
 	allowPersistence()
 	pendingWorkTestNoError(t, <-done)
 }
 
-func startRetainedGoalRunWithLease(t *testing.T, store *session.Store, client llm.Client) *Engine {
+func startRetainedGoalRunWithLease(t *testing.T, store *session.Store, client llm.Client) (*Engine, *leases.Owner) {
 	t.Helper()
 	owner := leases.New()
 	t.Cleanup(owner.Close)
@@ -162,52 +161,48 @@ func startRetainedGoalRunWithLease(t *testing.T, store *session.Store, client ll
 	pendingWorkTestNoError(t, engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{
 		EmitRunState: true, ActiveKind: ActiveKindGoalLoop,
 	}, func(context.Context, string) error { return nil }))
-	return engine
+	return engine, owner
 }
 
 func TestRetainedStopNoticeSurvivesImmediateRuntimeClose(t *testing.T) {
 	store := mustCreateFileTestSession(t)
-	engine := startRetainedGoalRunWithLease(t, store, &fakeClient{})
+	engine, owner := startRetainedGoalRunWithLease(t, store, &fakeClient{})
 	if stopped, err := engine.TryInterruptActiveRun(); err != nil || !stopped {
 		t.Fatalf("Stop: stopped=%v err=%v", stopped, err)
 	}
 	engine.finishGoalLoop()
 	pendingWorkTestNoError(t, engine.Close())
+	if loss := owner.Holdings(store.Identity().ID).Lost; loss == nil || len(loss.Released) != 1 || loss.Released[0] != "held" {
+		t.Fatalf("loss after Runtime close = %+v", loss)
+	}
 	client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
-	resumed := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	resumed := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", Leases: owner})
 	_, err := resumed.SubmitUserMessage(t.Context(), "continue")
 	pendingWorkTestNoError(t, err)
-	for _, msg := range requestMessages(client.calls[0]) {
-		if msg.Role == llm.RoleDeveloper && msg.MessageType != nil && *msg.MessageType == llm.MessageTypeErrorFeedback {
-			return
-		}
+	if owner.Holdings(store.Identity().ID).Lost != nil {
+		t.Fatal("accepted request left the resource loss pending")
 	}
-	t.Fatal("next model request missed the resource loss notice")
 }
 
-func TestRetainedStopPublicationHandsOffBackgroundCompletion(t *testing.T) {
+func TestRetainedStopDeliversQueuedBackgroundCompletion(t *testing.T) {
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
 	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
-	engine := startRetainedGoalRunWithLease(t, store, client)
+	engine, owner := startRetainedGoalRunWithLease(t, store, client)
 	persisting, allowPersistence := gate.BlockNext()
 	defer allowPersistence()
 	if stopped, err := engine.TryInterruptActiveRun(); err != nil || !stopped {
 		t.Fatalf("Stop: stopped=%v err=%v", stopped, err)
 	}
-	pendingWorkTestWait(t, persisting, "claim loss persistence")
 	engine.finishGoalLoop()
-	done := make(chan error, 1)
-	go func() {
-		done <- engine.RunBackgroundShellContinuation(t.Context(), BackgroundShellEvent{
-			Type: BackgroundShellEventCompleted, ID: "shell", State: "completed",
-		})
-	}()
+	engine.QueueBackgroundShellContinuation(BackgroundShellEvent{
+		Type: BackgroundShellEventCompleted, ID: "shell", State: "completed",
+	})
+	pendingWorkTestWait(t, persisting, "developer context")
 	allowPersistence()
-	pendingWorkTestNoError(t, <-done)
 	waitEngineLifecycleTasks(t, engine)
-	if len(client.calls) != 1 {
-		t.Fatalf("background provider calls = %d, want one", len(client.calls))
+	if loss := owner.Holdings(store.Identity().ID).Lost; len(client.calls) != 1 || loss != nil {
+		t.Fatalf("background provider calls = %d, pending loss = %+v", len(client.calls), loss)
 	}
 }
 

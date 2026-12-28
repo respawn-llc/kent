@@ -80,6 +80,7 @@ The first command requests a device slot for up to 90 minutes of waiting. That d
 - Ordinary interactive turn end, client detachment and idle Runtime retirement must not release leases. A background shell may still be using the resource.
 - Stopping active execution, interruption, execution failure, Session archive or deletion must automatically release that Session's leases and cancel its pending claims. Cleanup must not depend on a human command. An idle `kent run stop` remains a no-op.
 - Releasing a lease must not stop an independent background shell. On the next authorized model work after interruption, Kent must tell the agent which resources it lost. It must never restart a stopped agent just to clean up.
+- Kent must deliver lost-resource details through ordinary developer context. Pending details must survive Runtime replacement within the same server lifetime. A server restart discards undelivered details.
 
 ## Developer reminders
 

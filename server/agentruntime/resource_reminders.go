@@ -11,6 +11,16 @@ import (
 
 func resourceNotice(snapshot leases.Holdings, followUp bool) string {
 	var lines []string
+	if lost := snapshot.Lost; lost != nil {
+		lines = append(lines, "The previous execution ended unsuccessfully. Kent cleared these resource claims:")
+		for _, name := range lost.Released {
+			lines = append(lines, fmt.Sprintf("Released lease %q.", name))
+		}
+		for _, name := range lost.Canceled {
+			lines = append(lines, fmt.Sprintf("Canceled pending claim for %q.", name))
+		}
+		lines = append(lines, "Claim these resources again if you still need them.")
+	}
 	for _, name := range snapshot.Removed {
 		lines = append(lines, fmt.Sprintf("This Session released resource %q.", name))
 	}

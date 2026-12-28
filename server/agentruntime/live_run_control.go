@@ -187,7 +187,6 @@ func (e *Engine) TryInterruptActiveRun() (bool, error) {
 		stoppedMessages    []QueuedUserMessage
 		goalLoop           bool
 		orphaned           bool
-		publishLoss        func() error
 	)
 	tracker := goalLoopInterruptTracker{engine: e}
 	interruptedSnapshot, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot, target interruptionTarget) {
@@ -212,7 +211,7 @@ func (e *Engine) TryInterruptActiveRun() (bool, error) {
 			e.goalLoopState().Stop()
 		}
 		if liveRunInterrupted && target == interruptRetainedRun {
-			publishLoss = e.stepLifecycle.beginRetainedStopLocked()
+			e.cfg.Leases.Interrupt(e.liveRun.sessionID)
 		}
 	})
 	tracker.resolve(err, interruptedSnapshot)
@@ -224,9 +223,6 @@ func (e *Engine) TryInterruptActiveRun() (bool, error) {
 			errors.New("running Live Run has no active Step or pending continuation"))
 		_, feedback := runtimeErrorFeedback(diagnostic)
 		err = errors.Join(err, e.steerInterruption(feedback))
-	}
-	if publishLoss != nil {
-		err = errors.Join(err, publishLoss())
 	}
 	return liveRunInterrupted || interruptedSnapshot != nil, err
 }

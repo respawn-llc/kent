@@ -19,6 +19,7 @@ type Holding struct {
 
 // Holdings carries the exact grants used to prepare one Developer notice.
 type Holdings struct {
+	Lost          *ClearedClaims
 	Current       []Holding
 	Removed       []string
 	Changed       bool
@@ -32,7 +33,7 @@ func (o *Owner) Holdings(id runtimeids.SessionID) Holdings {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	previous := o.announced[id]
-	var snapshot Holdings
+	snapshot := Holdings{Lost: o.lost[id], Changed: o.lost[id] != nil}
 	for name, p := range o.pools {
 		g := p.held(id)
 		if g == nil {
@@ -62,6 +63,9 @@ func (o *Owner) Holdings(id runtimeids.SessionID) Holdings {
 func (o *Owner) Announced(id runtimeids.SessionID, snapshot Holdings, followUp bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if snapshot.Lost != nil && o.lost[id] == snapshot.Lost {
+		delete(o.lost, id)
+	}
 	if len(snapshot.Current) == 0 {
 		delete(o.announced, id)
 		return
@@ -72,16 +76,4 @@ func (o *Owner) Announced(id runtimeids.SessionID, snapshot Holdings, followUp b
 		next[h.Name] = announcement{h.Grant.ID, followUp || announced && last.id == h.Grant.ID && last.followedUp}
 	}
 	o.announced[id] = next
-}
-
-func (o *Owner) AnnouncedRelease(id runtimeids.SessionID, resources []string) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	previous := o.announced[id]
-	for _, name := range resources {
-		delete(previous, name)
-	}
-	if len(previous) == 0 {
-		delete(o.announced, id)
-	}
 }

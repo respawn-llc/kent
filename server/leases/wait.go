@@ -100,10 +100,34 @@ type ClearedClaims struct {
 	Canceled []string
 }
 
-func (o *Owner) Clear(s runtimeids.SessionID) ClearedClaims {
+func (o *Owner) Clear(s runtimeids.SessionID) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.clearClaims([]runtimeids.SessionID{s})
+	o.clearClaims([]runtimeids.SessionID{s})
+}
+
+func (o *Owner) Interrupt(s runtimeids.SessionID) {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	lost := o.clearClaims([]runtimeids.SessionID{s})
+	if len(lost.Released)+len(lost.Canceled) == 0 {
+		return
+	}
+	for _, name := range lost.Released {
+		delete(o.announced[s], name)
+	}
+	if previous := o.lost[s]; previous != nil {
+		lost.Released = append(lost.Released, previous.Released...)
+		lost.Canceled = append(lost.Canceled, previous.Canceled...)
+	}
+	slices.Sort(lost.Released)
+	slices.Sort(lost.Canceled)
+	lost.Released = slices.Compact(lost.Released)
+	lost.Canceled = slices.Compact(lost.Canceled)
+	o.lost[s] = &lost
 }
 
 // RemoveSessions clears claims and delivery cursors after committed removal.
@@ -113,6 +137,7 @@ func (o *Owner) RemoveSessions(sessions ...runtimeids.SessionID) {
 	o.clearClaims(sessions)
 	for _, s := range sessions {
 		delete(o.announced, s)
+		delete(o.lost, s)
 	}
 }
 
@@ -145,6 +170,8 @@ func (o *Owner) clearClaims(sessions []runtimeids.SessionID) ClearedClaims {
 func (o *Owner) Close() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	clear(o.announced)
+	clear(o.lost)
 	for _, p := range o.pools {
 		for len(p.queue) > 0 {
 			p.finish(p.queue[0], Result{Canceled: true})

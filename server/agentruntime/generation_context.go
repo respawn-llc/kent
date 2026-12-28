@@ -147,7 +147,8 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	reminders := e.compactionRunningShellReminder()
 	id := e.SessionIdentity().ID
 	holdings := e.cfg.Leases.Holdings(id)
-	if len(holdings.Current) > 0 {
+	includeResources := len(holdings.Current) > 0 || holdings.Lost != nil
+	if includeResources {
 		reminders = append(reminders, llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value(resourceNotice(holdings, false))})
 	}
 	record, err := prepareGenerationContext(session.CompactionEngine(pending.replacement.Engine), meta, reminders)
@@ -155,7 +156,7 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 		return session.CommitReceipt{}, err
 	}
 	receipt, err := e.steerWithCommitReceipt(stepID, steering.GenerationContext[*outputReducer](record))
-	if receipt.Committed && len(holdings.Current) > 0 {
+	if receipt.Committed && includeResources {
 		e.cfg.Leases.Announced(id, holdings, false)
 	}
 	if err != nil {

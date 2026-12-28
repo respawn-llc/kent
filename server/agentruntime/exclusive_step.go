@@ -222,10 +222,8 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	runtimeAbort *resultGroupFatal,
 ) (error, error, func()) {
 	publishExternalLifecycle := s.activeOwnsExternalLifecycle()
-	stoppedStandaloneCompaction, publicationErr := s.beginTerminalPublication(stepID, status)
-	if publicationErr != nil {
-		err = errors.Join(err, publicationErr)
-	}
+	stoppedStandaloneCompaction := s.beginTerminalPublication(stepID, status)
+	var publicationErr error
 	var assistant *llm.Message
 	var content *string
 	if status == RunStatusCompleted && err == nil && snapshot != nil {
@@ -240,7 +238,7 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	if publishExternalLifecycle && snapshot != nil && s.engine.cfg.StepLifecycle != nil {
 		if publishErr := s.engine.cfg.StepLifecycle(s.engine.SessionID(), *snapshot); publishErr != nil {
 			publishErr = fmt.Errorf("publish step ended: %w", publishErr)
-			publicationErr = errors.Join(publicationErr, publishErr)
+			publicationErr = publishErr
 			err = errors.Join(err, publishErr)
 		}
 	}
@@ -549,9 +547,7 @@ func (s *defaultExclusiveStepLifecycle) publishStepBegan(options exclusiveStepOp
 	if snapshot := s.Snapshot(); s.activeOwnsExternalLifecycle() && snapshot != nil && s.engine.cfg.StepLifecycle != nil {
 		if err := s.engine.cfg.StepLifecycle(s.engine.SessionID(), *snapshot); err != nil {
 			finished := s.snapshotWithFinishedAt(time.Now().UTC(), RunStatusFailed)
-			if _, cleanupErr := s.beginTerminalPublication(stepID, RunStatusFailed); cleanupErr != nil {
-				err = errors.Join(err, cleanupErr)
-			}
+			s.beginTerminalPublication(stepID, RunStatusFailed)
 			if options.EmitRunState {
 				s.publishStepFinished(stepID, finished, err, nil, nil)
 			}
@@ -606,7 +602,7 @@ func (s *defaultExclusiveStepLifecycle) scheduleIdleWork(scheduleQueuedUserWork 
 	}
 }
 
-func (s *defaultExclusiveStepLifecycle) beginTerminalPublication(stepID string, status RunStatus) (stoppedStandaloneCompaction bool, err error) {
+func (s *defaultExclusiveStepLifecycle) beginTerminalPublication(stepID string, status RunStatus) (stoppedStandaloneCompaction bool) {
 	s.mu.Lock()
 	s.waitForPublicationLocked()
 	var clearClaims bool
@@ -618,9 +614,9 @@ func (s *defaultExclusiveStepLifecycle) beginTerminalPublication(stepID string, 
 	s.beginPublicationLocked()
 	s.mu.Unlock()
 	if clearClaims {
-		err = s.engine.ClearFailedExecutionClaims()
+		s.engine.cfg.Leases.Interrupt(s.engine.liveRun.sessionID)
 	}
-	return stoppedStandaloneCompaction, err
+	return stoppedStandaloneCompaction
 }
 
 func (s *defaultExclusiveStepLifecycle) finishTerminalPublication() {
