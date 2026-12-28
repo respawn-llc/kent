@@ -128,7 +128,7 @@ func projectPendingPromptResourceForTest(
 	snapshot, admitted := entry.beginPrompt(scopeID, request, createdAt)
 	if admitted {
 		publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventPending)
-		registry.publishAttentionPending(id, snapshot)
+		registry.publishPromptAttention(entry, snapshot)
 	}
 	entry.publicationMu.Unlock()
 	if admitted {
@@ -149,6 +149,9 @@ func resolvePendingPromptResourceForTest(
 	}
 	entry.publicationMu.Lock()
 	snapshot, resolved := entry.completePrompt(scopeID, requestID)
+	if resolved {
+		registry.finishQuestionBatchIfIdle(entry)
+	}
 	entry.publicationMu.Unlock()
 	if resolved {
 		registry.publishPromptResolution(entry, id, snapshot)

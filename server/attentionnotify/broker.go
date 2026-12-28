@@ -2,7 +2,6 @@ package attentionnotify
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -183,5 +182,3 @@ func (s *Subscription) Close() error {
 	s.broker.mu.Unlock()
 	return nil
 }
-
-var ErrBatchNotFound = errors.New("question batch is not registered")

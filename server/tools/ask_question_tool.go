@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"time"
@@ -327,12 +326,10 @@ func (t *AskQuestionTool) QuestionsEnabled() bool {
 
 func (t *AskQuestionTool) Call(ctx context.Context, c Call) (Result, error) {
 	if !t.QuestionsEnabled() {
-		notifyAskQuestionBatchSkipped(c)
 		return ErrorResult(c, prompts.QuestionsDisabledPrompt), nil
 	}
 	req, prepareErr := DecodeAskQuestionToolRequest(c.ID, c.Input)
 	if prepareErr != nil {
-		notifyAskQuestionBatchSkipped(c)
 		return ErrorResult(c, prepareErr.Error()), nil
 	}
 	req.Origin = AskQuestionOriginModelTool
@@ -345,9 +342,6 @@ func (t *AskQuestionTool) Call(ctx context.Context, c Call) (Result, error) {
 	askStartedAt := time.Now()
 	resolution, err := t.broker.Ask(ctx, req)
 	if err != nil {
-		if ShouldSkipRemainingQuestionBatch(err, context.Cause(ctx)) {
-			notifyAskQuestionBatchSkipped(c)
-		}
 		message := err.Error()
 		if errors.Is(err, context.Canceled) {
 			message = fmt.Sprintf(
@@ -383,19 +377,4 @@ func (t *AskQuestionTool) Call(ctx context.Context, c Call) (Result, error) {
 		}
 	}
 	return result, nil
-}
-
-// ShouldSkipRemainingQuestionBatch reports whether prepared ask_question
-// successors can no longer materialize. A declined prompt returns
-// context.Canceled while its execution context remains live, so it does not
-// skip those successors.
-func ShouldSkipRemainingQuestionBatch(askErr error, executionErr error) bool {
-	return executionErr != nil || errors.Is(askErr, io.EOF)
-}
-
-func notifyAskQuestionBatchSkipped(c Call) {
-	if c.AskQuestionBatch == nil || c.OnAskQuestionBatchSkipped == nil {
-		return
-	}
-	c.OnAskQuestionBatchSkipped(*c.AskQuestionBatch.Clone())
 }

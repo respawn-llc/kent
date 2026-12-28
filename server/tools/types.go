@@ -13,12 +13,11 @@ import (
 )
 
 type Call struct {
-	ID                        runtimeids.ToolCallID
-	Name                      toolspec.ID
-	Input                     json.RawMessage
-	StepID                    string
-	AskQuestionBatch          *AskQuestionBatchMetadata
-	OnAskQuestionBatchSkipped func(AskQuestionBatchMetadata)
+	ID               runtimeids.ToolCallID
+	Name             toolspec.ID
+	Input            json.RawMessage
+	StepID           string
+	AskQuestionBatch *AskQuestionBatchMetadata
 }
 
 type AskQuestionOrigin string

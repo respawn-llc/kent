@@ -113,7 +113,6 @@ type Config struct {
 	WorkflowPrompt                  *workflowruntime.PromptContract
 	ProjectWorkspaceContextReader   ProjectWorkspaceContextReader
 	BackgroundShellManager          *shelltool.Manager
-	AskQuestionBatchSkipped         func(tools.AskQuestionBatchMetadata)
 	TranscriptWorkingDir            string
 	// GlobalConfigDir is the absolute persistence root that owns model-visible
 	// global context (global AGENTS.md, system prompt file, skills, generated

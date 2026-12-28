@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	askquestion "core/server/tools"
 	"core/server/workflow"
@@ -15,12 +14,6 @@ import (
 
 type QuestionAwaiter interface {
 	AwaitPromptResolution(context.Context, string, askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error)
-}
-
-type QuestionAttentionRegistry interface {
-	PrepareTaskQuestionBatch(batch askquestion.AskQuestionBatchMetadata, target *clientui.AttentionNotificationTarget, preview string, occurredAt time.Time) error
-	MarkTaskQuestionCleared(batch askquestion.AskQuestionBatchMetadata, askID string)
-	MarkTaskQuestionsSkipped(stepID string, askIDs ...string)
 }
 
 type ApprovalQuestionAttentionRegistry interface {
@@ -56,9 +49,7 @@ type TaskQuestionRequest struct {
 	Question askquestion.AskQuestionRequest
 }
 
-// HandleTaskQuestion owns only volatile prompt waiting and attention
-// lifecycle. It must never persist a waiting-question marker.
-func HandleTaskQuestion(ctx context.Context, awaiter QuestionAwaiter, attention QuestionAttentionRegistry, req TaskQuestionRequest) (askquestion.AskQuestionResolution, error) {
+func HandleTaskQuestion(ctx context.Context, awaiter QuestionAwaiter, req TaskQuestionRequest) (askquestion.AskQuestionResolution, error) {
 	if err := req.Context.validate(); err != nil {
 		return nil, err
 	}
@@ -69,24 +60,8 @@ func HandleTaskQuestion(ctx context.Context, awaiter QuestionAwaiter, attention 
 	if askReq.Origin != askquestion.AskQuestionOriginModelTool || askReq.QuestionBatch == nil {
 		return nil, fmt.Errorf("workflow task question missing batch metadata: operation=ask_question task_id=%s node_id=%s step_id=%s call_id=%s approval=%t", req.Context.Task.ID, req.Context.CurrentNode.NodeID, askReq.StepID, askReq.ToolCallID, askReq.Approval)
 	}
-	askReq.AttentionTarget = TaskQuestionAttentionTarget(req.Context, *askReq.QuestionBatch)
-	resolution, askErr := awaiter.AwaitPromptResolution(ctx, req.Context.SessionID, askReq)
-	if attention != nil {
-		attention.MarkTaskQuestionCleared(*askReq.QuestionBatch, string(askReq.ToolCallID))
-		if askquestion.ShouldSkipRemainingQuestionBatch(askErr, context.Cause(ctx)) {
-			batch := askReq.QuestionBatch
-			remaining := make([]string, 0, len(batch.BatchToolCallIDs))
-			for _, id := range batch.BatchToolCallIDs {
-				if id != string(askReq.ToolCallID) {
-					remaining = append(remaining, id)
-				}
-			}
-			if len(remaining) > 0 {
-				attention.MarkTaskQuestionsSkipped(batch.StepID, remaining...)
-			}
-		}
-	}
-	return resolution, askErr
+	askReq.AttentionTarget = taskQuestionAttentionTarget(req.Context, append([]string(nil), askReq.QuestionBatch.BatchToolCallIDs...))
+	return awaiter.AwaitPromptResolution(ctx, req.Context.SessionID, askReq)
 }
 
 func HandleTaskApprovalQuestion(ctx context.Context, awaiter QuestionAwaiter, attention ApprovalQuestionAttentionRegistry, req TaskQuestionRequest) (askquestion.AskQuestionResolution, error) {
@@ -107,25 +82,6 @@ func HandleTaskApprovalQuestion(ctx context.Context, awaiter QuestionAwaiter, at
 		attention.MarkTaskApprovalQuestionCleared(*target, string(askReq.ToolCallID))
 	}
 	return resolution, askErr
-}
-
-func PrepareSkippedTaskQuestionBatch(attention QuestionAttentionRegistry, context TaskQuestionContext, batch askquestion.AskQuestionBatchMetadata, occurredAt time.Time) error {
-	if attention == nil {
-		return nil
-	}
-	if err := context.validate(); err != nil {
-		return err
-	}
-	target := TaskQuestionAttentionTarget(context, batch)
-	if err := attention.PrepareTaskQuestionBatch(batch, target, "", occurredAt); err != nil {
-		return err
-	}
-	attention.MarkTaskQuestionsSkipped(batch.StepID, batch.BatchToolCallIDs...)
-	return nil
-}
-
-func TaskQuestionAttentionTarget(context TaskQuestionContext, batch askquestion.AskQuestionBatchMetadata) *clientui.AttentionNotificationTarget {
-	return taskQuestionAttentionTarget(context, append([]string(nil), batch.BatchToolCallIDs...))
 }
 
 func TaskApprovalQuestionAttentionTarget(context TaskQuestionContext, askID string) *clientui.AttentionNotificationTarget {

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"text/template"
-	"time"
 
 	"core/server/agentruntime"
 	"core/server/authservice"
@@ -42,11 +41,6 @@ type RuntimeStore interface {
 	CountTaskComments(context.Context, workflow.TaskID) (int64, error)
 }
 
-type WorkflowAttentionRegistry interface {
-	workflowattention.QuestionAttentionRegistry
-	workflowattention.ApprovalQuestionAttentionRegistry
-}
-
 type Starter struct {
 	connectionRotation   *launch.ConnectionRotation
 	connectionResolver   *authservice.ConnectionResolver
@@ -54,7 +48,7 @@ type Starter struct {
 	workspaceConfig      chatcontext.FixedRootWorkspaceResolver
 	metadata             *metadata.Store
 	store                RuntimeStore
-	attention            WorkflowAttentionRegistry
+	attention            workflowattention.ApprovalQuestionAttentionRegistry
 	runtimeAuthority     *sessionruntime.Authority
 	storeOptions         []session.StoreOption
 	runtimeClientFactory runtimewire.RuntimeClientFactory
@@ -69,7 +63,7 @@ type StarterOptions struct {
 	TaskDependencies     TaskDependencyCounter
 }
 
-func NewStarter(settings config.Settings, metadataStore *metadata.Store, store RuntimeStore, resolver *authservice.ConnectionResolver, attention WorkflowAttentionRegistry, opts StarterOptions) (*Starter, error) {
+func NewStarter(settings config.Settings, metadataStore *metadata.Store, store RuntimeStore, resolver *authservice.ConnectionResolver, attention workflowattention.ApprovalQuestionAttentionRegistry, opts StarterOptions) (*Starter, error) {
 	if metadataStore == nil || store == nil || resolver == nil || opts.RuntimeAuthority == nil || opts.TaskDependencies == nil {
 		return nil, errors.New("workflow runtime dependencies are required")
 	}
@@ -332,14 +326,6 @@ func (s *Starter) buildCurrentNodeAgentRuntimePlan(
 	options.PreparedClient = prepared.client
 	options.ClientFactory = s.runtimeClientFactory
 	options.StartLogLines = []string{fmt.Sprintf("workflow.runtime.start task_id=%s session_id=%s node_id=%s execution_root=%s model=%s", input.Task.ID, prepared.plan.Descriptor.SessionID(), input.Node.ID, root, prepared.plan.ActiveSettings.Model)}
-	options.AskQuestionBatchSkipped = func(batch askquestion.AskQuestionBatchMetadata) {
-		if s.attention == nil {
-			return
-		}
-		if err := workflowattention.PrepareSkippedTaskQuestionBatch(s.attention, currentNodeQuestionContext(input, prepared.plan.Descriptor.SessionID().String()), batch, time.Now().UTC()); err != nil {
-			slog.Warn("prepare skipped current-node workflow question batch failed", "task_id", input.Task.ID, "node_id", input.Node.ID, "error", err)
-		}
-	}
 	return sessionruntime.NewAgentRuntimePlan(options)
 }
 
@@ -710,7 +696,7 @@ func (s *Starter) handleCurrentNodeAsk(ctx context.Context, awaiter workflowatte
 	if askReq.Approval {
 		return workflowattention.HandleTaskApprovalQuestion(ctx, awaiter, s.attention, workflowattention.TaskQuestionRequest{Context: context, Question: askReq})
 	}
-	return workflowattention.HandleTaskQuestion(ctx, awaiter, s.attention, workflowattention.TaskQuestionRequest{Context: context, Question: askReq})
+	return workflowattention.HandleTaskQuestion(ctx, awaiter, workflowattention.TaskQuestionRequest{Context: context, Question: askReq})
 }
 
 func BuildCurrentSessionTaskInstructions(ctx context.Context, store *metadata.Store, input workflowstore.CurrentNodeStartContext) (workflowruntime.TaskInstructions, error) {

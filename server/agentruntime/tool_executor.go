@@ -194,7 +194,7 @@ func (e *Engine) executePreparedToolCall(
 	ctx = tools.WithApprovalLifecycle(ctx, approvalLifecycle)
 	toolCall := tools.Call{
 		ID: call.ID, Name: toolID, Input: call.Input, StepID: stepID,
-		AskQuestionBatch: prepared.askQuestionBatch, OnAskQuestionBatchSkipped: e.cfg.AskQuestionBatchSkipped,
+		AskQuestionBatch: prepared.askQuestionBatch,
 	}
 	if !prepared.knownTool {
 		return tools.Result{CallID: call.ID, Name: toolspec.ID(call.Name), IsError: true, Output: mustJSON(map[string]any{"error": "unknown tool"}), Summary: textutil.Value("unknown tool")}, true, nil
