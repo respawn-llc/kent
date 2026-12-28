@@ -249,7 +249,7 @@ func (e *Engine) submitQueuedUserMessages(ctx context.Context) (attempted *queue
 		if next.message.Shell != nil {
 			activeKind = ActiveKindUserShell
 		}
-		err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: activeKind, QueuedTurn: &receipt}, func(stepCtx context.Context, stepID string) error {
+		err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: activeKind}, func(stepCtx context.Context, stepID string) error {
 			if e.failQueuedUserWorkIfTerminal() {
 				return nil
 			}

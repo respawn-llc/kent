@@ -12,7 +12,6 @@ type exclusiveStepOptions struct {
 	ResumeRun    *liveRunGroup
 	ActiveKind   ActiveKind
 	Reservation  *exclusiveStepWaiter
-	QueuedTurn   *session.CommitReceipt
 }
 
 type stepLoopOptions struct {

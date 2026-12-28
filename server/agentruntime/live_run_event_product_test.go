@@ -19,6 +19,77 @@ import (
 	"core/shared/transcriptmodel"
 )
 
+func TestHeadlessUserStepMustSucceedBeforeGoalWorkStarts(t *testing.T) {
+	store := mustCreateTestSession(t)
+	client := newScriptedGoalLoopClient()
+	client.releaseCall(1)
+	client.response = func(int, llm.Request) llm.Response { return finalTextResponse("answer") }
+	var engine *Engine
+	failure := errors.New("step publication failed")
+	engine = mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+		Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+		StepLifecycle: func(_ string, step RunSnapshot) error {
+			if step.ActiveKind == ActiveKindUserTurn && step.Status == RunStatusCompleted {
+				if engine.GoalLoopRunning() {
+					t.Error("Goal work started before successful publication")
+				}
+				return failure
+			}
+			return nil
+		},
+	})
+	if _, err := engine.SetGoal(t.Context(), "work", session.GoalActorUser); err != nil {
+		t.Fatal(err)
+	}
+	err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil)
+	if !errors.Is(err, failure) || engine.GoalLoopRunning() {
+		t.Fatalf("failed Step: err=%v goal running=%v", err, engine.GoalLoopRunning())
+	}
+}
+
+func TestStopBeforeHeadlessStepPublicationDiscardsGoalContinuation(t *testing.T) {
+	store := mustCreateTestSession(t)
+	owner := leases.New()
+	t.Cleanup(owner.Close)
+	owner.Claim(store.Identity().ID, "held", leases.Options{})
+	client := newScriptedGoalLoopClient()
+	client.releaseCall(1)
+	client.response = func(int, llm.Request) llm.Response { return finalTextResponse("answer") }
+	var engine *Engine
+	stopDone := make(chan bool, 1)
+	engine = mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+		Model: "gpt-6-sol", Leases: owner, EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+		OnEvent: func(event Event) {
+			if event.Kind == EventRunFinalAccepted {
+				handle, err := engine.CaptureActiveRunResult()
+				if err != nil {
+					t.Fatal(err)
+				}
+				go func() {
+					stopped, err := engine.TryInterruptActiveRun()
+					if err != nil {
+						t.Error(err)
+					}
+					stopDone <- stopped
+				}()
+				<-handle.Done()
+			}
+		},
+	})
+	if _, err := engine.SetGoal(t.Context(), "work", session.GoalActorUser); err != nil {
+		t.Fatal(err)
+	}
+	err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	stopped := <-stopDone
+	waitEngineLifecycleTasks(t, engine)
+	if !stopped || client.callCount() != 1 || engine.GoalLoopRunning() || owner.Inspect("held") != nil {
+		t.Fatalf("stopped=%v calls=%d running=%v claims=%v", stopped, client.callCount(), engine.GoalLoopRunning(), owner.Inspect("held"))
+	}
+}
+
 func TestHeadlessRunLeaseEscapeSelectsLatestCandidateAcrossGoalSteps(t *testing.T) {
 	t.Run("terminal response refused in the Goal Step", func(t *testing.T) {
 		testHeadlessGoalLeaseEscape(t, false)

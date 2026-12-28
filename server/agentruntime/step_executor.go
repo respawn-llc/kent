@@ -399,33 +399,28 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		case responseWorkflowFinal:
 			return stepLoopResult{FinalAnswer: textutil.Value(assistantMsg), ExecutedToolCall: executedToolCall}, nil
 		case responseEndTurn:
-			if followed, err := e.announceResources(stepID, true); err != nil {
-				return stepLoopResult{}, err
-			} else if followed {
-				if input.answerBeforeReminder == nil && !isBlankFinalAnswer(assistantMsg) {
-					input.answerBeforeReminder = textutil.Value(assistantMsg)
-				}
-				continue
-			}
 			answer := input.answerBeforeReminder
-			if answer == nil {
-				if silentFinalAnswer || decision == headlessFinishEmptyExit {
-					return stepLoopResult{SilentFinal: true, ExecutedToolCall: executedToolCall}, nil
-				}
+			if answer == nil && !silentFinalAnswer && decision != headlessFinishEmptyExit {
 				answer = textutil.Value(assistantMsg)
 				if !assistantEventEmitted {
 					if err := e.steer(stepID, steerCommittedAssistantMessageIntent(assistantMsg, assistantProvenance)); err != nil {
 						return stepLoopResult{}, err
 					}
 				}
-			}
-			effectiveReviewerFrequency, effectiveReviewerClient := e.reviewerTurnConfigSnapshot()
-			if e.shouldRunReviewerTurn(effectiveReviewerFrequency, effectiveReviewerClient, patchEditsApplied) {
-				if err := e.startReviewer(ctx, stepID, effectiveReviewerClient); err != nil {
-					e.surfaceRunErrorForStep(stepID, err)
+				frequency, client := e.reviewerTurnConfigSnapshot()
+				if e.shouldRunReviewerTurn(frequency, client, patchEditsApplied) {
+					if err := e.startReviewer(ctx, stepID, client); err != nil {
+						e.surfaceRunErrorForStep(stepID, err)
+					}
 				}
 			}
-			return stepLoopResult{FinalAnswer: answer, ExecutedToolCall: executedToolCall}, nil
+			if followed, err := e.announceResources(stepID, true); err != nil {
+				return stepLoopResult{}, err
+			} else if followed {
+				input.answerBeforeReminder = answer
+				continue
+			}
+			return stepLoopResult{FinalAnswer: answer, SilentFinal: answer == nil, ExecutedToolCall: executedToolCall}, nil
 		}
 
 	}
@@ -454,7 +449,7 @@ func (s *defaultStepExecutor) applyCompletedResponse(
 
 	resolve := func(effect completedResponseEffect) (completedResponseEffect, headlessFinishDecision, error) {
 		silent := prepared.silentFinalAnswer || !e.currentNodeExecutionActive() && isBlankFinalAnswer(assistant)
-		decision, err := e.liveRun.resolveHeadlessResponse(stepID, assistant, provenance, effect == responseEndTurn, silent)
+		decision, err := e.stepLifecycle.resolveResponse(stepID, assistant, provenance, effect == responseEndTurn, silent)
 		if decision == headlessFinishRefused {
 			effect = responseContinue
 		}

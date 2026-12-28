@@ -416,16 +416,25 @@ func (e *Engine) StartGoalLoop() error {
 }
 
 func (e *Engine) startGoalLoop(firstTurnAlreadyPrompted bool) error {
+	start, err := e.prepareGoalLoop(firstTurnAlreadyPrompted)
+	if start != nil {
+		start()
+	}
+	return err
+}
+
+func (e *Engine) prepareGoalLoop(firstTurnAlreadyPrompted bool) (func(), error) {
 	if e == nil || !e.goalActive() || e.currentNodeExecutionActive() {
-		return nil
+		return nil, nil
 	}
 	if err := e.RequireGoalLoopStartAllowed(); err != nil {
-		return err
+		return nil, err
 	}
-	if e.goalLoopState().Start() {
-		e.launchGoalLoopTask(firstTurnAlreadyPrompted)
-	}
-	return nil
+	return func() {
+		if e.goalLoopState().Start() {
+			e.launchGoalLoopTask(firstTurnAlreadyPrompted)
+		}
+	}, nil
 }
 
 func (e *Engine) launchGoalLoopTask(firstTurnAlreadyPrompted bool) {
@@ -602,10 +611,6 @@ func (e *Engine) shouldContinueGoalLoop(ctx context.Context) bool {
 		return false
 	}
 	return e.goalLoopState().CanContinue() && e.goalActive()
-}
-
-func (e *Engine) goalHoldsRun(kind ActiveKind) bool {
-	return (kind == ActiveKindGoalLoop || kind == ActiveKindUserTurn) && e.GoalLoopContinuationEnforced()
 }
 
 func (e *Engine) goalActive() bool {

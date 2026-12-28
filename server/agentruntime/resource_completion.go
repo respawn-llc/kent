@@ -20,51 +20,77 @@ func resourceCompletionGuidance(blockers *serverapi.ResourceBlockers) string {
 	return strings.Join(lines, "\n")
 }
 
-// resolveHeadlessResponse records a final candidate and decides whether this
-// response can finish the turn. Already accepted continuations keep it open.
-func (c *liveRunCoordinator) resolveHeadlessResponse(stepID string, message llm.Message, provenance *TranscriptCommittedRowProvenance, ending, silent bool) (headlessFinishDecision, error) {
-	e := c.engine
+type stepDisposition uint8
+
+const (
+	continueStep stepDisposition = iota
+	continueRun
+	finishRun
+)
+
+// A successful Step owns its successor. Prepare it before taking the Step
+// gate, then commit it against the same Step that Stop can interrupt.
+func (s *defaultExclusiveStepLifecycle) resolveResponse(stepID string, message llm.Message, provenance *TranscriptCommittedRowProvenance, ending, silent bool) (headlessFinishDecision, error) {
+	e := s.engine
+	var successor func()
+	var goalErr error
+	disposition := continueStep
+	if ending {
+		disposition = finishRun
+		if run := s.Snapshot(); run != nil && run.StepID == stepID {
+			switch run.ActiveKind {
+			case ActiveKindUserTurn:
+				successor, goalErr = e.prepareGoalLoop(false)
+				if successor != nil {
+					disposition = continueRun
+				}
+			case ActiveKindGoalLoop:
+				if e.GoalLoopContinuationEnforced() {
+					disposition = continueRun
+				}
+			}
+		}
+	}
+	var decision headlessFinishDecision
+	var refusal *serverapi.ResourceBlockers
+	var progress bool
+	err := s.ApplyForActiveStep(stepID, func() error {
+		s.active.afterSuccess = successor
+		decision, refusal, progress = e.liveRun.resolveResponse(stepID, message, provenance, disposition, silent)
+		return nil
+	})
+	if err != nil {
+		return headlessFinishUndecided, err
+	}
+	if goalErr != nil {
+		e.surfaceRunErrorForStep(stepID, goalErr)
+	}
+	if refusal != nil {
+		return headlessFinishRefused, e.liveRun.warnHeadlessFinish(stepID, refusal)
+	}
+	if progress {
+		return decision, e.acceptRunProgress(stepID, message, provenance)
+	}
+	return decision, nil
+}
+
+func (c *liveRunCoordinator) resolveResponse(stepID string, message llm.Message, provenance *TranscriptCommittedRowProvenance, disposition stepDisposition, silent bool) (headlessFinishDecision, *serverapi.ResourceBlockers, bool) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	group := c.current
 	if group == nil || !group.headless || group.step.StepID != stepID || group.step.Status != RunStatusRunning {
-		c.mu.Unlock()
-		return headlessFinishUndecided, nil
-	}
-	var goalErr error
-	if ending {
-		kind := group.step.ActiveKind
-		c.mu.Unlock()
-		if kind == ActiveKindUserTurn {
-			goalErr = e.startGoalLoop(false)
-		}
-		holding := e.goalHoldsRun(kind)
-		c.mu.Lock()
-		if c.current != group || group.step.StepID != stepID || group.step.Status != RunStatusRunning {
-			c.mu.Unlock()
-			e.surfaceRunError(goalErr)
-			return headlessFinishUndecided, nil
-		}
-		group.goalLoopHolding = holding
+		return headlessFinishUndecided, nil, false
 	}
 	nonblankFinal := message.Content != nil && strings.TrimSpace(*message.Content) != "" &&
-		(isRunFinal(message) || ending && message.Phase == nil)
+		(isRunFinal(message) || disposition != continueStep && message.Phase == nil)
 	if nonblankFinal {
 		group.candidate = &liveRunFinalCandidate{message, provenance}
 	}
 	var refusal *serverapi.ResourceBlockers
-	if ending && !c.hasAcceptedContinuationLocked(group) {
+	if disposition == finishRun && !c.queue.hasSteerFor(group) {
 		refusal = c.decideHeadlessFinishLocked(group, silent)
 	}
-	decision := group.finishDecision
-	c.mu.Unlock()
-	e.surfaceRunError(goalErr)
-	if refusal != nil {
-		return headlessFinishRefused, c.warnHeadlessFinish(stepID, refusal)
-	}
-	if nonblankFinal {
-		return decision, e.acceptRunProgress(stepID, message, provenance)
-	}
-	return decision, nil
+	return group.finishDecision, refusal, nonblankFinal
 }
 
 type headlessFinishDecision uint8

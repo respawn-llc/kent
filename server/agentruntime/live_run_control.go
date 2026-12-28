@@ -122,7 +122,6 @@ type liveRunGroup struct {
 	startedAt           time.Time
 	outcome             *LiveRunWaitHandle
 	reservations        int
-	goalLoopHolding     bool
 	candidate           *liveRunFinalCandidate
 	finishRefusal       *serverapi.ResourceBlockers
 	finishWarned        bool
@@ -419,7 +418,6 @@ func (c *liveRunCoordinator) beginStep(snapshot *RunSnapshot, options exclusiveS
 }
 
 func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error) (*liveRunGroup, func()) {
-	holding := snapshot.Status == RunStatusCompleted && c.engine.goalHoldsRun(snapshot.ActiveKind)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	group := c.current
@@ -429,7 +427,6 @@ func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error) (*live
 	}
 	group.step = *snapshot
 	group.err = err
-	group.goalLoopHolding = holding
 	group.workPerformed = group.workPerformed || group.stepToolStarts == liveStepToolStartsMultiple
 	var stopped *liveRunGroup
 	if snapshot.Status == RunStatusFailed || snapshot.Status == RunStatusInterrupted {
@@ -494,10 +491,7 @@ func (c *liveRunCoordinator) settleAndUnlock() {
 
 func (c *liveRunCoordinator) finishGoalLoop() {
 	c.mu.Lock()
-	defer c.settleAndUnlock()
-	if c.current != nil {
-		c.current.goalLoopHolding = false
-	}
+	c.settleAndUnlock()
 }
 
 func (c *liveRunCoordinator) recordToolStart(stepID string) {
@@ -585,7 +579,12 @@ func (c *liveRunCoordinator) hasPendingContinuationLocked(g *liveRunGroup) bool 
 
 func (c *liveRunCoordinator) hasAcceptedContinuationLocked(g *liveRunGroup) bool {
 	// Queue participates in Stop, but only Steer extends a completed run.
-	return g.goalLoopHolding || c.queue.hasSteerFor(g)
+	return c.goalContinuesLocked(g) || c.queue.hasSteerFor(g)
+}
+
+func (c *liveRunCoordinator) goalContinuesLocked(g *liveRunGroup) bool {
+	return (g.step.ActiveKind == ActiveKindGoalLoop || g.step.ActiveKind == ActiveKindUserTurn) &&
+		c.engine.goalLoop.ContinuationEnforced()
 }
 
 func (c *liveRunCoordinator) endAdmission(group *liveRunGroup) {
@@ -624,7 +623,7 @@ func (c *liveRunCoordinator) interruptWhere(matches func(*liveRunGroup) bool) (b
 		return false, nil, false
 	}
 	defer c.settleAndUnlock()
-	goalLoop := group.step.ActiveKind == ActiveKindGoalLoop || group.goalLoopHolding
+	goalLoop := group.step.ActiveKind == ActiveKindGoalLoop || c.goalContinuesLocked(group)
 	group.step.Status = RunStatusInterrupted
 	group.step.FinishedAt = time.Now().UTC()
 	group.err = context.Canceled

@@ -21,6 +21,7 @@ func TestInteractiveLeaseFollowUpPreservesSubmittedAnswer(t *testing.T) {
 	id := runtimeids.SessionIDFromProto(store.Meta().SessionID)
 	client := newScriptedGoalLoopClient()
 	original := runtimeids.NewSessionID().String()
+	followUp := runtimeids.NewSessionID().String()
 	client.response = func(call int, _ llm.Request) llm.Response {
 		if call == 1 {
 			owner.Claim(id, "device", leases.Options{})
@@ -29,14 +30,28 @@ func TestInteractiveLeaseFollowUpPreservesSubmittedAnswer(t *testing.T) {
 		if !owner.Release(id, "device", nil) {
 			t.Error("follow-up could not release grant")
 		}
-		return finalTextResponse(runtimeids.NewSessionID().String())
+		return finalTextResponse(followUp)
 	}
 	client.releaseCall(1)
 	client.releaseCall(2)
-	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", Leases: owner})
+	reviewer := newScriptedGoalLoopClient()
+	reviewer.response = func(int, llm.Request) llm.Response { return finalTextResponse(`{"suggestions":[]}`) }
+	defer reviewer.releaseCall(1)
+	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", Leases: owner,
+		Reviewer: ReviewerConfig{Frequency: "all", Model: "gpt-6-sol", Client: reviewer}})
+	client.beforeReturn = func(call int) {
+		if call == 2 && !engine.ReviewerActive() {
+			t.Error("the original answer had no active review during the reminder")
+		}
+	}
 	answer, err := engine.SubmitUserMessage(t.Context(), "work")
 	if err != nil || messageContent(answer) != original || owner.Inspect("device") != nil {
 		t.Fatalf("answer after follow-up = %v, want %v; err=%v", messageContent(answer), original, err)
+	}
+	reviewer.releaseCall(1)
+	waitEngineLifecycleTasks(t, engine)
+	if reviewer.callCount() != 1 {
+		t.Fatalf("reviews = %d, want one", reviewer.callCount())
 	}
 }
 

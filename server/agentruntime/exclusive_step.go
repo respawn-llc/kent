@@ -38,6 +38,7 @@ type exclusiveStepWaiter struct {
 }
 
 type exclusiveRunState struct {
+	afterSuccess      func()
 	activeKind        ActiveKind
 	cancel            context.CancelFunc
 	stepID            string
@@ -220,7 +221,7 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	runtimeAbort *resultGroupFatal,
 ) (error, error, func()) {
 	publishExternalLifecycle := s.activeOwnsExternalLifecycle()
-	stoppedStandaloneCompaction, publicationErr := s.beginTerminalPublication(stepID, status)
+	stoppedStandaloneCompaction, afterSuccess, publicationErr := s.beginTerminalPublication(stepID, status)
 	if publicationErr != nil {
 		err = errors.Join(err, publicationErr)
 	}
@@ -242,16 +243,12 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 			err = errors.Join(err, publishErr)
 		}
 	}
-	var goalErr error
 	if status == RunStatusCompleted && err == nil && snapshot != nil {
 		if assistant != nil {
 			s.engine.maybeReserveEagerCompaction(snapshot.ActiveKind, *assistant)
 		}
-		if options.EmitRunState && snapshot.ActiveKind == ActiveKindUserTurn && !s.engine.liveRun.headless(stepID) &&
-			(options.QueuedTurn == nil || options.QueuedTurn.Committed) {
-			// Admit Goal work before settling the Live Run that accepted the message.
-			// Its first Step cannot start until this terminal publication ends.
-			goalErr = s.engine.startGoalLoop(false)
+		if afterSuccess != nil {
+			afterSuccess()
 		}
 	}
 	var publishLiveRunFinished func()
@@ -259,8 +256,6 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 		publishLiveRunFinished = s.engine.finishLiveRunStep(snapshot, err)
 	}
 	s.finishTerminalPublication()
-	// Goal admission is separate from the outcome of the completed user turn.
-	s.engine.surfaceRunError(goalErr)
 	if options.EmitRunState {
 		// StepEnded precedes live-turn finalization. Publish its completed state
 		// after finalization has cleared turn-owned activity such as Supervisor.
@@ -543,7 +538,7 @@ func (s *defaultExclusiveStepLifecycle) publishStepBegan(options exclusiveStepOp
 	if snapshot := s.Snapshot(); s.activeOwnsExternalLifecycle() && snapshot != nil && s.engine.cfg.StepLifecycle != nil {
 		if err := s.engine.cfg.StepLifecycle(s.engine.SessionID(), *snapshot); err != nil {
 			finished := s.snapshotWithFinishedAt(time.Now().UTC(), RunStatusFailed)
-			if _, cleanupErr := s.beginTerminalPublication(stepID, RunStatusFailed); cleanupErr != nil {
+			if _, _, cleanupErr := s.beginTerminalPublication(stepID, RunStatusFailed); cleanupErr != nil {
 				err = errors.Join(err, cleanupErr)
 			}
 			if options.EmitRunState {
@@ -600,12 +595,15 @@ func (s *defaultExclusiveStepLifecycle) scheduleIdleWork(scheduleQueuedUserWork 
 	}
 }
 
-func (s *defaultExclusiveStepLifecycle) beginTerminalPublication(stepID string, status RunStatus) (stoppedStandaloneCompaction bool, err error) {
+func (s *defaultExclusiveStepLifecycle) beginTerminalPublication(stepID string, status RunStatus) (stoppedStandaloneCompaction bool, afterSuccess func(), err error) {
 	s.mu.Lock()
 	s.waitForPublicationLocked()
 	var clearClaims bool
 	if active := s.active; active != nil && active.stepID == stepID {
 		clearClaims = active.interrupted || (status != RunStatusCompleted && isAgentStepKind(active.activeKind))
+		if !active.interrupted {
+			afterSuccess = active.afterSuccess
+		}
 		stoppedStandaloneCompaction = active.interrupted && active.activeKind == ActiveKindCompaction && s.suspended == nil
 	}
 	s.active = nil
@@ -614,7 +612,7 @@ func (s *defaultExclusiveStepLifecycle) beginTerminalPublication(stepID string, 
 	if clearClaims {
 		err = s.engine.ClearFailedExecutionClaims()
 	}
-	return stoppedStandaloneCompaction, err
+	return stoppedStandaloneCompaction, afterSuccess, err
 }
 
 func (s *defaultExclusiveStepLifecycle) finishTerminalPublication() {
