@@ -95,19 +95,13 @@ type toolExecutionProbe struct {
 	warnings []tools.ModelWarning
 }
 
-func testResultGroupRosterFromPreparedCalls(calls []executorToolCall) []resultGroupCallIdentity {
-	accepted := acceptedResponseCalls{
-		local: make([]llm.ToolCall, len(calls)),
-		order: make([]acceptedResponseCallRef, len(calls)),
-	}
-	for index, call := range calls {
-		accepted.local[index] = call.call
-		accepted.order[index] = acceptedResponseCallRef{
-			source: acceptedResponseCallLocal,
-			index:  index,
-		}
-	}
-	return resultGroupRosterFromAcceptedCalls(accepted)
+func (e *Engine) executeToolCalls(ctx context.Context, stepID string, calls []llm.ToolCall) ([]tools.Result, error) {
+	return e.executeAcceptedToolCalls(ctx, stepID, acceptedResponseCalls{local: calls})
+}
+
+func (e *Engine) executeAcceptedToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls) ([]tools.Result, error) {
+	results, _, err := e.executeAcceptedToolCallsCoordinated(ctx, stepID, calls)
+	return results, err
 }
 
 type durabilityToolHandler struct {

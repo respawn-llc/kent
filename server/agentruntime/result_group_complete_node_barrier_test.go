@@ -41,13 +41,11 @@ func (c *completeNodeBarrierController) CompleteAgentCurrentNode(
 }
 
 func completeNodeBarrierAcceptedCalls(input json.RawMessage) acceptedResponseCalls {
-	calls := questionBarrierAcceptedCalls()
-	calls.local[0] = llm.ToolCall{
+	return barrierAcceptedCalls(llm.ToolCall{
 		ID:    "complete-node",
 		Name:  string(toolspec.ToolCompleteNode),
 		Input: input,
-	}
-	return calls
+	})
 }
 
 func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing.T) {

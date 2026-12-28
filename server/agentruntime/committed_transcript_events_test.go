@@ -387,10 +387,6 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 				Name:  string(toolspec.ToolExecCommand),
 				Input: json.RawMessage(`{"cmd":"pwd"}`),
 			}},
-			order: []acceptedResponseCallRef{{
-				source: acceptedResponseCallLocal,
-				index:  0,
-			}},
 		},
 		stepLoopOptions{},
 	)

@@ -1157,29 +1157,6 @@ func generateWithRetryClient(
 		})
 }
 
-func (e *Engine) executeToolCalls(ctx context.Context, stepID string, calls []llm.ToolCall) ([]tools.Result, error) {
-	accepted := acceptedResponseCalls{
-		local: append([]llm.ToolCall(nil), calls...),
-		order: make([]acceptedResponseCallRef, len(calls)),
-	}
-	for index := range calls {
-		accepted.order[index] = acceptedResponseCallRef{
-			source: acceptedResponseCallLocal,
-			index:  index,
-		}
-	}
-	return e.executeAcceptedToolCalls(ctx, stepID, accepted)
-}
-
-func (e *Engine) executeAcceptedToolCalls(
-	ctx context.Context,
-	stepID string,
-	calls acceptedResponseCalls,
-) ([]tools.Result, error) {
-	results, _, err := e.executeAcceptedToolCallsCoordinated(ctx, stepID, calls)
-	return results, err
-}
-
 func (e *Engine) executeAcceptedToolCallsCoordinated(
 	ctx context.Context,
 	stepID string,
@@ -1194,23 +1171,14 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 	if err != nil {
 		return nil, false, err
 	}
-	executionCalls := calls
-	executionCalls.local = make([]llm.ToolCall, len(prepared))
-	for index := range prepared {
-		executionCalls.local[index] = prepared[index].call
-	}
-	collector, err := newResultGroupCollector(resultGroupRosterFromAcceptedCalls(executionCalls))
+	collector, err := newResultGroupCollector(resultGroupRosterFromAcceptedCalls(calls))
 	if err != nil {
 		return nil, false, err
 	}
 	abortBeforeLocalExecution := func(cause error) ([]tools.Result, bool, error) {
 		return nil, false, e.abortResultGroupForOperationalFailure(stepID, collector, cause)
 	}
-	for _, ref := range executionCalls.order {
-		if ref.source != acceptedResponseCallHosted {
-			continue
-		}
-		hosted := executionCalls.hosted[ref.index]
+	for _, hosted := range calls.hosted {
 		normalized, normalizeErr := normalizeToolCallForTranscriptChecked(
 			hosted.Call,
 			e.transcriptWorkingDir(),

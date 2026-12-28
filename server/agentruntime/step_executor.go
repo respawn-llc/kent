@@ -53,21 +53,9 @@ type completedResponsePreflightRejection struct {
 }
 
 type acceptedResponseCalls struct {
-	local  []llm.ToolCall
-	hosted []hostedToolExecution
-	order  []acceptedResponseCallRef
-}
-
-type acceptedResponseCallSource uint8
-
-const (
-	acceptedResponseCallLocal acceptedResponseCallSource = iota + 1
-	acceptedResponseCallHosted
-)
-
-type acceptedResponseCallRef struct {
-	source acceptedResponseCallSource
-	index  int
+	local          []llm.ToolCall
+	hosted         []hostedToolExecution
+	mixedPositions map[runtimeids.ToolCallID]int
 }
 
 func planAcceptedResponseCalls(
@@ -98,20 +86,15 @@ func (c acceptedResponseCalls) hasCalls() bool {
 }
 
 func (c acceptedResponseCalls) toolCalls() []llm.ToolCall {
-	result := make([]llm.ToolCall, 0, len(c.order))
-	for _, ref := range c.order {
-		switch ref.source {
-		case acceptedResponseCallLocal:
-			result = append(result, c.local[ref.index])
-		case acceptedResponseCallHosted:
-			result = append(result, c.hosted[ref.index].Call)
-		default:
-			panic(fmt.Sprintf(
-				"accepted response call order contains unknown source %d at index %d",
-				ref.source,
-				ref.index,
-			))
-		}
+	result := make([]llm.ToolCall, len(c.local), len(c.local)+len(c.hosted))
+	copy(result, c.local)
+	for _, hosted := range c.hosted {
+		result = append(result, hosted.Call)
+	}
+	if c.mixedPositions != nil {
+		sort.Slice(result, func(i, j int) bool {
+			return c.mixedPositions[result[i].ID] < c.mixedPositions[result[j].ID]
+		})
 	}
 	return result
 }
@@ -129,34 +112,21 @@ func (c *acceptedResponseCalls) establishCanonicalOrder(outputItems []llm.Respon
 		}
 	}
 
-	if len(c.hosted) == 0 {
-		c.order = make([]acceptedResponseCallRef, len(c.local))
-		for index := range c.local {
-			c.order[index] = acceptedResponseCallRef{
-				source: acceptedResponseCallLocal,
-				index:  index,
-			}
-		}
-		return nil
-	}
-	if len(c.local) == 0 {
-		c.order = make([]acceptedResponseCallRef, len(c.hosted))
-		for index := range c.hosted {
-			c.order[index] = acceptedResponseCallRef{
-				source: acceptedResponseCallHosted,
-				index:  index,
-			}
-		}
+	if len(c.hosted) == 0 || len(c.local) == 0 {
 		return nil
 	}
 
-	type positionedCall struct {
-		position int
-		ref      acceptedResponseCallRef
+	byPosition := make(map[int]runtimeids.ToolCallID, len(seenIDs))
+	c.mixedPositions = make(map[runtimeids.ToolCallID]int, len(seenIDs))
+	register := func(position int, id runtimeids.ToolCallID) error {
+		if previous, exists := byPosition[position]; exists {
+			return fmt.Errorf("accepted tool calls %q and %q share canonical output position %d", previous, id, position)
+		}
+		byPosition[position] = id
+		c.mixedPositions[id] = position
+		return nil
 	}
-	positioned := make([]positionedCall, 0, len(c.local)+len(c.hosted))
-	seenPositions := make(map[int]runtimeids.ToolCallID, len(c.local)+len(c.hosted))
-	for index, call := range c.local {
+	for _, call := range c.local {
 		positions := outputPositionsForLocalCall(outputItems, call.ID)
 		if len(positions) != 1 {
 			return fmt.Errorf(
@@ -165,39 +135,14 @@ func (c *acceptedResponseCalls) establishCanonicalOrder(outputItems []llm.Respon
 				len(positions),
 			)
 		}
-		if err := registerAcceptedOutputPosition(seenPositions, positions[0], call.ID); err != nil {
+		if err := register(positions[0], call.ID); err != nil {
 			return err
 		}
-		positioned = append(positioned, positionedCall{
-			position: positions[0],
-			ref: acceptedResponseCallRef{
-				source: acceptedResponseCallLocal,
-				index:  index,
-			},
-		})
 	}
-	for index, hosted := range c.hosted {
-		if err := registerAcceptedOutputPosition(
-			seenPositions,
-			hosted.outputPosition,
-			hosted.Call.ID,
-		); err != nil {
+	for _, hosted := range c.hosted {
+		if err := register(hosted.outputPosition, hosted.Call.ID); err != nil {
 			return err
 		}
-		positioned = append(positioned, positionedCall{
-			position: hosted.outputPosition,
-			ref: acceptedResponseCallRef{
-				source: acceptedResponseCallHosted,
-				index:  index,
-			},
-		})
-	}
-	sort.Slice(positioned, func(left, right int) bool {
-		return positioned[left].position < positioned[right].position
-	})
-	c.order = make([]acceptedResponseCallRef, len(positioned))
-	for index, call := range positioned {
-		c.order[index] = call.ref
 	}
 	return nil
 }
@@ -228,23 +173,6 @@ func outputPositionsForLocalCall(items []llm.ResponseItem, callID runtimeids.Too
 		}
 	}
 	return positions
-}
-
-func registerAcceptedOutputPosition(
-	seen map[int]runtimeids.ToolCallID,
-	position int,
-	callID runtimeids.ToolCallID,
-) error {
-	if previousCallID, exists := seen[position]; exists {
-		return fmt.Errorf(
-			"accepted tool calls %q and %q share canonical output position %d",
-			previousCallID,
-			callID,
-			position,
-		)
-	}
-	seen[position] = callID
-	return nil
 }
 
 func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
@@ -646,7 +574,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 	if silentFinalAnswer && acceptedCalls.hasCalls() && resp.EndTurn == nil {
 		return preparedCompletedResponse{}, fmt.Errorf(
 			"provider returned a blank final answer with %d accepted tool calls",
-			len(acceptedCalls.order),
+			len(acceptedCalls.local)+len(acceptedCalls.hosted),
 		)
 	}
 

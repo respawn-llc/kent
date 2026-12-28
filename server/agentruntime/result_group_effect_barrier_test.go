@@ -8,11 +8,20 @@ import (
 
 	"core/server/llm"
 	"core/server/tools"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
 
 func questionBarrierAcceptedCalls() acceptedResponseCalls {
+	return barrierAcceptedCalls(llm.ToolCall{
+		ID:    "question",
+		Name:  string(toolspec.ToolAskQuestion),
+		Input: json.RawMessage(`{"question":"Continue?"}`),
+	})
+}
+
+func barrierAcceptedCalls(local llm.ToolCall) acceptedResponseCalls {
 	return acceptedResponseCalls{
 		hosted: []hostedToolExecution{{
 			Call: llm.ToolCall{
@@ -26,15 +35,8 @@ func questionBarrierAcceptedCalls() acceptedResponseCalls {
 				Output: json.RawMessage(`{"ok":true}`),
 			},
 		}},
-		local: []llm.ToolCall{{
-			ID:    "question",
-			Name:  string(toolspec.ToolAskQuestion),
-			Input: json.RawMessage(`{"question":"Continue?"}`),
-		}},
-		order: []acceptedResponseCallRef{
-			{source: acceptedResponseCallHosted, index: 0},
-			{source: acceptedResponseCallLocal, index: 0},
-		},
+		local:          []llm.ToolCall{local},
+		mixedPositions: map[runtimeids.ToolCallID]int{"hosted": 0, local.ID: 1},
 	}
 }
 
@@ -45,10 +47,7 @@ func twoQuestionBarrierAcceptedCalls() acceptedResponseCalls {
 		Name:  string(toolspec.ToolAskQuestion),
 		Input: json.RawMessage(`{"question":"Continue again?"}`),
 	})
-	calls.order = append(calls.order, acceptedResponseCallRef{
-		source: acceptedResponseCallLocal,
-		index:  1,
-	})
+	calls.mixedPositions["question-2"] = 2
 	return calls
 }
 
@@ -59,17 +58,7 @@ func persistAcceptedToolCallIntents(
 	calls acceptedResponseCalls,
 ) {
 	t.Helper()
-	ordered := make([]llm.ToolCall, 0, len(calls.order))
-	for _, ref := range calls.order {
-		switch ref.source {
-		case acceptedResponseCallHosted:
-			ordered = append(ordered, calls.hosted[ref.index].Call)
-		case acceptedResponseCallLocal:
-			ordered = append(ordered, calls.local[ref.index])
-		default:
-			t.Fatalf("unsupported accepted response call source %d", ref.source)
-		}
-	}
+	ordered := calls.toolCalls()
 	if err := seedMessages(engine, textutil.Value(runtimeTestStepID(stepID)), steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, ToolCalls: ordered}); err != nil {
 		t.Fatalf("persist accepted tool-call intents: %v", err)
 	}
@@ -170,12 +159,11 @@ func TestApprovalBarrierUsesRuntimeFlushBeforeNestedApprovalVisibility(t *testin
 	)
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	calls := questionBarrierAcceptedCalls()
-	calls.local[0] = llm.ToolCall{
+	calls := barrierAcceptedCalls(llm.ToolCall{
 		ID:    "patch",
 		Name:  string(toolspec.ToolPatch),
 		Input: json.RawMessage(`{"patch":"*** Begin Patch\n*** Add File: approval-barrier.txt\n+approved\n*** End Patch\n"}`),
-	}
+	})
 
 	results, err := engine.executeAcceptedToolCalls(context.Background(), stepID, calls)
 	if err != nil {
