@@ -218,24 +218,30 @@ fn show<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
 }
 
 fn show_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), String> {
-    window.unminimize().map_err(|error| error.to_string())?;
-    window.show().map_err(|error| error.to_string())?;
-    #[cfg(not(target_os = "linux"))]
-    crate::attention::Owner::window_shown(window.app_handle());
     #[cfg(target_os = "linux")]
     {
-        // Tao only accepts focus after its queued GTK show and unminimize requests run.
+        use gtk::prelude::*;
+
         let shown_window = window.clone();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         window
             .run_on_main_thread(move || {
-                if let Err(error) = shown_window.set_focus() {
-                    crate::attention::log("Focus shown native window", &error.to_string());
-                }
+                let result = shown_window
+                    .gtk_window()
+                    .map(|native_window| native_window.present())
+                    .map_err(|error| error.to_string());
+                sender
+                    .send(result)
+                    .expect("native window presentation result receiver");
             })
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        receiver.recv().map_err(|error| error.to_string())?
     }
     #[cfg(not(target_os = "linux"))]
     {
+        window.unminimize().map_err(|error| error.to_string())?;
+        window.show().map_err(|error| error.to_string())?;
+        crate::attention::Owner::window_shown(window.app_handle());
         window.set_focus().map_err(|error| error.to_string())
     }
 }
