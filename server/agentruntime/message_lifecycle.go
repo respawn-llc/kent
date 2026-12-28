@@ -133,7 +133,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			// Cache requests are observational. The following response record
 			// reconstructs the cache tracker state.
 		case session.CacheResponseObservationRecord:
-			if cache := e.modelRequests().RequestCache(); cache != nil && payload.CacheKey != nil {
+			if cache := e.requestCache; cache != nil && payload.CacheKey != nil {
 				cache.RecordResponse(payload)
 			}
 		case session.HistoryReplacementRecord:

@@ -184,13 +184,13 @@ type Engine struct {
 	goalMutationMu sync.Mutex
 	diagnostics    *diagnosticDedupeStore
 
-	usageState           *usageTrackingState
+	usageState           atomic.Pointer[session.UsageState]
 	goalLoop             *goalLoopState
 	compaction           compactionRuntimeState
 	phaseState           *phaseProtocolState
 	reviewerState        *reviewerRuntimeState
 	transcriptState      *transcriptRuntimeState
-	modelRequestsState   *modelRequestRuntimeState
+	requestCache         *requestCacheTracker
 	currentNodeExecution *currentNodeExecutionState
 	contextPolicy        chatcontext.Policy
 
@@ -302,12 +302,11 @@ func New(
 		cfg:                         cfg,
 		reviewerSuggestionsContract: reviewerSuggestionsContract,
 		diagnostics:                 newDiagnosticDedupeStore(),
-		usageState:                  newUsageTrackingState(),
 		goalLoop:                    newGoalLoopState(),
 		phaseState:                  newPhaseProtocolState(),
 		reviewerState:               reviewerState,
 		transcriptState:             newTranscriptRuntimeState(transcriptWorkingDir(cfg.TranscriptWorkingDir, store.Meta().WorkspaceRoot)),
-		modelRequestsState:          newModelRequestRuntimeState(),
+		requestCache:                newRequestCacheTracker(),
 		currentNodeExecution:        newCurrentNodeExecutionState(),
 	}
 	if cfg.SessionNaming != nil {
@@ -375,7 +374,7 @@ func New(
 	if dangling := eng.pendingRecoveryDanglingToolCallIDs(); len(dangling) > 0 {
 		return nil, fmt.Errorf("runtime construction retained %d dangling tool call(s) after repair", len(dangling))
 	}
-	eng.restorePersistedUsageState(meta.UsageState)
+	eng.usageState.Store(meta.UsageState.Normalized())
 	eng.runtimeFIFO = eiq.New(runtimeReducer{eng})
 	return eng, nil
 }

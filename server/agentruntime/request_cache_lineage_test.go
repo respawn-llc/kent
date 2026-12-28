@@ -207,7 +207,7 @@ func TestPromptCacheResponseAppliesLineageByCommitReceipt(t *testing.T) {
 	if !errors.Is(err, observerErr) {
 		t.Fatalf("cache response error = %v, want observer error", err)
 	}
-	tracker := eng.modelRequests().RequestCache()
+	tracker := eng.requestCache
 	tracker.mu.Lock()
 	lineage := tracker.lineage[*prepared.request.CacheKey]
 	tracker.mu.Unlock()

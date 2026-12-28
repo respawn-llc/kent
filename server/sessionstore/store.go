@@ -894,7 +894,7 @@ func storeTimestamp(options storeOptions) time.Time {
 }
 
 func (s *Store) SetUsageState(state *UsageState) (CommitReceipt, error) {
-	normalized := normalizeUsageState(state)
+	normalized := state.Normalized()
 	receipt, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
 		if usageStatesEqual(meta.UsageState, normalized) && s.persistence != storeInitialized {
 			return metadataUnchanged, nil
@@ -1017,7 +1017,7 @@ func (s *Store) requireMetadataPersistenceLocked() error {
 	return nil
 }
 
-func normalizeUsageState(state *UsageState) *UsageState {
+func (state *UsageState) Normalized() *UsageState {
 	if state == nil {
 		return nil
 	}
@@ -1060,8 +1060,7 @@ func normalizeUsageState(state *UsageState) *UsageState {
 }
 
 func usageStatesEqual(left, right *UsageState) bool {
-	left = normalizeUsageState(left)
-	right = normalizeUsageState(right)
+	left = left.Normalized()
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}

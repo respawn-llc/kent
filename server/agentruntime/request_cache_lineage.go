@@ -195,7 +195,7 @@ func (e *Engine) resetPromptCacheObservationBaselines() {
 	if e == nil {
 		return
 	}
-	cache := e.modelRequests().RequestCache()
+	cache := e.requestCache
 	if cache == nil {
 		return
 	}
@@ -225,7 +225,7 @@ func (t *requestCacheTracker) RecordResponse(response session.CacheResponseObser
 }
 
 func (e *Engine) observePromptCacheRequest(stepID string, prepared preparedCacheRequestObservation) error {
-	if e == nil || e.modelRequests().RequestCache() == nil || prepared.request.CacheKey == nil {
+	if e == nil || e.requestCache == nil || prepared.request.CacheKey == nil {
 		return nil
 	}
 	return e.steer(stepID, steering.CacheRequest[*outputReducer](prepared.request))
@@ -281,7 +281,7 @@ func (e *Engine) prepareObservedDispatch(
 			return cacheObservedRequest{}, errors.New("reasoning omission warning persistence returned without a durable commit")
 		}
 	}
-	prepared, err := e.modelRequests().RequestCache().Prepare(request, purpose)
+	prepared, err := e.requestCache.Prepare(request, purpose)
 	if err != nil {
 		return cacheObservedRequest{}, err
 	}
@@ -393,7 +393,7 @@ func (out *outputReducer) ProviderObservation(response session.CacheResponseObse
 		if err != nil {
 			return errors.Join(appendErr, err)
 		}
-		out.modelRequests().RequestCache().RecordResponse(payload.(session.CacheResponseObservationRecord))
+		out.requestCache.RecordResponse(payload.(session.CacheResponseObservationRecord))
 	}
 	if warning == nil {
 		return appendErr

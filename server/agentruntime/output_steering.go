@@ -568,7 +568,7 @@ func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacem
 	projectedStart := e.CommittedTranscriptEntryCount()
 	payload.CommittedEntryStart = &projectedStart
 	payload.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
-	if cache := e.modelRequests().RequestCache(); cache != nil {
+	if cache := e.requestCache; cache != nil {
 		payload.CacheMetadata = cache.SnapshotMetadata(
 			e.conversationPromptCacheKey(e.SessionID()),
 			e.conversationPromptCacheKey(reviewerSessionID(e.SessionID())),

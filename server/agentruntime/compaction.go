@@ -304,15 +304,14 @@ func (e *Engine) currentModel() string {
 }
 
 func (e *Engine) estimatedCurrentTokenUsage(preview ...llm.ResponseItem) int {
-	estimated := 0
-	if e != nil {
-		estimated = e.estimatedProviderHistoryTokens()
-	}
+	return e.contextTokens(e.usageState.Load(), preview...)
+}
+
+func (e *Engine) contextTokens(state *session.UsageState, preview ...llm.ResponseItem) int {
+	estimated := e.estimatedProviderHistoryTokens()
 	estimated += llm.EstimateItemsTokens(e.connectionSnapshot().TokenEstimator, preview)
-	if e.modelRequests().TokenUsage() != nil {
-		if baseline, ok := e.modelRequests().TokenUsage().estimateCurrentContextTokens(estimated); ok {
-			return baseline
-		}
+	if state != nil && state.ReportedContextTokens != nil {
+		return *state.ReportedContextTokens + max(0, estimated-state.EstimatedProviderTokens)
 	}
 	return estimated
 }
