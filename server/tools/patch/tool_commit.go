@@ -35,6 +35,32 @@ type patchChange struct {
 	Before fileSnapshot
 }
 
+type patchChanges []patchChange
+
+func (changes *patchChanges) createParents(dir string) error {
+	info, err := os.Stat(dir)
+	if err == nil && info.IsDir() {
+		return nil
+	}
+	if parent := filepath.Dir(dir); parent != dir && errors.Is(err, os.ErrNotExist) {
+		if err := changes.createParents(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
+				return nil
+			}
+		}
+		return err
+	}
+	// Restore the absent parent after undoing its children, before restoring
+	// any file removed to make room for the directory.
+	*changes = append(*changes, patchChange{Path: dir})
+	return nil
+}
+
 func sortedCommitStates(state map[string]*patchFileState) []*patchFileState {
 	out := make([]*patchFileState, 0, len(state))
 	for _, s := range state {
@@ -62,7 +88,7 @@ func commitStagedFiles(
 	states []*patchFileState,
 	deleteTargets map[string]wholeFileDeletionTarget,
 ) (_ []patchformat.WholeFileDeletionFact, err error) {
-	changes := make([]patchChange, 0, len(states)+len(deleteTargets))
+	changes := make(patchChanges, 0, len(states)+len(deleteTargets))
 	removedPaths := make(map[string]struct{}, len(deleteTargets)+len(states))
 	deletionFacts := make([]patchformat.WholeFileDeletionFact, 0, len(deleteTargets))
 	defer func() {
@@ -138,7 +164,7 @@ func commitStagedFiles(
 		if err := revalidateCommitPath(tool, s.NewPath); err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(filepath.Dir(s.NewPath), 0o755); err != nil {
+		if err := changes.createParents(filepath.Dir(s.NewPath)); err != nil {
 			return nil, fmt.Errorf("create parent dir for %s: %w", s.NewPath, err)
 		}
 		if err := revalidateCommitPath(tool, s.NewPath); err != nil {

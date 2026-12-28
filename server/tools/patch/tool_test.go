@@ -279,6 +279,31 @@ func TestDeleteThenAddNestedFileReplacesFileWithDirectory(t *testing.T) {
 	}
 }
 
+func TestConflictingPatchRestoresFileReplacedByDirectory(t *testing.T) {
+	dir := t.TempDir()
+	original := filepath.Join(dir, "tools")
+	if err := os.WriteFile(original, []byte("original\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := callPatch(t, newPatchTestTool(t, dir), "conflict", `*** Begin Patch
+*** Delete File: tools
+*** Add File: tools/main.go
++package main
+*** Add File: z
++file
+*** Add File: z/child
++conflict
+*** End Patch
+`)
+	if !result.IsError {
+		t.Fatal("accepted a file as another target's parent")
+	}
+	assertPatchFileContent(t, original, "original\n")
+	if _, err := os.Stat(filepath.Join(dir, "z")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("conflicting target stat: %v", err)
+	}
+}
+
 func TestUpdateAndMoveFilePreservesExecutableMode(t *testing.T) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "script.sh")
