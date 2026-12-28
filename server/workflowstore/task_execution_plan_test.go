@@ -74,9 +74,7 @@ func TestTaskStartFanoutPlacesEveryBranchWithItsOwnSessionAndSharedRoot(t *testi
 		source := nodeByKey(t, def, "source")
 		join := nodeByKey(t, def, "join")
 		startNodeID = workflow.NodeIDOf(start)
-		request.Confirmed = true
-		request.ExpectedRemovedEdgeCount = 1
-		request.ExpectedRemovedTransitionGroupCount = 1
+		request.Confirmation = &GraphImpactCounts{RemovedEdgeCount: 1, RemovedTransitionGroupCount: 1}
 		var startGroupID, sourceGroupID workflow.TransitionGroupID
 		for _, group := range def.TransitionGroups {
 			switch group.SourceNodeID {

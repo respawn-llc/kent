@@ -2412,13 +2412,14 @@ func workflowGraphStoreSaveRequest(workflowID runtimeids.WorkflowID, expectedVer
 		}
 	}
 	if confirmation != nil {
-		req.Confirmed = true
-		req.ExpectedRemovedNodeGroupCount = confirmation.ExpectedRemovedNodeGroupCount
-		req.ExpectedRemovedNodeCount = confirmation.ExpectedRemovedNodeCount
-		req.ExpectedRemovedTransitionGroupCount = confirmation.ExpectedRemovedTransitionGroupCount
-		req.ExpectedRemovedEdgeCount = confirmation.ExpectedRemovedEdgeCount
-		req.ExpectedNodeTaskReferenceCount = confirmation.ExpectedNodeTaskReferenceCount
-		req.ExpectedEdgeTaskReferenceCount = confirmation.ExpectedEdgeTaskReferenceCount
+		req.Confirmation = &workflowstore.GraphImpactCounts{
+			RemovedNodeGroupCount:       confirmation.ExpectedRemovedNodeGroupCount,
+			RemovedNodeCount:            confirmation.ExpectedRemovedNodeCount,
+			RemovedTransitionGroupCount: confirmation.ExpectedRemovedTransitionGroupCount,
+			RemovedEdgeCount:            confirmation.ExpectedRemovedEdgeCount,
+			NodeTaskReferenceCount:      confirmation.ExpectedNodeTaskReferenceCount,
+			EdgeTaskReferenceCount:      confirmation.ExpectedEdgeTaskReferenceCount,
+		}
 	}
 	return req, nil
 }

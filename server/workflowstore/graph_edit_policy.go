@@ -177,11 +177,13 @@ func workflowGraphSaveRemovedImpact(removed removedWorkflowGraphRows) WorkflowGr
 		entities = append(entities, WorkflowGraphEntityReference{EntityType: WorkflowGraphEntityTypeEdge, EntityID: string(id)})
 	}
 	return WorkflowGraphSaveImpact{
-		RemovedNodeGroupCount:       int64(len(removed.nodeGroups)),
-		RemovedNodeCount:            int64(len(removed.nodes)),
-		RemovedTransitionGroupCount: int64(len(removed.transitionGroups)),
-		RemovedEdgeCount:            int64(len(removed.edges)),
-		RemovedEntities:             canonicalWorkflowGraphEntityReferences(entities),
+		GraphImpactCounts: GraphImpactCounts{
+			RemovedNodeGroupCount:       int64(len(removed.nodeGroups)),
+			RemovedNodeCount:            int64(len(removed.nodes)),
+			RemovedTransitionGroupCount: int64(len(removed.transitionGroups)),
+			RemovedEdgeCount:            int64(len(removed.edges)),
+		},
+		RemovedEntities: canonicalWorkflowGraphEntityReferences(entities),
 	}
 }
 

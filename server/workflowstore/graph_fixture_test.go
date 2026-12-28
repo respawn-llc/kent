@@ -75,7 +75,7 @@ func TestNewWorkflowGraphSaveRequestPreservesProductGraph(t *testing.T) {
 	}
 
 	req := NewWorkflowGraphSaveRequest(def, 7)
-	if req.ExpectedVersion != 7 || req.Confirmed {
+	if req.ExpectedVersion != 7 || req.Confirmation != nil {
 		t.Fatalf("request metadata = %+v, want version 7 unconfirmed", req)
 	}
 	if len(req.NodeGroups) != 2 ||
