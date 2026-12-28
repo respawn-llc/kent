@@ -50,6 +50,106 @@ func TestHeadlessUserStepMustSucceedBeforeGoalWorkStarts(t *testing.T) {
 	}
 }
 
+func TestExplicitGoalStartSurvivesUserStepPublicationFailure(t *testing.T) {
+	for _, action := range []string{"resume", "replace"} {
+		t.Run(action, func(t *testing.T) {
+			store := mustCreateTestSession(t)
+			client := newScriptedGoalLoopClient()
+			client.releaseCall(1)
+			client.releaseCall(2)
+			var engine *Engine
+			failure := errors.New("step publication failed")
+			engine = mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+				Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+				StepLifecycle: func(_ string, step RunSnapshot) error {
+					if step.ActiveKind != ActiveKindUserTurn || step.Status != RunStatusCompleted {
+						return nil
+					}
+					var err error
+					if action == "resume" {
+						if _, err = engine.SetGoalStatus(t.Context(), session.GoalStatusPaused, session.GoalActorUser); err == nil {
+							_, err = engine.SetGoalStatusAndStartLoop(t.Context(), session.GoalStatusActive, session.GoalActorUser)
+						}
+					} else {
+						_, err = engine.SetGoalAndStartLoop(t.Context(), "replacement", session.GoalActorUser)
+					}
+					if err != nil {
+						t.Error(err)
+					}
+					return failure
+				},
+			})
+			client.beforeReturn = func(call int) {
+				if call == 2 {
+					mustQueueAgentGoalCompletion(engine)
+				}
+			}
+			if _, err := engine.SetGoal(t.Context(), "work", session.GoalActorUser); err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil); !errors.Is(err, failure) {
+				t.Fatal(err)
+			}
+			waitEngineLifecycleTasks(t, engine)
+			if client.callCount() != 2 || engine.Goal().Status != session.GoalStatusComplete {
+				t.Fatalf("calls=%d goal=%+v", client.callCount(), engine.Goal())
+			}
+		})
+	}
+}
+
+func TestUserStepDuringStoppedGoalHandoff(t *testing.T) {
+	for _, finish := range []string{"before publication", "after publication"} {
+		t.Run(finish, func(t *testing.T) {
+			store := mustCreateTestSession(t)
+			client := newScriptedGoalLoopClient()
+			var engine *Engine
+			engine = mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+				Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+				StepLifecycle: func(_ string, step RunSnapshot) error {
+					if finish == "before publication" && step.ActiveKind == ActiveKindUserTurn && step.Status == RunStatusCompleted {
+						engine.finishGoalLoop()
+					}
+					return nil
+				},
+			})
+			if _, err := engine.SetGoal(t.Context(), "work", session.GoalActorUser); err != nil {
+				t.Fatal(err)
+			}
+			// Hold the prior runner at its deferred cleanup after Stop released its Step.
+			loop := engine.goalLoopState()
+			loop.Start(false)
+			loop.Stop()
+			client.beforeReturn = func(call int) {
+				if call == 2 {
+					mustQueueAgentGoalCompletion(engine)
+				}
+			}
+			done := make(chan error, 1)
+			go func() { done <- engine.SubmitHeadlessPrompt(t.Context(), "continue", nil, nil) }()
+			client.waitStarted(t, 1)
+			handle, err := engine.CaptureActiveRunResult()
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.releaseCall(1)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if finish == "after publication" {
+				engine.finishGoalLoop()
+			}
+			if err := client.waitStartedOrRunFinished(t.Context(), 2, handle); err != nil {
+				t.Fatal(err)
+			}
+			client.releaseCall(2)
+			if result, err := handle.Wait(t.Context()); err != nil || result.Status != RunStatusCompleted {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+		})
+	}
+}
+
 func TestPauseBeforeHeadlessUserCompletionRefusesProgress(t *testing.T) {
 	store := mustCreateTestSession(t)
 	owner := leases.New()

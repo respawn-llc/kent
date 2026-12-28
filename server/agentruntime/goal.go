@@ -422,8 +422,8 @@ func (e *Engine) startGoalLoop(firstTurnAlreadyPrompted bool) error {
 	if err := e.RequireGoalLoopStartAllowed(); err != nil {
 		return err
 	}
-	if e.goalLoopState().Start() {
-		e.launchGoalLoopTask(firstTurnAlreadyPrompted)
+	if launch := e.goalLoopState().Start(firstTurnAlreadyPrompted); launch != nil {
+		e.launchGoalLoopTask(launch)
 	}
 	return nil
 }
@@ -450,15 +450,15 @@ func (e *Engine) publishGoalAdmission(success bool) {
 	e.goalMutationMu.Lock()
 	launch := e.goalLoopState().PublishAdmission(success && e.goalActive())
 	e.goalMutationMu.Unlock()
-	if launch {
-		e.launchGoalLoopTask(false)
+	if launch != nil {
+		e.launchGoalLoopTask(launch)
 	}
 }
 
-func (e *Engine) launchGoalLoopTask(firstTurnAlreadyPrompted bool) {
+func (e *Engine) launchGoalLoopTask(launch *goalLaunch) {
 	launched := e.launchLifecycleTask(func(ctx context.Context) *resultGroupFatal {
 		defer e.finishGoalLoop()
-		return e.runGoalLoop(ctx, firstTurnAlreadyPrompted)
+		return e.runGoalLoop(ctx, launch.firstTurnAlreadyPrompted)
 	})
 	if !launched {
 		e.finishGoalLoop()
@@ -466,8 +466,8 @@ func (e *Engine) launchGoalLoopTask(firstTurnAlreadyPrompted bool) {
 }
 
 func (e *Engine) finishGoalLoop() {
-	if e.goalLoopState().Finish(e.goalActive()) {
-		e.launchGoalLoopTask(true)
+	if launch := e.goalLoopState().Finish(); launch != nil {
+		e.launchGoalLoopTask(launch)
 		return
 	}
 	e.liveRun.finishGoalLoop()

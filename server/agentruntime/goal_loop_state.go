@@ -8,6 +8,7 @@ import (
 type goalLoopState struct {
 	mu               sync.Mutex
 	lifecycle        goalLoopLifecycleState
+	pending          *goalLaunch
 	interruptPending bool
 	changed          chan struct{}
 }
@@ -22,82 +23,83 @@ func (s *goalLoopState) Stop() {
 	}
 	s.mu.Lock()
 	s.interruptPending = false
-	switch s.lifecycle {
-	case goalLoopLifecycleAdmitted:
-		s.releaseLocked()
-	case goalLoopLifecycleRunning, goalLoopLifecycleRestartPending:
+	s.pending = nil
+	if s.lifecycle.IsRunning() {
 		s.lifecycle = goalLoopLifecycleStopping
+	} else {
+		s.signalIdleLocked()
 	}
 	s.mu.Unlock()
 }
 
-// The user Step owns publication. Until it succeeds, the Goal can keep the
-// Run open but cannot execute a model request.
+// A user Step can request continuation while a stopped runner unwinds.
+// An explicit start makes that request independent of Step publication.
 func (s *goalLoopState) Admit() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.lifecycle == goalLoopLifecycleIdle && !s.interruptPending {
-		s.lifecycle = goalLoopLifecycleAdmitted
-	}
+	s.requestLocked(goalLaunch{timing: goalLaunchAfterPublication})
 	return s.continuationEnforcedLocked()
 }
 
-func (s *goalLoopState) PublishAdmission(accepted bool) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.lifecycle != goalLoopLifecycleAdmitted {
-		return false
-	}
-	if !accepted {
-		s.releaseLocked()
-		return false
-	}
-	s.lifecycle = goalLoopLifecycleRunning
-	return true
-}
-
-func (s *goalLoopState) Start() bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *goalLoopState) requestLocked(request goalLaunch) {
 	if s.interruptPending {
 		s.interruptPending = false
-		switch s.lifecycle {
-		case goalLoopLifecycleRunning, goalLoopLifecycleStopping, goalLoopLifecycleRestartPending:
-			s.lifecycle = goalLoopLifecycleRestartPending
-			return false
+		if s.lifecycle.IsRunning() {
+			s.lifecycle = goalLoopLifecycleStopping
 		}
 	}
-	switch s.lifecycle {
-	case goalLoopLifecycleAdmitted, goalLoopLifecycleRunning, goalLoopLifecycleRestartPending:
-		return false
-	case goalLoopLifecycleStopping:
-		s.lifecycle = goalLoopLifecycleRestartPending
-		return false
+	if s.lifecycle != goalLoopLifecycleRunning && (s.pending == nil || request.timing == goalLaunchReady) {
+		s.pending = &request
 	}
-	s.lifecycle = goalLoopLifecycleRunning
-	return true
 }
 
-func (s *goalLoopState) Finish(active bool) bool {
-	if s == nil {
-		return false
+func (s *goalLoopState) PublishAdmission(accepted bool) *goalLaunch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pending == nil || s.pending.timing != goalLaunchAfterPublication {
+		return nil
 	}
+	if accepted {
+		s.pending.timing = goalLaunchReady
+	} else {
+		s.pending = nil
+	}
+	return s.launchReadyLocked()
+}
+
+func (s *goalLoopState) Start(firstTurnAlreadyPrompted bool) *goalLaunch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requestLocked(goalLaunch{timing: goalLaunchReady, firstTurnAlreadyPrompted: firstTurnAlreadyPrompted})
+	return s.launchReadyLocked()
+}
+
+func (s *goalLoopState) Finish() *goalLaunch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.interruptPending = false
-	if s.lifecycle == goalLoopLifecycleRestartPending && active {
-		s.lifecycle = goalLoopLifecycleRunning
-		return true
-	}
-	s.releaseLocked()
-	return false
+	s.lifecycle = goalLoopLifecycleIdle
+	return s.launchReadyLocked()
 }
 
-func (s *goalLoopState) releaseLocked() {
-	s.lifecycle = goalLoopLifecycleIdle
+func (s *goalLoopState) launchReadyLocked() *goalLaunch {
+	if s.lifecycle.IsRunning() {
+		return nil
+	}
+	if s.pending == nil {
+		s.signalIdleLocked()
+		return nil
+	}
+	if s.pending.timing != goalLaunchReady {
+		return nil
+	}
+	launch := s.pending
+	s.pending = nil
+	s.lifecycle = goalLoopLifecycleRunning
+	return launch
+}
+
+func (s *goalLoopState) signalIdleLocked() {
 	close(s.changed)
 	s.changed = make(chan struct{})
 }
@@ -119,7 +121,7 @@ func (s *goalLoopState) Running() bool {
 
 func (s *goalLoopState) Wait(ctx context.Context) error {
 	s.mu.Lock()
-	for s.lifecycle != goalLoopLifecycleIdle {
+	for s.lifecycle.IsRunning() || s.pending != nil {
 		changed := s.changed
 		s.mu.Unlock()
 		select {
@@ -146,7 +148,7 @@ func (s *goalLoopState) continuationEnforcedLocked() bool {
 	if s.interruptPending {
 		return false
 	}
-	return s.lifecycle == goalLoopLifecycleAdmitted || s.lifecycle == goalLoopLifecycleRunning || s.lifecycle == goalLoopLifecycleRestartPending
+	return s.pending != nil || s.lifecycle == goalLoopLifecycleRunning
 }
 
 func (s *goalLoopState) MarkInterruptPending() {

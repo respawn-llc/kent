@@ -4,12 +4,22 @@ type goalLoopLifecycleState uint8
 
 const (
 	goalLoopLifecycleIdle goalLoopLifecycleState = iota
-	goalLoopLifecycleAdmitted
 	goalLoopLifecycleRunning
 	goalLoopLifecycleStopping
-	goalLoopLifecycleRestartPending
 )
 
 func (s goalLoopLifecycleState) IsRunning() bool {
-	return s != goalLoopLifecycleIdle && s != goalLoopLifecycleAdmitted
+	return s != goalLoopLifecycleIdle
+}
+
+type goalLaunchTiming uint8
+
+const (
+	goalLaunchAfterPublication goalLaunchTiming = iota
+	goalLaunchReady
+)
+
+type goalLaunch struct {
+	timing                   goalLaunchTiming
+	firstTurnAlreadyPrompted bool
 }
