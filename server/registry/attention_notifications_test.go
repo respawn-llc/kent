@@ -480,11 +480,7 @@ func taskBatchAskRequest(sessionID, id string) askquestion.AskQuestionRequest {
 		ToolCallID: runtimeids.ToolCallID(id),
 		StepID:     registryTestStepID,
 		Question:   "Proceed?",
-		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:           askquestion.AskQuestionOriginModelTool,
-			StepID:           registryTestStepID,
-			ToolCallID:       runtimeids.ToolCallID(id),
-			BatchToolCallIDs: []string{"ask-1", "ask-2"},
+		QuestionBatch: &askquestion.AskQuestionBatchMetadata{BatchToolCallIDs: []string{"ask-1", "ask-2"},
 			CandidateOrdinal: 0,
 		},
 		AttentionTarget: &clientui.AttentionNotificationTarget{

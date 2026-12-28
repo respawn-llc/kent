@@ -27,9 +27,6 @@ const (
 )
 
 type AskQuestionBatchMetadata struct {
-	Origin           AskQuestionOrigin
-	StepID           string
-	ToolCallID       runtimeids.ToolCallID
 	BatchToolCallIDs []string
 	CandidateOrdinal int
 }

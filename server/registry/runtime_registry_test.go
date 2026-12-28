@@ -119,8 +119,8 @@ func projectPendingPromptResourceForTest(
 		entry.publicationMu.Unlock()
 		return
 	}
-	if batch := request.QuestionBatch; batch != nil && (entry.batch == nil || entry.batch.stepID != batch.StepID) {
-		if err := entry.prepareBatch(batch.StepID, batch.BatchToolCallIDs); err != nil {
+	if batch := request.QuestionBatch; batch != nil && (entry.batch == nil || entry.batch.stepID != request.StepID) {
+		if err := entry.prepareBatch(request.StepID, batch.BatchToolCallIDs); err != nil {
 			panic(err)
 		}
 	}

@@ -17,23 +17,11 @@ func validatedQuestionSuccessors(request tools.AskQuestionRequest) ([]string, er
 	invalid := func(detail string) ([]string, error) {
 		return nil, PromptBatchInvariantError{ToolCallID: string(request.ToolCallID), Detail: detail}
 	}
-	if batch.Origin != tools.AskQuestionOriginModelTool {
-		return invalid(fmt.Sprintf("origin is %q", batch.Origin))
-	}
-	if request.Origin != tools.AskQuestionOriginModelTool || batch.Origin != request.Origin {
-		return invalid(fmt.Sprintf("origin %q does not match request origin %q", batch.Origin, request.Origin))
+	if request.Origin != tools.AskQuestionOriginModelTool {
+		return invalid(fmt.Sprintf("origin is %q", request.Origin))
 	}
 	if !normalizedQuestionBatchID(request.StepID) {
 		return invalid(fmt.Sprintf("request step id %q is blank or not normalized", request.StepID))
-	}
-	if !normalizedQuestionBatchID(batch.StepID) || batch.StepID != request.StepID {
-		return invalid(fmt.Sprintf("step id %q does not match request step id %q", batch.StepID, request.StepID))
-	}
-	if !normalizedQuestionBatchID(string(request.ToolCallID)) {
-		return invalid(fmt.Sprintf("request tool call id %q is blank or not normalized", request.ToolCallID))
-	}
-	if !normalizedQuestionBatchID(string(batch.ToolCallID)) || batch.ToolCallID != request.ToolCallID {
-		return invalid(fmt.Sprintf("metadata tool call id %q does not match request tool call id", batch.ToolCallID))
 	}
 	if batch.CandidateOrdinal < 0 || batch.CandidateOrdinal >= len(batch.BatchToolCallIDs) {
 		return invalid(fmt.Sprintf(
@@ -45,7 +33,7 @@ func validatedQuestionSuccessors(request tools.AskQuestionRequest) ([]string, er
 	toolCallIDs := batch.BatchToolCallIDs
 	seen := make(map[string]struct{}, len(batch.BatchToolCallIDs))
 	for index, toolCallID := range batch.BatchToolCallIDs {
-		if !normalizedQuestionBatchID(toolCallID) {
+		if err := runtimeids.ToolCallID(toolCallID).Validate(); err != nil {
 			return invalid(fmt.Sprintf("tool call id at index %d is blank or not normalized", index))
 		}
 		if _, exists := seen[toolCallID]; exists {

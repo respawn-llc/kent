@@ -507,22 +507,14 @@ func TestCurrentNodeControllerReleasesTaskMutationLaneAfterAcceptingAnswer(t *te
 		StepID:     stepID,
 		Origin:     askquestion.AskQuestionOriginModelTool,
 		Question:   "First?",
-		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:           askquestion.AskQuestionOriginModelTool,
-			StepID:           stepID,
-			ToolCallID:       runtimeids.ToolCallID(firstID),
-			BatchToolCallIDs: []string{firstID, secondID},
+		QuestionBatch: &askquestion.AskQuestionBatchMetadata{BatchToolCallIDs: []string{firstID, secondID},
 			CandidateOrdinal: 0,
 		},
 	}
 	second := first
 	second.ToolCallID = runtimeids.ToolCallID(secondID)
 	second.Question = "Second?"
-	second.QuestionBatch = &askquestion.AskQuestionBatchMetadata{
-		Origin:           first.QuestionBatch.Origin,
-		StepID:           stepID,
-		ToolCallID:       runtimeids.ToolCallID(secondID),
-		BatchToolCallIDs: []string{firstID, secondID},
+	second.QuestionBatch = &askquestion.AskQuestionBatchMetadata{BatchToolCallIDs: []string{firstID, secondID},
 		CandidateOrdinal: 1,
 	}
 	firstResult := make(chan currentNodePromptResult, 1)
@@ -647,11 +639,7 @@ func TestCurrentNodeControllerMalformedPreparedBatchResolvesAwaiterWithInvariant
 		StepID:     uuid.NewString(),
 		Origin:     askquestion.AskQuestionOriginModelTool,
 		Question:   "Proceed?",
-		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:           askquestion.AskQuestionOriginModelTool,
-			StepID:           uuid.NewString(),
-			ToolCallID:       runtimeids.ToolCallID(uuid.NewString()),
-			BatchToolCallIDs: []string{uuid.NewString()},
+		QuestionBatch: &askquestion.AskQuestionBatchMetadata{BatchToolCallIDs: []string{uuid.NewString()},
 			CandidateOrdinal: 0,
 		},
 	}

@@ -35,7 +35,7 @@ func TestPromptFollowUpSingleOwnerLifecycle(t *testing.T) {
 		store, stepID, subscription := newWatchedPrompt(t, []string{"ask-1", "ask-2"})
 		resolveWatchedPrompt(t, store, stepID)
 		request := questionBatchValidationRequest(t)
-		request.ToolCallID, request.QuestionBatch.ToolCallID, request.QuestionBatch.CandidateOrdinal = "ask-2", "ask-2", 1
+		request.ToolCallID, request.QuestionBatch.CandidateOrdinal = "ask-2", 1
 		done := make(chan struct{})
 		go func() { _, _ = store.Await(context.Background(), request); close(done) }()
 		requirePromptPending(t, store, "ask-2")

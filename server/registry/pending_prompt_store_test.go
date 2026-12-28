@@ -36,10 +36,7 @@ func TestPendingPromptsRetainOriginalBatchReadinessAcrossExternalAnswers(t *test
 		return askquestion.AskQuestionRequest{
 			ToolCallID: runtimeids.ToolCallID(ids[index]), StepID: registryTestStepID,
 			Question: "Proceed?", Origin: askquestion.AskQuestionOriginModelTool,
-			QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-				Origin: askquestion.AskQuestionOriginModelTool, StepID: registryTestStepID,
-				ToolCallID: runtimeids.ToolCallID(ids[index]), BatchToolCallIDs: ids, CandidateOrdinal: index,
-			},
+			QuestionBatch: &askquestion.AskQuestionBatchMetadata{BatchToolCallIDs: ids, CandidateOrdinal: index},
 		}
 	}
 	check := func(want uint32) {
@@ -90,7 +87,7 @@ func TestQuestionBatchReadinessUpdatesExistingPendingPromptSubscriptions(t *test
 		t.Fatal(err)
 	}
 	stepID := registryTestStepID
-	batch := &askquestion.AskQuestionBatchMetadata{StepID: stepID, BatchToolCallIDs: []string{"first", "skipped"}}
+	batch := &askquestion.AskQuestionBatchMetadata{BatchToolCallIDs: []string{"first", "skipped"}}
 	if err := registry.PublishAuthorityRuntimeEvent(resource, runtime.Event{
 		Kind: runtime.EventToolCallStarted, StepID: &stepID, PreparedQuestionBatch: batch,
 	}); err != nil {

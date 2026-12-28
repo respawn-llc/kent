@@ -336,8 +336,6 @@ func (t *AskQuestionTool) Call(ctx context.Context, c Call) (Result, error) {
 	req.StepID = c.StepID
 	if c.AskQuestionBatch != nil {
 		req.QuestionBatch = c.AskQuestionBatch.Clone()
-		req.Origin = req.QuestionBatch.Origin
-		req.StepID = req.QuestionBatch.StepID
 	}
 	askStartedAt := time.Now()
 	resolution, err := t.broker.Ask(ctx, req)

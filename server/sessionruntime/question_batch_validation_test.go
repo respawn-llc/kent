@@ -14,12 +14,7 @@ func TestQuestionBatchMetadataValidationIsIdenticalForDirectAndObservedResolutio
 		name   string
 		mutate func(*tools.AskQuestionRequest)
 	}{
-		{name: "metadata origin", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.Origin = "invalid" }},
-		{name: "request origin agreement", mutate: func(request *tools.AskQuestionRequest) { request.Origin = "" }},
-		{name: "blank step identity", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.StepID = "" }},
-		{name: "non-normalized step identity", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.StepID = " " + request.StepID + " " }},
-		{name: "request step mismatch", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.StepID = "step-other" }},
-		{name: "metadata tool call identity", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.ToolCallID = "other" }},
+		{name: "request origin", mutate: func(request *tools.AskQuestionRequest) { request.Origin = "" }},
 		{name: "candidate ordinal", mutate: func(request *tools.AskQuestionRequest) { request.QuestionBatch.CandidateOrdinal = 2 }},
 		{name: "candidate identity", mutate: func(request *tools.AskQuestionRequest) {
 			request.QuestionBatch.BatchToolCallIDs = []string{"other", "ask-2"}
@@ -71,7 +66,6 @@ func questionBatchValidationRequest(t *testing.T) tools.AskQuestionRequest {
 	t.Helper()
 	request := batchedPromptRequest("ask-1", 0)
 	request.StepID = promptBatchStepID(t).String()
-	request.QuestionBatch.StepID = request.StepID
 	request.Suggestions = []string{"one", "two"}
 	return request
 }

@@ -289,7 +289,7 @@ func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall) ([]executorT
 	return prepared, nil
 }
 
-func prepareQuestionBatch(engine *Engine, stepID string, prepared []executorToolCall) {
+func prepareQuestionBatch(engine *Engine, prepared []executorToolCall) {
 	var candidates []*executorToolCall
 	var ids []string
 	for i := range prepared {
@@ -305,9 +305,6 @@ func prepareQuestionBatch(engine *Engine, stepID string, prepared []executorTool
 	}
 	for ordinal, candidate := range candidates {
 		candidate.askQuestionBatch = &tools.AskQuestionBatchMetadata{
-			Origin:           tools.AskQuestionOriginModelTool,
-			StepID:           stepID,
-			ToolCallID:       candidate.call.ID,
 			BatchToolCallIDs: append([]string(nil), ids...),
 			CandidateOrdinal: ordinal,
 		}

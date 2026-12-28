@@ -1053,7 +1053,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 	calls acceptedResponseCalls,
 ) ([]tools.Result, bool, error) {
 	prepared := calls.local
-	prepareQuestionBatch(e, stepID, prepared)
+	prepareQuestionBatch(e, prepared)
 	collector, err := newResultGroupCollector(calls.ordered)
 	if err != nil {
 		return nil, false, err

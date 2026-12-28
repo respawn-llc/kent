@@ -161,11 +161,7 @@ func TestToolCallBarrierFailureReturnsQuestionError(t *testing.T) {
 		ID:    "queued-question",
 		Name:  toolspec.ToolAskQuestion,
 		Input: json.RawMessage(`{"question":"Continue?"}`),
-		AskQuestionBatch: &AskQuestionBatchMetadata{
-			Origin:           AskQuestionOriginModelTool,
-			StepID:           "step-1",
-			ToolCallID:       "queued-question",
-			BatchToolCallIDs: []string{"queued-question"},
+		AskQuestionBatch: &AskQuestionBatchMetadata{BatchToolCallIDs: []string{"queued-question"},
 			CandidateOrdinal: 0,
 		},
 	})
@@ -192,11 +188,7 @@ func TestAskQuestionToolDoesNotInvokeHandlerAfterCancellation(t *testing.T) {
 		ID:    "ask-2",
 		Name:  toolspec.ToolAskQuestion,
 		Input: mustAskQuestionInput(t, "two?"),
-		AskQuestionBatch: &AskQuestionBatchMetadata{
-			Origin:           AskQuestionOriginModelTool,
-			StepID:           "step-1",
-			ToolCallID:       "ask-2",
-			BatchToolCallIDs: []string{"ask-1", "ask-2"},
+		AskQuestionBatch: &AskQuestionBatchMetadata{BatchToolCallIDs: []string{"ask-1", "ask-2"},
 			CandidateOrdinal: 1,
 		},
 	})
@@ -220,11 +212,7 @@ func TestAskQuestionToolDeclineReturnsCanceledQuestionResult(t *testing.T) {
 		ID:    "ask-1",
 		Name:  toolspec.ToolAskQuestion,
 		Input: mustAskQuestionInput(t, "one?"),
-		AskQuestionBatch: &AskQuestionBatchMetadata{
-			Origin:           AskQuestionOriginModelTool,
-			StepID:           "step-1",
-			ToolCallID:       "ask-1",
-			BatchToolCallIDs: []string{"ask-1", "ask-2"},
+		AskQuestionBatch: &AskQuestionBatchMetadata{BatchToolCallIDs: []string{"ask-1", "ask-2"},
 			CandidateOrdinal: 0,
 		},
 	})
@@ -498,11 +486,7 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 		return testQuestionAnswer("answer"), nil
 	})
 	tool := NewAskQuestionTool(b, func() bool { return true })
-	meta := &AskQuestionBatchMetadata{
-		Origin:           AskQuestionOriginModelTool,
-		StepID:           "step-1",
-		ToolCallID:       "ask-1",
-		BatchToolCallIDs: []string{"ask-1", "ask-2"},
+	meta := &AskQuestionBatchMetadata{BatchToolCallIDs: []string{"ask-1", "ask-2"},
 		CandidateOrdinal: 0,
 	}
 	_, err := tool.Call(context.Background(), Call{
@@ -515,7 +499,7 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}
-	if got.QuestionBatch == nil || got.QuestionBatch.StepID != "step-1" || len(got.QuestionBatch.BatchToolCallIDs) != 2 {
+	if got.QuestionBatch == nil || len(got.QuestionBatch.BatchToolCallIDs) != 2 {
 		t.Fatalf("broker metadata = %+v", got)
 	}
 	if got.Origin != AskQuestionOriginModelTool || got.StepID != "step-1" || got.ToolCallID != "ask-1" {
@@ -525,11 +509,7 @@ func TestToolCallPassesPreparedBatchMetadataToAskBroker(t *testing.T) {
 
 func TestToolCallReturnsErrorWhenQuestionsBecomeDisabled(t *testing.T) {
 	tool := NewAskQuestionTool(NewAskQuestionBroker(), func() bool { return false })
-	meta := &AskQuestionBatchMetadata{
-		Origin:           AskQuestionOriginModelTool,
-		StepID:           "step-1",
-		ToolCallID:       "ask-1",
-		BatchToolCallIDs: []string{"ask-1"},
+	meta := &AskQuestionBatchMetadata{BatchToolCallIDs: []string{"ask-1"},
 		CandidateOrdinal: 0,
 	}
 	res, err := tool.Call(context.Background(), Call{

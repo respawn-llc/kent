@@ -358,10 +358,10 @@ func (r *RuntimeRegistry) publishRuntimeEvent(entry *authorityRuntimeEntry, evt 
 		var err error
 		if entry.ready() {
 			if batch := evt.PreparedQuestionBatch; batch != nil {
-				if evt.StepID == nil || *evt.StepID != batch.StepID {
-					err = fmt.Errorf("prepared Question batch has a mismatched Step")
+				if evt.StepID == nil {
+					err = fmt.Errorf("prepared Question batch has no Step")
 				} else {
-					err = entry.prepareBatch(batch.StepID, batch.BatchToolCallIDs)
+					err = entry.prepareBatch(*evt.StepID, batch.BatchToolCallIDs)
 					changed = err == nil
 				}
 			} else if evt.StepID == nil || evt.FinishedQuestionCandidate == nil {

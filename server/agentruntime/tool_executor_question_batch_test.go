@@ -34,7 +34,7 @@ func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepareQuestionBatch(engine, step, calls)
+	prepareQuestionBatch(engine, calls)
 
 	err = engine.executePreparedToolCalls(t.Context(), step, calls, testResultGroupCollector(t, "different-call"))
 	if err == nil || finished.Load() != 1 {
@@ -340,13 +340,10 @@ func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.
 	if err != nil {
 		t.Fatalf("prepareExecutorToolCalls: %v", err)
 	}
-	prepareQuestionBatch(engine, "step-1", prepared)
+	prepareQuestionBatch(engine, prepared)
 	for index, call := range prepared {
 		if call.askQuestionBatch == nil {
 			t.Fatalf("prepared call %d has no question batch", index)
-		}
-		if call.askQuestionBatch.StepID != "step-1" {
-			t.Fatalf("prepared call %d step identity = %q, want step-1", index, call.askQuestionBatch.StepID)
 		}
 		if call.askQuestionBatch.CandidateOrdinal != index ||
 			len(call.askQuestionBatch.BatchToolCallIDs) != 2 {
