@@ -497,7 +497,9 @@ func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shellt
 	}
 	delivered := false
 	err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
-		engine.HandleBackgroundShellUpdate(backgroundEvent)
+		if !engine.HandleBackgroundShellUpdate(backgroundEvent) {
+			return resource.unavailable()
+		}
 		delivered = true
 		return nil
 	})
