@@ -438,7 +438,7 @@ func TestWorkflowToolModeExposesCompleteNodeDespiteEnabledTools(t *testing.T) {
 	eng := mustNewWorkflowTestEngine(t, store, &fakeClient{}, workflowCfg, Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	req, err := eng.buildRequest(context.Background(), "step", true)
+	req, err := eng.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
@@ -463,7 +463,7 @@ func TestCompleteNodeNotAdvertisedOutsideWorkflow(t *testing.T) {
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolCompleteNode},
 	})
-	req, err := eng.buildRequest(context.Background(), "step", true)
+	req, err := eng.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
@@ -495,7 +495,7 @@ func TestWorkflowGenerationToolChoiceMatchesEffectiveCompletionMode(t *testing.T
 			eng := mustNewWorkflowTestEngine(t, store, &fakeClient{}, testWorkflowConfig(&fakeWorkflowController{}, tt.mode), Config{
 				EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
 			})
-			req, err := eng.buildRequest(context.Background(), "step", true)
+			req, err := eng.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatalf("buildRequest: %v", err)
 			}
@@ -519,7 +519,7 @@ func TestWorkflowRequiredToolChoiceIncludesLocalAndHostedTools(t *testing.T) {
 		WebSearchMode: "native",
 	})
 	publishTestWorkflowExecution(t, eng, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeShellCommand))
-	req, err := eng.buildRequest(context.Background(), "step", true)
+	req, err := eng.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
@@ -542,7 +542,7 @@ func TestWorkflowRequiredToolChoiceAcceptsHostedWebSearchOnly(t *testing.T) {
 		WebSearchMode: "native",
 	})
 	publishTestWorkflowExecution(t, eng, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeShellCommand))
-	req, err := eng.buildRequest(context.Background(), "step", true)
+	req, err := eng.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
@@ -558,7 +558,7 @@ func TestWorkflowRequiredToolChoiceRejectsEmptyEffectiveToolSet(t *testing.T) {
 		Model: "gpt-6-sol",
 	})
 	publishTestWorkflowExecution(t, eng, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeShellCommand))
-	_, err := eng.buildRequest(context.Background(), "step", true)
+	_, err := eng.buildRequest(context.Background(), nil, true)
 	if !errors.Is(err, llm.ErrInvalidRequest) {
 		t.Fatalf("buildRequest() error = %v, want ErrInvalidRequest", err)
 	}
@@ -574,7 +574,7 @@ func TestWorkflowRequiredToolChoiceRejectsNonResponsesAdapter(t *testing.T) {
 	eng := mustNewWorkflowTestEngine(t, store, client, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeShellCommand), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
 	})
-	_, err := eng.buildRequest(context.Background(), "step", true)
+	_, err := eng.buildRequest(context.Background(), nil, true)
 	if !errors.Is(err, llm.ErrUnsupportedToolChoicePolicy) {
 		t.Fatalf("buildRequest() error = %v, want ErrUnsupportedToolChoicePolicy", err)
 	}
@@ -958,7 +958,7 @@ func TestWorkflowRuntimeRejectsUnresolvedCompletionMode(t *testing.T) {
 	eng := mustNewWorkflowTestEngine(t, store, client, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeAuto), Config{
 		Model: "legacy",
 	})
-	_, err := eng.buildRequest(context.Background(), "step", true)
+	_, err := eng.buildRequest(context.Background(), nil, true)
 	if err == nil {
 		t.Fatal("expected unresolved completion mode error")
 	}
@@ -989,7 +989,7 @@ func TestWorkflowShellAndUnstructuredModesOmitDynamicCompletionMetadata(t *testi
 			}); err != nil {
 				t.Fatalf("ensure meta context: %v", err)
 			}
-			req, err := eng.buildRequest(context.Background(), stepID, true)
+			req, err := eng.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatalf("buildRequest: %v", err)
 			}

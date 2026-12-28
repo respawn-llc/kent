@@ -44,7 +44,7 @@ func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
 		t.Fatal(err)
 	}
 	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{})
-	request, err := reopened.buildRequest(t.Context(), "", false)
+	request, err := reopened.buildRequest(t.Context(), nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

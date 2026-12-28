@@ -126,7 +126,7 @@ func TestRemoteCompactionCollapsesToolPayloadAfterOverflowAndPersistsCacheWarnin
 	if err != nil {
 		t.Fatalf("marshal initial input: %v", err)
 	}
-	seedRequest, err := eng.buildRequest(context.Background(), "", true)
+	seedRequest, err := eng.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build seed request: %v", err)
 	}

@@ -911,3 +911,18 @@ func messageContent(message llm.Message) string {
 	}
 	return *message.Content
 }
+
+func (e *Engine) buildActiveTurnDispatchRequest(ctx context.Context, stepID string, extra []llm.ResponseItem, allowTools bool) (llm.Request, error) {
+	factory, err := e.activeDispatchRequestFactory(stepID, llm.CodexRequestKindTurn.Optional())
+	if err != nil {
+		return llm.Request{}, err
+	}
+	if err := e.prepareRequestGenerationContext(ctx, stepID); err != nil {
+		return llm.Request{}, err
+	}
+	request, err := e.buildRequest(ctx, extra, allowTools)
+	if err != nil {
+		return llm.Request{}, err
+	}
+	return factory.generation(request)
+}

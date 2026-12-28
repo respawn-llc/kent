@@ -604,11 +604,11 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 		t.Fatalf("persisted contract after committed replacement = %+v, want absent", persisted)
 	}
 
-	if _, err := fixture.engine.buildRequest(context.Background(), "next", false); err == nil {
+	if _, err := fixture.engine.buildRequest(context.Background(), nil, false); err == nil {
 		t.Fatal("context-free request prepared pending compaction")
 	}
 	buildActiveTurnRequestForTest(t, fixture.engine, nil, false)
-	request, requestErr := fixture.engine.buildRequest(context.Background(), "next", false)
+	request, requestErr := fixture.engine.buildRequest(context.Background(), nil, false)
 	if requestErr != nil {
 		t.Fatalf("inspect request after dispatch preparation: %v", requestErr)
 	}

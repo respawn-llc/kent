@@ -113,7 +113,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 	if workflowModes != 0 || compactionReminders != 0 {
 		t.Fatalf("dormant replacement retained workflow assignment meta: workflow_modes=%d reminders=%d", workflowModes, compactionReminders)
 	}
-	if _, err := engine.buildRequest(context.Background(), runtimeTestStepID("outgoing"), true); err == nil {
+	if _, err := engine.buildRequest(context.Background(), nil, true); err == nil {
 		t.Fatal("an unfinished workflow generation reached request assembly")
 	}
 

@@ -80,74 +80,14 @@ func prepareNativeThinking(items []llm.ResponseItem, replacementEnd *int, desire
 	return projection, nil
 }
 
-type dispatchRequestIdentity struct {
-	SessionID               string
-	StepID                  string
-	CompactionGeneration    int
-	RequestKind             *llm.CodexRequestKind
-	TurnStateLifetime       *llm.CodexTurnStateLifetime
-	SharedTurnStateLifetime *llm.CodexTurnStateLifetime
+type dispatchRequestFactory llm.CodexDispatchFacts
+
+func (e *Engine) buildRequest(ctx context.Context, extra []llm.ResponseItem, allowTools bool) (llm.Request, error) {
+	assembly, err := e.assembleRequest(ctx, extra, allowTools)
+	return assembly.request, err
 }
 
-type dispatchRequestFactory struct {
-	identity dispatchRequestIdentity
-}
-
-func (e *Engine) buildRequest(ctx context.Context, stepID string, allowTools bool) (llm.Request, error) {
-	return e.buildContextFreeRequest(ctx, stepID, nil, allowTools)
-}
-
-func (e *Engine) buildContextFreeRequest(ctx context.Context, stepID string, extra []llm.ResponseItem, allowTools bool) (llm.Request, error) {
-	assembly, err := e.assembleRequest(ctx, stepID, extra, allowTools, true)
-	if err != nil {
-		return llm.Request{}, err
-	}
-	return assembly.contextFree(), nil
-}
-
-func (e *Engine) buildContextFreeRequestWithoutPromptRefresh(ctx context.Context, allowTools bool) (llm.Request, error) {
-	assembly, err := e.assembleRequest(ctx, "", nil, allowTools, false)
-	if err != nil {
-		return llm.Request{}, err
-	}
-	return assembly.contextFree(), nil
-}
-
-func (e *Engine) buildRequestWithExtraItems(ctx context.Context, stepID string, extra []llm.ResponseItem, allowTools bool) (llm.Request, error) {
-	return e.buildContextFreeRequest(ctx, stepID, extra, allowTools)
-}
-
-func (e *Engine) buildDispatchRequest(ctx context.Context, stepID string, extra []llm.ResponseItem, allowTools bool, identity dispatchRequestIdentity) (llm.Request, error) {
-	factory, err := newDispatchRequestFactory(identity)
-	if err != nil {
-		return llm.Request{}, err
-	}
-	if err := e.prepareRequestGenerationContext(ctx, stepID); err != nil {
-		return llm.Request{}, err
-	}
-	assembly, err := e.assembleRequest(ctx, stepID, extra, allowTools, true)
-	if err != nil {
-		return llm.Request{}, err
-	}
-	return factory.generation(assembly.request)
-}
-
-func (e *Engine) buildActiveTurnDispatchRequest(ctx context.Context, stepID string, extra []llm.ResponseItem, allowTools bool) (llm.Request, error) {
-	factory, err := e.activeDispatchRequestFactory(stepID, llm.CodexRequestKindTurn.Optional())
-	if err != nil {
-		return llm.Request{}, err
-	}
-	if err := e.prepareRequestGenerationContext(ctx, stepID); err != nil {
-		return llm.Request{}, err
-	}
-	assembly, err := e.assembleRequest(ctx, stepID, extra, allowTools, true)
-	if err != nil {
-		return llm.Request{}, err
-	}
-	return factory.generation(assembly.request)
-}
-
-func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm.ResponseItem, allowTools bool, refreshPrompt bool) (requestAssembly, error) {
+func (e *Engine) assembleRequest(ctx context.Context, extra []llm.ResponseItem, allowTools bool) (requestAssembly, error) {
 	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {
 		return requestAssembly{}, errors.New("compacted output requires generation context before request assembly")
 	}
@@ -158,14 +98,12 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 	if _, err := e.lockedRequestShape(); err != nil {
 		return requestAssembly{}, err
 	}
-	if refreshPrompt {
-		locked, err = e.ensureMainPromptFacingContractFresh(ctx, locked)
-		if err != nil {
-			return requestAssembly{}, err
-		}
+	locked, err = e.ensureMainPromptFacingContractFresh(ctx, locked)
+	if err != nil {
+		return requestAssembly{}, err
 	}
 
-	req, err := e.generationRequestShape(ctx, locked, allowTools, refreshPrompt)
+	req, err := e.requestShape(ctx, locked, liveGeneration, allowTools, nil)
 	if err != nil {
 		return requestAssembly{}, err
 	}
@@ -186,7 +124,15 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 		items = append(items, *thinking.update)
 	}
 	req.Items = append(items, llm.CloneResponseItems(extra)...)
-	req.ReasoningEffort = thinking.effort
+	e.applyGenerationSettings(ctx, &req, thinking.effort)
+	if err := req.Validate(); err != nil {
+		return requestAssembly{}, err
+	}
+	return requestAssembly{request: req, thinking: thinking}, nil
+}
+
+func (e *Engine) applyGenerationSettings(ctx context.Context, req *llm.Request, effort string) {
+	req.ReasoningEffort = effort
 	req.FastMode = e.FastModeEnabled()
 	if e.supportsPromptCacheKey(ctx) {
 		if cacheKey := e.conversationPromptCacheKey(e.SessionID()); cacheKey != "" {
@@ -194,13 +140,17 @@ func (e *Engine) assembleRequest(ctx context.Context, stepID string, extra []llm
 			req.PromptCacheScope = transcript.CacheWarningScopeConversation
 		}
 	}
-	if err := req.Validate(); err != nil {
-		return requestAssembly{}, err
-	}
-	return requestAssembly{request: req, thinking: thinking}, nil
 }
 
-func (e *Engine) generationRequestShape(ctx context.Context, locked session.LockedContract, allowTools, refreshPrompt bool) (llm.Request, error) {
+type requestPurpose uint8
+
+const (
+	liveGeneration requestPurpose = iota
+	generationEstimate
+	compactionSummary
+)
+
+func (e *Engine) requestShape(ctx context.Context, locked session.LockedContract, purpose requestPurpose, allowTools bool, items []llm.ResponseItem) (llm.Request, error) {
 	prompt, err := e.requestWorkflowPrompt()
 	if err != nil {
 		return llm.Request{}, err
@@ -216,7 +166,7 @@ func (e *Engine) generationRequestShape(ctx context.Context, locked session.Lock
 	}
 
 	systemPrompt := ""
-	if refreshPrompt {
+	if purpose == liveGeneration {
 		systemPrompt, err = e.systemPrompt(locked)
 	} else {
 		systemPrompt, err = e.systemPromptWithoutBackfill(locked)
@@ -232,17 +182,17 @@ func (e *Engine) generationRequestShape(ctx context.Context, locked session.Lock
 		}
 	}
 	toolChoiceMode := llm.ToolChoiceModeAutomatic
-	if allowTools {
+	if allowTools && purpose != compactionSummary {
 		toolChoiceMode = toolChoiceModeForWorkflowCompletion(prompt)
 	}
-	req, err := llm.RequestFromLockedContract(locked, systemPrompt, nil, requestTools, llm.ToolControls{
+	req, err := llm.RequestFromLockedContract(locked, systemPrompt, items, requestTools, llm.ToolControls{
 		ChoiceMode:            toolChoiceMode,
 		EnableNativeWebSearch: nativeWebSearch,
 	})
 	if err != nil {
 		return llm.Request{}, err
 	}
-	if prompt != nil && prompt.CompletionMode == workflowruntime.CompletionModeStructuredOutput {
+	if purpose != compactionSummary && prompt != nil && prompt.CompletionMode == workflowruntime.CompletionModeStructuredOutput {
 		output, outputErr := workflowruntime.StructuredOutput(prompt.Contract)
 		if outputErr != nil {
 			return llm.Request{}, outputErr
@@ -250,20 +200,6 @@ func (e *Engine) generationRequestShape(ctx context.Context, locked session.Lock
 		req.StructuredOutput = output
 	}
 	return req, e.validateToolChoiceSupport(ctx, toolChoiceMode)
-}
-
-func (a requestAssembly) contextFree() llm.Request {
-	request := a.request
-	request.SessionID = nil
-	request.CodexDispatch = nil
-	return request
-}
-
-func newDispatchRequestFactory(identity dispatchRequestIdentity) (dispatchRequestFactory, error) {
-	if _, err := identity.newDispatchContext(); err != nil {
-		return dispatchRequestFactory{}, err
-	}
-	return dispatchRequestFactory{identity: identity}, nil
 }
 
 func (e *Engine) activeDispatchRequestFactory(stepID string, requestKind *llm.CodexRequestKind) (dispatchRequestFactory, error) {
@@ -275,13 +211,13 @@ func (e *Engine) activeDispatchRequestFactory(stepID string, requestKind *llm.Co
 	if !ok {
 		return dispatchRequestFactory{}, fmt.Errorf("%w: active Step routing lifetime is required for dispatch", llm.ErrInvalidRequest)
 	}
-	return newDispatchRequestFactory(dispatchRequestIdentity{
+	return dispatchRequestFactory{
 		SessionID:            e.SessionID(),
 		StepID:               stepID,
 		CompactionGeneration: e.compaction.Count(),
 		RequestKind:          requestKind,
 		TurnStateLifetime:    lifetime,
-	})
+	}, nil
 }
 
 func (e *Engine) localCompactionDispatchRequestFactory(stepID string) (dispatchRequestFactory, error) {
@@ -289,44 +225,29 @@ func (e *Engine) localCompactionDispatchRequestFactory(stepID string) (dispatchR
 	if err != nil {
 		return dispatchRequestFactory{}, err
 	}
-	factory.identity.TurnStateLifetime = llm.NewCodexTurnStateLifetime()
+	factory.TurnStateLifetime = llm.NewCodexTurnStateLifetime()
 	return factory, nil
 }
 
 func (f dispatchRequestFactory) generation(base llm.Request) (llm.Request, error) {
-	dispatch, err := f.identity.newDispatchContext()
+	request, err := f.bind(base)
 	if err != nil {
 		return llm.Request{}, err
 	}
-	request := base
-	request.SessionID = textutil.Value(f.identity.SessionID)
-	request.CodexDispatch = dispatch
 	if err := request.Validate(); err != nil {
 		return llm.Request{}, err
 	}
 	return request, nil
 }
 
-func (f dispatchRequestFactory) compaction(base llm.CompactionRequest) (llm.CompactionRequest, error) {
-	dispatch, err := f.identity.newDispatchContext()
+func (f dispatchRequestFactory) bind(request llm.Request) (llm.Request, error) {
+	dispatch, err := llm.NewCodexDispatchContext(llm.CodexDispatchFacts(f))
 	if err != nil {
-		return llm.CompactionRequest{}, err
+		return llm.Request{}, err
 	}
-	request := base
-	request.SessionID = textutil.Value(f.identity.SessionID)
+	request.SessionID = textutil.Value(f.SessionID)
 	request.CodexDispatch = dispatch
 	return request, nil
-}
-
-func (i dispatchRequestIdentity) newDispatchContext() (*llm.CodexDispatchContext, error) {
-	return llm.NewCodexDispatchContext(llm.CodexDispatchFacts{
-		SessionID:               i.SessionID,
-		StepID:                  i.StepID,
-		CompactionGeneration:    i.CompactionGeneration,
-		RequestKind:             i.RequestKind,
-		TurnStateLifetime:       i.TurnStateLifetime,
-		SharedTurnStateLifetime: i.SharedTurnStateLifetime,
-	})
 }
 
 func toolChoiceModeForWorkflowCompletion(prompt *workflowruntime.PromptContract) llm.ToolChoiceMode {

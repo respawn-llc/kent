@@ -19,7 +19,7 @@ func (e *Engine) fitCompactionInstructions(ctx context.Context, out *compactionO
 	if err != nil {
 		return err
 	}
-	request, err := e.generationRequestShape(ctx, locked, true, false)
+	request, err := e.requestShape(ctx, locked, generationEstimate, true, nil)
 	if err != nil {
 		return err
 	}

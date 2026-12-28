@@ -483,7 +483,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	if err := s.engine.validateWorkflowInstructions(); err != nil {
 		return llm.Request{}, false, err
 	}
-	assembly, err := s.engine.assembleRequest(ctx, stepID, prepared.items, true, true)
+	assembly, err := s.engine.assembleRequest(ctx, prepared.items, true)
 	if err != nil {
 		return llm.Request{}, false, err
 	}

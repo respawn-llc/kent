@@ -12,7 +12,6 @@ import (
 	"core/shared/rpcwire"
 	"core/shared/textutil"
 	"core/shared/toolspec"
-	"core/shared/transcriptmodel"
 )
 
 var (
@@ -36,7 +35,7 @@ func (e *Engine) compactRemote(ctx context.Context, stepID string, input []llm.R
 				if err != nil {
 					return llm.CompactionResponse{}, err
 				}
-				req, err = dispatchFactory.compaction(req)
+				req, err = dispatchFactory.bind(req)
 				if err != nil {
 					return llm.CompactionResponse{}, err
 				}
@@ -184,35 +183,11 @@ func (e *Engine) compactionRequestFromItems(ctx context.Context, items []llm.Res
 	if err != nil {
 		return llm.CompactionRequest{}, err
 	}
-	systemPrompt, err := e.systemPromptWithoutBackfill(locked)
+	req, err := e.requestShape(ctx, locked, compactionSummary, true, items)
 	if err != nil {
 		return llm.CompactionRequest{}, err
 	}
-	prompt, err := e.requestWorkflowPrompt()
-	if err != nil {
-		return llm.CompactionRequest{}, err
-	}
-	requestTools, err := e.requestTools(prompt)
-	if err != nil {
-		return llm.CompactionRequest{}, err
-	}
-	nativeWebSearch, err := e.enableNativeWebSearch(ctx)
-	if err != nil {
-		return llm.CompactionRequest{}, err
-	}
-	req, err := llm.RequestFromLockedContract(locked, systemPrompt, items, requestTools, llm.ToolControls{
-		ChoiceMode:            llm.ToolChoiceModeAutomatic,
-		EnableNativeWebSearch: nativeWebSearch,
-	})
-	if err != nil {
-		return llm.CompactionRequest{}, err
-	}
-	req.ReasoningEffort = thinking.effort
-	req.FastMode = e.FastModeEnabled()
-	if e.supportsPromptCacheKey(ctx) {
-		req.PromptCacheKey = e.conversationPromptCacheKey(e.SessionID())
-		req.PromptCacheScope = transcript.CacheWarningScopeConversation
-	}
+	e.applyGenerationSettings(ctx, &req, thinking.effort)
 	return req, nil
 }
 

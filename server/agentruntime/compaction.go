@@ -271,7 +271,7 @@ func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, preview
 		if len(preview) == 0 {
 			return nil, nil
 		}
-		assembly, err := e.assembleRequest(ctx, stepID, preview, true, true)
+		assembly, err := e.assembleRequest(ctx, preview, true)
 		if err != nil {
 			return nil, err
 		}

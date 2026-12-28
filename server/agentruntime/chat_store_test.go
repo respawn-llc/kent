@@ -135,7 +135,7 @@ func TestBuildRequestUsesLatestHistoryReplacementAndActiveTail(t *testing.T) {
 	}
 
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	request, err := engine.buildRequest(context.Background(), "step", true)
+	request, err := engine.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestBuildRequestReplaysPersistedCustomToolCallWithoutCallIDAsItemID(t *test
 		t.Fatalf("persist custom tool output: %v", err)
 	}
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	request, err := engine.buildRequest(context.Background(), "step", true)
+	request, err := engine.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build replayed request: %v", err)
 	}
@@ -357,7 +357,7 @@ func TestBuildRequestPreservesMaterializedToolOutputOrder(t *testing.T) {
 	}
 
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	request, err := engine.buildRequest(context.Background(), "step", true)
+	request, err := engine.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
