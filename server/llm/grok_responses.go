@@ -110,7 +110,7 @@ func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport
 		return ResponsesCompactionResponse{}, err
 	}
 	items := parsed.CanonicalItems
-	evidence, err := providerUsageEvidenceFromResponse(response, items)
+	evidence, err := providerUsageEvidenceFromResponse(response, parsed.HostedSearches)
 	if err != nil {
 		return ResponsesCompactionResponse{}, err
 	}

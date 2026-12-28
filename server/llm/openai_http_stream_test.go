@@ -443,6 +443,29 @@ func TestGenerate_MapsResponseIncompleteEventToProviderAPIError(t *testing.T) {
 	}
 }
 
+func TestGenerateKeepsFinalPhaseOnItsSourceAcrossReversedCompletion(t *testing.T) {
+	final := `{"type":"message","id":"final","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"answer"}]}`
+	unphased := `{"type":"message","id":"other","role":"assistant","content":[{"type":"output_text","text":"other"}]}`
+	transport := newOpenAIStreamTestTransport(t,
+		`{"type":"response.output_item.added","output_index":0,"item":`+final+`}`,
+		`{"type":"response.output_item.added","output_index":1,"item":`+unphased+`}`,
+		`{"type":"response.output_item.done","output_index":1,"item":`+unphased+`}`,
+		`{"type":"response.output_item.done","output_index":0,"item":`+final+`}`,
+		`{"type":"response.completed","response":{"id":"response","output":[]}}`,
+		`[DONE]`,
+	)
+	response, err := transport.Generate(t.Context(), ResponsesRequest{
+		SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high",
+	}, StreamCallbacks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.OutputItems) != 2 || response.OutputItems[0].Phase != nil ||
+		!response.ProviderPhase.Is(MessagePhaseFinal) || optionalStringValue(response.AssistantText) != "answer" {
+		t.Fatalf("final phase and content lost source association: %+v", response.OutputItems)
+	}
+}
+
 func TestGenerateRejectsUnidentifiableFinalizedCall(t *testing.T) {
 	for _, typ := range []string{"function_call", "custom_tool_call"} {
 		transport := newOpenAIRawStreamTestTransport(t, strings.Join([]string{

@@ -316,7 +316,7 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 	if len(a.assistantMessages.byIndex) != len(a.assistantMessages.order) {
 		return ResponsesResponse{}, fmt.Errorf("completed response has assistant deltas without a matching output item")
 	}
-	assistant := a.assistantMessages.Resolve()
+	var assistant assistantOutput
 	finalReasoning := a.reasoning.Entries()
 	finalReasoningItems := a.reasoning.Items()
 
@@ -328,13 +328,9 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 	parsedItems := parsed.CanonicalItems
 	var assistantPresentation []session.NativeAssistantPresentation
 	if len(parsed.AssistantSegments) > 0 {
-		last := parsed.AssistantSegments[len(parsed.AssistantSegments)-1]
-		if !last.ProviderPhase.IsAbsent() {
-			assistant.ProviderPhase = last.ProviderPhase
-		}
 		var segments []assistantOutputSegment
 		for itemIndex, item := range parsedItems {
-			if item.Type != ResponseItemTypeMessage {
+			if item.Type != ResponseItemTypeMessage || item.Role == nil || *item.Role != RoleAssistant {
 				continue
 			}
 			text, presentation, err := a.assistantPresentation(item)
@@ -356,7 +352,9 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 		}
 		// Reconciliation is item-local; aggregate phase selection must not compare
 		// one native message's deltas with another message's terminal text.
-		assistant.Content = resolveAssistantOutput(segments).Content
+		assistant = resolveAssistantOutput(segments)
+	} else {
+		assistant = a.assistantMessages.Resolve()
 	}
 	// Like Codex, accept only output_item.done items. The completed
 	// event supplies completion metadata, not conversation output.
@@ -369,7 +367,7 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 	finalReasoningItems = mergeReasoningItems(parsed.ReasoningItems, finalReasoningItems)
 	finalOutputItems := repairAssistantOutputItems(parsedItems, assistant)
 
-	providerEvidence, evidenceErr := providerUsageEvidenceFromResponse(*a.completed, finalOutputItems)
+	providerEvidence, evidenceErr := providerUsageEvidenceFromResponse(*a.completed, parsed.HostedSearches)
 	if evidenceErr != nil {
 		return ResponsesResponse{}, evidenceErr
 	}
@@ -419,7 +417,7 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 
 func providerUsageEvidenceFromResponse(
 	response responses.Response,
-	outputItems []ResponseItem,
+	searches []responses.ResponseFunctionWebSearch,
 ) (modelcontract.ProviderUsageEvidence, error) {
 	evidence := modelcontract.ProviderUsageEvidence{}
 	if id := strings.TrimSpace(response.ID); id != "" {
@@ -444,11 +442,7 @@ func providerUsageEvidenceFromResponse(
 		evidence.UsageMetadata = &raw
 	}
 	seenHostedIDs := make(map[string]struct{})
-	appendHostedTool := func(output responses.ResponseOutputItemUnion) error {
-		if output.Type != "web_search_call" {
-			return nil
-		}
-		webSearch := output.AsWebSearchCall()
+	for _, webSearch := range searches {
 		var actionKind *string
 		if raw := webSearch.JSON.Action.Raw(); raw != respjson.Omitted && raw != respjson.Null {
 			actionType := strings.TrimSpace(webSearch.Action.Type)
@@ -456,14 +450,14 @@ func providerUsageEvidenceFromResponse(
 			case "search", "open_page", "find_in_page":
 				actionKind = textutil.Value(actionType)
 			default:
-				return fmt.Errorf("hosted web search output has unsupported action type %q", actionType)
+				return modelcontract.ProviderUsageEvidence{}, fmt.Errorf("hosted web search output has unsupported action type %q", actionType)
 			}
 		}
 		if strings.TrimSpace(webSearch.ID) == "" || strings.TrimSpace(string(webSearch.Status)) == "" {
-			return fmt.Errorf("hosted web search output is missing required identity fields")
+			return modelcontract.ProviderUsageEvidence{}, fmt.Errorf("hosted web search output is missing required identity fields")
 		}
 		if _, exists := seenHostedIDs[webSearch.ID]; exists {
-			return nil
+			continue
 		}
 		seenHostedIDs[webSearch.ID] = struct{}{}
 		tool := modelcontract.HostedToolUsageEvidence{
@@ -477,19 +471,6 @@ func providerUsageEvidenceFromResponse(
 			tool.Usage = &raw
 		}
 		evidence.HostedTools = append(evidence.HostedTools, tool)
-		return nil
-	}
-	for _, item := range outputItems {
-		if item.Type != ResponseItemTypeOther || len(item.Raw) == 0 {
-			continue
-		}
-		var output responses.ResponseOutputItemUnion
-		if err := json.Unmarshal(item.Raw, &output); err != nil {
-			return modelcontract.ProviderUsageEvidence{}, fmt.Errorf("decode hosted web search output: %w", err)
-		}
-		if err := appendHostedTool(output); err != nil {
-			return modelcontract.ProviderUsageEvidence{}, err
-		}
 	}
 	return evidence, nil
 }

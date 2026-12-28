@@ -18,6 +18,7 @@ type parsedResponseOutput struct {
 	ToolCalls         []ToolCall
 	Reasoning         []ReasoningEntry
 	ReasoningItems    []ReasoningItem
+	HostedSearches    []responses.ResponseFunctionWebSearch
 }
 
 func parseOutputItems(items []responses.ResponseOutputItemUnion, policy responsesPolicy) (parsedResponseOutput, error) {
@@ -49,6 +50,9 @@ func (p *parsedResponseOutput) add(item responses.ResponseOutputItemUnion, index
 		fallthrough
 	default:
 		if json.Valid(source.Raw) {
+			if item.Type == "web_search_call" {
+				p.HostedSearches = append(p.HostedSearches, item.AsWebSearchCall())
+			}
 			source.Type = ResponseItemTypeOther
 			source.ID = textutil.OptionalExactString(item.ID)
 			p.CanonicalItems = append(p.CanonicalItems, source)

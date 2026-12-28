@@ -111,7 +111,40 @@ func (t *HTTPTransport) Generate(ctx context.Context, request ResponsesRequest, 
 	if err != nil {
 		return ResponsesResponse{}, err
 	}
-	return t.streamResponses(ctx, request, preparation, payload, callbacks, providerAttemptGenerate)
+	if err := request.ObserveAttempt.beforeSend(payload); err != nil {
+		return ResponsesResponse{}, err
+	}
+	stream := t.streamResponses(ctx, request, preparation, payload, callbacks, providerAttemptGenerate, validGenerationEvent)
+	defer func() { stream.accumulator.attempt.finish(ctx, stream.raw, err) }()
+	if stream.eventErr != nil {
+		return ResponsesResponse{}, stream.mapError(stream.eventErr, "read responses stream events")
+	}
+	if err := generationStreamError(ctx, stream.providerID, stream.raw, stream.accumulator.hasCompleted(), stream.readErr); err != nil {
+		return ResponsesResponse{}, err
+	}
+	return stream.response()
+}
+
+// The generated union decoder accepts some non-string discriminator values.
+func validGenerationEvent(event responses.ResponseStreamEventUnion) bool {
+	var eventType string
+	return event.JSON.Type.Valid() && json.Unmarshal([]byte(event.JSON.Type.Raw()), &eventType) == nil && eventType != ""
+}
+
+type responsesHTTPStream struct {
+	accumulator       *responseStreamAccumulator
+	raw               *http.Response
+	providerID        string
+	evidence          modelcontract.ProviderUsageEvidence
+	eventErr, readErr error
+}
+
+func (s responsesHTTPStream) mapError(err error, operation string) error {
+	return newResponsesRequestErrorMapper(s.providerID).Map(err, s.raw, operation)
+}
+
+func (s responsesHTTPStream) response() (ResponsesResponse, error) {
+	return responseFromStreamAccumulator(s.accumulator, s.providerID, s.raw, s.evidence)
 }
 
 func (t *HTTPTransport) streamResponses(
@@ -121,7 +154,8 @@ func (t *HTTPTransport) streamResponses(
 	payload responses.ResponseNewParams,
 	callbacks StreamCallbacks,
 	operation providerAttemptOperation,
-) (result ResponsesResponse, err error) {
+	validEvent func(responses.ResponseStreamEventUnion) bool,
+) responsesHTTPStream {
 	variant := preparation.variant
 	service := responses.NewResponseService(
 		option.WithBaseURL(t.serviceBaseURL()),
@@ -134,19 +168,7 @@ func (t *HTTPTransport) streamResponses(
 
 	requestEvidence := t.providerUsageRequestEvidence(request, preparation, payload)
 	attempt := t.startProviderAttempt(ctx, request, preparation, requestEvidence.RequestedServiceTier, operation)
-	streamCtx := ctx
-	readOperation := "read responses stream events"
-	if operation == providerAttemptCompact {
-		watchdog := newStreamIdleWatchdog(ctx, t.Client.Timeout)
-		defer watchdog.stop()
-		streamCtx = watchdog.ctx
-		callbacks.OnStreamActivity = watchdog.ping
-		readOperation = "read responses compaction stream events"
-	} else if err := request.ObserveAttempt.beforeSend(payload); err != nil {
-		return ResponsesResponse{}, err
-	}
-	defer func() { attempt.finish(ctx, rawResp, err) }()
-	stream := service.NewStreaming(streamCtx, payload, reqOpts...)
+	stream := service.NewStreaming(ctx, payload, reqOpts...)
 	defer func() { _ = stream.Close() }()
 
 	dispatch := codexTurnStateObserver(preparation.projection, request.CodexDispatch)
@@ -154,7 +176,7 @@ func (t *HTTPTransport) streamResponses(
 	accumulator := newResponseStreamAccumulator(callbacks, t.ContextWindowTokens, variant.ResponsesPolicy)
 	accumulator.attempt = attempt
 	headersObserved := false
-	var eventValidationErr error
+	result := responsesHTTPStream{accumulator: accumulator, providerID: providerID, evidence: requestEvidence}
 	observeCodexTurnStateResponseHeader(dispatch, rawResp, &headersObserved)
 	for stream.Next() {
 		observeCodexTurnStateResponseHeader(dispatch, rawResp, &headersObserved)
@@ -162,12 +184,8 @@ func (t *HTTPTransport) streamResponses(
 			callbacks.OnStreamActivity()
 		}
 		event := stream.Current()
-		// The generated union decoder accepts some non-string discriminator values.
-		var eventType string
-		if operation == providerAttemptGenerate && (!event.JSON.Type.Valid() ||
-			json.Unmarshal([]byte(event.JSON.Type.Raw()), &eventType) != nil ||
-			eventType == "") {
-			eventValidationErr = newOpenAIProviderContractError(
+		if validEvent != nil && !validEvent(event) {
+			result.readErr = newOpenAIProviderContractError(
 				providerID,
 				rawResp,
 				errors.New("OpenAI-compatible Responses stream emitted an event without a valid type"),
@@ -176,41 +194,16 @@ func (t *HTTPTransport) streamResponses(
 		}
 		accumulator.Consume(event)
 		if err := accumulator.Err(providerID, newResponsesStatus(rawResp)); err != nil {
-			return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(err, rawResp, readOperation)
+			result.eventErr = err
+			break
 		}
 	}
 	observeCodexTurnStateResponseHeader(dispatch, rawResp, &headersObserved)
-	streamErr := stream.Err()
-	if operation == providerAttemptCompact {
-		if streamErr != nil {
-			if errors.Is(context.Cause(streamCtx), ErrModelStreamStalled) {
-				return ResponsesResponse{}, fmt.Errorf("model stream stalled: %w", ErrModelStreamStalled)
-			}
-			return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(streamErr, rawResp, readOperation)
-		}
-		if !accumulator.hasCompleted() {
-			return ResponsesResponse{}, newOpenAIProviderContractError(providerID, rawResp, errors.New(openAIResponsesStreamEndedBeforeTerminalMessage))
-		}
-	} else {
-		if eventValidationErr != nil {
-			streamErr = eventValidationErr
-		}
-		if err := generationStreamError(ctx, providerID, rawResp, accumulator.hasCompleted(), streamErr); err != nil {
-			return ResponsesResponse{}, err
-		}
+	result.raw = rawResp
+	if result.readErr == nil {
+		result.readErr = stream.Err()
 	}
-	response, err := responseFromStreamAccumulator(accumulator, providerID, rawResp, requestEvidence)
-	if err != nil {
-		return ResponsesResponse{}, err
-	}
-	if operation == providerAttemptCompact {
-		checkpoint, err := requireSingleEncryptedCompactionOutput(response.OutputItems)
-		if err != nil {
-			return ResponsesResponse{}, newOpenAIProviderContractError(providerID, rawResp, err)
-		}
-		response.OutputItems = []ResponseItem{checkpoint}
-	}
-	return response, nil
+	return result
 }
 
 func generationStreamError(ctx context.Context, providerID string, rawResp *http.Response, completed bool, err error) error {

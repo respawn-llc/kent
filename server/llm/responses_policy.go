@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -35,18 +36,39 @@ func (openAIResponsesPolicy) usage(raw responses.ResponseUsage, window int) (Usa
 	return usage, nil
 }
 
-func (policy openAIResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request ResponsesRequest, preparation responsesDispatchPreparation) (ResponsesCompactionResponse, error) {
+func (policy openAIResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request ResponsesRequest, preparation responsesDispatchPreparation) (result ResponsesCompactionResponse, err error) {
 	payload, err := transport.requestPayloadBuilder(preparation.providerCaps, policy).BuildCompactV2(request, preparation.mode)
 	if err != nil {
 		return ResponsesCompactionResponse{}, err
 	}
 	applyCodexClientMetadata(&payload, preparation.projection, nil)
-	response, err := transport.streamResponses(ctx, request, preparation, payload, StreamCallbacks{}, providerAttemptCompact)
+	watchdog := newStreamIdleWatchdog(ctx, transport.Client.Timeout)
+	defer watchdog.stop()
+	stream := transport.streamResponses(watchdog.ctx, request, preparation, payload, StreamCallbacks{OnStreamActivity: watchdog.ping}, providerAttemptCompact, nil)
+	defer func() { stream.accumulator.attempt.finish(ctx, stream.raw, err) }()
+	const operation = "read responses compaction stream events"
+	if stream.eventErr != nil {
+		return ResponsesCompactionResponse{}, stream.mapError(stream.eventErr, operation)
+	}
+	if stream.readErr != nil {
+		if errors.Is(context.Cause(watchdog.ctx), ErrModelStreamStalled) {
+			return ResponsesCompactionResponse{}, fmt.Errorf("model stream stalled: %w", ErrModelStreamStalled)
+		}
+		return ResponsesCompactionResponse{}, stream.mapError(stream.readErr, operation)
+	}
+	if !stream.accumulator.hasCompleted() {
+		return ResponsesCompactionResponse{}, newOpenAIProviderContractError(stream.providerID, stream.raw, errors.New(openAIResponsesStreamEndedBeforeTerminalMessage))
+	}
+	response, err := stream.response()
 	if err != nil {
 		return ResponsesCompactionResponse{}, err
 	}
+	checkpoint, err := requireSingleEncryptedCompactionOutput(response.OutputItems)
+	if err != nil {
+		return ResponsesCompactionResponse{}, newOpenAIProviderContractError(stream.providerID, stream.raw, err)
+	}
 	return ResponsesCompactionResponse{
-		OutputItems:      response.OutputItems,
+		OutputItems:      []ResponseItem{checkpoint},
 		Usage:            response.Usage,
 		ProviderEvidence: response.ProviderEvidence,
 	}, nil

@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -432,19 +431,19 @@ func hostedToolExecutionsFromOutputItems(items []llm.ResponseItem, defs []tools.
 		}
 		id, _ := textutil.OptionalTrimmed(item.ID)
 		callID, _ := textutil.OptionalTrimmed(item.CallID)
-		decoded := tools.HostedExecutionsFromOutputs([]tools.HostedToolOutput{{
+		execution, ok := tools.DecodeHostedOutput(tools.HostedToolOutput{
 			ID:     id,
 			CallID: callID,
-			Raw:    append(json.RawMessage(nil), item.Raw...),
-		}}, defs)
-		for _, execution := range decoded {
+			Raw:    item.Raw,
+		}, defs)
+		if ok {
 			out = append(out, hostedToolExecution{
 				Call: llm.ToolCall{
 					OutputIndex:  textutil.Value(item.OutputIndex),
 					ID:           execution.Call.ID,
 					Name:         string(execution.Call.Name),
 					Input:        execution.Call.Input,
-					ProviderItem: append(json.RawMessage(nil), execution.Call.ProviderItem...),
+					ProviderItem: execution.Call.ProviderItem,
 				},
 				Result:         execution.Result,
 				outputPosition: position,
