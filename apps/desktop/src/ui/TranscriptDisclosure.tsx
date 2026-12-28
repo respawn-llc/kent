@@ -1,13 +1,6 @@
 import { ChevronRight } from "lucide-react";
-import {
-  animate,
-  AnimatePresence,
-  motion,
-  useIsPresent,
-  useMotionValue,
-  type AnimationPlaybackControls,
-} from "motion/react";
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { AnimatePresence, motion, useIsPresent, useMotionValue } from "motion/react";
+import { useId, useLayoutEffect, useState, type ReactNode } from "react";
 
 import { cx } from "./classes";
 import { motionDurationFromCSSVar, useReducedMotion } from "./motion";
@@ -59,17 +52,13 @@ export function TranscriptDisclosure({
 }: TranscriptDisclosureProps) {
   const bodyId = `transcript-disclosure-body-${useId()}`;
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [initiallyExpanded, setInitiallyExpanded] = useState(defaultExpanded);
 
   // Adapted from Vercel AI Elements Reasoning (Apache-2.0):
   // https://github.com/vercel/ai-elements. Expansion is exclusively manual in Kent.
   return (
     <Collapsible
       open={expanded}
-      onOpenChange={(open) => {
-        setExpanded(open);
-        setInitiallyExpanded(false);
-      }}
+      onOpenChange={setExpanded}
       data-transcript-collapsed={!expanded}
       className={cx(
         "transcript-disclosure-shell group/transcript-disclosure relative w-full bg-transparent",
@@ -91,7 +80,7 @@ export function TranscriptDisclosure({
       />
       <AnimatePresence initial={false}>
         {expanded ? (
-          <DisclosureBody bodyId={bodyId} initiallyExpanded={initiallyExpanded} key="body">
+          <DisclosureBody bodyId={bodyId} key="body">
             {body}
           </DisclosureBody>
         ) : null}
@@ -100,53 +89,18 @@ export function TranscriptDisclosure({
   );
 }
 
-function DisclosureBody({
-  bodyId,
-  children,
-  initiallyExpanded,
-}: Readonly<{ bodyId: string; children: ReactNode; initiallyExpanded: boolean }>) {
+function DisclosureBody({ bodyId, children }: Readonly<{ bodyId: string; children: ReactNode }>) {
   const present = useIsPresent();
   const reducedMotion = useReducedMotion();
-  const content = useRef<HTMLDivElement>(null);
-  const height = useMotionValue<number | string>(initiallyExpanded || reducedMotion ? "auto" : 0);
-  const opacity = useMotionValue(initiallyExpanded || reducedMotion ? 1 : 0);
-  // Motion drives height in JavaScript, so keep its playback handle for immediate settlement.
-  const heightAnimation = useRef<AnimationPlaybackControls | null>(null);
+  const height = useMotionValue<number | string>(0);
+  const opacity = useMotionValue(0);
   useLayoutEffect(() => {
-    const currentHeight = height.get();
-    heightAnimation.current?.stop();
-    heightAnimation.current = null;
-    if (reducedMotion) {
-      opacity.stop();
-      height.set(present ? "auto" : 0);
-      opacity.set(present ? 1 : 0);
-      return;
-    }
-    if (!present && content.current !== null) {
-      const startingHeight = currentHeight === "auto" ? content.current.offsetHeight : currentHeight;
-      height.set(startingHeight);
-      const animation = animate(height, 0, {
-        duration: motionDurationFromCSSVar("--motion-fast", 140) / 1000,
-      });
-      heightAnimation.current = animation;
-      return () => {
-        animation.stop();
-        if (heightAnimation.current === animation) heightAnimation.current = null;
-      };
-    }
-    if (!present || initiallyExpanded || currentHeight === "auto" || content.current === null) return;
-    const animation = animate(height, content.current.offsetHeight, {
-      duration: motionDurationFromCSSVar("--motion-fast", 140) / 1000,
-      onComplete: () => {
-        height.set("auto");
-      },
-    });
-    heightAnimation.current = animation;
-    return () => {
-      animation.stop();
-      if (heightAnimation.current === animation) heightAnimation.current = null;
-    };
-  }, [height, initiallyExpanded, opacity, present, reducedMotion]);
+    if (!reducedMotion) return;
+    height.stop();
+    opacity.stop();
+    height.set(present ? "auto" : 0);
+    opacity.set(present ? 1 : 0);
+  }, [height, opacity, present, reducedMotion]);
   if (reducedMotion && !present) return null;
   return (
     <CollapsibleContent forceMount asChild id={bodyId}>
@@ -155,14 +109,12 @@ function DisclosureBody({
         inert={present ? undefined : true}
         className="overflow-hidden"
         style={{ height, opacity }}
-        initial={initiallyExpanded || reducedMotion ? false : { opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
+        initial={reducedMotion ? false : { height: 0, opacity: 0 }}
+        animate={{ height: "auto", opacity: 1 }}
+        exit={{ height: 0, opacity: 0 }}
         transition={{ duration: reducedMotion ? 0 : motionDurationFromCSSVar("--motion-fast", 140) / 1000 }}
       >
-        <div className="min-w-0 px-[var(--space-2)] pb-[var(--space-2)] text-sm" ref={content}>
-          {children}
-        </div>
+        <div className="min-w-0 px-[var(--space-2)] pb-[var(--space-2)] text-sm">{children}</div>
       </motion.div>
     </CollapsibleContent>
   );

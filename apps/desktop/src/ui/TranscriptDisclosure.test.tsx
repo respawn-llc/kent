@@ -257,7 +257,7 @@ describe("TranscriptDisclosure", () => {
     delete root.dataset.reducedMotion;
     // Keep normal motion enabled so the opening is still in flight after one frame.
     root.style.setProperty("--motion-fast", "140ms");
-    const geometry = installAnimatedHeightGeometry(240);
+    const geometry = installAnimatedHeightGeometry(240, 1, { motionAutoHeight: true });
     const disclosure = (reducedMotion: boolean) => (
       <ReducedMotionContext value={reducedMotion}>
         <MotionConfig skipAnimations={false}>
