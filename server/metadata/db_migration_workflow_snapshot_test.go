@@ -78,8 +78,14 @@ id, project_id, artifact_relpath, locked_json, metadata_json, created_at_unix_ms
 	}
 }
 
-func TestSessionFactsCutoverRejectsInvalidWorkflowSnapshots(t *testing.T) {
-	for _, tc := range []struct {
+func TestSessionFactsCutoverRejectsInvalidWorkflowSnapshotsOnSessionOpen(t *testing.T) {
+	db, err := openDatabaseAtVersionForTest(t, 111)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execSeed(t, db, "project", `INSERT INTO projects (id, display_name, created_at_unix_ms, updated_at_unix_ms)
+VALUES ('snapshot-project', 'Project', 1000, 1000)`)
+	fixtures := []struct {
 		name     string
 		snapshot string
 	}{
@@ -87,24 +93,24 @@ func TestSessionFactsCutoverRejectsInvalidWorkflowSnapshots(t *testing.T) {
 		{"missing mode", `{}`},
 		{"unsupported mode", `{"completion_mode":"unsupported"}`},
 		{"null mode", `{"completion_mode":null}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db, err := openDatabaseAtVersionForTest(t, 111)
-			if err != nil {
-				t.Fatal(err)
-			}
-			execSeed(t, db, "project", `INSERT INTO projects (id, display_name, created_at_unix_ms, updated_at_unix_ms)
-VALUES ('snapshot-project', 'Project', 1000, 1000)`)
-			execSeed(t, db, "session", `INSERT INTO sessions
+	}
+	seed := func(id, snapshot string) {
+		t.Helper()
+		execSeed(t, db, "session", `INSERT INTO sessions
 (id, project_id, artifact_relpath, metadata_json, created_at_unix_ms, updated_at_unix_ms)
-VALUES ('snapshot-session', 'snapshot-project', 'sessions/snapshot-session', json_object('workflow_snapshot', json(?)), 1000, 1000)`, tc.snapshot)
-			provider, err := newMetadataMigrationProvider(db)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := provider.UpTo(t.Context(), 112); err == nil {
-				t.Fatal("migration accepted invalid Workflow snapshot")
-			}
-		})
+VALUES (?, 'snapshot-project', ?, json_object('workflow_snapshot', json(?)), 1000, 1000)`, id, "sessions/"+id, snapshot)
+	}
+	seed("valid", `{"completion_mode":"tool"}`)
+	for _, tc := range fixtures {
+		seed(tc.name, tc.snapshot)
+	}
+	store := migrateMetadataTestStore(t, t.TempDir(), db)
+	if _, err := store.ResolvePersistedSession(t.Context(), "valid"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range fixtures {
+		if _, err := store.ResolvePersistedSession(t.Context(), tc.name); err == nil {
+			t.Errorf("opened Session with %s", tc.name)
+		}
 	}
 }

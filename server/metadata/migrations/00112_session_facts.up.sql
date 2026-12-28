@@ -10,8 +10,7 @@ ALTER TABLE sessions ADD COLUMN original_thinking_effort TEXT;
 ALTER TABLE sessions ADD COLUMN conversation_established INTEGER NOT NULL DEFAULT 0 CHECK (conversation_established IN (0, 1));
 ALTER TABLE sessions ADD COLUMN headless_active INTEGER NOT NULL DEFAULT 0 CHECK (headless_active IN (0, 1));
 ALTER TABLE sessions ADD COLUMN generated_recovered_warning_issued INTEGER NOT NULL DEFAULT 0 CHECK (generated_recovered_warning_issued IN (0, 1));
-ALTER TABLE sessions ADD COLUMN workflow_completion_mode TEXT
-    CHECK (workflow_completion_mode IN ('structured_output', 'tool', 'shell_command', 'unstructured_output'));
+ALTER TABLE sessions ADD COLUMN workflow_completion_mode TEXT;
 ALTER TABLE sessions ADD COLUMN retained_tools_present INTEGER NOT NULL DEFAULT 0 CHECK (retained_tools_present IN (0, 1));
 ALTER TABLE sessions ADD COLUMN assignment_initialized INTEGER NOT NULL DEFAULT 0 CHECK (assignment_initialized IN (0, 1));
 ALTER TABLE sessions ADD COLUMN assignment_identity TEXT
@@ -117,10 +116,9 @@ SET continuation_agent_role = old.continuation ->> '$.agent_role',
     conversation_established = COALESCE(old.metadata ->> '$.conversation_established', 0),
     headless_active = COALESCE(old.metadata ->> '$.headless_active', 0),
     generated_recovered_warning_issued = COALESCE(old.metadata ->> '$.generated_recovered_warning_issued', 0),
-    -- A present snapshot requires a completion mode. Its object text fails the
-    -- column check if the mode is missing or null.
-    workflow_completion_mode = COALESCE(old.metadata ->> '$.workflow_snapshot.completion_mode',
-                                        old.metadata ->> '$.workflow_snapshot'),
+    -- Match the old string decoder for a present snapshot. Session hydration validates its mode.
+    workflow_completion_mode = CASE WHEN (old.metadata ->> '$.workflow_snapshot') IS NOT NULL
+        THEN COALESCE(old.metadata ->> '$.workflow_snapshot.completion_mode', '') END,
     retained_tools_present = (old.metadata ->> '$.retained_tool_selection') IS NOT NULL,
     assignment_initialized = (old.metadata ->> '$.active_workflow_assignment_state') IS NOT NULL
                           OR (old.metadata ->> '$.active_workflow_assignment') IS NOT NULL,
@@ -176,17 +174,10 @@ SELECT
     COALESCE(contract ->> '$.provider_contract.is_openai_first_party', 0),
     NULLIF(contract ->> '$.locked_at', '0001-01-01T00:00:00Z')
 FROM session_facts_before_cutover
--- Capture flags and nullable booleans can establish the contract on their own.
 WHERE NULLIF(contract ->> '$.locked_at', '0001-01-01T00:00:00Z') IS NOT NULL
    OR NULLIF(trim(contract ->> '$.model', char(9, 10, 13, 32)), '') IS NOT NULL
    OR json_array_length(contract, '$.enabled_tools') > 0
-   OR NULLIF(contract ->> '$.provider_contract.provider_id', '') IS NOT NULL
-   OR (contract ->> '$.has_system_prompt') = 1
-   OR (contract ->> '$.has_reviewer_prompt') = 1
-   OR (contract ->> '$.has_enabled_tools') = 1
-   OR (contract ->> '$.tool_preambles') IS NOT NULL
-   OR (contract ->> '$.provider_contract.has_supports_prompt_cache_key') = 1
-   OR (contract ->> '$.provider_contract.supports_provider_verbosity') IS NOT NULL;
+   OR NULLIF(contract ->> '$.provider_contract.provider_id', '') IS NOT NULL;
 
 INSERT INTO session_tools (session_id, kind, ordinal, tool_id)
 SELECT old.id, 'locked', tool.key, tool.value

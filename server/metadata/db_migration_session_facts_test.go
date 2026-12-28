@@ -127,16 +127,12 @@ SET usage_state_json = '{"total_input_tokens":42,"total_cached_input_tokens":43}
 				t.Fatalf("Goal facts changed: %+v", goal)
 			}
 		case knownAbsent:
-			lock := meta.Locked
 			if meta.ActiveWorkflowAssignmentState == nil || meta.ActiveWorkflowAssignmentState.Identity != nil ||
 				meta.RetainedToolSelection == nil || len(meta.RetainedToolSelection.Tools) != 0 || meta.Continuation != nil {
 				t.Fatalf("captured empty selections or known assignment absence changed: %+v", meta)
 			}
-			if lock == nil || !lock.HasSystemPrompt || lock.SystemPrompt != "" || !lock.HasReviewerPrompt || lock.ReviewerPrompt != "" ||
-				!lock.HasEnabledTools || len(lock.EnabledTools) != 0 || lock.ToolPreambles == nil || *lock.ToolPreambles ||
-				!lock.ProviderContract.HasSupportsPromptCacheKey || lock.ProviderContract.SupportsPromptCacheKey ||
-				lock.ProviderContract.SupportsProviderVerbosity == nil || *lock.ProviderContract.SupportsProviderVerbosity {
-				t.Fatalf("capture-only contract changed: %+v", lock)
+			if meta.Locked != nil {
+				t.Fatalf("capture flags alone locked the Session: %+v", meta.Locked)
 			}
 		case unknown:
 			if meta.ActiveWorkflowAssignmentState != nil || meta.Locked != nil || meta.RetainedToolSelection != nil || meta.Continuation != nil {
