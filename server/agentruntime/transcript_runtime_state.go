@@ -204,13 +204,7 @@ func (s *transcriptRuntimeState) SetReasoningState(stepID string, delta llm.Reas
 			// A completed status heading can replace an incomplete provisional
 			// trace. Thinking STATUS must never remain transcript content in
 			// either the Go TUI or Desktop; other real traces stay untouched.
-			s.reasoning.traces = slices.Delete(s.reasoning.traces, index, index+1)
-			delete(s.reasoning.bySource, coordinate)
-			for key, ordinal := range s.reasoning.bySource {
-				if ordinal > index {
-					s.reasoning.bySource[key] = ordinal - 1
-				}
-			}
+			s.reasoning.removeTrace(coordinate, index)
 			return nil, true, nil
 		}
 		return nil, false, nil
@@ -241,68 +235,13 @@ func (s *transcriptRuntimeState) SetReasoningState(stepID string, delta llm.Reas
 	return &trace.Identity, false, nil
 }
 
-func (s *transcriptRuntimeState) ReasoningDurationMs(
-	stepID string,
-	coordinate *llm.ReasoningSourceCoordinate,
-) (*int64, error) {
-	if s == nil || coordinate == nil {
-		return nil, nil
+func (r *transcriptReasoningAggregate) removeTrace(key transcriptReasoningCoordinate, index int) {
+	r.traces = slices.Delete(r.traces, index, index+1)
+	delete(r.bySource, key)
+	for i := index; i < len(r.traces); i++ {
+		source := r.traces[i].Source
+		r.bySource[transcriptReasoningCoordinate{output: *source.OutputIndex, part: *source.PartIndex}] = i
 	}
-	if err := coordinate.Validate(); err != nil {
-		return nil, err
-	}
-	key := transcriptReasoningCoordinate{
-		output: *coordinate.OutputIndex,
-		part:   *coordinate.PartIndex,
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.reasoning == nil || s.reasoning.stepID != strings.TrimSpace(stepID) {
-		return nil, fmt.Errorf("reasoning trace owner step is not active")
-	}
-	index, ok := s.reasoning.bySource[key]
-	if !ok {
-		return nil, fmt.Errorf("reasoning trace source coordinate was not provisionally emitted")
-	}
-	trace := s.reasoning.traces[index]
-	if trace.startedAt.IsZero() {
-		return nil, fmt.Errorf("reasoning trace start time is missing")
-	}
-	elapsed := s.now().Sub(trace.startedAt)
-	if elapsed < 0 {
-		return nil, fmt.Errorf("reasoning trace clock moved backwards")
-	}
-	duration := elapsed.Milliseconds()
-	return &duration, nil
-}
-
-func (s *transcriptRuntimeState) ObserveReasoningItemIdentity(
-	stepID string,
-	coordinate *llm.ReasoningSourceCoordinate,
-	identity *llm.ReasoningItemIdentity,
-) error {
-	if s == nil || identity == nil {
-		return nil
-	}
-	if coordinate == nil {
-		return fmt.Errorf("reasoning item identity requires a source coordinate")
-	}
-	if err := coordinate.Validate(); err != nil {
-		return err
-	}
-	if err := identity.Validate(); err != nil {
-		return err
-	}
-	key := transcriptReasoningCoordinate{output: *coordinate.OutputIndex, part: *coordinate.PartIndex}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.reasoning == nil || s.reasoning.stepID != strings.TrimSpace(stepID) {
-		return fmt.Errorf("reasoning trace owner step is not active")
-	}
-	if _, ok := s.reasoning.bySource[key]; !ok {
-		return fmt.Errorf("reasoning trace source coordinate was not provisionally emitted")
-	}
-	return s.observeReasoningItemIdentityLocked(key, identity)
 }
 
 func (s *transcriptRuntimeState) observeReasoningItemIdentityLocked(
@@ -392,15 +331,7 @@ func (s *transcriptRuntimeState) ConsumeReasoningTrace(stepID string, coordinate
 	if !ok {
 		return fmt.Errorf("reasoning trace source coordinate was not provisionally emitted")
 	}
-	s.reasoning.traces = append(s.reasoning.traces[:index], s.reasoning.traces[index+1:]...)
-	s.reasoning.bySource = make(map[transcriptReasoningCoordinate]int, len(s.reasoning.traces))
-	for idx, trace := range s.reasoning.traces {
-		source := trace.Source
-		s.reasoning.bySource[transcriptReasoningCoordinate{
-			output: *source.OutputIndex,
-			part:   *source.PartIndex,
-		}] = idx
-	}
+	s.reasoning.removeTrace(key, index)
 	return nil
 }
 

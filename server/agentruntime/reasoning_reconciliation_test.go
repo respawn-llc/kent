@@ -293,7 +293,9 @@ func TestTranscriptReasoningStateRetainsMetadataWithoutChangingPublicIdentity(t 
 	fallbackIdentity := *traces[0].Identity.Kent
 	providerIndex := int64(0)
 	first := &llm.ReasoningItemIdentity{ItemID: "reason_a", PartIndex: &providerIndex}
-	if err := state.ObserveReasoningItemIdentity("step", coordinate, first); err != nil {
+	if _, _, err := state.SetReasoningState("step", llm.ReasoningSummaryDelta{
+		SourceCoordinate: coordinate, ItemIdentity: first, Text: "first",
+	}); err != nil {
 		t.Fatalf("observe provider metadata: %v", err)
 	}
 	_, traces = state.ReasoningSnapshot()
@@ -303,7 +305,9 @@ func TestTranscriptReasoningStateRetainsMetadataWithoutChangingPublicIdentity(t 
 		t.Fatalf("reasoning identity after metadata = %+v, want immutable Kent identity plus metadata", traces[0])
 	}
 	second := &llm.ReasoningItemIdentity{ItemID: "reason_b", PartIndex: &providerIndex}
-	if err := state.ObserveReasoningItemIdentity("step", coordinate, second); err == nil {
+	if _, _, err := state.SetReasoningState("step", llm.ReasoningSummaryDelta{
+		SourceCoordinate: coordinate, ItemIdentity: second, Text: "first",
+	}); err == nil {
 		t.Fatal("conflicting provider metadata was accepted")
 	}
 	secondOutput := int64(1)

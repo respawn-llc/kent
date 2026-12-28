@@ -172,21 +172,21 @@ func TestGenerationRetryResetsStatusOnlyAttempt(t *testing.T) {
 	}
 }
 
-func TestRejectedAgentAttemptClearsThinkingStatusBeforeRepair(t *testing.T) {
+func TestRejectedAgentAttemptResetsProvisionalOutputBeforeRepair(t *testing.T) {
 	rejected := &ProviderAPIError{StatusCode: textutil.Value(400), Code: UnifiedErrorCodeUnknown}
-	var status *ReasoningStatus
+	var trace string
 	_, err := GenerateWithRetry(t.Context(), func(_ context.Context, callbacks StreamCallbacks, finished func()) (Response, error) {
-		callbacks.OnReasoningSummaryDelta(ReasoningSummaryDelta{CurrentStatus: &ReasoningStatus{Text: "working"}})
+		callbacks.OnReasoningSummaryDelta(ReasoningSummaryDelta{Text: "partial"})
 		finished()
 		return Response{}, rejected
 	}, GenerationRetryOptions{
 		Policy: RetryAgentStep,
 		Callbacks: StreamCallbacks{OnReasoningSummaryDelta: func(delta ReasoningSummaryDelta) {
-			status = delta.CurrentStatus
+			trace += delta.Text
 		}},
-		OnAttemptReset: func() { status = nil },
+		OnAttemptReset: func() { trace = "" },
 	})
-	if !errors.Is(err, rejected) || status != nil {
-		t.Fatalf("rejected attempt: status=%v error=%v", status, err)
+	if !errors.Is(err, rejected) || trace != "" {
+		t.Fatalf("rejected attempt: trace=%q error=%v", trace, err)
 	}
 }
