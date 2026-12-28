@@ -59,10 +59,6 @@ func (grokResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []Reasonin
 	return entries
 }
 
-func (grokResponsesPolicy) prepareDispatch(string, string, *CodexDispatchContext, *responses.ResponseNewParamsServiceTier, ProviderVariantContract) (*codexDispatchProjection, error) {
-	return nil, nil
-}
-
 func (grokResponsesPolicy) requestHeaders(string, ResponsesRequest, responsesDispatchPreparation) http.Header {
 	return http.Header{}
 }
@@ -89,10 +85,6 @@ func (grokResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, re
 }
 
 func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request ResponsesRequest, preparation responsesDispatchPreparation) (ResponsesCompactionResponse, error) {
-	payload, err := transport.buildPayload(request, preparation.mode, preparation.providerCaps)
-	if err != nil {
-		return ResponsesCompactionResponse{}, err
-	}
 	// Only use the SDK's generic endpoint dispatcher. NewClient also imports
 	// OpenAI environment credentials and headers, which cannot govern Grok.
 	client := openai.Client{Options: []option.RequestOption{
@@ -102,7 +94,7 @@ func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport
 	var rawResponse *http.Response
 	options := append(transport.buildRequestOptions(request, preparation), option.WithResponseInto(&rawResponse), requestCompressionOption(preparation.variant))
 	var response responses.Response
-	if err := client.Post(ctx, "responses/compact", payload, &response, options...); err != nil {
+	if err := client.Post(ctx, "responses/compact", *preparation.payload, &response, options...); err != nil {
 		return ResponsesCompactionResponse{}, newResponsesRequestErrorMapper(preparation.variant.ProviderID).Map(err, rawResponse, "compact responses")
 	}
 	parsed, err := parseOutputItems(response.Output, grokResponsesPolicy{})
@@ -116,7 +108,7 @@ func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport
 	}
 	evidence.ProviderID = textutil.Value(preparation.variant.ProviderID)
 	evidence.RequestedModel = request.Model
-	evidence.RequestedServiceTier = transport.providerUsageRequestEvidence(request, preparation, payload).RequestedServiceTier
+	evidence.RequestedServiceTier = preparation.usageEvidence().RequestedServiceTier
 	usage, err := preparation.variant.ResponsesPolicy.usage(response.Usage, transport.ContextWindowTokens)
 	if err != nil {
 		return ResponsesCompactionResponse{}, err

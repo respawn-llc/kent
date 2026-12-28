@@ -67,9 +67,9 @@ func TestCyberAccessRequestSelection(t *testing.T) {
 				Auth:         providerTestAuth{}, Model: "gpt-6-sol", CyberAccess: enabled,
 			})
 			transport := httpTransportFromResponsesClient(t, client)
-			payload, err := transport.buildDispatchPayload(
+			payload, err := transport.buildPayload(
 				ResponsesRequest{Model: "gpt-6-sol", ReasoningEffort: "low", ToolChoiceMode: ToolChoiceModeAutomatic},
-				OpenAIAuthMode{}, transport.registration.Variant.Capabilities, nil,
+				OpenAIAuthMode{}, transport.registration.Variant.Capabilities,
 			)
 			if err != nil {
 				t.Fatal(err)

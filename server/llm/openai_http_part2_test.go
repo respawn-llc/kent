@@ -973,11 +973,12 @@ func TestResponsesRequestBuildersRejectUnpreparedViewImageInputFileOutput(t *tes
 	_, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", Items: unpreparedItems, ReasoningEffort: "high"}, OpenAIAuthMode{}, caps)
 	checkErr("buildPayload", err)
 
-	_, err = transport.requestPayloadBuilder(caps, openAIResponsesPolicy{}).BuildCompactV2(ResponsesRequest{
+	_, err = transport.Compact(t.Context(), ResponsesRequest{
+		SessionID:      textutil.Value("test-session"),
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: ToolChoiceModeAutomatic,
 		Items:          unpreparedItems, ReasoningEffort: "high",
-	}, OpenAIAuthMode{})
+	})
 	checkErr("buildCompactPayload", err)
 }
 

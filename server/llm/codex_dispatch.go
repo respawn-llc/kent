@@ -125,7 +125,7 @@ func (c *CodexDispatchContext) TurnMetadataJSON() (string, error) {
 
 func (c *CodexDispatchContext) outboundProjection(
 	model string,
-	serviceTier *responses.ResponseNewParamsServiceTier,
+	serviceTier responses.ResponseNewParamsServiceTier,
 ) (codexDispatchProjection, error) {
 	metadata, err := c.TurnMetadataJSON()
 	if err != nil {
@@ -359,29 +359,6 @@ func validateSessionDispatchPairing(sessionID *string, dispatch *CodexDispatchCo
 	return dispatch.validateForSession(*sessionID)
 }
 
-func validateOpenAIDispatch(
-	sessionID string,
-	model string,
-	dispatch *CodexDispatchContext,
-	isChatGPTCodex bool,
-	serviceTier *responses.ResponseNewParamsServiceTier,
-) (*codexDispatchProjection, error) {
-	if !isChatGPTCodex {
-		return nil, nil
-	}
-	if dispatch == nil {
-		return nil, fmt.Errorf("%w: Codex dispatch context is required for OAuth dispatch", ErrInvalidRequest)
-	}
-	if err := dispatch.validateForSession(sessionID); err != nil {
-		return nil, err
-	}
-	projection, err := dispatch.outboundProjection(model, serviceTier)
-	if err != nil {
-		return nil, err
-	}
-	return &projection, nil
-}
-
 func validateCodexHeaderValue(value string) error {
 	if len(value) == 0 {
 		return fmt.Errorf("value is required")
@@ -395,7 +372,7 @@ func validateCodexHeaderValue(value string) error {
 	return nil
 }
 
-func buildCodexRoutingHint(model string, serviceTier *responses.ResponseNewParamsServiceTier) (string, error) {
+func buildCodexRoutingHint(model string, serviceTier responses.ResponseNewParamsServiceTier) (string, error) {
 	if len(model) == 0 {
 		return "", fmt.Errorf("%w: Codex routing model is required", ErrInvalidRequest)
 	}
@@ -409,8 +386,8 @@ func buildCodexRoutingHint(model string, serviceTier *responses.ResponseNewParam
 		return "", fmt.Errorf("%w: Codex routing model is not a valid HTTP header field value", ErrInvalidRequest)
 	}
 	hint := "model=" + model
-	if serviceTier != nil {
-		hint += ";tier=" + string(*serviceTier)
+	if serviceTier != "" {
+		hint += ";tier=" + string(serviceTier)
 	}
 	if !httpguts.ValidHeaderFieldValue(hint) {
 		return "", fmt.Errorf("%w: Codex routing hint is not a valid HTTP header field value", ErrInvalidRequest)

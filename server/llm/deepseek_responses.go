@@ -35,10 +35,6 @@ func (deepseekResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []Reas
 	return entries
 }
 
-func (deepseekResponsesPolicy) prepareDispatch(string, string, *CodexDispatchContext, *responses.ResponseNewParamsServiceTier, ProviderVariantContract) (*codexDispatchProjection, error) {
-	return nil, nil
-}
-
 func (deepseekResponsesPolicy) requestHeaders(string, ResponsesRequest, responsesDispatchPreparation) http.Header {
 	return http.Header{}
 }

@@ -45,11 +45,11 @@ type OpenAIAuthMode struct {
 }
 
 type responsesDispatchPreparation struct {
-	authHeader   string
-	mode         OpenAIAuthMode
-	variant      ProviderVariantContract
-	providerCaps ProviderCapabilities
-	projection   *codexDispatchProjection
+	authHeader string
+	mode       OpenAIAuthMode
+	variant    ProviderVariantContract
+	payload    *responses.ResponseNewParams
+	projection *codexDispatchProjection
 }
 
 type HTTPTransport struct {
@@ -97,24 +97,14 @@ func (t *HTTPTransport) Generate(ctx context.Context, request ResponsesRequest, 
 	if t.registration.Variant.generationProtocol == responsesWebsocket {
 		return t.generateWebsocket(ctx, request, callbacks)
 	}
-	preparation, err := t.prepareDispatch(
-		ctx,
-		request.SessionID,
-		request.Model,
-		request.CodexDispatch,
-		request.FastMode,
-	)
+	preparation, err := t.prepareDispatch(ctx, request, nil)
 	if err != nil {
 		return ResponsesResponse{}, err
 	}
-	payload, err := t.buildDispatchPayload(request, preparation.mode, preparation.providerCaps, preparation.projection)
-	if err != nil {
+	if err := request.ObserveAttempt.beforeSend(*preparation.payload); err != nil {
 		return ResponsesResponse{}, err
 	}
-	if err := request.ObserveAttempt.beforeSend(payload); err != nil {
-		return ResponsesResponse{}, err
-	}
-	stream := t.streamResponses(ctx, request, preparation, payload, callbacks, providerAttemptGenerate, validGenerationEvent)
+	stream := t.streamResponses(ctx, request, preparation, callbacks, providerAttemptGenerate, validGenerationEvent)
 	defer func() { stream.accumulator.attempt.finish(ctx, stream.raw, err) }()
 	if stream.eventErr != nil {
 		return ResponsesResponse{}, stream.mapError(stream.eventErr, "read responses stream events")
@@ -151,7 +141,6 @@ func (t *HTTPTransport) streamResponses(
 	ctx context.Context,
 	request ResponsesRequest,
 	preparation responsesDispatchPreparation,
-	payload responses.ResponseNewParams,
 	callbacks StreamCallbacks,
 	operation providerAttemptOperation,
 	validEvent func(responses.ResponseStreamEventUnion) bool,
@@ -166,9 +155,9 @@ func (t *HTTPTransport) streamResponses(
 	var rawResp *http.Response
 	reqOpts = append(reqOpts, requestCompressionOption(variant), option.WithResponseInto(&rawResp))
 
-	requestEvidence := t.providerUsageRequestEvidence(request, preparation, payload)
+	requestEvidence := preparation.usageEvidence()
 	attempt := t.startProviderAttempt(ctx, request, preparation, requestEvidence.RequestedServiceTier, operation)
-	stream := service.NewStreaming(ctx, payload, reqOpts...)
+	stream := service.NewStreaming(ctx, *preparation.payload, reqOpts...)
 	defer func() { _ = stream.Close() }()
 
 	dispatch := codexTurnStateObserver(preparation.projection, request.CodexDispatch)
@@ -251,14 +240,11 @@ func responseFromStreamAccumulator(
 	return response, nil
 }
 
-func (t *HTTPTransport) providerUsageRequestEvidence(
-	request ResponsesRequest,
-	preparation responsesDispatchPreparation,
-	payload responses.ResponseNewParams,
-) modelcontract.ProviderUsageEvidence {
+func (preparation responsesDispatchPreparation) usageEvidence() modelcontract.ProviderUsageEvidence {
+	payload := preparation.payload
 	evidence := modelcontract.ProviderUsageEvidence{
 		ProviderID:     textutil.Value(preparation.variant.ProviderID),
-		RequestedModel: request.Model,
+		RequestedModel: string(payload.Model),
 	}
 	if tier := strings.TrimSpace(string(payload.ServiceTier)); tier != "" {
 		evidence.RequestedServiceTier = textutil.Value(tier)
@@ -348,18 +334,12 @@ func (t *HTTPTransport) Compact(ctx context.Context, request ResponsesRequest) (
 	if t.Client == nil {
 		t.Client = NewHTTPClient(120 * time.Second)
 	}
-	preparation, err := t.prepareDispatch(
-		ctx,
-		request.SessionID,
-		request.Model,
-		request.CodexDispatch,
-		request.FastMode,
-	)
+	preparation, err := t.prepareDispatch(ctx, request, nil)
 	if err != nil {
 		return ResponsesCompactionResponse{}, err
 	}
 	if !preparation.variant.Capabilities.SupportsResponsesCompact {
-		return ResponsesCompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", preparation.providerCaps.ProviderID)
+		return ResponsesCompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", preparation.variant.ProviderID)
 	}
 	return preparation.variant.ResponsesPolicy.compact(ctx, t, request, preparation)
 }
@@ -380,56 +360,50 @@ func codexTurnStateObserver(projection *codexDispatchProjection, dispatch *Codex
 
 func (t *HTTPTransport) prepareDispatch(
 	ctx context.Context,
-	sessionID *string,
-	model string,
-	dispatch *CodexDispatchContext,
-	fastMode bool,
+	request ResponsesRequest,
+	socket *responsesGenerationSocket,
 ) (responsesDispatchPreparation, error) {
-	if err := validateResponsesDispatchIdentity(sessionID, dispatch); err != nil {
+	if request.SessionID == nil {
+		return responsesDispatchPreparation{}, fmt.Errorf("%w: Session identity is required for dispatch", ErrInvalidRequest)
+	}
+	dispatch := request.CodexDispatch
+	if err := validateSessionDispatchPairing(request.SessionID, dispatch); err != nil {
 		return responsesDispatchPreparation{}, err
 	}
-	authHeader, mode, err := t.resolveAuth(ctx)
-	if err != nil {
-		return responsesDispatchPreparation{}, err
-	}
-	preparation, err := t.projectDispatch(*sessionID, model, dispatch, fastMode, mode)
-	preparation.authHeader = authHeader
-	return preparation, err
-}
-
-func validateResponsesDispatchIdentity(sessionID *string, dispatch *CodexDispatchContext) error {
-	if sessionID == nil {
-		return fmt.Errorf("%w: Session identity is required for dispatch", ErrInvalidRequest)
-	}
-	return validateSessionDispatchPairing(sessionID, dispatch)
-}
-
-func (t *HTTPTransport) projectDispatch(sessionID string, model string, dispatch *CodexDispatchContext, fastMode bool, mode OpenAIAuthMode) (responsesDispatchPreparation, error) {
 	variant := t.registration.Variant
-	providerCaps := t.providerCapabilitiesForVariant(variant)
-	projection, err := variant.ResponsesPolicy.prepareDispatch(
-		sessionID,
-		model,
-		dispatch,
-		effectiveServiceTier(fastMode, t.effectiveRequestCapabilities(providerCaps)),
-		variant,
-	)
+	preparation := responsesDispatchPreparation{variant: variant}
+	if socket != nil {
+		preparation.mode = socket.mode
+	} else {
+		var err error
+		preparation.authHeader, preparation.mode, err = t.resolveAuth(ctx)
+		if err != nil {
+			return responsesDispatchPreparation{}, err
+		}
+	}
+	payload, err := t.buildPayload(request, preparation.mode, t.providerCapabilitiesForVariant(variant))
 	if err != nil {
 		return responsesDispatchPreparation{}, err
 	}
-	if projection != nil {
+	preparation.payload = &payload
+	if variant.ProviderID == "chatgpt-codex" {
+		if dispatch == nil {
+			return responsesDispatchPreparation{}, fmt.Errorf("%w: Codex dispatch context is required for OAuth dispatch", ErrInvalidRequest)
+		}
+		projection, err := dispatch.outboundProjection(string(payload.Model), payload.ServiceTier)
+		if err != nil {
+			return responsesDispatchPreparation{}, err
+		}
+		preparation.projection = &projection
+		applyCodexClientMetadata(&payload, &projection, nil)
 		var accountID *string
+		mode := preparation.mode
 		if mode.IsOAuth && mode.AccountID != "" {
 			accountID = &mode.AccountID
 		}
 		dispatch.bindTurnState(accountID, t.serviceBaseURL())
 	}
-	return responsesDispatchPreparation{
-		mode:         mode,
-		variant:      variant,
-		providerCaps: providerCaps,
-		projection:   projection,
-	}, nil
+	return preparation, nil
 }
 
 func requireSingleEncryptedCompactionOutput(items []ResponseItem) (ResponseItem, error) {

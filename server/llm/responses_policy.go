@@ -18,7 +18,6 @@ type responsesPolicy interface {
 	usage(responses.ResponseUsage, int) (Usage, error)
 	configurePayload(responsesRequestPayloadBuilder, ResponsesRequest, OpenAIAuthMode, *responses.ResponseNewParams) error
 	requestHeaders(string, ResponsesRequest, responsesDispatchPreparation) http.Header
-	prepareDispatch(string, string, *CodexDispatchContext, *responses.ResponseNewParamsServiceTier, ProviderVariantContract) (*codexDispatchProjection, error)
 	reasoningDelta(ReasoningEntry) ReasoningSummaryDelta
 	reasoningEntries([]ReasoningEntry) []ReasoningEntry
 	isHostedCustomToolCall(string) bool
@@ -37,14 +36,12 @@ func (openAIResponsesPolicy) usage(raw responses.ResponseUsage, window int) (Usa
 }
 
 func (policy openAIResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request ResponsesRequest, preparation responsesDispatchPreparation) (result ResponsesCompactionResponse, err error) {
-	payload, err := transport.requestPayloadBuilder(preparation.providerCaps, policy).BuildCompactV2(request, preparation.mode)
-	if err != nil {
-		return ResponsesCompactionResponse{}, err
-	}
-	applyCodexClientMetadata(&payload, preparation.projection, nil)
+	trigger := responses.NewResponseInputItemCompactionTriggerParam()
+	input := &preparation.payload.Input.OfInputItemList
+	*input = append(*input, responses.ResponseInputItemUnionParam{OfCompactionTrigger: &trigger})
 	watchdog := newStreamIdleWatchdog(ctx, transport.Client.Timeout)
 	defer watchdog.stop()
-	stream := transport.streamResponses(watchdog.ctx, request, preparation, payload, StreamCallbacks{OnStreamActivity: watchdog.ping}, providerAttemptCompact, nil)
+	stream := transport.streamResponses(watchdog.ctx, request, preparation, StreamCallbacks{OnStreamActivity: watchdog.ping}, providerAttemptCompact, nil)
 	defer func() { stream.accumulator.attempt.finish(ctx, stream.raw, err) }()
 	const operation = "read responses compaction stream events"
 	if stream.eventErr != nil {
@@ -80,10 +77,6 @@ func (openAIResponsesPolicy) reasoningDelta(entry ReasoningEntry) ReasoningSumma
 
 func (openAIResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []ReasoningEntry {
 	return normalizeReasoningEntries(entries)
-}
-
-func (openAIResponsesPolicy) prepareDispatch(sessionID, model string, dispatch *CodexDispatchContext, tier *responses.ResponseNewParamsServiceTier, variant ProviderVariantContract) (*codexDispatchProjection, error) {
-	return validateOpenAIDispatch(sessionID, model, dispatch, variant.ProviderID == "chatgpt-codex", tier)
 }
 
 func (openAIResponsesPolicy) requestHeaders(identifier string, request ResponsesRequest, preparation responsesDispatchPreparation) http.Header {

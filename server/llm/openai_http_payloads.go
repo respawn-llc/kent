@@ -17,7 +17,6 @@ import (
 var ErrCustomToolNameRequired = errors.New("custom tool name is required")
 
 type responsesRequestPayloadBuilder struct {
-	policy         responsesPolicy
 	store          bool
 	cyberAccess    bool
 	modelVerbosity string
@@ -29,51 +28,16 @@ type responsesPayloadToolControls struct {
 	choice responses.ToolChoiceOptions
 }
 
-func effectiveServiceTier(fastMode bool, capabilities ProviderCapabilities) *responses.ResponseNewParamsServiceTier {
-	if fastMode && SupportsFastModeProvider(capabilities) {
-		tier := responses.ResponseNewParamsServiceTierPriority
-		return &tier
-	}
-	return nil
-}
-
-func (t *HTTPTransport) effectiveRequestCapabilities(connectionCapabilities ProviderCapabilities) ProviderCapabilities {
-	if t.RequestCapabilities != nil {
-		return *t.RequestCapabilities
-	}
-	return connectionCapabilities
-}
-
-func (t *HTTPTransport) requestPayloadBuilder(connectionCapabilities ProviderCapabilities, policy responsesPolicy) responsesRequestPayloadBuilder {
-	return responsesRequestPayloadBuilder{
-		policy:      policy,
-		cyberAccess: t.CyberAccess,
-		store:       t.Store, modelVerbosity: strings.ToLower(strings.TrimSpace(t.ModelVerbosity)),
-		capabilities: t.effectiveRequestCapabilities(connectionCapabilities),
-	}
-}
-
 func (t *HTTPTransport) buildPayload(request ResponsesRequest, mode OpenAIAuthMode, capabilities ProviderCapabilities) (responses.ResponseNewParams, error) {
-	variant := t.registration.Variant
-	builder := t.requestPayloadBuilder(capabilities, variant.ResponsesPolicy)
-	return builder.BuildResponse(request, mode)
-}
-
-func (t *HTTPTransport) buildDispatchPayload(
-	request ResponsesRequest,
-	mode OpenAIAuthMode,
-	capabilities ProviderCapabilities,
-	projection *codexDispatchProjection,
-) (responses.ResponseNewParams, error) {
-	payload, err := t.buildPayload(request, mode, capabilities)
-	if err != nil {
-		return responses.ResponseNewParams{}, err
+	if t.RequestCapabilities != nil {
+		capabilities = *t.RequestCapabilities
 	}
-	applyCodexClientMetadata(&payload, projection, nil)
-	return payload, nil
-}
-
-func (b responsesRequestPayloadBuilder) BuildResponse(request ResponsesRequest, mode OpenAIAuthMode) (responses.ResponseNewParams, error) {
+	b := responsesRequestPayloadBuilder{
+		cyberAccess:    t.CyberAccess,
+		store:          t.Store,
+		modelVerbosity: strings.ToLower(strings.TrimSpace(t.ModelVerbosity)),
+		capabilities:   capabilities,
+	}
 	if err := ValidateModelReasoningEffort(request.Model, request.ReasoningEffort); err != nil {
 		return responses.ResponseNewParams{}, err
 	}
@@ -105,7 +69,7 @@ func (b responsesRequestPayloadBuilder) BuildResponse(request ResponsesRequest, 
 	if request.FastMode && SupportsFastModeProvider(b.capabilities) {
 		out.ServiceTier = responses.ResponseNewParamsServiceTierPriority
 	}
-	if err := b.policy.configurePayload(b, request, mode, &out); err != nil {
+	if err := t.registration.Variant.ResponsesPolicy.configurePayload(b, request, mode, &out); err != nil {
 		return responses.ResponseNewParams{}, err
 	}
 	return out, nil
@@ -138,18 +102,6 @@ func openAIToolChoice(mode ToolChoiceMode) (responses.ToolChoiceOptions, error) 
 	default:
 		return "", fmt.Errorf("%w: unknown tool choice mode %q", ErrInvalidRequest, mode)
 	}
-}
-
-func (b responsesRequestPayloadBuilder) BuildCompactV2(request ResponsesRequest, mode OpenAIAuthMode) (responses.ResponseNewParams, error) {
-	out, err := b.BuildResponse(request, mode)
-	if err != nil {
-		return responses.ResponseNewParams{}, err
-	}
-	input := out.Input.OfInputItemList
-	trigger := responses.NewResponseInputItemCompactionTriggerParam()
-	input = append(input, responses.ResponseInputItemUnionParam{OfCompactionTrigger: &trigger})
-	out.Input = responses.ResponseNewParamsInputUnion{OfInputItemList: input}
-	return out, nil
 }
 
 func applyCodexClientMetadata(payload interface{ SetExtraFields(map[string]any) }, projection *codexDispatchProjection, turnState *string) {
