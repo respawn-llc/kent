@@ -14,6 +14,7 @@ import (
 
 	"core/server/workflow"
 	"core/shared/runtimeids"
+	"core/shared/sessioncontract"
 
 	"github.com/google/uuid"
 	sqlitedriver "modernc.org/sqlite"
@@ -73,6 +74,24 @@ var registerMetadataSQLiteFunctionsErr error
 
 func registerMetadataSQLiteFunctions() error {
 	registerMetadataSQLiteFunctionsOnce.Do(func() {
+		registerMetadataSQLiteFunctionsErr = sqlitedriver.RegisterDeterministicScalarFunction(
+			"kent_migration_session_completion_mode_v1", 1,
+			func(_ *sqlitedriver.FunctionContext, args []driver.Value) (driver.Value, error) {
+				raw, ok := args[0].(string)
+				if !ok {
+					return nil, nil
+				}
+				mode, err := sessioncontract.ParseWorkflowCompletionMode(raw)
+				if err != nil {
+					// Discard invalid historical snapshots during the one-way cutover.
+					return nil, nil
+				}
+				return string(mode), nil
+			},
+		)
+		if registerMetadataSQLiteFunctionsErr != nil {
+			return
+		}
 		registerMetadataSQLiteFunctionsErr = sqlitedriver.RegisterDeterministicScalarFunction(
 			"kent_migration_workspace_name_v1", 1,
 			func(_ *sqlitedriver.FunctionContext, args []driver.Value) (driver.Value, error) {

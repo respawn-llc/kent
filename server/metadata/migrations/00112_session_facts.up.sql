@@ -116,9 +116,7 @@ SET continuation_agent_role = old.continuation ->> '$.agent_role',
     conversation_established = COALESCE(old.metadata ->> '$.conversation_established', 0),
     headless_active = COALESCE(old.metadata ->> '$.headless_active', 0),
     generated_recovered_warning_issued = COALESCE(old.metadata ->> '$.generated_recovered_warning_issued', 0),
-    -- Match the old string decoder for a present snapshot. Session hydration validates its mode.
-    workflow_completion_mode = CASE WHEN (old.metadata ->> '$.workflow_snapshot') IS NOT NULL
-        THEN COALESCE(old.metadata ->> '$.workflow_snapshot.completion_mode', '') END,
+    workflow_completion_mode = kent_migration_session_completion_mode_v1(old.metadata ->> '$.workflow_snapshot.completion_mode'),
     retained_tools_present = (old.metadata ->> '$.retained_tool_selection') IS NOT NULL,
     assignment_initialized = (old.metadata ->> '$.active_workflow_assignment_state') IS NOT NULL
                           OR (old.metadata ->> '$.active_workflow_assignment') IS NOT NULL,

@@ -78,7 +78,7 @@ id, project_id, artifact_relpath, locked_json, metadata_json, created_at_unix_ms
 	}
 }
 
-func TestSessionFactsCutoverRejectsInvalidWorkflowSnapshotsOnSessionOpen(t *testing.T) {
+func TestSessionFactsCutoverOpensSessionsWithInvalidWorkflowSnapshots(t *testing.T) {
 	db, err := openDatabaseAtVersionForTest(t, 111)
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +90,7 @@ VALUES ('snapshot-project', 'Project', 1000, 1000)`)
 		snapshot string
 	}{
 		{"empty mode", `{"completion_mode":""}`},
+		{"blank mode", `{"completion_mode":" "}`},
 		{"missing mode", `{}`},
 		{"unsupported mode", `{"completion_mode":"unsupported"}`},
 		{"null mode", `{"completion_mode":null}`},
@@ -105,12 +106,19 @@ VALUES (?, 'snapshot-project', ?, json_object('workflow_snapshot', json(?)), 100
 		seed(tc.name, tc.snapshot)
 	}
 	store := migrateMetadataTestStore(t, t.TempDir(), db)
-	if _, err := store.ResolvePersistedSession(t.Context(), "valid"); err != nil {
+	valid, err := store.ResolvePersistedSession(t.Context(), "valid")
+	if err != nil {
 		t.Fatal(err)
 	}
+	if snapshot := valid.Meta.WorkflowSnapshot; snapshot == nil || snapshot.CompletionMode != sessioncontract.WorkflowCompletionModeTool {
+		t.Fatalf("valid Workflow snapshot = %+v", snapshot)
+	}
 	for _, tc := range fixtures {
-		if _, err := store.ResolvePersistedSession(t.Context(), tc.name); err == nil {
-			t.Errorf("opened Session with %s", tc.name)
+		record, err := store.ResolvePersistedSession(t.Context(), tc.name)
+		if err != nil {
+			t.Errorf("open Session with %s: %v", tc.name, err)
+		} else if record.Meta.WorkflowSnapshot != nil {
+			t.Errorf("Session with %s retained snapshot %+v", tc.name, record.Meta.WorkflowSnapshot)
 		}
 	}
 }
