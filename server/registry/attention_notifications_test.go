@@ -102,6 +102,68 @@ func TestCompletedAssistantTurnPublishesAttentionWithoutTranscriptSubscriber(t *
 	}
 }
 
+func TestSessionQuestionBatchAttentionSurvivesGapBetweenAdmissions(t *testing.T) {
+	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).
+		WithAttentionNotifications(attentionnotify.NewBroker(), testharness.SessionNavigationBinding)
+	engine := newRegistryTestRuntime(t, nil)
+	sessionID := engine.SessionID()
+	registerReady(t, registry, sessionID, engine)
+	t.Cleanup(func() { closeRuntime(registry, sessionID, engine) })
+	desktop, err := registry.SubscribeAttentionNotifications(t.Context(), &emptypb.Empty{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer desktop.Close()
+	ref := registryTestResourceRef(sessionID)
+	stepID := registryTestStepID
+	ids := []string{"ask-a", "ask-b"}
+	batch := askquestion.AskQuestionBatchMetadata{StepID: stepID, BatchToolCallIDs: ids, PreparedPromptCount: len(ids)}
+	if err := registry.PublishAuthorityRuntimeEvent(ref, runtime.Event{
+		Kind: runtime.EventToolCallStarted, StepID: &stepID, PreparedQuestionBatch: &batch,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scope := runtimeids.NewExecutionScopeID()
+	admit := func(index int) {
+		member := batch
+		member.ToolCallID = runtimeids.ToolCallID(ids[index])
+		member.CandidateOrdinal = index
+		projectPendingPromptResourceForTest(registry, ref, scope, askquestion.AskQuestionRequest{
+			ToolCallID: member.ToolCallID, StepID: stepID, Question: "Choose an option", QuestionBatch: &member,
+		}, time.Now().UTC())
+	}
+	admit(0)
+	first, err := desktop.Next(shortRegistryContext(t))
+	pending := first.GetPending()
+	if err != nil || pending.GetQuestion().GetDisplayCount() != 2 ||
+		pending.GetId().GetKind() != taskpb.AttentionNotificationKind_ATTENTION_NOTIFICATION_KIND_SESSION_QUESTION_BATCH ||
+		pending.GetTarget().GetSessionPrompt().GetSessionId() != sessionID {
+		t.Fatalf("first Desktop alert = %v, %v; want two Questions targeting the Session", first, err)
+	}
+	resolvePendingPromptResourceForTest(registry, ref, scope, ids[0])
+	session, err := registry.SubscribeSessionAttentionNotifications(t.Context(), &attentionpb.SubscribeRequest{SessionId: sessionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	admit(1)
+	wake, err := session.Next(shortRegistryContext(t))
+	if err != nil || wake.GetPending().GetId().GetKind() != attentionpb.Kind_ATTENTION_KIND_QUESTION ||
+		wake.GetPending().GetId().GetUuid() != ids[1] {
+		t.Fatalf("Session wake = %v, %v; want pending Question B", wake, err)
+	}
+	if event, err := desktop.Next(shortRegistryContext(t)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Desktop event during batch = %v, %v; want silence", event, err)
+	}
+	resolvePendingPromptResourceForTest(registry, ref, scope, ids[1])
+	last, err := desktop.Next(shortRegistryContext(t))
+	resolvedID := last.GetResolved().GetId()
+	if err != nil || resolvedID == nil || resolvedID.GetKind() != pending.GetId().GetKind() ||
+		resolvedID.GetUuid() != pending.GetId().GetUuid() {
+		t.Fatalf("Desktop dismissal = %v, %v; want %v", last, err, pending.GetId())
+	}
+}
+
 func TestRuntimeRegistryDeliversGenericPromptAttentionToDesktopRootStream(t *testing.T) {
 	broker := attentionnotify.NewBroker()
 	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
@@ -179,7 +241,7 @@ func TestRuntimeRegistryPublishesGenericApprovalToSessionAttention(t *testing.T)
 			{Decision: askquestion.AskQuestionApprovalDecisionDeny},
 		},
 	}
-	registry.publishAttentionPending(sessionID, runtimeview.PendingPromptSnapshot{Request: req, CreatedAt: time.Now()})
+	registry.publishAttentionPending(nil, sessionID, runtimeview.PendingPromptSnapshot{Request: req, CreatedAt: time.Now()}, false)
 
 	pending, err := sessionSub.Next(shortRegistryContext(t))
 	if err != nil {

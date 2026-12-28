@@ -54,6 +54,7 @@ function attentionID(value: pb.AttentionNotificationID): AttentionNotificationID
     uuid: value.uuid,
     kind: enumValue(value.kind, {
       [pb.AttentionNotificationKind.QUESTION]: "question",
+      [pb.AttentionNotificationKind.SESSION_QUESTION_BATCH]: "session_question_batch",
       [pb.AttentionNotificationKind.APPROVAL]: "approval",
       [pb.AttentionNotificationKind.WORKFLOW_APPROVAL]: "workflow_approval",
       [pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE]: "interrupted_current_node",

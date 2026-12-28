@@ -33,20 +33,21 @@ type uiInteractionState struct {
 }
 
 type uiAskState struct {
-	dedicated               *askDedicatedPresentation
-	current                 *askEvent
-	currentToken            uint64
-	queue                   []askEvent
-	selectedOption          *int
-	freeform                bool
-	freeformMode            askFreeformMode
-	chosenApproval          *clientui.ApprovalDecision
-	activeDelivery          *activePromptAnswerDelivery
-	answerAccepted          bool
-	editor                  tuiinput.Editor
-	activeProjection        *activeQuestionProjection
-	inFlightProjection      *questionRenderRequest
-	latestDesiredProjection *desiredQuestionProjection
+	lastNotifiedQuestionBatch *string
+	dedicated                 *askDedicatedPresentation
+	current                   *askEvent
+	currentToken              uint64
+	queue                     []askEvent
+	selectedOption            *int
+	freeform                  bool
+	freeformMode              askFreeformMode
+	chosenApproval            *clientui.ApprovalDecision
+	activeDelivery            *activePromptAnswerDelivery
+	answerAccepted            bool
+	editor                    tuiinput.Editor
+	activeProjection          *activeQuestionProjection
+	inFlightProjection        *questionRenderRequest
+	latestDesiredProjection   *desiredQuestionProjection
 }
 
 type uiProcessListState struct {

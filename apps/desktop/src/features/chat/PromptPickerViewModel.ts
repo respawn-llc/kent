@@ -2,10 +2,11 @@ import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import type { ChatApi, PromptAnswerBatchInput } from "@/api";
-import { queryAtom, type ChatRuntimeOwner } from "@/app-facade";
+import type { ChatApi, ChatSessionTarget, PromptAnswerBatchInput } from "@/api";
+import { chatQuestionBatchSelection, queryAtom, type ChatRuntimeOwner } from "@/app-facade";
 import {
   emptyPickerState,
+  isPickerDraftComplete,
   pickerBatch,
   transitionPicker,
   type PickerAction,
@@ -106,5 +107,23 @@ export function createPromptPickerViewModel({
   );
   const observation: Atom.Atom<PickerState> = state;
   const prompts = Atom.make((get) => get(runtime).pendingPrompts);
-  return { state: observation, request, dispatch, prompts } as const;
+  const transcript = Atom.make((get) => get(runtime).observation.kind);
+  const selectAttentionBatch = Atom.fnSync<ChatSessionTarget>()((target, get) => {
+    const intent = get(chatQuestionBatchSelection);
+    if (intent === null || intent.target.projectID !== target.projectID ||
+        intent.target.sessionID !== target.sessionID) return;
+    const snapshot = get(runtime);
+    if (snapshot.observation.kind === "loading") return;
+    get.set(chatQuestionBatchSelection, null);
+    if (snapshot.observation.kind !== "observing") return;
+    const previous = get(state);
+    const first = pickerBatch(snapshot.pendingPrompts).find((prompt) => {
+      if (prompt.kind !== "ordinary" || prompt.questionBatchNotificationID !== intent.uuid) return false;
+      const draft = previous.drafts.get(prompt.toolCallID);
+      return draft !== undefined && !isPickerDraftComplete(draft);
+    });
+    if (first !== undefined && first.toolCallID !== previous.current)
+      get.set(state, { ...previous, current: first.toolCallID });
+  });
+  return { state: observation, request, dispatch, prompts, transcript, selectAttentionBatch } as const;
 }

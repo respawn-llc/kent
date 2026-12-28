@@ -1017,6 +1017,10 @@ message BackgroundActivity {
 }
 
 message Prompt {
+  optional string question_batch_notification_id = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
   PromptStatus status = 1 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]

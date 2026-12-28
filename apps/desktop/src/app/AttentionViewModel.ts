@@ -14,7 +14,7 @@ import {
 import {
   queryKeys,
   type AppServices,
-  type AppNavigation,
+  type SessionChatTarget,
   type SidebarRootController,
   type StatusController,
   type DesktopSettings,
@@ -44,12 +44,13 @@ type PresentationInputs = Readonly<{
 type AttentionNavigation = Readonly<{
   services: AppServices;
   roots: SidebarRootController;
-  openSessionChat: AppNavigation["openSessionChat"];
+  openSessionChat(target: SessionChatTarget, questionBatchNotificationID?: string): Promise<void>;
 }>;
 
 function openAttentionTarget(
   { services, roots, openSessionChat }: AttentionNavigation,
   target: NativeNotificationTarget | AttentionNotificationTarget,
+  questionBatchNotificationID?: string,
 ) {
   const { logger, nativeBridge: bridge } = services;
   return Effect.gen(function* () {
@@ -63,9 +64,10 @@ function openAttentionTarget(
       ),
     );
     if (target.kind === "session_prompt") {
-      yield* Effect.tryPromise(async () =>
-        openSessionChat({ projectID: target.projectID, sessionID: target.sessionID }),
-      );
+      const chat = { projectID: target.projectID, sessionID: target.sessionID };
+      yield* Effect.tryPromise(async () => questionBatchNotificationID === undefined
+        ? openSessionChat(chat)
+        : openSessionChat(chat, questionBatchNotificationID));
     } else {
       const handle = roots.open({
         kind: "taskDetail",
@@ -114,14 +116,14 @@ export function observeAttentionActivation(
 }
 
 export function createNativeAttentionActivation(navigation: AttentionNavigation) {
-  const activate = Atom.fn<NativeNotificationTarget>()(
-    (target) => openAttentionTarget(navigation, target).pipe(Effect.as(null)),
+  const activate = Atom.fn<NativeNotificationActivation>()(
+    (value) => openAttentionTarget(navigation, value.target, value.questionBatchNotificationID).pipe(Effect.as(null)),
     { concurrent: true, initialValue: null },
   );
   const observation = Atom.make(
     (get) =>
       observeAttentionActivation(navigation.services, (value) => {
-        get.set(activate, value.target);
+        get.set(activate, value);
       }),
     { initialValue: null },
   );
@@ -152,7 +154,7 @@ export function createAttentionViewModel({
   t: TFunction;
   status: StatusController;
   roots: SidebarRootController;
-  openSessionChat: AppNavigation["openSessionChat"];
+  openSessionChat: AttentionNavigation["openSessionChat"];
   inputs: () => PresentationInputs;
 }>) {
   return Atom.make((get) => {
@@ -181,9 +183,10 @@ export function createAttentionViewModel({
       Readonly<{
         target: AttentionNotificationTarget | NativeNotificationTarget;
         notification: AttentionNotification | null;
+        questionBatchNotificationID?: string | undefined;
       }>
     >()(
-      ({ target, notification }) =>
+      ({ target, notification, questionBatchNotificationID }) =>
         Effect.gen(function* () {
           const id = notification === null ? null : attentionNotificationIDKey(notification.id);
           if (notification !== null && id !== null) {
@@ -192,7 +195,13 @@ export function createAttentionViewModel({
             setSurface(get, surfaces, id, { notification, state: "activating" });
             status.dismiss(attentionToastID(id));
           }
-          const opened = yield* openAttentionTarget({ services, openSessionChat, roots }, target);
+          const opened = yield* openAttentionTarget(
+            { services, openSessionChat, roots },
+            target,
+            notification?.id.kind === "session_question_batch"
+              ? notification.id.uuid
+              : questionBatchNotificationID,
+          );
           if (id !== null) {
             const current = get.once(surfaces).get(id);
             if (current?.state === "activating" && current.notification === notification) {
@@ -368,7 +377,11 @@ export function createAttentionViewModel({
     );
     const activation = Atom.make(
       observeAttentionActivation(services, (value) => {
-        get.set(activate, { target: value.target, notification: null });
+        get.set(activate, {
+          target: value.target,
+          notification: null,
+          questionBatchNotificationID: value.questionBatchNotificationID,
+        });
       }),
       { initialValue: null },
     );

@@ -365,7 +365,9 @@
 
 ## Notifications
 
-- Ring terminal bell when a new `ask_question` is shown.
+- For ordinary Session Questions, the TUI must notify when the first Question of a [batch](core-runtime-tools.md#questions-and-approvals) is shown, not when later Questions in that batch are shown.
+- The TUI must notify each time a new Workflow Task Question is shown.
+- When the terminal is focused, the TUI must ring the bell for these Question notifications.
 - The TUI must consume Session-scoped server turn-end attention events under the [Runtime Steering And Model Loop](runtime-steering-loop.md#turn-end-attention) contract.
 - Each received turn-end event must request an unfocused terminal notification without waiting for queued work.
 - Notifications never delay queued model work.
@@ -373,7 +375,7 @@
 - Reviewer activity must not defer or otherwise change turn-end notification eligibility or preview selection.
 - Turn-end notifications must not consolidate separate completed turns.
 - Turn-end text includes assistant preview when available, else `<session title>: turn complete`.
-- Ask notifications include `<session title>: Question: <question>` or `<session title>: Action required: <question>`.
+- A notification for a batch of several ordinary Session Questions must include the Question count in the description, not the Session title. Other Question notifications use `<session title>: Question: <question>`. Approval notifications use `<session title>: Action required: <question>`.
 - Every text-bearing terminal notification is limited to 80 characters, including the Session title and label. Longer text keeps the first 77 characters and adds `...`.
 - Markdown previews use the same visible text as the transcript, including displayed link destinations, before truncation.
 - Rendered preview whitespace and line breaks collapse to single spaces before composition.

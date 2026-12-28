@@ -21,6 +21,7 @@ enum AttentionNotificationKind {
   ATTENTION_NOTIFICATION_KIND_APPROVAL = 2;
   ATTENTION_NOTIFICATION_KIND_WORKFLOW_APPROVAL = 3;
   ATTENTION_NOTIFICATION_KIND_INTERRUPTED_CURRENT_NODE = 4;
+  ATTENTION_NOTIFICATION_KIND_SESSION_QUESTION_BATCH = 5;
 }
 
 enum ExecutionTargetUnavailableCause {
@@ -487,7 +488,8 @@ message AttentionNotification {
       "(this.id.kind == 1 && has(this.question)) || "
       "(this.id.kind == 2 && has(this.approval)) || "
       "(this.id.kind == 3 && has(this.workflow_approval)) || "
-      "(this.id.kind == 4 && has(this.interrupted_current_node))"
+      "(this.id.kind == 4 && has(this.interrupted_current_node)) || "
+      "(this.id.kind == 5 && has(this.question) && has(this.target.session_prompt))"
   };
   option (buf.validate.message).cel = {
     id: "kent.workflow_task.notification_approval_target"

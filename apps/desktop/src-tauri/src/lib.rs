@@ -39,6 +39,8 @@ struct NativeContext {
 struct AttentionNotificationActivation {
     id: String,
     target: attention::Target,
+    #[serde(rename = "questionBatchNotificationID", skip_serializing_if = "Option::is_none")]
+    question_batch_notification_id: Option<String>,
 }
 
 #[tauri::command]

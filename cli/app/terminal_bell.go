@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -175,6 +176,9 @@ func (h *bellHooks) onAttentionNotification(evt clientui.AttentionNotificationEv
 	}
 	if body == "" {
 		body = attentionNotificationFallbackBody(*notification)
+	}
+	if notification.ID.Kind == clientui.AttentionNotificationKindSessionQuestionBatch {
+		body = fmt.Sprintf("%d questions · %s", notification.Question.DisplayCount, body)
 	}
 	message := h.formatMessage(attentionNotificationTitle(*notification) + ": " + body)
 	if h.focusedForAttention() {

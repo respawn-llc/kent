@@ -1,9 +1,9 @@
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import { useQueryClient } from "@tanstack/react-query";
 import { errorMessage, type ChatSettingsTarget } from "@/api";
-import { useAppServices, useOptionalChatRuntimeOwner } from "@/app-facade";
+import { chatQuestionBatchSelection, useAppServices, useOptionalChatRuntimeOwner } from "@/app-facade";
 import { showStatusToast } from "@/ui";
 import { appI18n } from "@/i18n";
 import { createPromptPickerViewModel } from "./PromptPickerViewModel";
@@ -42,6 +42,8 @@ export function useChatPromptPicker(
       request: get(model.request),
       dispatch: model.dispatch,
       prompts: get(model.prompts),
+      transcript: get(model.transcript),
+      selectAttentionBatch: model.selectAttentionBatch,
     }));
   }, [owner, client, api, logger, target, interactionRestricted]);
   const commentary = useMemo(
@@ -52,7 +54,21 @@ export function useChatPromptPicker(
       }),
     [presentation],
   );
+  const selectAttentionBatch = useMemo(
+    () =>
+      Atom.fnSync()((_, get) => {
+        const current = get(presentation);
+        if (current !== null) get.set(current.selectAttentionBatch, current.target);
+      }),
+    [presentation],
+  );
   const editCommentary = useAtomSet(commentary);
+  const selectBatch = useAtomSet(selectAttentionBatch);
+  const intent = useAtomValue(chatQuestionBatchSelection);
   const picker = useAtomValue(presentation);
+  const transcript = picker?.transcript;
+  useLayoutEffect(() => {
+    if (intent !== null && transcript !== undefined && transcript !== "loading") selectBatch(undefined);
+  }, [intent, transcript, selectBatch]);
   return picker === null ? null : { ...picker, editCommentary };
 }

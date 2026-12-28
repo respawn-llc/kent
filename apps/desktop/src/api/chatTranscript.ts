@@ -102,7 +102,14 @@ function prompt(value: T.PromptValid): Payloads["prompt"] {
   }
   return {
     state: "pending",
-    prompt: branch.case === "question" ? questionPrompt(branch.value) : approvalPrompt(branch.value),
+    prompt: branch.case === "question"
+      ? {
+          ...questionPrompt(branch.value),
+          ...(value.questionBatchNotificationId === undefined
+            ? {}
+            : { questionBatchNotificationID: value.questionBatchNotificationId }),
+        }
+      : approvalPrompt(branch.value),
   };
 }
 

@@ -83,7 +83,7 @@ func (r *RuntimeRegistry) attentionSessionShortID(ctx context.Context, raw strin
 	return protoapi.SessionShortIDToProto(identity.ShortID), nil
 }
 
-func (r *RuntimeRegistry) publishAttentionPending(sessionID string, snapshot runtimeview.PendingPromptSnapshot) {
+func (r *RuntimeRegistry) publishAttentionPending(entry *authorityRuntimeEntry, sessionID string, snapshot runtimeview.PendingPromptSnapshot, firstBatchQuestion bool) {
 	if r == nil || r.attentionBroker == nil {
 		return
 	}
@@ -93,18 +93,34 @@ func (r *RuntimeRegistry) publishAttentionPending(sessionID string, snapshot run
 		logAttentionNotificationOperationFailure("resolve prompt navigation", sessionID, string(req.ToolCallID), err)
 		return
 	}
-	if err := r.attentionBroker.PublishPending(notification); err != nil {
+	destination := attentionnotify.SessionAndDesktop
+	if snapshot.QuestionBatchNotificationID != nil {
+		destination = attentionnotify.SessionOnly
+	}
+	if err := r.attentionBroker.PublishPendingTo(notification, destination); err != nil {
 		logAttentionNotificationOperationFailure("publish pending prompt", sessionID, string(req.ToolCallID), err)
+	}
+	if firstBatchQuestion {
+		batch := entry.batch
+		notification.ID = batch.attentionID()
+		question := *notification.Question
+		question.DisplayCount = len(batch.toolCallIDs)
+		notification.Question = &question
+		if err := r.attentionBroker.PublishPendingTo(notification, attentionnotify.DesktopOnly); err != nil {
+			logAttentionNotificationOperationFailure("publish Session Question batch", sessionID, string(req.ToolCallID), err)
+		} else {
+			batch.attentionPublished = true
+		}
 	}
 }
 
 // Publication of batch attention uses the same candidates as the pending
 // Question projection. The caller holds entry.publicationMu.
-func (r *RuntimeRegistry) publishPromptAttention(entry *authorityRuntimeEntry, snapshot runtimeview.PendingPromptSnapshot) {
+func (r *RuntimeRegistry) publishPromptAttention(entry *authorityRuntimeEntry, snapshot runtimeview.PendingPromptSnapshot, firstBatchQuestion bool) {
 	sessionID := entry.ref.SessionID().String()
 	req := snapshot.Request
 	if !isTaskQuestionBatch(req) {
-		r.publishAttentionPending(sessionID, snapshot)
+		r.publishAttentionPending(entry, sessionID, snapshot, firstBatchQuestion)
 		return
 	}
 	batch := entry.batch
@@ -112,7 +128,7 @@ func (r *RuntimeRegistry) publishPromptAttention(entry *authorityRuntimeEntry, s
 		return
 	}
 	notification := clientui.AttentionNotification{
-		ID:         taskQuestionBatchNotificationID(batch.stepID),
+		ID:         batch.attentionID(),
 		OccurredAt: snapshot.CreatedAt,
 		Revision:   1,
 		Question: &clientui.AttentionNotificationQuestionState{
@@ -156,13 +172,21 @@ func (r *RuntimeRegistry) resolveQuestionBatchAttention(entry *authorityRuntimeE
 	}
 	batch.attentionPublished = false
 	sessionID := entry.ref.SessionID().String()
-	if err := r.attentionBroker.PublishResolved(&sessionID, taskQuestionBatchNotificationID(batch.stepID), time.Now().UTC()); err != nil {
-		logAttentionNotificationOperationFailure("resolve task question batch", sessionID, batch.stepID, err)
+	id := batch.attentionID()
+	destination := attentionnotify.SessionAndDesktop
+	if batch.notificationID != nil {
+		destination = attentionnotify.DesktopOnly
+	}
+	if err := r.attentionBroker.PublishResolvedTo(&sessionID, id, time.Now().UTC(), destination); err != nil {
+		logAttentionNotificationOperationFailure("resolve Question batch", sessionID, id.UUID, err)
 	}
 }
 
-func taskQuestionBatchNotificationID(stepID string) clientui.AttentionNotificationID {
-	return clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindQuestion, UUID: stepID}
+func (b *pendingQuestionBatch) attentionID() clientui.AttentionNotificationID {
+	if b.notificationID != nil {
+		return clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindSessionQuestionBatch, UUID: *b.notificationID}
+	}
+	return clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindQuestion, UUID: b.stepID}
 }
 
 func isTaskQuestionBatch(req askquestion.AskQuestionRequest) bool {
@@ -184,7 +208,11 @@ func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot ru
 		Kind: promptNotificationKind(req),
 		UUID: strings.TrimSpace(string(req.ToolCallID)),
 	}
-	if err := r.attentionBroker.PublishResolved(&sessionID, id, time.Now().UTC()); err != nil {
+	destination := attentionnotify.SessionAndDesktop
+	if snapshot.QuestionBatchNotificationID != nil {
+		destination = attentionnotify.SessionOnly
+	}
+	if err := r.attentionBroker.PublishResolvedTo(&sessionID, id, time.Now().UTC(), destination); err != nil {
 		logAttentionNotificationOperationFailure("publish resolved prompt", sessionID, string(req.ToolCallID), err)
 	}
 }
