@@ -546,7 +546,7 @@ func generateInActiveTestRun(
 	t.Helper()
 	var response llm.Response
 	err := withActiveTestRunContext(t, ctx, engine, ActiveKindUserTurn, func(runCtx context.Context, stepID string) error {
-		candidate, err := engine.generateWithRetryClient(runCtx, stepID, newObservedModelClient(client), request, llm.StreamCallbacks{}, nil)
+		candidate, err := engine.generateWithRetryClient(runCtx, stepID, client, request, llm.StreamCallbacks{}, nil)
 		response = candidate.response
 		return err
 	})
@@ -563,7 +563,7 @@ func runReviewerSuggestionsInActiveTestRun(
 	var prepared preparedReviewerRequest
 	err := withActiveTestRunContext(t, ctx, engine, ActiveKindUserTurn, func(runCtx context.Context, stepID string) error {
 		var err error
-		prepared, err = engine.prepareReviewerRequest(runCtx, typedTestStepID(t, stepID), newObservedModelClient(client))
+		prepared, err = engine.prepareReviewerRequest(runCtx, typedTestStepID(t, stepID), client)
 		return err
 	})
 	if err != nil {

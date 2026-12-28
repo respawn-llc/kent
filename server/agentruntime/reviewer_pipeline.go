@@ -13,7 +13,7 @@ import (
 	"core/shared/runtimeids"
 )
 
-func (e *Engine) shouldRunReviewerTurn(frequency string, reviewerClient *observedModelClient, patchEditsApplied bool) bool {
+func (e *Engine) shouldRunReviewerTurn(frequency string, reviewerClient llm.Client, patchEditsApplied bool) bool {
 	if e.liveRun.supervisorTriggered() || reviewerClient == nil {
 		return false
 	}
@@ -32,7 +32,7 @@ func (e *Engine) shouldRunReviewerTurn(frequency string, reviewerClient *observe
 func (e *Engine) prepareReviewerRequest(
 	ctx context.Context,
 	originStepID runtimeids.StepID,
-	reviewerClient *observedModelClient,
+	reviewerClient llm.Client,
 ) (preparedReviewerRequest, error) {
 	if reviewerClient == nil {
 		return preparedReviewerRequest{}, errors.New("Reviewer client is required")
@@ -65,7 +65,7 @@ func (e *Engine) runReviewer(
 	return parseReviewerSuggestionsObject(e.reviewerSuggestionsContract, *resp.Assistant.Content), nil
 }
 
-func (e *Engine) reviewerClientForConnection(bundle *connectionBundle) (*observedModelClient, error) {
+func (e *Engine) reviewerClientForConnection(bundle *connectionBundle) (llm.Client, error) {
 	return e.reviewerRuntimeState().clientForConnection(bundle, func() (llm.Client, error) {
 		return e.cfg.Reviewer.ConnectionClientFactory(*bundle.id)
 	})
@@ -129,7 +129,7 @@ func (e *Engine) prepareReviewerAttempt(ctx context.Context, prepared preparedRe
 			return cacheObservedRequest{}, err
 		}
 	}
-	destination, err := client.capabilities(ctx)
+	destination, err := modelCapabilities(ctx, client)
 	if err != nil {
 		return cacheObservedRequest{}, err
 	}
@@ -146,7 +146,7 @@ func (e *Engine) prepareReviewerAttempt(ctx context.Context, prepared preparedRe
 func (e *Engine) startReviewer(
 	ctx context.Context,
 	stepID string,
-	reviewerClient *observedModelClient,
+	reviewerClient llm.Client,
 ) error {
 	if e.ReviewerActive() {
 		return nil

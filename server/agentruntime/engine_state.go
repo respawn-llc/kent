@@ -565,7 +565,7 @@ func (e *Engine) initReviewerClient() error {
 	return e.reviewerRuntimeStateLocked().EnsureClient()
 }
 
-func (e *Engine) reviewerTurnConfigSnapshot() (string, *observedModelClient) {
+func (e *Engine) reviewerTurnConfigSnapshot() (string, llm.Client) {
 	e.mu.Lock()
 	reviewerState := e.reviewerRuntimeStateLocked()
 	normalized, ok := NormalizeReviewerFrequency(e.cfg.Reviewer.Frequency)

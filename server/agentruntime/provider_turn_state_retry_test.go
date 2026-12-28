@@ -514,7 +514,7 @@ func TestReviewerMismatchedRouteKeepsInvocationStateIsolated(t *testing.T) {
 				}
 				if _, err := engine.generateWithRetryClient(ctx,
 					stepID,
-					newObservedModelClient(reviewerClient),
+					reviewerClient,
 					reviewerRequest, llm.StreamCallbacks{}, nil); err != nil {
 					return err
 				}
@@ -824,7 +824,7 @@ func TestGenerateWithRetryIgnoresRejectedHandshakeTurnState(t *testing.T) {
 	transport := newProviderTurnStateTransport(t, server, "account-1")
 	client := llm.NewResponsesClient(transport, nil)
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
-	_, err = engine.generateWithRetryClient(context.Background(), runtimeTestStepID("provider-turn-state"), newObservedModelClient(client), llm.Request{
+	_, err = engine.generateWithRetryClient(context.Background(), runtimeTestStepID("provider-turn-state"), client, llm.Request{
 		Model: "gpt-6-sol", SessionID: textutil.Value("session-1"), CodexDispatch: dispatch,
 		ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high",
 	}, llm.StreamCallbacks{}, nil)

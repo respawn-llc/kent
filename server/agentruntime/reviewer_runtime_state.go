@@ -13,14 +13,14 @@ import (
 
 type reviewerRuntimeState struct {
 	mu         sync.Mutex
-	client     *observedModelClient
-	factory    func() (*observedModelClient, error)
+	client     llm.Client
+	factory    func() (llm.Client, error)
 	active     *runtimeids.StepID
 	phase      runtimepb.ReviewerActivity
 	connection *connectionBundle
 }
 
-func (s *reviewerRuntimeState) clientForConnection(bundle *connectionBundle, factory func() (llm.Client, error)) (*observedModelClient, error) {
+func (s *reviewerRuntimeState) clientForConnection(bundle *connectionBundle, factory func() (llm.Client, error)) (llm.Client, error) {
 	s.mu.Lock()
 	if s.connection == bundle {
 		client := s.client
@@ -32,31 +32,20 @@ func (s *reviewerRuntimeState) clientForConnection(bundle *connectionBundle, fac
 	if err != nil {
 		return nil, err
 	}
-	observed := newObservedModelClient(client)
 	s.mu.Lock()
 	previous := s.client
-	s.client, s.connection = observed, bundle
+	s.client, s.connection = client, bundle
 	s.mu.Unlock()
-	if err := previous.Close(); err != nil {
+	if err := closeModelClient(previous); err != nil {
 		return nil, err
 	}
-	return observed, nil
+	return client, nil
 }
 
 func newReviewerRuntimeState(client llm.Client, factory func() (llm.Client, error)) *reviewerRuntimeState {
-	var observedFactory func() (*observedModelClient, error)
-	if factory != nil {
-		observedFactory = func() (*observedModelClient, error) {
-			client, err := factory()
-			if err != nil {
-				return nil, err
-			}
-			return newObservedModelClient(client), nil
-		}
-	}
 	return &reviewerRuntimeState{
-		client:  newObservedModelClient(client),
-		factory: observedFactory,
+		client:  client,
+		factory: factory,
 		phase:   runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
 	}
 }
@@ -189,7 +178,7 @@ func (e *outputReducer) ReviewerComplete(stepID runtimeids.StepID) error {
 	return e.RuntimeActivityChanged()
 }
 
-func (s *reviewerRuntimeState) Client() *observedModelClient {
+func (s *reviewerRuntimeState) Client() llm.Client {
 	if s == nil {
 		return nil
 	}
@@ -221,5 +210,5 @@ func (s *reviewerRuntimeState) EnsureClient() error {
 		client = nil
 	}
 	s.mu.Unlock()
-	return client.Close()
+	return closeModelClient(client)
 }

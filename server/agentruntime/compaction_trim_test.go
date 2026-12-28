@@ -131,10 +131,10 @@ func TestRemoteCompactionCollapsesToolPayloadAfterOverflowAndPersistsCacheWarnin
 		t.Fatalf("build seed request: %v", err)
 	}
 	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, cacheStepID string) error {
-		_, err := eng.generateWithRetryClient(context.Background(), cacheStepID, newObservedModelClient(&fakeClient{responses: []llm.Response{{
+		_, err := eng.generateWithRetryClient(context.Background(), cacheStepID, &fakeClient{responses: []llm.Response{{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("seeded")},
 			Usage:     llm.Usage{CachedInputTokens: textutil.Value(512)},
-		}}}), seedRequest, llm.StreamCallbacks{}, nil)
+		}}}, seedRequest, llm.StreamCallbacks{}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("seed cache lineage: %v", err)

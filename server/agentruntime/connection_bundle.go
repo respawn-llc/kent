@@ -38,7 +38,7 @@ type PreparedConnection struct {
 
 type connectionBundle struct {
 	id                     *config.ConnectionID
-	client                 *observedModelClient
+	client                 llm.Client
 	estimator              llm.TokenEstimator
 	requestCapabilities    llm.ProviderCapabilities
 	transportCapabilities  llm.ProviderCapabilities
@@ -47,7 +47,7 @@ type connectionBundle struct {
 
 func newConnectionBundle(prepared PreparedConnection) *connectionBundle {
 	return &connectionBundle{
-		id: textutil.Pointer(prepared.ID), client: newObservedModelClient(prepared.Client),
+		id: textutil.Pointer(prepared.ID), client: prepared.Client,
 		estimator:              prepared.TokenEstimator,
 		requestCapabilities:    prepared.RequestCapabilities,
 		transportCapabilities:  prepared.TransportCapabilities,
@@ -91,7 +91,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 	if replacement != nil {
 		next = newConnectionBundle(*replacement)
 		release = next.client
-		defer func() { resultErr = errors.Join(resultErr, release.Close()) }()
+		defer func() { resultErr = errors.Join(resultErr, closeModelClient(release)) }()
 		if err := ValidateSessionProviderChange(e.eventLog, replacement.TransportCapabilities); err != nil {
 			return nil, err
 		}

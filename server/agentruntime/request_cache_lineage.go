@@ -47,7 +47,7 @@ type preparedCacheRequestObservation struct {
 }
 
 type cacheObservedRequest struct {
-	client          *observedModelClient
+	client          llm.Client
 	request         llm.Request
 	observeResponse func(modelcontract.ProviderUsageEvidence, llm.Usage) error
 }
@@ -243,7 +243,7 @@ func (out *outputReducer) CacheRequest(record session.CacheRequestObservationRec
 func (e *Engine) prepareCacheObservedRequest(
 	ctx context.Context,
 	stepID string,
-	client *observedModelClient,
+	client llm.Client,
 	request llm.Request,
 	purpose modelcontract.ProviderOperationPurpose,
 ) (cacheObservedRequest, error) {
@@ -251,7 +251,7 @@ func (e *Engine) prepareCacheObservedRequest(
 	if err != nil {
 		return cacheObservedRequest{}, err
 	}
-	destination, err := client.capabilities(ctx)
+	destination, err := modelCapabilities(ctx, client)
 	if err != nil {
 		return cacheObservedRequest{}, err
 	}
@@ -261,7 +261,7 @@ func (e *Engine) prepareCacheObservedRequest(
 func (e *Engine) prepareObservedDispatch(
 	stepID string,
 	provenance steeringProvenance,
-	client *observedModelClient,
+	client llm.Client,
 	destination llm.ProviderCapabilities,
 	request llm.Request,
 	purpose modelcontract.ProviderOperationPurpose,

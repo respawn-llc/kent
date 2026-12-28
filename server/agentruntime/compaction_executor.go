@@ -28,7 +28,7 @@ func (e *Engine) compactRemote(ctx context.Context, stepID string, input []llm.R
 				return e.selectConnection(ctx, stepID, selection)
 			},
 			func(connection *connectionBundle) (llm.CompactionResponse, error) {
-				if !connection.client.supportsCompaction() {
+				if _, ok := connection.client.(llm.CompactionClient); !ok {
 					return llm.CompactionResponse{}, errors.New("llm client does not support remote compaction")
 				}
 				req, err := e.compactionRequest(ctx, items, instructions)
@@ -115,7 +115,7 @@ func compactWithContextRepair[T any](
 	}
 }
 
-func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *observedModelClient, request llm.CompactionRequest, retryPolicy llm.GenerationRetryPolicy) (llm.CompactionResponse, error) {
+func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client llm.Client, request llm.CompactionRequest, retryPolicy llm.GenerationRetryPolicy) (llm.CompactionResponse, error) {
 	observed, err := e.prepareCacheObservedRequest(
 		ctx,
 		stepID,

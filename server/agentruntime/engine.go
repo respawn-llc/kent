@@ -268,7 +268,7 @@ func New(
 	cfg.Reviewer.ClientFactory = nil
 	prepared := cfg.InitialConnection
 	if prepared == nil {
-		transportCapabilities, err := newObservedModelClient(client).capabilities(context.Background())
+		transportCapabilities, err := modelCapabilities(context.Background(), client)
 		if err != nil {
 			return nil, fmt.Errorf("resolve destination provider capabilities: %w", err)
 		}
@@ -421,11 +421,11 @@ func (e *Engine) Close() error {
 	e.lifecycleWG.Wait()
 	e.runtimeFIFO.Close()
 	abortErr := e.steerLifecycleClose(steering.LiveToolAbort[*outputReducer]("canceled"))
-	var main *observedModelClient
+	var main llm.Client
 	if connection := e.connectionSnapshot(); connection != nil {
 		main = connection.client
 	}
-	return errors.Join(interruptErr, abortErr, main.Close(), e.reviewerState.Client().Close())
+	return errors.Join(interruptErr, abortErr, closeModelClient(main), closeModelClient(e.reviewerState.Client()))
 }
 
 func (e *Engine) BeginRetirement() bool {
@@ -1047,7 +1047,7 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 	}
 }
 
-func (e *Engine) generateWithRetryClient(ctx context.Context, stepID string, client *observedModelClient, req llm.Request, callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
+func (e *Engine) generateWithRetryClient(ctx context.Context, stepID string, client llm.Client, req llm.Request, callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
 	estimator := e.connectionSnapshot().estimator
 	observed, err := e.prepareCacheObservedRequest(
 		ctx,
