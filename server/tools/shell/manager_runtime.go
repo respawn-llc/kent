@@ -112,7 +112,6 @@ func (m *Manager) Close() error {
 		if entry.stdin != nil {
 			_ = entry.stdin.Close()
 			entry.stdin = nil
-			entry.stdinOpen = false
 			entry.publishSnapshotLocked()
 		}
 		entry.mu.Unlock()
@@ -316,7 +315,7 @@ func (m *Manager) waitForExit(entry *processEntry) {
 	exitCode, state := processExitState(err)
 	snapshot := entry.closeOnExit(exitCode, state)
 	if !snapshot.Backgrounded {
-		m.releaseEntry(entry.id)
+		m.entries.Delete(entry.id)
 		return
 	}
 	m.notifyBackgroundListChange(snapshot)
@@ -575,15 +574,6 @@ func (m *Manager) releaseProcessSlot() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.occupiedSlots--
-}
-
-func (m *Manager) releaseEntry(id string) {
-	m.mu.Lock()
-	entry, found := m.entries.LoadAndDelete(id)
-	m.mu.Unlock()
-	if found {
-		m.notifyBackgroundListChange(entry.(*processEntry).snapshot())
-	}
 }
 
 func (m *Manager) enforceCompletedRetention() {

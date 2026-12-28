@@ -289,7 +289,6 @@ type processEntry struct {
 	stdin                 io.WriteCloser
 	log                   *asyncLogWriter
 	running               bool
-	stdinOpen             bool
 	lastUpdatedAt         time.Time
 	lastSignaledAt        time.Time
 	recentOutput          []byte
@@ -324,7 +323,7 @@ func (p *processEntry) snapshotLocked() processSnapshot {
 		ExecutionCorrelation: cloneExecutionCorrelation(p.executionCorrelation),
 		State:                p.state, Command: p.command, Workdir: p.workdir, StartedAt: p.startedAt, FinishedAt: p.finishedAt,
 		ExitCode: textutil.Pointer(p.exitCode), RecentOutput: recentOutput,
-		RawOutputRequested: p.raw, RawOutput: p.preserveOutput, Running: p.running, StdinOpen: p.stdinOpen,
+		RawOutputRequested: p.raw, RawOutput: p.preserveOutput, Running: p.running, StdinOpen: p.stdin != nil,
 		Backgrounded: p.backgrounded, KillRequested: p.killRequested, LastUpdatedAt: p.lastUpdatedAt,
 	}
 	if p.capture != nil {
@@ -347,23 +346,6 @@ func (p *processEntry) publishSnapshotLocked() processSnapshot {
 	return snapshot
 }
 
-func (p *processEntry) detachResourcesLocked() (io.Closer, *asyncLogWriter) {
-	stdin := p.stdin
-	log := p.log
-	p.stdin = nil
-	p.log = nil
-	return stdin, log
-}
-
-func closeDetachedResources(stdin io.Closer, log *asyncLogWriter) {
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if log != nil {
-		_ = log.Close()
-	}
-}
-
 func (p *processEntry) finalizeOutput() {
 	close(p.outputFinalized)
 	p.signal()
@@ -375,10 +357,8 @@ func (p *processEntry) writeOutput(chunk []byte) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.log != nil {
-		if err := p.log.Write(chunk); err != nil {
-			return err
-		}
+	if err := p.log.Write(chunk); err != nil {
+		return err
 	}
 	p.pendingOutput = append(p.pendingOutput, chunk...)
 	if len(p.pendingOutput) > maxPendingOutputBytes {
@@ -414,9 +394,12 @@ func (p *processEntry) closeOnExit(exitCode int, state string) processSnapshot {
 	if p.killRequested {
 		p.state = "killed"
 	}
-	stdin, log := p.detachResourcesLocked()
+	// Cmd.Wait has closed StdinPipe and joined the output writers.
+	p.stdin = nil
+	log := p.log
+	p.log = nil
 	p.mu.Unlock()
-	closeDetachedResources(stdin, log)
+	_ = log.Close()
 	p.mu.Lock()
 	snapshot := p.publishSnapshotLocked()
 	p.mu.Unlock()
@@ -456,7 +439,6 @@ func (p *processEntry) transitionToBackground() (processSnapshot, bool) {
 		return p.snapshotLocked(), false
 	}
 	p.backgrounded = true
-	p.state = "running"
 	return p.publishSnapshotLocked(), true
 }
 

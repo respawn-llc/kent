@@ -188,30 +188,11 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 	if err != nil {
 		return processResult{}, err
 	}
-	started := false
-	logHandedOff := false
-	defer func() {
-		if !logHandedOff {
-			_ = capture.Destination().Close()
-		}
-		if !started {
-			m.releaseProcessSlot()
-		}
-	}()
-	cmd := exec.CommandContext(context.Background(), req.Command[0], req.Command[1:]...)
+	cmd := exec.Command(req.Command[0], req.Command[1:]...)
 	cmd.Dir = workdir
 	ownerSessionID := strings.TrimSpace(req.OwnerSessionID)
 	ownerStepID := strings.TrimSpace(req.OwnerStepID)
-	cmd.Env = tools.EnrichShellEnvForInvocation(os.Environ(), ownerSessionID, ownerStepID)
-	cmd.Env, err = tools.FilterCredentialEnvironment(m.persistenceRoot, cmd.Env)
-	if err != nil {
-		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
-	}
-	prepareManagedExec(cmd)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return processResult{}, fmt.Errorf("open stdin pipe: %w", err)
-	}
+	now := time.Now().UTC()
 	entry := &processEntry{
 		id:                   id,
 		activityID:           uuid.New(),
@@ -223,90 +204,24 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 		raw:                  req.Raw,
 		postprocessor:        runner,
 		preserveOutput:       runner.PreservesRawOutput(req.Raw),
-		startedAt:            time.Now().UTC(),
-		lastUpdatedAt:        time.Now().UTC(),
-		state:                "starting",
+		startedAt:            now,
+		lastUpdatedAt:        now,
+		state:                "running",
 		capture:              capture,
 		cmd:                  cmd,
-		stdin:                stdin,
 		running:              true,
-		stdinOpen:            req.KeepStdinOpen,
 		notify:               make(chan struct{}, 1),
 		done:                 make(chan struct{}),
 		outputFinalized:      make(chan struct{}),
 	}
 	entry.log = newAsyncLogWriter(capture.Destination(), entry.signal)
-	m.touchEntry(entry)
-	logHandedOff = true
 	if entry.command == "" {
 		entry.command = strings.Join(req.Command, " ")
 	}
-	writer := &outputWriter{entry: entry}
-	cmd.Stdout = writer
-	cmd.Stderr = writer
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		entry.mu.Lock()
-		stdin, log := entry.detachResourcesLocked()
-		entry.mu.Unlock()
-		closeDetachedResources(stdin, log)
-		return processResult{}, errors.New("background shell manager is closed")
+	if err := m.launch(entry, req.KeepStdinOpen); err != nil {
+		m.releaseProcessSlot()
+		return processResult{}, errors.Join(err, entry.log.Close())
 	}
-	m.mu.Unlock()
-
-	if err := cmd.Start(); err != nil {
-		entry.mu.Lock()
-		stdin, log := entry.detachResourcesLocked()
-		entry.mu.Unlock()
-		closeDetachedResources(stdin, log)
-		m.releaseEntry(id)
-		return processResult{}, fmt.Errorf("start process: %w", err)
-	}
-	if !req.KeepStdinOpen {
-		if err := stdin.Close(); err != nil {
-			_ = killManagedProcess(cmd.Process)
-			gracePeriod := m.closeGracePeriod
-			if gracePeriod <= 0 {
-				gracePeriod = closeGracePeriod
-			}
-			_, _ = m.collectUntil(context.Background(), entry, time.Now().Add(gracePeriod))
-			entry.mu.Lock()
-			stdin, log := entry.detachResourcesLocked()
-			entry.mu.Unlock()
-			closeDetachedResources(stdin, log)
-			m.releaseEntry(id)
-			return processResult{}, fmt.Errorf("close stdin: %w", err)
-		}
-	}
-	entry.mu.Lock()
-	if !req.KeepStdinOpen {
-		entry.stdin = nil
-	}
-	entry.state = "running"
-	entry.publishSnapshotLocked()
-	entry.mu.Unlock()
-
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		_ = killManagedProcess(cmd.Process)
-		gracePeriod := m.closeGracePeriod
-		if gracePeriod <= 0 {
-			gracePeriod = closeGracePeriod
-		}
-		_, _ = m.collectUntil(context.Background(), entry, time.Now().Add(gracePeriod))
-		entry.mu.Lock()
-		stdin, log := entry.detachResourcesLocked()
-		entry.mu.Unlock()
-		closeDetachedResources(stdin, log)
-		return processResult{}, errors.New("background shell manager is closed")
-	}
-	m.entries.Store(id, entry)
-	m.mu.Unlock()
-
-	started = true
-	go m.waitForExit(entry)
 
 	start := time.Now()
 	output, err := m.collectUntil(ctx, entry, time.Now().Add(yieldTime))
@@ -336,7 +251,6 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 		result.Truncated = truncated
 		result.Warning = processed.Warning
 		result.ToolError = processed.UnrecoverableError
-		m.releaseEntry(id)
 		return result, nil
 	}
 	m.notifyBackgroundListChange(snapshot)
@@ -355,6 +269,43 @@ func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, er
 	result.Warning = processed.Warning
 	result.ToolError = processed.UnrecoverableError
 	return result, nil
+}
+
+func (m *Manager) launch(entry *processEntry, interactive bool) error {
+	cmd := entry.cmd
+	env := tools.EnrichShellEnvForInvocation(os.Environ(), entry.ownerSessionID, entry.ownerStepID)
+	var err error
+	cmd.Env, err = tools.FilterCredentialEnvironment(m.persistenceRoot, env)
+	if err != nil {
+		return fmt.Errorf("prepare shell environment: %w", err)
+	}
+	prepareManagedExec(cmd)
+	cmd.Stdout = &outputWriter{entry: entry}
+	cmd.Stderr = cmd.Stdout
+
+	// Close must either reject this launch or see the child with its waiter.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errors.New("background shell manager is closed")
+	}
+	if interactive {
+		entry.stdin, err = cmd.StdinPipe()
+		if err != nil {
+			return fmt.Errorf("open stdin pipe: %w", err)
+		}
+	} else {
+		// Preserve pipe semantics and let os/exec deliver EOF.
+		cmd.Stdin = strings.NewReader("")
+	}
+	m.touchEntry(entry)
+	entry.publishSnapshotLocked()
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start process: %w", err)
+	}
+	m.entries.Store(entry.id, entry)
+	go m.waitForExit(entry)
+	return nil
 }
 
 func (m *Manager) WriteStdin(ctx context.Context, req WriteRequest) (ExecResult, error) {
@@ -391,12 +342,11 @@ func (m *Manager) writeStdin(ctx context.Context, req WriteRequest) (result proc
 		entry.mu.Lock()
 		stdin := entry.stdin
 		running := entry.running
-		stdinOpen := entry.stdinOpen
 		entry.mu.Unlock()
 		if !running {
 			return processResult{}, fmt.Errorf("unknown session_id %s", id)
 		}
-		if stdin == nil || !stdinOpen {
+		if stdin == nil {
 			return processResult{}, fmt.Errorf("stdin is closed for session %s", id)
 		}
 		if _, err := io.WriteString(stdin, req.Input); err != nil {
