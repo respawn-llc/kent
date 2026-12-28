@@ -218,37 +218,11 @@ fn show<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
 }
 
 fn show_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    {
-        use gtk::prelude::*;
-
-        let shown_window = window.clone();
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        window
-            .run_on_main_thread(move || {
-                let result = shown_window
-                    .gtk_window()
-                    .map(|native_window| {
-                        // Popups start with hidden content and focus acceptance disabled.
-                        native_window.set_accept_focus(true);
-                        native_window.show_all();
-                        native_window.present();
-                    })
-                    .map_err(|error| error.to_string());
-                sender
-                    .send(result)
-                    .expect("native window presentation result receiver");
-            })
-            .map_err(|error| error.to_string())?;
-        receiver.recv().map_err(|error| error.to_string())?
-    }
+    window.unminimize().map_err(|error| error.to_string())?;
+    window.show().map_err(|error| error.to_string())?;
     #[cfg(not(target_os = "linux"))]
-    {
-        window.unminimize().map_err(|error| error.to_string())?;
-        window.show().map_err(|error| error.to_string())?;
-        crate::attention::Owner::window_shown(window.app_handle());
-        window.set_focus().map_err(|error| error.to_string())
-    }
+    crate::attention::Owner::window_shown(window.app_handle());
+    window.set_focus().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
