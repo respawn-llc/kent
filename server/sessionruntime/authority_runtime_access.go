@@ -201,12 +201,11 @@ func (a *Authority) InterruptSession(
 	a.mu.Unlock()
 	if execution == nil {
 		// Replacement holds admission while draining Engine callbacks.
-		gate, releaseGate := a.gateFor(sessionID)
-		defer releaseGate()
-		if err := gate.lock.LockContext(ctx); err != nil {
+		gate, err := a.lockSession(ctx, sessionID)
+		if err != nil {
 			return false, err
 		}
-		defer gate.lock.Unlock()
+		defer gate.unlock()
 		a.mu.Lock()
 		selected := a.resources[sessionID] == resource
 		a.mu.Unlock()
@@ -214,7 +213,7 @@ func (a *Authority) InterruptSession(
 			return false, nil
 		}
 		var interrupted bool
-		err := resource.withEngine(ctx, func(_ context.Context, engine *runtime.Engine) error {
+		err = resource.withEngine(ctx, func(_ context.Context, engine *runtime.Engine) error {
 			if _, successor := resource.currentExecution(); successor {
 				return nil
 			}

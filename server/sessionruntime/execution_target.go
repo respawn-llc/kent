@@ -373,15 +373,14 @@ func (a *Authority) RetireIdleRuntime(ctx context.Context, sessionID string) (bo
 	if err != nil {
 		return false, err
 	}
-	gate, releaseGate := a.gateFor(id)
-	defer releaseGate()
 	if err := context.Cause(ctx); err != nil {
 		return false, err
 	}
-	if !gate.lock.TryLock() {
+	gate := a.tryLockSession(id)
+	if gate == nil {
 		return false, nil
 	}
-	defer gate.lock.Unlock()
+	defer gate.unlock()
 	a.mu.Lock()
 	resource := a.resources[id]
 	a.mu.Unlock()
@@ -663,18 +662,16 @@ func (a *Authority) withMaintenanceResourceAdmission(
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	gate, releaseGate := a.gateFor(sessionID)
-	defer releaseGate()
-	gate.lock.Lock()
+	gate := a.lockSessionUntilReady(sessionID)
 	if admission == maintenanceAdmissionAuthorized && !gate.maintenanceAuthorized(ctx) {
-		gate.lock.Unlock()
+		gate.unlock()
 		return sessionStartsBlockedError(sessionID)
 	}
 	a.mu.Lock()
 	resource := a.resources[sessionID]
 	a.mu.Unlock()
 	if resource == nil {
-		defer gate.lock.Unlock()
+		defer gate.unlock()
 		descriptor, err := session.NewOpenSessionDescriptor(sessionID)
 		if err != nil {
 			return err
@@ -687,12 +684,12 @@ func (a *Authority) withMaintenanceResourceAdmission(
 	}
 	engine, err := resource.beginEngineCallback()
 	if err != nil {
-		gate.lock.Unlock()
+		gate.unlock()
 		return err
 	}
 	store := resource.store
 	if admission != maintenanceAdmissionSessionChatSettings {
-		gate.lock.Unlock()
+		gate.unlock()
 	}
 	retire := false
 	err = func() error {
@@ -702,7 +699,7 @@ func (a *Authority) withMaintenanceResourceAdmission(
 		return callbackErr
 	}()
 	if admission == maintenanceAdmissionSessionChatSettings {
-		gate.lock.Unlock()
+		gate.unlock()
 	}
 	if retire {
 		err = errors.Join(err, a.retireExactResource(context.WithoutCancel(ctx), resource, runtime.QueuedUserMessageFailureRuntimeUnavailable))

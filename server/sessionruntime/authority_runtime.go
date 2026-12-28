@@ -91,10 +91,8 @@ func (a *Authority) retireExactResource(ctx context.Context, resource *agentReso
 		return nil
 	}
 	sessionID := resource.ref.SessionID()
-	gate, releaseGate := a.gateFor(sessionID)
-	defer releaseGate()
-	gate.lock.Lock()
-	defer gate.lock.Unlock()
+	gate := a.lockSessionUntilReady(sessionID)
+	defer gate.unlock()
 
 	a.mu.Lock()
 	admitted := a.resources[sessionID] == resource

@@ -227,20 +227,15 @@ type turnAdmission struct {
 }
 
 func (a *Authority) admitSession(ctx context.Context, sessionID runtimeids.SessionID) (func(), error) {
-	gate, releaseReference := a.gateFor(sessionID)
-	if err := gate.lock.LockContext(ctx); err != nil {
-		releaseReference()
+	gate, err := a.lockSession(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
 	if len(gate.blocks) != 0 {
-		gate.lock.Unlock()
-		releaseReference()
+		gate.unlock()
 		return nil, sessionStartsBlockedError(sessionID)
 	}
-	return func() {
-		gate.lock.Unlock()
-		releaseReference()
-	}, nil
+	return gate.unlock, nil
 }
 
 // Turn joining and execution removal share the turn lock, inside the Session gate.
