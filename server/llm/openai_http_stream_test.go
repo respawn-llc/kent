@@ -600,6 +600,46 @@ func TestGenerateWithRetryRetriesWrappedEOFBeforeResponseCompletion(t *testing.T
 	}
 }
 
+func TestProviderOverloadSignals(t *testing.T) {
+	for _, test := range []struct {
+		connection config.ProviderConnection
+		openAI     bool
+		deepSeek   bool
+	}{
+		{config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}, true, false},
+		{config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value("https://compatible.example/v1")}, true, false},
+		{config.ProviderConnection{Protocol: config.ConnectionChatGPT}, true, false},
+		{config.ProviderConnection{Protocol: config.ConnectionDeepSeekAPIKey, EnvironmentVariable: textutil.Value("DEEPSEEK_API_KEY")}, false, true},
+		{config.ProviderConnection{Protocol: config.ConnectionGrokAPIKey, EnvironmentVariable: textutil.Value("XAI_API_KEY")}, false, false},
+		{config.ProviderConnection{Protocol: config.ConnectionGrokCLIProxy}, false, false},
+		{config.ProviderConnection{Protocol: config.ConnectionGrokOAuthAPI}, false, false},
+	} {
+		variant := testConnectionRegistration(t, test.connection).Variant
+		t.Run(variant.ProviderID, func(t *testing.T) {
+			mapper := newResponsesRequestErrorMapper(variant.ProviderID)
+			for _, response := range []struct {
+				status int
+				body   string
+				long   bool
+			}{
+				{503, `{"error":{"code":"server_is_overloaded"}}`, test.openAI || test.deepSeek},
+				{400, `{"error":{"code":"server_is_overloaded"}}`, test.openAI},
+				{503, "", test.deepSeek},
+				{429, `{"error":{"code":"slow_down"}}`, false},
+				{500, `{"error":{"message":"server_is_overloaded"}}`, false},
+			} {
+				err := mapper.Map(nil, &http.Response{
+					StatusCode: response.status, Body: io.NopCloser(strings.NewReader(response.body)),
+				}, "generate")
+				var failure *ProviderAPIError
+				if !errors.As(err, &failure) || IsLongRetryError(err) != response.long {
+					t.Errorf("HTTP %d %q: expected long retry=%t, got %v", response.status, response.body, response.long, err)
+				}
+			}
+		})
+	}
+}
+
 func TestGenerateWithRetryRetriesStructuredHTTP400Overload(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuthHeader{}, testConnectionRegistration(t, config.ProviderConnection{
 		Protocol: config.ConnectionResponses,
