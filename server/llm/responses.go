@@ -11,55 +11,11 @@ import (
 	"core/shared/transcriptmodel"
 )
 
-type ResponsesRequest struct {
-	ObserveAttempt          *ProviderAttemptObservation
-	Purpose                 *modelcontract.ProviderOperationPurpose `json:"-"`
-	Model                   string
-	Temperature             float64
-	MaxTokens               int
-	ReasoningEffort         string
-	SupportsReasoningEffort bool
-	FastMode                bool
-	EnableNativeWebSearch   bool
-	SystemPrompt            string
-	PromptCacheKey          string
-	SessionID               *string
-	CodexDispatch           *CodexDispatchContext
-	Items                   []ResponseItem
-	Tools                   []Tool
-	ToolChoiceMode          ToolChoiceMode
-	StructuredOutput        *StructuredOutput
-}
-
-// RequestAsResponses projects the provider-agnostic Request into the Responses
-// wire DTO. It is the single source of truth for that projection: the
-// ResponsesClient request methods and the offline inspection seam both use it, so
-// the wire shape stays identical between live generation and captured payloads.
-func RequestAsResponses(request Request) ResponsesRequest {
-	var structuredOutput *StructuredOutput
-	if request.StructuredOutput != nil {
-		cloned := *request.StructuredOutput
-		structuredOutput = &cloned
-	}
-	return ResponsesRequest{
-		ObserveAttempt:          request.ObserveAttempt,
-		Purpose:                 request.Purpose,
-		Model:                   request.Model,
-		Temperature:             request.Temperature,
-		MaxTokens:               request.MaxTokens,
-		ReasoningEffort:         request.ReasoningEffort,
-		SupportsReasoningEffort: request.SupportsReasoningEffort,
-		FastMode:                request.FastMode,
-		EnableNativeWebSearch:   request.EnableNativeWebSearch,
-		SystemPrompt:            request.SystemPrompt,
-		PromptCacheKey:          request.PromptCacheKey,
-		SessionID:               request.SessionID,
-		CodexDispatch:           request.CodexDispatch,
-		Items:                   CloneResponseItems(request.Items),
-		Tools:                   append([]Tool(nil), request.Tools...),
-		ToolChoiceMode:          request.ToolChoiceMode,
-		StructuredOutput:        structuredOutput,
-	}
+func (request Request) dispatchSnapshot() Request {
+	request.Items = CloneResponseItems(request.Items)
+	request.Tools = append([]Tool(nil), request.Tools...)
+	request.StructuredOutput = textutil.Pointer(request.StructuredOutput)
+	return request
 }
 
 type ResponsesResponse struct {
@@ -77,15 +33,9 @@ type ResponsesResponse struct {
 	Usage             Usage
 }
 
-type ResponsesCompactionResponse struct {
-	OutputItems      []ResponseItem
-	Usage            Usage
-	ProviderEvidence modelcontract.ProviderUsageEvidence
-}
-
 type ResponsesTransport interface {
-	Generate(ctx context.Context, request ResponsesRequest, callbacks StreamCallbacks) (ResponsesResponse, error)
-	Compact(ctx context.Context, request ResponsesRequest) (ResponsesCompactionResponse, error)
+	Generate(ctx context.Context, request Request, callbacks StreamCallbacks) (ResponsesResponse, error)
+	Compact(ctx context.Context, request Request) (CompactionResponse, error)
 }
 
 type ResponsesProviderCapabilitiesTransport interface {
@@ -118,7 +68,7 @@ func (c *ResponsesClient) Generate(ctx context.Context, request Request, callbac
 		return Response{}, err
 	}
 
-	providerReq := RequestAsResponses(request)
+	providerReq := request.dispatchSnapshot()
 
 	providerResp, err := c.transport.Generate(ctx, providerReq, callbacks)
 	if err != nil {
@@ -195,7 +145,7 @@ func (c *ResponsesClient) Compact(ctx context.Context, request CompactionRequest
 		return CompactionResponse{}, err
 	}
 
-	providerReq := RequestAsResponses(request)
+	providerReq := request.dispatchSnapshot()
 	providerResp, err := c.transport.Compact(ctx, providerReq)
 	if err != nil {
 		return CompactionResponse{}, fmt.Errorf("responses compact: %w", err)

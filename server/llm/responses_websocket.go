@@ -83,7 +83,7 @@ func (t *HTTPTransport) Close() error {
 	return socket.Close()
 }
 
-func (t *HTTPTransport) generateWebsocket(ctx context.Context, request ResponsesRequest, callbacks StreamCallbacks) (result ResponsesResponse, err error) {
+func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Request, callbacks StreamCallbacks) (result ResponsesResponse, err error) {
 	t.generationMu.Lock()
 	defer t.generationMu.Unlock()
 	defer func() {

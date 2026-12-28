@@ -89,7 +89,7 @@ func (t *HTTPTransport) providerUserAgent() string {
 
 func ProviderUserAgent(identifier string) string { return identifier + "/" + config.Version }
 
-func (t *HTTPTransport) Generate(ctx context.Context, request ResponsesRequest, callbacks StreamCallbacks) (result ResponsesResponse, err error) {
+func (t *HTTPTransport) Generate(ctx context.Context, request Request, callbacks StreamCallbacks) (result ResponsesResponse, err error) {
 	defer func() { t.identifyProviderError(err) }()
 	if t.Client == nil {
 		t.Client = NewHTTPClient(120 * time.Second)
@@ -139,7 +139,7 @@ func (s responsesHTTPStream) response() (ResponsesResponse, error) {
 
 func (t *HTTPTransport) streamResponses(
 	ctx context.Context,
-	request ResponsesRequest,
+	request Request,
 	preparation responsesDispatchPreparation,
 	callbacks StreamCallbacks,
 	operation providerAttemptOperation,
@@ -329,17 +329,17 @@ func (t *HTTPTransport) streamingHTTPClient() *http.Client {
 	return &http.Client{Transport: transport}
 }
 
-func (t *HTTPTransport) Compact(ctx context.Context, request ResponsesRequest) (result ResponsesCompactionResponse, err error) {
+func (t *HTTPTransport) Compact(ctx context.Context, request Request) (result CompactionResponse, err error) {
 	defer func() { t.identifyProviderError(err) }()
 	if t.Client == nil {
 		t.Client = NewHTTPClient(120 * time.Second)
 	}
 	preparation, err := t.prepareDispatch(ctx, request, nil)
 	if err != nil {
-		return ResponsesCompactionResponse{}, err
+		return CompactionResponse{}, err
 	}
 	if !preparation.variant.Capabilities.SupportsResponsesCompact {
-		return ResponsesCompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", preparation.variant.ProviderID)
+		return CompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", preparation.variant.ProviderID)
 	}
 	return preparation.variant.ResponsesPolicy.compact(ctx, t, request, preparation)
 }
@@ -360,7 +360,7 @@ func codexTurnStateObserver(projection *codexDispatchProjection, dispatch *Codex
 
 func (t *HTTPTransport) prepareDispatch(
 	ctx context.Context,
-	request ResponsesRequest,
+	request Request,
 	socket *responsesGenerationSocket,
 ) (responsesDispatchPreparation, error) {
 	if request.SessionID == nil {

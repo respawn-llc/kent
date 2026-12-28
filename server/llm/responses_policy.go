@@ -14,10 +14,10 @@ import (
 // The registry selects protocol differences; the Responses engine owns ordered
 // input serialization, streaming, cancellation, and tool-call reconciliation.
 type responsesPolicy interface {
-	compact(context.Context, *HTTPTransport, ResponsesRequest, responsesDispatchPreparation) (ResponsesCompactionResponse, error)
+	compact(context.Context, *HTTPTransport, Request, responsesDispatchPreparation) (CompactionResponse, error)
 	usage(responses.ResponseUsage, int) (Usage, error)
-	configurePayload(responsesRequestPayloadBuilder, ResponsesRequest, OpenAIAuthMode, *responses.ResponseNewParams) error
-	requestHeaders(string, ResponsesRequest, responsesDispatchPreparation) http.Header
+	configurePayload(responsesRequestPayloadBuilder, Request, OpenAIAuthMode, *responses.ResponseNewParams) error
+	requestHeaders(string, Request, responsesDispatchPreparation) http.Header
 	reasoningDelta(ReasoningEntry) ReasoningSummaryDelta
 	reasoningEntries([]ReasoningEntry) []ReasoningEntry
 	isHostedCustomToolCall(string) bool
@@ -35,7 +35,7 @@ func (openAIResponsesPolicy) usage(raw responses.ResponseUsage, window int) (Usa
 	return usage, nil
 }
 
-func (policy openAIResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request ResponsesRequest, preparation responsesDispatchPreparation) (result ResponsesCompactionResponse, err error) {
+func (policy openAIResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request Request, preparation responsesDispatchPreparation) (result CompactionResponse, err error) {
 	trigger := responses.NewResponseInputItemCompactionTriggerParam()
 	input := &preparation.payload.Input.OfInputItemList
 	*input = append(*input, responses.ResponseInputItemUnionParam{OfCompactionTrigger: &trigger})
@@ -45,26 +45,26 @@ func (policy openAIResponsesPolicy) compact(ctx context.Context, transport *HTTP
 	defer func() { stream.accumulator.attempt.finish(ctx, stream.raw, err) }()
 	const operation = "read responses compaction stream events"
 	if stream.eventErr != nil {
-		return ResponsesCompactionResponse{}, stream.mapError(stream.eventErr, operation)
+		return CompactionResponse{}, stream.mapError(stream.eventErr, operation)
 	}
 	if stream.readErr != nil {
 		if errors.Is(context.Cause(watchdog.ctx), ErrModelStreamStalled) {
-			return ResponsesCompactionResponse{}, fmt.Errorf("model stream stalled: %w", ErrModelStreamStalled)
+			return CompactionResponse{}, fmt.Errorf("model stream stalled: %w", ErrModelStreamStalled)
 		}
-		return ResponsesCompactionResponse{}, stream.mapError(stream.readErr, operation)
+		return CompactionResponse{}, stream.mapError(stream.readErr, operation)
 	}
 	if !stream.accumulator.hasCompleted() {
-		return ResponsesCompactionResponse{}, newOpenAIProviderContractError(stream.providerID, stream.raw, errors.New(openAIResponsesStreamEndedBeforeTerminalMessage))
+		return CompactionResponse{}, newOpenAIProviderContractError(stream.providerID, stream.raw, errors.New(openAIResponsesStreamEndedBeforeTerminalMessage))
 	}
 	response, err := stream.response()
 	if err != nil {
-		return ResponsesCompactionResponse{}, err
+		return CompactionResponse{}, err
 	}
 	checkpoint, err := requireSingleEncryptedCompactionOutput(response.OutputItems)
 	if err != nil {
-		return ResponsesCompactionResponse{}, newOpenAIProviderContractError(stream.providerID, stream.raw, err)
+		return CompactionResponse{}, newOpenAIProviderContractError(stream.providerID, stream.raw, err)
 	}
-	return ResponsesCompactionResponse{
+	return CompactionResponse{
 		OutputItems:      []ResponseItem{checkpoint},
 		Usage:            response.Usage,
 		ProviderEvidence: response.ProviderEvidence,
@@ -79,7 +79,7 @@ func (openAIResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []Reason
 	return normalizeReasoningEntries(entries)
 }
 
-func (openAIResponsesPolicy) requestHeaders(identifier string, request ResponsesRequest, preparation responsesDispatchPreparation) http.Header {
+func (openAIResponsesPolicy) requestHeaders(identifier string, request Request, preparation responsesDispatchPreparation) http.Header {
 	headers := http.Header{}
 	headers.Set("originator", identifier)
 	if request.SessionID != nil {
@@ -97,7 +97,7 @@ func (openAIResponsesPolicy) requestHeaders(identifier string, request Responses
 	return headers
 }
 
-func (openAIResponsesPolicy) configurePayload(b responsesRequestPayloadBuilder, request ResponsesRequest, mode OpenAIAuthMode, out *responses.ResponseNewParams) error {
+func (openAIResponsesPolicy) configurePayload(b responsesRequestPayloadBuilder, request Request, mode OpenAIAuthMode, out *responses.ResponseNewParams) error {
 	if b.cyberAccess {
 		out.AccessPrograms = responses.ResponseNewParamsAccessPrograms{Cyber: "daybreak_blue"}
 	}
@@ -129,7 +129,7 @@ func ValidateModelReasoningEffort(model, effort string) error {
 	return fmt.Errorf("%w: model %q does not support reasoning effort %q", ErrInvalidRequest, model, effort)
 }
 
-func applySamplingControls(request ResponsesRequest, out *responses.ResponseNewParams) {
+func applySamplingControls(request Request, out *responses.ResponseNewParams) {
 	if request.MaxTokens > 0 {
 		out.MaxOutputTokens = openai.Int(int64(request.MaxTokens))
 	}
@@ -138,7 +138,7 @@ func applySamplingControls(request ResponsesRequest, out *responses.ResponseNewP
 	}
 }
 
-func applyResponseTextConfig(request ResponsesRequest, verbosity string, out *responses.ResponseNewParams) error {
+func applyResponseTextConfig(request Request, verbosity string, out *responses.ResponseNewParams) error {
 	textConfig, ok, err := buildResponseTextConfig(request.StructuredOutput, verbosity)
 	if err != nil {
 		return err

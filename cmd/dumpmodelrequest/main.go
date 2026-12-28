@@ -267,12 +267,11 @@ func captureSessionRequest(
 		return capturedRequest{}, fmt.Errorf("prepare request: %w", err)
 	}
 
-	responsesReq := llm.RequestAsResponses(req)
 	storeFlag := activeSettings.Store
 	modelVerbosity := string(activeSettings.ModelVerbosity)
 	wireBytes, err := llm.MarshalResponsesWirePayload(
 		registration,
-		responsesReq,
+		req,
 		storeFlag,
 		modelVerbosity,
 		mode,

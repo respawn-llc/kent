@@ -169,8 +169,8 @@ func newTestCodexDispatch(t *testing.T) *CodexDispatchContext {
 	return dispatch
 }
 
-func testCodexResponsesRequest(dispatch *CodexDispatchContext) ResponsesRequest {
-	return ResponsesRequest{
+func testCodexResponsesRequest(dispatch *CodexDispatchContext) Request {
+	return Request{
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: ToolChoiceModeAutomatic,
 		SessionID:      textutil.Value("session-1"),

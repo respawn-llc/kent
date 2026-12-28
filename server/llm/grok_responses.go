@@ -59,11 +59,11 @@ func (grokResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []Reasonin
 	return entries
 }
 
-func (grokResponsesPolicy) requestHeaders(string, ResponsesRequest, responsesDispatchPreparation) http.Header {
+func (grokResponsesPolicy) requestHeaders(string, Request, responsesDispatchPreparation) http.Header {
 	return http.Header{}
 }
 
-func (grokCLIResponsesPolicy) requestHeaders(identifier string, request ResponsesRequest, _ responsesDispatchPreparation) http.Header {
+func (grokCLIResponsesPolicy) requestHeaders(identifier string, request Request, _ responsesDispatchPreparation) http.Header {
 	headers := http.Header{}
 	headers.Set("x-xai-token-auth", "xai-grok-cli")
 	headers.Set("x-grok-client-version", grokCLIProtocolVersion)
@@ -76,7 +76,7 @@ func (grokCLIResponsesPolicy) requestHeaders(identifier string, request Response
 	return headers
 }
 
-func (grokResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, request ResponsesRequest, _ OpenAIAuthMode, out *responses.ResponseNewParams) error {
+func (grokResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, request Request, _ OpenAIAuthMode, out *responses.ResponseNewParams) error {
 	effort := strings.TrimSpace(request.ReasoningEffort)
 	out.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(effort), Summary: shared.ReasoningSummaryConcise}
 	out.Include = []responses.ResponseIncludable{responses.ResponseIncludableReasoningEncryptedContent}
@@ -84,7 +84,7 @@ func (grokResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder, re
 	return applyResponseTextConfig(request, "", out)
 }
 
-func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request ResponsesRequest, preparation responsesDispatchPreparation) (ResponsesCompactionResponse, error) {
+func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport, request Request, preparation responsesDispatchPreparation) (CompactionResponse, error) {
 	// Only use the SDK's generic endpoint dispatcher. NewClient also imports
 	// OpenAI environment credentials and headers, which cannot govern Grok.
 	client := openai.Client{Options: []option.RequestOption{
@@ -95,25 +95,25 @@ func (grokResponsesPolicy) compact(ctx context.Context, transport *HTTPTransport
 	options := append(transport.buildRequestOptions(request, preparation), option.WithResponseInto(&rawResponse), requestCompressionOption(preparation.variant))
 	var response responses.Response
 	if err := client.Post(ctx, "responses/compact", *preparation.payload, &response, options...); err != nil {
-		return ResponsesCompactionResponse{}, newResponsesRequestErrorMapper(preparation.variant.ProviderID).Map(err, rawResponse, "compact responses")
+		return CompactionResponse{}, newResponsesRequestErrorMapper(preparation.variant.ProviderID).Map(err, rawResponse, "compact responses")
 	}
 	parsed, err := parseOutputItems(response.Output, grokResponsesPolicy{})
 	if err != nil {
-		return ResponsesCompactionResponse{}, err
+		return CompactionResponse{}, err
 	}
 	items := parsed.CanonicalItems
 	evidence, err := providerUsageEvidenceFromResponse(response, parsed.HostedSearches)
 	if err != nil {
-		return ResponsesCompactionResponse{}, err
+		return CompactionResponse{}, err
 	}
 	evidence.ProviderID = textutil.Value(preparation.variant.ProviderID)
 	evidence.RequestedModel = request.Model
 	evidence.RequestedServiceTier = preparation.usageEvidence().RequestedServiceTier
 	usage, err := preparation.variant.ResponsesPolicy.usage(response.Usage, transport.ContextWindowTokens)
 	if err != nil {
-		return ResponsesCompactionResponse{}, err
+		return CompactionResponse{}, err
 	}
-	return ResponsesCompactionResponse{
+	return CompactionResponse{
 		OutputItems: items,
 		Usage:       usage, ProviderEvidence: evidence,
 	}, nil

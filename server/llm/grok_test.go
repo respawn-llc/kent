@@ -549,7 +549,7 @@ func TestGrokDispatchUsesSelectedRouteAndSupportedPayload(t *testing.T) {
 			}
 			mode := OpenAIAuthMode{}
 			mode.IsOAuth = protocol != config.ConnectionGrokAPIKey
-			raw, err := MarshalResponsesWirePayload(selected, RequestAsResponses(request), true, "high", mode,
+			raw, err := MarshalResponsesWirePayload(selected, request, true, "high", mode,
 				ProviderCapabilities{ProviderID: "chatgpt-codex", SupportsResponsesAPI: true, SupportsNativeWebSearch: true, SupportsFastMode: true})
 			if err != nil {
 				t.Fatal(err)

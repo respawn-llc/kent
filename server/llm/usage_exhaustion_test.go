@@ -183,7 +183,7 @@ func TestResponsesStreamUsageExhaustion(t *testing.T) {
 		`{"type":"response.failed","response":{"error":{"code":"credit_balance_exhausted","message":"fixture"}}}`,
 	} {
 		transport := newOpenAIStreamTestTransport(t, event)
-		_, err := transport.Generate(t.Context(), ResponsesRequest{
+		_, err := transport.Generate(t.Context(), Request{
 			Model: "gpt-6-sol", SessionID: textutil.Value("fixture"), ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high",
 		}, StreamCallbacks{})
 		if !IsUsageExhaustionError(err) || !IsNonRetriableModelError(err) {

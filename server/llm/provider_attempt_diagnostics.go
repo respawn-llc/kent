@@ -39,7 +39,7 @@ type providerAttemptDiagnostic struct {
 
 func (t *HTTPTransport) startProviderAttempt(
 	ctx context.Context,
-	request ResponsesRequest,
+	request Request,
 	preparation responsesDispatchPreparation,
 	requestedTier *string,
 	operation providerAttemptOperation,

@@ -22,7 +22,7 @@ import (
 func TestBuildPayload_AppliesStructuredOutputJSONSchema(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model: "gpt-6-sol",
 		StructuredOutput: &StructuredOutput{
 			Name:   "reviewer_suggestions",
@@ -57,7 +57,7 @@ func TestBuildPayload_ForwardsPreparedStructuredOutputSchemaUnchanged(t *testing
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
 	prepared := mustTestStructuredSchema(t, testWorkflowStructuredOutput{})
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model: "gpt-6-sol",
 		StructuredOutput: &StructuredOutput{
 			Name:   "workflow_completion",
@@ -105,7 +105,7 @@ func TestBuildPayload_AppliesConfiguredModelVerbosityForSupportedModels(t *testi
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
 	transport.ModelVerbosity = "high"
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, OpenAIAuthMode{}, requireProviderCapabilities(t, transport, OpenAIAuthMode{}))
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, OpenAIAuthMode{}, requireProviderCapabilities(t, transport, OpenAIAuthMode{}))
 	if err != nil {
 		t.Fatalf("build payload: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestBuildPayload_MergesConfiguredModelVerbosityWithStructuredOutput(t *test
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
 	transport.ModelVerbosity = "low"
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model: "gpt-6-sol",
 		StructuredOutput: &StructuredOutput{
 			Name:   "reviewer_suggestions",
@@ -151,7 +151,7 @@ func TestBuildPayload_MergesConfiguredModelVerbosityWithStructuredOutput(t *test
 func TestBuildPayload_AppliesReasoningEffortForOpenAIModels(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model:           "gpt-6-sol",
 		ReasoningEffort: "xhigh",
 	}, OpenAIAuthMode{}, requireProviderCapabilities(t, transport, OpenAIAuthMode{}))
@@ -172,7 +172,7 @@ func TestBuildPayload_AppliesReasoningEffortForOpenAIModels(t *testing.T) {
 func TestBuildPayload_SkipsReasoningSummaryForUnknownModels(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model:           "custom-model",
 		ReasoningEffort: "high",
 	}, OpenAIAuthMode{}, requireProviderCapabilities(t, transport, OpenAIAuthMode{}))
@@ -205,7 +205,7 @@ func TestBuildPayload_AppliesFastModeForOpenAIProvider(t *testing.T) {
 	capabilities := ProviderCapabilities{
 		ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsFastMode: true,
 	}
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model:    "gpt-6-sol",
 		FastMode: true, ReasoningEffort: "high",
 	}, OpenAIAuthMode{}, capabilities)
@@ -221,7 +221,7 @@ func TestBuildPayload_AppliesFastModeForOpenAIProvider(t *testing.T) {
 		t.Fatalf("expected service_tier=priority, got %#v", got)
 	}
 
-	unsupportedPayload, err := transport.buildPayload(ResponsesRequest{
+	unsupportedPayload, err := transport.buildPayload(Request{
 		ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", FastMode: true, ReasoningEffort: "high",
 	}, OpenAIAuthMode{}, ProviderCapabilities{
 		ProviderID: "openai", SupportsResponsesAPI: true, IsOpenAIFirstParty: true,
@@ -271,7 +271,7 @@ func TestBuildPayload_ForwardsPreparedFunctionSchemaUnchanged(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
 	prepared := mustTestFunctionSchema(t, testNestedFunctionInput{})
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model: "gpt-6-sol",
 		Tools: []Tool{
 			{
@@ -493,7 +493,7 @@ func TestCompactRequestUsesSelectedProtocol(t *testing.T) {
 				transport.Client = newRewritingHTTPClient(t, server)
 			}
 
-			resp, err := transport.Compact(context.Background(), ResponsesRequest{
+			resp, err := transport.Compact(context.Background(), Request{
 				Model:                   "gpt-6-sol",
 				SessionID:               textutil.Value("test-session"),
 				PromptCacheKey:          "session-cache-key",
@@ -599,7 +599,7 @@ func TestOAuthCompactRequestTargetsStreamingResponsesWithFinalTrigger(t *testing
 
 	transport.Client = newRewritingHTTPClient(t, server)
 
-	request := ResponsesRequest{
+	request := Request{
 		Model:          "gpt-5.6-sol",
 		SystemPrompt:   "stable system prompt",
 		PromptCacheKey: "session-cache-lineage",
@@ -929,7 +929,7 @@ func newOAuthCompactStreamServer(t *testing.T, events []string) *httptest.Server
 	return server
 }
 
-func testOAuthCompactionRequest(t *testing.T, model string) ResponsesRequest {
+func testOAuthCompactionRequest(t *testing.T, model string) Request {
 	t.Helper()
 	dispatch, err := NewCodexDispatchContext(CodexDispatchFacts{
 		SessionID:   "test-session",
@@ -939,7 +939,7 @@ func testOAuthCompactionRequest(t *testing.T, model string) ResponsesRequest {
 	if err != nil {
 		t.Fatalf("dispatch context: %v", err)
 	}
-	return ResponsesRequest{
+	return Request{
 		Model:           model,
 		ReasoningEffort: "high",
 		SessionID:       textutil.Value("test-session"),
@@ -970,10 +970,10 @@ func TestResponsesRequestBuildersRejectUnpreparedViewImageInputFileOutput(t *tes
 		}
 	}
 
-	_, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", Items: unpreparedItems, ReasoningEffort: "high"}, OpenAIAuthMode{}, caps)
+	_, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", Items: unpreparedItems, ReasoningEffort: "high"}, OpenAIAuthMode{}, caps)
 	checkErr("buildPayload", err)
 
-	_, err = transport.Compact(t.Context(), ResponsesRequest{
+	_, err = transport.Compact(t.Context(), Request{
 		SessionID:      textutil.Value("test-session"),
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: ToolChoiceModeAutomatic,

@@ -28,7 +28,7 @@ type responsesPayloadToolControls struct {
 	choice responses.ToolChoiceOptions
 }
 
-func (t *HTTPTransport) buildPayload(request ResponsesRequest, mode OpenAIAuthMode, capabilities ProviderCapabilities) (responses.ResponseNewParams, error) {
+func (t *HTTPTransport) buildPayload(request Request, mode OpenAIAuthMode, capabilities ProviderCapabilities) (responses.ResponseNewParams, error) {
 	if t.RequestCapabilities != nil {
 		capabilities = *t.RequestCapabilities
 	}
@@ -75,7 +75,7 @@ func (t *HTTPTransport) buildPayload(request ResponsesRequest, mode OpenAIAuthMo
 	return out, nil
 }
 
-func (b responsesRequestPayloadBuilder) prepareToolControls(request ResponsesRequest) (responsesPayloadToolControls, error) {
+func (b responsesRequestPayloadBuilder) prepareToolControls(request Request) (responsesPayloadToolControls, error) {
 	if err := ValidateToolChoiceSupport(b.capabilities, request.ToolChoiceMode); err != nil {
 		return responsesPayloadToolControls{}, err
 	}
