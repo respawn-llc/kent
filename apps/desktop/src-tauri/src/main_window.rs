@@ -222,7 +222,22 @@ fn show_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<()
     window.show().map_err(|error| error.to_string())?;
     #[cfg(not(target_os = "linux"))]
     crate::attention::Owner::window_shown(window.app_handle());
-    window.set_focus().map_err(|error| error.to_string())
+    #[cfg(target_os = "linux")]
+    {
+        // Tao only accepts focus after its queued GTK show and unminimize requests run.
+        let shown_window = window.clone();
+        window
+            .run_on_main_thread(move || {
+                if let Err(error) = shown_window.set_focus() {
+                    crate::attention::log("Focus shown native window", &error.to_string());
+                }
+            })
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        window.set_focus().map_err(|error| error.to_string())
+    }
 }
 
 #[tauri::command]

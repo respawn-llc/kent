@@ -19,7 +19,9 @@ pub(super) use alert::{Chat, Target};
 #[cfg(target_os = "linux")]
 mod window_visibility;
 #[cfg(target_os = "linux")]
-pub(super) use window_visibility::plugin as window_visibility_plugin;
+pub(super) fn window_visibility_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    window_visibility::plugin()
+}
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
@@ -33,7 +35,6 @@ enum Surface {
 struct Window {
     label: String,
     focused: bool,
-    minimized: bool,
     receiver: Option<ReceiverKey>,
     picker: Option<Chat>,
 }
@@ -60,7 +61,7 @@ fn select_surface(
     {
         Some(Surface::Native)
     } else {
-        toast_window(windows, |_| true).and_then(|window| {
+        toast_window(windows).and_then(|window| {
             window
                 .receiver
                 .as_ref()
@@ -69,10 +70,10 @@ fn select_surface(
     }
 }
 
-fn toast_window(windows: &[Window], suitable: impl Fn(&Window) -> bool) -> Option<&Window> {
+fn toast_window(windows: &[Window]) -> Option<&Window> {
     windows
         .iter()
-        .filter(|window| suitable(window) && window.receiver.is_some())
+        .filter(|window| window.receiver.is_some())
         .min_by_key(|window| {
             if window.focused {
                 0
@@ -149,22 +150,30 @@ impl Receivers {
         Ok(true)
     }
 
-    fn windows<R: tauri::Runtime>(&self, app: &AppHandle<R>) -> Vec<Window> {
-        app.webview_windows()
+    fn windows<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        suitable: impl Fn(&tauri::WebviewWindow<R>) -> bool,
+    ) -> Vec<Window> {
+        // Native getters may wait for the UI thread, so finish them before locking receivers.
+        let windows = app
+            .webview_windows()
             .into_iter()
             .filter_map(|(label, window)| {
-                visible(&window).then(|| {
-                    let focused = focused(&window);
-                    let receivers = self.lock();
-                    let receiver = receivers.get(&label);
-                    Window {
-                        receiver: receiver.map(|value| value.key.clone()),
-                        picker: receiver.and_then(|value| value.picker.clone()),
-                        label,
-                        focused,
-                        minimized: minimized(&window),
-                    }
-                })
+                (visible(&window) && suitable(&window)).then(|| (label, focused(&window)))
+            })
+            .collect::<Vec<_>>();
+        let receivers = self.lock();
+        windows
+            .into_iter()
+            .map(|(label, focused)| {
+                let receiver = receivers.get(&label);
+                Window {
+                    receiver: receiver.map(|value| value.key.clone()),
+                    picker: receiver.and_then(|value| value.picker.clone()),
+                    label,
+                    focused,
+                }
             })
             .collect()
     }
@@ -278,8 +287,8 @@ impl Owner {
         if !pending {
             return;
         }
-        let windows = self.receivers.windows(app);
-        let Some(window) = toast_window(&windows, |window| !window.minimized) else {
+        let windows = self.receivers.windows(app, |window| !minimized(window));
+        let Some(window) = toast_window(&windows) else {
             return;
         };
         let mut observation = self.observation.lock().expect("Attention observation");
@@ -359,7 +368,7 @@ impl Owner {
             _ => {}
         }
         let Some(mode) = mode(app) else { return };
-        let windows = self.receivers.windows(app);
+        let windows = self.receivers.windows(app, |_| true);
         let native_capable = cfg!(any(
             target_os = "macos",
             target_os = "linux",
@@ -384,15 +393,18 @@ impl Owner {
                 _ => {}
             }
         }
-        owner.report_failure(app);
+        Self::window_shown(app);
     }
 
     pub(super) fn window_shown<R: tauri::Runtime>(app: &AppHandle<R>) {
-        app.state::<Self>().report_failure(app);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            app.state::<Self>().report_failure(&app);
+        });
     }
 
     pub(super) fn window_focus_gained(app: AppHandle, label: String) {
-        app.state::<Self>().report_failure(&app);
+        Self::window_shown(&app);
         Self::window_focused(app, label);
     }
 
@@ -638,7 +650,7 @@ pub(super) fn register_attention_receiver(
     if let Some(previous) = previous {
         Owner::retire_presentations(window.app_handle(), previous.key);
     }
-    owner.report_failure(window.app_handle());
+    Owner::window_shown(window.app_handle());
     Owner::window_focused(window.app_handle().clone(), window.label().to_owned());
 }
 

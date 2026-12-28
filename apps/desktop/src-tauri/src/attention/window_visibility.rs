@@ -10,7 +10,7 @@ pub(super) fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 Ok(native_window) => native_window,
                 Err(error) => {
                     let cause = error.to_string();
-                    Owner::log("Watch native window visibility", &cause);
+                    super::log("Watch native window visibility", &cause);
                     debug_assert!(false, "Watch native window visibility: {cause}");
                     return;
                 }
