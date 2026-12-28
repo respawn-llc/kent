@@ -2081,7 +2081,11 @@ func boolToInt64(value bool) int64 {
 }
 
 func (s *Store) ImportSessionSnapshot(ctx context.Context, snapshot session.PersistedStoreSnapshot) error {
-	return s.upsertSessionSnapshot(ctx, snapshot, nil)
+	return s.upsertSessionPublication(
+		ctx,
+		session.PersistedStorePublication{Snapshot: snapshot},
+		nil,
+	)
 }
 
 func (s *Store) reconcileSessionEventLog(ctx context.Context, reconciliation session.PersistedEventLogReconciliation) error {
@@ -2136,14 +2140,6 @@ func (s *Store) reconcileSessionEventLog(ctx context.Context, reconciliation ses
 		}
 	}
 	return nil
-}
-
-func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.PersistedStoreSnapshot, projectID *string) error {
-	return s.upsertSessionPublication(
-		ctx,
-		session.PersistedStorePublication{Snapshot: snapshot},
-		projectID,
-	)
 }
 
 func (s *Store) upsertSessionPublication(

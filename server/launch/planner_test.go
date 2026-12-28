@@ -259,10 +259,10 @@ func TestPlannerInteractiveCreationSavesFormattedNameAndPreservesDraftName(t *te
 	}
 }
 
-func TestPlannerPreviousSessionChildUsesItsEffectiveAgentRoleForName(t *testing.T) {
+func TestPlannerPreviousSessionChildUsesLockedAgentForName(t *testing.T) {
 	workspace := t.TempDir()
 	app := loadLaunchConfig(t, workspace,
-		`[subagents."--_"]`,
+		`[subagents.coder_low]`,
 		`[nano]`, `connection = "test"`, `model = "gpt-6-sol"`,
 		`[nano.features]`, `session_naming = false`,
 	)
@@ -272,7 +272,7 @@ func TestPlannerPreviousSessionChildUsesItsEffectiveAgentRoleForName(t *testing.
 		Mode:   ModeInteractive,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
 		InitialChat: &session.ChatDraftState{
-			Agent: "--_",
+			Agent: "coder_low",
 			Settings: &session.ChatSettingsOverrides{
 				Thinking: textutil.Value("high"), Supervisor: textutil.Value("off"),
 				Fast: textutil.Value(false), Questions: textutil.Value(true),
@@ -284,22 +284,89 @@ func TestPlannerPreviousSessionChildUsesItsEffectiveAgentRoleForName(t *testing.
 		t.Fatalf("plan parent Session: %v", err)
 	}
 	parent := testStoreForPlannerPlan(t, planner, parentPlan)
+	if err := parent.MarkModelDispatchLocked(session.LockedContract{Model: "gpt-6-sol"}); err != nil {
+		t.Fatalf("lock parent Agent: %v", err)
+	}
 	parentID := parent.Identity().ID
 
-	childPlan, err := planNewTestSession(context.Background(), planner, SessionRequest{
+	requestedRole := "fast"
+	childPlan, _, err := planNewTestSessionWithOverrides(context.Background(), planner, SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.PreviousSessionCreateOrigin(parentID)),
-	})
+	}, serverapi.RunPromptOverrides{AgentRole: &requestedRole})
 	if err != nil {
 		t.Fatalf("plan child Session: %v", err)
 	}
 	child := testStoreForPlannerPlan(t, planner, childPlan)
-	wantName := "--_: " + child.Identity().ShortID.String()
+	wantName := "Coder Low: " + child.Identity().ShortID.String()
 	if got := child.Meta().Name; got == nil || *got != wantName {
 		t.Fatalf("saved child name = %v, want %q", got, wantName)
 	}
+	if selected := session.ContinuationAgentRole(child.Meta()); selected == nil || *selected != "coder_low" {
+		t.Fatalf("saved child Agent role = %v, want inherited coder_low", selected)
+	}
 	if childPlan.SessionName == nil || *childPlan.SessionName != wantName {
 		t.Fatalf("child launch name = %v, want %q", childPlan.SessionName, wantName)
+	}
+}
+
+func TestPlannerPreviousSessionHeadlessSubagentRemainsUnnamedWithoutNano(t *testing.T) {
+	workspace := t.TempDir()
+	app := loadLaunchConfig(t, workspace,
+		`[subagents.coder_low]`,
+		`[subagents.worker]`,
+		`[nano]`, `connection = "test"`, `model = "gpt-6-sol"`,
+		`[nano.features]`, `session_naming = false`,
+	)
+	planner := newSQLiteBackedTestPlanner(t, app)
+	parentPlan, err := planNewTestSession(context.Background(), planner, SessionRequest{
+		Mode:   ModeInteractive,
+		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
+		InitialChat: &session.ChatDraftState{
+			Agent: "coder_low",
+			Settings: &session.ChatSettingsOverrides{
+				Thinking: textutil.Value("high"), Supervisor: textutil.Value("off"),
+				Fast: textutil.Value(false), Questions: textutil.Value(true),
+				AutoCompaction: textutil.Value(true),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("plan parent Session: %v", err)
+	}
+	parent := testStoreForPlannerPlan(t, planner, parentPlan)
+
+	role := "worker"
+	subagentPlan, _, err := planNewTestSessionWithOverrides(context.Background(), planner, SessionRequest{
+		Mode: ModeHeadless,
+		Intent: serverapi.CreateNewSessionLaunchIntent(
+			serverapi.ParentAgentSessionCreateOrigin(parent.Identity().ID),
+		),
+	}, serverapi.RunPromptOverrides{AgentRole: &role})
+	if err != nil {
+		t.Fatalf("plan model-spawned subagent: %v", err)
+	}
+	subagent := testStoreForPlannerPlan(t, planner, subagentPlan)
+	if subagent.Meta().ParentAgentSessionID == nil {
+		t.Fatal("model-spawned subagent has no parent-Agent ancestry")
+	}
+
+	childPlan, _, err := planNewTestSessionWithOverrides(context.Background(), planner, SessionRequest{
+		Mode: ModeHeadless,
+		Intent: serverapi.CreateNewSessionLaunchIntent(
+			serverapi.PreviousSessionCreateOrigin(subagent.Identity().ID),
+		),
+	}, serverapi.RunPromptOverrides{})
+	if err != nil {
+		t.Fatalf("plan headless previous-Session child: %v", err)
+	}
+	child := testStoreForPlannerPlan(t, planner, childPlan)
+	meta := child.Meta()
+	if meta.Name != nil {
+		t.Fatalf("headless subagent child name = %q, want unnamed", *meta.Name)
+	}
+	if meta.EffectiveCategory() != sessioncontract.SessionCategorySubagent || meta.ParentAgentSessionID == nil {
+		t.Fatalf("headless child ancestry/category = (%v, %v), want a model-spawned subagent", meta.EffectiveCategory(), meta.ParentAgentSessionID)
 	}
 }
 

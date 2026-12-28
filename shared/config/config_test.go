@@ -1356,6 +1356,7 @@ func TestLoadSubagentRoleRejections(t *testing.T) {
 	}{
 		{name: "reserved name/none", body: "[subagents.none]\nmodel = \"gpt-6-sol\"\n", want: configErrorChainExpectation{errInvalidSubagentKey}},
 		{name: "reserved name/self", body: "[subagents.self]\nmodel = \"gpt-6-sol\"\n", want: configErrorChainExpectation{errInvalidSubagentKey}},
+		{name: "role name separators only", body: "[subagents.\"--_\"]\nmodel = \"gpt-6-sol\"\n", want: configErrorChainExpectation{errInvalidSubagentKey}},
 		{name: "invalid metadata/description type", body: "[subagents.worker]\ndescription = 123\n", want: configKeyTypeExpectation("string")},
 		{name: "invalid metadata/agent callable type", body: "[subagents.worker]\nagent_callable = \"no\"\n", want: configKeyTypeExpectation("boolean")},
 		{name: "invalid metadata/workflow subagent type", body: "[subagents.worker]\nworkflow_subagent = \"no\"\n", want: configKeyTypeExpectation("boolean")},

@@ -19,25 +19,16 @@ var reservedSubagentRoleNames = map[string]bool{
 
 func NormalizeSubagentRole(raw string) string {
 	normalized := strings.ToLower(strings.TrimSpace(raw))
-	if normalized == "" {
+	if reservedSubagentRoleNames[normalized] || !subagentRoleNameShape(normalized) {
 		return ""
 	}
-	if reservedSubagentRoleNames[normalized] {
+	return normalized
+}
+
+func normalizeConfiguredSubagentRole(raw string) string {
+	normalized := NormalizeSubagentRole(raw)
+	if normalized == "" || !hasSubagentRoleWordCharacter(normalized) {
 		return ""
-	}
-	for _, r := range normalized {
-		if r >= 'a' && r <= 'z' {
-			continue
-		}
-		if r >= '0' && r <= '9' {
-			continue
-		}
-		switch r {
-		case '-', '_':
-			continue
-		default:
-			return ""
-		}
 	}
 	return normalized
 }
@@ -56,6 +47,10 @@ func IsReservedSubagentRoleName(raw string) bool {
 
 func IsSubagentRoleNameShape(raw string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(raw))
+	return subagentRoleNameShape(normalized)
+}
+
+func subagentRoleNameShape(normalized string) bool {
 	if normalized == "" {
 		return false
 	}
@@ -74,6 +69,15 @@ func IsSubagentRoleNameShape(raw string) bool {
 		}
 	}
 	return true
+}
+
+func hasSubagentRoleWordCharacter(normalized string) bool {
+	for _, r := range normalized {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 func SubagentRoleCallable(role SubagentRole) bool {
@@ -272,7 +276,7 @@ func availableSubagentRoleNames(settings Settings, include func(string, Subagent
 		names = append(names, BuiltInSubagentRoleFast)
 	}
 	for name, role := range settings.Subagents {
-		normalized := NormalizeSubagentRole(name)
+		normalized := normalizeConfiguredSubagentRole(name)
 		if normalized == "" || normalized == BuiltInSubagentRoleFast || normalized == DefaultSubagentRole {
 			continue
 		}

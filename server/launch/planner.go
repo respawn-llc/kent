@@ -19,6 +19,7 @@ import (
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -1041,6 +1042,9 @@ func (p Planner) creationNameAgentRole(
 	if meta.Name != nil || p.Config.Settings.Nano != nil && p.Config.Settings.Nano.SessionNaming {
 		return nil
 	}
+	if meta.EffectiveCategory() == sessioncontract.SessionCategorySubagent && meta.ParentAgentSessionID != nil {
+		return nil
+	}
 	switch origin.Kind() {
 	case serverapi.SessionCreateOriginIndependent,
 		serverapi.SessionCreateOriginPreviousSession,
@@ -1049,7 +1053,11 @@ func (p Planner) creationNameAgentRole(
 		return nil
 	}
 	role := config.DefaultSubagentRole
-	if prepared != nil && prepared.agentRole.Present {
+	if meta.Locked != nil {
+		if selected := session.ContinuationAgentRole(meta); selected != nil {
+			role = *selected
+		}
+	} else if prepared != nil && prepared.agentRole.Present {
 		if prepared.agentRole.Default {
 			return &role
 		}

@@ -48,36 +48,38 @@ func (s *Service) Submit(id runtimeids.SessionID, root string, input runtime.Ses
 	if settings.Nano == nil || !settings.Nano.SessionNaming {
 		return
 	}
-	invoke, err := s.nano.Admit()
-	if err != nil {
-		err = s.save(context.Background(), id.String(), nil, err)
-		s.report(context.Background(), id.String(), err, input.Headless)
-		return
-	}
+	invoke, admissionErr := s.nano.Admit()
 	prepare := func(target llm.NanoTarget) (llm.Request, error) {
 		return PrepareRequest(target, input.Task, input.Commentary)
 	}
 	work := func(ctx context.Context) error {
-		response, _, err := invoke(ctx, settings, prepare)
 		var summary *string
-		if err == nil && response.Assistant.Content == nil {
-			err = errors.New("session-naming result has no text")
-		} else if err == nil {
-			summary = response.Assistant.Content
+		namingErr := admissionErr
+		if namingErr == nil {
+			response, _, err := invoke(ctx, settings, prepare)
+			namingErr = err
+			if namingErr == nil && response.Assistant.Content == nil {
+				namingErr = errors.New("session-naming result has no text")
+			} else if namingErr == nil {
+				summary = response.Assistant.Content
+			}
 		}
-		err = s.save(ctx, id.String(), summary, err)
+		err := s.save(ctx, id.String(), summary, namingErr)
 		if err != nil {
 			s.report(ctx, id.String(), err, input.Headless)
 		}
 		return err
 	}
 	if _, err := s.authority.AcceptLifecycleTask(work); err != nil {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		// An accepted admission always runs, including rejected shutdown work,
-		// so its waiting reservation or active permit is released.
-		_, _, releaseErr := invoke(ctx, settings, prepare)
-		s.report(ctx, id.String(), errors.Join(err, releaseErr), input.Headless)
+		var releaseErr error
+		if admissionErr == nil {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			// An accepted admission always runs, including rejected shutdown work,
+			// so its waiting reservation or active permit is released.
+			_, _, releaseErr = invoke(ctx, settings, prepare)
+		}
+		s.report(context.Background(), id.String(), errors.Join(err, admissionErr, releaseErr), input.Headless)
 	}
 }
 

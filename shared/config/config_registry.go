@@ -1366,7 +1366,7 @@ func (subagentsSetting) applyFile(raw settingsFile, file SourceFile, state *sett
 	seen := make(map[string]string, len(keys))
 	for _, key := range keys {
 		rawValue := table[key]
-		normalized := NormalizeSubagentRole(key)
+		normalized := normalizeConfiguredSubagentRole(key)
 		if normalized == "" {
 			return fmt.Errorf("%w in %s: %q", errInvalidSubagentKey, file.Path, key)
 		}
@@ -1458,7 +1458,7 @@ func parseSubagentRole(raw settingsFile, file SourceFile, roleKey string, previo
 		if source.Kind != SourceFileKind {
 			continue
 		}
-		roleName := NormalizeSubagentRole(roleKey)
+		roleName := normalizeConfiguredSubagentRole(roleKey)
 		source.Property.Role = &roleName
 		explicitSources[key] = source
 	}

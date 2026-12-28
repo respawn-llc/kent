@@ -144,7 +144,35 @@ session_naming = true
 		}
 		waiting = append(waiting, invoke)
 	}
+	settingsEntered := make(chan struct{})
+	releaseSettings := make(chan struct{})
+	var releaseSettingsOnce sync.Once
+	releaseSettingsLock := func() {
+		releaseSettingsOnce.Do(func() { close(releaseSettings) })
+	}
+	settingsDone := make(chan error, 1)
+	go func() {
+		settingsDone <- app.runtimeAuthority.WithSessionChatSettings(
+			t.Context(),
+			store.Meta().SessionID,
+			func(context.Context, *session.Store, *runtime.Engine) (bool, error) {
+				close(settingsEntered)
+				<-releaseSettings
+				return false, nil
+			},
+		)
+	}()
+	select {
+	case <-settingsEntered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("could not hold the Session settings lock")
+	}
 	defer func() {
+		releaseSettingsLock()
+		select {
+		case <-settingsDone:
+		default:
+		}
 		cancelActive()
 		for _, invoke := range waiting {
 			cancelled, cancel := context.WithCancel(context.Background())
@@ -164,8 +192,30 @@ session_naming = true
 		chatSettingsService{core: app}.PublishSessionSettings,
 		func(_ context.Context, _ string, err error) { failures <- err },
 	)
-	naming.Submit(store.Identity().ID, root, runtime.SessionNamingInput{Task: "Fix invoice totals"})
+	submitReturned := make(chan struct{})
+	go func() {
+		naming.Submit(store.Identity().ID, root, runtime.SessionNamingInput{Task: "Fix invoice totals"})
+		close(submitReturned)
+	}()
+	select {
+	case <-submitReturned:
+	case <-time.After(time.Second):
+		t.Fatal("Nano admission failure blocked Session naming submission on the settings lock")
+	}
+	releaseSettingsLock()
+	if err := <-settingsDone; err != nil {
+		t.Fatalf("release held Session settings operation: %v", err)
+	}
 
+	select {
+	case failure := <-failures:
+		var busy *nano.BusyError
+		if !errors.As(failure, &busy) {
+			t.Fatalf("reported naming failure = %v, want Nano busy failure", failure)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Nano admission failure was not reported")
+	}
 	record, err := meta.ResolvePersistedSession(t.Context(), store.Meta().SessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -173,15 +223,6 @@ session_naming = true
 	wantName := session.FormatAutomaticSessionName(config.DefaultSubagentRole, store.Identity())
 	if record.Meta.Name == nil || *record.Meta.Name != wantName {
 		t.Fatalf("name after Nano admission failure = %v, want %q", record.Meta.Name, wantName)
-	}
-	select {
-	case failure := <-failures:
-		var busy *nano.BusyError
-		if !errors.As(failure, &busy) {
-			t.Fatalf("reported naming failure = %v, want Nano busy failure", failure)
-		}
-	default:
-		t.Fatal("Nano admission failure was not reported")
 	}
 }
 
