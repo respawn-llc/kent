@@ -107,7 +107,9 @@ export async function sendSocketDescriptorRequest<Method extends DescMethod>(
         return { kind: "unmatched" };
       }
       const response = decodeDescriptorResponse(frame);
+      if (response.kind === "invalid_frame") throw response.error;
       if (response.correlation !== correlation) {
+        if (response.kind === "malformed_reply") throw response.error;
         return { kind: "unmatched" };
       }
       return {

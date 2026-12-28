@@ -350,7 +350,7 @@ describe("RpcWebSocketTransport", () => {
     expect(socket.readyState).toBe(MockWebSocket.CLOSED);
   });
 
-  it.each(["rejected", "malformed"] as const)(
+  it.each(["rejected", "malformed payload", "malformed envelope"] as const)(
     "reports a %s Session attachment reply as connection setup without sending Stop",
     async (reply) => {
       const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
@@ -362,13 +362,20 @@ describe("RpcWebSocketTransport", () => {
       await setupMockSocket(socket);
       const { correlation, operation } = descriptorCall(socket, 1);
       expect(operation).toBe(operationName(ConnectionService.method.attachSession));
-      const response = encodeEnvelope({
-        frame:
-          reply === "rejected"
-            ? { case: "transportFailure", value: { correlation, code: TransportFailureCode.INVALID_PAYLOAD } }
-            : { case: "result", value: { correlation, operation, payload: Uint8Array.of(0xff) } },
-      });
-      socket.receive(new Uint8Array(response).buffer);
+      if (reply === "malformed envelope") {
+        malformedBinaryAck(socket, 1);
+      } else {
+        const response = encodeEnvelope({
+          frame:
+            reply === "rejected"
+              ? {
+                  case: "transportFailure",
+                  value: { correlation, code: TransportFailureCode.INVALID_PAYLOAD },
+                }
+              : { case: "result", value: { correlation, operation, payload: Uint8Array.of(0xff) } },
+        });
+        socket.receive(new Uint8Array(response).buffer);
+      }
 
       const error = await answer.catch((cause: unknown) => cause);
       if (reply === "rejected") {
