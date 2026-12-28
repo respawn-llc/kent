@@ -68,8 +68,11 @@ func TestInputStoppedBeforeCommitStartsFreshExecution(t *testing.T) {
 	}
 }
 
-func (s preparedWorkflowSession) ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNode, error) {
-	return s.node, nil
+func (s preparedWorkflowSession) ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNodeReference, error) {
+	if s.node == nil {
+		return nil, nil
+	}
+	return &s.node.Reference, nil
 }
 
 func (s preparedWorkflowSession) AdmitOrdinarySteer(ctx context.Context, _ runtimeids.SessionID, admit func(context.Context) error) error {
@@ -132,9 +135,7 @@ func TestOrdinaryContinuationYieldsWorkflowCutoverDuringSessionContention(t *tes
 			continuation := make(chan error, 1)
 			go func() {
 				_, _, err := a.AcceptContinuation(ctx, ContinuationInput{Session: id, Idle: true, Resource: resource,
-					Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) (ContinuationSubmission, error) {
-						return ContinuationSubmission{}, errors.New("stale ordinary input reached acceptance")
-					},
+					Message: continuationTestMessage("stale ordinary input"),
 				})
 				continuation <- err
 			}()
@@ -287,10 +288,7 @@ func TestWorkflowSteerDoesNotFollowSuccessorInSameSession(t *testing.T) {
 		t.Fatal("successor did not reuse the original Runtime")
 	}
 	handle, changed, err := a.AcceptContinuation(t.Context(), ContinuationInput{Session: id, Workflow: prepared, Resource: &resource,
-		Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) (ContinuationSubmission, error) {
-			t.Fatal("steer reached the successor")
-			return ContinuationSubmission{}, nil
-		},
+		Message: continuationTestMessage("stale input"),
 	})
 	if handle != nil || changed || !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
 		t.Fatalf("closed-scope steer = %v, %t, %v", handle, changed, err)
@@ -318,10 +316,8 @@ func TestOrdinarySteerRejectsNewWorkflowBindingBeforePublication(t *testing.T) {
 	if err != nil || resource == nil {
 		t.Fatalf("prepare idle candidate: %v, %v", resource, err)
 	}
-	handle, changed, err := a.AcceptContinuation(t.Context(), ContinuationInput{Session: id, Idle: true, Resource: resource, Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) (ContinuationSubmission, error) {
-		t.Fatal("ordinary execution accepted input after Workflow took ownership")
-		return ContinuationSubmission{}, nil
-	}})
+	handle, changed, err := a.AcceptContinuation(t.Context(), ContinuationInput{Session: id, Idle: true, Resource: resource,
+		Message: continuationTestMessage("stale ordinary input")})
 	if handle != nil || changed || !errors.Is(err, serverapi.ErrWorkflowSteerScopeClosed) {
 		t.Fatalf("ordinary admission after Workflow binding = %v, %t, %v", handle, changed, err)
 	}

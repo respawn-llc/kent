@@ -49,7 +49,7 @@ func (a *Authority) queuedSessionExecution(ctx context.Context, sessionID runtim
 	if err != nil || binding == nil {
 		return nil, err
 	}
-	return a.LiveWorkflowAgentExecution(sessionID, binding.Reference)
+	return a.LiveWorkflowAgentExecution(sessionID, *binding)
 }
 
 type LiveSteerCaller uint8

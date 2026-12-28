@@ -3,6 +3,7 @@ package client
 import (
 	"buf.build/go/protovalidate"
 	"context"
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
@@ -201,9 +202,9 @@ func TestRemotePreviewWorktreeDeleteSendsRouteAndDecodesEveryCleanlinessVariant(
 					t.Errorf("remote close after response = %v, want EOF", err)
 				}
 			})
-			remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+			remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 			if err != nil {
-				t.Fatalf("DialRemoteURL: %v", err)
+				t.Fatalf("DialRemote: %v", err)
 			}
 			defer func() { _ = remote.Close() }()
 
@@ -249,9 +250,9 @@ func TestRemotePreviewWorktreeDeleteRejectsMismatchedResponseSelector(t *testing
 			Outcome: &worktreepb.DeletePreviewResult_Success{Success: response},
 		})
 	})
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -264,9 +265,9 @@ func TestRemotePreviewWorktreeDeleteRejectsMismatchedResponseSelector(t *testing
 	}
 }
 
-func TestDialRemoteWithTransportRejectsBlankSessionID(t *testing.T) {
-	if _, err := newRemoteSessionAttachmentIntent(" \t "); !errors.Is(err, errRemoteSessionIDRequired) {
-		t.Fatalf("intent error = %v, want required session ID error", err)
+func TestDialRemoteForSessionRejectsBlankSessionID(t *testing.T) {
+	if _, err := DialRemoteForSession(t.Context(), WebSocketTarget("ws://127.0.0.1:1/rpc"), " \t "); !errors.Is(err, errRemoteSessionIDRequired) {
+		t.Fatalf("dial error = %v, want required session ID error", err)
 	}
 }
 
@@ -288,7 +289,7 @@ func TestRemoteLiveWatchRejectsMalformedResponse(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +319,7 @@ func TestRemoteLiveWaitRejectsMalformedResponse(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +383,7 @@ func TestRemoteLiveResponsesRejectMismatchedSessionIDs(t *testing.T) {
 				}
 				sendRemoteDescriptorResult(t, ws, test.method, correlation, result)
 			})
-			remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+			remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -408,9 +409,9 @@ func TestRemoteObserveWorkflowTaskRejectsMalformedResponse(t *testing.T) {
 			Outcome: &taskpb.ObserveResult_Success{Success: &taskpb.ObserveSuccess{TaskId: "task-1"}},
 		})
 	})
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -431,7 +432,7 @@ func TestRemoteObserveWorkflowTaskInvalidRequestIsNotInvalidResponse(t *testing.
 			t.Error("invalid Observe request reached server")
 		}
 	})
-	remote, err := DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(t.Context(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,9 +602,9 @@ func TestRemotePersistInputDraftSendsComposerInput(t *testing.T) {
 			Outcome: &sessionlaunchpb.SessionPersistInputDraftResult_Success{Success: &emptypb.Empty{}},
 		})
 	})
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	_, err = remote.PersistInputDraft(context.Background(), &sessionlaunchpb.SessionPersistInputDraftRequest{
@@ -623,9 +624,9 @@ func TestRemoteGetsLatestCommittedAssistantFinalAnswer(t *testing.T) {
 		sendRemoteGeneratedResult(t, ws, call, &transcriptpb.LatestFinalAnswerResult{Outcome: &transcriptpb.LatestFinalAnswerResult_Success{Success: &transcriptpb.LatestFinalAnswerSuccess{Answer: &answer}}})
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -656,7 +657,7 @@ func TestRemoteSessionTranscriptSubscriptionUsesSeparateRouteAndDecodesMessages(
 			}}}})
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("DialRemote: %v", err)
 	}
@@ -700,7 +701,7 @@ func TestRemoteQuestionHistorySubscriptionAttachesAndDecodesTerminalStream(t *te
 			&sharedpb.StreamCompletion{Code: sharedpb.StreamFailureCode_STREAM_FAILURE_CODE_STREAM_FAILED.Enum(), Message: proto.String("terminal failure")})
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("DialRemote: %v", err)
 	}
@@ -749,7 +750,7 @@ func TestRemoteSessionTranscriptSubscriptionPreservesTypedCloseReason(t *testing
 		sendRemoteGeneratedNotification(t, ws, bootstrapMethod(transcriptpb.File_kent_api_transcript_transcript_proto, "StreamService", "Complete"), complete)
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("DialRemote: %v", err)
 	}
@@ -816,7 +817,7 @@ func TestRemoteWorkflowProjectSubscriptionDecodesTypedEvent(t *testing.T) {
 		PrimaryEntityId: "task-1", RelatedIds: []string{"run-1", "ask-1"}, OccurredAt: timestamppb.New(time.UnixMilli(1)),
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("DialRemote: %v", err)
 	}
@@ -847,7 +848,7 @@ func TestRemoteWorkflowProjectSubscriptionRejectsInvalidResourceActionCombinatio
 		PrimaryEntityId: "task-1", OccurredAt: timestamppb.New(time.UnixMilli(1)),
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("DialRemote: %v", err)
 	}
@@ -880,7 +881,7 @@ func TestRemoteDeleteWorktreePreservesPartialProgressAndBlockers(t *testing.T) {
 			}},
 		})
 	})
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -923,7 +924,7 @@ func TestRemoteDeleteWorktreeCarriesTypedCleanupPolicyAndResult(t *testing.T) {
 		})
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("DialRemote: %v", err)
 	}
@@ -962,7 +963,7 @@ func TestRemoteResolveWorktreeCreateTargetCarriesMethodAndPayload(t *testing.T) 
 		})
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("DialRemote: %v", err)
 	}
@@ -1000,7 +1001,7 @@ func TestRemoteCreateWorktreeUsesOnlySetupOperationIdentity(t *testing.T) {
 		})
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("DialRemote: %v", err)
 	}
@@ -1112,9 +1113,9 @@ func TestRemoteWorktreeProjectedResponsesRejectContradictoryScope(t *testing.T) 
 				sendRemoteGeneratedResult(t, ws, call, test.response)
 			})
 			defer server.Close()
-			remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+			remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 			if err != nil {
-				t.Fatalf("DialRemoteURL: %v", err)
+				t.Fatalf("DialRemote: %v", err)
 			}
 			defer func() { _ = remote.Close() }()
 			if err := test.call(context.Background(), remote); err == nil {
@@ -1146,7 +1147,7 @@ func TestRemoteCreateRejectsCallerLocationPresenceMismatch(t *testing.T) {
 				sendRemoteGeneratedResult(t, ws, call, &worktreepb.CreateResult{Outcome: &worktreepb.CreateResult_Success{Success: result}})
 			})
 			defer server.Close()
-			remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+			remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1283,9 +1284,9 @@ func TestRemoteSessionRetargetErrorRoundTrip(t *testing.T) {
 	})
 	defer server.Close()
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	_, err = remote.RetargetSessionWorkspace(context.Background(), &sessionlaunchpb.SessionRetargetWorkspaceRequest{
@@ -1321,9 +1322,9 @@ func TestRemoteWorktreeStructuredErrorsRoundTrip(t *testing.T) {
 			})
 			defer server.Close()
 
-			remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+			remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 			if err != nil {
-				t.Fatalf("DialRemoteURL: %v", err)
+				t.Fatalf("DialRemote: %v", err)
 			}
 			defer func() { _ = remote.Close() }()
 
@@ -1576,7 +1577,7 @@ func TestRemotePendingWorkContractsPreserveTypedResults(t *testing.T) {
 			}
 		}
 	})
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}

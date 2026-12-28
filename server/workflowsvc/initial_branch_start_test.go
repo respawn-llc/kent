@@ -2,6 +2,7 @@ package workflowsvc
 
 import (
 	"core/server/worktreeservice"
+	"core/shared/workflowcontract"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -36,7 +37,7 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 	worktreeRoot := filepath.Join(t.TempDir(), "task-worktree")
 	targets := &recordingExecutionTargetInfrastructure{
 		resolution: workflowstore.ExecutionTargetSnapshot{
-			Mode: workflow.ExecutionTargetModeHead, RequestedRef: &requestedRef,
+			Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &requestedRef,
 			CommitOID: &commitOID, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		},
 	}

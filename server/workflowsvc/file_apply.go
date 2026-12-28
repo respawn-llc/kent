@@ -19,7 +19,7 @@ import (
 
 // ApplyWorkflowFile observes the selected file once. A GUI edit supplies its
 // rename information only for the exact bytes it installed.
-func (s *Service) ApplyWorkflowFile(ctx context.Context, path string, workspaceID *string, settings chatcontext.FixedRootWorkspaceResolver, saved *workflowfile.SavedEdit, confirmation *workflowstore.WorkflowGraphSaveImpact) (workflowstore.FileApplyResult, error) {
+func (s *Service) ApplyWorkflowFile(ctx context.Context, path string, workspaceID *string, settings chatcontext.FixedRootWorkspaceResolver, saved *workflowfile.SavedEdit, confirmation *workflowstore.GraphImpactCounts) (workflowstore.FileApplyResult, error) {
 	sourceError := func(err error) (workflowstore.FileApplyResult, error) {
 		return workflowstore.FileApplyResult{Outcome: workflowstore.FileSourceError, SourceError: err}, nil
 	}

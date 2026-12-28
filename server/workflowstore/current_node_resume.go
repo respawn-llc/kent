@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
 )
 
@@ -54,23 +55,35 @@ func (s *Store) PreflightTaskResume(
 	taskID workflow.TaskID,
 	selected ...workflow.CurrentNodeReference,
 ) ([]CurrentNodeResumeClassification, error) {
+	prepared, err := s.prepareTaskResume(ctx, taskID, selected...)
+	return prepared.classifications, err
+}
+
+type preparedTaskResume struct {
+	task            sqlitegen.TaskRecord
+	definition      workflow.Definition
+	workflowVersion int64
+	classifications []CurrentNodeResumeClassification
+}
+
+func (s *Store) prepareTaskResume(ctx context.Context, taskID workflow.TaskID, selected ...workflow.CurrentNodeReference) (preparedTaskResume, error) {
 	if strings.TrimSpace(string(taskID)) == "" {
-		return nil, errors.New("task id is required")
+		return preparedTaskResume{}, errors.New("task id is required")
 	}
 	task, err := s.queries.GetTask(ctx, string(taskID))
 	if err != nil {
-		return nil, err
+		return preparedTaskResume{}, err
 	}
 	currentNodes, err := s.ListCurrentNodes(ctx, taskID, selected...)
 	if err != nil {
-		return nil, err
+		return preparedTaskResume{}, err
 	}
 	if err := validateTaskContextSelection(taskID, currentNodes); err != nil {
-		return nil, err
+		return preparedTaskResume{}, err
 	}
-	definition, _, err := s.GetDefinition(ctx, task.WorkflowID)
+	definition, record, err := s.GetDefinition(ctx, task.WorkflowID)
 	if err != nil {
-		return nil, err
+		return preparedTaskResume{}, err
 	}
 	derived := workflow.DeriveWiring(definition)
 	classifications := make([]CurrentNodeResumeClassification, 0, len(currentNodes))
@@ -80,14 +93,14 @@ func (s *Store) PreflightTaskResume(
 		}
 		node, err := currentNodeDefinitionNode(definition, currentNode.Reference.NodeID)
 		if err != nil {
-			return nil, err
+			return preparedTaskResume{}, err
 		}
 		if !executableNodeKind(node.Kind()) {
 			continue
 		}
 		eligible, err := s.IsCurrentNodeExecutionEligible(ctx, currentNode.Reference)
 		if err != nil {
-			return nil, err
+			return preparedTaskResume{}, err
 		}
 		if !eligible {
 			continue
@@ -95,7 +108,7 @@ func (s *Store) PreflightTaskResume(
 		classification := CurrentNodeResumeClassification{CurrentNode: currentNode}
 		edge, err := currentNodeDefinitionEnteringEdge(definition, currentNode)
 		if err != nil {
-			return nil, err
+			return preparedTaskResume{}, err
 		}
 		for _, binding := range derived.CurrentNodeInputBindingsForEdge(edge.ID) {
 			// Protected values come from the saved execution selection. Only
@@ -116,5 +129,7 @@ func (s *Store) PreflightTaskResume(
 		}
 		classifications = append(classifications, classification)
 	}
-	return classifications, nil
+	return preparedTaskResume{
+		task: task, definition: definition, workflowVersion: record.Version, classifications: classifications,
+	}, nil
 }

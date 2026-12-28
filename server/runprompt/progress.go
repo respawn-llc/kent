@@ -1,6 +1,8 @@
 package runprompt
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"sync"
 
@@ -36,40 +38,81 @@ func (d *runPromptProgressDelivery) Close() {
 	d.mu.Unlock()
 }
 
-// The scoped observer attaches during acceptance. Stage progress until the
-// guarded attempt returns so its producers cannot write to the client there.
+// Runtime event producers can hold admission or output locks. They only
+// enqueue; the observer serializes delivery to the client.
 type continuationProgress struct {
-	mu      sync.Mutex
-	sink    serverapi.RunPromptProgressSink
-	pending []*runpromptpb.ProgressEvent
-	started bool
+	mu       sync.Mutex
+	events   chan *runpromptpb.ProgressEvent
+	closed   bool
+	overflow bool
+	cancel   context.CancelCauseFunc
 }
 
-func (p *continuationProgress) publish(event runtime.Event) {
-	progress, ok := RunPromptProgressFromRuntimeEvent(event)
-	if !ok {
+func newContinuationProgress() *continuationProgress {
+	return &continuationProgress{events: make(chan *runpromptpb.ProgressEvent, 64)}
+}
+
+func (p *continuationProgress) PublishRunPromptProgress(progress *runpromptpb.ProgressEvent) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.overflow {
 		return
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.started {
-		p.sink.PublishRunPromptProgress(progress)
-	} else {
-		p.pending = append(p.pending, progress)
+	select {
+	case p.events <- progress:
+	default:
+		p.overflow = true
+		if p.cancel != nil {
+			p.cancel(serverapi.ErrRunProgressOverflow)
+		}
 	}
 }
 
-func (p *continuationProgress) start(first *runpromptpb.ProgressEvent) {
+func (p *continuationProgress) close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if first != nil {
-		p.sink.PublishRunPromptProgress(first)
+	if !p.closed {
+		p.closed = true
+		p.cancel = nil
+		close(p.events)
 	}
-	for _, progress := range p.pending {
-		p.sink.PublishRunPromptProgress(progress)
+}
+
+func (p *continuationProgress) discard() {
+	p.close()
+	for range p.events {
 	}
-	p.pending = nil
-	p.started = true
+}
+
+func (p *continuationProgress) observe(ctx context.Context, sink serverapi.RunPromptProgressSink, first *runpromptpb.ProgressEvent) (context.Context, func() error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	p.mu.Lock()
+	p.cancel = cancel
+	if p.overflow {
+		cancel(serverapi.ErrRunProgressOverflow)
+	}
+	p.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if first != nil {
+			sink.PublishRunPromptProgress(first)
+		}
+		for event := range p.events {
+			if !errors.Is(context.Cause(ctx), serverapi.ErrRunProgressOverflow) {
+				sink.PublishRunPromptProgress(event)
+			}
+		}
+	}()
+	return ctx, func() error {
+		p.close()
+		<-done
+		defer cancel(nil)
+		if errors.Is(context.Cause(ctx), serverapi.ErrRunProgressOverflow) {
+			return serverapi.ErrRunProgressOverflow
+		}
+		return nil
+	}
 }
 
 func PublishRunPromptProgress(progress serverapi.RunPromptProgressSink, evt runtime.Event) {

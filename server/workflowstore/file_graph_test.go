@@ -186,10 +186,10 @@ transitions:
 	}
 	for _, replace := range []bool{false, true} {
 		req := observe(2, "split", "verify", nil)
-		req.Confirmation = &WorkflowGraphSaveImpact{RemovedEdgeCount: 1}
+		req.Confirmation = &GraphImpactCounts{RemovedEdgeCount: 1}
 		if replace {
 			req = observe(2, "replacement", "review", nil)
-			req.Confirmation = &WorkflowGraphSaveImpact{RemovedEdgeCount: 2, RemovedTransitionGroupCount: 1}
+			req.Confirmation = &GraphImpactCounts{RemovedEdgeCount: 2, RemovedTransitionGroupCount: 1}
 		}
 		result, err := s.ApplyWorkflowFile(ctx, req)
 		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {

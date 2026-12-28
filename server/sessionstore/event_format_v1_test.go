@@ -16,6 +16,31 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestEventOwnsSourceMessageFacts(t *testing.T) {
+	id, content := uuid.NewString(), "queued"
+	ids := []string{id}
+	user, err := NewEventRecord(1, nil, MessageRecord{Role: MessageRoleUser, Content: &content, QueueItemIDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids[0] = uuid.NewString()
+	if user.payload.(MessageRecord).QueueItemIDs[0] != id {
+		t.Error("queue identity changed after admission")
+	}
+	duration := int64(150)
+	assistant, err := NewEventRecord(2, nil, MessageRecord{Role: MessageRoleAssistant, NativeResponse: &NativeResponseBody{
+		Format: NativeResponseOpenAI, Items: [][]byte{[]byte(`{"type":"reasoning"}`)},
+		ReasoningPresentation: []NativeReasoningPresentation{{DurationMs: &duration}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	duration = -1
+	if *assistant.payload.(MessageRecord).NativeResponse.ReasoningPresentation[0].DurationMs != 150 {
+		t.Error("reasoning duration changed after admission")
+	}
+}
+
 func TestEventLogV1HeaderRoundTrip(t *testing.T) {
 	line, err := encodeEventLogHeaderV1()
 	if err != nil {
@@ -79,7 +104,7 @@ func TestEventLogV1MessageRecordRoundTrip(t *testing.T) {
 		t.Fatalf("create message record: %v", err)
 	}
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode message record: %v", err)
 	}
@@ -88,7 +113,7 @@ func TestEventLogV1MessageRecordRoundTrip(t *testing.T) {
 		t.Fatalf("encoded record contains removed timestamp: %s", line)
 	}
 
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatalf("decode message record: %v", err)
 	}
@@ -144,11 +169,11 @@ func TestEventLogV1MessageSemanticFieldsRoundTrip(t *testing.T) {
 		t.Fatalf("create semantic message record: %v", err)
 	}
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode semantic message record: %v", err)
 	}
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatalf("decode semantic message record: %v", err)
 	}
@@ -199,7 +224,7 @@ func TestEventLogV1MessageKeepsAbsentContentAbsent(t *testing.T) {
 		t.Fatalf("create message record: %v", err)
 	}
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode message record: %v", err)
 	}
@@ -209,7 +234,7 @@ func TestEventLogV1MessageKeepsAbsentContentAbsent(t *testing.T) {
 		t.Fatalf("encoded absent content: %s", line)
 	}
 
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatalf("decode message record: %v", err)
 	}
@@ -227,7 +252,7 @@ func TestEventLogV1MessageOmitsAbsentSemanticFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create message record: %v", err)
 	}
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode message record: %v", err)
 	}
@@ -278,11 +303,11 @@ func TestEventLogV1ToolCompletionRecordRoundTrip(t *testing.T) {
 		t.Fatalf("create tool completion record: %v", err)
 	}
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode tool completion record: %v", err)
 	}
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatalf("decode tool completion record: %v", err)
 	}
@@ -326,14 +351,14 @@ func TestEventLogV1ToolCompletionProviderSnapshotRoundTrip(t *testing.T) {
 		t.Fatalf("create tool completion snapshot: %v", err)
 	}
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode tool completion snapshot: %v", err)
 	}
 	if !bytes.Contains(line, providerRaw) || !bytes.Contains(line, attachmentRaw) {
 		t.Fatalf("encoded provider Raw changed lexical bytes: %s", line)
 	}
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatalf("decode tool completion snapshot: %v", err)
 	}
@@ -470,11 +495,11 @@ func TestEventLogV1LocalEntryRecordRoundTrip(t *testing.T) {
 		t.Fatalf("create local entry record: %v", err)
 	}
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode local entry record: %v", err)
 	}
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatalf("decode local entry record: %v", err)
 	}
@@ -511,7 +536,7 @@ func TestEventLogV1TypedRepairNoticePersistsNullText(t *testing.T) {
 		t.Fatalf("create typed repair notice record: %v", err)
 	}
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode typed repair notice record: %v", err)
 	}
@@ -545,6 +570,34 @@ func TestEventLogV1TypedRepairNoticePersistsNullText(t *testing.T) {
 	}
 }
 
+func TestEventLogV2PreservesSavedDecisionWarning(t *testing.T) {
+	saved := []byte(`{"seq":1,"kind":"local_entry","payload":{"visibility":"ongoing","role":"warning","text":null,"decision":{"reason":"decision_authentication","connection":"nano"}}}`)
+	record, err := decodeEventRecordForVersion(EventLogVersionV2, saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := mustEventRecordPayload(record).(LocalEntryRecord)
+	expected := transcript.DecisionNotice{Reason: transcript.DecisionAuthentication, Connection: "nano"}
+	if entry.Decision == nil || *entry.Decision != expected {
+		t.Fatalf("saved Decision warning = %+v, want %+v", entry.Decision, expected)
+	}
+	encoded, err := encodeEventRecordForVersion(EventLogVersionV2, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(data []byte) map[string]any {
+		t.Helper()
+		var object map[string]any
+		if err := json.Unmarshal(data, &object); err != nil {
+			t.Fatal(err)
+		}
+		return object
+	}
+	if !reflect.DeepEqual(decode(saved), decode(encoded)) {
+		t.Fatalf("Decision warning record changed on round-trip:\nsaved: %s\nencoded: %s", saved, encoded)
+	}
+}
+
 func TestEventLogV1LocalEntryRejectsMultipleTypedNoticeFacts(t *testing.T) {
 	_, err := NewEventRecord(1, nil, LocalEntryRecord{
 		Visibility: EntryVisibilityDetail, Role: "warning",
@@ -568,11 +621,11 @@ func TestEventLogV1ProviderModelMismatchNoticeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,11 +712,11 @@ func TestEventLogV1HistoryReplacementRecordRoundTrip(t *testing.T) {
 		t.Fatalf("create history replacement record: %v", err)
 	}
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode history replacement record: %v", err)
 	}
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatalf("decode history replacement record: %v", err)
 	}
@@ -747,8 +800,8 @@ func TestEventLogV1CacheRequestObservationRoundTrip(t *testing.T) {
 	terminalHash := strings.Repeat("a", 64)
 	record, err := NewEventRecord(5, nil, CacheRequestObservationRecord{
 		DigestVersion: 1,
-		CacheKey:      "session-cache-key",
-		Scope:         CacheScopeConversation,
+		CacheKey:      pointerTo("session-cache-key"),
+		Scope:         pointerTo(CacheScopeConversation),
 		ChunkCount:    4,
 		TerminalHash:  terminalHash,
 	})
@@ -756,11 +809,11 @@ func TestEventLogV1CacheRequestObservationRoundTrip(t *testing.T) {
 		t.Fatalf("create cache request observation: %v", err)
 	}
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode cache request observation: %v", err)
 	}
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatalf("decode cache request observation: %v", err)
 	}
@@ -768,7 +821,7 @@ func TestEventLogV1CacheRequestObservationRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatalf("payload type = %T, want CacheRequestObservationRecord", mustEventRecordPayload(decoded))
 	}
-	if observation.CacheKey != "session-cache-key" || observation.Scope != CacheScopeConversation ||
+	if observation.CacheKey == nil || *observation.CacheKey != "session-cache-key" || observation.Scope == nil || *observation.Scope != CacheScopeConversation ||
 		observation.ChunkCount != 4 || observation.TerminalHash != terminalHash {
 		t.Fatalf("observation = %#v", observation)
 	}
@@ -794,11 +847,11 @@ func TestEventLogV1CacheResponseObservationRoundTrip(t *testing.T) {
 	}
 	chunkCount = 99
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode cache response observation: %v", err)
 	}
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatalf("decode cache response observation: %v", err)
 	}
@@ -825,11 +878,11 @@ func TestEventLogV1CacheWarningRecordRoundTrip(t *testing.T) {
 		t.Fatalf("create cache warning record: %v", err)
 	}
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode cache warning record: %v", err)
 	}
-	decoded, err := decodeEventRecordV1(line)
+	decoded, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatalf("decode cache warning record: %v", err)
 	}
@@ -853,7 +906,7 @@ func TestEventLogV1CacheWarningOmitsUnknownTokenLoss(t *testing.T) {
 		t.Fatalf("create cache warning record: %v", err)
 	}
 
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode cache warning record: %v", err)
 	}
@@ -902,22 +955,22 @@ func TestEventLogV1RejectsInvalidRecordContracts(t *testing.T) {
 		{name: "unknown compaction mode", seq: 1, payload: HistoryReplacementRecord{Engine: "local", Mode: "scheduled"}},
 		{name: "unknown cache digest", seq: 1, payload: CacheRequestObservationRecord{
 			DigestVersion: 2,
-			CacheKey:      "cache",
-			Scope:         CacheScopeConversation,
+			CacheKey:      pointerTo("cache"),
+			Scope:         pointerTo(CacheScopeConversation),
 			ChunkCount:    1,
 			TerminalHash:  terminalHash,
 		}},
 		{name: "invalid cache terminal hash", seq: 1, payload: CacheRequestObservationRecord{
 			DigestVersion: 1,
-			CacheKey:      "cache",
-			Scope:         CacheScopeConversation,
+			CacheKey:      pointerTo("cache"),
+			Scope:         pointerTo(CacheScopeConversation),
 			ChunkCount:    1,
 			TerminalHash:  "not-a-sha256-digest",
 		}},
 		{name: "missing cache chunks", seq: 1, payload: CacheRequestObservationRecord{
 			DigestVersion: 1,
-			CacheKey:      "cache",
-			Scope:         CacheScopeConversation,
+			CacheKey:      pointerTo("cache"),
+			Scope:         pointerTo(CacheScopeConversation),
 			TerminalHash:  terminalHash,
 		}},
 		{name: "negative cached tokens", seq: 1, payload: cacheResponseObservationFixture(
@@ -951,11 +1004,11 @@ func TestEventLogV1IgnoresAndDropsUnknownFields(t *testing.T) {
 		}
 	}`)
 
-	record, err := decodeEventRecordV1(line)
+	record, err := decodeEventRecordForVersion(EventLogVersionV1, line)
 	if err != nil {
 		t.Fatalf("decode record with unknown fields: %v", err)
 	}
-	encoded, err := encodeEventRecordV1(record)
+	encoded, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("re-encode record: %v", err)
 	}
@@ -971,7 +1024,7 @@ func TestEventLogV1IgnoresAndDropsUnknownFields(t *testing.T) {
 
 func TestEventLogV1RejectsUnknownEventKind(t *testing.T) {
 	line := []byte(`{"seq":1,"kind":"future_kind","payload":{}}`)
-	if _, err := decodeEventRecordV1(line); err == nil {
+	if _, err := decodeEventRecordForVersion(EventLogVersionV1, line); err == nil {
 		t.Fatal("expected unknown event kind error")
 	}
 }
@@ -982,7 +1035,7 @@ func TestEventLogV1RejectsMissingRequiredBoolean(t *testing.T) {
 		"kind":"tool_completed",
 		"payload":{"call_id":"call-1","name":"shell","output":{"exit_code":0}}
 	}`)
-	if _, err := decodeEventRecordV1(line); err == nil {
+	if _, err := decodeEventRecordForVersion(EventLogVersionV1, line); err == nil {
 		t.Fatal("expected missing is_error validation error")
 	}
 }
@@ -1019,7 +1072,7 @@ func TestEventLogV1GoldenFixture(t *testing.T) {
 		if !scanner.Scan() {
 			t.Fatalf("read golden event %d: %v", index+1, scanner.Err())
 		}
-		record, err := decodeEventRecordV1(scanner.Bytes())
+		record, err := decodeEventRecordForVersion(EventLogVersionV1, scanner.Bytes())
 		if err != nil {
 			t.Fatalf("decode golden event %d: %v", index+1, err)
 		}

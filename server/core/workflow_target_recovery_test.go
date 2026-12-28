@@ -36,6 +36,7 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 )
 
@@ -119,14 +120,14 @@ func newTaskRecoveryFixtureWithRetirementGate(t *testing.T, retirement *testsetu
 	client := scriptedllm.NewClient(scriptedllm.Script{Steps: steps})
 	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(),
 
-		Options{MetadataStore: metadataStore, RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(ctx context.Context, req runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		Options{MetadataStore: metadataStore, RuntimeClientFactory: func(ctx context.Context, req runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			if gate := f.beforePublication.Load(); gate != nil && req.Purpose == runtimewire.RuntimeClientPurposeWorkflow {
 				if err := gate.ArriveAndWait(ctx); err != nil {
 					return nil, err
 				}
 			}
 			return client, nil
-		})})
+		}})
 	if err := app.MetadataStore().SetProjectKey(ctx, binding.ProjectID, "REC"); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestWorkflowResumeReportsStoppingUntilInterruptedExecutionRetires(t *testin
 			defer gateway.Close()
 			endpoint := httptest.NewServer(gateway.Handler())
 			defer endpoint.Close()
-			remote, err := client.DialRemoteURL(t.Context(), "ws"+endpoint.URL[len("http"):])
+			remote, err := client.DialRemote(t.Context(), client.WebSocketTarget("ws"+endpoint.URL[len("http"):]))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -456,7 +457,7 @@ func TestWorkflowUnavailableTargetReplacementUsesSourceWorkspace(t *testing.T) {
 	}
 	waitRecoveryModel(t, f.second, f.store, f.task.ID)
 	target := f.assertEvidence(t)
-	if target.Task.ManagedWorktreeID != nil || target.Task.ExecutionTarget.Mode != workflow.ExecutionTargetModeNone {
+	if target.Task.ManagedWorktreeID != nil || target.Task.ExecutionTarget.Mode != workflowcontract.ExecutionTargetModeNone {
 		t.Fatalf("Task did not switch to source Workspace: %+v", target.Task)
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -706,14 +707,14 @@ func addCoreRecoveryMoveTarget(t *testing.T, store *workflowstore.Store, taskID 
 			DisplayName: "Move target", SubagentRole: "default",
 		})
 		request.TransitionGroups = append(request.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: incoming, WorkflowID: workflowID, SourceNodeID: source, TransitionID: "move", DisplayName: "Move"},
-			workflowstore.TransitionGroupRecord{ID: outgoing, WorkflowID: workflowID, SourceNodeID: target, TransitionID: "finish", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: incoming, WorkflowID: workflowID, SourceNodeID: source, TransitionID: "move", DisplayName: "Move"},
+			workflow.TransitionGroup{ID: outgoing, WorkflowID: workflowID, SourceNodeID: target, TransitionID: "finish", DisplayName: "Done"},
 		)
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: workflowID, TransitionGroupID: incoming,
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: workflowID, TransitionGroupID: incoming,
 				Key: "move", TargetNodeID: target, ContextMode: workflow.ContextModeNewSession,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, PromptTemplate: "Continue work."},
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: workflowID, TransitionGroupID: outgoing,
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: workflowID, TransitionGroupID: outgoing,
 				Key: "finish", TargetNodeID: *terminal, ContextMode: workflow.ContextModeNewSession,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
 		)

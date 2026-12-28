@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	"core/server/metadata"
 	remoteclient "core/shared/client"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
@@ -36,8 +37,8 @@ func TestWorktreeRetainedSessionMissingWorkspace(t *testing.T) {
 	if err != nil || !belongs {
 		t.Fatalf("retained Session membership: belongs=%v, err=%v", belongs, err)
 	}
-	remote, err := remoteclient.DialRemoteURLForProject(
-		t.Context(), "ws"+server.URL[len("http"):], appCore.ProjectID(),
+	remote, err := remoteclient.DialRemoteForProject(
+		t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), appCore.ProjectID(),
 	)
 	if err != nil {
 		t.Fatal(err)

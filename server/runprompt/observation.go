@@ -11,6 +11,7 @@ import (
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	"core/shared/runtimeids"
+	"core/shared/serverapi"
 )
 
 type runCompletion interface {
@@ -34,36 +35,59 @@ func observationContext(ctx context.Context, timeout time.Duration) (context.Con
 }
 
 type runObservation struct {
-	identity     runtimeids.SessionIdentity
-	handle       *runtime.LiveRunWaitHandle
-	ctx          context.Context
-	stopProgress func()
-	observer     LiveRunObserver
-	response     *runpromptpb.Success
-	capture      *runtime.QueuedInputCapture
-	execution    sessionruntime.ExecutionHandle
-	cancel       context.CancelFunc
+	identity      runtimeids.SessionIdentity
+	handle        *runtime.LiveRunWaitHandle
+	ctx           context.Context
+	stopProgress  func()
+	observer      LiveRunObserver
+	response      *runpromptpb.Success
+	capture       *runtime.QueuedInputCapture
+	execution     sessionruntime.ExecutionHandle
+	cancel        context.CancelFunc
+	delivery      *observedContinuationProgress
+	recordHistory func()
+}
+
+type observedContinuationProgress struct {
+	progress *continuationProgress
+	sink     serverapi.RunPromptProgressSink
+	first    *runpromptpb.ProgressEvent
 }
 
 func (o *runObservation) Complete(timeout time.Duration) (response *runpromptpb.Success, err error) {
+	ctx := o.ctx
 	if o.cancel != nil {
 		defer o.cancel()
 		defer func() {
-			if err != nil && errors.Is(context.Cause(o.ctx), errContinuationTimeout) {
+			if err != nil && !errors.Is(err, serverapi.ErrRunProgressOverflow) && errors.Is(context.Cause(o.ctx), errContinuationTimeout) {
 				err = errors.Join(context.DeadlineExceeded, o.execution.Stop(context.Background()))
 			}
 		}()
-		return o.observe(o.ctx)
 	}
-	ctx, cancel := observationContext(o.ctx, timeout)
-	defer cancel()
+	if o.delivery != nil {
+		var finish func() error
+		ctx, finish = o.delivery.progress.observe(ctx, o.delivery.sink, o.delivery.first)
+		defer func() {
+			if overflow := finish(); overflow != nil {
+				err = overflow
+			}
+		}()
+	}
+	if o.stopProgress != nil {
+		defer o.stopProgress()
+	}
+	if o.recordHistory != nil {
+		o.recordHistory()
+	}
+	if o.cancel == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = observationContext(ctx, timeout)
+		defer cancel()
+	}
 	return o.observe(ctx)
 }
 
 func (o *runObservation) observe(ctx context.Context) (*runpromptpb.Success, error) {
-	if o.stopProgress != nil {
-		defer o.stopProgress()
-	}
 	if o.observer == nil {
 		return o.response, errors.New("headless live run observer is required")
 	}

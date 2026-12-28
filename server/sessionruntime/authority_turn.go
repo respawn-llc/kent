@@ -7,6 +7,7 @@ import (
 	"core/server/tools"
 	"core/server/workflowruntime"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"errors"
 	"fmt"
@@ -476,18 +477,16 @@ type ContinuationInput struct {
 	Idle     bool
 	Workflow *WorkflowSteerTarget
 	Observe  func(runtime.Event)
-	Submit   func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) (ContinuationSubmission, error)
-}
-
-type ContinuationSubmission struct {
-	Item    runtime.QueuedUserMessage
-	Outcome *runtime.LiveRunWaitHandle
-	Capture *runtime.QueuedInputCapture
+	Message  runtime.QueuedUserInput
+	Agent    *runtime.AgentSteer
+	Capture  *runtime.QueuedInputCapture
 }
 
 type AcceptedContinuation struct {
 	ExecutionHandle
-	ContinuationSubmission
+	Item         runtime.QueuedUserMessage
+	Outcome      *runtime.LiveRunWaitHandle
+	Capture      *runtime.QueuedInputCapture
 	Started      bool
 	SessionName  *string
 	StopProgress func()
@@ -549,7 +548,8 @@ func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationIn
 						return commit()
 					})
 				}
-				accepted.ContinuationSubmission, err = input.Submit(ctx, engine, current.scope.ID(), acceptObserved)
+				scope := current.scope.ID()
+				accepted.Item, accepted.Outcome, _, err = engine.QueueSteerForActiveRun(ctx, input.Message.ID, input.Message.ExecutionText, input.Agent, runtime.QueueInputOwner{Scope: &scope}, acceptObserved)
 				accepted.SessionName, accepted.engine = engine.SessionName(), engine
 				return err
 			})
@@ -624,10 +624,11 @@ func (a *Authority) PrepareIdleContinuation(ctx context.Context, id runtimeids.S
 }
 
 func (a *Authority) acceptIdleContinuation(ctx context.Context, resource *agentResource, input ContinuationInput) (*AcceptedContinuation, error) {
-	receipt := &AcceptedContinuation{Started: true}
+	receipt := &AcceptedContinuation{Started: true, Capture: input.Capture}
 	execution, err := a.prepareAgentExecution(resource, nil, nil, executionAccepted, func(prepared *execution, register func()) error {
 		return resource.withEngine(ctx, func(ctx context.Context, engine *runtime.Engine) error {
-			submission, err := input.Submit(ctx, engine, prepared.scope.ID(), func(commit func() (bool, error)) (bool, error) {
+			scope := prepared.scope.ID()
+			item, err := engine.AdmitExecutionInput(ctx, runtimeinput.PendingWorkLaneSteer, input.Message, input.Agent, runtime.QueueInputOwner{Scope: &scope, Capture: input.Capture}, func(commit func() (bool, error)) (bool, error) {
 				if err := context.Cause(prepared.ctx); err != nil {
 					return false, err
 				}
@@ -640,7 +641,7 @@ func (a *Authority) acceptIdleContinuation(ctx context.Context, resource *agentR
 				}
 				return accepted, err
 			})
-			receipt.ContinuationSubmission = submission
+			receipt.Item = item
 			receipt.SessionName, receipt.engine = engine.SessionName(), engine
 			return err
 		})
@@ -662,7 +663,7 @@ func (a *Authority) workflowContinuationAcceptance(current *execution, engine *r
 			current.prompts.mu.RLock()
 			closed := current.prompts.closed
 			current.prompts.mu.RUnlock()
-			if closed || context.Cause(current.ctx) != nil || engine.WorkflowTerminalState().Completed {
+			if closed || context.Cause(current.ctx) != nil || engine.WorkflowCompleted() {
 				return ErrExecutionNoLongerLive
 			}
 			var err error

@@ -183,10 +183,7 @@ func TestAgentLiveSteerInterruptedAfterSelection(t *testing.T) {
 	}
 	f.interrupt(t)
 	handle, changed, err := a.AcceptContinuation(t.Context(), sessionruntime.ContinuationInput{Session: id, Workflow: prepared,
-		Submit: func(context.Context, *runtime.Engine, runtimeids.ExecutionScopeID, runtime.CommandAcceptance) (sessionruntime.ContinuationSubmission, error) {
-			t.Fatal("agent steer entered an execution after interruption")
-			return sessionruntime.ContinuationSubmission{}, nil
-		},
+		Message: runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "stale input"},
 	})
 	var rejected *serverapi.WorkflowSteerResumeRequired
 	if handle != nil || changed || !errors.As(err, &rejected) || rejected.TaskID != string(f.task.ID) {

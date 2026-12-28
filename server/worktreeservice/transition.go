@@ -33,31 +33,9 @@ type transitionAuthority = sessionruntime.WorktreeTransitionAuthority
 type transitionTargetSync = sessionruntime.WorktreeTransitionTargetSync
 
 func (s *Service) EnterWorktree(ctx context.Context, req *worktreepb.EnterRequest) (*worktreepb.ScheduledAcknowledgement, error) {
-	type reply struct {
-		ack *worktreepb.ScheduledAcknowledgement
-		err error
-	}
-	result := make(chan reply, 1)
-	_, err := s.operations.Start(ctx, func(scope operation.OperationScope) error {
-		scheduled := false
-		ack, runErr := s.enterWorktree(scope, req, func(ack *worktreepb.ScheduledAcknowledgement) {
-			scheduled = true
-			result <- reply{ack: ack}
-		})
-		if !scheduled {
-			result <- reply{ack: ack, err: runErr}
-		}
-		return runErr
+	return operation.RunScheduled(ctx, s.operations, func(scope operation.OperationScope, scheduled func(*worktreepb.ScheduledAcknowledgement)) (*worktreepb.ScheduledAcknowledgement, error) {
+		return s.enterWorktree(scope, req, scheduled)
 	})
-	if err != nil {
-		return nil, err
-	}
-	select {
-	case outcome := <-result:
-		return outcome.ack, outcome.err
-	case <-ctx.Done():
-		return nil, context.Cause(ctx)
-	}
 }
 
 func (s *Service) enterWorktree(scope operation.OperationScope, req *worktreepb.EnterRequest, scheduled func(*worktreepb.ScheduledAcknowledgement)) (*worktreepb.ScheduledAcknowledgement, error) {

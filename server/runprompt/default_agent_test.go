@@ -7,6 +7,7 @@ import (
 
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/requestfixture"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
 	"core/server/sessionstore"
@@ -55,6 +56,7 @@ func TestHeadlessDefaultSelectionSurvivesRuntimeActivation(t *testing.T) {
 		)
 
 		client := NewInProcessRunPromptClient(HeadlessBootstrap{
+			Operations:       sessionfixture.Operations(t),
 			SessionLaunch:    newTestHeadlessSessionLaunch(t, cfg, containerDir, authManager, persistence),
 			RuntimeAuthority: authority,
 			LiveRunObserver:  liveRunObserver,

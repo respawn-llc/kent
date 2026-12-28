@@ -12,6 +12,8 @@ import (
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 )
 
+var ErrRunProgressOverflow = errors.New("run progress overflow")
+
 type RunSelectionRejectedError struct {
 	Reason chatsettingspb.MutationRejectionReason
 }

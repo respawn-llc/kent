@@ -14,25 +14,25 @@ import (
 func (c *Remote) CreateProject(ctx context.Context, request *projectpb.CreateProjectRequest) (*projectpb.CreateProjectSuccess, error) {
 	return callDetailedBinary(c, ctx, projectCatalogMethod("Create"), request,
 		&projectpb.CreateProjectResult{},
-		projectMutationGeneratedError)
+		projectGeneratedError)
 }
 
 func (c *Remote) UpdateProject(ctx context.Context, request *projectpb.UpdateProjectRequest) (*projectpb.UpdateProjectSuccess, error) {
 	return callDetailedBinary(c, ctx, projectCatalogMethod("Update"), request,
 		&projectpb.UpdateProjectResult{},
-		projectMutationGeneratedError)
+		projectGeneratedError)
 }
 
 func (c *Remote) SetDefaultWorkspace(ctx context.Context, request *projectpb.SetDefaultWorkspaceRequest) (*projectpb.SetDefaultWorkspaceSuccess, error) {
 	return callDetailedBinary(c, ctx, projectCatalogMethod("SetDefaultWorkspace"), request,
 		&projectpb.SetDefaultWorkspaceResult{},
-		projectMutationGeneratedError)
+		projectGeneratedError)
 }
 
 func (c *Remote) UnlinkWorkspaceFromProject(ctx context.Context, request *projectpb.UnlinkWorkspaceRequest) (*projectpb.UnlinkWorkspaceSuccess, error) {
 	response, err := callDetailedBinary(c, ctx, projectCatalogMethod("UnlinkWorkspace"), request,
 		&projectpb.UnlinkWorkspaceResult{},
-		projectMutationGeneratedError)
+		projectGeneratedError)
 	if err != nil {
 		return nil, err
 	}
@@ -47,9 +47,9 @@ func (c *Remote) UnlinkWorkspaceFromProject(ctx context.Context, request *projec
 }
 
 func (c *Remote) DeleteProject(ctx context.Context, request *projectpb.DeleteProjectRequest) (*projectpb.DeleteProjectSuccess, error) {
-	response, err := callGeneratedBinary(c, ctx, projectCatalogMethod("Delete"), request,
+	response, err := callDetailedBinary(c, ctx, projectCatalogMethod("Delete"), request,
 		&projectpb.DeleteProjectResult{},
-		projectNotFoundGeneratedError)
+		projectGeneratedError)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ func (c *Remote) DeleteProject(ctx context.Context, request *projectpb.DeletePro
 func (c *Remote) AttachWorkspaceToProject(ctx context.Context, request *projectpb.AttachWorkspaceRequest) (*projectpb.AttachWorkspaceSuccess, error) {
 	response, err := callDetailedBinary(c, ctx, projectCatalogMethod("AttachWorkspace"), request,
 		&projectpb.AttachWorkspaceResult{},
-		projectMutationGeneratedError)
+		projectGeneratedError)
 	if err != nil {
 		return nil, err
 	}
@@ -83,11 +83,17 @@ func (c *Remote) AttachWorkspaceToProject(ctx context.Context, request *projectp
 func (c *Remote) RebindWorkspace(ctx context.Context, request *projectpb.RebindWorkspaceRequest) (*projectpb.RebindWorkspaceSuccess, error) {
 	return callDetailedBinary(c, ctx, projectCatalogMethod("RebindWorkspace"), request,
 		&projectpb.RebindWorkspaceResult{},
-		projectMutationGeneratedError)
+		projectGeneratedError)
 }
 
-func projectMutationGeneratedError(code string, detail proto.Message) error {
+func projectGeneratedError(code string, detail proto.Message) error {
 	switch typed := detail.(type) {
+	case *projectpb.InvalidProjectKeyDetails:
+		return serverapi.ErrInvalidProjectKey
+	case *projectpb.ProjectKeyNotFoundDetails:
+		return serverapi.ProjectKeyNotFoundError{ProjectKey: typed.ProjectKey}
+	case *projectpb.WorkspaceBindingAmbiguousDetails:
+		return protoapi.WorkspaceBindingAmbiguousFromProto(typed)
 	case *projectpb.ProjectKeyConflictDetails:
 		return serverapi.ProjectKeyConflictError{ProjectKey: typed.ProjectKey}
 	case *projectpb.ProjectNotFoundDetails:

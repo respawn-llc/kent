@@ -138,7 +138,28 @@ func TestReconcileCurrentNodeResumePreservesApprovalSources(t *testing.T) {
 	}
 }
 
-func TestCurrentNodeStartContextDerivesContinuationFromOutgoingEdges(t *testing.T) {
+func TestCompletionSchemaCanChangeBeforeCompaction(t *testing.T) {
+	for _, tc := range []struct {
+		mode workflow.ContextMode
+		want bool
+	}{
+		{workflow.ContextModeContinueSession, true},
+		{workflow.ContextModeCompactAndContinueSession, false},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			f := newImmediateContextCompletionFixture(t, tc.mode)
+			input, err := f.store.ResolveCurrentNodeStartContext(f.ctx, f.source.Reference)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := input.CompletionSchemaMayChange(f.ctx); err != nil || got != tc.want {
+				t.Fatalf("schema change before compaction = %v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTerminalTransitionKeepsCompletionSchema(t *testing.T) {
 	ctx, store, binding := newTestStoreContext(t)
 	workflowID := createValidWorkflow(t, ctx, store)
 	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(_ workflow.Definition, req *WorkflowGraphSaveRequest) {
@@ -159,8 +180,8 @@ func TestCurrentNodeStartContextDerivesContinuationFromOutgoingEdges(t *testing.
 	if input.ContextMode != workflow.ContextModeNewSession {
 		t.Fatalf("entering context mode = %q, want new_session", input.ContextMode)
 	}
-	if !input.HasContinueSessionOutgoingEdge {
-		t.Fatal("current-node start context did not derive its continuation fact from outgoing edges")
+	if changed, err := input.CompletionSchemaMayChange(ctx); changed || err != nil {
+		t.Fatalf("terminal has no subsequent model request: %v", err)
 	}
 }
 

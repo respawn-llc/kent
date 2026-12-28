@@ -29,6 +29,7 @@ import (
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
+	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
@@ -82,6 +83,38 @@ func newRunThinkingProviderFailureSession(t *testing.T) (*Core, *session.Store, 
 	return newRunThinkingSession(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 	})
+}
+
+func TestAcceptedRunCommitsFinalAfterCallerLeaves(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	app, store, client := newRunThinkingSession(t, func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-release
+		modelstub.WriteCompletedResponseStream(w, "done", 1, 1)
+	})
+	defer finish()
+	id, err := runtimeids.ParseSessionID(store.Meta().SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+		Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "continue",
+	}), nil)
+	finish()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller wait: %v", err)
+	}
+	request := &transcriptpb.LatestFinalAnswerRequest{SessionId: protoapi.SessionSelectorToProto(id)}
+	testsetup.RequireUntil(t, time.Now().Add(5*time.Second), time.Millisecond, func() bool {
+		result, err := app.SessionViewClient().GetLatestCommittedAssistantFinalAnswer(t.Context(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Answer != nil
+	}, "accepted Run lost its final answer")
 }
 
 func TestChatShellPreparesDormantSessionWithoutModel(t *testing.T) {

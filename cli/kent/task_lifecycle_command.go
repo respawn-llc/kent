@@ -22,6 +22,7 @@ import (
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/proto"
@@ -452,23 +453,23 @@ func writeWorkflowExecutionTargetSelectionRequiredForCommand(
 	case requirement.GetConfiguredTargetUnavailable() != nil:
 		configured := requirement.GetConfiguredTargetUnavailable()
 		mode := protoapi.WorkflowExecutionTargetMode.FromProto(configured.Mode)
-		cause := serverapi.WorkflowUnavailableTargetCause(configured.Cause)
+		cause := protoapi.WorkflowUnavailableTargetCause.FromProto(configured.Cause)
 		fmt.Fprintf(stderr, "Execution target selection is required: configured target %s is unavailable (%s).\n", workflowConfiguredExecutionTargetSelector(taskConfiguredTargetJSON{Mode: mode, RequestedRef: configured.RequestedRef}), cause)
 	case requirement.GetOriginalTargetUnavailable() != nil:
 		cause := serverapi.WorkflowLockedTargetCause(requirement.GetOriginalTargetUnavailable().Cause)
 		fmt.Fprintf(stderr, "The original execution target cannot be reused (%s). Choose a replacement to continue.\n", cause)
 	}
 	fmt.Fprintln(stderr, "Rerun with one of:")
-	for _, selection := range []string{"none", "head", "default-branch", "ref:<revision>"} {
-		prefix := strings.TrimSpace(command)
-		if prefix != "" {
-			prefix += " "
-		}
-		branch := ""
-		if requirement.GetOriginalTargetUnavailable() != nil && selection != "none" {
-			branch = " --branch-name <new-branch-name>"
-		}
-		fmt.Fprintf(stderr, "  %s--execution-target %s%s\n", prefix, selection, branch)
+	prefix := strings.TrimSpace(command)
+	if prefix != "" {
+		prefix += " "
+	}
+	choices := taskTargetChoiceActions(nil)
+	if requirement.GetOriginalTargetUnavailable() != nil {
+		choices = taskFreshTargetChoiceActions(nil)
+	}
+	for _, choice := range choices {
+		fmt.Fprintf(stderr, "  %s%s\n", prefix, strings.Join(choice.Args, " "))
 	}
 	if requirement.GetOriginalTargetUnavailable() != nil {
 		fmt.Fprintln(stderr, "Managed replacements default to the Task Short ID when --branch-name is omitted. Existing branches are retained; choose another name if it collides.")
@@ -476,13 +477,13 @@ func writeWorkflowExecutionTargetSelectionRequiredForCommand(
 }
 
 func workflowConfiguredExecutionTargetSelector(target taskConfiguredTargetJSON) string {
-	if target.Mode == string(serverapi.WorkflowExecutionTargetModeCustomRef) {
+	if target.Mode == string(workflowcontract.ExecutionTargetModeCustomRef) {
 		if target.RequestedRef != nil {
 			return "ref:" + *target.RequestedRef
 		}
 		return "ref:<revision>"
 	}
-	return workflowExecutionTargetPolicySelector(workflowExecutionTargetPolicyJSON{Mode: serverapi.WorkflowExecutionTargetMode(target.Mode)})
+	return workflowExecutionTargetPolicySelector(workflowExecutionTargetPolicyJSON{Mode: workflowcontract.ExecutionTargetMode(target.Mode)})
 }
 
 func writeWorkflowExecutionTargetError(stderr io.Writer, taskSelector string, err error) bool {
@@ -525,18 +526,18 @@ func writeWorkflowExecutionTargetError(stderr io.Writer, taskSelector string, er
 }
 
 func workflowDefaultBranchResolutionFailureMessage(
-	code serverapi.WorkflowExecutionTargetResolutionErrorCode,
+	code workflowcontract.ExecutionTargetUnavailableCause,
 ) string {
 	switch code {
-	case serverapi.WorkflowExecutionTargetResolutionErrorDefaultBranchMissing:
+	case workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchMissing:
 		return "No local repository default branch could be identified."
-	case serverapi.WorkflowExecutionTargetResolutionErrorDefaultBranchAmbiguous:
+	case workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchAmbiguous:
 		return "Local repository default-branch metadata is ambiguous."
-	case serverapi.WorkflowExecutionTargetResolutionErrorInvalidRevision:
+	case workflowcontract.ExecutionTargetUnavailableCauseInvalidRevision:
 		return "The discovered repository default-branch reference could not be resolved."
-	case serverapi.WorkflowExecutionTargetResolutionErrorNonCommit:
+	case workflowcontract.ExecutionTargetUnavailableCauseNonCommit:
 		return "The discovered repository default-branch reference does not resolve to a commit."
-	case serverapi.WorkflowExecutionTargetResolutionErrorGitFailure:
+	case workflowcontract.ExecutionTargetUnavailableCauseGitFailure:
 		return "Git failed while resolving the repository default branch."
 	default:
 		return "The repository default branch could not be resolved."
@@ -1183,14 +1184,8 @@ func projectTaskSetupGuidance(action taskSetupObservedActionKind, taskRef string
 		retained = terminal.GetNotRequired().GetRetainedPreviousWorktree()
 	case terminal.GetFailed() != nil:
 		failed := terminal.GetFailed()
-		result := taskSetupGuidance{Outcome: taskSetupOutcomeObservedSetupFailure, Diagnostic: proto.String(failed.Diagnostic), ScriptPath: failed.ScriptPath}
-		if failed.RetainedWorktree != nil {
-			result.RetainedRoot = &failed.RetainedWorktree.Git.CanonicalRoot
-		}
-		if failed.RetainedPreviousWorktree != nil {
-			root := failed.RetainedPreviousWorktree.GetWorktree().GetGit().GetCanonicalRoot()
-			result.RetainedPreviousRoot = &root
-		}
+		result := taskSetupGuidance{Outcome: taskSetupOutcomeObservedSetupFailure, Diagnostic: proto.String(failed.Diagnostic), ScriptPath: failed.ScriptPath,
+			RetainedRoot: setupRoot(failed.RetainedWorktree), RetainedPreviousRoot: setupRoot(failed.RetainedPreviousWorktree.GetWorktree())}
 		if failed.RetryReadiness != worktreepb.SetupRetryReadiness_WORKTREE_SETUP_RETRY_READY {
 			result.Actions = inspection
 			return result, nil
@@ -1203,7 +1198,7 @@ func projectTaskSetupGuidance(action taskSetupObservedActionKind, taskRef string
 			result.Actions = taskFreshTargetChoiceActions(base)
 			return result, nil
 		}
-		selector, err := taskSetupExecutionTargetSelector(failed.ExecutionTarget)
+		selector, err := taskExecutionTargetSelector(failed.ExecutionTarget.Mode, failed.ExecutionTarget.CustomRef)
 		if err != nil {
 			return taskSetupGuidance{}, err
 		}
@@ -1214,11 +1209,17 @@ func projectTaskSetupGuidance(action taskSetupObservedActionKind, taskRef string
 	}
 	result := taskSetupGuidance{Outcome: taskSetupOutcomeCompleted}
 	if retained != nil {
-		root := retained.GetWorktree().GetGit().GetCanonicalRoot()
-		result.RetainedPreviousRoot = &root
+		result.RetainedPreviousRoot = setupRoot(retained.GetWorktree())
 		result.Actions = []taskSetupAction{{Kind: taskSetupActionListWorktrees, Args: []string{config.Command, "worktree", "list"}}}
 	}
 	return result, nil
+}
+
+func setupRoot(worktree *worktreepb.RegisteredFacts) *string {
+	if worktree == nil {
+		return nil
+	}
+	return &worktree.Git.CanonicalRoot
 }
 
 func taskTargetActions(base []string, current *string) []taskSetupAction {
@@ -1292,27 +1293,25 @@ func taskMoveRecoveryArgs(taskRef, targetNode string, project, commentary, trans
 func projectRetainedSetupGuidance(base []string, target *taskpb.ExecutionTargetSelection, setupErr *worktreecontract.SetupRetainedError) (taskSetupGuidance, error) {
 	var selector *string
 	if target != nil {
-		value, err := taskExecutionTargetSelector(target)
+		value, err := taskExecutionTargetSelector(target.Mode, target.CustomRef)
 		if err != nil {
 			return taskSetupGuidance{}, err
 		}
 		selector = &value
 	}
-	script := setupErr.Details.ScriptPath
-	diagnostic := setupErr.Details.Diagnostic
-	root := setupErr.Details.Worktree.Git.CanonicalRoot
-	var previousRoot *string
-	if retained := setupErr.Details.RetainedPreviousWorktree; retained != nil {
-		value := retained.Worktree.Git.CanonicalRoot
-		previousRoot = &value
+	details := setupErr.Details
+	result := taskSetupGuidance{
+		Diagnostic: &details.Diagnostic, ScriptPath: &details.ScriptPath,
+		RetainedRoot: setupRoot(details.Worktree), RetainedPreviousRoot: setupRoot(details.RetainedPreviousWorktree.GetWorktree()),
 	}
-	outcome := taskSetupOutcomeMoveSetupFailure
-	actions := taskTargetActions(base, selector)
-	if setupErr.Details.RecoveryDisposition == worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_FRESH_REPLACEMENT {
-		outcome = taskSetupOutcomeMoveReplacementSetupFailure
-		actions = taskFreshTargetChoiceActions(base)
+	if details.RecoveryDisposition == worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_FRESH_REPLACEMENT {
+		result.Outcome = taskSetupOutcomeMoveReplacementSetupFailure
+		result.Actions = taskFreshTargetChoiceActions(base)
+	} else {
+		result.Outcome = taskSetupOutcomeMoveSetupFailure
+		result.Actions = taskTargetActions(base, selector)
 	}
-	return taskSetupGuidance{Outcome: outcome, Diagnostic: &diagnostic, ScriptPath: &script, RetainedRoot: &root, RetainedPreviousRoot: previousRoot, Actions: actions}, nil
+	return result, nil
 }
 
 func writeTaskSetupFailure(stderr io.Writer, action taskSetupObservedActionKind, taskRef string, project *string, target *taskpb.ExecutionTargetSelection, err error) bool {
@@ -1346,8 +1345,8 @@ func taskSetupDiagnostic(value string) (*string, error) {
 	return &value, nil
 }
 
-func taskExecutionTargetSelector(target *taskpb.ExecutionTargetSelection) (string, error) {
-	switch target.Mode {
+func taskExecutionTargetSelector(mode workflowpb.ExecutionTargetMode, customRef *string) (string, error) {
+	switch mode {
 	case workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE:
 		return "none", nil
 	case workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD:
@@ -1355,27 +1354,8 @@ func taskExecutionTargetSelector(target *taskpb.ExecutionTargetSelection) (strin
 	case workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH:
 		return "default-branch", nil
 	case workflowpb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_CUSTOM_REF:
-		if target.CustomRef != nil {
-			return "ref:" + *target.CustomRef, nil
-		}
-	}
-	return "", errors.New("invalid recovery execution target")
-}
-
-func taskSetupExecutionTargetSelector(target *worktreepb.SetupExecutionTargetSelection) (string, error) {
-	if target == nil {
-		return "", errors.New("invalid recovery execution target")
-	}
-	switch target.Mode {
-	case worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_NONE:
-		return "none", nil
-	case worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_HEAD:
-		return "head", nil
-	case worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_DEFAULT_BRANCH:
-		return "default-branch", nil
-	case worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_CUSTOM_REF:
-		if target.CustomRef != nil {
-			return "ref:" + *target.CustomRef, nil
+		if customRef != nil {
+			return "ref:" + *customRef, nil
 		}
 	}
 	return "", errors.New("invalid recovery execution target")

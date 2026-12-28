@@ -235,6 +235,7 @@ func (s *Core) runPromptClientForProjectContext(projectCtx projectContext) apico
 
 func (s *Core) headlessBootstrap() runprompt.HeadlessBootstrap {
 	return runprompt.HeadlessBootstrap{
+		Operations:             s.operations,
 		Metadata:               s.metadataStore,
 		PromptHistory:          s.metadataStore,
 		RuntimeAuthority:       s.runtimeAuthority,

@@ -25,10 +25,6 @@ func (s OperationScope) Context() context.Context {
 	return s.ctx
 }
 
-type Operation struct {
-	done chan error
-}
-
 func NewOperationOwner() *OperationOwner {
 	return &OperationOwner{
 		operations: make(map[uint64]context.CancelCauseFunc),
@@ -37,43 +33,35 @@ func NewOperationOwner() *OperationOwner {
 
 // Run starts server-owned work and waits only as long as the caller observes it.
 func Run[T any](callerCtx context.Context, owner *OperationOwner, run func(OperationScope) (T, error)) (T, error) {
-	var result T
-	operation, err := owner.Start(callerCtx, func(scope OperationScope) error {
-		var runErr error
-		result, runErr = run(scope)
-		return runErr
+	return RunScheduled(callerCtx, owner, func(scope OperationScope, _ func(T)) (T, error) {
+		return run(scope)
 	})
-	if err != nil {
-		return result, err
-	}
-	if err := operation.Await(callerCtx); err != nil {
-		var empty T
-		return empty, err
-	}
-	return result, nil
 }
 
-func (o *OperationOwner) Start(
+// RunScheduled delivers the scheduling acknowledgement or the completed result,
+// whichever comes first. The owner tracks the work through completion.
+func RunScheduled[T any](
 	callerCtx context.Context,
-	run func(OperationScope) error,
-) (*Operation, error) {
+	o *OperationOwner,
+	run func(OperationScope, func(T)) (T, error),
+) (T, error) {
+	var empty T
 	if o == nil {
-		return nil, errors.New("operation owner is required")
+		return empty, errors.New("operation owner is required")
 	}
 	if run == nil {
-		return nil, errors.New("operation is required")
+		return empty, errors.New("operation is required")
 	}
 	if callerCtx == nil {
 		callerCtx = context.Background()
 	}
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(callerCtx))
-	operation := &Operation{done: make(chan error, 1)}
 
 	o.mu.Lock()
 	if o.closing {
 		o.mu.Unlock()
 		cancel(ErrOperationOwnerClosed)
-		return nil, ErrOperationOwnerClosed
+		return empty, ErrOperationOwnerClosed
 	}
 	o.nextID++
 	id := o.nextID
@@ -81,6 +69,12 @@ func (o *OperationOwner) Start(
 	o.wait.Add(1)
 	o.mu.Unlock()
 
+	type result struct {
+		value T
+		err   error
+	}
+	reply := make(chan result, 1)
+	var once sync.Once
 	go func() {
 		defer func() {
 			cancel(nil)
@@ -89,29 +83,20 @@ func (o *OperationOwner) Start(
 			o.mu.Unlock()
 			o.wait.Done()
 		}()
-		err := run(OperationScope{ctx: ctx})
+		value, err := run(OperationScope{ctx: ctx}, func(ack T) {
+			once.Do(func() { reply <- result{value: ack} })
+		})
 		// errors.Is would also suppress joined errors with independent failures.
 		if err != nil && err != context.Cause(ctx) && err != ctx.Err() {
 			slog.ErrorContext(ctx, "server operation failed", "error", err)
 		}
-		operation.done <- err
-		close(operation.done)
+		once.Do(func() { reply <- result{value: value, err: err} })
 	}()
-	return operation, nil
-}
-
-func (o *Operation) Await(ctx context.Context) error {
-	if o == nil {
-		return errors.New("operation is required")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	select {
-	case err := <-o.done:
-		return err
-	case <-ctx.Done():
-		return context.Cause(ctx)
+	case response := <-reply:
+		return response.value, response.err
+	case <-callerCtx.Done():
+		return empty, context.Cause(callerCtx)
 	}
 }
 

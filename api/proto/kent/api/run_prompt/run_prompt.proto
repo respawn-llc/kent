@@ -82,6 +82,8 @@ message Success {
   }
 }
 
+message ProgressOverflow {}
+
 message Error {
   string code = 1 [
     (buf.validate.field).string.min_len = 1,
@@ -111,6 +113,10 @@ message Error {
     kent.api.chat_settings.MutationRejected selection_rejected = 7 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "selection_rejected"
+    }];
+    ProgressOverflow progress_overflow = 8 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "progress_overflow"
     }];
   }
 }

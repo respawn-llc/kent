@@ -24,21 +24,3 @@ type EdgeSelectorApplicability struct {
 	Assignee SelectorApplicability
 	Thinking SelectorApplicability
 }
-
-func ResolveEdgeSelectorApplicability(
-	edge Edge,
-	source NodeKind,
-	target NodeKind,
-	fanOut bool,
-	catalog TargetAgentCatalog,
-	targetRole string,
-) EdgeSelectorApplicability {
-	return resolveTransitionSelectionPolicy(TransitionParameterContractRequest{
-		Edge:       edge,
-		SourceKind: source,
-		TargetKind: target,
-		TargetRole: targetRole,
-		FanOut:     fanOut,
-		Catalog:    catalog,
-	}).applicability
-}

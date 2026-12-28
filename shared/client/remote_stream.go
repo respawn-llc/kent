@@ -33,13 +33,13 @@ func (c *Remote) SubscribeAttentionNotifications(ctx context.Context, req *empty
 func (c *Remote) SubscribeWorkflowProject(ctx context.Context, req *pb.ProjectSubscribeRequest) (rpccontract.WorkflowEventSubscription, error) {
 	result := &pb.ProjectSubscriptionStartResult{}
 	return subscribeGeneratedBinary[pb.ProjectEvent](c, ctx, workflowMethod("ProjectSubscriptionService", "Subscribe"), req,
-		result, nil, typedFailure(workflowEntityGeneratedError[*pb.ProjectSubscriptionStartError]), binaryStreamCompletionError)
+		result, nil, byDetail[*pb.ProjectSubscriptionStartError](workflowGeneratedError), binaryStreamCompletionError)
 }
 
 func (c *Remote) SubscribeWorkflow(ctx context.Context, req *pb.WorkflowSubscribeRequest) (rpccontract.WorkflowEventSubscription, error) {
 	result := &pb.WorkflowSubscriptionStartResult{}
 	return subscribeGeneratedBinary[pb.ProjectEvent](c, ctx, workflowMethod("WorkflowSubscriptionService", "Subscribe"), req,
-		result, nil, typedFailure(workflowEntityGeneratedError[*pb.WorkflowSubscriptionStartError]), binaryStreamCompletionError)
+		result, nil, byDetail[*pb.WorkflowSubscriptionStartError](workflowGeneratedError), binaryStreamCompletionError)
 }
 
 func (s *remoteSubscription[Event]) Next(ctx context.Context) (Event, error) {
