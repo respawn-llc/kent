@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"core/server/workflow"
-	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 )
 
 func TestLinkedWorkflowDeletePreservesOtherProjectPendingApproval(t *testing.T) {
@@ -33,12 +32,12 @@ func TestLinkedWorkflowDeletePreservesOtherProjectPendingApproval(t *testing.T) 
 	if err != nil || completed.PendingApproval == nil {
 		t.Fatalf("create survivor approval: %+v, %v", completed, err)
 	}
-	impact, err := store.PreviewLinkedWorkflowDelete(ctx, selectedLink.ID, pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_ONLY)
+	impact, err := store.PreviewLinkedWorkflowDelete(ctx, selectedLink.ID, false)
 	if err != nil || impact.TaskCount != 1 || impact.PendingApprovalCount != 0 {
 		t.Fatalf("selected link impact: %+v, %v", impact, err)
 	}
 	result, err := store.DeleteLinkedWorkflowTasks(ctx, impact, []string{string(deleted.ID)}, nil)
-	if err != nil || !result.Deleted {
+	if err != nil || result.Blockers.Blocked() {
 		t.Fatalf("selected link deletion: %+v, %v", result, err)
 	}
 	if approvals, err := store.ListPendingApprovals(ctx, deleted.ID); err != nil || len(approvals) != 0 {

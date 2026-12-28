@@ -86,12 +86,12 @@ func (s *Service) installNewWorkflowFile(ctx context.Context, destination *pb.Fi
 		return nil, err
 	}
 	f := WorkflowFileSelection{WorkspaceID: workspaceID, Document: doc, Base: fileBase(raw), Source: &pb.FileSourceStatus{Path: path}}
-	status, root, err := s.inspectWorkflowFile(ctx, f)
+	root, err := s.inspectWorkflowFile(ctx, f)
 	if err != nil {
 		return nil, err
 	}
-	result := &pb.FileSaveResponse{Source: status}
-	if status.Outcome == pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT {
+	result := &pb.FileSaveResponse{Source: f.Source}
+	if f.Source.Outcome == pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT {
 		result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SOURCE_ERROR
 		return result, nil
 	}

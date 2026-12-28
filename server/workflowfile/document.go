@@ -229,7 +229,7 @@ func Decode(data []byte) (*Document, error) {
 type Header struct {
 	ID       *runtimeids.WorkflowID `yaml:"id"`
 	Revision *int64                 `yaml:"revision"`
-	Version  int                    `yaml:"schema_version"`
+	Version  *int                   `yaml:"-"`
 }
 
 // Decode retains the first document's readable identity on a body or stream error.
@@ -239,18 +239,30 @@ func (header *Header) Decode(data []byte) (*Document, error) {
 	if err := dec.Decode(tree); err != nil {
 		return nil, err
 	}
-	headerErr := tree.Decode(header)
-	if header.Version != SchemaVersion {
-		return nil, UnsupportedVersion{header.Version}
+	raw := struct {
+		*Header `yaml:",inline"`
+		Version yaml.Node `yaml:"schema_version"`
+	}{Header: header}
+	headerErr := tree.Decode(&raw)
+	var version *int
+	if err := raw.Version.Decode(&version); err != nil {
+		return nil, err
+	}
+	header.Version = version
+	if version != nil && *version != SchemaVersion {
+		return nil, UnsupportedVersion{*version}
+	}
+	if headerErr != nil {
+		return nil, headerErr
+	}
+	if version == nil {
+		return nil, errors.New("expected a Workflow schema version")
 	}
 	if err := dec.Decode(new(yaml.Node)); err != io.EOF {
 		if err != nil {
 			return nil, err
 		}
 		return nil, errors.New("expected one workflow document")
-	}
-	if headerErr != nil {
-		return nil, headerErr
 	}
 	d := Document{tree: tree}
 	if err := tree.Decode(&d.Definition); err != nil {

@@ -117,10 +117,14 @@ WITH locations AS (
     FROM json_each(CAST(sqlc.arg(locations_json) AS TEXT)) a
     CROSS JOIN workspaces w ON w.canonical_root_path = a.key
 )
-SELECT sqlc.embed(s), l.path AS candidate_path FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id AND s.path = l.path
-UNION ALL
-SELECT sqlc.embed(s), l.path AS candidate_path FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id
-WHERE CAST(sqlc.arg(ignore_name_case) AS BOOLEAN) AND s.path = l.path COLLATE kent_label_casefold_v1 AND s.path <> l.path;
+SELECT s.* FROM locations l CROSS JOIN workflow_sources s ON s.workspace_id IS l.workspace_id AND s.path = l.path;
+
+-- name: WorkflowSourceLocationPage :many
+SELECT s.workflow_id, s.path, w.canonical_root_path
+FROM workflow_sources s LEFT JOIN workspaces w ON w.id = s.workspace_id
+WHERE s.workflow_id > COALESCE(sqlc.narg(after_id), zeroblob(0))
+ORDER BY s.workflow_id
+LIMIT sqlc.arg(page_size);
 
 -- name: GetWorkflowSource :one
 SELECT * FROM workflow_sources WHERE workflow_id = ?;

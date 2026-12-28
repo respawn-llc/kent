@@ -8,50 +8,71 @@ import (
 	"slices"
 
 	"core/server/metadata/sqlitegen"
-	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
-	"google.golang.org/protobuf/proto"
+	"core/shared/runtimeids"
 )
 
 type LinkedWorkflowDeleteImpact struct {
-	sqlitegen.GetLinkedWorkflowDeleteImpactRow
-	Mode pb.FileDeleteMode
+	LinkID                  string
+	ProjectID               string
+	WorkflowID              runtimeids.WorkflowID
+	Version                 int64
+	TaskCount               int64
+	CurrentNodeCount        int64
+	PendingApprovalCount    int64
+	DeleteFile              bool
+	Path                    sql.NullString
+	OtherProjectCount       int64
+	DefaultReplacementCount int64
 }
 
 type LinkedWorkflowDeleteResult struct {
-	Deleted  bool
 	Impact   LinkedWorkflowDeleteImpact
-	Blockers *pb.FileDeletePreviewResponse_Blockers
+	Blockers LinkedWorkflowDeleteBlockers
 	TaskAttentionResolution
 }
 
-func (i LinkedWorkflowDeleteImpact) Blockers(replacementDefault *string) *pb.FileDeletePreviewResponse_Blockers {
-	b := &pb.FileDeletePreviewResponse_Blockers{CurrentNodes: i.CurrentNodeCount, PendingApprovals: i.PendingApprovalCount}
+type LinkedWorkflowDeleteBlockers struct {
+	ImpactChanged    bool
+	CurrentNodes     int64
+	PendingApprovals int64
+	DefaultRequired  int64
+}
+
+func (b LinkedWorkflowDeleteBlockers) Blocked() bool {
+	return b != (LinkedWorkflowDeleteBlockers{})
+}
+
+func (i LinkedWorkflowDeleteImpact) Blockers(replacementDefault *string) LinkedWorkflowDeleteBlockers {
+	b := LinkedWorkflowDeleteBlockers{CurrentNodes: i.CurrentNodeCount, PendingApprovals: i.PendingApprovalCount}
 	if replacementDefault == nil {
 		b.DefaultRequired = i.DefaultReplacementCount
 	}
 	return b
 }
 
-func (s *Store) PreviewLinkedWorkflowDelete(ctx context.Context, linkID string, mode pb.FileDeleteMode) (LinkedWorkflowDeleteImpact, error) {
-	return linkedWorkflowDeleteImpact(ctx, s.queries, linkID, mode)
+func (s *Store) PreviewLinkedWorkflowDelete(ctx context.Context, linkID string, deleteFile bool) (LinkedWorkflowDeleteImpact, error) {
+	return linkedWorkflowDeleteImpact(ctx, s.queries, linkID, deleteFile)
 }
 
-func linkedWorkflowDeleteImpact(ctx context.Context, q *sqlitegen.Queries, linkID string, mode pb.FileDeleteMode) (LinkedWorkflowDeleteImpact, error) {
-	if mode != pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_ONLY && mode != pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_AND_FILE {
-		return LinkedWorkflowDeleteImpact{}, fmt.Errorf("invalid Workflow file deletion mode: %v", mode)
-	}
+func linkedWorkflowDeleteImpact(ctx context.Context, q *sqlitegen.Queries, linkID string, deleteFile bool) (LinkedWorkflowDeleteImpact, error) {
 	row, err := q.GetLinkedWorkflowDeleteImpact(ctx, linkID)
 	if err != nil {
 		return LinkedWorkflowDeleteImpact{}, err
 	}
-	if mode == pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_ONLY {
-		row.OtherProjectCount, row.DefaultReplacementCount = 0, 0
-		row.Path = sql.NullString{}
-	} else if row.Path.Valid && row.CanonicalRootPath.Valid {
-		row.Path.String = filepath.Join(row.CanonicalRootPath.String, row.Path.String)
+	impact := LinkedWorkflowDeleteImpact{
+		LinkID: row.LinkID, ProjectID: row.ProjectID, WorkflowID: row.WorkflowID, Version: row.Version,
+		TaskCount: row.TaskCount, CurrentNodeCount: row.CurrentNodeCount, PendingApprovalCount: row.PendingApprovalCount,
+		DeleteFile: deleteFile,
 	}
-	row.CanonicalRootPath = sql.NullString{}
-	return LinkedWorkflowDeleteImpact{row, mode}, nil
+	if deleteFile {
+		impact.OtherProjectCount = row.OtherProjectCount
+		impact.DefaultReplacementCount = row.DefaultReplacementCount
+		impact.Path = row.Path
+		if impact.Path.Valid && row.CanonicalRootPath.Valid {
+			impact.Path.String = filepath.Join(row.CanonicalRootPath.String, impact.Path.String)
+		}
+	}
+	return impact, nil
 }
 
 func (s *Store) ListLinkedWorkflowTaskIDs(ctx context.Context, linkID string) ([]string, error) {
@@ -68,7 +89,7 @@ func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWor
 	if _, err := q.AcquireProjectDeleteWriteLock(ctx, current.ProjectID); err != nil {
 		return LinkedWorkflowDeleteResult{}, err
 	}
-	impact, err := linkedWorkflowDeleteImpact(ctx, q, current.LinkID, current.Mode)
+	impact, err := linkedWorkflowDeleteImpact(ctx, q, current.LinkID, current.DeleteFile)
 	if err != nil {
 		return LinkedWorkflowDeleteResult{}, err
 	}
@@ -78,7 +99,7 @@ func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWor
 	}
 	result := LinkedWorkflowDeleteResult{Impact: impact, Blockers: impact.Blockers(replacementDefault)}
 	result.Blockers.ImpactChanged = current != impact || !slices.Equal(taskIDs, admittedTaskIDs)
-	if !proto.Equal(result.Blockers, &pb.FileDeletePreviewResponse_Blockers{}) {
+	if result.Blockers.Blocked() {
 		return result, nil
 	}
 	result.TaskAttentionResolution, err = s.workflowTasksAttentionResolution(ctx, q, taskIDs)
@@ -100,7 +121,7 @@ func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWor
 	if deleted != impact.TaskCount {
 		return LinkedWorkflowDeleteResult{}, fmt.Errorf("delete Tasks for Workflow link %q: deleted %d, expected %d", impact.LinkID, deleted, impact.TaskCount)
 	}
-	if impact.Mode == pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_AND_FILE {
+	if impact.DeleteFile {
 		blocker, err := unlinkUnreferencedWorkflow(ctx, q, now, impact.ProjectID, impact.LinkID, replacementDefault)
 		if err != nil {
 			return LinkedWorkflowDeleteResult{}, err
@@ -113,6 +134,5 @@ func (s *Store) DeleteLinkedWorkflowTasks(ctx context.Context, current LinkedWor
 	if err := tx.Commit(); err != nil {
 		return LinkedWorkflowDeleteResult{}, err
 	}
-	result.Deleted = true
 	return result, nil
 }

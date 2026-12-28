@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"core/server/chatcontext"
+	"core/server/metadata"
 	"core/server/workflow"
 	"core/server/workflowfile"
 	"core/server/workflowstore"
@@ -48,12 +49,46 @@ func (f WorkflowFileSelection) applyRequest() workflowstore.FileApplyRequest {
 	return req
 }
 
-func (s *Service) inspectWorkflowFile(ctx context.Context, f WorkflowFileSelection) (*pb.FileSourceStatus, *string, error) {
-	status, root, err := s.store.InspectWorkflowFileSource(ctx, f.applyRequest())
-	if f.Source.Diagnostic != nil && status.Outcome != pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT {
-		status.Outcome, status.Diagnostic = f.Source.Outcome, f.Source.Diagnostic
+func (s *Service) inspectWorkflowFile(ctx context.Context, f WorkflowFileSelection) (*string, error) {
+	req := f.applyRequest()
+	source, err := s.metadata.ResolveWorkflowSource(ctx, req.Definition.ID, req.Path, req.WorkspaceID)
+	if err != nil {
+		return nil, f.observeRevision(nil, err)
 	}
-	return status, root, err
+	f.Source.Revision = &req.Definition.Revision
+	return source.ValidationRoot, f.observeRevision(req.CompareRevision(source), nil)
+}
+
+var sourceConflicts = map[metadata.SourceConflictReason]pb.FileSourceStatus_Conflict{
+	metadata.SourceUUIDChanged:     pb.FileSourceStatus_CONFLICT_CHANGED_UUID,
+	metadata.SourceUUIDAtOtherPath: pb.FileSourceStatus_CONFLICT_UUID_AT_OTHER_PATH,
+	metadata.SourceMultipleClaims:  pb.FileSourceStatus_CONFLICT_MULTIPLE_CLAIMS,
+}
+
+func (f WorkflowFileSelection) identityConflict(conflict metadata.WorkflowSourceConflict) {
+	f.Source.Outcome = pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT
+	f.Source.Diagnostic, f.Source.Conflict = fileDiagnostic(conflict), new(sourceConflicts[conflict.Reason])
+}
+
+func (f WorkflowFileSelection) observeRevision(r *workflowstore.FileRevision, err error) error {
+	if r != nil {
+		f.Source.AppliedRevision = r.Applied
+		if f.Source.Diagnostic == nil {
+			f.Source.Outcome = revisionOutcomes[r.State]
+		}
+	}
+	if conflict, ok := errors.AsType[metadata.WorkflowSourceConflict](err); ok {
+		f.identityConflict(conflict)
+		return nil
+	}
+	return err
+}
+
+var revisionOutcomes = map[workflowstore.RevisionState]pb.FileSourceOutcome{
+	workflowstore.Unapplied:          pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNAPPLIED,
+	workflowstore.UpdateAvailable:    pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_AVAILABLE,
+	workflowstore.RevisionMatches:    pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MATCHING,
+	workflowstore.IneligibleRevision: pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_INELIGIBLE,
 }
 
 func (s *Service) workflowFilePath(ctx context.Context, path string, workspaceID, projectID *string) (string, *string, error) {
@@ -83,8 +118,13 @@ func (s *Service) readSelectedWorkflowFile(ctx context.Context, selection *pb.Fi
 }
 
 func readWorkflowFileAt(path string, workspaceID *string, candidate *workflowfile.Document) WorkflowFileSelection {
+	return readWorkflowBytes(path, workspaceID).decode(candidate)
+}
+
+func readWorkflowBytes(path string, workspaceID *string) WorkflowFileSelection {
 	f := WorkflowFileSelection{WorkspaceID: workspaceID, Source: &pb.FileSourceStatus{Path: path}}
-	sourceError := func(kind pb.FileSourceOutcome, err error) WorkflowFileSelection {
+	sourceError := func(err error) WorkflowFileSelection {
+		kind := pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNREADABLE
 		if errors.Is(err, fs.ErrNotExist) {
 			kind = pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MISSING
 		}
@@ -94,29 +134,38 @@ func readWorkflowFileAt(path string, workspaceID *string, candidate *workflowfil
 	resolved, err := resolveWorkflowFilePath(path, config.ResolveExistingPathRealPath)
 	f.Source.Path = resolved
 	if err != nil {
-		return sourceError(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNREADABLE, err)
+		return sourceError(err)
 	}
 	info, err := os.Stat(resolved)
 	if err == nil && !info.Mode().IsRegular() {
 		err = fmt.Errorf("expected a regular Workflow file at %q", resolved)
 	}
 	if err != nil {
-		return sourceError(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNREADABLE, err)
+		return sourceError(err)
 	}
 	f.permissions = new(info.Mode().Perm())
 	data, err := os.ReadFile(resolved)
 	if err != nil {
-		return sourceError(pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNREADABLE, err)
+		return sourceError(err)
 	}
 	f.Base = fileBase(data)
+	return f
+}
+
+func (f WorkflowFileSelection) decode(candidate *workflowfile.Document) WorkflowFileSelection {
+	if f.Base == nil {
+		return f
+	}
+	data := f.Base.AuthoredBytes
 	var header workflowfile.Header
+	var err error
 	f.Document = candidate
 	if !candidate.Matches(data) {
 		f.Document, err = header.Decode(data)
 	}
 	if err != nil {
 		f.id, f.Source.Revision = header.ID, header.Revision
-		if header.Revision != nil && *header.Revision <= 0 {
+		if header.Version == nil || header.Revision != nil && *header.Revision <= 0 {
 			f.Source.Revision = nil
 		}
 		kind := pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_MALFORMED
@@ -124,7 +173,9 @@ func readWorkflowFileAt(path string, workspaceID *string, candidate *workflowfil
 		if errors.As(err, &unsupported) {
 			kind = pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_UNSUPPORTED
 		}
-		return sourceError(kind, workflowfile.DecodeError{Path: resolved, Cause: err})
+		f.Source.Outcome = kind
+		f.Source.Diagnostic = fileDiagnostic(workflowfile.DecodeError{Path: f.Source.Path, Cause: err})
+		return f
 	}
 	f.id, f.Source.Outcome, f.Source.Revision = &f.Document.ID, pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_READ, &f.Document.Revision
 	return f
@@ -149,8 +200,8 @@ func (s *Service) WorkflowFileSourceStatus(ctx context.Context, selection *pb.Fi
 	if err != nil || f.Source.Diagnostic != nil {
 		return f.Source, err
 	}
-	status, _, err := s.inspectWorkflowFile(ctx, f)
-	return status, err
+	_, err = s.inspectWorkflowFile(ctx, f)
+	return f.Source, err
 }
 
 func (s *Service) readFileTarget(ctx context.Context, req *pb.FileTarget) (f WorkflowFileSelection, err error) {
@@ -187,9 +238,8 @@ func (s *Service) OpenWorkflowFile(ctx context.Context, req *pb.FileTarget, sett
 	if f.Source.Diagnostic != nil {
 		return result, nil
 	}
-	status, root, err := s.inspectWorkflowFile(ctx, f)
-	result.Source = status
-	if err == nil && status.Outcome == pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT {
+	root, err := s.inspectWorkflowFile(ctx, f)
+	if err == nil && f.Source.Outcome == pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT {
 		if req.GetProject() != nil {
 			return result, nil
 		}

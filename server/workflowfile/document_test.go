@@ -285,6 +285,10 @@ func TestDecodeGraph(t *testing.T) {
 }
 
 func TestSchemaVersions(t *testing.T) {
+	var conversion *yaml.TypeError
+	if _, err := Decode([]byte("schema_version: [1]\n")); !errors.As(err, &conversion) {
+		t.Fatalf("expected YAML conversion error, got %v", err)
+	}
 	for _, trailing := range []string{"", "\n---\n{}", "\n---\nnodes: ["} {
 		var newer UnsupportedVersion
 		if _, err := Decode([]byte("<<: {schema_version: 2, revision: bad}\nnodes: null" + trailing)); !errors.As(err, &newer) || newer.Version != 2 {

@@ -22,14 +22,40 @@ func fileCandidateDiagnostic(err error) *pb.FileCandidateDiagnostic {
 	if err == nil {
 		return nil
 	}
-	out := &pb.FileCandidateDiagnostic{Diagnostic: err.Error()}
 	var issue workflowstore.FileGraphIssue
 	if errors.As(err, &issue) {
-		out.Node, out.Transition, out.ReferencedKey = (*string)(issue.Node), (*string)(issue.Transition), (*string)(issue.ReferencedKey)
-		out.Input, out.InvalidKind = issue.Input, (*string)(issue.Kind)
-		out.Branch, out.Provider = branchRef(issue.Branch), branchRef(issue.Provider)
+		return &pb.FileCandidateDiagnostic{Issue: &pb.FileCandidateDiagnostic_Graph{Graph: &pb.FileGraphIssue{
+			Reason: fileGraphIssueReasons[issue.Reason],
+			Node:   (*string)(issue.Node), Transition: (*string)(issue.Transition), ReferencedKey: (*string)(issue.ReferencedKey),
+			Input: issue.Input, InvalidKind: (*string)(issue.Kind), Branch: branchRef(issue.Branch), Provider: branchRef(issue.Provider),
+		}}}
 	}
-	return out
+	var invalid workflowstore.FileAuthoredNodeIssues
+	if errors.As(err, &invalid) {
+		authored := &pb.FileAuthoredNodeIssues{}
+		for _, issue := range invalid {
+			authored.Issues = append(authored.Issues, &pb.FileAuthoredNodeIssues_Issue{
+				Node: string(*issue.NodeKey), FieldName: issue.FieldName, Code: fileAuthoredNodeIssueCodes[issue.Code],
+				NodeKind: (*string)(issue.NodeKind), CompletionMode: issue.CompletionMode,
+			})
+		}
+		return &pb.FileCandidateDiagnostic{Issue: &pb.FileCandidateDiagnostic_AuthoredNodes{AuthoredNodes: authored}}
+	}
+	return &pb.FileCandidateDiagnostic{Issue: &pb.FileCandidateDiagnostic_Diagnostic{Diagnostic: err.Error()}}
+}
+
+var fileGraphIssueReasons = map[workflowstore.FileGraphReason]pb.FileGraphIssueReason{
+	workflowstore.FileUnknownGroup:        pb.FileGraphIssueReason_FILE_GRAPH_ISSUE_REASON_UNKNOWN_GROUP,
+	workflowstore.FileUnknownJoinProvider: pb.FileGraphIssueReason_FILE_GRAPH_ISSUE_REASON_UNKNOWN_JOIN_PROVIDER,
+	workflowstore.FileUnknownSource:       pb.FileGraphIssueReason_FILE_GRAPH_ISSUE_REASON_UNKNOWN_SOURCE,
+	workflowstore.FileUnknownTarget:       pb.FileGraphIssueReason_FILE_GRAPH_ISSUE_REASON_UNKNOWN_TARGET,
+	workflowstore.FileInvalidNodeKind:     pb.FileGraphIssueReason_FILE_GRAPH_ISSUE_REASON_INVALID_NODE_KIND,
+}
+
+var fileAuthoredNodeIssueCodes = map[workflow.ValidationErrorCode]pb.FileAuthoredNodeIssueCode{
+	workflow.CodeInapplicableNodeField:     pb.FileAuthoredNodeIssueCode_FILE_AUTHORED_NODE_ISSUE_CODE_INAPPLICABLE_FIELD,
+	workflow.CodeNonAgentCompletionMode:    pb.FileAuthoredNodeIssueCode_FILE_AUTHORED_NODE_ISSUE_CODE_NON_AGENT_COMPLETION_MODE,
+	workflow.CodeUnsupportedCompletionMode: pb.FileAuthoredNodeIssueCode_FILE_AUTHORED_NODE_ISSUE_CODE_UNSUPPORTED_COMPLETION_MODE,
 }
 
 func branchRef(key *workflow.BranchKey) *pb.FileBranchKey {
@@ -91,7 +117,6 @@ var fileApplyOutcomes = map[workflowstore.ApplyOutcome]pb.FileApplyOutcome{
 	workflowstore.FileAlreadyApplied: pb.FileApplyOutcome_FILE_APPLY_OUTCOME_ALREADY_APPLIED,
 	workflowstore.FileIneligible:     pb.FileApplyOutcome_FILE_APPLY_OUTCOME_INELIGIBLE,
 	workflowstore.FileBlocked:        pb.FileApplyOutcome_FILE_APPLY_OUTCOME_BLOCKED,
-	workflowstore.FileSourceError:    pb.FileApplyOutcome_FILE_APPLY_OUTCOME_SOURCE_ERROR,
 }
 
 var fileReferenceReasons = map[workflowstore.FileReferenceReason]pb.FileReferenceReason{
@@ -103,11 +128,16 @@ var fileReferenceReasons = map[workflowstore.FileReferenceReason]pb.FileReferenc
 	workflowstore.FileParameterCollision: pb.FileReferenceReason_FILE_REFERENCE_REASON_PARAMETER_COLLISION,
 }
 
-func workflowFileApplyResponse(v workflowstore.FileApplyResult, err error) (*pb.FileApplyResponse, error) {
-	out := &pb.FileApplyResponse{Source: v.Source}
-	if err == nil {
-		out.Apply, err = fileApplyResult(v)
+func (f WorkflowFileSelection) applyResponse(v workflowstore.FileApplyResult, err error) (*pb.FileApplyResponse, error) {
+	out := &pb.FileApplyResponse{Source: f.Source}
+	if err = f.observeRevision(v.Source, err); err != nil {
+		return out, err
 	}
+	if f.Source.Diagnostic != nil {
+		out.Apply = &pb.FileApplyResult{Outcome: pb.FileApplyOutcome_FILE_APPLY_OUTCOME_SOURCE_ERROR}
+		return out, nil
+	}
+	out.Apply, err = fileApplyResult(v)
 	return out, err
 }
 

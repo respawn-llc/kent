@@ -34,6 +34,12 @@ type FileGraphIssue struct {
 
 func (e FileGraphIssue) Error() string { return string(e.Reason) }
 
+type FileAuthoredNodeIssues []workflow.ValidationError
+
+func (e FileAuthoredNodeIssues) Error() string {
+	return (WorkflowValidationError{Diagnostics: e}).Error()
+}
+
 func fileOrder[K comparable](old []fileIdentity[K], retained map[K]K, added []K, compare func(K, K) int) ([]fileIdentity[K], map[K]string) {
 	ids := map[K]string{}
 	var order []fileIdentity[K]
@@ -130,10 +136,10 @@ func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.
 	}
 	for _, item := range nodes {
 		n := doc.Nodes[f.Key(item.key)]
-		identity := workflow.NodeIdentity{WorkflowID: d.ID, ID: workflow.NodeID(item.id), Key: workflow.ModelKey(item.key), DisplayName: fileText(n.Name)}
+		identity := workflow.NodeIdentity{WorkflowID: d.ID, ID: workflow.NodeID(item.id), Key: item.key, DisplayName: fileText(n.Name)}
 		settings := workflow.AuthoredNodeSettings{Assignee: n.Assignee, CompletionMode: n.CompletionMode, ScriptPath: n.ScriptPath, HasJoinInputs: len(n.JoinInputProviders) > 0}
 		if issues := settings.Validate(identity, n.Kind); len(issues) > 0 {
-			return d, pairs, WorkflowValidationError{Diagnostics: issues}
+			return d, pairs, FileAuthoredNodeIssues(issues)
 		}
 		if n.Group != nil {
 			id, ok := gids[workflow.ModelKey(*n.Group)]

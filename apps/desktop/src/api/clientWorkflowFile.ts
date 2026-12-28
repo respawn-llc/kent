@@ -35,18 +35,28 @@ export function workflowProjectFileCatalog({ entries, nextOffset }: file.Project
   };
 }
 
-export const workflowFileOpen = withValidation<file.FileOpenResponseValid>;
+export function workflowFileOpen({ candidateDiagnostic, ...facts }: file.FileOpenResponseValid) {
+  return { ...withValidation(facts), candidateDiagnostic: candidateDiagnostic?.issue };
+}
 
 export function workflowFileApply(value: file.FileApplyResponseValid) {
   return { apply: value.apply ? fileApply(value.apply) : null, source: value.source ?? null };
 }
 
-function fileApply({ link, ...facts }: file.FileApplyResultValid) {
-  return { ...withValidation(facts), link: link && projectWorkflowLink(link) };
+function fileApply({ link, candidateDiagnostics, ...facts }: file.FileApplyResultValid) {
+  return {
+    ...withValidation(facts),
+    link: link && projectWorkflowLink(link),
+    candidateDiagnostics: candidateDiagnostics.map(({ issue }) => issue),
+  };
 }
 
-export function workflowFileSave({ apply, ...facts }: file.FileSaveResponseValid) {
-  return { ...withValidation(facts), apply: apply && fileApply(apply) };
+export function workflowFileSave({ apply, candidateDiagnostic, ...facts }: file.FileSaveResponseValid) {
+  return {
+    ...withValidation(facts),
+    apply: apply && fileApply(apply),
+    candidateDiagnostic: candidateDiagnostic?.issue,
+  };
 }
 
 export function workflowFileDeleteInput(

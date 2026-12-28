@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"core/server/chatcontext"
 	"core/server/workflow"
@@ -51,16 +50,15 @@ func (s *Service) saveWorkflowFile(ctx context.Context, req *pb.FileSaveRequest,
 	if live.Source.Revision == nil {
 		return result, nil
 	}
-	status, root, err := s.inspectWorkflowFile(ctx, live)
+	root, err := s.inspectWorkflowFile(ctx, live)
 	if err != nil {
 		return result, err
 	}
-	result.Source = status
-	if status.Outcome == pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT {
+	if live.Source.Outcome == pb.FileSourceOutcome_FILE_SOURCE_OUTCOME_IDENTITY_CONFLICT {
 		return result, nil
 	}
 
-	draft.next.Revision = max(*live.Source.Revision, status.GetAppliedRevision())
+	draft.next.Revision = max(*live.Source.Revision, live.Source.GetAppliedRevision())
 	if draft.next.Revision < math.MaxInt64 {
 		draft.next.Revision++
 	}
@@ -70,7 +68,7 @@ func (s *Service) saveWorkflowFile(ctx context.Context, req *pb.FileSaveRequest,
 		return result, nil
 	}
 	opts := workflowFileApplyOptions{confirmation: workflowFileConfirmation(req.Confirmation), saved: evidence}
-	candidate := WorkflowFileSelection{WorkspaceID: live.WorkspaceID, Document: doc, Base: fileBase(data), Source: status}
+	candidate := WorkflowFileSelection{WorkspaceID: live.WorkspaceID, Document: doc, Base: fileBase(data), Source: live.Source}
 	return result, s.saveFileCandidate(ctx, result, candidate, root, settings, &live, opts, apply)
 }
 
@@ -104,31 +102,18 @@ func (s *Service) saveFileCandidate(ctx context.Context, result *pb.FileSaveResp
 			return err
 		}
 		blocked := errors.New("Workflow file installation blocked")
-		published, err := options.Write(path, candidate.Base.AuthoredBytes, mode, func(stage string) error {
+		published, err := options.Write(path, candidate.Base.AuthoredBytes, mode, func(string) error {
 			if live == nil {
-				// Staging already gives us a real name on the destination filesystem.
-				dir, name := filepath.Split(stage)
-				alias, err := os.Lstat(filepath.Join(dir, strings.ToUpper(name)))
-				if errors.Is(err, os.ErrNotExist) {
-					return nil
-				}
-				if err != nil {
-					return err
-				}
-				actual, err := os.Lstat(stage)
-				if err != nil || !os.SameFile(alias, actual) {
-					return err
-				}
-				err = s.metadata.CheckWorkflowSourceReservation(ctx, doc.ID, path)
-				if err != nil && workflowstore.SetSourceConflict(result.Source, err) == nil {
+				err := s.checkWorkflowSourceReservation(ctx, doc.ID, path)
+				if err != nil && candidate.observeRevision(nil, err) == nil {
 					result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SOURCE_ERROR
 					return blocked
 				}
 				return err
 			}
-			current := readWorkflowFileAt(path, live.WorkspaceID, live.Document)
+			current := readWorkflowBytes(path, live.WorkspaceID)
 			if current.Source.Path != path || !bytes.Equal(current.Base.GetAuthoredBytes(), live.Base.AuthoredBytes) {
-				result.Source, result.Outcome = current.Source, pb.FileSaveOutcome_FILE_SAVE_OUTCOME_CONFLICT
+				result.Source, result.Outcome = current.decode(doc).Source, pb.FileSaveOutcome_FILE_SAVE_OUTCOME_CONFLICT
 				return blocked
 			}
 			return nil
@@ -151,7 +136,7 @@ func (s *Service) saveFileCandidate(ctx context.Context, result *pb.FileSaveResp
 	if apply != nil || opts.project != nil {
 		selected := readWorkflowFileAt(path, candidate.WorkspaceID, doc)
 		selected.requireWorkflowID(doc.ID)
-		applied, err := workflowFileApplyResponse(s.applySelectedWorkflowFile(ctx, selected, settings, opts, apply))
+		applied, err := s.applySelectedWorkflowFile(ctx, selected, settings, opts, apply)
 		result.Source, result.Apply = applied.Source, applied.Apply
 		result.ApplyDiagnostic = fileDiagnostic(err)
 		if outcome := result.Apply.GetOutcome(); err != nil || (outcome != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED && outcome != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_ALREADY_APPLIED) {

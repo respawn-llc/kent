@@ -27,7 +27,7 @@ func (s *Service) ApplyWorkflowFile(ctx context.Context, req *pb.FileApplyReques
 		if err != nil {
 			return nil, err
 		}
-		return workflowFileApplyResponse(s.applySelectedWorkflowFile(owned, f, settings, workflowFileApplyOptions{confirmation: workflowFileConfirmation(req.Confirmation)}, nil))
+		return s.applySelectedWorkflowFile(owned, f, settings, workflowFileApplyOptions{confirmation: workflowFileConfirmation(req.Confirmation)}, nil)
 	})
 }
 
@@ -38,14 +38,14 @@ func (s *Service) AttachWorkflowFile(ctx context.Context, req *pb.FileAttachRequ
 		if err != nil {
 			return nil, err
 		}
-		return workflowFileApplyResponse(s.applySelectedWorkflowFile(owned, f, settings, opts, nil))
+		return s.applySelectedWorkflowFile(owned, f, settings, opts, nil)
 	})
 }
 
 func (f *WorkflowFileSelection) requireWorkflowID(id runtimeids.WorkflowID) {
 	if f.id != nil && *f.id != id {
 		conflict := metadata.WorkflowSourceConflict{Reason: metadata.SourceUUIDChanged, ID: id, Path: f.Source.Path, Claims: []runtimeids.WorkflowID{*f.id}}
-		workflowstore.ProjectSourceConflict(f.Source, conflict)
+		f.identityConflict(conflict)
 	}
 }
 
@@ -60,13 +60,14 @@ func (s *Service) LocateWorkflowFile(ctx context.Context, req *pb.FileLocateRequ
 		if err != nil || f.Source.Diagnostic != nil {
 			return f.Source, err
 		}
-		return s.store.LocateWorkflowFile(owned, f.applyRequest())
+		revision, err := s.store.LocateWorkflowFile(owned, f.applyRequest())
+		return f.Source, f.observeRevision(revision, err)
 	})
 }
 
-func (s *Service) applySelectedWorkflowFile(ctx context.Context, f WorkflowFileSelection, settings chatcontext.FixedRootWorkspaceResolver, opts workflowFileApplyOptions, apply workflowstore.FileApply) (workflowstore.FileApplyResult, error) {
+func (s *Service) applySelectedWorkflowFile(ctx context.Context, f WorkflowFileSelection, settings chatcontext.FixedRootWorkspaceResolver, opts workflowFileApplyOptions, apply workflowstore.FileApply) (*pb.FileApplyResponse, error) {
 	if f.Source.Diagnostic != nil {
-		return workflowstore.FileApplyResult{Outcome: workflowstore.FileSourceError, Source: f.Source}, nil
+		return f.applyResponse(workflowstore.FileApplyResult{}, nil)
 	}
 	req := f.applyRequest()
 	req.Confirmation, req.SavedEdit, req.AttachProject = opts.confirmation, opts.saved, opts.project
@@ -81,16 +82,13 @@ func (s *Service) applySelectedWorkflowFile(ctx context.Context, f WorkflowFileS
 	} else {
 		result, err = apply(req)
 	}
-	if result.Source == nil {
-		result.Source = f.Source
-	}
 	if result.Outcome == workflowstore.FileApplied {
 		s.publishLinkedWorkflowEvent(ctx, id, workflowcontract.EventResourceWorkflow, workflowcontract.EventActionGraphSaved, id.String())
 	}
 	if link := result.Link; link != nil {
 		s.publishProjectWorkflowEvent(ctx, link.ProjectID, id, workflowcontract.EventResourceWorkflowLink, workflowcontract.EventActionLinked, link.ID)
 	}
-	return result, err
+	return f.applyResponse(result, err)
 }
 
 func workflowFileRoleLoader(settings chatcontext.FixedRootWorkspaceResolver) func(*string) (workflow.RoleResolver, error) {

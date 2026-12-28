@@ -166,8 +166,20 @@ message FileTarget {
   }
 }
 
-message FileCandidateDiagnostic {
-  string diagnostic = 1;
+enum FileGraphIssueReason {
+  FILE_GRAPH_ISSUE_REASON_UNSPECIFIED = 0;
+  FILE_GRAPH_ISSUE_REASON_UNKNOWN_GROUP = 1;
+  FILE_GRAPH_ISSUE_REASON_UNKNOWN_JOIN_PROVIDER = 2;
+  FILE_GRAPH_ISSUE_REASON_UNKNOWN_SOURCE = 3;
+  FILE_GRAPH_ISSUE_REASON_UNKNOWN_TARGET = 4;
+  FILE_GRAPH_ISSUE_REASON_INVALID_NODE_KIND = 5;
+}
+
+message FileGraphIssue {
+  FileGraphIssueReason reason = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
   optional string node = 2;
   optional string transition = 3;
   optional string referenced_key = 4;
@@ -175,6 +187,36 @@ message FileCandidateDiagnostic {
   FileBranchKey provider = 6;
   optional string input = 7;
   optional string invalid_kind = 8;
+}
+
+enum FileAuthoredNodeIssueCode {
+  FILE_AUTHORED_NODE_ISSUE_CODE_UNSPECIFIED = 0;
+  FILE_AUTHORED_NODE_ISSUE_CODE_INAPPLICABLE_FIELD = 1;
+  FILE_AUTHORED_NODE_ISSUE_CODE_NON_AGENT_COMPLETION_MODE = 2;
+  FILE_AUTHORED_NODE_ISSUE_CODE_UNSUPPORTED_COMPLETION_MODE = 3;
+}
+
+message FileAuthoredNodeIssues {
+  message Issue {
+    string node = 1 [(buf.validate.field).string.min_len = 1];
+    string field_name = 2 [(buf.validate.field).string.min_len = 1];
+    FileAuthoredNodeIssueCode code = 3 [(buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }];
+    optional string node_kind = 4;
+    optional string completion_mode = 5;
+  }
+  repeated Issue issues = 1 [(buf.validate.field).repeated.min_items = 1];
+}
+
+message FileCandidateDiagnostic {
+  oneof issue {
+    option (buf.validate.oneof).required = true;
+    string diagnostic = 1 [(buf.validate.field).string.min_len = 1];
+    FileGraphIssue graph = 9;
+    FileAuthoredNodeIssues authored_nodes = 10;
+  }
 }
 
 message FileOpenResponse {

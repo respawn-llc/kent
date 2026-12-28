@@ -15,6 +15,69 @@ import (
 	"core/shared/runtimeids"
 )
 
+func TestWorkflowFileRepairReportsAuthoredNodeFields(t *testing.T) {
+	ctx, s, binding, metadata := newWorkflowServiceTestContextWithMetadata(t)
+	ownServiceTaskOperations(t, s)
+	settings := chatcontext.NewFixedRootWorkspaceResolver(metadata, "", config.LoadOptions{}, config.Load)
+	path := filepath.Join(binding.CanonicalRoot, "node-fields.kwf")
+	raw := fmt.Appendf(nil, `schema_version: 1
+revision: 1
+id: %s
+name: Repair
+nodes:
+  work: {kind: agent, script_path: run.sh, completion_mode: invalid}
+`, runtimeids.NewWorkflowID())
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	selection := &pb.FileSelection{Path: path}
+	target := isolatedTarget(selection)
+	check := func(candidate *pb.FileCandidateDiagnostic, err error) {
+		t.Helper()
+		type diagnostic struct {
+			node, field string
+			code        pb.FileAuthoredNodeIssueCode
+		}
+		inapplicable := pb.FileAuthoredNodeIssueCode_FILE_AUTHORED_NODE_ISSUE_CODE_INAPPLICABLE_FIELD
+		missing := map[diagnostic]struct{}{
+			{"work", "script_path", inapplicable}: {},
+			{"work", "completion_mode", pb.FileAuthoredNodeIssueCode_FILE_AUTHORED_NODE_ISSUE_CODE_UNSUPPORTED_COMPLETION_MODE}: {},
+		}
+		if err != nil || candidate.GetAuthoredNodes() == nil {
+			t.Fatalf("expected authored-node diagnostics: %+v, %v", candidate, err)
+		}
+		if err := protoapi.Validate(candidate); err != nil {
+			t.Fatal(err)
+		}
+		for _, issue := range candidate.GetAuthoredNodes().Issues {
+			key := diagnostic{issue.Node, issue.FieldName, issue.Code}
+			if _, present := missing[key]; !present {
+				t.Fatalf("unexpected validation issue: %+v", issue)
+			}
+			if issue.GetNodeKind() != "agent" || (issue.FieldName == "completion_mode" && issue.GetCompletionMode() != "invalid") {
+				t.Fatalf("missing authored kind or completion mode: %+v", issue)
+			}
+			delete(missing, key)
+		}
+		if len(missing) != 0 {
+			t.Fatalf("missing authored-node diagnostics: %+v", missing)
+		}
+	}
+	opened, err := s.OpenWorkflowFile(ctx, target, settings)
+	check(opened.GetCandidateDiagnostic(), err)
+	saved, err := s.SaveWorkflowFile(ctx, &pb.FileSaveRequest{Selection: selection, Edit: opened.Edit}, settings)
+	check(saved.GetCandidateDiagnostic(), err)
+	if saved.GetOutcome() != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT {
+		t.Fatal(saved)
+	}
+	applied, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: target}, settings)
+	if err != nil || applied.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_BLOCKED ||
+		len(applied.GetApply().GetCandidateDiagnostics()) != 1 {
+		t.Fatal(applied, err)
+	}
+	check(applied.Apply.CandidateDiagnostics[0], err)
+}
+
 func TestWorkflowFileRepairReportsUnknownSource(t *testing.T) {
 	ctx, s, binding, metadata := newWorkflowServiceTestContextWithMetadata(t)
 	ownServiceTaskOperations(t, s)
@@ -28,8 +91,13 @@ func TestWorkflowFileRepairReportsUnknownSource(t *testing.T) {
 	target := isolatedTarget(selection)
 	check := func(issue *pb.FileCandidateDiagnostic, err error) {
 		t.Helper()
-		if err != nil || issue.GetTransition() != "begin" || issue.GetReferencedKey() != "missing" {
+		graph := issue.GetGraph()
+		if err != nil || graph.GetReason() != pb.FileGraphIssueReason_FILE_GRAPH_ISSUE_REASON_UNKNOWN_SOURCE ||
+			graph.GetTransition() != "begin" || graph.GetReferencedKey() != "missing" {
 			t.Fatal(issue, err)
+		}
+		if err := protoapi.Validate(issue); err != nil {
+			t.Fatal(err)
 		}
 	}
 	opened, err := s.OpenWorkflowFile(ctx, target, settings)
