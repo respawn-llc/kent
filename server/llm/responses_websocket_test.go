@@ -990,6 +990,14 @@ func TestResponsesSocketKeepsFinalizedArrivalOrderAcrossReload(t *testing.T) {
 	if len(response.OutputItems) != 3 || response.OutputItems[0].OutputIndex != 1 || response.OutputItems[1].OutputIndex != 0 {
 		t.Fatalf("finalized arrival order or stream coordinates changed: %+v", response.OutputItems)
 	}
+	entries := response.NativeResponse.ReasoningEntries()
+	if len(entries) != 1 || entries[0].SourceCoordinate == nil {
+		t.Fatalf("native reasoning entries = %+v", entries)
+	}
+	*entries[0].SourceCoordinate.OutputIndex = 99
+	if *response.NativeResponse.ReasoningEntries()[0].SourceCoordinate.OutputIndex != 0 {
+		t.Fatal("reading reasoning exposed the saved source coordinate to mutation")
+	}
 	native, err := response.NativeResponse.WithReasoningPresentation([]session.NativeReasoningPresentation{{OutputIndex: 0, PartIndex: 0, DurationMs: textutil.Value(int64(123))}})
 	if err != nil {
 		t.Fatal(err)

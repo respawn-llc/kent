@@ -119,13 +119,9 @@ func (s *defaultStepExecutor) reconcileReasoning(stepID string, entries []llm.Re
 }
 
 func (s *defaultStepExecutor) prepareNativeReasoning(stepID string, native *llm.NativeResponse) (*llm.NativeResponse, error) {
-	var entries []llm.ReasoningEntry
-	for _, item := range llm.ItemsFromMessages([]llm.Message{{NativeResponse: native}}) {
-		entries = append(entries, item.ReasoningSummary...)
-	}
 	// Stream-only summaries finish through the provisional display lifecycle.
 	// Only terminal-backed coordinates can carry durable presentation facts.
-	resolved, err := s.engine.transcriptRuntimeState().resolveReasoningEntries(stepID, entries, false)
+	resolved, err := s.engine.transcriptRuntimeState().resolveReasoningEntries(stepID, native.ReasoningEntries(), false)
 	if err != nil {
 		return nil, err
 	}
