@@ -85,30 +85,33 @@ func (e *authorityRuntimeEntry) beginPrompt(scopeID runtimeids.ExecutionScopeID,
 		delete(batch.unmaterialized, toolCallID)
 	}
 	pending := slices.Clone(e.prompts())
-	if i := pending.index(toolCallID); i >= 0 {
-		pending = slices.Delete(pending, i, i+1)
+	if i := pending.index(toolCallID); i != nil {
+		pending = slices.Delete(pending, *i, *i+1)
 	}
 	pending = append(pending, runtimeview.PendingPromptSnapshot{Request: req.Clone(), CreatedAt: createdAt, ScopeID: scopeID})
 	e.storePrompts(pending)
-	return pending[pending.index(toolCallID)], true
+	return pending[*pending.index(toolCallID)], true
 }
 
 func (e *authorityRuntimeEntry) completePrompt(scopeID runtimeids.ExecutionScopeID, requestID string) (runtimeview.PendingPromptSnapshot, bool) {
 	pending := e.prompts()
 	i := pending.index(strings.TrimSpace(requestID))
-	if i < 0 || pending[i].ScopeID != scopeID {
+	if i == nil || pending[*i].ScopeID != scopeID {
 		return runtimeview.PendingPromptSnapshot{}, false
 	}
-	e.storePrompts(slices.Delete(slices.Clone(pending), i, i+1))
-	return pending[i], true
+	e.storePrompts(slices.Delete(slices.Clone(pending), *i, *i+1))
+	return pending[*i], true
 }
 
 type pendingPrompts []runtimeview.PendingPromptSnapshot
 
-func (items pendingPrompts) index(id string) int {
-	return slices.IndexFunc(items, func(item runtimeview.PendingPromptSnapshot) bool {
-		return strings.TrimSpace(string(item.Request.ToolCallID)) == id
-	})
+func (items pendingPrompts) index(id string) *int {
+	for i, item := range items {
+		if strings.TrimSpace(string(item.Request.ToolCallID)) == id {
+			return &i
+		}
+	}
+	return nil
 }
 
 func (e *authorityRuntimeEntry) prompts() pendingPrompts {
