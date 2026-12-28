@@ -28,27 +28,31 @@ func mustCompletionContract(
 
 func TestSelectCompletionMode(t *testing.T) {
 	supported := llm.ProviderCapabilities{SupportsResponsesAPI: true}
+	unavailable := errors.New("provider unavailable")
 	tests := []struct {
-		name      string
-		selection CompletionModeSelection
-		caps      llm.ProviderCapabilities
-		want      CompletionMode
-		wantErr   error
+		name        string
+		selection   CompletionModeSelection
+		caps        llm.ProviderCapabilities
+		providerErr error
+		want        CompletionMode
+		wantErr     error
 	}{
 		{name: "auto structured", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto, ShellAvailable: true}, caps: supported, want: CompletionModeStructuredOutput},
 		{name: "auto tool", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto, ShellAvailable: true}, want: CompletionModeTool},
-		{name: "auto continuation shell", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto, HasContinueSessionEdge: true, ShellAvailable: true}, caps: supported, want: CompletionModeShellCommand},
+		{name: "auto provider failure", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto, ShellAvailable: true}, providerErr: unavailable, wantErr: unavailable},
+		{name: "auto continuation shell", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto, HasContinueSessionEdge: true, ShellAvailable: true}, providerErr: unavailable, want: CompletionModeShellCommand},
 		{name: "auto unavailable shell", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeAuto}, caps: supported, want: CompletionModeUnstructuredOutput},
 		{name: "forced tool", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeTool}, want: CompletionModeTool},
 		{name: "forced shell", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeShellCommand, ShellAvailable: true}, want: CompletionModeShellCommand},
 		{name: "forced shell unavailable", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeShellCommand}, wantErr: ErrShellCompletionUnavailable},
 		{name: "forced unstructured", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeUnstructured}, want: CompletionModeUnstructuredOutput},
 		{name: "forced structured unsupported", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeStructuredOutput}, wantErr: ErrStructuredOutputUnsupported},
+		{name: "forced structured provider failure", selection: CompletionModeSelection{ConfiguredMode: config.WorkflowCompletionModeStructuredOutput}, providerErr: unavailable, wantErr: unavailable},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			got, err := SelectCompletionMode(test.selection, func() (llm.ProviderCapabilities, error) {
-				return test.caps, nil
+				return test.caps, test.providerErr
 			})
 			if test.wantErr != nil {
 				if !errors.Is(err, test.wantErr) {
