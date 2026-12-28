@@ -13,6 +13,19 @@ import (
 )
 
 func TestPromptFollowUpSingleOwnerLifecycle(t *testing.T) {
+	t.Run("retiring approval rejects new watches", func(t *testing.T) {
+		store, _ := newPromptBatchStore(t)
+		stepID := promptBatchStepID(t)
+		entry := promptBatchApproval("approve", stepID, time.Unix(1, 0))
+		entry.approval = newApprovalPromptLifecycle()
+		installPromptBatchEntries(&store, entry)
+		store.mu.Lock()
+		store.closeLocked(context.Canceled)
+		store.mu.Unlock()
+		if _, err := store.subscribePromptFollowUp(stepID, "approve"); !errors.Is(err, serverapi.ErrPromptNotFound) {
+			t.Fatalf("subscription during approval retirement: %v", err)
+		}
+	})
 	t.Run("no successor", func(t *testing.T) {
 		store, stepID, subscription := newWatchedPrompt(t, []string{"ask-1"})
 		resolveWatchedPrompt(t, store, stepID)

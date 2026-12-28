@@ -1,25 +1,20 @@
 package sessionruntime
 
 import (
-	"core/shared/runtimeids"
 	"fmt"
+	"slices"
 	"strings"
 
 	"core/server/tools"
+	"core/shared/runtimeids"
 )
 
-type validatedQuestionBatchDescriptor struct {
-	toolCallID       string
-	candidateOrdinal int
-	toolCallIDs      []string
-}
-
-func validateQuestionBatchMetadata(request tools.AskQuestionRequest) (*validatedQuestionBatchDescriptor, error) {
+func validatedQuestionSuccessors(request tools.AskQuestionRequest) ([]string, error) {
 	batch := request.QuestionBatch
 	if batch == nil {
 		return nil, nil
 	}
-	invalid := func(detail string) (*validatedQuestionBatchDescriptor, error) {
+	invalid := func(detail string) ([]string, error) {
 		return nil, PromptBatchInvariantError{ToolCallID: string(request.ToolCallID), Detail: detail}
 	}
 	if batch.Origin != tools.AskQuestionOriginModelTool {
@@ -54,7 +49,7 @@ func validateQuestionBatchMetadata(request tools.AskQuestionRequest) (*validated
 			len(batch.BatchToolCallIDs),
 		))
 	}
-	toolCallIDs := make([]string, len(batch.BatchToolCallIDs))
+	toolCallIDs := batch.BatchToolCallIDs
 	seen := make(map[string]struct{}, len(batch.BatchToolCallIDs))
 	for index, toolCallID := range batch.BatchToolCallIDs {
 		if !normalizedQuestionBatchID(toolCallID) {
@@ -64,7 +59,6 @@ func validateQuestionBatchMetadata(request tools.AskQuestionRequest) (*validated
 			return invalid(fmt.Sprintf("tool call id %q is duplicated", toolCallID))
 		}
 		seen[toolCallID] = struct{}{}
-		toolCallIDs[index] = toolCallID
 	}
 	if runtimeids.ToolCallID(toolCallIDs[batch.CandidateOrdinal]) != request.ToolCallID {
 		return invalid(fmt.Sprintf(
@@ -73,18 +67,7 @@ func validateQuestionBatchMetadata(request tools.AskQuestionRequest) (*validated
 			toolCallIDs[batch.CandidateOrdinal],
 		))
 	}
-	return &validatedQuestionBatchDescriptor{
-		toolCallID:       string(request.ToolCallID),
-		candidateOrdinal: batch.CandidateOrdinal,
-		toolCallIDs:      toolCallIDs,
-	}, nil
-}
-
-func (d *validatedQuestionBatchDescriptor) successorToolCallIDs() []string {
-	if d == nil || d.candidateOrdinal+1 >= len(d.toolCallIDs) {
-		return nil
-	}
-	return append([]string(nil), d.toolCallIDs[d.candidateOrdinal+1:]...)
+	return slices.Clone(toolCallIDs[batch.CandidateOrdinal+1:]), nil
 }
 
 func normalizedQuestionBatchID(value string) bool {

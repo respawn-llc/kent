@@ -50,14 +50,14 @@ func TestQuestionBatchMetadataValidationIsIdenticalForDirectAndObservedResolutio
 		})
 	}
 }
-func TestValidatedQuestionBatchDescriptorOwnsSuccessorIdentityWithoutDirectObservation(t *testing.T) {
+func TestQuestionBatchOwnsSuccessorIdentity(t *testing.T) {
 	request := questionBatchValidationRequest(t)
-	descriptor, err := validateQuestionBatchMetadata(request)
+	got, err := validatedQuestionSuccessors(request)
 	if err != nil {
 		t.Fatalf("validate QuestionBatch: %v", err)
 	}
 	request.QuestionBatch.BatchToolCallIDs[1] = "mutated"
-	if got, want := descriptor.successorToolCallIDs(), []string{"ask-2"}; !equalPromptBatchStrings(got, want) {
+	if want := []string{"ask-2"}; !equalPromptBatchStrings(got, want) {
 		t.Fatalf("successor IDs = %v, want immutable %v", got, want)
 	}
 	store, _ := newPromptBatchStore(t)
