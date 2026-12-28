@@ -247,9 +247,18 @@ func TestTaskStartPreservesGitCheckoutDiagnostic(t *testing.T) {
 	}
 	defer func() { _ = remote.Close() }()
 
+	setupOperationID := worktreecontract.NewSetupOperationID()
+	setupSubscription, err := remote.SubscribeWorktreeSetup(t.Context(), &worktreepb.SetupSubscribeRequest{
+		SetupOperationId: setupOperationID.String(),
+	})
+	if err != nil {
+		t.Fatalf("SubscribeWorktreeSetup: %v", err)
+	}
+	defer func() { _ = setupSubscription.Close() }()
+
 	result, err := remote.StartWorkflowTask(t.Context(), &taskpb.StartRequest{
 		TaskId:           task.Id,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		SetupOperationId: setupOperationID.String(),
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD,
 		},
@@ -273,6 +282,22 @@ func TestTaskStartPreservesGitCheckoutDiagnostic(t *testing.T) {
 			"StartWorkflowTask diagnostic is valid=%t, gitDiagnosticPresent=%t",
 			utf8.ValidString(projectedDiagnostic),
 			strings.Contains(projectedDiagnostic, diagnosticTail),
+		)
+	}
+
+	setupEvent, err := setupSubscription.Next(t.Context())
+	if err != nil {
+		t.Fatalf("read Task Start setup event: %v", err)
+	}
+	setupDiagnostic := setupEvent.GetFailed().GetDiagnostic()
+	if !utf8.ValidString(setupDiagnostic) ||
+		!strings.Contains(setupDiagnostic, diagnosticTail) ||
+		utf8.RuneCountInString(setupDiagnostic) > serverapi.WorkflowTaskInitialBranchDiagnosticMaxRunes {
+		t.Fatalf(
+			"Task Start setup diagnostic is valid=%t, gitDiagnosticPresent=%t, runeCount=%d",
+			utf8.ValidString(setupDiagnostic),
+			strings.Contains(setupDiagnostic, diagnosticTail),
+			utf8.RuneCountInString(setupDiagnostic),
 		)
 	}
 

@@ -3,7 +3,6 @@ package transport
 import (
 	"database/sql"
 	"errors"
-	"strings"
 
 	"core/server/workflow"
 	"core/server/workflowstore"
@@ -19,8 +18,6 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
-
-const workflowTaskInitialBranchDiagnosticMaxRunes = 4_096
 
 func registerWorkflowTaskGatewayBinaryBindings(bindings map[string]gatewayBinaryBinding) error {
 	read := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskReadService")
@@ -181,10 +178,7 @@ func binaryTaskExecutionDetail(err error) proto.Message {
 		}
 		var diagnostic *string
 		if branch.Cause != nil {
-			value := strings.ToValidUTF8(
-				textutil.MiddleTruncate(branch.Cause.Error(), workflowTaskInitialBranchDiagnosticMaxRunes),
-				"\uFFFD",
-			)
+			value := textutil.BoundedValidUTF8(branch.Cause.Error(), serverapi.WorkflowTaskInitialBranchDiagnosticMaxRunes)
 			diagnostic = &value
 		}
 		return &taskpb.InitialBranchDetails{

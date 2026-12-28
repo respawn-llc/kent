@@ -4,6 +4,9 @@ import (
 	"fmt"
 )
 
+// WorkflowTaskInitialBranchDiagnosticMaxRunes bounds diagnostics projected for Task Start failures.
+const WorkflowTaskInitialBranchDiagnosticMaxRunes = 4_096
+
 type WorkflowTaskInitialBranchErrorReason string
 
 const (

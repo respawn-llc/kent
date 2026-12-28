@@ -9,6 +9,7 @@ import (
 	"core/shared/protoapi"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/serverapi"
+	"core/shared/textutil"
 	"core/shared/worktreecontract"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -86,6 +87,10 @@ func preparationFailurePayload(retainedWorktree *worktreepb.RegisteredFacts, ret
 func preparationDiagnostic(err error) string {
 	if err == nil || strings.TrimSpace(err.Error()) == "" {
 		return "Workflow Task preparation failed"
+	}
+	var branchFailure *serverapi.WorkflowTaskInitialBranchError
+	if errors.As(err, &branchFailure) && branchFailure.Cause != nil {
+		return textutil.BoundedValidUTF8(err.Error(), serverapi.WorkflowTaskInitialBranchDiagnosticMaxRunes)
 	}
 	return err.Error()
 }
