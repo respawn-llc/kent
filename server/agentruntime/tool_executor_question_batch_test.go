@@ -35,8 +35,8 @@ func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	prepareQuestionBatch(engine, step, calls)
-	executor := defaultToolExecutor{engine: engine}
-	err = executor.ExecuteToolCalls(t.Context(), step, calls, testResultGroupCollector(t, "different-call"))
+
+	err = engine.executePreparedToolCalls(t.Context(), step, calls, testResultGroupCollector(t, "different-call"))
 	if err == nil || finished.Load() != 1 {
 		t.Fatalf("rejected report: err=%v, finished=%d", err, finished.Load())
 	}

@@ -17,19 +17,14 @@ import (
 	"core/shared/toolspec"
 )
 
-type defaultToolExecutor struct {
-	engine *Engine
-}
-
 var ErrMissingProviderToolCallID = errors.New("provider tool call id is required")
 
-func (t *defaultToolExecutor) ExecuteToolCalls(
+func (e *Engine) executePreparedToolCalls(
 	ctx context.Context,
 	stepID string,
 	preparedCalls []executorToolCall,
 	collector *resultGroupCollector,
 ) error {
-	e := t.engine
 	callErrs := make([]error, len(preparedCalls))
 	wg := sync.WaitGroup{}
 	var questionBatch *tools.AskQuestionBatchMetadata
@@ -46,7 +41,7 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 	defer cancelExecution()
 	executionCtx = tools.WithEffectBarrier(
 		executionCtx,
-		t.resultGroupEffectBarrier(
+		e.resultGroupEffectBarrier(
 			executionCtx,
 			stepID,
 			collector,
@@ -112,7 +107,7 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 	return errors.Join(callErrs...)
 }
 
-func (t *defaultToolExecutor) resultGroupEffectBarrier(
+func (e *Engine) resultGroupEffectBarrier(
 	ctx context.Context,
 	stepID string,
 	collector *resultGroupCollector,
@@ -129,7 +124,7 @@ func (t *defaultToolExecutor) resultGroupEffectBarrier(
 			collector,
 			cancel,
 			func() error {
-				return t.engine.steer(
+				return e.steer(
 					stepID, steering.ResultGroupFlush[*outputReducer](collector),
 				)
 			},

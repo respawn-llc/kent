@@ -17,10 +17,6 @@ import (
 	"core/shared/transcriptmodel"
 )
 
-type defaultStepExecutor struct {
-	engine *Engine
-}
-
 type completedResponseNext uint8
 
 const (
@@ -139,8 +135,7 @@ func orderAcceptedCalls(local []executorToolCall, hosted []hostedToolExecution, 
 	return calls, nil
 }
 
-func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
-	e := s.engine
+func (e *Engine) runStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
 	defer func() {
 		runErr = errors.Join(runErr, e.messageFlow.FinalizeShellOutcomes(stepID))
 	}()
@@ -156,7 +151,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		if _, err := e.backgroundFlow.flushPendingNotices(stepID); err != nil {
 			return stepLoopResult{}, err
 		}
-		if terminal, err := s.workflowDurableCompletionTerminal(ctx, stepID); err != nil {
+		if terminal, err := e.workflowDurableCompletionTerminal(ctx, stepID); err != nil {
 			return stepLoopResult{}, err
 		} else if terminal {
 			e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
@@ -167,7 +162,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			ctx,
 			stepID,
 			func() (llm.Request, error) {
-				request, err := s.buildActiveTurnRequestAtBoundary(ctx, stepID, options, &mismatchWarningCommitted)
+				request, err := e.buildActiveTurnRequestAtBoundary(ctx, stepID, options, &mismatchWarningCommitted)
 				if err == nil {
 					// The first request commits this turn's Queue item. Rebuilding
 					// that request may accept more Steers, never another Queue item.
@@ -209,7 +204,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		}
 		resp := candidate.response
 
-		prepared, err := s.prepareCompletedResponse(ctx, stepID, resp)
+		prepared, err := e.prepareCompletedResponse(ctx, stepID, resp)
 		if err != nil {
 			return stepLoopResult{}, err
 		}
@@ -225,7 +220,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		assistantPhase, _ := textutil.OptionalValue(prepared.assistant.Phase)
 		if prepared.next != completedResponseNextAccepted || (prepared.assistant.NativeResponse == nil &&
 			transcript.ClassifyAssistantPhase(string(assistantPhase)) != transcript.AssistantPhaseFinal) {
-			if err := s.resolveReasoningDisposition(stepID, prepared.next, resp.Reasoning); err != nil {
+			if err := e.resolveReasoningDisposition(stepID, prepared.next, resp.Reasoning); err != nil {
 				return stepLoopResult{}, err
 			}
 		}
@@ -237,7 +232,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 			if prepared.preflightRejection == nil {
 				return stepLoopResult{}, errors.New("workflow preflight rejection action requires rejection details")
 			}
-			terminal, err := s.appendWorkflowInvalidCompletionNudge(ctx, stepID, prepared.preflightRejection.cause)
+			terminal, err := e.appendWorkflowInvalidCompletionNudge(ctx, stepID, prepared.preflightRejection.cause)
 			if err != nil {
 				return stepLoopResult{}, err
 			}
@@ -275,7 +270,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		}
 		ordinaryTurnEnded := resp.EndTurn != nil && *resp.EndTurn && !e.goalActive() && !e.currentNodeExecutionActive()
 		if acceptedCalls.hasCalls() {
-			applied, terminal, err := s.executeAcceptedToolCallsAndAppendResults(
+			applied, terminal, err := e.executeAcceptedToolCallsAndAppendResults(
 				ctx,
 				stepID,
 				acceptedCalls,
@@ -324,7 +319,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 		if phaseTurn.EffectivePhase.Is(llm.MessagePhaseFinal) &&
 			assistantMsg.Content != nil &&
 			strings.TrimSpace(*assistantMsg.Content) != "" {
-			handled, terminal, err := s.handleWorkflowCompletionSubmission(ctx, stepID, *assistantMsg.Content)
+			handled, terminal, err := e.handleWorkflowCompletionSubmission(ctx, stepID, *assistantMsg.Content)
 			if err != nil {
 				return stepLoopResult{}, err
 			}
@@ -363,7 +358,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 				continue
 			}
 			if phaseTurn.EffectivePhase == nil || phaseTurn.EffectivePhase.IsAbsent() {
-				handled, terminal, err := s.handleWorkflowCompletionSubmission(ctx, stepID, content)
+				handled, terminal, err := e.handleWorkflowCompletionSubmission(ctx, stepID, content)
 				if err != nil {
 					return stepLoopResult{}, err
 				}
@@ -401,7 +396,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 	}
 }
 
-func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
+func (e *Engine) buildActiveTurnRequestAtBoundary(
 	ctx context.Context,
 	stepID string,
 	options stepLoopOptions,
@@ -411,31 +406,30 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 		if err := ctx.Err(); err != nil {
 			return llm.Request{}, err
 		}
-		claim, err := s.engine.messageFlow.ProcessPendingShellActions(ctx, stepID, options.QueuedInput)
+		claim, err := e.messageFlow.ProcessPendingShellActions(ctx, stepID, options.QueuedInput)
 		if err != nil {
 			return llm.Request{}, err
 		}
-		request, rebuild, err := s.prepareActiveTurnRequest(ctx, stepID, options, mismatchWarningCommitted, claim)
+		request, rebuild, err := e.prepareActiveTurnRequest(ctx, stepID, options, mismatchWarningCommitted, claim)
 		if err != nil || !rebuild {
 			return request, err
 		}
-		if err := s.engine.stepLifecycle.BeginAgentStepBoundary(ctx); err != nil {
+		if err := e.stepLifecycle.BeginAgentStepBoundary(ctx); err != nil {
 			return llm.Request{}, err
 		}
 	}
 }
 
-func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, stepID string, options stepLoopOptions, mismatchWarningCommitted *bool, claim *queuedUserMessageClaim) (llm.Request, bool, error) {
-	e := s.engine
+func (e *Engine) prepareActiveTurnRequest(ctx context.Context, stepID string, options stepLoopOptions, mismatchWarningCommitted *bool, claim *queuedUserMessageClaim) (llm.Request, bool, error) {
 	defer e.messageFlow.ReleasePendingInputClaim(claim)
 	prepared := e.messageFlow.PreparePendingUserInjections(claim)
 	hasConversation, unansweredReminder := e.transcriptState.idleResumeEvidence()
 	compactionCount := e.compaction.Count()
 	lastActivity := e.store.ContextFacts().LastAgentActivityAt
-	if err := s.prepareModelTurn(ctx, stepID, prepared.items...); err != nil {
+	if err := e.prepareModelTurn(ctx, stepID, prepared.items...); err != nil {
 		return llm.Request{}, false, err
 	}
-	if err := s.engine.prepareRequestGenerationContext(ctx, stepID); err != nil {
+	if err := e.prepareRequestGenerationContext(ctx, stepID); err != nil {
 		return llm.Request{}, false, err
 	}
 	now := e.transcriptState.now()
@@ -448,20 +442,20 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 				formatIdleResumeDuration(now.Sub(*lastActivity)), formatEnvironmentTime(now))),
 		}})
 	}
-	if err := s.engine.validateWorkflowInstructions(); err != nil {
+	if err := e.validateWorkflowInstructions(); err != nil {
 		return llm.Request{}, false, err
 	}
-	assembly, err := s.engine.assembleRequest(ctx, prepared.items, true)
+	assembly, err := e.assembleRequest(ctx, prepared.items, true)
 	if err != nil {
 		return llm.Request{}, false, err
 	}
-	if s.engine.HasPendingRuntimeOperations() || e.messageFlow.HasPendingUserSteers() {
+	if e.HasPendingRuntimeOperations() || e.messageFlow.HasPendingUserSteers() {
 		return llm.Request{}, true, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return llm.Request{}, false, err
 	}
-	factory, err := s.engine.activeDispatchRequestFactory(stepID, llm.CodexRequestKindTurn.Optional())
+	factory, err := e.activeDispatchRequestFactory(stepID, llm.CodexRequestKindTurn.Optional())
 	if err != nil {
 		return llm.Request{}, false, err
 	}
@@ -477,8 +471,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	return request, false, err
 }
 
-func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, stepID string, resp llm.Response) (preparedCompletedResponse, error) {
-	e := s.engine
+func (e *Engine) prepareCompletedResponse(ctx context.Context, stepID string, resp llm.Response) (preparedCompletedResponse, error) {
 	if e.WorkflowCompleted() {
 		return preparedCompletedResponse{
 			next:      completedResponseNextExternalWorkflowTerminal,
@@ -535,7 +528,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 	// already final. Hosted observations do not require a model continuation.
 	patchEditsApplied := false
 	if assistantMsg.NativeResponse == nil && responseCompletesAfterTools(assistantMsg, phaseTurn, acceptedCalls) {
-		applied, terminal, err := s.materializeFinalAnswerToolCalls(ctx, stepID, acceptedCalls)
+		applied, terminal, err := e.materializeFinalAnswerToolCalls(ctx, stepID, acceptedCalls)
 		if err != nil {
 			return preparedCompletedResponse{}, err
 		}
@@ -559,13 +552,13 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 
 	assistantPhase, _ := textutil.OptionalValue(assistantMsg.Phase)
 	if assistantMsg.NativeResponse != nil {
-		native, err := s.prepareNativeReasoning(stepID, assistantMsg.NativeResponse)
+		native, err := e.prepareNativeReasoning(stepID, assistantMsg.NativeResponse)
 		if err != nil {
 			return preparedCompletedResponse{}, err
 		}
 		assistantMsg.NativeResponse = native
 	} else if transcript.ClassifyAssistantPhase(string(assistantPhase)) == transcript.AssistantPhaseFinal {
-		if err := s.resolveReasoningDisposition(stepID, completedResponseNextAccepted, resp.Reasoning); err != nil {
+		if err := e.resolveReasoningDisposition(stepID, completedResponseNextAccepted, resp.Reasoning); err != nil {
 			return preparedCompletedResponse{}, err
 		}
 	}
@@ -597,7 +590,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 	}
 	assistantProvenance := assistantCommitResult.provenance
 	if assistantMsg.NativeResponse != nil {
-		if err := s.resetProvisionalReasoning(stepID); err != nil {
+		if err := e.resetProvisionalReasoning(stepID); err != nil {
 			return preparedCompletedResponse{}, err
 		}
 	}
@@ -623,8 +616,7 @@ func responseCompletesAfterTools(assistant llm.Message, phase phaseProtocolTurn,
 		assistant.Content != nil && strings.TrimSpace(*assistant.Content) != "" && calls.hasCalls()
 }
 
-func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls) (bool, bool, error) {
-	e := s.engine
+func (e *Engine) materializeFinalAnswerToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls) (bool, bool, error) {
 	toolCallMessage := finalAnswerToolCalls(calls.ordered)
 	if err := e.steer(stepID, steering.FinalAnswerToolCalls[*outputReducer](toolCallMessage.ToolCalls)); err != nil {
 		return false, false, err
@@ -636,7 +628,7 @@ func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(ctx context.Contex
 		}
 	}
 
-	patchEditsApplied, terminal, err := s.executeAcceptedToolCallsAndAppendResults(
+	patchEditsApplied, terminal, err := e.executeAcceptedToolCallsAndAppendResults(
 		ctx,
 		stepID,
 		calls,
@@ -652,7 +644,7 @@ func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(ctx context.Contex
 	return patchEditsApplied, terminal, nil
 }
 
-func (s *defaultStepExecutor) executeAcceptedToolCallsAndAppendResults(
+func (e *Engine) executeAcceptedToolCallsAndAppendResults(
 	ctx context.Context,
 	stepID string,
 	calls acceptedResponseCalls,
@@ -660,7 +652,6 @@ func (s *defaultStepExecutor) executeAcceptedToolCallsAndAppendResults(
 	if !calls.hasCalls() {
 		return false, false, nil
 	}
-	e := s.engine
 	results, durableTerminal, err := e.executeAcceptedToolCallsCoordinated(
 		ctx,
 		stepID,
@@ -679,18 +670,17 @@ func (s *defaultStepExecutor) executeAcceptedToolCallsAndAppendResults(
 	return patchEditsApplied, terminal || durableTerminal, nil
 }
 
-func (s *defaultStepExecutor) workflowDurableCompletionTerminal(_ context.Context, stepID string) (bool, error) {
-	if !s.engine.WorkflowCompleted() {
+func (e *Engine) workflowDurableCompletionTerminal(_ context.Context, stepID string) (bool, error) {
+	if !e.WorkflowCompleted() {
 		return false, nil
 	}
-	if err := s.engine.resetReasoningAndClearStreamingState(stepID); err != nil {
+	if err := e.resetReasoningAndClearStreamingState(stepID); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Context, stepID string, content string) (bool, bool, error) {
-	e := s.engine
+func (e *Engine) handleWorkflowCompletionSubmission(ctx context.Context, stepID string, content string) (bool, bool, error) {
 	execution, active := e.currentNodeExecutionConfig()
 	if !active || execution.Controller == nil {
 		return false, false, nil
@@ -709,7 +699,7 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 	case workflowruntime.CompletionModeUnstructuredOutput:
 		parsed, err = workflowruntime.DecodeUnstructuredCompletion(content, execution.Contract)
 	case workflowruntime.CompletionModeShellCommand:
-		terminal, nudgeErr := s.appendWorkflowInvalidCompletionNudge(ctx, stepID, errors.New("normal final answers do not complete shell-command workflow nodes"))
+		terminal, nudgeErr := e.appendWorkflowInvalidCompletionNudge(ctx, stepID, errors.New("normal final answers do not complete shell-command workflow nodes"))
 		return true, terminal, nudgeErr
 	case workflowruntime.CompletionModeTool:
 		record, recordErr := e.recordWorkflowProtocolViolation(ctx, content)
@@ -727,22 +717,21 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 		return false, false, nil
 	}
 	if err != nil {
-		terminal, nudgeErr := s.appendWorkflowInvalidCompletionNudge(ctx, stepID, err)
+		terminal, nudgeErr := e.appendWorkflowInvalidCompletionNudge(ctx, stepID, err)
 		return true, terminal, nudgeErr
 	}
 	if _, completeErr := e.completeWorkflowCurrentNode(ctx, stepID, parsed); completeErr != nil {
 		if !isWorkflowCompletionValidationError(completeErr) {
 			return true, true, completeErr
 		}
-		terminal, nudgeErr := s.appendWorkflowInvalidCompletionNudge(ctx, stepID, completeErr)
+		terminal, nudgeErr := e.appendWorkflowInvalidCompletionNudge(ctx, stepID, completeErr)
 		return true, terminal, nudgeErr
 	}
 	e.cascadeCompleteActiveGoalOnWorkflowCompletion(stepID)
 	return true, true, nil
 }
 
-func (s *defaultStepExecutor) appendWorkflowInvalidCompletionNudge(ctx context.Context, stepID string, err error) (bool, error) {
-	e := s.engine
+func (e *Engine) appendWorkflowInvalidCompletionNudge(ctx context.Context, stepID string, err error) (bool, error) {
 	record, recordErr := e.recordWorkflowProtocolViolation(ctx, err.Error())
 	if recordErr != nil {
 		return false, recordErr
@@ -779,8 +768,7 @@ func (e *Engine) currentWorkflowCompletionInstructions() (string, error) {
 	return workflowCompletionInstructionsFragment(mode, execution.Instructions.WorkflowID, execution.Contract)
 }
 
-func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID string, preview ...llm.ResponseItem) error {
-	e := s.engine
+func (e *Engine) prepareModelTurn(ctx context.Context, stepID string, preview ...llm.ResponseItem) error {
 	handoffRequestPending := e.compaction.RequestSnapshot() != nil
 	if !handoffRequestPending {
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {

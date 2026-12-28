@@ -296,9 +296,8 @@ func TestPrepareModelTurnSkipsAutoCompactionAfterPendingHandoffCompaction(t *tes
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_900), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_900, MeasurementPoint: llm.ContextMeasurementInput}})
 	eng.compaction.QueueRequest("keep runtime details", "")
 
-	executor := &defaultStepExecutor{engine: eng}
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
-	if err := executor.prepareModelTurn(context.Background(), activeStepID); err != nil {
+	if err := eng.prepareModelTurn(context.Background(), activeStepID); err != nil {
 		t.Fatalf("prepare model turn: %v", err)
 	}
 	restoreStep()

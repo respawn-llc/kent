@@ -96,15 +96,15 @@ func (s *transcriptRuntimeState) resolveReasoningEntries(stepID string, entries 
 	return resolved, nil
 }
 
-func (s *defaultStepExecutor) reconcileReasoning(stepID string, entries []llm.ReasoningEntry) error {
-	resolved, err := s.engine.transcriptState.resolveReasoningEntries(stepID, entries, true)
+func (e *Engine) reconcileReasoning(stepID string, entries []llm.ReasoningEntry) error {
+	resolved, err := e.transcriptState.resolveReasoningEntries(stepID, entries, true)
 	if err != nil {
 		return err
 	}
 	for _, entry := range resolved {
-		receipt, err := s.engine.steerWithCommitReceipt(stepID, steering.ReasoningTrace[*outputReducer](entry.entry.Text, entry.durationMs, entry.identity))
+		receipt, err := e.steerWithCommitReceipt(stepID, steering.ReasoningTrace[*outputReducer](entry.entry.Text, entry.durationMs, entry.identity))
 		if receipt.Committed && entry.identity != nil {
-			if consumeErr := s.engine.transcriptState.ConsumeReasoningTrace(stepID, entry.entry.SourceCoordinate); consumeErr != nil {
+			if consumeErr := e.transcriptState.ConsumeReasoningTrace(stepID, entry.entry.SourceCoordinate); consumeErr != nil {
 				return consumeErr
 			}
 		}
@@ -118,10 +118,10 @@ func (s *defaultStepExecutor) reconcileReasoning(stepID string, entries []llm.Re
 	return nil
 }
 
-func (s *defaultStepExecutor) prepareNativeReasoning(stepID string, native *llm.NativeResponse) (*llm.NativeResponse, error) {
+func (e *Engine) prepareNativeReasoning(stepID string, native *llm.NativeResponse) (*llm.NativeResponse, error) {
 	// Stream-only summaries finish through the provisional display lifecycle.
 	// Only terminal-backed coordinates can carry durable presentation facts.
-	resolved, err := s.engine.transcriptState.resolveReasoningEntries(stepID, native.ReasoningEntries(), false)
+	resolved, err := e.transcriptState.resolveReasoningEntries(stepID, native.ReasoningEntries(), false)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +150,7 @@ func (s *defaultStepExecutor) prepareNativeReasoning(stepID string, native *llm.
 	return prepared, nil
 }
 
-func (s *defaultStepExecutor) resolveReasoningDisposition(
+func (e *Engine) resolveReasoningDisposition(
 	stepID string,
 	next completedResponseNext,
 	entries []llm.ReasoningEntry,
@@ -158,21 +158,21 @@ func (s *defaultStepExecutor) resolveReasoningDisposition(
 	switch next {
 	case completedResponseNextExternalWorkflowTerminal,
 		completedResponseNextWorkflowPreflightRejected:
-		return s.resetProvisionalReasoning(stepID)
+		return e.resetProvisionalReasoning(stepID)
 	case completedResponseNextAccepted,
 		completedResponseNextFinalAnswerToolsTerminal:
-		return s.reconcileReasoning(stepID, entries)
+		return e.reconcileReasoning(stepID, entries)
 	default:
 		return fmt.Errorf("completed response produced invalid reasoning disposition")
 	}
 }
 
-func (s *defaultStepExecutor) resetProvisionalReasoning(stepID string) error {
-	_, traces := s.engine.transcriptState.ReasoningSnapshot()
+func (e *Engine) resetProvisionalReasoning(stepID string) error {
+	_, traces := e.transcriptState.ReasoningSnapshot()
 	if len(traces) == 0 {
 		return nil
 	}
-	return s.engine.steer(stepID, steering.ResetReasoningState[*outputReducer]())
+	return e.steer(stepID, steering.ResetReasoningState[*outputReducer]())
 }
 
 func reasoningCoordinateFromEntry(entry llm.ReasoningEntry) (transcriptReasoningCoordinate, bool, error) {

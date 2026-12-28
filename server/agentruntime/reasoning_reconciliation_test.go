@@ -24,7 +24,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		now := time.Unix(100, 0)
 		state := engine.transcriptState
 		state.now = func() time.Time { return now }
-		executor := &defaultStepExecutor{engine: engine}
+
 		firstOutput, firstPart := int64(0), int64(0)
 		secondOutput, secondPart := int64(1), int64(0)
 		first := &llm.ReasoningSourceCoordinate{OutputIndex: &firstOutput, PartIndex: &firstPart}
@@ -46,7 +46,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 			t.Fatalf("seed second trace: %v", err)
 		}
 		now = now.Add(1000 * time.Millisecond)
-		if err := executor.reconcileReasoning(stepID, []llm.ReasoningEntry{
+		if err := engine.reconcileReasoning(stepID, []llm.ReasoningEntry{
 			{Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "first", SourceCoordinate: first},
 			{Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "second", SourceCoordinate: second},
 		}); err != nil {
@@ -77,7 +77,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		})); err != nil {
 			t.Fatalf("seed zero trace: %v", err)
 		}
-		if err := executor.reconcileReasoning(stepID, []llm.ReasoningEntry{{
+		if err := engine.reconcileReasoning(stepID, []llm.ReasoningEntry{{
 			Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "zero", SourceCoordinate: zero,
 		}}); err != nil {
 			t.Fatalf("reconcile zero trace: %v", err)
@@ -105,7 +105,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		defer restoreStep()
 		now := time.Unix(200, 0)
 		engine.transcriptState.now = func() time.Time { return now }
-		executor := &defaultStepExecutor{engine: engine}
+
 		output, part := int64(0), int64(0)
 		coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &output, PartIndex: &part}
 		if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
@@ -115,7 +115,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		}
 		now = now.Add(time.Second)
 		blocker := mustBlockTestEventLogAppends(t, store)
-		err := executor.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
+		err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
 			Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "retry", SourceCoordinate: coordinate,
 		}})
 		if err == nil {
@@ -125,7 +125,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 			t.Fatalf("restore blocked event log: %v", restoreErr)
 		}
 		now = now.Add(time.Second)
-		if err := executor.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
+		if err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
 			Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "retry", SourceCoordinate: coordinate,
 		}}); err != nil {
 			t.Fatalf("retry reasoning commit: %v", err)
@@ -153,7 +153,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 		defer restoreStep()
 		now := time.Unix(300, 0)
 		engine.transcriptState.now = func() time.Time { return now }
-		executor := &defaultStepExecutor{engine: engine}
+
 		oldOutput, oldPart := int64(0), int64(0)
 		old := &llm.ReasoningSourceCoordinate{OutputIndex: &oldOutput, PartIndex: &oldPart}
 		if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
@@ -162,7 +162,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 			t.Fatalf("seed old trace: %v", err)
 		}
 		now = now.Add(2 * time.Second)
-		if err := executor.resetProvisionalReasoning(stepID); err != nil {
+		if err := engine.resetProvisionalReasoning(stepID); err != nil {
 			t.Fatalf("reset old trace: %v", err)
 		}
 		freshOutput, freshPart := int64(1), int64(0)
@@ -173,7 +173,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 			t.Fatalf("seed fresh trace: %v", err)
 		}
 		now = now.Add(300 * time.Millisecond)
-		if err := executor.reconcileReasoning(stepID, []llm.ReasoningEntry{{
+		if err := engine.reconcileReasoning(stepID, []llm.ReasoningEntry{{
 			Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "fresh", SourceCoordinate: fresh,
 		}}); err != nil {
 			t.Fatalf("reconcile fresh trace: %v", err)
@@ -209,7 +209,7 @@ func TestReasoningTraceDurationRestoresThroughPersistedTranscript(t *testing.T) 
 	})); err != nil {
 		t.Fatalf("seed restored trace: %v", err)
 	}
-	if err := (&defaultStepExecutor{engine: engine}).reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
+	if err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
 		Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "restored", SourceCoordinate: coordinate,
 	}}); err != nil {
 		t.Fatalf("persist restored trace: %v", err)
@@ -255,7 +255,7 @@ func TestCompletedResponseAbortThenReasoningResetWithoutAssistantStream(t *testi
 	if err := engine.steer(stepID, steering.DiscardCompletedResponse[*outputReducer]()); err != nil {
 		t.Fatalf("discard completed response: %v", err)
 	}
-	if err := (&defaultStepExecutor{engine: engine}).resetProvisionalReasoning(stepID); err != nil {
+	if err := engine.resetProvisionalReasoning(stepID); err != nil {
 		t.Fatalf("reset provisional reasoning: %v", err)
 	}
 	status, traces := engine.transcriptState.ReasoningSnapshot()
@@ -355,7 +355,7 @@ func TestThinkingStatusReplacesProvisionalHeaderWithoutLosingRealReasoning(t *te
 		events[4].ReasoningDelta.CurrentStatus == nil || events[4].ReasoningTraceIdentity != nil {
 		t.Fatalf("clients did not receive status-only replacement and retained trace: %+v", events)
 	}
-	if err := (&defaultStepExecutor{engine: engine}).reconcileReasoning(step, []llm.ReasoningEntry{{
+	if err := engine.reconcileReasoning(step, []llm.ReasoningEntry{{
 		Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "actual reasoning", SourceCoordinate: body,
 	}}); err != nil {
 		t.Fatal(err)
@@ -378,9 +378,9 @@ func TestReconcileReasoningRejectsInvalidCoordinateAndConsumesCommittedTrace(t *
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	executor := &defaultStepExecutor{engine: engine}
+
 	invalidOutput, validPart := int64(-1), int64(0)
-	if err := executor.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
+	if err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
 		Role:             textPointer(string(transcript.EntryRoleReasoning)),
 		Text:             "invalid",
 		SourceCoordinate: &llm.ReasoningSourceCoordinate{OutputIndex: &invalidOutput, PartIndex: &validPart},
@@ -396,7 +396,7 @@ func TestReconcileReasoningRejectsInvalidCoordinateAndConsumesCommittedTrace(t *
 	})); err != nil {
 		t.Fatalf("seed provisional reasoning: %v", err)
 	}
-	if err := executor.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
+	if err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
 		Role:             textPointer(string(transcript.EntryRoleReasoning)),
 		Text:             "completed",
 		SourceCoordinate: coordinate,
@@ -416,7 +416,7 @@ func TestReconcileReasoningConsumesTraceAfterCommittedObserverError(t *testing.T
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	executor := &defaultStepExecutor{engine: engine}
+
 	outputIndex, partIndex := int64(0), int64(0)
 	coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &outputIndex, PartIndex: &partIndex}
 	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
@@ -426,7 +426,7 @@ func TestReconcileReasoningConsumesTraceAfterCommittedObserverError(t *testing.T
 		t.Fatalf("seed provisional reasoning: %v", err)
 	}
 	gate.FailAfterCommit(observerErr)
-	err := executor.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
+	err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
 		Role:             textPointer(string(transcript.EntryRoleReasoning)),
 		Text:             "completed",
 		SourceCoordinate: coordinate,
@@ -444,7 +444,7 @@ func TestReconcileReasoningRejectsCompletedIdentityConflictWithStream(t *testing
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	executor := &defaultStepExecutor{engine: engine}
+
 	outputIndex, partIndex := int64(0), int64(0)
 	coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &outputIndex, PartIndex: &partIndex}
 	streamIdentity := &llm.ReasoningItemIdentity{ItemID: "reason_stream", PartIndex: &partIndex}
@@ -456,7 +456,7 @@ func TestReconcileReasoningRejectsCompletedIdentityConflictWithStream(t *testing
 		t.Fatalf("seed streamed reasoning: %v", err)
 	}
 	completedIdentity := &llm.ReasoningItemIdentity{ItemID: "reason_completed", PartIndex: &partIndex}
-	err := executor.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
+	err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
 		Role:             textPointer(string(transcript.EntryRoleReasoning)),
 		Text:             "completed",
 		SourceCoordinate: coordinate,
@@ -476,7 +476,7 @@ func TestReconcileReasoningKeepsTraceWhenCommitIsNotDurable(t *testing.T) {
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	executor := &defaultStepExecutor{engine: engine}
+
 	outputIndex, partIndex := int64(0), int64(0)
 	coordinate := &llm.ReasoningSourceCoordinate{OutputIndex: &outputIndex, PartIndex: &partIndex}
 	if err := engine.steer(activeStepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
@@ -486,7 +486,7 @@ func TestReconcileReasoningKeepsTraceWhenCommitIsNotDurable(t *testing.T) {
 		t.Fatalf("seed provisional reasoning: %v", err)
 	}
 	mustBlockTestEventLogAppends(t, store)
-	err := executor.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
+	err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
 		Role:             textPointer(string(transcript.EntryRoleReasoning)),
 		Text:             "completed",
 		SourceCoordinate: coordinate,
@@ -504,9 +504,9 @@ func TestReconcileReasoningPersistsValidUnprovisionedCoordinateAsCompletedOnly(t
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	executor := &defaultStepExecutor{engine: engine}
+
 	outputIndex, partIndex := int64(8), int64(2)
-	if err := executor.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
+	if err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
 		Role: textPointer(string(transcript.EntryRoleReasoning)),
 		Text: "completed only",
 		SourceCoordinate: &llm.ReasoningSourceCoordinate{
@@ -526,7 +526,7 @@ func TestReconcileReasoningPersistsValidUnprovisionedCoordinateAsCompletedOnly(t
 func TestReconcileReasoningUsesFirstSeenProvisionalOrder(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreFirstStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
-	executor := &defaultStepExecutor{engine: engine}
+
 	firstOutput, secondOutput, part := int64(9), int64(1), int64(0)
 	first := &llm.ReasoningSourceCoordinate{OutputIndex: &firstOutput, PartIndex: &part}
 	second := &llm.ReasoningSourceCoordinate{OutputIndex: &secondOutput, PartIndex: &part}
@@ -538,7 +538,7 @@ func TestReconcileReasoningUsesFirstSeenProvisionalOrder(t *testing.T) {
 			t.Fatalf("seed provisional reasoning: %v", err)
 		}
 	}
-	if err := executor.reconcileReasoning(activeStepID, []llm.ReasoningEntry{
+	if err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{
 		{Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "first", SourceCoordinate: first},
 		{Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "second", SourceCoordinate: second},
 	}); err != nil {
@@ -549,7 +549,7 @@ func TestReconcileReasoningUsesFirstSeenProvisionalOrder(t *testing.T) {
 	engine = mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	reverseOrderStepID, restoreSecondStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreSecondStep()
-	executor = &defaultStepExecutor{engine: engine}
+
 	for _, item := range []llm.ReasoningSummaryDelta{
 		{SourceCoordinate: first, Text: "first"},
 		{SourceCoordinate: second, Text: "second"},
@@ -558,7 +558,7 @@ func TestReconcileReasoningUsesFirstSeenProvisionalOrder(t *testing.T) {
 			t.Fatalf("seed reordered reasoning: %v", err)
 		}
 	}
-	if err := executor.reconcileReasoning(reverseOrderStepID, []llm.ReasoningEntry{
+	if err := engine.reconcileReasoning(reverseOrderStepID, []llm.ReasoningEntry{
 		{Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "second", SourceCoordinate: second},
 		{Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "first", SourceCoordinate: first},
 	}); err == nil {
@@ -568,8 +568,8 @@ func TestReconcileReasoningUsesFirstSeenProvisionalOrder(t *testing.T) {
 
 func TestReconcileReasoningRejectsMalformedCompletedOnlyIdentity(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	executor := &defaultStepExecutor{engine: engine}
-	if err := executor.reconcileReasoning(runtimeTestStepID("step"), []llm.ReasoningEntry{{
+
+	if err := engine.reconcileReasoning(runtimeTestStepID("step"), []llm.ReasoningEntry{{
 		Role:         textPointer(string(transcript.EntryRoleReasoning)),
 		Text:         "malformed",
 		ItemIdentity: &llm.ReasoningItemIdentity{ItemID: "reason_1"},
@@ -717,7 +717,7 @@ func TestReasoningResetClearsEveryTraceAndRetainsStatus(t *testing.T) {
 			t.Fatalf("steer reset trace: %v", err)
 		}
 	}
-	if err := (&defaultStepExecutor{engine: engine}).resetProvisionalReasoning(stepID); err != nil {
+	if err := engine.resetProvisionalReasoning(stepID); err != nil {
 		t.Fatalf("reset reasoning: %v", err)
 	}
 	status, traces := engine.transcriptState.ReasoningSnapshot()
@@ -742,7 +742,7 @@ func TestCorrelatedReasoningCommitEmitsOneRowAndConsumesIdentity(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("seed correlated trace: %v", err)
 	}
-	if err := (&defaultStepExecutor{engine: engine}).reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
+	if err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
 		Role: textPointer(string(transcript.EntryRoleReasoning)), Text: "trace",
 		SourceCoordinate: coordinate, ItemIdentity: identity,
 	}}); err != nil {
@@ -805,7 +805,7 @@ func TestReasoningProjectionDoesNotRewritePersistedText(t *testing.T) {
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	raw := "**raw reasoning**"
-	if err := (&defaultStepExecutor{engine: engine}).reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
+	if err := engine.reconcileReasoning(activeStepID, []llm.ReasoningEntry{{
 		Role: textPointer(string(transcript.EntryRoleReasoning)), Text: raw,
 	}}); err != nil {
 		t.Fatalf("persist raw reasoning: %v", err)

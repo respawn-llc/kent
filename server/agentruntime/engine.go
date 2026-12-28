@@ -196,8 +196,6 @@ type Engine struct {
 	stepLifecycle  *defaultExclusiveStepLifecycle
 	backgroundFlow *defaultBackgroundNoticeScheduler
 	messageFlow    *defaultMessageLifecycle
-	stepFlow       *defaultStepExecutor
-	toolFlow       *defaultToolExecutor
 
 	generationContext generationContext
 }
@@ -332,8 +330,6 @@ func New(
 	eng.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: eng}
 	eng.messageFlow = newDefaultMessageLifecycle(eng)
 	eng.liveRun = newLiveRunCoordinator(eng.messageFlow.queue, eng.publishLiveRunFinished)
-	eng.toolFlow = &defaultToolExecutor{engine: eng}
-	eng.stepFlow = &defaultStepExecutor{engine: eng}
 
 	reviewerFrequency, ok := NormalizeReviewerFrequency(eng.cfg.Reviewer.Frequency)
 	if !ok {
@@ -899,7 +895,7 @@ func (e *Engine) runStepLoop(ctx context.Context, stepID string) (llm.Message, e
 }
 
 func (e *Engine) runAgentTurn(ctx context.Context, stepID string, onQueuedUserFlushCommitted func(userInjectionCommitResult), queued *queuedUserMessage) (stepLoopResult, error) {
-	result, err := e.stepFlow.RunStepLoopWithOptions(ctx, stepID, stepLoopOptions{
+	result, err := e.runStepLoopWithOptions(ctx, stepID, stepLoopOptions{
 		OnQueuedUserFlushCommitted: onQueuedUserFlushCommitted,
 		QueuedInput:                queued,
 	})
@@ -1106,7 +1102,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 			return abortBeforeLocalExecution(fatal)
 		}
 	}
-	executeErr := e.toolFlow.ExecuteToolCalls(ctx, stepID, prepared, collector)
+	executeErr := e.executePreparedToolCalls(ctx, stepID, prepared, collector)
 	postJoin, err := e.coordinateAcceptedResponsePostJoinForOwner(
 		ctx,
 		stepID,
