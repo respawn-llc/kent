@@ -190,7 +190,6 @@ type Engine struct {
 	phaseState           *phaseProtocolState
 	reviewerState        *reviewerRuntimeState
 	transcriptState      *transcriptRuntimeState
-	lockedState          *lockedContractState
 	modelRequestsState   *modelRequestRuntimeState
 	currentNodeExecution *currentNodeExecutionState
 	contextPolicy        chatcontext.Policy
@@ -308,7 +307,6 @@ func New(
 		phaseState:                  newPhaseProtocolState(),
 		reviewerState:               reviewerState,
 		transcriptState:             newTranscriptRuntimeState(transcriptWorkingDir(cfg.TranscriptWorkingDir, store.Meta().WorkspaceRoot)),
-		lockedState:                 newLockedContractState(),
 		modelRequestsState:          newModelRequestRuntimeState(),
 		currentNodeExecution:        newCurrentNodeExecutionState(),
 	}
@@ -350,20 +348,14 @@ func New(
 		}
 	}
 
-	meta := store.Meta()
-	if meta.Locked != nil {
-		if strings.TrimSpace(meta.Locked.ProviderContract.ProviderID) == "" {
-			caps, err := eng.providerCapabilities(context.Background())
-			if err != nil {
-				return nil, fmt.Errorf("resolve provider capabilities for locked contract: %w", err)
-			}
-			if err := store.BackfillLockedProviderContract(llm.LockedProviderCapabilitiesFromContract(caps)); err != nil {
-				return nil, err
-			}
-			meta = store.Meta()
+	if locked := store.LockedContract(); locked != nil && strings.TrimSpace(locked.ProviderContract.ProviderID) == "" {
+		caps, err := eng.providerCapabilities(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("resolve provider capabilities for locked contract: %w", err)
 		}
-		copyLocked := *meta.Locked
-		eng.lockedContractState().Set(copyLocked)
+		if err := store.BackfillLockedProviderContract(llm.LockedProviderCapabilitiesFromContract(caps)); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := eng.restoreMessages(); err != nil {
@@ -372,7 +364,7 @@ func New(
 	// Restoring messages is the runtime's first event-use boundary. Existing
 	// stores reconcile event-derived metadata there, so subsequent metadata
 	// reads must use the refreshed authoritative snapshot.
-	meta = store.Meta()
+	meta := store.Meta()
 	_, err = eng.repairMissingToolOutputsByAppending(
 		nil,
 		missingToolOutputRepairFreshResource,
@@ -946,8 +938,8 @@ func ownedInputFlushObserver(id string, onFlushed func()) func(userInjectionComm
 }
 
 func (e *Engine) ensureLocked() (session.LockedContract, error) {
-	if locked, ok := e.lockedContractState().Snapshot(); ok {
-		return locked, nil
+	if locked := e.store.LockedContract(); locked != nil {
+		return *locked, nil
 	}
 	providerContract := e.connectionSnapshot().RequestCapabilities
 
@@ -992,7 +984,6 @@ func (e *Engine) ensureLocked() (session.LockedContract, error) {
 	if err := e.store.MarkModelDispatchLocked(lock); err != nil {
 		return session.LockedContract{}, err
 	}
-	e.lockedContractState().Set(lock)
 	return lock, nil
 }
 

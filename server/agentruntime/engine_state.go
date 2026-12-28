@@ -842,15 +842,6 @@ func (e *Engine) transcriptRuntimeState() *transcriptRuntimeState {
 	return e.transcriptState
 }
 
-func (e *Engine) lockedContractState() *lockedContractState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.lockedState == nil {
-		e.lockedState = newLockedContractState()
-	}
-	return e.lockedState
-}
-
 func (e *Engine) modelRequests() *modelRequestRuntimeState {
 	e.mu.Lock()
 	defer e.mu.Unlock()

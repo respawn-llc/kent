@@ -297,8 +297,8 @@ func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, preview
 }
 
 func (e *Engine) currentModel() string {
-	if model := e.lockedContractState().Model(); model != "" {
-		return model
+	if locked := e.store.LockedContract(); locked != nil && strings.TrimSpace(locked.Model) != "" {
+		return strings.TrimSpace(locked.Model)
 	}
 	return strings.TrimSpace(e.cfg.Model)
 }

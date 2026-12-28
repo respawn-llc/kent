@@ -466,6 +466,12 @@ func (s *Store) Meta() Meta {
 	return cloneMeta(s.meta)
 }
 
+func (s *Store) LockedContract() *LockedContract {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneLockedContract(s.meta.Locked)
+}
+
 func (s *Store) PromptFacingMetadataSnapshot() PromptFacingMetadataSnapshot {
 	meta := s.Meta()
 	if meta.ChatSettings != nil {
@@ -1000,36 +1006,6 @@ func (s *Store) BackfillLockedProviderContract(contract LockedProviderCapabiliti
 		}
 
 		meta.Locked.ProviderContract = contract
-		meta.UpdatedAt = time.Now().UTC()
-		return persistMetadata, nil
-	})
-	return err
-}
-
-func (s *Store) BackfillLockedSystemPrompt(systemPrompt string) error {
-	trimmed := strings.TrimSpace(systemPrompt)
-	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
-		if meta.Locked == nil || meta.Locked.HasSystemPrompt {
-			return metadataUnchanged, nil
-		}
-
-		meta.Locked.SystemPrompt = trimmed
-		meta.Locked.HasSystemPrompt = true
-		meta.UpdatedAt = time.Now().UTC()
-		return persistMetadata, nil
-	})
-	return err
-}
-
-func (s *Store) BackfillLockedReviewerPrompt(reviewerPrompt string) error {
-	trimmed := strings.TrimSpace(reviewerPrompt)
-	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
-		if meta.Locked == nil || meta.Locked.HasReviewerPrompt {
-			return metadataUnchanged, nil
-		}
-
-		meta.Locked.ReviewerPrompt = trimmed
-		meta.Locked.HasReviewerPrompt = true
 		meta.UpdatedAt = time.Now().UTC()
 		return persistMetadata, nil
 	})

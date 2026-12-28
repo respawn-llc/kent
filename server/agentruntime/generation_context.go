@@ -307,7 +307,6 @@ func compactedOutputRecord(output compactionOutput) (session.CompactedOutput, er
 }
 
 func (e *Engine) invalidateCompactedRuntime() {
-	e.lockedContractState().Clear()
 	e.resetPromptCacheObservationBaselines()
 	e.resetLocalDiagnostics()
 	e.compaction.SetSoonReminderIssued(false)
