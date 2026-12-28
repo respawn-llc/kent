@@ -83,9 +83,12 @@ function ConnectionUsage({ row }: Readonly<{ row: UsageRow }>) {
         <strong title={row.id}>{row.id}</strong>
         {row.data?.plan != null && <span title={row.data.plan}>{row.data.plan}</span>}
       </div>
-      {row.pending && <Shimmer className="rounded-md" />}
-      {row.data != null && <UsageWindows usage={row.data} />}
-      {row.error !== null && <div className="subscription-usage-error">{errorMessage(row.error)}</div>}
+      <Shimmer loading={row.pending} className="min-h-28 rounded-md">
+        <div className="grid gap-[var(--space-3)]">
+          {row.data != null && <UsageWindows usage={row.data} />}
+          {row.error !== null && <div className="subscription-usage-error">{errorMessage(row.error)}</div>}
+        </div>
+      </Shimmer>
     </div>
   );
 }

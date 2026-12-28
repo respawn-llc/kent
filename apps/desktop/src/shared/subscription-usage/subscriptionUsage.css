@@ -40,10 +40,6 @@
   border-bottom: 1px solid var(--color-outline);
 }
 
-.subscription-usage-connection > span {
-  height: 7rem;
-}
-
 .subscription-usage-name > * {
   overflow: hidden;
   text-overflow: ellipsis;
