@@ -244,7 +244,7 @@ func (p *diagnosticCopyPersistence) resolveAppendState(_ context.Context, sessio
 	if !p.hasSessionLocked(sessionID) {
 		return AppendState{}, ErrSessionNotFound
 	}
-	return p.record.appendState(), nil
+	return p.record.AppendState(), nil
 }
 
 func (p *diagnosticCopyPersistence) ResolvePersistedSession(
