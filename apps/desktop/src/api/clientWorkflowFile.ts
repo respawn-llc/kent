@@ -65,7 +65,7 @@ export function workflowFileDeleteInput(
 ) {
   return create(file.FileDeleteRequestSchema, {
     confirmedImpact: impact,
-    confirmedSource: source && { kind: source.kind, fingerprint: source.fingerprint },
+    confirmedSource: source && { kind: source.kind },
     replacementDefault,
   });
 }

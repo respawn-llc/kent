@@ -1905,7 +1905,7 @@ func (q *Queries) GetLatestSerialTaskSessionAssociationForNode(ctx context.Conte
 
 const getLinkedWorkflowDeleteImpact = `-- name: GetLinkedWorkflowDeleteImpact :one
 SELECT
-    link.id AS link_id, link.project_id, link.workflow_id, w.version,
+    link.id AS link_id, link.project_id, link.workflow_id,
     source.path, workspace.canonical_root_path,
     (SELECT COUNT(*) FROM project_workflow_links other
      WHERE other.workflow_id = link.workflow_id AND other.project_id <> link.project_id) AS other_project_count,
@@ -1920,8 +1920,7 @@ SELECT
      WHERE t.project_workflow_link_id = link.id) AS pending_approval_count
 FROM project_workflow_links link
 JOIN projects p ON p.id = link.project_id
-JOIN workflows w ON w.id = link.workflow_id
-LEFT JOIN workflow_sources source ON source.workflow_id = w.id
+LEFT JOIN workflow_sources source ON source.workflow_id = link.workflow_id
 LEFT JOIN workspaces workspace ON workspace.id = source.workspace_id
 WHERE link.id = ?1
 `
@@ -1930,7 +1929,6 @@ type GetLinkedWorkflowDeleteImpactRow struct {
 	LinkID                  string
 	ProjectID               string
 	WorkflowID              runtimeids.WorkflowID
-	Version                 int64
 	Path                    sql.NullString
 	CanonicalRootPath       sql.NullString
 	OtherProjectCount       int64
@@ -1947,7 +1945,6 @@ func (q *Queries) GetLinkedWorkflowDeleteImpact(ctx context.Context, linkID stri
 		&i.LinkID,
 		&i.ProjectID,
 		&i.WorkflowID,
-		&i.Version,
 		&i.Path,
 		&i.CanonicalRootPath,
 		&i.OtherProjectCount,

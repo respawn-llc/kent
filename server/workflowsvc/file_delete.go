@@ -1,7 +1,6 @@
 package workflowsvc
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,10 +14,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/workflowcontract"
 )
-
-func matchesFileDeleteSource(source, confirmed *pb.FileDeletePreviewResponse_Source) bool {
-	return source.GetKind() == confirmed.GetKind() && bytes.Equal(source.GetFingerprint(), confirmed.GetFingerprint())
-}
 
 func deleteIncludesFile(mode pb.FileDeleteMode) (bool, error) {
 	switch mode {
@@ -37,7 +32,7 @@ func fileDeleteImpact(i workflowstore.LinkedWorkflowDeleteImpact) *pb.FileDelete
 		mode = pb.FileDeleteMode_FILE_DELETE_MODE_TASKS_AND_FILE
 	}
 	return &pb.FileDeleteImpact{
-		Mode: mode, LinkId: i.LinkID, ProjectId: i.ProjectID, WorkflowId: i.WorkflowID.String(), AppliedRevision: i.Version,
+		Mode: mode, LinkId: i.LinkID, ProjectId: i.ProjectID, WorkflowId: i.WorkflowID.String(),
 		TaskCount: i.TaskCount, CurrentNodeCount: i.CurrentNodeCount, PendingApprovalCount: i.PendingApprovalCount,
 		OtherProjectCount: i.OtherProjectCount, DefaultReplacementCount: i.DefaultReplacementCount, SourcePath: metadata.OptionalString(i.Path),
 	}
@@ -80,7 +75,7 @@ func (s *Service) deleteProjectWorkflowFile(ctx context.Context, req *pb.FileDel
 		return nil, err
 	}
 	expected := workflowstore.LinkedWorkflowDeleteImpact{
-		LinkID: confirmed.LinkId, ProjectID: confirmed.ProjectId, WorkflowID: id, Version: confirmed.AppliedRevision,
+		LinkID: confirmed.LinkId, ProjectID: confirmed.ProjectId, WorkflowID: id,
 		TaskCount: confirmed.TaskCount, CurrentNodeCount: confirmed.CurrentNodeCount, PendingApprovalCount: confirmed.PendingApprovalCount,
 		DeleteFile: deleteFile, Path: metadata.NullableString(confirmed.SourcePath),
 		OtherProjectCount: confirmed.OtherProjectCount, DefaultReplacementCount: confirmed.DefaultReplacementCount,
@@ -100,7 +95,7 @@ func (s *Service) deleteProjectWorkflowFile(ctx context.Context, req *pb.FileDel
 		blockers := impact.Blockers(req.ReplacementDefault)
 		blockers.ImpactChanged = expected != impact
 		source, _ := inspectWorkflowFileForDeletion(impact)
-		sourceChanged := source != nil && source.Kind != pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_MISSING && !matchesFileDeleteSource(source, req.ConfirmedSource)
+		sourceChanged := source != nil && source.Kind != pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_MISSING && source.Kind != req.ConfirmedSource.GetKind()
 		taskBusy := false
 		for _, task := range tasks {
 			if err := s.currentNodeExecution.EnsureTaskQuiescent(task); err != nil {
@@ -158,7 +153,7 @@ func inspectWorkflowFileForDeletion(impact workflowstore.LinkedWorkflowDeleteImp
 		return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_VERIFIED}, true
 	}
 	return &pb.FileDeletePreviewResponse_Source{Kind: pb.FileDeleteSourceKind_FILE_DELETE_SOURCE_KIND_UNVERIFIED,
-		Diagnostic: file.Source.Diagnostic, Fingerprint: file.Base.GetFingerprint()}, file.permissions != nil
+		Diagnostic: file.Source.Diagnostic}, file.permissions != nil
 }
 
 func removeSelectedWorkflowFile(impact workflowstore.LinkedWorkflowDeleteImpact, confirmed *pb.FileDeletePreviewResponse_Source) *pb.FileDeleteResponse_Completion {
@@ -173,7 +168,7 @@ func removeSelectedWorkflowFile(impact workflowstore.LinkedWorkflowDeleteImpact,
 		return &pb.FileDeleteResponse_Completion{Outcome: pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_REPLACEMENT_KEPT}
 	}
 	failure := &pb.FileDeleteResponse_Completion{Outcome: pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_REMOVAL_FAILED, Diagnostic: source.Diagnostic}
-	if !matchesFileDeleteSource(source, confirmed) {
+	if source.Kind != confirmed.Kind {
 		failure.Diagnostic = new("Workflow file changed before removal")
 		return failure
 	}

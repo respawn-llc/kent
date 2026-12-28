@@ -15,7 +15,6 @@ type LinkedWorkflowDeleteImpact struct {
 	LinkID                  string
 	ProjectID               string
 	WorkflowID              runtimeids.WorkflowID
-	Version                 int64
 	TaskCount               int64
 	CurrentNodeCount        int64
 	PendingApprovalCount    int64
@@ -60,7 +59,7 @@ func linkedWorkflowDeleteImpact(ctx context.Context, q *sqlitegen.Queries, linkI
 		return LinkedWorkflowDeleteImpact{}, err
 	}
 	impact := LinkedWorkflowDeleteImpact{
-		LinkID: row.LinkID, ProjectID: row.ProjectID, WorkflowID: row.WorkflowID, Version: row.Version,
+		LinkID: row.LinkID, ProjectID: row.ProjectID, WorkflowID: row.WorkflowID,
 		TaskCount: row.TaskCount, CurrentNodeCount: row.CurrentNodeCount, PendingApprovalCount: row.PendingApprovalCount,
 		DeleteFile: deleteFile,
 	}

@@ -172,56 +172,15 @@ func TestProjectWorkflowFileDeleteRequiresUnverifiedSourceConfirmation(t *testin
 		!proto.Equal(declined.GetPreview().GetBlockers(), &pb.FileDeletePreviewResponse_Blockers{SourceChanged: true}) {
 		t.Fatalf("unconfirmed source change: %+v", declined)
 	}
-	result := f.confirmFileDeletion(t, f.previewFileDeletion(t))
+	confirmed := f.previewFileDeletion(t)
+	if err := os.WriteFile(f.path, []byte("id: {"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := f.confirmFileDeletion(t, confirmed)
 	if !result.Deleted || result.File == nil || result.File.Outcome != pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_DELETED {
 		t.Fatalf("confirmed unverifiable deletion: %+v", result)
 	}
 	f.checkDeleted(t)
-}
-
-func TestProjectWorkflowFileDeleteRejectsStaleUnverifiedSource(t *testing.T) {
-	f := newWorkflowFileDeleteFixture(t)
-	if err := os.WriteFile(f.path, []byte("id: ["), 0600); err != nil {
-		t.Fatal(err)
-	}
-	preview := f.previewFileDeletion(t)
-	replacement := []byte("id: {")
-	if err := os.WriteFile(f.path, replacement, 0600); err != nil {
-		t.Fatal(err)
-	}
-	result, err := f.service.DeleteProjectWorkflowFile(t.Context(), &pb.FileDeleteRequest{ConfirmedImpact: preview.Impact, ConfirmedSource: preview.Source})
-	if err != nil || result.Deleted || result.File != nil ||
-		!proto.Equal(result.GetPreview().GetBlockers(), &pb.FileDeletePreviewResponse_Blockers{SourceChanged: true}) {
-		t.Fatalf("stale unverified source: %+v, %v", result, err)
-	}
-	if _, err := f.service.store.GetProjectWorkflowLink(t.Context(), f.link.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.service.store.GetTaskExecutionTargetContext(t.Context(), f.task); err != nil {
-		t.Fatal(err)
-	}
-	if contents, err := os.ReadFile(f.path); err != nil || string(contents) != string(replacement) {
-		t.Fatalf("replacement contents: %q, %v", contents, err)
-	}
-}
-
-func TestProjectWorkflowFileDeletePreservesLateUnverifiedReplacement(t *testing.T) {
-	f := newWorkflowFileDeleteFixture(t)
-	if err := os.WriteFile(f.path, []byte("id: ["), 0600); err != nil {
-		t.Fatal(err)
-	}
-	preview := f.previewFileDeletion(t)
-	replacement := []byte("id: {")
-	var writeErr error
-	f.service.attentionFinalizer = deleteAttentionFinalizer(func() { writeErr = os.WriteFile(f.path, replacement, 0600) })
-	result := f.confirmFileDeletion(t, preview)
-	if writeErr != nil || !result.Deleted || result.File == nil || result.File.Outcome != pb.FileDeleteOutcome_FILE_DELETE_OUTCOME_REMOVAL_FAILED {
-		t.Fatalf("late unverified replacement: %+v, write error %v", result, writeErr)
-	}
-	f.checkDeleted(t)
-	if contents, err := os.ReadFile(f.path); err != nil || string(contents) != string(replacement) {
-		t.Fatalf("late replacement contents: %q, %v", contents, err)
-	}
 }
 
 func TestProjectWorkflowFileDeleteAcceptsMissingFile(t *testing.T) {

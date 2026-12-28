@@ -3,6 +3,7 @@ package sqlitegen
 import (
 	"database/sql/driver"
 	"fmt"
+	"strings"
 	"sync"
 
 	"core/server/workflow/label"
@@ -10,8 +11,7 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/tasksearchtext"
 
-	"golang.org/x/text/collate"
-	"golang.org/x/text/language"
+	"golang.org/x/text/cases"
 	sqlitedriver "modernc.org/sqlite"
 )
 
@@ -42,8 +42,9 @@ var registrationErr error
 func RegisterSQLiteExtensions() error {
 	registrationOnce.Do(func() {
 		const workflowPath = "kent_workflow_path_v1"
+		fold := cases.Fold()
 		if err := sqlitedriver.RegisterCollationUtf8(workflowPath, func(left, right string) int {
-			return collate.New(language.Und, collate.IgnoreCase).CompareString(left, right)
+			return strings.Compare(fold.String(left), fold.String(right))
 		}); err != nil {
 			registrationErr = &RegistrationError{ExtensionName: workflowPath, Cause: err}
 			return

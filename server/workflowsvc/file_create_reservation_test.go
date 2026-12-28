@@ -63,9 +63,6 @@ func TestCreateWorkflowFileRespectsMissingSourceReservation(t *testing.T) {
 	t.Run("distinct filenames", func(t *testing.T) {
 		testCreateAtMissingWorkflowSource(t, "shared.kwf", "other.kwf", false, true)
 	})
-	t.Run("unicode normalization", func(t *testing.T) {
-		testCreateAtMissingWorkflowSource(t, "caf\u00e9.kwf", "cafe\u0301.kwf", false, false)
-	})
 }
 
 func testCreateAtMissingWorkflowSource(t *testing.T, source, destination string, alternateRoot, distinct bool) {

@@ -396,7 +396,6 @@ message FileDeleteImpact {
   string link_id = 2;
   string project_id = 3;
   string workflow_id = 4;
-  int64 applied_revision = 5;
   int64 task_count = 6;
   int64 current_node_count = 7;
   int64 pending_approval_count = 8;
@@ -417,7 +416,6 @@ message FileDeletePreviewResponse {
   message Source {
     FileDeleteSourceKind kind = 1 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
     optional string diagnostic = 2;
-    optional bytes fingerprint = 3 [(buf.validate.field).bytes.len = 32];
   }
   FileDeleteImpact impact = 1;
   Blockers blockers = 2 [(buf.validate.field).required = true];
