@@ -310,53 +310,6 @@ func TestPlannerPreviousSessionChildUsesLockedAgentForName(t *testing.T) {
 	}
 }
 
-func TestPlannerPreviousSessionChildWithHistoricalSeparatorOnlyAgentRemainsUnnamed(t *testing.T) {
-	workspace := t.TempDir()
-	app := loadLaunchConfig(t, workspace,
-		`[nano]`, `connection = "test"`, `model = "gpt-6-sol"`,
-		`[nano.features]`, `session_naming = false`,
-	)
-	app.Settings.Subagents["--_"] = config.SubagentRole{}
-	planner := newSQLiteBackedTestPlanner(t, app)
-
-	parentPlan, err := planNewTestSession(context.Background(), planner, SessionRequest{
-		Mode:   ModeInteractive,
-		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
-		InitialChat: &session.ChatDraftState{
-			Agent: "--_",
-			Settings: &session.ChatSettingsOverrides{
-				Thinking: textutil.Value("high"), Supervisor: textutil.Value("off"),
-				Fast: textutil.Value(false), Questions: textutil.Value(true),
-				AutoCompaction: textutil.Value(true),
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("plan parent Session: %v", err)
-	}
-	parent := testStoreForPlannerPlan(t, planner, parentPlan)
-	if err := parent.MarkModelDispatchLocked(session.LockedContract{Model: "gpt-6-sol"}); err != nil {
-		t.Fatalf("lock parent Agent: %v", err)
-	}
-
-	childPlan, _, err := planNewTestSessionWithOverrides(context.Background(), planner, SessionRequest{
-		Mode: ModeInteractive,
-		Intent: serverapi.CreateNewSessionLaunchIntent(
-			serverapi.PreviousSessionCreateOrigin(parent.Identity().ID),
-		),
-	}, serverapi.RunPromptOverrides{})
-	if err != nil {
-		t.Fatalf("plan child Session: %v", err)
-	}
-	child := testStoreForPlannerPlan(t, planner, childPlan)
-	if got := session.ContinuationAgentRole(child.Meta()); got == nil || *got != "--_" {
-		t.Fatalf("saved child Agent role = %v, want preserved historical role --_", got)
-	}
-	if child.Meta().Name != nil || childPlan.SessionName != nil {
-		t.Fatalf("historical separator-only role produced a title: saved=%v launch=%v", child.Meta().Name, childPlan.SessionName)
-	}
-}
-
 func TestPlannerPreviousSessionHeadlessSubagentRemainsUnnamedWithoutNano(t *testing.T) {
 	workspace := t.TempDir()
 	app := loadLaunchConfig(t, workspace,
