@@ -72,6 +72,7 @@ export type TranscriptBoundary =
 export type TranscriptWindowSnapshot = Readonly<{
   selection?: TranscriptSelection;
   canTrimHistory?: boolean;
+  awaitingReadingGap?: boolean;
   historyGaps?: readonly Readonly<{
     leftCursor: number;
     anchor: TranscriptLocator;

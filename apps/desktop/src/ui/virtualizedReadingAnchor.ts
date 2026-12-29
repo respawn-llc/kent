@@ -15,8 +15,12 @@ export type ReadingAnchorSelection<T> = Readonly<{
   revision: object;
   following: boolean;
   hasNewer: boolean;
+  deferAnchor: boolean;
   isReadable: (item: T) => boolean;
-  capture: (visible: readonly VisibleReadingItem<T>[]) => ReadingAnchorResolver<T> | null;
+  capture: (
+    visible: readonly VisibleReadingItem<T>[],
+    items: readonly T[],
+  ) => ReadingAnchorResolver<T> | null;
   onScrollIntent: () => void;
 }>;
 
@@ -53,9 +57,15 @@ export function useReadingAnchor<T>(
   const following = selection?.following === true;
   const readable = selection === undefined ? items : items.filter(selection.isReadable);
   const emptyProjection = selection !== undefined && readable.length === 0;
-  const resolvedOrigin = following ? null : resolveReadingOrigin(origin, readable, hasNewer, getItemKey);
+  const defer = selection?.deferAnchor === true;
+  const resolvedOrigin = following
+    ? null
+    : defer
+      ? origin
+      : resolveReadingOrigin(origin, readable, hasNewer, getItemKey);
   const anchor = resolvedOrigin?.anchor ?? null;
 
+  const initialAnchor = (resolve: ReadingAnchorResolver<T>) => (defer ? null : resolve(readable, hasNewer));
   const update = () => {
     const previous = committed.current;
     committed.current = { revision, request };
@@ -70,7 +80,8 @@ export function useReadingAnchor<T>(
       // Measure against the preceding committed layout. A second layout pass
       // pins the resolved row before it can be scrolled into the visible range.
       const resolve = visible.current ?? origin?.resolve;
-      setOrigin(resolve === undefined ? null : { resolve, anchor: resolve(readable, hasNewer) });
+      // An unloaded interior page can contain a closer match than either neighbor.
+      setOrigin(resolve === undefined ? null : { resolve, anchor: initialAnchor(resolve) });
       return true;
     }
     // A history read can replace a provisional row. Once the search is complete,
@@ -86,8 +97,8 @@ export function useReadingAnchor<T>(
     update,
     capture: (next: readonly VisibleReadingItem<T>[]) => {
       if (selection === undefined) return;
-      const readable = next.filter(({ item }) => selection.isReadable(item));
-      if (readable.length > 0) visible.current = selection.capture(readable);
+      const rows = next.filter(({ item }) => selection.isReadable(item));
+      if (rows.length > 0) visible.current = selection.capture(rows, readable);
     },
     cancel: () => {
       if (emptyProjection) visible.current = null;

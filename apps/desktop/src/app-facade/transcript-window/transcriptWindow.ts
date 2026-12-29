@@ -1,7 +1,8 @@
 import { ContractError } from "@/api";
 
 import { compareRows, mergeRows, shareSegment, validateAdjacent, validateTail } from "./segments";
-import { advanceGap } from "./historyGaps";
+import { advanceGap, gapStart } from "./historyGaps";
+import { readingTarget } from "./readingPosition";
 import type { TranscriptSelection } from "./selection";
 import { hydratedLive } from "./live";
 import {
@@ -22,7 +23,6 @@ import {
   gapBoundaries,
   gapReadAtViewport,
   install,
-  messageInDirection,
   originalFrontier,
   project,
   rebasedFrontier,
@@ -361,37 +361,37 @@ export class TranscriptWindow {
   }
 
   private continueReading(): TranscriptWindowResult | null {
-    const { reading, segments, frontier, selection, pool } = this.state;
+    const { reading } = this.state;
     if (reading === null || reading.seek === "paused") return null;
-    if (reading.seek === "origin") {
-      const direction = reading.origin.page.newer === null ? "newer" : "older";
-      const cursor = reading.origin.page[direction === "older" ? "newer" : "older"];
-      const boundary = this.snapshot[direction];
-      if (cursor !== null && boundary.kind === "idle") {
-        return this.begin(direction, cursor, { kind: "origin" });
-      }
-      return { kind: "obsolete", effects: [] };
+    if (reading.seek === "origin") return this.readOrigin(reading);
+    const target = readingTarget(this.state, this.snapshot.items);
+    if (target === null) return null;
+    if (target.kind === "message") {
+      this.state = { ...this.state, reading: null };
+      return null;
     }
-    const message = (direction: TranscriptDirection) =>
-      segments.some((segment) =>
-        segment.entries.some((row) => messageInDirection(row, selection, reading.origin, direction)),
-      ) ||
-      (frontier.newer === null &&
-        (pool.some((row) => messageInDirection(row, selection, reading.origin, direction)) ||
-          (direction === "newer" &&
-            this.snapshot.items.some((item) => item.state === "live" && item.kind === "assistant"))));
-    for (const direction of ["newer", "older"] as const) {
-      if (message(direction)) {
-        this.state = { ...this.state, reading: null };
-        return null;
-      }
-      const cursor = frontier[direction];
-      if (cursor === null) continue;
-      return this.snapshot[direction].kind === "idle"
-        ? this.begin(direction, cursor)
-        : { kind: "obsolete", effects: [] };
+    const { direction } = target;
+    if (target.kind === "gap") {
+      const { gap } = target;
+      if (gap.read !== null && gap.read.boundary.kind !== "idle") return { kind: "obsolete", effects: [] };
+      return this.begin(direction, gap.read?.boundary.cursor ?? gapStart(gap, direction), {
+        kind: "gap",
+        leftCursor: gap.leftCursor,
+      });
     }
-    return null;
+    return this.snapshot[direction].kind === "idle"
+      ? this.begin(direction, target.cursor)
+      : { kind: "obsolete", effects: [] };
+  }
+
+  private readOrigin(reading: NonNullable<State["reading"]>): TranscriptWindowResult {
+    const direction = reading.origin.page.newer === null ? "newer" : "older";
+    const cursor = reading.origin.page[direction === "older" ? "newer" : "older"];
+    const boundary = this.snapshot[direction];
+    if (cursor !== null && boundary.kind === "idle") {
+      return this.begin(direction, cursor, { kind: "origin" });
+    }
+    return { kind: "obsolete", effects: [] };
   }
 
   private trimResident(segments: ResidentSegments, edge: TranscriptDirection): ResidentSegments {

@@ -5,8 +5,6 @@ import {
   InfiniteListBoundary,
   VirtualizedInfiniteList,
   type VirtualizedEndAnchoring,
-  type VirtualizedInfiniteListBoundaryState,
-  type VisibleReadingItem,
   useStableCallback,
 } from "@/ui";
 import {
@@ -25,6 +23,13 @@ import {
   windowEdges,
   type BoundaryCopy,
 } from "./transcriptWindowBoundaries";
+import {
+  captureReadingAnchor,
+  presentationKey,
+  visibleCommittedRows,
+  type AuxiliaryItem,
+  type ViewItem,
+} from "./transcriptReadingAnchor";
 import "./transcriptWindow.css";
 
 type TranscriptWindowViewInput = Extract<
@@ -48,15 +53,6 @@ export type TranscriptWindowViewProps = Readonly<{
   tailFailure?: ReactElement | undefined;
 }>;
 
-type AuxiliaryItem =
-  | Readonly<{ kind: "local-message"; key: string; content: ReactElement }>
-  | Readonly<{ kind: "status"; key: "thinking-status-tail" }>
-  | Readonly<{ kind: "failure"; key: "transcript-failure-tail" }>
-  | Readonly<{ kind: "history-gap"; key: string; boundary: VirtualizedInfiniteListBoundaryState }>;
-type ViewItem =
-  | Exclude<TranscriptRenderItem, { kind: "reasoning_trace" }>
-  | TranscriptReasoningDisplayGroup
-  | AuxiliaryItem;
 type TranscriptSourceItem = TranscriptRenderItem | AuxiliaryItem;
 type ReasoningGroupIdentity = Readonly<{ key: string; memberKeys: readonly string[] }>;
 type ReasoningTraceItem = TranscriptReasoningDisplayGroup["members"][number];
@@ -69,11 +65,6 @@ const statusItem = { kind: "status", key: "thinking-status-tail" } as const;
 const failureItem = { kind: "failure", key: "transcript-failure-tail" } as const;
 const transcriptContentClassName = "mx-auto w-full max-w-[var(--chat-content-max-width)]";
 const noLocalMessages: NonNullable<TranscriptWindowViewProps["localMessages"]> = [];
-
-function presentationKey(item: ViewItem): string {
-  const id = item.kind === "user" ? item.value.queueItemIds[0] : undefined;
-  return id === undefined ? item.key : `input:${id}`;
-}
 
 export function TranscriptWindowView({
   snapshot,
@@ -202,13 +193,6 @@ export function TranscriptWindowView({
   );
 }
 
-function visibleCommittedRows(
-  item: ViewItem | ReasoningMembers["members"][number],
-): Extract<TranscriptRenderItem, { state: "committed" }>["row"][] {
-  if (item.kind === "reasoning_group") return item.members.flatMap(visibleCommittedRows);
-  return "row" in item ? [item.row] : [];
-}
-
 function useHistoryViewportObserver(
   snapshot: TranscriptWindowSnapshot | null,
   onInput: (input: TranscriptWindowViewInput) => void,
@@ -235,10 +219,6 @@ function isLiveTailRow(item: ViewItem): boolean {
   return "state" in item && item.state === "live";
 }
 
-function isMessage(item: ViewItem): boolean {
-  return item.kind === "user" || item.kind === "assistant" || item.kind === "local-message";
-}
-
 function isTranscriptRow(item: ViewItem) {
   return "state" in item || item.kind === "reasoning_group";
 }
@@ -255,6 +235,7 @@ function readingSelection(
         revision: selection,
         following,
         hasNewer: snapshot?.newer.cursor != null,
+        deferAnchor: snapshot?.awaitingReadingGap === true,
         isReadable: (item: ViewItem) =>
           item.kind !== "status" &&
           item.kind !== "failure" &&
@@ -265,59 +246,6 @@ function readingSelection(
           onInput({ kind: "history-scroll" });
         },
       };
-}
-
-function captureReadingAnchor(visible: readonly VisibleReadingItem<ViewItem>[]) {
-  const captured = visible.map(({ item, top }) => ({
-    key: presentationKey(item),
-    memberKeys: item.kind === "reasoning_group" ? item.members.map((member) => member.key) : [],
-    message: isMessage(item),
-    top,
-  }));
-  if (captured.length === 0) return null;
-  const locator = visible.flatMap(({ item }) => visibleCommittedRows(item))[0]?.locator;
-  return (current: readonly ViewItem[], hasNewer: boolean) =>
-    resolveReadingAnchor(captured, locator, current, hasNewer);
-}
-
-function resolveReadingAnchor(
-  captured: readonly Readonly<{
-    key: string;
-    memberKeys: readonly string[];
-    message: boolean;
-    top: number;
-  }>[],
-  locator: ReturnType<typeof visibleCommittedRows>[number]["locator"] | undefined,
-  current: readonly ViewItem[],
-  hasNewer: boolean,
-) {
-  const keys = new Map(current.map((item) => [presentationKey(item), item] as const));
-  const survivors = captured.flatMap(({ key, top, message, memberKeys }) => {
-    if (keys.has(key)) return [{ key, top, message }];
-    if (memberKeys.length === 0) return [];
-    const group = current.find(
-      (candidate) =>
-        candidate.kind === "reasoning_group" &&
-        candidate.members.some((member) => memberKeys.includes(member.key)),
-    );
-    return group === undefined ? [] : [{ key: presentationKey(group), top, message: false }];
-  });
-  const survivor = survivors.find((candidate) => candidate.message) ?? survivors[0];
-  if (survivor !== undefined) return survivor;
-  if (locator === undefined) return null;
-  let predecessor: ViewItem | undefined;
-  for (const item of current) {
-    if (!isMessage(item)) continue;
-    // The projected live messages follow the committed portion of the window.
-    if (!("row" in item) || compareTranscriptLocators(item.row.locator, locator) >= 0) {
-      return { key: presentationKey(item), top: 0 };
-    }
-    predecessor = item;
-  }
-  // A later message on a page still to be read takes precedence over this row.
-  return predecessor === undefined
-    ? null
-    : { key: presentationKey(predecessor), top: 0, provisional: hasNewer };
 }
 
 function useArrivals(

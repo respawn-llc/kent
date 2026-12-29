@@ -39,6 +39,120 @@ beforeEach(() => {
   onTestFinished(installChatStorageFixture());
 });
 
+it.each(["an answer after it", "answers on both sides", "no later answer"] as const)(
+  "restores a message after filtering tall live commentary with %s",
+  async (placement) => {
+    reduceMotion();
+    const request = "Compare the daily totals";
+    const commentary = "Matching each entry to the ledger";
+    const answer = "All entries match";
+    const commentSource = { Phase: "commentary", StreamID: "ledger-comment" } as const;
+    const answerSource = { Phase: "final_answer", StreamID: "ledger-answer" } as const;
+    const height = 700;
+    const measureHeight = (element: HTMLElement) =>
+      element.getAttribute("role") === "listitem" ? height : undefined;
+    measureOffsets(measureHeight);
+    const { hydrate, send } = mountedChat([userRow(1, request)], undefined, {
+      height: 180,
+      measureObservedHeight: measureHeight,
+    });
+    const step = hydration().RuntimeReadModelUpdate.Activity.ActiveStep;
+    if (step === null) throw new Error("Expected an active ledger comparison.");
+    await hydrate();
+    let sequence = 1;
+    if (placement === "answers on both sides") {
+      await send(
+        assistantDelta(
+          ++sequence,
+          step.StepID,
+          { ...answerSource, StreamID: "earlier-answer" },
+          "First total",
+        ),
+      );
+    }
+    await send(assistantDelta(++sequence, step.StepID, commentSource, commentary));
+    if (placement !== "no later answer") {
+      await send(assistantDelta(sequence + 1, step.StepID, answerSource, answer));
+    }
+    const list = screen.getByRole("list");
+    const comment = await visibleAssistantRow(commentary);
+    await settleLayout();
+    scroll(list, rowStart(list, comment) + 230, "older");
+    await settleLayout();
+    expect(rowTop(list, comment)).toBe(-230);
+    expect(rowTop(list, comment) + comment.offsetHeight).toBeGreaterThan(list.clientHeight);
+    expect(list.scrollTop + list.clientHeight).toBeLessThan(list.scrollHeight);
+    const next = placement === "no later answer" ? null : await visibleAssistantRow(answer);
+    if (next !== null) expect(rowTop(list, next)).toBeGreaterThanOrEqual(list.clientHeight);
+
+    await setCompact(userEvent.setup({ delay: null }), true);
+    await settleLayout();
+    expect(assistantRows(commentary)).toEqual([]);
+    if (next === null) {
+      expectOnScreen(list, request);
+    } else {
+      expect(await visibleAssistantRow(answer)).toBe(next);
+      expectOnScreen(list, next);
+    }
+  },
+);
+
+it.each(["the next message", "a retry", "manual scrolling", "the previous message"] as const)(
+  "reads an intervening commentary page after filtering with %s",
+  async (scenario) => {
+    reduceMotion();
+    const user = userEvent.setup({ delay: null });
+    const first = "Check the payroll ledger";
+    const detail = "Inspect the ledger";
+    const nearer = "Verifying the payroll totals";
+    const previous = scenario === "the previous message";
+    const middle = boundedPage(100, 200, [assistant(30, nearer, "commentary")]);
+    const inspect = tool(previous ? 40 : 20, detail, "Fixture: payroll");
+    const start = boundedPage(null, 100, previous ? [userRow(10, first)] : [userRow(10, first), inspect]);
+    const end = boundedPage(200, null, previous ? [inspect] : [assistant(40, "The payroll matches")]);
+    const fixture = mountPagedHistory(end, 180, 640);
+    await fixture.hydrate();
+    const list = screen.getByRole("list");
+    await setCompact(user, true);
+    await setHistoryDetail(user, "tools");
+    await olderEdge(list);
+    await fixture.deliverPage({ direction: "older", value: 200 }, middle);
+    await fixture.deliverPage({ direction: "older", value: 100 }, start);
+    await fixture.stable();
+    scroll(list, rowStart(list, detail) + 115, "older");
+    await settleLayout();
+    expect(rowTop(list, detail)).toBe(-115);
+    expect(history().queryByText(nearer)).not.toBeInTheDocument();
+    await setHistoryDetail(user, "comments");
+    await settleLayout();
+    expect(rowTop(list, detail)).toBe(-115);
+    await setHistoryDetail(user, "tools", false);
+    await settleLayout();
+    expect(history().queryByText(detail)).not.toBeInTheDocument();
+    const read = previous
+      ? ({ direction: "older", value: 200 } as const)
+      : ({ direction: "newer", value: 100 } as const);
+    if (scenario === "a retry") {
+      const blocked = await fixture.take(read);
+      await act(async () => {
+        blocked.reject(new Error("Fixture: unavailable payroll page"));
+      });
+      const retry = await screen.findByRole("button", { name: appI18n.t("app.retry") });
+      await fixture.stable();
+      await user.click(retry);
+    }
+    if (scenario === "manual scrolling") {
+      scroll(list, 50, "older");
+      await settleLayout();
+      expect(rowTop(list, first)).toBe(-50);
+    }
+    await fixture.deliverPage(read, middle);
+    await fixture.stable();
+    if (scenario === "manual scrolling") expect(rowTop(list, first)).toBe(-50);
+    else expectOnScreen(list, nearer);
+  },
+);
+
 it.each(["streaming", "committed", "still pending"] as const)(
   "positions the reader after hiding the commands filling the viewport when the final answer is %s",
   async (state) => {

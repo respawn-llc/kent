@@ -1,15 +1,9 @@
 import { RunStatus } from "@/api";
-import {
-  compareRows,
-  compareTranscriptLocators,
-  mergeRows,
-  rowBatch,
-  shareSegment,
-  validateTail,
-} from "./segments";
+import { compareRows, mergeRows, rowBatch, shareSegment, validateTail } from "./segments";
 import { committedItem, type TranscriptProvisionalItem } from "./renderSlots";
 import { detailedTranscript, includesTranscriptItem, type TranscriptSelection } from "./selection";
 import { committedCorrelation, present, reduceLive } from "./live";
+import { isMessage, messageInDirection, readingTarget } from "./readingPosition";
 import { thinkingStatus } from "./thinkingStatus";
 import { gapStart, rebuildGaps, retainGaps, viewportSpansGap, visibleGaps, type Gap } from "./historyGaps";
 import type { CompactionLifecycle } from "./compaction";
@@ -358,25 +352,6 @@ function gapRead(
   };
 }
 
-function isMessage(kind: CommittedRow["row"]["case"]) {
-  return kind === "user" || kind === "assistant";
-}
-
-export function messageInDirection(
-  row: CommittedRow,
-  selection: TranscriptSelection,
-  origin: ReadingOrigin,
-  direction: TranscriptDirection,
-) {
-  return (
-    isMessage(row.row.case) &&
-    includesRow(selection, row) &&
-    (direction === "newer"
-      ? compareTranscriptLocators(row.locator, origin.locator) >= 0
-      : compareTranscriptLocators(row.locator, origin.locator) < 0)
-  );
-}
-
 export function residentExteriorPage(
   state: State,
   page: Segment,
@@ -489,6 +464,7 @@ export function project(state: State, admitted: readonly CommittedRow[] = []): S
         residentCount(state.segments, state.selection, visibleLiveRows(state)) >= residentPageLimit ||
         state.gaps.length > 0,
       historyGaps: gapBoundaries(state),
+      awaitingReadingGap: state.gaps.length > 0 && readingTarget(state, presentation.items)?.kind === "gap",
       showsLive: showsLive(state),
       items: presentation.items,
       activeAssistants: presentation.provisional.filter(
