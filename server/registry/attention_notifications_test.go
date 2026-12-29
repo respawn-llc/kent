@@ -144,6 +144,27 @@ func (r *inboxReader) count(t *testing.T, want uint32) {
 	}
 }
 
+func TestInboxSubscriptionCanceledReadDoesNotConsumeSnapshot(t *testing.T) {
+	broker := attentionnotify.NewBroker()
+	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reads := 0
+	registry.WithInboxTaskCount(func(ctx context.Context) (uint32, error) {
+		reads++
+		if reads == 1 {
+			cancel()
+			return 0, ctx.Err()
+		}
+		return 2, nil
+	})
+	reader := subscribeInbox(t, registry)
+	if event, err := reader.Next(ctx); event != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted projection: event=%v err=%v", event, err)
+	}
+	reader.count(t, 2)
+}
+
 func TestInboxSubscriptionPreservesAlertsAcrossCountReads(t *testing.T) {
 	broker := attentionnotify.NewBroker()
 	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)

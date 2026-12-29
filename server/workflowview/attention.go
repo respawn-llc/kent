@@ -319,7 +319,11 @@ func currentNodeReferenceFromAttentionCandidate(row sqlitegen.ListWorkflowDurabl
 // CountTasks uses the same live prompt matches and durable candidate sources
 // as List. The SQL union deduplicates Tasks across all Projects and pages.
 func (a *Attention) CountTasks(ctx context.Context) (uint32, error) {
-	matches, err := a.liveQuestions(nil)
+	snapshots, err := a.authority.TryWorkflowTaskExecutionSnapshots()
+	if err != nil {
+		return 0, err
+	}
+	matches, err := a.liveQuestions(snapshots)
 	if err != nil {
 		return 0, err
 	}
@@ -348,19 +352,7 @@ type liveQuestion struct {
 	pending   runtimeview.PendingPromptSnapshot
 }
 
-func (a *Attention) liveQuestions(selectedTask *sqlitegen.TaskRecord) ([]liveQuestion, error) {
-	var snapshots map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot
-	var err error
-	if selectedTask == nil {
-		snapshots, err = a.authority.CurrentWorkflowTaskExecutionSnapshots()
-	} else {
-		snapshots, err = a.authority.CurrentScopedTaskExecutionSnapshots(
-			selectedTask.ProjectID, runtimeids.WorkflowID(selectedTask.WorkflowID), []workflow.TaskID{workflow.TaskID(selectedTask.ID)},
-		)
-	}
-	if err != nil {
-		return nil, err
-	}
+func (a *Attention) liveQuestions(snapshots map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot) ([]liveQuestion, error) {
 	var matches []liveQuestion
 	for taskID, snapshot := range snapshots {
 		for _, execution := range snapshot.Executions {
@@ -389,7 +381,19 @@ func (a *Attention) liveQuestions(selectedTask *sqlitegen.TaskRecord) ([]liveQue
 }
 
 func (a *Attention) liveQuestionCandidates(ctx context.Context, selectedTask *sqlitegen.TaskRecord) ([]attentionCandidate, error) {
-	matches, err := a.liveQuestions(selectedTask)
+	var snapshots map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot
+	var err error
+	if selectedTask == nil {
+		snapshots, err = a.authority.CurrentWorkflowTaskExecutionSnapshots()
+	} else {
+		snapshots, err = a.authority.CurrentScopedTaskExecutionSnapshots(
+			selectedTask.ProjectID, runtimeids.WorkflowID(selectedTask.WorkflowID), []workflow.TaskID{workflow.TaskID(selectedTask.ID)},
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	matches, err := a.liveQuestions(snapshots)
 	if err != nil {
 		return nil, err
 	}

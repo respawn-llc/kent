@@ -2,9 +2,11 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	"core/server/attentionnotify"
+	"core/server/sessionruntime"
 	"core/server/workflowview"
 	"core/shared/clientui"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -25,11 +27,17 @@ type inboxSubscription struct {
 
 func (s *inboxSubscription) Next(ctx context.Context) (*taskpb.AttentionNotificationEvent, error) {
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if s.refresh {
-			s.refresh = false
 			event, err := s.snapshot(ctx)
-			if err != nil || event != nil {
-				return event, err
+			if err != nil {
+				return nil, err
+			}
+			s.refresh = false
+			if event != nil {
+				return event, nil
 			}
 		}
 		alert, changed, err := s.native.NextOrInboxChange(ctx)
@@ -54,6 +62,11 @@ func (s *inboxSubscription) snapshot(ctx context.Context) (*taskpb.AttentionNoti
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	var busy *sessionruntime.WorkflowTaskSnapshotBusyError
+	if errors.As(err, &busy) {
+		s.registry.refreshInboxAfterRelease(busy)
+		return nil, nil
+	}
 	if err != nil {
 		// Keep the last badge and continue delivering alerts. The next
 		// change or subscription will request a fresh projection.
@@ -69,6 +82,19 @@ func (s *inboxSubscription) snapshot(ctx context.Context) (*taskpb.AttentionNoti
 		Sequence: s.sequence,
 		Payload:  &taskpb.AttentionNotificationEvent_InboxTaskCount{InboxTaskCount: count},
 	}, nil
+}
+
+// One waiter covers all subscribers. Keep the stream free to deliver
+// alerts while the owner finishes, then wake the count readers once.
+func (r *RuntimeRegistry) refreshInboxAfterRelease(busy *sessionruntime.WorkflowTaskSnapshotBusyError) {
+	if !r.inboxRefreshPending.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		busy.WaitForRelease()
+		r.inboxRefreshPending.Store(false)
+		r.attentionBroker.InvalidateInbox()
+	}()
 }
 
 type attentionSubscription struct {

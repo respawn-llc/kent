@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"core/server/attentionnotify"
 	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
@@ -20,6 +21,7 @@ import (
 	"core/server/workflowruntime"
 	"core/shared/clientui"
 	"core/shared/config"
+	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
@@ -164,6 +166,36 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	if err := <-workflowPromptDone; err != nil {
 		t.Fatalf("workflow prompt projection: %v", err)
 	}
+	t.Run("inbox_refresh_after_prompt_ownership_release", func(t *testing.T) {
+		broker := attentionnotify.NewBroker()
+		watcher := NewRuntimeRegistry(nil).WithAttentionNotifications(broker, testsetup.SessionNavigationBinding)
+		watcher.WithInboxTaskCount(func(context.Context) (uint32, error) {
+			snapshots, err := authority.TryWorkflowTaskExecutionSnapshots()
+			return uint32(len(snapshots)), err
+		})
+		reader := subscribeInbox(t, watcher)
+		leavePending := errors.New("retain the execution")
+		err := authority.WithWorkflowManualMoveSelection(node.TaskID, func(sessionruntime.WorkflowInterruptSelection) error {
+			if err := broker.PublishSessionTurnEnd(&attentionpb.SessionTurnEnd{SessionId: sessionID.String(), ProjectId: workflowRef.ProjectID}); err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			event, err := reader.Next(ctx)
+			if err != nil {
+				return err
+			}
+			if event.GetSessionTurnEnd() == nil {
+				return errors.New("a contended count displaced the queued alert")
+			}
+			return leavePending
+		})
+		if !errors.Is(err, leavePending) {
+			t.Fatal(err)
+		}
+		// No other alert or prompt change should be needed to obtain the count.
+		reader.count(t, 1)
+	})
 	projected := events.snapshot()
 	if len(projected) != 1 {
 		t.Fatalf("workflow wake events = %+v, want one", projected)

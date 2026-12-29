@@ -246,6 +246,22 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 	liveOnly := fixture.startTask(t, "Live-only Task")
 	finalQuestion := fixture.startCurrentNodePromptUsing(t, liveOnly, countQuestionRequest(), authority, plan)
 	prompts[finalQuestion.sessionID.String()] = []runtimeview.PendingPromptSnapshot{feed.await(t, finalQuestion)}
+	t.Run("subscription_defers_a_contended_snapshot", func(t *testing.T) {
+		leavePending := errors.New("leave the question pending")
+		err := authority.WithWorkflowManualMoveSelection(liveOnly.task.ID, func(sessionruntime.WorkflowInterruptSelection) error {
+			if _, err := attention.List(t.Context(), &taskpb.AttentionListRequest{PageSize: 40}); err != nil {
+				t.Errorf("ordinary Inbox read during selection: %v", err)
+			}
+			var busy *sessionruntime.WorkflowTaskSnapshotBusyError
+			if count, err := attention.CountTasks(t.Context()); !errors.As(err, &busy) {
+				t.Errorf("subscription accepted a cached count during selection: %d", count)
+			}
+			return leavePending
+		})
+		if !errors.Is(err, leavePending) {
+			t.Fatal(err)
+		}
+	})
 	t.Run("live_only_task", func(t *testing.T) {
 		checkAttentionCount(t, attention, countQuestionItem(liveOnly.task.ID, countOrdinary))
 	})

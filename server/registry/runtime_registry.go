@@ -41,6 +41,7 @@ type RuntimeRegistry struct {
 	blockingActivitySessions   map[*authorityRuntimeEntry]struct{}
 	attentionBroker            *attentionnotify.Broker
 	inboxTaskCount             func(context.Context) (uint32, error)
+	inboxRefreshPending        atomic.Bool
 	attentionNavigation        func(context.Context, string) (*sessionlaunchpb.SessionNavigationBinding, error)
 	workflowEventPublisher     func(context.Context, workflowcontract.Event) error
 	executionTargetResolver    func(context.Context, string) (*worktreepb.SessionExecutionTarget, error)
