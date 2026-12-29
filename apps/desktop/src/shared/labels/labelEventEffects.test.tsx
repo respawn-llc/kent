@@ -273,7 +273,7 @@ describe("Project label event effects", () => {
 
     const failure = new Error("event refresh failed");
     refresh.reject(failure);
-    expect(consumed).rejects.toBe(failure);
+    await expect(consumed).rejects.toBe(failure);
     expect(settled).toHaveBeenCalledTimes(1);
   });
 

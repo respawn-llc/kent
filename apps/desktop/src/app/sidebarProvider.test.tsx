@@ -817,7 +817,7 @@ describe("SidebarProvider stack", () => {
       expect(d.back()).toBe("accepted");
     });
     expect(result.current.shell.phase).toBe("closing");
-    expect(lifecycle).resolves.toBe("closed");
+    await expect(lifecycle).resolves.toBe("closed");
   });
 
   it("rejects append Push without capture while leaving the page capability active", () => {
@@ -922,13 +922,13 @@ describe("SidebarProvider stack", () => {
       staleClose = oldPage.close();
       firstRoot?.release();
     });
-    expect(firstRoot?.lifecycle).resolves.toBe("replaced");
+    await expect(firstRoot?.lifecycle).resolves.toBe("replaced");
     expect(staleClose).toBe("stale");
     expect(view.result.current.shell.activeDestination).toMatchObject(destination("B"));
     act(() => {
       secondRoot?.release();
     });
-    expect(secondRoot?.lifecycle).resolves.toBe("released");
+    await expect(secondRoot?.lifecycle).resolves.toBe("released");
     expect(view.result.current.shell.activeDestination).toBeNull();
 
     let teardownRoot: ReturnType<typeof view.result.current.roots.open> | undefined;

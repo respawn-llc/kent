@@ -70,7 +70,7 @@ describe("ApiClient task search", () => {
   it("sends literal filters and maps grouped content without changing text", async () => {
     const { client, transport } = searchClient(success(response));
     const controller = new AbortController();
-    expect(client.searchTasks(input, controller.signal)).resolves.toEqual({
+    await expect(client.searchTasks(input, controller.signal)).resolves.toEqual({
       mode: "literal",
       nextOffset: 25,
       groups: [
@@ -129,7 +129,7 @@ describe("ApiClient task search", () => {
     const { client } = searchClient(
       success(create(pb.SearchSuccessSchema, { ...response, nextOffset: undefined })),
     );
-    expect(client.searchTasks(input)).resolves.toMatchObject({ mode: "literal", nextOffset: null });
+    await expect(client.searchTasks(input)).resolves.toMatchObject({ mode: "literal", nextOffset: null });
   });
 
   it("decodes a literal Short ID hit", async () => {
@@ -146,7 +146,7 @@ describe("ApiClient task search", () => {
         }),
       ),
     );
-    expect(client.searchTasks(input)).resolves.toMatchObject({
+    await expect(client.searchTasks(input)).resolves.toMatchObject({
       groups: [{ hits: [{ source: { kind: "short_id" }, literal: { match: "345" } }] }],
     });
   });
@@ -166,7 +166,7 @@ describe("ApiClient task search", () => {
         }),
       ),
     );
-    expect(client.searchTasks({ ...input, mode: "fts5" })).rejects.toThrow();
+    await expect(client.searchTasks({ ...input, mode: "fts5" })).rejects.toThrow();
   });
 
   it.each([

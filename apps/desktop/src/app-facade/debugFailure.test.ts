@@ -8,7 +8,7 @@ it("fails after recording diagnostics in development without running production 
   const logger = { append: vi.fn().mockResolvedValue(undefined) };
   const recover = vi.fn();
 
-  expect(
+  await expect(
     recoverOrThrowDebugFailure({
       context: { owner: "transcript" },
       error: new Error("broken invariant"),
@@ -33,7 +33,7 @@ it("retains the original failure stack and cause when surfacing a debug invarian
     message: "Invariant failure.",
     recover: vi.fn(),
   });
-  expect(failure).rejects.toHaveProperty("cause", original);
+  await expect(failure).rejects.toHaveProperty("cause", original);
   expect(logger.append.mock.calls[0]?.[2]).toMatchObject({ stack: original.stack });
 });
 
@@ -72,7 +72,7 @@ it.each(["true", "false"])(
       message: "Invariant failure.",
       recover: vi.fn(),
     });
-    if (debug === "true") expect(pending).rejects.toBeInstanceOf(Error);
+    if (debug === "true") await expect(pending).rejects.toBeInstanceOf(Error);
     else await pending;
     const context = logger.append.mock.calls[0]?.[2];
     if (debug === "true") {
@@ -100,7 +100,7 @@ it("records large debug evidence in bounded local log entries", async () => {
       }
     }),
   };
-  expect(
+  await expect(
     recoverOrThrowDebugFailure({
       context: { sessionID: "session" },
       error: new Error("payload conflict", { cause: evidence }),

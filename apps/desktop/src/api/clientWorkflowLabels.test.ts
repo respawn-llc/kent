@@ -82,7 +82,7 @@ describe("ApiClient workflow labels", () => {
         ]),
         unexpectedProjectOverflow,
       ).getProjectTaskGroupCounts({ projectID: "project-1" });
-    expect(getCounts(result)).resolves.toMatchObject({
+    await expect(getCounts(result)).resolves.toMatchObject({
       definitions: [
         { group: "active", statusKinds: ["running", "active"] },
         { group: "backlog", statusKinds: ["backlog"] },
@@ -90,7 +90,7 @@ describe("ApiClient workflow labels", () => {
       ],
       counts: { active: 3, backlog: 2, done: 1 },
     });
-    expect(getCounts({ ...result, definitions: [first, first, third] })).rejects.toThrow();
+    await expect(getCounts({ ...result, definitions: [first, first, third] })).rejects.toThrow();
   });
   it("reorders a Project label catalog and preserves the authoritative response order", async () => {
     const transport = new FakeRpcTransport([
@@ -119,7 +119,7 @@ describe("ApiClient workflow labels", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.reorderProjectLabels("project-1", [urgentID, priorityID])).resolves.toEqual({
+    await expect(client.reorderProjectLabels("project-1", [urgentID, priorityID])).resolves.toEqual({
       projectID: "project-1",
       labels: [
         { id: urgentID, name: "Urgent" },
@@ -144,7 +144,7 @@ describe("ApiClient workflow labels", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(
+    await expect(
       client.createTask({
         projectID: "project-1",
         workflowID: smallID,
@@ -206,7 +206,7 @@ describe("ApiClient workflow labels", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.listProjectLabels("project-1")).resolves.toEqual({
+    await expect(client.listProjectLabels("project-1")).resolves.toEqual({
       projectID: "project-1",
       labels: [{ id: priorityID, name: "Priority" }],
     });
@@ -239,7 +239,7 @@ describe("ApiClient workflow labels", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.createProjectLabel("project-1", rawName)).resolves.toEqual({
+    await expect(client.createProjectLabel("project-1", rawName)).resolves.toEqual({
       id: priorityID,
       name: normalizedName,
     });
@@ -271,7 +271,7 @@ describe("ApiClient workflow labels", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.renameProjectLabel("project-1", priorityID, "Urgent")).resolves.toEqual({
+    await expect(client.renameProjectLabel("project-1", priorityID, "Urgent")).resolves.toEqual({
       id: priorityID,
       name: "Urgent",
     });
@@ -301,7 +301,7 @@ describe("ApiClient workflow labels", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.deleteProjectLabel("project-1", priorityID)).resolves.toBe(priorityID);
+    await expect(client.deleteProjectLabel("project-1", priorityID)).resolves.toBe(priorityID);
     expect(transport.descriptorCalls).toEqual([
       {
         descriptor: wf.ProjectLabelService.method.delete,
@@ -344,11 +344,11 @@ describe("ApiClient workflow labels", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.getTaskLabels("task-1")).resolves.toEqual({
+    await expect(client.getTaskLabels("task-1")).resolves.toEqual({
       taskID: "task-1",
       labelIDs: [priorityID],
     });
-    expect(client.updateTaskLabels("task-1", [urgentID], [priorityID])).resolves.toEqual({
+    await expect(client.updateTaskLabels("task-1", [urgentID], [priorityID])).resolves.toEqual({
       taskID: "task-1",
       labelIDs: [urgentID],
     });
@@ -377,7 +377,7 @@ describe("ApiClient workflow labels", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(
+    await expect(
       client.createTask({
         projectID: "project-1",
         workflowID: "11111111-1111-4111-8111-111111111111",
@@ -411,7 +411,7 @@ describe("ApiClient workflow labels", () => {
   it("rejects malformed and prefixed Workflow IDs before task RPCs", async () => {
     const transport = new FakeRpcTransport([]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(
+    await expect(
       client.createTask({
         projectID: "project-1",
         workflowID: "not-a-workflow-id",
@@ -422,7 +422,7 @@ describe("ApiClient workflow labels", () => {
         dependencyIntents: [],
       }),
     ).rejects.toThrow();
-    expect(
+    await expect(
       client.listTasks({
         projectID: "project-1",
         workflowID: "workflow-11111111-1111-4111-8111-111111111111",
@@ -467,7 +467,7 @@ describe("ApiClient workflow labels", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(
+    await expect(
       client.listTasks({
         projectID: "project-1",
         workflowID: "11111111-1111-4111-8111-111111111111",
@@ -536,7 +536,7 @@ describe("ApiClient workflow labels", () => {
       ]),
       unexpectedProjectOverflow,
     );
-    expect(
+    await expect(
       client.listTasks({
         projectID: "project-1",
         labelFilter: { kind: "none" },

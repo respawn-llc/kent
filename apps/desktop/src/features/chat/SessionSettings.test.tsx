@@ -470,8 +470,8 @@ it("keeps the current Agent until the server completes the switch and exposes re
   expect(result.current).toMatchObject({ settings: { selectedAgent: settings.selectedAgent } });
   await act(async () => {
     if (result.current.kind !== "ready-session") throw new Error("Expected Session.");
-    expect(result.current.activate({ kind: "fast", enabled: true })).rejects.toBeInstanceOf(Error);
-    expect(result.current.activate({ kind: "agent", role: "reviewer" })).rejects.toBeInstanceOf(Error);
+    await expect(result.current.activate({ kind: "fast", enabled: true })).rejects.toBeInstanceOf(Error);
+    await expect(result.current.activate({ kind: "agent", role: "reviewer" })).rejects.toBeInstanceOf(Error);
   });
   expect(result.current).toMatchObject({ agentPending: true });
   expect(mutate).toHaveBeenCalledTimes(1);

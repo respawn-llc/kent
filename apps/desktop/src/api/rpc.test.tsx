@@ -110,7 +110,7 @@ describe("RpcWebSocketTransport", () => {
     expect(descriptorOperation(firstSocket, 1)).toBe(operationName(ServerService.method.getReadiness));
 
     firstSocket.close();
-    expect(mutation).rejects.toThrow("closed");
+    await expect(mutation).rejects.toThrow("closed");
     expect(firstSocket.sent).toHaveLength(2);
 
     const retry = callReadiness(transport);
@@ -119,7 +119,7 @@ describe("RpcWebSocketTransport", () => {
     expect(secondSocket.sent).toHaveLength(2);
     ack(secondSocket, 1);
 
-    expect(retry).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(retry).resolves.toMatchObject({ outcome: { case: "success" } });
     expect(firstSocket.sent).toHaveLength(2);
   });
 
@@ -130,7 +130,7 @@ describe("RpcWebSocketTransport", () => {
 
     await setupMockSocket(socket);
     binaryAck(socket, 1, ServerService.method.getReadiness, { result: readinessResult() });
-    expect(readiness).resolves.toMatchObject({
+    await expect(readiness).resolves.toMatchObject({
       outcome: { case: "success", value: { readiness: { ready: true } } },
     });
 
@@ -140,14 +140,14 @@ describe("RpcWebSocketTransport", () => {
     socket.receive(JSON.stringify({ id: descriptorCall(socket, 3).correlation, result: {} }));
     ack(socket, 3);
     ack(socket, 2);
-    expect(concurrentReadiness).resolves.toMatchObject({ outcome: { case: "success" } });
-    expect(request).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(concurrentReadiness).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(request).resolves.toMatchObject({ outcome: { case: "success" } });
     const malformedReadiness = callReadiness(transport);
     await waitForMockWebSocketSent(socket, 5);
     socket.receive(new Uint8Array([0xff]).buffer);
     expect(reportInvalidResponse.mock.calls[0]?.[0]).toBeInstanceOf(Error);
     malformedBinaryAck(socket, 4);
-    expect(malformedReadiness).rejects.toBeInstanceOf(Error);
+    await expect(malformedReadiness).rejects.toBeInstanceOf(Error);
     const reportedCount = reportInvalidResponse.mock.calls.length;
     malformedBinaryAck(socket, 4);
     expect(reportInvalidResponse.mock.calls).toHaveLength(reportedCount + 1);
@@ -155,7 +155,7 @@ describe("RpcWebSocketTransport", () => {
     const next = callReadiness(transport);
     await waitForMockWebSocketSent(socket, 6);
     ack(socket, 5);
-    expect(next).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(next).resolves.toMatchObject({ outcome: { case: "success" } });
     expect(sockets).toHaveLength(1);
     expect(socket.readyState).toBe(MockWebSocket.OPEN);
   });
@@ -166,7 +166,7 @@ describe("RpcWebSocketTransport", () => {
     const controlSocket = sockets[0] ?? failTest("control socket missing");
     await setupMockSocket(controlSocket);
     ack(controlSocket, 1);
-    expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
 
     const method = TaskReadService.method.search;
     const search = transport.callDescriptor(
@@ -187,7 +187,7 @@ describe("RpcWebSocketTransport", () => {
       }),
     });
 
-    expect(search).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(search).resolves.toMatchObject({ outcome: { case: "success" } });
     expect(dedicatedSocket.readyState).toBe(MockWebSocket.CLOSED);
     expect(controlSocket.readyState).toBe(MockWebSocket.OPEN);
   });
@@ -233,7 +233,7 @@ describe("RpcWebSocketTransport", () => {
       result: create(method.output, { outcome: { case: "success", value: { questions: [] } } }),
     });
 
-    expect(answer).resolves.toMatchObject({ outcome: { case: "success", value: { questions: [] } } });
+    await expect(answer).resolves.toMatchObject({ outcome: { case: "success", value: { questions: [] } } });
     expect(socket.readyState).toBe(MockWebSocket.CLOSED);
   });
 
@@ -384,13 +384,13 @@ describe("RpcWebSocketTransport", () => {
     const operation = descriptorCall(socket, 1).operation;
     controller.abort();
 
-    expect(search).rejects.toThrow("canceled");
+    await expect(search).rejects.toThrow("canceled");
     expect(operation).toBe(operationName(TaskReadService.method.search));
     expect(socket.readyState).toBe(MockWebSocket.CLOSED);
     const nextReadiness = callReadiness(transport);
     await waitForMockWebSocketSent(control, 3);
     ack(control, 2);
-    expect(nextReadiness).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(nextReadiness).resolves.toMatchObject({ outcome: { case: "success" } });
     expect(control.readyState).toBe(MockWebSocket.OPEN);
     expect(sockets).toHaveLength(2);
   });
@@ -420,7 +420,7 @@ describe("RpcWebSocketTransport", () => {
     const readiness = callReadiness(transport);
     await waitForMockWebSocketSent(socket, 3);
     ack(socket, 2);
-    expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
     expect(socket.readyState).toBe(MockWebSocket.OPEN);
   });
 
@@ -433,7 +433,7 @@ describe("RpcWebSocketTransport", () => {
     await waitForMockWebSocketSent(socket, 1);
     ackHandshakeRoot(socket, 0, "other-root");
 
-    expect(readiness).rejects.toBeInstanceOf(ServerRootMismatchError);
+    await expect(readiness).rejects.toBeInstanceOf(ServerRootMismatchError);
     expect(socket.sent).toHaveLength(1);
     expect(descriptorOperation(socket, 0)).toBe(operationName(ConnectionService.method.handshake));
   });
@@ -450,7 +450,7 @@ describe("RpcWebSocketTransport", () => {
     expect(descriptorOperation(socket, 1)).toBe(operationName(ServerService.method.getReadiness));
     ack(socket, 1);
 
-    expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(readiness).resolves.toMatchObject({ outcome: { case: "success" } });
   });
 
   it("keeps no-timeout control calls pending past the generic request deadline", async () => {
@@ -480,7 +480,7 @@ describe("RpcWebSocketTransport", () => {
     expect(settled).toBe(false);
     ack(socket, 1);
 
-    expect(mutation).resolves.toMatchObject({ outcome: { case: "success" } });
+    await expect(mutation).resolves.toMatchObject({ outcome: { case: "success" } });
   });
 
   it("installs subscription event listener before subscribe ack can race with first event", async () => {
