@@ -1,6 +1,7 @@
 import { expect, vi } from "bun:test";
 import { act, screen, waitFor } from "@testing-library/react";
 import type { ChatTranscriptPage } from "@/api";
+import type { transcriptDetails } from "@/app-facade";
 import { appI18n } from "@/i18n";
 import { deferred, transcriptPage } from "@/test-support/chat-runtime";
 import {
@@ -30,7 +31,11 @@ export function boundedPage(
   return { ...transcriptPage(older), newerCursor: newer, hasMoreBelow: newer !== null, entries };
 }
 
-export async function setHistoryDetail(user: User, detail: "errors" | "tools", checked = true) {
+export async function setHistoryDetail(
+  user: User,
+  detail: (typeof transcriptDetails)[number],
+  checked = true,
+) {
   await user.click(menuTrigger());
   const option = await screen.findByRole("menuitemcheckbox", {
     name: appI18n.t(`chat.history.${detail}`),

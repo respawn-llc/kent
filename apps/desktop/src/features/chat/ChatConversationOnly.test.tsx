@@ -10,7 +10,6 @@ import {
   assistant,
   assistantDelta,
   assistantRows,
-  choose,
   chromeID,
   ChromeSurface,
   closeOptions,
@@ -19,13 +18,13 @@ import {
   expectOrder,
   focusedElement,
   history,
-  identifyOptions,
   menuTrigger,
   mountedChat,
   notice,
   reasoning,
   sessionWithPrompts,
   setCompact,
+  setHistoryDetail,
   text,
   tool,
   toolCall,
@@ -140,11 +139,10 @@ it("filters a committed tool call and its replacement at the same place in the c
   const user = userEvent.setup({ delay: null });
   await setCompact(user, true);
   expect(history().queryByText(summary)).not.toBeInTheDocument();
-  const option = await identifyOptions(user, [summary]);
-  await choose(user, option(summary), true);
+  await setHistoryDetail(user, "tools");
   expect(history().getAllByText(summary)).toHaveLength(1);
   expectOrder(text.request, summary, text.final);
-  await choose(user, option(summary), false);
+  await setHistoryDetail(user, "tools", false);
   await send({ kind: "committed_row", sequence: 2, payload: result });
   expect(history().queryByText(summary)).not.toBeInTheDocument();
   expect(history().queryByText(resultMarker)).not.toBeInTheDocument();
@@ -153,14 +151,55 @@ it("filters a committed tool call and its replacement at the same place in the c
   expect(rows[0]).toBe(entry(text.request));
   expect(rows[1]).toBe(entry(text.final));
   expect(rows[2]).toBe(entry(working));
-  await choose(user, option(summary), true);
+  await setHistoryDetail(user, "tools");
   expect(history().queryByText(summary)).not.toBeInTheDocument();
   expect(history().getAllByText(resultMarker)).toHaveLength(1);
   expectOrder(text.request, resultMarker, text.final);
   await expandTool(user, resultMarker, output);
 });
 
-it("admits each category independently, retains actions, and separates failed tools from standalone errors", async () => {
+it.each(["comments", "reasoning", "tools", "questions", "errors", "events"] as const)(
+  "shows only the rows for the selected %s checkbox",
+  async (detail) => {
+    const markers = {
+      comments: text.comment,
+      reasoning: text.reason,
+      tools: "Read a report file",
+      questions: text.question,
+      errors: text.error,
+      events: text.warning,
+    };
+    const { hydrate } = mountedChat(
+      [
+        userRow(1, text.request),
+        assistant(2, text.comment, "commentary"),
+        reasoning(3, text.reason),
+        tool(4, markers.tools, "Fixture: report"),
+        historicalQuestion(5, text.question, text.answer),
+        notice(6, text.error, "error", "error_feedback"),
+        notice(7, text.warning, "warning"),
+        assistant(8, text.final),
+      ],
+      undefined,
+      { height: 1500 },
+    );
+    await hydrate();
+    const user = userEvent.setup({ delay: null });
+    await setCompact(user, true);
+    const visibleDetails = () => {
+      const list = within(screen.getByRole("list"));
+      return Object.values(markers).filter((marker) => list.queryByText(marker) !== null);
+    };
+    expect(visibleDetails()).toEqual([]);
+    await setHistoryDetail(user, detail);
+    expect(visibleDetails()).toEqual([markers[detail]]);
+    await setHistoryDetail(user, detail, false);
+    expect(visibleDetails()).toEqual([]);
+    expectOrder(text.request, text.final);
+  },
+);
+
+it("retains actions and separates failed tools from standalone errors when combining filters", async () => {
   const toolMarker = "failed lookup";
   const toolFailure = "Fixture: missing report file";
   const approvalMarker = "access confirmation result";
@@ -200,27 +239,25 @@ it("admits each category independently, retains actions, and separates failed to
   expect(await history().findByText(text.error)).toBeVisible();
   const user = userEvent.setup({ delay: null });
   await setCompact(user, true);
-  const probes = [text.comment, text.reason, toolMarker, text.question, text.error, text.warning];
-  const option = await identifyOptions(user, probes);
   expect(history().queryByText(text.error)).not.toBeInTheDocument();
   expect(history().getByText("Export the report as a table")).toBeVisible();
-  await choose(user, option(text.error), true);
+  await setHistoryDetail(user, "errors");
   expect(history().getByText(text.reviewerError)).toBeVisible();
   expect(history().getByText(text.error)).toBeVisible();
   expect(history().queryByText(toolMarker)).not.toBeInTheDocument();
-  await choose(user, option(text.error), false);
-  await choose(user, option(toolMarker), true);
+  await setHistoryDetail(user, "errors", false);
+  await setHistoryDetail(user, "tools");
   expect(history().getByText(approvalMarker)).toBeVisible();
   expect(history().queryByText(text.error)).not.toBeInTheDocument();
   await expandTool(user, toolMarker, toolFailure);
-  await choose(user, option(text.question), true);
+  await setHistoryDetail(user, "questions");
   expect(history().getAllByText(text.question)).toHaveLength(1);
   expect(history().getAllByText(text.answer)).toHaveLength(1);
   expect(entry(text.question)).toBe(entry(text.answer));
   expect(history().getByText(canceled)).toBeVisible();
   expect(history().getByText(interrupted)).toBeVisible();
   expectOrder(text.request, toolMarker, approvalMarker, text.question, canceled, interrupted, text.final);
-  await choose(user, option(text.warning), true);
+  await setHistoryDetail(user, "events");
   const carried = entry(appI18n.t("chatTranscript.notice.preservedUserMessage"));
   if (carried === undefined) throw new Error("Missing preserved message.");
   await user.click(within(carried).getByRole("button", { name: appI18n.t("app.expand") }));
@@ -370,7 +407,6 @@ it("projects live tool and reasoning activity independently and preserves one us
   expect(await history().findByText(toolProbe)).toBeVisible();
   const user = userEvent.setup({ delay: null });
   await setCompact(user, true);
-  const option = await identifyOptions(user, [toolProbe, text.reason]);
   const next = "Check next month's totals";
   await user.type(screen.getByRole("textbox"), next);
   await user.click(screen.getByRole("button", { name: appI18n.t("chatComposer.send") }));
@@ -426,11 +462,11 @@ it("projects live tool and reasoning activity independently and preserves one us
   expect(assistantRows(liveCommentary)).toEqual([]);
   expect(history().queryByText(runningTool)).not.toBeInTheDocument();
   expect(history().queryByText(appI18n.t("chatTranscript.thinking"))).not.toBeInTheDocument();
-  await choose(user, option(toolProbe), true);
+  await setHistoryDetail(user, "tools");
   expect(history().getByText(runningTool)).toBeVisible();
-  await choose(user, option(text.reason), true);
+  await setHistoryDetail(user, "reasoning");
   expect(history().getByText(appI18n.t("chatTranscript.thinking"))).toBeVisible();
-  await choose(user, option(toolProbe), false);
+  await setHistoryDetail(user, "tools", false);
   expect(history().queryByText(runningTool)).not.toBeInTheDocument();
   await send(assistantDelta(9, outputStep, reportFinal, firstDelta));
   const streaming = await visibleAssistantRow(firstDelta);

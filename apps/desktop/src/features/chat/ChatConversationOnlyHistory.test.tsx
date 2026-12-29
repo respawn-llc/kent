@@ -6,14 +6,12 @@ import { appI18n } from "@/i18n";
 import {
   assistant,
   boundedPage,
-  choose,
   entry,
   expandTool,
   expectOnScreen,
   expectOrder,
   handler,
   history,
-  identifyOptions,
   measureOffsets,
   mountedChat,
   mountPagedHistory,
@@ -104,9 +102,9 @@ it("keeps a visible commentary anchor when tools between it and a final answer a
   expect(await history().findByText(text.comment)).toBeVisible();
   const user = userEvent.setup({ delay: null });
   await setCompact(user, true);
-  const option = await identifyOptions(user, [text.comment, tools]);
-  await choose(user, option(text.comment), true);
-  await choose(user, option(tools), true);
+  await setHistoryDetail(user, "comments");
+  await setHistoryDetail(user, "tools");
+  expect(history().getByText(tools)).toBeVisible();
   const commentaryStart = rowStart(list, text.comment);
   act(() => {
     geometry.resize(list, 180);
@@ -116,8 +114,9 @@ it("keeps a visible commentary anchor when tools between it and a final answer a
   expect(rowTop(list, text.comment)).toBe(13);
   const distance = rowTop(list, text.final) - rowTop(list, text.comment);
   expect(rowTop(list, text.final)).toBeLessThan(list.clientHeight);
-  await choose(user, option(tools), false);
+  await setHistoryDetail(user, "tools", false);
   expect(rowTop(list, text.comment)).toBe(13);
+  expect(history().queryByText(tools)).not.toBeInTheDocument();
   expect(rowTop(list, text.final) - rowTop(list, text.comment)).toBeLessThan(distance);
   const newAnchor = "Message 20";
   scroll(list, rowStart(list, newAnchor) + 10, "newer");
@@ -145,9 +144,8 @@ it("preserves the first surviving detail after the prior visible tool rows disap
   expect(await history().findByText(toolProbe)).toBeVisible();
   const user = userEvent.setup({ delay: null });
   await setCompact(user, true);
-  const option = await identifyOptions(user, [toolProbe, text.reason]);
-  await choose(user, option(toolProbe), true);
-  await choose(user, option(text.reason), true);
+  await setHistoryDetail(user, "tools");
+  await setHistoryDetail(user, "reasoning");
   const list = screen.getByRole("list");
   const toolStart = rowStart(list, toolProbe);
   act(() => {
@@ -160,7 +158,7 @@ it("preserves the first surviving detail after the prior visible tool rows disap
   expect(offset).toBeGreaterThan(0);
   expect(offset).toBeLessThan(list.clientHeight);
   expect(rowTop(list, "Message 17")).toBeGreaterThanOrEqual(list.clientHeight);
-  await choose(user, option(toolProbe), false);
+  await setHistoryDetail(user, "tools", false);
   await settleLayout();
   expect(history().queryByText(toolProbe)).not.toBeInTheDocument();
   expect(rowTop(list, text.reason)).toBe(offset);
@@ -186,8 +184,7 @@ it("preserves the message offset when different checkboxes show the same number 
   expectOrder("Message 1", command, anchor, text.comment, "Message 23", working);
   const user = userEvent.setup({ delay: null });
   await setCompact(user, true);
-  const option = await identifyOptions(user, [command, text.comment]);
-  await choose(user, option(command), true);
+  await setHistoryDetail(user, "tools");
   const first = entry("Message 1");
   const last = entry("Message 23");
   expect(first).toBeDefined();
@@ -208,9 +205,9 @@ it("preserves the message offset when different checkboxes show the same number 
   const originalStart = rowStart(list, anchor);
   expect(rowTop(list, anchor)).toBe(13);
 
-  await choose(user, option(command), false);
+  await setHistoryDetail(user, "tools", false);
   expect(rowTop(list, anchor)).toBe(13);
-  await choose(user, option(text.comment), true);
+  await setHistoryDetail(user, "comments");
   await settleLayout();
   expect(history().queryByText(command)).not.toBeInTheDocument();
   expectOrder(anchor, text.comment);
@@ -769,8 +766,7 @@ it("releases hidden segments, scans them in both directions after eviction, and 
   scroll(list, 10 * historyRowHeight, "older");
   await fixture.stable();
   expectOnScreen(list, "B message 12");
-  const option = await identifyOptions(user, [toolsOptionProbe]);
-  await fixture.stable();
+  expect(history().queryByText(toolsOptionProbe)).not.toBeInTheDocument();
   await olderEdge(list);
   for (const gap of ["G4", "G3", "G2", "G1"] as const) {
     await fixture.deliver(seek("older", gap), gap);
@@ -814,7 +810,7 @@ it("releases hidden segments, scans them in both directions after eviction, and 
   expect(history().queryByText("A new answer at the live tail")).not.toBeInTheDocument();
   await fixture.stable();
 
-  await choose(user, option(toolsOptionProbe), true);
+  await setHistoryDetail(user, "tools");
   const read = await fixture.take(seek("newer", "G1"));
   expect(rowTop(list, anchor)).toBe(-11);
   expectOrder(anchor, firstB);
@@ -1046,8 +1042,7 @@ it("keeps the active selection through opening, observation and hidden-row integ
   });
   await observed(handler(chat));
   expect(await history().findByText(text.request)).toBeVisible();
-  const option = await identifyOptions(user, [marker]);
-  await choose(user, option(marker), true);
+  await setHistoryDetail(user, "tools");
 
   await act(async () => {
     handler(chat).onError(new Error("Fixture: observation dropped"));

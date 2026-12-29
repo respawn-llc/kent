@@ -283,63 +283,23 @@ function menuTrigger(chrome = screen.getByTestId(chromeID)) {
   return trigger;
 }
 
-async function openOptions(user: User) {
-  await user.click(menuTrigger());
-  const options = await screen.findAllByRole("menuitemcheckbox");
-  expect(options).toHaveLength(6);
-  return options;
-}
-
 async function closeOptions(user: User) {
   if (screen.queryByRole("menu") !== null) await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
 }
 
-function entry(marker: string) {
-  return history()
-    .getAllByRole("listitem")
-    .find((item) => within(item).queryAllByText(marker).length > 0);
+function entry(marker: string, rows = history().getAllByRole("listitem")) {
+  return rows.find((item) => within(item).queryAllByText(marker).length > 0);
 }
 
 function expectOrder(...markers: string[]) {
   const displayed = history().getAllByRole("listitem");
   const indexes = markers.map((marker) => {
-    const item = entry(marker);
+    const item = entry(marker, displayed);
     if (item === undefined) throw new Error(`Missing transcript fixture row: ${marker}`);
     return displayed.indexOf(item);
   });
   expect(indexes).toEqual([...new Set(indexes)].sort((a, b) => a - b));
-}
-
-async function choose(user: User, index: number, checked: boolean) {
-  const options = await openOptions(user);
-  const option = options[index];
-  if (option === undefined) throw new Error(`Expected option ${String(index)}.`);
-  expect(option).toHaveAttribute("aria-checked", String(!checked));
-  await user.click(option);
-  await closeOptions(user);
-}
-
-// Associate each checkbox with the data it admits, independently of display order or copy.
-async function identifyOptions(user: User, probes: readonly string[]) {
-  const options = await openOptions(user);
-  for (const option of options) expect(option).toHaveAttribute("aria-checked", "false");
-  await closeOptions(user);
-  const indexes = new Map<string, number>();
-  for (const index of options.keys()) {
-    await choose(user, index, true);
-    const visible = probes.filter((probe) => entry(probe) !== undefined);
-    expect(visible.length).toBeLessThanOrEqual(1);
-    for (const probe of visible) indexes.set(probe, index);
-    await choose(user, index, false);
-    for (const probe of probes) expect(history().queryByText(probe)).not.toBeInTheDocument();
-  }
-  expect(indexes.size).toBe(probes.length);
-  return (probe: string) => {
-    const index = indexes.get(probe);
-    if (index === undefined) throw new Error(`No transcript option admitted ${probe}.`);
-    return index;
-  };
 }
 
 async function expandTool(user: User, marker: string, payload: string) {
@@ -421,7 +381,6 @@ export {
   assistant,
   assistantDelta,
   assistantRows,
-  choose,
   closeOptions,
   entry,
   expandTool,
@@ -429,7 +388,6 @@ export {
   focusedElement,
   handler,
   history,
-  identifyOptions,
   menuTrigger,
   measureOffsets,
   mountedChat,
