@@ -64,28 +64,6 @@ func fileText[T ~string](p *T) string {
 	return string(*p)
 }
 
-func ValidateWorkflowFileDraftForWrite(doc f.Definition, opts workflow.ValidationOptions, root *string, edit *f.SavedEdit) (workflow.Definition, map[workflow.ValidationContext]workflow.ValidationResult, bool, error) {
-	def, results, err := EvaluateWorkflowFileDraft(doc, opts, root)
-	if err != nil {
-		return def, nil, false, err
-	}
-	parents := make(map[workflow.TransitionGroupID]workflow.ModelKey, len(def.TransitionGroups))
-	for _, g := range def.TransitionGroups {
-		parents[g.ID] = workflow.ModelKey(g.TransitionID)
-	}
-	branches := make(map[workflow.EdgeID]workflow.BranchKey, len(def.Edges))
-	for _, e := range def.Edges {
-		branches[e.ID] = workflow.BranchKey{Transition: parents[e.TransitionGroupID], Branch: e.Key}
-	}
-	for _, issue := range results[workflow.ValidationContextDraft].BlockingErrors() {
-		if issue.Code != workflow.CodeInvalidParameter || issue.EdgeID == nil || issue.ParameterIndex == nil ||
-			!edit.PreservedInvalidKey(branches[*issue.EdgeID], *issue.ParameterIndex) {
-			return def, results, false, nil
-		}
-	}
-	return def, results, true, nil
-}
-
 func EvaluateWorkflowFileDraft(doc f.Definition, opts workflow.ValidationOptions, root *string) (workflow.Definition, map[workflow.ValidationContext]workflow.ValidationResult, error) {
 	def, _, err := resolveFileGraph(doc, workflow.Definition{}, workflow.KeyPairs{})
 	if err != nil {

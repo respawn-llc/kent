@@ -30,13 +30,12 @@ func (d draftFixture) Render(edit Renames) ([]byte, *SavedEdit, error) {
 	return raw, saved, err
 }
 
-func TestFinalizedParameterEvidence(t *testing.T) {
+func TestRenderSharedParameterEdits(t *testing.T) {
 	ref := BranchRef{"finish", "next"}
 	for _, tc := range []struct {
 		name, parameters string
 		edit             func([]Parameter) Renames
-		want             []bool
-		key              *string
+		keys             [2]*string
 	}{
 		{
 			"aliased key edited through description",
@@ -45,8 +44,7 @@ func TestFinalizedParameterEvidence(t *testing.T) {
 				rows[0].Description = "Team handoff"
 				return Renames{}
 			},
-			[]bool{false, false},
-			new("Team handoff"),
+			[2]*string{new("two"), new("Team handoff")},
 		},
 		{
 			"valid key moves ahead of retained invalid key through a shared list",
@@ -55,8 +53,7 @@ func TestFinalizedParameterEvidence(t *testing.T) {
 				rows[0], rows[1] = rows[1], rows[0]
 				return Renames{ParameterLists: []ParameterListEdit{{branchKey(ref), map[int]int{0: 1, 1: 0}}}}
 			},
-			[]bool{false, true},
-			nil,
+			[2]*string{new("one"), nil},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,17 +61,17 @@ func TestFinalizedParameterEvidence(t *testing.T) {
 			edited := openDraft(t, input)
 			edits := tc.edit(edited.Transitions["finish"].Branches["next"].Parameters)
 			edited.Revision++
-			_, saved, evidence, err := edited.base.Render(edited.Definition, edits, nil)
+			_, saved, _, err := edited.base.Render(edited.Definition, edits, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for key, branch := range saved.Transitions["finish"].Branches {
-				if got := branch.Parameters[1].Key; optional(got) != optional(tc.key) {
-					t.Errorf("branch %s Parameter 1: got key %v, want %v", key, got, tc.key)
+				if len(branch.Parameters) != len(tc.keys) {
+					t.Fatalf("branch %s Parameters: %v", key, branch.Parameters)
 				}
-				for i := range branch.Parameters {
-					if evidence.PreservedInvalidKey(branchKey(BranchRef{"finish", key}), i) != tc.want[i] {
-						t.Errorf("branch %s Parameter %d: wrong invalid key evidence", key, i)
+				for i, parameter := range branch.Parameters {
+					if got, want := optional(parameter.Key), optional(tc.keys[i]); got != want {
+						t.Errorf("branch %s Parameter %d: got key %v, want %v", key, i, got, want)
 					}
 				}
 			}
@@ -533,7 +530,7 @@ func TestOrderedParameters(t *testing.T) {
 	ref := BranchRef{"finish", "next"}
 	params := d.Transitions["finish"].Branches["next"].Parameters
 	params[0], params[1] = params[1], params[0]
-	raw, evidence, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{branchKey(ref), map[int]int{0: 1, 1: 0, 2: 2}}}})
+	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{branchKey(ref), map[int]int{0: 1, 1: 0, 2: 2}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,12 +543,15 @@ func TestOrderedParameters(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := list.Elements()
-	if err != nil || len(rows) != 4 || !rows[0].IsTaggedNull() || rows[1].Field("key") != nil || !rows[2].Field("key").Value.IsTaggedNull() || rows[3].Field("key").Value.IsTaggedNull() || yaml.GetValue(rows[1].Field("x").Value) != "second" || yaml.GetValue(rows[2].Field("x").Value) != "first" {
+	if err != nil || len(rows) != 4 || !rows[0].IsTaggedNull() || rows[1].Field("key") != nil ||
+		rows[2].Field("key") == nil || !rows[2].Field("key").Value.IsTaggedNull() ||
+		rows[3].Field("key") == nil || rows[3].Field("key").Value.IsTaggedNull() || yaml.GetValue(rows[3].Field("key").Value) != "" {
 		t.Fatal(string(raw), err)
 	}
-	for i := range params {
-		if !evidence.PreservedInvalidKey(branchKey(ref), i) {
-			t.Fatalf("missing invalid key evidence for Parameter %d", i)
+	for i, want := range []string{"second", "first", "third"} {
+		field := rows[i+1].Field("x")
+		if field == nil || yaml.GetValue(field.Value) != want {
+			t.Fatal(string(raw))
 		}
 	}
 }

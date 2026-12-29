@@ -77,15 +77,15 @@ func (s *Service) saveFileCandidate(ctx context.Context, result *pb.FileSaveResp
 	if err != nil {
 		return err
 	}
-	graph, validations, canWrite, diagnostic := workflowstore.ValidateWorkflowFileDraftForWrite(
-		candidate.Document.Definition, workflow.ValidationOptions{RoleResolver: roles}, root, opts.saved,
+	graph, validations, diagnostic := workflowstore.EvaluateWorkflowFileDraft(
+		candidate.Document.Definition, workflow.ValidationOptions{RoleResolver: roles}, root,
 	)
 	result.CandidateDiagnostic = fileCandidateDiagnostic(diagnostic)
 	result.ValidationResults, err = fileValidation(graph, validations)
 	if err != nil {
 		return err
 	}
-	if !canWrite {
+	if diagnostic != nil || validations[workflow.ValidationContextDraft].HasBlockingErrors() {
 		result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT
 		return nil
 	}

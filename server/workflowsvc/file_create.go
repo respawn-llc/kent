@@ -57,7 +57,7 @@ func (s *Service) CreateWorkflowFile(ctx context.Context, req *pb.FileCreateRequ
 		if err != nil {
 			return nil, err
 		}
-		return s.installNewWorkflowFile(owned, req.Destination, settings, raw, doc, nil, project)
+		return s.installNewWorkflowFile(owned, req.Destination, settings, raw, doc, project)
 	})
 }
 
@@ -68,15 +68,15 @@ func (s *Service) SaveWorkflowFileCopy(ctx context.Context, req *pb.FileCopyRequ
 			return invalidFileDraft(err), nil
 		}
 		draft.next.ID, draft.next.Revision = runtimeids.NewWorkflowID(), 1
-		raw, doc, evidence, err := draft.base.Render(draft.next, draft.edits, nil)
+		raw, doc, _, err := draft.base.Render(draft.next, draft.edits, nil)
 		if err != nil {
 			return invalidFileDraft(err), nil
 		}
-		return s.installNewWorkflowFile(owned, req.Destination, settings, raw, doc, evidence, nil)
+		return s.installNewWorkflowFile(owned, req.Destination, settings, raw, doc, nil)
 	})
 }
 
-func (s *Service) installNewWorkflowFile(ctx context.Context, destination *pb.FileSelection, settings chatcontext.FixedRootWorkspaceResolver, raw []byte, doc *workflowfile.Document, evidence *workflowfile.SavedEdit, project *string) (*pb.FileSaveResponse, error) {
+func (s *Service) installNewWorkflowFile(ctx context.Context, destination *pb.FileSelection, settings chatcontext.FixedRootWorkspaceResolver, raw []byte, doc *workflowfile.Document, project *string) (*pb.FileSaveResponse, error) {
 	path, workspaceID, err := s.workflowFilePath(ctx, destination.Path, destination.WorkspaceId, project)
 	if err != nil {
 		return nil, err
@@ -95,6 +95,6 @@ func (s *Service) installNewWorkflowFile(ctx context.Context, destination *pb.Fi
 		result.Outcome = pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SOURCE_ERROR
 		return result, nil
 	}
-	opts := workflowFileApplyOptions{project: project, saved: evidence}
+	opts := workflowFileApplyOptions{project: project}
 	return result, s.saveFileCandidate(ctx, result, f, root, settings, nil, opts, nil)
 }

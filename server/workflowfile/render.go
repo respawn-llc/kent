@@ -57,12 +57,7 @@ func (r Renames) domainPairs() workflow.KeyPairs {
 }
 
 type SavedEdit struct {
-	pairs       workflow.KeyPairs
-	invalidKeys map[parameterPosition]bool
-}
-
-func (e *SavedEdit) PreservedInvalidKey(branch workflow.BranchKey, index int) bool {
-	return e != nil && e.invalidKeys[parameterPosition{branch, index}]
+	pairs workflow.KeyPairs
 }
 
 func (e *SavedEdit) Pairs() workflow.KeyPairs {
@@ -110,8 +105,7 @@ func (d *Document) Render(next Definition, edit Renames, live *Document) ([]byte
 		return nil, nil, nil, err
 	}
 	root := yaml.NewRNode(tree)
-	values, err := editValues(root, original, next, match.Retained, edit)
-	if err != nil {
+	if err := editValues(root, original, next, match.Retained, edit); err != nil {
 		return nil, nil, nil, err
 	}
 	if err := editGraph(root, original, next, match); err != nil {
@@ -131,7 +125,7 @@ func (d *Document) Render(next Definition, edit Renames, live *Document) ([]byte
 			return nil, nil, nil, fmt.Errorf("saved Transition %q has different branch keys", to)
 		}
 	}
-	return raw, check, &SavedEdit{pairs: pairs, invalidKeys: values.preservedKeys(check.Definition)}, nil
+	return raw, check, &SavedEdit{pairs: pairs}, nil
 }
 
 // finalize installs the requested header unless the prepared graph is
@@ -256,44 +250,10 @@ type fieldTarget struct {
 }
 
 type valueEdits struct {
-	values map[fieldTarget]any
-	apply  []func() error
-	err    error
-	rowEvidence
-}
-
-type parameterPosition struct {
-	branch workflow.BranchKey
-	index  int
-}
-
-type parameterOrigin struct {
-	list *yaml.Node
-	key  *string
-}
-
-type rowEvidence struct {
-	moves map[*yaml.Node]map[int]int
-	keys  map[parameterPosition]parameterOrigin
-}
-
-func (e rowEvidence) preservedKeys(final Definition) map[parameterPosition]bool {
-	out := map[parameterPosition]bool{}
-	for position, source := range e.keys {
-		if moved, ok := e.moves[source.list]; ok {
-			var kept bool
-			position.index, kept = moved[position.index]
-			if !kept {
-				continue
-			}
-		}
-		branch := position.branch
-		rows := final.Transitions[Key(branch.Transition)].Branches[Key(branch.Branch)].Parameters
-		if i := position.index; i < len(rows) && optional(source.key) == optional(rows[i].Key) {
-			out[position] = true
-		}
-	}
-	return out
+	values         map[fieldTarget]any
+	editedSequence map[*yaml.Node]struct{}
+	apply          []func() error
+	err            error
 }
 
 func (w *valueEdits) claim(target fieldTarget, f fieldEdit) bool {
@@ -356,19 +316,19 @@ func branchKey(ref BranchRef) workflow.BranchKey {
 	return workflow.BranchKey{Transition: workflow.ModelKey(ref.Transition), Branch: workflow.ModelKey(ref.Branch)}
 }
 
-func editValues(root *yaml.RNode, old, next Definition, kept workflow.KeyPairs, edit Renames) (rowEvidence, error) {
-	w := &valueEdits{values: map[fieldTarget]any{}, rowEvidence: rowEvidence{map[*yaml.Node]map[int]int{}, map[parameterPosition]parameterOrigin{}}}
+func editValues(root *yaml.RNode, old, next Definition, kept workflow.KeyPairs, edit Renames) error {
+	w := &valueEdits{values: map[fieldTarget]any{}, editedSequence: map[*yaml.Node]struct{}{}}
 	w.fields(root, fieldEdit{"name", old.Name, next.Name}, fieldEdit{"description", old.Description, next.Description})
 	editObject(w, root, "execution_target_policy", old.ExecutionTargetPolicy, next.ExecutionTargetPolicy, func(a, b ExecutionTarget) []fieldEdit {
 		return []fieldEdit{{"mode", a.Mode, b.Mode}, {"custom_ref", optional(a.CustomRef), optional(b.CustomRef)}}
 	})
 	joins, err := rowPositions(edit.JoinLists, kept.Nodes)
 	if err != nil {
-		return rowEvidence{}, err
+		return err
 	}
 	params, err := rowPositions(edit.ParameterLists, kept.Branches)
 	if err != nil {
-		return rowEvidence{}, err
+		return err
 	}
 	for from, to := range kept.Groups {
 		w.fields(graphEntry(root, "groups", string(from)), fieldEdit{"name", optional(old.Groups[Key(from)].Name), optional(next.Groups[Key(to)].Name)})
@@ -378,7 +338,7 @@ func editValues(root *yaml.RNode, old, next Definition, kept workflow.KeyPairs, 
 		parent := graphEntry(root, "nodes", string(from))
 		w.fields(parent, fieldEdit{"kind", a.Kind, b.Kind}, fieldEdit{"name", optional(a.Name), optional(b.Name)}, fieldEdit{"group", optional(a.Group), optional(b.Group)},
 			fieldEdit{"subagent_role", optional(a.Assignee), optional(b.Assignee)}, fieldEdit{"completion_mode", optional(a.CompletionMode), optional(b.CompletionMode)}, fieldEdit{"script_path", optional(a.ScriptPath), optional(b.ScriptPath)})
-		if err := editRows(w, parent, graphEntry(parent, "join_inputs"), "join_inputs", a.JoinInputProviders, b.JoinInputProviders, joins[from], func(row *yaml.RNode, _ int, a, b JoinProvider) {
+		if err := editRows(w, parent, graphEntry(parent, "join_inputs"), "join_inputs", a.JoinInputProviders, b.JoinInputProviders, joins[from], func(row *yaml.RNode, a, b JoinProvider) {
 			w.fields(row, fieldEdit{"input_name", a.InputName, b.InputName})
 			if provider := graphEntry(row, "provider"); !yaml.IsMissingOrNull(provider) {
 				w.fields(provider, fieldEdit{"transition", keyValue(a.Provider.Transition), keyValue(b.Provider.Transition)}, fieldEdit{"branch", keyValue(a.Provider.Branch), keyValue(b.Provider.Branch)})
@@ -386,7 +346,7 @@ func editValues(root *yaml.RNode, old, next Definition, kept workflow.KeyPairs, 
 				w.fields(row, fieldEdit{"provider", a.Provider, b.Provider})
 			}
 		}); err != nil {
-			return rowEvidence{}, err
+			return err
 		}
 	}
 	for from, to := range kept.Transitions {
@@ -396,19 +356,19 @@ func editValues(root *yaml.RNode, old, next Definition, kept workflow.KeyPairs, 
 	}
 	for from, to := range kept.Branches {
 		if err := editBranch(w, branchEntry(root, from), old.Transitions[Key(from.Transition)].Branches[Key(from.Branch)],
-			next.Transitions[Key(to.Transition)].Branches[Key(to.Branch)], params[from], to); err != nil {
-			return rowEvidence{}, err
+			next.Transitions[Key(to.Transition)].Branches[Key(to.Branch)], params[from]); err != nil {
+			return err
 		}
 	}
 	if w.err != nil {
-		return rowEvidence{}, w.err
+		return w.err
 	}
 	for _, apply := range w.apply {
 		if err := apply(); err != nil {
-			return rowEvidence{}, err
+			return err
 		}
 	}
-	return w.rowEvidence, nil
+	return nil
 }
 
 func editObject[T comparable](w *valueEdits, parent *yaml.RNode, key string, a, b *T, fields func(T, T) []fieldEdit) {
@@ -419,7 +379,7 @@ func editObject[T comparable](w *valueEdits, parent *yaml.RNode, key string, a, 
 	}
 }
 
-func editBranch(w *valueEdits, parent *yaml.RNode, a, b Branch, positions map[int]int, branch workflow.BranchKey) error {
+func editBranch(w *valueEdits, parent *yaml.RNode, a, b Branch, positions map[int]int) error {
 	a, b = a.Effective(), b.Effective()
 	w.fields(parent, fieldEdit{"to", keyValue(a.Target), keyValue(b.Target)}, fieldEdit{"assignee_selection", a.AssigneeSelection, b.AssigneeSelection},
 		fieldEdit{"thinking_selection", a.ThinkingSelection, b.ThinkingSelection}, fieldEdit{"context_mode", a.ContextMode, b.ContextMode}, fieldEdit{"requires_approval", a.RequiresApproval, b.RequiresApproval})
@@ -429,12 +389,7 @@ func editBranch(w *valueEdits, parent *yaml.RNode, a, b Branch, positions map[in
 	editObject(w, parent, "prompt", a.Prompt, b.Prompt, func(a, b InlinePrompt) []fieldEdit {
 		return []fieldEdit{{"text", a.Text, b.Text}}
 	})
-	list := graphEntry(parent, "parameters")
-	return editRows(w, parent, list, "parameters", a.Parameters, b.Parameters, positions, func(row *yaml.RNode, i int, a, b Parameter) {
-		// Retaining the row and skipping its key write keeps even omitted and explicit null forms.
-		if (a.Key == nil || *a.Key == "") && optional(a.Key) == optional(b.Key) {
-			w.keys[parameterPosition{branch, i}] = parameterOrigin{list.YNode(), a.Key}
-		}
+	return editRows(w, parent, graphEntry(parent, "parameters"), "parameters", a.Parameters, b.Parameters, positions, func(row *yaml.RNode, a, b Parameter) {
 		w.fields(row, fieldEdit{"key", optional(a.Key), optional(b.Key)}, fieldEdit{"description", a.Description, b.Description}, fieldEdit{"purpose", a.Purpose, b.Purpose})
 	})
 }
@@ -454,7 +409,7 @@ func rowPositions[K comparable](edits []ListEdit[K], kept map[K]K) (map[K]map[in
 	return out, nil
 }
 
-func editRows[T any](w *valueEdits, parent, list *yaml.RNode, key string, old, next []T, positions map[int]int, edit func(*yaml.RNode, int, T, T)) error {
+func editRows[T any](w *valueEdits, parent, list *yaml.RNode, key string, old, next []T, positions map[int]int, edit func(*yaml.RNode, T, T)) error {
 	var rows, items []*yaml.RNode
 	if !yaml.IsMissingOrNull(list) {
 		var err error
@@ -474,7 +429,7 @@ func editRows[T any](w *valueEdits, parent, list *yaml.RNode, key string, old, n
 			if i < len(items) {
 				row = resolved(items[i])
 			}
-			edit(row, i, old[i], next[i])
+			edit(row, old[i], next[i])
 		}
 		return w.err
 	}
@@ -490,7 +445,7 @@ func editRows[T any](w *valueEdits, parent, list *yaml.RNode, key string, old, n
 			return fmt.Errorf("invalid %s row move %d to %d", key, i, j)
 		}
 		ordered[j] = items[i].YNode()
-		edit(resolved(items[i]), i, old[i], next[j])
+		edit(resolved(items[i]), old[i], next[j])
 	}
 	if slices.EqualFunc(items, ordered, func(row *yaml.RNode, node *yaml.Node) bool { return row.YNode() == node }) {
 		return nil
@@ -516,11 +471,11 @@ func editRows[T any](w *valueEdits, parent, list *yaml.RNode, key string, old, n
 		return fmt.Errorf("missing containing mapping for %q", key)
 	}
 	node := list.YNode()
-	if _, edited := w.moves[node]; edited {
+	if _, edited := w.editedSequence[node]; edited {
 		return fmt.Errorf("repeated edit of shared %s sequence", key)
 	}
 	if node != nil {
-		w.moves[node] = positions
+		w.editedSequence[node] = struct{}{}
 	}
 	w.apply = append(w.apply, func() error { return replaceField(parent, key, list, sequence) })
 	return nil

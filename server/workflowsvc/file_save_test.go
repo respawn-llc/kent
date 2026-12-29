@@ -2,6 +2,7 @@ package workflowsvc
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"core/shared/protoapi"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
+	"sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
 func TestWorkflowFileRepairReportsAuthoredNodeFields(t *testing.T) {
@@ -111,12 +113,23 @@ func TestWorkflowFileRepairReportsUnknownSource(t *testing.T) {
 	check(applied.Apply.CandidateDiagnostics[0], err)
 }
 
-func TestSaveWorkflowFilePreservesExistingInvalidKeysAndRejectsNewOnes(t *testing.T) {
-	ctx, s, binding, metadata := newWorkflowServiceTestContextWithMetadata(t)
-	ownServiceTaskOperations(t, s)
-	settings := chatcontext.NewFixedRootWorkspaceResolver(metadata, "", config.LoadOptions{}, config.Load)
-	path := filepath.Join(binding.CanonicalRoot, "repair.kwf")
-	raw := fmt.Appendf(nil, `schema_version: 1
+func TestSaveWorkflowFileRequiresValidParameterKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, authoredKey string
+		want              *string
+	}{
+		{name: "omitted"},
+		{name: "null", authoredKey: "key: null, "},
+		{name: "empty", authoredKey: `key: "", `, want: new("")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, s, binding, metadata := newWorkflowServiceTestContextWithMetadata(t)
+			ownServiceTaskOperations(t, s)
+			settings := chatcontext.NewFixedRootWorkspaceResolver(metadata, "", config.LoadOptions{}, config.Load)
+			path := filepath.Join(binding.CanonicalRoot, "repair.kwf")
+			destination := filepath.Join(binding.CanonicalRoot, "copy.kwf")
+			id := runtimeids.NewWorkflowID()
+			raw := fmt.Appendf(nil, `schema_version: 1
 revision: 1
 id: %s
 name: Original
@@ -136,60 +149,130 @@ transitions:
     branches:
       next:
         to: end
-        parameters: [null, {description: existing}, {description: removed}]
-`, runtimeids.NewWorkflowID())
-	if err := os.WriteFile(path, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	selection := &pb.FileSelection{Path: path, WorkspaceId: &binding.WorkspaceID}
-	opened, err := s.OpenWorkflowFile(ctx, isolatedTarget(selection), settings)
-	if err != nil || opened.GetEdit() == nil {
-		t.Fatalf("Open: %+v %v", opened, err)
-	}
-	draft := opened.Edit.Draft
-	transition := draft.Transitions["finish"]
-	branch := transition.Branches["next"]
-	branch.Parameters = []*pb.FileDraft_Parameter{{Description: "new invalid row", Purpose: "ordinary"}}
-	ref := &pb.FileBranchKey{Transition: "finish", Branch: "next"}
-	req := &pb.FileSaveRequest{Selection: selection, Edit: opened.Edit}
-	req.Edit.Edits = &pb.FileDraftEdits{ParameterLists: []*pb.FileDraftEdits_ParameterList{{Original: ref}}}
-	got, err := s.SaveWorkflowFile(ctx, req, settings)
-	if err != nil || got.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT {
-		t.Fatalf("new invalid key: %+v %v", got, err)
-	}
-	unchanged, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(unchanged, raw) {
-		t.Fatalf("new invalid key rewrote the file: %v", err)
-	}
-	branch.Parameters[0].Description = ""
-	req.Edit.Edits.ParameterLists[0].Positions = map[uint32]uint32{0: 0}
-	got, err = s.SaveWorkflowFile(ctx, req, settings)
-	if err != nil || got.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT {
-		t.Fatalf("retained invalid key with a new description error: %+v %v", got, err)
-	}
-	branch.Parameters[0].Description = "edited existing row"
-	draft.Transitions["begin"].Branches["next"].PromptText = new("edited shared prompt")
-	if err := protoapi.Validate(req); err != nil {
-		t.Fatalf("wire contract rejected an editable missing Parameter key: %v", err)
-	}
-	got, err = s.SaveWorkflowFile(ctx, req, settings)
-	if err != nil || got.Outcome != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED_NOT_APPLIED || got.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_BLOCKED {
-		t.Fatalf("existing invalid key: %+v %v", got, err)
-	}
-	saved, err := os.ReadFile(path)
-	if got.Saved.Draft.Transitions["finish"].GetName() != "edited shared prompt" {
-		t.Fatal(got.Saved.Draft)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc, err := workflowfile.Decode(saved)
-	if err != nil || doc.Revision != 2 {
-		t.Fatalf("saved file: %+v %v", doc, err)
-	}
-	parameter := doc.Transitions["finish"].Branches["next"].Parameters[0]
-	if parameter.Key != nil || parameter.Description != "edited existing row" {
-		t.Fatalf("saved Parameter: %+v", parameter)
+        parameters: [null, {%sdescription: existing, x-note: keep}, {key: later, description: later}]
+`, id, tc.authoredKey)
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			assertBytes := func(path string, want []byte) {
+				t.Helper()
+				got, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(got, want) {
+					t.Errorf("unexpected contents of %s: %q, %v", path, got, err)
+				}
+			}
+			assertInvalidKey := func(results []*pb.FileValidationResult, index uint32) {
+				t.Helper()
+				for _, result := range results {
+					for _, issue := range result.GetErrors() {
+						if issue.GetDiagnostic().GetCode() == pb.ValidationErrorCode_VALIDATION_ERROR_CODE_INVALID_PARAMETER &&
+							issue.GetLocation().GetTransition() == "finish" && issue.GetLocation().GetBranch() == "next" &&
+							issue.ParameterIndex != nil && *issue.ParameterIndex == index {
+							return
+						}
+					}
+				}
+				t.Errorf("missing invalid Parameter key diagnostic at row %d: %v", index, results)
+			}
+			selection := &pb.FileSelection{Path: path, WorkspaceId: &binding.WorkspaceID}
+			target := isolatedTarget(selection)
+			opened, err := s.OpenWorkflowFile(ctx, target, settings)
+			if err != nil || opened.GetEdit() == nil || !bytes.Equal(opened.GetEdit().GetBase().GetAuthoredBytes(), raw) {
+				t.Fatalf("Open: %v, %v", opened, err)
+			}
+			assertBytes(path, raw)
+			assertInvalidKey(opened.GetValidationResults(), 0)
+			draft := opened.Edit.Draft
+			branch := draft.Transitions["finish"].Branches["next"]
+			key := branch.Parameters[0].Key
+			if (key == nil) != (tc.want == nil) || key != nil && *key != *tc.want {
+				t.Fatalf("unexpected authored Parameter: %v", branch.Parameters[0])
+			}
+			draft.Transitions["begin"].Branches["next"].PromptText = new("edited shared prompt")
+			req := &pb.FileSaveRequest{Selection: selection, Edit: opened.Edit}
+			copyReq := &pb.FileCopyRequest{Destination: &pb.FileSelection{Path: destination}, Edit: opened.Edit}
+			if err := protoapi.Validate(req); err != nil {
+				t.Fatalf("wire contract rejected an editable Draft: %v", err)
+			}
+			copy, err := s.SaveWorkflowFileCopy(ctx, copyReq, settings)
+			if err != nil || copy.GetOutcome() != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT || copy.GetSaved() != nil {
+				t.Errorf("Save copy: %v, %v", copy, err)
+			}
+			assertInvalidKey(copy.GetValidationResults(), 0)
+			if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("rejected copy created a file: %v", err)
+			}
+			saved, err := s.SaveWorkflowFile(ctx, req, settings)
+			if err != nil || saved.GetOutcome() != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT || saved.GetSaved() != nil {
+				t.Errorf("Save: %v, %v", saved, err)
+			}
+			assertInvalidKey(saved.GetValidationResults(), 0)
+			assertBytes(path, raw)
+			applied, err := s.ApplyWorkflowFile(ctx, &pb.FileApplyRequest{Selection: target}, settings)
+			if err != nil || applied.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_BLOCKED {
+				t.Errorf("Apply: %v, %v", applied, err)
+			}
+			assertInvalidKey(applied.GetApply().GetValidationResults(), 0)
+			if t.Failed() {
+				return
+			}
+			branch.Parameters[0].Key = new("repaired")
+			for _, operation := range []struct {
+				path     string
+				revision int64
+				save     func() (*pb.FileSaveResponse, error)
+			}{
+				{destination, 1, func() (*pb.FileSaveResponse, error) { return s.SaveWorkflowFileCopy(ctx, copyReq, settings) }},
+				{path, 2, func() (*pb.FileSaveResponse, error) { return s.SaveWorkflowFile(ctx, req, settings) }},
+			} {
+				got, err := operation.save()
+				if err != nil || got.GetOutcome() != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED || got.GetSaved().GetRevision() != operation.revision {
+					t.Fatalf("save repaired %s: %v, %v", operation.path, got, err)
+				}
+				data, err := os.ReadFile(operation.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				doc, err := workflowfile.Decode(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				finish := doc.Transitions["finish"]
+				rows := finish.Branches["next"].Parameters
+				if finish.Name == nil || *finish.Name != "edited shared prompt" || len(rows) != 2 ||
+					rows[0].Key == nil || *rows[0].Key != "repaired" || rows[0].Description != "existing" ||
+					rows[1].Key == nil || *rows[1].Key != "later" || rows[1].Description != "later" {
+					t.Fatalf("repaired file: %s", data)
+				}
+				tree, err := yaml.Parse(string(data))
+				if err != nil {
+					t.Fatal(err)
+				}
+				note, err := tree.Pipe(yaml.Lookup("transitions", "finish", "branches", "next", "parameters", "1", "x-note"))
+				if err != nil || yaml.GetValue(note) != "keep" {
+					t.Fatalf("repaired file lost authored row content: %s, %v", data, err)
+				}
+			}
+			if tc.name == "omitted" {
+				reopened, err := s.OpenWorkflowFile(ctx, target, settings)
+				if err != nil || reopened.GetEdit() == nil {
+					t.Fatal(reopened, err)
+				}
+				req.Edit = reopened.Edit
+				branch := req.Edit.Draft.Transitions["finish"].Branches["next"]
+				branch.Parameters = append(branch.Parameters, &pb.FileDraft_Parameter{Description: "new invalid row", Purpose: "ordinary"})
+				req.Edit.Edits = &pb.FileDraftEdits{ParameterLists: []*pb.FileDraftEdits_ParameterList{{
+					Original:  &pb.FileBranchKey{Transition: "finish", Branch: "next"},
+					Positions: map[uint32]uint32{0: 0, 1: 1},
+				}}}
+				got, err := s.SaveWorkflowFile(ctx, req, settings)
+				if err != nil || got.GetOutcome() != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_INVALID_DRAFT {
+					t.Fatalf("new invalid key: %v, %v", got, err)
+				}
+				assertInvalidKey(got.GetValidationResults(), 2)
+				assertBytes(path, reopened.Edit.Base.AuthoredBytes)
+			}
+		})
 	}
 }
 
