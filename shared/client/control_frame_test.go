@@ -11,7 +11,8 @@ import (
 
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"golang.org/x/net/websocket"
-	"google.golang.org/protobuf/types/known/emptypb"
+
+	"core/internal/testharness/httpclient"
 )
 
 func TestRemoteRejectsTextHandshakeResponse(t *testing.T) {
@@ -28,7 +29,7 @@ func TestRemoteRejectsTextHandshakeResponse(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	remote, err := DialRemoteURL(ctx, "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(ctx, WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if remote != nil {
 		_ = remote.Close()
 		t.Fatal("nonbinary handshake established a connection")
@@ -52,8 +53,8 @@ func TestRemoteControlIgnoresTextWhileCallsPending(t *testing.T) {
 	server := newRemoteTestServer(t, func(ws *websocket.Conn) {
 		connections.Add(1)
 		acceptRemoteHandshake(t, ws)
-		first := receiveRemoteDescriptorCall(t, ws, method, &emptypb.Empty{})
-		second := receiveRemoteDescriptorCall(t, ws, method, &emptypb.Empty{})
+		first := receiveRemoteDescriptorCall(t, ws, method, &projectpb.ProjectListRequest{})
+		second := receiveRemoteDescriptorCall(t, ws, method, &projectpb.ProjectListRequest{})
 		// A text frame carrying a pending correlation must not consume it.
 		if err := websocket.Message.Send(ws, fmt.Sprintf(`{"id":%q,"result":{}}`, *first)); err != nil {
 			t.Error(err)
@@ -64,7 +65,7 @@ func TestRemoteControlIgnoresTextWhileCallsPending(t *testing.T) {
 				Outcome: &projectpb.ProjectListResult_Success{Success: &projectpb.ProjectListSuccess{}},
 			})
 		}
-		third := receiveRemoteDescriptorCall(t, ws, method, &emptypb.Empty{})
+		third := receiveRemoteDescriptorCall(t, ws, method, &projectpb.ProjectListRequest{})
 		sendRemoteDescriptorResult(t, ws, method, third, &projectpb.ProjectListResult{
 			Outcome: &projectpb.ProjectListResult_Success{Success: &projectpb.ProjectListSuccess{}},
 		})
@@ -72,7 +73,7 @@ func TestRemoteControlIgnoresTextWhileCallsPending(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	remote, err := DialRemoteURL(ctx, "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(ctx, WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +81,7 @@ func TestRemoteControlIgnoresTextWhileCallsPending(t *testing.T) {
 	results := make(chan error, 2)
 	for range 2 {
 		go func() {
-			result, err := remote.ListProjects(ctx, &emptypb.Empty{})
+			result, err := remote.ListProjects(ctx, &projectpb.ProjectListRequest{Limit: 20})
 			if err == nil && result == nil {
 				err = fmt.Errorf("missing binary result")
 			}
@@ -92,7 +93,7 @@ func TestRemoteControlIgnoresTextWhileCallsPending(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := remote.ListProjects(ctx, &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(ctx, &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatal(err)
 	}
 	if connections.Load() != 1 {

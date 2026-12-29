@@ -41,6 +41,7 @@ System prompt files use Go template syntax with these fields:
 - `{{.DefaultSystemPromptPersonality}}` - Kent agent identity, communication style, and engineering posture.
 - `{{.DefaultSystemPromptAmbiguityAndOutputQuality}}` - opinionated product ambiguity handling and implementation quality rules.
 - `{{.DefaultSystemPromptFinalAnswerAndFormatting}}` - final response, Markdown, and formatting rules suitable for TUI.
+- `{{.DefaultSystemPromptResponseChannels}}` - progress update guidance for custom prompts. Include this placeholder or `{{.DefaultSystemPrompt}}` to use the guidance. Renders as empty text when `tool_preambles` is disabled, the run is headless, or the Session is under Workflow control. This section assumes your model sends progress updates on the `commentary` channel and replies on the `final` channel. If your model uses a different response format, set `tool_preambles = false` or build a custom prompt that omits both `{{.DefaultSystemPromptResponseChannels}}` and `{{.DefaultSystemPrompt}}`. Add your own progress update instructions if needed.
 - `{{.DefaultSystemPrompt}}` - full text of the built-in Kent system prompt.
 - `{{.LaunchCommand}}` - Kent executable command, e.g. `path/to/kent.exe`.
 - `{{.EstimatedToolCallsForContext}}` - estimated function/tool-call budget before compaction/handoff, exact number that varies with model context window, like `185`.
@@ -57,8 +58,6 @@ Example:
 
 Prefer small, reviewable commits.
 ```
-
-Additionally, if `tool_preambles = true` in the [config](../config/), another block of text is appended instructing the model to talk to you while working.
 
 ## Supervisor System Prompt
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
@@ -46,7 +47,7 @@ func TestRunPromptBinaryPreservesSelectionRejection(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client, err := remoteclient.DialRemoteURLForProject(ctx, "ws"+server.URL[len("http"):], core.ProjectID())
+	client, err := remoteclient.DialRemoteForProject(ctx, remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), core.ProjectID())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +88,7 @@ func TestRunPromptBinaryReportsUnavailableConnectionSelection(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			client, err := remoteclient.DialRemoteURLForProject(ctx, "ws"+server.URL[len("http"):], core.ProjectID())
+			client, err := remoteclient.DialRemoteForProject(ctx, remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), core.ProjectID())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -190,7 +191,7 @@ func TestRunPromptBinaryDeliversProgressBeforeFinalAnswer(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client, err := remoteclient.DialRemoteURLForProject(ctx, "ws"+server.URL[len("http"):], core.ProjectID())
+	client, err := remoteclient.DialRemoteForProject(ctx, remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), core.ProjectID())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +337,7 @@ func TestRunPromptBinaryPreservesLaunchDenials(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			client, err := remoteclient.DialRemoteURLForProject(ctx, "ws"+server.URL[len("http"):], core.ProjectID())
+			client, err := remoteclient.DialRemoteForProject(ctx, remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), core.ProjectID())
 			if err != nil {
 				t.Fatal(err)
 			}

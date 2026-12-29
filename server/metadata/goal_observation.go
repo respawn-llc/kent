@@ -18,26 +18,21 @@ const goalObservationBufferSize = 64
 
 type goalObservationBroker struct {
 	mu       sync.Mutex
-	nextID   uint64
-	sessions map[string]map[uint64]*goalObservationSubscription
+	sessions map[string]map[*goalObservationSubscription]struct{}
 }
 
 type goalObservationSubscription struct {
 	broker    *goalObservationBroker
 	sessionID string
-	id        uint64
 	ch        chan *runtimepb.GoalObservation
 	done      chan struct{}
-	closeOnce sync.Once
-
-	mu       sync.Mutex
-	err      error
-	sequence uint64
-	last     *runtimepb.GoalProjection
+	err       error
+	sequence  uint64
+	last      *runtimepb.GoalProjection
 }
 
 func newGoalObservationBroker() *goalObservationBroker {
-	return &goalObservationBroker{sessions: make(map[string]map[uint64]*goalObservationSubscription)}
+	return &goalObservationBroker{sessions: make(map[string]map[*goalObservationSubscription]struct{})}
 }
 
 func (s *Store) SubscribeGoalObservation(
@@ -84,11 +79,9 @@ func (b *goalObservationBroker) subscribe(
 ) *goalObservationSubscription {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.nextID++
 	subscription := &goalObservationSubscription{
 		broker:    b,
 		sessionID: sessionID,
-		id:        b.nextID,
 		ch:        make(chan *runtimepb.GoalObservation, goalObservationBufferSize),
 		done:      make(chan struct{}),
 		sequence:  1,
@@ -101,10 +94,10 @@ func (b *goalObservationBroker) subscribe(
 	}
 	subscribers := b.sessions[sessionID]
 	if subscribers == nil {
-		subscribers = make(map[uint64]*goalObservationSubscription)
+		subscribers = make(map[*goalObservationSubscription]struct{})
 		b.sessions[sessionID] = subscribers
 	}
-	subscribers[subscription.id] = subscription
+	subscribers[subscription] = struct{}{}
 	return subscription
 }
 
@@ -113,9 +106,8 @@ func (b *goalObservationBroker) publish(sessionID string, status *runtimepb.Goal
 		return
 	}
 	b.mu.Lock()
-	subscribers := b.sessions[strings.TrimSpace(sessionID)]
-	var overflowed []*goalObservationSubscription
-	for id, subscription := range subscribers {
+	defer b.mu.Unlock()
+	for subscription := range b.sessions[strings.TrimSpace(sessionID)] {
 		if proto.Equal(subscription.last, status) {
 			continue
 		}
@@ -129,30 +121,22 @@ func (b *goalObservationBroker) publish(sessionID string, status *runtimepb.Goal
 		case subscription.ch <- message:
 			subscription.last = cloneGoalProjection(status)
 		default:
-			delete(subscribers, id)
-			overflowed = append(overflowed, subscription)
+			b.closeLocked(subscription, errors.New("Goal observation subscriber is too slow"))
 		}
-	}
-	if len(subscribers) == 0 {
-		delete(b.sessions, strings.TrimSpace(sessionID))
-	}
-	b.mu.Unlock()
-	for _, subscription := range overflowed {
-		subscription.finish(errors.New("Goal observation subscriber is too slow"))
 	}
 }
 
-func (b *goalObservationBroker) remove(subscription *goalObservationSubscription) {
-	if b == nil || subscription == nil {
+func (b *goalObservationBroker) closeLocked(subscription *goalObservationSubscription, err error) {
+	subscribers := b.sessions[subscription.sessionID]
+	if _, active := subscribers[subscription]; !active {
 		return
 	}
-	b.mu.Lock()
-	subscribers := b.sessions[subscription.sessionID]
-	delete(subscribers, subscription.id)
+	delete(subscribers, subscription)
 	if len(subscribers) == 0 {
 		delete(b.sessions, subscription.sessionID)
 	}
-	b.mu.Unlock()
+	subscription.err = err
+	close(subscription.done)
 }
 
 func (s *goalObservationSubscription) Next(ctx context.Context) (*runtimepb.GoalObservation, error) {
@@ -166,13 +150,7 @@ func (s *goalObservationSubscription) Next(ctx context.Context) (*runtimepb.Goal
 	case message := <-s.ch:
 		return message, nil
 	case <-s.done:
-		s.mu.Lock()
-		err := s.err
-		s.mu.Unlock()
-		if err == nil {
-			err = io.EOF
-		}
-		return &runtimepb.GoalObservation{}, err
+		return &runtimepb.GoalObservation{}, s.err
 	case <-ctx.Done():
 		return &runtimepb.GoalObservation{}, context.Cause(ctx)
 	}
@@ -182,18 +160,10 @@ func (s *goalObservationSubscription) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.broker.remove(s)
-	s.finish(io.EOF)
+	s.broker.mu.Lock()
+	s.broker.closeLocked(s, io.EOF)
+	s.broker.mu.Unlock()
 	return nil
-}
-
-func (s *goalObservationSubscription) finish(err error) {
-	s.closeOnce.Do(func() {
-		s.mu.Lock()
-		s.err = err
-		s.mu.Unlock()
-		close(s.done)
-	})
 }
 
 func cloneGoalProjection(input *runtimepb.GoalProjection) *runtimepb.GoalProjection {

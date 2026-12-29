@@ -158,7 +158,6 @@ export async function listProjectHome(
   return {
     projects: success.projects.map(projectHomeSummary),
     nextPageToken: success.nextPageToken ?? null,
-    generatedAt: timestampMillis(success.generatedAt),
   };
 }
 
@@ -167,7 +166,7 @@ export async function createProject(
   displayName: string,
   projectKey: string,
   workspaceRoot: string,
-): Promise<ProjectMutationBindingModel> {
+): Promise<Readonly<{ projectID: string }>> {
   const method = ProjectCatalogService.method.create;
   const success = requireUnarySuccess(
     method,
@@ -180,7 +179,7 @@ export async function createProject(
       }),
     ),
   );
-  return projectMutationBinding(success.binding);
+  return { projectID: success.binding.projectId };
 }
 
 export async function attachWorkspace(
@@ -204,9 +203,9 @@ export async function updateProject(
   projectID: string,
   displayName: string,
   projectKey = "",
-): Promise<ProjectMutationResponse> {
+): Promise<void> {
   const method = ProjectCatalogService.method.update;
-  const success = requireUnarySuccess(
+  requireUnarySuccess(
     method,
     await transport.callDescriptor(
       method,
@@ -217,7 +216,6 @@ export async function updateProject(
       }),
     ),
   );
-  return { project: projectHomeSummary(success.project) };
 }
 
 export async function setDefaultWorkspace(
@@ -260,10 +258,8 @@ export async function unlinkWorkspace(
     workspaceID: success.workspaceId,
     blockers: success.blockers.map((blocker) => ({
       code: blocker.code,
-      message: workspaceUnlinkBlockerMessage(blocker.code),
       ...(blocker.count === undefined ? {} : { count: blocker.count }),
     })),
-    project: success.project === undefined ? null : projectHomeSummary(success.project),
   };
 }
 
@@ -277,7 +273,6 @@ export async function deleteProject(
     await transport.callDescriptor(method, create(method.input, { projectId: projectID })),
   );
   return {
-    projectID: success.projectId,
     deleted: success.deleted,
     blockers: success.blockers.map((blocker) => ({
       code: blocker.code,
@@ -317,25 +312,6 @@ function projectMutationBinding(binding: ProjectMutationBinding): ProjectMutatio
     workspaceName: binding.workspaceName,
     workspaceStatus: projectAvailability(binding.workspaceStatus),
   };
-}
-
-function workspaceUnlinkBlockerMessage(code: string): string {
-  switch (code) {
-    case "default_workspace":
-      return "Workspace is the project default workspace.";
-    case "non_terminal_tasks":
-      return "Active or non-terminal tasks still depend on this workspace.";
-    case "executable_current_nodes":
-      return "Executable current nodes still depend on this workspace.";
-    case "managed_owned_worktrees":
-      return "Worktrees still depend on this workspace.";
-    case "missing_history_snapshot":
-      return "Historical task or retained Session references do not have a durable workspace path/name snapshot.";
-    case "active_sessions":
-      return "Active runtime sessions still depend on this workspace.";
-    default:
-      throw new ContractError(`Unsupported Workspace unlink blocker code ${code}.`);
-  }
 }
 
 function projectDeleteBlockerMessage(code: string): string {

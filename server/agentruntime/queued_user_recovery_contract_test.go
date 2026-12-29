@@ -6,7 +6,7 @@ import (
 
 func TestQueuedUserMessageOwnerDiscardPreservesOtherQueuedIdentities(t *testing.T) {
 	t.Parallel()
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{
 		Model: "gpt-6-sol",
 	})
 	first := mustQueueUserMessage(t, engine, "same")
@@ -16,7 +16,7 @@ func TestQueuedUserMessageOwnerDiscardPreservesOtherQueuedIdentities(t *testing.
 	if _, removed := engine.messageFlow.DiscardQueuedUserMessage(target.ID); !removed {
 		t.Fatal("target queued identity was not discarded")
 	}
-	queue := engine.messageFlow.(*defaultMessageLifecycle).queue.Snapshot()
+	queue := engine.messageFlow.PendingUserMessages()
 	if len(queue) != 2 || queue[0].ID != first.ID || queue[1].ID != last.ID {
 		t.Fatalf("remaining queued identities = %+v", queue)
 	}

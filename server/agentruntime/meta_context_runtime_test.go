@@ -45,10 +45,12 @@ func TestFreshWorkflowRequestMatchesPostCompactionMetaOrder(t *testing.T) {
 		store,
 		&fakeClient{},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        runtimeids.NewExecutionScopeID(),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol", GlobalConfigDir: globalConfigDir},
 	)
@@ -68,10 +70,12 @@ func TestFreshHeadlessWorkflowRequestMatchesPostCompactionMetaOrder(t *testing.T
 		store,
 		&fakeClient{},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        runtimeids.NewExecutionScopeID(),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol", HeadlessMode: true, GlobalConfigDir: globalConfigDir},
 	)
@@ -88,7 +92,12 @@ func TestFreshHeadlessWorkflowRequestMatchesPostCompactionMetaOrder(t *testing.T
 
 func mustCreateBaseMetaContextTestSession(t *testing.T) (*session.Store, string) {
 	t.Helper()
-	workspace := t.TempDir()
+	workspace, globalConfigDir := metaContextTestDirectories(t)
+	return mustCreateTestSession(t, workspace), globalConfigDir
+}
+
+func metaContextTestDirectories(t *testing.T) (string, string) {
+	t.Helper()
 	globalConfigDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(globalConfigDir, agentsFileName), []byte("global instructions"), 0o644); err != nil {
 		t.Fatalf("write global AGENTS.md: %v", err)
@@ -99,24 +108,26 @@ func mustCreateBaseMetaContextTestSession(t *testing.T) (*session.Store, string)
 		"meta-context-test",
 		"meta context test skill",
 	)
-	return mustCreateTestSession(t, workspace), globalConfigDir
+	return t.TempDir(), globalConfigDir
 }
 
 func TestFreshWorkflowMetaContextRetriesCommittedObserverFailureWithoutDuplicateContext(t *testing.T) {
 	t.Parallel()
 	observerErr := errors.New("fresh meta-context observer failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	currentNode := mustTestCurrentNodeReference(t, "task", "node", nil)
 	engine := mustNewWorkflowTestEngine(
 		t,
 		store,
 		&fakeClient{},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        runtimeids.NewExecutionScopeID(),
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			},
+			ScopeID:    runtimeids.NewExecutionScopeID(),
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{Model: "gpt-6-sol"},
 	)
@@ -150,7 +161,7 @@ func assertFreshRequestMatchesCompactionProjection(t *testing.T, engine *Engine,
 	if err := engine.ensureMetaContextForRequest(context.Background(), stepID); err != nil {
 		t.Fatalf("ensure fresh meta context: %v", err)
 	}
-	freshRequest, err := engine.buildRequest(context.Background(), stepID, true)
+	freshRequest, err := engine.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("build fresh request: %v", err)
 	}

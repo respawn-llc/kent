@@ -2,6 +2,7 @@ package sessionview
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,26 +10,32 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/registry"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
-	"core/server/tools"
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 )
 
 var sessionViewTestPersistence = sessiontest.NewPersistence()
 
 type testSessionResolver struct {
+	fileRecordSource
 	store *session.Store
 }
 
-func newTestSessionResolver(store *session.Store) PersistedSessionResolver {
+type fileRecordSource struct{}
+
+func (fileRecordSource) OpenRecordSnapshot(location session.RecordLocation) (session.RecordSnapshot, error) {
+	return session.FileRecordStorage().OpenSnapshot(location)
+}
+
+func newTestSessionResolver(store *session.Store) session.PersistedSessionViewSource {
 	if store == nil {
 		return nil
 	}
@@ -68,34 +75,23 @@ func newSessionViewRuntimeFixture(t *testing.T, store *session.Store, client llm
 	metadataStore := testsetup.OpenSessionProjectWorkspaceContextReader(t, store)
 	settings := config.DefaultOnboardingSettings()
 	root := t.TempDir()
-	settings = testsetup.WriteProviderSettings(t, root, settings)
 	settings.Model = "gpt-6-sol"
 	settings.Reviewer.Frequency = "off"
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-		Settings:              settings,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client: client,
+	cfg := testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow)
+	plan := sessionfixture.WorkspacePlan(t, store.Meta().WorkspaceRoot, "test", client, launch.RuntimeSettings{
+		ActiveSettings: cfg.Settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("new runtime plan: %v", err)
-	}
 	activity := registry.NewRuntimeRegistry(nil)
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               root,
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, testsetup.StaticConfigLoaders(cfg)),
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  sessionViewTestPersistence.Options(),
 		ResourceLifecycle:             activity,
 		EventFeed: func(resource runtimeids.SessionResourceRef, event runtime.Event) {
-			activity.PublishAuthorityRuntimeEvent(resource, event)
+			if err := activity.PublishAuthorityRuntimeEvent(resource, event); err != nil {
+				t.Errorf("publish runtime event: %v", err)
+			}
 		},
 	})
 	if _, err := authority.OpenRuntime(t.Context(), sessionruntime.RuntimeOpenRequest{
@@ -105,11 +101,6 @@ func newSessionViewRuntimeFixture(t *testing.T, store *session.Store, client llm
 	}); err != nil {
 		t.Fatalf("open runtime: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close authority: %v", err)
-		}
-	})
 	return sessionViewRuntimeFixture{
 		authority: authority,
 		activity:  activity,
@@ -163,7 +154,7 @@ func appendSessionViewRecord(
 		t.Fatalf("materialize event log: %v", err)
 	}
 	step := stepID
-	record, receipt, err := eventLog.AppendRecord(&step, payload)
+	record, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(&step, payload)
 	if err != nil || !receipt.Committed {
 		t.Fatalf("append typed event: receipt=%+v error=%v", receipt, err)
 	}
@@ -185,7 +176,7 @@ func appendSessionViewRecordWithCursor(
 		t.Fatalf("materialize event log: %v", err)
 	}
 	step := stepID
-	result, err := eventLog.AppendRecordWithEndByteCursor(&step, payload)
+	result, err := eventLog.BorrowTranscriptWriter().AppendRecordWithEndByteCursor(&step, payload)
 	if err != nil || !result.Committed {
 		t.Fatalf("append typed event with cursor: result=%+v error=%v", result, err)
 	}

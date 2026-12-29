@@ -3,37 +3,34 @@ package startup
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 
+	"core/prompts"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/core"
 	"core/server/metadata"
 	"core/shared/config"
 )
 
-type Request struct {
-	WorkspaceRoot         string
-	WorkspaceRootExplicit bool
-	SessionID             string
-	LoadOptions           config.LoadOptions
-}
+type Request serverbootstrap.Request
 
-func startConfiguredCore(ctx context.Context, bootstrapReq serverbootstrap.Request, cfg config.App, authSupport serverbootstrap.AuthSupport, lease *core.RootLockLease) (*core.Core, error) {
-	if !cfg.Source.SettingsFileExists() {
-		return nil, ErrOnboardingRequired
+func startCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, opts core.Options) (*core.Core, error) {
+	if opts.RootLease == nil {
+		return nil, errors.New("server activation requires the persistence root lease")
+	}
+	if err := prompts.GeneratedSync(ctx, strings.TrimSpace(cfg.PersistenceRoot)); err != nil {
+		return nil, fmt.Errorf("persistence bundle: generated support: %w", err)
 	}
 	background, err := serverbootstrap.BuildShellManager(cfg)
 	if err != nil {
 		return nil, err
 	}
-	appCore, err := core.NewWithContextOptions(
-		ctx,
-		cfg,
-		authSupport,
-		background,
-		coreOptionsForBootstrap(bootstrapReq, lease),
-	)
+	appCore, err := core.NewWithContextOptions(ctx, cfg, authSupport, background, opts)
 	if err != nil {
-		_ = background.Close()
+		if closeErr := background.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
 		panicOnMetadataMigrationFailure(err)
 		return nil, err
 	}
@@ -48,18 +45,8 @@ func panicOnMetadataMigrationFailure(err error) {
 }
 
 func coreOptionsForBootstrap(req serverbootstrap.Request, rootLease *core.RootLockLease) core.Options {
-	loadOptions := req.LoadOptions
 	return core.Options{
 		RootLease:                  rootLease,
-		WorkspaceConfigLoadOptions: loadOptions,
-	}
-}
-
-func buildRequest(req Request) serverbootstrap.Request {
-	return serverbootstrap.Request{
-		WorkspaceRoot:         req.WorkspaceRoot,
-		WorkspaceRootExplicit: req.WorkspaceRootExplicit,
-		SessionID:             req.SessionID,
-		LoadOptions:           req.LoadOptions,
+		WorkspaceConfigLoadOptions: req.LoadOptions,
 	}
 }

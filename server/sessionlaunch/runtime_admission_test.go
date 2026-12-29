@@ -2,20 +2,20 @@ package sessionlaunch
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"testing"
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 )
 
 type sessionLaunchRuntimeClient struct{}
@@ -29,6 +29,7 @@ func (sessionLaunchRuntimeClient) ProviderCapabilities(context.Context) (llm.Pro
 }
 
 func TestServiceOpenExistingSessionDoesNotWaitForActiveRuntime(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	root := t.TempDir()
 	workspace := t.TempDir()
 	containerDir := t.TempDir()
@@ -37,37 +38,23 @@ func TestServiceOpenExistingSessionDoesNotWaitForActiveRuntime(t *testing.T) {
 		"sessions",
 		workspace,
 		sessioncontract.SessionCategorySubagent,
-		serviceTestPersistence.Options()...,
+		persistence.Options()...,
 	)
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	sessionID := mustSessionLaunchIntentID(t, store.Meta().SessionID)
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: root,
-		StoreOptions:    serviceTestPersistence.Options(),
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
+		ConnectionResolver: authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
+		StoreOptions:       persistence.Options(),
 	})
-	t.Cleanup(func() {
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close runtime authority: %v", err)
-		}
-	})
-	service := newSessionLaunchTestService(config.App{
+	service := newSessionLaunchTestService(persistence, config.App{
 		WorkspaceRoot:   workspace,
 		PersistenceRoot: root,
 		Settings:        config.Settings{Model: "gpt-6-sol"},
 	}, containerDir)
-	filesystemContext, err := runtimewire.NewFilesystemContext(
-		workspace,
-		workspace,
-		"test",
-	)
-	if err != nil {
-		t.Fatalf("NewFilesystemContext: %v", err)
-	}
-	runtimePlan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: workspace,
-		Settings: testsetup.WriteProviderSettings(t, root, config.Settings{
+	runtimePlan := sessionfixture.WorkspacePlan(t, workspace, "test", sessionLaunchRuntimeClient{}, launch.RuntimeSettings{
+		ActiveSettings: testsetup.WriteProviderSettings(t, root, config.Settings{
 			Model:              "gpt-6-sol",
 			ModelContextWindow: 200_000,
 			Reviewer:           config.ReviewerSettings{Frequency: "off"},
@@ -75,14 +62,9 @@ func TestServiceOpenExistingSessionDoesNotWaitForActiveRuntime(t *testing.T) {
 				PostprocessingMode: config.ShellPostprocessingModeNone,
 			},
 		}),
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext:     filesystemContext,
-		Client:                sessionLaunchRuntimeClient{},
+		QuestionsEnabled:      true,
+		AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("create runtime plan: %v", err)
-	}
 	attachment, err := authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
 		SessionID: sessionID,
 
@@ -125,7 +107,7 @@ func TestServiceOpenExistingSessionDoesNotWaitForActiveRuntime(t *testing.T) {
 		t.Fatalf("release active Runtime: %v", err)
 	}
 
-	persisted, err := serviceTestPersistence.ResolvePersistedSession(t.Context(), sessionID.String())
+	persisted, err := persistence.ResolvePersistedSession(t.Context(), sessionID.String())
 	if err != nil {
 		t.Fatalf("resolve persisted Session: %v", err)
 	}

@@ -1,4 +1,4 @@
-import { observeTranscript, observeGoal } from "@/test-support/chat-runtime";
+import { observeTranscript, observeGoal, transcriptHydrationPayload } from "@/test-support/chat-runtime";
 import { describe, expect, it } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import { StreamFailureCode } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
@@ -7,7 +7,8 @@ import { ApiClient } from "./client";
 import { pendingWorkItemIDFromProto } from "./pendingWork";
 import { ContractError, RpcError, TransportError } from "./errors";
 import { FakeRpcTransport } from "@/test-support/api";
-import { create, encode } from "@app/server-api-contract";
+import { create, decode, encode } from "@app/server-api-contract";
+import { toBinary } from "@bufbuild/protobuf";
 import { ReadService as SessionReadService } from "@app/server-api-contract/gen/kent/api/session/session_pb";
 import {
   ChatContextService,
@@ -24,10 +25,6 @@ import {
   QueueRequestSchema,
 } from "@app/server-api-contract/gen/kent/api/chat/chat_pb";
 import {
-  SessionRuntimeService,
-  SessionRuntimeActivateResultSchema,
-} from "@app/server-api-contract/gen/kent/api/session_launch/session_lifecycle_pb";
-import {
   AgentPreparationCategory,
   InitialChatSettingsSchema,
   SupervisorValue,
@@ -41,26 +38,10 @@ import {
   GoalSetResultSchema,
   GoalStatus,
 } from "@app/server-api-contract/gen/kent/api/runtime/runtime_pb";
-import {
-  BackgroundShellOutputMode,
-  CacheWarningMode,
-  CompactionMode,
-  ModelVerbosity,
-  SettingsSchema,
-  SourceReportSchema,
-  ShellPostprocessingMode,
-  SleepPreventionMode,
-  ToolID,
-  WorkflowCompletionMode,
-} from "@app/server-api-contract/gen/kent/api/configuration/configuration_pb";
-import {
-  SessionLaunchService,
-  SessionPlanResultSchema,
-  SessionRuntimeAgentSelectionSchema,
-} from "@app/server-api-contract/gen/kent/api/session_launch/session_launch_pb";
 
 import { requireProjectAttachment } from "./chatAttachment";
 import { ChatOperationError } from "./chatErrors";
+import { transcriptMessage, transcriptPage } from "./chatTranscript";
 
 const sessionID = "123e4567-e89b-42d3-a456-426614174000";
 const target = {
@@ -68,124 +49,37 @@ const target = {
   sessionID,
 } as const;
 
-function runtimePlanResult(planSessionID: string) {
-  const settings = create(SettingsSchema, {
-    model: "gpt-6-sol",
-    thinkingLevel: "medium",
-    modelVerbosity: ModelVerbosity.MEDIUM,
-    modelCapabilities: { supportsReasoningEffort: true, supportsVisionInputs: false },
-    theme: "auto",
-    notificationMethod: "off",
-    toolPreambles: true,
-    priorityRequestMode: false,
-    debug: false,
-    serverHost: "127.0.0.1",
-    serverPort: 53082,
-    webSearch: "off",
-    connection: "test",
-    providerIdentifier: "openai",
-    store: true,
-    allowNonCwdEdits: false,
-    modelContextWindow: 100000,
-    contextCompactionThresholdTokens: 80000,
-    preSubmitCompactionLeadTokens: 1000,
-    minimumExecToBgSeconds: 1,
-    compactionMode: CompactionMode.LOCAL,
-    enabledTools: [{ toolId: ToolID.TOOL_ID_EXEC_COMMAND, enabled: true }],
-    skillToggles: [{ key: "example", value: true }],
-    timeouts: { modelRequestSeconds: 30 },
-    shellOutputMaxChars: 10000,
-    bgShellsOutput: BackgroundShellOutputMode.DEFAULT,
-    shell: { postprocessingMode: ShellPostprocessingMode.BUILTIN },
-    cacheWarningMode: CacheWarningMode.DEFAULT,
-    worktrees: { baseDir: "", setupScript: "", setupTimeoutSeconds: 0 },
-    workflow: {
-      completionMode: WorkflowCompletionMode.AUTO,
-      concurrency: 1,
-      maxInvalidCompletionAttempts: 1,
-      useRequiredToolCalls: false,
-      subagents: false,
-    },
-    reviewer: {
-      frequency: "off",
-      model: "gpt-6-sol",
-      thinkingLevel: "medium",
-      modelVerbosity: ModelVerbosity.MEDIUM,
-      connection: "test",
-      modelCapabilities: { supportsReasoningEffort: true, supportsVisionInputs: false },
-      modelContextWindow: 100000,
-      timeoutSeconds: 30,
-      verboseOutput: false,
-    },
-    subagents: [],
-    maxSubagentDepth: 0,
-    preventSleep: SleepPreventionMode.ACTIVE,
-  });
-  return create(SessionPlanResultSchema, {
-    outcome: {
-      case: "success",
-      value: {
-        plan: {
-          sessionId: planSessionID,
-          connectionScope: {},
-          activeSettings: settings,
-          enabledToolIds: [ToolID.TOOL_ID_EXEC_COMMAND],
-          modelContractLocked: false,
-          questionsEnabled: true,
-          autoCompactionEnabled: true,
-          thinkingOverrideExplicit: false,
-          source: create(SourceReportSchema, { sources: [] }),
-        },
-        warnings: [],
-      },
-    },
-  });
-}
-
-function transcriptHydrationPayload() {
-  return create(T.HydrationSchema, {
-    sessionIdentity: {
-      category: SessionCategory.MAIN,
-      sessionId: sessionID,
-      conversationFreshness: R.ConversationFreshness.FRESH,
-    },
-    sessionStatus: {
-      reviewerFrequency: "off",
-      autoCompactionEnabled: true,
-      questionsEnabled: true,
-      thinkingLevel: "medium",
-      compactionMode: "local",
-    },
-    runtimeReadModelUpdate: {
-      version: { epoch: sessionID, generation: 1n, sequence: 1n },
-      activity: {
-        state: R.ActivityState.RUNTIME_ACTIVITY_RUNNING,
-        reviewer: R.ReviewerActivity.INACTIVE,
-        queueAccepting: true,
-        activeStep: {
-          stepId: sessionID,
-          activeKind: R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
-        },
-      },
-    },
-    tailSegment: {},
-    activeAssistants: [
-      {
-        stepId: sessionID,
-        streamId: sessionID,
-        text: " ",
-        phase: T.AssistantPhase.COMMENTARY,
-        sourceState: T.AssistantSourceState.STREAMING,
-      },
-    ],
-    activeStep: {
-      stepId: sessionID,
-      activeKind: R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
-      lifecycle: T.StepLifecycle.STARTED,
-      status: T.RunStatus.RUNNING,
-    },
-  });
-}
+it.each([
+  ["seconds underflow", { seconds: -62_135_596_801n, nanos: 0 }],
+  ["negative nanos", { seconds: 0n, nanos: -1 }],
+  ["nanos overflow", { seconds: 0n, nanos: 1_000_000_000 }],
+  ["seconds overflow", { seconds: 253_402_300_800n, nanos: 0 }],
+] as const)(
+  "rejects an invalid committed time in history, hydration, and live delivery: %s",
+  (_, committedAt) => {
+    // Create the input messages without the encoding validator so the receiving seam owns rejection.
+    const row = create(T.CommittedRowSchema, {
+      visibility: T.EntryVisibility.ONGOING,
+      integrity: T.RowIntegrity.VALID,
+      locator: { eventSequence: 1n, rowOrdinal: 1 },
+      row: { case: "user", value: { text: "history", committedAt } },
+    });
+    const page = create(T.PageSchema, { sessionId: sessionID, entries: [row] });
+    const hydration = transcriptHydrationPayload(sessionID);
+    if (hydration.tailSegment === undefined) throw new Error("Missing hydration tail.");
+    hydration.tailSegment.entries.push(row);
+    const messages = [
+      create(T.MessageSchema, { sequence: 1n, event: { payload: { case: "hydration", value: hydration } } }),
+      create(T.MessageSchema, { sequence: 2n, event: { payload: { case: "committedRow", value: row } } }),
+    ];
+    const decodedPage = decode(T.PageSchema, toBinary(T.PageSchema, page));
+    expect(() => transcriptPage(decodedPage, sessionID)).toThrow(ContractError);
+    for (const message of messages) {
+      const decodedMessage = decode(T.MessageSchema, toBinary(T.MessageSchema, message));
+      expect(() => transcriptMessage(decodedMessage, sessionID)).toThrow(ContractError);
+    }
+  },
+);
 
 function mainViewResult(state: R.ActivityState, withGoal: boolean) {
   return create(SessionReadService.method.getMainView.output, {
@@ -198,7 +92,6 @@ function mainViewResult(state: R.ActivityState, withGoal: boolean) {
             reviewerFrequency: "off",
             autoCompactionEnabled: true,
             questionsEnabled: true,
-            conversationFreshness: R.ConversationFreshness.FRESH,
             thinkingLevel: "medium",
             compactionMode: "local",
             contextUsage: { usedTokens: 4, windowTokens: 100 },
@@ -207,7 +100,6 @@ function mainViewResult(state: R.ActivityState, withGoal: boolean) {
           session: {
             category: SessionCategory.MAIN,
             sessionId: sessionID,
-            conversationFreshness: R.ConversationFreshness.FRESH,
             executionTarget: {
               workspaceName: "Workspace",
               workspaceRoot: "/workspace",
@@ -271,7 +163,9 @@ describe("Desktop Chat read client", () => {
         {
           kind: "new_chat",
           projectID: "project-1",
-          workspaceID: "workspace-1",
+          workspace: { workspaceID: "workspace-1" },
+          name: "Goal manager",
+          worktreeSelector: "feature",
           initialSettings: {
             agentRole: "default",
             supervisor: "off",
@@ -297,6 +191,8 @@ describe("Desktop Chat read client", () => {
             projectId: "project-1",
             workspaceId: "workspace-1",
             initialSettings: { agentRole: "default" },
+            name: "Goal manager",
+            worktreeSelector: "feature",
           },
         },
       },
@@ -373,7 +269,7 @@ describe("Desktop Chat read client", () => {
     });
   });
 
-  it("reads Main View and Context and validates runtime activation identity", async () => {
+  it("reads dormant Main View and Context independently", async () => {
     const transport = new FakeRpcTransport([
       {
         descriptor: SessionReadService.method.getMainView,
@@ -413,56 +309,6 @@ describe("Desktop Chat read client", () => {
       contextWindowTokens: 100,
       remainingTokens: 96,
     });
-    for (const selection of [
-      undefined,
-      ...["worker", "default", undefined].map((agentRole) =>
-        create(SessionRuntimeAgentSelectionSchema, {
-          agentRole,
-          baseline: {
-            supervisor: "off",
-            thinking: "high",
-            fast: true,
-            questions: false,
-            autoCompaction: true,
-          },
-        }),
-      ),
-    ]) {
-      const planned = runtimePlanResult(sessionID);
-      if (planned.outcome.case !== "success" || planned.outcome.value.plan === undefined)
-        throw new Error("Plan fixture missing");
-      planned.outcome.value.plan.activationAgentSelection = selection;
-      const activationTransport = new FakeRpcTransport([
-        { descriptor: SessionLaunchService.method.plan, result: planned },
-        {
-          descriptor: SessionRuntimeService.method.activate,
-          result: create(SessionRuntimeActivateResultSchema, {
-            outcome: { case: "success", value: {} },
-          }),
-        },
-      ]);
-      const activationClient = new ApiClient(activationTransport, unexpectedProjectOverflow);
-      await activationClient.chat.activateRuntime(target);
-      if (selection === undefined) {
-        expect(activationTransport.descriptorCalls[1]?.request).not.toHaveProperty("options.agentSelection");
-      } else {
-        expect(activationTransport.descriptorCalls[1]?.request).toMatchObject({
-          options: { agentSelection: selection },
-        });
-      }
-    }
-
-    const mismatchedPlanClient = new ApiClient(
-      new FakeRpcTransport([
-        {
-          descriptor: SessionLaunchService.method.plan,
-          result: runtimePlanResult("223e4567-e89b-42d3-a456-426614174000"),
-        },
-      ]),
-      unexpectedProjectOverflow,
-    );
-    const failure = await mismatchedPlanClient.chat.activateRuntime(target).catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(ContractError);
   });
 
   it("converts Goal inspection, authoritative mutation, and ordered observation", async () => {
@@ -512,11 +358,11 @@ describe("Desktop Chat read client", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
 
-    expect(client.chat.getGoal(target)).resolves.toEqual({
+    expect(await client.chat.getGoal(target)).toEqual({
       goal: { id: sessionID, objective: "ship", status: "active", createdAt: now, updatedAt: now },
       availability: "available",
     });
-    expect(client.chat.pauseGoal(target)).resolves.toEqual({
+    expect(await client.chat.pauseGoal(target)).toEqual({
       kind: "authoritative_goal",
       fact: {
         goal: {
@@ -537,7 +383,9 @@ describe("Desktop Chat read client", () => {
       onComplete: () => undefined,
       onError: (error) => observationErrors.push(error),
     });
-    await goalObservation.flush();
+    await waitFor(() => {
+      expect(transport.descriptorSubscriptions).toContain(R.GoalService.method.observe);
+    });
     transport.emitDescriptor(
       R.GoalService.method.observe,
       R.GoalService.method.observation,
@@ -547,21 +395,23 @@ describe("Desktop Chat read client", () => {
         status: { availability: R.GoalAvailability.AVAILABLE },
       }),
     );
-    await goalObservation.flush();
-    expect(observations).toEqual([
-      {
-        sequence: 1,
-        kind: "hydration",
-        fact: { goal: null, availability: "available" },
-      },
-    ]);
+    await waitFor(() => {
+      expect(observations).toEqual([
+        {
+          sequence: 1,
+          kind: "hydration",
+          fact: { goal: null, availability: "available" },
+        },
+      ]);
+    });
     transport.failDescriptor(
       R.GoalService.method.observe,
       new RpcError({ code: "internal_failure", message: "Session unavailable", method: "goal.observe" }),
     );
     transport.failDescriptor(R.GoalService.method.observe, new TransportError("Subscription socket closed."));
-    await goalObservation.flush();
-    expect(observationErrors).toHaveLength(2);
+    await waitFor(() => {
+      expect(observationErrors).toHaveLength(2);
+    });
     expect(observationErrors[0]).toBeInstanceOf(RpcError);
     expect(observationErrors[1]).toBeInstanceOf(TransportError);
     goalObservation.close();
@@ -579,8 +429,6 @@ describe("Desktop Chat read client", () => {
                 value: {
                   transcript: {
                     sessionId: sessionID,
-                    conversationFreshness:
-                      callIndex === 0 ? R.ConversationFreshness.FRESH : R.ConversationFreshness.ESTABLISHED,
                     olderCursor: 11n,
                     hasMoreAbove: true,
                     newerCursor: callIndex === 0 ? 29n : undefined,
@@ -633,33 +481,31 @@ describe("Desktop Chat read client", () => {
     const older = await client.chat.getTranscriptPage(target, { direction: "older", value: 41 });
     expect(older).toMatchObject({
       sessionID,
-      sessionName: null,
       olderCursor: 11,
       newerCursor: 29,
       entries: [
         {
-          Kind: "assistant",
-          Locator: { event_sequence: 7, row_ordinal: 1 },
-          Assistant: { Text: "done", CondensedText: "summary", committed_at_unix_ms: 0 },
+          locator: { eventSequence: 7n, rowOrdinal: 1 },
+          row: {
+            case: "assistant",
+            value: { text: "done", condensedText: "summary", committedAt: { seconds: 0n, nanos: 0 } },
+          },
         },
         {
-          Kind: "user",
-          User: {
-            QueueItemIDs: ["223e4567-e89b-42d3-a456-426614174000", "323e4567-e89b-42d3-a456-426614174000"],
+          row: {
+            case: "user",
+            value: {
+              queueItemIds: ["223e4567-e89b-42d3-a456-426614174000", "323e4567-e89b-42d3-a456-426614174000"],
+            },
           },
         },
       ],
     });
-    expect(older.entries[1]?.User?.QueueItemIDs).toEqual([
-      "223e4567-e89b-42d3-a456-426614174000",
-      "323e4567-e89b-42d3-a456-426614174000",
-    ]);
     const newer = await client.chat.getTranscriptPage(target, { direction: "newer", value: 29 });
     expect(newer).toMatchObject({
       sessionID,
-      conversationFreshness: 1,
       hasMoreBelow: false,
-      entries: [{ Kind: "assistant" }, { Kind: "user", User: { QueueItemIDs: [] } }],
+      entries: [{ row: { case: "assistant" } }, { row: { case: "user", value: { queueItemIds: [] } } }],
     });
   });
 
@@ -695,7 +541,7 @@ describe("Desktop Chat read client", () => {
       T.StreamService.method.event,
       create(T.MessageSchema, {
         sequence: 1n,
-        event: { payload: { case: "hydration", value: transcriptHydrationPayload() } },
+        event: { payload: { case: "hydration", value: transcriptHydrationPayload(sessionID) } },
       }),
     );
     await subscription.flush();
@@ -714,7 +560,6 @@ describe("Desktop Chat read client", () => {
               value: {
                 category: SessionCategory.MAIN,
                 sessionId: identity,
-                conversationFreshness: R.ConversationFreshness.FRESH,
               },
             },
           },
@@ -748,7 +593,7 @@ describe("Desktop Chat read client", () => {
   });
 
   it("rejects hydration whose older-history boundary has no cursor", () => {
-    const payload = transcriptHydrationPayload();
+    const payload = transcriptHydrationPayload(sessionID);
     if (payload.tailSegment === undefined) throw new Error("Tail fixture missing.");
     payload.tailSegment.hasMoreAbove = true;
     expect(() =>
@@ -763,7 +608,7 @@ describe("Desktop Chat read client", () => {
   });
 
   it("rejects hydration whose tail segment is absent", () => {
-    const payload = transcriptHydrationPayload();
+    const payload = transcriptHydrationPayload(sessionID);
     payload.tailSegment = undefined;
     expect(() =>
       encode(
@@ -785,6 +630,8 @@ describe("Desktop Chat mutation adapter", () => {
     sessionID,
   } as const;
   const newChatTarget = {
+    name: "Manager",
+    worktreeSelector: "feature",
     kind: "new_chat",
     projectID: "project-1",
     workspace: { workspaceRoot: "/workspace" },
@@ -935,6 +782,8 @@ describe("Desktop Chat mutation adapter", () => {
                 questionsEnabled: false,
                 autoCompactionEnabled: true,
               }),
+              name: "Manager",
+              worktreeSelector: "feature",
             },
           },
         },

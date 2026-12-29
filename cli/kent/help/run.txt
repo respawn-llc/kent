@@ -3,7 +3,7 @@ Usage:
   kent run steer [--persistence-root <root>] <session-id> <message...>
   kent run stop [--persistence-root <root>] <session-id>
   kent run wait [--persistence-root <root>] [--output-mode=json] <session-id>
-  kent run watch [--persistence-root <root>] [--output-mode=json] <session-id>
+  kent run watch [--persistence-root <root>] [--output-mode=json] [--ignore-questions] [--ignore-approvals] <session-id>
 
 Run a headless subagent session. This will start a real Kent agent with optional specified role and a specific prompt to stay quieter during work.
 
@@ -18,8 +18,8 @@ Run a headless subagent session. This will start a real Kent agent with optional
 Active-run controls:
   `steer` queues a message for an active run.
   `stop` interrupts an active run.
-  `wait` waits for an active run to finish.
-  `watch` observes the next outcome of an active run.
+  `wait` prints the final answer when the run ends.
+  `watch` also returns when the agent asks a question or requests access.
 
 Subagents:
   `--agent <role>` selects a role from `[subagents.<role>]`. For a new run without another role selection, omission or `--agent default` uses the headless default role; when resuming, omission preserves the recorded role. Interactive `--agent default` uses base settings.

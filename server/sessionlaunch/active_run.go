@@ -21,7 +21,7 @@ type ActiveRunPreparation struct {
 // PrepareActiveRun validates the existing target and saves only its live Thinking
 // setting. It does not resolve filesystem inputs or construct a launch plan.
 func (s *Service) PrepareActiveRun(ctx context.Context, id runtimeids.SessionID, caller *string, thinking string) (ActiveRunPreparation, error) {
-	record, err := session.ResolvePersistedSessionRecord(ctx, s.planner.PersistedSessions, id.String())
+	record, err := s.planner.ResolveExistingSession(ctx, id)
 	if err != nil {
 		return ActiveRunPreparation{}, err
 	}
@@ -39,7 +39,7 @@ func (s *Service) PrepareActiveRun(ctx context.Context, id runtimeids.SessionID,
 			return ActiveRunPreparation{}, &serverapi.RunSelectionRejectedError{Reason: rejected.Reason}
 		}
 	}
-	descriptor, err := session.NewScopedOpenSessionDescriptor(id, s.planner.ContainerDir)
+	descriptor, err := session.NewScopedOpenSessionDescriptor(id, record.SessionDir)
 	if err != nil {
 		return ActiveRunPreparation{}, err
 	}

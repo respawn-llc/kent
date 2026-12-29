@@ -1,4 +1,4 @@
 The previous agent was working in a worktree, which you inherited. Your execution context:
 - Branch: {{branch}}
-- Worktree path: {{cwd}}
+- CWD/worktree path: {{cwd}}
 - Main workspace root: {{workspace_root}}

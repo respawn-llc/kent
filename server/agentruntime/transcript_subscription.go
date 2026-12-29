@@ -18,7 +18,6 @@ type TranscriptHydrationSnapshot struct {
 	ActiveCompaction      *TranscriptCompactionState
 	ContextUsage          *ContextUsage
 	Goal                  *session.GoalState
-	GoalSuspended         bool
 }
 
 type TranscriptThinkingStatusState struct {
@@ -58,7 +57,6 @@ func (e *Engine) WithTranscriptHydrationSnapshot(fn func(TranscriptHydrationSnap
 	if fn == nil {
 		return nil
 	}
-	e.ensureOrchestrationCollaborators()
 	return fn(e.transcriptHydrationSegmentLocked())
 }
 
@@ -75,9 +73,8 @@ func (e *Engine) transcriptHydrationSegmentLocked() TranscriptHydrationSnapshot 
 		ActiveThinkingStatus:  thinkingStatus,
 		ActiveReasoningTraces: reasoningTraces,
 		InFlightTools:         e.transcriptRuntimeState().LiveToolSnapshot(),
-		ActiveCompaction:      e.compactionRuntimeState().ActiveSnapshot(),
+		ActiveCompaction:      e.compaction.ActiveSnapshot(),
 		ContextUsage:          &usage,
 		Goal:                  e.Goal(),
-		GoalSuspended:         e.GoalLoopSuspended(),
 	}
 }

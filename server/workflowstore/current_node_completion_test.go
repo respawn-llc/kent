@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -424,19 +425,21 @@ func TestCompleteCurrentNodeInfersOnlyOutgoingFanoutTransition(t *testing.T) {
 			t.Fatalf("fan-out automatic intent = %+v, want Agent Node kind", intent)
 		}
 	}
-	if completed.SourceSessionID == nil || *completed.SourceSessionID != *source.SessionID || completed.SessionReuseClassification != workflow.SessionReuseNone {
-		t.Fatalf(
-			"fan-out post-turn facts = session %v classification %q, want exact source/none",
-			completed.SourceSessionID,
-			completed.SessionReuseClassification,
-		)
+	if completed.SessionReuseClassification != workflow.SessionReuseNone {
+		t.Fatalf("fan-out Session reuse = %q, want none", completed.SessionReuseClassification)
 	}
 }
 
 func TestCompleteCurrentNodeFanoutPendingApprovalCarriesCommentary(t *testing.T) {
 	ctx, store, binding := newTestStoreContext(t)
 	workflowID := createFanoutJoinWorkflow(t, ctx, store)
-	requireApprovalOnWorkflowEdge(t, ctx, store, workflowID, "split_a")
+	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(def workflow.Definition, req *WorkflowGraphSaveRequest) {
+		edge := workflowGraphSaveEdgeRecord(t, req.Edges, edgeByKey(t, def, "split_a").ID)
+		edge.RequiresApproval = true
+		edge.Key = " split_a "
+		workflowGraphSaveNodeRecord(t, req.Nodes, workflow.NodeIDOf(nodeByKey(t, def, "impl_a"))).DisplayName = "Write code"
+		workflowGraphSaveNodeRecord(t, req.Nodes, workflow.NodeIDOf(nodeByKey(t, def, "impl_b"))).DisplayName = "Add tests"
+	})
 	linkWorkflow(t, ctx, store, binding.ProjectID, workflowID, true)
 	task := createDefaultTask(t, ctx, store, binding.ProjectID)
 	source := startTask(t, ctx, store, task.ID).Mutation.Created[0]
@@ -452,9 +455,42 @@ func TestCompleteCurrentNodeFanoutPendingApprovalCarriesCommentary(t *testing.T)
 	if completed.PendingApproval == nil {
 		t.Fatal("fan-out completion did not create a pending Approval")
 	}
+	for _, branch := range completed.PendingApproval.Branches {
+		if key, ok := branch.Target.Reference.TransitionBranchKey(); !ok || key != branch.TransitionBranchKey {
+			t.Fatalf("approval branch %q disagrees with its target %q", branch.TransitionBranchKey, key)
+		}
+	}
 	assertCompletionHandoffEncodes(t, completed.Handoff)
 	if completed.PendingApproval.Commentary != "Both branches are ready for review." {
 		t.Fatalf("pending Approval commentary = %q", completed.PendingApproval.Commentary)
+	}
+	notification, found, err := store.PendingApprovalAttentionProjection(ctx, completed.PendingApproval.ID)
+	if err != nil || !found {
+		t.Fatalf("pending Approval attention projection: found=%t err=%v", found, err)
+	}
+	if notification.SourceNodeName != "Plan" || !slices.Equal(notification.TargetNodeNames, []string{"Write code", "Add tests"}) {
+		t.Fatalf("approval notification source=%q targets=%q", notification.SourceNodeName, notification.TargetNodeNames)
+	}
+	if notification.TaskShortID != task.ShortID || notification.TaskTitle != task.Title {
+		t.Fatalf("approval notification task = %q %q, want %q %q", notification.TaskShortID, notification.TaskTitle, task.ShortID, task.Title)
+	}
+	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(_ workflow.Definition, req *WorkflowGraphSaveRequest) {
+		for index := range req.Edges {
+			req.Edges[index].RequiresApproval = false
+		}
+	})
+	applied, err := applyPendingApproval(t, store, ctx, completed.PendingApproval.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(applied.Mutation.Created) != 2 {
+		t.Fatalf("approved fanout = %+v, want two original branches", applied.Mutation)
+	}
+	for _, target := range applied.Mutation.Created {
+		key, scoped := target.Reference.TransitionBranchKey()
+		if !scoped || key != "split_a" && key != "split_b" || target.CurrentInputValues["summary"] != "plan complete" {
+			t.Fatalf("fanout lost original scope or values: %+v", target)
+		}
 	}
 }
 
@@ -508,12 +544,8 @@ func TestCompleteCurrentNodeJoinContinuationReturnsTargetNodeKind(t *testing.T) 
 		t.Fatalf("CompleteCurrentNode second join arrival: %v", err)
 	}
 	assertCompletionHandoffEncodes(t, joined.Handoff)
-	if joined.SourceSessionID == nil || *joined.SourceSessionID != *second.SessionID || joined.SessionReuseClassification != workflow.SessionReuseNone {
-		t.Fatalf(
-			"Join post-turn facts = session %v classification %q, want exact source/none",
-			joined.SourceSessionID,
-			joined.SessionReuseClassification,
-		)
+	if joined.SessionReuseClassification != workflow.SessionReuseNone {
+		t.Fatalf("Join Session reuse = %q, want none", joined.SessionReuseClassification)
 	}
 	if len(joined.AutomaticIntents) != 1 {
 		t.Fatalf("join continuation automatic intents = %+v, want one synth successor", joined.AutomaticIntents)
@@ -688,14 +720,14 @@ func TestCompleteCurrentNodeJoinScriptCarriesBranchSourceToRetainedTarget(t *tes
 		returnToPlan.ContextSource = workflow.ContextSource{Kind: workflow.ContextSourcePreviousTarget}
 		returnToPlan.PromptTemplate = "Continue planning."
 		finishGroupID := testTransitionGroupID("group-synth-finish-" + workflowID.String())
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           finishGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(synth),
 			TransitionID: "finish",
 			DisplayName:  "Finish",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-synth-finish-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: finishGroupID,
@@ -778,16 +810,16 @@ func TestCompleteCurrentNodeRequiresTransitionIDForSeveralOutgoingTransitions(t 
 	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(def workflow.Definition, req *WorkflowGraphSaveRequest) {
 		source := nodeByKey(t, def, "plan")
 		done := nodeByKind(t, def, workflow.NodeKindTerminal)
-		groupID := workflow.TransitionGroupID("group-alternate-" + workflowID.String())
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		groupID := testTransitionGroupID("group-alternate-" + workflowID.String())
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           groupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(source),
 			TransitionID: "alternate",
 			DisplayName:  "Alternate",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
-			ID:                workflow.EdgeID("edge-alternate-" + workflowID.String()),
+		req.Edges = append(req.Edges, workflow.Edge{
+			ID:                testEdgeID("edge-alternate-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: groupID,
 			Key:               "alternate",
@@ -811,7 +843,7 @@ func TestCompleteCurrentNodeRequiresTransitionIDForSeveralOutgoingTransitions(t 
 	}
 }
 
-func TestCompleteCurrentNodeCreatesFrozenPendingApprovalAndRetainsSource(t *testing.T) {
+func TestCompleteCurrentNodeApprovalUsesCurrentSettingsAndRetainsSource(t *testing.T) {
 	ctx, store, binding := newTestStoreContext(t)
 	workflowID := createMaterializedCurrentNodeWorkflow(t, ctx, store)
 	definition, _, err := store.GetDefinition(ctx, workflowID)
@@ -826,10 +858,6 @@ func TestCompleteCurrentNodeCreatesFrozenPendingApprovalAndRetainsSource(t *test
 		edge.ContextMode = workflow.ContextModeContinueSession
 		edge.ContextSource = workflow.ContextSource{Kind: workflow.ContextSourceImmediateSource}
 	})
-	_, workflowRecord, err := store.GetDefinition(ctx, workflowID)
-	if err != nil {
-		t.Fatalf("GetDefinition after approval edit: %v", err)
-	}
 	linkWorkflow(t, ctx, store, binding.ProjectID, workflowID, true)
 	task := createDefaultTask(t, ctx, store, binding.ProjectID)
 	source := startTask(t, ctx, store, task.ID).Mutation.Created[0]
@@ -851,9 +879,6 @@ func TestCompleteCurrentNodeCreatesFrozenPendingApprovalAndRetainsSource(t *test
 		t.Fatal("pending approval completion omitted approval projection")
 	}
 	assertCompletionHandoffEncodes(t, completed.Handoff)
-	if completed.SourceSessionID == nil || *completed.SourceSessionID != sourceSessionID {
-		t.Fatalf("pending Approval source Session = %v, want %q", completed.SourceSessionID, sourceSessionID)
-	}
 	if completed.SessionReuseClassification != workflow.SessionReuseThresholdPossibleReuse {
 		t.Fatalf(
 			"pending Approval reuse classification = %q, want %q",
@@ -868,8 +893,8 @@ func TestCompleteCurrentNodeCreatesFrozenPendingApprovalAndRetainsSource(t *test
 	if !approval.Source.Equal(source.Reference) || approval.SourceSessionID == nil || *approval.SourceSessionID != sourceSessionID {
 		t.Fatalf("approval source = %+v, want current source with session %q", approval, sourceSessionID)
 	}
-	if approval.WorkflowVersion != workflowRecord.Version || approval.Transition.Group.TransitionID != "review" {
-		t.Fatalf("approval transition snapshot = %+v, want workflow version %d and review transition", approval, workflowRecord.Version)
+	if approval.Transition.Group.TransitionID != "review" {
+		t.Fatalf("approval transition = %+v, want review transition", approval)
 	}
 	if approval.OutputValues["summary"] != "frozen plan" || len(approval.Branches) != 1 {
 		t.Fatalf("approval materialized values/branches = %+v, want one frozen target", approval)
@@ -878,13 +903,8 @@ func TestCompleteCurrentNodeCreatesFrozenPendingApprovalAndRetainsSource(t *test
 		t.Fatalf("approval commentary = %q, want trimmed frozen commentary", approval.Commentary)
 	}
 	branch := approval.Branches[0]
-	resolvedSessionID, reusedSession := branch.ContextSourceResolution.TargetSession.SessionID()
-	if branch.Target.CurrentNode.CurrentInputValues["summary"] != "frozen plan" ||
-		branch.Target.CurrentNode.SessionID == nil ||
-		*branch.Target.CurrentNode.SessionID != sourceSessionID ||
-		!reusedSession ||
-		resolvedSessionID != sourceSessionID {
-		t.Fatalf("approval branch snapshot = %+v, want frozen immediate-source target session and values", branch)
+	if branch.EdgeID != reviewEdgeID || branch.Target.Reference.NodeID != workflow.NodeIDOf(reviewNode) {
+		t.Fatalf("approval branch choice = %+v, want original review branch", branch)
 	}
 
 	currentNodes, err := store.ListCurrentNodes(ctx, task.ID)
@@ -904,27 +924,6 @@ func TestCompleteCurrentNodeCreatesFrozenPendingApprovalAndRetainsSource(t *test
 	if eligible {
 		t.Fatal("pending approval source was eligible for execution")
 	}
-	currentDefinition, currentRecord, err := store.GetDefinition(ctx, workflowID)
-	if err != nil {
-		t.Fatalf("GetDefinition before frozen edge removal: %v", err)
-	}
-	edgeRemoval := NewWorkflowGraphSaveRequest(currentDefinition, currentRecord.Version)
-	edgeRemoval.Confirmed = true
-	edgeRemoval.Edges = removeWorkflowGraphSaveEdge(edgeRemoval.Edges, reviewEdgeID)
-	preview, err := store.PreviewWorkflowGraphSave(ctx, edgeRemoval)
-	if err != nil {
-		t.Fatalf("PreviewWorkflowGraphSave frozen target edge removal: %v", err)
-	}
-	if preview.Impact.EdgeTaskReferenceCount != 1 || workflowGraphSaveBlockerCount(preview.Blockers, "edge_task_references") != 1 {
-		t.Fatalf("frozen target edge removal preview = %+v, want one protected approval edge", preview)
-	}
-	saved, err := store.SaveWorkflowGraph(ctx, edgeRemoval)
-	if err != nil {
-		t.Fatalf("SaveWorkflowGraph frozen target edge removal: %v", err)
-	}
-	if saved.Saved || workflowGraphSaveBlockerCount(saved.Blockers, "edge_task_references") != 1 {
-		t.Fatalf("frozen target edge removal save = %+v, want blocked save", saved)
-	}
 	if _, err := completeCurrentNode(t, store, ctx, CurrentNodeCompletionRequest{
 		Source:       source.Reference,
 		TransitionID: "review",
@@ -940,13 +939,15 @@ func TestCompleteCurrentNodeCreatesFrozenPendingApprovalAndRetainsSource(t *test
 		afterRestart[0].ID != approval.ID ||
 		!afterRestart[0].Source.Equal(source.Reference) ||
 		afterRestart[0].Commentary != "Ready to merge after approval." ||
-		afterRestart[0].Branches[0].Target.CurrentNode.CurrentInputValues["summary"] != "frozen plan" {
+		afterRestart[0].OutputValues["summary"] != "frozen plan" {
 		t.Fatalf("pending approvals after restart = %+v, want frozen approval", afterRestart)
 	}
 
 	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(_ workflow.Definition, req *WorkflowGraphSaveRequest) {
 		edge := workflowGraphSaveEdgeRecord(t, req.Edges, reviewEdgeID)
 		edge.PromptTemplate = "Changed after approval."
+		edge.ContextMode = workflow.ContextModeNewSession
+		edge.RequiresApproval = false
 	})
 	frozenAfterEdit, err := store.ListPendingApprovals(ctx, task.ID)
 	if err != nil {
@@ -954,8 +955,7 @@ func TestCompleteCurrentNodeCreatesFrozenPendingApprovalAndRetainsSource(t *test
 	}
 	if len(frozenAfterEdit) != 1 ||
 		frozenAfterEdit[0].Commentary != "Ready to merge after approval." ||
-		frozenAfterEdit[0].Branches[0].EffectiveEdge.ContextMode != workflow.ContextModeContinueSession ||
-		frozenAfterEdit[0].Branches[0].EffectiveEdge.TargetNodeID != workflow.NodeIDOf(reviewNode) {
+		frozenAfterEdit[0].Branches[0].Target.Reference.NodeID != workflow.NodeIDOf(reviewNode) {
 		t.Fatalf("approval after graph edit = %+v, want frozen edge configuration", frozenAfterEdit)
 	}
 	applied, err := applyPendingApproval(t, store, ctx, approval.ID)
@@ -971,7 +971,7 @@ func TestCompleteCurrentNodeCreatesFrozenPendingApprovalAndRetainsSource(t *test
 	target := applied.Mutation.Created[0]
 	if target.Reference.NodeID != workflow.NodeIDOf(reviewNode) ||
 		target.SessionID == nil ||
-		*target.SessionID != sourceSessionID ||
+		*target.SessionID == sourceSessionID ||
 		target.CurrentInputValues["summary"] != "frozen plan" {
 		t.Fatalf("applied target = %+v, want frozen context and materialized values", target)
 	}
@@ -1163,9 +1163,6 @@ func TestCompleteCurrentNodeCompactAndContinueSessionUsesImmediateSourceSession(
 		*completed.Mutation.Created[0].SessionID != fixture.sessionID {
 		t.Fatalf("compact-and-continue target = %+v, want source session %q", completed.Mutation.Created, fixture.sessionID)
 	}
-	if completed.SourceSessionID == nil || *completed.SourceSessionID != fixture.sessionID {
-		t.Fatalf("completion source Session = %v, want %q", completed.SourceSessionID, fixture.sessionID)
-	}
 	if completed.SessionReuseClassification != workflow.SessionReuseNone {
 		t.Fatalf("direct compact continuation classification = %q, want none before source dormancy", completed.SessionReuseClassification)
 	}
@@ -1345,17 +1342,17 @@ func newReworkContextCompletionFixture(t *testing.T, contextSource workflow.Cont
 	}
 	audit := nodeByKey(t, definition, "audit")
 	review := nodeByKey(t, definition, "review")
-	reworkGroupID := workflow.TransitionGroupID("group-rework-" + workflowID.String())
+	reworkGroupID := testTransitionGroupID("group-rework-" + workflowID.String())
 	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(_ workflow.Definition, req *WorkflowGraphSaveRequest) {
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           reworkGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(audit),
 			TransitionID: "rework",
 			DisplayName:  "Rework",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
-			ID:                workflow.EdgeID("edge-rework-" + workflowID.String()),
+		req.Edges = append(req.Edges, workflow.Edge{
+			ID:                testEdgeID("edge-rework-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: reworkGroupID,
 			Key:               "rework",

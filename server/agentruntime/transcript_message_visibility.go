@@ -133,6 +133,7 @@ func isUnknownDeveloperMessageType(messageType *llm.MessageType) bool {
 		llm.MessageTypeInterruption,
 		llm.MessageTypeErrorFeedback,
 		llm.MessageTypeCompactionSoonReminder,
+		llm.MessageTypeIdleResumeReminder,
 		llm.MessageTypeHandoffFutureMessage,
 		llm.MessageTypeReviewerFeedback,
 		llm.MessageTypeBackgroundNotice,
@@ -184,6 +185,7 @@ func messageTypeTranscriptVisibility(messageType *llm.MessageType) transcript.En
 		llm.MessageTypeSubagents,
 		llm.MessageTypeWorkspaces,
 		llm.MessageTypeCompactionSoonReminder,
+		llm.MessageTypeIdleResumeReminder,
 		llm.MessageTypeHandoffFutureMessage,
 		llm.MessageTypeCompactionPreservedUserMessage,
 		llm.MessageTypeHeadlessMode,
@@ -279,7 +281,7 @@ func compactLabelForMessage(msg llm.Message) string {
 	case llm.MessageTypeHandoffFutureMessage:
 		return "Future-agent context"
 	case llm.MessageTypeCompactionPreservedUserMessage:
-		return "Last user message preserved for compaction"
+		return ""
 	default:
 		if msg.Role == llm.RoleDeveloper && strings.TrimSpace(string(messageType)) != "" {
 			return "Developer context: " + strings.TrimSpace(string(messageType))

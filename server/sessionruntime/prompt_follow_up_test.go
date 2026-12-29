@@ -7,13 +7,25 @@ import (
 	"testing"
 	"time"
 
-	"core/shared/clientui"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 )
 
 func TestPromptFollowUpSingleOwnerLifecycle(t *testing.T) {
+	t.Run("retiring approval rejects new watches", func(t *testing.T) {
+		store, _ := newPromptBatchStore(t)
+		stepID := promptBatchStepID(t)
+		entry := promptBatchApproval("approve", stepID, time.Unix(1, 0))
+		entry.approval = newApprovalPromptLifecycle()
+		installPromptBatchEntries(&store, entry)
+		store.mu.Lock()
+		store.closeLocked(context.Canceled)
+		store.mu.Unlock()
+		if _, err := store.subscribePromptFollowUp(stepID, "approve"); !errors.Is(err, serverapi.ErrPromptNotFound) {
+			t.Fatalf("subscription during approval retirement: %v", err)
+		}
+	})
 	t.Run("no successor", func(t *testing.T) {
 		store, stepID, subscription := newWatchedPrompt(t, []string{"ask-1"})
 		resolveWatchedPrompt(t, store, stepID)
@@ -75,7 +87,6 @@ func newWatchedPrompt(t *testing.T, toolCallIDs []string) (*executionPromptStore
 	stepID := promptBatchStepID(t)
 	request := questionBatchValidationRequest(t)
 	request.QuestionBatch.BatchToolCallIDs = toolCallIDs
-	request.QuestionBatch.PreparedPromptCount = len(toolCallIDs)
 	installPromptBatchEntries(&store, promptBatchEntry(request, time.Unix(1, 0)))
 	return &store, stepID, subscribePromptFollowUpForTest(t, &store, stepID, "ask-1")
 }
@@ -88,7 +99,7 @@ func resolveWatchedPrompt(t *testing.T, store *executionPromptStore, stepID runt
 		t.Fatalf("ResolvePromptBatch: %v", err)
 	}
 }
-func subscribePromptFollowUpForTest(t *testing.T, store *executionPromptStore, stepID runtimeids.StepID, toolCallID clientui.ToolCallID) serverapi.PromptFollowUpSubscription {
+func subscribePromptFollowUpForTest(t *testing.T, store *executionPromptStore, stepID runtimeids.StepID, toolCallID runtimeids.ToolCallID) serverapi.PromptFollowUpSubscription {
 	t.Helper()
 	subscription, err := store.subscribePromptFollowUp(stepID, toolCallID)
 	if err != nil {

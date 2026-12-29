@@ -1,11 +1,10 @@
 package launch
 
 import (
-	"core/internal/testharness/testsetup"
 	"errors"
-	"path/filepath"
 	"testing"
 
+	"core/internal/testharness/testsetup"
 	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/serverapi"
@@ -113,12 +112,14 @@ func TestApplyRunPromptOverridesSubagentExplicitEditToolWins(t *testing.T) {
 		},
 	}
 	plan := sessionPlanWithSnapshot(SessionPlan{
-		ActiveSettings: settings,
-		EnabledTools:   []toolspec.ID{toolspec.ToolPatch},
-		Source:         app.Source,
-	}, store, filepath.Dir(store.Dir()))
+		RuntimeSettings: RuntimeSettings{
+			ActiveSettings: settings,
+			EnabledTools:   []toolspec.ID{toolspec.ToolPatch},
+			Source:         app.Source,
+		},
+	}, store)
 
-	updated, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
+	updated, _, err := applyTestRunPromptOverrides(t.Context(), plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")}, RunPromptOverrideOptions{})
 	if err != nil {
 		t.Fatalf("ApplyRunPromptOverrides: %v", err)
 	}
@@ -150,13 +151,15 @@ func TestApplyRunPromptOverridesSubagentToolSourceSurvivesModelOverride(t *testi
 		},
 	}
 	plan := sessionPlanWithSnapshot(SessionPlan{
-		ActiveSettings: settings,
-		EnabledTools:   []toolspec.ID{toolspec.ToolPatch},
-		WorkspaceRoot:  t.TempDir(),
-		Source:         app.Source,
-	}, store, filepath.Dir(store.Dir()))
+		WorkspaceRoot: t.TempDir(),
+		RuntimeSettings: RuntimeSettings{
+			ActiveSettings: settings,
+			EnabledTools:   []toolspec.ID{toolspec.ToolPatch},
+			Source:         app.Source,
+		},
+	}, store)
 
-	updated, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker"), Model: "gpt-6-sol"})
+	updated, _, err := applyTestRunPromptOverrides(t.Context(), plan, store, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker"), Model: "gpt-6-sol"}, RunPromptOverrideOptions{})
 	if err != nil {
 		t.Fatalf("ApplyRunPromptOverrides: %v", err)
 	}

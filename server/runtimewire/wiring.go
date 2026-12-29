@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"core/server/agentruntime"
-	"core/server/authmanager"
 	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
@@ -38,65 +37,56 @@ func (w *RuntimeWiring) Close() error {
 	return w.Engine.Close()
 }
 
-type RuntimeWiringOptions struct {
-	ConnectionScope                     config.ConnectionScope
-	ConnectionRotation                  *launch.ConnectionRotation
-	SubmitSessionNaming                 func(runtime.SessionNamingInput)
-	RecordUsage                         ConnectionUsageRecorder
-	Environment                         func(string) (string, bool)
-	WorkspaceMembership                 WorkspaceMembership
-	ProjectWorkspaceContextReader       runtime.ProjectWorkspaceContextReader
+// RuntimeInputs describes the resolved settings and invocation overrides for an Engine.
+type RuntimeInputs struct {
+	launch.RuntimeSettings
 	MainWorkspaceRoot                   string
-	RequiredTools                       []toolspec.ID
 	FilesystemContext                   tools.FilesystemContext
-	Context                             context.Context
-	OnEvent                             func(evt runtime.Event)
 	Headless                            bool
-	QuestionsEnabled                    *bool
-	AutoCompactionEnabled               *bool
-	Sources                             map[string]config.Origin
 	Client                              llm.Client
+	PreparedClient                      *PreparedRuntimeClient
 	ClientFactory                       RuntimeClientFactory
 	ReviewerClientFactory               RuntimeClientFactory
-	WorkflowPrompt                      *workflowruntime.PromptContract
-	AskQuestionBatchSkipped             func(askquestion.AskQuestionBatchMetadata)
-	PromptFacingSnapshotReloader        runtime.PromptFacingSnapshotReloader
 	ProviderCapabilitiesOverride        *llm.ProviderCapabilities
 	SkipContinuationAgentRoleValidation bool
-	StepLifecycle                       runtime.StepLifecycleSink
-	LifecycleTaskFinished               func()
-	RuntimeWriteAccepted                func()
-	LifecycleRuntimeAbort               func() error
-	SubmitAgentSteer                    func(context.Context, runtime.AgentSteer) error
-	DurabilityObserver                  runtime.ResultGroupDurabilityObserver
-	// GlobalConfigDir is the absolute persistence root that owns model-visible
-	// global context (AGENTS.md, system prompt, skills). Empty falls back to
-	// ~/.kent inside the runtime resolvers.
-	GlobalConfigDir string
 }
 
-func NewRuntimeWiring(store *session.Store, eventLog session.MaterializedEventLog, active config.Settings, enabledTools []toolspec.ID, mgr *auth.Manager, logger Logger, opts RuntimeWiringOptions) (*RuntimeWiring, error) {
-	return NewRuntimeWiringWithBackground(store, eventLog, active, enabledTools, mgr, logger, nil, opts)
+type RuntimeDependencies struct {
+	Store                         *session.Store
+	EventLog                      session.MaterializedEventLog
+	ConnectionResolver            *authservice.ConnectionResolver
+	ConnectionRotation            *launch.ConnectionRotation
+	AdmitNano                     llm.NanoAdmission
+	Logger                        Logger
+	Background                    *shelltool.Manager
+	Context                       context.Context
+	WorkspaceMembership           WorkspaceMembership
+	ProjectWorkspaceContextReader runtime.ProjectWorkspaceContextReader
+	SubmitSessionNaming           func(runtime.SessionNamingInput)
+	OnEvent                       func(runtime.Event)
+	StepLifecycle                 runtime.StepLifecycle
+	LifecycleTaskFinished         func()
+	RuntimeWriteAccepted          func()
+	LifecycleRuntimeAbort         func() error
+	SubmitAgentSteer              func(context.Context, runtime.AgentSteer) error
+	// Inspection supplies an already materialized Workflow Execution prompt.
+	WorkflowPrompt *workflowruntime.PromptContract
 }
 
-func NewRuntimeWiringWithBackground(
-	store *session.Store,
-	eventLog session.MaterializedEventLog,
-	active config.Settings,
-	enabledTools []toolspec.ID,
-	mgr *auth.Manager,
-	logger Logger,
-	background *shelltool.Manager,
-	opts RuntimeWiringOptions,
-) (*RuntimeWiring, error) {
-	if opts.PromptFacingSnapshotReloader == nil && strings.TrimSpace(opts.MainWorkspaceRoot) == "" {
+func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWiring, error) {
+	store, resolver := deps.Store, deps.ConnectionResolver
+	active, enabledTools := opts.ActiveSettings, opts.EnabledTools
+	if strings.TrimSpace(opts.MainWorkspaceRoot) == "" {
 		return nil, errors.New("Main Workspace root is required for configuration reload")
 	}
-	if opts.Client != nil && opts.ClientFactory != nil {
+	if opts.Client != nil && (opts.ClientFactory != nil || opts.PreparedClient != nil) {
 		return nil, ErrRuntimeClientFactoryConflict
 	}
+	if resolver == nil {
+		return nil, errors.New("connection resolver is required")
+	}
 	shellPostprocessor, err := postprocess.NewRunner(postprocess.Settings{
-		PersistenceRoot: opts.GlobalConfigDir,
+		PersistenceRoot: resolver.PersistenceRoot(),
 		Mode:            active.Shell.PostprocessingMode,
 		HookPath:        active.Shell.PostprocessHook,
 	})
@@ -108,36 +98,33 @@ func NewRuntimeWiringWithBackground(
 		return nil, err
 	}
 	workingDirectory := filesystemContext.Access.WorkingDirectory.LexicalPath
-	factoryContext := opts.Context
-	if factoryContext == nil {
-		factoryContext = context.Background()
+	if deps.Context == nil {
+		deps.Context = context.Background()
 	}
 
-	resolver := authservice.NewConnectionResolver(opts.GlobalConfigDir, mgr, opts.Environment)
-	newClient := func(settings config.Settings, purpose RuntimeClientPurpose, factory RuntimeClientFactory, capabilities llm.ProviderCapabilities) (llm.Client, error) {
-		connection, err := resolver.Resolve(settings)
-		if err != nil {
-			return nil, err
-		}
-		return NewRuntimeClient(factoryContext, factory, RuntimeClientRequest{
-			Purpose: purpose, SessionID: store.Meta().SessionID, ActiveSettings: settings,
-			EnabledTools: enabledTools, Sources: opts.Sources, Connection: connection,
-			RequestCapabilities: capabilities,
-			RecordUsage:         opts.RecordUsage,
-		})
+	mainPurpose := RuntimeClientPurposeMain
+	if opts.PreparedClient != nil {
+		mainPurpose = RuntimeClientPurposeWorkflow
 	}
-	preparedConnection, err := materializeConnection(store, active, opts, newClient)
+	preparedConnection, err := deps.materializeConnection(opts, mainPurpose)
 	if err != nil {
 		return nil, err
 	}
 	providerCapabilities := preparedConnection.RequestCapabilities
 
+	reviewerOptions := opts
+	reviewerOptions.Client, reviewerOptions.PreparedClient = nil, nil
+	if reviewerOptions.ClientFactory == nil {
+		reviewerOptions.ClientFactory = opts.ReviewerClientFactory
+	}
+	reviewerOptions.ConnectionScope = config.ConnectionScope{Selection: active.Reviewer.Connection}
+	reviewerOptions.ActiveSettings.Connection = active.Reviewer.Connection
 	newReviewerConnectionClient := func(selection *config.ConnectionSelection) (llm.Client, error) {
-		factory := opts.ClientFactory
-		if factory == nil {
-			factory = opts.ReviewerClientFactory
+		reviewer := reviewerOptions
+		settings := &reviewer.ActiveSettings
+		if err := resolver.RefreshCatalog(settings); err != nil {
+			return nil, err
 		}
-		settings := active
 		settings.Connection = selection
 		settings.Model = active.Reviewer.Model
 		settings.ThinkingLevel = active.Reviewer.ThinkingLevel
@@ -146,11 +133,11 @@ func NewRuntimeWiringWithBackground(
 		settings.ModelCapabilities = active.Reviewer.ModelCapabilities
 		settings.Timeouts.ModelRequestSeconds = active.Reviewer.TimeoutSeconds
 		settings.Store = false
-		capabilities, err := llm.ResolveRuntimeProviderCapabilities(settings)
+		prepared, err := deps.materializeConnection(reviewer, RuntimeClientPurposeReviewer)
 		if err != nil {
 			return nil, err
 		}
-		return newClient(settings, RuntimeClientPurposeReviewer, factory, capabilities)
+		return prepared.Client, nil
 	}
 	newReviewerClient := func() (llm.Client, error) {
 		return newReviewerConnectionClient(active.Reviewer.Connection)
@@ -162,10 +149,6 @@ func NewRuntimeWiringWithBackground(
 			return nil, err
 		}
 	}
-	reviewerOptions := opts
-	reviewerOptions.ConnectionScope = config.ConnectionScope{Selection: active.Reviewer.Connection}
-	reviewerSettings := active
-	reviewerSettings.Connection = active.Reviewer.Connection
 
 	var reviewerClient llm.Client
 	if strings.ToLower(strings.TrimSpace(active.Reviewer.Frequency)) != "off" {
@@ -175,10 +158,10 @@ func NewRuntimeWiringWithBackground(
 		}
 	}
 
-	modelCapabilities := lockedModelCapabilitiesForConfig(active.Model, active.ModelCapabilities, providerCapabilities, opts.Sources, "model_capabilities.supports_reasoning_effort", "model_capabilities.supports_vision_inputs")
+	modelCapabilities := lockedModelCapabilitiesForConfig(active.Model, active.ModelCapabilities, providerCapabilities, opts.Source.Sources, "model_capabilities.supports_reasoning_effort", "model_capabilities.supports_vision_inputs")
 	var eng *runtime.Engine
 	localTools, askBroker, background, err := NewLocalToolRegistryBinding(LocalToolRegistryOptions{
-		WorkspaceMembership:    opts.WorkspaceMembership,
+		WorkspaceMembership:    deps.WorkspaceMembership,
 		FilesystemContext:      filesystemContext,
 		OwnerSessionID:         store.Meta().SessionID,
 		Enabled:                enabledTools,
@@ -194,10 +177,10 @@ func NewRuntimeWiringWithBackground(
 			}
 			return modelCapabilities.SupportsVisionInputs
 		},
-		Logger:                   logger,
-		Background:               background,
+		Logger:                   deps.Logger,
+		Background:               deps.Background,
 		ShellPostprocessor:       shellPostprocessor,
-		GlobalConfigDir:          opts.GlobalConfigDir,
+		GlobalConfigDir:          resolver.PersistenceRoot(),
 		Debug:                    active.Debug,
 		TriggerHandoffController: func() triggerhandofftool.TriggerHandoffController { return eng },
 		QuestionsEnabledGetter: func() bool {
@@ -211,33 +194,48 @@ func NewRuntimeWiringWithBackground(
 		return nil, err
 	}
 	toolRegistry := localTools.registry
-	promptReloader := opts.PromptFacingSnapshotReloader
-	if promptReloader == nil {
-		promptReloader = launchPromptFacingSnapshotReloader{
-			store:                               store,
-			localTools:                          localTools,
-			configRoot:                          opts.GlobalConfigDir,
-			mainWorkspaceRoot:                   opts.MainWorkspaceRoot,
-			skipContinuationAgentRoleValidation: opts.SkipContinuationAgentRoleValidation,
-		}
-	}
-	if len(opts.RequiredTools) != 0 {
-		promptReloader = requiredToolsSnapshotReloader{base: promptReloader, required: append([]toolspec.ID(nil), opts.RequiredTools...)}
+	promptReloader := launchPromptFacingSnapshotReloader{
+		store:                               store,
+		localTools:                          localTools,
+		mainWorkspaceRoot:                   opts.MainWorkspaceRoot,
+		loadWorkspace:                       resolver.LoadWorkspace,
+		skipContinuationAgentRoleValidation: opts.SkipContinuationAgentRoleValidation,
+		required:                            append([]toolspec.ID(nil), opts.RequiredTools...),
 	}
 	var namingConfig *runtime.SessionNamingConfig
 	meta := store.Meta()
-	if opts.SubmitSessionNaming != nil && meta.Name == nil &&
+	if deps.SubmitSessionNaming != nil && meta.Name == nil &&
 		(meta.ModelRequestCount == 0 || strings.TrimSpace(meta.FirstPromptPreview) != "") {
 		// Capture stays bounded independently of settings, which can change on
 		// Worktree enter/leave before the first Step. The consumer budgets again.
-		namingConfig = &runtime.SessionNamingConfig{MaxInputRunes: 10_000, Submit: opts.SubmitSessionNaming}
+		namingConfig = &runtime.SessionNamingConfig{MaxInputRunes: 10_000, Submit: deps.SubmitSessionNaming}
 		if strings.TrimSpace(meta.FirstPromptPreview) != "" {
 			namingConfig.ResumeTask = textutil.Value(meta.FirstPromptPreview)
 		}
 	}
-	eng, err = runtime.New(store, eventLog, preparedConnection.Client, toolRegistry, runtime.Config{
+	decisionTarget, err := llm.ResolveDecisionTarget(config.App{Settings: active, Source: opts.Source})
+	if err != nil {
+		return nil, err
+	}
+	var decision *runtime.CompactionDecision
+	if decisionTarget != nil {
+		usageObserver := connectionUsageObserver(deps.Context, deps.ConnectionRotation, decisionTarget.ID)
+		timeout := time.Duration(active.Timeouts.ModelRequestSeconds) * time.Second
+		decision = &runtime.CompactionDecision{Target: *decisionTarget, Request: func(ctx context.Context, batch llm.DecisionBatch, dispatch func([]byte) error) (llm.DecisionResult, error) {
+			def, auth, err := resolver.ResolveDecision(ctx, decisionTarget.ID)
+			if err != nil {
+				return llm.DecisionResult{}, err
+			}
+			return llm.RequestDecision(ctx, def, decisionTarget.Model, auth, timeout, batch, dispatch, usageObserver)
+		}}
+		if decisionTarget.NanoFallback && active.Nano != nil && deps.AdmitNano != nil {
+			decision.Nano = llm.BindNanoDecision(active, deps.AdmitNano)
+		}
+	}
+	eng, err = runtime.New(store, deps.EventLog, preparedConnection.Client, toolRegistry, runtime.Config{
+		Decision:                        decision,
 		InitialConnection:               preparedConnection,
-		ResolveConnection:               connectionMaterializer(store, active, opts, newClient),
+		ResolveConnection:               deps.connectionMaterializer(opts, mainPurpose),
 		SessionNaming:                   namingConfig,
 		Model:                           active.Model,
 		Debug:                           active.Debug,
@@ -251,7 +249,7 @@ func NewRuntimeWiringWithBackground(
 		PromptFacingSnapshotReloader:    promptReloader,
 		EnabledTools:                    enabledTools,
 		SkillPolicy:                     config.ResolveSkillPolicy(active),
-		SubagentCatalog:                 config.App{Settings: active, Source: config.SourceReport{Sources: opts.Sources}},
+		SubagentCatalog:                 config.App{Settings: active, Source: opts.Source},
 		SystemPromptFile:                active.SystemPromptFile,
 		RefreshToolRegistry:             localTools.ReplaceEnabledTools,
 		AutoCompactTokenLimit:           active.ContextCompactionThresholdTokens,
@@ -260,41 +258,40 @@ func NewRuntimeWiringWithBackground(
 		EffectiveContextWindowPercent:   95,
 		LocalCompactionCarryoverLimit:   20_000,
 		CompactionMode:                  string(active.CompactionMode),
+		IdleResumeReminderSeconds:       config.ResolveIdleResumeReminderSeconds(active),
 		CacheWarningMode:                active.CacheWarningMode,
-		AutoCompactionEnabled:           textutil.Pointer(opts.AutoCompactionEnabled),
-		QuestionsEnabled:                textutil.Pointer(opts.QuestionsEnabled),
+		AutoCompactionEnabled:           textutil.Value(opts.AutoCompactionEnabled),
+		QuestionsEnabled:                textutil.Value(opts.QuestionsEnabled),
 		HeadlessMode:                    opts.Headless,
 		ToolPreambles:                   active.ToolPreambles,
-		WorkflowPrompt:                  opts.WorkflowPrompt,
-		ProjectWorkspaceContextReader:   opts.ProjectWorkspaceContextReader,
+		WorkflowPrompt:                  deps.WorkflowPrompt,
+		ProjectWorkspaceContextReader:   deps.ProjectWorkspaceContextReader,
 		BackgroundShellManager:          background,
-		AskQuestionBatchSkipped:         opts.AskQuestionBatchSkipped,
 		TranscriptWorkingDir:            workingDirectory,
-		GlobalConfigDir:                 opts.GlobalConfigDir,
+		GlobalConfigDir:                 resolver.PersistenceRoot(),
 		WorkflowPreCompactionTokenLimit: config.ResolveWorkflowPreCompactionTokens(active),
 		Reviewer: runtime.ReviewerConfig{
 			Frequency:          active.Reviewer.Frequency,
 			Model:              active.Reviewer.Model,
 			ThinkingLevel:      active.Reviewer.ThinkingLevel,
-			ModelCapabilities:  lockedModelCapabilitiesForConfig(active.Reviewer.Model, active.Reviewer.ModelCapabilities, llm.ProviderCapabilities{}, opts.Sources, "reviewer.model_capabilities.supports_reasoning_effort", "reviewer.model_capabilities.supports_vision_inputs"),
+			ModelCapabilities:  lockedModelCapabilitiesForConfig(active.Reviewer.Model, active.Reviewer.ModelCapabilities, llm.ProviderCapabilities{}, opts.Source.Sources, "reviewer.model_capabilities.supports_reasoning_effort", "reviewer.model_capabilities.supports_vision_inputs"),
 			SystemPromptFile:   active.Reviewer.SystemPromptFile,
 			VerboseOutput:      active.Reviewer.VerboseOutput,
 			Client:             reviewerClient,
 			ClientFactory:      newReviewerClient,
 			ConnectionID:       reviewerConnectionID,
-			ResolveConnection:  connectionMaterializer(store, reviewerSettings, reviewerOptions, newClient),
-			InheritsConnection: !opts.Sources["reviewer.connection"].Declares("reviewer.connection"),
+			ResolveConnection:  deps.connectionMaterializer(reviewerOptions, RuntimeClientPurposeReviewer),
+			InheritsConnection: !opts.Source.Sources["reviewer.connection"].Declares("reviewer.connection"),
 			ConnectionClientFactory: func(id config.ConnectionID) (llm.Client, error) {
 				return newReviewerConnectionClient(config.SingleConnection(id))
 			},
 		},
-		OnEvent:               opts.OnEvent,
-		StepLifecycle:         opts.StepLifecycle,
-		LifecycleTaskFinished: opts.LifecycleTaskFinished,
-		RuntimeWriteAccepted:  opts.RuntimeWriteAccepted,
-		LifecycleRuntimeAbort: opts.LifecycleRuntimeAbort,
-		SubmitAgentSteer:      opts.SubmitAgentSteer,
-		DurabilityObserver:    opts.DurabilityObserver,
+		OnEvent:               deps.OnEvent,
+		StepLifecycle:         deps.StepLifecycle,
+		LifecycleTaskFinished: deps.LifecycleTaskFinished,
+		RuntimeWriteAccepted:  deps.RuntimeWriteAccepted,
+		LifecycleRuntimeAbort: deps.LifecycleRuntimeAbort,
+		SubmitAgentSteer:      deps.SubmitAgentSteer,
 	})
 	if err != nil {
 		return nil, err
@@ -310,52 +307,19 @@ func NewRuntimeWiringWithBackground(
 type launchPromptFacingSnapshotReloader struct {
 	store                               *session.Store
 	localTools                          *LocalToolRegistryBinding
-	configRoot                          string
 	mainWorkspaceRoot                   string
 	skipContinuationAgentRoleValidation bool
-}
-
-type requiredToolsSnapshotReloader struct {
-	base     runtime.PromptFacingSnapshotReloader
-	required []toolspec.ID
-}
-
-func (r requiredToolsSnapshotReloader) ReloadPromptFacingSnapshotConfig(ctx context.Context, sessionID string) (runtime.PromptFacingSnapshotConfig, error) {
-	snapshot, err := r.base.ReloadPromptFacingSnapshotConfig(ctx, sessionID)
-	if err != nil {
-		return runtime.PromptFacingSnapshotConfig{}, err
-	}
-	plan, err := launch.WithRequiredRunPromptTools(launch.SessionPlan{ActiveSettings: snapshot.Settings, EnabledTools: snapshot.ActiveToolIDs}, r.required)
-	if err != nil {
-		return runtime.PromptFacingSnapshotConfig{}, err
-	}
-	snapshot.Settings, snapshot.ActiveToolIDs = plan.ActiveSettings, plan.EnabledTools
-	return snapshot, nil
+	loadWorkspace                       config.WorkspaceLoader
+	required                            []toolspec.ID
 }
 
 func (r launchPromptFacingSnapshotReloader) ReloadPromptFacingSnapshotConfig(context.Context, string) (runtime.PromptFacingSnapshotConfig, error) {
 	workingDirectory := r.localTools.FilesystemContext().Access.WorkingDirectory.LexicalPath
-	app, err := config.Load(workingDirectory, r.mainWorkspaceRoot, config.LoadOptions{ConfigRoot: r.configRoot})
+	app, err := r.loadWorkspace(workingDirectory, r.mainWorkspaceRoot, config.LoadOptions{})
 	if err != nil {
 		return runtime.PromptFacingSnapshotConfig{}, err
 	}
-	resolved, err := launch.ResolvePromptFacingSnapshotConfig(app, r.store, r.skipContinuationAgentRoleValidation)
-	if err != nil {
-		return runtime.PromptFacingSnapshotConfig{}, err
-	}
-	meta := r.store.Meta()
-	meta.ChatSettings = nil
-	configured, err := launch.ResolveReadOnlySessionContextSettings(app, meta, r.skipContinuationAgentRoleValidation)
-	if err != nil {
-		return runtime.PromptFacingSnapshotConfig{}, err
-	}
-	return runtime.PromptFacingSnapshotConfig{
-		ConfiguredThinking: configured.Settings.ThinkingLevel,
-		Settings:           resolved.Settings,
-		Source:             resolved.Source,
-		ActiveToolIDs:      append([]toolspec.ID(nil), resolved.ActiveToolIDs...),
-		WebSearchMode:      resolved.WebSearchMode,
-	}, nil
+	return launch.ResolvePromptFacingSnapshotConfig(app, r.store, r.skipContinuationAgentRoleValidation, r.required)
 }
 
 func lockedModelCapabilitiesForConfig(model string, override config.ModelCapabilitiesOverride, provider llm.ProviderCapabilities, sources map[string]config.Origin, reasoningKey string, visionKey string) session.LockedModelCapabilities {

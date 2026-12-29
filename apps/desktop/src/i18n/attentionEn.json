@@ -1,0 +1,22 @@
+{
+  "sessionEnded": "Session ended: {{name}}",
+  "sessionNamingFailed": "Session naming failed",
+  "sessionNamingFailureHelp": "You can name this session manually. Check the server logs for details.",
+  "listenerFailed": "Live attention updates stopped",
+  "open": "Open",
+  "taskTitle": "{{shortID}} {{title}}",
+  "transitionApproval": "{{source}} → {{target}} transition",
+  "transitionUnavailable": "{{source}} transition unavailable",
+  "parallelApproval": "{{source}} → {{target}} and {{remaining}} more",
+  "fileApproval": "Session wants to access 1 file",
+  "filesApproval": "Session wants to access {{fileCount}} files",
+  "taskInterrupted": "Task {{shortID}} was interrupted",
+  "questionTitle": "Question",
+  "questionsTitle": "{{count}} questions",
+  "approvalTitle": "Action required",
+  "questionFallback": "question from agent",
+  "approvalFallback": "action required",
+  "interruptionCopy": {
+    "contextSelectionRequired": "Move this Task and choose its context to continue. Move replaces all parallel positions and Join progress; existing conversations and files are preserved."
+  }
+}

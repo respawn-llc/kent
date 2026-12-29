@@ -60,3 +60,12 @@ type Event struct {
 	OccurredAtUnixMs  int64
 	SessionGroupEntry *SessionGroupEntry
 }
+
+func SessionCatalogUpdate(projectID string) Event {
+	return Event{
+		ProjectID:       &projectID,
+		Resource:        EventResourceSessionCatalog,
+		Action:          EventActionUpdated,
+		PrimaryEntityID: projectID,
+	}
+}

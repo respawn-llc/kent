@@ -36,7 +36,7 @@ export function MessageFooter({
       <div className="chat-message-actions">
         {edit}
         <TranscriptCopyAction
-          copiedLabel={t("chatTranscript.copied")}
+          copiedLabel={t("app.copied")}
           copyLabel={t("chatTranscript.copy")}
           failureLabel={t("chatTranscript.copyFailed")}
           value={text}

@@ -105,7 +105,6 @@ func startResponsesStub(required []RequiredOperation, scripted *scriptedResponse
 	}
 	router := http.NewServeMux()
 	router.HandleFunc("POST /v1/responses", stub.serveRoute(RouteResponses))
-	router.HandleFunc("GET /v1/models/{model}", stub.serveRoute(RouteModel))
 	router.HandleFunc("/", stub.serveUnsupportedRoute)
 	stub.server = &http.Server{
 		Handler: router,
@@ -195,6 +194,34 @@ func (s *ResponsesStub) Verify() error {
 		return fmt.Errorf("scripted model operations remain: %d", s.scripted.client.RemainingSteps())
 	}
 	return nil
+}
+
+// WaitUntilRequiredConsumed waits until each required operation's HTTP handler has exited.
+func (s *ResponsesStub) WaitUntilRequiredConsumed(ctx context.Context) (StubSnapshot, error) {
+	if s == nil {
+		return StubSnapshot{}, errors.New("Responses stub is nil")
+	}
+	for {
+		snapshot := s.Snapshot()
+		if snapshot.Failure != nil {
+			return snapshot, snapshot.Failure
+		}
+		if snapshot.RequiredConsumed() {
+			return snapshot, nil
+		}
+		select {
+		case <-ctx.Done():
+			snapshot = s.Snapshot()
+			if snapshot.Failure != nil {
+				return snapshot, snapshot.Failure
+			}
+			if snapshot.RequiredConsumed() {
+				return snapshot, nil
+			}
+			return snapshot, fmt.Errorf("wait for required model operations: %w", ctx.Err())
+		case <-s.Events():
+		}
+	}
 }
 
 func (s *ResponsesStub) ScriptedRequestCount() int {
@@ -352,16 +379,10 @@ func (s *ResponsesStub) consume(route Route, body []byte, headers http.Header) (
 		return nil, s.failure
 	}
 	if s.index >= len(s.required) {
-		if route == RouteModel {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("unexpected model operation route=%s after required queue", route)
 	}
 	required := s.required[s.index]
 	if route != required.Route {
-		if route == RouteModel {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("required model operation route=%s got=%s", required.Route, route)
 	}
 	if s.requiredInFlight {
@@ -390,23 +411,24 @@ func (s *ResponsesStub) completeRequired() {
 }
 
 func (s *ResponsesStub) writeOperationResponse(ctx context.Context, writer http.ResponseWriter, route Route, operation *RequiredOperation) {
+	if operation != nil && operation.Release != nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-operation.Release:
+		}
+	}
 	if operation != nil && operation.Outcome == OutcomeProviderFailure {
-		http.Error(writer, "declared provider failure", http.StatusBadGateway)
+		status := http.StatusBadGateway
+		if operation.FailureHTTPStatus != nil {
+			status = *operation.FailureHTTPStatus
+		}
+		http.Error(writer, "declared provider failure", status)
 		return
 	}
 	switch route {
 	case RouteResponses:
 		s.writeResponse(ctx, writer, operation)
-	case RouteModel:
-		if err := writeJSON(writer, http.StatusOK, map[string]any{
-			"id":             "gpt-6-sol",
-			"object":         "model",
-			"created":        0,
-			"owned_by":       "kent",
-			"context_window": 200000,
-		}); err != nil {
-			s.recordFailure(fmt.Errorf("write model metadata response: %w", err))
-		}
 	case RouteCompact:
 		writer.Header().Set("Content-Type", "text/event-stream")
 		if operation != nil && operation.Outcome == OutcomeHoldSSE {
@@ -656,12 +678,6 @@ func observedCallBytes(call ObservedCall) int {
 }
 
 func validateRouteBody(route Route, body []byte) error {
-	if route == RouteModel {
-		if len(body) != 0 {
-			return errors.New("model metadata request must not include a body")
-		}
-		return nil
-	}
 	var request modelRequest
 	if err := json.Unmarshal(body, &request); err != nil {
 		return fmt.Errorf("decode %s request DTO: %w", route, err)

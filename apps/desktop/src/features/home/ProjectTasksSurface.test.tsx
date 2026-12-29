@@ -629,7 +629,6 @@ describe("ProjectTasksSurface", () => {
       task("active-1", "KNT-1", "Interrupted task", {
         status: {
           kind: "interrupted",
-          nativeState: "interrupted",
           nodeIDs: [],
           attentionTypes: [],
         },
@@ -782,7 +781,7 @@ function withQueryClient(children: React.ReactNode) {
   });
   vi.spyOn(services.api, "resumeTask").mockImplementation(async () => {
     fixture.resumeRequests += 1;
-    return { outcome: "applied", applied: { currentNodes: [] } };
+    return { outcome: "applied" };
   });
   recordProjectObservers(
     services.transport,
@@ -852,7 +851,7 @@ function countsQuery(
 ) {
   return {
     data: established
-      ? { projectID: "project-1", definitions: projectTaskGroupDefinitions, counts, generatedAt: 1 }
+      ? { projectID: "project-1", definitions: projectTaskGroupDefinitions, counts }
       : undefined,
     error,
     isError: error !== null,
@@ -890,7 +889,6 @@ function groupData(
             scope: { projectID: "project-1", workflowID: null },
             matchingWorkflowCardinality: workflowCardinality(fixture.board.data.workflows.length),
             nextOffset: null,
-            generatedAt: 1,
             tasks: establishedTasks,
           },
         ]
@@ -919,7 +917,7 @@ function task(
     createdAt: 1,
     updatedAt: 1,
     columnKeys: null,
-    status: { kind: "active", nativeState: "active", nodeIDs: [], attentionTypes: [] },
+    status: { kind: "active", nodeIDs: [], attentionTypes: [] },
     labels: [],
     dependencyProgress: null,
     ...overrides,

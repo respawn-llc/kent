@@ -15,48 +15,33 @@ import (
 
 func registerRunPromptGatewayBinaryBinding(bindings map[string]gatewayBinaryBinding) error {
 	method := runpromptpb.File_kent_api_run_prompt_run_prompt_proto.Services().ByName("RunService").Methods().ByName("Prompt")
-	operation, err := protoapi.OperationFromDescriptor(method)
-	if err != nil {
-		return err
-	}
-	progressOperation, err := protoapi.ResolveProgressOperation(method)
-	if err != nil {
-		return err
-	}
-	bindings[operation.Name] = gatewayBinaryBinding{
-		operation: operation, policy: gatewayBinaryCoreActiveOrdinary, progressEvent: &progressOperation,
-		request: func() proto.Message { return &runpromptpb.Request{} },
-		failure: func(_ *Gateway, _ *connectionState, message proto.Message, err error) proto.Message {
+	return registerGatewayProgress(bindings, method,
+		func(request *runpromptpb.Request, err error) proto.Message {
 			var rejected *serverapi.RunSelectionRejectedError
 			if errors.As(err, &rejected) {
-				return gatewayBinaryFailureResult(method, &chatsettingspb.MutationRejected{Reason: rejected.Reason})
+				return &chatsettingspb.MutationRejected{Reason: rejected.Reason}
 			}
 			var denied *serverapi.SubagentLaunchDeniedError
 			if errors.As(err, &denied) && denied.Kind == serverapi.SubagentLaunchDenialCallerMissing {
-				request := message.(*runpromptpb.Request)
 				if request.CallerSessionId != nil {
-					return gatewayBinaryFailureResult(method, &runpromptpb.Error{
+					return &runpromptpb.Error{
 						Code: "caller_session_not_found",
 						Detail: &runpromptpb.Error_CallerSessionNotFound{
 							CallerSessionNotFound: &sessionlaunchpb.SessionNotFoundDetails{SessionId: request.CallerSessionId},
 						},
-					})
+					}
 				}
 			}
 			if denied != nil {
 				details, conversionErr := protoapi.SubagentLaunchDeniedToProto(denied)
 				if conversionErr != nil {
-					return gatewayBinaryFailureResult(method, binaryInternalFailure(errors.Join(err, conversionErr)))
+					return binaryInternalFailure(errors.Join(err, conversionErr))
 				}
-				return gatewayBinaryFailureResult(method, details)
+				return details
 			}
-			if details, ok := binaryServerNotReadyDetails(err); ok {
-				return gatewayBinaryFailureResult(method, details)
-			}
-			return gatewayBinaryFailureResult(method, binaryAuthReadinessFailure(err))
+			return binaryAuthReadinessFailure(err)
 		},
-		invoke: func(g *Gateway, ctx context.Context, state *connectionState, message proto.Message, emit func(proto.Message) error) (proto.Message, error) {
-			request := message.(*runpromptpb.Request)
+		func(g *Gateway, ctx context.Context, state *connectionState, request *runpromptpb.Request, emit func(proto.Message) error) (proto.Message, error) {
 			runCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			client, err := g.runPromptClientForState(runCtx, state)
@@ -80,11 +65,6 @@ func registerRunPromptGatewayBinaryBinding(bindings map[string]gatewayBinaryBind
 			mu.Lock()
 			err = errors.Join(runErr, progressErr)
 			mu.Unlock()
-			if err != nil {
-				return nil, err
-			}
-			return protoapi.SuccessResult(method, result)
-		},
-	}
-	return nil
+			return result, err
+		})
 }

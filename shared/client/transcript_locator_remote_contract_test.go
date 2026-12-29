@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	"core/shared/protoapi"
-	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
@@ -25,8 +25,7 @@ func TestRemoteTranscriptPageRejectsMalformedLocatorPayload(t *testing.T) {
 		request := receiveRemoteGeneratedCall(t, ws, "ReadService", "GetPage", &transcriptpb.PageRequest{})
 		response := &transcriptpb.PageResult{Outcome: &transcriptpb.PageResult_Success{Success: &transcriptpb.PageSuccess{
 			Transcript: &transcriptpb.Page{
-				SessionId:             "12345678-1234-4234-8234-123456789012",
-				ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED,
+				SessionId: "12345678-1234-4234-8234-123456789012",
 				Entries: []*transcriptpb.CommittedRow{{
 					Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING,
 					Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
@@ -41,7 +40,7 @@ func TestRemoteTranscriptPageRejectsMalformedLocatorPayload(t *testing.T) {
 		sendRemoteGeneratedResult(t, ws, request, response)
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("dial remote: %v", err)
 	}
@@ -91,7 +90,7 @@ func TestRemoteTranscriptSubscriptionRejectsMalformedLocatorPayload(t *testing.T
 		}
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("dial remote: %v", err)
 	}
@@ -138,7 +137,7 @@ func TestRemoteTranscriptSubscriptionDecodesProviderModelMismatchNotice(t *testi
 		sendRemoteGeneratedNotification(t, ws, bootstrapMethod(transcriptpb.File_kent_api_transcript_transcript_proto, "StreamService", "Event"), message)
 	})
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatalf("dial remote: %v", err)
 	}

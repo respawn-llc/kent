@@ -46,7 +46,7 @@ export function ViewedImageRow({
             target={target}
             effectiveWorkdir={effectiveWorkdir}
             path={presentation.path}
-            locator={item.row.Locator}
+            locator={item.locator}
           />
         ) : (
           <div className="transcript-tool-sections">
@@ -75,8 +75,8 @@ function PresentImagePreview(props: PreviewContext) {
   const present = useIsPresent();
   const key = JSON.stringify([
     props.target.sessionID,
-    props.locator.event_sequence,
-    props.locator.row_ordinal,
+    props.locator.eventSequence.toString(),
+    props.locator.rowOrdinal,
   ]);
   return present ? <ImagePreview key={key} {...props} /> : null;
 }

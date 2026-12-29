@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
 	remoteclient "core/shared/client"
 	"core/shared/protoapi"
@@ -66,7 +67,7 @@ func TestGatewaySessionCatalogGroupsRemotePageAndProjectObservation(t *testing.T
 	t.Cleanup(server.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	client, err := remoteclient.DialRemoteURLForProject(ctx, "ws"+server.URL[len("http"):], f.bindingA.ProjectID)
+	client, err := remoteclient.DialRemoteForProject(ctx, remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), f.bindingA.ProjectID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -98,7 +98,7 @@ func newMemorySmokeEnvironment(t *testing.T, operations []blackbox.RequiredOpera
 		_ = probe.Close()
 		t.Fatal(err)
 	}
-	appCore, _ := corefixture.Open(t, cfg, testsetup.OpenStore(t, root), core.Options{})
+	appCore, _, _ := corefixture.Open(t, cfg, testsetup.OpenStore(t, root), core.Options{})
 	server := &serverstartup.ServeServer{Core: appCore}
 	if err := probe.Close(); err != nil {
 		t.Fatal(err)
@@ -163,7 +163,7 @@ func (e *memorySmokeEnvironment) WaitReady() error {
 func (e *memorySmokeEnvironment) BindProject() (returnErr error) {
 	ctx, cancel := context.WithTimeout(context.Background(), smokeEventWait)
 	defer cancel()
-	remote, err := client.DialRemoteURL(ctx, "ws://"+net.JoinHostPort(e.Host, strconv.Itoa(e.Port))+"/rpc")
+	remote, err := client.DialRemote(ctx, client.WebSocketTarget("ws://"+net.JoinHostPort(e.Host, strconv.Itoa(e.Port))+"/rpc"))
 	if err != nil {
 		return err
 	}

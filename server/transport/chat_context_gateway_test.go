@@ -56,14 +56,14 @@ func TestGatewayChatContextDispatchesOnlySessionOwner(t *testing.T) {
 		t.Fatalf("production Gateway registration: %v", err)
 	}
 	method := contextpb.File_kent_api_chat_context_chat_context_proto.Services().ByName("ChatContextService").Methods().ByName("Get")
-	binding := registration.binary[gatewayOperationName(t, method)]
+	binding := registration[gatewayOperationName(t, method)]
 	payload, err := protoapi.Encode(&contextpb.GetRequest{Target: &contextpb.Target{Target: &contextpb.Target_Session{
 		Session: &contextpb.SessionTarget{SessionId: protoapi.SessionSelectorToProto(*store.Identity().ShortID)},
 	}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, response, failure := (&Gateway{deps: deps, registration: registration}).dispatchBinary(
+	_, response, failure := (&Gateway{deps: deps, gatewayHost: &gatewayHost{registration: registration}}).dispatchBinary(
 		t.Context(),
 		&connectionState{handshakeDone: true, attachedProject: appCore.ProjectID()},
 		gatewayBinaryRequest{binding: binding, call: &sharedpb.Call{

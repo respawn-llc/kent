@@ -18,14 +18,11 @@ func TestConfigurationHistoryReopensWithDetailRows(t *testing.T) {
 }
 
 func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	item := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 		Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("low"),
 	}})[0]
-	history, err := sessionProviderHistoryItemFromLLM(0, item)
-	if err != nil {
-		t.Fatal(err)
-	}
+	history := sessionProviderHistoryItemFromLLM(item)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{})
 	log := engine.eventLog
 	var payload session.EventRecordPayload = session.ConfigurationUpdateRecord{Item: history}
@@ -34,17 +31,17 @@ func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
 			Engine: "remote", Mode: session.CompactionModeManual, Items: []session.ProviderHistoryItem{history},
 		}
 	}
-	if _, _, err := log.AppendRecord(textutil.Value("configuration-step"), payload); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(textutil.Value("configuration-step"), payload); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: textutil.Value("after")}); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: textutil.Value("after")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{})
-	request, err := reopened.buildRequest(t.Context(), "", false)
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{})
+	request, err := reopened.buildRequest(t.Context(), nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,26 +83,19 @@ func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
 }
 
 func TestThinkingReestablishesAfterCheckpointWithSynthesizedToolOutput(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	log := mustMaterializeTestEventLog(t, store)
 	items := llm.PrepareResponsesInputItems([]llm.ResponseItem{
 		{Type: llm.ResponseItemTypeFunctionCall, CallID: textutil.Value("call"), Name: textutil.Value("tool"), Arguments: []byte(`{}`)},
 		{Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("low")},
 	})
-	var history []session.ProviderHistoryItem
-	for i, item := range items {
-		converted, err := sessionProviderHistoryItemFromLLM(i, item)
-		if err != nil {
-			t.Fatal(err)
-		}
-		history = append(history, converted)
-	}
+	history := sessionProviderHistory(items)
 	for _, payload := range []session.EventRecordPayload{
 		session.HistoryReplacementRecord{Engine: "remote", Mode: session.CompactionModeManual, Items: history},
 		session.ToolCompletionRecord{CallID: "call", Name: "tool", OutputKind: session.ToolOutputKindFunction, Output: []byte(`"done"`)},
 		session.MessageRecord{Role: session.MessageRoleUser, Content: textutil.Value("continued")},
 	} {
-		if _, _, err := log.AppendRecord(textutil.Value("source-step"), payload); err != nil {
+		if _, _, err := log.BorrowTranscriptWriter().AppendRecord(textutil.Value("source-step"), payload); err != nil {
 			t.Fatal(err)
 		}
 	}

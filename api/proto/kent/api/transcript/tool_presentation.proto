@@ -11,6 +11,7 @@ enum ToolPresentationKind {
   TOOL_PRESENTATION_KIND_DEFAULT = 1;
   TOOL_PRESENTATION_KIND_SHELL = 2;
   TOOL_PRESENTATION_KIND_ASK_QUESTION = 3;
+  TOOL_PRESENTATION_KIND_WEB_SEARCH = 4;
 }
 
 enum ToolRenderKind {
@@ -42,7 +43,7 @@ message ToolRenderHint {
 
 message ToolPresentation {
   ToolPresentationKind presentation = 1 [(buf.validate.field).enum = {defined_only: true not_in: [0]}];
-  ToolPresentationKind render_behavior = 2 [(buf.validate.field).enum = {defined_only: true not_in: [0]}];
+  ToolPresentationKind render_behavior = 2 [(buf.validate.field).enum = {defined_only: true in: [1, 2, 3]}];
   bool is_shell = 3;
   bool user_initiated = 4;
   optional string command = 5;
@@ -59,6 +60,10 @@ message ToolPresentation {
   optional int64 shell_exit_code = 16;
   optional ToolRenderHint render_hint = 17;
   optional PatchPresentation patch_presentation = 18;
+  optional string shell_input = 19 [(buf.validate.field).string.min_len = 1];
+  optional int64 shell_session_id = 20;
+  // Present for a known poll, including a zero-wait check.
+  optional int64 shell_poll_ms = 21 [(buf.validate.field).int64.gte = 0];
   option (buf.validate.message).cel = {
     id: "kent.transcript.tool_question_recommendation"
     message: "Ask Question recommendation must identify an offered suggestion"

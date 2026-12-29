@@ -100,6 +100,9 @@ export function ChatTranscriptTail({
             if (owner === null) throw new Error("Transcript pagination requires a Session.");
             actions.dispatch(input);
           }}
+          onTailFollowingChange={(following) => {
+            if (owner !== null) actions.dispatch({ kind: "tail-following", following });
+          }}
           overlay={(following) =>
             owner === null ? null : (
               <JumpToLatest

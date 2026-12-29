@@ -7,14 +7,16 @@ import (
 	"time"
 
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
-	"core/shared/textutil"
-	transcript "core/shared/transcriptmodel"
 
 	bubblespinner "github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-const operatorErrorFeedbackRole = string(transcript.EntryRoleDeveloperErrorFeedback)
+const (
+	feedbackCommandInfo  = transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO
+	feedbackCommandError = transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_ERROR
+	feedbackRuntimeError = transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_RUNTIME_ERROR
+)
 
 type uiInputController struct {
 	model *uiModel
@@ -60,7 +62,10 @@ func (m *uiModel) shouldAnimateSpinner() bool {
 	if m == nil {
 		return false
 	}
-	if m.statusLineSpinning() || m.isBusy() {
+	if m.statusLineSpinning() {
+		return true
+	}
+	if m.nativeOngoingSurfaceActive() && m.ongoingTranscript != nil && len(m.ongoingTranscript.liveReadModel.pendingTools) > 0 {
 		return true
 	}
 	if m.finalAnswerOperation != nil || m.surfaceHasPendingOperation() {
@@ -129,7 +134,6 @@ func (m *uiModel) scheduleSpinnerTick(token uint64, now time.Time) tea.Cmd {
 
 func (c uiInputController) interruptBusyRuntime() tea.Cmd {
 	m := c.model
-	m.setPendingInterrupt(true)
 	return m.runtimeControlCommand(runtimeControlInterrupt, nil)
 }
 
@@ -145,44 +149,26 @@ func parseUserShellCommand(text string) (string, bool) {
 	return command, true
 }
 
-func (m *uiModel) appendLocalEntryWithNoticeID(role, text, noticeID string) tea.Cmd {
-	role = strings.TrimSpace(role)
+func (m *uiModel) reportOperatorFeedback(kind transcriptpb.OperatorFeedbackKind, text string) tea.Cmd {
 	text = strings.TrimSpace(text)
-	noticeID = strings.TrimSpace(noticeID)
-	if role == "" || text == "" {
+	if text == "" {
 		return nil
 	}
-	if noticeID == "" {
-		noticeID = m.nextLocalNoticeID()
-	}
+	noticeID := m.nextLocalNoticeID()
 	if _, known := m.presentationTarget.(uiKnownSessionTarget); !known {
-		return m.sendTransientStatusWithNoticeID(text, statusKindForLocalEntryRole(role), transientStatusDuration, uiStatusNoticeReplace, noticeID)
+		status := uiStatusNoticeError
+		if kind == feedbackCommandInfo {
+			status = uiStatusNoticeInfo
+		}
+		return m.sendTransientStatusWithNoticeID(text, status, transientStatusDuration, uiStatusNoticeReplace, noticeID)
 	}
-	return m.persistLocalEntryCmd(role, text, noticeID)
-}
-
-func (m *uiModel) persistLocalEntryCmd(role, text, noticeID string) tea.Cmd {
 	controls, sessionID := m.sessionControls, m.currentRuntimeSessionID()
-	role = strings.TrimSpace(role)
-	text = strings.TrimSpace(text)
-	noticeID = strings.TrimSpace(noticeID)
 	return func() tea.Msg {
 		err := runtimeControlCallNoResult(func(ctx context.Context) error {
-			return controls.AppendCommittedEntry(ctx, &transcriptpb.AppendCommittedEntryRequest{
-				SessionId: sessionID, Role: role, Text: text, NoticeId: textutil.OptionalTrimmedString(noticeID),
+			return controls.ReportOperatorFeedback(ctx, &transcriptpb.ReportOperatorFeedbackRequest{
+				SessionId: sessionID, Kind: kind, Text: text, NoticeId: noticeID,
 			})
 		})
-		return committedEntryPersistDoneMsg{noticeID: noticeID, role: role, text: text, err: err}
-	}
-}
-
-func statusKindForLocalEntryRole(role string) uiStatusNoticeKind {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case string(transcript.EntryRoleDeveloperErrorFeedback), "error":
-		return uiStatusNoticeError
-	case "warning":
-		return uiStatusNoticeWarning
-	default:
-		return uiStatusNoticeInfo
+		return operatorFeedbackDoneMsg{noticeID: noticeID, err: err}
 	}
 }

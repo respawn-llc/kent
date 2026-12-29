@@ -29,7 +29,7 @@ func RenderMarkdownLinesWithLinkPresentation(
 	width int,
 	linkPresentation MarkdownLinkPresentation,
 ) []Line {
-	return renderMarkdown(role, sourceText, width, true, true, linkPresentation)
+	return renderMarkdown(role, sourceText, width, true, linkPresentation)
 }
 
 // RenderMarkdownStableLines leaves ordinary Markdown wrapping to the terminal.
@@ -45,7 +45,7 @@ func RenderMarkdownStableLinesWithLinkPresentation(
 	width int,
 	linkPresentation MarkdownLinkPresentation,
 ) []Line {
-	return renderMarkdown(role, sourceText, width, false, false, linkPresentation)
+	return renderMarkdown(role, sourceText, width, false, linkPresentation)
 }
 
 type renderedMarkdownBlock struct {
@@ -57,7 +57,6 @@ func renderMarkdown(
 	role StyleRole,
 	sourceText string,
 	width int,
-	preserveSoftBreaks bool,
 	wrapFlow bool,
 	linkPresentation MarkdownLinkPresentation,
 ) []Line {
@@ -77,7 +76,7 @@ func renderMarkdown(
 	}
 	var out []Line
 	for node := document.FirstChild(); node != nil; node = node.NextSibling() {
-		block := renderMarkdownBlock(node, source, role, width, preserveSoftBreaks, linkPresentation)
+		block := renderMarkdownBlock(node, source, role, width, linkPresentation)
 		if len(block.lines) == 0 {
 			continue
 		}
@@ -103,7 +102,6 @@ func renderMarkdownBlock(
 	source []byte,
 	role StyleRole,
 	width int,
-	preserveSoftBreaks bool,
 	linkPresentation MarkdownLinkPresentation,
 ) renderedMarkdownBlock {
 	if table, ok := node.(*extensionast.Table); ok {
@@ -113,7 +111,7 @@ func renderMarkdownBlock(
 		}
 	}
 	return renderedMarkdownBlock{
-		lines: markdownBlockLines(node, source, role, width, preserveSoftBreaks, linkPresentation),
+		lines: markdownBlockLines(node, source, role, width, linkPresentation),
 	}
 }
 
@@ -260,20 +258,19 @@ func markdownBlockLines(
 	source []byte,
 	role StyleRole,
 	width int,
-	preserveSoftBreaks bool,
 	linkPresentation MarkdownLinkPresentation,
 ) []Line {
 	switch typed := node.(type) {
 	case *ast.Heading:
-		return markdownInlineLines(typed, source, role, markdownInlineStyle{Bold: true}, preserveSoftBreaks, linkPresentation)
+		return markdownInlineLines(typed, source, role, markdownInlineStyle{Bold: true}, linkPresentation)
 	case *ast.Paragraph:
 		return restoreMarkdownParagraphIndent(
 			node,
 			source,
-			markdownInlineLines(node, source, role, markdownInlineStyle{}, preserveSoftBreaks, linkPresentation),
+			markdownInlineLines(node, source, role, markdownInlineStyle{}, linkPresentation),
 		)
 	case *ast.TextBlock:
-		return markdownInlineLines(node, source, role, markdownInlineStyle{}, preserveSoftBreaks, linkPresentation)
+		return markdownInlineLines(node, source, role, markdownInlineStyle{}, linkPresentation)
 	case *ast.FencedCodeBlock:
 		return markdownCodeLines(string(typed.Text(source)))
 	case *ast.CodeBlock:
@@ -281,7 +278,7 @@ func markdownBlockLines(
 	case *extensionast.Table:
 		return renderMarkdownTable(typed, source, role, width)
 	case *ast.List:
-		return markdownListLines(typed, source, role, width, preserveSoftBreaks, linkPresentation)
+		return markdownListLines(typed, source, role, width, linkPresentation)
 	case *ast.Blockquote:
 		const prefix = "> "
 		return prefixMarkdownLines(
@@ -290,7 +287,6 @@ func markdownBlockLines(
 				source,
 				role,
 				max(1, width-uniseg.StringWidth(prefix)),
-				preserveSoftBreaks,
 				linkPresentation,
 			),
 			prefix,
@@ -298,7 +294,7 @@ func markdownBlockLines(
 			true,
 		)
 	case *extensionast.DefinitionTerm:
-		return markdownInlineLines(typed, source, role, markdownInlineStyle{}, preserveSoftBreaks, linkPresentation)
+		return markdownInlineLines(typed, source, role, markdownInlineStyle{}, linkPresentation)
 	case *extensionast.DefinitionDescription:
 		const prefix = "  "
 		return prefixMarkdownLines(
@@ -307,7 +303,6 @@ func markdownBlockLines(
 				source,
 				role,
 				max(1, width-uniseg.StringWidth(prefix)),
-				preserveSoftBreaks,
 				linkPresentation,
 			),
 			prefix,
@@ -317,7 +312,7 @@ func markdownBlockLines(
 	case *ast.ThematicBreak:
 		return []Line{{Spans: []Span{SemanticSpan("───", role, SpanAttributeFaint)}}}
 	default:
-		return markdownChildBlockLines(node, source, role, width, preserveSoftBreaks, linkPresentation)
+		return markdownChildBlockLines(node, source, role, width, linkPresentation)
 	}
 }
 
@@ -384,23 +379,20 @@ func markdownInlineLines(
 	source []byte,
 	role StyleRole,
 	style markdownInlineStyle,
-	preserveSoftBreaks bool,
 	linkPresentation MarkdownLinkPresentation,
 ) []Line {
 	builder := markdownLineBuilder{role: role, linkPresentation: linkPresentation}
-	renderMarkdownInlineChildren(&builder, node, source, style, preserveSoftBreaks)
+	renderMarkdownInlineChildren(&builder, node, source, style)
 	return builder.finish()
 }
 
-func renderMarkdownInlineChildren(builder *markdownLineBuilder, node ast.Node, source []byte, style markdownInlineStyle, preserveSoftBreaks bool) {
+func renderMarkdownInlineChildren(builder *markdownLineBuilder, node ast.Node, source []byte, style markdownInlineStyle) {
 	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
 		switch typed := child.(type) {
 		case *ast.Text:
 			builder.append(string(typed.Text(source)), style)
-			if typed.HardLineBreak() || (preserveSoftBreaks && typed.SoftLineBreak()) {
+			if typed.HardLineBreak() || typed.SoftLineBreak() {
 				builder.breakLine()
-			} else if typed.SoftLineBreak() {
-				builder.append(" ", style)
 			}
 		case *ast.String:
 			builder.append(string(typed.Value), style)
@@ -411,17 +403,17 @@ func renderMarkdownInlineChildren(builder *markdownLineBuilder, node ast.Node, s
 			} else {
 				next.Italic = true
 			}
-			renderMarkdownInlineChildren(builder, typed, source, next, preserveSoftBreaks)
+			renderMarkdownInlineChildren(builder, typed, source, next)
 		case *ast.CodeSpan:
 			next := style
 			codeRole := StyleRoleMarkdownCode
 			next.Role = &codeRole
 			next.Faint = false
-			renderMarkdownInlineChildren(builder, typed, source, next, preserveSoftBreaks)
+			renderMarkdownInlineChildren(builder, typed, source, next)
 		case *extensionast.Strikethrough:
 			next := style
 			next.Strikethrough = true
-			renderMarkdownInlineChildren(builder, typed, source, next, preserveSoftBreaks)
+			renderMarkdownInlineChildren(builder, typed, source, next)
 		case *extensionast.TaskCheckBox:
 			if typed.IsChecked {
 				builder.append("[✓] ", style)
@@ -432,7 +424,7 @@ func renderMarkdownInlineChildren(builder *markdownLineBuilder, node ast.Node, s
 			next := style
 			next.Underline = true
 			next.Hyperlink = markdownHyperlink(string(typed.Destination))
-			renderMarkdownInlineChildren(builder, typed, source, next, preserveSoftBreaks)
+			renderMarkdownInlineChildren(builder, typed, source, next)
 			appendMarkdownLinkDestination(builder, style, next)
 		case *ast.AutoLink:
 			next := style
@@ -441,7 +433,7 @@ func renderMarkdownInlineChildren(builder *markdownLineBuilder, node ast.Node, s
 			builder.append(string(typed.Label(source)), next)
 		default:
 			if child.HasChildren() {
-				renderMarkdownInlineChildren(builder, child, source, style, preserveSoftBreaks)
+				renderMarkdownInlineChildren(builder, child, source, style)
 			}
 		}
 	}
@@ -529,12 +521,11 @@ func markdownChildBlockLines(
 	source []byte,
 	role StyleRole,
 	width int,
-	preserveSoftBreaks bool,
 	linkPresentation MarkdownLinkPresentation,
 ) []Line {
 	var out []Line
 	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
-		out = append(out, markdownBlockLines(child, source, role, width, preserveSoftBreaks, linkPresentation)...)
+		out = append(out, markdownBlockLines(child, source, role, width, linkPresentation)...)
 	}
 	return out
 }
@@ -544,7 +535,6 @@ func markdownListLines(
 	source []byte,
 	role StyleRole,
 	width int,
-	preserveSoftBreaks bool,
 	linkPresentation MarkdownLinkPresentation,
 ) []Line {
 	var out []Line
@@ -568,7 +558,6 @@ func markdownListLines(
 			source,
 			role,
 			max(1, width-uniseg.StringWidth(prefix)),
-			preserveSoftBreaks,
 			linkPresentation,
 		)
 		if taskItem {

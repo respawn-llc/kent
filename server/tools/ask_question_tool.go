@@ -2,10 +2,10 @@ package tools
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +30,7 @@ type AskQuestionRequest struct {
 	AccessTargets          []FileAccessTarget                    `json:"-"`
 	Origin                 AskQuestionOrigin                     `json:"-"`
 	StepID                 string                                `json:"-"`
-	ToolCallID             string                                `json:"-"`
+	ToolCallID             runtimeids.ToolCallID                 `json:"-"`
 	QuestionBatch          *AskQuestionBatchMetadata             `json:"-"`
 	AttentionTarget        *clientui.AttentionNotificationTarget `json:"-"`
 }
@@ -54,9 +54,7 @@ func (r AskQuestionRequest) Clone() AskQuestionRequest {
 	r.ApprovalOptions = append([]AskQuestionApprovalOption(nil), r.ApprovalOptions...)
 	r.AccessTargets = append([]FileAccessTarget(nil), r.AccessTargets...)
 	if r.QuestionBatch != nil {
-		batch := *r.QuestionBatch
-		batch.BatchToolCallIDs = append([]string(nil), batch.BatchToolCallIDs...)
-		r.QuestionBatch = &batch
+		r.QuestionBatch = r.QuestionBatch.Clone()
 	}
 	if r.AttentionTarget != nil {
 		target := *r.AttentionTarget
@@ -155,7 +153,7 @@ func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (As
 		if err != nil {
 			return nil, err
 		}
-		if string(identity.ToolCallID) != req.ToolCallID {
+		if identity.ToolCallID != req.ToolCallID {
 			return nil, fmt.Errorf(
 				"Approval Tool Call ID %q does not match executing Tool Call ID %q",
 				req.ToolCallID,
@@ -201,6 +199,13 @@ func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (As
 	if err := ValidateAskQuestionResolution(req, resolution); err != nil {
 		return nil, err
 	}
+	if internalApproval {
+		lifecycle, err := approvalLifecycleFromContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		lifecycle.resolve(resolution.(AskQuestionApproval).Decision)
+	}
 	return resolution, nil
 }
 
@@ -211,7 +216,7 @@ func (b *AskQuestionBroker) askHandler() func(context.Context, AskQuestionReques
 }
 
 func validateRequest(req AskQuestionRequest) error {
-	if err := clientui.ToolCallID(req.ToolCallID).Validate(); err != nil {
+	if err := req.ToolCallID.Validate(); err != nil {
 		return fmt.Errorf("invalid tool call identity: %w", err)
 	}
 	if len(req.AccessTargets) > 0 && (!req.Approval || req.Question != "") {
@@ -280,7 +285,7 @@ func selectedOptionToolOutputSummary(optionNumber int, freeform *string, answere
 	return base + " They also said: " + *freeform
 }
 
-func (r AskQuestionToolRequest) request(callID string) AskQuestionRequest {
+func (r AskQuestionToolRequest) request(callID runtimeids.ToolCallID) AskQuestionRequest {
 	return AskQuestionRequest{
 		ToolCallID:             callID,
 		Question:               r.Question,
@@ -289,7 +294,7 @@ func (r AskQuestionToolRequest) request(callID string) AskQuestionRequest {
 	}
 }
 
-func DecodeAskQuestionToolRequest(callID string, input json.RawMessage) (AskQuestionRequest, error) {
+func DecodeAskQuestionToolRequest(callID runtimeids.ToolCallID, input json.RawMessage) (AskQuestionRequest, error) {
 	var in AskQuestionToolRequest
 	if err := json.Unmarshal(input, &in); err != nil {
 		return AskQuestionRequest{}, fmt.Errorf("invalid input: %w", err)
@@ -321,29 +326,22 @@ func (t *AskQuestionTool) QuestionsEnabled() bool {
 
 func (t *AskQuestionTool) Call(ctx context.Context, c Call) (Result, error) {
 	if !t.QuestionsEnabled() {
-		notifyAskQuestionBatchSkipped(c)
 		return ErrorResult(c, prompts.QuestionsDisabledPrompt), nil
 	}
 	req, prepareErr := DecodeAskQuestionToolRequest(c.ID, c.Input)
 	if prepareErr != nil {
-		notifyAskQuestionBatchSkipped(c)
 		return ErrorResult(c, prepareErr.Error()), nil
 	}
 	req.Origin = AskQuestionOriginModelTool
 	req.StepID = c.StepID
 	if c.AskQuestionBatch != nil {
-		batch := *c.AskQuestionBatch
-		batch.BatchToolCallIDs = append([]string(nil), c.AskQuestionBatch.BatchToolCallIDs...)
-		req.Origin = batch.Origin
-		req.StepID = batch.StepID
-		req.QuestionBatch = &batch
+		req.QuestionBatch = c.AskQuestionBatch.Clone()
+		req.Origin = req.QuestionBatch.Origin
+		req.StepID = req.QuestionBatch.StepID
 	}
 	askStartedAt := time.Now()
 	resolution, err := t.broker.Ask(ctx, req)
 	if err != nil {
-		if ShouldSkipRemainingQuestionBatch(err, context.Cause(ctx)) {
-			notifyAskQuestionBatchSkipped(c)
-		}
 		message := err.Error()
 		if errors.Is(err, context.Canceled) {
 			message = fmt.Sprintf(
@@ -379,21 +377,4 @@ func (t *AskQuestionTool) Call(ctx context.Context, c Call) (Result, error) {
 		}
 	}
 	return result, nil
-}
-
-// ShouldSkipRemainingQuestionBatch reports whether prepared ask_question
-// successors can no longer materialize. A declined prompt returns
-// context.Canceled while its execution context remains live, so it does not
-// skip those successors.
-func ShouldSkipRemainingQuestionBatch(askErr error, executionErr error) bool {
-	return executionErr != nil || errors.Is(askErr, io.EOF)
-}
-
-func notifyAskQuestionBatchSkipped(c Call) {
-	if c.AskQuestionBatch == nil || c.OnAskQuestionBatchSkipped == nil {
-		return
-	}
-	batch := *c.AskQuestionBatch
-	batch.BatchToolCallIDs = append([]string(nil), c.AskQuestionBatch.BatchToolCallIDs...)
-	c.OnAskQuestionBatchSkipped(batch)
 }

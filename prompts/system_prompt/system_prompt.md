@@ -5,3 +5,5 @@
 {{.DefaultSystemPromptAmbiguityAndOutputQuality}}
 
 {{.DefaultSystemPromptFinalAnswerAndFormatting}}
+
+{{.DefaultSystemPromptResponseChannels}}

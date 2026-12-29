@@ -15,6 +15,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/authmanager"
 	"core/server/authservice"
+
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/config"
@@ -59,18 +60,20 @@ func newExpiredConnectionRuntime(t *testing.T, factory RuntimeClientFactory) *ex
 	root := t.TempDir()
 	store := newRuntimeWireSession(t, root, "expired-auth")
 	globalDir := t.TempDir()
-	wiring, err := newTestRuntimeWiringWithBackground(t, store, materializedRuntimeWireEventLog(t, store),
-		active, nil, manager, nil, nil, requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-			FilesystemContext: runtimeWireFilesystemContext(t, root),
-			GlobalConfigDir:   globalDir,
-			ClientFactory:     factory,
-		}))
+	fixture.resolver = authservice.NewConnectionResolver(globalDir, manager, nil, config.Loaders{})
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ClientFactory:     factory,
+		RuntimeSettings:   runtimeWireSettings(active),
+	}, RuntimeDependencies{
+		Store:              store,
+		ConnectionResolver: fixture.resolver,
+	})
 	if err != nil {
 		t.Fatalf("opening Session with saved expired credentials: %v", err)
 	}
 	t.Cleanup(func() { _ = wiring.Close() })
 	fixture.wiring, fixture.store, fixture.manager = wiring, store, manager
-	fixture.resolver = authservice.NewConnectionResolver(globalDir, manager, nil)
 	return fixture
 }
 
@@ -145,10 +148,11 @@ func TestRuntimeNativeThinkingUsesActualConnectionDespiteLockedProvider(t *testi
 		{name: "custom actual with native locked", actual: custom, locked: firstParty},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			lockedCaps, err := llm.ResolveConnectionCapabilities(test.locked)
+			lockedProvider, err := llm.ResolveProviderConnection(test.locked)
 			if err != nil {
 				t.Fatal(err)
 			}
+			lockedCaps := lockedProvider.Capabilities
 			root := t.TempDir()
 			store := newRuntimeWireSession(t, root, "locked-provider-thinking")
 			if err := store.AdoptOriginalThinkingEffort("high"); err != nil {
@@ -165,8 +169,10 @@ func TestRuntimeNativeThinkingUsesActualConnectionDespiteLockedProvider(t *testi
 			id := config.ConnectionID("actual")
 			active.Connection = config.SingleConnection(id)
 			active.Connections = map[config.ConnectionID]config.ProviderConnection{id: test.actual}
-			wiring, err := newTestRuntimeWiringWithBackground(t, store, materializedRuntimeWireEventLog(t, store),
-				active, nil, nil, nil, nil, requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root)}))
+			wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+				FilesystemContext: runtimeWireFilesystemContext(t, root),
+				RuntimeSettings:   runtimeWireSettings(active),
+			}, RuntimeDependencies{Store: store})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -223,21 +229,17 @@ func TestRuntimeAcceptsNextTurnAfterConnectionReauthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &http.Client{Transport: httpclient.NewURLRewriteTransport(target, server.Client().Transport, "")}
-	fixture := newExpiredConnectionRuntime(t, RuntimeClientFactoryFunc(func(ctx context.Context, request RuntimeClientRequest) (llm.Client, error) {
-		capabilities, err := llm.ResolveConnectionCapabilities(request.Connection.Definition)
-		if err != nil {
-			return nil, err
-		}
-		selected, err := llm.ResolveConnectionVariant(request.Connection.Definition)
+	fixture := newExpiredConnectionRuntime(t, func(ctx context.Context, request RuntimeClientRequest) (llm.Client, error) {
+		provider, err := llm.ResolveProviderConnection(request.Connection.Definition)
 		if err != nil {
 			return nil, err
 		}
 		return llm.NewProviderClient(llm.ProviderClientOptions{
-			Registration: selected, Model: request.ActiveSettings.Model, Auth: request.Connection.Auth,
+			Registration: provider.Registration, Model: request.ActiveSettings.Model, Auth: request.Connection.Auth,
 			HTTPClient: client, ContextWindowTokens: request.ActiveSettings.ModelContextWindow,
-			ProviderCapabilitiesOverride: &capabilities, RequestCapabilities: &request.RequestCapabilities,
+			ProviderCapabilitiesOverride: &provider.Capabilities, RequestCapabilities: &request.RequestCapabilities,
 		})
-	}))
+	})
 	if _, err := fixture.wiring.Engine.SubmitUserMessage(t.Context(), "failed turn"); !errors.Is(err, auth.ErrOAuthRefreshFailed) {
 		t.Fatalf("expired request failure = %v", err)
 	}
@@ -253,7 +255,7 @@ func TestRuntimeAcceptsNextTurnAfterConnectionReauthentication(t *testing.T) {
 		Target: protoapi.ExistingConnectionTarget(fixture.id), Mode: authpb.BootstrapMode_BOOTSTRAP_MODE_BROWSER_CALLBACK_CODE,
 		CallbackInput: textutil.Value("synthetic-grant"), Continuation: start.Continuation, Force: true,
 	})
-	if err != nil || !result.AuthReady || result.ConnectionId != string(fixture.id) {
+	if err != nil || result.GetConnectionId() != string(fixture.id) {
 		t.Fatalf("re-authentication result = %+v, %v", result, err)
 	}
 	response, err := fixture.wiring.Engine.SubmitUserMessage(t.Context(), "new turn after sign-in")

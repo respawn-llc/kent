@@ -1,4 +1,4 @@
-package chatcontext
+package chatcontext_test
 
 import (
 	"context"
@@ -7,10 +7,13 @@ import (
 	"testing"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
+	"core/server/chatcontext"
 	"core/server/metadata"
 	"core/shared/config"
 
 	"github.com/google/uuid"
+	"github.com/pelletier/go-toml/v2"
 )
 
 func TestResolveMainWorkspaceRootWithoutDatabaseDoesNotCreateStorage(t *testing.T) {
@@ -19,7 +22,7 @@ func TestResolveMainWorkspaceRootWithoutDatabaseDoesNotCreateStorage(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := ResolveMainWorkspaceRoot(root, workspace)
+	got, err := chatcontext.ResolveMainWorkspaceRoot(root, workspace)
 	if err != nil || got != want {
 		t.Fatalf("workspace root = %q, error = %v, want %q", got, err, want)
 	}
@@ -40,7 +43,7 @@ func TestFixedRootWorkspaceResolverLoadsWorkspaceAttachedToSeveralProjects(t *te
 			t.Fatal(err)
 		}
 	}
-	app, err := NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}).Resolve(workspace)
+	app, err := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}).LoadWorkspace).Resolve(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,9 +55,8 @@ func TestFixedRootWorkspaceResolverLoadsWorkspaceAttachedToSeveralProjects(t *te
 func TestWorkspaceNanoUnknownContextRejectedBeforeUse(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
 	store := testsetup.OpenStore(t, root)
-	if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-		t.Fatal(err)
-	}
+	testsetup.ProjectForWorkspace(t, store, workspace)
+
 	global := "[connections.local]\nprotocol = \"responses\"\nendpoint = \"http://localhost:1234/v1\"\n"
 	if err := os.WriteFile(filepath.Join(root, "config.toml"), []byte(global), 0o600); err != nil {
 		t.Fatal(err)
@@ -67,7 +69,7 @@ func TestWorkspaceNanoUnknownContextRejectedBeforeUse(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	resolver := NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{})
+	resolver := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}).LoadWorkspace)
 	if _, err := resolver.Resolve(workspace); err == nil {
 		t.Fatal("unknown nano context accepted with naming disabled")
 	}
@@ -80,13 +82,39 @@ func TestWorkspaceNanoUnknownContextRejectedBeforeUse(t *testing.T) {
 	}
 }
 
-func TestFixedRootWorkspaceResolverUsesMainWorkspacePrivateConfigForManagedWorktree(t *testing.T) {
-	root, main, worktree := t.TempDir(), t.TempDir(), t.TempDir()
+func TestWorkflowValidationReadsSettingsWithoutSetup(t *testing.T) {
+	root, workspace := t.TempDir(), t.TempDir()
 	store := testsetup.OpenStore(t, root)
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), main)
+	if err := os.WriteFile(filepath.Join(root, "unusable"), []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := toml.Marshal(map[string]map[string]string{"worktrees": {"base_dir": filepath.Join(root, "unusable", "child")}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "config.toml"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	resolver := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}).LoadWorkspace)
+	for _, contextRoot := range []*string{nil, &workspace} {
+		app, err := resolver.ReadSettings(contextRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contextRoot != nil && app.WorkspaceRoot != workspace {
+			t.Fatal(app.WorkspaceRoot)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "rg.conf")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected rg config: %v", err)
+	}
+}
+
+func TestFixedRootWorkspaceResolverUsesMainWorkspacePrivateConfigForManagedWorktree(t *testing.T) {
+	root, main, worktree := t.TempDir(), t.TempDir(), t.TempDir()
+	store := testsetup.OpenStore(t, root)
+	binding := testsetup.ProjectForWorkspace(t, store, main)
+
 	if err := store.UpsertWorktreeRecord(context.Background(), metadata.WorktreeRecord{
 		ID: uuid.NewString(), WorkspaceID: binding.WorkspaceID, CanonicalRoot: worktree, Managed: true, GitMetadataJSON: "{}",
 	}); err != nil {
@@ -107,7 +135,7 @@ func TestFixedRootWorkspaceResolverUsesMainWorkspacePrivateConfigForManagedWorkt
 			t.Fatal(err)
 		}
 	}
-	app, err := NewFixedRootWorkspaceResolver(store, main, config.LoadOptions{}).Resolve(worktree)
+	app, err := chatcontext.NewFixedRootWorkspaceResolver(store, main, config.LoadOptions{}, authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}).LoadWorkspace).Resolve(worktree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,9 +162,9 @@ func TestFixedRootWorkspaceResolverRetainsStartupOverridesAcrossFreshLoads(t *te
 	); err != nil {
 		t.Fatalf("write startup config: %v", err)
 	}
-	resolver := NewFixedRootWorkspaceResolver(testsetup.OpenStore(t, configRoot), workspace, config.LoadOptions{
+	resolver := chatcontext.NewFixedRootWorkspaceResolver(testsetup.OpenStore(t, configRoot), workspace, config.LoadOptions{
 		Model: "cli-model",
-	})
+	}, authservice.NewConnectionResolver(configRoot, nil, nil, config.Loaders{}).LoadWorkspace)
 
 	if err := os.MkdirAll(filepath.Join(workspace, ".kent"), 0o755); err != nil {
 		t.Fatalf("create workspace config dir: %v", err)
@@ -175,7 +203,7 @@ func TestFixedRootWorkspaceResolverReportsLoadFailure(t *testing.T) {
 		t.Fatalf("write invalid config: %v", err)
 	}
 
-	if _, err := NewFixedRootWorkspaceResolver(testsetup.OpenStore(t, configRoot), workspace, config.LoadOptions{}).Resolve(workspace); err == nil {
+	if _, err := chatcontext.NewFixedRootWorkspaceResolver(testsetup.OpenStore(t, configRoot), workspace, config.LoadOptions{}, authservice.NewConnectionResolver(configRoot, nil, nil, config.Loaders{}).LoadWorkspace).Resolve(workspace); err == nil {
 		t.Fatal("Resolve succeeded with invalid fixed-root config")
 	}
 }

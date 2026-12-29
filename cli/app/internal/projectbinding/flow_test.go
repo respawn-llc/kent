@@ -10,8 +10,6 @@ import (
 	"core/shared/config"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/serverapi"
-
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type testServer struct {
@@ -42,11 +40,14 @@ type testProjectViewClient struct {
 	planCalled      bool
 }
 
-func (c *testProjectViewClient) ListProjects(context.Context, *emptypb.Empty) (*projectpb.ProjectListSuccess, error) {
+func (c *testProjectViewClient) ListProjects(context.Context, *projectpb.ProjectListRequest) (*projectpb.ProjectListSuccess, error) {
 	return &projectpb.ProjectListSuccess{}, nil
 }
 func (c *testProjectViewClient) ListProjectHome(context.Context, *projectpb.ProjectHomeListRequest) (*projectpb.ProjectHomeListSuccess, error) {
 	return &projectpb.ProjectHomeListSuccess{}, nil
+}
+func (c *testProjectViewClient) ResolveProjectKey(context.Context, *projectpb.ResolveKeyRequest) (*projectpb.ResolveKeySuccess, error) {
+	return nil, errors.New("unexpected Project key lookup")
 }
 func (c *testProjectViewClient) ResolveProjectPath(context.Context, *projectpb.ResolvePathRequest) (*projectpb.ResolvePathSuccess, error) {
 	return &projectpb.ResolvePathSuccess{}, nil

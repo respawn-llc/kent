@@ -21,7 +21,6 @@ export const searchResponse = create(pb.SearchSuccessSchema, {
       title: "Search the board",
       status: {
         kind: pb.TaskStatusKind.ACTIVE,
-        nativeState: pb.TaskNativeState.ACTIVE,
         nodeIds: ["node-1"],
         attentionTypes: [],
       },
@@ -80,7 +79,6 @@ export const searchResponse = create(pb.SearchSuccessSchema, {
       title: "Second result",
       status: {
         kind: pb.TaskStatusKind.DONE,
-        nativeState: pb.TaskNativeState.TERMINAL,
         nodeIds: [],
         attentionTypes: [],
       },
@@ -117,7 +115,6 @@ export const shortIDSearchResponse = create(pb.SearchSuccessSchema, {
       title: "Exact identifier",
       status: {
         kind: pb.TaskStatusKind.ACTIVE,
-        nativeState: pb.TaskNativeState.ACTIVE,
         nodeIds: ["node-1"],
         attentionTypes: [],
       },
@@ -198,7 +195,6 @@ export const shortIDSearchResponse = create(pb.SearchSuccessSchema, {
       title: "345 title match",
       status: {
         kind: pb.TaskStatusKind.BACKLOG,
-        nativeState: pb.TaskNativeState.ACTIVE,
         nodeIds: [],
         attentionTypes: [],
       },

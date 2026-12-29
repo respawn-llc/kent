@@ -3,7 +3,6 @@ package runprompt
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,11 +10,11 @@ import (
 	"core/server/agentruntime"
 	"core/server/launch"
 	"core/server/llm"
-	"core/server/runtimewire"
 	"core/server/sessionlaunch"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/textutil"
 )
@@ -61,21 +60,12 @@ func TestRunPromptTimerStopsPostFinalQueuedExecution(t *testing.T) {
 			t.Fatal(err)
 		}
 		client := &queuedDeadlineClient{make(chan struct{}), make(chan struct{}), make(chan struct{})}
-		filesystem, err := runtimewire.NewFilesystemContext(
-			planned.Plan.ExecutionTarget.EffectiveWorkdir, planned.Plan.ExecutionTarget.WorkspaceRoot, planned.Plan.ProjectID,
-		)
+		options, err := sessionruntime.SessionRuntimeOptions(planned.Plan, launcher.boot.ManagedWorktreeBaseDir, launch.ModeHeadless)
 		if err != nil {
 			t.Fatal(err)
 		}
-		plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-			ConnectionScope:   planned.Plan.ConnectionScope,
-			MainWorkspaceRoot: planned.Plan.ExecutionTarget.WorkspaceRoot,
-			Settings:          planned.Plan.ActiveSettings, EnabledTools: planned.Plan.EnabledTools,
-			FilesystemContext: filesystem, Headless: true,
-			QuestionsEnabled:      textutil.Value(planned.Plan.QuestionsEnabled),
-			AutoCompactionEnabled: textutil.Value(planned.Plan.AutoCompactionEnabled),
-			Client:                client,
-		})
+		options.Client = client
+		plan, err := sessionruntime.NewAgentRuntimePlan(options)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,14 +90,14 @@ func TestRunPromptTimerStopsPostFinalQueuedExecution(t *testing.T) {
 		case err := <-done:
 			t.Fatalf("RunPrompt completed before first request: %v", err)
 		}
-		descriptor, err := session.NewScopedOpenSessionDescriptor(id, filepath.Dir(fixture.store.Dir()))
+		descriptor, err := session.NewScopedOpenSessionDescriptor(id, fixture.store.Dir())
 		if err != nil {
 			t.Fatal(err)
 		}
 		err = fixture.authority.RunCurrentTurn(t.Context(), descriptor,
 			func(commit func() (bool, error)) (bool, error) { return commit() },
 			func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
-				_, err := engine.QueueUserInputWithAcceptance(ctx, runtime.QueuedUserInput{
+				_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{
 					ID: runtimeids.NewQueueItemID().String(), ExecutionText: "later", CanonicalPresentation: "later",
 				}, accept)
 				return err

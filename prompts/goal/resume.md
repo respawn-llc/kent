@@ -1,5 +1,4 @@
-The user resumed the session goal.
-
+The user resumed the session goal:
 <goal>
 {{.Objective}}
 </goal>

@@ -33,7 +33,7 @@ func holdWorktreeSessionExecution(t *testing.T, env *serviceTestEnv, target serv
 		barrier.Unblock()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if _, err := handle.Wait(ctx); err != nil {
+		if err := handle.Wait(ctx); err != nil {
 			t.Errorf("finish held execution: %v", err)
 		}
 	})
@@ -45,7 +45,7 @@ func holdWorktreeSessionExecution(t *testing.T, env *serviceTestEnv, target serv
 }
 
 func TestDeleteWorktreeFindsActiveSessionAfterIdlePage(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/paged-blockers")
 	sessions := make([]*session.Store, 0, 51)
 	for range 51 {
@@ -96,7 +96,7 @@ func TestDeleteWorktreeFindsActiveSessionAfterIdlePage(t *testing.T) {
 }
 
 func TestDeleteWorktreeBoundsActiveSessionDetails(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/many-blockers")
 	identities := make(map[string]string)
 	for range 51 {

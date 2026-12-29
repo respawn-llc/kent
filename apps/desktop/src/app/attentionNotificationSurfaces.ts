@@ -1,17 +1,28 @@
 import * as Effect from "effect/Effect";
 import type * as Atom from "effect/reactivity/Atom";
-import type { NativeNotification, NativeNotificationTarget } from "@app/native-bridge";
+import type { TFunction } from "i18next";
+import type {
+  BrowserNotificationBridge,
+  NativeNotification,
+  NativeNotificationTarget,
+} from "@app/native-bridge";
 
 import type {
   AttentionNotification,
   AttentionNotificationID,
   AttentionNotificationTaskDetailFocus,
 } from "@/api";
-import { errorMessage } from "@/api";
+import { errorMessage, sessionDisplayID } from "@/api";
 import type { AppServices, DesktopSettings } from "@/app-facade";
 import type { TaskDetailInitialFocus } from "@/app-facade";
 import type { StatusController } from "@/app-facade";
 import { recoverOrThrowDebugFailure } from "@/app-facade";
+import {
+  attentionFileApproval,
+  attentionTaskInterrupted,
+  attentionTaskTitle,
+  attentionWorkflowApproval,
+} from "@/i18n";
 
 export type SurfaceRecord = Readonly<{
   notification: AttentionNotification;
@@ -27,12 +38,50 @@ export function advancesAttentionNotificationRevision(
 
 const attentionToastIDPrefix = "attention-";
 
-type NativeNotifications = AppServices["nativeBridge"]["notifications"];
+type NativeNotifications = BrowserNotificationBridge;
 type NativeWindow = AppServices["nativeBridge"]["window"];
 type Logger = AppServices["logger"];
-type Translate = (key: string) => string;
 type SurfaceOutcome = Readonly<{ status: "done" }> | Readonly<{ status: "retry" }>;
 export type SurfaceState = Atom.Writable<ReadonlyMap<string, SurfaceRecord>>;
+
+export const deliverAttentionNotification = Effect.fn("deliverAttentionNotification")(function* <A>({
+  delivery,
+  focused,
+  hasNativeNotifications,
+  notification,
+  notifications,
+  logger,
+  inApp,
+  beforeNative = Effect.void,
+}: Readonly<{
+  delivery: DesktopSettings["notifications"];
+  focused: boolean;
+  hasNativeNotifications: boolean;
+  notification: NativeNotification;
+  notifications: NativeNotifications;
+  logger: Logger;
+  inApp: Effect.Effect<A>;
+  beforeNative?: Effect.Effect<void>;
+}>): Effect.fn.Return<Readonly<{ status: "native" | "failed" }> | Readonly<{ status: "inApp"; value: A }>> {
+  if (attentionDelivery(delivery, focused, hasNativeNotifications) === "inApp") {
+    return { status: "inApp", value: yield* inApp };
+  }
+  yield* beforeNative;
+  return yield* Effect.tryPromise(async () => notifications.notify(notification)).pipe(
+    Effect.as({ status: "native" } as const),
+    Effect.catch((error) =>
+      Effect.promise(async () =>
+        recoverOrThrowDebugFailure({
+          context: { notificationID: notification.id },
+          error: error.cause,
+          logger,
+          message: "Native attention notification delivery failed.",
+          recover: () => undefined,
+        }),
+      ).pipe(Effect.as({ status: "failed" } as const)),
+    ),
+  );
+});
 
 export function setSurface(
   get: Atom.AtomContext,
@@ -95,29 +144,55 @@ export const deliverPendingSurface = Effect.fn("deliverPendingSurface")(function
   showToast: (notification: AttentionNotification) => void;
   dismissToast: () => void;
   surfaced: SurfaceState;
-  t: Translate;
+  t: TFunction;
 }>): Effect.fn.Return<SurfaceOutcome> {
   yield* Effect.promise(async () =>
     logger.append("info", "Resolving attention notification surface.", {
       focused: String(focused),
       hasNativeNotifications: String(hasNativeNotifications),
       notificationID: attentionNotificationIDKey(notification.id),
-      notificationKind: notification.kind,
+      notificationKind: notification.id.kind,
       notificationRevision: String(notification.revision),
     }),
   );
   const latest = get.once(surfaced).get(attentionNotificationIDKey(notification.id));
   if (latest?.state !== "surfacing") return { status: "done" };
   if (latest.notification.revision !== notification.revision) return { status: "retry" };
-  if (attentionDelivery(delivery, focused, hasNativeNotifications) === "inApp") {
-    yield* removeActiveNotification(notifications, logger, attentionNotificationIDKey(notification.id));
-    if (get.once(surfaced).get(attentionNotificationIDKey(notification.id)) !== latest)
-      return { status: "retry" };
-    showToast(notification);
+  const outcome = yield* deliverAttentionNotification({
+    delivery,
+    focused,
+    hasNativeNotifications,
+    notification: nativeNotification(notification, t),
+    notifications,
+    logger,
+    beforeNative: Effect.sync(dismissToast),
+    inApp: Effect.gen(function* () {
+      yield* removeActiveNotification(notifications, logger, attentionNotificationIDKey(notification.id));
+      if (get.once(surfaced).get(attentionNotificationIDKey(notification.id)) !== latest) {
+        return { status: "retry" } as const;
+      }
+      showToast(notification);
+      return { status: "done" } as const;
+    }),
+  });
+  if (outcome.status === "inApp") return outcome.value;
+  if (outcome.status === "failed") {
+    if (get.once(surfaced).get(attentionNotificationIDKey(notification.id)) === latest)
+      setSurface(get, surfaced, attentionNotificationIDKey(notification.id), {
+        notification,
+        state: "dismissed",
+      });
     return { status: "done" };
   }
-  dismissToast();
-  return yield* deliverNativePendingSurface({ get, logger, notification, notifications, surfaced, t });
+  const id = attentionNotificationIDKey(notification.id);
+  const current = get.once(surfaced).get(id);
+  if (current?.state !== "surfacing") {
+    yield* removeActiveNotification(notifications, logger, id);
+    return { status: "done" };
+  }
+  if (current.notification.revision !== notification.revision) return { status: "retry" };
+  setSurface(get, surfaced, id, { notification, state: "native" });
+  return { status: "done" };
 });
 
 export function attentionDelivery(
@@ -172,33 +247,42 @@ export function taskDetailInitialFocus(focus: AttentionNotificationTaskDetailFoc
   return { kind: "interrupted_current_node" };
 }
 
-export function notificationTitle(notification: AttentionNotification, t: Translate): string {
-  const shortID = notification.target.kind === "workflow_task" ? (notification.target.taskShortID ?? "") : "";
-  const questionCount = notification.question?.displayCount ?? 1;
-  const suffix =
-    notification.kind === "question"
-      ? questionCount > 1
-        ? `${String(questionCount)} questions`
-        : t("app.attention.questionTitle")
-      : notification.kind === "approval" || notification.kind === "workflow_approval"
-        ? t("app.attention.approvalTitle")
-        : t("app.attention.interruptedCurrentNodeTitle");
-  return shortID.length > 0 ? `${shortID}: ${suffix}` : suffix;
+export function notificationTitle(notification: AttentionNotification, t: TFunction): string {
+  const target = notification.target;
+  if (target.kind === "workflow_task") {
+    return attentionTaskTitle(t, target.taskShortID ?? target.taskID, target.taskTitle);
+  }
+  if (notification.approval && notification.approval.accessTargets.length > 0) {
+    return sessionDisplayID(target.sessionID, target.shortID ?? null);
+  }
+  if (notification.question) {
+    const questionCount = notification.question.displayCount;
+    return questionCount > 1
+      ? t("app.attention.questionsTitle", { count: questionCount })
+      : t("app.attention.questionTitle");
+  }
+  return t("app.attention.approvalTitle");
 }
 
-export function notificationBody(notification: AttentionNotification, t: Translate): string {
-  if (notification.kind === "question") {
-    return nonEmpty(notification.question?.preview) ?? t("app.attention.questionFallback");
+export function notificationBody(notification: AttentionNotification, t: TFunction): string {
+  const { question, approval, workflowApproval, target } = notification;
+  if (question) {
+    return question.accessFileCount === undefined
+      ? (nonEmpty(question.preview) ?? t("app.attention.questionFallback"))
+      : attentionFileApproval(t, question.accessFileCount);
   }
-  if (notification.kind === "approval") {
-    return nonEmpty(notification.approval?.message) ?? t("app.attention.approvalFallback");
+  if (approval) {
+    return approval.accessTargets.length > 0
+      ? attentionFileApproval(t, approval.accessTargets.length)
+      : (nonEmpty(approval.message) ?? t("app.attention.approvalFallback"));
   }
-  if (notification.kind === "workflow_approval") {
-    return nonEmpty(notification.workflowApproval?.message) ?? t("app.attention.approvalFallback");
+  if (workflowApproval) {
+    return attentionWorkflowApproval(t, workflowApproval.sourceNodeName, workflowApproval.targetNodeNames);
   }
-  return (
-    nonEmpty(notification.interruptedCurrentNode?.message) ?? interruptedCurrentNodeFallback(notification, t)
-  );
+  if (target.kind !== "workflow_task") {
+    throw new Error("Interrupted attention must target a Task.");
+  }
+  return attentionTaskInterrupted(t, target.taskShortID ?? target.taskID);
 }
 
 export function attentionToastID(id: string): string {
@@ -209,7 +293,7 @@ export function attentionNotificationIDKey(id: AttentionNotificationID): string 
   return `k${String(id.kind.length)}_${id.kind}u${String(id.uuid.length)}_${id.uuid}`;
 }
 
-const resolveWindowFocus = Effect.fn("resolveWindowFocus")(function* (
+export const resolveWindowFocus = Effect.fn("resolveWindowFocus")(function* (
   windowControls: NativeWindow,
   focused: () => boolean | null,
   logger: Logger,
@@ -228,93 +312,7 @@ const resolveWindowFocus = Effect.fn("resolveWindowFocus")(function* (
   return focused() ?? result;
 });
 
-const deliverNativePendingSurface = Effect.fn("deliverNativePendingSurface")(function* ({
-  get,
-  logger,
-  notification,
-  notifications,
-  surfaced,
-  t,
-}: Readonly<{
-  logger: Logger;
-  get: Atom.AtomContext;
-  notification: AttentionNotification;
-  notifications: NativeNotifications;
-  surfaced: SurfaceState;
-  t: Translate;
-}>): Effect.fn.Return<SurfaceOutcome> {
-  const id = attentionNotificationIDKey(notification.id);
-  yield* Effect.promise(async () =>
-    logger.append("info", "Sending native attention notification.", {
-      notificationID: id,
-      notificationKind: notification.kind,
-      notificationRevision: String(notification.revision),
-    }),
-  );
-  const delivered = yield* Effect.tryPromise(async () =>
-    notifications.notify(nativeNotification(notification, t)),
-  ).pipe(
-    Effect.as(true),
-    Effect.catch((error) =>
-      handleNativeDeliveryError({ get, error: error.cause, logger, notification, surfaced }).pipe(
-        Effect.as(false),
-      ),
-    ),
-  );
-  if (!delivered) return { status: "done" };
-  yield* Effect.promise(async () =>
-    logger.append("info", "Native attention notification accepted.", {
-      notificationID: id,
-      notificationKind: notification.kind,
-      notificationRevision: String(notification.revision),
-    }),
-  );
-  const latest = get.once(surfaced).get(id);
-  if (latest?.state !== "surfacing") {
-    yield* removeActiveNotification(notifications, logger, id);
-    return { status: "done" };
-  }
-  if (latest.notification.revision !== notification.revision) {
-    return { status: "retry" };
-  }
-  setSurface(get, surfaced, id, { notification, state: "native" });
-  return { status: "done" };
-});
-
-const handleNativeDeliveryError = Effect.fn("handleNativeDeliveryError")(function* ({
-  get,
-  error,
-  logger,
-  notification,
-  surfaced,
-}: Readonly<{
-  error: unknown;
-  get: Atom.AtomContext;
-  logger: Logger;
-  notification: AttentionNotification;
-  surfaced: SurfaceState;
-}>) {
-  const id = attentionNotificationIDKey(notification.id);
-  const latest = get.once(surfaced).get(id);
-  if (latest?.state !== "surfacing") {
-    return;
-  }
-  yield* Effect.promise(async () =>
-    recoverOrThrowDebugFailure({
-      context: {
-        notificationID: id,
-      },
-      error,
-      logger,
-      message: "Native attention notification delivery failed.",
-      recover() {
-        setSurface(get, surfaced, id, { notification: latest.notification, state: "dismissed" });
-      },
-    }),
-  );
-});
-
-function nativeNotification(notification: AttentionNotification, t: Translate): NativeNotification {
+function nativeNotification(notification: AttentionNotification, t: TFunction): NativeNotification {
   const target = nativeTarget(notification.target);
   if (target === null) {
     throw new Error("Attention notification target is not native-openable.");
@@ -328,7 +326,9 @@ function nativeNotification(notification: AttentionNotification, t: Translate): 
 }
 
 function nativeTarget(target: AttentionNotification["target"]): NativeNotificationTarget | null {
-  if (target.kind === "session_prompt") return target;
+  if (target.kind === "session_prompt") {
+    return { kind: "session_prompt", projectID: target.projectID, sessionID: target.sessionID };
+  }
   const focus = taskDetailInitialFocus(target.focus);
   if (focus.kind === "dependencies") {
     return null;
@@ -354,21 +354,4 @@ function nativeTarget(target: AttentionNotification["target"]): NativeNotificati
 function nonEmpty(value: string | undefined): string | undefined {
   const trimmed = value?.trim() ?? "";
   return trimmed.length > 0 ? trimmed : undefined;
-}
-
-function interruptedCurrentNodeFallback(notification: AttentionNotification, t: Translate): string {
-  const fallback = t("app.attention.interruptedCurrentNodeFallback");
-  const reason = nonEmpty(notification.interruptedCurrentNode?.reason);
-  if (reason === undefined) {
-    return fallback;
-  }
-  const reasonCopy: Readonly<Record<string, string>> = {
-    context_selection_required: t("task.contextSelectionRequired"),
-    workflow_protocol_violation_cap: t("app.attention.interruptedCurrentNodeProtocolCap"),
-    workflow_runtime_start_failed: t("app.attention.interruptedCurrentNodeRuntimeFailed"),
-    workflow_script_completion_failed: t("app.attention.interruptedCurrentNodeScriptFailed"),
-    workflow_script_execution_failed: t("app.attention.interruptedCurrentNodeScriptFailed"),
-    workflow_script_failed: t("app.attention.interruptedCurrentNodeScriptFailed"),
-  };
-  return reasonCopy[reason] ?? fallback;
 }

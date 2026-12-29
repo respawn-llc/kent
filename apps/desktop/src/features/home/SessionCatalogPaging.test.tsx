@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, mock } from "bun:test";
+import { beforeAll, describe, expect, it } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { InfiniteData } from "@tanstack/react-query";
 import type { SessionCatalogPage, SessionGroup } from "@/api";
@@ -15,15 +15,13 @@ import {
   subagent,
   type Group,
   createCatalogView,
-  emptyTasksSurface,
   findGroupHeader,
   groupHeader,
   sessionTargets,
 } from "@/test-support/session-catalog";
 
-await mock.module("./ProjectTasksSurface", emptyTasksSurface);
-const { HomeProjectContent } = await import("./HomeProjectContent");
-const renderCatalog = createCatalogView(HomeProjectContent);
+const { HomeRoute } = await import("@/features/home");
+const renderCatalog = createCatalogView(HomeRoute);
 beforeAll(async () => initializeI18n());
 
 type CatalogFixture = ReturnType<typeof catalogFixture>;
@@ -34,13 +32,14 @@ describe("Session catalog grouped infinite scroll", () => {
     "only retries the requested group once while continuation is pending in category %s",
     async (category) => {
       const fixture = catalogFixture();
+      let view: ReturnType<typeof renderCatalog> | undefined;
       const geometry = installVirtualizedScrollGeometry(600);
-      const running = session("Running", 1, category);
-      const history = sessions("History", 100, 51, category);
-      fixture.setGroup(active, [running], "project-1", category);
-      fixture.setGroup(inactive, history, "project-1", category);
-      const view = renderCatalog(fixture, category);
       try {
+        const running = session("Running", 1, category);
+        const history = sessions("History", 100, 51, category);
+        fixture.setGroup(active, [running], "project-1", category);
+        fixture.setGroup(inactive, history, "project-1", category);
+        view = renderCatalog(fixture, category);
         await fixture.expectFirstPass(0, category);
         await fixture.open();
         await fixture.expectFirstPass(3, category);
@@ -92,9 +91,12 @@ describe("Session catalog grouped infinite scroll", () => {
         });
         expect(fixture.requests).toHaveLength(start + 2);
       } finally {
-        view.unmount();
-        fixture.queryClient.clear();
-        geometry.restore();
+        try {
+          view?.unmount();
+          fixture.queryClient.clear();
+        } finally {
+          geometry.restore();
+        }
       }
     },
   );
@@ -130,15 +132,16 @@ describe("Session catalog grouped infinite scroll", () => {
     "bounds all three windows, reads in both directions, and restores a shortened inactive group (%s)",
     async (state) => {
       const fixture = catalogFixture();
+      let view: ReturnType<typeof renderCatalog> | undefined;
       const geometry = installVirtualizedScrollGeometry(600);
-      const waiting = sessions("Waiting", 1, 200);
-      const running = sessions("Running", 1000, 200);
-      const history = sessions("History", 2000, 250);
-      fixture.setGroup(attention, waiting);
-      fixture.setGroup(active, running);
-      fixture.setGroup(inactive, history);
-      const view = renderCatalog(fixture);
       try {
+        const waiting = sessions("Waiting", 1, 200);
+        const running = sessions("Running", 1000, 200);
+        const history = sessions("History", 2000, 250);
+        fixture.setGroup(attention, waiting);
+        fixture.setGroup(active, running);
+        fixture.setGroup(inactive, history);
+        view = renderCatalog(fixture);
         await fixture.expectFirstPass();
         await findGroupHeader(inactive);
         await fixture.open();
@@ -244,9 +247,12 @@ describe("Session catalog grouped infinite scroll", () => {
         expect(fixture.peakPages).toBeLessThanOrEqual(10);
         expect(fixture.requests.every(({ request }) => request.limit === 50)).toBe(true);
       } finally {
-        view.unmount();
-        fixture.queryClient.clear();
-        geometry.restore();
+        try {
+          view?.unmount();
+          fixture.queryClient.clear();
+        } finally {
+          geometry.restore();
+        }
       }
     },
     30_000,

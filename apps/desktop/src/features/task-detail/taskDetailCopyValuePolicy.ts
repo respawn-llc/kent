@@ -5,6 +5,8 @@ export type TaskDetailCopyValueKind =
   | Readonly<{ kind: "transition_output"; outputName: string }>;
 
 type NonInterpolatedTranslationKey =
+  | "app.copied"
+  | "task.copyOutputValue"
   | "task.copySourceWorkspacePath"
   | "task.sourceWorkspacePathCopied"
   | "task.sourceWorkspacePathCopyFailed"
@@ -15,13 +17,10 @@ type NonInterpolatedTranslationKey =
   | "task.resolvedCommitCopied"
   | "task.resolvedCommitCopyFailed";
 
-type InterpolatedTranslationKey =
-  "task.copyOutputValue" | "task.outputValueCopied" | "task.outputValueCopyFailed";
-
 export type TaskDetailCopyValueLocalization =
   | Readonly<{ titleKey: NonInterpolatedTranslationKey }>
   | Readonly<{
-      titleKey: InterpolatedTranslationKey;
+      titleKey: "task.outputValueCopyFailed";
       interpolation: Readonly<{ name: string }>;
     }>;
 
@@ -74,14 +73,10 @@ export function taskDetailCopyValueNoticePolicy(
     case "transition_output": {
       const interpolation = { name: value.outputName };
       return {
-        copyLabel: {
-          interpolation,
-          titleKey: "task.copyOutputValue",
-        },
+        copyLabel: { titleKey: "task.copyOutputValue" },
         success: {
           id: `task-transition-output-copied-${value.outputName}`,
-          interpolation,
-          titleKey: "task.outputValueCopied",
+          titleKey: "app.copied",
         },
         failure: {
           id: `task-transition-output-copy-failed-${value.outputName}`,

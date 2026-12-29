@@ -4,7 +4,6 @@ import type { SessionCategory, SessionGroup, SessionGroupEntryVersion } from "@/
 import { useAppServices, type AppLogger } from "@/app-facade";
 
 export type SessionGroupDisclosure = Readonly<Record<SessionGroup, boolean>>;
-export type SessionGroupPresence = Readonly<Record<SessionGroup, boolean | undefined>>;
 type DisclosureChoices = Readonly<Record<SessionGroup, boolean | null>>;
 
 const firstVisitDisclosure: SessionGroupDisclosure = {
@@ -81,6 +80,7 @@ function createDisclosureVisit(
     error: null,
   };
   let publisherGeneration = 0;
+  let failedWrite: DisclosureChoices | null = null;
   const retiredPublishers = new Set<string>();
   const fail = (operation: "read" | "write", cause: unknown) => {
     reportDisclosureFailure(logger, operation, category, cause);
@@ -96,6 +96,18 @@ function createDisclosureVisit(
   };
   const persist = () => {
     const next = visit.desired;
+    failedWrite = null;
+    const reject = (cause: unknown) => {
+      // A newer click or live entry already queued its own write. Only the
+      // current intent can roll back to the disclosure shown on screen.
+      if (visit.desired !== next) {
+        reportDisclosureFailure(logger, "write", category, cause);
+        return;
+      }
+      failedWrite = next;
+      visit.desired = visit.confirmed;
+      fail("write", cause);
+    };
     if (memoryKey === null) {
       confirm(next);
       return;
@@ -110,16 +122,11 @@ function createDisclosureVisit(
         confirm(next);
         return;
       }
-      void result.then(
-        () => {
-          confirm(next);
-        },
-        (cause: unknown) => {
-          fail("write", cause);
-        },
-      );
+      void result.then(() => {
+        confirm(next);
+      }, reject);
     } catch (cause) {
-      fail("write", cause);
+      reject(cause);
     }
   };
   const change = (group: SessionGroup, expanded: boolean) => {
@@ -171,15 +178,13 @@ function createDisclosureVisit(
       fail("read", error);
     }
   };
-  const initialize = (current: SessionGroupPresence) => {
+  const initialize = (onlyInactive: boolean) => {
     if (!visit.loaded || visit.disposed || Object.values(visit.desired).every((choice) => choice !== null))
       return;
     visit.desired = {
       needs_attention: visit.desired.needs_attention ?? firstVisitDisclosure.needs_attention,
       active: visit.desired.active ?? firstVisitDisclosure.active,
-      inactive:
-        visit.desired.inactive ??
-        (current.needs_attention === false && current.active === false && current.inactive === true),
+      inactive: visit.desired.inactive ?? onlyInactive,
     };
     persist();
   };
@@ -211,8 +216,12 @@ function createDisclosureVisit(
       change(group, !(visit.desired[group] ?? firstVisitDisclosure[group]));
     },
     retry: () => {
-      if (visit.loaded) persist();
-      else void load();
+      if (!visit.loaded) {
+        void load();
+        return;
+      }
+      if (failedWrite !== null) visit.desired = failedWrite;
+      persist();
     },
   } as const;
 }

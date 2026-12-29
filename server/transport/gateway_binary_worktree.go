@@ -9,14 +9,12 @@ import (
 	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
-	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/serverapi"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func registerWorktreeGatewayBinaryBindings(bindings map[string]gatewayBinaryBinding) error {
@@ -28,102 +26,53 @@ func registerWorktreeGatewayBinaryBindings(bindings map[string]gatewayBinaryBind
 	create := worktreepb.File_kent_api_worktree_worktree_proto.Services().ByName("CreateService")
 	transition := worktreepb.File_kent_api_worktree_worktree_proto.Services().ByName("TransitionService")
 	return errors.Join(
-		registerWorktreeUnary(bindings, status, "Get", func() *worktreepb.StatusRequest { return &worktreepb.StatusRequest{} },
-			worktreeSessionScope[*worktreepb.StatusRequest], apicontract.WorktreeService.GetWorktreeStatus, worktreePlatformFailure[*worktreepb.StatusRequest]),
-		registerWorktreeUnary(bindings, list, "List", func() *worktreepb.ListRequest { return &worktreepb.ListRequest{} },
-			worktreeSessionScope[*worktreepb.ListRequest], apicontract.WorktreeService.ListWorktrees, worktreePlatformFailure[*worktreepb.ListRequest]),
-		registerWorktreeUnary(bindings, list, "ListWorkspace", func() *worktreepb.WorkspaceListRequest { return &worktreepb.WorkspaceListRequest{} },
+		registerWorktreeUnary(bindings, status, "Get",
+			sessionRequestScope[*worktreepb.StatusRequest], apicontract.WorktreeService.GetWorktreeStatus, worktreePlatformFailure[*worktreepb.StatusRequest]),
+		registerWorktreeUnary(bindings, list, "List",
+			sessionRequestScope[*worktreepb.ListRequest], apicontract.WorktreeService.ListWorktrees, worktreePlatformFailure[*worktreepb.ListRequest]),
+		registerWorktreeUnary(bindings, list, "ListWorkspace",
 			worktreeWorkspaceScope, apicontract.WorktreeService.ListWorkspaceWorktrees, worktreePlatformFailure[*worktreepb.WorkspaceListRequest]),
-		registerWorktreeUnary(bindings, selector, "Resolve", func() *worktreepb.SelectorResolveRequest { return &worktreepb.SelectorResolveRequest{} },
-			worktreeSessionScope[*worktreepb.SelectorResolveRequest], apicontract.WorktreeService.ResolveWorktreeSelector, worktreeSelectorFailure[*worktreepb.SelectorResolveRequest]),
-		registerWorktreeUnary(bindings, deletePreview, "Get", func() *worktreepb.DeletePreviewRequest { return &worktreepb.DeletePreviewRequest{} },
+		registerWorktreeUnary(bindings, selector, "Resolve",
+			sessionRequestScope[*worktreepb.SelectorResolveRequest], apicontract.WorktreeService.ResolveWorktreeSelector, worktreeSelectorFailure[*worktreepb.SelectorResolveRequest]),
+		registerWorktreeUnary(bindings, deletePreview, "Get",
 			worktreeManagementScope[*worktreepb.DeletePreviewRequest], apicontract.WorktreeService.PreviewWorktreeDelete, worktreeDeletionFailure),
-		registerWorktreeUnary(bindings, createTarget, "Resolve", func() *worktreepb.CreateTargetResolveRequest { return &worktreepb.CreateTargetResolveRequest{} },
+		registerWorktreeUnary(bindings, createTarget, "Resolve",
 			worktreeManagementScope[*worktreepb.CreateTargetResolveRequest], apicontract.WorktreeService.ResolveWorktreeCreateTarget, worktreePlatformFailure[*worktreepb.CreateTargetResolveRequest]),
 		registerWorktreeUnary(bindings, create, "Create",
-			func() *worktreepb.CreateRequest { return &worktreepb.CreateRequest{} },
 			worktreeManagementScope[*worktreepb.CreateRequest],
 			apicontract.WorktreeService.CreateWorktree,
 			worktreeCreateFailure,
 			func(_ *worktreepb.CreateRequest, err error) proto.Message {
 				return worktreeCreateFailure(nil, protoapi.ClassifyWorktreeCreateValidation(err))
 			}),
-		registerWorktreeUnary(bindings, transition, "Enter", func() *worktreepb.EnterRequest { return &worktreepb.EnterRequest{} },
-			worktreeSessionScope[*worktreepb.EnterRequest], apicontract.WorktreeService.EnterWorktree, worktreeEnterFailure),
-		registerWorktreeUnary(bindings, transition, "Leave", func() *worktreepb.LeaveRequest { return &worktreepb.LeaveRequest{} },
-			worktreeSessionScope[*worktreepb.LeaveRequest], apicontract.WorktreeService.LeaveWorktree, worktreeTransitionFailure[*worktreepb.LeaveRequest]),
-		registerWorktreeUnary(bindings, transition, "Delete", func() *worktreepb.DeleteRequest { return &worktreepb.DeleteRequest{} },
+		registerWorktreeUnary(bindings, transition, "Enter",
+			sessionRequestScope[*worktreepb.EnterRequest], apicontract.WorktreeService.EnterWorktree, worktreeEnterFailure),
+		registerWorktreeUnary(bindings, transition, "Leave",
+			sessionRequestScope[*worktreepb.LeaveRequest], apicontract.WorktreeService.LeaveWorktree, worktreeTransitionFailure[*worktreepb.LeaveRequest]),
+		registerWorktreeUnary(bindings, transition, "Delete",
 			worktreeManagementScope[*worktreepb.DeleteRequest], apicontract.WorktreeService.DeleteWorktree, worktreeDeleteFailure),
 	)
 }
 
 func registerWorktreeSetupGatewayBinaryBinding(bindings map[string]gatewayBinaryBinding) error {
 	service := worktreepb.File_kent_api_worktree_worktree_proto.Services().ByName("SetupService")
-	if service == nil {
-		return errors.New("generated SetupService descriptor is required")
-	}
-	method := service.Methods().ByName("Subscribe")
-	associated, err := protoapi.ResolveSubscriptionOperations(method)
-	if err != nil {
-		return err
-	}
-	start, err := protoapi.SuccessResult(method, &emptypb.Empty{})
-	if err != nil {
-		return err
-	}
-	bindings[associated.Subscribe.Name] = gatewayBinaryBinding{
-		operation:  associated.Subscribe,
-		associated: &associated,
-		policy:     gatewayBinaryCoreActiveOrdinary,
-		request:    func() proto.Message { return &worktreepb.SetupSubscribeRequest{} },
-		subscribe: func(
-			g *Gateway,
-			ctx context.Context,
-			_ *connectionState,
-			message proto.Message,
-		) (gatewayBinarySubscriber, error) {
-			request, ok := message.(*worktreepb.SetupSubscribeRequest)
-			if !ok {
-				return nil, errors.New("worktree setup request type is invalid")
-			}
+	return registerGatewayBinarySubscription(bindings, service, "Subscribe", worktreeSetupCompletion, nil,
+		func(g *Gateway, ctx context.Context, request *worktreepb.SetupSubscribeRequest) (apicontract.WorktreeSetupSubscription, error) {
 			client := g.deps.WorktreeClient()
 			if client == nil {
 				return nil, errors.New("worktree client is required")
 			}
-			subscription, err := client.SubscribeWorktreeSetup(ctx, request)
-			return worktreeSetupGatewaySubscriber{WorktreeSetupSubscription: subscription}, err
-		},
-		failure: func(_ *Gateway, _ *connectionState, _ proto.Message, err error) proto.Message {
-			if details, ok := binaryServerNotReadyDetails(err); ok {
-				return gatewayBinaryFailureResult(method, details)
-			}
-			return gatewayBinaryFailureResult(
-				method,
-				worktreePlatformFailure[*worktreepb.SetupSubscribeRequest](nil, err),
-			)
-		},
-		start:    start,
-		complete: func(err error) proto.Message { return worktreeSetupCompletion(err) },
-	}
-	return nil
-}
-
-type worktreeSetupGatewaySubscriber struct {
-	apicontract.WorktreeSetupSubscription
-}
-
-func (s worktreeSetupGatewaySubscriber) Next(ctx context.Context) (proto.Message, error) {
-	return s.WorktreeSetupSubscription.Next(ctx)
+			return client.SubscribeWorktreeSetup(ctx, request)
+		}, worktreePlatformFailure[*worktreepb.SetupSubscribeRequest])
 }
 
 func registerWorktreeUnary[
-	Request proto.Message,
-	Success proto.Message,
+	Request gatewayRequest[Payload],
+	Success proto.Message, Payload any,
 ](
 	bindings map[string]gatewayBinaryBinding,
 	service protoreflect.ServiceDescriptor,
 	method protoreflect.Name,
-	newRequest func() Request,
 	scope func(Request) (routeScopeParams, error),
 	invoke func(apicontract.WorktreeService, context.Context, Request) (Success, error),
 	failure func(Request, error) proto.Message,
@@ -134,7 +83,6 @@ func registerWorktreeUnary[
 		service,
 		method,
 		gatewayBinaryCoreActiveOrdinary,
-		newRequest,
 		scope,
 		func(g *Gateway, ctx context.Context, _ *connectionState, request Request) (Success, error) {
 			client := g.deps.WorktreeClient()
@@ -160,15 +108,6 @@ func registerWorktreeUnary[
 		},
 		validationFailure...,
 	)
-}
-
-type worktreeSessionRequest interface {
-	proto.Message
-	GetSessionId() *sharedpb.SessionSelector
-}
-
-func worktreeSessionScope[Request worktreeSessionRequest](request Request) (routeScopeParams, error) {
-	return routeScopeParams{sessionSelector: request.GetSessionId()}, nil
 }
 
 func worktreeWorkspaceScope(request *worktreepb.WorkspaceListRequest) (routeScopeParams, error) {
@@ -286,7 +225,7 @@ func worktreeDeleteFailure(request *worktreepb.DeleteRequest, err error) proto.M
 	return worktreeDeletionFailure(request, err)
 }
 
-func worktreeSetupCompletion(err error) *worktreepb.SetupCompletion {
+func worktreeSetupCompletion(err error) proto.Message {
 	if err == nil || errors.Is(err, io.EOF) {
 		return &worktreepb.SetupCompletion{}
 	}

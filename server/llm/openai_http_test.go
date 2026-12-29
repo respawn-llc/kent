@@ -4,6 +4,7 @@ import (
 	"context"
 	"core/server/authmanager"
 	"core/shared/config"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"encoding/json"
@@ -80,7 +81,7 @@ func TestBuildResponsesInputRawTakesPrecedenceOverTypedFields(t *testing.T) {
 func TestBuildPayload_SerializesAssistantToolCalls(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model:        "gpt-6-sol",
 		SystemPrompt: "sys",
 		Items: ItemsFromMessages([]Message{
@@ -91,7 +92,7 @@ func TestBuildPayload_SerializesAssistantToolCalls(t *testing.T) {
 					{ID: "call-1", Name: "shell", Input: json.RawMessage(`{"command":"pwd"}`)},
 				},
 			},
-			{Role: RoleTool, ToolCallID: textutil.Value("call-1"), Name: textutil.Value("shell"), Content: textutil.Value("{}")},
+			{Role: RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")), Name: textutil.Value("shell"), Content: textutil.Value("{}")},
 		}), ReasoningEffort: "high",
 	}, OpenAIAuthMode{}, requireProviderCapabilities(t, transport, OpenAIAuthMode{}))
 	if err != nil {
@@ -168,7 +169,7 @@ func TestItemsFromMessagesNormalizesEscapedHTMLToolArguments(t *testing.T) {
 func TestItemsFromMessagesReplaysCustomToolCallWithoutInventingProviderItemID(t *testing.T) {
 	items := ItemsFromMessages([]Message{
 		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "call_patch", Name: "patch", Custom: true, CustomInput: textutil.Value("*** Begin Patch\n*** End Patch\n")}}},
-		{Role: RoleTool, MessageType: textutil.Value(MessageTypeCustomToolCallOutput), ToolCallID: textutil.Value("call_patch"), Content: textutil.Value(`{"ok":true}`)},
+		{Role: RoleTool, MessageType: textutil.Value(MessageTypeCustomToolCallOutput), ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call_patch")), Content: textutil.Value(`{"ok":true}`)},
 	})
 	input := mustMarshalItems(t, mustBuildResponsesInput(t, items))
 	if len(input) != 2 || input[0]["type"] != "custom_tool_call" || input[0]["call_id"] != "call_patch" || input[1]["call_id"] != "call_patch" {
@@ -275,7 +276,7 @@ func TestBuildResponsesInput_ToolOutputSupportsStructuredInputImageItems(t *test
 	items := mustBuildResponsesInput(t, ItemsFromMessages([]Message{
 		{
 			Role:       RoleTool,
-			ToolCallID: textutil.Value("call_1"),
+			ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call_1")),
 			Content:    textutil.Value(`[{"type":"input_image","image_url":"data:image/png;base64,abc","detail":"original"}]`),
 		},
 	}))
@@ -463,7 +464,7 @@ func TestCompactErrorPath_ReturnsProviderAPIErrorForOpenAIV2(t *testing.T) {
 
 	transport.Client = newRewritingHTTPClient(t, server)
 
-	_, err := transport.Compact(context.Background(), ResponsesRequest{
+	_, err := transport.Compact(context.Background(), Request{
 		Model:          "gpt-6-sol",
 		SessionID:      textutil.Value("s1"),
 		ToolChoiceMode: ToolChoiceModeAutomatic,
@@ -607,7 +608,7 @@ func TestBuildResponsesInput_MessageToolOutputPromotesPDFToInputMessage(t *testi
 	items := mustBuildResponsesInput(t, ItemsFromMessages([]Message{
 		{
 			Role:       RoleTool,
-			ToolCallID: textutil.Value("call_1"),
+			ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call_1")),
 			Name:       textutil.Value(string(toolspec.ToolViewImage)),
 			Content:    textutil.Value(`[{"type":"input_file","file_data":"data:application/pdf;base64,Zm9v","filename":"doc.pdf"}]`),
 		},
@@ -719,7 +720,7 @@ func TestGenerateSendsConfiguredProviderIdentityHeaders(t *testing.T) {
 	transport.Client = newRewritingHTTPClient(t, server)
 	transport.ProviderIdentifier = "acme_agent"
 
-	if _, err := transport.Generate(context.Background(), ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", SessionID: textutil.Value("session-1"), ReasoningEffort: "high"}, StreamCallbacks{}); err != nil {
+	if _, err := transport.Generate(context.Background(), Request{ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", SessionID: textutil.Value("session-1"), ReasoningEffort: "high"}, StreamCallbacks{}); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	headers := <-requestHeaders
@@ -788,7 +789,7 @@ func TestGenerate_ExplicitBaseURLAllowsAnonymousRequests(t *testing.T) {
 		t.Fatalf("expected openai-compatible provider capabilities, got %+v", providerCaps)
 	}
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	resp, err := transport.Generate(context.Background(), Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model:     "vendor-custom-model",
 		SessionID: textutil.Value("session-1"),
 		Items:     PrepareResponsesInputItems([]ResponseItem{{Type: ResponseItemTypeMessage, Role: textutil.Value(RoleUser), Content: textutil.Value("hello")}}),
@@ -813,7 +814,7 @@ func TestBuildPayload_UsesTransportStoreSetting(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
 	transport.Store = true
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, OpenAIAuthMode{}, requireProviderCapabilities(t, transport, OpenAIAuthMode{}))
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, OpenAIAuthMode{}, requireProviderCapabilities(t, transport, OpenAIAuthMode{}))
 	if err != nil {
 		t.Fatalf("build payload: %v", err)
 	}
@@ -826,7 +827,7 @@ func TestBuildPayload_UsesTransportStoreSetting(t *testing.T) {
 func TestBuildPayload_AddsNativeWebSearchToolWhenEnabled(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model:                   "gpt-6-sol",
 		EnableNativeWebSearch:   true,
 		SupportsReasoningEffort: true,
@@ -860,7 +861,7 @@ func TestBuildPayload_AddsNativeWebSearchToolWhenEnabled(t *testing.T) {
 func TestBuildPayloadRejectsRequiredToolChoiceForNonResponsesAdapter(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	_, err := transport.buildPayload(ResponsesRequest{
+	_, err := transport.buildPayload(Request{
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: ToolChoiceModeRequired,
 		Tools:          []Tool{{Name: "shell", Schema: mustTestFunctionSchema(t, struct{}{})}}, ReasoningEffort: "high",
@@ -873,7 +874,7 @@ func TestBuildPayloadRejectsRequiredToolChoiceForNonResponsesAdapter(t *testing.
 func TestBuildPayloadSerializesRequiredToolChoice(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{
+	payload, err := transport.buildPayload(Request{
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: ToolChoiceModeRequired,
 		Tools:          []Tool{{Name: "shell", Schema: mustTestFunctionSchema(t, struct{}{})}}, ReasoningEffort: "high",
@@ -890,7 +891,7 @@ func TestBuildPayloadSerializesRequiredToolChoice(t *testing.T) {
 func TestBuildPayloadSerializesAutomaticToolChoice(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{
+	payload, err := transport.buildPayload(Request{
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: ToolChoiceModeAutomatic,
 		Tools:          []Tool{{Name: "shell", Schema: mustTestFunctionSchema(t, struct{}{})}}, ReasoningEffort: "high",
@@ -908,7 +909,7 @@ func TestBuildPayloadRequiredToolChoicePreservesEffectiveToolsAndParallelSetting
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
 	caps := requireProviderCapabilities(t, transport, OpenAIAuthMode{})
-	base := ResponsesRequest{
+	base := Request{
 		Model:                 "gpt-6-sol",
 		EnableNativeWebSearch: true,
 		Tools: []Tool{
@@ -939,7 +940,7 @@ func TestBuildPayloadRequiredToolChoicePreservesEffectiveToolsAndParallelSetting
 func TestBuildPayloadAcceptsRequiredToolChoiceWithHostedWebSearchOnly(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{
+	payload, err := transport.buildPayload(Request{
 		Model:                 "gpt-6-sol",
 		ToolChoiceMode:        ToolChoiceModeRequired,
 		EnableNativeWebSearch: true, ReasoningEffort: "high",
@@ -957,7 +958,7 @@ func TestBuildPayloadAcceptsRequiredToolChoiceWithHostedWebSearchOnly(t *testing
 func TestBuildPayloadRejectsRequiredToolChoiceWithoutMaterializedTools(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	_, err := transport.buildPayload(ResponsesRequest{
+	_, err := transport.buildPayload(Request{
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: ToolChoiceModeRequired, ReasoningEffort: "high",
 	}, OpenAIAuthMode{}, requireProviderCapabilities(t, transport, OpenAIAuthMode{}))
@@ -969,7 +970,7 @@ func TestBuildPayloadRejectsRequiredToolChoiceWithoutMaterializedTools(t *testin
 func TestBuildPayload_SerializesPatchAsCustomGrammarTool(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model: "gpt-6-sol",
 		Tools: []Tool{{
 			Name:        string(toolspec.ToolPatch),
@@ -1012,7 +1013,7 @@ func TestBuildPayload_UsesExplicitPatchCustomGrammarTool(t *testing.T) {
 	transport := newTestHTTPTransport(t, oauthStaticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionChatGPT}))
 
 	mode := OpenAIAuthMode{IsOAuth: true, AccountID: "acc-1"}
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model: "gpt-6-astra",
 		Tools: []Tool{
 			{Name: string(toolspec.ToolExecCommand), Description: "shell", Schema: mustTestFunctionSchema(t, struct{}{})},
@@ -1080,7 +1081,7 @@ func TestBuildFunctionToolParamRejectsBlankCustomToolName(t *testing.T) {
 func TestBuildPayload_DoesNotAddNativeWebSearchToolWhenDisabled(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model:                 "gpt-6-sol",
 		EnableNativeWebSearch: false, ReasoningEffort: "high",
 	}, OpenAIAuthMode{}, requireProviderCapabilities(t, transport, OpenAIAuthMode{}))
@@ -1102,7 +1103,7 @@ func TestBuildPayload_DoesNotAddNativeWebSearchToolWhenDisabled(t *testing.T) {
 func TestBuildPayload_SetsPromptCacheKey(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model:          "gpt-6-sol",
 		PromptCacheKey: "cache-key-1", ReasoningEffort: "high",
 	}, OpenAIAuthMode{}, requireProviderCapabilities(t, transport, OpenAIAuthMode{}))
@@ -1119,7 +1120,7 @@ func TestBuildPayload_SetsPromptCacheKey(t *testing.T) {
 func TestBuildPayload_DoesNotSetPromptCacheKeyForOpenAICompatibleProvider(t *testing.T) {
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
 
-	payload, err := transport.buildPayload(ResponsesRequest{ToolChoiceMode: ToolChoiceModeAutomatic,
+	payload, err := transport.buildPayload(Request{ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model:          "gpt-6-sol",
 		PromptCacheKey: "cache-key-1", ReasoningEffort: "high",
 	}, OpenAIAuthMode{}, ProviderCapabilities{

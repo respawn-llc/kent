@@ -25,6 +25,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -48,8 +49,7 @@ type runtimeControlFakeClient struct {
 	clearGoalCalls        int
 	goalCallEvents        *[]string
 	appendCalls           int
-	appendedRole          string
-	appendedText          string
+	feedback              *transcriptpb.ReportOperatorFeedbackRequest
 	submitText            string
 	submitInput           runtimeinput.Input
 	submitRequest         inputAdmissionRequest
@@ -227,10 +227,9 @@ func runtimeControlTestGoal(objective string, status runtimepb.GoalStatus) *runt
 		CreatedAt: timestamppb.New(now),
 		UpdatedAt: timestamppb.New(now)}}
 }
-func (f *runtimeControlFakeClient) AppendCommittedEntry(_ context.Context, request *transcriptpb.AppendCommittedEntryRequest) error {
+func (f *runtimeControlFakeClient) ReportOperatorFeedback(_ context.Context, request *transcriptpb.ReportOperatorFeedbackRequest) error {
 	f.appendCalls++
-	f.appendedRole = request.Role
-	f.appendedText = request.Text
+	f.feedback = request
 	if f.appendErr != nil {
 		return f.appendErr
 	}
@@ -300,6 +299,7 @@ func (f *runtimeControlFakeClient) RecordPromptHistory(_ context.Context, reques
 func TestGoalShowSupersededByMutationDoesNotOverwriteMutationResult(t *testing.T) {
 	m := newProjectedClosedUIModel(&runtimeControlFakeClient{})
 	m.setKnownSessionTarget(detailTestSessionID)
+	m.openGoalOverlay(nil, nil)
 
 	if cmd := m.goalRuntimeCommand(goalRuntimePause, ""); cmd == nil {
 		t.Fatal("initial Goal mutation did not start")
@@ -482,7 +482,7 @@ func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
 	if updated.hasPendingInterrupt() {
 		t.Fatal("not-accepted interrupt remained pending")
 	}
-	if !updated.runtimeMainViewBusy {
+	if updated.runtimeMainViewInFlight == nil {
 		t.Fatal("failed interrupt did not request authoritative state")
 	}
 	if len(updated.injectedQueue) != 1 || updated.injectedQueue[0] != pending {
@@ -500,7 +500,7 @@ func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
 			},
 		},
 	})
-	if updated.isBusy() || updated.runtimeMainViewBusy {
+	if updated.isBusy() || updated.runtimeMainViewInFlight != nil {
 		t.Fatal("authoritative idle refresh left the TUI busy")
 	}
 }
@@ -544,30 +544,65 @@ func TestPendingWorkTechnicalRestorationMergesBeforeComposer(t *testing.T) {
 }
 
 func TestTranscriptSessionSettingFeedbackUsesTransientStatusWithoutTranscriptRows(t *testing.T) {
-	disableTransientStatusClearForTest(t)
-	client := &runtimeControlFakeClient{}
-	model := newProjectedClosedUIModel(client)
-	enabled := true
-	cmd := model.applyAdmittedTranscriptMessageState(transcriptTestMessage(2, &transcriptpb.SessionSettingFeedback{
-		Kind: transcriptpb.SessionSettingKind_SESSION_SETTING_KIND_FAST_MODE, Changed: true, Value: &transcriptpb.SessionSettingFeedback_FastMode{FastMode: enabled}}),
-		runtimeTupleMergeResult{})
-	for _, msg := range collectCmdMessages(t, cmd) {
-		next, _ := model.Update(msg)
-		model = next.(*uiModel)
+	noticeIDs := map[string]string{
+		"fast":            fastModeNoticeID,
+		"rename":          sessionNameNoticeID,
+		"thinking":        thinkingNoticeID,
+		"supervisor":      supervisorNoticeID,
+		"questions":       questionsNoticeID,
+		"auto_compaction": autoCompactionNoticeID,
 	}
-	if model.transientStatus == "" || model.transientStatusKind != uiStatusNoticeSuccess {
-		t.Fatalf("setting feedback status = %q kind=%v, want success notice", model.transientStatus, model.transientStatusKind)
-	}
-	if client.appendCalls != 0 {
-		t.Fatalf("setting feedback appended %d transcript rows", client.appendCalls)
-	}
+	for name, feedback := range map[string]*transcriptpb.SessionSettingFeedback{
+		"fast": {
+			Value: &transcriptpb.SessionSettingFeedback_FastMode{FastMode: true},
+		},
+		"rename": {
+			Value: &transcriptpb.SessionSettingFeedback_SessionName{SessionName: &emptypb.Empty{}},
+		},
+		"thinking": {
+			Value: &transcriptpb.SessionSettingFeedback_Thinking{Thinking: "medium"},
+		},
+		"supervisor": {
+			Value: &transcriptpb.SessionSettingFeedback_Supervisor{Supervisor: "edits"},
+		},
+		"questions": {
+			Value: &transcriptpb.SessionSettingFeedback_Questions{Questions: false},
+		},
+		"auto_compaction": {
+			Value: &transcriptpb.SessionSettingFeedback_AutoCompaction{AutoCompaction: false},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			disableTransientStatusClearForTest(t)
+			client := &runtimeControlFakeClient{}
+			model := newProjectedClosedUIModel(client)
+			feedback.Changed = true
+			cmd := model.applyAdmittedTranscriptMessageState(transcriptTestMessage(2, feedback),
+				runtimeTupleMergeResult{})
+			for _, msg := range collectCmdMessages(t, cmd) {
+				next, _ := model.Update(msg)
+				model = next.(*uiModel)
+			}
+			if model.transientStatus == "" || model.transientStatusKind != uiStatusNoticeSuccess {
+				t.Fatalf("setting feedback status = %q kind=%v, want success notice", model.transientStatus, model.transientStatusKind)
+			}
+			if model.transientStatusNoticeID != noticeIDs[name] {
+				t.Fatalf("setting feedback notice ID = %q, want %q", model.transientStatusNoticeID, noticeIDs[name])
+			}
+			if client.appendCalls != 0 {
+				t.Fatalf("setting feedback appended %d transcript rows", client.appendCalls)
+			}
 
-	model.transientStatus = ""
-	model.applyAdmittedTranscriptMessageState(transcriptTestMessage(3, &transcriptpb.SessionSettingFeedback{
-		Kind: transcriptpb.SessionSettingKind_SESSION_SETTING_KIND_FAST_MODE, Changed: false, Value: &transcriptpb.SessionSettingFeedback_FastMode{FastMode: enabled}}),
-		runtimeTupleMergeResult{})
-	if model.transientStatus != "" {
-		t.Fatalf("unchanged setting emitted success notice %q", model.transientStatus)
+			model.transientStatus = ""
+			feedback.Changed = false
+			if cmd := model.applyAdmittedTranscriptMessageState(transcriptTestMessage(3, feedback),
+				runtimeTupleMergeResult{}); cmd != nil {
+				t.Fatal("unchanged setting scheduled a notice")
+			}
+			if model.transientStatus != "" {
+				t.Fatalf("unchanged setting emitted success notice %q", model.transientStatus)
+			}
+		})
 	}
 }
 
@@ -694,8 +729,8 @@ func TestSubmitErrorShowsTransientStatusWithoutPersisting(t *testing.T) {
 		next, _ = updated.Update(msg)
 		updated = next.(*uiModel)
 	}
-	if client.appendedRole != "" || client.appendedText != "" {
-		t.Fatalf("engine is sole persister: client must not persist a run-error entry, got role=%q text=%q", client.appendedRole, client.appendedText)
+	if client.feedback != nil {
+		t.Fatalf("engine is sole persister: client must not persist a run-error entry, got %v", client.feedback)
 	}
 	if updated.transientStatus == "" || updated.transientStatusKind != uiStatusNoticeError {
 		t.Fatalf("expected a transient error status for a submit failure, got status=%q kind=%v", updated.transientStatus, updated.transientStatusKind)

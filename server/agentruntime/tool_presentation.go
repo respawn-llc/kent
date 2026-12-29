@@ -3,6 +3,7 @@ package runtime
 import (
 	"core/server/llm"
 	"core/server/tools"
+	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 	"fmt"
 	"os"
@@ -31,21 +32,13 @@ func normalizeMessageForTranscriptChecked(msg llm.Message, workingDir string) (l
 	return normalized, nil
 }
 
-func normalizeToolCallsForTranscript(calls []llm.ToolCall, workingDir string) []llm.ToolCall {
-	normalized, err := normalizeToolCallsForTranscriptChecked(calls, workingDir)
-	if err != nil {
-		panic(err)
-	}
-	return normalized
-}
-
 func normalizeToolCallsForTranscriptChecked(calls []llm.ToolCall, workingDir string) ([]llm.ToolCall, error) {
 	if len(calls) == 0 {
 		return nil, nil
 	}
 	out := make([]llm.ToolCall, 0, len(calls))
 	for _, call := range calls {
-		normalized, err := normalizeToolCallForTranscriptChecked(call, workingDir)
+		normalized, err := normalizeToolCallForTranscriptChecked(call, workingDir, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -54,27 +47,38 @@ func normalizeToolCallsForTranscriptChecked(calls []llm.ToolCall, workingDir str
 	return out, nil
 }
 
-func normalizeToolCallForTranscript(call llm.ToolCall, workingDir string) llm.ToolCall {
-	normalized, err := normalizeToolCallForTranscriptChecked(call, workingDir)
-	if err != nil {
-		panic(err)
-	}
-	return normalized
-}
-
-func normalizeToolCallForTranscriptChecked(call llm.ToolCall, workingDir string) (llm.ToolCall, error) {
-	normalized := call
-	meta, err := transcriptToolCallMetaChecked(call, workingDir)
+func normalizeToolCallForTranscriptChecked(
+	call llm.ToolCall,
+	workingDir string,
+	shellFields *transcript.ShellArgumentFields,
+) (llm.ToolCall, error) {
+	projection, err := projectToolCallTranscriptPresentation(
+		call,
+		workingDir,
+		callArgumentsExecutable,
+	)
 	if err != nil {
 		return llm.ToolCall{}, err
 	}
+	if shellFields == nil {
+		shellFields = projection.shellFields
+	}
+	return normalizeToolCallWithMeta(call, projection.meta, shellFields)
+}
+
+func normalizeToolCallWithMeta(
+	call llm.ToolCall,
+	meta *transcript.ToolCallMeta,
+	shellFields *transcript.ShellArgumentFields,
+) (llm.ToolCall, error) {
+	normalized := call
 	if meta == nil {
 		return normalized, nil
 	}
-	presentation, err := transcript.TryEncodeToolCallMeta(*meta)
+	presentation, err := transcript.TryEncodeAcceptedToolCallMeta(*meta, shellFields)
 	if err != nil {
 		return llm.ToolCall{}, fmt.Errorf(
-			"encode transcript presentation for tool call %q: %w",
+			"encode accepted tool call presentation for tool call %q: %w",
 			call.ID,
 			err,
 		)
@@ -83,40 +87,72 @@ func normalizeToolCallForTranscriptChecked(call llm.ToolCall, workingDir string)
 	return normalized, nil
 }
 
-func transcriptToolCallMeta(call llm.ToolCall, workingDir string) *transcript.ToolCallMeta {
-	meta, err := transcriptToolCallMetaChecked(call, workingDir)
-	if err != nil {
-		panic(err)
-	}
-	return meta
+type toolCallTranscriptProjection struct {
+	meta        *transcript.ToolCallMeta
+	shellFields *transcript.ShellArgumentFields
 }
 
-func transcriptToolCallMetaChecked(call llm.ToolCall, workingDir string) (*transcript.ToolCallMeta, error) {
-	decoded := transcript.DecodeToolCallMeta(call.Presentation)
+type callArgumentsSource uint8
+
+const (
+	callArgumentsExecutable callArgumentsSource = iota
+	callArgumentsOriginal
+)
+
+func projectToolCallTranscriptPresentation(
+	call llm.ToolCall,
+	workingDir string,
+	argumentsSource callArgumentsSource,
+) (toolCallTranscriptProjection, error) {
+	decoded := transcript.DecodeAcceptedToolCallMeta(call.Presentation)
+	var meta *transcript.ToolCallMeta
 	switch decoded.Kind {
 	case transcript.ToolCallMetaDecodeCurrent, transcript.ToolCallMetaDecodeLegacyNormalized:
 		if decoded.Meta == nil {
-			return nil, fmt.Errorf(
+			return toolCallTranscriptProjection{}, fmt.Errorf(
 				"tool call %q metadata decode outcome %d has no metadata",
 				call.ID,
 				decoded.Kind,
 			)
 		}
-		return decoded.Meta, nil
+		meta = decoded.Meta
 	case transcript.ToolCallMetaDecodeAbsent, transcript.ToolCallMetaDecodeInvalid:
+		meta = buildToolCallMeta(call, workingDir, argumentsSource)
 	default:
-		return nil, fmt.Errorf(
+		return toolCallTranscriptProjection{}, fmt.Errorf(
 			"tool call %q metadata decode returned unknown outcome %d",
 			call.ID,
 			decoded.Kind,
 		)
 	}
-	return buildToolCallMeta(call, workingDir), nil
+	if meta != nil && meta.ToolName == string(toolspec.ToolWriteStdin) &&
+		decoded.Kind != transcript.ToolCallMetaDecodeAbsent &&
+		decoded.Kind != transcript.ToolCallMetaDecodeInvalid {
+		var selectedFields *transcript.ShellArgumentFields
+		input := call.Input
+		if argumentsSource == callArgumentsOriginal {
+			selectedFields = decoded.ShellArgumentFields
+			if call.Custom && call.CustomInput != nil {
+				input = normalizeRuntimeToolInput(*call.CustomInput)
+			}
+		}
+		tools.ProjectWriteStdinArguments(meta, input, selectedFields)
+	}
+	return toolCallTranscriptProjection{
+		meta:        meta,
+		shellFields: decoded.ShellArgumentFields,
+	}, nil
 }
 
-func buildToolCallMeta(call llm.ToolCall, workingDir string) *transcript.ToolCallMeta {
+func buildToolCallMeta(
+	call llm.ToolCall,
+	workingDir string,
+	argumentsSource callArgumentsSource,
+) *transcript.ToolCallMeta {
 	input := call.Input
-	if call.Custom && call.CustomInput != nil &&
+	// Saved custom calls retain provider input separately; unprepared calls may lack executable input.
+	if (argumentsSource == callArgumentsOriginal || len(call.Input) == 0) &&
+		call.Custom && call.CustomInput != nil &&
 		strings.TrimSpace(*call.CustomInput) != "" {
 		input = normalizeRuntimeToolInput(*call.CustomInput)
 	}
@@ -133,41 +169,4 @@ func currentTranscriptDefaultShellPath() string {
 		return shellPath
 	}
 	return strings.TrimSpace(os.Getenv("COMSPEC"))
-}
-
-func decodeToolCallMeta(call llm.ToolCall) *transcript.ToolCallMeta {
-	meta, err := decodeToolCallMetaChecked(call)
-	if err != nil {
-		panic(err)
-	}
-	return meta
-}
-
-func decodeToolCallMetaChecked(call llm.ToolCall) (*transcript.ToolCallMeta, error) {
-	result := transcript.DecodeToolCallMeta(call.Presentation)
-	switch result.Kind {
-	case transcript.ToolCallMetaDecodeAbsent:
-		return nil, nil
-	case transcript.ToolCallMetaDecodeCurrent, transcript.ToolCallMetaDecodeLegacyNormalized:
-		if result.Meta == nil {
-			return nil, fmt.Errorf(
-				"tool call %q metadata decode outcome %d has no metadata",
-				call.ID,
-				result.Kind,
-			)
-		}
-		return result.Meta, nil
-	case transcript.ToolCallMetaDecodeInvalid:
-		return nil, fmt.Errorf(
-			"tool call %q has invalid present transcript presentation: %w",
-			call.ID,
-			result.Cause,
-		)
-	default:
-		return nil, fmt.Errorf(
-			"tool call %q metadata decode returned unknown outcome %d",
-			call.ID,
-			result.Kind,
-		)
-	}
 }

@@ -42,7 +42,7 @@ func TestStopBeforeInputCommitReleasesClaim(t *testing.T) {
 
 func TestBackgroundCompletionDuringPreparationFinishesWithinSubmission(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	seed := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{finalOutputItemResponse("seed")}}, tools.NewRegistry(), Config{})
 	if _, err := seed.SubmitUserMessage(t.Context(), "seed"); err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestBackgroundCompletionDuringPreparationFinishesWithinSubmission(t *testin
 	client := &fakeClient{responses: []llm.Response{
 		finalOutputItemResponse("before completion"), finalOutputItemResponse("after completion"),
 	}}
-	engine := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{
+	engine := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{
 		PromptFacingSnapshotReloader: preparation,
 	})
 	type outcome struct {
@@ -114,7 +114,7 @@ func testInputPreparationOutcome(t *testing.T, stop bool) {
 			preparation := &heldPromptPreparation{started: make(chan struct{}), release: make(chan struct{}), err: preparationErr}
 			client := &fakeClient{responses: []llm.Response{finalOutputItemResponse("done")}}
 			var flushed atomic.Int32
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			seed := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{finalOutputItemResponse("seed")}}, tools.NewRegistry(), Config{})
 			if _, err := seed.SubmitUserMessage(t.Context(), "seed"); err != nil {
 				t.Fatal(err)
@@ -125,7 +125,7 @@ func testInputPreparationOutcome(t *testing.T, stop bool) {
 			if _, err := store.RefreshLockedMainPromptSnapshot(session.LockedMainPromptSnapshot{}); err != nil {
 				t.Fatal(err)
 			}
-			engine := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{
+			engine := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{
 				PromptFacingSnapshotReloader: preparation,
 				OnEvent: func(event Event) {
 					if event.Kind == EventUserMessageFlushed {

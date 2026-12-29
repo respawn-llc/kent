@@ -1,10 +1,10 @@
 package serverapi
 
 import (
-	"sort"
 	"time"
 
 	"core/shared/clientui"
+	"core/shared/runtimeids"
 )
 
 type ObservationQuestion struct {
@@ -12,37 +12,28 @@ type ObservationQuestion struct {
 	Approval *clientui.PendingApproval `json:"approval,omitempty"`
 }
 
-type PendingPromptObservation struct {
-	ID        string
-	CreatedAt time.Time
-	Question  ObservationQuestion
+func (q ObservationQuestion) StepID() runtimeids.StepID {
+	if q.Ask != nil {
+		return q.Ask.StepID
+	}
+	return q.Approval.StepID
 }
 
-func FirstPendingPromptObservation(
-	asks []clientui.PendingAsk,
-	approvals []clientui.PendingApproval,
-) (PendingPromptObservation, bool) {
-	prompts := make([]PendingPromptObservation, 0, len(asks)+len(approvals))
-	for index := range asks {
-		prompts = append(prompts, PendingPromptObservation{
-			ID: string(asks[index].ToolCallID), CreatedAt: asks[index].CreatedAt,
-			Question: ObservationQuestion{Ask: &asks[index]},
-		})
+func (q ObservationQuestion) order() (time.Time, runtimeids.ToolCallID) {
+	if q.Ask != nil {
+		return q.Ask.CreatedAt, q.Ask.ToolCallID
 	}
-	for index := range approvals {
-		prompts = append(prompts, PendingPromptObservation{
-			ID: string(approvals[index].ToolCallID), CreatedAt: approvals[index].CreatedAt,
-			Question: ObservationQuestion{Approval: &approvals[index]},
-		})
+	return q.Approval.CreatedAt, q.Approval.ToolCallID
+}
+
+func (q ObservationQuestion) Earliest(other *ObservationQuestion) *ObservationQuestion {
+	if other == nil {
+		return &q
 	}
-	sort.SliceStable(prompts, func(i, j int) bool {
-		if !prompts[i].CreatedAt.Equal(prompts[j].CreatedAt) {
-			return prompts[i].CreatedAt.Before(prompts[j].CreatedAt)
-		}
-		return prompts[i].ID < prompts[j].ID
-	})
-	if len(prompts) == 0 {
-		return PendingPromptObservation{}, false
+	at, id := q.order()
+	otherAt, otherID := other.order()
+	if at.Before(otherAt) || (at.Equal(otherAt) && id < otherID) {
+		return &q
 	}
-	return prompts[0], true
+	return other
 }

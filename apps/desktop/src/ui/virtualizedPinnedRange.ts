@@ -4,6 +4,44 @@ import {
   type Virtualizer,
   type VirtualItem,
 } from "@tanstack/react-virtual";
+import { useEffect } from "react";
+
+export type ViewportEdges = Readonly<{ older: boolean; newer: boolean }>;
+
+function measureViewportEdges(virtualizer: Virtualizer<HTMLDivElement, Element>): ViewportEdges {
+  const { scrollRect, scrollOffset: offset } = virtualizer;
+  const extent = virtualizer.options.horizontal ? scrollRect?.width : scrollRect?.height;
+  if (extent === undefined) return { older: false, newer: false };
+  const total = virtualizer.getTotalSize();
+  if (total <= extent) return { older: true, newer: true };
+  if (offset === null) return { older: false, newer: false };
+  return { older: offset <= 1, newer: total - extent - offset <= 1 };
+}
+
+export function useViewportItems<TItem>(
+  onViewportItems: ((items: readonly TItem[], edges: ViewportEdges) => void) | undefined,
+  items: readonly TItem[],
+  first: number,
+  virtualizer: Virtualizer<HTMLDivElement, Element>,
+) {
+  const { range } = virtualizer;
+  const start = range?.startIndex;
+  const end = range?.endIndex;
+  const { older, newer } = measureViewportEdges(virtualizer);
+  const visible = start !== undefined && end !== undefined && end >= first;
+  const observed = visible || items.length === 0;
+  useEffect(() => {
+    if (onViewportItems === undefined || !observed) return;
+    onViewportItems(visible ? items.slice(Math.max(0, start - first), end - first + 1) : [], {
+      older,
+      newer,
+    });
+  }, [onViewportItems, items, first, start, end, older, newer, observed, visible]);
+  return {
+    older: onViewportItems === undefined ? undefined : observed && older,
+    newer: onViewportItems === undefined ? undefined : observed && newer,
+  };
+}
 
 export type VirtualizedFlowBlock = Readonly<{
   first: VirtualItem;

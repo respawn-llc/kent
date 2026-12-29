@@ -141,6 +141,17 @@ describe("ApiClient catalog boundary", () => {
     expect(page).not.toHaveProperty("groupInfo");
   });
 
+  it("rejects a Session page for another category", async () => {
+    const client = clientWith(
+      SessionCatalogService.method.page,
+      sessionResult({ category: SessionCategory.SUBAGENT }),
+    );
+
+    expect(client.listSessionPage("project-1", "main", 0)).rejects.toMatchObject({
+      reason: "session_category_mismatch",
+    });
+  });
+
   it("projects terminal Project Home and full Workspace pages", async () => {
     const terminalProjectPage = clientWith(
       ProjectCatalogService.method.listHome,
@@ -164,7 +175,6 @@ describe("ApiClient catalog boundary", () => {
                 updatedAt: { seconds: 1n, nanos: 0 },
               },
             ],
-            generatedAt: { seconds: 1n, nanos: 0 },
           },
         },
       }),

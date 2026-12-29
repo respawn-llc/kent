@@ -11,6 +11,8 @@
 }
 
 .chat-message-assistant {
+  --assistant-outline-width: 1px;
+  container-type: inline-size;
   padding-right: calc(var(--chat-content-max-width) * 0.1);
 }
 
@@ -18,6 +20,19 @@
   width: fit-content;
   min-width: min(100%, var(--chat-message-min-width));
   max-width: 100%;
+}
+
+.chat-message-assistant .chat-message-content {
+  --assistant-outline: calc(2 * var(--assistant-outline-width));
+  --assistant-available: calc(100cqw - var(--assistant-outline));
+  width: max-content;
+  min-width: min(var(--assistant-available), calc(var(--chat-message-min-width) - var(--assistant-outline)));
+  max-width: var(--assistant-available);
+}
+
+/* Fixed-layout tables use the available width rather than an intrinsic track. */
+.chat-message-assistant .chat-message-content:has(.markdown-text table) {
+  width: var(--assistant-available);
 }
 
 .chat-message-content {
@@ -50,7 +65,87 @@
 }
 
 .chat-message-assistant .chat-message-island {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: var(--radius-l);
+  border-inline-width: var(--assistant-outline-width);
   border-bottom-left-radius: var(--space-1);
+}
+
+.chat-assistant-bubble {
+  position: relative;
+}
+
+.chat-assistant-foreground {
+  position: relative;
+  padding: 1px var(--assistant-outline-width);
+}
+
+@property --assistant-arrival-scale {
+  syntax: "<number>";
+  initial-value: 1;
+  inherits: true;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-assistant-bubble[data-entering] {
+    --assistant-arrival-duration: 580ms;
+    animation: assistant-bubble-arrival var(--assistant-arrival-duration) both;
+  }
+
+  .chat-assistant-bubble[data-entering] .chat-message-island {
+    transform-origin: bottom left;
+    transform: scale(var(--assistant-arrival-scale));
+  }
+
+  .chat-assistant-bubble[data-entering] .chat-assistant-foreground {
+    /* Clip the full-size text to the same bottom-left expansion as the surface. */
+    --assistant-uncovered: calc((1 - var(--assistant-arrival-scale)) * 100%);
+    clip-path: inset(var(--assistant-uncovered) var(--assistant-uncovered) 0 0);
+  }
+
+  .chat-assistant-bubble[data-entering] .chat-message-content {
+    animation: assistant-content-arrival var(--assistant-arrival-duration) ease-out both;
+  }
+}
+
+@keyframes assistant-bubble-arrival {
+  0% {
+    --assistant-arrival-scale: 0.02;
+    animation-timing-function: cubic-bezier(0.34, 0, 0.65, 0.55);
+  }
+  32% {
+    --assistant-arrival-scale: 0.36;
+    animation-timing-function: cubic-bezier(0.33, 0.45, 0.59, 1);
+  }
+  74% {
+    --assistant-arrival-scale: 1.022;
+    animation-timing-function: ease-in-out;
+  }
+  91% {
+    --assistant-arrival-scale: 0.996;
+    animation-timing-function: ease-out;
+  }
+  100% {
+    --assistant-arrival-scale: 1;
+  }
+}
+
+@keyframes assistant-content-arrival {
+  0%,
+  22% {
+    opacity: 0;
+    filter: blur(var(--space-1));
+  }
+  58% {
+    opacity: 0.92;
+    filter: blur(1px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px);
+  }
 }
 
 .chat-message-footer {

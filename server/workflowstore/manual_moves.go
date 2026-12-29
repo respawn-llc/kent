@@ -160,7 +160,6 @@ func manualMovePreviewBlockerError(blocker ManualMoveBlocker) error {
 
 func (s *Store) materializeManualMoveTargets(
 	ctx context.Context,
-	q *sqlitegen.Queries,
 	definition workflow.Definition,
 	choice ManualMoveTransitionChoice,
 	currentNodes []workflow.CurrentNode,
@@ -178,6 +177,7 @@ func (s *Store) materializeManualMoveTargets(
 	legacyFallbacks := make([]legacyContinuationSourceFallbackDetail, 0, len(choice.Edges))
 	contextSource := manualMoveContextCurrentNode(currentNodes)
 	priorValues := manualMoveBasePriorValues(currentNodes)
+	wiring := workflow.DeriveWiringWithCatalog(definition, s.roleResolver)
 	for _, edge := range choice.Edges {
 		target, err := currentNodeDefinitionNode(definition, edge.TargetNodeID)
 		if err != nil {
@@ -191,17 +191,17 @@ func (s *Store) materializeManualMoveTargets(
 			}
 			branchKey = &value
 		}
-		materializedTarget, err := materializeTransitionTargetCurrentNode(ctx, q, transitionTargetMaterializationRequest{
-			Definition:                      definition,
-			Edge:                            edge,
-			Source:                          choice.SourceNode,
-			Target:                          target,
-			Catalog:                         s.roleResolver,
-			ResolveRetainedSessionSelection: s.resolveRetainedSessionSelection,
-			ContextTaskID:                   currentNodes[0].Reference.TaskID,
-			ContextCurrentSource:            contextSource,
-			ManualMoveContext:               true,
-			PriorValues:                     priorValues,
+		materializedTarget, err := s.materializeTransitionTargetCurrentNode(ctx, transitionTargetMaterializationRequest{
+			Definition:           definition,
+			Wiring:               wiring,
+			TransitionKey:        workflow.ModelKey(choice.TransitionKey),
+			Edge:                 edge,
+			Source:               choice.SourceNode,
+			Target:               target,
+			ContextTaskID:        currentNodes[0].Reference.TaskID,
+			ContextCurrentSource: contextSource,
+			ManualMoveContext:    true,
+			PriorValues:          priorValues,
 			Value: func(providerNode, _ workflow.ModelKey, outputName string) (string, bool) {
 				value := manualMoveSubmittedOrResolved(providerNode, outputName, environment, submitted)
 				if value == nil {

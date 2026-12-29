@@ -1,4 +1,5 @@
 import type { DescMessage, DescMethod, MessageShape, MessageValidType } from "@app/server-api-contract";
+import type { ChatProjectTarget } from "./chatTypes";
 
 export type RpcSubscription = Readonly<{
   close(): void;
@@ -25,7 +26,7 @@ export type DescriptorSubscriptionInput<
     MessageValidType<EventDescriptor>,
     MessageValidType<CompletionDescriptor>
   >;
-  attachment?: SessionAttachmentTarget;
+  attachment?: SessionAttachmentTarget | ChatProjectTarget;
   establishmentTimeoutMs?: number | null;
   transcriptRejection?: Readonly<{ onInvalidEvent(error: Error): void }>;
 }>;
@@ -49,12 +50,12 @@ export type ProjectAttachment = Readonly<{
 }>;
 
 export type SessionAttachment = Readonly<{
-  projectID: string;
-  workspaceID: string;
-  workspaceRoot: string;
   sessionID: string;
 }>;
 export type SessionAttachmentTarget = Readonly<{ sessionID: string }>;
+export type SessionAttachmentResult =
+  | Readonly<{ kind: "attached"; attachment: SessionAttachment; projectID: string }>
+  | Readonly<{ kind: "unavailable" }>;
 
 export type AttachedProjectDescriptorCall<Method extends DescMethod> = Readonly<{
   projectID: string;
@@ -64,6 +65,7 @@ export type AttachedProjectDescriptorCall<Method extends DescMethod> = Readonly<
 }>;
 
 export type RpcTransport = Readonly<{
+  attachSession(target: SessionAttachmentTarget): Promise<SessionAttachmentResult>;
   callDescriptorAttachedSession<Method extends DescMethod>(
     target: SessionAttachmentTarget,
     method: Method,

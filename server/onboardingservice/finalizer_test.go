@@ -36,7 +36,7 @@ func TestFinalizerEqualInteractiveChoicesRenderIdentically(t *testing.T) {
 	nullHome := t.TempDir()
 	defaultRoot := t.TempDir()
 	defaultHome := t.TempDir()
-	defaultModel := onboardingpb.ModelChoice{Kind: onboardingpb.ModelKind_MODEL_KIND_KNOWN, ModelId: ptr("gpt-6.1-sol")}
+	defaultModel := onboardingpb.ModelChoice{Kind: onboardingpb.ModelKind_MODEL_KIND_KNOWN, ModelId: ptr(config.DefaultModel())}
 	defaultTheme := onboardingpb.Theme_THEME_AUTO
 	defaultSupervisor := &onboardingpb.SupervisorChoice{Frequency: onboardingpb.SupervisorFrequency_SUPERVISOR_FREQUENCY_EDITS}
 
@@ -68,7 +68,7 @@ func TestFinalizerDefaultsSelectSupervisorModelOnlyForFirstPartyOpenAI(t *testin
 		wantSupervisorModel string
 	}{
 		{name: "first-party OpenAI", endpoint: "https://api.openai.com/v1", wantSupervisorModel: "gpt-6-luna"},
-		{name: "OpenAI-compatible provider", endpoint: "http://localhost:1234/v1", wantSupervisorModel: "gpt-6.1-sol"},
+		{name: "OpenAI-compatible provider", endpoint: "http://localhost:1234/v1", wantSupervisorModel: config.DefaultModel()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -80,9 +80,9 @@ func TestFinalizerDefaultsSelectSupervisorModelOnlyForFirstPartyOpenAI(t *testin
 			}
 
 			settings := loadFinalizedConfig(t, root).Settings
-			if settings.Model != "gpt-6.1-sol" || settings.Reviewer.Frequency == "off" || settings.Reviewer.Model != tc.wantSupervisorModel {
-				t.Fatalf("default settings = model %q, Supervisor %q/%q; want gpt-6.1-sol, enabled/%s",
-					settings.Model, settings.Reviewer.Frequency, settings.Reviewer.Model, tc.wantSupervisorModel)
+			if settings.Model != config.DefaultModel() || settings.Reviewer.Frequency == "off" || settings.Reviewer.Model != tc.wantSupervisorModel {
+				t.Fatalf("default settings = model %q, Supervisor %q/%q; want %s, enabled/%s",
+					settings.Model, settings.Reviewer.Frequency, settings.Reviewer.Model, config.DefaultModel(), tc.wantSupervisorModel)
 			}
 		})
 	}
@@ -196,7 +196,7 @@ func TestFinalizerPersistsContextWindowForPendingConnection(t *testing.T) {
 					}
 					if protocol == authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT {
 						manager := auth.NewManager(auth.NewFileStore(config.GlobalAuthConfigPath(config.App{PersistenceRoot: root})), nil)
-						owner = authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, manager, nil), auth.OpenAIOAuthOptions{
+						owner = authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, manager, nil, config.Loaders{}), auth.OpenAIOAuthOptions{
 							HTTPClient: &http.Client{Transport: httpclient.RoundTripFunc(func(_ *http.Request) (*http.Response, error) {
 								return &http.Response{
 									StatusCode: http.StatusOK,
@@ -492,15 +492,12 @@ func TestFinalizerImportsSkillsAndCommandsBeforeConfigWrite(t *testing.T) {
 	skills := createProviderSkillSource(t, home, ".claude")
 	commands := createProviderCommandSource(t, home, ".claude")
 
-	resp, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
+	_, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
 		SkillsImport:   skills,
 		CommandsImport: commands,
 	})
 	if err != nil {
 		t.Fatalf("Finalize: %v", err)
-	}
-	if !resp.Completed {
-		t.Fatal("expected finalize completion")
 	}
 	assertSymlink(t, filepath.Join(root, "skills"))
 	assertSymlink(t, filepath.Join(root, "prompts"))
@@ -521,16 +518,13 @@ func assertFinalizesPersonalProviderImports(t *testing.T, homeEntry string) {
 	skills := createProviderSkillSource(t, home, homeEntry)
 	commands := createProviderCommandSource(t, home, homeEntry)
 
-	resp, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
+	_, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
 		SkillsImport:       skills,
 		CommandsImport:     commands,
 		DisabledSkillNames: []string{"Example"},
 	})
 	if err != nil {
 		t.Fatalf("Finalize: %v", err)
-	}
-	if !resp.Completed {
-		t.Fatal("expected finalize completion")
 	}
 	skillsTarget, err := os.Readlink(filepath.Join(root, "skills"))
 	if err != nil {
@@ -560,7 +554,7 @@ func TestFinalizerImportsSelectedCapabilityFactSkillRoot(t *testing.T) {
 	createSkillDirectory(t, filepath.Join(regularRoot, "regular-example"))
 	providerID := "codex"
 
-	resp, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
+	_, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
 		SkillsImport: &onboardingpb.ImportSelection{
 			Mode:             onboardingpb.ImportMode_IMPORT_MODE_SYMLINK_SOURCE,
 			ImportProviderId: &providerID,
@@ -569,9 +563,6 @@ func TestFinalizerImportsSelectedCapabilityFactSkillRoot(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Finalize: %v", err)
-	}
-	if !resp.Completed {
-		t.Fatal("expected finalize completion")
 	}
 	target, err := os.Readlink(filepath.Join(root, "skills"))
 	if err != nil {
@@ -638,11 +629,11 @@ func TestFinalizerReturnsSelectedProviderDiscoveryError(t *testing.T) {
 	if !errors.As(err, &finalizeErr) {
 		t.Fatalf("error = %T %v, want OnboardingFinalizeError", err, err)
 	}
-	if finalizeErr.Code != serverapi.OnboardingFinalizeImportFailed {
-		t.Fatalf("code = %q, want import_failed", finalizeErr.Code)
+	if !errors.Is(err, serverapi.ErrOnboardingFinalizeImportFailed) {
+		t.Fatalf("code = %q, want import_failed", finalizeErr.Failure.Code)
 	}
-	details := finalizeErr.Details.(serverapi.OnboardingImportFailedDetails)
-	if details.Operation != serverapi.OnboardingImportOperationDiscover || details.ImportProviderID == nil || *details.ImportProviderID != *selection.ImportProviderId ||
+	details := finalizeErr.Failure.GetImportFailed()
+	if details.Operation != onboardingpb.ImportOperation_IMPORT_OPERATION_DISCOVER || details.ImportProviderId == nil || *details.ImportProviderId != *selection.ImportProviderId ||
 		details.SourceRootPath == nil || *details.SourceRootPath != *selection.SourceRootPath {
 		t.Fatalf("details = %+v, want selected provider discover failure", details)
 	}
@@ -739,12 +730,9 @@ func TestFinalizerSkipsImportDiscoveryWhenNoImportsRequested(t *testing.T) {
 	}
 	finalizer := newTestFinalizer(t, root, home)
 
-	resp, err := finalizer.Finalize(context.Background(), &onboardingpb.FinalizeRequest{})
+	_, err := finalizer.Finalize(context.Background(), &onboardingpb.FinalizeRequest{})
 	if err != nil {
 		t.Fatalf("Finalize: %v", err)
-	}
-	if !resp.Completed {
-		t.Fatal("expected finalize completion")
 	}
 	if _, err := os.Stat(filepath.Join(root, "config.toml")); err != nil {
 		t.Fatalf("expected config file: %v", err)
@@ -822,12 +810,12 @@ func TestFinalizerReturnsTargetExistsForRequestedImportBlockedByTarget(t *testin
 	if !errors.As(err, &finalizeErr) {
 		t.Fatalf("error = %T %v, want OnboardingFinalizeError", err, err)
 	}
-	if finalizeErr.Code != serverapi.OnboardingFinalizeImportUnavailable {
-		t.Fatalf("code = %q, want import_unavailable", finalizeErr.Code)
+	if !errors.Is(err, serverapi.ErrOnboardingFinalizeImportUnavailable) {
+		t.Fatalf("code = %q, want import_unavailable", finalizeErr.Failure.Code)
 	}
-	details := finalizeErr.Details.(serverapi.OnboardingImportUnavailableDetails)
-	if details.ReasonCode != serverapi.OnboardingImportReasonTargetExists {
-		t.Fatalf("reason = %q, want target_exists", details.ReasonCode)
+	details := finalizeErr.Failure.GetImportUnavailable()
+	if details.Reason != onboardingpb.ImportUnavailableReason_IMPORT_UNAVAILABLE_REASON_TARGET_EXISTS {
+		t.Fatalf("reason = %q, want target_exists", details.Reason)
 	}
 	if _, err := os.Stat(filepath.Join(root, "config.toml")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("config should remain absent, stat err=%v", err)
@@ -848,8 +836,8 @@ func TestFinalizerRollsBackEarlierImportWhenLaterImportSelectionFails(t *testing
 	if !errors.As(err, &finalizeErr) {
 		t.Fatalf("error = %T %v, want OnboardingFinalizeError", err, err)
 	}
-	if finalizeErr.Code != serverapi.OnboardingFinalizeImportUnavailable {
-		t.Fatalf("code = %q, want import_unavailable", finalizeErr.Code)
+	if !errors.Is(err, serverapi.ErrOnboardingFinalizeImportUnavailable) {
+		t.Fatalf("code = %q, want import_unavailable", finalizeErr.Failure.Code)
 	}
 	if _, err := os.Lstat(filepath.Join(root, "skills")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("skills import should be rolled back, stat err=%v", err)
@@ -904,7 +892,7 @@ func TestFinalizerRejectsDuplicateNormalizedDisabledSkillNames(t *testing.T) {
 	if !errors.As(err, &finalizeErr) {
 		t.Fatalf("error = %T %v, want OnboardingFinalizeError", err, err)
 	}
-	details := finalizeErr.Details.(serverapi.OnboardingInvalidRequestDetails)
+	details := finalizeErr.Failure.GetInvalidRequest()
 	if len(details.FieldErrors) != 1 || details.FieldErrors[0].Field != "disabled_skill_names.1" || details.FieldErrors[0].Code != "duplicate" {
 		t.Fatalf("field errors = %+v, want duplicate second disabled skill", details.FieldErrors)
 	}
@@ -930,7 +918,7 @@ func TestFinalizerRejectsNativeCompactionForSelectedConnection(t *testing.T) {
 	if !errors.As(err, &finalizeErr) {
 		t.Fatalf("error = %T %v, want OnboardingFinalizeError", err, err)
 	}
-	details := finalizeErr.Details.(serverapi.OnboardingInvalidRequestDetails)
+	details := finalizeErr.Failure.GetInvalidRequest()
 	if len(details.FieldErrors) != 1 || details.FieldErrors[0].Field != "compaction" || details.FieldErrors[0].Code != "unsupported_for_provider" {
 		t.Fatalf("field errors = %+v", details.FieldErrors)
 	}
@@ -1101,7 +1089,7 @@ func newTestFinalizerAtEndpoint(t *testing.T, root string, home string, endpoint
 
 func newPendingConnection(t *testing.T, root string, endpoint string) *authservice.BootstrapService {
 	t.Helper()
-	owner := authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, auth.NewManager(auth.NewFileStore(config.GlobalAuthConfigPath(config.App{PersistenceRoot: root})), nil), nil), auth.OpenAIOAuthOptions{})
+	owner := authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, auth.NewManager(auth.NewFileStore(config.GlobalAuthConfigPath(config.App{PersistenceRoot: root})), nil), nil, config.Loaders{}), auth.OpenAIOAuthOptions{})
 	if _, err := os.Stat(filepath.Join(root, "config.toml")); err == nil {
 		return owner
 	}

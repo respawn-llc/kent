@@ -2,6 +2,7 @@ package sessionruntime
 
 import (
 	"context"
+	"core/internal/testharness/testsetup"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/runtimewire"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -16,6 +18,16 @@ import (
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
+
+type supervisorQuestionModel func(context.Context, llm.Request) (llm.Response, error)
+
+func (supervisorQuestionModel) ProviderCapabilities(context.Context) (llm.ProviderCapabilities, error) {
+	return llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true}, nil
+}
+
+func (f supervisorQuestionModel) Generate(ctx context.Context, request llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
+	return f(ctx, request)
+}
 
 type supervisorModelExchange struct {
 	request llm.Request
@@ -76,23 +88,30 @@ func newSupervisorTurnHarnessContext(t *testing.T, ctx context.Context, addition
 	filesystem := runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot)
 	filesystem.Access.ProjectID = projectID
 	plan, err := NewAgentRuntimePlan(AgentRuntimePlanOptions{
-		Settings: settings, Client: model(h.main),
-		EnabledTools:      append([]toolspec.ID{toolspec.ToolAskQuestion}, additionalTools...),
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: filesystem,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		ProviderCapabilitiesOverride: &llm.ProviderCapabilities{
-			ProviderID: "openai", SupportsResponsesAPI: true, IsOpenAIFirstParty: true,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			Client:            model(h.main),
+			MainWorkspaceRoot: fixture.config.WorkspaceRoot,
+			FilesystemContext: filesystem,
+			ProviderCapabilitiesOverride: &llm.ProviderCapabilities{
+				ProviderID: "openai", SupportsResponsesAPI: true, IsOpenAIFirstParty: true,
+			},
+			ReviewerClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+				return reviewer, nil
+			},
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				EnabledTools:          append([]toolspec.ID{toolspec.ToolAskQuestion}, additionalTools...),
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
 		},
-		ReviewerClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
-			return reviewer, nil
-		}),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.authority = NewAuthority(AuthorityOptions{
-		PersistenceRoot:               fixture.config.PersistenceRoot,
+		ConnectionResolver:            fixture.connections,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
@@ -164,49 +183,70 @@ func supervisorFinalResponse(content string) llm.Response {
 	}
 }
 
-func (h *supervisorTurnHarness) finishOriginal(t *testing.T) supervisorModelExchange {
+func (h *supervisorTurnHarness) finishOriginal(t *testing.T) (supervisorModelExchange, ExecutionHandle) {
 	t.Helper()
 	handle := h.startHuman(t)
 	h.awaitModel(t, h.main).reply <- supervisorFinalResponse("Done")
 	review := h.awaitModel(t, h.reviewer)
-	if _, err := handle.Wait(h.ctx); err != nil {
+	if err := handle.Wait(h.ctx); err != nil {
 		t.Fatalf("finish original execution: %v", err)
 	}
 	if _, live := h.authority.SessionExecution(h.sessionID); live {
 		t.Fatal("original execution did not retire")
 	}
-	return review
+	return review, handle
+}
+
+func (h *supervisorTurnHarness) startQuestion(t *testing.T) (ExecutionHandle, authorityPromptEvent) {
+	t.Helper()
+	review, original := h.finishOriginal(t)
+	review.reply <- supervisorFinalResponse(`{"suggestions":["Ask before proceeding."]}`)
+	h.awaitModel(t, h.main).reply <- llm.Response{
+		Assistant: llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary)},
+		ToolCalls: []llm.ToolCall{{
+			ID: "supervisor-question", Name: string(toolspec.ToolAskQuestion),
+			Input: json.RawMessage(`{"question":"Proceed?"}`),
+		}},
+		Usage: llm.Usage{WindowTokens: 200000},
+	}
+	var pending authorityPromptEvent
+	select {
+	case pending = <-h.prompts:
+	case <-h.ctx.Done():
+		t.Fatal("Supervisor question was not published")
+	}
+	handle, live := h.authority.SessionExecution(h.sessionID)
+	if !live || handle.Scope().ID() != pending.scopeID || handle.Scope().ID() == original.Scope().ID() {
+		t.Fatal("Supervisor question was not owned by a new current exact execution")
+	}
+	return handle, pending
+}
+
+func TestSupervisorQuestionAfterOriginalExecutionRetires(t *testing.T) {
+	h := newSupervisorTurnHarness(t)
+	handle, pending := h.startQuestion(t)
+	if err := resolveAuthorityQuestionForTest(h.authority, h.sessionID, pending.stepID, pending.requestID, testQuestionResolution("yes")); err != nil {
+		t.Fatalf("answer Supervisor question through Authority: %v", err)
+	}
+	h.awaitModel(t, h.main).reply <- supervisorFinalResponse("Done")
+	if err := handle.Wait(h.ctx); err != nil {
+		t.Fatalf("Supervisor follow-up did not complete: %v", err)
+	}
+	if _, live := h.authority.SessionExecution(h.sessionID); live {
+		t.Fatal("answered Supervisor execution remained current")
+	}
 }
 
 func TestSupervisorStartedQuestionCanBeInterrupted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newSupervisorTurnHarnessContext(t, t.Context())
-		review := h.finishOriginal(t)
-		review.reply <- supervisorFinalResponse(`{"suggestions":["Ask before proceeding."]}`)
-		h.awaitModel(t, h.main).reply <- llm.Response{
-			Assistant: llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary)},
-			ToolCalls: []llm.ToolCall{{
-				ID: "supervisor-interrupt-question", Name: string(toolspec.ToolAskQuestion),
-				Input: json.RawMessage(`{"question":"Proceed?"}`),
-			}},
-			Usage: llm.Usage{WindowTokens: 200000},
-		}
-		var pending authorityPromptEvent
-		select {
-		case pending = <-h.prompts:
-		case <-h.ctx.Done():
-			t.Fatal("Supervisor question was not published")
-		}
-		handle, live := h.authority.SessionExecution(h.sessionID)
-		if !live || handle.Scope().ID() != pending.scopeID {
-			t.Fatal("Supervisor question has no current exact execution")
-		}
+		handle, pending := h.startQuestion(t)
 		time.Sleep(4 * time.Minute)
 		assertLifecycleRuntimeAvailable(t, h.authority, h.sessionID, true)
 		if interrupted, err := h.authority.InterruptSession(h.ctx, h.sessionID); err != nil || !interrupted {
 			t.Fatalf("interrupt Supervisor question = (%t, %v)", interrupted, err)
 		}
-		if _, err := handle.Wait(h.ctx); !errors.Is(err, context.Canceled) {
+		if err := handle.Wait(h.ctx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Supervisor execution result = %v, want canceled", err)
 		}
 		select {
@@ -307,7 +347,7 @@ func (h *supervisorTurnHarness) awaitSteer(t *testing.T, steered <-chan error) {
 
 func TestSupervisorTurnStaysMarkedThroughOrdinarySteerAndResetsAtIdle(t *testing.T) {
 	h := newSupervisorTurnHarness(t)
-	review := h.finishOriginal(t)
+	review, _ := h.finishOriginal(t)
 	review.reply <- supervisorFinalResponse(`{"suggestions":["Reconsider the result."]}`)
 	followUp := h.awaitModel(t, h.main)
 	requireSupervisorRequestMessage(t, followUp.request, llm.MessageTypeReviewerFeedback)
@@ -333,7 +373,7 @@ func TestSupervisorTurnStaysMarkedThroughOrdinarySteerAndResetsAtIdle(t *testing
 		t.Fatalf("ordinary steer cleared Supervisor activity: %s", activity)
 	}
 	afterSteer.reply <- supervisorFinalResponse("Verified")
-	if _, err := handle.Wait(h.ctx); err != nil {
+	if err := handle.Wait(h.ctx); err != nil {
 		t.Fatalf("finish Supervisor turn: %v", err)
 	}
 	h.awaitActivity(t, runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE)
@@ -350,7 +390,7 @@ func TestSupervisorTurnStaysMarkedThroughOrdinarySteerAndResetsAtIdle(t *testing
 	h.awaitModel(t, h.main).reply <- supervisorFinalResponse("Next task complete")
 	nextReview := h.awaitModel(t, h.reviewer)
 	nextReview.reply <- supervisorFinalResponse(`{"suggestions":[]}`)
-	if _, err := next.Wait(h.ctx); err != nil {
+	if err := next.Wait(h.ctx); err != nil {
 		t.Fatalf("finish next ordinary turn: %v", err)
 	}
 	h.awaitActivity(t, runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE)
@@ -358,7 +398,7 @@ func TestSupervisorTurnStaysMarkedThroughOrdinarySteerAndResetsAtIdle(t *testing
 
 func TestSupervisorFeedbackJoinsBusyHumanExactExecution(t *testing.T) {
 	h := newSupervisorTurnHarness(t)
-	review := h.finishOriginal(t)
+	review, _ := h.finishOriginal(t)
 	second := h.startHuman(t)
 	working := h.awaitModel(t, h.main)
 	if h.engine.HasPendingRuntimeOperations() {
@@ -390,7 +430,7 @@ func TestSupervisorFeedbackJoinsBusyHumanExactExecution(t *testing.T) {
 		t.Fatalf("busy Supervisor feedback activity = %s", activity)
 	}
 	withFeedback.reply <- supervisorFinalResponse("Checked")
-	if _, err := second.Wait(h.ctx); err != nil {
+	if err := second.Wait(h.ctx); err != nil {
 		t.Fatalf("finish human execution with Supervisor feedback: %v", err)
 	}
 	h.awaitActivity(t, runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE)
@@ -403,10 +443,10 @@ func TestSupervisorFeedbackJoinsBusyHumanExactExecution(t *testing.T) {
 
 func TestSupervisorFinalBoundarySteerKeepsQuestionOwned(t *testing.T) {
 	h := newSupervisorTurnHarness(t)
-	review := h.finishOriginal(t)
+	review, _ := h.finishOriginal(t)
 	review.reply <- supervisorFinalResponse(`{"suggestions":["Reconsider the result."]}`)
 	followUp := h.awaitModel(t, h.main)
-	originalRun, err := h.engine.CaptureActiveRunResult(h.ctx)
+	originalRun, err := h.engine.CaptureActiveRunResult()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +455,7 @@ func TestSupervisorFinalBoundarySteerKeepsQuestionOwned(t *testing.T) {
 	h.awaitSteer(t, steered)
 	afterSteer := h.awaitModel(t, h.main)
 	requireSupervisorRequestMessage(t, afterSteer.request, llm.MessageTypeAgentSteer)
-	continuedRun, err := h.engine.CaptureActiveRunResult(h.ctx)
+	continuedRun, err := h.engine.CaptureActiveRunResult()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,14 +486,14 @@ func TestSupervisorFinalBoundarySteerKeepsQuestionOwned(t *testing.T) {
 		t.Fatalf("answer final-boundary question: %v", err)
 	}
 	h.awaitModel(t, h.main).reply <- supervisorFinalResponse("Verified")
-	if _, err := current.Wait(h.ctx); err != nil {
+	if err := current.Wait(h.ctx); err != nil {
 		t.Fatalf("finish final-boundary continuation: %v", err)
 	}
-	original, err := originalRun.Wait()
+	original, err := originalRun.Wait(h.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	continued, err := continuedRun.Wait()
+	continued, err := continuedRun.Wait(h.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

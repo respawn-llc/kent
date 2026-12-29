@@ -53,7 +53,7 @@ func (g *Gateway) resolveAttachedProjectWorkspace(ctx context.Context, request *
 			return "", "", err
 		}
 		switch resolution.Kind {
-		case metadata.ProjectWorkspacePathUnregistered:
+		case metadata.ProjectWorkspacePathUnregistered, metadata.ProjectWorkspacePathOtherProject:
 			return "", "", errors.Join(
 				serverapi.ErrWorkspaceNotRegistered,
 				fmt.Errorf("workspace %q is not attached to project %q", resolution.CanonicalRoot, request.ProjectId),

@@ -131,12 +131,11 @@ type Definition struct {
 }
 
 type NodeGroup struct {
-	WorkflowID    runtimeids.WorkflowID
-	ID            string
-	Key           ModelKey
-	DisplayName   *string
-	SortOrder     int64
-	MemberNodeIDs []NodeID
+	WorkflowID  runtimeids.WorkflowID
+	ID          string
+	Key         ModelKey
+	DisplayName *string
+	SortOrder   int64
 }
 
 type Node interface {
@@ -422,6 +421,13 @@ func (edge Edge) Canonical() Edge {
 	edge.InputBindings = append([]InputBinding(nil), edge.InputBindings...)
 	edge.OutputRequirements = append([]OutputRequirement(nil), edge.OutputRequirements...)
 	return edge
+}
+
+type CompletionTransition struct {
+	ID          string
+	DisplayName string
+	Description string
+	Parameters  []Parameter
 }
 
 type Parameter struct {

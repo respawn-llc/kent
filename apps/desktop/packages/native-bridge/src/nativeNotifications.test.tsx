@@ -1,0 +1,47 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, describe, expect, it } from "bun:test";
+import { createTauriNativeNotifications } from "./index";
+
+const originalNotification = Object.getOwnPropertyDescriptor(window, "Notification");
+
+afterEach(() => {
+  clearMocks();
+  if (originalNotification) {
+    Object.defineProperty(window, "Notification", originalNotification);
+  } else {
+    Reflect.deleteProperty(window, "Notification");
+  }
+});
+
+describe("desktop notification authorization", () => {
+  it("reads the actual macOS authorization and requests permission when undetermined", async () => {
+    Object.defineProperty(window, "Notification", {
+      configurable: true,
+      value: { permission: "granted" },
+    });
+    let permission = "prompt";
+    mockIPC((command) => {
+      if (command === "attention_notification_permission_state") return permission;
+      if (command === "request_attention_notification_permission") {
+        permission = "granted";
+        return permission;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const notifications = createTauriNativeNotifications({ platform: "macos" });
+
+    expect(await notifications.permissionState()).toBe("prompt");
+    expect(await notifications.requestPermission()).toBe("granted");
+    expect(await notifications.permissionState()).toBe("granted");
+  });
+
+  it("reports denied authorization from the platform", async () => {
+    mockIPC((command) => {
+      if (command === "attention_notification_permission_state") return "denied";
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const notifications = createTauriNativeNotifications({ platform: "macos" });
+
+    expect(await notifications.permissionState()).toBe("denied");
+  });
+});

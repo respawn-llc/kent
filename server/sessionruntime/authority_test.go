@@ -17,6 +17,7 @@ import (
 	"core/internal/testharness/runtimewirefixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
@@ -24,7 +25,6 @@ import (
 	shelltool "core/server/tools/shell"
 	"core/server/workflow"
 	"core/server/workflowruntime"
-	"core/shared/clientui"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
@@ -71,9 +71,10 @@ func TestAuthorityShutdownDuringResourceRetirement(t *testing.T) {
 		resume:                  make(chan struct{}),
 	}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-		ResourceLifecycle: lifecycle,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ResourceLifecycle:  lifecycle,
 	})
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	attachment := openLifecycleRuntime(t, authority, lifecycleSessionID(t, fixture), &plan)
@@ -130,9 +131,10 @@ func TestDestructiveSessionAdmissionHasOneAtomicWinner(t *testing.T) {
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	lifecycle := &authorityAutoReleaseLifecycle{}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-		ResourceLifecycle: lifecycle,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ResourceLifecycle:  lifecycle,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -239,7 +241,7 @@ func TestDestructiveSessionAdmissionHasOneAtomicWinner(t *testing.T) {
 	}
 }
 
-func TestWithExactExecutionsDoesNotBlockTaskExecutionObservation(t *testing.T) {
+func TestWithExactExecutionDoesNotBlockTaskExecutionObservation(t *testing.T) {
 	sleepPath, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Skipf("sleep executable unavailable: %v", err)
@@ -250,8 +252,9 @@ func TestWithExactExecutionsDoesNotBlockTaskExecutionObservation(t *testing.T) {
 			t.Errorf("close authority: %v", err)
 		}
 	})
-	handle, err := authority.StartScriptExecution(context.Background(), ScriptExecutionRequest{
-		Command: ScriptCommand{Path: sleepPath, Args: []string{"30"}},
+	handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
+		Workflow: workflowExecutionRefForTest(t, "task-exact-observation", "node-exact-observation", nil),
+		Command:  ScriptCommand{Path: sleepPath, Args: []string{"30"}},
 	})
 	if err != nil {
 		t.Fatalf("start script execution: %v", err)
@@ -264,7 +267,7 @@ func TestWithExactExecutionsDoesNotBlockTaskExecutionObservation(t *testing.T) {
 	release := make(chan struct{})
 	operationDone := make(chan error, 1)
 	go func() {
-		operationDone <- authority.WithExactExecutions([]ExecutionHandle{handle}, func() error {
+		operationDone <- authority.WithExactExecution(handle, func() error {
 			close(entered)
 			<-release
 			return nil
@@ -326,7 +329,7 @@ func TestWorkflowTaskExecutionReadSnapshotDoesNotWaitForLifecycleSelection(t *te
 		Command:  ScriptCommand{Path: sleepPath, Args: []string{"30"}},
 	})
 	if err != nil {
-		t.Fatalf("StartScriptExecution: %v", err)
+		t.Fatalf("start detached Script execution: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = handle.Stop(context.Background())
@@ -399,7 +402,7 @@ func TestWorkflowManualMoveSelectionDoesNotRetainAuthorityOwnership(t *testing.T
 		Command:  ScriptCommand{Path: sleepPath, Args: []string{"30"}},
 	})
 	if err != nil {
-		t.Fatalf("StartScriptExecution: %v", err)
+		t.Fatalf("start detached Script execution: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = handle.Stop(context.Background())
@@ -454,8 +457,9 @@ func TestAuthorityCloseCancelsLifecycleStartWaitingForSessionAdmission(t *testin
 	fixture := newSessionRuntimeFixture(t)
 	sessionID := lifecycleSessionID(t, fixture)
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	descriptor := mustOpenSessionDescriptor(t, sessionID)
 
@@ -583,7 +587,7 @@ func (f authorityPromptFeed) PromptPendingScope(scope ExecutionScope, req tools.
 	if err != nil {
 		return err
 	}
-	f <- authorityPromptEvent{resource: resource, scopeID: scope.ID(), stepID: stepID, requestID: req.ToolCallID}
+	f <- authorityPromptEvent{resource: resource, scopeID: scope.ID(), stepID: stepID, requestID: string(req.ToolCallID)}
 	return nil
 }
 
@@ -620,7 +624,7 @@ func (l *authorityAutoReleaseLifecycle) ResourceDraining(context.Context, AgentR
 }
 
 func TestOpenRuntimeReturnsRunLoggerCreationError(t *testing.T) {
-	fixture := newSessionRuntimeFixture(t)
+	fixture := newSessionRuntimeFixtureWithPersistence(t, nil, true)
 	sessionID, err := runtimeids.ParseSessionID(fixture.store.Meta().SessionID)
 	if err != nil {
 		t.Fatalf("parse session id: %v", err)
@@ -646,60 +650,6 @@ func TestOpenRuntimeReturnsRunLoggerCreationError(t *testing.T) {
 	}
 }
 
-func TestNewLazyWithIDUsesExactCanonicalSessionIdentity(t *testing.T) {
-	containerDir := t.TempDir()
-	sessionID := runtimeids.NewSessionID()
-	store, err := session.NewLazyWithID(
-		sessionID,
-		containerDir,
-		"sessions",
-		t.TempDir(),
-		sessioncontract.SessionCategoryMain,
-	)
-	if err != nil {
-		t.Fatalf("new lazy with id: %v", err)
-	}
-	if store.Meta().SessionID != sessionID.String() {
-		t.Fatalf("session id = %q, want %q", store.Meta().SessionID, sessionID)
-	}
-	wantDir := filepath.Join(containerDir, sessionID.String())
-	if store.Dir() != wantDir {
-		t.Fatalf("session dir = %q, want %q", store.Dir(), wantDir)
-	}
-}
-
-func TestNewLazyWithIDRejectsNonCanonicalNewSessionIdentity(t *testing.T) {
-	for name, sessionID := range map[string]runtimeids.SessionID{
-		"zero": {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := session.NewLazyWithID(
-				sessionID,
-				t.TempDir(),
-				"sessions",
-				t.TempDir(),
-				sessioncontract.SessionCategoryMain,
-			)
-			if err == nil {
-				t.Fatal("new lazy session accepted a non-canonical identity")
-			}
-		})
-	}
-}
-
-func TestNewLazyWithIDPreservesCategoryValidation(t *testing.T) {
-	_, err := session.NewLazyWithID(
-		runtimeids.NewSessionID(),
-		t.TempDir(),
-		"sessions",
-		t.TempDir(),
-		sessioncontract.SessionCategory("invalid"),
-	)
-	if err == nil {
-		t.Fatal("new lazy session accepted an invalid category")
-	}
-}
-
 func TestExecutionRetirementKeepsRetainedRuntimeSteerableUntilDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newSessionRuntimeFixture(t)
@@ -707,9 +657,10 @@ func TestExecutionRetirementKeepsRetainedRuntimeSteerableUntilDrain(t *testing.T
 		plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 		lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 		authority := NewAuthority(AuthorityOptions{
-			PersistenceRoot:   fixture.config.PersistenceRoot,
-			StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-			ResourceLifecycle: lifecycle,
+			ConnectionResolver: fixture.connections,
+			OpenRunLog:         testsetup.OpenMemoryRunLog,
+			StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+			ResourceLifecycle:  lifecycle,
 		})
 		t.Cleanup(func() {
 			if err := authority.Close(context.Background()); err != nil {
@@ -745,7 +696,7 @@ func TestExecutionRetirementKeepsRetainedRuntimeSteerableUntilDrain(t *testing.T
 		}
 
 		close(finishExecution)
-		if _, err := handle.Wait(context.Background()); err != nil {
+		if err := handle.Wait(context.Background()); err != nil {
 			t.Fatalf("wait ownerless execution: %v", err)
 		}
 		if err := authority.WithRuntime(context.Background(), resource, func(ctx context.Context, engine *runtime.Engine) error {
@@ -807,9 +758,10 @@ func waitRuntimeUnavailable(t *testing.T, authority *Authority, resource runtime
 func newAuthorityWithEventFeed(t *testing.T, fixture sessionRuntimeFixture, feed AgentResourceEventFeed) *Authority {
 	t.Helper()
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
-		EventFeed:       feed,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		EventFeed:          feed,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -848,8 +800,9 @@ func TestExactWorkflowExecutionCannotBeLiveAsAgentAndScript(t *testing.T) {
 	}
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -920,12 +873,12 @@ func TestDetachedScriptAdmissionRunsAfterValidationAndBeforePublication(t *testi
 	}
 	admitted := false
 	handle, launch, err := detached.Publish(context.Background(), func() error {
-		if authority.workflowExecutionLocked(ref, detached.workflowKey) != nil {
+		if authority.workflowExecutionByCurrentNodeLocked(ref) != nil {
 			return errors.New("Script became live before durable admission")
 		}
 		admitted = true
 		return nil
-	}, nil)
+	})
 	if err != nil || !admitted {
 		t.Fatalf("publish detached Script: admitted=%t err=%v", admitted, err)
 	}
@@ -939,7 +892,7 @@ func TestDetachedScriptAdmissionRunsAfterValidationAndBeforePublication(t *testi
 		t.Fatalf("Script publication after admission = %+v, %v", snapshot, err)
 	}
 	launch()
-	if _, err := handle.Wait(context.Background()); err != nil {
+	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("wait Script: %v", err)
 	}
 }
@@ -960,7 +913,7 @@ func TestDetachedScriptAdmissionFailurePublishesNoExactState(t *testing.T) {
 		t.Fatalf("prepare detached Script: %v", err)
 	}
 	admissionErr := errors.New("durable admission rejected")
-	if _, _, err := detached.Publish(context.Background(), func() error { return admissionErr }, nil); !errors.Is(err, admissionErr) {
+	if _, _, err := detached.Publish(context.Background(), func() error { return admissionErr }); !errors.Is(err, admissionErr) {
 		t.Fatalf("publish error = %v, want %v", err, admissionErr)
 	}
 	snapshots, err := authority.CurrentScopedTaskExecutionSnapshots(
@@ -1026,7 +979,7 @@ func TestDetachedScriptPublicationDoesNotChangeDispositionAfterOwnerEntry(t *tes
 		return detached.Publish(ctx, func() error {
 			close(admitted)
 			return nil
-		}, nil)
+		})
 	})
 	if result.err != nil {
 		t.Fatalf("publication changed disposition after owner entry: %v", result.err)
@@ -1037,7 +990,7 @@ func TestDetachedScriptPublicationDoesNotChangeDispositionAfterOwnerEntry(t *tes
 		t.Fatal("publication skipped durable admission after owner entry")
 	}
 	result.launch()
-	if _, err := result.handle.Wait(context.Background()); err != nil {
+	if err := result.handle.Wait(context.Background()); err != nil {
 		t.Fatalf("wait Script: %v", err)
 	}
 }
@@ -1195,10 +1148,11 @@ func TestTerminalScriptIsNotRunningWhileCleanupCompletes(t *testing.T) {
 		}
 	})
 	taskID := workflow.TaskID("task-terminal-script")
+	ref := workflowExecutionRefForTest(t, taskID, "node-terminal-script", nil)
 	finalizeStarted := make(chan struct{})
 	releaseFinalize := make(chan struct{})
 	handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
-		Workflow: workflowExecutionRefForTest(t, taskID, "node-terminal-script", nil),
+		Workflow: ref,
 		Command:  ScriptCommand{Path: truePath},
 		Finalize: func(context.Context, ExecutionScope, ScriptResult, error) error {
 			close(finalizeStarted)
@@ -1207,7 +1161,7 @@ func TestTerminalScriptIsNotRunningWhileCleanupCompletes(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("StartScriptExecution: %v", err)
+		t.Fatalf("start detached Script execution: %v", err)
 	}
 	t.Cleanup(func() {
 		select {
@@ -1237,10 +1191,84 @@ func TestTerminalScriptIsNotRunningWhileCleanupCompletes(t *testing.T) {
 	if selectionCalled {
 		t.Fatal("terminal Script cleanup authorized Task Interrupt")
 	}
+	if _, live := authority.ExecutionByScope(handle.Scope().ID()); !live {
+		t.Fatal("terminal Script lost its completion scope")
+	}
+	if _, live := authority.ExecutionByCurrentNode(ref.ProjectID, ref.WorkflowID, ref.CurrentNode); live {
+		t.Fatal("finalizing Script still occupies its Current Node")
+	}
+	next, err := authority.PrepareDetachedScriptExecution(t.Context(), DetachedScriptExecutionRequest{
+		Workflow: ref, Command: ScriptCommand{Path: truePath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Cancel()
+	successor, launch, err := next.Publish(t.Context(), func() error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer launch()
 
 	close(releaseFinalize)
-	if _, err := handle.Wait(context.Background()); err != nil {
+	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("Wait: %v", err)
+	}
+	if live, ok := authority.ExecutionByCurrentNode(ref.ProjectID, ref.WorkflowID, ref.CurrentNode); !ok || live.Scope().ID() != successor.Scope().ID() {
+		t.Fatal("retiring Script displaced its successor")
+	}
+}
+
+func TestDetachedScriptFinalizerReceivesBoundedOutputAndProcessFailure(t *testing.T) {
+	shellPath, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("shell executable unavailable: %v", err)
+	}
+	for _, exitCode := range []int{0, 23} {
+		t.Run(fmt.Sprint(exitCode), func(t *testing.T) {
+			authority := NewAuthority(AuthorityOptions{})
+			t.Cleanup(func() { _ = authority.Close(context.Background()) })
+			outputLimit := 4
+			var result ScriptResult
+			var runErr error
+			finalizeErr := errors.New("finalizer failed")
+			handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
+				Workflow: workflowExecutionRefForTest(t, "task-script-output", "node-script-output", nil),
+				Command: ScriptCommand{
+					Path: shellPath, Args: []string{"-c", fmt.Sprintf("printf 123456; printf abcdef >&2; exit %d", exitCode)},
+					OutputLimitBytes: &outputLimit,
+				},
+				Finalize: func(_ context.Context, _ ExecutionScope, captured ScriptResult, failure error) error {
+					result, runErr = captured, failure
+					return finalizeErr
+				},
+			})
+			if err != nil {
+				t.Fatalf("start detached Script: %v", err)
+			}
+			waitErr := handle.Wait(t.Context())
+			if !errors.Is(waitErr, finalizeErr) {
+				t.Fatalf("wait error = %v, want finalizer failure", waitErr)
+			}
+			if string(result.Stdout) != "1234" || string(result.Stderr) != "abcd" {
+				t.Fatalf("captured output = %q, %q", result.Stdout, result.Stderr)
+			}
+			if !result.StdoutOverflow || !result.StderrOverflow || result.Canceled {
+				t.Fatalf("capture flags = %+v", result)
+			}
+			if exitCode == 0 {
+				if runErr != nil {
+					t.Fatalf("successful process error = %v", runErr)
+				}
+				return
+			}
+			for _, failure := range []error{runErr, waitErr} {
+				var exitErr *exec.ExitError
+				if !errors.As(failure, &exitErr) || exitErr.ExitCode() != exitCode {
+					t.Fatalf("process failure = %v, want exit code %d", failure, exitCode)
+				}
+			}
+		})
 	}
 }
 
@@ -1267,7 +1295,7 @@ func TestScriptStartupFailureLeavesNoWorkflowRunningOrInterruptibleState(t *test
 		},
 	})
 	if err != nil {
-		t.Fatalf("StartScriptExecution: %v", err)
+		t.Fatalf("start detached Script execution: %v", err)
 	}
 	t.Cleanup(func() {
 		select {
@@ -1307,8 +1335,9 @@ func TestStaleRuntimeReferenceCannotAffectReplacement(t *testing.T) {
 	}
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -1335,7 +1364,7 @@ func TestStaleRuntimeReferenceCannotAffectReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replace runtime: %v", err)
 	}
-	if _, err := replacement.Wait(context.Background()); err != nil {
+	if err := replacement.Wait(context.Background()); err != nil {
 		t.Fatalf("wait replacement execution: %v", err)
 	}
 	second, err := authority.OpenRuntime(context.Background(), RuntimeOpenRequest{
@@ -1351,13 +1380,9 @@ func TestStaleRuntimeReferenceCannotAffectReplacement(t *testing.T) {
 	}
 
 	var staleCallbackCalls int
-	staleErr := authority.WithRuntime(context.Background(), first, func(_ context.Context, engine *runtime.Engine) error {
+	staleErr := authority.WithRuntime(context.Background(), first, func(context.Context, *runtime.Engine) error {
 		staleCallbackCalls++
-		thinking, err := workflow.NewThinkingValue("max")
-		if err != nil {
-			return err
-		}
-		return engine.SetWorkflowThinkingValue(thinking)
+		return nil
 	})
 	if staleErr == nil {
 		t.Fatal("stale assignment callback unexpectedly succeeded")
@@ -1382,9 +1407,10 @@ func TestResourceReplacementDoesNotWaitForObservation(t *testing.T) {
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 2)}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-		ResourceLifecycle: lifecycle,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ResourceLifecycle:  lifecycle,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -1433,7 +1459,7 @@ func TestResourceReplacementDoesNotWaitForObservation(t *testing.T) {
 	if outcome.err != nil {
 		t.Fatalf("replace after retained generation drain: %v", outcome.err)
 	}
-	if _, err := outcome.handle.Wait(context.Background()); err != nil {
+	if err := outcome.handle.Wait(context.Background()); err != nil {
 		t.Fatalf("wait replacement: %v", err)
 	}
 }
@@ -1491,14 +1517,14 @@ func TestResourceReplacementWaitsForCurrentExecutionToFinish(t *testing.T) {
 
 	close(releaseCurrent)
 	released = true
-	if _, err := current.Wait(context.Background()); err != nil {
+	if err := current.Wait(context.Background()); err != nil {
 		t.Fatalf("wait current execution: %v", err)
 	}
 	outcome := <-replaced
 	if outcome.err != nil {
 		t.Fatalf("replace after current execution finished: %v", outcome.err)
 	}
-	if _, err := outcome.handle.Wait(context.Background()); err != nil {
+	if err := outcome.handle.Wait(context.Background()); err != nil {
 		t.Fatalf("wait replacement execution: %v", err)
 	}
 }
@@ -1519,7 +1545,7 @@ func TestAgentExecutionBindsAndClearsShellCorrelation(t *testing.T) {
 		return llm.Response{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("scoped"), Phase: textutil.Value(llm.MessagePhaseCommentary)},
 			ToolCalls: []llm.ToolCall{{
-				ID:    callID,
+				ID:    runtimeids.ToolCallID(callID),
 				Name:  string(toolspec.ToolExecCommand),
 				Input: json.RawMessage(`{"cmd":"sleep 5","shell":"/bin/sh","login":false,"yield_time_ms":20}`),
 			}},
@@ -1540,18 +1566,24 @@ func TestAgentExecutionBindsAndClearsShellCorrelation(t *testing.T) {
 	settings.ShellOutputMaxChars = 16_000
 	settings.Reviewer.Frequency = "off"
 	plan, err := NewAgentRuntimePlan(AgentRuntimePlanOptions{
-		Settings:          settings,
-		EnabledTools:      []toolspec.ID{toolspec.ToolExecCommand},
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		Client:                client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: fixture.config.WorkspaceRoot,
+			FilesystemContext: runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
+			Client:            client,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				EnabledTools:          []toolspec.ID{toolspec.ToolExecCommand},
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
+		},
 	})
 	if err != nil {
 		t.Fatalf("new runtime plan: %v", err)
 	}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:               fixture.config.PersistenceRoot,
+		ConnectionResolver:            fixture.connections,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
 		Background:                    manager,
@@ -1611,7 +1643,7 @@ func TestAgentExecutionBindsAndClearsShellCorrelation(t *testing.T) {
 		t.Fatalf("start scoped process: %v", startResult.err)
 	}
 	scoped := startResult.snapshot
-	if _, err := handle.Wait(context.Background()); err != nil {
+	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("wait agent execution: %v", err)
 	}
 	resource, ok := handle.Scope().Resource()
@@ -1652,10 +1684,12 @@ func TestExecutionCleanupAlwaysReleasesWorkflowBinding(t *testing.T) {
 			}
 			workflowRef := workflowExecutionRefForTest(t, "task-cleanup-binding", "node-cleanup-binding", nil)
 			executionConfig := &workflowruntime.CurrentNodeExecutionConfig{
-				ScopeID: runtimeids.NewExecutionScopeID(),
-				Instructions: workflowruntime.TaskInstructions{
-					CurrentNode: workflowRef.CurrentNode,
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{
+						CurrentNode: workflowRef.CurrentNode,
+					},
 				},
+				ScopeID: runtimeids.NewExecutionScopeID(),
 			}
 			plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 			attachment, err := fixture.authority.OpenRuntime(context.Background(), RuntimeOpenRequest{
@@ -1731,10 +1765,12 @@ func TestOrdinaryExecutionCannotStartWithRetainedWorkflowActivation(t *testing.T
 	)
 	if err := fixture.authority.WithRuntime(context.Background(), attachment, func(_ context.Context, engine *runtime.Engine) error {
 		binding, publicationErr := engine.BindCurrentNodeExecution(&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: runtimeids.NewExecutionScopeID(),
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: workflowRef.CurrentNode,
+			PromptContract: workflowruntime.PromptContract{
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: workflowRef.CurrentNode,
+				},
 			},
+			ScopeID: runtimeids.NewExecutionScopeID(),
 		})
 		if publicationErr != nil {
 			return publicationErr
@@ -1916,7 +1952,7 @@ func TestBackgroundCompletionAfterFinalStepStartsContinuationAfterExecutionRetir
 		t.Fatal("terminal background event was not delivered")
 	}
 	close(releaseExecution)
-	if _, err := handle.Wait(context.Background()); err != nil {
+	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("wait initial execution: %v", err)
 	}
 	client.await(t)
@@ -1992,8 +2028,9 @@ func TestDormantSessionStoreCallbacksAreSerialized(t *testing.T) {
 		t.Fatalf("parse session id: %v", err)
 	}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	descriptor, err := session.NewOpenSessionDescriptor(sessionID)
 	if err != nil {
@@ -2047,8 +2084,9 @@ func TestAuthorityWithDormantSessionStoreAdmitsExactlyOnePath(t *testing.T) {
 		t.Fatalf("parse session id: %v", err)
 	}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
 		if closeErr := authority.Close(context.Background()); closeErr != nil {
@@ -2105,8 +2143,9 @@ func TestAuthorityWithDormantSessionStoreRejectsBlockedAndClosedAdmission(t *tes
 
 	t.Run("blocked", func(t *testing.T) {
 		authority := NewAuthority(AuthorityOptions{
-			PersistenceRoot: fixture.config.PersistenceRoot,
-			StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
+			ConnectionResolver: fixture.connections,
+			OpenRunLog:         testsetup.OpenMemoryRunLog,
+			StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		})
 		t.Cleanup(func() {
 			if closeErr := authority.Close(context.Background()); closeErr != nil {
@@ -2116,16 +2155,11 @@ func TestAuthorityWithDormantSessionStoreRejectsBlockedAndClosedAdmission(t *tes
 		release, blockErr := authority.BlockSessionStarts(
 			context.Background(),
 			[]runtimeids.SessionID{sessionID},
-			SessionStartBlockMaintenance,
 		)
 		if blockErr != nil {
 			t.Fatalf("block session starts: %v", blockErr)
 		}
-		t.Cleanup(func() {
-			if releaseErr := release.Close(context.Background()); releaseErr != nil {
-				t.Errorf("release session-start block: %v", releaseErr)
-			}
-		})
+		t.Cleanup(release.Release)
 
 		callbackCalled := false
 		_, admissionErr := authority.WithDormantSessionStore(
@@ -2146,8 +2180,9 @@ func TestAuthorityWithDormantSessionStoreRejectsBlockedAndClosedAdmission(t *tes
 
 	t.Run("closed", func(t *testing.T) {
 		authority := NewAuthority(AuthorityOptions{
-			PersistenceRoot: fixture.config.PersistenceRoot,
-			StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
+			ConnectionResolver: fixture.connections,
+			OpenRunLog:         testsetup.OpenMemoryRunLog,
+			StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		})
 		if closeErr := authority.Close(context.Background()); closeErr != nil {
 			t.Fatalf("close authority: %v", closeErr)
@@ -2176,9 +2211,10 @@ func TestAuthorityWithDormantSessionStoreSelectsLiveForEveryRegisteredResourceSt
 	sessionID := lifecycleSessionID(t, fixture)
 	feed := make(authorityPromptFeed, 1)
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
-		PromptFeed:      feed,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		PromptFeed:         feed,
 	})
 	t.Cleanup(func() {
 		if closeErr := authority.Close(context.Background()); closeErr != nil {
@@ -2233,8 +2269,9 @@ func TestAuthorityWithDormantSessionStoreBlocksRuntimeRegistrationUntilCallbackR
 	fixture := newSessionRuntimeFixture(t)
 	sessionID := lifecycleSessionID(t, fixture)
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
 		if closeErr := authority.Close(context.Background()); closeErr != nil {
@@ -2303,8 +2340,9 @@ func TestWithSessionStoreSkipsCanceledWaiterAfterAdmission(t *testing.T) {
 		t.Fatalf("parse session id: %v", err)
 	}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
 		if closeErr := authority.Close(context.Background()); closeErr != nil {
@@ -2367,51 +2405,6 @@ func TestWithSessionStoreSkipsCanceledWaiterAfterAdmission(t *testing.T) {
 	}
 }
 
-func TestAuthorityMaterializesCreateSessionDescriptor(t *testing.T) {
-	fixture := newSessionRuntimeFixture(t)
-	sessionID := runtimeids.NewSessionID()
-	containerDir := filepath.Dir(fixture.store.Dir())
-	descriptor, err := session.NewCreateSessionDescriptor(
-		sessionID,
-		containerDir,
-		filepath.Base(containerDir),
-		fixture.config.WorkspaceRoot,
-		sessioncontract.SessionCategoryMain,
-	)
-	if err != nil {
-		t.Fatalf("new create session descriptor: %v", err)
-	}
-	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
-	})
-
-	err = authority.WithSessionStore(context.Background(), descriptor, func(_ context.Context, store *session.Store) error {
-		if store.Meta().SessionID != sessionID.String() {
-			t.Fatalf("materialized session id = %q, want %q", store.Meta().SessionID, sessionID)
-		}
-		wantDir := filepath.Join(containerDir, sessionID.String())
-		if store.Dir() != wantDir {
-			t.Fatalf("materialized session dir = %q, want %q", store.Dir(), wantDir)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("with materialized session store: %v", err)
-	}
-	reopened, err := session.OpenByID(
-		fixture.config.PersistenceRoot,
-		sessionID.String(),
-		fixture.metadata.AuthoritativeSessionStoreOptions()...,
-	)
-	if err != nil {
-		t.Fatalf("reopen materialized session: %v", err)
-	}
-	if reopened.Meta().SessionID != sessionID.String() {
-		t.Fatalf("reopened session id = %q, want %q", reopened.Meta().SessionID, sessionID)
-	}
-}
-
 func TestPromptResponseResolvesCurrentExactExecutionScope(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	sessionID, err := runtimeids.ParseSessionID(fixture.store.Meta().SessionID)
@@ -2421,9 +2414,10 @@ func TestPromptResponseResolvesCurrentExactExecutionScope(t *testing.T) {
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	feed := make(authorityPromptFeed, 2)
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
-		PromptFeed:      feed,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		PromptFeed:         feed,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -2433,7 +2427,7 @@ func TestPromptResponseResolvesCurrentExactExecutionScope(t *testing.T) {
 
 	askID := uuid.NewString()
 	request := tools.AskQuestionRequest{
-		ToolCallID: askID, StepID: uuid.NewString(), Question: "Proceed?",
+		ToolCallID: runtimeids.ToolCallID(askID), StepID: uuid.NewString(), Question: "Proceed?",
 	}
 	workflowRef := workflowExecutionRefForTest(t, "task-pending-question", "node-pending-question", nil)
 	responseDone := make(chan promptAwaitTestResult, 1)
@@ -2521,7 +2515,7 @@ func TestPromptResponseResolvesCurrentExactExecutionScope(t *testing.T) {
 	if err := <-waitingDone; !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled waiting mutation error = %v, want context canceled", err)
 	}
-	second := tools.AskQuestionRequest{ToolCallID: uuid.NewString(), StepID: uuid.NewString(), Question: "Again?"}
+	second := tools.AskQuestionRequest{ToolCallID: runtimeids.ToolCallID(uuid.NewString()), StepID: uuid.NewString(), Question: "Again?"}
 	err = authority.WithInterruptibleAgentTurn(context.Background(), sessionID, nil, func(context.Context, *runtime.Engine) error {
 		started := make(chan struct{})
 		go func() {
@@ -2539,26 +2533,22 @@ func TestPromptResponseResolvesCurrentExactExecutionScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("interruptible Agent Turn mutation: %v", err)
 	}
-	if pending := <-feed; pending.requestID != second.ToolCallID || pending.resolved {
+	if pending := <-feed; pending.requestID != string(second.ToolCallID) || pending.resolved {
 		t.Fatalf("second pending prompt = %+v", pending)
 	}
 	close(releaseExecution)
-	if _, err := handle.Wait(context.Background()); err != nil {
+	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("wait agent execution: %v", err)
 	}
 }
 
 func TestPendingPromptKeepsExactExecutionInterruptibleWithoutActiveRuntimeStep(t *testing.T) {
 	tests := []struct {
-		name      string
-		interrupt func(context.Context, *Authority, runtimeids.SessionID) (bool, error)
+		name     string
+		approval bool
 	}{
-		{
-			name: "runtime interrupt",
-			interrupt: func(ctx context.Context, authority *Authority, sessionID runtimeids.SessionID) (bool, error) {
-				return authority.InterruptSession(ctx, sessionID)
-			},
-		},
+		{name: "runtime interrupt"},
+		{name: "approval", approval: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -2566,9 +2556,10 @@ func TestPendingPromptKeepsExactExecutionInterruptibleWithoutActiveRuntimeStep(t
 			sessionID := lifecycleSessionID(t, fixture)
 			feed := make(authorityPromptFeed, 2)
 			authority := NewAuthority(AuthorityOptions{
-				PersistenceRoot: fixture.config.PersistenceRoot,
-				StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
-				PromptFeed:      feed,
+				ConnectionResolver: fixture.connections,
+				OpenRunLog:         testsetup.OpenMemoryRunLog,
+				StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+				PromptFeed:         feed,
 			})
 			t.Cleanup(func() {
 				if err := authority.Close(context.Background()); err != nil {
@@ -2577,7 +2568,8 @@ func TestPendingPromptKeepsExactExecutionInterruptibleWithoutActiveRuntimeStep(t
 			})
 			plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 			request := tools.AskQuestionRequest{
-				ToolCallID: uuid.NewString(), StepID: uuid.NewString(), Question: "Proceed?",
+				ToolCallID: runtimeids.ToolCallID(uuid.NewString()), StepID: uuid.NewString(), Question: "Proceed?",
+				Approval: test.approval,
 			}
 			awaitDone := make(chan error, 1)
 			handle, err := startWorkflowAgentExecutionForTest(t, authority, workflowAgentExecutionRequest{
@@ -2594,7 +2586,7 @@ func TestPendingPromptKeepsExactExecutionInterruptibleWithoutActiveRuntimeStep(t
 			if err != nil {
 				t.Fatalf("start agent execution: %v", err)
 			}
-			if pending := <-feed; pending.scopeID != handle.Scope().ID() || pending.requestID != request.ToolCallID || pending.resolved {
+			if pending := <-feed; pending.scopeID != handle.Scope().ID() || pending.requestID != string(request.ToolCallID) || pending.resolved {
 				t.Fatalf("pending prompt = %+v", pending)
 			}
 			var engine *runtime.Engine
@@ -2605,14 +2597,14 @@ func TestPendingPromptKeepsExactExecutionInterruptibleWithoutActiveRuntimeStep(t
 				t.Fatalf("capture Runtime before interruption: %v", err)
 			}
 
-			interrupted, err := test.interrupt(context.Background(), authority, sessionID)
+			interrupted, err := authority.InterruptSession(context.Background(), sessionID)
 			if err != nil || !interrupted {
 				t.Fatalf("interrupt pending prompt = (%t, %v), want accepted", interrupted, err)
 			}
 			if err := <-awaitDone; !errors.Is(err, context.Canceled) {
 				t.Fatalf("pending prompt result = %v, want context canceled", err)
 			}
-			if resolved := <-feed; resolved.requestID != request.ToolCallID || !resolved.resolved {
+			if resolved := <-feed; resolved.requestID != string(request.ToolCallID) || !resolved.resolved {
 				t.Fatalf("resolved prompt = %+v", resolved)
 			}
 			page, err := engine.TranscriptNewestSegmentPage()
@@ -2628,7 +2620,7 @@ func TestPendingPromptKeepsExactExecutionInterruptibleWithoutActiveRuntimeStep(t
 			if interruptionCount != 1 {
 				t.Fatalf("interruption entries = %d, want 1", interruptionCount)
 			}
-			if _, err := handle.Wait(context.Background()); !errors.Is(err, context.Canceled) {
+			if err := handle.Wait(context.Background()); !errors.Is(err, context.Canceled) {
 				t.Fatalf("wait interrupted execution = %v, want context canceled", err)
 			}
 		})
@@ -2649,7 +2641,7 @@ func TestPromptStoreMutationsDoNotRequireAuthorityLock(t *testing.T) {
 	feed := make(authorityPromptFeed, 2)
 	store := newExecutionPromptStore(authority, scope, feed)
 	request := tools.AskQuestionRequest{
-		ToolCallID: uuid.NewString(), StepID: uuid.NewString(), Question: "Proceed?",
+		ToolCallID: runtimeids.ToolCallID(uuid.NewString()), StepID: uuid.NewString(), Question: "Proceed?",
 	}
 	resolution := testQuestionResolution("yes")
 
@@ -2668,7 +2660,7 @@ func TestPromptStoreMutationsDoNotRequireAuthorityLock(t *testing.T) {
 	}()
 	select {
 	case pending := <-feed:
-		if pending.requestID != request.ToolCallID || pending.resolved {
+		if pending.requestID != string(request.ToolCallID) || pending.resolved {
 			t.Fatalf("pending prompt event = %+v, want pending request %q", pending, request.ToolCallID)
 		}
 	case <-time.After(time.Second):
@@ -2683,7 +2675,7 @@ func TestPromptStoreMutationsDoNotRequireAuthorityLock(t *testing.T) {
 			return
 		}
 		_, resolveErr := store.ResolvePromptBatch(context.Background(), stepID, []PromptAnswerCommand{{
-			ToolCallID: clientui.ToolCallID(request.ToolCallID),
+			ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
 			Payload:    PromptQuestionAnswerCommand{Answer: resolution},
 		}})
 		submitDone <- resolveErr
@@ -2714,9 +2706,10 @@ func TestCurrentTaskExecutionSnapshotExposesPendingPromptKinds(t *testing.T) {
 	sessionID := lifecycleSessionID(t, fixture)
 	feed := make(authorityPromptFeed, 2)
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
-		PromptFeed:      feed,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		PromptFeed:         feed,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -2772,13 +2765,13 @@ func TestCurrentTaskExecutionSnapshotExposesPendingPromptKinds(t *testing.T) {
 	if len(prompts) != 2 {
 		t.Fatalf("pending prompts = %+v, want two prompts", prompts)
 	}
-	want := []PendingPromptReference{
-		{ToolCallID: "approval-a", Kind: PendingPromptKindSessionApproval},
-		{ToolCallID: "question-z", Kind: PendingPromptKindQuestion},
+	want := PendingPromptReferences{
+		"approval-a": {StepID: requests[1].StepID, Kind: PendingPromptKindSessionApproval},
+		"question-z": {StepID: requests[0].StepID, Kind: PendingPromptKindQuestion},
 	}
 	for index, expected := range want {
 		if prompts[index] != expected {
-			t.Fatalf("pending prompt %d = %+v, want %+v", index, prompts[index], expected)
+			t.Fatalf("pending prompt %q = %+v, want %+v", index, prompts[index], expected)
 		}
 	}
 	if err := handle.Stop(context.Background()); err != nil {
@@ -2798,9 +2791,10 @@ func TestCurrentTaskExecutionSnapshotRejectsDuplicatePendingToolCallIDs(t *testi
 	sessionID := lifecycleSessionID(t, fixture)
 	feed := make(authorityPromptFeed, 1)
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
-		PromptFeed:      feed,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		PromptFeed:         feed,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -2842,7 +2836,7 @@ func TestCurrentTaskExecutionSnapshotRejectsDuplicatePendingToolCallIDs(t *testi
 
 func TestTaskExecutionRejectsPendingPromptsForQueuedAndScript(t *testing.T) {
 	ref := workflowExecutionRefForTest(t, "task-invalid-prompt-state", "node-invalid-prompt-state", nil)
-	pending := []PendingPromptReference{{ToolCallID: "question", Kind: PendingPromptKindQuestion}}
+	pending := PendingPromptReferences{"question": {Kind: PendingPromptKindQuestion}}
 	for name, execution := range map[string]TaskExecution{
 		"queued": {
 			Ref:            ref,
@@ -2869,9 +2863,10 @@ func TestAuthorityResolvePromptBatchUsesExactFullKey(t *testing.T) {
 	sessionID := lifecycleSessionID(t, fixture)
 	feed := make(authorityPromptFeed, 1)
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot: fixture.config.PersistenceRoot,
-		StoreOptions:    fixture.metadata.AuthoritativeSessionStoreOptions(),
-		PromptFeed:      feed,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		PromptFeed:         feed,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -2880,7 +2875,7 @@ func TestAuthorityResolvePromptBatchUsesExactFullKey(t *testing.T) {
 	})
 
 	askID := uuid.NewString()
-	request := tools.AskQuestionRequest{ToolCallID: askID, StepID: uuid.NewString(), Question: "Proceed?"}
+	request := tools.AskQuestionRequest{ToolCallID: runtimeids.ToolCallID(askID), StepID: uuid.NewString(), Question: "Proceed?"}
 	workflowRef := workflowExecutionRefForTest(t, "task-exact-prompt", "node-exact-prompt", nil)
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	responseDone := make(chan promptAwaitTestResult, 1)
@@ -2914,11 +2909,11 @@ func TestAuthorityResolvePromptBatchUsesExactFullKey(t *testing.T) {
 	} else {
 		requireQuestionAnswer(t, result.resolution, "yes")
 	}
-	if _, err := handle.Wait(context.Background()); err != nil {
+	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("wait agent execution: %v", err)
 	}
 	results, err := authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []PromptAnswerCommand{{
-		ToolCallID: clientui.ToolCallID(askID),
+		ToolCallID: runtimeids.ToolCallID(askID),
 		Payload:    PromptQuestionAnswerCommand{Answer: testQuestionResolution("late")},
 	}})
 	if err != nil || len(results) != 1 || results[0].Outcome != PromptAnswerOutcomeSkipped {
@@ -2932,15 +2927,16 @@ func TestQuestionCompletionReplacesRetainedRuntimeAfterDrain(t *testing.T) {
 	promptFeed := make(authorityPromptFeed, 1)
 	lifecycle := &authorityAutoReleaseLifecycle{}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-		PromptFeed:        promptFeed,
-		ResourceLifecycle: lifecycle,
+		ConnectionResolver: fixture.connections,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		PromptFeed:         promptFeed,
+		ResourceLifecycle:  lifecycle,
 	})
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	askID := uuid.NewString()
 	request := tools.AskQuestionRequest{
-		ToolCallID: askID, StepID: uuid.NewString(), Question: "Proceed?",
+		ToolCallID: runtimeids.ToolCallID(askID), StepID: uuid.NewString(), Question: "Proceed?",
 	}
 	workflowRef := workflowExecutionRefForTest(t, "task-question-replacement", "node-question-replacement", nil)
 	handle, err := startWorkflowAgentExecutionForTest(t, authority, workflowAgentExecutionRequest{
@@ -2967,7 +2963,7 @@ func TestQuestionCompletionReplacesRetainedRuntimeAfterDrain(t *testing.T) {
 	if err := resolveAuthorityQuestionForTest(authority, sessionID, stepID, askID, testQuestionResolution("yes")); err != nil {
 		t.Fatalf("resolve prompt batch: %v", err)
 	}
-	if _, err := handle.Wait(context.Background()); err != nil {
+	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("wait questioning execution: %v", err)
 	}
 
@@ -2982,7 +2978,7 @@ func TestQuestionCompletionReplacesRetainedRuntimeAfterDrain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replace retained runtime after question completion: %v", err)
 	}
-	if _, err := successor.Wait(context.Background()); err != nil {
+	if err := successor.Wait(context.Background()); err != nil {
 		t.Fatalf("wait successor execution: %v", err)
 	}
 	if err := authority.Close(context.Background()); err != nil {
@@ -3034,7 +3030,7 @@ func startDetachedScriptExecutionForTest(
 	if err != nil {
 		return nil, err
 	}
-	handle, launch, err := detached.Publish(context.Background(), func() error { return nil }, nil)
+	handle, launch, err := detached.Publish(context.Background(), func() error { return nil })
 	if err == nil {
 		launch()
 	}
@@ -3049,9 +3045,11 @@ func startWorkflowAgentExecutionForTest(
 	t.Helper()
 	if request.Config == nil {
 		request.Config = &workflowruntime.CurrentNodeExecutionConfig{
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: request.Workflow.CurrentNode,
-				WorkflowID:  request.Workflow.WorkflowID,
+			PromptContract: workflowruntime.PromptContract{
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: request.Workflow.CurrentNode,
+					WorkflowID:  request.Workflow.WorkflowID,
+				},
 			},
 		}
 	}
@@ -3101,11 +3099,16 @@ func authorityTestRuntimePlan(t *testing.T, fixture sessionRuntimeFixture, clien
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
 	options := AgentRuntimePlanOptions{
-		Settings:          settings,
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: filesystem,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		Client:                client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: fixture.config.WorkspaceRoot,
+			FilesystemContext: filesystem,
+			Client:            client,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
+		},
 	}
 	if len(onEvent) != 0 {
 		options.OnEvent = onEvent[0]

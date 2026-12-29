@@ -74,7 +74,6 @@ describe("ApiClient workflow labels", () => {
       projectId: "project-1",
       definitions,
       counts: { active: 3, backlog: 2, done: 1 },
-      generatedAt: { seconds: 0n, nanos: 7_000_000 },
     });
     const method = taskRead.TaskReadService.method.getProjectGroupCounts;
     const getCounts = async (response: taskRead.ProjectTaskGroupCountsSuccess) =>
@@ -155,6 +154,7 @@ describe("ApiClient workflow labels", () => {
         workflowID: smallID,
         title: "New blocker",
         body: "",
+        sourceURL: "https://github.com/owner/repo/issues/42",
         sourceWorkspaceID: "workspace-origin",
         labelIDs: [],
         dependencyIntents: [
@@ -176,6 +176,7 @@ describe("ApiClient workflow labels", () => {
           workflowId: smallID,
           title: "New blocker",
           body: "",
+          sourceUrl: "https://github.com/owner/repo/issues/42",
           sourceWorkspaceId: "workspace-origin",
           labelIds: [],
           dependencyIntents: [
@@ -458,7 +459,6 @@ describe("ApiClient workflow labels", () => {
                   columnKeys: { values: ["implement"] },
                   status: {
                     kind: taskRead.TaskStatusKind.ACTIVE,
-                    nativeState: taskRead.TaskNativeState.ACTIVE,
                     nodeIds: ["node-1"],
                   },
                   labels: [{ id: priorityID, name: "Priority" }],

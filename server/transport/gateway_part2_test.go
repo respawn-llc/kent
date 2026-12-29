@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/postprocessfixture"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
@@ -43,13 +44,15 @@ import (
 )
 
 func newGatewayTestServerForConfig(t *testing.T, cfg config.App, store *metadata.Store) (*core.Core, *httptest.Server) {
-	return newGatewayTestServerForConfigOptions(t, cfg, store, core.Options{})
+	t.Helper()
+	appCore, server, _ := newGatewayTestServerForConfigOptions(t, cfg, store, core.Options{})
+	return appCore, server
 }
 
-func newGatewayTestServerForConfigOptions(t *testing.T, cfg config.App, store *metadata.Store, options core.Options) (*core.Core, *httptest.Server) {
+func newGatewayTestServerForConfigOptions(t *testing.T, cfg config.App, store *metadata.Store, options core.Options) (*core.Core, *httptest.Server, *shelltool.Manager) {
 	t.Helper()
 	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
-	authSupport := newGatewayTestAuthSupport(t, cfg.PersistenceRoot, true)
+	authSupport := newGatewayTestAuthSupport(t, cfg.PersistenceRoot, true, config.Loaders{})
 	background, err := serverbootstrap.BuildShellManager(cfg)
 	if err != nil {
 		t.Fatalf("BuildShellManager: %v", err)
@@ -69,7 +72,7 @@ func newGatewayTestServerForConfigOptions(t *testing.T, cfg config.App, store *m
 	}
 	server := httptest.NewServer(gateway.Handler())
 	t.Cleanup(server.Close)
-	return appCore, server
+	return appCore, server, background
 }
 
 func resolveGatewayTestConfig(t *testing.T, workspace string) serverbootstrap.ConfigPlan {
@@ -84,10 +87,8 @@ func resolveGatewayTestConfig(t *testing.T, workspace string) serverbootstrap.Co
 
 func registerGatewayTestBinding(t *testing.T, store *metadata.Store, cfg config.App) metadata.Binding {
 	t.Helper()
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	return binding
 }
 
@@ -151,10 +152,10 @@ func TestGatewayProjectRemoteContinuesAfterActiveStepScheduledCrossProjectMove(t
 	targetBinding := registerGatewayTestBinding(t, metadataStore, targetConfig.Config)
 
 	modelClient := &gatewaySelfRebindLLMClient{}
-	appCore, server := newGatewayTestServerForConfigOptions(t, sourceConfig.Config, metadataStore, core.Options{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+	appCore, server, _ := newGatewayTestServerForConfigOptions(t, sourceConfig.Config, metadataStore, core.Options{
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return modelClient, nil
-		}),
+		},
 	})
 	movedSession := createGatewayAuthoritativeSession(t, appCore)
 	activateGatewayController(t, appCore, movedSession.Meta().SessionID)
@@ -172,13 +173,13 @@ func TestGatewayProjectRemoteContinuesAfterActiveStepScheduledCrossProjectMove(t
 		t.Fatalf("EnsureDurable foreign: %v", err)
 	}
 
-	remote, err := remoteclient.DialRemoteURLForProject(
+	remote, err := remoteclient.DialRemoteForProject(
 		context.Background(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		sourceBinding.ProjectID,
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	transcript, err := remote.SubscribeSessionTranscript(context.Background(), &transcriptpb.SubscribeRequest{
@@ -558,8 +559,8 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 	resolvedB := resolveGatewayTestConfig(t, workspaceB)
 	bindingB := registerGatewayTestBinding(t, metadataStore, resolvedB.Config)
 
-	appCore, server := newGatewayTestServerForConfig(t, resolvedA.Config, metadataStore)
-	appCore.Background().SetMinimumExecToBgTime(time.Millisecond)
+	appCore, server, background := newGatewayTestServerForConfigOptions(t, resolvedA.Config, metadataStore, core.Options{})
+	background.SetMinimumExecToBgTime(time.Millisecond)
 
 	storeA := createGatewayAuthoritativeSession(t, appCore)
 	storeB, err := session.Create(
@@ -574,7 +575,7 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 		t.Fatalf("EnsureDurable foreign: %v", err)
 	}
 
-	ownResult, err := appCore.Background().Start(context.Background(), shelltool.ExecRequest{
+	ownResult, err := background.Start(context.Background(), shelltool.ExecRequest{
 		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
 		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
 		Command:             []string{"/bin/sh", "-lc", "printf own\\n; sleep 1"},
@@ -587,7 +588,7 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start own process: %v", err)
 	}
-	foreignResult, err := appCore.Background().Start(context.Background(), shelltool.ExecRequest{
+	foreignResult, err := background.Start(context.Background(), shelltool.ExecRequest{
 		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
 		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
 		Command:             []string{"/bin/sh", "-lc", "printf foreign\\n; sleep 1"},
@@ -601,9 +602,9 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 		t.Fatalf("start foreign process: %v", err)
 	}
 
-	remote, err := remoteclient.DialRemoteURLForProject(context.Background(), "ws"+server.URL[len("http"):], bindingA.ProjectID)
+	remote, err := remoteclient.DialRemoteForProject(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), bindingA.ProjectID)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -616,9 +617,9 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 	if len(listed.Processes) != 1 || listed.Processes[0].Id != ownResult.SessionID {
 		t.Fatalf("expected only own project process, got %+v", listed.Processes)
 	}
-	unbound, err := remoteclient.DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	unbound, err := remoteclient.DialRemote(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = unbound.Close() }()
 	for name, client := range map[string]*remoteclient.Remote{"unbound": unbound, "unrelated Project": remote} {
@@ -653,10 +654,10 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 }
 
 func TestGatewayProcessAccessWithoutProviderCredentials(t *testing.T) {
-	appCore, server, _ := newGatewayTestServerWithAuth(t, false)
-	appCore.Background().SetMinimumExecToBgTime(time.Millisecond)
+	appCore, server, background := newGatewayTestServerWithAuth(t, false)
+	background.SetMinimumExecToBgTime(time.Millisecond)
 	store := createGatewayAuthoritativeSession(t, appCore)
-	started, err := appCore.Background().Start(context.Background(), shelltool.ExecRequest{
+	started, err := background.Start(context.Background(), shelltool.ExecRequest{
 		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
 		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
 		Command:             []string{"/bin/sh", "-lc", "sleep 1"},
@@ -668,9 +669,9 @@ func TestGatewayProcessAccessWithoutProviderCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start process: %v", err)
 	}
-	remote, err := remoteclient.DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	if _, err := remote.GetProcess(context.Background(), &processpb.GetRequest{ProcessId: started.SessionID}); err != nil {
@@ -682,13 +683,13 @@ func TestGatewayProcessAccessWithoutProviderCredentials(t *testing.T) {
 }
 
 func TestGatewayRemoteResolveWorktreeCreateTarget(t *testing.T) {
-	appCore, server := newGatewayTestServer(t)
+	appCore, _ := newGatewayTestCoreWithStore(t, true, true, testsetup.OpenMemoryRecordStore, true, false)
+	server := newGatewayHTTPTestServer(t, appCore)
 	defer server.Close()
-	initGatewayGitWorkspace(t, appCore.Config().WorkspaceRoot)
 
 	store := createGatewayAuthoritativeSession(t, appCore)
 
-	remote, err := remoteclient.DialRemoteURLForProject(context.Background(), "ws"+server.URL[len("http"):], appCore.ProjectID())
+	remote, err := remoteclient.DialRemoteForProject(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), appCore.ProjectID())
 	if err != nil {
 		t.Fatalf("DialRemote: %v", err)
 	}

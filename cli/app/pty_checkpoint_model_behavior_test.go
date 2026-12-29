@@ -6,7 +6,6 @@ import (
 	"core/cli/tui/ongoing"
 	"core/internal/testharness/pty/analyzer"
 	"core/internal/testharness/pty/appfixture"
-	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
 	"errors"
@@ -89,9 +88,8 @@ func TestPTYCheckpointModelQueuesInitialDetailApplicationBeforeRendererWrite(t *
 	wrapped.Update(detailTranscriptLoadMsg{
 		pending: pending,
 		page: &transcriptpb.Page{
-			SessionId:             detailTestSessionID,
-			ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED,
-			Entries:               []*transcriptpb.CommittedRow{detailTestAssistantRow("hydrated row")},
+			SessionId: detailTestSessionID,
+			Entries:   []*transcriptpb.CommittedRow{detailTestAssistantRow("hydrated row")},
 		}})
 	view := wrapped.View()
 	if view == "" {
@@ -311,7 +309,7 @@ func newPTYCheckpointOngoingModel(t *testing.T, writer *analyzer.Writer) *uiMode
 		surface,
 		model.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		model.applyAdmittedTranscriptMessageState)
+		model.applyPreparedTranscriptState)
 	if _, _, err := model.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
 		t.Fatalf("accept initial hydration: %v", err)
 	}
@@ -358,9 +356,9 @@ func ptyCheckpointAssistantStreamID() *string {
 
 func newPendingPTYDetailCheckpointModel(t *testing.T) (*uiModel, *uiPendingDetailTranscriptRequest) {
 	t.Helper()
-	model := newProjectedClosedUIModel(
+	model := sizedTestUIModel(newProjectedClosedUIModel(
 		&runtimeControlFakeClient{},
-		WithUISessionID(detailTestSessionID))
+		WithUISessionID(detailTestSessionID)), 80, 24)
 	model.view = mustUpdateTUIModel(t, model.view, tea.KeyMsg{Type: tea.KeyShiftTab})
 	model.activeSurface = uiSurfaceTranscriptDetail
 	_, cancel := context.WithCancel(context.Background())

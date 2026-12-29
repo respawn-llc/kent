@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"core/shared/runtimeids"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
@@ -51,7 +52,7 @@ type HostedToolOutput struct {
 }
 
 type HostedCall struct {
-	ID           string
+	ID           runtimeids.ToolCallID
 	Name         toolspec.ID
 	Input        json.RawMessage
 	ProviderItem json.RawMessage
@@ -134,6 +135,16 @@ func (d Definition) BuildToolCallMeta(ctx ToolCallContext, raw json.RawMessage) 
 	return transcript.NormalizeToolCallMeta(meta)
 }
 
+// ReprojectToolCallMeta refreshes only the definition-owned Web Search family.
+// Saved input and result-specific presentation facts remain authoritative.
+func ReprojectToolCallMeta(meta transcript.ToolCallMeta) transcript.ToolCallMeta {
+	if def, ok := definitionForToolName(meta.ToolName); ok &&
+		def.contract.Transcript.Presentation == transcript.ToolPresentationWebSearch {
+		meta.Presentation = def.contract.Transcript.Presentation
+	}
+	return meta
+}
+
 func (d Definition) FormatToolInput(ctx ToolCallContext, raw json.RawMessage) (string, string) {
 	meta := d.BuildToolCallMeta(ctx, raw)
 	return strings.TrimSpace(meta.Command), strings.TrimSpace(meta.InlineMeta)
@@ -144,13 +155,6 @@ func (d Definition) FormatToolResult(result Result) string {
 		return strings.TrimSpace(string(result.Output))
 	}
 	return d.contract.Transcript.FormatResult(result)
-}
-
-func (d Definition) DecodeHostedOutput(item HostedToolOutput) (HostedExecution, bool) {
-	if d.contract.Runtime.DecodeHostedOutput == nil {
-		return HostedExecution{}, false
-	}
-	return d.contract.Runtime.DecodeHostedOutput(item)
 }
 
 func (d Definition) EnablesNativeWebSearch(mode string) bool {
@@ -268,24 +272,16 @@ func NeedsNativeWebSearch(ids []toolspec.ID, mode string) bool {
 	return false
 }
 
-func HostedExecutionsFromOutputs(items []HostedToolOutput, defs []Definition) []HostedExecution {
-	if len(items) == 0 {
-		return nil
+func DecodeHostedOutput(item HostedToolOutput, defs []Definition) (HostedExecution, bool) {
+	if execution, ok := decodeHostedCustomToolOutput(item); ok {
+		return execution, true
 	}
-	out := make([]HostedExecution, 0, len(items))
-	for _, item := range items {
-		if execution, ok := decodeHostedCustomToolOutput(item); ok {
-			out = append(out, execution)
-			continue
-		}
-		for _, def := range defs {
-			execution, ok := def.DecodeHostedOutput(item)
-			if !ok {
-				continue
+	for _, def := range defs {
+		if decode := def.contract.Runtime.DecodeHostedOutput; decode != nil {
+			if execution, ok := decode(item); ok {
+				return execution, true
 			}
-			out = append(out, execution)
-			break
 		}
 	}
-	return out
+	return HostedExecution{}, false
 }

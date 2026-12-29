@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -24,6 +25,13 @@ type responsesSocketEvent struct {
 	data   []byte
 	status *int
 }
+
+// The SDK reader outlives each generation. Its I/O deadline can expire while
+// the generation still has time to retry on a fresh socket.
+type responsesSocketReadTimeout struct{ cause error }
+
+func (e *responsesSocketReadTimeout) Error() string { return e.cause.Error() }
+func (e *responsesSocketReadTimeout) Unwrap() error { return e.cause }
 
 func decodeResponsesSocketEvent(data []byte) (responsesSocketEvent, error) {
 	var envelope struct {
@@ -75,7 +83,7 @@ func (t *HTTPTransport) Close() error {
 	return socket.Close()
 }
 
-func (t *HTTPTransport) generateWebsocket(ctx context.Context, request ResponsesRequest, callbacks StreamCallbacks) (result ResponsesResponse, err error) {
+func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Request, callbacks StreamCallbacks) (result ResponsesResponse, err error) {
 	t.generationMu.Lock()
 	defer t.generationMu.Unlock()
 	defer func() {
@@ -84,21 +92,14 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Responses
 			t.socket = nil
 		}
 	}()
-	var preparation responsesDispatchPreparation
-	if t.socket == nil {
-		preparation, err = t.prepareDispatch(ctx, request.SessionID, request.Model, request.CodexDispatch, request.FastMode)
-	} else {
-		if err = validateResponsesDispatchIdentity(request.SessionID, request.CodexDispatch); err == nil {
-			preparation, err = t.projectDispatch(*request.SessionID, request.Model, request.CodexDispatch, request.FastMode, t.socket.mode)
-		}
+	if err := request.validateDispatchIdentity(); err != nil {
+		return result, err
 	}
+	preparation, err := t.prepareDispatch(ctx, request, t.socket)
 	if err != nil {
 		return result, err
 	}
-	payload, err := t.buildDispatchPayload(request, preparation.mode, preparation.providerCaps, preparation.projection)
-	if err != nil {
-		return result, err
-	}
+	payload := preparation.payload
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return result, err
@@ -148,7 +149,7 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Responses
 	}
 	applyCodexClientMetadata(&create, preparation.projection, turnState)
 	var handshake *http.Response
-	evidence := t.providerUsageRequestEvidence(request, preparation, payload)
+	evidence := preparation.usageEvidence()
 	attempt := t.startProviderAttempt(ctx, request, preparation, evidence.RequestedServiceTier, providerAttemptGenerate)
 	if attempt != nil {
 		attempt.incremental = textutil.Value(create.PreviousResponseID.Valid())
@@ -165,14 +166,20 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Responses
 	}
 	abort := context.AfterFunc(ctx, t.socket.Abort)
 	defer abort()
+	if err := request.ObserveAttempt.beforeSend(create); err != nil {
+		return result, err
+	}
 	if err := t.socket.SendJSON(ctx, create); err != nil {
 		return result, err
 	}
-	accumulator := newResponseStreamAccumulator(callbacks, t.resolveContextWindowFallback(ctx, request.Model), preparation.variant.ResponsesPolicy)
+	accumulator := newResponseStreamAccumulator(callbacks, t.ContextWindowTokens, preparation.variant.ResponsesPolicy)
 	accumulator.attempt = attempt
 	for {
 		event, err := t.socket.Recv(ctx)
 		if err != nil {
+			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+				err = &responsesSocketReadTimeout{cause: err}
+			}
 			return result, &ProviderAPIError{ProviderID: preparation.variant.ProviderID,
 				Code: UnifiedErrorCodeUnknown, Message: err.Error(), Err: err}
 		}

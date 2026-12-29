@@ -11,7 +11,7 @@ import (
 )
 
 func TestAutoCompactionDoesNotRetryNonOverflow400(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeCompactionClient{
 		responses: []llm.Response{
@@ -50,7 +50,7 @@ func TestAutoCompactionDoesNotRetryNonOverflow400(t *testing.T) {
 }
 
 func TestOpenAIModelCompact404DoesNotFallbackToLocalCompaction(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeCompactionClient{
 		responses: []llm.Response{

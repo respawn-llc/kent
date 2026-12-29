@@ -5,11 +5,28 @@ import (
 	"errors"
 	"testing"
 
+	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/shared/runtimeids"
 )
+
+func TestActivationRejectsMissingConnectionResolver(t *testing.T) {
+	fixture := newSessionRuntimeFixture(t)
+	authority := NewAuthority(AuthorityOptions{
+		OpenRunLog:          testsetup.OpenMemoryRunLog,
+		WorkspaceMembership: fixture.metadata,
+		StoreOptions:        fixture.metadata.AuthoritativeSessionStoreOptions(),
+	})
+	t.Cleanup(func() { _ = authority.Close(context.Background()) })
+	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+	if _, err := authority.OpenRuntime(t.Context(), RuntimeOpenRequest{
+		SessionID: lifecycleSessionID(t, fixture), Runtime: &plan,
+	}); err == nil {
+		t.Fatal("activated a Session without a connection resolver")
+	}
+}
 
 func TestConnectionReplacementPersistenceFailureDoesNotPublishOrDispatch(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
@@ -23,7 +40,8 @@ func TestConnectionReplacementPersistenceFailureDoesNotPublishOrDispatch(t *test
 	}, failure)
 	var notices int
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:     fixture.config.PersistenceRoot,
+		ConnectionResolver:  fixture.connections,
+		OpenRunLog:          testsetup.OpenMemoryRunLog,
 		WorkspaceMembership: fixture.metadata,
 		StoreOptions:        append(fixture.metadata.AuthoritativeSessionStoreOptions(), session.WithPersistenceObserver(gate)),
 		EventFeed: func(_ runtimeids.SessionResourceRef, event runtime.Event) {

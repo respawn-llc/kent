@@ -2,10 +2,12 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
 
+	"core/server/metadata"
 	"core/shared/protoapi"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
@@ -20,12 +22,37 @@ type SessionCatalogEntrySnapshot struct {
 	Group     sessioncontract.SessionGroup
 }
 
-func (r *RuntimeRegistry) WithSessionCatalogEventResolver(resolve func(context.Context, runtimeids.SessionID, sessioncontract.SessionGroup) (*workflowcontract.Event, error)) *RuntimeRegistry {
-	if r == nil {
-		return nil
+// Read the initial scope once during registration. Visibility changes update
+// this immutable projection on commit. Draining and retirement never need a
+// database connection, including when a metadata writer is blocked.
+func (r *RuntimeRegistry) loadSessionCatalogRoute(ctx context.Context, entry *authorityRuntimeEntry) {
+	if r.metadata == nil || r.workflowEventPublisher == nil {
+		return
 	}
-	r.sessionCatalogEvent = resolve
-	return r
+	id := entry.ref.SessionID()
+	route, err := r.metadata.SessionCatalogRouting(ctx, id)
+	if errors.Is(err, sessioncontract.ErrSessionNotFound) {
+		return
+	}
+	if err != nil {
+		log.Printf("read catalog routing for Session %q: %v", id, err)
+		return
+	}
+	// A visibility commit can win the race with this read.
+	entry.catalogRoute.CompareAndSwap(nil, &route)
+}
+
+func (r *RuntimeRegistry) SessionCatalogVisibilityChanged(ctx context.Context, change metadata.SessionCatalogVisibility) error {
+	event := workflowcontract.SessionCatalogUpdate(change.ProjectID)
+	if entry := r.authorityEntryBySession(change.SessionID.String()); entry != nil {
+		entry.catalogRoute.Store(&change.SessionCatalogRouting)
+		if change.LaunchVisible {
+			event.SessionGroupEntry = &workflowcontract.SessionGroupEntry{
+				Category: change.Category, Group: sessionCatalogGroup(entry),
+			}
+		}
+	}
+	return r.workflowEventPublisher(ctx, event)
 }
 
 // SessionCatalogEntries reports registered Runtime generations in live groups,
@@ -33,15 +60,17 @@ func (r *RuntimeRegistry) WithSessionCatalogEventResolver(resolve func(context.C
 // result is ordered by Session ID.
 func (r *RuntimeRegistry) SessionCatalogEntries() []SessionCatalogEntrySnapshot {
 	entries := make([]SessionCatalogEntrySnapshot, 0)
-	r.forEachAuthorityEntry(func(entry *authorityRuntimeEntry) {
+	r.authorityBySession.Range(func(_, value any) bool {
+		entry := value.(*authorityRuntimeEntry)
 		group := sessionCatalogGroup(entry)
 		if group == sessioncontract.SessionGroupInactive {
-			return
+			return true
 		}
 		entries = append(entries, SessionCatalogEntrySnapshot{
 			SessionID: entry.ref.SessionID(),
 			Group:     group,
 		})
+		return true
 	})
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].SessionID.String() < entries[j].SessionID.String()
@@ -53,17 +82,19 @@ func (r *RuntimeRegistry) SessionCatalogEntries() []SessionCatalogEntrySnapshot 
 // to a catalog status group. Draining is Active until retirement, and a Ready
 // generation without a published Main View is Inactive.
 func sessionCatalogGroup(entry *authorityRuntimeEntry) sessioncontract.SessionGroup {
-	lifecycle := entry.lifecycle.load()
+	// Read phase last. Draining is published before clearing mainView,
+	// so observing that clear cannot look like an idle Ready Session.
+	view := entry.mainView.Load()
+	lifecycle := entry.phase.Load()
 	switch lifecycle {
 	case authorityRuntimeEntryDraining:
 		return sessioncontract.SessionGroupActive
 	case authorityRuntimeEntryRetired:
 		return sessioncontract.SessionGroupInactive
-	case authorityRuntimeEntryReady:
+	case authorityRuntimeEntryInitializing, authorityRuntimeEntryReady:
 	default:
 		panic(fmt.Sprintf("authority runtime resource for session %q has unknown registry lifecycle %d", entry.ref.SessionID(), lifecycle))
 	}
-	view := entry.mainView.Load()
 	if view == nil {
 		return sessioncontract.SessionGroupInactive
 	}
@@ -76,32 +107,23 @@ func sessionCatalogGroup(entry *authorityRuntimeEntry) sessioncontract.SessionGr
 	return sessioncontract.SessionGroupInactive
 }
 
-// publishSessionCatalogChange reports a group transition captured at the
-// mutation owner, outside its publication locks. Routing metadata and event
-// publication failures are diagnostics for the registry owner and never change
-// Runtime work.
+// Publish the transition captured at the mutation owner after releasing
+// publication locks. The Project broker only updates in-memory subscribers.
 func (r *RuntimeRegistry) publishSessionCatalogChange(
+	ctx context.Context,
 	entry *authorityRuntimeEntry,
-	previous sessioncontract.SessionGroup,
-	current sessioncontract.SessionGroup,
+	previous, current sessioncontract.SessionGroup,
 ) {
-	if r == nil || entry == nil || previous == current {
+	if previous == current || r.workflowEventPublisher == nil {
 		return
 	}
-	if r.sessionCatalogEvent == nil || r.workflowEventPublisher == nil {
+	route := entry.catalogRoute.Load()
+	if route == nil || !route.LaunchVisible {
 		return
 	}
-	sessionID := entry.ref.SessionID()
-	ctx := context.Background()
-	event, err := r.sessionCatalogEvent(ctx, sessionID, current)
-	if err != nil {
-		log.Printf("resolve Session catalog event for Session %q: %v", sessionID, err)
-		return
-	}
-	if event != nil {
-		err = r.workflowEventPublisher(ctx, *event)
-	}
-	if err != nil {
-		log.Printf("publish Home catalog group %s for Session %q: %v", current, sessionID, err)
+	event := workflowcontract.SessionCatalogUpdate(route.ProjectID)
+	event.SessionGroupEntry = &workflowcontract.SessionGroupEntry{Category: route.Category, Group: current}
+	if err := r.workflowEventPublisher(ctx, event); err != nil {
+		log.Printf("publish Session catalog group %s for Session %q: %v", current, entry.ref.SessionID(), err)
 	}
 }

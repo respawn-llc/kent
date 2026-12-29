@@ -20,7 +20,12 @@ type RunLiveWatchResult struct {
 	Close    func() error
 }
 
-func RunLiveWatchWithCleanup(ctx context.Context, opts Options, targetSessionID runtimeids.SessionSelector) RunLiveWatchResult {
+func RunLiveWatchWithCleanup(
+	ctx context.Context,
+	opts Options,
+	targetSessionID runtimeids.SessionSelector,
+	excludedPromptKinds []promptpb.ObservationPromptKind,
+) RunLiveWatchResult {
 	caller, err := LiveSteerCallerSessionID()
 	if err != nil {
 		return RunLiveWatchResult{Error: err}
@@ -29,7 +34,10 @@ func RunLiveWatchWithCleanup(ctx context.Context, opts Options, targetSessionID 
 	if err != nil {
 		return RunLiveWatchResult{Error: err, Close: closeFn}
 	}
-	response, err := liveClient.LiveWatch(ctx, &promptpb.LiveWatchRequest{SessionId: protoapi.SessionSelectorToProto(targetSessionID), CallerSessionId: caller})
+	response, err := liveClient.LiveWatch(ctx, &promptpb.LiveWatchRequest{
+		SessionId: protoapi.SessionSelectorToProto(targetSessionID), CallerSessionId: caller,
+		ExcludedPromptKinds: excludedPromptKinds,
+	})
 	return RunLiveWatchResult{Response: response, Error: err, Close: closeFn}
 }
 

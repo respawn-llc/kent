@@ -216,10 +216,11 @@
 - A saved Workflow Session with no live Exact Execution Scope supports passive Session controls but cannot start an ordinary non-Workflow Agent execution.
 - In that posture, eligible settings and passive Goal changes are available.
 - Post-turn Queue and manual compaction fail before acceptance when no Workflow Agent Step can become eligible.
-- Human Send/Steer reactivates the interrupted Current Node through the same Workflow Resume authority as the public Resume action.
+- Human Send/Steer joins the selected Session’s live Agent turn, including an ordinary Chat turn that receives a Workflow assignment while running.
+- For an idle Session, human Send/Steer reactivates the interrupted Current Node through the same Workflow Resume authority as the public Resume action.
 - Saved-Session reactivation selects the exact Session, Task, Current Node, and parallel branch bound to that Session.
 - Saved-Session reactivation must not validate, mutate, or start sibling Current Nodes.
-- Kent accepts the original human input only after the selected Current Node publishes a matching fresh Workflow Agent execution.
+- During reactivation, Kent accepts the original human input only after the selected Current Node publishes a matching fresh Workflow Agent execution.
 - If selected preparation, admission, publication, or caller waiting fails first, Kent accepts no original input and starts no ordinary Session execution.
 - Public Task Resume may resume every eligible interrupted Current Node on the Task and returns after durable requeueing.
 - Public Task Resume returns without waiting for startup.
@@ -283,6 +284,8 @@
 - Persistent Reviewer activity across later lifecycle boundaries or reconnects is outside this specification.
 
 ## Worktree Ownership And Deletion
+
+- When a Worktree's source Workspace directory is missing, Kent must permit removal of the orphaned Worktree record subject to the existing activity blockers and Session retargeting rules. Kent must preserve any surviving Worktree folder and report its path.
 
 - Worktree management completely owns Worktree create. Creation must not change a Session target.
 - Active-Runtime Worktree enter and leave use Pending Work and follow the priority and non-preemption rules in this specification.

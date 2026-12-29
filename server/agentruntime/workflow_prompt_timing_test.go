@@ -74,13 +74,15 @@ func TestWorkflowPromptIdentityUsesNaturalCurrentNodeAcrossExecutionScopes(t *te
 	}
 	engine := mustNewWorkflowTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        currentScopeID,
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
-			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+				Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
+			},
+			ScopeID:    currentScopeID,
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{},
 	)
@@ -89,13 +91,13 @@ func TestWorkflowPromptIdentityUsesNaturalCurrentNodeAcrossExecutionScopes(t *te
 		t.Fatal("workflow prompt is not configured")
 	}
 	expectedIdentity := workflowruntime.CurrentNodePromptIdentity(currentNode)
-	if prompt.Identity != expectedIdentity {
-		t.Fatalf("workflow prompt identity = %q, want natural Current Node identity %q", prompt.Identity, expectedIdentity)
+	if prompt.Identity() != expectedIdentity {
+		t.Fatalf("workflow prompt identity = %q, want natural Current Node identity %q", prompt.Identity(), expectedIdentity)
 	}
 	kind, inject := selectWorkflowTaskPromptForTest(
 		t,
 		workflowPromptItems(expectedIdentity),
-		prompt.Identity,
+		prompt.Identity(),
 		workflowTaskPromptTriggerAssignmentDelivery,
 	)
 	if !inject || kind != prompts.WorkflowTaskPromptReassignment {
@@ -198,7 +200,7 @@ func TestSelectWorkflowTaskPromptResumeRestoresMissingOrDifferentAssignment(t *t
 
 func TestSelectWorkflowTaskPromptForFanoutCloneWithInheritedAssignment(t *testing.T) {
 	t.Parallel()
-	source := mustCreateTestSession(t)
+	source := mustCreateFileTestSession(t)
 	mustAppendTestEvent(t, source, "previous-assignment", llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
@@ -226,10 +228,11 @@ func TestSelectWorkflowTaskPromptForFanoutCloneWithInheritedAssignment(t *testin
 		clone,
 		&fakeClient{},
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID:        scopeID,
-			Contract:       workflowruntime.CompletionContract{},
-			CompletionMode: workflowruntime.CompletionModeTool,
-			Controller:     &externallyCompletedWorkflowController{},
+			PromptContract: workflowruntime.PromptContract{
+				CompletionMode: workflowruntime.CompletionModeTool,
+			},
+			ScopeID:    scopeID,
+			Controller: &externallyCompletedWorkflowController{},
 		},
 		Config{},
 	)
@@ -241,7 +244,7 @@ func TestSelectWorkflowTaskPromptForFanoutCloneWithInheritedAssignment(t *testin
 	kind, ok := selectWorkflowTaskPromptForTest(
 		t,
 		engine.transcriptRuntimeState().SnapshotItems(),
-		prompt.Identity,
+		prompt.Identity(),
 		workflowTaskPromptTriggerAssignmentDelivery,
 	)
 	if !ok || kind != prompts.WorkflowTaskPromptReassignment {

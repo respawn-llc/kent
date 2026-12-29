@@ -38,15 +38,19 @@ func ResolvePolicy(
 func ApplyPolicy(settings config.Settings, policy Policy) config.Settings {
 	settings.ModelContextWindow = int(policy.ContextWindowTokens)
 	settings.ContextCompactionThresholdTokens = int(policy.AutomaticThresholdTokens)
+	settings.CompactionMode = policy.Mode()
+	return settings
+}
+
+func (policy Policy) Mode() config.CompactionMode {
 	switch policy.CompactionMode {
 	case contextpb.CompactionMode_COMPACTION_MODE_DISABLED:
-		settings.CompactionMode = config.CompactionModeNone
+		return config.CompactionModeNone
 	case contextpb.CompactionMode_COMPACTION_MODE_PROVIDER_NATIVE:
-		settings.CompactionMode = config.CompactionModeNative
+		return config.CompactionModeNative
 	default:
-		settings.CompactionMode = config.CompactionModeLocal
+		return config.CompactionModeLocal
 	}
-	return settings
 }
 
 func effectiveCompactionMode(

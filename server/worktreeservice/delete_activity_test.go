@@ -13,15 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"core/internal/testharness/requestfixture"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
-	"core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/clientui"
@@ -186,73 +186,26 @@ func (c *deleteActivityReviewerClient) Release() {
 }
 
 func deleteActivityTestRuntimePlan(t *testing.T, env *serviceTestEnv, workdir string) sessionruntime.AgentRuntimePlan {
-	return deleteActivityRuntimePlan(t, env, workdir, deleteActivityTestLLMClient{}, "off", nil)
+	return sessionfixture.Plan(t, deleteActivityOptions(t, env, workdir, deleteActivityTestLLMClient{}))
 }
 
-func deleteActivityRuntimePlan(
+func deleteActivityOptions(
 	t *testing.T,
 	env *serviceTestEnv,
 	workdir string,
 	client llm.Client,
-	reviewerFrequency string,
-	reviewerClientFactory runtimewire.RuntimeClientFactory,
-	onEvent ...func(runtime.Event),
-) sessionruntime.AgentRuntimePlan {
-	t.Helper()
-	var eventObserver func(runtime.Event)
-	if len(onEvent) > 0 {
-		eventObserver = onEvent[0]
-	}
-	return deleteActivityRuntimePlanWithTools(
-		t,
-		env,
-		workdir,
-		client,
-		reviewerFrequency,
-		reviewerClientFactory,
-		nil,
-		eventObserver,
-	)
-}
-
-func deleteActivityRuntimePlanWithTools(
-	t *testing.T,
-	env *serviceTestEnv,
-	workdir string,
-	client llm.Client,
-	reviewerFrequency string,
-	reviewerClientFactory runtimewire.RuntimeClientFactory,
-	enabledTools []toolspec.ID,
-	eventObserver func(runtime.Event),
-) sessionruntime.AgentRuntimePlan {
+) sessionruntime.AgentRuntimePlanOptions {
 	t.Helper()
 	settings := env.cfg.Settings
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200000
-	settings.Reviewer.Frequency = reviewerFrequency
+	settings.Reviewer.Frequency = "off"
 	settings.Reviewer.Model = "gpt-6-sol"
 	settings.Reviewer.ThinkingLevel = "low"
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     workdir,
-		Settings:              settings,
-		EnabledTools:          enabledTools,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(workdir, workdir, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client:                client,
-		ReviewerClientFactory: reviewerClientFactory,
-		OnEvent:               eventObserver,
+	return sessionfixture.WorkspaceOptions(t, workdir, "test", client, launch.RuntimeSettings{
+		ActiveSettings:   settings,
+		QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("NewAgentRuntimePlan: %v", err)
-	}
-	return plan
 }
 
 type deleteTargetState struct {
@@ -487,7 +440,7 @@ func openDeleteActivityRuntime(
 ) (runtimeids.SessionResourceRef, *runtime.Engine) {
 	t.Helper()
 	descriptor := openDeleteActivitySessionDescriptor(t, sessionID)
-	plan := deleteActivityRuntimePlan(t, env, target.CanonicalRoot, client, "off", nil)
+	plan := sessionfixture.Plan(t, deleteActivityOptions(t, env, target.CanonicalRoot, client))
 	attachment, err := env.authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
 		SessionID: descriptor.SessionID(),
 
@@ -593,13 +546,13 @@ func TestDeleteWorktreeRejectsInFlightStartAndCompletesUnrelatedWorktree(t *test
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := start.Value.Wait(waitCtx); err != nil {
+	if err := start.Value.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for started execution: %v", err)
 	}
 }
 
 func TestDeleteWorktreeRejectsLiveRunAndCompletesUnrelatedWorktree(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	busy := mustCreateWorktree(t, env, "feature/delete-live-run-busy")
 	unrelated := mustCreateWorktree(t, env, "feature/delete-live-run-unrelated")
 	busySession := createServiceTestSession(t, env.store, env.cfg, env.binding)
@@ -665,13 +618,13 @@ func TestDeleteWorktreeRejectsLiveRunAndCompletesUnrelatedWorktree(t *testing.T)
 	releaseRun()
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := handle.Wait(waitCtx); err != nil {
+	if err := handle.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for live execution: %v", err)
 	}
 }
 
 func TestDeleteWorktreeRejectsRunningReviewer(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	busy := mustCreateWorktree(t, env, "feature/delete-running-reviewer-busy")
 	sessionID := env.session.Meta().SessionID
 	updateServiceTestSessionTarget(t, env, sessionID, env.binding.WorkspaceID, busy.WorktreeID, ".")
@@ -679,16 +632,12 @@ func TestDeleteWorktreeRejectsRunningReviewer(t *testing.T) {
 	descriptor := openDeleteActivitySessionDescriptor(t, sessionID)
 	reviewer := newDeleteActivityReviewerClient()
 	t.Cleanup(reviewer.Release)
-	plan := deleteActivityRuntimePlan(
-		t,
-		env,
-		busy.CanonicalRoot,
-		deleteActivityTestLLMClient{},
-		"all",
-		runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
-			return reviewer, nil
-		}),
-	)
+	options := deleteActivityOptions(t, env, busy.CanonicalRoot, deleteActivityTestLLMClient{})
+	options.ActiveSettings.Reviewer.Frequency = "all"
+	options.ReviewerClientFactory = func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		return reviewer, nil
+	}
+	plan := sessionfixture.Plan(t, options)
 	_, err := env.authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
 		SessionID: descriptor.SessionID(),
 
@@ -718,7 +667,7 @@ func TestDeleteWorktreeRejectsRunningReviewer(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := handle.Wait(waitCtx); err != nil {
+	if err := handle.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for originating execution: %v", err)
 	}
 	active, err := env.authority.HasBlockingRuntimeActivity(context.Background(), sessionID)
@@ -749,7 +698,7 @@ func TestDeleteWorktreeRejectsRunningReviewer(t *testing.T) {
 }
 
 func TestDeleteWorktreeRejectsAcceptedPendingTransitionBeforeMovingSessions(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-pending-transition")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	_, engine := openDeleteActivityRuntime(t, env, target, blockedSessionID, "delete-pending-transition", deleteActivityTestLLMClient{})
@@ -821,7 +770,7 @@ func TestDeleteWorktreeRejectsAcceptedPendingTransitionBeforeMovingSessions(t *t
 }
 
 func TestDeleteWorktreeRejectsInProgressTransitionBeforeMovingSessions(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-in-progress-transition")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	_, engine := openDeleteActivityRuntime(t, env, target, blockedSessionID, "delete-in-progress-transition", deleteActivityTestLLMClient{})
@@ -859,7 +808,7 @@ func TestDeleteWorktreeRejectsInProgressTransitionBeforeMovingSessions(t *testin
 }
 
 func TestDeleteWorktreeRejectsAcceptedQueuedInputBeforeMovingSessions(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-queued-input")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	client := deleteActivityObservedLLMClient{requests: make(chan struct{}, 1)}
@@ -905,9 +854,9 @@ func TestDeleteWorktreeRejectsAcceptedQueuedInputBeforeMovingSessions(t *testing
 		}
 	})
 
-	queued, err := engine.QueueUserInput(context.Background(), runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "accepted before Worktree deletion",
+	queued, err := engine.AdmitUserInput(context.Background(), runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "accepted before Worktree deletion",
 		CanonicalPresentation: "accepted before Worktree deletion",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("QueueUserInput: %v", err)
 	}
@@ -959,7 +908,7 @@ func TestDeleteWorktreeRejectsAcceptedQueuedInputBeforeMovingSessions(t *testing
 }
 
 func TestDeleteWorktreeRejectsSelectedWorkflowBeforeProviderWork(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-selected-workflow")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	client := deleteActivityObservedLLMClient{requests: make(chan struct{}, 1)}
@@ -983,7 +932,9 @@ func TestDeleteWorktreeRejectsSelectedWorkflowBeforeProviderWork(t *testing.T) {
 		Workflow: &sessionruntime.WorkflowAgentExecution{
 			Reference: workflowRef,
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Instructions: workflowruntime.TaskInstructions{CurrentNode: currentNode},
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{CurrentNode: currentNode},
+				},
 			},
 		},
 		Resource: sessionruntime.CurrentAgentResource{},
@@ -1004,7 +955,7 @@ func TestDeleteWorktreeRejectsSelectedWorkflowBeforeProviderWork(t *testing.T) {
 		unblockWorkflow()
 		waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if _, err := handle.Wait(waitCtx); err != nil {
+		if err := handle.Wait(waitCtx); err != nil {
 			t.Errorf("finish selected Workflow execution: %v", err)
 		}
 	})
@@ -1137,20 +1088,23 @@ func TestDeleteWorktreeRetiresIdleRuntimeAndRetargetsSessionBeforePhysicalRemova
 
 	client := &deleteActivityEditLLMClient{}
 	api := sessionruntime.NewAPI(env.store, env.authority, sessionruntime.APIOptions{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return client, nil
-		}),
+		},
 	})
 	settings := env.cfg.Settings
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
-	err = api.ActivateSessionRuntime(context.Background(), serverapi.SessionRuntimeActivateRequest{
-		SessionID: requestfixture.SessionID(t, otherSession.Meta().SessionID), SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{ActiveSettings: settings,
-			EnabledToolIDs:        []string{string(toolspec.ToolEdit), string(toolspec.ToolExecCommand)},
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Source:                config.SourceReport{Sources: map[string]config.Origin{}}},
+	err = api.ActivateSessionRuntime(context.Background(), launch.SessionPlan{
+		Descriptor: descriptor,
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings:        settings,
+			EnabledTools:          []toolspec.ID{toolspec.ToolEdit, toolspec.ToolExecCommand},
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+			Source:                config.SourceReport{Sources: map[string]config.Origin{}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("activate retargeted Session Runtime: %v", err)
@@ -1195,9 +1149,9 @@ func TestDeleteTaskWorktreeRejectsInFlightStartUnchanged(t *testing.T) {
 	env := newServiceTestEnvWithResourceLifecycle(t, lifecycle)
 	defer lifecycle.Unblock()
 	task, _ := createTaskWorktreeTestTask(t, env)
-	materialized, err := env.service.MaterializeInitialTaskWorktree(env.ctx, InitialTaskWorktreeMaterializationRequest{
-		TaskID:         task.ID,
-		ResolvedTarget: resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot),
+	materialized, err := env.service.PrepareTaskExecutionRoot(env.ctx, TaskExecutionRootPreparationRequest{
+		TaskID:   task.ID,
+		Snapshot: taskTargetSnapshot(resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)),
 	})
 	if err != nil {
 		t.Fatalf("MaterializeInitialTaskWorktree: %v", err)
@@ -1231,7 +1185,7 @@ func TestDeleteTaskWorktreeRejectsInFlightStartUnchanged(t *testing.T) {
 
 	deleted := make(chan error, 1)
 	go func() {
-		_, deleteErr := env.service.DeleteTaskWorktree(env.ctx, DeleteTaskWorktreeRequest{TaskID: string(task.ID)})
+		_, deleteErr := env.service.DeleteTaskWorktree(env.ctx, string(task.ID))
 		deleted <- deleteErr
 	}()
 	select {
@@ -1252,7 +1206,7 @@ func TestDeleteTaskWorktreeRejectsInFlightStartUnchanged(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := start.Value.Wait(waitCtx); err != nil {
+	if err := start.Value.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for started execution: %v", err)
 	}
 }

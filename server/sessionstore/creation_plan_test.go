@@ -10,38 +10,51 @@ import (
 	"time"
 
 	"core/shared/runtimeids"
+	"core/shared/sessioncontract"
 	"core/shared/textutil"
 )
 
-type blockedCloneAppend struct {
+type blockedCloneClock struct {
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
 }
 
-func (o *blockedCloneAppend) ObserveEventLogAppend(EventLogAppendObservation) {
+func (o *blockedCloneClock) now() time.Time {
 	o.once.Do(func() {
 		close(o.entered)
 		<-o.release
 	})
+	return time.Now().UTC()
 }
 
-func (*blockedCloneAppend) ObserveEventLogSync(EventLogSyncObservation) {}
+func TestCreationRequiresIdentityAndCategory(t *testing.T) {
+	for _, target := range []CreationTarget{
+		{Category: testSessionCategory},
+		{SessionID: runtimeids.NewSessionID(), Category: sessioncontract.SessionCategory("invalid")},
+	} {
+		if _, err := PrepareCreation(CreationRequest{Target: target}); err == nil {
+			t.Fatalf("accepted invalid creation target: %+v", target)
+		}
+	}
+}
 
 func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 	parent := newSessionTestStoreAt(t, t.TempDir())
 	parentLog := mustMaterializeSessionTestEventLog(t, parent)
-	for range forkReplayFlushEventCount + 1 {
-		if _, _, err := parentLog.AppendRecord(nil, userMessagePayload(t, "before clone")); err != nil {
-			t.Fatal(err)
-		}
+	inputs := make([]EventRecordAppendInput, forkReplayFlushEventCount+1)
+	for index := range inputs {
+		inputs[index] = EventRecordAppendInput{Payload: userMessagePayload(t, "before clone")}
 	}
-	parentMeta := parent.Meta()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), "workspace", parentMeta.WorkspaceRoot, testSessionCategory)
-	if err != nil {
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecordBatchAtomic(inputs); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("child"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+	parentMeta := parent.Meta()
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: filepath.Dir(parent.Dir()), ContainerName: "workspace",
+		WorkspaceRoot: parentMeta.WorkspaceRoot, Category: testSessionCategory,
+	}
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("child"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,17 +65,17 @@ func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 	if _, err := MaterializeCommittedClone(t.Context(), plan, mustMaterializeSessionTestEventLog(t, foreign), WithPersistenceObserver(sessionTestPersistence), WithPersistedSessionResolver(sessionTestPersistence)); err == nil {
 		t.Fatal("clone accepted another Session's source capability")
 	}
-	observer := &blockedCloneAppend{entered: make(chan struct{}), release: make(chan struct{})}
-	release := sync.OnceFunc(func() { close(observer.release) })
+	clock := &blockedCloneClock{entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(clock.release) })
 	t.Cleanup(release)
 	cloned := make(chan error, 1)
 	go func() {
 		_, err := MaterializeCommittedClone(t.Context(), plan, parentLog,
-			WithPersistenceObserver(sessionTestPersistence), WithPersistedSessionResolver(sessionTestPersistence), WithDurabilityObserver(observer))
+			WithPersistenceObserver(sessionTestPersistence), WithPersistedSessionResolver(sessionTestPersistence), WithClock(clock.now))
 		cloned <- err
 	}()
 	select {
-	case <-observer.entered:
+	case <-clock.entered:
 	case <-time.After(3 * time.Second):
 		t.Fatal("clone did not start replay")
 	}
@@ -71,7 +84,7 @@ func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 	payload := userMessagePayload(t, "after clone")
 	go func() {
 		close(appending)
-		_, _, err := parentLog.AppendRecord(nil, payload)
+		_, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(nil, payload)
 		appended <- err
 	}()
 	<-appending
@@ -87,7 +100,7 @@ func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 	if err := <-appended; err != nil {
 		t.Fatal(err)
 	}
-	child, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, descriptor.SessionID().String())
+	child, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, target.SessionID.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,17 +112,17 @@ func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 func TestResumeCreationPreservesCommittedCloneAndSource(t *testing.T) {
 	parent := newSessionTestStoreAt(t, t.TempDir())
 	parentLog := mustMaterializeSessionTestEventLog(t, parent)
-	if _, _, err := parentLog.AppendRecord(nil, userMessagePayload(t, "retained source context")); err != nil {
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "retained source context")); err != nil {
 		t.Fatal(err)
 	}
 	parentMeta := parent.Meta()
 	id := runtimeids.NewSessionID()
-	descriptor, err := NewCreateSessionDescriptor(id, filepath.Dir(parent.Dir()), parentMeta.WorkspaceContainer, parentMeta.WorkspaceRoot, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: id, ContainerDir: filepath.Dir(parent.Dir()), ContainerName: parentMeta.WorkspaceContainer,
+		WorkspaceRoot: parentMeta.WorkspaceRoot, Category: testSessionCategory,
 	}
 	thinking := ForkThinking{Desired: "medium", PreserveNativeUpdates: true}
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("retained clone"), thinking)
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("retained clone"), thinking)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +133,7 @@ func TestResumeCreationPreservesCommittedCloneAndSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := ResumeCreation(record, thinking)
+	recovered, err := ResumeCreation(record, &PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, thinking)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +172,7 @@ func TestResumeCreationRejectsEstablishedSession(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			meta := cloneMeta(base)
 			test.set(&meta)
-			if _, err := ResumeCreation(PersistedSessionRecord{SessionDir: store.Dir(), Meta: &meta}, ForkThinking{}); err == nil {
+			if _, err := ResumeCreation(PersistedSessionRecord{SessionDir: store.Dir(), Meta: &meta}, nil, ForkThinking{}); err == nil {
 				t.Fatal("established Session granted permission to recreate history")
 			}
 		})
@@ -168,11 +181,11 @@ func TestResumeCreationRejectsEstablishedSession(t *testing.T) {
 
 func TestCommittedCreationPreservesExistingConversation(t *testing.T) {
 	container := t.TempDir()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), container, "workspace", container, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: container, ContainerName: "workspace",
+		WorkspaceRoot: container, Category: testSessionCategory,
 	}
-	plan, err := PrepareCreation(CreationRequest{Descriptor: descriptor})
+	plan, err := PrepareCreation(CreationRequest{Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +208,7 @@ func TestCommittedCreationPreservesExistingConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "retain this conversation")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "retain this conversation")); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(filepath.Join(store.Dir(), eventsFile))
@@ -218,7 +231,7 @@ func TestCommittedCreationPreservesExistingConversation(t *testing.T) {
 func TestLazyCreationCannotTruncateExistingIdentity(t *testing.T) {
 	store := newSessionTestStoreAt(t, t.TempDir())
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "established")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "established")); err != nil {
 		t.Fatal(err)
 	}
 	meta := store.Meta()
@@ -226,7 +239,10 @@ func TestLazyCreationCannotTruncateExistingIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	duplicate, err := NewLazyWithID(id, filepath.Dir(store.Dir()), meta.WorkspaceContainer, meta.WorkspaceRoot, testSessionCategory, WithPersistenceObserver(sessionTestPersistence))
+	duplicate, err := CreationTarget{
+		SessionID: id, ContainerDir: filepath.Dir(store.Dir()), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: testSessionCategory,
+	}.newStore(WithPersistenceObserver(sessionTestPersistence))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,17 +268,19 @@ func TestCommittedClonePreservesSourceContextAndDoesNotReplayTwice(t *testing.T)
 		t.Fatal(err)
 	}
 	parentLog := mustMaterializeSessionTestEventLog(t, parent)
-	for range forkReplayFlushEventCount + 1 {
-		if _, _, err := parentLog.AppendRecord(nil, userMessagePayload(t, "cloned history")); err != nil {
-			t.Fatal(err)
-		}
+	inputs := make([]EventRecordAppendInput, forkReplayFlushEventCount+1)
+	for index := range inputs {
+		inputs[index] = EventRecordAppendInput{Payload: userMessagePayload(t, "cloned history")}
 	}
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), "workspace", parent.Meta().WorkspaceRoot, testSessionCategory)
-	if err != nil {
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecordBatchAtomic(inputs); err != nil {
 		t.Fatal(err)
 	}
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: filepath.Dir(parent.Dir()), ContainerName: "workspace",
+		WorkspaceRoot: parent.Meta().WorkspaceRoot, Category: testSessionCategory,
+	}
 	parentMeta := parent.Meta()
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("child"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("child"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,11 +309,11 @@ func TestCommittedCreationRejectsDamagedEstablishedArtifacts(t *testing.T) {
 	for _, damage := range []string{"missing", "malformed", "symlink", "incomplete"} {
 		t.Run(damage, func(t *testing.T) {
 			container := t.TempDir()
-			descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), container, "workspace", container, testSessionCategory)
-			if err != nil {
-				t.Fatal(err)
+			target := CreationTarget{
+				SessionID: runtimeids.NewSessionID(), ContainerDir: container, ContainerName: "workspace",
+				WorkspaceRoot: container, Category: testSessionCategory,
 			}
-			plan, err := PrepareCreation(CreationRequest{Descriptor: descriptor})
+			plan, err := PrepareCreation(CreationRequest{Target: target})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -305,7 +323,7 @@ func TestCommittedCreationRejectsDamagedEstablishedArtifacts(t *testing.T) {
 				t.Fatal(err)
 			}
 			log := mustMaterializeSessionTestEventLog(t, store)
-			if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "preserve")); err != nil {
+			if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "preserve")); err != nil {
 				t.Fatal(err)
 			}
 			path := filepath.Join(store.Dir(), eventsFile)
@@ -359,15 +377,15 @@ func (failedCloneObserver) ObserveEventLogReconciliation(ctx context.Context, re
 func TestCommittedCloneDoesNotHideFailedMetadataPublication(t *testing.T) {
 	parent := newSessionTestStoreAt(t, t.TempDir())
 	log := mustMaterializeSessionTestEventLog(t, parent)
-	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "source")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "source")); err != nil {
 		t.Fatal(err)
 	}
 	meta := parent.Meta()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), meta.WorkspaceContainer, meta.WorkspaceRoot, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: filepath.Dir(parent.Dir()), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: testSessionCategory,
 	}
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, new("clone"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, new("clone"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,13 +403,96 @@ func TestCommittedCloneDoesNotHideFailedMetadataPublication(t *testing.T) {
 	}
 }
 
-func TestConcurrentCommittedCreationUsesOneArtifact(t *testing.T) {
-	container := t.TempDir()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), container, "workspace", container, testSessionCategory)
+func TestResumeCommittedCloneOpensSourceInItsPersistedContainer(t *testing.T) {
+	root := t.TempDir()
+	projectID := "550e8400-e29b-41d4-a716-446655440000"
+	parent := newSessionTestStoreAt(t, filepath.Join(root, "projects", "project-"+projectID, "sessions"))
+	log := mustMaterializeSessionTestEventLog(t, parent)
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "source")); err != nil {
+		t.Fatal(err)
+	}
+	meta := parent.Meta()
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: filepath.Join(root, "projects", projectID, "sessions"), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: testSessionCategory,
+	}
+	thinking := ForkThinking{Desired: "medium", PreserveNativeUpdates: true}
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, nil, thinking)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := PrepareCreation(CreationRequest{Descriptor: descriptor})
+	if _, err := sessionTestPersistence.ObservePersistedStore(t.Context(), plan.Snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	record, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, target.SessionID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := ResumeCreation(record, &PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, thinking)
+	if err != nil || resumed == nil || resumed.SourceDescriptor() == nil {
+		t.Fatalf("ResumeCreation = %v, %v", resumed, err)
+	}
+	source, err := MaterializeSessionDescriptor(root, *resumed.SourceDescriptor(), sessionTestPersistence.options()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened := mustMaterializeSessionTestEventLog(t, source)
+	clone, err := MaterializeCommittedClone(t.Context(), *resumed, reopened, sessionTestPersistence.options()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clone.Dir() != record.SessionDir || clone.Meta().LastSequence != meta.LastSequence {
+		t.Fatalf("clone = (%q, %d), want (%q, %d)", clone.Dir(), clone.Meta().LastSequence, record.SessionDir, meta.LastSequence)
+	}
+}
+
+func TestCloneRejectsMatchingSessionIDFromAnotherDirectory(t *testing.T) {
+	parent := newSessionTestStore(t)
+	meta := parent.Meta()
+	parentID, err := runtimeids.ParseSessionID(meta.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPersistence := &testSessionMetadata{records: make(map[string]PersistedSessionRecord)}
+	other, err := CreationTarget{
+		SessionID: parentID, ContainerDir: t.TempDir(), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: testSessionCategory,
+	}.newStore(otherPersistence.options()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.EnsureDurable(); err != nil {
+		t.Fatal(err)
+	}
+	otherLog := mustMaterializeSessionTestEventLog(t, other)
+	if _, _, err := otherLog.BorrowTranscriptWriter().AppendRecord(nil, userMessagePayload(t, "different artifact")); err != nil {
+		t.Fatal(err)
+	}
+	childID := runtimeids.NewSessionID()
+	target := CreationTarget{
+		SessionID: childID, ContainerDir: t.TempDir(), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: testSessionCategory,
+	}
+	options := sessionTestPersistence.options()
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, nil, ForkThinking{Desired: "medium"}, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MaterializeClone(t.Context(), plan, otherLog, options...); !errors.Is(err, errResolverRecordSessionDirMismatch) {
+		t.Fatalf("clone from different artifact with matching ID: %v", err)
+	}
+	if _, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, childID.String()); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("rejected clone published a child Session: %v", err)
+	}
+}
+
+func TestConcurrentCommittedCreationUsesOneArtifact(t *testing.T) {
+	container := t.TempDir()
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: container, ContainerName: "workspace",
+		WorkspaceRoot: container, Category: testSessionCategory,
+	}
+	plan, err := PrepareCreation(CreationRequest{Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,11 +512,11 @@ func TestConcurrentCommittedCreationUsesOneArtifact(t *testing.T) {
 
 func TestCommittedCreationDoesNotAdoptIncompleteEmptyFile(t *testing.T) {
 	container := t.TempDir()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), container, "workspace", container, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: container, ContainerName: "workspace",
+		WorkspaceRoot: container, Category: testSessionCategory,
 	}
-	plan, err := PrepareCreation(CreationRequest{Descriptor: descriptor})
+	plan, err := PrepareCreation(CreationRequest{Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -83,22 +83,34 @@ func WriteProviderSettings(t testing.TB, root string, settings config.Settings) 
 
 // ProgrammaticConfig supplies declaration evidence for a fully specified Go
 // fixture. These values are explicit inputs, not inferred configuration defaults.
-func ProgrammaticConfig(t *testing.T, settings config.Settings) config.App {
+func ProgrammaticConfig(t testing.TB, settings config.Settings, omitted ...string) config.App {
 	t.Helper()
-	workspace := t.TempDir()
-	root := t.TempDir()
-	settings = WriteProviderSettings(t, root, settings)
-	app, err := config.Load(workspace, workspace, config.LoadOptions{ConfigRoot: root})
-	if err != nil {
-		t.Fatal(err)
+	return ProgrammaticConfigAt(t.TempDir(), t.TempDir(), settings, omitted...)
+}
+
+const OmitReviewerContextWindow = "reviewer.model_context_window"
+
+func ProgrammaticConfigAt(root, workspace string, settings config.Settings, omitted ...string) config.App {
+	settings = ProviderSettings(settings)
+	return config.NewInputApp(root, workspace, settings, config.InputSourceReport(settings, omitted...))
+}
+
+func LoadConfigSnapshot(app config.App, workspace string, options config.LoadOptions) (config.App, error) {
+	app.WorkspaceRoot = workspace
+	return config.ApplyLoadOptionsToSnapshot(app, options)
+}
+
+func ConfigSnapshotLoaders(snapshot func() config.App) config.Loaders {
+	return config.Loaders{
+		Workspace: func(sharedRoot, _ string, options config.LoadOptions) (config.App, error) {
+			return LoadConfigSnapshot(snapshot(), sharedRoot, options)
+		},
+		Global: func(config.LoadOptions) (config.App, error) {
+			return snapshot(), nil
+		},
 	}
-	app.Settings = ProviderSettings(settings)
-	for key := range app.Source.Sources {
-		app.Source.Sources[key] = config.Origin{Kind: config.SourceInput, Property: config.PropertyAddress{Key: key}}
-	}
-	for key := range settings.SkillToggles {
-		address := "skills." + key
-		app.Source.Sources[address] = config.Origin{Kind: config.SourceInput, Property: config.PropertyAddress{Key: address}}
-	}
-	return app
+}
+
+func StaticConfigLoaders(app config.App) config.Loaders {
+	return ConfigSnapshotLoaders(func() config.App { return app })
 }

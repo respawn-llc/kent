@@ -16,7 +16,7 @@ it("dismisses confirmation before submitting and leaves retry with Project Edit"
   const openWindow = vi.spyOn(services.nativeBridge.dialogs, "openWindow");
   const remove = vi.spyOn(services.api, "deleteProject").mockImplementation(async () => {
     expect(screen.queryByRole("dialog") === null).toBe(true);
-    return { projectID: "project-1", deleted: false, blockers: [] };
+    return { deleted: false, blockers: [] };
   });
   const model = createProjectEditViewModel({
     services,
@@ -63,9 +63,7 @@ it.each([
   ["stale", 0],
 ] as const)("navigates Home only when the original sidebar close is %s", async (outcome, homeCalls) => {
   const services = createTestServices([]);
-  const remove = vi
-    .spyOn(services.api, "deleteProject")
-    .mockResolvedValue({ projectID: "project-1", deleted: true, blockers: [] });
+  const remove = vi.spyOn(services.api, "deleteProject").mockResolvedValue({ deleted: true, blockers: [] });
   const navigator = createTestSidebarNavigator({ close: vi.fn(() => outcome) });
   const openHome = vi.fn(async () => undefined);
   const client = new QueryClient();

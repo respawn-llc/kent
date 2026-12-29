@@ -11,7 +11,6 @@ import (
 
 	"core/prompts"
 	"core/server/llm"
-	"core/server/metadata"
 	"core/server/sessionstore"
 	"core/server/skillcatalog"
 	"core/server/subagentpolicy"
@@ -20,10 +19,15 @@ import (
 	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/pathutil"
+	"core/shared/protocol"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
+
+func formatEnvironmentTime(now time.Time) string {
+	return now.Local().Format("2006-01-02T15:04:05")
+}
 
 type metaContextKind uint8
 
@@ -60,7 +64,6 @@ type metaContextBuildOptions struct {
 	SubagentInvocationContext config.SubagentInvocationContext
 	IncludeEnvironment        bool
 	IncludeHeadless           bool
-	IncludeHeadlessExit       bool
 	ActiveGoal                *session.GoalState
 	IncludeWorkflow           bool
 	WorkflowMessage           *llm.Message
@@ -149,6 +152,7 @@ type metaContextBuilder struct {
 	thinkingLevel   string
 	skillPolicy     config.SkillPolicy
 	subagentConfig  config.App
+	callerStore     *session.Store
 	enabledTools    []toolspec.ID
 	now             time.Time
 }
@@ -279,11 +283,6 @@ func (b metaContextBuilder) Build(opts metaContextBuildOptions) (metaContextBuil
 		}
 	}
 
-	if opts.IncludeHeadlessExit {
-		if message, ok := headlessModeExitMetaMessage(); ok {
-			collector.addMessages([]llm.Message{message})
-		}
-	}
 	if opts.ActiveGoal != nil {
 		if message, ok := activeGoalContinuationMetaMessage(*opts.ActiveGoal); ok {
 			collector.addMessages([]llm.Message{message})
@@ -339,23 +338,30 @@ func (b metaContextBuilder) Build(opts metaContextBuildOptions) (metaContextBuil
 	return result, nil
 }
 
-func metaContextSessionModeForMessages(messages []llm.Message) (metaContextSessionMode, error) {
+func scanMetaContext(items []llm.ResponseItem, transcriptItem func(llm.ResponseItem)) ([]llm.Message, metaContextSessionMode) {
+	var messages []llm.Message
 	mode := metaContextSessionModeOrdinary
-	for _, message := range messages {
-		classification, ok := classifyMetaContextMessage(message)
-		if !ok {
-			continue
+	for _, item := range items {
+		if item.Type == llm.ResponseItemTypeMessage && item.Role != nil && *item.Role == llm.RoleDeveloper {
+			message := item.Message()
+			if classification, ok := classifyMetaContextMessage(message); ok {
+				messages = append(messages, message)
+				switch classification.kind {
+				case metaContextKindActiveGoalContinuation:
+					mode = metaContextSessionModeGoal
+				case metaContextKindWorkflow:
+					mode = metaContextSessionModeWorkflow
+				case metaContextKindWorkflowExit:
+					mode = metaContextSessionModeWorkflowExit
+				}
+				continue
+			}
 		}
-		switch classification.kind {
-		case metaContextKindActiveGoalContinuation:
-			mode = metaContextSessionModeGoal
-		case metaContextKindWorkflow:
-			mode = metaContextSessionModeWorkflow
-		case metaContextKindWorkflowExit:
-			mode = metaContextSessionModeWorkflowExit
+		if transcriptItem != nil {
+			transcriptItem(item)
 		}
 	}
-	return mode, nil
+	return messages, mode
 }
 
 func activeGoalContinuationMetaMessage(goal session.GoalState) (llm.Message, bool) {
@@ -415,31 +421,39 @@ func (b metaContextBuilder) discoverAgents(home string, permissive bool) ([]llm.
 }
 
 func (b metaContextBuilder) subagentsMetaMessage(context config.SubagentInvocationContext) (llm.Message, bool, error) {
-	if !toolEnabled(b.enabledTools, toolspec.ToolExecCommand) {
+	settings := b.subagentConfig.Settings
+	if !toolEnabled(b.enabledTools, toolspec.ToolExecCommand) || settings.MaxSubagentDepth == 0 {
 		return llm.Message{}, false, nil
+	}
+	if b.callerStore != nil {
+		if err := b.callerStore.CheckChildDepth(settings.MaxSubagentDepth, settings.Debug); err != nil {
+			var denial *protocol.SubagentLaunchPolicyError
+			if errors.As(err, &denial) {
+				return llm.Message{}, false, nil
+			}
+			return llm.Message{}, false, err
+		}
 	}
 	roles, err := b.renderableSubagentRoles(context)
 	if err != nil {
 		return llm.Message{}, false, err
 	}
-	caller := b.subagentCaller(context)
-	defaultAllowed := subagentpolicy.Authorize(b.subagentConfig.Settings, caller, subagentpolicy.Target{Kind: subagentpolicy.TargetOmittedBase}) == nil
-	if !defaultAllowed && len(roles) == 0 {
+	if len(roles) == 0 {
 		return llm.Message{}, false, nil
 	}
 	lines := make([]string, 0, len(roles)+3)
 	lines = append(lines, "Available subagent roles:")
-	if defaultAllowed {
-		description := strings.TrimSpace(b.subagentConfig.Settings.Subagents[config.DefaultSubagentRole].Description)
-		if description == "" {
-			description = "not specifying any role will invoke the default general-purpose agent"
-		}
-		lines = append(lines, "- `default`: "+description)
-	}
 	for _, role := range roles {
 		description := role.Description
 		if description == "" {
-			description = fallbackSubagentDescription(role.Settings)
+			switch role.Name {
+			case config.DefaultSubagentRole:
+				description = "not specifying any role will invoke the default general-purpose agent"
+			case config.BuiltInSubagentRoleFast:
+				description = "built-in fast role for exploration and context gathering"
+			default:
+				description = fallbackSubagentDescription(role.Settings)
+			}
 		}
 		lines = append(lines, "- `"+role.Name+"`: "+description)
 	}
@@ -456,23 +470,12 @@ type renderedSubagentRole struct {
 
 func (b metaContextBuilder) renderableSubagentRoles(context config.SubagentInvocationContext) ([]renderedSubagentRole, error) {
 	settings := b.subagentConfig.Settings
-	if len(settings.Subagents) == 0 {
-		return nil, nil
-	}
-	names := make([]string, 0, len(settings.Subagents))
-	for name := range settings.Subagents {
-		normalized := config.NormalizeSubagentRole(name)
-		if normalized == "" || normalized == config.BuiltInSubagentRoleFast || normalized == config.DefaultSubagentRole {
-			continue
-		}
-		names = append(names, normalized)
-	}
-	sort.Strings(names)
+	names := subagentpolicy.Available(settings, context)
 	out := make([]renderedSubagentRole, 0, len(names))
 	for _, name := range names {
 		role := settings.Subagents[name]
-		caller := b.subagentCaller(context)
-		if subagentpolicy.Authorize(settings, caller, subagentpolicy.Target{Kind: subagentpolicy.TargetNamed, Selector: name}) != nil {
+		if name == config.DefaultSubagentRole || name == config.BuiltInSubagentRoleFast {
+			out = append(out, renderedSubagentRole{Name: name, Description: strings.TrimSpace(role.Description)})
 			continue
 		}
 		effective, _, err := config.OverlaySubagentRoleSettings(b.subagentConfig, role, true)
@@ -482,10 +485,6 @@ func (b metaContextBuilder) renderableSubagentRoles(context config.SubagentInvoc
 		out = append(out, renderedSubagentRole{Name: name, Description: strings.TrimSpace(role.Description), Settings: effective})
 	}
 	return out, nil
-}
-
-func (b metaContextBuilder) subagentCaller(context config.SubagentInvocationContext) *subagentpolicy.Caller {
-	return &subagentpolicy.Caller{Workflow: context == config.SubagentInvocationContextWorkflow}
 }
 
 func fallbackSubagentDescription(effective config.Settings) string {
@@ -527,30 +526,8 @@ func headlessModeMetaMessage() (llm.Message, bool) {
 	return llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeHeadlessMode), Content: textutil.Value(content)}, true
 }
 
-func headlessModeExitMetaMessage() (llm.Message, bool) {
-	content := strings.TrimSpace(prompts.HeadlessModeExitPrompt)
-	if content == "" {
-		return llm.Message{}, false
-	}
-	return llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeHeadlessModeExit), Content: textutil.Value(content)}, true
-}
-
-func workflowModeMetaMessage(kind prompts.WorkflowTaskPromptKind, mode workflowruntime.CompletionMode, cfg *workflowruntime.PromptContract, awareness workflowruntime.TaskAwareness) (llm.Message, bool, error) {
-	if cfg != nil {
-		content, err := workflowTaskInstructionsContent(kind, mode, cfg, awareness)
-		if err != nil {
-			return llm.Message{}, false, err
-		}
-		if strings.TrimSpace(content) == "" {
-			return llm.Message{}, false, nil
-		}
-		return llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeWorkflowMode), Content: textutil.Value(content)}, true, nil
-	}
-	return llm.Message{}, false, nil
-}
-
-func buildWorkflowAssignmentMessage(assignment WorkflowAssignment) (llm.Message, error) {
-	kind, err := workflowAssignmentPromptKind(assignment.ContextMode)
+func buildWorkflowAssignmentMessage(assignment workflowruntime.PromptContract) (llm.Message, error) {
+	kind, err := workflowAssignmentPromptKind(workflow.ContextMode(assignment.Instructions.ContextMode))
 	if err != nil {
 		return llm.Message{}, err
 	}
@@ -569,28 +546,28 @@ func workflowAssignmentPromptKind(contextMode workflow.ContextMode) (prompts.Wor
 }
 
 func buildWorkflowAssignmentMessageForKind(
-	assignment WorkflowAssignment,
+	assignment workflowruntime.PromptContract,
 	kind prompts.WorkflowTaskPromptKind,
 ) (llm.Message, error) {
-	message, ok, err := workflowModeMetaMessage(
-		kind,
-		assignment.CompletionMode,
-		&assignment.Prompt,
-		assignment.Prompt.TaskAwareness,
-	)
+	content, err := workflowTaskInstructionsContent(kind, &assignment)
 	if err != nil {
 		return llm.Message{}, err
 	}
-	if !ok {
+	if strings.TrimSpace(content) == "" {
 		return llm.Message{}, errors.New("workflow assignment message is empty")
 	}
-	message.SourcePath = textutil.OptionalTrimmedString(assignment.Prompt.Identity)
-	return message, nil
+	return llm.Message{
+		Role:        llm.RoleDeveloper,
+		MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
+		Content:     textutil.Value(content),
+		SourcePath:  textutil.OptionalTrimmedString(assignment.Identity()),
+	}, nil
 }
 
-func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, mode workflowruntime.CompletionMode, cfg *workflowruntime.PromptContract, awareness workflowruntime.TaskAwareness) (string, error) {
+func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, cfg *workflowruntime.PromptContract) (string, error) {
+	mode, awareness := cfg.CompletionMode, cfg.TaskAwareness
 	instructions := cfg.Instructions
-	completionInstructions, err := workflowCompletionInstructionsFragment(mode, instructions.WorkflowID, workflowruntime.CompletionContract{Transitions: cfg.Transitions})
+	completionInstructions, err := workflowCompletionInstructionsFragment(mode, instructions.WorkflowID, cfg.Contract)
 	if err != nil {
 		return "", err
 	}
@@ -612,7 +589,7 @@ func workflowTaskInstructionsContent(kind prompts.WorkflowTaskPromptKind, mode w
 		CompletionMode:                 string(mode),
 		TaskNumberOfComments:           awareness.CommentCount,
 		TaskUnsatisfiedDependencyCount: awareness.UnsatisfiedDependencyCount,
-		Transitions:                    workflowInstructionTransitions(instructions.Transitions),
+		Transitions:                    workflowInstructionTransitions(cfg.Contract.Transitions),
 		TransitionPrompt:               instructions.TransitionPrompt,
 	}, completionInstructions)
 }
@@ -641,7 +618,7 @@ func workflowCompletionPromptArgs(workflowID runtimeids.WorkflowID, contract wor
 	}
 }
 
-func workflowCompletionPromptTransitions(in []workflowruntime.CompletionTransition) []prompts.WorkflowCompletionTransition {
+func workflowCompletionPromptTransitions(in []workflow.CompletionTransition) []prompts.WorkflowCompletionTransition {
 	out := make([]prompts.WorkflowCompletionTransition, 0, len(in))
 	for _, transition := range in {
 		id := strings.TrimSpace(transition.ID)
@@ -670,7 +647,7 @@ func workflowCompletionPromptParameters(in []workflow.Parameter) []prompts.Workf
 	return out
 }
 
-func workflowInstructionTransitions(in []workflowruntime.TransitionInstruction) []prompts.WorkflowTransition {
+func workflowInstructionTransitions(in []workflow.CompletionTransition) []prompts.WorkflowTransition {
 	out := make([]prompts.WorkflowTransition, 0, len(in))
 	for _, transition := range in {
 		id := strings.TrimSpace(transition.ID)
@@ -781,9 +758,7 @@ func projectWorkspacesMetaMessage(
 			IsDefault: workspace.IsDefault,
 		})
 	}
-	if context.WorkspaceCount > metadata.ProjectWorkspaceContextLimit {
-		args.RemainingWorkspaceCount = context.WorkspaceCount - metadata.ProjectWorkspaceContextLimit
-	}
+	args.RemainingWorkspaceCount = context.WorkspaceCount - int64(len(context.Workspaces))
 	content, err := prompts.RenderProjectWorkspacesReminder(args)
 	if err != nil {
 		return llm.Message{}, false, err

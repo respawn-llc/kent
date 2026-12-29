@@ -3,6 +3,7 @@ package transcriptrender
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"core/cli/internal/pathdisplay"
 	"core/shared/config"
@@ -27,6 +28,9 @@ func renderToolRowWithLinkPresentation(
 	meta := projectedToolMeta(row.GetToolName(), row.Presentation)
 	meta.syntax = syntax
 	meta.IsError = row.IsError || shellExitFailed(meta)
+	if meta.ShellSessionID != nil && (mode == ModeOngoingFull || mode == ModeOngoingStable) {
+		mode = ModeOngoingCollapsed
+	}
 	role := toolRole(meta)
 	if lines, ok := renderAnsweredQuestion(row, meta, width, mode, linkPresentation); ok {
 		return lines
@@ -129,7 +133,7 @@ func pendingToolLines(tool *transcriptpb.ToolStart, width int, syntax *syntaxPro
 		meta.SymbolText = symbol
 	}
 	role := toolRole(meta)
-	text := compactToolText(meta, tool.ToolName)
+	text := pendingToolText(meta, tool.ToolName)
 	inlineMeta := ""
 	if meta.IsShell {
 		if continuation, ok := shellCommandContinuationMetadata(meta.Command); ok {
@@ -179,7 +183,7 @@ func toolRole(meta toolMeta) StyleRole {
 	if meta.Presentation == transcript.ToolPresentationAskQuestion {
 		return StyleRoleToolQuestion
 	}
-	if isWebSearchTool(meta.ToolName) {
+	if meta.Presentation == transcript.ToolPresentationWebSearch {
 		return StyleRoleToolWebSearch
 	}
 	if meta.IsShell {
@@ -208,11 +212,11 @@ type toolDisplay struct {
 func toolDisplayText(row *transcriptpb.ToolRow, meta toolMeta, mode Mode) toolDisplay {
 	if mode == ModeOngoing || mode == ModeOngoingCollapsed || mode == ModeDetailCollapsed {
 		text := compactToolText(meta, firstNonEmpty(optionalString(row.CondensedText), row.Text))
-		if isWebSearchTool(meta.ToolName) && row.WebSearch != nil {
+		if meta.Presentation == transcript.ToolPresentationWebSearch && row.WebSearch != nil {
 			text = webActionDisplayText(row.WebSearch)
 		}
 		status := ""
-		if !isWebSearchTool(meta.ToolName) {
+		if meta.Presentation != transcript.ToolPresentationWebSearch {
 			resultSummary := optionalString(row.ResultSummary)
 			if isPatchTool(meta) && !meta.IsError {
 				return toolDisplay{Text: text}
@@ -293,6 +297,18 @@ func joinToolInlineMetadata(items ...string) string {
 }
 
 func compactToolText(meta toolMeta, fallback string) string {
+	if id := meta.ShellSessionID; id != nil {
+		if meta.ShellInput != nil {
+			input := projectTerminalControls(*meta.ShellInput, flattenTerminalLines)
+			return fmt.Sprintf("Sent to shell %d: %s", *id, input)
+		}
+		if ms := meta.ShellPollMs; ms != nil {
+			if *ms == 0 {
+				return fmt.Sprintf("Polled shell %d", *id)
+			}
+			return fmt.Sprintf("Polled shell %d for %s", *id, time.Duration(*ms)*time.Millisecond)
+		}
+	}
 	if text, ok := viewImageDisplayText(meta); ok {
 		return text
 	}
@@ -300,6 +316,13 @@ func compactToolText(meta toolMeta, fallback string) string {
 		return text
 	}
 	return transcript.CompactToolCallText(&meta.ToolCallMeta, fallback)
+}
+
+func pendingToolText(meta toolMeta, fallback string) string {
+	if meta.Presentation == transcript.ToolPresentationWebSearch {
+		return firstNonEmpty(meta.Command, meta.CompactText, pendingWebSearchLabel)
+	}
+	return compactToolText(meta, fallback)
 }
 
 func detailedToolText(meta toolMeta, fallback string) string {
@@ -324,8 +347,7 @@ func viewImageDisplayText(meta toolMeta) (string, bool) {
 }
 
 func webSearchDisplayText(meta toolMeta) (string, bool) {
-	toolID, ok := toolspec.ParseID(meta.ToolName)
-	if !ok || toolID != toolspec.ToolWebSearch {
+	if meta.Presentation != transcript.ToolPresentationWebSearch {
 		return "", false
 	}
 	query := strings.TrimSpace(meta.Command)
@@ -664,9 +686,4 @@ func wrapPatchSourceLine(kind patchformat.ChangedLineKind, source []Span, width 
 
 func isPatchTool(meta toolMeta) bool {
 	return transcript.IsPatchFamilyToolName(meta.ToolName)
-}
-
-func isWebSearchTool(toolName string) bool {
-	toolID, ok := toolspec.ParseID(toolName)
-	return ok && toolID == toolspec.ToolWebSearch
 }

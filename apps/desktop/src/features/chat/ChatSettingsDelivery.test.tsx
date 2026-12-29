@@ -39,13 +39,13 @@ it("delivers later Settings while its Main View refresh remains unresolved", asy
   });
   openSessionSettingsSubscription(view.services.transport);
   await act(async () => {
-    emitSessionSettingsSnapshot(view.services.transport, target.sessionID, null, true);
+    emitSessionSettingsSnapshot(view.services.transport, target.sessionID, true);
   });
   await waitFor(() => {
     expect(view.services.api.chat.getMainView).toHaveBeenCalledTimes(2);
   });
   await act(async () => {
-    emitSessionSettingsSnapshot(view.services.transport, target.sessionID, null, false);
+    emitSessionSettingsSnapshot(view.services.transport, target.sessionID, false);
   });
   await user.hover(screen.getByRole("button", { name: appI18n.t("chatSettings.open") }));
   await waitFor(() => {
@@ -97,7 +97,7 @@ it.each(["unavailable", "registered_idle"] as const)(
     const deliver = async (questions: boolean) => {
       await act(async () => {
         for (const view of views)
-          emitSessionSettingsSnapshot(view.services.transport, target.sessionID, name, questions);
+          emitSessionSettingsSnapshot(view.services.transport, target.sessionID, questions);
       });
     };
     name = "Delivered name";

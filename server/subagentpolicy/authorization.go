@@ -23,13 +23,13 @@ func Authorize(settings config.Settings, caller *Caller, target Target) error {
 		return denial(serverapi.SubagentLaunchDenialInvalidTarget, nil, nil)
 	}
 	if lookup.Status == config.SubagentRoleLookupMissing {
-		return denial(serverapi.SubagentLaunchDenialTargetMissing, lookup.NormalizedSelector, available(settings, context))
+		return denial(serverapi.SubagentLaunchDenialTargetMissing, lookup.NormalizedSelector, Available(settings, context))
 	}
 	if caller == nil {
 		return nil
 	}
 	if !roleTargetAllowed(settings, context, lookup) {
-		return denial(serverapi.SubagentLaunchDenialNotCallable, lookup.NormalizedSelector, available(settings, context))
+		return denial(serverapi.SubagentLaunchDenialNotCallable, lookup.NormalizedSelector, Available(settings, context))
 	}
 	return nil
 }

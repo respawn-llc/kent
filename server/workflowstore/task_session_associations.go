@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"core/server/metadata/sqlitegen"
+	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/shared/runtimeids"
 )
@@ -68,17 +69,21 @@ func bindSessionToTask(ctx context.Context, q *sqlitegen.Queries, req TaskSessio
 }
 
 func upsertTaskSessionAssociation(ctx context.Context, q *sqlitegen.Queries, req TaskSessionAssociationRequest) error {
+	nodeID, err := runtimeids.GraphEntityIDBlob(string(req.CurrentNode.NodeID))
+	if err != nil {
+		return err
+	}
 	if branchKey, branchScoped := req.CurrentNode.TransitionBranchKey(); branchScoped {
 		return q.UpsertBranchSessionWorkflowNodeAssociation(ctx, sqlitegen.UpsertBranchSessionWorkflowNodeAssociationParams{
 			SessionID:           req.SessionID.String(),
-			NodeID:              string(req.CurrentNode.NodeID),
+			NodeID:              nodeID,
 			TransitionBranchKey: sql.NullString{String: string(branchKey), Valid: true},
 			AssociatedAtUnixMs:  req.AssociatedAt.UnixMilli(),
 		})
 	}
 	return q.UpsertSerialSessionWorkflowNodeAssociation(ctx, sqlitegen.UpsertSerialSessionWorkflowNodeAssociationParams{
 		SessionID:          req.SessionID.String(),
-		NodeID:             string(req.CurrentNode.NodeID),
+		NodeID:             nodeID,
 		AssociatedAtUnixMs: req.AssociatedAt.UnixMilli(),
 	})
 }
@@ -132,17 +137,8 @@ func loadSessionReuseAssociations(
 	references []workflow.CurrentNodeReference,
 ) ([]workflow.SessionReuseAssociation, error) {
 	associations := make([]workflow.SessionReuseAssociation, 0, len(references))
-	seen := make(map[workflow.CurrentNodeReferenceKey]struct{}, len(references))
 	lookupCtx := sqlitegen.WithExpectedNoRows(ctx)
 	for _, reference := range references {
-		key, err := reference.Key()
-		if err != nil {
-			return nil, err
-		}
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
 		association, err := latestTaskSessionForNode(lookupCtx, q, reference)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
@@ -320,9 +316,38 @@ func (s *Store) resolveMaterializedCurrentNodeStartContext(
 	if err != nil {
 		return CurrentNodeStartContext{}, err
 	}
-	transitionIDs, transitionOptions, err := s.currentNodeTransitionOptions(ctx, q, definition, currentNode, node)
+	transitionOptions, err := s.currentNodeTransitionOptions(ctx, q, definition, currentNode, node)
 	if err != nil {
 		return CurrentNodeStartContext{}, err
+	}
+	checkSchema := func(ctx context.Context) (bool, error) {
+		generation := currentNode
+		policy := workflow.AssigneeSessionPolicyRequest{ContextMode: enteringEdge.ContextMode, ContextSource: enteringEdge.ContextSource, TargetSessionResolved: currentNode.SessionID != nil, FanoutBranch: currentNode.Reference.IsBranchScoped()}
+		if policy.CopiesSourceSession() {
+			generation.SessionID = nil
+		}
+		associations, err := loadSessionReuseAssociations(ctx, s.queries, workflow.CompletionSessionReferences(definition, generation))
+		if err != nil {
+			return false, err
+		}
+		var retained []workflow.CompletionSession
+		for _, association := range associations {
+			if association.CurrentNode.Equal(generation.Reference) {
+				continue
+			}
+			entry := workflow.CompletionSession{SessionReuseAssociation: association}
+			if generation.SessionID == nil || association.SessionID != *generation.SessionID {
+				entry.Selection, err = s.resolveRetainedSessionSelection(ctx, association.SessionID)
+				if errors.Is(err, session.ErrSessionNotFound) {
+					continue
+				}
+				if err != nil {
+					return false, err
+				}
+			}
+			retained = append(retained, entry)
+		}
+		return workflow.CompletionSchemaMayChange(definition, generation, transitionOptions, s.roleResolver, retained)
 	}
 	values := cloneCurrentNodeOutputValues(currentNode.CurrentInputValues)
 	if _, ok := values[workflow.RuntimePromptParameterCommentary]; !ok {
@@ -404,16 +429,18 @@ func (s *Store) resolveMaterializedCurrentNodeStartContext(
 			}
 		}
 	}
-	nodeRecord, err := nodeRecordFromCurrentDefinition(node)
-	if err != nil {
-		return CurrentNodeStartContext{}, err
+	record := nodeRecord(node)
+	if record.WorkflowID.IsZero() {
+		return CurrentNodeStartContext{}, errors.New("current definition node workflow id is required")
 	}
+	record.DisplayName = workflow.NodeDisplayLabel(node)
 	return CurrentNodeStartContext{
 		Task:            task,
 		Workflow:        workflowRecord,
-		Node:            nodeRecord,
+		Node:            record,
 		CurrentNode:     currentNode,
 		EnteringEdge:    enteringEdge,
+		SourceNodeKind:  sourceNode.Kind(),
 		ContextMode:     effectiveContextMode,
 		SourceSessionID: sourceSessionID,
 		PromptSessionID: promptSessionID,
@@ -423,25 +450,12 @@ func (s *Store) resolveMaterializedCurrentNodeStartContext(
 			SourceNodeDisplayName: workflow.NodeDisplayLabel(sourceNode),
 			TargetNodeDisplayName: workflow.NodeDisplayLabel(node),
 		},
-		TransitionIDs:                  transitionIDs,
-		TransitionOptions:              transitionOptions,
-		HasContinueSessionOutgoingEdge: currentNodeHasContinueSessionOutgoingEdge(definition, workflow.NodeIDOf(node)),
-		TransitionPrompt:               strings.TrimSpace(enteringEdge.PromptTemplate),
-		ParameterValues:                values,
-		ExecutionRoot:                  executionRoot,
+		TransitionOptions:         transitionOptions,
+		CompletionSchemaMayChange: checkSchema,
+		TransitionPrompt:          strings.TrimSpace(enteringEdge.PromptTemplate),
+		ParameterValues:           values,
+		ExecutionRoot:             executionRoot,
 	}, nil
-}
-
-func currentNodeHasContinueSessionOutgoingEdge(definition workflow.Definition, nodeID workflow.NodeID) bool {
-	for _, edge := range definition.Edges {
-		if edge.ContextMode != workflow.ContextModeContinueSession && edge.ContextMode != workflow.ContextModeCompactAndContinueSession {
-			continue
-		}
-		if transitionGroupSourceNodeID(definition, edge.TransitionGroupID) == nodeID {
-			return true
-		}
-	}
-	return false
 }
 
 func transitionGroupSourceNodeID(definition workflow.Definition, groupID workflow.TransitionGroupID) workflow.NodeID {
@@ -459,30 +473,28 @@ func (s *Store) currentNodeTransitionOptions(
 	definition workflow.Definition,
 	currentSource workflow.CurrentNode,
 	source workflow.Node,
-) ([]string, []TransitionOption, error) {
-	transitionIDs := make([]string, 0)
-	options := make([]TransitionOption, 0)
+) ([]workflow.CompletionTransition, error) {
+	options := make([]workflow.CompletionTransition, 0)
 	for _, group := range definition.TransitionGroups {
 		if group.SourceNodeID != workflow.NodeIDOf(source) {
 			continue
 		}
 		transitionID := strings.TrimSpace(string(group.TransitionID))
 		if transitionID == "" {
-			return nil, nil, fmt.Errorf("workflow %q has a blank transition id for current node %q", definition.ID, workflow.NodeIDOf(source))
+			return nil, fmt.Errorf("workflow %q has a blank transition id for current node %q", definition.ID, workflow.NodeIDOf(source))
 		}
 		parameters, err := s.currentNodeTransitionParameters(ctx, q, definition, group, currentSource, source)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		transitionIDs = append(transitionIDs, transitionID)
-		options = append(options, TransitionOption{
+		options = append(options, workflow.CompletionTransition{
 			ID:          transitionID,
 			DisplayName: strings.TrimSpace(group.DisplayName),
 			Description: strings.TrimSpace(group.Description),
 			Parameters:  parameters,
 		})
 	}
-	return transitionIDs, options, nil
+	return options, nil
 }
 
 func (s *Store) currentNodeTransitionParameters(
@@ -493,8 +505,8 @@ func (s *Store) currentNodeTransitionParameters(
 	currentSource workflow.CurrentNode,
 	source workflow.Node,
 ) ([]workflow.Parameter, error) {
-	wiring := workflow.DeriveWiring(definition)
 	if source.Kind() == workflow.NodeKindJoin {
+		wiring := workflow.DeriveWiring(definition)
 		return parametersFromOutputFields(wiring.JoinOutputFieldsForNode(group.SourceNodeID)), nil
 	}
 	var parameters []workflow.Parameter
@@ -512,7 +524,7 @@ func (s *Store) currentNodeTransitionParameters(
 				source,
 				target,
 				&currentSource,
-				transitionBranchKeyForCurrentNode(currentSource.Reference),
+				currentNodeReferenceBranchKey(currentSource.Reference),
 				false,
 				true,
 				transitionContractContextResolutionDeferred,
@@ -547,35 +559,12 @@ func parameterByKey(parameters []workflow.Parameter, key string) (workflow.Param
 	return workflow.Parameter{}, false
 }
 
-func nodeRecordFromCurrentDefinition(node workflow.Node) (NodeRecord, error) {
-	workflowID := workflow.NodeWorkflowID(node)
-	if workflowID == nil || workflowID.IsZero() {
-		return NodeRecord{}, errors.New("current definition node workflow id is required")
-	}
-	scriptPath := ""
-	if path := workflow.NodeScriptPath(node); path.IsPresent() {
-		scriptPath = path.String()
-	}
-	var groupIDPointer *string
-	if groupID, present := workflow.NodeGroupID(node); present {
-		groupIDPointer = &groupID
-	}
-	return NodeRecord{
-		ID:                 workflow.NodeIDOf(node),
-		WorkflowID:         *workflowID,
-		Key:                workflow.NodeKey(node),
-		Kind:               node.Kind(),
-		DisplayName:        workflow.NodeDisplayLabel(node),
-		GroupID:            groupIDPointer,
-		SubagentRole:       workflow.NodeSubagentRole(node),
-		CompletionMode:     workflow.NodeCompletionMode(node),
-		ScriptPath:         scriptPath,
-		JoinInputProviders: workflow.NodeJoinInputProviders(node),
-	}, nil
-}
-
 func latestTaskSessionForNode(ctx context.Context, q *sqlitegen.Queries, currentNode workflow.CurrentNodeReference) (TaskSessionAssociation, error) {
 	if err := currentNode.Validate(); err != nil {
+		return TaskSessionAssociation{}, err
+	}
+	nodeID, err := runtimeids.GraphEntityIDBlob(string(currentNode.NodeID))
+	if err != nil {
 		return TaskSessionAssociation{}, err
 	}
 	var sessionIDRaw string
@@ -583,7 +572,7 @@ func latestTaskSessionForNode(ctx context.Context, q *sqlitegen.Queries, current
 	if branchKey, branchScoped := currentNode.TransitionBranchKey(); branchScoped {
 		row, err := q.GetLatestBranchTaskSessionAssociationForNode(ctx, sqlitegen.GetLatestBranchTaskSessionAssociationForNodeParams{
 			TaskID:              sql.NullString{String: string(currentNode.TaskID), Valid: true},
-			NodeID:              string(currentNode.NodeID),
+			NodeID:              nodeID,
 			TransitionBranchKey: sql.NullString{String: string(branchKey), Valid: true},
 		})
 		if err != nil {
@@ -594,7 +583,7 @@ func latestTaskSessionForNode(ctx context.Context, q *sqlitegen.Queries, current
 	} else {
 		row, err := q.GetLatestSerialTaskSessionAssociationForNode(ctx, sqlitegen.GetLatestSerialTaskSessionAssociationForNodeParams{
 			TaskID: sql.NullString{String: string(currentNode.TaskID), Valid: true},
-			NodeID: string(currentNode.NodeID),
+			NodeID: nodeID,
 		})
 		if err != nil {
 			return TaskSessionAssociation{}, err

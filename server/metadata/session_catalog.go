@@ -66,15 +66,15 @@ type SessionCatalogRouting struct {
 	LaunchVisible bool
 }
 
-// SessionCatalogVisibility reports a Session that became visible in the
-// operator-facing catalog.
+// SessionCatalogVisibility reports the committed routing of a Session
+// entering or leaving the operator-facing catalog.
 type SessionCatalogVisibility struct {
 	SessionID runtimeids.SessionID
-	ProjectID string
+	SessionCatalogRouting
 }
 
 // SessionCatalogVisibilityObserver publishes the ordinary catalog invalidation
-// after a Session becomes visible.
+// when Session visibility changes.
 type SessionCatalogVisibilityObserver func(context.Context, SessionCatalogVisibility) error
 
 func sessionPageFromRows(
@@ -101,13 +101,8 @@ func sessionPageFromRows(
 		if err != nil {
 			return SessionPage{}, fmt.Errorf("validate listed session id %q: %w", row.ID, err)
 		}
-		rowCategory, err := sessioncontract.ParseSessionCategory(row.Category)
-		if err != nil {
-			return SessionPage{}, fmt.Errorf("validate listed session category for %q: %w", row.ID, err)
-		}
 		summary := clientui.SessionSummary{
 			SessionID: sessionID,
-			Category:  rowCategory,
 			UpdatedAt: timeFromStoredTimestamp(row.UpdatedAtUnixMs),
 		}
 		summary.ShortID, err = sessionShortID(row.ShortID)

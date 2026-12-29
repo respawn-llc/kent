@@ -83,6 +83,7 @@ func TestAutomaticCompletionPreservesRetainedTargetSessionRole(t *testing.T) {
 	completed, err := completeCurrentNode(t, store, ctx, CurrentNodeCompletionRequest{
 		Source:       returnedReview.Mutation.Created[0].Reference,
 		TransitionID: "audit",
+		OutputValues: map[string]string{"role": "ignored-role"},
 	})
 	if err != nil {
 		t.Fatalf("complete review with retained target session: %v", err)
@@ -91,6 +92,12 @@ func TestAutomaticCompletionPreservesRetainedTargetSessionRole(t *testing.T) {
 		t.Fatalf("completion mutation = %+v, want one target", completed.Mutation)
 	}
 	target := completed.Mutation.Created[0]
+	if value, exists := target.CurrentInputValues["role"]; exists {
+		t.Errorf("ignored retained Assignee leaked into target inputs: %q", value)
+	}
+	if value, exists := target.PriorValues.TransitionParameter("audit", "role"); !exists || value != "coder" {
+		t.Errorf("prior established Assignee = %q, %v, want unchanged coder", value, exists)
+	}
 	if target.SessionID == nil || *target.SessionID != targetSessionID {
 		t.Fatalf("target session = %v, want retained %q", target.SessionID, targetSessionID)
 	}
@@ -141,14 +148,14 @@ func TestConvergingIncomingEdgesKeepIndependentSelections(t *testing.T) {
 			SubagentRole: "coder",
 		})
 		req.TransitionGroups = append(req.TransitionGroups,
-			TransitionGroupRecord{
+			workflow.TransitionGroup{
 				ID:           alternateGroupID,
 				WorkflowID:   workflowID,
 				SourceNodeID: workflow.NodeIDOf(plan),
 				TransitionID: "alternate",
 				DisplayName:  "Alternate",
 			},
-			TransitionGroupRecord{
+			workflow.TransitionGroup{
 				ID:           alternateDoneGroupID,
 				WorkflowID:   workflowID,
 				SourceNodeID: alternateID,
@@ -157,7 +164,7 @@ func TestConvergingIncomingEdgesKeepIndependentSelections(t *testing.T) {
 			},
 		)
 		req.Edges = append(req.Edges,
-			EdgeRecord{
+			workflow.Edge{
 				ID:                testEdgeID("edge-plan-alternate-" + workflowID.String()),
 				WorkflowID:        workflowID,
 				TransitionGroupID: alternateGroupID,
@@ -168,7 +175,7 @@ func TestConvergingIncomingEdgesKeepIndependentSelections(t *testing.T) {
 				ContextMode:       workflow.ContextModeNewSession,
 				PromptTemplate:    "Alternate.",
 			},
-			EdgeRecord{
+			workflow.Edge{
 				ID:                testEdgeID("edge-alternate-audit-" + workflowID.String()),
 				WorkflowID:        workflowID,
 				TransitionGroupID: alternateDoneGroupID,
@@ -425,14 +432,14 @@ func appendRetainedTargetReturnToReviewFixture(
 	identity string,
 ) {
 	groupID := testTransitionGroupID("group-" + identity + "-return-review-" + workflowID.String())
-	req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+	req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 		ID:           groupID,
 		WorkflowID:   workflowID,
 		SourceNodeID: workflow.NodeIDOf(source),
 		TransitionID: "return_review",
 		DisplayName:  "Return Review",
 	})
-	req.Edges = append(req.Edges, EdgeRecord{
+	req.Edges = append(req.Edges, workflow.Edge{
 		ID:                testEdgeID("edge-" + identity + "-return-review-" + workflowID.String()),
 		WorkflowID:        workflowID,
 		TransitionGroupID: groupID,

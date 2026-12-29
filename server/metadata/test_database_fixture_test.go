@@ -5,12 +5,13 @@ import (
 	"testing"
 
 	"core/internal/testharness/databaseseed"
+	"core/server/sessionstore"
 )
 
 func openInMemoryMetadataTestStore(t *testing.T, persistenceRoot string) *Store {
 	t.Helper()
 	db := openLatestMetadataTestDatabase(t)
-	store, err := NewStore(persistenceRoot, db)
+	store, err := NewStore(persistenceRoot, db, session.FileRecordStorage())
 	if err != nil {
 		_ = db.Close()
 		t.Fatalf("backfill in-memory metadata project keys: %v", err)
@@ -32,7 +33,7 @@ func metadataTestStoreOpener(t *testing.T, persistenceRoot string) func() *Store
 	t.Helper()
 	open := databaseseed.CurrentMetadataDatabaseOpener(t)
 	return func() *Store {
-		store, err := NewStore(persistenceRoot, open())
+		store, err := NewStore(persistenceRoot, open(), session.FileRecordStorage())
 		if err != nil {
 			t.Fatalf("NewStore: %v", err)
 		}

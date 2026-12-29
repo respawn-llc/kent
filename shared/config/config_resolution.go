@@ -69,11 +69,7 @@ type configurationLocations struct {
 }
 
 func readConfigurationSources(roots *workspaceConfigRoots, opts LoadOptions, apply func(settingsFile, []ConnectionID, SourceFile) (bool, error)) (configurationLocations, error) {
-	configRoot, rootOrigin := resolveConfigRoot(opts)
-	if configRoot == "" {
-		configRoot = DefaultPersistence
-	}
-	persistenceRoot, err := NormalizePersistenceRoot(configRoot)
+	persistenceRoot, rootOrigin, err := ResolvePersistenceRootWithOrigin(opts.ConfigRoot)
 	if err != nil {
 		return configurationLocations{}, err
 	}

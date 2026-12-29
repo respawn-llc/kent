@@ -27,7 +27,7 @@ func taskSearchSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 	jsonOut := fs.Bool("json", false, "print machine-readable JSON")
 	var projectFlags repeatedStringFlag
 	var statusFlags repeatedStringFlag
-	fs.Var(&projectFlags, "project", "project ID or registered workspace path; repeat for multiple projects")
+	fs.Var(&projectFlags, "project", "Project key, UUID, or registered workspace path; repeat for multiple projects")
 	fs.Var(&statusFlags, "status", "task status filter; comma-separated or repeatable")
 
 	positionals, flagArgs := takeLeadingPositionals(args, 1)

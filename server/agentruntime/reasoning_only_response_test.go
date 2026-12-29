@@ -28,7 +28,7 @@ func TestWorkflowOpaqueNativeResponseContinuesWithoutFeedback(t *testing.T) {
 	client := &fakeClient{responses: []llm.Response{
 		{
 			EndTurn: textutil.Value(true), Assistant: message,
-			OutputItems: message.NativeResponse.PresentationItems(),
+			OutputItems: llm.ItemsFromMessages([]llm.Message{message}),
 			Usage:       llm.Usage{WindowTokens: 200000},
 		},
 		commentaryResponse("complete the workflow", llm.ToolCall{
@@ -36,7 +36,7 @@ func TestWorkflowOpaqueNativeResponseContinuesWithoutFeedback(t *testing.T) {
 			Input: json.RawMessage(`{"cmd":"kent task complete"}`),
 		}),
 	}}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolExecCommand, Handler: completionTool,
 	}), Config{})
 	workflow := testWorkflowConfig(controller, config.WorkflowCompletionModeShellCommand)
@@ -59,7 +59,7 @@ func TestWorkflowOpaqueNativeResponseContinuesWithoutFeedback(t *testing.T) {
 
 func TestWorkflowReasoningOnlyResponseContinuesWithoutFeedback(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	completionTool := &externalCompletionTool{}
 	client := &fakeClient{responses: []llm.Response{
@@ -125,7 +125,7 @@ func TestWorkflowReasoningOnlyResponseContinuesWithoutFeedback(t *testing.T) {
 
 func TestWorkflowEmptyFinalResponseUsesGenericEmptyFinalFeedback(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	completionTool := &externalCompletionTool{}
 	client := &fakeClient{responses: []llm.Response{

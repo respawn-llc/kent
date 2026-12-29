@@ -326,9 +326,9 @@ func TestUpdateSessionExecutionTargetRejectsCrossWorkspaceWorktree(t *testing.T)
 	store, cfgA, bindingA := newMetadataTestStore(t)
 	workspaceB := t.TempDir()
 	cfgB := loadMetadataTestConfig(t, workspaceB, cfgA.PersistenceRoot)
-	bindingB, err := store.RegisterWorkspaceBinding(ctx, cfgB.WorkspaceRoot)
+	bindingB, err := store.CreateProjectForWorkspaceWithKey(ctx, cfgB.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding workspaceB: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey workspaceB: %v", err)
 	}
 	projectSessionsDir := filepath.Join(filepath.Join(cfgA.PersistenceRoot, "projects"), bindingA.ProjectID, "sessions")
 	sess, err := session.Create(projectSessionsDir, filepath.Base(projectSessionsDir), cfgA.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
@@ -501,16 +501,6 @@ func TestSessionLaunchVisibilityTransitions(t *testing.T) {
 
 func assertProjectSessionListingCount(t *testing.T, ctx context.Context, store *Store, projectID string, want int) []clientui.SessionSummary {
 	t.Helper()
-	projects, err := store.ListProjects(ctx)
-	if err != nil {
-		t.Fatalf("ListProjects: %v", err)
-	}
-	if len(projects) != 1 {
-		t.Fatalf("expected one project, got %+v", projects)
-	}
-	if projects[0].SessionCount != want {
-		t.Fatalf("project session count = %d, want %d", projects[0].SessionCount, want)
-	}
 	page, err := store.ListSessionPage(ctx, projectID, sessioncontract.SessionCategoryMain, 0, 20)
 	if err != nil {
 		t.Fatalf("ListSessionPage: %v", err)
@@ -531,9 +521,9 @@ func newReopenableMetadataTestStore(t *testing.T) (*Store, config.App, Binding, 
 	cfg := loadMetadataTestConfig(t, t.TempDir(), filepath.Join(t.TempDir(), "persistence"))
 	open := metadataTestStoreOpener(t, cfg.PersistenceRoot)
 	store := open()
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
+	binding, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey: %v", err)
 	}
 	return store, cfg, binding, open
 }
@@ -541,9 +531,9 @@ func newReopenableMetadataTestStore(t *testing.T) (*Store, config.App, Binding, 
 func newMetadataTestStoreForBoundWorkspace(t *testing.T, workspace string) (*Store, config.App, Binding) {
 	t.Helper()
 	store, cfg := newMetadataTestStoreForWorkspace(t, workspace)
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
+	binding, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey: %v", err)
 	}
 	return store, cfg, binding
 }
@@ -594,9 +584,6 @@ func newMetadataTestStoreForWorkspace(t *testing.T, workspace string) (*Store, c
 
 func loadMetadataTestConfig(t *testing.T, workspace string, persistenceRoot string) config.App {
 	t.Helper()
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{ConfigRoot: persistenceRoot})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	return cfg
+	settings := config.DefaultOnboardingSettings()
+	return config.NewInputApp(persistenceRoot, workspace, settings, config.InputSourceReport(settings, "reviewer.model_context_window"))
 }

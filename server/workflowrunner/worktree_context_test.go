@@ -3,6 +3,7 @@ package workflowrunner
 import (
 	"testing"
 
+	"core/internal/testharness/testsetup"
 	"core/prompts"
 	"core/server/llm"
 )
@@ -11,9 +12,9 @@ func TestManagedWorkflowFirstRequestIncludesWorktreeContext(t *testing.T) {
 	previous := prompts.WorktreeInitialPrompt
 	prompts.WorktreeInitialPrompt = "{{branch}}"
 	t.Cleanup(func() { prompts.WorktreeInitialPrompt = previous })
-	f := newCurrentNodeRunnerFixture(t, ScriptedFinalAnswer(`{"commentary":"done"}`))
+	f := newMemoryCurrentNodeRunnerFixture(t, ScriptedFinalAnswer(`{"commentary":"done"}`))
 	task := f.createTask(t, createCurrentNodeAgentWorkflow(t, f.store))
-	candidate, _ := prepareMissingWorktreeCompletion(t, f, task)
+	candidate, _ := prepareMissingWorktreeCompletion(t, f, task, testsetup.NewGitEmulator())
 	startManagedCompletionTask(t, f, task, candidate)
 	request := f.waitForModelRequests(t, 1)[0]
 	for _, item := range request.Items {

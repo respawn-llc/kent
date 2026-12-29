@@ -3,7 +3,6 @@ package runtimewire
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"core/server/agentruntime"
 	"core/server/runtimeactivity"
@@ -13,118 +12,52 @@ import (
 
 type RuntimeReadModelPublisher interface {
 	PublishRuntimeReadModelUpdate(sessionID string, update *runtimepb.ReadModelUpdate)
-}
-
-type RuntimeActivityRegistrySnapshotProvider interface {
 	RuntimeActivityRegistrySnapshot(sessionID string) runtimeactivity.RegistrySnapshot
-}
-
-type RuntimeReadModelFeedSnapshotProvider interface {
 	RuntimeReadModelFeedSnapshot(ctx context.Context, sessionID string) (*runtimepb.ReadModelUpdate, error)
 }
 
-func NewStepLifecycleSink(sessionID string, publisher RuntimeReadModelPublisher) runtime.StepLifecycleSink {
-	return NewStepLifecycleSinkWithInvariantPolicy(sessionID, publisher, invariant.NewPolicy())
-}
-
-func NewStepLifecycleSinkWithInvariantPolicy(sessionID string, publisher RuntimeReadModelPublisher, policy invariant.Policy) runtime.StepLifecycleSink {
+func NewStepLifecycle(publisher RuntimeReadModelPublisher) runtime.StepLifecycle {
 	if publisher == nil {
 		return nil
 	}
-	return stepLifecycleSink{sessionID: strings.TrimSpace(sessionID), publisher: publisher, policy: policy}
-}
-
-type stepLifecycleSink struct {
-	sessionID string
-	publisher RuntimeReadModelPublisher
-	policy    invariant.Policy
-}
-
-func (s stepLifecycleSink) StepBegan(_ context.Context, snapshot runtime.StepLifecycleSnapshot) error {
-	active := &runtimeactivity.ActiveStepSnapshot{
-		StepID:     snapshot.StepID,
-		ActiveKind: runtimeactivity.MustClientActiveKindFromRuntime(snapshot.ActiveKind),
+	policy := invariant.NewPolicy()
+	return func(sessionID string, run runtime.RunSnapshot) error {
+		return publishStepLifecycle(publisher, policy, sessionID, run)
 	}
-	return s.publish("step_began", false, runtimeactivity.ResolverSnapshot{
-		Registry: s.registrySnapshot(),
-		Active:   active,
-	})
 }
 
-func (s stepLifecycleSink) StepEnded(_ context.Context, _ runtime.StepLifecycleSnapshot) error {
-	return s.publish("step_ended", true, runtimeactivity.ResolverSnapshot{
-		Registry: s.registrySnapshot(),
-	})
-}
-
-func (s stepLifecycleSink) registrySnapshot() runtimeactivity.RegistrySnapshot {
-	if provider, ok := s.publisher.(RuntimeActivityRegistrySnapshotProvider); ok {
-		return provider.RuntimeActivityRegistrySnapshot(s.sessionID)
-	}
-	return runtimeactivity.RegistrySnapshot{Registered: true, QueueAccepting: true}
-}
-
-func (s stepLifecycleSink) publish(cause string, terminal bool, resolver runtimeactivity.ResolverSnapshot) error {
-	sessionID := strings.TrimSpace(s.sessionID)
-	snapshot, err := s.feedSnapshot(sessionID, resolver)
-	if err != nil {
-		return s.handlePublicationFailure(cause, terminal, resolver, &runtimepb.ReadModelUpdate{}, err)
-	}
-	if snapshot.Activity.State == runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
-		snapshot.Activity = &runtimepb.Activity{
-			State:          runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE,
-			Reviewer:       runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
-			QueueAccepting: true,
+func publishStepLifecycle(publisher RuntimeReadModelPublisher, policy invariant.Policy, sessionID string, run runtime.RunSnapshot) error {
+	snapshot, err := publisher.RuntimeReadModelFeedSnapshot(context.Background(), sessionID)
+	if err == nil {
+		if snapshot.Activity.State == runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
+			snapshot.Activity = &runtimepb.Activity{
+				State:          runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE,
+				Reviewer:       runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
+				QueueAccepting: true,
+			}
 		}
-	}
-	s.publisher.PublishRuntimeReadModelUpdate(sessionID, snapshot)
-	return nil
-}
-
-func (s stepLifecycleSink) feedSnapshot(sessionID string, resolver runtimeactivity.ResolverSnapshot) (*runtimepb.ReadModelUpdate, error) {
-	if provider, ok := s.publisher.(RuntimeReadModelFeedSnapshotProvider); ok {
-		return provider.RuntimeReadModelFeedSnapshot(context.Background(), sessionID)
-	}
-	return runtimeactivity.BuildFeedSnapshot(runtimeactivity.NextReadModelVersion(sessionID), resolver)
-}
-
-func (s stepLifecycleSink) handlePublicationFailure(cause string, terminal bool, resolver runtimeactivity.ResolverSnapshot, proposed *runtimepb.ReadModelUpdate, failure error) error {
-	sessionID := strings.TrimSpace(s.sessionID)
-	s.policy.Check(false, invariant.ReadModelPublicationDiagnostic(invariant.ReadModelPublicationDiagnosticInput{
-		Operation:                "runtime_step_lifecycle",
-		SessionID:                sessionID,
-		PublicationCause:         cause,
-		ProposedReadModelVersion: fmt.Sprintf("%+v", proposed.Version),
-		ResolverInputs:           fmt.Sprintf("%+v", resolver),
-		ResolvedProposedActivity: fmt.Sprintf("%+v", proposed.Activity),
-		ProviderError:            failure.Error(),
-	}))
-	if !terminal {
+		publisher.PublishRuntimeReadModelUpdate(sessionID, snapshot)
 		return nil
 	}
-	recovery, err := s.recoverySnapshot(sessionID)
+	cause := "step_ended"
+	if run.Status == runtime.RunStatusRunning {
+		cause = "step_began"
+	}
+	policy.Check(false, invariant.ReadModelPublicationDiagnostic(invariant.ReadModelPublicationDiagnosticInput{
+		Operation:        "runtime_step_lifecycle",
+		SessionID:        sessionID,
+		PublicationCause: cause,
+		ResolverInputs:   fmt.Sprintf("%+v", run),
+		OwnerSnapshots:   fmt.Sprintf("%+v", publisher.RuntimeActivityRegistrySnapshot(sessionID)),
+		ProviderError:    err.Error(),
+	}))
+	if run.Status == runtime.RunStatusRunning {
+		return nil
+	}
+	recovery, err := publisher.RuntimeReadModelFeedSnapshot(context.Background(), sessionID)
 	if err != nil {
 		return err
 	}
-	s.publisher.PublishRuntimeReadModelUpdate(sessionID, recovery)
+	publisher.PublishRuntimeReadModelUpdate(sessionID, recovery)
 	return nil
-}
-
-func (s stepLifecycleSink) recoverySnapshot(sessionID string) (*runtimepb.ReadModelUpdate, error) {
-	if provider, ok := s.publisher.(RuntimeReadModelFeedSnapshotProvider); ok {
-		return provider.RuntimeReadModelFeedSnapshot(context.Background(), sessionID)
-	}
-	return terminalRecoverySnapshot(sessionID, s.registrySnapshot())
-}
-
-func terminalRecoverySnapshot(sessionID string, registry runtimeactivity.RegistrySnapshot) (*runtimepb.ReadModelUpdate, error) {
-	update, err := runtimeactivity.BuildFeedSnapshot(
-		runtimeactivity.NextReadModelVersion(sessionID),
-		runtimeactivity.ResolverSnapshot{Registry: registry},
-	)
-	if err != nil {
-		return &runtimepb.ReadModelUpdate{}, err
-	}
-	update.Activity.DiagnosticRecovery = true
-	return update, nil
 }

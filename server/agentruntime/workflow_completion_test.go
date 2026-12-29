@@ -21,6 +21,7 @@ import (
 	"core/server/workflowruntime"
 	"core/shared/config"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -62,7 +63,6 @@ func (c *fakeWorkflowController) acceptCompletionForTest(
 	c.completed.Add(1)
 	return workflowruntime.CompletionResult{
 		TransitionID: "transition-applied",
-		State:        workflowruntime.CompletionStateApplied,
 		Diagnostic:   c.completionDiagnostic,
 	}, nil
 }
@@ -85,11 +85,6 @@ func applyWorkflowCompletionForTest(
 	)
 }
 
-func (c *fakeWorkflowController) CompleteScriptCurrentNode(context.Context, workflowruntime.ScriptCompletionRequest) (workflowruntime.CompletionResult, error) {
-	err := errors.New("unexpected Script completion")
-	return workflowruntime.CompletionResult{}, err
-}
-
 func (c *fakeWorkflowController) RecordProtocolViolation(_ context.Context, req workflowruntime.ViolationRequest) (workflowruntime.ViolationResult, error) {
 	count := c.violations.Add(1)
 	interrupted := count >= int64(req.MaxCount)
@@ -99,7 +94,7 @@ func (c *fakeWorkflowController) RecordProtocolViolation(_ context.Context, req 
 	return workflowruntime.ViolationResult{Count: count, Interrupted: interrupted}, nil
 }
 
-func (c *fakeWorkflowController) ResetProtocolViolationBudget(_ context.Context, _ workflowruntime.ViolationResetRequest) error {
+func (c *fakeWorkflowController) ResetProtocolViolationBudget(runtimeids.ExecutionScopeID) error {
 	if c.protocolBudgetResetErr != nil {
 		return c.protocolBudgetResetErr
 	}
@@ -187,8 +182,8 @@ func TestSubmitWorkflowTurnReturnsCompletionDiagnosticWithoutTurnFailure(t *test
 	if got := controller.violations.Load(); got != 0 {
 		t.Fatalf("protocol violations = %d, want zero", got)
 	}
-	terminal := engine.WorkflowTerminalState()
-	if !terminal.Completed || !errors.Is(terminal.Completion.Diagnostic, diagnostic) {
+	terminal := engine.workflowCompletion()
+	if terminal == nil || !errors.Is(terminal.Diagnostic, diagnostic) {
 		t.Fatalf("terminal state = %+v, want accepted diagnostic", terminal)
 	}
 }
@@ -199,7 +194,6 @@ func TestWorkflowCompletionSourcesReturnCanonicalExactTerminalSnapshot(t *testin
 		name     string
 		mode     config.WorkflowCompletionMode
 		response llm.Response
-		source   WorkflowCompletionSource
 	}{
 		{
 			name: "tool",
@@ -208,19 +202,16 @@ func TestWorkflowCompletionSourcesReturnCanonicalExactTerminalSnapshot(t *testin
 				"complete",
 				completeNodeCall("call_complete", json.RawMessage(`{"commentary":"complete","summary":"done"}`)),
 			),
-			source: WorkflowCompletionSourceTool,
 		},
 		{
 			name:     "structured",
 			mode:     config.WorkflowCompletionModeStructuredOutput,
 			response: structuredFinalResponse(`{"commentary":"complete","summary":"done"}`),
-			source:   WorkflowCompletionSourceStructuredOutput,
 		},
 		{
 			name:     "unstructured",
 			mode:     config.WorkflowCompletionModeUnstructured,
 			response: structuredFinalResponse(`{"commentary":"complete","summary":"done"}`),
-			source:   WorkflowCompletionSourceUnstructured,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -241,17 +232,15 @@ func TestWorkflowCompletionSourcesReturnCanonicalExactTerminalSnapshot(t *testin
 			if err != nil {
 				t.Fatalf("SubmitWorkflowTurn: %v", err)
 			}
-			terminal := engine.WorkflowTerminalState()
-			if terminal.Generation != 1 || terminal.Source != test.source ||
-				terminal.Completion.TransitionID != "transition-applied" ||
-				terminal.Completion.State != workflowruntime.CompletionStateApplied ||
-				!errors.Is(terminal.Completion.Diagnostic, diagnostic) {
-				t.Fatalf("terminal snapshot = %+v, want one exact %s completion", terminal, test.source)
+			terminal := engine.workflowCompletion()
+			if terminal == nil ||
+				terminal.TransitionID != "transition-applied" ||
+				!errors.Is(terminal.Diagnostic, diagnostic) {
+				t.Fatalf("terminal snapshot = %+v, want one exact %s completion", terminal, test.mode)
 			}
 			if result.Completion == nil ||
-				result.Completion.TransitionID != terminal.Completion.TransitionID ||
-				result.Completion.State != terminal.Completion.State ||
-				!errors.Is(result.Completion.Diagnostic, terminal.Completion.Diagnostic) {
+				result.Completion.TransitionID != terminal.TransitionID ||
+				!errors.Is(result.Completion.Diagnostic, terminal.Diagnostic) {
 				t.Fatalf("turn result = %+v, want canonical terminal snapshot %+v", result, terminal)
 			}
 		})
@@ -351,37 +340,39 @@ func bindExternalAgentCompletion(
 
 func testWorkflowConfig(controller workflowruntime.Controller, mode config.WorkflowCompletionMode) *workflowruntime.CurrentNodeExecutionConfig {
 	return &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID: runtimeids.NewExecutionScopeID(),
-		Contract: workflowruntime.CompletionContract{
-			Transitions: []workflowruntime.CompletionTransition{{
-				ID:         "done",
-				Parameters: []workflow.Parameter{{Key: "summary", Description: "Summary of work."}},
-			}},
+		PromptContract: workflowruntime.PromptContract{
+			Contract: workflowruntime.CompletionContract{
+				Transitions: []workflow.CompletionTransition{{
+					ID:          "done",
+					DisplayName: "Done",
+					Parameters:  []workflow.Parameter{{Key: "summary", Description: "Summary of work."}},
+				}},
+			},
+			CompletionMode: workflowruntime.CompletionMode(mode),
+			Instructions: workflowruntime.TaskInstructions{
+				CurrentNode: workflow.CurrentNodeReference{
+					TaskID: "task-1",
+					NodeID: "node-1",
+				},
+				TaskShortID:      "BUI-1",
+				TaskTitle:        "Workflow task",
+				TaskBody:         "Task body.",
+				WorkflowID:       testsetup.WorkflowIDValue("runtime-workflow"),
+				WorkflowName:     "Release preparation",
+				NodeKey:          "agent",
+				NodeDisplayName:  "Agent",
+				ContextMode:      "new_session",
+				TransitionPrompt: "Do node work.",
+			},
 		},
-		CompletionMode:               workflowruntime.CompletionMode(mode),
+		ScopeID:                      runtimeids.NewExecutionScopeID(),
 		MaxInvalidCompletionAttempts: 2,
 		Controller:                   controller,
-		Instructions: workflowruntime.TaskInstructions{
-			CurrentNode: workflow.CurrentNodeReference{
-				TaskID: "task-1",
-				NodeID: "node-1",
-			},
-			TaskShortID:      "BUI-1",
-			TaskTitle:        "Workflow task",
-			TaskBody:         "Task body.",
-			WorkflowID:       testsetup.WorkflowIDValue("runtime-workflow"),
-			WorkflowName:     "Release preparation",
-			NodeKey:          "agent",
-			NodeDisplayName:  "Agent",
-			ContextMode:      "new_session",
-			Transitions:      []workflowruntime.TransitionInstruction{{ID: "done", DisplayName: "Done"}},
-			TransitionPrompt: "Do node work.",
-		},
 	}
 }
 
 func completeNodeCall(id string, input json.RawMessage) llm.ToolCall {
-	return llm.ToolCall{ID: id, Name: string(toolspec.ToolCompleteNode), Input: input}
+	return llm.ToolCall{ID: runtimeids.ToolCallID(id), Name: string(toolspec.ToolCompleteNode), Input: input}
 }
 
 func structuredFinalResponse(content string) llm.Response {
@@ -447,7 +438,7 @@ func TestWorkflowToolModeExposesCompleteNodeDespiteEnabledTools(t *testing.T) {
 	eng := mustNewWorkflowTestEngine(t, store, &fakeClient{}, workflowCfg, Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	})
-	req, err := eng.buildRequest(context.Background(), "step", true)
+	req, err := eng.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
@@ -472,7 +463,7 @@ func TestCompleteNodeNotAdvertisedOutsideWorkflow(t *testing.T) {
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolCompleteNode},
 	})
-	req, err := eng.buildRequest(context.Background(), "step", true)
+	req, err := eng.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
@@ -504,7 +495,7 @@ func TestWorkflowGenerationToolChoiceMatchesEffectiveCompletionMode(t *testing.T
 			eng := mustNewWorkflowTestEngine(t, store, &fakeClient{}, testWorkflowConfig(&fakeWorkflowController{}, tt.mode), Config{
 				EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
 			})
-			req, err := eng.buildRequest(context.Background(), "step", true)
+			req, err := eng.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatalf("buildRequest: %v", err)
 			}
@@ -528,7 +519,7 @@ func TestWorkflowRequiredToolChoiceIncludesLocalAndHostedTools(t *testing.T) {
 		WebSearchMode: "native",
 	})
 	publishTestWorkflowExecution(t, eng, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeShellCommand))
-	req, err := eng.buildRequest(context.Background(), "step", true)
+	req, err := eng.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
@@ -551,7 +542,7 @@ func TestWorkflowRequiredToolChoiceAcceptsHostedWebSearchOnly(t *testing.T) {
 		WebSearchMode: "native",
 	})
 	publishTestWorkflowExecution(t, eng, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeShellCommand))
-	req, err := eng.buildRequest(context.Background(), "step", true)
+	req, err := eng.buildRequest(context.Background(), nil, true)
 	if err != nil {
 		t.Fatalf("buildRequest: %v", err)
 	}
@@ -567,7 +558,7 @@ func TestWorkflowRequiredToolChoiceRejectsEmptyEffectiveToolSet(t *testing.T) {
 		Model: "gpt-6-sol",
 	})
 	publishTestWorkflowExecution(t, eng, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeShellCommand))
-	_, err := eng.buildRequest(context.Background(), "step", true)
+	_, err := eng.buildRequest(context.Background(), nil, true)
 	if !errors.Is(err, llm.ErrInvalidRequest) {
 		t.Fatalf("buildRequest() error = %v, want ErrInvalidRequest", err)
 	}
@@ -583,7 +574,7 @@ func TestWorkflowRequiredToolChoiceRejectsNonResponsesAdapter(t *testing.T) {
 	eng := mustNewWorkflowTestEngine(t, store, client, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeShellCommand), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
 	})
-	_, err := eng.buildRequest(context.Background(), "step", true)
+	_, err := eng.buildRequest(context.Background(), nil, true)
 	if !errors.Is(err, llm.ErrUnsupportedToolChoicePolicy) {
 		t.Fatalf("buildRequest() error = %v, want ErrUnsupportedToolChoicePolicy", err)
 	}
@@ -699,7 +690,7 @@ func TestWorkflowModePromptInjectedWithoutHeadlessOrUserPrompt(t *testing.T) {
 
 func TestWorkflowModePromptResumedCurrentNodeMessageSkipsTaskAwarenessQueryAndRewrite(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	counter := &fakeTaskAwarenessSource{awareness: workflowruntime.TaskAwareness{CommentCount: 2, UnsatisfiedDependencyCount: 1}}
 	workflowCfg := testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool)
 	workflowCfg.TaskAwarenessSource = counter
@@ -737,7 +728,7 @@ func TestWorkflowModePromptResumedCurrentNodeMessageSkipsTaskAwarenessQueryAndRe
 
 func TestWorkflowModePromptResumeRestoresMissingCurrentNodeAssignmentBeforeModelRequest(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "seed", llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeAgentsMD),
@@ -811,7 +802,7 @@ func TestWorkflowModePromptResumeRetriesAssignmentPersistenceBeforeProvider(t *t
 	t.Parallel()
 	cause := errors.New("workflow assignment persistence failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	if _, _, err := appendTestEvent(t, store, "seed", llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeAgentsMD),
@@ -904,14 +895,12 @@ func TestWorkflowModeInitialAssignmentQueriesTaskAwarenessOnlyForNewInstructions
 	workflowCfg.TaskAwarenessSource = source
 	eng := mustNewWorkflowTestEngine(t, mustCreateTestSession(t), &fakeClient{}, workflowCfg, Config{})
 
-	initialStepID := runtimeTestStepID("initial")
-	if err := runTestActiveStep(eng, initialStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, initialStepID string) error {
 		return eng.steerWorkflowModeIfNeeded(context.Background(), initialStepID)
 	}); err != nil {
 		t.Fatalf("prepare initial assignment: %v", err)
 	}
-	followUpStepID := runtimeTestStepID("follow-up")
-	if err := runTestActiveStep(eng, followUpStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, followUpStepID string) error {
 		return eng.steerWorkflowModeIfNeeded(context.Background(), followUpStepID)
 	}); err != nil {
 		t.Fatalf("prepare same-assignment follow-up: %v", err)
@@ -969,7 +958,7 @@ func TestWorkflowRuntimeRejectsUnresolvedCompletionMode(t *testing.T) {
 	eng := mustNewWorkflowTestEngine(t, store, client, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeAuto), Config{
 		Model: "legacy",
 	})
-	_, err := eng.buildRequest(context.Background(), "step", true)
+	_, err := eng.buildRequest(context.Background(), nil, true)
 	if err == nil {
 		t.Fatal("expected unresolved completion mode error")
 	}
@@ -992,13 +981,15 @@ func TestWorkflowShellAndUnstructuredModesOmitDynamicCompletionMetadata(t *testi
 			eng := mustNewWorkflowTestEngine(t, store, &fakeClient{}, workflowCfg, Config{
 				EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
 			})
-			stepID := runtimeTestStepID("step")
-			if err := runTestActiveStep(eng, stepID, func() error {
+			var stepID string
+			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, activeStepID string) error {
+				stepID = activeStepID
+
 				return eng.ensureMetaContextForRequest(context.Background(), stepID)
 			}); err != nil {
 				t.Fatalf("ensure meta context: %v", err)
 			}
-			req, err := eng.buildRequest(context.Background(), stepID, true)
+			req, err := eng.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatalf("buildRequest: %v", err)
 			}
@@ -1044,7 +1035,7 @@ func TestWorkflowMixedCompleteNodeRunsSideEffects(t *testing.T) {
 
 func TestWorkflowTerminalCompleteNodePersistsHostedToolResults(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("complete"), Phase: textutil.Value(llm.MessagePhaseFinal)},
@@ -1103,7 +1094,7 @@ func TestWorkflowTerminalCompleteNodePersistsHostedToolResults(t *testing.T) {
 
 func TestWorkflowDuplicateCompleteNodePreflightSkipsSideEffects(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		commentaryResponse("duplicated",
@@ -1134,10 +1125,10 @@ func TestWorkflowDuplicateCompleteNodePreflightSkipsSideEffects(t *testing.T) {
 		}
 		message := persistedMessageForTest(t, record)
 		for _, call := range message.ToolCalls {
-			persistedCalls[call.ID] = true
+			persistedCalls[string(call.ID)] = true
 		}
 		if message.Role == llm.RoleTool && message.ToolCallID != nil {
-			persistedResults[*message.ToolCallID] = true
+			persistedResults[string(*message.ToolCallID)] = true
 		}
 	}
 	for _, rejectedID := range []string{"call_complete_1", "call_complete_2"} {
@@ -1180,8 +1171,8 @@ func TestWorkflowStructuredCompletionStopsWithoutAnotherTurn(t *testing.T) {
 	if got := controller.completed.Load(); got != 1 {
 		t.Fatalf("completions = %d, want 1", got)
 	}
-	terminal := eng.WorkflowTerminalState()
-	if !terminal.Completed || terminal.Source != WorkflowCompletionSourceStructuredOutput {
+	terminal := eng.workflowCompletion()
+	if terminal == nil {
 		t.Fatalf("terminal state = %+v, want structured completion", terminal)
 	}
 	if goal := eng.Goal(); goal == nil || goal.Status != session.GoalStatusComplete {
@@ -1220,8 +1211,8 @@ func TestWorkflowUnstructuredFinalAnswerCompletesRun(t *testing.T) {
 	if got := requests[0].Commentary; got != "complete" {
 		t.Fatalf("completion commentary = %q, want complete", got)
 	}
-	terminal := eng.WorkflowTerminalState()
-	if !terminal.Completed || terminal.Source != WorkflowCompletionSourceUnstructured {
+	terminal := eng.workflowCompletion()
+	if terminal == nil {
 		t.Fatalf("terminal state = %+v, want unstructured completion", terminal)
 	}
 	if goal := eng.Goal(); goal == nil || goal.Status != session.GoalStatusComplete {
@@ -1232,12 +1223,11 @@ func TestWorkflowUnstructuredFinalAnswerCompletesRun(t *testing.T) {
 func TestCompatibleProviderPhaseAbsentWorkflowOutputCompletes(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name   string
-		mode   config.WorkflowCompletionMode
-		source WorkflowCompletionSource
+		name string
+		mode config.WorkflowCompletionMode
 	}{
-		{name: "structured", mode: config.WorkflowCompletionModeStructuredOutput, source: WorkflowCompletionSourceStructuredOutput},
-		{name: "unstructured", mode: config.WorkflowCompletionModeUnstructured, source: WorkflowCompletionSourceUnstructured},
+		{name: "structured", mode: config.WorkflowCompletionModeStructuredOutput},
+		{name: "unstructured", mode: config.WorkflowCompletionModeUnstructured},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1270,9 +1260,9 @@ func TestCompatibleProviderPhaseAbsentWorkflowOutputCompletes(t *testing.T) {
 			if requests[0].TransitionID != "done" || requests[0].OutputValues["summary"] != "done" || requests[0].Commentary != "complete" {
 				t.Fatalf("completion request = %+v, want decoded workflow submission", requests[0])
 			}
-			terminal := eng.WorkflowTerminalState()
-			if !terminal.Completed || terminal.Source != tt.source {
-				t.Fatalf("terminal state = %+v, want %s completion", terminal, tt.source)
+			terminal := eng.workflowCompletion()
+			if terminal == nil {
+				t.Fatalf("terminal state = %+v, want %s completion", terminal, tt.mode)
 			}
 		})
 	}
@@ -1310,8 +1300,8 @@ func TestCompatibleProviderInvalidPhaseAbsentWorkflowOutputCanRetry(t *testing.T
 			if !requestHasDeveloperErrorFeedback(client.calls[1]) {
 				t.Fatal("invalid phase-absent submission did not append workflow continuation feedback")
 			}
-			if !eng.WorkflowTerminalState().Completed {
-				t.Fatalf("terminal state = %+v, want completion after retry", eng.WorkflowTerminalState())
+			if !eng.WorkflowCompleted() {
+				t.Fatalf("terminal state = %+v, want completion after retry", eng.workflowCompletion())
 			}
 		})
 	}
@@ -1457,7 +1447,7 @@ func TestWorkflowTerminalCompletionFailsQueuedSteeringAtRunRelease(t *testing.T)
 	}
 	queueDone := make(chan queuedResult, 1)
 	go func() {
-		item, err := eng.QueueUserInput(t.Context(), plainQueuedUserInput("do not submit after run release"))
+		item, err := eng.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("do not submit after run release"), nil)
 		queueDone <- queuedResult{item: item, err: err}
 	}()
 	queuedSubmission := <-queueDone
@@ -1507,7 +1497,7 @@ func hookClientCallCount(client *hookClient) int {
 
 func TestWorkflowShellToolDurableCompletionStopsAfterToolResult(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	diagnostic := errors.New("completion observer failed")
 	controller := &fakeWorkflowController{completionDiagnostic: diagnostic}
 	shellTool := &externalCompletionTool{}
@@ -1536,15 +1526,13 @@ func TestWorkflowShellToolDurableCompletionStopsAfterToolResult(t *testing.T) {
 	if got := controller.completed.Load(); got != 1 {
 		t.Fatalf("runtime completions = %d, want one exact external completion", got)
 	}
-	terminal := eng.WorkflowTerminalState()
-	if terminal.Generation != 1 ||
-		terminal.Source != WorkflowCompletionSourceShellCommand ||
-		terminal.Completion.TransitionID != "transition-applied" ||
-		terminal.Completion.State != workflowruntime.CompletionStateApplied ||
-		!errors.Is(terminal.Completion.Diagnostic, diagnostic) ||
+	terminal := eng.workflowCompletion()
+	if terminal == nil ||
+		terminal.TransitionID != "transition-applied" ||
+		!errors.Is(terminal.Diagnostic, diagnostic) ||
 		turn.Completion == nil ||
-		turn.Completion.TransitionID != terminal.Completion.TransitionID ||
-		turn.Completion.State != terminal.Completion.State {
+		turn.Completion.TransitionID != terminal.TransitionID ||
+		!errors.Is(turn.Completion.Diagnostic, diagnostic) {
 		t.Fatalf("shell completion turn/terminal = %+v / %+v, want one canonical exact snapshot", turn, terminal)
 	}
 	assertToolMessageWithCallID(t, eng, "call_shell")
@@ -1659,8 +1647,8 @@ func TestCompatibleProviderPhaseAbsentProseConsumesWorkflowViolationAndCanRecove
 				t.Fatal("phase-absent prose did not append workflow continuation feedback")
 			}
 			assertPersistedAssistantContentCount(t, eng, "ordinary prose", 1)
-			terminal := eng.WorkflowTerminalState()
-			if !terminal.Completed {
+			terminal := eng.workflowCompletion()
+			if terminal == nil {
 				t.Fatalf("terminal state = %+v, want later valid completion", terminal)
 			}
 		})
@@ -1703,8 +1691,8 @@ func TestWorkflowBlankFinalUsesNormalIncompleteOutputHandling(t *testing.T) {
 			if !requestHasDeveloperErrorFeedback(client.calls[1]) {
 				t.Fatal("empty response did not append generic developer feedback")
 			}
-			terminal := eng.WorkflowTerminalState()
-			if !terminal.Completed || terminal.Source != WorkflowCompletionSourceTool {
+			terminal := eng.workflowCompletion()
+			if terminal == nil {
 				t.Fatalf("terminal state = %+v, want later tool completion", terminal)
 			}
 		})
@@ -1766,7 +1754,7 @@ func assertDeveloperErrorFeedbackAfterAssistantFinalContains(t *testing.T, eng *
 func assertToolMessageWithCallID(t *testing.T, eng *Engine, callID string) {
 	t.Helper()
 	for _, msg := range eng.transcriptRuntimeState().SnapshotMessages() {
-		if msg.Role == llm.RoleTool && msg.ToolCallID != nil && *msg.ToolCallID == callID {
+		if msg.Role == llm.RoleTool && msg.ToolCallID != nil && *msg.ToolCallID == runtimeids.ToolCallID(callID) {
 			return
 		}
 	}

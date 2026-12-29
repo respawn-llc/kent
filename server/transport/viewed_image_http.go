@@ -58,7 +58,8 @@ func (g *Gateway) serveViewedImageOriginal(w http.ResponseWriter, r *http.Reques
 		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
 		return
 	}
-	if err := g.requireCoreActive(); err != nil {
+	active, err := g.activeGateway()
+	if err != nil {
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return
 	}
@@ -69,7 +70,7 @@ func (g *Gateway) serveViewedImageOriginal(w http.ResponseWriter, r *http.Reques
 		http.NotFound(w, r)
 		return
 	}
-	authority, err := g.sessionReattachAuthority()
+	authority, err := active.sessionReattachAuthority()
 	if err != nil {
 		slog.Error("viewed image source authority unavailable", "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -81,7 +82,7 @@ func (g *Gateway) serveViewedImageOriginal(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	state := &connectionState{attachedProject: descriptor.ProjectID}
-	if err := g.requireSessionInActiveProject(r.Context(), state, descriptor.SessionID); err != nil {
+	if err := active.requireSessionInActiveProject(r.Context(), state, descriptor.SessionID); err != nil {
 		switch {
 		case errors.Is(err, errSessionOutsideActiveProject),
 			errors.Is(err, errActiveProjectRequired),
@@ -99,7 +100,7 @@ func (g *Gateway) serveViewedImageOriginal(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var opener sessionview.ViewedImageOriginalOpener
-	if provider, ok := g.deps.(viewedImageOriginalOpenerProvider); ok {
+	if provider, ok := active.deps.(viewedImageOriginalOpenerProvider); ok {
 		opener = provider.ViewedImageOriginalOpener()
 	}
 	if opener == nil {

@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"core/server/tools"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+	"core/shared/transcriptmodel"
 )
 
 func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
@@ -84,33 +86,92 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 		}
 	})
 
-	t.Run("active goal blank final", func(t *testing.T) {
+	t.Run("active goal remains in the same run after the first reply", func(t *testing.T) {
 		store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
 		events := &liveRunEventCollector{}
-		eng := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{{
-			Assistant: llm.Message{
-				Role:    llm.RoleAssistant,
-				Phase:   textutil.Value(llm.MessagePhaseFinal),
-				Content: textutil.Value(""),
-			},
-			Usage: llm.Usage{WindowTokens: 200_000},
-		}}}, tools.NewRegistry(), Config{
+		client := newScriptedGoalLoopClient()
+		eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
 			Model:        "gpt-6-sol",
 			OnEvent:      events.accept,
 			EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 		})
+		client.beforeReturn = func(call int) {
+			if call == 2 {
+				mustQueueAgentGoalCompletion(eng)
+			}
+		}
 		if _, err := eng.SetGoal(t.Context(), "ship goal mode", session.GoalActorUser); err != nil {
 			t.Fatalf("SetGoal: %v", err)
 		}
 
-		if _, err := eng.SubmitUserMessage(t.Context(), "continue"); err != nil {
-			t.Fatalf("SubmitUserMessage: %v", err)
+		done := make(chan error, 1)
+		go func() {
+			_, err := eng.SubmitUserMessage(t.Context(), "continue")
+			done <- err
+		}()
+		client.waitStarted(t, 1)
+		first, err := eng.CaptureActiveRunResult()
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.releaseCall(1)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		client.waitStarted(t, 2)
+		duringGoal, err := eng.CaptureActiveRunResult()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := events.count(); got != 0 {
+			t.Fatalf("Run finished while Goal work was executing: %d terminal events", got)
+		}
+		client.releaseCall(2)
+		waitEngineLifecycleTasks(t, eng)
+		result := events.single(t)
+		if result.Status != RunStatusCompleted || result.ResultKind != LiveRunResultAssistantFinalAnswer || messageContent(result.AssistantMessage) != "reply 1" {
+			t.Fatalf("result = %+v", result)
+		}
+		for _, observer := range []*LiveRunWaitHandle{first, duringGoal} {
+			waited, err := observer.Wait(t.Context())
+			if err != nil || waited.GroupID != result.GroupID || waited.StepID != result.StepID || messageContent(waited.AssistantMessage) != "reply 1" {
+				t.Fatalf("Goal continuation observation = %+v, %v", waited, err)
+			}
+		}
+	})
+
+	t.Run("a Goal saved mid-turn cannot erase a completed reply", func(t *testing.T) {
+		store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
+		events := &liveRunEventCollector{}
+		client := newScriptedGoalLoopClient()
+		eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
+			Model: "gpt-6-sol", OnEvent: events.accept,
+			EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
+		})
+		done := make(chan error, 1)
+		go func() {
+			_, err := eng.SubmitUserMessage(t.Context(), "continue")
+			done <- err
+		}()
+		client.waitStarted(t, 1)
+		if _, err := eng.SetGoal(t.Context(), "ship the feature", session.GoalActorUser); err != nil {
+			t.Fatal(err)
+		}
+		client.releaseCall(1)
+		if err := <-done; err != nil {
+			t.Fatalf("completed reply returned an error: %v", err)
 		}
 		result := events.single(t)
-		if result.Status != RunStatusCompleted ||
-			result.ResultKind != LiveRunResultNoFinalAnswer ||
-			result.AssistantMessage.Content != nil {
-			t.Fatalf("result = %+v", result)
+		if result.Status != RunStatusCompleted || result.ResultKind != LiveRunResultAssistantFinalAnswer || result.Error != nil {
+			t.Fatalf("completed reply result = %+v", result)
+		}
+		if got := client.callCount(); got != 1 {
+			t.Fatalf("provider calls = %d, want only the user turn", got)
+		}
+		if !slices.ContainsFunc(eng.ChatSnapshot().Entries, func(entry ChatEntry) bool {
+			return entry.Role == string(transcript.EntryRoleDeveloperErrorFeedback)
+		}) {
+			t.Fatal("Goal admission failure did not appear in the transcript")
 		}
 	})
 
@@ -161,14 +222,21 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 		client := &fakeClient{responses: []llm.Response{
 			finalTextResponse("first"),
 		}}
-		stepLifecycle := newBlockingStepLifecycleSink()
+		endedStarted := make(chan struct{}, 1)
+		releaseEnded := make(chan struct{})
 		callbackStarted := make(chan struct{})
 		releaseCallback := make(chan struct{})
 		var terminalCallbacks int
 		var callbackMu sync.Mutex
 		eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
-			Model:         "gpt-6-sol",
-			StepLifecycle: stepLifecycle,
+			Model: "gpt-6-sol",
+			StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+				if snapshot.Status != RunStatusRunning {
+					endedStarted <- struct{}{}
+					<-releaseEnded
+				}
+				return nil
+			},
 			OnEvent: func(event Event) {
 				if event.Kind != EventLiveRunFinished {
 					return
@@ -189,17 +257,17 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 			_, err := eng.SubmitUserMessage(context.Background(), "first")
 			firstDone <- err
 		}()
-		<-stepLifecycle.endedStarted
-		waitHandle, err := eng.CaptureActiveRunResult(context.Background())
+		<-endedStarted
+		waitHandle, err := eng.CaptureActiveRunResult()
 		if err != nil {
 			t.Fatalf("capture active live-run waiter: %v", err)
 		}
 		waitDone := make(chan error, 1)
 		go func() {
-			_, err := waitHandle.Wait()
+			_, err := waitHandle.Wait(t.Context())
 			waitDone <- err
 		}()
-		close(stepLifecycle.releaseEnded)
+		close(releaseEnded)
 		<-callbackStarted
 		if err := <-waitDone; err != nil {
 			t.Fatalf("live-run waiter: %v", err)

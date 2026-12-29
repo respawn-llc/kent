@@ -61,7 +61,8 @@ func exerciseGoalQuestion(t *testing.T, resume bool, action goalQuestionAction) 
 	t.Helper()
 	client := make(steeringExchangeClient)
 	prompts := &runtimeControlPromptFeed{pending: make(chan struct{}, 1)}
-	store, engine, service := newRuntimeControlTestServiceWithFeeds(t, client, nil, runtime.Config{
+	persistence := newRuntimeControlTestPersistence()
+	store, engine, service := newRuntimeControlTestServiceWithPersistence(t, persistence, client, nil, runtime.Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 	}, nil, prompts)
 	// Also release an orphan broker wait when exercising the broken implementation.
@@ -135,7 +136,7 @@ func exerciseGoalQuestion(t *testing.T, resume bool, action goalQuestionAction) 
 				store.Meta().WorkspaceContainer,
 				store.Meta().WorkspaceRoot,
 				sessioncontract.SessionCategorySubagent,
-				runtimeControlTestSessionPersistence.Options()...,
+				persistence.Options()...,
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -154,7 +155,7 @@ func exerciseGoalQuestion(t *testing.T, resume bool, action goalQuestionAction) 
 			request.InvokingSessionId = textutil.Value(caller.Meta().SessionID)
 			control = promptcontrol.NewPromptControlService(
 				service.authority,
-				runtimeControlTestSessionPersistence, nil,
+				persistence, nil,
 			)
 			if _, err := control.AnswerPromptBatch(t.Context(), request); err == nil {
 				t.Fatal("direct child answered its parent's pending Question")
@@ -192,7 +193,7 @@ func exerciseGoalQuestion(t *testing.T, resume bool, action goalQuestionAction) 
 			t.Fatal(err)
 		}
 	}
-	_, err = execution.Wait(t.Context())
+	err = execution.Wait(t.Context())
 	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}

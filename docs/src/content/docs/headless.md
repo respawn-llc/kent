@@ -75,13 +75,14 @@ Configure the root-level TOML key, supported range, and disable-with-zero behavi
 Headless runs fail if the selected workspace is not already attached to a Kent project.
 This is needed to enable functionality related to project management and allows remote execution, but sometimes comes as a limitation where you want to run subagents in different repos. Agents already know how to do this. To fix the error manually, you simply need to approve workspace (git repo, folder etc.) binding:
 
-- `kent project` prints the project id for the bound workspace at `path` or `cwd`. Use to learn project IDs.
+- `kent project` prints the project key for the bound workspace at `path` or `cwd`.
+- A `<project>` argument accepts a project key or its full project ID (UUID).
 - `kent attach <path>` attaches another workspace at [path] to the project already bound to `cwd`.
-- `kent attach --project <project-id> [path]` attaches using the ID.
-- `kent detach --project <project-id> [path]` removes one workspace binding from that project. The path defaults to the current directory; use `--workspace <workspace-id>` when the saved path is inaccessible or missing.
-- `kent project default --project <project-id> [path]` changes the project's default workspace.
+- `kent attach --project <project> [path]` attaches to the selected project.
+- `kent detach --project <project> [path]` removes one workspace binding from that project. The path defaults to the current directory; use `--workspace <workspace-id>` when the saved path is inaccessible or missing.
+- `kent project default --project <project> [path]` changes the project's default workspace.
 - `kent rebind <session-id> <new-path>` retargets a session to a target path's only attached project.
-- `kent rebind --project <project-id> <session-id> <new-path>` selects a non-workflow session's project explicitly and attaches an unbound target workspace.
+- `kent rebind --project <project> <session-id> <new-path>` selects a non-workflow session's project explicitly and attaches an unbound target workspace.
 
 - Workflow sessions cannot move across projects.
 - Existing background commands continue in their original directories.
@@ -90,10 +91,10 @@ More info in the CLI help.
 
 ### Project deletion
 
-Delete a Project by its canonical Project ID:
+Delete a project by its project key or full project ID:
 
 ```bash
-kent project delete <project-id>
+kent project delete <project>
 ```
 
 You can only do that if there are no active sessions or tasks targeting it.

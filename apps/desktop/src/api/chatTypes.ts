@@ -49,7 +49,13 @@ export type InitialChatSettings = Readonly<{
 }>;
 export type ChatMutationTarget =
   | (ChatSessionTarget & Readonly<{ kind: "session" }>)
-  | (ChatProjectTarget & Readonly<{ kind: "new_chat"; initialSettings: InitialChatSettings }>);
+  | (ChatProjectTarget &
+      Readonly<{
+        kind: "new_chat";
+        initialSettings: InitialChatSettings;
+        name: string | null;
+        worktreeSelector: string | null;
+      }>);
 export type ChatActivation =
   | Readonly<{ kind: "text"; text: string }>
   | Readonly<{
@@ -126,17 +132,7 @@ export type ChatExecutionTarget = Readonly<{
   effectiveWorkdir: string;
 }>;
 export type ChatRuntimeStatus = Readonly<{
-  reviewerFrequency: string;
-  reviewerEnabled: boolean;
   autoCompactionEnabled: boolean;
-  questionsEnabled: boolean;
-  fastModeAvailable: boolean;
-  fastModeEnabled: boolean;
-  conversationFreshness: 0 | 1;
-  previousSessionID: string | null;
-  parentAgentSessionID: string | null;
-  navigationTargetSessionID: string | null;
-  thinkingLevel: string;
   compactionMode: string;
   contextUsage: Readonly<{
     usedTokens: number;
@@ -145,7 +141,6 @@ export type ChatRuntimeStatus = Readonly<{
     hasCacheHitPercentage: boolean;
   }>;
   compactionCount: number;
-  workflowSession: Readonly<{ taskID: string; workflowID: string }> | null;
 }>;
 export type ChatRuntimeActivity = Readonly<{
   state:
@@ -158,7 +153,6 @@ export type ChatRuntimeActivity = Readonly<{
   }> | null;
   reviewer: "inactive" | "invoking" | "addressing_feedback";
   queueAccepting: boolean;
-  diagnosticRecovery: boolean;
 }>;
 export type ChatContext = Readonly<{
   contextWindowTokens: number;
@@ -173,8 +167,6 @@ export type ChatContext = Readonly<{
 }>;
 export type ChatTranscriptPage = Readonly<{
   sessionID: string;
-  sessionName: string | null;
-  conversationFreshness: number;
   olderCursor: number | null;
   hasMoreAbove: boolean;
   newerCursor: number | null;
@@ -200,13 +192,13 @@ export type ChatGoalStreamObservation =
   | Readonly<{ kind: "error"; error: Error }>;
 export type ChatSessionNameMutation = Readonly<{ kind: "set"; name: string }> | Readonly<{ kind: "clear" }>;
 export type ChatSettingsSnapshot = Readonly<{
-  sessionName: string | null;
   settings: ChatSettings;
   session: ChatSettingsSessionFacts;
 }>;
 export type ChatSettingsObservation =
   Readonly<{ kind: "snapshot"; snapshot: ChatSettingsSnapshot }> | Readonly<{ kind: "error"; error: Error }>;
 export type ChatApi = Readonly<{
+  planNewChat(target: Extract<ChatMutationTarget, { kind: "new_chat" }>, draft: string): Promise<string>;
   subscribeSettings(
     target: ChatSessionTarget,
     reportOverflow: () => Promise<void>,
@@ -257,7 +249,6 @@ export type ChatApi = Readonly<{
     target: ChatSessionTarget,
     cursor?: Readonly<{ direction: "older" | "newer"; value: number }>,
   ): Promise<ChatTranscriptPage>;
-  activateRuntime(target: ChatSessionTarget): Promise<void>;
   subscribeTranscript(
     target: ChatSessionTarget,
     reportOverflow: () => Promise<void>,

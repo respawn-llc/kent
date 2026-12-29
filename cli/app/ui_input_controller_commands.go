@@ -2,8 +2,6 @@ package app
 
 import chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 
-import runtimepb "core/shared/protoapi/gen/kent/api/runtime"
-
 import (
 	"strconv"
 	"strings"
@@ -35,23 +33,12 @@ func (c uiInputController) applyCommandResult(
 			return m, disconnectCmd
 		}
 	}
-	if commandResult.SubmitUser && commandResult.FreshConversation && (m.isBusy() || m.currentConversationFreshness() != runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_FRESH) {
-		previousSessionID, err := runtimeids.ParseSessionID(m.currentRuntimeSessionID())
-		if err != nil {
-			return m, c.model.appendLocalEntryWithNoticeID("error", "Current session identity is invalid: "+err.Error(), "")
-		}
-		m.nextSessionInitialPrompt = commandResult.User
-		m.nextSessionInitialPromptHistoryRecorded = true
-		m.nextPreviousSessionID = &previousSessionID
-		m.exitAction = UIActionNewSession
-		return m, tea.Quit
-	}
 	if commandResult.SubmitUser {
 		return m, c.startSubmission(commandResult.User)
 	}
 	prefixCmd := tea.Cmd(nil)
 	if commandResult.Text != "" {
-		prefixCmd = c.model.appendLocalEntryWithNoticeID("system", commandResult.Text, "")
+		prefixCmd = c.model.reportOperatorFeedback(feedbackCommandInfo, commandResult.Text)
 	}
 
 	switch commandResult.Action {
@@ -65,7 +52,7 @@ func (c uiInputController) applyCommandResult(
 		}
 		previousSessionID, err := runtimeids.ParseSessionID(m.currentRuntimeSessionID())
 		if err != nil {
-			return m, sequenceCmds(prefixCmd, c.model.appendLocalEntryWithNoticeID("error", "Current session identity is invalid: "+err.Error(), ""))
+			return m, sequenceCmds(prefixCmd, c.model.reportOperatorFeedback(feedbackCommandError, "Current session identity is invalid: "+err.Error()))
 		}
 		m.nextPreviousSessionID = &previousSessionID
 		m.exitAction = UIActionNewSession
@@ -151,7 +138,7 @@ func (c uiInputController) handleBackCommand() (tea.Model, tea.Cmd) {
 	}
 	status := m.cachedRuntimeStatus()
 	if status.NavigationTargetSessionId == nil {
-		return m, c.model.appendLocalEntryWithNoticeID("system", "No parent session available", "")
+		return m, c.model.reportOperatorFeedback(feedbackCommandInfo, "No parent session available")
 	}
 	if m.finalAnswerOperation != nil {
 		return m, nil

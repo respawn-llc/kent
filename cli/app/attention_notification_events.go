@@ -17,7 +17,7 @@ func tuiAcceptsAttentionNotification(event clientui.AttentionNotificationEvent) 
 }
 
 func tuiSupportsAttentionNotification(notification clientui.AttentionNotification) bool {
-	switch notification.Kind {
+	switch notification.ID.Kind {
 	case clientui.AttentionNotificationKindQuestion,
 		clientui.AttentionNotificationKindApproval,
 		clientui.AttentionNotificationKindWorkflowApproval:
@@ -40,7 +40,6 @@ func notifyTranscriptPromptActivation(hook promptAttentionSink, prompt *transcri
 			Kind: kind,
 			UUID: transcriptPromptToolCallID(prompt),
 		},
-		Kind:       kind,
 		OccurredAt: transcriptPromptCreatedAt(prompt),
 		Revision:   1,
 		Target: clientui.AttentionNotificationTarget{
@@ -48,17 +47,12 @@ func notifyTranscriptPromptActivation(hook promptAttentionSink, prompt *transcri
 			SessionID: transcriptPromptSessionID(prompt),
 		},
 	}
-	if transcriptPromptIsApproval(prompt) {
+	if notification.ID.Kind == clientui.AttentionNotificationKindApproval {
 		notification.Approval = &clientui.AttentionNotificationApprovalState{Message: textutil.Value(projectedPreview)}
 	} else {
-		toolCallID := transcriptPromptToolCallID(prompt)
 		notification.Question = &clientui.AttentionNotificationQuestionState{
-			PreparedAskIDs:          []string{toolCallID},
-			MaterializedAskIDs:      []string{toolCallID},
-			CurrentUnresolvedAskIDs: []string{toolCallID},
-			Preview:                 projectedPreview,
-			DisplayCount:            1,
-			MaterializedCount:       1,
+			Preview:      projectedPreview,
+			DisplayCount: 1,
 		}
 	}
 	hook.onAttentionNotification(clientui.AttentionNotificationEvent{

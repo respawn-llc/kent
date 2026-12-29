@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"core/server/sessionstore"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -166,7 +168,7 @@ func TestIndependentMetadataStoresOpenConcurrently(t *testing.T) {
 		go func() {
 			defer workers.Done()
 			<-start
-			store, err := NewStore(root, databases[index])
+			store, err := NewStore(root, databases[index], session.FileRecordStorage())
 			if err == nil {
 				err = store.Close()
 			}
@@ -186,11 +188,11 @@ func TestIndependentMetadataStoresOpenConcurrently(t *testing.T) {
 
 func TestMetadataSQLiteDSNNormalizesWindowsPaths(t *testing.T) {
 	t.Parallel()
-	dsn, err := metadataSQLiteDSN(`C:\Users\Nek\kent db\main ? #.sqlite3`)
+	dsn, err := metadataSQLiteDSN(`C:\Users\Engineer\kent db\main ? #.sqlite3`)
 	if err != nil {
 		t.Fatalf("metadataSQLiteDSN: %v", err)
 	}
-	if !strings.HasPrefix(dsn, "file:///C:/Users/Nek/kent%20db/main%20%3F%20%23.sqlite3?") {
+	if !strings.HasPrefix(dsn, "file:///C:/Users/Engineer/kent%20db/main%20%3F%20%23.sqlite3?") {
 		t.Fatalf("dsn = %q, want file URL with normalized Windows drive path", dsn)
 	}
 	if !strings.Contains(dsn, "_pragma=foreign_keys%281%29") {
@@ -368,7 +370,7 @@ func migrateMetadataTestStore(t *testing.T, root string, db *sql.DB) *Store {
 	if err := runMigrations(db); err != nil {
 		t.Fatalf("migrate metadata database: %v", err)
 	}
-	store, err := NewStore(root, db)
+	store, err := NewStore(root, db, session.FileRecordStorage())
 	if err != nil {
 		t.Fatalf("initialize migrated metadata store: %v", err)
 	}

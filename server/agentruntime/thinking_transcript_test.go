@@ -34,7 +34,7 @@ func TestWorkflowThinkingTranscriptAfterCompaction(t *testing.T) {
 				client.responses = []llm.Response{completion("source"), finalOutputItemResponse("summary"), completion("target")}
 			}
 			var delivered []TranscriptCommittedRowFact
-			engine := mustNewFakeToolEngine(t, mustCreateTestSession(t), client, Config{
+			engine := mustNewFakeToolEngine(t, mustCreateFileTestSession(t), client, Config{
 				Model: "gpt-6-astra", ThinkingLevel: "medium", CompactionMode: mode,
 				OnEvent: func(event Event) {
 					if event.LocalEntry != nil && event.LocalEntry.ThinkingEffort != nil {
@@ -66,17 +66,10 @@ func TestWorkflowThinkingTranscriptAfterCompaction(t *testing.T) {
 			target := testWorkflowConfig(controller, config.WorkflowCompletionModeTool)
 			target.Instructions.CurrentNode.NodeID = "target-node"
 			target.Instructions.ContextMode = string(workflow.ContextModeContinueSession)
-			assignment, err := NewWorkflowAssignmentSnapshot(WorkflowAssignment{
-				ContextMode: workflow.ContextModeContinueSession, CompletionMode: target.CompletionMode,
-				Prompt: workflowruntime.PromptContract{
-					Identity:       workflowruntime.CurrentNodePromptIdentity(target.Instructions.CurrentNode),
-					CompletionMode: target.CompletionMode, Instructions: target.Instructions,
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
+			assignment := workflowruntime.PromptContract{
+				CompletionMode: target.CompletionMode, Instructions: target.Instructions,
 			}
-			steer, err := engine.SteerWorkflowAssignmentSnapshot(assignment.WithThinkingMutation(workflow.SetThinking("high")))
+			steer, err := engine.SteerWorkflowAssignment(assignment, workflow.SetThinking("high"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -180,7 +173,7 @@ func TestThinkingSelectionWaitsForCommittedRequest(t *testing.T) {
 		caps:      llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsNativeThinkingUpdates: true},
 		responses: []llm.Response{finalOutputItemResponse("first"), finalOutputItemResponse("second")},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{
 		Model: "gpt-6-astra", ThinkingLevel: "medium",
 		OnEvent: func(event Event) {
 			if event.LocalEntry != nil && event.LocalEntry.ThinkingEffort != nil {

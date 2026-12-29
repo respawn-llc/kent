@@ -34,11 +34,11 @@ func (a *countingOAuthAuth) ResolveDispatchAuth(context.Context) (*DispatchAuth,
 func TestOpenAIDispatchRejectsInvalidSessionBeforeAuth(t *testing.T) {
 	methods := map[string]func(*HTTPTransport, *string) error{
 		"generate": func(transport *HTTPTransport, sessionID *string) error {
-			_, err := transport.Generate(context.Background(), ResponsesRequest{Model: "gpt-6-sol", ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: sessionID, ReasoningEffort: "high"}, StreamCallbacks{})
+			_, err := transport.Generate(context.Background(), Request{Model: "gpt-6-sol", ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: sessionID, ReasoningEffort: "high"}, StreamCallbacks{})
 			return err
 		},
 		"compact": func(transport *HTTPTransport, sessionID *string) error {
-			_, err := transport.Compact(context.Background(), ResponsesRequest{Model: "gpt-6-sol", ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: sessionID, ReasoningEffort: "high"})
+			_, err := transport.Compact(context.Background(), Request{Model: "gpt-6-sol", ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: sessionID, ReasoningEffort: "high"})
 			return err
 		},
 	}
@@ -113,7 +113,7 @@ func TestOAuthGenerateSendsCanonicalCodexIdentityAuthAndRoutingTiers(t *testing.
 
 	transport.Client = newRewritingHTTPClient(t, server)
 
-	request := ResponsesRequest{
+	request := Request{
 		Model:          "gpt-5.6-sol",
 		ToolChoiceMode: ToolChoiceModeAutomatic,
 		SessionID:      textutil.Value("session-1"),
@@ -177,7 +177,7 @@ func TestOAuthExplicitCompatibleEndpointSendsCommonIdentityWithoutCodexMetadata(
 	transport := newTestHTTPTransport(t, oauthStaticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(server.URL)}))
 	transport.Client = server.Client()
 
-	if _, err := transport.Generate(context.Background(), ResponsesRequest{
+	if _, err := transport.Generate(context.Background(), Request{
 		Model:          "gpt-5.6-sol",
 		SessionID:      textutil.Value("session-1"),
 		ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high",
@@ -228,11 +228,11 @@ func requireCodexTurnMetadata(t *testing.T, body map[string]any) map[string]any 
 func TestOAuthDispatchRejectsUnrepresentableRoutingModelBeforeProviderHTTP(t *testing.T) {
 	methods := map[string]func(*HTTPTransport, string, *CodexDispatchContext) error{
 		"generate": func(transport *HTTPTransport, model string, dispatch *CodexDispatchContext) error {
-			_, err := transport.Generate(context.Background(), ResponsesRequest{Model: model, ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: textutil.Value("session-1"), CodexDispatch: dispatch}, StreamCallbacks{})
+			_, err := transport.Generate(context.Background(), Request{Model: model, ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: textutil.Value("session-1"), CodexDispatch: dispatch}, StreamCallbacks{})
 			return err
 		},
 		"compact": func(transport *HTTPTransport, model string, dispatch *CodexDispatchContext) error {
-			_, err := transport.Compact(context.Background(), ResponsesRequest{Model: model, ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: textutil.Value("session-1"), CodexDispatch: dispatch})
+			_, err := transport.Compact(context.Background(), Request{Model: model, ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: textutil.Value("session-1"), CodexDispatch: dispatch})
 			return err
 		},
 	}
@@ -254,7 +254,6 @@ func TestOAuthDispatchRejectsUnrepresentableRoutingModelBeforeProviderHTTP(t *te
 				networkCalls := atomic.Int32{}
 				transport := newTestHTTPTransport(t, oauthStaticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionChatGPT}))
 
-				transport.ContextWindowTokens = 0
 				transport.Client = &http.Client{Transport: httpclient.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 					networkCalls.Add(1)
 					return nil, errors.New("unexpected network request")
@@ -272,14 +271,14 @@ func TestOAuthDispatchRejectsUnrepresentableRoutingModelBeforeProviderHTTP(t *te
 	}
 }
 
-func TestOAuthDispatchRejectsMissingContextBeforeContextWindowHTTP(t *testing.T) {
+func TestOAuthDispatchRejectsMissingCodexContextBeforeProviderHTTP(t *testing.T) {
 	methods := map[string]func(*HTTPTransport) error{
 		"generate": func(transport *HTTPTransport) error {
-			_, err := transport.Generate(context.Background(), ResponsesRequest{Model: "unknown-model", ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: textutil.Value("session-1")}, StreamCallbacks{})
+			_, err := transport.Generate(context.Background(), Request{Model: "unknown-model", ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: textutil.Value("session-1")}, StreamCallbacks{})
 			return err
 		},
 		"compact": func(transport *HTTPTransport) error {
-			_, err := transport.Compact(context.Background(), ResponsesRequest{Model: "unknown-model", ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: textutil.Value("session-1")})
+			_, err := transport.Compact(context.Background(), Request{Model: "unknown-model", ToolChoiceMode: ToolChoiceModeAutomatic, SessionID: textutil.Value("session-1")})
 			return err
 		},
 	}
@@ -288,7 +287,6 @@ func TestOAuthDispatchRejectsMissingContextBeforeContextWindowHTTP(t *testing.T)
 			networkCalls := atomic.Int32{}
 			transport := newTestHTTPTransport(t, oauthStaticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionChatGPT}))
 
-			transport.ContextWindowTokens = 0
 			transport.Client = &http.Client{Transport: httpclient.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				networkCalls.Add(1)
 				return nil, errors.New("unexpected network request")

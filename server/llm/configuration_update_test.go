@@ -28,25 +28,25 @@ func TestNativeThinkingSupport(t *testing.T) {
 					ProviderID: "openai", SupportsResponsesAPI: true, IsOpenAIFirstParty: true,
 				}
 			}
-			prepared, err := ResolveConnectionCapabilities(definition)
+			prepared, err := ResolveProviderConnection(definition)
 			if err != nil {
 				t.Fatal(err)
 			}
-			transport := newTestHTTPTransport(t, missingAuth{}, testConnectionRegistration(t, definition))
+			transport := newTestHTTPTransport(t, missingAuth{}, prepared.Registration)
 
-			transport.ProviderCapabilitiesOverride = &prepared
+			transport.ProviderCapabilitiesOverride = &prepared.Capabilities
 			caps, err := transport.ProviderCapabilities(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, model := range []string{"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "unknown"} {
-				want := connection.native && (model == "gpt-6-astra" || model == "gpt-6.1-sol" || model == "gpt-6.1-terra" || model == "gpt-6-sol" || model == "gpt-6-luna")
+			for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "unknown"} {
+				want := connection.native && (model == "gpt-6.2-astra" || model == "gpt-6.2-sol" || model == "gpt-6-astra" || model == "gpt-6.1-sol" || model == "gpt-6.1-terra" || model == "gpt-6-sol" || model == "gpt-6-luna")
 				if got := SupportsNativeThinkingUpdates(model, caps); got != want {
 					t.Fatalf("connection=%s override=%v model=%s: support=%v, want %v", connection.name, override, model, got, want)
 				}
 			}
-			if !reflect.DeepEqual(caps, prepared) {
-				t.Fatalf("prepared connection contract changed: %+v, want %+v", caps, prepared)
+			if !reflect.DeepEqual(caps, prepared.Capabilities) {
+				t.Fatalf("prepared connection contract changed: %+v, want %+v", caps, prepared.Capabilities)
 			}
 			if override && (caps.ProviderID != "openai" || !caps.IsOpenAIFirstParty) {
 				t.Fatalf("general override changed: %+v", caps)

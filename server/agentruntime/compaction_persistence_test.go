@@ -3,6 +3,7 @@ package runtime
 import (
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/textutil"
@@ -11,12 +12,11 @@ import (
 func TestReplaceHistoryPublishesProjectedTranscriptEntriesBeforeCompactionStatus(t *testing.T) {
 	t.Parallel()
 	var events []Event
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
 		OnEvent: func(event Event) { events = append(events, event) },
 	})
-	stepID := runtimeTestStepID("compact")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	receipt, err := replaceTestPreparedHistory(engine, stepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{
 		{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionSummary), Content: textutil.Value("summary")},
@@ -25,7 +25,7 @@ func TestReplaceHistoryPublishesProjectedTranscriptEntriesBeforeCompactionStatus
 	if err != nil || !receipt.Committed {
 		t.Fatalf("replace history: receipt=%+v error=%v", receipt, err)
 	}
-	if err := newCompactionPersistence(engine).emitStatus(stepID, EventCompactionCompleted, compactionModeManual, "local", "openai", nil, 1, ""); err != nil {
+	if err := engine.steer(stepID, steering.CompactionCompleted[*outputReducer](compactionModeManual, "local", "openai", 1)); err != nil {
 		t.Fatalf("emit completion status: %v", err)
 	}
 
@@ -34,7 +34,7 @@ func TestReplaceHistoryPublishesProjectedTranscriptEntriesBeforeCompactionStatus
 	for index, event := range events {
 		switch event.Kind {
 		case EventLocalEntryAdded:
-			if !event.LocalEntryProjected || !event.CommittedEntryStartSet {
+			if !event.LocalEntryProjected || event.CommittedProvenance == nil {
 				t.Fatalf("projected replacement event = %+v", event)
 			}
 			localIndexes = append(localIndexes, index)
@@ -51,20 +51,19 @@ func TestReplaceHistoryPublishesProjectedTranscriptEntriesBeforeCompactionStatus
 	}
 }
 
-func TestAutoCompactionStatusEventDoesNotPublishCommittedEntryStart(t *testing.T) {
+func TestAutoCompactionStatusIsTransient(t *testing.T) {
 	t.Parallel()
 	var events []Event
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
 		OnEvent: func(event Event) { events = append(events, event) },
 	})
-	stepID := runtimeTestStepID("compact")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	if err := newCompactionPersistence(engine).emitStatus(stepID, EventCompactionCompleted, compactionModeAuto, "local", "openai", nil, 1, ""); err != nil {
+	if err := engine.steer(stepID, steering.CompactionCompleted[*outputReducer](compactionModeAuto, "local", "openai", 1)); err != nil {
 		t.Fatalf("emit auto completion status: %v", err)
 	}
-	if len(events) != 1 || events[0].Kind != EventCompactionCompleted || events[0].CommittedEntryStartSet {
+	if len(events) != 1 || events[0].Kind != EventCompactionCompleted || events[0].CommittedTranscriptChanged {
 		t.Fatalf("auto compaction status facts = %+v", events)
 	}
 }

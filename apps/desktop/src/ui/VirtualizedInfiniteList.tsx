@@ -20,10 +20,13 @@ import {
   type LoadMoreAction,
   resolveNextLoadEdge,
   resolvePreviousLoadEdge,
+  useHistoryPagingDirection,
   useVirtualizedLoadMore,
 } from "./virtualizedInfiniteListLoadMore";
 import {
   pinnedVirtualRangeExtractor,
+  useViewportItems,
+  type ViewportEdges,
   virtualizedVisibleIndexes,
   resolveVirtualizedFlowBlock,
 } from "./virtualizedPinnedRange";
@@ -60,6 +63,8 @@ export type { VirtualizedInfiniteListBoundaryState } from "./InfiniteListBoundar
 export type { VirtualizedItemVisibilityTrigger } from "./virtualizedItemVisibilityTriggers";
 export type { VirtualizedEndAnchoring } from "./virtualizedEndAnchoring";
 
+type LayoutChangeScrollBehavior = "preserve-leading-item" | "natural" | "fixed-offset";
+
 export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   items: readonly TItem[];
   getItemKey: (item: TItem) => string;
@@ -84,11 +89,10 @@ export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   initialScrollKey?: string | undefined;
   initialScrollRequestKey?: string | undefined;
   initialScrollAlign?: "auto" | "start" | undefined;
-  layoutChangeScrollBehavior?: "preserve-leading-item" | "natural" | undefined;
+  layoutChangeScrollBehavior?: LayoutChangeScrollBehavior | undefined;
   paddingEnd?: number | undefined;
   paddingStart?: number | undefined;
   className?: string | undefined;
-  nonAdjustingResizeItemKey?: string | undefined;
   hasPreviousPage?: boolean | undefined;
   isFetchingPreviousPage?: boolean | undefined;
   previousLoadKey?: string | undefined;
@@ -100,6 +104,7 @@ export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   pinnedItemKeys?: ReadonlySet<string> | undefined;
   stickyItemKeys?: ReadonlySet<string> | undefined;
   visibilityTriggers?: readonly VirtualizedItemVisibilityTrigger[] | undefined;
+  onViewportItems?: ((items: readonly TItem[], edges: ViewportEdges) => void) | undefined;
   pixelOffsetRequest?: VirtualizedPixelOffsetRequest | undefined;
   orientation?: "vertical" | "horizontal" | undefined;
   endAnchoring?: VirtualizedEndAnchoring | undefined;
@@ -121,7 +126,7 @@ type VirtualizedInfiniteListResolvedProps<TItem> = Omit<
   itemRole: AriaRole;
   rowSpacing: "default" | "compact" | "tight";
   initialScrollAlign: "auto" | "start";
-  layoutChangeScrollBehavior: "preserve-leading-item" | "natural";
+  layoutChangeScrollBehavior: LayoutChangeScrollBehavior;
   paddingEnd: number;
   paddingStart: number;
   hasPreviousPage: boolean;
@@ -179,7 +184,6 @@ function VirtualizedInfiniteListContent<TItem>({
   paddingEnd,
   paddingStart,
   className,
-  nonAdjustingResizeItemKey,
   hasPreviousPage,
   isFetchingPreviousPage,
   previousLoadKey,
@@ -188,6 +192,7 @@ function VirtualizedInfiniteListContent<TItem>({
   previousBoundary,
   nextBoundary,
   onScrollElementChange,
+  onViewportItems,
   pinnedItemKeys,
   stickyItemKeys,
   visibilityTriggers,
@@ -253,12 +258,14 @@ function VirtualizedInfiniteListContent<TItem>({
     options: endOptions,
   } = useVirtualizedEndAnchoring(endAnchoring);
   const flowLayout = endAnchoring !== undefined && !horizontal;
+  const fixedOffset = layoutChangeScrollBehavior === "fixed-offset";
   const virtualizer = useVirtualizer({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize,
     paddingEnd: boundaries.paddingEnd,
     paddingStart: boundaries.paddingStart,
+    scrollPaddingStart: fixedOffset ? paddingStart : 0,
     useFlushSync: flowLayout,
     getItemKey: (index) =>
       virtualizedRowKey({
@@ -282,12 +289,13 @@ function VirtualizedInfiniteListContent<TItem>({
     applyScrollRequest(virtualizer);
   }, [endAnchoring?.scrollRequest, applyScrollRequest, virtualizer]);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = resolveVirtualizedResizePolicy(
-    nonAdjustingResizeItemKey,
+    fixedOffset,
     endAnchoring !== undefined,
   );
   const virtualItems = virtualizer.getVirtualItems();
   const flowBlock = resolveVirtualizedFlowBlock(virtualItems, virtualizer.range, flowLayout);
   const visibleIndexes = virtualizedVisibleIndexes(virtualizer);
+  const viewportEdges = useViewportItems(onViewportItems, items, itemStartIndex, virtualizer);
 
   useEffect(() => {
     if (initialScrollKey === undefined) {
@@ -345,6 +353,13 @@ function VirtualizedInfiniteListContent<TItem>({
     virtualizer,
   });
 
+  // A short history window can expose both edges. Loading the opposite edge
+  // after every prepend would evict the history the reader is scrolling into.
+  const historyDirection = useHistoryPagingDirection(
+    endAnchoring !== undefined,
+    hasPreviousPage,
+    hasNextPage,
+  );
   useVirtualizedLoadMore({
     atEdge: resolvePreviousLoadEdge({
       getItemKey,
@@ -352,8 +367,9 @@ function VirtualizedInfiniteListContent<TItem>({
       items,
       previousLoadItemKey,
       visibleIndexes,
+      exactEdge: viewportEdges.older,
     }),
-    hasNextPage: hasPreviousPage,
+    hasNextPage: historyDirection.older,
     isFetchingNextPage: isFetchingPreviousPage,
     lastLoadMoreKeyRef: lastLoadPreviousKeyRef,
     loadMoreKey: previousLoadKey ?? items.length.toString(),
@@ -371,8 +387,8 @@ function VirtualizedInfiniteListContent<TItem>({
   });
 
   useVirtualizedLoadMore({
-    atEdge: resolveNextLoadEdge(itemStartIndex, items.length, visibleIndexes),
-    hasNextPage,
+    atEdge: resolveNextLoadEdge(itemStartIndex, items.length, visibleIndexes, viewportEdges.newer),
+    hasNextPage: historyDirection.newer,
     isFetchingNextPage,
     lastLoadMoreKeyRef,
     loadMoreKey: loadMoreKey ?? items.length.toString(),
@@ -421,13 +437,23 @@ function VirtualizedInfiniteListContent<TItem>({
       className={containerClassName}
       data-testid={testId}
       id={id}
+      onKeyDown={historyDirection.keyDown}
       onScroll={onScroll}
-      onWheel={onScrollIntent}
-      onTouchStart={onScrollIntent}
+      onWheel={(event) => {
+        onScrollIntent();
+        historyDirection.wheel(event.deltaY);
+      }}
+      onTouchStart={(event) => {
+        onScrollIntent();
+        historyDirection.touchStart(event.touches[0]?.clientY);
+      }}
+      onTouchMove={(event) => {
+        historyDirection.touchMove(event.touches[0]?.clientY);
+      }}
       onPointerDown={onScrollIntent}
       ref={setScrollElement}
       role={role}
-      style={endAnchoring === undefined ? undefined : { overflowAnchor: "none" }}
+      style={scrollContainerStyle(fixedOffset, paddingStart, endAnchoring)}
     >
       <div
         className={resolveVirtualizedInnerClassName(horizontal, hasHorizontalBoundary)}
@@ -447,6 +473,15 @@ function VirtualizedInfiniteListContent<TItem>({
   );
 }
 
+function scrollContainerStyle(
+  fixedOffset: boolean,
+  paddingStart: number,
+  endAnchoring?: VirtualizedEndAnchoring,
+): React.CSSProperties | undefined {
+  if (fixedOffset) return { overflowAnchor: "none", scrollPaddingBlockStart: paddingStart };
+  return endAnchoring === undefined ? undefined : { overflowAnchor: "none" };
+}
+
 function useVirtualizedLeadingAnchor<TItem>({
   behavior,
   getItemAnchorKey,
@@ -460,7 +495,7 @@ function useVirtualizedLeadingAnchor<TItem>({
   virtualItems,
   virtualizer,
 }: Readonly<{
-  behavior: "preserve-leading-item" | "natural";
+  behavior: LayoutChangeScrollBehavior;
   getItemAnchorKey: (item: TItem) => string;
   getItemOccurrenceKey: (item: TItem) => string;
   itemStartIndex: number;
@@ -509,7 +544,7 @@ function useVirtualizedLeadingAnchor<TItem>({
   }, [getItemAnchorKey, getItemOccurrenceKey, itemStartIndex, items, orientation, scrollRef, virtualizer]);
 
   useLayoutEffect(() => {
-    if (behavior === "natural") {
+    if (behavior !== "preserve-leading-item") {
       leadingAnchorRef.current = null;
       previousAnchorEntriesRef.current = [];
       return;

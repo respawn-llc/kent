@@ -5,13 +5,13 @@ import { QueryClient, type InfiniteData } from "@tanstack/react-query";
 import { act, waitFor } from "@testing-library/react";
 import { expect, vi } from "bun:test";
 import type { SessionCatalogPage } from "@/api";
+import { queryKeys } from "@/app-facade";
 import { createTestServices, startupRoutes } from "../app-services";
 import { deferred } from "../chat-runtime";
 import { createBrowserNativeBridge } from "../native-bridge";
 import { projectEventsFixture } from "../project-events";
 export {
   createCatalogView,
-  emptyTasksSurface,
   findGroupHeader,
   groupHeader,
   queryGroupHeader,
@@ -33,12 +33,12 @@ export const publisherID = "11111111-1111-4111-8111-111111111111";
 export const nextPublisherID = "22222222-2222-4222-8222-222222222222";
 
 export function session(name: string, index: number, category: Category = main) {
-  return create(catalog.SessionSummarySchema, {
+  const summary = create(catalog.SessionSummarySchema, {
     sessionId: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
-    category,
     name,
     updatedAt: { seconds: BigInt(index + 1) },
   });
+  return { ...summary, category };
 }
 
 export function sessions(prefix: string, start: number, count: number, category: Category = main) {
@@ -47,7 +47,7 @@ export function sessions(prefix: string, start: number, count: number, category:
   );
 }
 
-type Row = Readonly<{ projectID: string; group: Group; session: catalog.SessionSummary }>;
+type Row = Readonly<{ projectID: string; group: Group; session: ReturnType<typeof session> }>;
 type PageCall = Readonly<{
   request: catalog.SessionPageRequest;
   response: catalog.SessionPageResult;
@@ -157,13 +157,13 @@ export function catalogFixture(native = false) {
 
   function retainedPages() {
     return queryClient
-      .getQueriesData<InfiniteData<SessionCatalogPage, number>>({})
+      .getQueriesData<InfiniteData<SessionCatalogPage, number>>({ queryKey: queryKeys.allProjectCatalogs })
       .reduce((total, [, data]) => total + (Array.isArray(data?.pages) ? data.pages.length : 0), 0);
   }
 
   function setGroup(
     group: Group,
-    members: readonly catalog.SessionSummary[],
+    members: readonly ReturnType<typeof session>[],
     projectID = "project-1",
     category: Category = main,
   ) {
@@ -173,7 +173,7 @@ export function catalogFixture(native = false) {
     rows.push(...members.map((member): Row => ({ projectID, group, session: member })));
   }
 
-  function move(member: catalog.SessionSummary, group: Group, projectID = "project-1") {
+  function move(member: ReturnType<typeof session>, group: Group, projectID = "project-1") {
     rows = rows.map((row) =>
       row.projectID === projectID && row.session.sessionId === member.sessionId ? { ...row, group } : row,
     );
@@ -184,7 +184,7 @@ export function catalogFixture(native = false) {
   }
 
   async function emit(
-    member: catalog.SessionSummary,
+    member: ReturnType<typeof session>,
     group?: Group,
     entries?: bigint,
     projectID = "project-1",

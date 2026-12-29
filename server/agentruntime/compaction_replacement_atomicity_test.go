@@ -25,7 +25,8 @@ func TestCompactionOperationContextSurvivesReopen(t *testing.T) {
 }
 
 func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
-	store, globalConfigDir := mustCreateBaseMetaContextTestSession(t)
+	workspace, globalConfigDir := metaContextTestDirectories(t)
+	store := mustCreateFileTestSession(t, workspace)
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{
 		remoteCompactionReplacement(1_000, 100, 200_000),
 	}}
@@ -65,7 +66,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 		}
 		assertCompactionCheckpointUnchanged(t, items, checkpoint)
 	}
-	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Decision: testCompactionDecision(),
 		Model:           "gpt-6-sol",
 		GlobalConfigDir: globalConfigDir,
 	})
@@ -82,10 +83,11 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 		t.TempDir(),
 		t.TempDir(),
 	))
-	if err := steerTestActiveStep(engine, "input", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
+	completeManualEligibilityAgentStep(t, engine)
 	scheduleManualCompactionAndWait(t, engine)
 	request := buildActiveTurnRequestForTest(t, engine, nil, true)
 	messageTypes := make([]llm.MessageType, 0, len(request.Items))
@@ -105,12 +107,12 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 	})
 	assertReplacement(request.Items)
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopenedClient := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{{
 		ProviderEvidence: modelcontract.ProviderUsageEvidence{ProviderID: textutil.Value("openai")},
 		OutputItems:      llm.CloneResponseItems(bundle),
 	}}}
-	reopened := mustNewTestEngine(t, reopenedStore, reopenedClient, newTestToolRegistry(t), Config{
+	reopened := mustNewTestEngine(t, reopenedStore, reopenedClient, newTestToolRegistry(t), Config{Decision: testCompactionDecision(),
 		Model:           "gpt-6-sol",
 		GlobalConfigDir: globalConfigDir,
 	})
@@ -137,6 +139,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 	if notices != 1 {
 		t.Fatalf("persisted native reminder notices = %d, want one", notices)
 	}
+	completeManualEligibilityAgentStep(t, reopened)
 	scheduleManualCompactionAndWait(t, reopened)
 	if len(reopenedClient.compactionCalls) != 1 {
 		t.Fatalf("recompaction requests = %d", len(reopenedClient.compactionCalls))

@@ -55,7 +55,7 @@ agent_callable = false # prevent ordinary Kent sessions from delegating to this 
 
 [subagents.reviewer]
 description = "Reviews changes and returns actionable findings."
-model = "gpt-6-astra"
+model = "gpt-6.3-astra"
 thinking_level = "medium"
 system_prompt_file = "agents/reviewer.md"
 workflow_subagent = false # prevent workflow agents from delegating to this role

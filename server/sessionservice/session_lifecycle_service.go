@@ -2,12 +2,12 @@ package sessionservice
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strings"
 
 	"core/server/launch"
 	"core/server/metadata"
+	"core/server/operation"
 	"core/server/projectview"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -28,6 +28,7 @@ import (
 var errSessionWorkspaceRetargeterRequired = errors.New("session workspace retargeter is required")
 
 type SessionLifecycleService struct {
+	operations      *operation.OperationOwner
 	persistenceRoot string
 	authority       *sessionruntime.Authority
 	retargeter      sessionWorkspaceRetargeter
@@ -39,6 +40,8 @@ type SessionLifecycleService struct {
 
 type SessionLifecycleMetadata interface {
 	session.PersistedSessionResolver
+	ResolveSessionProjectID(context.Context, string) (string, error)
+	ProjectSessionStoreOptions(string) []session.StoreOption
 	SessionIdentity(context.Context, runtimeids.SessionID) (runtimeids.SessionIdentity, error)
 	ResolveSessionTarget(context.Context, *sharedpb.SessionSelector) (runtimeids.SessionID, error)
 	DeleteSession(context.Context, string) error
@@ -46,16 +49,16 @@ type SessionLifecycleMetadata interface {
 }
 
 type sessionWorkspaceRetargeter interface {
-	RetargetWorkspace(ctx context.Context, req metadata.SessionWorkspaceRetargetRequest) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error)
-	ScheduleWorkspaceRetarget(ctx context.Context, req metadata.SessionWorkspaceRetargetRequest, origin *sessionlaunchpb.RuntimeStepOrigin, operationID worktreecontract.OperationID) (*worktreepb.ScheduledAcknowledgement, error)
+	RetargetWorkspace(operation.OperationScope, metadata.SessionWorkspaceRetargetRequest, *sessionlaunchpb.RuntimeStepOrigin, worktreecontract.OperationID, func(context.Context) (metadata.SessionWorkspaceRetargetRequest, error), func(*worktreepb.ScheduledAcknowledgement), func(error)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error)
 }
 
 type sessionNavigationTargetResolver interface {
 	ResolveSessionNavigationBinding(ctx context.Context, sessionID string) (*sessionlaunchpb.SessionNavigationBinding, error)
 }
 
-func NewGlobalSessionLifecycleService(persistenceRoot string, authority *sessionruntime.Authority, owner SessionLifecycleMetadata) *SessionLifecycleService {
+func NewGlobalSessionLifecycleService(persistenceRoot string, authority *sessionruntime.Authority, owner SessionLifecycleMetadata, operations *operation.OperationOwner) *SessionLifecycleService {
 	return &SessionLifecycleService{
+		operations:      operations,
 		persistenceRoot: strings.TrimSpace(persistenceRoot),
 		authority:       authority,
 		metadata:        owner,
@@ -141,6 +144,15 @@ func (s *SessionLifecycleService) RetargetSessionWorkspace(ctx context.Context, 
 	if s.metadata == nil {
 		return nil, errors.New("Session metadata is required")
 	}
+	return operation.RunScheduled(ctx, s.operations, func(scope operation.OperationScope, scheduled func(*sessionlaunchpb.SessionRetargetWorkspaceSuccess)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
+		return s.retargetSessionWorkspace(scope, req, func(ack *worktreepb.ScheduledAcknowledgement) {
+			scheduled(&sessionlaunchpb.SessionRetargetWorkspaceSuccess{Scheduled: ack})
+		})
+	})
+}
+
+func (s *SessionLifecycleService) retargetSessionWorkspace(scope operation.OperationScope, req *sessionlaunchpb.SessionRetargetWorkspaceRequest, scheduled func(*worktreepb.ScheduledAcknowledgement)) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
+	ctx := scope.Context()
 	sessionID, err := s.metadata.ResolveSessionTarget(ctx, req.SessionId)
 	if err != nil {
 		return nil, err
@@ -150,19 +162,13 @@ func (s *SessionLifecycleService) RetargetSessionWorkspace(ctx context.Context, 
 		WorkspaceRoot: req.WorkspaceRoot,
 		ProjectID:     req.ProjectId,
 	}
+	var origin *sessionlaunchpb.RuntimeStepOrigin
 	if req.Origin != nil && req.Origin.SessionId == sessionID.String() {
-		acknowledgement, err := s.retargeter.ScheduleWorkspaceRetarget(
-			ctx,
-			retargetRequest,
-			req.Origin,
-			worktreecontract.NewOperationID(),
-		)
-		if err != nil {
-			return nil, err
-		}
-		return &sessionlaunchpb.SessionRetargetWorkspaceSuccess{Scheduled: acknowledgement}, nil
+		origin = req.Origin
 	}
-	return s.retargeter.RetargetWorkspace(ctx, retargetRequest)
+	return s.retargeter.RetargetWorkspace(scope, retargetRequest, origin, worktreecontract.NewOperationID(),
+		func(context.Context) (metadata.SessionWorkspaceRetargetRequest, error) { return retargetRequest, nil },
+		scheduled, nil)
 }
 
 func completedWorkspaceRetargetResponse(result metadata.SessionWorkspaceRetargetResult) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
@@ -177,10 +183,6 @@ func completedWorkspaceRetargetResponse(result metadata.SessionWorkspaceRetarget
 }
 
 func (s *SessionLifecycleService) ResolveTransition(ctx context.Context, req *sessionlaunchpb.SessionResolveTransitionRequest) (*sessionlaunchpb.SessionDirective, error) {
-	return s.resolveTransitionOnce(ctx, req)
-}
-
-func (s *SessionLifecycleService) resolveTransitionOnce(ctx context.Context, req *sessionlaunchpb.SessionResolveTransitionRequest) (*sessionlaunchpb.SessionDirective, error) {
 	if req.Transition.Action == sessionlaunchpb.SessionTransitionAction_SESSION_TRANSITION_ACTION_LOGOUT {
 		currentID := req.GetSessionId()
 		if currentID == "" {
@@ -233,28 +235,34 @@ func (s *SessionLifecycleService) resolveForkRollbackTransition(ctx context.Cont
 	if s.metadata == nil {
 		return nil, errors.New("session execution-target metadata owner is required")
 	}
-	target, err := s.metadata.ResolveSessionExecutionTarget(ctx, store.Meta().SessionID)
+	source := store.Meta()
+	target, err := s.metadata.ResolveSessionExecutionTarget(ctx, source.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	app, err := config.Load(store.Meta().WorkspaceRoot, target.WorkspaceRoot, config.LoadOptions{ConfigRoot: s.persistenceRoot})
+	app, err := config.Load(source.WorkspaceRoot, target.WorkspaceRoot, config.LoadOptions{ConfigRoot: s.persistenceRoot})
 	if err != nil {
 		return nil, err
 	}
-	targetSettings, err := launch.PrepareInteractiveFork(ctx, app, store.Meta(), s.rotation)
+	targetSettings, err := launch.PrepareInteractiveFork(ctx, app, source, s.rotation)
+	if err != nil {
+		return nil, err
+	}
+	projectID, err := s.metadata.ResolveSessionProjectID(ctx, source.SessionID)
 	if err != nil {
 		return nil, err
 	}
 	resolved, err := resolveSessionTransition(ctx, sessionTransitionResolveRequest{
-		Store:      store,
-		Transition: transition,
-		ForkTarget: targetSettings,
+		Store:            store,
+		Transition:       transition,
+		ForkTarget:       targetSettings,
+		ForkStoreOptions: s.metadata.ProjectSessionStoreOptions(projectID),
 	})
 	if err != nil {
 		return &sessionlaunchpb.SessionDirective{}, err
 	}
 	forkID := runtimeids.SessionIDFromProto(resolved.GetLaunch().GetIntent().GetOpenExistingSessionId())
-	if err := s.preserveForkExecutionTarget(ctx, req.GetSessionId(), forkID.String()); err != nil {
+	if err := s.metadata.UpdateSessionExecutionTarget(ctx, metadata.SessionExecutionTargetUpdateFromReadModel(forkID.String(), target)); err != nil {
 		return &sessionlaunchpb.SessionDirective{}, err
 	}
 	return resolved, nil
@@ -284,31 +292,6 @@ func (s *SessionLifecycleService) bindNavigationTransition(ctx context.Context, 
 	preparation := resolved.GetLaunch().GetPreparation()
 	preparation.NavigationBinding = binding
 	return resolved, nil
-}
-
-func (s *SessionLifecycleService) preserveForkExecutionTarget(ctx context.Context, parentSessionID string, childSessionID string) error {
-	if s == nil {
-		return nil
-	}
-	trimmedParentID := strings.TrimSpace(parentSessionID)
-	trimmedChildID := strings.TrimSpace(childSessionID)
-	if trimmedParentID == trimmedChildID {
-		return nil
-	}
-	if strings.TrimSpace(s.persistenceRoot) == "" {
-		return nil
-	}
-	if s.metadata == nil {
-		return errors.New("session execution-target metadata owner is required")
-	}
-	target, err := s.metadata.ResolveSessionExecutionTarget(ctx, trimmedParentID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, session.ErrSessionNotFound) {
-			return nil
-		}
-		return err
-	}
-	return s.metadata.UpdateSessionExecutionTarget(ctx, metadata.SessionExecutionTargetUpdateFromReadModel(trimmedChildID, target))
 }
 
 func (s *SessionLifecycleService) withStore(

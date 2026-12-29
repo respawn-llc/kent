@@ -5,7 +5,6 @@ import (
 
 	"core/server/agentruntime"
 	"core/shared/protoapi"
-	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
@@ -23,14 +22,14 @@ func TestThinkingNoticeLiveHydrationAndPageParity(t *testing.T) {
 	snapshot := runtime.ChatSnapshot{Entries: []runtime.ChatEntry{entry}}
 	facts := runtime.TranscriptCommittedRowFactsFromSnapshot(snapshot)
 	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, facts)
-	page, err := TranscriptPageFromSegment("58e121b5-30f7-4d0f-a1fa-fb3e6695e39c", textutil.Value("name"), runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED, runtime.TranscriptSegmentPage{Snapshot: snapshot}, nil)
+	page, err := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{Snapshot: snapshot}).Page("58e121b5-30f7-4d0f-a1fa-fb3e6695e39c", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	events, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	events, err := PrepareTranscriptEvent(runtime.Event{
 		Kind: runtime.EventLocalEntryAdded, StepID: stepID,
 		LocalEntry: &entry, LocalEntryProjected: true, CommittedProvenance: provenance,
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatal(err)

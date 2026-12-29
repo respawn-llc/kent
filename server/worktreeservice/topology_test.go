@@ -23,7 +23,7 @@ import (
 )
 
 func TestWorktreeOriginSessionPresentationUsesPersistedIdentity(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	id := uuid.NewString()
 	if err := env.store.UpsertWorktreeRecord(env.ctx, metadata.WorktreeRecord{
 		ID: id, WorkspaceID: env.binding.WorkspaceID, CanonicalRoot: filepath.Join(t.TempDir(), "missing"),
@@ -62,7 +62,7 @@ func TestWorktreeOriginSessionPresentationUsesPersistedIdentity(t *testing.T) {
 }
 
 func TestListWorktreesSupportsNonGitWorkspace(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	source := createNonGitSourceSession(t, env)
 	result, err := env.service.ListWorktrees(env.ctx, &worktreepb.ListRequest{SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: source.Meta().SessionID}}})
 	if err != nil {
@@ -289,7 +289,7 @@ func TestLinkedMainWorkspaceDeletionBoundariesBlockGitMainWithoutMutation(t *tes
 }
 
 func TestResolveWorktreeSelectorUsesReadOnlyTopology(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	response, err := env.service.ResolveWorktreeSelector(env.ctx, &worktreepb.SelectorResolveRequest{
 		SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: env.session.Meta().SessionID}},
 		Selector:  env.workspaceRoot,
@@ -304,7 +304,7 @@ func TestResolveWorktreeSelectorUsesReadOnlyTopology(t *testing.T) {
 }
 
 func TestPreviewWorktreeDeleteResolvesCleanNonCurrentRegisteredTarget(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	created := mustCreateWorktree(t, env, "feature/delete-preview-clean")
 
 	response, err := env.service.PreviewWorktreeDelete(env.ctx, &worktreepb.DeletePreviewRequest{
@@ -489,7 +489,7 @@ func TestPreviewWorktreeDeleteHandlesInspectionFailureCancellationAndMainWorkspa
 }
 
 func TestPreviewWorktreeDeleteLeavesTopologyAndSubsequentOperationsUnchanged(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	created := mustCreateWorktree(t, env, "feature/delete-preview-read-only")
 	before, err := env.service.ListWorktrees(env.ctx, &worktreepb.ListRequest{
 		SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: env.session.Meta().SessionID}},
@@ -599,7 +599,7 @@ func TestPreviewWorktreeDeleteDoesNotHoldMutationLane(t *testing.T) {
 }
 
 func TestListWorktreesProjectsSelectorsAndCurrentStateWithoutReconcilingMissingMetadata(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	missingRoot := filepath.Join(t.TempDir(), "missing")
 	record := metadata.WorktreeRecord{
 		ID:            "legacy-missing",
@@ -757,7 +757,7 @@ func assertEnterAndDeleteProjection(t *testing.T, entry *worktreepb.ListEntry, d
 }
 
 func TestListWorkspaceWorktreesRejectsWorkspaceFromAnotherProject(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 
 	_, err := env.service.ListWorkspaceWorktrees(env.ctx, &worktreepb.WorkspaceListRequest{
 		ProjectId:   "another-project",

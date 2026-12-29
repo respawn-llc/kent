@@ -18,7 +18,7 @@ const taskSessionsDefaultLimit = 100
 
 func taskSessionsSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task sessions", stderr, taskSessionsUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	offset := fs.Int("offset", 0, "zero-based Session offset")
 	limit := fs.Int("limit", taskSessionsDefaultLimit, "maximum number of Sessions to return")
 	jsonOut := fs.Bool("json", false, "print machine-readable JSON")

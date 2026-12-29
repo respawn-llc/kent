@@ -2,28 +2,29 @@ package runtimecontrol
 
 import (
 	"context"
+	"core/shared/config"
 	"errors"
 	"path/filepath"
 	"testing"
 
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
+
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestSetSessionNamePersistsWithoutStartingDormantRuntime(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
 	metadataStore := testsetup.OpenStore(t, root)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 	store, err := session.Create(
 		filepath.Join(root, "projects", binding.ProjectID, "sessions"),
 		binding.WorkspaceName, workspace, sessioncontract.SessionCategoryMain,
@@ -37,8 +38,8 @@ func TestSetSessionNamePersistsWithoutStartingDormantRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: root,
-		StoreOptions:    metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {

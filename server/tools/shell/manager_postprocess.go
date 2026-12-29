@@ -54,14 +54,27 @@ func readOutputFileLimited(path string, maxBytes int64) (string, error) {
 	if trimmed == "" {
 		return "", fmt.Errorf("output log path is empty")
 	}
-	file, err := os.Open(trimmed)
+	return readCapturedOutputLimited(fileOutputReader(trimmed), maxBytes)
+}
+
+type outputReader func() (io.ReadCloser, error)
+
+func fileOutputReader(path string) outputReader {
+	return func() (io.ReadCloser, error) { return os.Open(path) }
+}
+
+func readCapturedOutputLimited(open outputReader, maxBytes int64) (string, error) {
+	reader, err := open()
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = file.Close() }()
-	var reader io.Reader = file
+	defer func() { _ = reader.Close() }()
+	return readOutputLimited(reader, maxBytes)
+}
+
+func readOutputLimited(reader io.Reader, maxBytes int64) (string, error) {
 	if maxBytes > 0 {
-		reader = io.LimitReader(file, maxBytes+1)
+		reader = io.LimitReader(reader, maxBytes+1)
 	}
 	data, err := io.ReadAll(reader)
 	if err != nil {

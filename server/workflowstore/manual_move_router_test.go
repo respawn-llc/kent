@@ -211,11 +211,11 @@ func createManualMoveStaticReviewRouterWorkflow(t *testing.T, ctx context.Contex
 		t.Fatalf("CreateWorkflow: %v", err)
 	}
 	workflowID, suffix := created.ID, created.ID.String()
-	nodeID := func(key string) workflow.NodeID { return workflow.NodeID("node-" + key + "-" + suffix) }
+	nodeID := func(key string) workflow.NodeID { return testNodeID("node-" + key + "-" + suffix) }
 	groupID := func(key string) workflow.TransitionGroupID {
-		return workflow.TransitionGroupID("group-" + key + "-" + suffix)
+		return testTransitionGroupID("group-" + key + "-" + suffix)
 	}
-	edgeID := func(key string) workflow.EdgeID { return workflow.EdgeID("edge-" + key + "-" + suffix) }
+	edgeID := func(key string) workflow.EdgeID { return testEdgeID("edge-" + key + "-" + suffix) }
 	scope, plan, implementation := nodeID("scope-review"), nodeID("plan-checkpoint"), nodeID("implementation")
 	reviewA, reviewB := nodeID("review-a"), nodeID("review-b")
 	join, router, qa := nodeID("code-review-parallel-join"), nodeID("router"), nodeID("qa")
@@ -229,11 +229,11 @@ func createManualMoveStaticReviewRouterWorkflow(t *testing.T, ctx context.Contex
 	agent := func(id workflow.NodeID, key, display string) NodeRecord {
 		return NodeRecord{ID: id, WorkflowID: workflowID, Key: workflow.ModelKey(key), Kind: workflow.NodeKindAgent, DisplayName: display, SubagentRole: "coder"}
 	}
-	group := func(id workflow.TransitionGroupID, source workflow.NodeID, transition, display string) TransitionGroupRecord {
-		return TransitionGroupRecord{ID: id, WorkflowID: workflowID, SourceNodeID: source, TransitionID: workflow.TransitionID(transition), DisplayName: display}
+	group := func(id workflow.TransitionGroupID, source workflow.NodeID, transition, display string) workflow.TransitionGroup {
+		return workflow.TransitionGroup{ID: id, WorkflowID: workflowID, SourceNodeID: source, TransitionID: workflow.TransitionID(transition), DisplayName: display}
 	}
-	edge := func(id workflow.EdgeID, group workflow.TransitionGroupID, key string, target workflow.NodeID, mode workflow.ContextMode, prompt string) EdgeRecord {
-		return EdgeRecord{ID: id, WorkflowID: workflowID, TransitionGroupID: group, Key: workflow.ModelKey(key), TargetNodeID: target, ContextMode: mode, PromptTemplate: prompt, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured}
+	edge := func(id workflow.EdgeID, group workflow.TransitionGroupID, key string, target workflow.NodeID, mode workflow.ContextMode, prompt string) workflow.Edge {
+		return workflow.Edge{ID: id, WorkflowID: workflowID, TransitionGroupID: group, Key: workflow.ModelKey(key), TargetNodeID: target, ContextMode: mode, PromptTemplate: prompt, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured}
 	}
 
 	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(def workflow.Definition, req *WorkflowGraphSaveRequest) {

@@ -34,13 +34,13 @@ func TestWorkflowCacheFriendlyCompletionModesKeepRequestMetadataStableAcrossCont
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			workflowCfg := testWorkflowConfig(&fakeWorkflowController{}, tt.mode)
 			eng := mustNewWorkflowTestEngine(t, store, &fakeClient{}, workflowCfg, Config{
 				EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
 			})
 
-			reqBefore, err := eng.buildRequest(context.Background(), "step-before", true)
+			reqBefore, err := eng.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatalf("build before request: %v", err)
 			}
@@ -49,7 +49,7 @@ func TestWorkflowCacheFriendlyCompletionModesKeepRequestMetadataStableAcrossCont
 				t.Fatal("published Workflow execution is absent")
 			}
 			execution.Contract.Transitions[0].Parameters = []workflow.Parameter{{Key: "different", Description: "Changed transition output."}}
-			reqAfter, err := eng.buildRequest(context.Background(), "step-after", true)
+			reqAfter, err := eng.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatalf("build after request: %v", err)
 			}
@@ -121,7 +121,21 @@ func TestPromptCacheLineageExcludesToolChoiceMode(t *testing.T) {
 	}
 }
 
-func TestCacheWarningSteeringUsesCacheWarningModeVisibility(t *testing.T) {
+func prepareCacheReuseDropResponse(ctx context.Context, eng *Engine, stepID string) (cacheObservedRequest, error) {
+	client := &fakeClient{}
+	baseline, err := eng.prepareCacheObservedRequest(ctx, stepID, client, testPromptCacheRequest("cache-key", "alpha"),
+		modelcontract.ProviderOperationPurposeGeneration)
+	if err != nil {
+		return cacheObservedRequest{}, err
+	}
+	if err := baseline.finishAttempt(nil, nil, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(4)}); err != nil {
+		return cacheObservedRequest{}, err
+	}
+	return eng.prepareCacheObservedRequest(ctx, stepID, client, testPromptCacheRequest("cache-key", "alpha", "omega"),
+		modelcontract.ProviderOperationPurposeGeneration)
+}
+
+func TestCacheWarningObservationUsesCacheWarningModeVisibility(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
@@ -134,22 +148,21 @@ func TestCacheWarningSteeringUsesCacheWarningModeVisibility(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			events := make([]Event, 0, 1)
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 				CacheWarningMode: tt.mode,
 				OnEvent: func(evt Event) {
 					events = append(events, evt)
 				},
 			})
-			if err := steerTestActiveStep(eng, "cache-step", steerCacheWarningIntent(
-				transcript.CacheWarning{
-					Scope:  transcript.CacheWarningScopeConversation,
-					Reason: transcript.CacheWarningReasonReuseDropped,
-				},
-				cacheWarningEntryVisibility(tt.mode),
-				true,
-			)); err != nil {
-				t.Fatalf("steer cache warning: %v", err)
+			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
+				observed, err := prepareCacheReuseDropResponse(ctx, eng, stepID)
+				if err != nil {
+					return err
+				}
+				return observed.finishAttempt(nil, nil, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
+			}); err != nil {
+				t.Fatalf("observe cache reuse drop: %v", err)
 			}
 			snapshot := eng.ChatSnapshot()
 			if len(snapshot.Entries) != 1 {
@@ -172,23 +185,22 @@ func TestPromptCacheResponseAppliesLineageByCommitReceipt(t *testing.T) {
 	t.Parallel()
 	observerErr := errors.New("cache response observer failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:            "gpt-6-sol",
 		CacheWarningMode: config.CacheWarningModeOff,
 	})
-	prepared := preparedCacheRequestObservation{request: persistedCacheRequestObserved{
-		DigestVersion: requestCacheDigestVersion,
-		CacheKey:      "cache-key",
-		Scope:         transcript.CacheWarningScopeConversation,
+	prepared := preparedCacheRequestObservation{request: session.CacheRequestObservationRecord{
+		DigestVersion: session.CacheDigestV1,
+		CacheKey:      textutil.Value("cache-key"),
+		Scope:         textutil.Value(session.CacheScopeConversation),
 		ChunkCount:    1,
 		TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 	}}
 	gate.FailAfterCommit(observerErr)
 
-	stepID := runtimeTestStepID("step-1")
-	err := runTestActiveStep(eng, stepID, func() error {
-		return eng.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, prepared, modelcontract.ProviderUsageEvidence{}, llm.Usage{
+	err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return eng.observeProviderResponse(steeringProvenance{exactStep: textutil.Value(typedTestStepID(t, stepID))}, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, prepared, modelcontract.ProviderUsageEvidence{}, llm.Usage{
 			CachedInputTokens: textutil.Value(7),
 		})
 	})
@@ -197,9 +209,9 @@ func TestPromptCacheResponseAppliesLineageByCommitReceipt(t *testing.T) {
 	}
 	tracker := eng.modelRequests().RequestCache()
 	tracker.mu.Lock()
-	lineage := tracker.lineage[prepared.request.CacheKey]
+	lineage := tracker.lineage[*prepared.request.CacheKey]
 	tracker.mu.Unlock()
-	if !lineage.hasResponse || !lineage.lastResponseHadReuse || lineage.lastCachedInputTokens != 7 {
+	if lineage.lastCachedInputTokens == nil || *lineage.lastCachedInputTokens != 7 {
 		t.Fatalf("committed cache response lineage = %+v", lineage)
 	}
 }
@@ -211,12 +223,12 @@ func TestHistoryReplacementPreservesReuseBaselineWhileSuppressingShapeWarning(t 
 	if _, err := tracker.Prepare(before, modelcontract.ProviderOperationPurposeGeneration); err != nil {
 		t.Fatalf("prepare pre-compaction request: %v", err)
 	}
-	tracker.RecordResponse(persistedCacheResponseObserved{
-		DigestVersion:     requestCacheDigestVersion,
-		CacheKey:          "cache-key",
-		Scope:             transcript.CacheWarningScopeConversation,
-		ChunkCount:        1,
-		TerminalHash:      "before",
+	tracker.RecordResponse(session.CacheResponseObservationRecord{
+		DigestVersion:     textutil.Value(session.CacheDigestV1),
+		CacheKey:          textutil.Value("cache-key"),
+		Scope:             textutil.Value(session.CacheScopeConversation),
+		ChunkCount:        textutil.Value(1),
+		TerminalHash:      textutil.Value("before"),
 		CachedInputTokens: textutil.Value(7),
 	})
 	tracker.ResetAfterHistoryReplacement("cache-key")
@@ -228,7 +240,7 @@ func TestHistoryReplacementPreservesReuseBaselineWhileSuppressingShapeWarning(t 
 	if after.exactWarning != nil {
 		t.Fatalf("post-compaction request emitted replacement-shape warning: %+v", after.exactWarning)
 	}
-	if !after.hasPreviousResponse || !after.previousHadReuse || after.previousCachedInputTokens != 7 {
+	if after.previousCachedInputTokens == nil || *after.previousCachedInputTokens != 7 {
 		t.Fatalf("post-compaction reuse baseline = %+v", after)
 	}
 	if !shouldWarnOnCacheReuseDrop(config.CacheWarningModeVerbose, after, llm.Usage{CachedInputTokens: textutil.Value(0)}) {
@@ -244,7 +256,7 @@ func (transportStaticAuth) ResolveDispatchAuth(context.Context) (*llm.DispatchAu
 
 func newCacheWarningTestEngine(t *testing.T, client llm.Client, mode config.CacheWarningMode) (*session.Store, *Engine) {
 	t.Helper()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	return store, mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{CacheWarningMode: mode})
 }
 
@@ -253,13 +265,13 @@ func TestGenerateWithRetryClient_PersistsExactNonPostfixCacheWarningInDefaultMod
 	client := &fakeClient{responses: []llm.Response{{Usage: llm.Usage{InputTokens: textutil.Value(10), CachedInputTokens: textutil.Value(7), ContextUsage: &llm.ContextUsage{Tokens: 10, MeasurementPoint: llm.ContextMeasurementInput}}}, {Usage: llm.Usage{InputTokens: textutil.Value(12), CachedInputTokens: textutil.Value(0), ContextUsage: &llm.ContextUsage{Tokens: 12, MeasurementPoint: llm.ContextMeasurementInput}}}}}
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeDefault)
 
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
 		t.Fatalf("first generate: %v", err)
 	}
 	if warnings := persistedCacheWarnings(t, store); len(warnings) != 0 {
 		t.Fatalf("warning count after baseline success = %d, want 0", len(warnings))
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-2", client, testPromptCacheRequest("cache-key-1", "beta")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "beta")); err != nil {
 		t.Fatalf("second generate: %v", err)
 	}
 
@@ -283,10 +295,10 @@ func TestGenerateWithRetryClient_ReportsExactNonPostfixWarningWhenProviderReuseI
 	}}
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeDefault)
 
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
 		t.Fatalf("first generate: %v", err)
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-2", client, testPromptCacheRequest("cache-key-1", "beta")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "beta")); err != nil {
 		t.Fatalf("second generate: %v", err)
 	}
 
@@ -304,10 +316,10 @@ func TestGenerateWithRetryClient_ReportsExactNonPostfixWarningWithoutProviderCac
 	}}
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeDefault)
 
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
 		t.Fatalf("first generate: %v", err)
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-2", client, testPromptCacheRequest("cache-key-1", "beta")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "beta")); err != nil {
 		t.Fatalf("second generate: %v", err)
 	}
 
@@ -324,10 +336,10 @@ func TestGenerateWithRetryClient_UnknownReuseDoesNotFabricateLoss(t *testing.T) 
 		{Usage: llm.Usage{}},
 	}}
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeDefault)
-	if _, err := generateTestActiveStep(context.Background(), eng, "before", client, testPromptCacheRequest("cache-key", "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key", "alpha")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "after", client, testPromptCacheRequest("cache-key", "beta")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key", "beta")); err != nil {
 		t.Fatal(err)
 	}
 	warnings := persistedCacheWarnings(t, store)
@@ -338,7 +350,7 @@ func TestGenerateWithRetryClient_UnknownReuseDoesNotFabricateLoss(t *testing.T) 
 
 func TestNew_RejectsInvalidCacheWarningMode(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, err := New(store, mustMaterializeTestEventLog(t, store), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol", CacheWarningMode: config.CacheWarningMode("bogus")}); err == nil {
 		t.Fatal("expected invalid cache_warning_mode to fail")
 	}
@@ -349,10 +361,10 @@ func TestGenerateWithRetryClient_OffModeSuppressesExactNonPostfixWarning(t *test
 	client := &fakeClient{responses: []llm.Response{{Usage: llm.Usage{InputTokens: textutil.Value(10), CachedInputTokens: textutil.Value(7), ContextUsage: &llm.ContextUsage{Tokens: 10, MeasurementPoint: llm.ContextMeasurementInput}}}, {Usage: llm.Usage{InputTokens: textutil.Value(12), ContextUsage: &llm.ContextUsage{Tokens: 12, MeasurementPoint: llm.ContextMeasurementInput}}}}}
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeOff)
 
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
 		t.Fatalf("first generate: %v", err)
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-2", client, testPromptCacheRequest("cache-key-1", "beta")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "beta")); err != nil {
 		t.Fatalf("second generate: %v", err)
 	}
 
@@ -369,14 +381,14 @@ func TestGenerateWithRetryClient_FailedRequestDoesNotAdvanceLineage(t *testing.T
 func testGenerateWithRetryClientFailedRequestDoesNotAdvanceLineage(t *testing.T) {
 	client := &fakeClient{responses: []llm.Response{{Usage: llm.Usage{InputTokens: textutil.Value(10), ContextUsage: &llm.ContextUsage{Tokens: 10, MeasurementPoint: llm.ContextMeasurementInput}}}, {Usage: llm.Usage{InputTokens: textutil.Value(12), ContextUsage: &llm.ContextUsage{Tokens: 12, MeasurementPoint: llm.ContextMeasurementInput}}}}}
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeDefault)
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
 		t.Fatalf("first generate: %v", err)
 	}
 	failingClient := failingCacheClient{caps: llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsPromptCacheKey: true, IsOpenAIFirstParty: true}}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-2", &failingClient, testPromptCacheRequest("cache-key-1", "beta")); err == nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, &failingClient, testPromptCacheRequest("cache-key-1", "beta")); err == nil {
 		t.Fatal("expected failed generate")
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-3", client, testPromptCacheRequest("cache-key-1", "alpha", "omega")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha", "omega")); err != nil {
 		t.Fatalf("third generate: %v", err)
 	}
 	warnings := persistedCacheWarnings(t, store)
@@ -390,10 +402,10 @@ func TestGenerateWithRetryClient_PersistsReuseDropWarningInDefaultMode(t *testin
 	client := &fakeClient{responses: []llm.Response{{Usage: llm.Usage{InputTokens: textutil.Value(10), CachedInputTokens: textutil.Value(4), ContextUsage: &llm.ContextUsage{Tokens: 10, MeasurementPoint: llm.ContextMeasurementInput}}}, {Usage: llm.Usage{InputTokens: textutil.Value(12), CachedInputTokens: textutil.Value(0), ContextUsage: &llm.ContextUsage{Tokens: 12, MeasurementPoint: llm.ContextMeasurementInput}}}}}
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeDefault)
 
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
 		t.Fatalf("first generate: %v", err)
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-2", client, testPromptCacheRequest("cache-key-1", "alpha", "omega")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha", "omega")); err != nil {
 		t.Fatalf("second generate: %v", err)
 	}
 
@@ -414,10 +426,10 @@ func TestGenerateWithRetryClient_OffModeSuppressesReuseDropWarning(t *testing.T)
 	client := &fakeClient{responses: []llm.Response{{Usage: llm.Usage{CachedInputTokens: textutil.Value(4)}}, {Usage: llm.Usage{CachedInputTokens: textutil.Value(0)}}}}
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeOff)
 
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
 		t.Fatalf("first generate: %v", err)
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-2", client, testPromptCacheRequest("cache-key-1", "alpha", "omega")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha", "omega")); err != nil {
 		t.Fatalf("second generate: %v", err)
 	}
 	if warnings := persistedCacheWarnings(t, store); len(warnings) != 0 {
@@ -430,10 +442,10 @@ func TestGenerateWithRetryClient_DoesNotWarnAcrossDistinctCacheKeys(t *testing.T
 	client := &fakeClient{responses: []llm.Response{{Usage: llm.Usage{InputTokens: textutil.Value(10), ContextUsage: &llm.ContextUsage{Tokens: 10, MeasurementPoint: llm.ContextMeasurementInput}}}, {Usage: llm.Usage{InputTokens: textutil.Value(12), ContextUsage: &llm.ContextUsage{Tokens: 12, MeasurementPoint: llm.ContextMeasurementInput}}}}}
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeVerbose)
 
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
 		t.Fatalf("first generate: %v", err)
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-2", client, testPromptCacheRequest("cache-key-2", "beta")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-2", "beta")); err != nil {
 		t.Fatalf("second generate: %v", err)
 	}
 
@@ -445,10 +457,10 @@ func TestGenerateWithRetryClient_DoesNotWarnAcrossDistinctCacheKeys(t *testing.T
 
 func TestBuildRequest_SkipsPromptCacheKeyForUnsupportedProvider(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true}}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	req, err := eng.buildRequestWithExtraItems(context.Background(), "", []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
+	req, err := eng.buildRequest(context.Background(), []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -458,14 +470,34 @@ func TestBuildRequest_SkipsPromptCacheKeyForUnsupportedProvider(t *testing.T) {
 	if req.PromptCacheScope != "" {
 		t.Fatalf("PromptCacheScope = %q, want empty", req.PromptCacheScope)
 	}
+	err = withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return eng.observeProviderResponse(steeringProvenance{exactStep: textutil.Value(typedTestStepID(t, stepID))}, req, modelcontract.ProviderOperationPurposeGeneration,
+			preparedCacheRequestObservation{}, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(7)})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := collectTestEventRecords(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if response, ok := mustSessionEventPayload(event.Record).(session.CacheResponseObservationRecord); ok {
+			if response.ProviderUsage == nil || response.CacheKey != nil || response.CachedInputTokens != nil {
+				t.Fatalf("unkeyed provider observation = %+v", response)
+			}
+			return
+		}
+	}
+	t.Fatal("missing provider observation")
 }
 
 func TestBuildRequest_UsesBasePromptCacheKeyBeforeFirstCompactionWhenProviderSupportsIt(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true}}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	req, err := eng.buildRequestWithExtraItems(context.Background(), "", []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
+	req, err := eng.buildRequest(context.Background(), []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -482,11 +514,11 @@ func TestBuildRequest_UsesBasePromptCacheKeyBeforeFirstCompactionWhenProviderSup
 
 func TestBuildRequest_KeepsPromptCacheKeyWithRequestSessionIDAfterCompaction(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true}}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	eng.compactionRuntimeState().SetCount(1)
-	req, err := eng.buildRequestWithExtraItems(context.Background(), "", []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
+	eng.compaction.SetCount(1)
+	req, err := eng.buildRequest(context.Background(), []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -500,7 +532,7 @@ func TestBuildRequest_KeepsPromptCacheKeyWithRequestSessionIDAfterCompaction(t *
 
 func TestBuildRequest_KeepsPromptCacheKeyFromPersistedCompactionOnReopen(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "legacy-compact", historyReplacementPayload{
 		Engine: "local",
 		Mode:   string(compactionModeManual),
@@ -515,7 +547,7 @@ func TestBuildRequest_KeepsPromptCacheKeyFromPersistedCompactionOnReopen(t *test
 	}
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true}}
 	eng := mustNewTestEngine(t, reopened, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	req, err := eng.buildRequestWithExtraItems(context.Background(), "", []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
+	req, err := eng.buildRequest(context.Background(), []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -529,20 +561,24 @@ func TestBuildRequest_KeepsPromptCacheKeyFromPersistedCompactionOnReopen(t *test
 
 func TestLocalCompactionSummary_UsesMainConversationRequestIdentityAndPrompt(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		caps:      llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true},
 		responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")}}},
 	}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol", ThinkingLevel: "medium", EnabledTools: []toolspec.ID{toolspec.ToolExecCommand}})
-	eng.compactionRuntimeState().SetCount(1)
+	eng.compaction.SetCount(1)
 	input := llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("alpha")}, {Role: llm.RoleAssistant, Content: textutil.Value("beta")}})
 	instructionsInput, err := newCompactionInstructionsInput("keep API details")
 	if err != nil {
 		t.Fatalf("build compaction instructions input: %v", err)
 	}
-	if err := runTestActiveStep(eng, "local-compaction", func() error {
-		_, summaryErr := eng.localCompactionSummary(context.Background(), input, compactionInstructions(instructionsInput))
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
+		factory, err := eng.localCompactionDispatchRequestFactory(stepID)
+		if err != nil {
+			return err
+		}
+		_, summaryErr := eng.compactLocal(ctx, stepID, input, compactionInstructions(instructionsInput), factory, llm.RetryOrdinary)
 		return summaryErr
 	}); err != nil {
 		t.Fatalf("local compaction summary: %v", err)
@@ -627,7 +663,7 @@ func TestResponsesTransport_UsesExpectedSessionHeadersAndPromptCacheKeysAcrossCo
 	}
 	openAIClient := llm.NewResponsesClient(transport, nil)
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engineClient := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsPromptCacheKey: true, IsOpenAIFirstParty: true}}
 	eng := mustNewTestEngine(t, store, engineClient, newTestToolRegistry(t), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
 	send := func(req llm.Request) capturedRequest {
@@ -666,7 +702,7 @@ func TestResponsesTransport_UsesExpectedSessionHeadersAndPromptCacheKeysAcrossCo
 		t.Fatalf("reviewer before prompt_cache_key = %q, want %q", got, want)
 	}
 
-	eng.compactionRuntimeState().SetCount(1)
+	eng.compaction.SetCount(1)
 	mainAfterReq := buildActiveTurnRequestForTest(t, eng, userExtra("after"), true)
 	mainAfter := send(mainAfterReq)
 	if got, want := mainAfter.sessionID, store.Meta().SessionID; got != want {
@@ -718,11 +754,11 @@ func TestResponsesTransport_UsesExpectedSessionHeadersAndPromptCacheKeysAcrossCo
 
 func TestReviewerSuggestions_SkipsPromptCacheKeyForUnsupportedProvider(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engineClient := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsPromptCacheKey: true, IsOpenAIFirstParty: true}}
 	reviewerClient := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true}, responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(`{"suggestions":[]}`)}}}}
 	eng := mustNewTestEngine(t, store, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
-	if _, err := runReviewerSuggestionsTestActiveStep(context.Background(), eng, "step-1", reviewerClient); err != nil {
+	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), eng, reviewerClient); err != nil {
 		t.Fatalf("run reviewer suggestions: %v", err)
 	}
 	if len(reviewerClient.calls) != 1 {
@@ -741,15 +777,15 @@ func TestReviewerSuggestions_SkipsPromptCacheKeyForUnsupportedProvider(t *testin
 
 func TestReviewerSuggestions_UsesReviewerClientPromptCacheCapability(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engineClient := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true}}
 	reviewerClient := &fakeClient{
 		caps:      llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true},
 		responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(`{"suggestions":[]}`)}}},
 	}
 	eng := mustNewTestEngine(t, store, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
-	eng.compactionRuntimeState().SetCount(1)
-	if _, err := runReviewerSuggestionsTestActiveStep(context.Background(), eng, "step-1", reviewerClient); err != nil {
+	eng.compaction.SetCount(1)
+	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), eng, reviewerClient); err != nil {
 		t.Fatalf("run reviewer suggestions: %v", err)
 	}
 	if len(reviewerClient.calls) != 1 {
@@ -768,7 +804,7 @@ func TestReviewerSuggestions_UsesReviewerClientPromptCacheCapability(t *testing.
 
 func TestReviewerSuggestions_PromptCacheKeyStaysOnReviewerSessionAfterConversationCompaction(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "legacy-compact", historyReplacementPayload{
 		Engine: "local",
 		Mode:   string(compactionModeManual),
@@ -787,7 +823,7 @@ func TestReviewerSuggestions_PromptCacheKeyStaysOnReviewerSessionAfterConversati
 		responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(`{"suggestions":[]}`)}}},
 	}
 	eng := mustNewTestEngine(t, reopened, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
-	if _, err := runReviewerSuggestionsTestActiveStep(context.Background(), eng, "step-1", reviewerClient); err != nil {
+	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), eng, reviewerClient); err != nil {
 		t.Fatalf("run reviewer suggestions: %v", err)
 	}
 	if len(reviewerClient.calls) != 1 {
@@ -811,16 +847,16 @@ func TestGenerateWithRetryClient_KeepsReviewerLineageIndependent(t *testing.T) {
 	}}
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeVerbose)
 
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
 		t.Fatalf("conversation first generate: %v", err)
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-2", client, testReviewerPromptCacheRequest("cache-key-1/supervisor", "beta")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testReviewerPromptCacheRequest("cache-key-1/supervisor", "beta")); err != nil {
 		t.Fatalf("reviewer first generate: %v", err)
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-3", client, testPromptCacheRequest("cache-key-1", "alpha", "omega")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha", "omega")); err != nil {
 		t.Fatalf("conversation postfix generate: %v", err)
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-4", client, testReviewerPromptCacheRequest("cache-key-1/supervisor", "gamma")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testReviewerPromptCacheRequest("cache-key-1/supervisor", "gamma")); err != nil {
 		t.Fatalf("reviewer non-postfix generate: %v", err)
 	}
 
@@ -842,11 +878,10 @@ func TestGenerateWithRetryClient_CompactionKeepsConversationCacheKeyWithoutWarni
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeDefault)
 	cacheKey := eng.SessionID()
 
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest(cacheKey, "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest(cacheKey, "alpha")); err != nil {
 		t.Fatalf("first generate: %v", err)
 	}
-	compactionStepID := runtimeTestStepID("step-compact")
-	if err := runTestActiveStep(eng, compactionStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, compactionStepID string) error {
 		_, err := replaceTestPreparedHistory(eng, compactionStepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleAssistant, MessageType: textutil.Value(llm.MessageTypeCompactionSummary), Content: textutil.Value("summary")}})})
 		return err
 	}); err != nil {
@@ -855,7 +890,7 @@ func TestGenerateWithRetryClient_CompactionKeepsConversationCacheKeyWithoutWarni
 	if len(persistedCacheWarnings(t, store)) != 0 {
 		t.Fatal("expected compaction to avoid warnings before the next same-key request")
 	}
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-2", client, testPromptCacheRequest(cacheKey, "beta")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest(cacheKey, "beta")); err != nil {
 		t.Fatalf("second generate: %v", err)
 	}
 
@@ -913,7 +948,7 @@ func TestGenerateWithRetryClient_CompactionPreservesMetadataChangeEvidence(t *te
 			store, eng := newCacheWarningTestEngine(t, client, mode)
 			before := testPromptCacheRequest(eng.SessionID(), "alpha")
 			before.StructuredOutput = &llm.StructuredOutput{Name: "completion", Schema: schema}
-			if _, err := generateTestActiveStep(context.Background(), eng, "before", client, before); err != nil {
+			if _, err := generateInActiveTestRun(t, context.Background(), eng, client, before); err != nil {
 				t.Fatal(err)
 			}
 			items := llm.ItemsFromMessages([]llm.Message{{
@@ -923,8 +958,7 @@ func TestGenerateWithRetryClient_CompactionPreservesMetadataChangeEvidence(t *te
 			if tt.retainPrefix {
 				items = append(append([]llm.ResponseItem(nil), before.Items...), items...)
 			}
-			stepID := runtimeTestStepID("compact")
-			if err := runTestActiveStep(eng, stepID, func() error {
+			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 				_, err := replaceTestPreparedHistory(eng, stepID, "local", compactionModeManual, preparedCompactionHistory{items: items})
 				return err
 			}); err != nil {
@@ -939,14 +973,14 @@ func TestGenerateWithRetryClient_CompactionPreservesMetadataChangeEvidence(t *te
 					// authoritative on reopen; discarded history is not scanned.
 					stable := before
 					stable.Items = items
-					if _, err := generateTestActiveStep(context.Background(), eng, "post-compact", client, stable); err != nil {
+					if _, err := generateInActiveTestRun(t, context.Background(), eng, client, stable); err != nil {
 						t.Fatal(err)
 					}
 				}
 				if err := eng.Close(); err != nil {
 					t.Fatal(err)
 				}
-				store = mustOpenTestSession(t, store.Dir())
+				store = mustOpenFileTestSession(t, store.Dir())
 				client = &fakeClient{responses: []llm.Response{{Usage: llm.Usage{CachedInputTokens: tt.cachedTokens}}}}
 				eng = mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CacheWarningMode: mode})
 			}
@@ -966,7 +1000,7 @@ func TestGenerateWithRetryClient_CompactionPreservesMetadataChangeEvidence(t *te
 			} else if tt.removeSchema {
 				after.StructuredOutput = nil
 			}
-			if _, err := generateTestActiveStep(context.Background(), eng, "after", client, after); err != nil {
+			if _, err := generateInActiveTestRun(t, context.Background(), eng, client, after); err != nil {
 				t.Fatal(err)
 			}
 			warnings := persistedCacheWarnings(t, store)
@@ -987,7 +1021,7 @@ func TestCompactionSummaryPreservesGenerationCacheMetadata(t *testing.T) {
 	t.Parallel()
 	for _, native := range []bool{false, true} {
 		t.Run(map[bool]string{false: "local", true: "native"}[native], func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			client := &fakeCompactionClient{
 				caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true, SupportsResponsesCompact: true},
 				responses: []llm.Response{
@@ -1009,40 +1043,43 @@ func TestCompactionSummaryPreservesGenerationCacheMetadata(t *testing.T) {
 			eng := mustNewWorkflowTestEngine(t, store, client,
 				testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeStructuredOutput),
 				Config{Model: "gpt-6-sol", CacheWarningMode: config.CacheWarningModeDefault})
-			before, err := eng.buildRequest(context.Background(), "before", true)
+			before, err := eng.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if before.StructuredOutput == nil {
 				t.Fatal("workflow generation has no structured output")
 			}
-			if _, err := generateTestActiveStep(context.Background(), eng, "before", client, before); err != nil {
+			if _, err := generateInActiveTestRun(t, context.Background(), eng, client, before); err != nil {
 				t.Fatal(err)
 			}
 			for attempt := 0; attempt < 2; attempt++ {
-				if err := runTestActiveStep(eng, "compact-summary", func() error {
+				if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(ctx context.Context, activeStepID string) error {
 					if native {
 						req, err := eng.compactionRequest(context.Background(), before.Items, "summarize")
 						if err != nil {
 							return err
 						}
-						_, err = eng.compactWithRetry(context.Background(), runtimeTestStepID("compact-summary"), newObservedModelClient(client), req, modelRequestRetriesAllowed)
+						_, err = eng.compactWithRetry(context.Background(), activeStepID, client, req, llm.RetryOrdinary)
 						return err
 					}
-					_, err := eng.localCompactionSummary(context.Background(), before.Items, "summarize")
+					factory, err := eng.localCompactionDispatchRequestFactory(activeStepID)
+					if err != nil {
+						return err
+					}
+					_, err = eng.compactLocal(ctx, activeStepID, before.Items, "summarize", factory, llm.RetryOrdinary)
 					return err
 				}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if _, err := generateTestActiveStep(context.Background(), eng, "unchanged-before-boundary", client, before); err != nil {
+			if _, err := generateInActiveTestRun(t, context.Background(), eng, client, before); err != nil {
 				t.Fatal(err)
 			}
 			if warnings := persistedCacheWarnings(t, store); len(warnings) != 0 {
 				t.Fatalf("compaction-only metadata changes emitted warnings: %+v", warnings)
 			}
-			stepID := runtimeTestStepID("compact")
-			if err := runTestActiveStep(eng, stepID, func() error {
+			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 				_, err := replaceTestPreparedHistory(eng, stepID, "local", compactionModeManual, preparedCompactionHistory{
 					items: llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleAssistant, Content: textutil.Value("summary")}}),
 				})
@@ -1053,11 +1090,11 @@ func TestCompactionSummaryPreservesGenerationCacheMetadata(t *testing.T) {
 			if err := eng.Close(); err != nil {
 				t.Fatal(err)
 			}
-			reopened := mustOpenTestSession(t, store.Dir())
+			reopened := mustOpenFileTestSession(t, store.Dir())
 			replayed := mustNewTestEngine(t, reopened, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CacheWarningMode: config.CacheWarningModeDefault})
 			after := before
 			after.Items = llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleAssistant, Content: textutil.Value("summary")}})
-			if _, err := generateTestActiveStep(context.Background(), replayed, "after", client, after); err != nil {
+			if _, err := generateInActiveTestRun(t, context.Background(), replayed, client, after); err != nil {
 				t.Fatal(err)
 			}
 			if warnings := persistedCacheWarnings(t, reopened); len(warnings) != 0 {
@@ -1080,10 +1117,10 @@ func TestGenerateWithRetryClient_CompactionResetsConversationAndReviewerCacheBas
 	reviewerKey := reviewerSessionID(cacheKey)
 	compactionStepID := runtimeTestStepID("step-compact")
 
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-before"), newObservedModelClient(client), testPromptCacheRequest(cacheKey, "alpha"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-before"), client, testPromptCacheRequest(cacheKey, "alpha"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("main baseline generate: %v", err)
 	}
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-before"), newObservedModelClient(client), testReviewerPromptCacheRequest(reviewerKey, "review"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-before"), client, testReviewerPromptCacheRequest(reviewerKey, "review"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("reviewer baseline generate: %v", err)
 	}
 	if _, err := replaceTestPreparedHistory(eng, compactionStepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{{
@@ -1093,10 +1130,10 @@ func TestGenerateWithRetryClient_CompactionResetsConversationAndReviewerCacheBas
 	}})}); err != nil {
 		t.Fatalf("replace history: %v", err)
 	}
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-after"), newObservedModelClient(client), testPromptCacheRequest(cacheKey, "beta"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-after"), client, testPromptCacheRequest(cacheKey, "beta"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("main post-compaction generate: %v", err)
 	}
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-after"), newObservedModelClient(client), testReviewerPromptCacheRequest(reviewerKey, "follow-up review"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-after"), client, testReviewerPromptCacheRequest(reviewerKey, "follow-up review"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("reviewer post-compaction generate: %v", err)
 	}
 	if warnings := persistedCacheWarnings(t, store); len(warnings) != 0 {
@@ -1115,10 +1152,10 @@ func TestGenerateWithRetryClient_ReplayedCompactionResetsConversationAndReviewer
 	reviewerKey := reviewerSessionID(cacheKey)
 	compactionStepID := runtimeTestStepID("step-compact")
 
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-before"), newObservedModelClient(client), testPromptCacheRequest(cacheKey, "alpha"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-before"), client, testPromptCacheRequest(cacheKey, "alpha"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("main baseline generate: %v", err)
 	}
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-before"), newObservedModelClient(client), testReviewerPromptCacheRequest(reviewerKey, "review"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-before"), client, testReviewerPromptCacheRequest(reviewerKey, "review"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("reviewer baseline generate: %v", err)
 	}
 	if _, err := replaceTestPreparedHistory(eng, compactionStepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{{
@@ -1132,7 +1169,7 @@ func TestGenerateWithRetryClient_ReplayedCompactionResetsConversationAndReviewer
 		t.Fatalf("close pre-replay engine: %v", err)
 	}
 
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	replayClient := &fakeClient{responses: []llm.Response{
 		{Usage: llm.Usage{InputTokens: textutil.Value(12), ContextUsage: &llm.ContextUsage{Tokens: 12, MeasurementPoint: llm.ContextMeasurementInput}}},
 		{Usage: llm.Usage{InputTokens: textutil.Value(13), ContextUsage: &llm.ContextUsage{Tokens: 13, MeasurementPoint: llm.ContextMeasurementInput}}},
@@ -1142,10 +1179,10 @@ func TestGenerateWithRetryClient_ReplayedCompactionResetsConversationAndReviewer
 		Reviewer:         ReviewerConfig{Model: "gpt-6-sol"},
 		CacheWarningMode: config.CacheWarningModeDefault,
 	})
-	if _, err := replayed.generateWithRetryClient(context.Background(), runtimeTestStepID("main-after"), newObservedModelClient(replayClient), testPromptCacheRequest(cacheKey, "beta"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := replayed.generateWithRetryClient(context.Background(), runtimeTestStepID("main-after"), replayClient, testPromptCacheRequest(cacheKey, "beta"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("main replay generate: %v", err)
 	}
-	if _, err := replayed.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-after"), newObservedModelClient(replayClient), testReviewerPromptCacheRequest(reviewerKey, "follow-up review"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := replayed.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-after"), replayClient, testReviewerPromptCacheRequest(reviewerKey, "follow-up review"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("reviewer replay generate: %v", err)
 	}
 	if warnings := persistedCacheWarnings(t, reopened); len(warnings) != 0 {
@@ -1155,11 +1192,11 @@ func TestGenerateWithRetryClient_ReplayedCompactionResetsConversationAndReviewer
 
 func TestGenerateWithRetryClient_RestoreIgnoresRequestObservationWithoutResponse(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
-	if _, _, err := appendTestEvent(t, store, "legacy-request", persistedCacheRequestObserved{
-		DigestVersion: requestCacheDigestVersion,
-		CacheKey:      "cache-key-1",
-		Scope:         transcript.CacheWarningScopeConversation,
+	store := mustCreateFileTestSession(t)
+	if _, _, err := appendTestEvent(t, store, "legacy-request", session.CacheRequestObservationRecord{
+		DigestVersion: session.CacheDigestV1,
+		CacheKey:      textutil.Value("cache-key-1"),
+		Scope:         textutil.Value(session.CacheScopeConversation),
 		ChunkCount:    1,
 		TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 	}); err != nil {
@@ -1171,7 +1208,7 @@ func TestGenerateWithRetryClient_RestoreIgnoresRequestObservationWithoutResponse
 	}
 	client := &fakeClient{responses: []llm.Response{{Usage: llm.Usage{InputTokens: textutil.Value(12), ContextUsage: &llm.ContextUsage{Tokens: 12, MeasurementPoint: llm.ContextMeasurementInput}}}}}
 	eng := mustNewTestEngine(t, reopened, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CacheWarningMode: config.CacheWarningModeDefault})
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest("cache-key-1", "alpha", "omega")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha", "omega")); err != nil {
 		t.Fatalf("generate after reopen: %v", err)
 	}
 	warnings := persistedCacheWarnings(t, reopened)
@@ -1197,11 +1234,10 @@ func TestGenerateWithRetryClient_RestorePreservesRotatedCompactionKeyWithoutWarn
 	client := &fakeClient{responses: []llm.Response{{Usage: llm.Usage{InputTokens: textutil.Value(10), ContextUsage: &llm.ContextUsage{Tokens: 10, MeasurementPoint: llm.ContextMeasurementInput}}}}}
 	store, eng := newCacheWarningTestEngine(t, client, config.CacheWarningModeVerbose)
 
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest("cache-key-1", "alpha")); err != nil {
 		t.Fatalf("first generate: %v", err)
 	}
-	compactionStepID := runtimeTestStepID("step-compact")
-	if err := runTestActiveStep(eng, compactionStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, compactionStepID string) error {
 		_, err := replaceTestPreparedHistory(eng, compactionStepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleAssistant, MessageType: textutil.Value(llm.MessageTypeCompactionSummary), Content: textutil.Value("summary")}})})
 		return err
 	}); err != nil {
@@ -1218,7 +1254,7 @@ func TestGenerateWithRetryClient_RestorePreservesRotatedCompactionKeyWithoutWarn
 	reopenedClient := &fakeClient{responses: []llm.Response{{Usage: llm.Usage{InputTokens: textutil.Value(12), ContextUsage: &llm.ContextUsage{Tokens: 12, MeasurementPoint: llm.ContextMeasurementInput}}}}}
 	reopenedEng := mustNewTestEngine(t, reopened, reopenedClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", CacheWarningMode: config.CacheWarningModeVerbose})
 
-	if _, err := generateTestActiveStep(context.Background(), reopenedEng, "step-2", reopenedClient, testPromptCacheRequest("cache-key-1", "beta")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), reopenedEng, reopenedClient, testPromptCacheRequest("cache-key-1", "beta")); err != nil {
 		t.Fatalf("generate after reopen: %v", err)
 	}
 

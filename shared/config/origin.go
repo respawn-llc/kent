@@ -37,6 +37,21 @@ type Origin struct {
 	RetainedSessionID *runtimeids.SessionID `json:"retained_session_id,omitempty"`
 }
 
+// InputSourceReport records typed declarations, with explicitly omitted keys retaining their default source.
+func InputSourceReport(settings Settings, omitted ...string) SourceReport {
+	sources := configRegistry.defaultSourceMap()
+	for name := range settings.SkillToggles {
+		sources[skillSourceKey(name)] = Origin{}
+	}
+	for key := range sources {
+		sources[key] = Origin{Kind: SourceInput, Property: PropertyAddress{Key: key}}
+	}
+	for _, key := range omitted {
+		sources[key] = defaultOrigin(key)
+	}
+	return SourceReport{Sources: sources}
+}
+
 type PropertyAddress struct {
 	Key  string  `json:"key"`
 	Role *string `json:"role,omitempty"`

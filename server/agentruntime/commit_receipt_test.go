@@ -6,17 +6,16 @@ import (
 	"testing"
 	"time"
 
-	"core/server/llm"
+	"core/server/agentruntime/internal/steering"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
-	"core/shared/textutil"
 )
 
 func TestPersistedMessageAppliesProjectionByCommitReceipt(t *testing.T) {
 	t.Parallel()
 	t.Run("uncommitted error", func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		var events []Event
 		eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 			Model:   "gpt-6-sol",
@@ -24,7 +23,7 @@ func TestPersistedMessageAppliesProjectionByCommitReceipt(t *testing.T) {
 		})
 		mustBlockTestEventLogAppends(t, store)
 
-		err := eng.steer(runtimeTestStepID("step-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("uncommitted")}}))
+		err := eng.steer(runtimeTestStepID("step-1"), steering.Approval[*outputReducer]("uncommitted"))
 		if err == nil {
 			t.Fatal("persisted message did not surface the event-log append failure")
 		}
@@ -36,7 +35,7 @@ func TestPersistedMessageAppliesProjectionByCommitReceipt(t *testing.T) {
 	t.Run("committed observer error", func(t *testing.T) {
 		observerErr := errors.New("message observer failed")
 		gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-		store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+		store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 		var events []Event
 		eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 			Model:   "gpt-6-sol",
@@ -44,7 +43,7 @@ func TestPersistedMessageAppliesProjectionByCommitReceipt(t *testing.T) {
 		})
 		gate.FailAfterCommit(observerErr)
 
-		err := eng.steer(runtimeTestStepID("step-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("committed")}}))
+		err := eng.steer(runtimeTestStepID("step-1"), steering.Approval[*outputReducer]("committed"))
 		if !errors.Is(err, observerErr) {
 			t.Fatalf("persisted message error = %v, want observer error", err)
 		}
@@ -82,7 +81,7 @@ func TestRuntimeSetterCallerCancellationStopsOnlyWait(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 				Model:                   "gpt-6-sol",
 				ThinkingLevel:           "high",

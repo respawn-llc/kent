@@ -16,7 +16,7 @@ func TestPendingWorkRefreshHydrationScopeAndCoalescing(t *testing.T) {
 	m.pendingWorkRefresh.collection = pendingWorkRefreshTestWork("prior")
 	controller := newOngoingTranscriptController(
 		&ongoingSurfaceSpy{}, m.ongoingFrameInput,
-		noopOngoingTranscriptRuntimeAdmission, m.applyAdmittedTranscriptMessageState,
+		noopOngoingTranscriptRuntimeAdmission, m.applyPreparedTranscriptState,
 	)
 	if _, cmd, err := controller.Accept(ongoingHydrationMessage(1)); err != nil || cmd == nil {
 		t.Fatalf("accepted hydration = cmd %v, error %v", cmd, err)

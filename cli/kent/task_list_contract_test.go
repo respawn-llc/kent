@@ -148,6 +148,63 @@ func TestTaskListJSONPreservesEnrichedResponse(t *testing.T) {
 	}
 }
 
+func TestTaskListJSONStatusNames(t *testing.T) {
+	cases := []struct {
+		kind   taskpb.TaskStatusKind
+		status string
+		native string
+	}{
+		{taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE, "done", "terminal"},
+		{taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION, "waiting_question", "waiting_ask"},
+		{taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_APPROVAL, "waiting_approval", "waiting_approval"},
+		{taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED, "interrupted", "interrupted"},
+		{taskpb.TaskStatusKind_TASK_STATUS_KIND_RUNNING, "running", "running"},
+		{taskpb.TaskStatusKind_TASK_STATUS_KIND_QUEUED, "queued", "queued"},
+		{taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG, "backlog", "active"},
+		{taskpb.TaskStatusKind_TASK_STATUS_KIND_ACTIVE, "active", "active"},
+	}
+	response := &taskpb.ListSuccess{
+		Scope:                       &taskpb.ListScope{ProjectId: "project-1"},
+		MatchingWorkflowCardinality: taskpb.MatchingWorkflowCardinality_MATCHING_WORKFLOW_CARDINALITY_ONE,
+		GeneratedAt:                 timestamppb.New(time.UnixMilli(1720000000000)),
+	}
+	for _, test := range cases {
+		status := taskContractStatus(test.kind)
+		if test.kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION {
+			status.NodeIds = []string{"node-1"}
+			status.AttentionTypes = []taskpb.TaskAttentionKind{taskpb.TaskAttentionKind_TASK_ATTENTION_KIND_QUESTION}
+		}
+		response.Tasks = append(response.Tasks, &taskpb.ListItem{
+			Status: status,
+		})
+	}
+	var stdout, stderr bytes.Buffer
+	if code := writeTaskListResponse(&stdout, &stderr, response, true); code != 0 {
+		t.Fatalf("JSON exit=%d stderr=%q", code, stderr.String())
+	}
+	var got struct {
+		Tasks []struct {
+			Status map[string]any `json:"status"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Tasks) != len(cases) {
+		t.Fatalf("got %d tasks, want %d", len(got.Tasks), len(cases))
+	}
+	for idx, test := range cases {
+		want := map[string]any{"kind": test.status, "native_state": test.native}
+		if test.kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION {
+			want["node_ids"] = []any{"node-1"}
+			want["attention_types"] = []any{"question"}
+		}
+		if !reflect.DeepEqual(got.Tasks[idx].Status, want) {
+			t.Errorf("%s: got %v, want %v", test.kind, got.Tasks[idx].Status, want)
+		}
+	}
+}
+
 func TestTaskListHumanProjectWideRendering(t *testing.T) {
 	workflowID := runtimeids.NewWorkflowID()
 	otherWorkflowID := runtimeids.NewWorkflowID()

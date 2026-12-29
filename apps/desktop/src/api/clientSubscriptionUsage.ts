@@ -1,12 +1,11 @@
-import { create, type DescMethod } from "@app/server-api-contract";
+import { create, type DescMethod, type MessageValidType } from "@app/server-api-contract";
 import {
   AuthService,
-  AuthMethod,
   ConnectionProtocol,
   SubscriptionQuotaSource,
   SubscriptionWindowBucket,
   SubscriptionFailureClassification,
-  type Status,
+  type StatusSchema,
   type GetStatusResult,
   type GetConnectionsResult,
 } from "@app/server-api-contract/gen/kent/api/auth/auth_pb";
@@ -54,18 +53,20 @@ function throwAuthReadFailure(
   });
 }
 
-function binding(value: Status): SubscriptionBinding | null {
-  const resolution = value.resolution;
-  if (resolution?.resolution.case === "unavailable") return null;
-  if (resolution?.resolution.case !== "known") {
+function binding(value: MessageValidType<typeof StatusSchema>): SubscriptionBinding | null {
+  const { resolution, partialFailure } = value.resolution;
+  if (resolution.case === "unavailable") return null;
+  if (resolution.case !== "known" || resolution.value.connectionIdentity.case === undefined) {
     throw new SubscriptionReadError("Session connection is unavailable.", "binding");
   }
-  const facts = resolution.resolution.value;
-  const result = { connectionID: facts.connectionId, supported: facts.method === AuthMethod.OAUTH };
+  const result = {
+    connectionID: resolution.value.connectionIdentity.value,
+    supported: resolution.value.methodFacts.case === "oauth",
+  };
   // Unsupported credentials can also carry partial failures; omit them first.
   if (!result.supported) return result;
-  if (resolution.partialFailure !== undefined)
-    throw new SubscriptionReadError(resolution.partialFailure.cause, "auth", { binding: result });
+  if (partialFailure !== undefined)
+    throw new SubscriptionReadError(partialFailure.cause, "auth", { binding: result });
   return result;
 }
 

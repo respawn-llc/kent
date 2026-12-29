@@ -1,14 +1,40 @@
 import { describe, expect, it } from "bun:test";
 import { create, decode, encode } from "@app/server-api-contract";
+import { toBinary } from "@bufbuild/protobuf";
 import * as T from "@app/server-api-contract/gen/kent/api/transcript/transcript_pb";
 import {
   PatchChangedLineKind,
   PatchFileChangeSchema,
   ToolPresentationKind,
+  ToolRenderKind,
+  ToolShellDialect,
 } from "@app/server-api-contract/gen/kent/api/transcript/tool_presentation_pb";
-import { committedRow } from "./chatTranscriptRows";
+import { committedTranscriptRow } from "./chatTranscriptRows";
+import { timestampMillis } from "./clientTime";
 
 const stepId = "123e4567-e89b-42d3-a456-426614174000";
+
+it("accepts absent shell dialect and rejects an explicitly unspecified dialect when receiving a tool start", () => {
+  const schema = T.ToolStartSchema;
+  const tool = (shellDialect?: ToolShellDialect) =>
+    create(schema, {
+      stepId,
+      toolCallId: "shell-call",
+      toolName: "exec_command",
+      presentation: {
+        presentation: ToolPresentationKind.SHELL,
+        renderBehavior: ToolPresentationKind.SHELL,
+        isShell: true,
+        renderHint: { kind: ToolRenderKind.SHELL, shellDialect },
+      },
+    });
+  const absent = decode(schema, toBinary(schema, tool()));
+  expect(absent.presentation?.renderHint?.shellDialect).toBeUndefined();
+  const present = decode(schema, toBinary(schema, tool(ToolShellDialect.POSIX)));
+  expect(present.presentation?.renderHint?.shellDialect).toBe(ToolShellDialect.POSIX);
+  const invalid = toBinary(schema, tool(ToolShellDialect.UNSPECIFIED));
+  expect(() => decode(schema, invalid)).toThrow();
+});
 
 it("preserves server removed-count presence independently of pending deletion", () => {
   for (const pending of [false, true]) {
@@ -47,17 +73,19 @@ it("preserves the typed Workspaces notice through the generated contract and Cha
     },
   });
 
-  const adapted = committedRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row)));
-  expect(adapted.Visibility).toBe("detail");
-  expect(adapted.Notice?.MessageType).toBe("workspaces");
-  expect(adapted.Notice?.Diagnostic?.Detail).toBe(detail);
+  const adapted = committedTranscriptRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row)));
+  expect(adapted.visibility).toBe(T.EntryVisibility.DETAIL);
+  expect(notice(adapted)?.messageType).toBe(T.NoticeMessageType.WORKSPACES);
+  expect(notice(adapted)?.diagnostic?.detail).toBe(detail);
 });
 
 describe("committed Thinking notices", () => {
   it("preserves the selected effort on a detail-visible configuration row", () => {
-    const row = committedRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, thinkingRow("high"))));
-    expect(row.Visibility).toBe("detail");
-    expect(row.Notice?.ThinkingEffort).toBe("high");
+    const row = committedTranscriptRow(
+      decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, thinkingRow("high"))),
+    );
+    expect(row.visibility).toBe(T.EntryVisibility.DETAIL);
+    expect(notice(row)?.thinkingEffort).toBe("high");
   });
 
   it("rejects Thinking notices without a nonblank selected effort", () => {
@@ -127,18 +155,23 @@ it("carries hosted search facts through the generated boundary and Chat adaptati
       visibility: T.EntryVisibility.ONGOING_COLLAPSED,
       integrity: T.RowIntegrity.VALID,
       locator: { eventSequence: 1n, rowOrdinal: 1 },
-      row: { case: "tool", value: { toolCallId: "search-1", toolName: "web_search", webSearch } },
-    });
-    const adapted = committedRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row)));
-    expect(adapted.Tool?.WebSearch).toEqual(
-      webSearch === undefined
-        ? null
-        : {
-            action: { kind: "search", queries: ["first", "second"] },
-            results: [{ kind: "image", title: null, destination: "https://example.com/image" }],
-            sources: ["https://example.com", "https://example.com"],
+      row: {
+        case: "tool",
+        value: {
+          toolCallId: "search-1",
+          toolName: "provider-display-name",
+          presentation: {
+            presentation: ToolPresentationKind.WEB_SEARCH,
+            renderBehavior: ToolPresentationKind.DEFAULT,
           },
-    );
+          webSearch,
+        },
+      },
+    });
+    const adapted = committedTranscriptRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row)));
+    expect(tool(adapted)?.presentation?.presentation).toBe(ToolPresentationKind.WEB_SEARCH);
+    if (webSearch === undefined) expect(tool(adapted)?.webSearch).toBeUndefined();
+    else expect(tool(adapted)?.webSearch).toMatchObject(webSearch);
   }
 });
 
@@ -149,15 +182,18 @@ describe("committed Ask Question rows", () => {
         recommendedOptionIndex,
         questionAnswer: { selectedOptionNumber: 2, freeform: "keep the split" },
       });
-      const product = committedRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row)));
-      expect(product.Tool?.QuestionAnswer).toEqual({ SelectedOptionNumber: 2, Freeform: "keep the split" });
-      expect(product.Tool?.Presentation?.RecommendedOptionIndex).toBe(recommendedOptionIndex ?? 0);
+      const product = committedTranscriptRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row)));
+      expect(tool(product)?.questionAnswer).toMatchObject({
+        selectedOptionNumber: 2,
+        freeform: "keep the split",
+      });
+      expect(tool(product)?.presentation?.recommendedOptionIndex).toBe(recommendedOptionIndex);
     }
   });
 
   it("preserves a stored successful Question without typed answer facts", () => {
     const row = decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, askQuestionRow({})));
-    expect(committedRow(row).Tool?.QuestionAnswer).toBeNull();
+    expect(tool(committedTranscriptRow(row))?.questionAnswer).toBeUndefined();
   });
 
   it("preserves unknown fields and rejects undeclared enum values", () => {
@@ -177,11 +213,10 @@ describe("committed Ask Question rows", () => {
       locator: { eventSequence: 1n, rowOrdinal: 1 },
       row: { case: "tool", value: { text: "retained output" } },
     });
-    expect(committedRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row))).Tool).toMatchObject({
-      ToolCallID: null,
-      ToolName: null,
-      Text: "retained output",
-      Presentation: null,
+    expect(
+      tool(committedTranscriptRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row)))),
+    ).toMatchObject({
+      text: "retained output",
     });
     row.integrity = T.RowIntegrity.VALID;
     expect(() => encode(T.CommittedRowSchema, row)).toThrow();
@@ -214,15 +249,21 @@ describe("committed Ask Question rows", () => {
       integrity: T.RowIntegrity.VALID,
       locator: { eventSequence: 1n, rowOrdinal: 1 },
     };
-    for (const seconds of [-1n, 0n, 1n]) {
+    for (const [seconds, nanos] of [
+      [-1n, 0],
+      [0n, 0],
+      [1n, 123_456_789],
+    ] as const) {
       const row = create(T.CommittedRowSchema, {
         ...base,
-        row: { case: "user", value: { text: "hello", committedAt: { seconds, nanos: 0 } } },
+        row: { case: "user", value: { text: "hello", committedAt: { seconds, nanos } } },
       });
-      expect(
-        committedRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row))).User
-          ?.committed_at_unix_ms,
-      ).toBe(Number(seconds) * 1000);
+      const delivered = committedTranscriptRow(
+        decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row)),
+      ).row;
+      if (delivered.case !== "user" || delivered.value.committedAt === undefined)
+        throw new Error("Missing User time.");
+      expect(delivered.value.committedAt).toMatchObject({ seconds, nanos });
     }
     const trace = create(T.CommittedRowSchema, {
       ...base,
@@ -231,13 +272,13 @@ describe("committed Ask Question rows", () => {
         value: { stepId, compactText: "thought", text: "full thought", duration: { seconds: 0n, nanos: 0 } },
       },
     });
-    expect(
-      committedRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, trace))).ReasoningTrace,
-    ).toMatchObject({
-      duration_ms: 0,
-      Text: "full thought",
-      CompactText: "thought",
-    });
+    const delivered = committedTranscriptRow(
+      decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, trace)),
+    ).row;
+    if (delivered.case !== "reasoningTrace" || delivered.value.duration === undefined)
+      throw new Error("Missing Reasoning duration.");
+    expect(timestampMillis(delivered.value.duration)).toBe(0);
+    expect(delivered.value).toMatchObject({ text: "full thought", compactText: "thought" });
   });
 
   it("preserves structured patch lines, pending deletion identity, and displayed content", () => {
@@ -290,30 +331,27 @@ describe("committed Ask Question rows", () => {
         },
       },
     });
-    const product = committedRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row)));
-    expect(product.Tool).toMatchObject({
-      Text: "",
-      ResultSummary: "Two files",
-      CondensedText: "patch summary",
-      Presentation: {
-        CompactText: "Update files",
-        PatchPresentation: {
-          Variant: "changes",
-          Files: [
-            {
-              Added: 1,
-              Removed: 0,
-              Operations: [{ Kind: "add", Groups: [{ Lines: [{ Kind: "added", Content: "" }] }] }],
+    const product = committedTranscriptRow(decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row)));
+    const received = tool(product);
+    expect(received).toMatchObject({ text: "", resultSummary: "Two files", condensedText: "patch summary" });
+    const patch = received?.presentation?.patchPresentation?.presentation;
+    if (patch?.case !== "changes") throw new Error("Missing patch changes.");
+    expect(patch.value.files).toMatchObject([
+      {
+        added: 1,
+        removed: 0,
+        operations: [
+          {
+            operation: {
+              case: "add",
+              value: { groups: [{ lines: [{ kind: PatchChangedLineKind.ADDED, content: "" }] }] },
             },
-            {
-              Added: 0,
-              Removed: null,
-              Operations: [{ Kind: "delete", Deletion: { id: { hunk_ordinal: 0 }, disposition: null } }],
-            },
-          ],
-        },
+          },
+        ],
       },
-    });
+      { added: 0, operations: [{ operation: { case: "delete", value: { id: { hunkOrdinal: 0 } } } }] },
+    ]);
+    expect(patch.value.files[1]?.removed).toBeUndefined();
   });
 });
 
@@ -348,4 +386,12 @@ function askQuestionRow(input: {
       },
     },
   });
+}
+
+function notice({ row }: ReturnType<typeof committedTranscriptRow>) {
+  return row.case === "notice" ? row.value : undefined;
+}
+
+function tool({ row }: ReturnType<typeof committedTranscriptRow>) {
+  return row.case === "tool" ? row.value : undefined;
 }

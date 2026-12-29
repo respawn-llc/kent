@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"core/shared/apicontract"
@@ -29,65 +28,48 @@ type sessionGroupEntryKey struct {
 }
 
 type workflowProjectEventBroker struct {
-	mu                  sync.Mutex
-	nextID              uint64
-	closed              atomic.Bool
 	publisherID         string
 	entryMu             sync.RWMutex
 	sessionGroupEntries map[sessionGroupEntryKey]uint64
-	subscribers         map[uint64]*workflowProjectSubscription
+	mu                  sync.Mutex
+	subscribers         map[*workflowProjectSubscription]struct{}
 }
 
 type workflowProjectSubscription struct {
 	projectID  *string
 	workflowID *runtimeids.WorkflowID
-	ch         chan *pb.ProjectEvent
-	onClose    func()
-
-	mu   sync.Mutex
-	err  error
-	done bool
+	ready      chan struct{}
+	pending    []*pb.ProjectEvent
+	catalogs   map[string]struct{}
+	broker     *workflowProjectEventBroker
+	err        error
 }
 
 func newWorkflowProjectEventBroker() *workflowProjectEventBroker {
 	return &workflowProjectEventBroker{
 		publisherID:         uuid.NewString(),
 		sessionGroupEntries: make(map[sessionGroupEntryKey]uint64),
-		subscribers:         make(map[uint64]*workflowProjectSubscription),
+		subscribers:         make(map[*workflowProjectSubscription]struct{}),
 	}
 }
 
-func (b *workflowProjectEventBroker) subscribe(projectID *string, workflowID *runtimeids.WorkflowID) (*workflowProjectSubscription, error) {
+func (b *workflowProjectEventBroker) subscribe(projectID *string, workflowID *runtimeids.WorkflowID) *workflowProjectSubscription {
 	sub := &workflowProjectSubscription{
+		broker:     b,
 		projectID:  projectID,
 		workflowID: workflowID,
-		ch:         make(chan *pb.ProjectEvent, workflowProjectEventBufferSize),
+		ready:      make(chan struct{}, 1),
+		catalogs:   make(map[string]struct{}),
 	}
 	b.mu.Lock()
-	if b.closed.Load() {
-		b.mu.Unlock()
-		sub.closeWithError(io.EOF)
-		return sub, nil
-	}
-	id := b.nextID
-	b.nextID++
-	sub.onClose = func() {
-		b.mu.Lock()
-		delete(b.subscribers, id)
-		b.mu.Unlock()
-	}
-	b.subscribers[id] = sub
+	b.subscribers[sub] = struct{}{}
 	b.mu.Unlock()
-	return sub, nil
+	return sub
 }
 
 func (b *workflowProjectEventBroker) PublishWorkflowEvent(_ context.Context, event workflowcontract.Event) error {
 	if b == nil {
 		return nil
-	}
-	occurredAt := event.OccurredAtUnixMs
-	if occurredAt == 0 {
-		occurredAt = time.Now().UTC().UnixMilli()
 	}
 	resource, err := protoapi.WorkflowEventResource.Encode(string(event.Resource))
 	if err != nil {
@@ -107,11 +89,11 @@ func (b *workflowProjectEventBroker) PublishWorkflowEvent(_ context.Context, eve
 		return err
 	}
 	projected := &pb.ProjectEvent{
-		ProjectId: event.ProjectID, WorkflowId: workflowID,
-		Resource: resource, Action: action, PrimaryEntityId: event.PrimaryEntityID,
-		RelatedIds:        append([]string(nil), event.RelatedIDs...),
-		OccurredAt:        timestamppb.New(time.UnixMilli(occurredAt)),
 		SessionGroupEntry: groupEntry,
+		ProjectId:         event.ProjectID, WorkflowId: workflowID,
+		Resource: resource, Action: action, PrimaryEntityId: event.PrimaryEntityID,
+		RelatedIds: event.RelatedIDs,
+		OccurredAt: timestamppb.New(time.UnixMilli(event.OccurredAtUnixMs)),
 	}
 	b.publish(projected)
 	return nil
@@ -145,14 +127,10 @@ func (b *workflowProjectEventBroker) projectSessionGroupEntry(event workflowcont
 	}
 	key := sessionGroupEntryKey{projectID: *event.ProjectID, category: entry.Category}
 	b.entryMu.Lock()
-	var entries uint64
-	if !b.closed.Load() {
-		b.sessionGroupEntries[key]++
-		entries = b.sessionGroupEntries[key]
-	}
-	publisherID := b.publisherID
+	b.sessionGroupEntries[key]++
+	entries := b.sessionGroupEntries[key]
 	b.entryMu.Unlock()
-	projected.EntryVersion = &projectpb.SessionGroupEntryVersion{PublisherId: publisherID, Entries: entries}
+	projected.EntryVersion = &projectpb.SessionGroupEntryVersion{PublisherId: b.publisherID, Entries: entries}
 	return projected, nil
 }
 
@@ -190,22 +168,37 @@ func (b *workflowProjectEventBroker) releaseSessionGroupEntries(projectID string
 
 func (b *workflowProjectEventBroker) publish(event *pb.ProjectEvent) {
 	b.mu.Lock()
-	if b.closed.Load() {
-		b.mu.Unlock()
-		return
-	}
-	subs := make([]*workflowProjectSubscription, 0, len(b.subscribers))
-	for _, sub := range b.subscribers {
-		if workflowSubscriptionMatches(sub, event) {
-			subs = append(subs, sub)
+	defer b.mu.Unlock()
+	for sub := range b.subscribers {
+		if !workflowSubscriptionMatches(sub, event) {
+			continue
+		}
+		// A catalog invalidation asks subscribers to read the latest page.
+		// One pending read per Project suffices and must not consume any of
+		// the bounded slots reserved for ordered Workflow events.
+		if isCatalogInvalidation(event) {
+			id := event.GetProjectId()
+			if _, pending := sub.catalogs[id]; pending {
+				continue
+			}
+			sub.catalogs[id] = struct{}{}
+		} else if len(sub.pending)-len(sub.catalogs) >= workflowProjectEventBufferSize {
+			b.closeLocked(sub, serverapi.ErrStreamGap)
+			continue
+		}
+		sub.pending = append(sub.pending, event)
+		if len(sub.pending) == 1 {
+			sub.ready <- struct{}{}
 		}
 	}
-	b.mu.Unlock()
-	for _, sub := range subs {
-		if !sub.publish(event) {
-			sub.closeWithError(serverapi.ErrStreamGap)
-		}
-	}
+}
+
+func isCatalogInvalidation(event *pb.ProjectEvent) bool {
+	// Only plain invalidations are interchangeable. A group entry carries
+	// an ordered transition and may advance the Needs Attention version.
+	return event.ProjectId != nil && event.SessionGroupEntry == nil &&
+		event.Resource == pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG &&
+		event.Action == pb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_UPDATED
 }
 
 func workflowProjectEventMatches(subscribedProjectID *string, eventProjectID *string) bool {
@@ -219,44 +212,11 @@ func workflowSubscriptionMatches(sub *workflowProjectSubscription, event *pb.Pro
 	return workflowProjectEventMatches(sub.projectID, event.ProjectId)
 }
 
-func (b *workflowProjectEventBroker) Close(err error) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	if b.closed.Load() {
-		b.mu.Unlock()
-		return
-	}
-	b.closed.Store(true)
-	b.entryMu.Lock()
-	clear(b.sessionGroupEntries)
-	b.entryMu.Unlock()
-	subs := make([]*workflowProjectSubscription, 0, len(b.subscribers))
-	for id, sub := range b.subscribers {
-		subs = append(subs, sub)
-		delete(b.subscribers, id)
-	}
-	b.mu.Unlock()
-	for _, sub := range subs {
-		sub.closeWithError(err)
-	}
-}
-
-func (s *workflowProjectSubscription) publish(event *pb.ProjectEvent) bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.done {
-		return false
-	}
-	select {
-	case s.ch <- event:
-		return true
-	default:
-		return false
+func (b *workflowProjectEventBroker) closeLocked(sub *workflowProjectSubscription, err error) {
+	if _, active := b.subscribers[sub]; active {
+		delete(b.subscribers, sub)
+		sub.err = err
+		close(sub.ready)
 	}
 }
 
@@ -267,45 +227,33 @@ func (s *workflowProjectSubscription) Next(ctx context.Context) (*pb.ProjectEven
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case event, ok := <-s.ch:
-		if ok {
-			return event, nil
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.err != nil {
-			return nil, serverapi.NormalizeStreamError(s.err)
-		}
-		return nil, io.EOF
+	case <-s.ready:
 	}
+	s.broker.mu.Lock()
+	defer s.broker.mu.Unlock()
+	if len(s.pending) == 0 {
+		return nil, s.err
+	}
+	event := s.pending[0]
+	s.pending[0] = nil
+	s.pending = s.pending[1:]
+	if isCatalogInvalidation(event) {
+		delete(s.catalogs, event.GetProjectId())
+	}
+	if len(s.pending) > 0 && s.err == nil {
+		s.ready <- struct{}{}
+	}
+	return event, nil
 }
 
 func (s *workflowProjectSubscription) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.closeWithError(io.EOF)
+	s.broker.mu.Lock()
+	s.broker.closeLocked(s, io.EOF)
+	s.broker.mu.Unlock()
 	return nil
-}
-
-func (s *workflowProjectSubscription) closeWithError(err error) {
-	if s == nil {
-		return
-	}
-	var onClose func()
-	s.mu.Lock()
-	if s.done {
-		s.mu.Unlock()
-		return
-	}
-	s.done = true
-	s.err = err
-	close(s.ch)
-	onClose = s.onClose
-	s.mu.Unlock()
-	if onClose != nil {
-		onClose()
-	}
 }
 
 var _ apicontract.WorkflowEventSubscription = (*workflowProjectSubscription)(nil)

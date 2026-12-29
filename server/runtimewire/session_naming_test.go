@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"core/server/agentruntime"
+
 	"core/server/llm"
 	"core/shared/config"
 	"core/shared/runtimeids"
@@ -24,16 +25,19 @@ func TestNamingSubagentResumeContext(t *testing.T) {
 			submitted := make(chan runtime.SessionNamingInput, 1)
 			wire := func() *RuntimeWiring {
 				t.Helper()
-				factory := RuntimeClientFactoryFunc(func(context.Context, RuntimeClientRequest) (llm.Client, error) {
+				factory := func(context.Context, RuntimeClientRequest) (llm.Client, error) {
 					return &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{
 						Role: llm.RoleAssistant, Content: textutil.Value("Done"), Phase: textutil.Value(llm.MessagePhaseFinal),
 					}}}}, nil
+				}
+				wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+					FilesystemContext: runtimeWireFilesystemContext(t, root),
+					ClientFactory:     factory,
+					RuntimeSettings:   runtimeWireSettings(active),
+				}, RuntimeDependencies{
+					Store:               store,
+					SubmitSessionNaming: func(input runtime.SessionNamingInput) { submitted <- input },
 				})
-				wiring, err := newTestRuntimeWiringWithBackground(t, store, materializedRuntimeWireEventLog(t, store),
-					active, nil, nil, nil, nil, requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-						FilesystemContext: runtimeWireFilesystemContext(t, root), ClientFactory: factory,
-						SubmitSessionNaming: func(input runtime.SessionNamingInput) { submitted <- input },
-					}))
 				if err != nil {
 					t.Fatal(err)
 				}

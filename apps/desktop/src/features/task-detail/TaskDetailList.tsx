@@ -1,10 +1,17 @@
 import { useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import type { InfiniteData } from "@tanstack/react-query";
 
-import type { ActivityItem, AttentionItem, TaskComment, TaskDetail, TaskDependencyDirection } from "@/api";
+import type {
+  ActivityItem,
+  AttentionItem,
+  OffsetPage,
+  TaskComment,
+  TaskDetail,
+  TaskDependencyDirection,
+} from "@/api";
 import { errorMessage } from "@/api";
 import type { TaskDetailInitialFocus } from "@/app-facade";
-import { taskDetailInitialFocusRequestKey } from "@/app-facade";
 import { useSidebarHeaderOffset } from "@/app-facade";
 import { DependenciesArea, dependencyRelatedTaskIDs } from "@/shared/task-dependencies";
 import {
@@ -35,7 +42,6 @@ import { promptAnswerKey, type PromptAnswerKey, type PromptAnswerState } from ".
 import type { PromptPrimaryFocusRequest } from "./PromptPrimaryControlRegistry";
 import type { QuestionAnswerAction } from "./TaskDetailQuestionAnswer";
 import { selectedFeed, taskDetailPaging } from "./taskDetailPaging";
-import type { TaskDetailFeedPage } from "./taskDetailQueries";
 import type { TaskDetailLifecycle } from "./TaskDetailLifecycleActions";
 import type { TaskDetailReads } from "./TaskDetailViewModel";
 
@@ -131,15 +137,9 @@ export function TaskDetailList({
 }>) {
   const { t } = useTranslation();
   const headerOffset = useSidebarHeaderOffset();
-  const activityItems = useMemo(
-    () => withPresentationKeys(activity.data?.pages ?? [], "activity"),
-    [activity.data],
-  );
-  const commentItems = useMemo(
-    () => withPresentationKeys(comments.data?.pages ?? [], "comment"),
-    [comments.data],
-  );
-  const commentCount = commentCountFromData(comments.data);
+  const activityItems = useMemo(() => withPresentationKeys(activity.data, "activity"), [activity.data]);
+  const commentItems = useMemo(() => withPresentationKeys(comments.data, "comment"), [comments.data]);
+  const commentCount = comments.data?.pages[0]?.totalCount ?? 0;
   const attentionItems = useMemo(
     () =>
       (attention.data?.items ?? []).filter(
@@ -178,8 +178,6 @@ export function TaskDetailList({
       selectedTab,
     ],
   );
-  const initialScrollKey =
-    initialFocus?.kind === "dependencies" ? "dependencies" : initialFocus === undefined ? undefined : "inbox";
   const pinnedItemKeys = useMemo(() => {
     const keys = new Set<string>();
     if (attention.isPending || (initialFocus !== undefined && initialFocus.kind !== "dependencies")) {
@@ -215,17 +213,13 @@ export function TaskDetailList({
       getItemKey={taskDetailListItemKey}
       hasNextPage={autoLoadAvailable(paging.hasNextPage, nextBoundary)}
       hasPreviousPage={autoLoadAvailable(paging.hasPreviousPage, previousBoundary)}
-      initialScrollKey={initialScrollKey}
-      initialScrollRequestKey={
-        focusRequestKey ??
-        (initialFocus === undefined ? undefined : taskDetailInitialFocusRequestKey(detail.id, initialFocus))
-      }
+      initialScrollKey={initialFocus?.kind === "dependencies" ? "dependencies" : undefined}
+      initialScrollRequestKey={focusRequestKey}
       isFetchingNextPage={paging.isFetchingNextPage}
       isFetchingPreviousPage={paging.isFetchingPreviousPage}
       items={listItems}
-      layoutChangeScrollBehavior="natural"
+      layoutChangeScrollBehavior="fixed-offset"
       loadMoreKey={paging.nextLoadKey}
-      nonAdjustingResizeItemKey="body"
       onLoadMore={paging.loadNext}
       onLoadPrevious={paging.loadPrevious}
       paddingStart={headerOffset}
@@ -515,21 +509,21 @@ function ActivityItemRow({ item }: TaskDetailListRowProps): ReactNode {
 }
 
 function withPresentationKeys<T>(
-  pages: readonly TaskDetailFeedPage<T>[],
+  data: InfiniteData<OffsetPage<T>, number> | undefined,
   prefix: string,
 ): readonly TaskDetailFeedRow<T>[] {
-  return pages.flatMap((page) =>
-    page.items.map((item, index) => ({
-      item,
-      presentationKey: `${prefix}:offset:${page.offset.toString()}:item:${index.toString()}`,
-    })),
+  return (
+    data?.pages.flatMap((page, pageIndex) => {
+      const offset = data.pageParams[pageIndex];
+      if (offset === undefined) {
+        throw new Error("Task Detail feed page is missing its query page parameter");
+      }
+      return page.items.map((item, index) => ({
+        item,
+        presentationKey: `${prefix}:offset:${offset.toString()}:item:${index.toString()}`,
+      }));
+    }) ?? []
   );
-}
-
-function commentCountFromData<T>(
-  data: Readonly<{ pages: readonly TaskDetailFeedPage<T>[] }> | undefined,
-): number {
-  return data?.pages[0]?.totalCount ?? 0;
 }
 
 function taskDetailListItems({

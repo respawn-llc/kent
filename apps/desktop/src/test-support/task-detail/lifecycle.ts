@@ -18,7 +18,6 @@ export function pausedTaskFixture(
       ...task.task,
       status: create(read.TaskStatusSchema, {
         kind: read.TaskStatusKind.INTERRUPTED,
-        nativeState: read.TaskNativeState.INTERRUPTED,
       }),
       currentNodes: sessionIDs.map((sessionID, index) =>
         create(AttentionCurrentNodeSchema, {
@@ -66,7 +65,6 @@ export function backlogTaskFixture(base: TaskFixture): TaskFixture {
       currentNodes: [],
       status: create(read.TaskStatusSchema, {
         kind: read.TaskStatusKind.BACKLOG,
-        nativeState: read.TaskNativeState.ACTIVE,
       }),
     }),
   };
@@ -136,8 +134,8 @@ export function taskResumeRoute(
   return { descriptor: lifecycle.TaskLifecycleService.method.resume, resultFactory: result };
 }
 
-export function taskDeleted() {
-  return create(lifecycle.DeleteResultSchema, { outcome: { case: "success", value: {} } });
+export function taskDeleted(branchCleanup?: lifecycle.DeleteSuccess["branchCleanup"]) {
+  return create(lifecycle.DeleteResultSchema, { outcome: { case: "success", value: { branchCleanup } } });
 }
 
 export function taskAlreadyDeleted(taskID: string) {
@@ -153,7 +151,7 @@ export function taskAlreadyDeleted(taskID: string) {
 }
 
 export function taskDeleteRoute(
-  result: () => lifecycle.DeleteResult | Promise<lifecycle.DeleteResult> = taskDeleted,
+  result: () => lifecycle.DeleteResult | Promise<lifecycle.DeleteResult> = () => taskDeleted(),
 ): FakeRoute {
   return { descriptor: lifecycle.TaskLifecycleService.method.delete, resultFactory: result };
 }

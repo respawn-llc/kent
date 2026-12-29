@@ -2,13 +2,14 @@ package launch
 
 import (
 	"context"
+	"core/internal/testharness/testsetup"
+	"core/server/metadata"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
-	"core/shared/toolspec"
 	"errors"
 	"os"
 	"path/filepath"
@@ -22,16 +23,9 @@ func TestApplyRunPromptOverridesCLIModelOverridePreservesExplicitThreshold(t *te
 		"model = \"gpt-6-sol\"",
 		"context_compaction_threshold_tokens = 221000",
 	)
-	store := createTestSession(t, workspace)
-	plan := sessionPlanWithSnapshot(SessionPlan{
-		ActiveSettings:      loaded.Settings,
-		EnabledTools:        []toolspec.ID{toolspec.ToolExecCommand},
-		ConfiguredModelName: loaded.Settings.Model,
-		WorkspaceRoot:       workspace,
-		Source:              loaded.Source,
-	}, store, filepath.Dir(store.Dir()))
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{Model: "gpt-6-luna"})
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{Model: "gpt-6-luna"})
 	if updated.ActiveSettings.Model != "gpt-6-luna" {
 		t.Fatalf("model = %q, want gpt-6-luna", updated.ActiveSettings.Model)
 	}
@@ -43,20 +37,32 @@ func TestApplyRunPromptOverridesCLIModelOverridePreservesExplicitThreshold(t *te
 	}
 }
 
-func TestApplyRunPromptOverridesRejectsDerivedContextWindowBelowMinimum(t *testing.T) {
+func TestPrepareRunPromptOverridesRejectsModelOverrideThatInvalidatesCompactionLead(t *testing.T) {
 	workspace := t.TempDir()
-	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	applier := func(settings *config.Settings, explicitSources map[string]config.Origin, originalModel string, allowModelOverride bool) error {
-		settings.ModelContextWindow = 39_999
-		settings.ContextCompactionThresholdTokens = 38_000
-		settings.PreSubmitCompactionLeadTokens = textutil.Value(1_000)
-		return nil
+	loaded := loadLaunchConfig(t, workspace,
+		"model = \"gpt-6-sol\"",
+		"[subagents.worker]",
+		"model = \"gpt-5.6-terra\"",
+		"pre_submit_compaction_lead_tokens = 140000",
+	)
+	preparation := RunPromptPreparationContext{Mode: ModeInteractive}
+	overrides := serverapi.RunPromptOverrides{AgentRole: textutil.Value("worker")}
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, overrides, preparation)
+	if err != nil {
+		t.Fatalf("prepare role without model override: %v", err)
+	}
+	if prepared.target.Settings.ModelContextWindow != 372_000 {
+		t.Fatalf("expected worker target with a 372000-token context window, got %+v", prepared.target)
 	}
 
-	_, _, err := applyRunPromptOverridesWithBudgetApplier(plan, serverapi.RunPromptOverrides{Model: "local-model"}, RunPromptOverrideOptions{}, applier)
-	if err == nil {
-		t.Fatal("expected derived context window below minimum to fail")
+	overrides.Model = "gpt-6-luna"
+	_, err = PrepareRunPromptOverridesWithContext(t.Context(), loaded, overrides, preparation)
+	var validation *config.ConfigurationValidationError
+	if !errors.As(err, &validation) {
+		t.Fatalf("expected configuration validation failure after shrinking the context window, got %v", err)
+	}
+	if origin, ok := validation.Origins["pre_submit_compaction_lead_tokens"]; !ok || !origin.Configured() {
+		t.Fatalf("expected validation to identify the configured compaction lead, got %v", err)
 	}
 }
 
@@ -76,7 +82,7 @@ func TestPlannerInteractiveReopensSelectedSessionWithinActiveContainer(t *testin
 		persistence,
 	)
 
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, selected.Meta().SessionID))})
+	plan, err := planExistingTestSession(context.Background(), planner, SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, selected.Meta().SessionID))})
 	if err != nil {
 		t.Fatalf("plan session: %v", err)
 	}
@@ -85,6 +91,56 @@ func TestPlannerInteractiveReopensSelectedSessionWithinActiveContainer(t *testin
 	if opened.Meta().WorkspaceRoot != "/tmp/workspace-a" {
 		t.Fatalf("opened workspace root = %q, want /tmp/workspace-a", opened.Meta().WorkspaceRoot)
 	}
+}
+
+func TestScopedLaunchRequiresReplanningAfterCrossProjectRebind(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	db := testsetup.OpenStore(t, root)
+	source := testsetup.ProjectForWorkspace(t, db, t.TempDir())
+
+	target := testsetup.ProjectForWorkspace(t, db, t.TempDir())
+
+	container := filepath.Join(root, "projects", source.ProjectID, "sessions")
+	oldContainer := filepath.Join(root, "projects", "project-"+source.ProjectID, "sessions")
+	store := createTestSessionInContainer(t, oldContainer, "sessions", source.CanonicalRoot, db.ProjectSessionStoreOptions(source.ProjectID)...)
+	id := mustTypedIntentSessionID(t, store.Meta().SessionID)
+	cfg := loadLaunchConfig(t, source.CanonicalRoot)
+	cfg.PersistenceRoot = root
+	planner := newTestPlanner(cfg, container, db.AuthoritativeSessionStoreOptions()...)
+	planner.ProjectScope, planner.PersistedSessions, planner.ExecutionTargets, planner.SessionProjects = &source.ProjectID, db, db, db
+	request := SessionRequest{Mode: ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(id)}
+	overrides := serverapi.RunPromptOverrides{ThinkingLevel: "medium"}
+	plan, err := planExistingTestSessionWithOverrides(ctx, planner, request, overrides)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSameSessionDir(t, testStoreForPlannerPlan(t, planner, plan).Dir(), store.Dir())
+
+	rebind, err := db.PlanSessionWorkspaceRetarget(ctx, metadata.SessionWorkspaceRetargetRequest{
+		SessionID: id.String(), WorkspaceRoot: target.CanonicalRoot, ProjectID: &target.ProjectID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(rebind.TargetSessionDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(rebind.SourceSessionDir, rebind.TargetSessionDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CommitSessionWorkspaceRetarget(ctx, rebind, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.MaterializeSessionDescriptor(root, plan.Descriptor, planner.StoreOptions...); !errors.Is(err, session.ErrSessionNotFound) {
+		t.Fatalf("admit stale launch after cross-Project rebind: %v; want ErrSessionNotFound", err)
+	}
+	planner.ProjectScope, planner.Config.WorkspaceRoot = &target.ProjectID, target.CanonicalRoot
+	fresh, err := planExistingTestSessionWithOverrides(ctx, planner, request, overrides)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSameSessionDir(t, testStoreForPlannerPlan(t, planner, fresh).Dir(), rebind.TargetSessionDir)
 }
 
 func TestPlannerSelectedSessionUsesAuthoritativeMetadata(t *testing.T) {
@@ -119,7 +175,7 @@ func TestPlannerSelectedSessionUsesAuthoritativeMetadata(t *testing.T) {
 		persistence,
 	)
 
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, selected.Meta().SessionID))})
+	plan, err := planExistingTestSession(context.Background(), planner, SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, selected.Meta().SessionID))})
 	if err != nil {
 		t.Fatalf("plan session: %v", err)
 	}
@@ -145,7 +201,7 @@ func TestPlannerSelectedSessionIDUsesAuthoritativePersistedIdentity(t *testing.T
 		persistence,
 	)
 
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, selected.Meta().SessionID))})
+	plan, err := planExistingTestSession(context.Background(), planner, SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, selected.Meta().SessionID))})
 	if err != nil {
 		t.Fatalf("plan session: %v", err)
 	}
@@ -169,8 +225,9 @@ func TestPlannerSelectedSessionIDDoesNotOpenAcrossProjectContainers(t *testing.T
 		projectContainer,
 		persistence,
 	)
+	planner.ProjectScope = new("project-123")
 
-	_, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, otherProjectSession.Meta().SessionID))})
+	_, err := planExistingTestSession(context.Background(), planner, SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, otherProjectSession.Meta().SessionID))})
 	if err == nil || !errors.Is(err, session.ErrSessionNotFound) {
 		t.Fatalf("plan session error = %v, want project-scoped ErrSessionNotFound", err)
 	}
@@ -195,7 +252,7 @@ func TestPlannerSelectedSessionIDRejectsSymlinkOutsideActiveContainer(t *testing
 		persistence,
 	)
 
-	if _, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(escapedID)}); err == nil {
+	if _, err := planExistingTestSession(context.Background(), planner, SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(escapedID)}); err == nil {
 		t.Fatal("expected planner to reject symlinked selected session outside active container")
 	}
 }

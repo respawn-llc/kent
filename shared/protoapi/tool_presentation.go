@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	"core/shared/textutil"
 	"core/shared/transcriptmodel"
 	"core/shared/transcriptmodel/patchformat"
 )
@@ -30,6 +31,9 @@ func ToolPresentationFromProto(toolName string, presentation *transcriptpb.ToolP
 		OutputTruncated:        presentation.OutputTruncated,
 		MovedToBackground:      presentation.MovedToBackground,
 	}
+	out.ShellInput = textutil.Pointer(presentation.ShellInput)
+	out.ShellSessionID = textutil.Pointer(presentation.ShellSessionId)
+	out.ShellPollMs = textutil.Pointer(presentation.ShellPollMs)
 	switch presentation.Presentation {
 	case transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_DEFAULT:
 		out.Presentation = transcript.ToolPresentationDefault
@@ -37,6 +41,8 @@ func ToolPresentationFromProto(toolName string, presentation *transcriptpb.ToolP
 		out.Presentation = transcript.ToolPresentationShell
 	case transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_ASK_QUESTION:
 		out.Presentation = transcript.ToolPresentationAskQuestion
+	case transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_WEB_SEARCH:
+		out.Presentation = transcript.ToolPresentationWebSearch
 	}
 	switch presentation.RenderBehavior {
 	case transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_DEFAULT:

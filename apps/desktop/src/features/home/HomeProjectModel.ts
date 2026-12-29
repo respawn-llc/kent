@@ -29,7 +29,7 @@ import {
   type QuerySnapshot,
 } from "@/app-facade";
 import { useStableCallback } from "@/ui";
-import { useSessionGroupDisclosure, type SessionGroupPresence } from "./sessionGroupDisclosure";
+import { useSessionGroupDisclosure } from "./sessionGroupDisclosure";
 
 export const sessionGroups: readonly SessionGroup[] = ["needs_attention", "active", "inactive"];
 
@@ -224,16 +224,18 @@ export function useHomeSessionCatalog(projectID: string, category: SessionCatego
     inactive: useAtomValue(model.groups.inactive.request),
   } as const;
 
-  const presence: SessionGroupPresence = {
+  const presence = {
     needs_attention: model.presence("needs_attention", snapshots.needs_attention),
     active: model.presence("active", snapshots.active),
     inactive: model.presence("inactive", snapshots.inactive),
-  };
+  } as const;
+  const onlyInactive =
+    presence.needs_attention === false && presence.active === false && presence.inactive === true;
   const settled = sessionGroups.every((group) => snapshots[group].data !== undefined);
-  const { initialize } = disclosure;
+  const { initialize, ready } = disclosure;
   useLayoutEffect(() => {
-    if (enabled && settled) initialize(presence);
-  }, [enabled, settled, initialize, presence, disclosure.ready]);
+    if (enabled && settled && ready) initialize(onlyInactive);
+  }, [enabled, settled, initialize, onlyInactive, ready]);
 
   const observation = useSessionCatalogObservation(
     { projectID, category, enabled },

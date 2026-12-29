@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"io"
@@ -9,22 +10,15 @@ import (
 	"strings"
 	"sync"
 
-	"core/shared/clientui"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/serverapi"
 )
 
 const transcriptSubscriptionBufferSize = 256
 
-type transcriptSubscriptionBroker struct {
-	mu          sync.Mutex
-	nextID      uint64
-	closed      bool
-	subscribers map[uint64]*transcriptSubscription
-}
-
 type transcriptSubscription struct {
 	ch      chan *transcriptpb.Message
+	feed    *sessionFeedSequencer
 	onClose func()
 
 	mu       sync.Mutex
@@ -35,115 +29,6 @@ type transcriptSubscription struct {
 }
 
 var transcriptContractViolationsPanic bool
-
-func newTranscriptSubscriptionBroker() *transcriptSubscriptionBroker {
-	return &transcriptSubscriptionBroker{subscribers: make(map[uint64]*transcriptSubscription)}
-}
-
-func (b *transcriptSubscriptionBroker) SubscriberCount() int {
-	if b == nil {
-		return 0
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.subscribers)
-}
-
-func (b *transcriptSubscriptionBroker) Subscribe(hydration *transcriptpb.Event) (*transcriptSubscription, error) {
-	if b == nil {
-		return nil, fmt.Errorf("transcript stream is unavailable: %w", serverapi.ErrStreamUnavailable)
-	}
-	sub := &transcriptSubscription{ch: make(chan *transcriptpb.Message, transcriptSubscriptionBufferSize)}
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		sub.closeWithError(io.EOF)
-		return sub, nil
-	}
-	id := b.nextID
-	b.nextID++
-	if err := sub.publish(hydration); err != nil {
-		b.mu.Unlock()
-		sub.closeWithError(transcriptPublishError(err))
-		return sub, nil
-	}
-	sub.onClose = func() {
-		b.mu.Lock()
-		delete(b.subscribers, id)
-		b.mu.Unlock()
-	}
-	b.subscribers[id] = sub
-	b.mu.Unlock()
-	return sub, nil
-}
-
-func (b *transcriptSubscriptionBroker) Publish(events []*transcriptpb.Event) {
-	if b == nil || len(events) == 0 {
-		return
-	}
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
-	subs := make([]*transcriptSubscription, 0, len(b.subscribers))
-	for _, sub := range b.subscribers {
-		subs = append(subs, sub)
-	}
-	b.mu.Unlock()
-	for _, sub := range subs {
-		for _, event := range events {
-			if err := sub.publish(event); err != nil {
-				sub.closeWithError(transcriptPublishError(err))
-				break
-			}
-		}
-	}
-}
-
-func (b *transcriptSubscriptionBroker) Close(err error) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
-	b.closed = true
-	subs := b.detachSubscribersLocked()
-	b.mu.Unlock()
-	closeTranscriptSubscribers(subs, err)
-}
-
-func (b *transcriptSubscriptionBroker) CloseSubscribers(err error) {
-	if b == nil {
-		return
-	}
-	subs := b.detachSubscribers()
-	closeTranscriptSubscribers(subs, err)
-}
-
-func (b *transcriptSubscriptionBroker) detachSubscribers() []*transcriptSubscription {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.detachSubscribersLocked()
-}
-
-func (b *transcriptSubscriptionBroker) detachSubscribersLocked() []*transcriptSubscription {
-	subs := make([]*transcriptSubscription, 0, len(b.subscribers))
-	for id, sub := range b.subscribers {
-		subs = append(subs, sub)
-		delete(b.subscribers, id)
-	}
-	return subs
-}
-
-func closeTranscriptSubscribers(subs []*transcriptSubscription, err error) {
-	for _, sub := range subs {
-		sub.closeWithError(err)
-	}
-}
 
 func (s *transcriptSubscription) publish(event *transcriptpb.Event) error {
 	if s == nil {
@@ -210,11 +95,11 @@ func transcriptProjectionContractError(err error) error {
 type transcriptSubscriptionContract struct {
 	hydrated                 bool
 	activeStreams            map[string]transcriptpb.AssistantSourceState
-	inFlightTools            map[clientui.ToolCallID]struct{}
+	inFlightTools            map[runtimeids.ToolCallID]struct{}
 	hydratedEventSequence    int64
 	hasHydratedEventSequence bool
 	liveLocator              *transcriptpb.CommittedRowLocator
-	nativeToolCalls          map[clientui.ToolCallID]*transcriptpb.CommittedRow
+	nativeToolCalls          map[runtimeids.ToolCallID]*transcriptpb.CommittedRow
 }
 
 func (c *transcriptSubscriptionContract) Validate(message *transcriptpb.Message) error {
@@ -281,11 +166,11 @@ func (c *transcriptSubscriptionContract) validateLiveMessage(message *transcript
 	case *transcriptpb.Event_ToolStart:
 		return c.trackToolStart(payload.ToolStart, fmt.Sprintf("tool_start at seq=%d", message.Sequence))
 	case *transcriptpb.Event_ToolAbort:
-		id := clientui.ToolCallID(payload.ToolAbort.ToolCallId)
+		id := runtimeids.ToolCallID(payload.ToolAbort.ToolCallId)
 		delete(c.nativeToolCalls, id)
 		return c.trackToolTerminal(id, fmt.Sprintf("tool_abort at seq=%d", message.Sequence))
 	case *transcriptpb.Event_StepState:
-		if payload.StepState.Lifecycle == transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED {
+		if payload.StepState.Status != transcriptpb.RunStatus_RUN_STATUS_RUNNING {
 			for id, row := range c.nativeToolCalls {
 				if row.GetToolCall().StepId == payload.StepState.StepId {
 					delete(c.nativeToolCalls, id)
@@ -295,7 +180,7 @@ func (c *transcriptSubscriptionContract) validateLiveMessage(message *transcript
 	case *transcriptpb.Event_CommittedRow:
 		row := payload.CommittedRow
 		if tool := row.GetTool(); tool != nil && tool.ToolCallId != nil {
-			id := clientui.ToolCallID(*tool.ToolCallId)
+			id := runtimeids.ToolCallID(*tool.ToolCallId)
 			if source := c.nativeToolCalls[id]; source != nil {
 				if row.Locator.EventSequence != source.Locator.EventSequence || row.Locator.RowOrdinal != source.Locator.RowOrdinal ||
 					tool.GetToolName() != source.GetToolCall().ToolName {
@@ -326,7 +211,7 @@ func (c *transcriptSubscriptionContract) validateLiveMessage(message *transcript
 			}
 		}
 		if tool := row.GetTool(); tool != nil && tool.ToolCallId != nil {
-			return c.trackToolTerminal(clientui.ToolCallID(*tool.ToolCallId), fmt.Sprintf("committed tool row at seq=%d", message.Sequence))
+			return c.trackToolTerminal(runtimeids.ToolCallID(*tool.ToolCallId), fmt.Sprintf("committed tool row at seq=%d", message.Sequence))
 		}
 	}
 	return nil
@@ -334,9 +219,9 @@ func (c *transcriptSubscriptionContract) validateLiveMessage(message *transcript
 
 func (c *transcriptSubscriptionContract) trackNativeToolCall(row *transcriptpb.CommittedRow) error {
 	if c.nativeToolCalls == nil {
-		c.nativeToolCalls = make(map[clientui.ToolCallID]*transcriptpb.CommittedRow)
+		c.nativeToolCalls = make(map[runtimeids.ToolCallID]*transcriptpb.CommittedRow)
 	}
-	id := clientui.ToolCallID(row.GetToolCall().ToolCallId)
+	id := runtimeids.ToolCallID(row.GetToolCall().ToolCallId)
 	if c.nativeToolCalls[id] != nil {
 		return errTranscriptContractViolation("native call repeats a pending tool identity")
 	}
@@ -388,12 +273,12 @@ func (c *transcriptSubscriptionContract) matchActiveStream(streamID string, seq 
 }
 
 func (c *transcriptSubscriptionContract) trackToolStart(tool *transcriptpb.ToolStart, op string) error {
-	toolID := clientui.ToolCallID(strings.TrimSpace(tool.ToolCallId))
+	toolID := runtimeids.ToolCallID(strings.TrimSpace(tool.ToolCallId))
 	if toolID == "" {
 		return errTranscriptContractViolation(op + " has empty tool_call_id")
 	}
 	if c.inFlightTools == nil {
-		c.inFlightTools = make(map[clientui.ToolCallID]struct{})
+		c.inFlightTools = make(map[runtimeids.ToolCallID]struct{})
 	}
 	if _, exists := c.inFlightTools[toolID]; exists {
 		return nil
@@ -402,8 +287,8 @@ func (c *transcriptSubscriptionContract) trackToolStart(tool *transcriptpb.ToolS
 	return nil
 }
 
-func (c *transcriptSubscriptionContract) trackToolTerminal(toolCallID clientui.ToolCallID, op string) error {
-	toolID := clientui.ToolCallID(strings.TrimSpace(string(toolCallID)))
+func (c *transcriptSubscriptionContract) trackToolTerminal(toolCallID runtimeids.ToolCallID, op string) error {
+	toolID := runtimeids.ToolCallID(strings.TrimSpace(string(toolCallID)))
 	if toolID == "" {
 		return errTranscriptContractViolation(op + " has empty tool_call_id")
 	}
@@ -422,8 +307,6 @@ func (s *transcriptSubscription) Next(ctx context.Context) (*transcriptpb.Messag
 		if ok {
 			return evt, nil
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		if s.err != nil {
 			return nil, serverapi.NormalizeStreamError(s.err)
 		}
@@ -446,13 +329,9 @@ func (s *transcriptSubscription) bindObservation(ctx context.Context, release fu
 		release()
 		return
 	}
-	previous := s.onClose
 	stop := context.AfterFunc(ctx, func() { s.closeWithError(context.Cause(ctx)) })
 	s.onClose = func() {
 		stop()
-		if previous != nil {
-			previous()
-		}
 		release()
 	}
 	s.mu.Unlock()
@@ -470,6 +349,7 @@ func (s *transcriptSubscription) closeWithError(err error) {
 	}
 	s.done = true
 	s.err = err
+	s.feed.subscribers.Delete(s)
 	close(s.ch)
 	onClose = s.onClose
 	s.mu.Unlock()

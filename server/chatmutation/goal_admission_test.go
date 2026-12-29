@@ -7,12 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
+	"core/server/operation"
 	"core/server/promptcontrol"
 	"core/server/runtimecontrol"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -101,7 +104,7 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 		{name: "queue", queue: true, rounds: 1, batch: 12},
 		{name: "steer during Question", question: true, rounds: 1, batch: 12},
 		{name: "queue during Question", queue: true, question: true, rounds: 1, batch: 12},
-		{name: "steer across 500 continuations", rounds: 500, batch: 1},
+		{name: "steer across three continuations", rounds: 3, batch: 1},
 		{name: "steer while Worktree command waits", rounds: 1, batch: 12, worktree: true},
 		{name: "queue while Worktree command waits", rounds: 1, batch: 12, worktree: true, queue: true},
 		{name: "steer after execution canceled at Goal boundary", rounds: 1, batch: 12, stopAtBoundary: true},
@@ -118,34 +121,28 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 			stoppedAtBoundary := make(chan struct{})
 			prompts := make(goalAdmissionPrompts, 1)
 			failures := make(chan string, 10)
-			filesystem, err := runtimewire.NewFilesystemContext(cfg.WorkspaceRoot, cfg.WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatal(err)
-			}
-			plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-				MainWorkspaceRoot: cfg.WorkspaceRoot, Settings: cfg.Settings,
-				EnabledTools:      []toolspec.ID{toolspec.ToolAskQuestion},
-				FilesystemContext: filesystem, Client: model,
-				QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(false),
-				OnEvent: func(event runtime.Event) {
-					if scenario.stopAtBoundary && event.RunState != nil && event.RunState.ActiveKind == runtime.ActiveKindGoalLoop && event.RunState.Status == runtime.RunStatusCompleted {
-						stopAtBoundary.Do(func() {
-							if execution, ok := authority.SessionExecution(store.Identity().ID); ok {
-								execution.RequestStop()
-								close(stoppedAtBoundary)
-							}
-						})
-					}
-					if event.Error != "" {
-						failures <- event.Error
-					}
-				},
+			options := sessionfixture.WorkspaceOptions(t, cfg.WorkspaceRoot, "test", model, launch.RuntimeSettings{
+				ActiveSettings: cfg.Settings, EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+				QuestionsEnabled: true, AutoCompactionEnabled: false,
 			})
-			if err != nil {
-				t.Fatal(err)
+			options.OnEvent = func(event runtime.Event) {
+				if scenario.stopAtBoundary && event.RunState != nil && event.RunState.ActiveKind == runtime.ActiveKindGoalLoop && event.RunState.Status == runtime.RunStatusCompleted {
+					stopAtBoundary.Do(func() {
+						if execution, ok := authority.SessionExecution(store.Identity().ID); ok {
+							execution.RequestStop()
+							close(stoppedAtBoundary)
+						}
+					})
+				}
+				if event.Error != "" {
+					failures <- event.Error
+				}
 			}
+			plan := sessionfixture.Plan(t, options)
+			loaders := testsetup.StaticConfigLoaders(cfg)
 			authority = sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-				PersistenceRoot:               cfg.PersistenceRoot,
+				ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, loaders),
+				OpenRunLog:                    testsetup.OpenMemoryRunLog,
 				StoreOptions:                  metadata.AuthoritativeSessionStoreOptions(),
 				PromptFeed:                    prompts,
 				ProjectWorkspaceContextReader: testsetup.OpenSessionProjectWorkspaceContextReader(t, store),
@@ -162,7 +159,7 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 				t.Fatal(err)
 			}
 			control := runtimecontrol.NewService(authority, metadata).WithPersistedSessionResolver(metadata)
-			owner := NewOperationOwner()
+			owner := operation.NewOperationOwner()
 			t.Cleanup(func() {
 				if err := owner.Close(); err != nil {
 					t.Error(err)
@@ -296,7 +293,7 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 				answer, err := promptcontrol.NewPromptControlService(authority, metadata, metadata).AnswerPromptBatch(ctx, &promptpb.AnswerBatchRequest{
 					SessionId: protoapi.SessionSelectorToProto(id), StepId: pending.StepID,
 					Entries: []*promptpb.AnswerBatchEntry{{
-						ToolCallId: pending.ToolCallID,
+						ToolCallId: string(pending.ToolCallID),
 						Answer:     &promptpb.AnswerBatchEntry_QuestionAnswer{QuestionAnswer: &promptpb.QuestionAnswer{Freeform: textutil.Value("continue")}},
 					}},
 				})

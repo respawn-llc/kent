@@ -9,6 +9,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowruntime"
@@ -90,7 +91,7 @@ func (projectionUsageClient) ProviderCapabilities(context.Context) (llm.Provider
 func newRuntimeViewStore(t *testing.T) *session.Store {
 	t.Helper()
 	dir := t.TempDir()
-	store := newRuntimeViewSession(t, dir, projectionWorkspaceID, dir)
+	store := newRuntimeViewSession(t, sessiontest.NewMemoryPersistence(session.EventLogVersionV2), dir, projectionWorkspaceID, dir)
 	return store
 }
 
@@ -115,7 +116,7 @@ func newRuntimeViewEngine(t *testing.T, store *session.Store, client llm.Client,
 	return engine
 }
 
-func TestStatusFromRuntimeIncludesSuspendedGoal(t *testing.T) {
+func TestStatusFromRuntimeShowsStoppedGoalAsActive(t *testing.T) {
 	client := newProjectionBlockingClient()
 	engine := newRuntimeViewEngine(t, newRuntimeViewStore(t), client, runtime.Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
 	if _, err := engine.SetGoal(t.Context(), "ship feature", session.GoalActorUser); err != nil {
@@ -134,8 +135,8 @@ func TestStatusFromRuntimeIncludesSuspendedGoal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("project runtime status: %v", err)
 	}
-	if status.Goal == nil || !status.Goal.Suspended {
-		t.Fatalf("goal status = %+v, want suspended goal", status.Goal)
+	if status.GetGoal().GetGoal().GetStatus() != runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE {
+		t.Fatalf("goal status = %+v, want Active", status.Goal)
 	}
 }
 
@@ -184,7 +185,7 @@ func TestMainViewFromRuntimeBundlesStatusAndSession(t *testing.T) {
 	finalAnswer := "final answer"
 	finalPhase := session.MessagePhaseFinal
 	stepID := projectionStepID
-	if _, _, err := eventLog.AppendRecord(
+	if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(
 		&stepID,
 		session.MessageRecord{
 			Role:    session.MessageRoleAssistant,
@@ -272,14 +273,16 @@ func TestMainViewFromWorkflowRuntimeIncludesWorkflowStatus(t *testing.T) {
 	})
 	binding, err := eng.BindCurrentNodeExecution(
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: runtimeids.NewExecutionScopeID(),
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: workflow.CurrentNodeReference{
-					TaskID: workflow.TaskID(projectionWorkflowTask),
-					NodeID: workflow.NodeID("10000000-0000-4000-8000-000000000007"),
+			PromptContract: workflowruntime.PromptContract{
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: workflow.CurrentNodeReference{
+						TaskID: workflow.TaskID(projectionWorkflowTask),
+						NodeID: workflow.NodeID("10000000-0000-4000-8000-000000000007"),
+					},
+					WorkflowID: testsetup.WorkflowID(t, "runtimeview-projection"),
 				},
-				WorkflowID: testsetup.WorkflowID(t, "runtimeview-projection"),
 			},
+			ScopeID: runtimeids.NewExecutionScopeID(),
 		},
 	)
 	if err != nil {

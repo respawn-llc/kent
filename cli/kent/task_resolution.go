@@ -88,7 +88,7 @@ func resolveWorkflowTask(
 	detail, err := getWorkflowTaskByProjectShortID(ctx, workflows, projectID, selector.value)
 	if err != nil {
 		if errors.Is(err, serverapi.ErrWorkflowTaskNotFound) || errors.Is(err, sql.ErrNoRows) {
-			return nil, workflowTaskNotFoundError{fmt.Errorf("task %q not found in project %s", selector.value, projectID)}
+			return nil, workflowTaskNotFoundError{fmt.Errorf("task %q not found in the selected Project", selector.value)}
 		}
 		return nil, err
 	}

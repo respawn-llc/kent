@@ -16,7 +16,7 @@ func registerPromptCatalogGatewayBinaryBindings(bindings map[string]gatewayBinar
 	return registerGatewayBinaryUnary(bindings,
 		promptcommandpb.File_kent_api_prompt_command_prompt_command_proto.Services().ByName("PromptCommandService"), "GetCatalog",
 		gatewayBinaryCoreActiveOrdinary,
-		func() *promptcommandpb.GetCatalogRequest { return &promptcommandpb.GetCatalogRequest{} }, nil,
+		nil,
 		func(g *Gateway, ctx context.Context, state *connectionState, request *promptcommandpb.GetCatalogRequest) (*promptcommandpb.Catalog, error) {
 			projectID, err := g.activeProjectID(ctx, state)
 			if err != nil {

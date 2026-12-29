@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"core/server/tools"
+	"core/shared/runtimeids"
+	"core/shared/toolspec"
 
 	webpencoder "github.com/deepteams/webp"
 	webpdecoder "golang.org/x/image/webp"
@@ -36,6 +38,15 @@ func requireReadImageTestError(t *testing.T, name string, content []byte, callID
 	}
 }
 
+func prepareReadImageTestResult(t *testing.T, name string, content []byte, callID string, raw bool) tools.Result {
+	t.Helper()
+	result, err := (&Tool{}).prepareAttachment(tools.Call{ID: runtimeids.ToolCallID(callID), Name: toolspec.ToolViewImage}, name, content, raw)
+	if err != nil {
+		t.Fatalf("prepare attachment: %v", err)
+	}
+	return result
+}
+
 func TestCall_OptimizesLargeJPEGToSmallerWebPOutput(t *testing.T) {
 	var original bytes.Buffer
 	if err := jpeg.Encode(&original, generatedPhotoLikeImage(1024), &jpeg.Options{Quality: 95}); err != nil {
@@ -48,7 +59,7 @@ func TestCall_OptimizesLargeJPEGToSmallerWebPOutput(t *testing.T) {
 		t.Fatalf("test image must exceed attachment cap before optimization: %d", original.Len())
 	}
 
-	result := readImageTestResult(t, "photo.jpg", original.Bytes(), "call-optimized", `{"path":"photo.jpg"}`)
+	result := prepareReadImageTestResult(t, "photo.jpg", original.Bytes(), "call-optimized", false)
 	if result.IsError {
 		t.Fatalf("expected success result, got error payload: %s", string(result.Output))
 	}
@@ -79,7 +90,7 @@ func TestCall_OptimizesTransparentPNGToValidWebPOutput(t *testing.T) {
 			if int64(len(input)) < minOptimizationSizeBytes {
 				t.Fatalf("test image is too small for optimization: %d", len(input))
 			}
-			result := readImageTestResult(t, "screenshot.png", input, "call-transparent-png", `{"path":"screenshot.png"}`)
+			result := prepareReadImageTestResult(t, "screenshot.png", input, "call-transparent-png", false)
 			if result.IsError {
 				t.Fatalf("expected success, got %s", result.Output)
 			}
@@ -117,7 +128,7 @@ func TestCall_RawImageSkipsOptimization(t *testing.T) {
 		t.Fatalf("encode jpeg: %v", err)
 	}
 
-	result := readImageTestResult(t, "photo.jpg", original.Bytes(), "call-raw", `{"path":"photo.jpg","raw":true}`)
+	result := prepareReadImageTestResult(t, "photo.jpg", original.Bytes(), "call-raw", true)
 	if result.IsError {
 		t.Fatalf("expected success result, got error payload: %s", string(result.Output))
 	}
@@ -147,7 +158,10 @@ func TestCall_RawImageStillEnforcesAttachmentCap(t *testing.T) {
 		t.Fatalf("test image must exceed attachment cap: %d", original.Len())
 	}
 
-	requireReadImageTestError(t, "large.jpg", original.Bytes(), "call-raw-large", `{"path":"large.jpg","raw":true}`)
+	result := prepareReadImageTestResult(t, "large.jpg", original.Bytes(), "call-raw-large", true)
+	if !result.IsError {
+		t.Fatal("expected tool error for oversized raw image")
+	}
 }
 
 func TestCall_StillGIFAcceptedAndAnimatedGIFRejected(t *testing.T) {

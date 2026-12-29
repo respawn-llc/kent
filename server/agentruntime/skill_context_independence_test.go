@@ -38,7 +38,7 @@ func TestSkillToggleChangesOnlySkillContext(t *testing.T) {
 				Model:           "gpt-6-sol",
 				EnabledTools:    []toolspec.ID{toolspec.ToolExecCommand},
 				SkillPolicy:     policy,
-				SubagentCatalog: testsetup.ProgrammaticConfig(t, catalog),
+				SubagentCatalog: testsetup.ProgrammaticConfig(t, catalog, testsetup.OmitReviewerContextWindow),
 			})
 		if _, err := engine.SubmitUserMessage(context.Background(), "work"); err != nil {
 			t.Fatalf("submit with skill enabled=%t: %v", enabled, err)
@@ -76,7 +76,7 @@ func TestSkillToggleChangesOnlySkillContext(t *testing.T) {
 		contexts = append(contexts, otherContext)
 
 		builder := newMetaContextBuilder(workspace, "gpt-6-sol", "", policy, time.Unix(0, 0)).
-			withSubagents(testsetup.ProgrammaticConfig(t, catalog), []toolspec.ID{toolspec.ToolExecCommand})
+			withSubagents(testsetup.ProgrammaticConfig(t, catalog, testsetup.OmitReviewerContextWindow), []toolspec.ID{toolspec.ToolExecCommand})
 		projection, err := builder.Build(baseMetaContextBuildOptions(false))
 		if err != nil {
 			t.Fatalf("build fixed-time context: %v", err)

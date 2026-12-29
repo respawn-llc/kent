@@ -80,11 +80,11 @@ func (p *serviceTestPublisher) PublishWorktreeTransitionOutcome(_ string, outcom
 }
 
 type serviceTestProcessSource struct {
-	snapshots []shelltool.Snapshot
+	running []shelltool.RunningProcess
 }
 
-func (s *serviceTestProcessSource) CurrentSnapshots() []shelltool.Snapshot {
-	return append([]shelltool.Snapshot(nil), s.snapshots...)
+func (s *serviceTestProcessSource) RunningProcesses() []shelltool.RunningProcess {
+	return append([]shelltool.RunningProcess(nil), s.running...)
 }
 
 type serviceTestEnv struct {
@@ -519,7 +519,7 @@ func TestCreateWorktreeSetupTimeoutKeepsWorktreeAndSessionTarget(t *testing.T) {
 	}
 }
 
-func TestCreateWorktreeSetupCancellationKeepsWorktreeAndSessionTarget(t *testing.T) {
+func TestCreateWorktreeShutdownCancelsSetupAndKeepsWorktreeAndSessionTarget(t *testing.T) {
 	env := newServiceTestEnv(t)
 	startedPath := filepath.Join(t.TempDir(), "started")
 	scriptRelpath := filepath.Join("scripts", "cancel.sh")
@@ -553,20 +553,26 @@ func TestCreateWorktreeSetupCancellationKeepsWorktreeAndSessionTarget(t *testing
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for canceled create")
 	}
-	if err == nil {
-		t.Fatal("CreateWorktree succeeded, want cancellation error")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller cancellation = %v", err)
+	}
+	if err := env.service.operations.Close(); err != nil {
+		t.Fatalf("close operations: %v", err)
 	}
 	assertServiceTestSessionTarget(t, env, "", env.workspaceRoot)
 	evt := nextSetupTerminalEvent(t, sub)
 	if evt.GetFailed() == nil || evt.GetFailed().Cause.GetCanceled() == nil {
 		t.Fatalf("canceled setup event = %+v", evt)
 	}
-	var retained *worktreecontract.SetupRetainedError
-	if !errors.As(err, &retained) || retained.Details.Worktree == nil {
-		t.Fatalf("canceled setup error = %T %v, want retained worktree", err, err)
+	if len(mustListWorktrees(t, env).Worktrees) != 2 {
+		t.Fatal("shutdown removed the created Worktree")
 	}
-	if _, statErr := os.Stat(retained.Details.Worktree.Kent.CanonicalRoot); statErr != nil {
-		t.Fatalf("expected canceled setup worktree kept, stat err=%v", statErr)
+	retained := evt.GetFailed().RetainedWorktree
+	if retained == nil || retained.Kent == nil {
+		t.Fatal("shutdown failure did not identify the retained Worktree")
+	}
+	if _, err := os.Stat(retained.Kent.CanonicalRoot); err != nil {
+		t.Fatalf("retained Worktree directory: %v", err)
 	}
 }
 
@@ -791,42 +797,18 @@ func TestSwitchWorktreeClampsCwdAndRecordsPendingReminder(t *testing.T) {
 		t.Fatalf("MkdirAll pkg: %v", err)
 	}
 	updateServiceTestSessionTarget(t, env, env.session.Meta().SessionID, env.binding.WorkspaceID, created.WorktreeID, "pkg")
-	mainGit, found, err := env.service.git.FindCreatedWorktree(env.ctx, env.workspaceRoot, env.workspaceRoot)
-	if err != nil || !found {
-		t.Fatalf("find main worktree: found=%v err=%v", found, err)
-	}
-	previousRecord, err := env.store.GetWorktreeRecordByID(env.ctx, created.WorktreeID)
-	if err != nil {
-		t.Fatalf("GetWorktreeRecordByID: %v", err)
-	}
-	previous := syncedWorktree{record: previousRecord, git: GitWorktree{Root: created.CanonicalRoot, Branch: mustLocalBranch(t, created.BranchName)}}
-	respTarget, err := env.service.switchSessionTarget(env.ctx, sessionWorkspaceContext{
-		target:        mustResolveServiceTestTarget(t, env),
-		projectID:     env.binding.ProjectID,
-		workspaceID:   env.binding.WorkspaceID,
-		workspaceRoot: env.workspaceRoot,
-		sessionID:     env.session.Meta().SessionID,
-	}, &previous, syncedWorktree{
-		record: metadata.WorktreeRecord{WorkspaceID: env.binding.WorkspaceID, CanonicalRoot: env.workspaceRoot},
-		git:    mainGit,
+	_, err := env.service.LeaveWorktree(env.ctx, &worktreepb.LeaveRequest{
+		OperationId: clientui.NewWorktreeTransitionID().String(),
+		SessionId:   &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: env.session.Meta().SessionID}},
 	})
 	if err != nil {
-		t.Fatalf("switchSessionTarget: %v", err)
-	}
-	if sessionTargetWorktreeID(respTarget) != "" {
-		t.Fatalf("target worktree id = %q, want main workspace", sessionTargetWorktreeID(respTarget))
-	}
-	if respTarget.CwdRelpath != "." {
-		t.Fatalf("target cwd_relpath = %q, want .", respTarget.CwdRelpath)
-	}
-	if respTarget.EffectiveWorkdir != env.workspaceRoot {
-		t.Fatalf("effective workdir = %q, want %q", respTarget.EffectiveWorkdir, env.workspaceRoot)
+		t.Fatalf("LeaveWorktree: %v", err)
 	}
 	finalTarget, err := env.store.ResolveSessionExecutionTarget(env.ctx, env.session.Meta().SessionID)
 	if err != nil {
 		t.Fatalf("ResolveSessionExecutionTarget: %v", err)
 	}
-	if sessionTargetWorktreeID(finalTarget) != "" || finalTarget.CwdRelpath != "." {
+	if finalTarget.Worktree != nil || finalTarget.CwdRelpath != "." || finalTarget.EffectiveWorkdir != env.workspaceRoot {
 		t.Fatalf("unexpected final target after switch: %+v", finalTarget)
 	}
 	reopened, err := session.OpenByID(env.cfg.PersistenceRoot, env.session.Meta().SessionID, env.store.AuthoritativeSessionStoreOptions()...)
@@ -903,7 +885,10 @@ func TestSwitchSessionTargetRejectsInvalidPreviousTargetBeforeMetadataMutation(t
 		git: GitWorktree{},
 	}
 
-	if _, err := env.service.switchSessionTarget(env.ctx, workspaceCtx, nil, next); err == nil {
+	if err := env.service.switchSessionTarget(env.ctx, workspaceCtx, nil, &next, nil, func(context.Context, *worktreepb.SessionExecutionTarget, *session.WorktreeReminderState) error {
+		t.Fatal("invalid target reached runtime synchronization")
+		return nil
+	}); err == nil {
 		t.Fatal("expected switchSessionTarget to reject previous target with present empty worktree id")
 	}
 	target, err := env.store.ResolveSessionExecutionTarget(env.ctx, env.session.Meta().SessionID)

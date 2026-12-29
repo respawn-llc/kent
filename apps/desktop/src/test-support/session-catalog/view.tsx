@@ -4,6 +4,7 @@ import type { ComponentType } from "react";
 import { appI18n } from "@/i18n";
 import type { SessionChatCatalogReturn, SessionChatTarget } from "@/app-facade";
 import { TestAppProviders } from "../app-services";
+import { createTestSidebarController, createTestSidebarShell } from "../sidebar";
 import {
   SessionCategory,
   SessionGroup,
@@ -19,29 +20,27 @@ await mock.module("@/app-facade", () => ({
       sessionTargets.push(target);
     },
     selectHomeProject: vi.fn(),
+    openProject: vi.fn(),
   }),
-  useOwnedSidebarRoots: () => ({ open: vi.fn() }),
+  useStatusController: () => ({ push: vi.fn(), dismiss: vi.fn() }),
 }));
-export function emptyTasksSurface() {
-  return { ProjectTasksSurface: () => null };
-}
 
 const groupLabels: Readonly<Record<Group, string>> = {
-  [SessionGroup.NEEDS_ATTENTION]: "Needs Attention",
-  [SessionGroup.ACTIVE]: "Active",
-  [SessionGroup.INACTIVE]: "Inactive",
+  [SessionGroup.NEEDS_ATTENTION]: "home.prototype.sessionGroups.needs_attention",
+  [SessionGroup.ACTIVE]: "home.prototype.sessionGroups.active",
+  [SessionGroup.INACTIVE]: "home.prototype.sessionGroups.inactive",
 };
 
 export function groupHeader(group: Group) {
-  return screen.getByRole("button", { name: groupLabels[group] });
+  return screen.getByRole("button", { name: appI18n.t(groupLabels[group]) });
 }
 
 export function queryGroupHeader(group: Group) {
-  return screen.queryByRole("button", { name: groupLabels[group] });
+  return screen.queryByRole("button", { name: appI18n.t(groupLabels[group]) });
 }
 
 export async function findGroupHeader(group: Group) {
-  return screen.findByRole("button", { name: groupLabels[group] });
+  return screen.findByRole("button", { name: appI18n.t(groupLabels[group]) });
 }
 
 export function selectCategory(category: Category) {
@@ -54,7 +53,9 @@ export function selectCategory(category: Category) {
   );
 }
 
-export function createCatalogView(HomeProjectContent: ComponentType<{ projectID: string }>) {
+export function createCatalogView(
+  HomeRoute: ComponentType<{ destination: { kind: "project"; projectID: string } }>,
+) {
   return (
     fixture: ReturnType<typeof catalogFixture>,
     category: Category = SessionCategory.MAIN,
@@ -62,16 +63,28 @@ export function createCatalogView(HomeProjectContent: ComponentType<{ projectID:
   ): RenderResult & { showProject(project: string | null): void; returnFromChat(): void } => {
     sessionTargets.splice(0);
     const consume = vi.fn();
+    const sidebar = createTestSidebarController();
+    const shell = createTestSidebarShell();
     const content = (project: string | null, catalogReturn: SessionChatCatalogReturn | null = null) => (
       <TestAppProviders services={fixture.services} queryClient={fixture.queryClient} skipAnimations>
-        <actualFacade.SessionChatCatalogReturnContext.Provider value={{ catalogReturn, consume }}>
-          {project === null ? null : <HomeProjectContent projectID={project} key={project} />}
-        </actualFacade.SessionChatCatalogReturnContext.Provider>
+        <actualFacade.SidebarRootContext.Provider value={sidebar}>
+          <actualFacade.SidebarShellContext.Provider value={shell}>
+            <actualFacade.SessionChatCatalogReturnContext.Provider value={{ catalogReturn, consume }}>
+              {project === null ? null : (
+                <HomeRoute destination={{ kind: "project", projectID: project }} key={project} />
+              )}
+            </actualFacade.SessionChatCatalogReturnContext.Provider>
+          </actualFacade.SidebarShellContext.Provider>
+        </actualFacade.SidebarRootContext.Provider>
       </TestAppProviders>
     );
     actualFacade.clearLastProjectRoute(fixture.services.storageNamespace, projectID);
+    actualFacade.writeLastProjectContentTab(
+      fixture.services.storageNamespace,
+      projectID,
+      category === SessionCategory.MAIN ? "sessions" : "subagents",
+    );
     const view = render(content(projectID));
-    selectCategory(category);
     return {
       ...view,
       showProject(project: string | null) {

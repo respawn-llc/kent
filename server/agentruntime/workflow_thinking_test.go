@@ -10,12 +10,13 @@ import (
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/server/workflow"
+	"core/server/workflowruntime"
 	"core/shared/config"
 	"core/shared/textutil"
 )
 
 func TestWorkflowAssignmentAppliesThinkingInItsRuntimeFIFOPosition(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 		Model:                   "workflow-thinking-model",
 		ThinkingLevel:           "medium",
@@ -35,13 +36,9 @@ func TestWorkflowAssignmentAppliesThinkingInItsRuntimeFIFOPosition(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewThinkingValue: %v", err)
 	}
-	snapshot, err := NewWorkflowAssignmentSnapshot(workflowAssignmentForCompactionTest())
+	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest(), workflow.SetThinking(thinking))
 	if err != nil {
-		t.Fatalf("NewWorkflowAssignmentSnapshot: %v", err)
-	}
-	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot.WithThinkingMutation(workflow.SetThinking(thinking)))
-	if err != nil {
-		t.Fatalf("SteerWorkflowAssignmentSnapshot: %v", err)
+		t.Fatalf("SteerWorkflowAssignment: %v", err)
 	}
 
 	if err := engine.drainRuntimeOperations(t.Context()); err != nil {
@@ -64,7 +61,7 @@ func TestWorkflowAssignmentAppliesThinkingInItsRuntimeFIFOPosition(t *testing.T)
 }
 
 func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 		Model: "workflow-assignment-order-model",
 	})
@@ -73,18 +70,14 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 	}
 
 	previous := workflowAssignmentForCompactionTest()
-	previous.Prompt.Identity = "workflow-current-node/previous"
-	previousSnapshot, err := NewWorkflowAssignmentSnapshot(previous)
-	if err != nil {
-		t.Fatalf("build previous assignment snapshot: %v", err)
-	}
-	previousSteer, err := engine.SteerWorkflowAssignmentSnapshot(previousSnapshot)
+	previous.Instructions.CurrentNode.NodeID = "previous"
+	previousSteer, err := engine.SteerWorkflowAssignment(previous, workflow.KeepThinking())
 	if err != nil {
 		t.Fatalf("queue previous assignment: %v", err)
 	}
 
 	current := workflowAssignmentForCompactionTest()
-	current.Prompt.Identity = "workflow-current-node/current"
+	current.Instructions.CurrentNode.NodeID = "current"
 	currentSteer, err := engine.SteerWorkflowAssignmentResume(t.Context(), current)
 	if err != nil {
 		t.Fatalf("queue Resume assignment: %v", err)
@@ -103,8 +96,8 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 	if err != nil {
 		t.Fatalf("load final assignment projection: %v", err)
 	}
-	if projection == nil || projection.SourcePath == nil || *projection.SourcePath != current.Prompt.Identity {
-		t.Fatalf("final assignment projection = %+v, want queued Resume assignment %q", projection, current.Prompt.Identity)
+	if projection == nil || projection.SourcePath == nil || *projection.SourcePath != current.Identity() {
+		t.Fatalf("final assignment projection = %+v, want queued Resume assignment %q", projection, current.Identity())
 	}
 	if got := workflowModeRecordCount(t, store); got != 2 {
 		t.Fatalf("Workflow assignment records = %d, want earlier mutation followed by Resume", got)
@@ -112,18 +105,14 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 }
 
 func TestWorkflowAssignmentClearsThinkingOverride(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 		Model: "workflow-thinking-model", ThinkingLevel: "high",
 	})
 	if err := engine.SetThinkingLevel(t.Context(), "low"); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := NewWorkflowAssignmentSnapshot(workflowAssignmentForCompactionTest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot.WithThinkingMutation(workflow.ClearThinking()))
+	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest(), workflow.ClearThinking())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,27 +133,27 @@ func TestDormantWorkflowAssignmentPersistsThinkingMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mutation := range []workflow.ThinkingMutation{workflow.SetThinking(value), workflow.ClearThinking()} {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		if err := store.SetThinkingOverride(textutil.Value("low")); err != nil {
 			t.Fatal(err)
 		}
 		log := mustMaterializeTestEventLog(t, store)
-		if _, _, err := log.AppendRecord(nil, session.MessageRecord{
+		if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{
 			Role: session.MessageRoleUser, Content: textutil.Value("existing input"),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		steer, err := SteerPersistedWorkflowAssignment(t.Context(), store, workflowAssignmentForCompactionTest(), PersistedWorkflowAssignmentContext{
+		receipt, err := SteerPersistedWorkflowAssignment(t.Context(), store, workflowAssignmentForCompactionTest(), PersistedWorkflowAssignmentContext{
 			ThinkingMutation:              mutation,
 			ProjectWorkspaceContextReader: newRuntimeTestProjectWorkspaceContextReader(t, store),
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := steer.Wait(t.Context()); err != nil {
-			t.Fatal(err)
+		if !receipt.Committed {
+			t.Fatal("dormant assignment was not committed")
 		}
-		settings := mustOpenTestSession(t, store.Dir()).Meta().ChatSettings
+		settings := mustOpenFileTestSession(t, store.Dir()).Meta().ChatSettings
 		if mutation.Kind() == workflow.ThinkingMutationClear {
 			if settings != nil && settings.Thinking != nil {
 				t.Fatal("dormant assignment did not clear the persisted override")
@@ -177,6 +166,7 @@ func TestDormantWorkflowAssignmentPersistsThinkingMutation(t *testing.T) {
 
 func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testing.T) {
 	t.Parallel()
+	assignment := workflowAssignmentForCompactionTest()
 	for _, test := range []struct {
 		name          string
 		seedIdentity  *string
@@ -184,10 +174,10 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 	}{
 		{name: "missing assignment", seedIdentity: nil, wantRecordAdd: 1},
 		{name: "different assignment", seedIdentity: textutil.Value("run-previous"), wantRecordAdd: 1},
-		{name: "exact assignment", seedIdentity: textutil.Value("run-current"), wantRecordAdd: 0},
+		{name: "exact assignment", seedIdentity: textutil.Value(assignment.Identity()), wantRecordAdd: 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			if test.seedIdentity != nil {
 				if _, _, err := appendTestEvent(t, store, "seed", llm.Message{
 					Role:        llm.RoleDeveloper,
@@ -198,25 +188,20 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 					t.Fatalf("seed assignment: %v", err)
 				}
 			}
-			assignment := workflowAssignmentForCompactionTest()
-			assignment.Prompt.Identity = "run-current"
 			before := workflowModeRecordCount(t, store)
 
-			steer, err := SteerPersistedWorkflowAssignmentForResume(
+			receipt, err := SteerPersistedWorkflowAssignment(
 				t.Context(),
 				store,
 				assignment,
 				PersistedWorkflowAssignmentContext{
+					Delivery:                      workflowruntime.TaskPromptDeliveryResume,
 					Model:                         "workflow-thinking-model",
 					ProjectWorkspaceContextReader: newRuntimeTestProjectWorkspaceContextReader(t, store),
 				},
 			)
 			if err != nil {
 				t.Fatalf("prepare dormant Resume assignment: %v", err)
-			}
-			receipt, err := steer.Wait(t.Context())
-			if err != nil {
-				t.Fatalf("wait dormant Resume assignment: %v", err)
 			}
 			if !receipt.Committed {
 				t.Fatal("dormant Resume assignment was not committed")
@@ -230,8 +215,8 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 				t.Fatalf("load active assignment projection: %v", err)
 			}
 			if projection == nil || projection.SourcePath == nil ||
-				(test.wantRecordAdd == 1 && *projection.SourcePath != assignment.Prompt.Identity) {
-				t.Fatalf("active assignment projection = %+v, want restored identity %q", projection, assignment.Prompt.Identity)
+				(test.wantRecordAdd == 1 && *projection.SourcePath != assignment.Identity()) {
+				t.Fatalf("active assignment projection = %+v, want restored identity %q", projection, assignment.Identity())
 			}
 		})
 	}
@@ -261,11 +246,21 @@ func workflowModeRecordCount(t *testing.T, store *session.Store) int {
 	return count
 }
 
-func TestWorkflowThinkingSetterAcceptsStandardMaxAndCustomValues(t *testing.T) {
+func applyAssignmentThinking(t *testing.T, engine *Engine, mutation workflow.ThinkingMutation) error {
+	t.Helper()
+	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest(), mutation)
+	if err != nil {
+		return err
+	}
+	_, err = steer.Wait(t.Context())
+	return err
+}
+
+func TestWorkflowAssignmentAcceptsStandardMaxAndCustomThinking(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"high", "max", "provider-custom"} {
 		t.Run(value, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 				Model: "workflow-thinking-model",
 			})
@@ -273,8 +268,8 @@ func TestWorkflowThinkingSetterAcceptsStandardMaxAndCustomValues(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewThinkingValue: %v", err)
 			}
-			if err := engine.SetWorkflowThinkingValue(thinking); err != nil {
-				t.Fatalf("SetWorkflowThinkingValue: %v", err)
+			if err := applyAssignmentThinking(t, engine, workflow.SetThinking(thinking)); err != nil {
+				t.Fatal(err)
 			}
 			if got := engine.ThinkingLevel(); got != value {
 				t.Fatalf("ThinkingLevel = %q, want %q", got, value)
@@ -283,20 +278,17 @@ func TestWorkflowThinkingSetterAcceptsStandardMaxAndCustomValues(t *testing.T) {
 	}
 }
 
-func TestRestoringWorkflowAssignmentKeepsDesiredThinking(t *testing.T) {
-	store := mustCreateTestSession(t)
+func TestWorkflowAssignmentKeepsDesiredThinking(t *testing.T) {
+	store := mustCreateFileTestSession(t)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{ThinkingLevel: "medium"})
 	if err := engine.SetThinkingLevel(t.Context(), "medium"); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, _, err := CapturePersistedWorkflowAssignment(store)
-	if err != nil {
-		t.Fatal(err)
-	}
+	assignment := workflowAssignmentForCompactionTest()
 	if err := engine.SetThinkingLevel(t.Context(), "high"); err != nil {
 		t.Fatal(err)
 	}
-	steer, err := engine.SteerWorkflowAssignmentSnapshot(snapshot)
+	steer, err := engine.SteerWorkflowAssignment(assignment, workflow.KeepThinking())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +302,7 @@ func TestRestoringWorkflowAssignmentKeepsDesiredThinking(t *testing.T) {
 
 func TestWorkflowThinkingProviderRejectionPropagates(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &providerContractFailClient{}
 	engine := mustNewExecTestEngine(t, store, client, Config{
 		Model: "workflow-thinking-model",
@@ -319,17 +311,17 @@ func TestWorkflowThinkingProviderRejectionPropagates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewThinkingValue: %v", err)
 	}
-	if err := engine.SetWorkflowThinkingValue(thinking); err != nil {
-		t.Fatalf("SetWorkflowThinkingValue: %v", err)
+	if err := applyAssignmentThinking(t, engine, workflow.SetThinking(thinking)); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := engine.SubmitUserMessage(context.Background(), "run"); err == nil || !llm.IsNonRetriableModelError(err) {
 		t.Fatalf("SubmitUserMessage error = %v, want non-retriable provider rejection", err)
 	}
 }
 
-func TestWorkflowThinkingSetterPreservesCacheAndContractBoundaries(t *testing.T) {
+func TestWorkflowThinkingSetPreservesCacheAndContractBoundaries(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSessionAt(t, t.TempDir(), sessiontest.NewPersistence().Options()...)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), sessiontest.NewPersistence().Options()...)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{
 		responses: []llm.Response{{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},
@@ -346,8 +338,8 @@ func TestWorkflowThinkingSetterPreservesCacheAndContractBoundaries(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewThinkingValue: %v", err)
 	}
-	if err := engine.SetWorkflowThinkingValue(thinking); err != nil {
-		t.Fatalf("SetWorkflowThinkingValue: %v", err)
+	if err := applyAssignmentThinking(t, engine, workflow.SetThinking(thinking)); err != nil {
+		t.Fatal(err)
 	}
 	after := store.Meta()
 	if after.Locked == nil || !reflect.DeepEqual(after.Locked, before.Locked) {
@@ -357,7 +349,7 @@ func TestWorkflowThinkingSetterPreservesCacheAndContractBoundaries(t *testing.T)
 
 func TestWorkflowThinkingClearPreservesCacheAndContractBoundaries(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSessionAt(t, t.TempDir(), sessiontest.NewPersistence().Options()...)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), sessiontest.NewPersistence().Options()...)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{
 		responses: []llm.Response{{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},
@@ -370,8 +362,8 @@ func TestWorkflowThinkingClearPreservesCacheAndContractBoundaries(t *testing.T) 
 	if before.Locked == nil {
 		t.Fatal("seed did not establish locked contract")
 	}
-	if err := engine.ClearWorkflowThinkingValue(); err != nil {
-		t.Fatalf("ClearWorkflowThinkingValue: %v", err)
+	if err := applyAssignmentThinking(t, engine, workflow.ClearThinking()); err != nil {
+		t.Fatal(err)
 	}
 	if got := engine.ThinkingLevel(); got != config.DefaultOnboardingSettings().ThinkingLevel {
 		t.Fatalf("ThinkingLevel = %q, want configured default", got)

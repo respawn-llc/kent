@@ -106,12 +106,12 @@ func TestSessionCatalogGroupLiveQuestionApprovalAndReadOnlyObservation(t *testin
 			prompt := scriptedllm.ToolBatch("working", call)
 			prompt.Response.OutputItems = []llm.ResponseItem{{
 				Type: llm.ResponseItemTypeFunctionCall,
-				ID:   &call.ID, CallID: &call.ID,
+				ID:   new(string(call.ID)), CallID: new(string(call.ID)),
 			}}
 			prompt.BeforeResponse = first.hold
 			finish := scriptedllm.FinalAnswer("done")
 			finish.BeforeResponse = resumed.hold
-			finish.ExpectedToolResults = []scriptedllm.ExpectedToolResult{{CallID: call.ID, Name: call.Name}}
+			finish.ExpectedToolResults = []scriptedllm.ExpectedToolResult{{CallID: string(call.ID), Name: call.Name}}
 			model := scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{prompt, finish}})
 			f := newCatalogFixture(t, func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 				if request.Purpose == runtimewire.RuntimeClientPurposeMain {
@@ -194,7 +194,7 @@ func TestSessionCatalogGroupLiveQuestionApprovalAndReadOnlyObservation(t *testin
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(list.Approvals) != 1 || list.Approvals[0].ToolCallId != call.ID {
+				if len(list.Approvals) != 1 || list.Approvals[0].ToolCallId != string(call.ID) {
 					t.Fatalf("pending approvals = %v", list)
 				}
 				item := list.Approvals[0]
@@ -209,7 +209,7 @@ func TestSessionCatalogGroupLiveQuestionApprovalAndReadOnlyObservation(t *testin
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(list.Questions) != 1 || list.Questions[0].ToolCallId != call.ID {
+				if len(list.Questions) != 1 || list.Questions[0].ToolCallId != string(call.ID) {
 					t.Fatalf("pending questions = %v", list)
 				}
 				item := list.Questions[0]

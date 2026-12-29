@@ -18,13 +18,13 @@ func TestOpenAICustomCallsDoNotUseGrokOwnershipNamespaces(t *testing.T) {
 				fmt.Sprintf(`{"type":"response.output_item.done","output_index":0,"item":{"type":"custom_tool_call","id":"custom_item","call_id":%q,"name":"patch","input":"patch input"}}`, callID),
 				fmt.Sprintf(`{"type":"response.completed","response":{"output":[{"type":"custom_tool_call","id":"custom_item","call_id":%q,"name":"patch","input":"patch input"}]}}`, callID),
 			)
-			response, err := transport.Generate(t.Context(), ResponsesRequest{
+			response, err := transport.Generate(t.Context(), Request{
 				SessionID: textutil.Value("fixture"), ToolChoiceMode: ToolChoiceModeAutomatic,
 			}, StreamCallbacks{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(response.ToolCalls) != 1 || response.ToolCalls[0].ID != callID {
+			if len(response.ToolCalls) != 1 || string(response.ToolCalls[0].ID) != callID {
 				t.Fatalf("local custom calls = %+v", response.ToolCalls)
 			}
 		})

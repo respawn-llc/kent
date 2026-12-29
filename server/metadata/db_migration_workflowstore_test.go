@@ -2,6 +2,8 @@ package metadata_test
 
 import (
 	"context"
+	"core/server/sessionstore"
+	"core/shared/workflowcontract"
 	"testing"
 
 	"core/internal/testharness/databaseseed"
@@ -99,7 +101,7 @@ WHERE id = 'edge-start'`, version71CutoverPrompt); err != nil {
 		t.Fatalf("migrate version 71 database to current schema: %v", err)
 	}
 
-	metadataStore, err := metadata.NewStore("/metadata-cutover", db)
+	metadataStore, err := metadata.NewStore("/metadata-cutover", db, session.FileRecordStorage())
 	if err != nil {
 		t.Fatalf("initialize migrated metadata store: %v", err)
 	}
@@ -166,7 +168,7 @@ WHERE name IN ('prompt_template', 'input_fields_json', 'output_fields_json')`).S
 		t.Fatalf("CreateTask: %v", err)
 	}
 	plan, err := store.PlanTaskStart(ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: "workspace-cutover", SourceWorkspaceRoot: "/workspace-cutover"},
 	})
 	if err != nil {

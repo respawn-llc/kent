@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"core/shared/textutil"
 )
 
 func TestGenerationRetryBudgets(t *testing.T) {
@@ -45,6 +47,83 @@ func TestGenerationRetryBudgets(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestOverloadRetryRecoveryAndCancellation(t *testing.T) {
+	for _, interrupt := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if interrupt {
+				time.AfterFunc(time.Second, cancel)
+			}
+			calls := 0
+			var attemptStarts []time.Duration
+			start := time.Now()
+			_, err := GenerateWithRetry(ctx, func(context.Context, StreamCallbacks, func()) (Response, error) {
+				calls++
+				attemptStarts = append(attemptStarts, time.Since(start))
+				if calls < 7 {
+					return Response{}, &ProviderAPIError{StatusCode: textutil.Value(400), Code: UnifiedErrorCodeProviderOverload}
+				}
+				return Response{}, nil
+			}, GenerationRetryOptions{Policy: RetryAgentStep})
+			if interrupt {
+				if !errors.Is(err, context.Canceled) || len(attemptStarts) != 1 || time.Since(start) != time.Second {
+					t.Fatalf("interrupted after %s, attempt starts=%v err=%v", time.Since(start), attemptStarts, err)
+				}
+			} else if err != nil || len(attemptStarts) != 7 || time.Since(start) != 15*time.Minute {
+				t.Fatalf("recovery after %s, attempt starts=%v err=%v", time.Since(start), attemptStarts, err)
+			} else {
+				wantStarts := []time.Duration{0, 20 * time.Second, time.Minute, 140 * time.Second, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute}
+				for index, want := range wantStarts {
+					if attemptStarts[index] != want {
+						t.Fatalf("attempt start %d = %s, want %s", index+1, attemptStarts[index], want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestOverloadRetryWindowIncludesAttemptReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		overload := &ProviderAPIError{StatusCode: textutil.Value(400), Code: UnifiedErrorCodeProviderOverload}
+		attempts, resets := 0, 0
+		_, err := GenerateWithRetry(t.Context(), func(_ context.Context, callbacks StreamCallbacks, _ func()) (Response, error) {
+			attempts++
+			callbacks.OnAssistantDelta(AssistantDelta{Text: "partial"})
+			return Response{}, overload
+		}, GenerationRetryOptions{
+			Policy:    RetryAgentStep,
+			Callbacks: StreamCallbacks{OnAssistantDelta: func(AssistantDelta) {}},
+			OnAttemptReset: func() {
+				resets++
+				if resets == 1 {
+					time.Sleep(overloadRetryWindow + time.Second)
+				}
+			},
+		})
+		if attempts != 1 || resets != 1 || !errors.Is(err, overload) || errors.Unwrap(err) == nil {
+			t.Fatalf("attempts=%d resets=%d error=%v, want cutoff after reset finishes", attempts, resets, err)
+		}
+	})
+}
+
+func TestOrdinaryHTTP400KeepsImmediateFailureWithOverloadRetryEnabled(t *testing.T) {
+	calls := 0
+	_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
+		calls++
+		return Response{}, &ProviderAPIError{
+			StatusCode: textutil.Value(400),
+			Code:       UnifiedErrorCodeUnknown,
+		}
+	}, GenerationRetryOptions{Schedule: GenerationRetrySchedule{
+		Failures: []time.Duration{time.Nanosecond},
+	}, Policy: RetryAgentStep})
+	if calls != 1 || !HasHTTPStatus(err, 400) {
+		t.Fatalf("calls=%d error=%v, want one immediate HTTP 400 failure", calls, err)
 	}
 }
 
@@ -90,5 +169,24 @@ func TestGenerationRetryResetsStatusOnlyAttempt(t *testing.T) {
 	}
 	if attempts != 2 || updates != 1 || resets != 1 {
 		t.Fatalf("attempts=%d updates=%d resets=%d, want retry with one live status and reset", attempts, updates, resets)
+	}
+}
+
+func TestRejectedAgentAttemptResetsProvisionalOutputBeforeRepair(t *testing.T) {
+	rejected := &ProviderAPIError{StatusCode: textutil.Value(400), Code: UnifiedErrorCodeUnknown}
+	var trace string
+	_, err := GenerateWithRetry(t.Context(), func(_ context.Context, callbacks StreamCallbacks, finished func()) (Response, error) {
+		callbacks.OnReasoningSummaryDelta(ReasoningSummaryDelta{Text: "partial"})
+		finished()
+		return Response{}, rejected
+	}, GenerationRetryOptions{
+		Policy: RetryAgentStep,
+		Callbacks: StreamCallbacks{OnReasoningSummaryDelta: func(delta ReasoningSummaryDelta) {
+			trace += delta.Text
+		}},
+		OnAttemptReset: func() { trace = "" },
+	})
+	if !errors.Is(err, rejected) || trace != "" {
+		t.Fatalf("rejected attempt: trace=%q error=%v", trace, err)
 	}
 }

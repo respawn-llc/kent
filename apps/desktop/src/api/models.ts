@@ -1,5 +1,9 @@
+import type { ValidationErrorCode } from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
+import type { DeleteSuccess } from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
 import type { AttentionItem } from "./attention";
 import type { TaskLiveSession } from "./taskDetailModels";
+
+export type TaskDeleteResponse = Readonly<Pick<DeleteSuccess, "branchCleanup">>;
 
 import type { WorkflowExecutionTarget, WorkflowExecutionTargetPolicy } from "./workflowExecutionTarget";
 import type {
@@ -10,18 +14,12 @@ import type {
 
 export { defaultWorkflowExecutionTargetPolicy } from "./workflowExecutionTarget";
 export type {
-  TaskApproveApplied,
   TaskApproveResponse,
-  TaskMoveApplied,
-  TaskMoveNoOp,
   TaskMoveResponse,
-  TaskMovePreviewBlocker,
   TaskMovePreviewChoice,
   TaskMovePreviewResponse,
   TaskMoveRequiredValue,
-  TaskStartApplied,
   TaskStartResponse,
-  TaskResumeApplied,
   TaskResumeResponse,
   WorkflowExecutionTargetActionResponse,
   WorkflowExecutionTarget,
@@ -38,10 +36,9 @@ export type {
 
 export type ServerCause = Readonly<{
   code: string;
-  severity: string;
+  diagnosticID?: string;
   summary?: string;
   nextAction?: string;
-  diagnosticID?: string;
 }>;
 
 export type SubagentRoleSummary = Readonly<{
@@ -51,10 +48,7 @@ export type SubagentRoleSummary = Readonly<{
 export type ServerReadiness = Readonly<{
   globalConfigPath: string | null;
   ready: boolean;
-  serverID: string;
-  serverVersion: string;
   protocolVersion: string;
-  endpoint: string;
   subagentRoles: readonly SubagentRoleSummary[];
   causes: readonly ServerCause[];
 }>;
@@ -87,7 +81,6 @@ export type ProjectSummary = Readonly<{
 export type ProjectPage = Readonly<{
   projects: readonly ProjectSummary[];
   nextPageToken: string | null;
-  generatedAt: number;
 }>;
 
 export type WorkspaceCatalogRow = Readonly<{
@@ -138,7 +131,6 @@ export type ProjectMutationResponse = Readonly<{
 
 export type WorkspaceUnlinkBlocker = Readonly<{
   code: string;
-  message: string;
   count?: number;
 }>;
 
@@ -146,7 +138,6 @@ export type WorkspaceUnlinkResponse = Readonly<{
   projectID: string;
   workspaceID: string;
   blockers: readonly WorkspaceUnlinkBlocker[];
-  project: ProjectSummary | null;
 }>;
 
 export type ProjectDeleteBlocker = Readonly<{
@@ -156,7 +147,6 @@ export type ProjectDeleteBlocker = Readonly<{
 }>;
 
 export type ProjectDeleteResponse = Readonly<{
-  projectID: string;
   deleted: boolean;
   blockers: readonly ProjectDeleteBlocker[];
 }>;
@@ -198,7 +188,7 @@ export type PendingAsk = Readonly<{
 export type ApprovalDecision = "allow_once" | "allow_session" | "deny";
 
 export type WorkflowValidationError = Readonly<{
-  code: string;
+  code: ValidationErrorCode;
   message: string;
   workflowID: string | null;
   nodeID: string | null;
@@ -259,7 +249,6 @@ export type WorkflowNodeGroup = Readonly<{
   key: string;
   name: string | null;
   sortOrder: number;
-  nodeIDs: readonly string[];
 }>;
 
 export const workflowNodeKinds = ["agent", "join", "script", "start", "terminal"] as const;
@@ -272,7 +261,6 @@ export type WorkflowNode = Readonly<{
   kind: string;
   name: string;
   groupID: string | null;
-  groupKey: string;
   subagentRole: string;
   completionMode?: string | undefined;
   scriptPath?: string | null | undefined;
@@ -396,14 +384,8 @@ export type WorkflowGraphSaveImpact = Readonly<{
   removedNodeCount: number;
   removedTransitionGroupCount: number;
   removedEdgeCount: number;
-  removedEntities: readonly WorkflowGraphEntityReference[];
   nodeTaskReferenceCount: number;
   edgeTaskReferenceCount: number;
-  activeCurrentNodeCount: number;
-  pendingApprovalCount: number;
-  startNodeChangeCount: number;
-  lastTerminalChangeCount: number;
-  taskReferencedNodeKindChangeCount: number;
 }>;
 
 export type WorkflowGraphSaveBlocker = Readonly<{
@@ -414,12 +396,8 @@ export type WorkflowGraphSaveBlocker = Readonly<{
 }>;
 
 export type WorkflowGraphSavePreview = Readonly<{
-  changed: boolean;
-  currentVersion: number;
-  validationResults: WorkflowGraphValidationResults;
   impact: WorkflowGraphSaveImpact;
   blockers: readonly WorkflowGraphSaveBlocker[];
-  canSave: boolean;
   confirmationRequired: boolean;
 }>;
 
@@ -458,7 +436,6 @@ export type WorkflowDeleteBlocker = Readonly<{
 
 export type WorkflowDeleteResponse = Readonly<{
   deleted: boolean;
-  impact: WorkflowDeleteImpact;
   blockers: readonly WorkflowDeleteBlocker[];
 }>;
 
@@ -475,7 +452,7 @@ export type WorkflowPickerItem = Readonly<{
   description: string;
   version: number;
   isProjectDefault: boolean;
-  validForTaskCreation: boolean;
+  validForExecution: boolean;
   validationErrors: readonly WorkflowValidationError[];
 }>;
 
@@ -491,7 +468,6 @@ export type TaskStatusKind =
 
 export type TaskStatus = Readonly<{
   kind: TaskStatusKind;
-  nativeState: string;
   nodeIDs: readonly string[];
   attentionTypes: readonly string[];
 }>;
@@ -516,6 +492,7 @@ export type MarkdownPreview = Readonly<{
 }>;
 
 export type BoardCard = Readonly<{
+  prURL: string | null;
   id: string;
   shortID: string;
   title: string;
@@ -565,16 +542,6 @@ export type TaskDependencies = Readonly<{
   directions: readonly TaskDependencyDirectionProjection[];
 }>;
 
-export type TaskDependencyMutationOutcome = "added" | "already_present" | "removed" | "already_absent";
-
-export type TaskDependencyMutationResponse = Readonly<{
-  outcome: TaskDependencyMutationOutcome;
-  blockerTaskID: string;
-  blockerShortID: string;
-  blockedTaskID: string;
-  blockedShortID: string;
-}>;
-
 export type TaskDependencyListDirection = Omit<TaskDependencyDirectionProjection, "addAvailability">;
 
 export type TaskDependencyListResponse = Readonly<{
@@ -615,7 +582,6 @@ export type WorkflowBoard = Readonly<{
   workflows: readonly WorkflowPickerItem[];
   groups: readonly BoardGroup[];
   columns: readonly BoardColumn[];
-  generatedAt: number;
 }>;
 
 export type SelectedWorkflowBoard = Omit<WorkflowBoard, "selectedWorkflow"> &
@@ -631,33 +597,29 @@ export type BoardNodeCardsPage = Readonly<{
   nodeID: string;
   cards: readonly BoardCard[];
   nextOffset: number | null;
-  generatedAt: number;
 }>;
 
 export type ApprovalSnapshot = Readonly<{
+  choiceAvailability: "available" | "unavailable";
   sourceNodeName: string;
   targets: readonly Readonly<{ displayName: string }>[];
   commentary: string;
   outputValues: Readonly<Record<string, string>>;
-  version: number;
 }>;
 
 export type AttentionPage = Readonly<{
   items: readonly AttentionItem[];
   nextPageToken: string | null;
-  generatedAt: number;
 }>;
 
 export type TaskAttention = Readonly<{
   items: readonly AttentionItem[];
-  generatedAt: number;
 }>;
 
 export type TaskCommentAuthorKind = "agent" | "user";
 
 export type TaskComment = Readonly<{
   id: string;
-  taskID: string;
   body: string;
   authorKind: TaskCommentAuthorKind;
   authorID: string | null;
@@ -690,6 +652,7 @@ export type TaskDetail = Readonly<{
   title: string;
   body: string;
   sourceURL: string | null;
+  prURL: string | null;
   sourceWorkspace: WorkspaceSummary;
   status: TaskStatus;
   actions: TaskActions;
@@ -712,7 +675,6 @@ export type CommentActivityItem = Readonly<{
   type: "comment";
   taskID: string;
   occurredAt: number;
-  updatedAt: number;
   comment: TaskComment;
 }>;
 
@@ -721,7 +683,6 @@ export type SessionStartedActivityItem = Readonly<{
   type: "session_started";
   taskID: string;
   occurredAt: number;
-  updatedAt: number;
   sessionID: string;
   sessionName: string;
 }>;

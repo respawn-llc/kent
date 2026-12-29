@@ -26,6 +26,12 @@ async function history() {
         owner.snapshot.transcript.older.kind === "idle" && owner.snapshot.transcript.older.cursor === cursor,
     );
   }
+  owner.transcript.dispatch({
+    kind: "history-viewport",
+    edges: { older: false, newer: false },
+    rows: [row(10), row(20)],
+  });
+  await waitForSnapshot(owner, () => owner.snapshot.transcript.newer.cursor === 300);
   const onReady = vi.fn();
   const onError = vi.fn();
   const jumpInput = { onReady, onError };
@@ -42,14 +48,16 @@ it("fulfills a pending Jump from replacement hydration and ignores its delayed n
   await act(async () =>
     view.fixture.handlers[0]?.onEvent({ sequence: 1, kind: "hydration", payload: hydration([row(50)], 1) }),
   );
-  expect(view.onReady).toHaveBeenCalledTimes(1);
+  await waitFor(() => {
+    expect(view.onReady).toHaveBeenCalledTimes(1);
+  });
   expect(view.owner.snapshot.jumpPending).toBe(false);
   await act(async () => {
     view.response.resolve(page([row(40)], 400));
   });
   expect(
     view.owner.snapshot.transcript.items.flatMap((item) =>
-      "row" in item ? [item.row.Locator.event_sequence] : [],
+      "row" in item ? [Number(item.row.locator.eventSequence)] : [],
     ),
   ).toEqual([50]);
   expect(view.onError).not.toHaveBeenCalled();
@@ -100,6 +108,12 @@ it("starts another independent newest read after hydration fulfills a still-unre
       expect(view.owner.snapshot.transcript.older).toEqual({ kind: "idle", cursor });
     });
   }
+  view.owner.transcript.dispatch({
+    kind: "history-viewport",
+    edges: { older: false, newer: false },
+    rows: [row(30), row(40)],
+  });
+  await waitForSnapshot(view.owner, () => view.owner.snapshot.transcript.newer.cursor === 500);
   view.jump();
   await waitFor(() => {
     expect(view.onReady).toHaveBeenCalledTimes(2);
@@ -111,7 +125,7 @@ it("starts another independent newest read after hydration fulfills a still-unre
   expect(view.onError).not.toHaveBeenCalled();
   expect(
     view.owner.snapshot.transcript.items.flatMap((item) =>
-      "row" in item ? [item.row.Locator.event_sequence] : [],
+      "row" in item ? [Number(item.row.locator.eventSequence)] : [],
     ),
   ).toEqual([80]);
   view.owner.dispose();
@@ -130,7 +144,7 @@ it("does not wait for an adjacent read and ignores that read after Jump replaces
   });
   expect(
     view.owner.snapshot.transcript.items.flatMap((item) =>
-      "row" in item ? [item.row.Locator.event_sequence] : [],
+      "row" in item ? [Number(item.row.locator.eventSequence)] : [],
     ),
   ).toEqual([80]);
   view.owner.dispose();
@@ -139,8 +153,10 @@ it("does not wait for an adjacent read and ignores that read after Jump replaces
 it("ends local Jump feedback on departure", async () => {
   const view = await history();
   view.jump();
-  await act(async () => {
-    view.owner.dispose();
+  expect(view.owner.snapshot.jumpPending).toBe(true);
+  view.owner.dispose();
+  await waitFor(() => {
+    expect(view.fixture.closeTranscript).toHaveBeenCalledTimes(1);
   });
   await act(async () => {
     view.response.resolve(page([row(50)], 1));

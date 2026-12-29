@@ -39,7 +39,7 @@ export function taskBlockedByFixture(base: TaskFixture): TaskFixture {
                 shortId: "T-2",
                 title: "Prepare",
                 workflowId: "22222222-2222-4222-8222-222222222222",
-                status: { kind: read.TaskStatusKind.BACKLOG, nativeState: read.TaskNativeState.ACTIVE },
+                status: { kind: read.TaskStatusKind.BACKLOG },
                 satisfaction: read.DependencySatisfaction.UNSATISFIED,
               },
             ],
@@ -102,12 +102,10 @@ export function taskActivityPage(taskID: string, count: number) {
         activityId: `activity-${taskID}-${index.toString()}`,
         taskId: taskID,
         occurredAt: timestamp(1000 - index),
-        updatedAt: timestamp(1000 - index),
         activity: {
           case: "comment",
           value: {
             id: `comment-activity-${taskID}-${index.toString()}`,
-            taskId: taskID,
             body: `Activity item ${index.toString()}`,
             author: lifecycle.CommentAuthorKind.USER,
             createdAt: timestamp(1000 - index),

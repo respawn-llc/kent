@@ -32,17 +32,14 @@ export type TaskInitiatingAction =
 export type TaskInitiatingActionResult =
   | Readonly<{
       kind: "start";
-      action: Extract<TaskInitiatingAction, { kind: "start" }>;
       response: TaskStartResponse;
     }>
   | Readonly<{
       kind: "move";
-      action: Extract<TaskInitiatingAction, { kind: "move" }>;
       response: TaskMoveResponse;
     }>
   | Readonly<{
       kind: "resume";
-      action: Extract<TaskInitiatingAction, { kind: "resume" }>;
       response: TaskResumeResponse;
     }>;
 
@@ -145,7 +142,6 @@ export async function executeTaskInitiatingAction(
     case "start":
       return {
         kind: action.kind,
-        action,
         response: await api.startTask({
           taskID: action.taskID,
           setupOperationID: action.setupOperationID,
@@ -156,7 +152,6 @@ export async function executeTaskInitiatingAction(
     case "move":
       return {
         kind: action.kind,
-        action,
         response: await api.moveTask({
           ...action.input,
           executionTarget: selection,
@@ -165,7 +160,6 @@ export async function executeTaskInitiatingAction(
     case "resume":
       return {
         kind: action.kind,
-        action,
         response: await api.resumeTask({
           taskID: action.taskID,
           setupOperationID: action.setupOperationID,

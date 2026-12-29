@@ -8,23 +8,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func (c *sessionRuntimeClient) mergeRuntimeTuple(
-	candidate runtimeTupleCandidate,
-	ingress runtimeTupleIngress,
-) runtimeTupleMergeResult {
-	if c == nil {
-		return runtimeTupleMergeResult{}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, ingress)
-	if decision == runtimeTupleApply {
-		applyRuntimeTuple(c.mainView, candidate)
-		c.hasMainView = true
-	}
-	return runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView), project: decision == runtimeTupleApply}
-}
-
 func (c *sessionRuntimeClient) admitTranscriptMessageState(message *transcriptpb.Message) (runtimeTupleMergeResult, error) {
 	if c == nil {
 		return runtimeTupleMergeResult{}, nil
@@ -37,37 +20,36 @@ func (c *sessionRuntimeClient) admitTranscriptMessageState(message *transcriptpb
 	case *transcriptpb.Event_Hydration:
 		hydration := message.Event.GetHydration()
 		candidate := runtimeTupleFromReadModelUpdate(hydration.RuntimeReadModelUpdate)
-		decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, runtimeTupleIngressHydration)
-		if decision == runtimeTupleIgnore && !runtimeTupleMatchesView(candidate, c.mainView) {
-			return runtimeTupleMergeResult{}, hydrationRuntimeTupleError(c.mainView, candidate)
+		decision, err := classifyRuntimeTuple(c.mainView, candidate, runtimeTupleIngressHydration)
+		if err != nil {
+			return runtimeTupleMergeResult{}, err
 		}
 		if decision == runtimeTupleApply {
 			applyRuntimeTuple(c.mainView, candidate)
 		}
 		applyTranscriptHydrationMetadataToMainView(c.mainView, hydration)
 		c.hasMainView = true
-		c.advanceMetadataRevision()
-		result = runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView), project: true}
+		result = runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView)}
 	case *transcriptpb.Event_RuntimeReadModelUpdate:
 		candidate := runtimeTupleFromReadModelUpdate(message.Event.GetRuntimeReadModelUpdate())
-		decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, runtimeTupleIngressIncremental)
+		decision, err := classifyRuntimeTuple(c.mainView, candidate, runtimeTupleIngressIncremental)
+		if err != nil {
+			return runtimeTupleMergeResult{}, err
+		}
 		if decision == runtimeTupleApply {
 			applyRuntimeTuple(c.mainView, candidate)
 			c.hasMainView = true
 		}
-		result = runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView), project: decision == runtimeTupleApply}
+		result = runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView)}
 	default:
-		metadataChanged := applyTranscriptMetadataToMainView(c.mainView, message)
+		applyTranscriptMetadataToMainView(c.mainView, message)
 		c.hasMainView = true
-		if metadataChanged {
-			c.advanceMetadataRevision()
-		}
 		result.view = proto.CloneOf(c.mainView)
 	}
 	return result, nil
 }
 
-func applyTranscriptMetadataToMainView(view *runtimepb.MainView, message *transcriptpb.Message) bool {
+func applyTranscriptMetadataToMainView(view *runtimepb.MainView, message *transcriptpb.Message) {
 	switch message.Event.Payload.(type) {
 	case *transcriptpb.Event_SessionStatus:
 		applyTranscriptSessionStatusToRuntimeStatus(view.Status, message.Event.GetSessionStatus())
@@ -77,10 +59,7 @@ func applyTranscriptMetadataToMainView(view *runtimepb.MainView, message *transc
 		view.Status.ContextUsage = proto.CloneOf(message.Event.GetContextUsage())
 	case *transcriptpb.Event_GoalStatus:
 		view.Status.Goal = proto.CloneOf(message.Event.GetGoalStatus())
-	default:
-		return false
 	}
-	return true
 }
 
 func applyTranscriptHydrationMetadataToMainView(view *runtimepb.MainView, hydration *transcriptpb.Hydration) {
@@ -112,7 +91,5 @@ func applyTranscriptSessionStatusToRuntimeStatus(status *runtimepb.Status, updat
 func applyTranscriptSessionIdentityToRuntimeMainView(view *runtimepb.MainView, identity *transcriptpb.SessionIdentity) {
 	view.Session.SessionId = identity.SessionId
 	view.Session.SessionName = textutil.Pointer(identity.SessionName)
-	view.Session.ConversationFreshness = identity.ConversationFreshness
-	view.Status.ConversationFreshness = identity.ConversationFreshness
 	view.Session.ExecutionTarget = clientui.NormalizeSessionExecutionTarget(identity.ExecutionTarget)
 }

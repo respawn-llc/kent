@@ -9,8 +9,6 @@ import (
 	"core/shared/sessioncontract"
 )
 
-var runtimeViewTestPersistence = sessiontest.NewPersistence()
-
 func runtimeStepIDPointer(raw string) *string {
 	normalized := strings.TrimSpace(raw)
 	if normalized == "" {
@@ -19,9 +17,9 @@ func runtimeStepIDPointer(raw string) *string {
 	return &normalized
 }
 
-func newRuntimeViewSession(t *testing.T, containerDir, containerName, workspaceRoot string) *session.Store {
+func newRuntimeViewSession(t *testing.T, persistence *sessiontest.Persistence, containerDir, containerName, workspaceRoot string) *session.Store {
 	t.Helper()
-	store, err := session.Create(containerDir, containerName, workspaceRoot, sessioncontract.SessionCategoryMain, runtimeViewTestPersistence.Options()...)
+	store, err := session.Create(containerDir, containerName, workspaceRoot, sessioncontract.SessionCategoryMain, persistence.Options()...)
 	if err != nil {
 		t.Fatalf("create store: %v", err)
 	}
@@ -30,8 +28,9 @@ func newRuntimeViewSession(t *testing.T, containerDir, containerName, workspaceR
 
 func newRuntimeViewParentAgentChild(t *testing.T, containerDir, containerName, workspaceRoot string) (*session.Store, string) {
 	t.Helper()
-	parent := newRuntimeViewSession(t, containerDir, containerName, workspaceRoot)
-	child, err := session.NewLazy(containerDir, containerName, workspaceRoot, sessioncontract.SessionCategoryMain, runtimeViewTestPersistence.Options()...)
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
+	parent := newRuntimeViewSession(t, persistence, containerDir, containerName, workspaceRoot)
+	child, err := session.NewLazy(containerDir, containerName, workspaceRoot, sessioncontract.SessionCategoryMain, persistence.Options()...)
 	if err != nil {
 		t.Fatalf("create lazy child: %v", err)
 	}

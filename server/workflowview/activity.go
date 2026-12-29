@@ -31,7 +31,6 @@ type taskActivityRow struct {
 	kind             string
 	sourceID         string
 	occurredAtUnixMs int64
-	updatedAtUnixMs  int64
 	sessionName      *string
 }
 
@@ -100,7 +99,6 @@ func (a *Activity) activityRows(ctx context.Context, taskID string, offset int, 
 			kind:             row.Kind,
 			sourceID:         row.SourceID,
 			occurredAtUnixMs: row.OccurredAtUnixMs,
-			updatedAtUnixMs:  row.UpdatedAtUnixMs,
 			sessionName:      metadata.OptionalString(row.SessionName),
 		})
 	}
@@ -128,7 +126,6 @@ func (a *Activity) itemsFromPage(page activityPage) ([]*taskpb.ActivityItem, err
 		item := &taskpb.ActivityItem{
 			ActivityId: row.activityID, TaskId: page.task.ID,
 			OccurredAt: timestamppb.New(time.UnixMilli(row.occurredAtUnixMs)),
-			UpdatedAt:  timestamppb.New(time.UnixMilli(row.updatedAtUnixMs)),
 		}
 		switch row.kind {
 		case "comment":

@@ -8,6 +8,12 @@ import (
 	"core/shared/config"
 )
 
+type ConnectionRemovedError struct{ ID config.ConnectionID }
+
+func (e *ConnectionRemovedError) Error() string {
+	return fmt.Sprintf("provider connection %q is no longer defined", e.ID)
+}
+
 type UnavailableConnection struct {
 	ID          config.ConnectionID
 	AvailableAt *time.Time
@@ -17,6 +23,8 @@ type ConnectionsUnavailableError struct {
 	Members []UnavailableConnection
 	Causes  []error
 }
+
+const ConnectionsUnavailableRecoveryAction = "Retry after cooldown or update the configured connections."
 
 func (e *ConnectionsUnavailableError) Error() string {
 	var message strings.Builder
@@ -29,7 +37,7 @@ func (e *ConnectionsUnavailableError) Error() string {
 			message.WriteString(" (already attempted)")
 		}
 	}
-	message.WriteString(". Retry after cooldown or update the configured connections.")
+	message.WriteString(". " + ConnectionsUnavailableRecoveryAction)
 	for _, cause := range e.Causes {
 		fmt.Fprintf(&message, "\n%v", cause)
 	}

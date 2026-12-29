@@ -1,7 +1,7 @@
 Usage of kent project create:
-  kent project create --path <server-path> --name <project-name>
+  kent project create --path <server-path> --name <project-name> [--json]
 
-Create a project, attach its first workspace, and print the project ID.
+Create a Project, attach its first Workspace, and print the Project key. Use --json to include the UUID.
 
 `--path` must exist on the Kent server's filesystem.
 

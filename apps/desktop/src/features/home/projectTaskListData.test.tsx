@@ -598,6 +598,10 @@ describe("Project Task-list data ownership", () => {
       first.onError(failure);
       second.onError(failure);
     });
+    await waitFor(() => {
+      expect(result.current.first.error).toBe(failure);
+      expect(result.current.second.error).toBe(failure);
+    });
     await act(async () => {
       result.current.first.retry();
     });
@@ -613,6 +617,9 @@ describe("Project Task-list data ownership", () => {
     expect(result.current.first.error).toBeNull();
     expect(result.current.second.error).toBe(failure);
     await act(async () => state.handlers[3]?.onError(failure));
+    await waitFor(() => {
+      expect(result.current.first.error).toBe(failure);
+    });
     rerender({ projectID: "project-1" });
     rerender({ projectID: "project-3" });
     expect(result.current.first.error).toBeNull();
@@ -780,7 +787,6 @@ function countsResponse(active: number): ProjectTaskGroupCounts {
     projectID: "project-1",
     definitions: projectTaskGroupDefinitions,
     counts: { active, backlog: 1, done: 0 },
-    generatedAt: 1,
   };
 }
 
@@ -794,7 +800,6 @@ function pageResponse(group: TaskGroup, offset: number): TaskListPage {
     scope: { projectID: "project-1", workflowID: null },
     matchingWorkflowCardinality: "one",
     nextOffset: offset < 100 ? offset + projectTaskGroupPageSize : null,
-    generatedAt: 1,
     tasks: [
       {
         id: [group, offset].join("-"),
@@ -808,7 +813,6 @@ function pageResponse(group: TaskGroup, offset: number): TaskListPage {
         columnKeys: null,
         status: {
           kind: group === "done" ? "done" : group === "backlog" ? "backlog" : "active",
-          nativeState: group,
           nodeIDs: [],
           attentionTypes: [],
         },

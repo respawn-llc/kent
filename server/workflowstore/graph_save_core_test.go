@@ -2,15 +2,14 @@ package workflowstore
 
 import (
 	"context"
-	"database/sql"
 	"reflect"
 	"slices"
 	"sync"
 	"testing"
 
-	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 )
 
 type graphSaveWorkflowFactory func(*testing.T, context.Context, *Store) runtimeids.WorkflowID
@@ -36,7 +35,9 @@ func newGraphSaveFixture(t *testing.T, create graphSaveWorkflowFactory) graphSav
 
 func (f graphSaveFixture) request(version int64, confirmed bool, def workflow.Definition) WorkflowGraphSaveRequest {
 	request := NewWorkflowGraphSaveRequest(def, version)
-	request.Confirmed = confirmed
+	if confirmed {
+		request.Confirmation = &GraphImpactCounts{}
+	}
 	return request
 }
 
@@ -96,7 +97,7 @@ func TestWorkflowGraphSaveAllowsRemovingNodeGroupWithoutConfirmation(t *testing.
 	f := newGraphSaveFixture(t, createFanoutJoinWorkflow)
 	removedGroupID := testGraphEntityID("group-parallel-" + f.workflowID.String())
 	added := f.request(f.record.Version, false, f.def)
-	added.NodeGroups = append(added.NodeGroups, NodeGroupRecord{
+	added.NodeGroups = append(added.NodeGroups, workflow.NodeGroup{
 		ID:          removedGroupID,
 		WorkflowID:  f.workflowID,
 		Key:         "parallel",
@@ -257,7 +258,7 @@ func TestWorkflowGraphSaveBlockersIdentifyRemovedTaskReferencedEntities(t *testi
 	}
 }
 
-func TestWorkflowGraphSaveBlockersUsePendingApprovalSnapshots(t *testing.T) {
+func TestWorkflowGraphSaveReplacesBranchWhileApprovalIsPending(t *testing.T) {
 	ctx, store, binding := newTestStoreContext(t)
 	workflowID := createApprovalWorkflow(t, ctx, store)
 	linkWorkflow(t, ctx, store, binding.ProjectID, workflowID, true)
@@ -274,109 +275,24 @@ func TestWorkflowGraphSaveBlockersUsePendingApprovalSnapshots(t *testing.T) {
 		t.Fatal("completion did not create a pending Approval")
 	}
 
-	def, record, err := store.GetDefinition(ctx, workflowID)
-	if err != nil {
-		t.Fatalf("GetDefinition: %v", err)
-	}
-	targetNodeID := workflow.NodeIDOf(nodeByKind(t, def, workflow.NodeKindTerminal))
-	approvalEdge := edgeByKey(t, def, "done")
-	// A completed Task sharing the Branch must not cancel this pending
-	// Terminal target's dependency.
-	doneTask := createDefaultTask(t, ctx, store, binding.ProjectID)
-	doneSource := startTask(t, ctx, store, doneTask.ID).Mutation.Created[0]
-	doneCompletion, err := completeCurrentNode(t, store, ctx, CurrentNodeCompletionRequest{
-		Source: doneSource.Reference, TransitionID: "done",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := applyPendingApproval(t, store, ctx, doneCompletion.PendingApproval.ID); err != nil {
-		t.Fatal(err)
-	}
-	protected := NewWorkflowGraphSaveRequest(def, record.Version)
-	for i := range protected.Edges {
-		if protected.Edges[i].ID == approvalEdge.ID {
-			protected.Edges[i].TargetNodeID = source.Reference.NodeID
-		}
-	}
-	protectedPreview := (graphSaveFixture{ctx: ctx, store: store, workflowID: workflowID}).preview(t, protected)
-	if len(workflowGraphSaveBlockerEntities(protectedPreview.Blockers, "task_referenced_edge_group_changed")) != 1 {
-		t.Fatalf("pending Terminal target lost routing protection: %+v", protectedPreview)
-	}
-	removed := NewWorkflowGraphSaveRequest(def, record.Version)
-	removed.Edges = removeWorkflowGraphSaveEdge(removed.Edges, approvalEdge.ID)
-	removed.TransitionGroups = removeWorkflowGraphSaveTransitionGroupByID(removed.TransitionGroups, approvalEdge.TransitionGroupID)
-	removedPreview := (graphSaveFixture{ctx: ctx, store: store, workflowID: workflowID}).preview(t, removed)
-	if removedPreview.Impact.EdgeTaskReferenceCount != 1 {
-		t.Fatalf("pending Terminal target removal references = %+v", removedPreview)
-	}
-	if _, err := store.db.ExecContext(
-		ctx,
-		`UPDATE task_pending_approval_branches
-SET target_snapshot_json = json_remove(target_snapshot_json, '$.entered_by_edge_id')
-WHERE approval_id = ?`,
-		completed.PendingApproval.ID.String(),
-	); err != nil {
-		t.Fatalf("remove optional pending-Approval entering Branch identity: %v", err)
-	}
-	assertNoEdgeReferences := func(label string) {
-		t.Helper()
-		if count, err := store.queries.CountTaskEdgeReferences(ctx, string(approvalEdge.ID)); err != nil || count != 0 {
-			t.Fatalf("%s CountTaskEdgeReferences = %d, %v; want 0, nil", label, count, err)
-		}
-		if count, err := store.queries.CountAllTaskEdgeReferences(ctx, string(approvalEdge.ID)); err != nil || count != 0 {
-			t.Fatalf("%s CountAllTaskEdgeReferences = %d, %v; want 0, nil", label, count, err)
-		}
-		policyImpact, err := store.queries.GetWorkflowEdgeParameterEditPolicyImpact(ctx, sqlitegen.GetWorkflowEdgeParameterEditPolicyImpactParams{
-			WorkflowID: workflowID,
-			EdgeID:     sql.NullString{String: string(approvalEdge.ID), Valid: true},
-		})
+	replacementID := testEdgeID("replacement-done")
+	saveWorkflowGraphFixture(t, ctx, store, workflowID, func(def workflow.Definition, req *WorkflowGraphSaveRequest) {
+		edge := workflowGraphSaveEdgeRecord(t, req.Edges, edgeByKey(t, def, "done").ID)
+		edge.ID = replacementID
+		edge.Key = "replacement"
+		preview, err := store.PreviewWorkflowGraphSave(ctx, *req)
 		if err != nil {
-			t.Fatalf("%s GetWorkflowEdgeParameterEditPolicyImpact: %v", label, err)
+			t.Fatal(err)
 		}
-		if policyImpact.PendingApprovalCount != 0 {
-			t.Fatalf("%s pending-Approval Branch references = %d, want 0", label, policyImpact.PendingApprovalCount)
-		}
+		*req = confirmWorkflowGraphSaveRequest(*req, preview.Impact)
+	})
+	pending, err := store.PendingApproval(ctx, completed.PendingApproval.ID)
+	if err != nil || !pending.ChoiceAvailable() || len(pending.Branches) != 1 || pending.Branches[0].EdgeID != replacementID {
+		t.Fatalf("pending Approval should show the current Branch: %+v, %v", pending, err)
 	}
-	assertNoEdgeReferences("absent entering Branch identity")
-	if _, err := store.db.ExecContext(
-		ctx,
-		`UPDATE task_pending_approval_branches
-SET target_snapshot_json = json_set(target_snapshot_json, '$.entered_by_edge_id', 7)
-WHERE approval_id = ?`,
-		completed.PendingApproval.ID.String(),
-	); err != nil {
-		t.Fatalf("set non-text pending-Approval entering Branch identity: %v", err)
-	}
-	assertNoEdgeReferences("non-text entering Branch identity")
-	if _, err := store.db.ExecContext(
-		ctx,
-		`UPDATE task_pending_approval_branches
-SET target_snapshot_json = json_set(target_snapshot_json, '$.entered_by_edge_id', NULL)
-WHERE approval_id = ?`,
-		completed.PendingApproval.ID.String(),
-	); err != nil {
-		t.Fatalf("set null pending-Approval entering Branch identity: %v", err)
-	}
-	assertNoEdgeReferences("null entering Branch identity")
-	req := NewWorkflowGraphSaveRequest(def, record.Version)
-	req.Nodes = removeWorkflowGraphSaveNode(req.Nodes, targetNodeID)
-	req.Edges = removeWorkflowGraphSaveEdge(req.Edges, approvalEdge.ID)
-	req.TransitionGroups = removeWorkflowGraphSaveTransitionGroupByID(req.TransitionGroups, approvalEdge.TransitionGroupID)
-
-	preview, err := store.PreviewWorkflowGraphSave(ctx, req)
-	if err != nil {
-		t.Fatalf("PreviewWorkflowGraphSave: %v", err)
-	}
-	wantNode := []WorkflowGraphEntityReference{{
-		EntityType: WorkflowGraphEntityTypeNode,
-		EntityID:   string(targetNodeID),
-	}}
-	if got := workflowGraphSaveBlockerEntities(preview.Blockers, "node_task_references"); !slices.Equal(got, wantNode) {
-		t.Fatalf("pending-Approval Node blocker entities = %+v, want %+v", got, wantNode)
-	}
-	if got := workflowGraphSaveBlockerEntities(preview.Blockers, "edge_task_references"); len(got) != 0 {
-		t.Fatalf("pending-Approval Branch blocker entities = %+v, want none", got)
+	resumed, err := applyPendingApproval(t, store, ctx, pending.ID)
+	if err != nil || len(resumed.Mutation.Created) != 1 || resumed.Mutation.Created[0].EnteredByEdgeID == nil || *resumed.Mutation.Created[0].EnteredByEdgeID != replacementID {
+		t.Fatalf("Approval should resume via the replacement Branch: %+v, %v", resumed, err)
 	}
 }
 
@@ -519,14 +435,14 @@ func TestWorkflowGraphSaveAllowsAddingTransitionFromActiveSource(t *testing.T) {
 			name: "transition group",
 			mutate: func(workflowID runtimeids.WorkflowID, agentID workflow.NodeID, spareDoneID workflow.NodeID, req *WorkflowGraphSaveRequest) {
 				groupID := testTransitionGroupID("group-added-" + workflowID.String())
-				req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+				req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 					ID:           groupID,
 					WorkflowID:   workflowID,
 					SourceNodeID: agentID,
 					TransitionID: "added",
 					DisplayName:  "Added",
 				})
-				req.Edges = append(req.Edges, EdgeRecord{
+				req.Edges = append(req.Edges, workflow.Edge{
 					ID:                testEdgeID("edge-added-" + workflowID.String()),
 					WorkflowID:        workflowID,
 					TransitionGroupID: groupID,
@@ -539,7 +455,7 @@ func TestWorkflowGraphSaveAllowsAddingTransitionFromActiveSource(t *testing.T) {
 		{
 			name: "edge",
 			mutate: func(workflowID runtimeids.WorkflowID, _ workflow.NodeID, spareDoneID workflow.NodeID, req *WorkflowGraphSaveRequest) {
-				req.Edges = append(req.Edges, EdgeRecord{
+				req.Edges = append(req.Edges, workflow.Edge{
 					ID:                testEdgeID("edge-added-" + workflowID.String()),
 					WorkflowID:        workflowID,
 					TransitionGroupID: testTransitionGroupID("group-done-" + workflowID.String()),
@@ -651,17 +567,17 @@ func TestWorkflowGraphSaveAllowsReassigningExistingEdgeToActiveSource(t *testing
 			NodeRecord{ID: spareBranchBID, WorkflowID: workflowID, Key: "spare_b", Kind: workflow.NodeKindAgent, DisplayName: "Spare B", SubagentRole: "coder"},
 		)
 		req.TransitionGroups = append(req.TransitionGroups,
-			TransitionGroupRecord{ID: spareRouteGroupID, WorkflowID: workflowID, SourceNodeID: planID, TransitionID: "spare", DisplayName: "Spare"},
-			TransitionGroupRecord{ID: spareSplitGroupID, WorkflowID: workflowID, SourceNodeID: spareSourceID, TransitionID: "spare_split", DisplayName: "Split"},
-			TransitionGroupRecord{ID: spareBranchAGroupID, WorkflowID: workflowID, SourceNodeID: spareBranchAID, TransitionID: "join_spare_a", DisplayName: "Join"},
-			TransitionGroupRecord{ID: spareBranchBGroupID, WorkflowID: workflowID, SourceNodeID: spareBranchBID, TransitionID: "join_spare_b", DisplayName: "Join"},
+			workflow.TransitionGroup{ID: spareRouteGroupID, WorkflowID: workflowID, SourceNodeID: planID, TransitionID: "spare", DisplayName: "Spare"},
+			workflow.TransitionGroup{ID: spareSplitGroupID, WorkflowID: workflowID, SourceNodeID: spareSourceID, TransitionID: "spare_split", DisplayName: "Split"},
+			workflow.TransitionGroup{ID: spareBranchAGroupID, WorkflowID: workflowID, SourceNodeID: spareBranchAID, TransitionID: "join_spare_a", DisplayName: "Join"},
+			workflow.TransitionGroup{ID: spareBranchBGroupID, WorkflowID: workflowID, SourceNodeID: spareBranchBID, TransitionID: "join_spare_b", DisplayName: "Join"},
 		)
 		req.Edges = append(req.Edges,
-			EdgeRecord{ID: testEdgeID("edge-spare-route-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareRouteGroupID, Key: "spare", TargetNodeID: spareSourceID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Route spare work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: reassignedEdgeID, WorkflowID: workflowID, TransitionGroupID: spareSplitGroupID, Key: "spare_a", TargetNodeID: spareBranchAID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare A.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-spare-split-b-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareSplitGroupID, Key: "spare_b", TargetNodeID: spareBranchBID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare B.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-spare-a-join-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareBranchAGroupID, Key: "join_a", TargetNodeID: joinID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-spare-b-join-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareBranchBGroupID, Key: "join_b", TargetNodeID: joinID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-route-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareRouteGroupID, Key: "spare", TargetNodeID: spareSourceID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Route spare work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: reassignedEdgeID, WorkflowID: workflowID, TransitionGroupID: spareSplitGroupID, Key: "spare_a", TargetNodeID: spareBranchAID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare A.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-split-b-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareSplitGroupID, Key: "spare_b", TargetNodeID: spareBranchBID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare B.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-a-join-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareBranchAGroupID, Key: "join_a", TargetNodeID: joinID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-b-join-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareBranchBGroupID, Key: "join_b", TargetNodeID: joinID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
 		)
 	})
 	task := createDefaultTask(t, ctx, store, binding.ProjectID)
@@ -703,14 +619,14 @@ func TestWorkflowGraphSaveAllowsReassigningExistingTransitionGroupToActiveSource
 			NodeRecord{ID: spareDoneID, WorkflowID: workflowID, Key: "spare_done", Kind: workflow.NodeKindTerminal, DisplayName: "Spare Done"},
 		)
 		req.TransitionGroups = append(req.TransitionGroups,
-			TransitionGroupRecord{ID: spareRouteGroupID, WorkflowID: workflowID, SourceNodeID: agentID, TransitionID: "spare", DisplayName: "Spare"},
-			TransitionGroupRecord{ID: spareKeepGroupID, WorkflowID: workflowID, SourceNodeID: spareAgentID, TransitionID: "spare_done", DisplayName: "Done"},
-			TransitionGroupRecord{ID: reassignedGroupID, WorkflowID: workflowID, SourceNodeID: spareAgentID, TransitionID: "spare_reassigned", DisplayName: "Spare Done"},
+			workflow.TransitionGroup{ID: spareRouteGroupID, WorkflowID: workflowID, SourceNodeID: agentID, TransitionID: "spare", DisplayName: "Spare"},
+			workflow.TransitionGroup{ID: spareKeepGroupID, WorkflowID: workflowID, SourceNodeID: spareAgentID, TransitionID: "spare_done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: reassignedGroupID, WorkflowID: workflowID, SourceNodeID: spareAgentID, TransitionID: "spare_reassigned", DisplayName: "Spare Done"},
 		)
 		req.Edges = append(req.Edges,
-			EdgeRecord{ID: testEdgeID("edge-spare-route-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareRouteGroupID, Key: "spare", TargetNodeID: spareAgentID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-spare-keep-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareKeepGroupID, Key: "done", TargetNodeID: workflow.NodeIDOf(done), ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-spare-reassigned-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: reassignedGroupID, Key: "spare_done", TargetNodeID: spareDoneID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-route-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareRouteGroupID, Key: "spare", TargetNodeID: spareAgentID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do spare work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-keep-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: spareKeepGroupID, Key: "done", TargetNodeID: workflow.NodeIDOf(done), ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-spare-reassigned-" + workflowID.String()), WorkflowID: workflowID, TransitionGroupID: reassignedGroupID, Key: "spare_done", TargetNodeID: spareDoneID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
 		)
 	})
 	task := createDefaultTask(t, ctx, store, binding.ProjectID)
@@ -755,11 +671,11 @@ func TestWorkflowGraphSaveAllowsRemovingCompletedSessionNode(t *testing.T) {
 				req.Edges[index].PromptTemplate = "Review the work."
 			}
 		}
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID: reviewDoneGroupID, WorkflowID: workflowID, SourceNodeID: reviewID,
 			TransitionID: "finish", DisplayName: "Done",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID: reviewDoneEdgeID, WorkflowID: workflowID, TransitionGroupID: reviewDoneGroupID,
 			Key: "finish", TargetNodeID: workflow.NodeIDOf(done), ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
 		})
@@ -902,7 +818,7 @@ func TestWorkflowGraphSaveConfirmationIncludesNodeGroupCountAndImpactChangedEnti
 	f := newGraphSaveFixture(t, createFanoutJoinWorkflow)
 	nodeGroupID := testGraphEntityID("group-parallel-" + f.workflowID.String())
 	addGroup := f.request(f.record.Version, false, f.def)
-	addGroup.NodeGroups = append(addGroup.NodeGroups, NodeGroupRecord{
+	addGroup.NodeGroups = append(addGroup.NodeGroups, workflow.NodeGroup{
 		ID:          nodeGroupID,
 		WorkflowID:  f.workflowID,
 		Key:         "parallel",
@@ -946,7 +862,7 @@ func TestWorkflowGraphSaveConfirmationIncludesNodeGroupCountAndImpactChangedEnti
 	}
 
 	wrong := confirmWorkflowGraphSaveRequest(req, preview.Impact)
-	wrong.ExpectedRemovedNodeGroupCount--
+	wrong.Confirmation.RemovedNodeGroupCount--
 	blocked := f.save(t, wrong)
 	wantImpactChangedEntities := []WorkflowGraphEntityReference{
 		{EntityType: WorkflowGraphEntityTypeEdge, EntityID: string(edgeID)},
@@ -989,7 +905,7 @@ func TestWorkflowGraphSaveSupportsMetadataAndNoopRevisions(t *testing.T) {
 
 func TestWorkflowGraphSaveRoundTripsExecutionTargetPolicy(t *testing.T) {
 	f := newGraphSaveFixture(t, createValidWorkflow)
-	if f.record.ExecutionTargetPolicy.Mode != workflow.ExecutionTargetModeAskOnFirstExecution || f.def.ExecutionTargetPolicy.Mode != workflow.ExecutionTargetModeAskOnFirstExecution {
+	if f.record.ExecutionTargetPolicy.Mode != workflowcontract.ExecutionTargetModeAskOnFirstExecution || f.def.ExecutionTargetPolicy.Mode != workflowcontract.ExecutionTargetModeAskOnFirstExecution {
 		t.Fatalf("created workflow policy = record=%+v definition=%+v, want ask_on_first_execution", f.record.ExecutionTargetPolicy, f.def.ExecutionTargetPolicy)
 	}
 
@@ -998,7 +914,7 @@ func TestWorkflowGraphSaveRoundTripsExecutionTargetPolicy(t *testing.T) {
 	custom.Metadata = &WorkflowGraphSaveMetadata{
 		Name:                  f.record.Name,
 		Description:           f.record.Description,
-		ExecutionTargetPolicy: &workflow.ExecutionTargetPolicy{Mode: workflow.ExecutionTargetModeCustomRef, CustomRef: &customRef},
+		ExecutionTargetPolicy: &workflow.ExecutionTargetPolicy{Mode: workflowcontract.ExecutionTargetModeCustomRef, CustomRef: &customRef},
 	}
 	customPreview := f.preview(t, custom)
 	if !customPreview.CanSave || customPreview.Version != f.record.Version {
@@ -1009,7 +925,7 @@ func TestWorkflowGraphSaveRoundTripsExecutionTargetPolicy(t *testing.T) {
 		t.Fatalf("custom policy save = %+v, want one metadata revision", customSaved)
 	}
 	updated, updatedRecord := f.current(t)
-	if updated.ExecutionTargetPolicy.Mode != workflow.ExecutionTargetModeCustomRef || updated.ExecutionTargetPolicy.CustomRef == nil || *updated.ExecutionTargetPolicy.CustomRef != customRef ||
+	if updated.ExecutionTargetPolicy.Mode != workflowcontract.ExecutionTargetModeCustomRef || updated.ExecutionTargetPolicy.CustomRef == nil || *updated.ExecutionTargetPolicy.CustomRef != customRef ||
 		updatedRecord.ExecutionTargetPolicy != updated.ExecutionTargetPolicy {
 		t.Fatalf("custom policy did not round-trip: definition=%+v record=%+v", updated.ExecutionTargetPolicy, updatedRecord.ExecutionTargetPolicy)
 	}
@@ -1019,14 +935,14 @@ func TestWorkflowGraphSaveRoundTripsExecutionTargetPolicy(t *testing.T) {
 	combined.Metadata = &WorkflowGraphSaveMetadata{
 		Name:                  updatedRecord.Name,
 		Description:           updatedRecord.Description,
-		ExecutionTargetPolicy: &workflow.ExecutionTargetPolicy{Mode: workflow.ExecutionTargetModeHead},
+		ExecutionTargetPolicy: &workflow.ExecutionTargetPolicy{Mode: workflowcontract.ExecutionTargetModeHead},
 	}
 	combinedSaved := f.save(t, combined)
 	if !combinedSaved.Saved || combinedSaved.Version != updatedRecord.Version+1 {
 		t.Fatalf("combined policy/graph save = %+v, want exactly one version increment", combinedSaved)
 	}
 	afterCombined, afterCombinedRecord := f.current(t)
-	if afterCombined.ExecutionTargetPolicy.Mode != workflow.ExecutionTargetModeHead || afterCombined.ExecutionTargetPolicy.CustomRef != nil ||
+	if afterCombined.ExecutionTargetPolicy.Mode != workflowcontract.ExecutionTargetModeHead || afterCombined.ExecutionTargetPolicy.CustomRef != nil ||
 		afterCombinedRecord.ExecutionTargetPolicy != afterCombined.ExecutionTargetPolicy {
 		t.Fatalf("non-custom policy should clear custom ref: definition=%+v record=%+v", afterCombined.ExecutionTargetPolicy, afterCombinedRecord.ExecutionTargetPolicy)
 	}
@@ -1046,10 +962,10 @@ func TestWorkflowGraphSaveRoundTripsExecutionTargetPolicy(t *testing.T) {
 	incomplete.Metadata = &WorkflowGraphSaveMetadata{
 		Name:                  afterCombinedRecord.Name,
 		Description:           afterCombinedRecord.Description,
-		ExecutionTargetPolicy: &workflow.ExecutionTargetPolicy{Mode: workflow.ExecutionTargetModeCustomRef},
+		ExecutionTargetPolicy: &workflow.ExecutionTargetPolicy{Mode: workflowcontract.ExecutionTargetModeCustomRef},
 	}
 	incompletePreview := f.preview(t, incomplete)
-	if !incompletePreview.CanSave || !hasWorkflowValidationCode(incompletePreview.ValidationErrors, workflow.CodeExecutionTargetCustomRefRequired) {
+	if !incompletePreview.CanSave || !hasWorkflowValidationCode(incompletePreview.ValidationResults[workflow.ValidationContextDraft].Errors, workflow.CodeExecutionTargetCustomRefRequired) {
 		t.Fatalf("incomplete custom ref preview = %+v, want saveable semantic validation", incompletePreview)
 	}
 	incompleteSaved := f.save(t, incomplete)
@@ -1172,7 +1088,7 @@ func TestWorkflowGraphSavePersistsSemanticallyInapplicableSelectorForDraftFixup(
 		t.Fatalf("semantically inapplicable selector save = %+v, want saved draft", saved)
 	}
 	foundDiagnostic := false
-	for _, diagnostic := range saved.ValidationErrors {
+	for _, diagnostic := range saved.ValidationResults[workflow.ValidationContextDraft].Errors {
 		if diagnostic.Code == workflow.CodeAssigneeSelectionInapplicable {
 			foundDiagnostic = true
 			if diagnostic.BlocksContext {
@@ -1181,7 +1097,7 @@ func TestWorkflowGraphSavePersistsSemanticallyInapplicableSelectorForDraftFixup(
 		}
 	}
 	if !foundDiagnostic {
-		t.Fatalf("save diagnostics = %+v, want Assignee applicability diagnostic", saved.ValidationErrors)
+		t.Fatalf("save diagnostics = %+v, want Assignee applicability diagnostic", saved.ValidationResults[workflow.ValidationContextDraft].Errors)
 	}
 	updated, _ := f.current(t)
 	edge := edgeByKey(t, updated, "done")
@@ -1206,14 +1122,14 @@ func TestWorkflowGraphSaveAcceptsClientGeneratedTopologyIDsAndRejectsCollisions(
 		DisplayName:  "Client Generated",
 		SubagentRole: workflow.DefaultAgentRole,
 	})
-	req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+	req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 		ID:           groupID,
 		WorkflowID:   f.workflowID,
 		SourceNodeID: testNodeID("node-agent-" + f.workflowID.String()),
 		TransitionID: "client_generated",
 		DisplayName:  "Client Generated",
 	})
-	req.Edges = append(req.Edges, EdgeRecord{
+	req.Edges = append(req.Edges, workflow.Edge{
 		ID:                edgeID,
 		WorkflowID:        f.workflowID,
 		TransitionGroupID: groupID,
@@ -1275,7 +1191,7 @@ func TestWorkflowGraphSaveValidatesAndPersistsV1NodeGroups(t *testing.T) {
 	f := newGraphSaveFixture(t, createFanoutJoinWorkflow)
 	groupID := testGraphEntityID("group-parallel-" + f.workflowID.String())
 	req := f.request(f.record.Version, false, f.def)
-	req.NodeGroups = append(req.NodeGroups, NodeGroupRecord{ID: groupID, WorkflowID: f.workflowID, Key: "parallel", DisplayName: new("Parallel")})
+	req.NodeGroups = append(req.NodeGroups, workflow.NodeGroup{ID: groupID, WorkflowID: f.workflowID, Key: "parallel", DisplayName: new("Parallel")})
 	req.Nodes = setWorkflowGraphSaveNodeGroup(req.Nodes, testNodeID("node-impl-a-"+f.workflowID.String()), groupID)
 	req.Nodes = setWorkflowGraphSaveNodeGroup(req.Nodes, testNodeID("node-impl-b-"+f.workflowID.String()), groupID)
 	req.Nodes = setWorkflowGraphSaveNodeGroup(req.Nodes, testNodeID("node-join-"+f.workflowID.String()), groupID)
@@ -1288,11 +1204,11 @@ func TestWorkflowGraphSaveValidatesAndPersistsV1NodeGroups(t *testing.T) {
 	if savedRecord.Version != f.record.Version+1 {
 		t.Fatalf("valid node group version = %d, want %d", savedRecord.Version, f.record.Version+1)
 	}
-	if len(savedDef.NodeGroups) != 1 || len(savedDef.NodeGroups[0].MemberNodeIDs) != 3 {
-		t.Fatalf("saved node groups = %+v, want one group with three members", savedDef.NodeGroups)
-	}
-	if savedGroupID, present := workflow.NodeGroupID(nodeByID(t, savedDef, testNodeID("node-join-"+f.workflowID.String()))); !present || savedGroupID != groupID {
-		t.Fatalf("saved join group id not persisted: %+v", nodeByID(t, savedDef, testNodeID("node-join-"+f.workflowID.String())))
+	for _, key := range []string{"node-impl-a-", "node-impl-b-", "node-join-"} {
+		node := nodeByID(t, savedDef, testNodeID(key+f.workflowID.String()))
+		if savedGroupID, present := workflow.NodeGroupID(node); !present || savedGroupID != groupID {
+			t.Fatalf("saved node group id not persisted: %+v", node)
+		}
 	}
 
 	invalid := f.request(savedRecord.Version, false, savedDef)
@@ -1307,7 +1223,7 @@ func TestWorkflowGraphSaveOptionalGroupNameRoundtrip(t *testing.T) {
 	f := newGraphSaveFixture(t, createFanoutJoinWorkflow)
 	groupID := testGraphEntityID("optional-group-" + f.workflowID.String())
 	req := f.request(f.record.Version, false, f.def)
-	req.NodeGroups = append(req.NodeGroups, NodeGroupRecord{ID: groupID, WorkflowID: f.workflowID, Key: "parallel"})
+	req.NodeGroups = append(req.NodeGroups, workflow.NodeGroup{ID: groupID, WorkflowID: f.workflowID, Key: "parallel"})
 	for _, key := range []string{"node-impl-a-", "node-impl-b-", "node-join-"} {
 		req.Nodes = setWorkflowGraphSaveNodeGroup(req.Nodes, testNodeID(key+f.workflowID.String()), groupID)
 	}
@@ -1343,11 +1259,11 @@ func TestWorkflowGraphSaveRejectsTerminalOutgoingTransition(t *testing.T) {
 	agentID := testNodeID("node-agent-" + f.workflowID.String())
 	groupID := testTransitionGroupID("group-invalid-terminal-" + f.workflowID.String())
 	req := f.request(f.record.Version, false, f.def)
-	req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+	req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 		ID: groupID, WorkflowID: f.workflowID, SourceNodeID: terminalID,
 		TransitionID: "invalid", DisplayName: "Invalid",
 	})
-	req.Edges = append(req.Edges, EdgeRecord{
+	req.Edges = append(req.Edges, workflow.Edge{
 		ID:         testEdgeID("edge-invalid-terminal-" + f.workflowID.String()),
 		WorkflowID: f.workflowID, TransitionGroupID: groupID,
 		Key: "invalid", TargetNodeID: agentID,
@@ -1359,7 +1275,7 @@ func TestWorkflowGraphSaveRejectsTerminalOutgoingTransition(t *testing.T) {
 	result := f.save(t, req)
 	if result.Saved ||
 		workflowGraphSaveBlockerCount(result.Blockers, "validation_failed") == 0 ||
-		!hasWorkflowValidationCode(result.ValidationErrors, workflow.CodeTerminalHasOutgoingEdge) {
+		!hasWorkflowValidationCode(result.ValidationResults[workflow.ValidationContextDraft].Errors, workflow.CodeTerminalHasOutgoingEdge) {
 		t.Fatalf("terminal-outgoing graph save = %+v, want terminal-sink validation blocker", result)
 	}
 }
@@ -1380,11 +1296,11 @@ func TestWorkflowGraphSaveAcceptsAgentSelfLoop(t *testing.T) {
 	groupID := testTransitionGroupID("group-agent-loop-" + f.workflowID.String())
 	edgeID := testEdgeID("edge-agent-loop-" + f.workflowID.String())
 	req := f.request(f.record.Version, false, f.def)
-	req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+	req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 		ID: groupID, WorkflowID: f.workflowID, SourceNodeID: agentID,
 		TransitionID: "retry", DisplayName: "Retry",
 	})
-	req.Edges = append(req.Edges, EdgeRecord{
+	req.Edges = append(req.Edges, workflow.Edge{
 		ID: edgeID, WorkflowID: f.workflowID, TransitionGroupID: groupID,
 		Key: "retry", TargetNodeID: agentID,
 		AssigneeSelection: workflow.AssigneeSelectionPreviousNode,

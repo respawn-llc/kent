@@ -12,6 +12,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/metadata"
 	metadatamigrations "core/server/metadata/migrations"
+	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/shared/runtimeids"
 
@@ -248,37 +249,15 @@ UPDATE workflow_edges SET prompt_template = 'Continue the task' WHERE target_nod
 	if err != nil {
 		t.Fatalf("ListPendingApprovals after migration: %v", err)
 	}
-	if len(approvals) != 1 || len(approvals[0].Branches) != 2 {
-		t.Fatalf("migrated approvals = %+v, want one two-branch approval", approvals)
+	if len(approvals) != 1 || len(approvals[0].Branches) != 0 {
+		t.Fatalf("migrated approvals = %+v, want the pending Approval without obsolete targets", approvals)
 	}
 	approval := approvals[0]
 	if approval.SourceSessionID == nil || approval.SourceSessionID.String() != sourceSessionID {
 		t.Fatalf("migrated approval source Session = %v, want %q", approval.SourceSessionID, sourceSessionID)
 	}
-	for _, branch := range approval.Branches {
-		targetBranchKey, branchScoped := branch.Target.CurrentNode.Reference.TransitionBranchKey()
-		if !branchScoped || targetBranchKey != branch.TransitionBranchKey {
-			t.Fatalf("migrated approval branch = %+v, want target scoped to frozen branch key", branch)
-		}
-		switch branch.TransitionBranchKey {
-		case "split_a":
-			if branch.Target.CurrentNode.SessionID != nil ||
-				branch.ContextSourceResolution.TargetSession.Kind() != workflow.TargetSessionIntentCreate ||
-				branch.ContextSourceResolution.ActiveSource.Kind() != workflow.MaterializedContinuationSourceDeferredSelf {
-				t.Fatalf("migrated new-session branch = %+v, want no retained Session", branch)
-			}
-		case "split_b":
-			resolvedSessionID, reused := branch.ContextSourceResolution.TargetSession.SessionID()
-			if branch.Target.CurrentNode.SessionID == nil ||
-				branch.Target.CurrentNode.SessionID.String() != sourceSessionID ||
-				!reused ||
-				resolvedSessionID.String() != sourceSessionID ||
-				branch.ContextSourceResolution.ActiveSource.Kind() != workflow.MaterializedContinuationSourceExact {
-				t.Fatalf("migrated continuation branch = %+v, want retained Session %q with exact frozen source", branch, sourceSessionID)
-			}
-		default:
-			t.Fatalf("migrated unexpected approval branch = %+v", branch)
-		}
+	if approval.ChoiceAvailable() {
+		t.Fatalf("deleted choice was reported available: %+v", approval)
 	}
 
 	_, err = store.PlanPendingApproval(t.Context(), approval.ID)
@@ -537,7 +516,7 @@ func migrateLegacyCurrentStateDatabase(t *testing.T, root string, db *sql.DB) *m
 	if _, err := provider.Up(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	store, err := metadata.NewStore(root, db)
+	store, err := metadata.NewStore(root, db, session.FileRecordStorage())
 	if err != nil {
 		t.Fatal(err)
 	}

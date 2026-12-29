@@ -22,6 +22,7 @@ const (
 	ToolPresentationDefault     ToolPresentationKind = "default"
 	ToolPresentationShell       ToolPresentationKind = "shell"
 	ToolPresentationAskQuestion ToolPresentationKind = "ask_question"
+	ToolPresentationWebSearch   ToolPresentationKind = "web_search"
 )
 
 type ToolCallRenderBehavior string
@@ -55,13 +56,17 @@ type ToolRenderHint struct {
 }
 
 type ToolCallMeta struct {
-	ToolName               string
-	Presentation           ToolPresentationKind
-	RenderBehavior         ToolCallRenderBehavior
-	IsShell                bool
-	UserInitiated          bool
-	Command                string
-	CompactText            string
+	ToolName       string
+	Presentation   ToolPresentationKind
+	RenderBehavior ToolCallRenderBehavior
+	IsShell        bool
+	UserInitiated  bool
+	Command        string
+	CompactText    string
+	// Shell interaction facts come from the accepted arguments.
+	ShellInput             *string `json:"-"`
+	ShellSessionID         *int64  `json:"-"`
+	ShellPollMs            *int64  `json:"-"`
 	InlineMeta             string
 	TimeoutLabel           string
 	PatchPresentation      *patchformat.Presentation
@@ -211,13 +216,17 @@ func (m *ToolCallMeta) Valid() bool {
 		return false
 	}
 	switch m.Presentation {
-	case ToolPresentationDefault, ToolPresentationShell, ToolPresentationAskQuestion:
+	case ToolPresentationDefault, ToolPresentationShell, ToolPresentationAskQuestion, ToolPresentationWebSearch:
 	default:
 		return false
 	}
 	switch m.RenderBehavior {
 	case "", ToolCallRenderBehaviorDefault, ToolCallRenderBehaviorShell, ToolCallRenderBehaviorAskQuestion:
 	default:
+		return false
+	}
+	if m.ShellInput != nil &&
+		(m.ToolName != string(toolspec.ToolWriteStdin) || *m.ShellInput == "") {
 		return false
 	}
 	if patchFamily && !m.PatchPresentation.Valid() {

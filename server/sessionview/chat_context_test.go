@@ -50,7 +50,7 @@ func TestReadDormantSessionChatContextUsesExactExecutionRootAndBoundedFacts(t *t
 	settings.ModelContextWindow = 100_000
 	settings.ContextCompactionThresholdTokens = 75_000
 	settings.CompactionMode = config.CompactionModeLocal
-	resolver := &sessionChatContextWorkspaceResolver{app: testsetup.ProgrammaticConfig(t, settings)}
+	resolver := &sessionChatContextWorkspaceResolver{app: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)}
 	target := availableSessionExecutionTarget(executionRoot)
 	service := NewService(newTestSessionResolver(store), nil, staticExecutionTargetResolver{target: target}, nil).
 		WithChatContextWorkspaceResolver(resolver)
@@ -141,10 +141,8 @@ func TestReadDormantSessionChatContextUsesProductionPersistenceResolverWithoutEv
 	persistenceRoot := t.TempDir()
 	workspaceRoot := t.TempDir()
 	metadataStore := testsetup.OpenStore(t, persistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspaceRoot)
+
 	store, err := session.Create(
 		filepath.Join(persistenceRoot, "projects", binding.ProjectID, "sessions"),
 		filepath.Base(binding.CanonicalRoot),
@@ -173,7 +171,7 @@ func TestReadDormantSessionChatContextUsesProductionPersistenceResolverWithoutEv
 		nil,
 		metadataStore, nil,
 	).WithChatContextWorkspaceResolver(&sessionChatContextWorkspaceResolver{
-		app: testsetup.ProgrammaticConfig(t, settings),
+		app: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 	})
 
 	got, err := service.ReadSessionChatContext(t.Context(), sessionChatContextSessionID(t, store))

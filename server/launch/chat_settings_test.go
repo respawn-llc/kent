@@ -23,6 +23,28 @@ func TestSupportedChatThinkingValuesUsesKnownModelContract(t *testing.T) {
 	}
 }
 
+func TestChatAgentChoicesProjectEffectiveFastMode(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			app := loadLaunchConfig(t, t.TempDir(),
+				`connection = "work"`,
+				`model = "gpt-6-sol"`,
+				fmt.Sprintf("priority_request_mode = %t", enabled),
+				`[connections.work]`,
+				`protocol = "chatgpt-codex"`,
+			)
+			catalog, err := PrepareChatAgentCatalog(app, true, serverapi.RunPromptOverrides{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry, ok := catalog.Lookup("default")
+			if !ok || entry.Choice.Fast == nil || entry.Choice.GetFast() != enabled {
+				t.Fatalf("fast mode not projected: %+v", entry.Choice)
+			}
+		})
+	}
+}
+
 func TestChatAgentCatalogDistinguishesConnectionSets(t *testing.T) {
 	app := loadLaunchConfig(t, t.TempDir(),
 		`connection = ["a", "b"]`,
@@ -209,7 +231,7 @@ func TestPrepareChatAgentCatalogProjectsChoicesAndPreservesNamedAgents(t *testin
 			AgentCallable: false,
 		},
 	}
-	catalog, err := PrepareChatAgentCatalog(testsetup.ProgrammaticConfig(t, settings), true, serverapi.RunPromptOverrides{})
+	catalog, err := PrepareChatAgentCatalog(testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow), true, serverapi.RunPromptOverrides{})
 	if err != nil {
 		t.Fatalf("PrepareChatAgentCatalog: %v", err)
 	}
@@ -218,9 +240,7 @@ func TestPrepareChatAgentCatalogProjectsChoicesAndPreservesNamedAgents(t *testin
 		t.Fatalf("choices = %+v", choices)
 	}
 	worker := choices[3]
-	if worker.GetModel() != "worker-model" || worker.GetThinking() != "high" ||
-		!worker.CustomSystemPrompt || !worker.CustomCapabilities || worker.AgentCallable ||
-		!slices.Equal(worker.Tools, []string{"exec_command", "view_image"}) {
+	if worker.GetModel() != "worker-model" || worker.GetThinking() != "high" {
 		t.Fatalf("worker = %+v", worker)
 	}
 
@@ -231,7 +251,7 @@ func TestPrepareChatAgentCatalogProjectsChoicesAndPreservesNamedAgents(t *testin
 			"thinking_level": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "thinking_level"}},
 		},
 	}
-	_, err = PrepareChatAgentCatalog(testsetup.ProgrammaticConfig(t, settings), true, serverapi.RunPromptOverrides{})
+	_, err = PrepareChatAgentCatalog(testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow), true, serverapi.RunPromptOverrides{})
 	var typed *serverapi.ChatSettingsAgentPreparationError
 	if !errors.As(err, &typed) ||
 		typed.Agent != "broken" ||

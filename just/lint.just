@@ -43,6 +43,17 @@ desktop mode="":
     fi
     just build _desktop-compiler
 
+mobile mode="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{mode}}" in
+        --dry-run) auto_correct=false ;;
+        "") auto_correct=true ;;
+        *) echo "Usage: just lint mobile [--dry-run]" >&2; exit 2 ;;
+    esac
+    cd apps/mobile
+    exec ./gradlew :detekt :androidApp:lintDebug :shared:lint "-Pkent.detektAutoCorrect=$auto_correct"
+
 tui mode="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -92,6 +103,7 @@ _desktop-native command="check" *args:
     if [ "{{command}}" = "fmt" ]; then
         cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml {{args}}
     else
+        just _gen-descriptor
         cargo {{command}} --manifest-path apps/desktop/src-tauri/Cargo.toml --locked {{args}}
     fi
 

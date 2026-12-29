@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode"
@@ -49,6 +50,16 @@ func newFileAccessPolicyForTest(t *testing.T, config FileAccessPolicyConfig) *Fi
 func nonTemporaryDirectoryForTest(t *testing.T) string {
 	t.Helper()
 	return testsetup.NonTemporaryDirectory(t, "kent-file-access-", IsPathInTemporaryDir)
+}
+
+func setUserHomeForFileAccessTest(t *testing.T, home string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("LOCALAPPDATA", nonTemporaryDirectoryForTest(t))
+		return
+	}
+	t.Setenv("HOME", home)
 }
 
 func TestFileAccessLearnsAttachedRootUntilRuntimeEnds(t *testing.T) {
@@ -407,7 +418,12 @@ func TestFileAccessPolicySurfacesDenialAndApprovalFailure(t *testing.T) {
 
 func TestFileAccessPolicyPathDenyWinsBeforeEveryAllowPath(t *testing.T) {
 	workspace := nonTemporaryDirectoryForTest(t)
-	deniedRoot := t.TempDir()
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	deniedRoot := filepath.Join(home, ".cache", "protected")
+	if err := os.MkdirAll(deniedRoot, 0o755); err != nil {
+		t.Fatalf("create denied cache root: %v", err)
+	}
 	target := filepath.Join(deniedRoot, "file.txt")
 	policyConfig, err := CompileLiteralTreePathDenyPolicy(deniedRoot, "deny generated")
 	if err != nil {
@@ -505,7 +521,12 @@ func TestFileAccessPolicyPathIdentityFailurePrecedesApproval(t *testing.T) {
 }
 
 func TestFileAccessPolicyMutationDeniesForeignManagedWorktreeBeforeApproval(t *testing.T) {
-	base := nonTemporaryDirectoryForTest(t)
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	base := filepath.Join(home, ".cache", "worktrees")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatalf("create managed worktree base: %v", err)
+	}
 	current := filepath.Join(base, "current")
 	foreign := filepath.Join(base, "foreign")
 	for _, root := range []string{current, foreign} {

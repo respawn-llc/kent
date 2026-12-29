@@ -20,6 +20,7 @@ import {
   projectOpeningTab,
   useDesktopSettings,
   writeLastProjectContentTab,
+  useStatusController,
 } from "@/app-facade";
 import {
   directionalBoundary,
@@ -80,6 +81,7 @@ function ProjectContentTabs({
 }>) {
   const navigation = useAppNavigation();
   const { t } = useTranslation();
+  const { push } = useStatusController();
   const { storageNamespace } = useAppServices();
   const settings = useDesktopSettings();
   const [tab, setTab] = useState<ProjectContentTab>(() => {
@@ -111,7 +113,14 @@ function ProjectContentTabs({
                 ariaLabel: t("chat.newChat"),
                 children: <Plus size={14} />,
                 onClick: () => {
-                  void navigation.openNewChat(projectID);
+                  void navigation.openNewChat(projectID).catch((error: unknown) => {
+                    push({
+                      id: "new-chat-navigation-error",
+                      tone: "danger",
+                      title: t("states.error"),
+                      body: errorMessage(error),
+                    });
+                  });
                 },
               },
             },
@@ -155,7 +164,9 @@ function SessionList({
 }>) {
   const { t } = useTranslation();
   const visible = sessionGroups.filter((group) => query.presence[group] === true);
-  const pending = !query.disclosureReady || sessionGroups.some((group) => query.groups[group].isPending);
+  const pending = query.disclosureReady
+    ? visible.length === 0 && sessionGroups.some((group) => query.groups[group].isPending)
+    : query.disclosureError === null;
   return (
     <div className="flex h-full min-h-0 flex-col gap-[var(--space-1)] px-[var(--space-4)] py-[var(--space-4)]">
       {query.pageError === null ? null : (
@@ -206,10 +217,8 @@ function SessionList({
             read={query.read}
           />
         ))}
-      {visible.length === 0 && pending ? (
-        <InfiniteListBoundary direction="initial" state={{ state: "loading" }} />
-      ) : null}
-      {visible.length === 0 && !pending && query.pageError === null ? (
+      {pending ? <InfiniteListBoundary direction="initial" state={{ state: "loading" }} /> : null}
+      {query.disclosureReady && visible.length === 0 && !pending && query.pageError === null ? (
         <EmptyState
           body={t("home.prototype.noSessionsBody")}
           fullPage={false}
@@ -362,7 +371,7 @@ function SessionCatalogRow({
 }>) {
   const { t } = useTranslation();
   const nativeChat = useNativeChatOpening();
-  const title = sessionDisplayTitle(session, (id) => t("home.subagentTitle", { id }));
+  const title = sessionDisplayTitle({ ...session, category }, (id) => t("home.subagentTitle", { id }));
   const pending = nativeChat.pendingSessionID === session.id;
   const target = { projectID, sessionID: session.id };
   return (

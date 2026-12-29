@@ -16,6 +16,22 @@ type GenerationRetrySchedule struct {
 	StreamStalls []time.Duration
 }
 
+const (
+	providerOverloadRetryInitialDelay = 20 * time.Second
+	providerOverloadRetryMaximumDelay = 5 * time.Minute
+	overloadRetryWindow               = 20 * time.Minute
+)
+
+// GenerationRetryPolicy selects one mutually exclusive generation retry mode.
+type GenerationRetryPolicy uint8
+
+const (
+	RetryOrdinary GenerationRetryPolicy = iota
+	RetrySingleAttempt
+	// RetryAgentStep includes bounded provider-overload retries.
+	RetryAgentStep
+)
+
 func DefaultGenerationRetrySchedule() GenerationRetrySchedule {
 	return GenerationRetrySchedule{
 		Failures:     []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second},
@@ -26,20 +42,23 @@ func DefaultGenerationRetrySchedule() GenerationRetrySchedule {
 type GenerationAttempt func(context.Context, StreamCallbacks, func()) (Response, error)
 
 type GenerationRetryOptions struct {
-	Schedule          GenerationRetrySchedule
-	SingleAttempt     bool
-	NonRetryable      func(error) bool
-	Callbacks         StreamCallbacks
-	OnAttemptReset    func()
-	OnAttemptFinished func()
+	Schedule       GenerationRetrySchedule
+	Policy         GenerationRetryPolicy
+	Callbacks      StreamCallbacks
+	OnAttemptReset func()
 }
 
 // GenerateWithRetry owns generation-attempt policy; callers retain observation
 // and streaming presentation around each provider attempt.
 func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options GenerationRetryOptions) (Response, error) {
-	var lastErr error
-	for i := 0; ; i++ {
-		var emitted, reasoningEmitted bool
+	var emitted bool
+	reset := func() {
+		if emitted && options.OnAttemptReset != nil {
+			options.OnAttemptReset()
+		}
+	}
+	return retryProvider(ctx, options.Schedule, options.Policy, reset, func() (Response, error) {
+		emitted = false
 		var done atomic.Bool
 		callbacks := options.Callbacks
 		if options.Callbacks.OnAssistantSourceComplete != nil {
@@ -65,7 +84,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 				if done.Load() {
 					return
 				}
-				reasoningEmitted = true
+				emitted = true
 				options.Callbacks.OnReasoningSummaryDelta(delta)
 			}
 		}
@@ -78,54 +97,88 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 				options.Callbacks.OnOutputItem(item)
 			}
 		}
-		resp, err := attempt(ctx, callbacks, func() {
+		return attempt(ctx, callbacks, func() {
 			done.Store(true)
-			if options.OnAttemptFinished != nil {
-				options.OnAttemptFinished()
-			}
 		})
+	})
+}
+
+var ErrProviderObservation = errors.New("provider observation failed")
+
+func RetryDecision(ctx context.Context, schedule GenerationRetrySchedule, attempt func() (DecisionResult, error)) (DecisionResult, error) {
+	return retryProvider(ctx, schedule, RetryOrdinary, func() {}, attempt)
+}
+
+func retryProvider[T any](ctx context.Context, schedule GenerationRetrySchedule, policy GenerationRetryPolicy, reset func(), attempt func() (T, error)) (T, error) {
+	var zero T
+	var lastErr error
+	ordinaryRetries := 0
+	var overloadWindowDeadline *time.Time
+	nextOverloadRetryDelay := providerOverloadRetryInitialDelay
+	for {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		resp, err := attempt()
 		if err != nil && ctx.Err() != nil {
-			return Response{}, ctx.Err()
+			return zero, ctx.Err()
 		}
 		if err == nil {
 			return resp, nil
 		}
-		if options.NonRetryable != nil && options.NonRetryable(err) {
-			return Response{}, err
+		if errors.Is(err, ErrProviderObservation) {
+			return zero, err
 		}
-		reset := func() {
-			if (emitted || reasoningEmitted) && options.OnAttemptReset != nil {
-				options.OnAttemptReset()
-			}
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		var socketReadTimeout *responsesSocketReadTimeout
+		if errors.Is(err, context.Canceled) ||
+			(errors.Is(err, context.DeadlineExceeded) && !errors.As(err, &socketReadTimeout)) {
 			reset()
-			return Response{}, err
+			return zero, err
 		}
-		if IsNonRetriableModelError(err) || IsContextLengthOverflowError(err) {
-			if !HasHTTPStatus(err, 400) {
-				reset()
-			}
-			return Response{}, err
+		providerOverloadRetry := policy == RetryAgentStep && IsLongRetryError(err)
+		if providerOverloadRetry && overloadWindowDeadline == nil {
+			deadline := time.Now().Add(overloadRetryWindow)
+			overloadWindowDeadline = &deadline
+		}
+		if !providerOverloadRetry && (IsNonRetriableModelError(err) || IsContextLengthOverflowError(err)) {
+			reset()
+			return zero, err
 		}
 		reset()
 		lastErr = err
-		if options.SingleAttempt {
-			return Response{}, err
+		if policy == RetrySingleAttempt {
+			return zero, err
 		}
-		delays := options.Schedule.Failures
-		if errors.Is(err, ErrModelStreamStalled) {
-			delays = options.Schedule.StreamStalls
+		var delay time.Duration
+		if providerOverloadRetry {
+			delay = nextOverloadRetryDelay
+			if delay >= time.Until(*overloadWindowDeadline) {
+				break
+			}
+		} else {
+			delays := schedule.Failures
+			if errors.Is(err, ErrModelStreamStalled) {
+				delays = schedule.StreamStalls
+			}
+			if llmerrors.IsMessageLimitError(err) {
+				delays = delays[:min(len(delays), 3)]
+			}
+			index := ordinaryRetries
+			ordinaryRetries++
+			if index >= len(delays) {
+				break
+			}
+			delay = delays[index]
 		}
-		if llmerrors.IsMessageLimitError(err) {
-			delays = delays[:min(len(delays), 3)]
+		if err := rpcwire.WaitForRetry(ctx, delay); err != nil {
+			return zero, err
 		}
-		if i >= len(delays) {
-			break
-		}
-		if err := rpcwire.WaitForRetry(ctx, delays[i]); err != nil {
-			return Response{}, err
+		if providerOverloadRetry {
+			if !time.Now().Before(*overloadWindowDeadline) {
+				break
+			}
+			nextOverloadRetryDelay = min(nextOverloadRetryDelay*2, providerOverloadRetryMaximumDelay)
 		}
 	}
-	return Response{}, fmt.Errorf("model generation failed after retries: %w", lastErr)
+	return zero, fmt.Errorf("model request failed after retries: %w", lastErr)
 }

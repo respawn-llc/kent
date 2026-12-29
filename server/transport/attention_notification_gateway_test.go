@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	testharness "core/internal/testharness/testsetup"
 	"core/server/attentionnotify"
 	"core/server/core"
@@ -25,7 +26,7 @@ func TestGatewayAttentionSubscriptionAllowsMissingProviderCredentials(t *testing
 	app, server, _ := newGatewayTestServerWithAuth(t, false)
 	defer func() { _ = app.Close() }()
 	defer server.Close()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +43,7 @@ func TestGatewayAttentionReadsAllowMissingProviderCredentials(t *testing.T) {
 	defer func() { _ = appCore.Close() }()
 	defer server.Close()
 	task := createGatewaySearchableTask(t, appCore)
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,9 +72,9 @@ func TestGatewayRemoteAttentionDesktopRouteIsRootGlobalAndKeepsQuestionsLiveOnly
 	activateGatewayController(t, appCore, sessionTwo.Meta().SessionID)
 
 	beginGatewayPendingPrompt(t, broker, sessionOne.Meta().SessionID, gatewayTaskBatchAskRequest("old-ask", "project-old", "task-old", sessionOne.Meta().SessionID))
-	remote, err := remoteclient.DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	desktop, err := remote.SubscribeAttentionNotifications(context.Background(), &emptypb.Empty{})
@@ -142,9 +143,9 @@ func TestGatewayRemoteSessionAttentionReceivesAuthorizedGenericPrompt(t *testing
 	sessionStore := createGatewayAuthoritativeSession(t, appCore)
 	activateGatewayController(t, appCore, sessionStore.Meta().SessionID)
 
-	remote, err := remoteclient.DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	sub, err := remote.SubscribeSessionAttentionNotifications(context.Background(), &attentionpb.SubscribeRequest{SessionId: sessionStore.Meta().SessionID})
@@ -197,25 +198,21 @@ func beginGatewayPendingPrompt(t *testing.T, broker *attentionnotify.Broker, ses
 		kind = clientui.AttentionNotificationKindApproval
 	}
 	target := clientui.AttentionNotificationTarget{Kind: clientui.AttentionNotificationTargetSessionPrompt, ProjectID: "project-1", SessionID: sessionID}
-	scope := attentionnotify.RoutingScope{Kind: attentionnotify.RoutingSessionPrompt, SessionID: sessionID}
 	if request.AttentionTarget != nil && request.AttentionTarget.Kind == clientui.AttentionNotificationTargetWorkflowTask {
 		target = *request.AttentionTarget
-		scope = attentionnotify.RoutingScope{Kind: attentionnotify.RoutingWorkflowTask, TaskID: target.TaskID, SessionID: sessionID}
 	}
 	notification := clientui.AttentionNotification{
-		ID:   clientui.AttentionNotificationID{Kind: kind, UUID: request.ToolCallID},
-		Kind: kind, OccurredAt: time.Now().UTC(), Revision: 1, Target: target,
+		ID:         clientui.AttentionNotificationID{Kind: kind, UUID: string(request.ToolCallID)},
+		OccurredAt: time.Now().UTC(), Revision: 1, Target: target,
 	}
 	if kind == clientui.AttentionNotificationKindApproval {
 		notification.Approval = &clientui.AttentionNotificationApprovalState{Message: textutil.Value(request.Question)}
 	} else {
 		notification.Question = &clientui.AttentionNotificationQuestionState{
-			PreparedAskIDs: []string{request.ToolCallID}, MaterializedAskIDs: []string{request.ToolCallID},
-			CurrentUnresolvedAskIDs: []string{request.ToolCallID}, Preview: request.Question,
-			DisplayCount: 1, MaterializedCount: 1,
+			Preview: request.Question, DisplayCount: 1,
 		}
 	}
-	if err := broker.PublishPending(scope, notification); err != nil {
+	if err := broker.PublishPending(notification); err != nil {
 		t.Fatalf("publish pending prompt: %v", err)
 	}
 }
@@ -234,16 +231,15 @@ func gatewayTaskBatchAskRequest(askID string, projectID string, taskID string, s
 	currentNodeID := "node-" + taskID
 	workflowID := runtimeids.NewWorkflowID()
 	return askquestion.AskQuestionRequest{
-		ToolCallID: askID,
+		ToolCallID: runtimeids.ToolCallID(askID),
 		StepID:     gatewayAttentionStepID,
 		Question:   "Task question?",
 		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:              askquestion.AskQuestionOriginModelTool,
-			StepID:              gatewayAttentionStepID,
-			ToolCallID:          askID,
-			BatchToolCallIDs:    []string{askID},
-			CandidateOrdinal:    0,
-			PreparedPromptCount: 1,
+			Origin:           askquestion.AskQuestionOriginModelTool,
+			StepID:           gatewayAttentionStepID,
+			ToolCallID:       runtimeids.ToolCallID(askID),
+			BatchToolCallIDs: []string{askID},
+			CandidateOrdinal: 0,
 		},
 		AttentionTarget: &clientui.AttentionNotificationTarget{
 			Kind:          clientui.AttentionNotificationTargetWorkflowTask,

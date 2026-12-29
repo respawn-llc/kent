@@ -90,9 +90,9 @@ func writeRetainedMutableBand(
 	retainedHeight int,
 	lines []string,
 	redrawableSemanticPrompt bool,
-) {
+) bool {
 	if retainedHeight <= 0 {
-		return
+		return false
 	}
 	retainedStartRow := terminalHeight - retainedHeight + 1
 	fmt.Fprintf(builder, "\x1b[%d;1H", retainedStartRow)
@@ -109,6 +109,7 @@ func writeRetainedMutableBand(
 		}
 		builder.WriteString(line)
 	}
+	return redrawableSemanticPrompt
 }
 
 func writeImmutableRowsAboveMutableBand(

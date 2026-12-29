@@ -2,14 +2,17 @@ package core
 
 import (
 	"context"
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimeactivity"
 	"core/server/runtimewire"
+	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/transport"
 	"core/shared/apicontract"
@@ -22,7 +25,6 @@ import (
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/protocol"
 	"core/shared/runtimeids"
-	"core/shared/serverapi"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/workflowcontract"
@@ -52,9 +54,10 @@ const (
 type catalogFixture struct {
 	app     *Core
 	binding metadata.Binding
+	factory runtimewire.RuntimeClientFactory
 }
 
-func newCatalogFixture(t *testing.T, factory runtimewire.RuntimeClientFactoryFunc) catalogFixture {
+func newCatalogFixture(t *testing.T, factory runtimewire.RuntimeClientFactory) catalogFixture {
 	t.Helper()
 	resolved, err := serverbootstrap.ResolveConfig(serverbootstrap.Request{
 		WorkspaceRoot: t.TempDir(),
@@ -64,13 +67,11 @@ func newCatalogFixture(t *testing.T, factory runtimewire.RuntimeClientFactoryFun
 		t.Fatal(err)
 	}
 	store := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), resolved.Config.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, resolved.Config.WorkspaceRoot)
 	return catalogFixture{
 		app:     newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: store, RuntimeClientFactory: factory}),
 		binding: binding,
+		factory: factory,
 	}
 }
 
@@ -127,13 +128,27 @@ func (f catalogFixture) registered(t *testing.T, category projectpb.SessionCateg
 func (f catalogFixture) registeredWithVisibility(t *testing.T, category projectpb.SessionCategory, at time.Time, visible bool) string {
 	t.Helper()
 	id := f.durableWithVisibility(t, category, visible)
-	if err := f.app.SessionRuntimeClient().ActivateSessionRuntime(t.Context(), serverapi.SessionRuntimeActivateRequest{
-		SessionID: requestfixture.SessionID(t, id),
-		SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{
-			ActiveSettings: f.app.Config().Settings, Source: f.app.Config().Source,
-			QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(false),
-			EnabledToolIDs: toolspec.IDStrings([]toolspec.ID{toolspec.ToolAskQuestion, toolspec.ToolViewImage}),
+	workspace := f.binding.CanonicalRoot
+	filesystem, err := runtimewire.NewFilesystemContext(workspace, workspace, f.binding.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := f.app.Config()
+	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: workspace, FilesystemContext: filesystem, ClientFactory: f.factory,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings: cfg.Settings, Source: cfg.Source,
+				QuestionsEnabled: true,
+				EnabledTools:     []toolspec.ID{toolspec.ToolAskQuestion, toolspec.ToolViewImage},
+			},
 		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.runtimeAuthority.OpenRuntime(t.Context(), sessionruntime.RuntimeOpenRequest{
+		SessionID: requestfixture.SessionID(t, id), Runtime: &plan,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +165,7 @@ func (f catalogFixture) registeredWithVisibility(t *testing.T, category projectp
 	return id
 }
 
-func catalogNoModel(t *testing.T) runtimewire.RuntimeClientFactoryFunc {
+func catalogNoModel(t *testing.T) runtimewire.RuntimeClientFactory {
 	return func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 		return newChatSettingsBoundaryLLMClient(), nil
 	}
@@ -168,7 +183,7 @@ func (f catalogFixture) publish(id string, state runtimepb.ActivityState) {
 	case catalogIdle:
 		activity.QueueAccepting = true
 	}
-	f.app.bundles.Runtime.runtimeRegistry.PublishRuntimeReadModelUpdate(id, &runtimepb.ReadModelUpdate{
+	f.app.runtimeRegistry.PublishRuntimeReadModelUpdate(id, &runtimepb.ReadModelUpdate{
 		Version: runtimeactivity.NextReadModelVersion(id), Activity: activity,
 	})
 }
@@ -233,10 +248,7 @@ func assertCatalogPage(t *testing.T, page *projectpb.SessionPageSuccess, group *
 
 func TestSessionCatalogGroupPageMembershipAndPagination(t *testing.T) {
 	f := newCatalogFixture(t, catalogNoModel(t))
-	second, err := f.app.MetadataStore().RegisterWorkspaceBinding(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := testsetup.ProjectForWorkspace(t, f.app.MetadataStore(), t.TempDir())
 	// Metadata imports advance recency monotonically; keep these controlled
 	// timestamps above the creation times assigned by the live Runtime.
 	base := time.Now().UTC().Add(24 * time.Hour)
@@ -518,11 +530,8 @@ func TestSessionCatalogGroupEntryVersionBeforeSubscription(t *testing.T) {
 			if got := readVersion(catalogMain); !proto.Equal(got, version) {
 				t.Errorf("different category advanced main version: %v -> %v", version, got)
 			}
-			foreignBinding, err := f.app.MetadataStore().RegisterWorkspaceBinding(t.Context(), t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			foreign := catalogFixture{app: f.app, binding: foreignBinding}
+			foreignBinding := testsetup.ProjectForWorkspace(t, f.app.MetadataStore(), t.TempDir())
+			foreign := catalogFixture{app: f.app, binding: foreignBinding, factory: f.factory}
 			foreignID := foreign.registered(t, catalogMain, base)
 			foreignBefore := catalogVersion(t, f.page(t, foreignBinding.ProjectID, catalogMain, &attention, nil, nil))
 			foreign.publish(foreignID, catalogWaiting)
@@ -603,7 +612,7 @@ func TestSessionCatalogGroupMembershipSwapKeepsActiveCardinality(t *testing.T) {
 func TestSessionCatalogGroupDrainPageWhilePublisherHeld(t *testing.T) {
 	f := newCatalogFixture(t, catalogNoModel(t))
 	id := f.registered(t, catalogMain, time.Now())
-	reg := f.app.bundles.Runtime.runtimeRegistry
+	reg := f.app.runtimeRegistry
 	published := make(chan workflowcontract.Event, 1)
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -625,7 +634,7 @@ func TestSessionCatalogGroupDrainPageWhilePublisherHeld(t *testing.T) {
 		return nil
 	})
 	done := make(chan error, 1)
-	go func() { done <- f.app.bundles.Runtime.runtimeAuthority.Close(context.Background()) }()
+	go func() { done <- f.app.runtimeAuthority.Close(context.Background()) }()
 	select {
 	case event := <-published:
 		if event.ProjectID == nil || *event.ProjectID != f.binding.ProjectID || event.Resource != workflowcontract.EventResourceSessionCatalog {
@@ -679,15 +688,34 @@ func TestSessionCatalogGroupDrainPageWhilePublisherHeld(t *testing.T) {
 	assertCatalogPage(t, f.page(t, f.binding.ProjectID, catalogMain, &group, nil, nil), &group, false, nil)
 }
 
-func TestSessionCatalogGroupDrainPublishesEntriesThroughStore(t *testing.T) {
+func TestSessionCatalogGroupDrainPublishesEntriesWhileMetadataPoolBusy(t *testing.T) {
 	f := newCatalogFixture(t, catalogNoModel(t))
 	id := f.registered(t, catalogMain, time.Now())
 	sub := f.subscribe(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	if err := f.app.bundles.Runtime.runtimeAuthority.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+
+	// A draining Runtime must be able to publish both transitions even
+	// when no metadata connection is available to read its Project.
+	func() {
+		db := f.app.MetadataStore().DB()
+		db.SetMaxOpenConns(1)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		done := make(chan error, 1)
+		go func() { done <- f.app.runtimeAuthority.Close(ctx) }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("Runtime retirement waited for a metadata connection")
+		}
+	}()
 	for _, group := range []projectpb.SessionGroup{catalogActive, catalogInactive} {
 		event := nextCatalogEvent(t, sub, true)
 		if event.GetProjectId() != f.binding.ProjectID || event.SessionGroupEntry.Category != catalogMain || event.SessionGroupEntry.Group != group {
@@ -748,7 +776,7 @@ func TestSessionCatalogGroupRemoteFlatRecency(t *testing.T) {
 	t.Cleanup(server.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client, err := remoteclient.DialRemoteURL(ctx, "ws"+server.URL[len("http"):])
+	client, err := remoteclient.DialRemote(ctx, remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}

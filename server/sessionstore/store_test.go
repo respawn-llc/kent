@@ -25,7 +25,7 @@ func appendSessionTestRecord(
 		t.Fatalf("persist store before materializing event log: %v", err)
 	}
 	log := mustMaterializeSessionTestEventLog(t, store)
-	record, _, err := log.AppendRecord(&stepID, payload)
+	record, _, err := log.BorrowTranscriptWriter().AppendRecord(&stepID, payload)
 	if err != nil {
 		t.Fatalf("append typed event record: %v", err)
 	}
@@ -265,28 +265,6 @@ func TestLockedContractPersistenceIncludesPromptAndRequestSnapshots(t *testing.T
 	}
 }
 
-func TestCompactionReplacementPersistsFreshContractBoundary(t *testing.T) {
-	store := newSessionTestStore(t)
-	markSessionTestLocked(t, store, sessionTestLockedContract())
-
-	log, err := store.MaterializeEventLog()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, receipt, err := log.AppendHistoryReplacement(nil, HistoryReplacementRecord{
-		Engine: "local", Mode: CompactionModeManual,
-	}); err != nil || !receipt.Committed {
-		t.Fatalf("commit compaction replacement: receipt=%+v error=%v", receipt, err)
-	}
-	if locked := store.Meta().Locked; locked != nil {
-		t.Fatalf("in-memory locked contract = %+v, want absent", locked)
-	}
-	opened := mustOpenSessionTestStore(t, store)
-	if locked := opened.Meta().Locked; locked != nil {
-		t.Fatalf("persisted locked contract = %+v, want absent", locked)
-	}
-}
-
 func TestGenerationPreparationPreservesCurrentContract(t *testing.T) {
 	store := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, store)
@@ -300,7 +278,7 @@ func TestGenerationPreparationPreservesCurrentContract(t *testing.T) {
 		CompactionNumber: &count, CommittedEntryStart: &start,
 		CompactedOutput: &CompactedOutput{Summary: summary},
 	}
-	if _, receipt, err := log.AppendHistoryReplacement(nil, record); err != nil || !receipt.Committed {
+	if _, receipt, err := log.BorrowTranscriptWriter().AppendHistoryReplacement(nil, record); err != nil || !receipt.Committed {
 		t.Fatalf("save compaction: %+v, %v", receipt, err)
 	}
 	markSessionTestLocked(t, store, sessionTestLockedContract())
@@ -314,7 +292,7 @@ func TestGenerationPreparationPreservesCurrentContract(t *testing.T) {
 	context := GenerationContextRecord{AfterSummary: []MessageRecord{{
 		Role: MessageRoleDeveloper, Content: stringPointer("operation context"),
 	}}}
-	if _, receipt, err := log.AppendRecord(nil, context); err != nil || !receipt.Committed {
+	if _, receipt, err := log.BorrowTranscriptWriter().AppendRecord(nil, context); err != nil || !receipt.Committed {
 		t.Fatalf("prepare generation: %+v, %v", receipt, err)
 	}
 	after := mustOpenSessionTestStore(t, store).Meta()
@@ -343,7 +321,7 @@ func TestCompactedMetadataProjectionPreservesRetainedContextWithoutMutation(t *t
 		t.Fatal("compaction projection mutated retained metadata")
 	}
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, receipt, err := log.AppendHistoryReplacement(nil, HistoryReplacementRecord{
+	if _, receipt, err := log.BorrowTranscriptWriter().AppendHistoryReplacement(nil, HistoryReplacementRecord{
 		Engine: "local", Mode: CompactionModeManual,
 	}); err != nil || !receipt.Committed {
 		t.Fatalf("commit compaction: %+v, %v", receipt, err)
@@ -664,30 +642,13 @@ func TestMaterializeEventLogDoesNotPromoteUncommittedTail(t *testing.T) {
 	}
 }
 
-func TestAppendTypedBatchPersistsFirstPromptPreview(t *testing.T) {
-	store := newSessionTestStore(t)
-	log := mustMaterializeSessionTestEventLog(t, store)
-	stepID := "s1"
-	if _, receipt, err := log.AppendRecordsAtomic(&stepID, []EventRecordPayload{
-		sessionTestMessage(MessageRoleAssistant, "hello"),
-		sessionTestMessage(MessageRoleUser, "Atomic preview source\nmore"),
-	}); err != nil {
-		t.Fatalf("append typed batch: %v", err)
-	} else if !receipt.Committed {
-		t.Fatal("append typed batch returned an uncommitted receipt")
-	}
-	if got := store.Meta().FirstPromptPreview; got != "Atomic preview source" {
-		t.Fatalf("preview = %q, want %q", got, "Atomic preview source")
-	}
-}
-
 func TestAppendTypedBatchReportsUncommittedEventLogFailure(t *testing.T) {
 	store := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, store)
 	filemode.MustBlockEventLogAppends(t, store.eventsFP)
 
 	stepID := "s1"
-	events, receipt, err := log.AppendRecordsAtomic(&stepID, []EventRecordPayload{
+	events, receipt, err := log.BorrowTranscriptWriter().AppendRecordsAtomic(&stepID, []EventRecordPayload{
 		sessionTestMessage(MessageRoleUser, "must not commit"),
 	})
 	if err == nil {
@@ -724,7 +685,7 @@ func TestAppendTypedBatchReportsCommittedObserverFailure(t *testing.T) {
 	log := mustMaterializeSessionTestEventLog(t, store)
 	observer.err = os.ErrPermission
 	stepID := "s1"
-	events, receipt, err := log.AppendRecordsAtomic(&stepID, []EventRecordPayload{
+	events, receipt, err := log.BorrowTranscriptWriter().AppendRecordsAtomic(&stepID, []EventRecordPayload{
 		sessionTestMessage(MessageRoleUser, "committed despite observer failure"),
 	})
 	if err == nil {
@@ -926,7 +887,7 @@ func TestForkAtUserMessageDerivesReminderIssuedFromReplayedHistory(t *testing.T)
 			parent := newSessionTestStore(t)
 			parentLog := mustMaterializeSessionTestEventLog(t, parent)
 			stepID := "replay"
-			if _, receipt, err := parentLog.AppendRecordsAtomic(&stepID, tc.events); err != nil {
+			if _, receipt, err := parentLog.BorrowTranscriptWriter().AppendRecordsAtomic(&stepID, tc.events); err != nil {
 				t.Fatalf("append typed replay fixture: %v", err)
 			} else if !receipt.Committed {
 				t.Fatal("typed replay fixture was not committed")

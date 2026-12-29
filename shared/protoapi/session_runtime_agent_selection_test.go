@@ -9,13 +9,54 @@ import (
 
 	"core/shared/config"
 	"core/shared/protoapi"
-	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
+	invocationpb "core/shared/protoapi/gen/kent/api/invocation"
 	"core/shared/serverapi"
 	"core/shared/textutil"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
+
+func TestIdleResumePolicySurvivesRuntimeSettingsTransport(t *testing.T) {
+	root, workspace := t.TempDir(), t.TempDir()
+	app, err := config.Load(workspace, workspace, config.LoadOptions{ConfigRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seconds := range []int{3600, 2, 0, 31_536_000} {
+		settings := app.Settings
+		settings.IdleResumeReminderSeconds = seconds
+		wire, err := protoapi.SessionSettingsToProto(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := proto.Marshal(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		received := &configurationpb.Settings{}
+		if err := proto.Unmarshal(data, received); err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := protoapi.SessionSettingsFromProto(received)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if decoded.IdleResumeReminderSeconds != seconds {
+			t.Fatalf("runtime threshold after transport = %d, want %d", decoded.IdleResumeReminderSeconds, seconds)
+		}
+	}
+}
+
+func TestIdleResumeSettingsTransportRejectsOutOfRangeThreshold(t *testing.T) {
+	for _, seconds := range []int64{-1, 31_536_001} {
+		wire := testSessionSettings(t)
+		wire.IdleResumeReminderSeconds = seconds
+		if err := protoapi.Validate(wire); err == nil {
+			t.Fatalf("out-of-range idle threshold %d accepted by Settings contract", seconds)
+		}
+	}
+}
 
 func TestRoleDeclarationsSurviveSettingsTransportUnderEnvironmentOverride(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
@@ -91,7 +132,7 @@ func TestToolSelectionGeneratedOriginValidation(t *testing.T) {
 	}
 }
 
-func TestRuntimeAgentSelectionRolePresence(t *testing.T) {
+func TestInvocationAgentRolePresence(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		role  *string
@@ -104,18 +145,7 @@ func TestRuntimeAgentSelectionRolePresence(t *testing.T) {
 		{name: "blank role", role: textutil.Value(" ")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			encoded, err := proto.Marshal(protoapi.SessionRuntimeAgentSelectionToProto(&serverapi.SessionRuntimeAgentSelection{
-				AgentRole: test.role,
-				Baseline:  serverapi.SessionRuntimeChatSettings{Supervisor: "off", Thinking: "low"},
-			}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var wire sessionlaunchpb.SessionRuntimeAgentSelection
-			if err := proto.Unmarshal(encoded, &wire); err != nil {
-				t.Fatal(err)
-			}
-			err = protoapi.Validate(&wire)
+			invocation, err := protoapi.RunPromptOverridesToProto(serverapi.RunPromptOverrides{AgentRole: test.role})
 			if !test.valid {
 				if err == nil {
 					t.Fatal("present invalid role accepted")
@@ -125,7 +155,19 @@ func TestRuntimeAgentSelectionRolePresence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			selection, err := protoapi.SessionRuntimeAgentSelectionFromProto(&wire)
+			encoded, err := proto.Marshal(invocation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire invocationpb.RunPromptOverrides
+			if err := proto.Unmarshal(encoded, &wire); err != nil {
+				t.Fatal(err)
+			}
+			err = protoapi.Validate(&wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selection, err := protoapi.RunPromptOverridesFromProto(&wire)
 			if err != nil {
 				t.Fatal(err)
 			}

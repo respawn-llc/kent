@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	"core/shared/config"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
@@ -32,7 +33,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-func TestDialConfiguredRemotePrefersLocalUnixSocket(t *testing.T) {
+func TestDialRemotePrefersLocalUnixSocket(t *testing.T) {
 	handlerErrs := make(chan error, 8)
 	cfg := config.Connection{PersistenceRoot: t.TempDir(), ServerHost: "127.0.0.1", ServerPort: 1}
 	socketPath, ok, err := config.ServerLocalRPCSocketPath(cfg.PersistenceRoot)
@@ -47,19 +48,19 @@ func TestDialConfiguredRemotePrefersLocalUnixSocket(t *testing.T) {
 	})
 	defer shutdown()
 
-	remote, err := DialConfiguredRemote(context.Background(), cfg)
+	remote, err := DialRemote(context.Background(), ConfiguredTarget(cfg))
 	if err != nil {
-		t.Fatalf("DialConfiguredRemote: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
 	requireNoHandlerError(t, handlerErrs)
 }
 
-func TestDialConfiguredRemoteUnavailablePreservesAddressAndCause(t *testing.T) {
+func TestDialRemoteUnavailablePreservesAddressAndCause(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +70,7 @@ func TestDialConfiguredRemoteUnavailablePreservesAddressAndCause(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Connection{PersistenceRoot: t.TempDir(), ServerHost: "127.0.0.1", ServerPort: port}
-	remote, err := DialConfiguredRemote(t.Context(), cfg)
+	remote, err := DialRemote(t.Context(), ConfiguredTarget(cfg))
 	if remote != nil {
 		_ = remote.Close()
 		t.Fatal("unavailable server returned a connection")
@@ -87,19 +88,19 @@ func TestDialConfiguredRemoteUnavailablePreservesAddressAndCause(t *testing.T) {
 	}
 }
 
-func TestDialConfiguredRemoteCancellationIsNotServerUnavailable(t *testing.T) {
+func TestDialRemoteCancellationIsNotServerUnavailable(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := DialConfiguredRemote(ctx, config.Connection{
+	_, err := DialRemote(ctx, ConfiguredTarget(config.Connection{
 		PersistenceRoot: t.TempDir(), ServerHost: "127.0.0.1", ServerPort: 1,
-	})
+	}))
 	var unavailable *ServerUnavailableError
 	if !errors.Is(err, context.Canceled) || errors.As(err, &unavailable) {
 		t.Fatalf("cancellation was classified as a missing server: %v", err)
 	}
 }
 
-func TestDialConfiguredRemoteFallsBackToTCPWhenLocalUnixSocketMissing(t *testing.T) {
+func TestDialRemoteFallsBackToTCPWhenLocalUnixSocketMissing(t *testing.T) {
 	handlerErrs := make(chan error, 8)
 	server := httptest.NewServer(rpcwire.NewWebSocketTransport().Handler(func(ctx context.Context, conn rpcwire.Conn) {
 		serveProjectListRPC(ctx, conn, handlerErrs)
@@ -115,19 +116,19 @@ func TestDialConfiguredRemoteFallsBackToTCPWhenLocalUnixSocketMissing(t *testing
 		_ = os.Remove(socketPath)
 	}
 
-	remote, err := DialConfiguredRemote(context.Background(), cfg)
+	remote, err := DialRemote(context.Background(), ConfiguredTarget(cfg))
 	if err != nil {
-		t.Fatalf("DialConfiguredRemote: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
 	requireNoHandlerError(t, handlerErrs)
 }
 
-func TestDialConfiguredRemoteFallsBackToTCPWhenLocalUnixHandshakeStalls(t *testing.T) {
+func TestDialRemoteFallsBackToTCPWhenLocalUnixHandshakeStalls(t *testing.T) {
 	handlerErrs := make(chan error, 8)
 	server := httptest.NewServer(rpcwire.NewWebSocketTransport().Handler(func(ctx context.Context, conn rpcwire.Conn) {
 		serveProjectListRPC(ctx, conn, handlerErrs)
@@ -149,26 +150,26 @@ func TestDialConfiguredRemoteFallsBackToTCPWhenLocalUnixHandshakeStalls(t *testi
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	remote, err := DialConfiguredRemote(ctx, cfg)
+	remote, err := DialRemote(ctx, ConfiguredTarget(cfg))
 	if err != nil {
-		t.Fatalf("DialConfiguredRemote: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
-		t.Fatalf("DialConfiguredRemote elapsed = %v, want < 500ms", elapsed)
+		t.Fatalf("DialRemote elapsed = %v, want < 500ms", elapsed)
 	}
 	select {
 	case <-stallAccepted:
 	case <-time.After(time.Second):
 		t.Fatal("expected stalled unix listener accept")
 	}
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
 	requireNoHandlerError(t, handlerErrs)
 }
 
-func TestDialConfiguredRemoteHonorsExplicitTCPTargetOverDerivedLocalSocket(t *testing.T) {
+func TestDialRemoteHonorsExplicitTCPTargetOverDerivedLocalSocket(t *testing.T) {
 	tcpHandlerErrs := make(chan error, 8)
 	udsHandlerErrs := make(chan error, 8)
 	var tcpConnectionCount atomic.Int32
@@ -199,13 +200,13 @@ func TestDialConfiguredRemoteHonorsExplicitTCPTargetOverDerivedLocalSocket(t *te
 	})
 	defer shutdown()
 
-	remote, err := DialConfiguredRemote(context.Background(), cfg)
+	remote, err := DialRemote(context.Background(), ConfiguredTarget(cfg))
 	if err != nil {
-		t.Fatalf("DialConfiguredRemote: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
-	resp, err := remote.ListProjects(context.Background(), &emptypb.Empty{})
+	resp, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20})
 	if err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
@@ -312,8 +313,6 @@ func TestRemoteControlConnectionIsolatesCancellationAndMalformedFrames(t *testin
 					Outcome: &serverpb.GetReadinessResult_Success{Success: &serverpb.GetReadinessSuccess{
 						Readiness: &serverpb.Readiness{
 							Ready:           true,
-							ServerId:        "server-1",
-							ServerVersion:   "test",
 							ProtocolVersion: protocol.Version,
 						},
 					}},
@@ -347,6 +346,7 @@ func TestRemoteControlConnectionIsolatesCancellationAndMalformedFrames(t *testin
 					reportHandlerError(handlerErrs, "send late first response: %w", err)
 					return
 				}
+				<-conn.Closed()
 				return
 			case rpcwire.FrameText:
 				reportHandlerError(handlerErrs, "unexpected frame kind %d", event.Frame.Kind)
@@ -356,16 +356,16 @@ func TestRemoteControlConnectionIsolatesCancellationAndMalformedFrames(t *testin
 	}))
 	defer server.Close()
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	firstErr := make(chan error, 1)
 	go func() {
-		_, err := remote.ListProjects(cancelCtx, &emptypb.Empty{})
+		_, err := remote.ListProjects(cancelCtx, &projectpb.ProjectListRequest{Limit: 20})
 		firstErr <- err
 	}()
 
@@ -389,8 +389,8 @@ func TestRemoteControlConnectionIsolatesCancellationAndMalformedFrames(t *testin
 	if err := remote.callBinary(context.Background(), method, &emptypb.Empty{}, readiness); err != nil {
 		t.Fatalf("binary GetReadiness: %v", err)
 	}
-	if readiness.GetSuccess().GetReadiness().GetServerId() != "server-1" {
-		t.Fatalf("readiness = %+v, want server-1", readiness)
+	if !readiness.GetSuccess().GetReadiness().GetReady() {
+		t.Fatalf("readiness = %+v, want ready", readiness)
 	}
 	if got := connectionCount.Load(); got != 1 {
 		t.Fatalf("connectionCount = %d, want 1", got)
@@ -457,19 +457,19 @@ func TestRemoteReconnectsUnaryControlConnectionAfterDrop(t *testing.T) {
 	}))
 	defer server.Close()
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects: %v", err)
 	}
 	requireNoHandlerError(t, handlerErrs)
 	waitForRemoteControlDisconnect(t, remote, handlerErrs)
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects after reconnect: %v", err)
 	}
 	if got := connectionCount.Load(); got != 2 {
@@ -489,15 +489,13 @@ func TestRemoteSessionAttachmentSurvivesUnaryControlReconnect(t *testing.T) {
 		MainView: &runtimepb.MainView{
 			Version: version,
 			Status: &runtimepb.Status{
-				ReviewerFrequency:     "never",
-				ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_FRESH,
-				ThinkingLevel:         "medium", CompactionMode: "none",
+				ReviewerFrequency: "never",
+				ThinkingLevel:     "medium", CompactionMode: "none",
 				ContextUsage: &runtimepb.ContextUsage{WindowTokens: 1000},
 			},
 			Session: &runtimepb.SessionView{
-				Category:              projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
-				SessionId:             "11111111-1111-4111-8111-111111111111",
-				ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_FRESH,
+				Category:  projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
+				SessionId: "11111111-1111-4111-8111-111111111111",
 				ExecutionTarget: &worktreepb.SessionExecutionTarget{
 					WorkspaceId: proto.String("workspace-1"), WorkspaceName: "workspace",
 					WorkspaceRoot: "/workspace", WorkspaceAvailability: projectpb.ProjectAvailability_PROJECT_AVAILABILITY_AVAILABLE,
@@ -573,13 +571,13 @@ func TestRemoteSessionAttachmentSurvivesUnaryControlReconnect(t *testing.T) {
 	}))
 	defer server.Close()
 
-	remote, err := DialRemoteURLForSession(
+	remote, err := DialRemoteForSession(
 		context.Background(),
-		"ws"+server.URL[len("http"):],
+		WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		"11111111-1111-4111-8111-111111111111",
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForSession: %v", err)
+		t.Fatalf("DialRemoteForSession: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -648,22 +646,22 @@ func TestRemoteProjectRootAttachmentRejectsDifferentWorkspaceOnReconnect(t *test
 	}))
 	defer server.Close()
 
-	remote, err := DialRemoteURLForProjectWorkspace(
+	remote, err := DialRemoteForProjectWorkspace(
 		context.Background(),
-		"ws"+server.URL[len("http"):],
+		WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		"project-1",
 		"/workspace-a",
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProjectWorkspace: %v", err)
+		t.Fatalf("DialRemoteForProjectWorkspace: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("first ListProjects: %v", err)
 	}
 	waitForRemoteControlDisconnect(t, remote, handlerErrs)
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err == nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err == nil {
 		t.Fatal("reconnect with substituted workspace unexpectedly succeeded")
 	}
 	binding, present := remote.ProjectBinding()
@@ -772,9 +770,9 @@ func TestRemoteLiveStopUsesDedicatedConnWhileSubmitIsInFlight(t *testing.T) {
 	}))
 	defer server.Close()
 
-	remote, err := DialRemoteURLForProject(context.Background(), "ws"+server.URL[len("http"):], "project-1")
+	remote, err := DialRemoteForProject(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), "project-1")
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -828,7 +826,8 @@ func TestValidateIdentityRoot(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateIdentityRoot(tc.expected, tc.identity)
+			remote := &Remote{identity: tc.identity}
+			err := remote.RequireRoot(tc.expected)
 			if tc.wantErr {
 				if !errors.Is(err, ErrServerRootMismatch) {
 					t.Fatalf("validateIdentityRoot = %v, want ErrServerRootMismatch", err)
@@ -886,22 +885,22 @@ func TestRemoteReconnectRejectsChangedPersistenceRoot(t *testing.T) {
 	}))
 	defer server.Close()
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
 	if err := remote.RequireRoot("root-A"); err != nil {
 		t.Fatalf("RequireRoot: %v", err)
 	}
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("first ListProjects: %v", err)
 	}
 	requireNoHandlerError(t, handlerErrs)
 	waitForRemoteControlDisconnect(t, remote, handlerErrs)
 
-	if _, err := remote.ListProjects(context.Background(), &emptypb.Empty{}); !errors.Is(err, ErrServerRootMismatch) {
+	if _, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); !errors.Is(err, ErrServerRootMismatch) {
 		t.Fatalf("reconnect ListProjects = %v, want ErrServerRootMismatch", err)
 	}
 	requireNoHandlerError(t, handlerErrs)

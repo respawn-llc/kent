@@ -51,7 +51,7 @@ func TestEnsureTaskQuiescentRejectsPublishedExactExecution(t *testing.T) {
 		}
 		fixture := newCurrentNodeQuestionFixture(t)
 		reference := currentNodeReferenceForControllerTest(t, "task-live-script", "node-script")
-		handle := startLiveTestWorkflowScript(t, fixture.controller, fixture.authority, reference, sessionruntime.ScriptExecutionRequest{
+		handle := startLiveTestWorkflowScript(t, fixture.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 			Command: sessionruntime.ScriptCommand{
 				Path: shellPath,
 				Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
@@ -79,7 +79,7 @@ func TestEnsureTaskQuiescentRejectsPublishedExactExecution(t *testing.T) {
 		reference := currentNodeReferenceForControllerTest(t, "task-finalizing-script", "node-script")
 		finalizeEntered := make(chan struct{})
 		releaseFinalize := make(chan struct{})
-		handle := startLiveTestWorkflowScript(t, fixture.controller, fixture.authority, reference, sessionruntime.ScriptExecutionRequest{
+		handle := startLiveTestWorkflowScript(t, fixture.authority, reference, sessionruntime.DetachedScriptExecutionRequest{
 			Command: sessionruntime.ScriptCommand{Path: shellPath, Args: []string{"-c", "exit 0"}},
 			Finalize: func(context.Context, sessionruntime.ExecutionScope, sessionruntime.ScriptResult, error) error {
 				close(finalizeEntered)
@@ -181,54 +181,50 @@ type retainedSessionReactivationPublicationRunner struct {
 }
 
 func (r retainedSessionReactivationPublicationRunner) PrepareCurrentNode(_ context.Context, input workflowstore.CurrentNodeStartContext, _ workflowruntime.TaskPromptDelivery) (CurrentNodePreparation, error) {
-	return CurrentNodePreparation{Session: &workflowstore.PlannedCurrentNodeSession{CurrentNode: input.CurrentNode.Reference, SessionID: r.sessionID}}, nil
+	reference := input.CurrentNode.Reference
+	descriptor, err := session.NewOpenSessionDescriptor(r.sessionID)
+	if err != nil {
+		return CurrentNodePreparation{}, err
+	}
+	start := func(ctx context.Context, _ workflowruntime.TaskPromptDelivery, onRetire func(), controller *CurrentNodeController) (sessionruntime.ExecutionHandle, error) {
+		return r.authority.StartAgentExecution(ctx, sessionruntime.AgentExecutionRequest{
+			Descriptor: descriptor,
+			Workflow: &sessionruntime.WorkflowAgentExecution{
+				Reference: sessionruntime.WorkflowExecutionRef{
+					ProjectID:   "project-test",
+					WorkflowID:  currentNodeControllerTestWorkflowID,
+					CurrentNode: reference,
+				},
+				Config: &workflowruntime.CurrentNodeExecutionConfig{
+					PromptContract: workflowruntime.PromptContract{
+						Contract:       workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "next"}}},
+						CompletionMode: workflowruntime.CompletionModeTool,
+						Instructions: workflowruntime.TaskInstructions{
+							WorkflowID:  currentNodeControllerTestWorkflowID,
+							CurrentNode: reference,
+						},
+					},
+					Controller: controller,
+				},
+				OnRetire: onRetire,
+			},
+			Resource: sessionruntime.CurrentAgentResource{},
+			Runner: func(ctx context.Context, _ sessionruntime.ExecutionScope, _ sessionruntime.AgentRuntimeBridge) error {
+				<-ctx.Done()
+				return context.Cause(ctx)
+			},
+		})
+	}
+	planned := &workflowstore.PlannedCurrentNodeSession{CurrentNode: reference, SessionID: r.sessionID}
+	return NewAgentPreparation(planned, func(context.Context) (AgentStart, error) { return start, nil }), nil
 }
 
 func (retainedSessionReactivationPublicationRunner) PrepareScriptPublication(
 	context.Context,
 	workflow.CurrentNodeReference,
-	workflowruntime.Controller,
+	*CurrentNodeController,
 ) (CurrentNodeScriptPublication, error) {
 	return nil, nil
-}
-
-func (r retainedSessionReactivationPublicationRunner) StartAgentCurrentNode(
-	ctx context.Context,
-	reference workflow.CurrentNodeReference,
-	_ workflowruntime.TaskPromptDelivery,
-	_ CurrentNodeAssignmentSteer,
-	onRetire func(),
-	controller workflowruntime.Controller,
-) (sessionruntime.ExecutionHandle, error) {
-	descriptor, err := session.NewOpenSessionDescriptor(r.sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return r.authority.StartAgentExecution(ctx, sessionruntime.AgentExecutionRequest{
-		Descriptor: descriptor,
-		Workflow: &sessionruntime.WorkflowAgentExecution{
-			Reference: sessionruntime.WorkflowExecutionRef{
-				ProjectID:   "project-test",
-				WorkflowID:  currentNodeControllerTestWorkflowID,
-				CurrentNode: reference,
-			},
-			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Contract:       workflowruntime.CompletionContract{Transitions: []workflowruntime.CompletionTransition{{ID: "next"}}},
-				CompletionMode: workflowruntime.CompletionModeTool,
-				Controller:     controller,
-				Instructions: workflowruntime.TaskInstructions{
-					WorkflowID:  currentNodeControllerTestWorkflowID,
-					CurrentNode: reference,
-				},
-			},
-			OnRetire: onRetire,
-		},
-		Resource: sessionruntime.CurrentAgentResource{},
-		Runner: func(ctx context.Context, _ sessionruntime.ExecutionScope, _ sessionruntime.AgentRuntimeBridge) error {
-			<-ctx.Done()
-			return context.Cause(ctx)
-		},
-	})
 }
 
 func TestEnsureSessionExecutionJoinsConcurrentExplicitAdmission(t *testing.T) {
@@ -266,6 +262,12 @@ func TestEnsureSessionExecutionJoinsConcurrentExplicitAdmission(t *testing.T) {
 	nodes, err := store.Store.ListCurrentNodes(context.Background(), reference.TaskID)
 	if err != nil || len(nodes) != 1 || nodes[0].SessionID == nil {
 		t.Fatalf("committed target Session: %+v, %v", nodes, err)
+	}
+	if err := controller.EnsureTaskQuiescent(reference.TaskID); !errors.Is(err, ErrTaskExecutionNotQuiescent) {
+		t.Fatalf("Task quiescence before scope publication = %v, want busy", err)
+	}
+	if err := controller.Interrupt(context.Background(), InterruptSelector{TaskID: reference.TaskID}); !errors.Is(err, ErrNoInterruptibleExecution) {
+		t.Fatalf("Task Interrupt before scope publication = %v, want no live execution", err)
 	}
 	finished := make(chan error, 1)
 	go func() {
@@ -430,7 +432,7 @@ func TestCurrentNodeControllerAgentCompletionRequiresMatchingActiveProvenance(t 
 				}
 			}
 			if saved, err := task.store.SaveWorkflowGraph(t.Context(), graph); err != nil || !saved.Saved {
-				t.Fatalf("save completion graph: %+v, %v", saved.ValidationErrors, err)
+				t.Fatalf("save completion graph: %+v, %v", saved.ValidationResults[workflow.ValidationContextDraft].Errors, err)
 			}
 			current := task.moveBranches(t, task.branchPlan(t))[0]
 			source := current.Reference
@@ -516,7 +518,7 @@ func TestCurrentNodeControllerAgentCompletionRequiresMatchingActiveProvenance(t 
 			sessionID = assignedSessionID
 			close(start)
 			err = func() error {
-				_, waitErr := handle.Wait(context.Background())
+				waitErr := handle.Wait(context.Background())
 				return waitErr
 			}()
 			completionErr := <-completionResult
@@ -552,7 +554,6 @@ func mustAgentCompletionStepID(t *testing.T, raw string) runtimeids.StepID {
 }
 
 func TestCurrentNodeControllerRejectsProtocolViolationsAfterScopeRetires(t *testing.T) {
-	sessionID := runtimeids.NewSessionID()
 	store := &currentNodeControllerStore{}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
 	controller := newCurrentNodeControllerForTest(t, store, &countingCurrentNodeRunner{}, authority, 1)
@@ -561,19 +562,14 @@ func TestCurrentNodeControllerRejectsProtocolViolationsAfterScopeRetires(t *test
 		_ = authority.Close(context.Background())
 	})
 	request := workflowruntime.ViolationRequest{
-		ScopeID:   runtimeids.NewExecutionScopeID(),
-		SessionID: &sessionID,
-		Kind:      workflowruntime.ViolationKindInvalidCompletion,
-		MaxCount:  2,
+		ScopeID:  runtimeids.NewExecutionScopeID(),
+		MaxCount: 2,
 	}
 
 	if _, err := controller.RecordProtocolViolation(context.Background(), request); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
 		t.Fatalf("record retired-scope protocol violation error = %v, want %v", err, sessionruntime.ErrExecutionNoLongerLive)
 	}
-	if err := controller.ResetProtocolViolationBudget(context.Background(), workflowruntime.ViolationResetRequest{
-		ScopeID:   request.ScopeID,
-		SessionID: &sessionID,
-	}); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
+	if err := controller.ResetProtocolViolationBudget(request.ScopeID); !errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
 		t.Fatalf("reset retired-scope protocol violation error = %v, want %v", err, sessionruntime.ErrExecutionNoLongerLive)
 	}
 }
@@ -584,8 +580,8 @@ func TestCurrentNodeControllerSteersApprovalTargetBeforeStartingIt(t *testing.T)
 	store := queue.store()
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
 	runner := &countingCurrentNodeRunner{}
-	steerer := &recordingCurrentNodeAssignmentSteerer{}
-	store.assignment = steerer
+	assignments := &currentNodeAssignmentRecorder{}
+	store.assignment = assignments
 	controller := newCurrentNodeControllerWithConfigForTest(t, store, runner, authority, NewTaskMutationCoordinator(), CurrentNodeControllerConfig{
 		AgentConcurrency: 1,
 	})
@@ -597,12 +593,12 @@ func TestCurrentNodeControllerSteersApprovalTargetBeforeStartingIt(t *testing.T)
 	if err := queue.approve(context.Background(), controller, target.TaskID); err != nil {
 		t.Fatalf("ApplyPendingApproval: %v", err)
 	}
-	if got := steerer.references(); len(got) != 1 || !got[0].Equal(target) {
-		t.Fatalf("steered assignments = %+v, want %v", got, target)
-	}
 	testsetup.RequireUntil(t, time.Now().Add(3*time.Second), 10*time.Millisecond, func() bool {
 		return len(runner.promptDeliveries()) == 1
 	}, "approval target did not reach runner")
+	if got := assignments.references(); len(got) != 1 || !got[0].Equal(target) {
+		t.Fatalf("steered assignments = %+v, want %v", got, target)
+	}
 	if deliveries := runner.promptDeliveries(); len(deliveries) != 1 ||
 		deliveries[0] != workflowruntime.TaskPromptDeliveryAssignment {
 		t.Fatalf("fresh target prompt deliveries = %+v, want Assignment", deliveries)
@@ -616,7 +612,7 @@ func TestCurrentNodeControllerDoesNotMakeUnassignedApprovalTargetResumable(t *te
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
 	runner := &countingCurrentNodeRunner{}
 	cause := errors.New("assignment append failed")
-	store.assignment = &recordingCurrentNodeAssignmentSteerer{err: cause}
+	store.assignment = &currentNodeAssignmentRecorder{prepareErr: cause}
 	controller := newCurrentNodeControllerWithConfigForTest(t, store, runner, authority, NewTaskMutationCoordinator(), CurrentNodeControllerConfig{
 		AgentConcurrency: 1,
 	})

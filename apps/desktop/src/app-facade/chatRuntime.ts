@@ -134,7 +134,6 @@ export function createChatRuntimeModel(
     const observer = new QueryObserver(client, {
       ...chatMainViewQueryOptions(api, target, (read) => read.mainView),
       queryFn: async ({ signal }) => {
-        const metadataRevisionAtStart = get.once(projection).metadataRevision;
         const goalGenerationAtStart = goalGeneration;
         const read = await api.getMainView(target);
         if (signal.aborted) return read.mainView;
@@ -142,7 +141,6 @@ export function createChatRuntimeModel(
           admit({
             kind: "authoritative-read",
             read,
-            metadataRevisionAtStart,
             goalGenerationAtStart,
             currentGoalGeneration: goalGeneration,
           }) ?? read.mainView
@@ -196,19 +194,14 @@ export function createChatRuntimeModel(
               yield* transcript.receive(get, delivery.hydrationKind, delivery.hydration);
               owner.admit({ kind: "hydration", hydration: delivery.hydration });
               for (const row of delivery.hydration.TailSegment.Entries) {
-                if (row.Kind === "user" && row.User !== null)
-                  host.onUserInputCommitted?.(row.User.QueueItemIDs);
+                if (row.row.case === "user") host.onUserInputCommitted?.(row.row.value.queueItemIds);
               }
               get.set(observationState, { kind: "observing" });
             } else {
               yield* transcript.event(get, delivery.event, () => {
                 owner.admit({ kind: "event", event: delivery.event });
-                if (
-                  delivery.event.kind === "committed_row" &&
-                  delivery.event.payload.Kind === "user" &&
-                  delivery.event.payload.User !== null
-                )
-                  host.onUserInputCommitted?.(delivery.event.payload.User.QueueItemIDs);
+                if (delivery.event.kind === "committed_row" && delivery.event.payload.row.case === "user")
+                  host.onUserInputCommitted?.(delivery.event.payload.row.value.queueItemIds);
               });
             }
           }),

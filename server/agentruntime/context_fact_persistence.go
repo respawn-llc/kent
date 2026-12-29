@@ -3,18 +3,14 @@ package runtime
 import (
 	"fmt"
 
-	"core/server/sessionstore"
+	"core/server/agentruntime/internal/steering"
 )
 
-func (e *Engine) persistManualCompactEligibilityBestEffort(stepID string, eligible bool) {
-	if e == nil || e.store == nil {
-		return
-	}
-	if err := e.store.SetManualCompactEligibility(eligible); err != nil {
+func (e *Engine) markAgentStepBoundary(stepID string) {
+	e.compaction.SetManualCompactionEligible(true)
+	if err := e.store.SetManualCompactEligibility(true); err != nil {
 		e.reportContextFactPersistenceError(stepID, "manual Compact eligibility", err)
-		return
 	}
-	e.compactionRuntimeState().SetPresentedManualCompactEligibility(eligible)
 }
 
 func (e *Engine) persistCompletedCompactionFactsBestEffort(
@@ -28,16 +24,6 @@ func (e *Engine) persistCompletedCompactionFactsBestEffort(
 		e.reportContextFactPersistenceError(stepID, "completed compaction", err)
 		return
 	}
-	count := completedCompactionCount
-	eligible := false
-	e.compactionRuntimeState().SetContextFacts(sessionContextFacts(count, eligible))
-}
-
-func sessionContextFacts(count int, eligible bool) session.SessionContextFacts {
-	return session.SessionContextFacts{
-		CompletedCompactionCount: &count,
-		ManualCompactEligible:    &eligible,
-	}
 }
 
 func (e *Engine) reportContextFactPersistenceError(stepID, field string, err error) {
@@ -45,11 +31,7 @@ func (e *Engine) reportContextFactPersistenceError(stepID, field string, err err
 		return
 	}
 	diagnostic := fmt.Errorf("persist Session Context %s: %w", field, err)
-	if steerErr := e.steer(stepID, steerEventIntent(Event{
-		Kind:   EventContextFactsPersistFailed,
-		StepID: &stepID,
-		Error:  diagnostic.Error(),
-	})); steerErr != nil {
+	if steerErr := e.steer(stepID, steering.ContextFactsPersistFailed[*outputReducer](diagnostic.Error())); steerErr != nil {
 		e.surfaceRunError(fmt.Errorf("%w; surface diagnostic: %v", diagnostic, steerErr))
 	}
 }

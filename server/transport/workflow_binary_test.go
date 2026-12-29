@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
+	"core/internal/testharness/testsetup"
 	"core/server/core"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -17,10 +20,14 @@ import (
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
 	"core/shared/protoapi"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
+	serverpb "core/shared/protoapi/gen/kent/api/server"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/serverapi"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 
 	"github.com/google/uuid"
@@ -111,7 +118,7 @@ func TestTaskCreateSerializationConflictRoundTrip(t *testing.T) {
 	}
 	server := httptest.NewServer(gateway.Handler())
 	defer server.Close()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +145,7 @@ func TestTaskStartDefaultBranchResolutionFailureRoundTrip(t *testing.T) {
 			WorkflowService: app.WorkflowClient(),
 			failure: &serverapi.WorkflowExecutionTargetResolutionError{
 				Target: serverapi.WorkflowExecutionTargetResolutionDefaultBranch{},
-				Code:   serverapi.WorkflowExecutionTargetResolutionErrorGitFailure, Diagnostic: &diagnostic,
+				Code:   workflowcontract.ExecutionTargetUnavailableCauseGitFailure, Diagnostic: &diagnostic,
 			},
 		},
 	}, gatewayTestIdentity())
@@ -147,7 +154,7 @@ func TestTaskStartDefaultBranchResolutionFailureRoundTrip(t *testing.T) {
 	}
 	server := httptest.NewServer(gateway.Handler())
 	defer server.Close()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +173,7 @@ func TestTaskStartDefaultBranchResolutionFailureRoundTrip(t *testing.T) {
 	}
 	_, isDefaultBranch := resolutionErr.Target.(serverapi.WorkflowExecutionTargetResolutionDefaultBranch)
 	if !isDefaultBranch ||
-		resolutionErr.Code != serverapi.WorkflowExecutionTargetResolutionErrorGitFailure ||
+		resolutionErr.Code != workflowcontract.ExecutionTargetUnavailableCauseGitFailure ||
 		resolutionErr.Diagnostic == nil || *resolutionErr.Diagnostic != diagnostic {
 		t.Fatalf("StartWorkflowTask round trip = %+v, %T %+v; want default-branch Git failure with diagnostic", response, err, resolutionErr)
 	}
@@ -176,7 +183,7 @@ func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 	app, server := newGatewayTestServer(t)
 	defer server.Close()
 	defer func() { _ = app.Close() }()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,6 +246,84 @@ func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 	}
 }
 
+func TestTaskDeleteBranchCleanupRoundTrip(t *testing.T) {
+	for _, mode := range []string{"unmerged", "merged", "no worktree"} {
+		t.Run(mode, func(t *testing.T) {
+			app, _ := newFileGatewayTestCore(t, true, true)
+			server := newGatewayHTTPTestServer(t, app)
+			task := createGatewaySearchableTask(t, app)
+			store := app.MetadataStore()
+			workspace, err := store.ResolveProjectSourceWorkspace(t.Context(), app.ProjectID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var created *worktreepb.CreateSuccess
+			if mode != "no worktree" {
+				initGatewayGitWorkspace(t, workspace.CanonicalRootPath)
+				created, err = app.WorktreeClient().CreateWorktree(t.Context(), &worktreepb.CreateRequest{
+					SetupOperationId: uuid.NewString(),
+					Scope: &worktreepb.ManagementScope{Scope: &worktreepb.ManagementScope_Workspace{
+						Workspace: &worktreepb.WorkspaceManagementTarget{Target: &projectpb.SelectedProjectWorkspace{
+							ProjectId: app.ProjectID(), WorkspaceId: workspace.ID,
+						}},
+					}},
+					Spec: &worktreepb.CreateSpec{BaseRef: proto.String("HEAD"), CreateBranch: true, BranchName: proto.String(task.ShortId)},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				facts := created.Worktree.Topology.GetRegistered().Kent
+				updated, err := store.Queries().BindInitialTaskManagedWorktree(t.Context(), sqlitegen.BindInitialTaskManagedWorktreeParams{
+					TaskID: task.Id, ManagedWorktreeID: sql.NullString{String: facts.WorktreeId, Valid: true},
+					UpdatedAtUnixMs: time.Now().UnixMilli(),
+				})
+				if err != nil || updated != 1 {
+					t.Fatalf("bind: %d, %v", updated, err)
+				}
+				if mode == "unmerged" {
+					runGatewayGit(t, facts.CanonicalRoot, "commit", "--allow-empty", "-m", "unmerged task work")
+				}
+			}
+			remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = remote.Close() })
+			result, err := remote.DeleteWorkflowTask(t.Context(), &taskpb.DeleteRequest{TaskId: task.Id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := remote.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: proto.String(task.Id)}); !errors.Is(err, serverapi.ErrWorkflowTaskNotFound) {
+				t.Fatalf("deleted Task lookup: %v", err)
+			}
+			if mode == "no worktree" {
+				if result.BranchCleanup != nil {
+					t.Fatalf("unexpected cleanup: %v", result)
+				}
+				return
+			}
+			facts := created.Worktree.Topology.GetRegistered().Kent
+			if _, err := os.Stat(facts.CanonicalRoot); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("worktree remains: %v", err)
+			}
+			if _, err := store.GetWorktreeRecordByID(t.Context(), facts.WorktreeId); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("worktree record remains: %v", err)
+			}
+			want := worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_DELETED
+			if mode == "unmerged" {
+				want = worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_RETAINED
+				runGatewayGit(t, workspace.CanonicalRootPath, "show-ref", "--verify", "refs/heads/"+task.ShortId)
+				if result.BranchCleanup.GetDiagnostic() == "" {
+					t.Fatal("retained cleanup lost Git diagnostic")
+				}
+			}
+			if result.BranchCleanup.GetKind() != want || result.BranchCleanup.GetBranchName() != task.ShortId {
+				t.Fatalf("cleanup: %v, want %v for %s", result, want, task.ShortId)
+			}
+		})
+	}
+}
+
 func TestTaskDeleteBlockedWorktreeRoundTrip(t *testing.T) {
 	app, server := newGatewayTestServer(t)
 	first := createGatewaySearchableTask(t, app)
@@ -268,7 +353,7 @@ func TestTaskDeleteBlockedWorktreeRoundTrip(t *testing.T) {
 			t.Fatalf("bind managed Worktree: rows=%d error=%v", updated, err)
 		}
 	}
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +380,7 @@ func TestWorkflowBinaryMissingCustomRefDraftRoundTrip(t *testing.T) {
 	app, server := newGatewayTestServer(t)
 	defer server.Close()
 	defer func() { _ = app.Close() }()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,12 +445,45 @@ func requireMissingCustomRefDiagnostic(t *testing.T, results []*pb.ModeValidatio
 	t.Fatalf("missing custom-ref diagnostic: %v", results)
 }
 
+func TestWorkflowTaskListReportsExcludedLabelIdentity(t *testing.T) {
+	app, server := newGatewayTestServer(t)
+	defer server.Close()
+	defer func() { _ = app.Close() }()
+	createGatewaySearchableTask(t, app)
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	other := testsetup.ProjectForWorkspace(t, app.MetadataStore(), t.TempDir())
+	foreign, err := remote.CreateWorkflowProjectLabel(t.Context(), &pb.ProjectLabelCreateRequest{ProjectId: other.ProjectID, Name: "Review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const missing = "00000000-0000-4000-8000-000000000001"
+	for id, want := range map[string]proto.Message{
+		missing:          &taskpb.LabelNotFoundDetails{ProjectId: app.ProjectID(), LabelId: missing},
+		foreign.Label.Id: &taskpb.WrongProjectDetails{ProjectId: app.ProjectID(), LabelId: foreign.Label.Id},
+	} {
+		_, err := remote.ListWorkflowTasks(t.Context(), &taskpb.ListRequest{
+			ProjectId: proto.String(app.ProjectID()),
+			LabelFilter: &taskpb.LabelFilter{Filter: &taskpb.LabelFilter_Named{Named: &taskpb.NamedLabelFilter{
+				Mode: taskpb.NamedLabelFilterMode_NAMED_LABEL_FILTER_MODE_ANY, ExcludedLabelIds: []string{id},
+			}}},
+		})
+		var failure *remoteclient.WorkflowLabelError
+		if !errors.As(err, &failure) || !proto.Equal(failure.Detail, want) {
+			t.Fatalf("excluded label %s: got %+v (%v), want %v", id, failure, err, want)
+		}
+	}
+}
+
 func TestWorkflowBinaryLabelsInteroperateWithTaskDetails(t *testing.T) {
 	app, server := newGatewayTestServer(t)
 	defer server.Close()
 	defer func() { _ = app.Close() }()
 	task := createGatewaySearchableTask(t, app)
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +566,7 @@ func TestWorkflowBinaryRejectsWrongEncodingAndMalformedPayloadWithoutClosingConn
 	}
 }
 
-func (gate *workflowCoreGate) RequireCoreActive() error { return gate.failure }
+func (gate *workflowCoreGate) ActiveCore() (GatewayDependencies, error) { return nil, gate.failure }
 
 func TestWorkflowBinaryAuthenticationAndReadiness(t *testing.T) {
 	for _, test := range []struct {
@@ -456,19 +574,26 @@ func TestWorkflowBinaryAuthenticationAndReadiness(t *testing.T) {
 		readiness error
 		want      error
 	}{
-		{name: "onboarding required", readiness: serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil), want: serverapi.ErrServerNotReadyOnboardingRequired},
-		{name: "activation failed", readiness: serverapi.NewServerNotReadyError(serverapi.ServerNotReadyActivationFailed, nil, errors.New("activation failed")), want: serverapi.ErrServerNotReadyActivationFailed},
+		{name: "onboarding required", readiness: serverapi.OnboardingRequired(), want: serverapi.ErrServerNotReadyOnboardingRequired},
+		{
+			name: "activation failed",
+			readiness: &serverapi.ServerNotReadyError{
+				Details: &serverpb.ServerNotReadyDetails{Reason: serverpb.ServerNotReadyReason_SERVER_NOT_READY_REASON_ACTIVATION_FAILED},
+				Cause:   errors.New("activation failed"),
+			},
+			want: serverapi.ErrServerNotReadyActivationFailed,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			app, _ := newGatewayTestCore(t, true, false)
 			defer func() { _ = app.Close() }()
-			gateway, err := NewGateway(&workflowCoreGate{Core: app, failure: test.readiness}, gatewayTestIdentity())
+			gateway, err := NewStartupGateway(&workflowCoreGate{Core: app, failure: test.readiness}, gatewayTestIdentity())
 			if err != nil {
 				t.Fatal(err)
 			}
 			server := httptest.NewServer(gateway.Handler())
 			defer server.Close()
-			remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+			remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -65,7 +65,6 @@ function entry(
 ): PreparedTaskDependency {
   const status: TaskStatus = {
     kind,
-    nativeState: kind === "done" ? "terminal" : "active",
     nodeIDs: [],
     attentionTypes: [],
   };

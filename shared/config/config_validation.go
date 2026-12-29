@@ -119,11 +119,25 @@ func validateShellOutputMaxChars(state settingsState, _ map[string]Origin) error
 	return nil
 }
 
-func validateConnectionUsageFallbackSeconds(state settingsState, _ map[string]Origin) error {
-	if state.Settings.ConnectionUsageFallbackSeconds < 0 {
-		return fmt.Errorf("connection_usage_fallback_seconds must be >= 0")
+func numericRange(key string, value func(settingsState) int, minimum int, maximum *int) settingsValidator {
+	return func(state settingsState, _ map[string]Origin) error {
+		number := value(state)
+		if maximum != nil && (number < minimum || number > *maximum) {
+			return fmt.Errorf("%s must be between %d and %d", key, minimum, *maximum)
+		}
+		if number < minimum {
+			return fmt.Errorf("%s must be >= %d", key, minimum)
+		}
+		return nil
 	}
-	return nil
+}
+
+func ResolveIdleResumeReminderSeconds(settings Settings) *int {
+	if settings.IdleResumeReminderSeconds == 0 {
+		return nil
+	}
+	seconds := settings.IdleResumeReminderSeconds
+	return &seconds
 }
 
 func validateMinimumExecToBgSeconds(state settingsState, _ map[string]Origin) error {
@@ -181,9 +195,7 @@ func validateWorkflowSettings(state settingsState, _ map[string]Origin) error {
 		state.Settings.Workflow.MaxInvalidCompletionAttempts == 0 {
 		return nil
 	}
-	switch state.Settings.Workflow.CompletionMode {
-	case WorkflowCompletionModeAuto, WorkflowCompletionModeStructuredOutput, WorkflowCompletionModeTool, WorkflowCompletionModeShellCommand, WorkflowCompletionModeUnstructured:
-	default:
+	if !state.Settings.Workflow.CompletionMode.Valid() {
 		return fmt.Errorf("%w: invalid workflow.completion_mode %q (expected auto|structured_output|tool|shell_command|unstructured_output)", errInvalidWorkflowSettings, state.Settings.Workflow.CompletionMode)
 	}
 	if state.Settings.Workflow.Concurrency <= 0 {
@@ -193,6 +205,15 @@ func validateWorkflowSettings(state settingsState, _ map[string]Origin) error {
 		return fmt.Errorf("%w: workflow.max_invalid_completion_attempts must be > 0", errInvalidWorkflowSettings)
 	}
 	return nil
+}
+
+func (mode WorkflowCompletionMode) Valid() bool {
+	switch mode {
+	case WorkflowCompletionModeAuto, WorkflowCompletionModeStructuredOutput, WorkflowCompletionModeTool, WorkflowCompletionModeShellCommand, WorkflowCompletionModeUnstructured:
+		return true
+	default:
+		return false
+	}
 }
 
 func validateMaxSubagentDepth(state settingsState, _ map[string]Origin) error {

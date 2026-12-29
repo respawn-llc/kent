@@ -92,7 +92,7 @@ export async function createAndLinkWorkflowToProject(
       }),
     ),
   );
-  return { workflow: workflowRecord(success.workflow), link: projectWorkflowLink(success.link) };
+  return { workflow: workflowRecord(success.workflow) };
 }
 
 export async function linkWorkflowToProject(transport: RpcTransport, input: WorkflowProjectLinkInput) {
@@ -262,7 +262,6 @@ export async function deleteWorkflow(transport: RpcTransport, input: WorkflowDel
   );
   return {
     deleted: success.deleted,
-    impact: workflowDeleteImpact(success.impact),
     blockers: success.blockers.map((blocker) => ({
       code: blocker.code,
       message: blocker.message,

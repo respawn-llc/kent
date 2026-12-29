@@ -1,0 +1,60 @@
+name: Mobile
+
+on:
+  pull_request:
+    paths: &mobile_paths
+      - 'VERSION'
+      - 'apps/mobile/**'
+      - 'apps/assets/apple/Kent.icon/**'
+      - '.github/workflows/mobile.yml'
+      - 'justfile'
+      - 'just/build.just'
+      - 'just/check.just'
+      - 'just/lint.just'
+      - 'scripts/test.sh'
+      - 'scripts/quiet-on-success.sh'
+  push:
+    branches: [main]
+    paths: *mobile_paths
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Read the mobile Gradle JVM version
+        id: mobile-jvm
+        shell: bash
+        run: |
+          jshell --feedback silent <<'EOF'
+          var settings = new java.util.Properties();
+          try (var input = java.nio.file.Files.newBufferedReader(java.nio.file.Path.of("apps/mobile/build.properties"))) { settings.load(input); }
+          var version = Runtime.Version.parse(settings.getProperty("GRADLE_JAVA_VERSION")).feature();
+          java.nio.file.Files.writeString(java.nio.file.Path.of(System.getenv("GITHUB_OUTPUT")), "version=" + version + "\n", java.nio.file.StandardOpenOption.APPEND);
+          /exit
+          EOF
+          test -s "$GITHUB_OUTPUT"
+
+      - name: Set up Java
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ steps.mobile-jvm.outputs.version }}
+
+      - uses: extractions/setup-just@v3
+
+      - name: Check Android
+        if: github.event_name == 'pull_request'
+        run: just check mobile --dry-run
+
+      - name: Assemble unsigned Android release
+        if: github.event_name == 'push'
+        run: just build mobile release

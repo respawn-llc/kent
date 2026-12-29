@@ -1,73 +1,59 @@
 package runtime
 
 import (
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
-	"core/shared/textutil"
+	"core/shared/runtimeids"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
 
 // Local call presentation may be normalized, but it must not change the
 // provider's stored items or positions.
-type nativeResponseMessage struct {
+type nativeResponseEntry struct {
 	OutputIndex       int64
-	Message           llm.Message
-	Reasoning         *ChatEntry
+	Entry             ChatEntry
 	ReasoningIdentity *TranscriptReasoningTraceIdentity
-}
-
-func (p nativeResponseMessage) entryCount() int {
-	if p.Reasoning != nil {
-		return 1
-	}
-	return len(VisibleChatEntriesFromMessage(p.Message))
 }
 
 func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) error {
 	for _, hosted := range hostedToolExecutionsFromOutputItems([]llm.ResponseItem{item}, tools.DefinitionsFor(toolspec.CatalogIDs())) {
-		call, err := normalizeToolCallForTranscriptChecked(hosted.Call, e.transcriptWorkingDir())
+		call, err := normalizeToolCallForTranscriptChecked(hosted.Call, e.transcriptWorkingDir(), nil)
 		if err != nil {
 			return err
 		}
-		if err := e.steer(stepID, steerEventIntent(Event{
-			Kind: EventToolCallStarted, StepID: exactStepIDPointer(stepID), ToolCall: &call,
-		})); err != nil {
+		if err := e.steer(stepID, steering.ProviderToolStreaming[*outputReducer](call)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func nativeResponseMessages(message llm.Message) []nativeResponseMessage {
-	calls := make(map[string]llm.ToolCall, len(message.ToolCalls))
+func nativeResponseEntries(
+	message llm.Message,
+	results transcriptResults,
+	source callArgumentsSource,
+) []nativeResponseEntry {
+	calls := make(map[runtimeids.ToolCallID]llm.ToolCall, len(message.ToolCalls))
 	for _, call := range message.ToolCalls {
 		calls[call.ID] = call
 	}
-	var projected []nativeResponseMessage
-	presentation := message.NativeResponse.ReasoningPresentation()
+	var projected []nativeResponseEntry
 	for _, item := range message.NativeResponse.PresentationItems() {
 		if item.Type == llm.ResponseItemTypeReasoning {
 			for _, summary := range item.ReasoningSummary {
 				if summary.Text == "" {
 					continue
 				}
-				entry := &ChatEntry{Role: string(transcript.EntryRoleReasoning), Visibility: transcript.EntryVisibilityDetail, Text: summary.Text}
+				entry := ChatEntry{Role: string(transcript.EntryRoleReasoning), Visibility: transcript.EntryVisibilityDetail, Text: summary.Text, DurationMs: summary.DurationMs}
 				var identity *TranscriptReasoningTraceIdentity
-				for _, fact := range presentation {
-					if fact.OutputIndex != item.OutputIndex || summary.SourceCoordinate == nil || summary.SourceCoordinate.PartIndex == nil || fact.PartIndex != *summary.SourceCoordinate.PartIndex {
-						continue
-					}
-					entry.DurationMs = fact.DurationMs
-					if fact.KentTraceID != nil {
-						identity = &TranscriptReasoningTraceIdentity{Kent: fact.KentTraceID}
-					}
-					break
-				}
-				if identity == nil && summary.ItemIdentity != nil {
+				if summary.KentTraceID != nil {
+					identity = &TranscriptReasoningTraceIdentity{Kent: summary.KentTraceID}
+				} else if summary.ItemIdentity != nil {
 					identity = &TranscriptReasoningTraceIdentity{Provider: summary.ItemIdentity}
 				}
-				projected = append(projected, nativeResponseMessage{OutputIndex: item.OutputIndex, Reasoning: entry, ReasoningIdentity: identity})
+				projected = append(projected, nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: entry, ReasoningIdentity: identity})
 			}
 			continue
 		}
@@ -76,16 +62,32 @@ func nativeResponseMessages(message llm.Message) []nativeResponseMessage {
 			if phase == nil {
 				phase = message.Phase
 			}
-			projected = append(projected, nativeResponseMessage{OutputIndex: item.OutputIndex, Message: llm.Message{Role: llm.RoleAssistant, Content: item.Content, Phase: phase}})
+			if entry, visible := visibleAssistantEntry(llm.Message{Role: llm.RoleAssistant, Content: item.Content, Phase: phase}); visible {
+				projected = append(projected, nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: entry})
+			}
 			continue
 		}
-		id := item.CallID
-		if id == nil {
-			id = item.ID
-		}
-		if id != nil {
-			if call, exists := calls[*id]; exists {
-				projected = append(projected, nativeResponseMessage{OutputIndex: item.OutputIndex, Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}, Phase: textutil.Pointer(message.Phase)}})
+		if item.CallID != nil {
+			if call, exists := calls[runtimeids.ToolCallID(*item.CallID)]; exists {
+				callPresentation := toolCallPresentation(call, results, source)
+				callEntry := formatPersistedToolCallWithMeta(call, callPresentation)
+				if result := results[call.ID].result; result != nil {
+					projected = append(projected,
+						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: callEntry},
+						nativeResponseEntry{
+							OutputIndex: item.OutputIndex,
+							Entry: toolResultChatEntry(
+								toolResultWithCallPresentation(*result, callPresentation),
+							),
+						},
+					)
+				} else {
+					callEntry.Role = string(transcript.EntryRoleAcceptedToolCall)
+					projected = append(projected, nativeResponseEntry{
+						OutputIndex: item.OutputIndex,
+						Entry:       callEntry,
+					})
+				}
 			}
 		}
 	}

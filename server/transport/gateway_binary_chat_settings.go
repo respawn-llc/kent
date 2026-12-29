@@ -18,7 +18,7 @@ func registerChatSettingsGatewayBinaryBindings(bindings map[string]gatewayBinary
 	}
 	if err := registerGatewayBinaryUnary(
 		bindings, service, "Read", gatewayBinaryCoreActiveOrdinary,
-		func() *pb.ReadRequest { return &pb.ReadRequest{} }, nil,
+		nil,
 		func(g *Gateway, ctx context.Context, state *connectionState, request *pb.ReadRequest) (*pb.ReadSuccess, error) {
 			var err error
 			if target := request.GetNewChat(); target != nil {
@@ -45,7 +45,7 @@ func registerChatSettingsGatewayBinaryBindings(bindings map[string]gatewayBinary
 	}
 	return registerGatewayBinaryUnary(
 		bindings, service, "Mutate", gatewayBinaryCoreActiveOrdinary,
-		func() *pb.MutationRequest { return &pb.MutationRequest{} }, nil,
+		nil,
 		func(g *Gateway, ctx context.Context, state *connectionState, request *pb.MutationRequest) (*pb.MutationSuccess, error) {
 			id, err := g.deps.MetadataStore().ResolveSessionTarget(ctx, request.Session.SessionId)
 			if err != nil {

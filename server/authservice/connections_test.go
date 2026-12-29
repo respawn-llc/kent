@@ -74,7 +74,7 @@ func TestGrokConnectionCredentialIsolation(t *testing.T) {
 			t.Fatalf("read unrelated credential %q", name)
 		}
 		return "selected-api-key", true
-	})
+	}, config.Loaders{})
 	for id := range app.Settings.Connections {
 		t.Run(string(id), func(t *testing.T) {
 			settings := app.Settings
@@ -198,7 +198,7 @@ endpoint = "https://compatible.example/v1"
 		values := map[string]string{"SELECTED_KEY": "selected-key", "REPLACEMENT_KEY": "replacement-key"}
 		value, present := values[name]
 		return value, present
-	})
+	}, config.Loaders{})
 	headers := make(chan http.Header, 8)
 	started, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
@@ -264,7 +264,7 @@ endpoint = "https://compatible.example/v1"
 		})
 	}
 	send := func(id config.ConnectionID) error {
-		request := llm.ResponsesRequest{Model: "gpt-6-sol", SessionID: textutil.Value(string(id)), ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}
+		request := llm.Request{Model: "gpt-6-sol", SessionID: textutil.Value(string(id)), ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}
 		if id == "work" || id == "personal" {
 			var err error
 			request.CodexDispatch, err = llm.NewCodexDispatchContext(llm.CodexDispatchFacts{
@@ -367,7 +367,7 @@ endpoint = "http://127.0.0.1:1/v1"
 		}
 		settings := app.Settings
 		settings.Connection = config.SingleConnection(id)
-		resolved, err := NewConnectionResolver(root, nil, func(string) (string, bool) { return "", present }).Resolve(settings)
+		resolved, err := NewConnectionResolver(root, nil, func(string) (string, bool) { return "", present }, config.Loaders{}).Resolve(settings)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -383,7 +383,7 @@ endpoint = "http://127.0.0.1:1/v1"
 			t.Error("missing key reached the network")
 			return nil, context.Canceled
 		})}
-		_, err = transport.Generate(t.Context(), llm.ResponsesRequest{
+		_, err = transport.Generate(t.Context(), llm.Request{
 			Model: "local-model", SessionID: textutil.Value("session"), ToolChoiceMode: llm.ToolChoiceModeAutomatic,
 		}, llm.StreamCallbacks{})
 		if err == nil {
@@ -440,7 +440,7 @@ endpoint = %q
 	}
 	concrete := settings
 	concrete.Connection = config.SingleConnection(id)
-	resolved, err := NewConnectionResolver(root, nil, nil).Resolve(concrete)
+	resolved, err := NewConnectionResolver(root, nil, nil, config.Loaders{}).Resolve(concrete)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +453,7 @@ endpoint = %q
 		t.Fatal(err)
 	}
 	transport.Client = endpoint.Client()
-	_, err = transport.Generate(t.Context(), llm.ResponsesRequest{
+	_, err = transport.Generate(t.Context(), llm.Request{
 		Model: "operator-model", SessionID: textutil.Value("session"), ToolChoiceMode: llm.ToolChoiceModeAutomatic,
 	}, llm.StreamCallbacks{})
 	var providerErr *llm.ProviderAPIError

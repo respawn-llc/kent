@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"path/filepath"
 
 	"core/shared/runtimeids"
 )
@@ -13,17 +12,22 @@ type PersistedSessionView struct {
 	meta         Meta
 	identity     runtimeids.SessionIdentity
 	contextFacts SessionContextFacts
-	eventLog     *currentEventLog
+	eventLog     RecordSnapshot
 }
 
-func ResolvePersistedSessionView(ctx context.Context, resolver PersistedSessionResolver, sessionID string) (*PersistedSessionView, error) {
-	record, err := ResolvePersistedSessionRecord(ctx, resolver, sessionID)
+type PersistedSessionViewSource interface {
+	PersistedSessionResolver
+	OpenRecordSnapshot(RecordLocation) (RecordSnapshot, error)
+}
+
+func ResolvePersistedSessionView(ctx context.Context, source PersistedSessionViewSource, sessionID string) (*PersistedSessionView, error) {
+	record, err := ResolvePersistedSessionRecord(ctx, source, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	meta := *record.Meta
 	id := runtimeids.SessionIDFromProto(meta.SessionID)
-	eventLog, err := openCommittedEventLog(filepath.Join(record.SessionDir, eventsFile), currentEventLogPersistedSnapshot, meta.LastSequence)
+	eventLog, err := source.OpenRecordSnapshot(recordLocationFor(record))
 	if err != nil {
 		return nil, err
 	}
@@ -53,13 +57,13 @@ func (v *PersistedSessionView) ContextFacts() SessionContextFacts {
 }
 
 func (v *PersistedSessionView) ReadNewestSegmentBackward(match func(EventRecord) bool) (EventRecordWindow, error) {
-	return v.eventLog.readNewestSegmentBackward(activeTailReverseChunkBytes, match)
+	return windowsFor(v.eventLog).newest(match)
 }
 
 func (v *PersistedSessionView) ReadSegmentBackward(endOffset int64, match func(EventRecord) bool) (EventRecordWindow, error) {
-	return v.eventLog.readSegmentBackward(endOffset, activeTailReverseChunkBytes, match)
+	return windowsFor(v.eventLog).backward(endOffset, match)
 }
 
 func (v *PersistedSessionView) ReadSegmentForward(startOffset int64, match func(EventRecord) bool) (EventRecordWindow, error) {
-	return v.eventLog.readSegmentForward(startOffset, activeTailReverseChunkBytes, match)
+	return windowsFor(v.eventLog).forward(startOffset, match)
 }

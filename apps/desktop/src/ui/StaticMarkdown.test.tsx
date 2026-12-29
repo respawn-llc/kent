@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { Streamdown } from "streamdown";
 
 import { StaticMarkdown } from "./MarkdownText";
+import { MarkdownLinkProvider } from "./markdownLinks";
 
 it("parses each static Markdown value once without a hydration reparse", () => {
   const parsed = vi.fn();
@@ -66,4 +67,41 @@ describe("StaticMarkdown task lists", () => {
 
     expect(onChange).toHaveBeenCalledWith("Before\n\n3. [ ] **Keep this formatting**\n\nAfter");
   });
+});
+
+describe("Session-link destinations", () => {
+  const sessionID = "7cb6142f-40ee-4a68-a65c-dc8f0ca1e78f";
+  const canonical = `kent://session/${sessionID}`;
+
+  it("opens a Session link through the ordinary external-link handler", async () => {
+    const openExternal = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    render(
+      <MarkdownLinkProvider openExternal={openExternal}>
+        <StaticMarkdown value={`[link](${canonical})`} />
+      </MarkdownLinkProvider>,
+    );
+    const link = screen.getByRole("link", { name: "link" });
+
+    expect(link).toHaveAttribute("href", canonical);
+    await user.click(link);
+
+    expect(openExternal).toHaveBeenCalledWith(canonical);
+  });
+});
+
+it("keeps sanitized HTTPS links clickable when URL parsing normalizes path backslashes", async () => {
+  const openExternal = vi.fn();
+  const user = userEvent.setup({ delay: null });
+
+  render(
+    <MarkdownLinkProvider openExternal={openExternal}>
+      <StaticMarkdown value={'<a href="https://example.com/a\\b">ordinary</a>'} />
+    </MarkdownLinkProvider>,
+  );
+
+  const link = screen.getByRole("link", { name: "ordinary" });
+  expect(link).toHaveAttribute("href", "https://example.com/a/b");
+  await user.click(link);
+  expect(openExternal).toHaveBeenCalledWith("https://example.com/a/b");
 });

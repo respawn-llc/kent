@@ -5,7 +5,6 @@
   "windows": ["main", "native-dialog-*"],
   "permissions": [
     "opener:default",
-    "notification:default",
     "updater:default",
     "process:allow-restart",
     "clipboard-manager:allow-read-text",

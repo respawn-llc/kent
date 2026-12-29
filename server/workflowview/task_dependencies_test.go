@@ -11,14 +11,14 @@ import (
 
 func TestNewTaskDependenciesRequiresTaskStatusProjection(t *testing.T) {
 	fixture := newCurrentNodeViewFixture(t, false)
-	if _, err := NewTaskDependencies(fixture.metadata, nil, fixture.dependencyCounter); err == nil {
+	if _, err := NewTaskDependencies(nil, fixture.dependencyCounter); err == nil {
 		t.Fatal("NewTaskDependencies accepted a nil TaskStatusProjection")
 	}
 }
 
 func TestTaskDependenciesFocusedCountFollowsSatisfactionWithoutTouchingBlockedTask(t *testing.T) {
 	fixture := newCurrentNodeViewFixture(t, false)
-	dependencies, err := NewTaskDependencies(fixture.metadata, fixture.projection, fixture.dependencyCounter)
+	dependencies, err := NewTaskDependencies(fixture.projection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestTaskDependenciesFocusedCountFollowsSatisfactionWithoutTouchingBlockedTa
 
 func TestListTaskDependenciesOmitsEmptyDirections(t *testing.T) {
 	fixture := newCurrentNodeViewFixture(t, false)
-	dependencies, err := NewTaskDependencies(fixture.metadata, fixture.projection, fixture.dependencyCounter)
+	dependencies, err := NewTaskDependencies(fixture.projection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestListTaskDependenciesOmitsEmptyDirections(t *testing.T) {
 
 func TestListTaskDependenciesSortsBothDirectionsUnfinishedFirstThenShortID(t *testing.T) {
 	fixture := newCurrentNodeViewFixture(t, false)
-	dependencies, err := NewTaskDependencies(fixture.metadata, fixture.projection, fixture.dependencyCounter)
+	dependencies, err := NewTaskDependencies(fixture.projection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}

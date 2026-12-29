@@ -3,37 +3,24 @@ package runtime
 import (
 	"log/slog"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 )
 
-func (e *Engine) publishProviderTurnStateDiagnostics(
-	stepID string,
-	dispatch *llm.CodexDispatchContext,
-	published map[llm.CodexTurnStateDiagnosticCategory]struct{},
-) {
-	if e == nil || dispatch == nil {
-		return
-	}
-	for _, category := range dispatch.TurnStateDiagnostics() {
-		if _, exists := published[category]; exists {
-			continue
+func (e *Engine) turnStateReporter(stepID string, dispatch *llm.CodexDispatchContext) func() {
+	return func() {
+		if !dispatch.ObservedInvalidTurnState() {
+			return
 		}
-		var kind EventKind
-		switch category {
-		case llm.CodexTurnStateDiagnosticInvalid:
-			kind = EventProviderTurnStateInvalid
-		default:
-			panic("unknown provider turn-state diagnostic category")
-		}
-		if err := e.steer(stepID, steerEventIntent(Event{Kind: kind, StepID: &stepID})); err != nil {
+		if err := e.steer(stepID, steering.ProviderTurnStateInvalid[*outputReducer]()); err != nil {
 			slog.Error(
 				"publish provider turn-state diagnostic",
-				"category", category,
+				"category", EventProviderTurnStateInvalid,
 				"step_id", stepID,
 				"error", err,
 			)
-			continue
+			return
 		}
-		published[category] = struct{}{}
+		dispatch = nil
 	}
 }

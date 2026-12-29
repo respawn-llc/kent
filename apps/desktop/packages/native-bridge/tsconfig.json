@@ -18,7 +18,8 @@
     "noUncheckedSideEffectImports": true,
     "skipLibCheck": false,
     "isolatedModules": true,
-    "verbatimModuleSyntax": true
+    "verbatimModuleSyntax": true,
+    "types": ["../../test/bun-test.d.ts"]
   },
   "include": ["src"]
 }

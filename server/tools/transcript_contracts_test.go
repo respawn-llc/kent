@@ -9,23 +9,69 @@ import (
 	"core/shared/transcriptmodel"
 )
 
+func TestMalformedWebSearchDisplaysInput(t *testing.T) {
+	raw := json.RawMessage(`{"query":42}`)
+	definition := DefinitionsFor([]toolspec.ID{toolspec.ToolWebSearch})[0]
+	meta := definition.BuildToolCallMeta(ToolCallContext{}, raw)
+	if meta.Command == "" {
+		t.Fatal("malformed web search lost its input")
+	}
+}
+
+func TestSavedShellInputUsesAcceptedEmptyFieldWithoutFallingThrough(t *testing.T) {
+	selectedField := "input"
+	var meta transcript.ToolCallMeta
+	ProjectWriteStdinArguments(&meta,
+		json.RawMessage(`{"session_id":12,"input":"","stdin":"text"}`),
+		&transcript.ShellArgumentFields{ShellInputField: &selectedField},
+	)
+	if meta.ShellInput != nil {
+		t.Fatalf("saved Shell input = %q, want absent for selected empty field", *meta.ShellInput)
+	}
+}
+
+func TestWhitespaceShellInputUsesWriteSummary(t *testing.T) {
+	whitespace := BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"chars":" \t\n "}`),
+	)
+	text := BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"chars":"text"}`),
+	)
+	poll := BuildCallTranscriptMeta(
+		string(toolspec.ToolWriteStdin),
+		ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"yield_time_ms":1000}`),
+	)
+	if whitespace.ShellInput == nil || *whitespace.ShellInput != " \t\n " {
+		t.Fatalf("whitespace Shell input = %v", whitespace.ShellInput)
+	}
+	if whitespace.Command != text.Command || whitespace.Command == poll.Command {
+		t.Fatalf("whitespace write summary = %q, text write summary = %q, poll summary = %q",
+			whitespace.Command, text.Command, poll.Command)
+	}
+}
+
 func TestHostedWebActivityWithoutActionDoesNotInventQuery(t *testing.T) {
 	raw := json.RawMessage(`{"type":"web_search_call","id":"ws_pending","status":"in_progress"}`)
-	executions := HostedExecutionsFromOutputs(
-		[]HostedToolOutput{{Raw: raw}},
+	execution, ok := DecodeHostedOutput(
+		HostedToolOutput{Raw: raw},
 		DefinitionsFor([]toolspec.ID{toolspec.ToolWebSearch}),
 	)
-	if len(executions) != 1 {
-		t.Fatalf("hosted executions = %d, want 1", len(executions))
+	if !ok {
+		t.Fatal("missing hosted execution")
 	}
 	var input map[string]json.RawMessage
-	if err := json.Unmarshal(executions[0].Call.Input, &input); err != nil {
+	if err := json.Unmarshal(execution.Call.Input, &input); err != nil {
 		t.Fatal(err)
 	}
 	if query, exists := input["query"]; exists {
 		t.Fatalf("missing provider action acquired invented query: %s", query)
 	}
-	if !bytes.Equal(executions[0].Call.ProviderItem, raw) {
+	if !bytes.Equal(execution.Call.ProviderItem, raw) {
 		t.Fatal("provider item changed")
 	}
 }
@@ -201,11 +247,11 @@ func TestWebSearchDetailRejectsMalformedConsumedFacts(t *testing.T) {
 
 func TestWebSearchMalformedQueryListRetainsIdentifiedCompletion(t *testing.T) {
 	raw := json.RawMessage(`{"type":"web_search_call","id":"search-1","action":{"type":"search","query":"example","queries":42}}`)
-	executions := HostedExecutionsFromOutputs([]HostedToolOutput{{Raw: raw}}, DefinitionsFor([]toolspec.ID{toolspec.ToolWebSearch}))
-	if len(executions) != 1 || string(executions[0].Result.Output) != string(raw) {
-		t.Fatalf("identified completion lost or rewritten: %+v", executions)
+	execution, ok := DecodeHostedOutput(HostedToolOutput{Raw: raw}, DefinitionsFor([]toolspec.ID{toolspec.ToolWebSearch}))
+	if !ok || !bytes.Equal(execution.Result.Output, raw) {
+		t.Fatalf("identified completion lost or rewritten: %+v", execution)
 	}
-	if detail, err := DecodeWebSearchDetail(executions[0].Result.Output); err == nil || detail != nil {
+	if detail, err := DecodeWebSearchDetail(execution.Result.Output); err == nil || detail != nil {
 		t.Fatal("malformed queries did not reach failed-row projection")
 	}
 }
@@ -226,9 +272,9 @@ func TestGrokHostedCustomOutputKeepsProviderToolIdentity(t *testing.T) {
 		{json.RawMessage(`{"type":"custom_tool_call","id":"ctc_pdf","call_id":"as_pdf","name":"pdf_browse","input":"{\"pages\":\"1\"}"}`), "as_pdf", "pdf_browse", `{"pages":"1"}`},
 		{json.RawMessage(`{"type":"custom_tool_call","id":"ctc_x","call_id":"xs_search","name":"x_keyword_search","input":"{\"query\":\"kent\"}"}`), "xs_search", "x_keyword_search", `{"query":"kent"}`},
 	} {
-		executions := HostedExecutionsFromOutputs([]HostedToolOutput{{Raw: tc.raw}}, nil)
-		if len(executions) != 1 || executions[0].Call.ID != tc.callID || string(executions[0].Call.Name) != tc.name || string(executions[0].Call.Input) != tc.input || string(executions[0].Call.ProviderItem) != string(tc.raw) || !executions[0].Result.ProviderItemOnly {
-			t.Fatalf("hosted execution = %+v", executions)
+		execution, ok := DecodeHostedOutput(HostedToolOutput{Raw: tc.raw}, nil)
+		if !ok || string(execution.Call.ID) != tc.callID || string(execution.Call.Name) != tc.name || string(execution.Call.Input) != tc.input || !bytes.Equal(execution.Call.ProviderItem, tc.raw) || !execution.Result.ProviderItemOnly {
+			t.Fatalf("hosted execution = %+v", execution)
 		}
 	}
 }
@@ -275,6 +321,10 @@ func TestWebSearchCallMetadataKeepsQueryAsInput(t *testing.T) {
 		[]byte(`{"query":"`+query+`"}`),
 	)
 
+	if meta.Presentation != transcript.ToolPresentationWebSearch ||
+		meta.RenderBehavior != transcript.ToolCallRenderBehaviorDefault {
+		t.Fatalf("Web Search call family = %q, behavior = %q", meta.Presentation, meta.RenderBehavior)
+	}
 	if meta.Command != query {
 		t.Fatalf("web_search command = %q, want query %q", meta.Command, query)
 	}

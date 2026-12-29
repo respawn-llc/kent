@@ -82,7 +82,7 @@ func TestForkDetachesOwnershipWhileClonePreservesParentAgentAncestry(t *testing.
 		t.Fatalf("persist source ancestry: %v", err)
 	}
 	sourceLog := mustMaterializeSessionTestEventLog(t, source)
-	target, _, err := sourceLog.AppendRecord(stringPointer("step"), userMessagePayload(t, "fork target"))
+	target, _, err := sourceLog.BorrowTranscriptWriter().AppendRecord(stringPointer("step"), userMessagePayload(t, "fork target"))
 	if err != nil {
 		t.Fatalf("append fork target: %v", err)
 	}

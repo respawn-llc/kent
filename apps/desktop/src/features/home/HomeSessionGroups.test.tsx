@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, expect, it, mock } from "bun:test";
+import { beforeAll, expect, it, vi } from "bun:test";
+import { deferred } from "@/test-support/chat-runtime";
 import { appI18n, initializeI18n } from "@/i18n";
 import {
   active,
@@ -16,7 +17,6 @@ import {
   type Category,
   type Group,
   createCatalogView,
-  emptyTasksSurface,
   findGroupHeader,
   groupHeader,
   queryGroupHeader,
@@ -24,9 +24,8 @@ import {
   sessionTargets,
 } from "@/test-support/session-catalog";
 
-await mock.module("./ProjectTasksSurface", emptyTasksSurface);
-const { HomeProjectContent } = await import("./HomeProjectContent");
-const renderCatalog = createCatalogView(HomeProjectContent);
+const { HomeRoute } = await import("@/features/home");
+const renderCatalog = createCatalogView(HomeRoute);
 
 beforeAll(async () => initializeI18n());
 
@@ -191,6 +190,86 @@ it("hides only the empty group when Needs Attention and Active are populated", a
   expect(queryGroupHeader(inactive)).toBeNull();
   expect(row("Waiting session")).toBeVisible();
   expect(row("Running session")).toBeVisible();
+});
+
+it("shows loading while populated pages wait for native disclosure", async () => {
+  const fixture = catalogFixture();
+  seed(fixture);
+  const loaded = deferred<null>();
+  vi.spyOn(fixture.services.nativeBridge.sessionGroupDisclosure, "read").mockImplementation(
+    async () => loaded.promise,
+  );
+  renderCatalog(fixture);
+  await fixture.expectFirstPass();
+  await settled(fixture);
+  expect(queryGroupHeader(active)).toBeNull();
+  expect(screen.getByRole("status")).toBeVisible();
+  await act(async () => {
+    loaded.resolve(null);
+  });
+  expect(await findGroupHeader(active)).toBeVisible();
+});
+
+it("retries a failed collapse on the next click on the same heading", async () => {
+  const fixture = catalogFixture();
+  seed(fixture);
+  renderCatalog(fixture);
+  await findGroupHeader(active);
+  await settled(fixture);
+  const bridge = fixture.services.nativeBridge.sessionGroupDisclosure;
+  vi.spyOn(bridge, "write").mockImplementationOnce(async () => {
+    throw new Error("Cannot save disclosure");
+  });
+  fireEvent.click(groupHeader(active));
+  await pageRetry();
+  await expectExpanded(active, true);
+  fireEvent.click(groupHeader(active));
+  await expectExpanded(active, false);
+  missingRow("Running session");
+});
+
+it("replays the failed intent when the operator chooses Retry", async () => {
+  const fixture = catalogFixture();
+  seed(fixture);
+  renderCatalog(fixture);
+  await findGroupHeader(active);
+  await settled(fixture);
+  const bridge = fixture.services.nativeBridge.sessionGroupDisclosure;
+  vi.spyOn(bridge, "write").mockImplementationOnce(() => {
+    throw new Error("Cannot save disclosure");
+  });
+  fireEvent.click(groupHeader(active));
+  fireEvent.click(await pageRetry());
+  await expectExpanded(active, false);
+  missingRow("Running session");
+});
+
+it("keeps a newer expansion intent when an earlier collapse fails", async () => {
+  const fixture = catalogFixture();
+  seed(fixture);
+  renderCatalog(fixture);
+  await findGroupHeader(active);
+  await settled(fixture);
+  const bridge = fixture.services.nativeBridge.sessionGroupDisclosure;
+  const first = deferred<undefined>();
+  const second = deferred<undefined>();
+  const write = vi
+    .spyOn(bridge, "write")
+    .mockImplementationOnce(async () => first.promise)
+    .mockImplementationOnce(async () => second.promise);
+  fireEvent.click(groupHeader(active));
+  fireEvent.click(groupHeader(active));
+  await act(async () => {
+    first.reject(new Error("Earlier write failed"));
+  });
+  expect(write.mock.calls.map((call) => call[1].active)).toEqual([false, true]);
+  await act(async () => {
+    second.resolve(undefined);
+  });
+  await expectExpanded(active, true);
+  expect(screen.queryByRole("button", { name: appI18n.t("app.retry") })).toBeNull();
+  fireEvent.click(groupHeader(active));
+  await expectExpanded(active, false);
 });
 
 it("retries a failed initial group read and preserves data from successful groups", async () => {
