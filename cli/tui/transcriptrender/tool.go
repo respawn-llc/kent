@@ -303,9 +303,11 @@ func compactToolText(meta toolMeta, fallback string) string {
 			return fmt.Sprintf("Sent to shell %d: %s", *id, input)
 		}
 		if ms := meta.ShellPollMs; ms != nil {
+			if *ms == 0 {
+				return fmt.Sprintf("Polled shell %d", *id)
+			}
 			return fmt.Sprintf("Polled shell %d for %s", *id, time.Duration(*ms)*time.Millisecond)
 		}
-		return fmt.Sprintf("Polled shell %d", *id)
 	}
 	if text, ok := viewImageDisplayText(meta); ok {
 		return text

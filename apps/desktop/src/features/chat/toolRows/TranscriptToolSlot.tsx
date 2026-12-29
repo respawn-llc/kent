@@ -51,7 +51,7 @@ export function TranscriptToolSlot({
     searchingWeb: t("chat.toolRows.searchingWeb"),
     sentToShell: (id, input) => t("chat.toolRows.sentToShell", { id: String(id), input }),
     polledShell: (id, ms) =>
-      ms === undefined
+      ms === 0n
         ? t("chat.toolRows.polledShell", { id: String(id) })
         : t("chat.toolRows.timedShellPoll", { id: String(id), seconds: Number(ms) / 1000 }),
     input: t("chat.toolRows.input"),

@@ -26,6 +26,7 @@ function shellInputItem(input: string | undefined, output: string): TranscriptTo
         command: summary,
         compactText: summary,
         shellSessionId: 12n,
+        shellPollMs: input === undefined ? 0n : undefined,
         shellInput: input,
       },
     },

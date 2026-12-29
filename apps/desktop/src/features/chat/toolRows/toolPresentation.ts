@@ -116,7 +116,7 @@ export type ToolPresentationStrings = Readonly<{
   webActivity: string;
   searchingWeb: string;
   sentToShell(id: bigint, input: string): string;
-  polledShell(id: bigint, ms?: bigint): string;
+  polledShell(id: bigint, ms: bigint): string;
   input: string;
   output: string;
   viewedImage(path: string): string;
@@ -376,11 +376,11 @@ function resolveShellInput(
 ): Extract<ToolPresentation, Readonly<{ kind: "shell-input" }>> {
   const { shellSessionId, shellInput, shellPollMs } = context.meta ?? {};
   const compact =
-    shellSessionId === undefined
-      ? (meaningful(context.meta?.compactText) ?? context.input ?? context.tool.toolName ?? null)
-      : shellInput
-        ? strings.sentToShell(shellSessionId, shellInput)
-        : strings.polledShell(shellSessionId, shellPollMs);
+    shellSessionId !== undefined && shellInput !== undefined
+      ? strings.sentToShell(shellSessionId, shellInput)
+      : shellSessionId !== undefined && shellPollMs !== undefined
+        ? strings.polledShell(shellSessionId, shellPollMs)
+        : (meaningful(context.meta?.compactText) ?? context.input ?? context.tool.toolName ?? null);
   return {
     kind: "shell-input",
     body: textSections(shellInput, context.output, {

@@ -141,14 +141,16 @@ func ProjectWriteStdinArguments(meta *transcript.ToolCallMeta, raw json.RawMessa
 	if !ok {
 		return string(toolspec.ToolWriteStdin)
 	}
-	if selectedField != nil || selection == nil || !selection.Conflicting {
-		meta.ShellSessionID = textutil.Value(int64(sessionID))
+	meta.ShellSessionID = textutil.Value(int64(sessionID))
+	if selectedField == nil && selection != nil && selection.Conflicting {
+		return string(toolspec.ToolWriteStdin)
 	}
 	if meta.ShellInput != nil {
 		return fmt.Sprintf("write stdin session %d", sessionID)
 	}
-	if ms, ok := intField(fields, "yield_time_ms"); ok && ms > 0 {
-		meta.ShellPollMs = textutil.Value(int64(ms))
+	ms, _ := intField(fields, "yield_time_ms")
+	meta.ShellPollMs = textutil.Value(int64(max(ms, 0)))
+	if ms > 0 {
 		return fmt.Sprintf("Polled session %d for %s", sessionID, time.Duration(ms)*time.Millisecond)
 	}
 	return fmt.Sprintf("poll session %d", sessionID)

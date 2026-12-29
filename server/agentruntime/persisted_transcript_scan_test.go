@@ -140,6 +140,7 @@ func TestPersistedNativeShellInputPollsOmitUnknownInputAndKeepSummary(t *testing
 	for _, fixture := range []struct {
 		name      string
 		arguments map[string]any
+		poll      bool
 	}{
 		{
 			name: "equal-ranked aliases disagree",
@@ -149,6 +150,7 @@ func TestPersistedNativeShellInputPollsOmitUnknownInputAndKeepSummary(t *testing
 		},
 		{
 			name: "canonical empty input wins",
+			poll: true,
 			arguments: map[string]any{
 				"session_id": 12, "chars": "", "stdin": "ignored",
 			},
@@ -216,6 +218,12 @@ func TestPersistedNativeShellInputPollsOmitUnknownInputAndKeepSummary(t *testing
 			for _, entry := range page.Entries {
 				if entry.ToolCall == nil || entry.ToolCall.ShellInput != nil || entry.ToolCall.CompactText != summary {
 					t.Fatalf("saved Shell input poll entry = %+v, want no input and summary %q", entry, summary)
+				}
+				if id := entry.ToolCall.ShellSessionID; id == nil || *id != 12 {
+					t.Fatalf("saved Shell interaction lost its target: %+v", entry.ToolCall)
+				}
+				if ms := entry.ToolCall.ShellPollMs; (ms != nil) != fixture.poll || (ms != nil && *ms != 0) {
+					t.Fatalf("saved Shell poll classification = %+v, want poll %t", entry.ToolCall, fixture.poll)
 				}
 			}
 		})
