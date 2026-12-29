@@ -83,9 +83,11 @@ func persistSessionWithShortID(
 				return sqlitegen.UpsertSessionParams{}, err
 			}
 			identity := runtimeids.SessionIdentity{ID: id, ShortID: &shortID}
-			params.Name = sql.NullString{
-				String: session.FormatAutomaticSessionName(creationName.AgentRole, identity),
-				Valid:  true,
+			if name := session.FormatAutomaticSessionName(creationName.AgentRole, identity); name != nil {
+				params.Name = sql.NullString{
+					String: *name,
+					Valid:  true,
+				}
 			}
 		}
 	} else if err != nil {

@@ -276,7 +276,7 @@ func availableSubagentRoleNames(settings Settings, include func(string, Subagent
 		names = append(names, BuiltInSubagentRoleFast)
 	}
 	for name, role := range settings.Subagents {
-		normalized := normalizeConfiguredSubagentRole(name)
+		normalized := NormalizeSubagentRole(name)
 		if normalized == "" || normalized == BuiltInSubagentRoleFast || normalized == DefaultSubagentRole {
 			continue
 		}

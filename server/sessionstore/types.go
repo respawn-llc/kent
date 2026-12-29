@@ -233,6 +233,11 @@ func (m Meta) EffectiveCategory() sessioncontract.SessionCategory {
 	return *m.Category
 }
 
+func (m Meta) IsModelSpawnedSubagent() bool {
+	return m.EffectiveCategory() == sessioncontract.SessionCategorySubagent &&
+		m.ParentAgentSessionID != nil
+}
+
 // ActiveWorkflowAssignmentState marks an authoritative projection, including
 // the valid state where no executable Workflow assignment is active.
 type ActiveWorkflowAssignmentState struct{}

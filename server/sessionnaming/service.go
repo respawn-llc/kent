@@ -12,7 +12,6 @@ import (
 	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/runtimeids"
-	"core/shared/sessioncontract"
 )
 
 type Service struct {
@@ -128,7 +127,7 @@ func (s *Service) formattedName(
 	store *session.Store,
 ) (string, bool, error) {
 	meta := store.Meta()
-	if meta.EffectiveCategory() == sessioncontract.SessionCategorySubagent && meta.ParentAgentSessionID != nil {
+	if meta.IsModelSpawnedSubagent() {
 		return "", false, nil
 	}
 	hasWorkflowTask, err := s.sessionHasWorkflowTask(ctx, id)
@@ -142,7 +141,11 @@ func (s *Service) formattedName(
 	if selected := session.ContinuationAgentRole(meta); selected != nil {
 		role = *selected
 	}
-	return session.FormatAutomaticSessionName(role, store.Identity()), true, nil
+	name := session.FormatAutomaticSessionName(role, store.Identity())
+	if name == nil {
+		return "", false, nil
+	}
+	return *name, true, nil
 }
 
 func (s *Service) report(ctx context.Context, id string, err error, headless bool) {

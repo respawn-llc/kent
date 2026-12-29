@@ -1581,7 +1581,7 @@ func TestLoadSystemPromptFileResolvesConfigRelativePath(t *testing.T) {
 func TestParseSubagentRoleSystemPromptFileResolvesConfigRelativePath(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), ConfigDirName, "config.toml")
 
-	role, err := parseSubagentRole(settingsFile{"system_prompt_file": "fast-system.md"}, SourceFile{Layer: FileGlobal, Path: configPath}, "fast", nil)
+	role, err := parseSubagentRole(settingsFile{"system_prompt_file": "fast-system.md"}, SourceFile{Layer: FileGlobal, Path: configPath}, "fast", "fast", nil)
 	if err != nil {
 		t.Fatalf("parse subagent role: %v", err)
 	}

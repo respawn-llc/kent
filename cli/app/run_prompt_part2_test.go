@@ -145,7 +145,11 @@ func TestRunPromptCreatesSessionAndPersistsDurableTranscript(t *testing.T) {
 	cfg := loadAppTestConfig(t, workspace, config.LoadOptions{})
 	store := openAuthoritativeAppSession(t, metadataStore, result.Identity.ID.String())
 	meta := store.Meta()
-	wantSessionName := session.FormatAutomaticSessionName(config.DefaultSubagentRole, *result.Identity)
+	formattedName := session.FormatAutomaticSessionName(config.DefaultSubagentRole, *result.Identity)
+	if formattedName == nil {
+		t.Fatal("default Agent role did not produce a formatted name")
+	}
+	wantSessionName := *formattedName
 	if result.SessionName == nil || *result.SessionName != wantSessionName {
 		t.Fatalf("RunPrompt session name = %v, want %q", result.SessionName, wantSessionName)
 	}

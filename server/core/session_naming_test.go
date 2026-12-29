@@ -220,7 +220,11 @@ session_naming = true
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantName := session.FormatAutomaticSessionName(config.DefaultSubagentRole, store.Identity())
+	formattedName := session.FormatAutomaticSessionName(config.DefaultSubagentRole, store.Identity())
+	if formattedName == nil {
+		t.Fatal("default Agent role did not produce a formatted name")
+	}
+	wantName := *formattedName
 	if record.Meta.Name == nil || *record.Meta.Name != wantName {
 		t.Fatalf("name after Nano admission failure = %v, want %q", record.Meta.Name, wantName)
 	}
@@ -413,7 +417,11 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails, man
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantName := session.FormatAutomaticSessionName(config.DefaultSubagentRole, store.Identity())
+		formattedName := session.FormatAutomaticSessionName(config.DefaultSubagentRole, store.Identity())
+		if formattedName == nil {
+			t.Fatal("default Agent role did not produce a formatted name")
+		}
+		wantName := *formattedName
 		if manualName {
 			wantName = manualTitle
 		}

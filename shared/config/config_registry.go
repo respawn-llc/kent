@@ -1381,7 +1381,7 @@ func (subagentsSetting) applyFile(raw settingsFile, file SourceFile, state *sett
 		if role, exists := state.Settings.Subagents[normalized]; exists {
 			previous = &role
 		}
-		role, err := parseSubagentRole(roleTable, file, key, previous)
+		role, err := parseSubagentRole(roleTable, file, key, normalized, previous)
 		if err != nil {
 			return err
 		}
@@ -1401,7 +1401,7 @@ func registerSubagentFileKeys(tree *fileKeyTree, settings []registrySetting) {
 	}, template)
 }
 
-func parseSubagentRole(raw settingsFile, file SourceFile, roleKey string, previous *SubagentRole) (SubagentRole, error) {
+func parseSubagentRole(raw settingsFile, file SourceFile, roleKey, normalizedRoleKey string, previous *SubagentRole) (SubagentRole, error) {
 	if _, exists := raw["subagents"]; exists {
 		return SubagentRole{}, fmt.Errorf("subagents.%s cannot define nested subagents", roleKey)
 	}
@@ -1458,8 +1458,7 @@ func parseSubagentRole(raw settingsFile, file SourceFile, roleKey string, previo
 		if source.Kind != SourceFileKind {
 			continue
 		}
-		roleName := normalizeConfiguredSubagentRole(roleKey)
-		source.Property.Role = &roleName
+		source.Property.Role = &normalizedRoleKey
 		explicitSources[key] = source
 	}
 	if len(explicitSources) == 0 {

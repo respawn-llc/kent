@@ -19,7 +19,6 @@ import (
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -157,10 +156,37 @@ func (p PreparedRunPromptOverrides) ConnectionID() (*config.ConnectionID, error)
 }
 
 func (p PreparedRunPromptOverrides) NamedRole() *string {
-	if !p.agentRole.Present || p.agentRole.Default {
-		return nil
+	return selectAgentRole(session.Meta{}, p.agentRole).requested
+}
+
+type agentRoleSelection struct {
+	effective    string
+	requested    *string
+	continuation *string
+}
+
+func selectAgentRole(meta session.Meta, override serverapi.RunPromptAgentRoleOverride) agentRoleSelection {
+	requested := textutil.Value(override.Role)
+	if !override.Present || override.Default {
+		requested = nil
 	}
-	return textutil.Value(p.agentRole.Role)
+	if meta.Locked != nil {
+		if role := session.ContinuationAgentRole(meta); role != nil {
+			return agentRoleSelection{effective: *role, requested: requested}
+		}
+		return agentRoleSelection{effective: config.DefaultSubagentRole, requested: requested}
+	}
+	if override.Present {
+		if override.Default {
+			return agentRoleSelection{effective: config.DefaultSubagentRole}
+		}
+		role := override.Role
+		return agentRoleSelection{effective: role, requested: requested, continuation: &role}
+	}
+	if role := session.ContinuationAgentRole(meta); role != nil {
+		return agentRoleSelection{effective: *role, continuation: role}
+	}
+	return agentRoleSelection{effective: config.DefaultSubagentRole}
 }
 
 type PreparedBaseTarget struct {
@@ -891,8 +917,8 @@ func (p Planner) applyPreparedRunPromptTarget(plan SessionPlan, meta session.Met
 	if retainedErr != nil {
 		return SessionPlan{}, nil, retainedErr
 	}
-	role := prepared.NamedRole()
-	if plan.Locked != nil && role != nil {
+	selection := selectAgentRole(meta, prepared.agentRole)
+	if plan.Locked != nil && selection.requested != nil {
 		// A locked generation keeps its Agent and accepts invocation settings.
 		if !prepared.invocation.HasConfigOverrides() {
 			return sessionPlanWithMeta(plan, meta), nil, nil
@@ -915,7 +941,7 @@ func (p Planner) applyPreparedRunPromptTarget(plan SessionPlan, meta session.Met
 	if plan.Locked == nil {
 		plan.ConfiguredModelName = plan.ActiveSettings.Model
 		if prepared.agentRole.Present && !options.AgentSelectionPersisted {
-			continuation := session.ContinuationContext{AgentRole: role}
+			continuation := session.ContinuationContext{AgentRole: selection.continuation}
 			normalized, err := session.NormalizeContinuationContext(continuation)
 			if err != nil {
 				return SessionPlan{}, nil, err
@@ -1042,7 +1068,7 @@ func (p Planner) creationNameAgentRole(
 	if meta.Name != nil || p.Config.Settings.Nano != nil && p.Config.Settings.Nano.SessionNaming {
 		return nil
 	}
-	if meta.EffectiveCategory() == sessioncontract.SessionCategorySubagent && meta.ParentAgentSessionID != nil {
+	if meta.IsModelSpawnedSubagent() {
 		return nil
 	}
 	switch origin.Kind() {
@@ -1052,19 +1078,11 @@ func (p Planner) creationNameAgentRole(
 	default:
 		return nil
 	}
-	role := config.DefaultSubagentRole
-	if meta.Locked != nil {
-		if selected := session.ContinuationAgentRole(meta); selected != nil {
-			role = *selected
-		}
-	} else if prepared != nil && prepared.agentRole.Present {
-		if prepared.agentRole.Default {
-			return &role
-		}
-		role = prepared.agentRole.Role
-	} else if selected := session.ContinuationAgentRole(meta); selected != nil {
-		role = *selected
+	var override serverapi.RunPromptAgentRoleOverride
+	if prepared != nil {
+		override = prepared.agentRole
 	}
+	role := selectAgentRole(meta, override).effective
 	return &role
 }
 
