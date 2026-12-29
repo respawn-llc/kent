@@ -4,7 +4,7 @@ import { useRef, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import { TaskSearchGlobalTrigger, TaskSearchHost, TaskSearchProvider } from "@/features/board";
-import { AttentionController, RoutedNativeAttentionPicker } from "./AttentionController";
+import { AttentionController, RoutedNativeAttentionChat } from "./AttentionController";
 import { AppUpdateChip } from "./AppUpdateChip";
 import { AppSubscriptionUsage } from "./AppSubscriptionUsage";
 import { useDesktopUpdate, type DesktopUpdateState } from "./useDesktopUpdate";
@@ -92,7 +92,7 @@ function AppChromeContent({
     >
       <TaskSearchHost />
       <MainNewSessionShortcuts />
-      {"reportPicker" in nativeBridge.notifications ? <RoutedNativeAttentionPicker /> : null}
+      {"reportChatDisplay" in nativeBridge.notifications ? <RoutedNativeAttentionChat /> : null}
       {nativeBridge.app.isMainWindow() ? <AttentionController /> : null}
       <div
         className="min-h-0 min-w-0 flex-1 overflow-visible"

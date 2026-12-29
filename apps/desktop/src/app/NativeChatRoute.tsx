@@ -17,7 +17,7 @@ import { SidebarHost } from "./sidebar";
 import { WindowChromeFrame } from "./WindowChromeFrame";
 import { useChatNotificationIntent } from "./chatNotifications";
 import { NewSessionShortcuts } from "./NewSessionShortcuts";
-import { NativeAttentionPicker } from "./NativeAttentionWindow";
+import { NativeAttentionChat } from "./NativeAttentionWindow";
 
 export function NativeChatRoute({
   projectID,
@@ -68,7 +68,7 @@ export function NativeChatRoute({
   );
   return (
     <SidebarProvider policy={sidebarDestinationPolicy} mainPaneRef={mainPaneRef}>
-      <NativeAttentionPicker chat={{ projectID, sessionID }} />
+      <NativeAttentionChat chat={{ projectID, sessionID }} />
       <NewSessionShortcuts
         source={{ kind: "session", projectID, sessionID }}
         openNewChat={appNavigation.openNewChat}

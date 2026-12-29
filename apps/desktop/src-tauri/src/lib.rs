@@ -319,7 +319,7 @@ pub fn run() {
             attention::register_attention_receiver,
             attention::retry_attention_observation,
             attention::unregister_attention_receiver,
-            attention::attention_picker_display,
+            attention::attention_chat_display,
             attention::attention_toast_closed,
             os_notifications::attention_notification_permission_state,
             os_notifications::request_attention_notification_permission,

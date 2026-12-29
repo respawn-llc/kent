@@ -438,10 +438,10 @@ pub fn activate_system<R: tauri::Runtime>(
     activation: AttentionNotificationActivation,
 ) {
     if let crate::attention::Target::SessionPrompt { chat, .. } = &activation.target {
-        let label = native_chat_window_label(&chat.session_id);
+        let session_id = chat.session_id.clone();
         let handle = app.clone();
-        if let Err(error) =
-            app.run_on_main_thread(move || show_session_notification(&handle, &label, activation))
+        if let Err(error) = app
+            .run_on_main_thread(move || show_session_notification(&handle, &session_id, activation))
         {
             eprintln!("Open attention notification failed: {error}");
         }
@@ -453,10 +453,13 @@ pub fn activate_system<R: tauri::Runtime>(
 #[cfg(target_os = "macos")]
 fn show_session_notification<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    label: &str,
+    session_id: &str,
     activation: AttentionNotificationActivation,
 ) {
-    let Some(window) = app.get_webview_window(label) else {
+    let Some(window) = app
+        .state::<crate::attention::Owner>()
+        .session_window(app, session_id)
+    else {
         activate(app, activation);
         return;
     };
@@ -494,6 +497,7 @@ mod tests {
     fn mac_system_click_targets_the_live_chat_window_and_other_clicks_use_main() {
         let app = tauri::test::mock_app();
         app.manage(State::default());
+        app.manage(crate::attention::Owner::default());
         let state = app.state::<State>();
         let (sender, received) = mpsc::channel();
         let popup = native_chat_window_label("session");

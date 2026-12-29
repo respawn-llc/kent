@@ -23,7 +23,7 @@ A wrapper around macOS [`UNUserNotificationCenter`](https://developer.apple.com/
 
 > [!Note]
 > Notifications require a bundled app.
-> Use `./run_bundled_example.sh $EXAMPLE_NAME` to bundle and run the examples.
+> See the [upstream examples](https://github.com/hoodie/mac-usernotifications/tree/5f63a95e317262761242efdde8abe1c1c4b0e819/examples) for bundled applications.
 
 ### Simple async notifications and closing handling
 
@@ -53,9 +53,15 @@ if response.is_dismiss_action() {
 }
 ```
 
-### Action buttons (blocking)
+### Action buttons (blocking on the main thread)
 
 ```rs
+use mac_usernotifications::{Action, Notification, block_on_main};
+
+const ACTION_OPEN: &str = "open";
+const ACTION_SAVE: &str = "save";
+const ACTION_DISCARD: &str = "discard";
+
 let notification = Notification::new()
     .title("Download complete")
     .message("report-2026-05.pdf is ready.")
@@ -66,13 +72,13 @@ let notification = Notification::new()
 
 let response = notification
     .send_blocking()
-    .and_then(|sent| sent.response_blocking());
+    .and_then(|sent| block_on_main(sent.response()));
 
 match response {
     Ok(response) if response.action_identifier == ACTION_OPEN => { /* … */ }
     Ok(response) if response.action_identifier == ACTION_SAVE => { /* … */ }
     Ok(response) if response.action_identifier == ACTION_DISCARD => { /* … */ }
-    Err(mac_usernotifications::Error::ResponseTimeout) => { /* timed out */ }
+    Ok(response) if response.is_timed_out() => { /* timed out */ }
     _ => {}
 }
 ```
@@ -103,7 +109,7 @@ Notification::new()
 Callbacks always arrive on the main thread's run loop. GUI apps (AppKit, SwiftUI, Tauri) handle this automatically. CLI tools and Tokio apps need extra care; see the [crate docs](https://docs.rs/mac-usernotifications) for details.
 
 > [!Warning]
-> `#[tokio::main]` occupies the main thread, so callbacks never fire. Use a `new_multi_thread` runtime on background threads and keep the main thread free for `NSRunLoop`. See `examples/simple_tokio.rs`.
+> `#[tokio::main]` occupies the main thread, so callbacks never fire. Use a `new_multi_thread` runtime on background threads and keep the main thread free for `NSRunLoop`. See [the upstream Tokio example](https://github.com/hoodie/mac-usernotifications/blob/5f63a95e317262761242efdde8abe1c1c4b0e819/examples/simple_tokio.rs).
 
 ## Related Work
 
@@ -128,7 +134,7 @@ Callbacks always arrive on the main thread's run loop. GUI apps (AppKit, SwiftUI
 
 <sup>
 
-`mac-usernotifications` is licensed under either of <a href="LICENSE-APACHE">Apache License, Version 2.0</a> or <a href="LICENSE-MIT">MIT license</a> at your option.
+`mac-usernotifications` is licensed under either of <a href="LICENSE-Apache">Apache License, Version 2.0</a> or <a href="LICENSE-MIT">MIT license</a> at your option.
 
 </sup>
 

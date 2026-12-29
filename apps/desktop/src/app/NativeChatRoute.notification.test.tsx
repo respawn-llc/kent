@@ -43,6 +43,7 @@ import { AppRoot } from "./AppRoot";
 import { AppProviders } from "./AppProviders";
 import { createNativeDialogRoutes } from "./nativeDialogRoutes";
 import { RootRoute } from "./routeComponents";
+import { createAppRouter } from "./routes";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -75,7 +76,7 @@ function hostNotifications(queued?: NativeNotificationActivation): HostNotificat
   const received: NativeNotificationActivation[] = [];
   const bridge = createTauriNativeNotifications({ platform: "macos" });
   vi.spyOn(bridge, "permissionState").mockResolvedValue("granted");
-  vi.spyOn(bridge, "reportPicker").mockResolvedValue();
+  vi.spyOn(bridge, "reportChatDisplay").mockResolvedValue();
   vi.spyOn(bridge, "observe").mockReturnValue(Stream.empty);
   vi.spyOn(bridge, "activations").mockImplementation((reportOverflow) =>
     nativeObservation<NativeNotificationActivation>(async (emit) => {
@@ -141,6 +142,7 @@ function renderChat(
     startup = startupRoutes,
     mainPath,
     isolatedPopOutSessionID,
+    history,
     transcriptPrompts,
     configure,
   }: Readonly<{
@@ -149,6 +151,7 @@ function renderChat(
     startup?: readonly FakeRoute[];
     mainPath?: string;
     isolatedPopOutSessionID?: string;
+    history?: ReturnType<typeof createMemoryHistory>;
     transcriptPrompts?: (sessionID: string) => readonly PendingPrompt[] | null;
     configure?(services: TestAppServices): void;
   }> = {},
@@ -205,7 +208,7 @@ function renderChat(
     }),
   );
   configure?.(services);
-  const view = renderChatWindow(services, mainPath, isolatedPopOutSessionID);
+  const view = renderChatWindow(services, mainPath, isolatedPopOutSessionID, history);
   return { ...view, services, handlers, pageRead, answer };
 }
 
@@ -213,7 +216,17 @@ function renderChatWindow(
   services: TestAppServices,
   mainPath: string | undefined,
   isolatedPopOutSessionID: string | undefined,
+  history: ReturnType<typeof createMemoryHistory> | undefined,
 ) {
+  if (history !== undefined) {
+    const router = createAppRouter();
+    router.update({ history });
+    return render(
+      <AppProviders services={services}>
+        <RouterProvider router={router} />
+      </AppProviders>,
+    );
+  }
   const popOutPath = `/native-dialog/chat?projectID=${target.projectID}&sessionID=${isolatedPopOutSessionID ?? target.sessionID}`;
   if (isolatedPopOutSessionID === undefined) {
     removeBrowserStorage("local", "desktop.lastProjectRoute");
@@ -409,7 +422,10 @@ it("selects the addressed question in an already open main-window Session", asyn
   await user.click(screen.getByRole("button", { name: appI18n.t("chat.picker.next") }));
   expect(await screen.findByText("Q2 choose?")).toBeInTheDocument();
   await waitFor(() => {
-    expect(notifications.bridge.reportPicker).toHaveBeenLastCalledWith(target);
+    expect(notifications.bridge.reportChatDisplay).toHaveBeenLastCalledWith({
+      chat: target,
+      pickerVisible: true,
+    });
   });
   await act(async () => {
     await notifications.activate({ id: "Q1", target: { kind: "session_prompt", ...target } });
@@ -423,39 +439,110 @@ it("selects the addressed question in an already open main-window Session", asyn
   expect(view.answer).not.toHaveBeenCalled();
 });
 
-it("keeps the delivered New Chat Session and both question drafts when its card is clicked", async () => {
-  const notifications = hostNotifications();
-  const newChatPath = `/projects/${target.projectID}/chat`;
-  const view = renderChat(notifications.bridge, {
-    mainPath: newChatPath,
-    pages: [transcriptPage(null), transcriptPage(null)],
-    transcriptPrompts: (sessionID) => (sessionID === target.sessionID ? twoQuestions : null),
-  });
-  onTestFinished(view.unmount);
-  vi.spyOn(view.services.api, "listWorkspaces").mockResolvedValue({
-    projectID: target.projectID,
-    offset: 0,
-    workspaces: [opening.workspace],
-    nextOffset: null,
-  });
-  const send = await submitDeliveringSession(view, "Start a Session", target.sessionID);
-  expect(send.mock.calls[0]?.slice(0, 2)).toEqual([
-    expect.objectContaining({ kind: "new_chat", projectID: target.projectID }),
-    { kind: "text", text: "Start a Session" },
-  ]);
-  await waitFor(() => {
-    expect(view.handlers).toHaveLength(1);
-  });
-  expect(window.location.pathname).toBe(newChatPath);
-  await fillQuestionDrafts();
-  const clicked = promptCard("Q1");
-  await act(async () => {
-    await notifications.activate(clicked);
-  });
-  await expectQuestionDraftsAfterSelectingFirst();
-  expect(window.location.pathname).toBe(newChatPath);
-  expect(view.answer).not.toHaveBeenCalled();
-});
+it(
+  "restores both delivered New Chats in the same project with Back and Forward",
+  async () => {
+    const history = createMemoryHistory({ initialEntries: [sessionPath] });
+    const first = "22222222-2222-4222-8222-222222222222";
+    const second = "33333333-3333-4333-8333-333333333333";
+    const notifications = hostNotifications();
+    const view = renderChat(notifications.bridge, {
+      history,
+      mainPath: sessionPath,
+      readTranscriptPage: async ({ sessionID }) => ({
+        ...transcriptPage(null),
+        sessionID,
+        entries: [row(sessionID === first ? 22 : sessionID === second ? 33 : 11)],
+      }),
+      configure({ api, nativeBridge }) {
+        vi.spyOn(nativeBridge.app, "isMainWindow").mockReturnValue(false);
+        vi.spyOn(nativeBridge.window, "isFocused").mockResolvedValue(true);
+        vi.spyOn(api, "listWorkspaces").mockResolvedValue({
+          projectID: target.projectID,
+          offset: 0,
+          workspaces: [opening.workspace],
+          nextOffset: null,
+        });
+      },
+    });
+    onTestFinished(view.unmount);
+    const create = async (id: string, previous: string) => {
+      fireEvent.keyDown(window, { key: "n", metaKey: true });
+      await waitFor(() => {
+        expect(screen.queryByText(previous)).not.toBeInTheDocument();
+      });
+      await submitDeliveringSession(view, "Start a Session", id);
+    };
+    expect(await screen.findByText("Message 11")).toBeInTheDocument();
+    await create(first, "Message 11");
+    expect(await screen.findByText("Message 22")).toBeInTheDocument();
+    await create(second, "Message 22");
+    expect(await screen.findByText("Message 33")).toBeInTheDocument();
+    const expectDisplay = (sessionID: string) => {
+      expect(notifications.bridge.reportChatDisplay).toHaveBeenLastCalledWith({
+        chat: { projectID: target.projectID, sessionID },
+        pickerVisible: false,
+      });
+    };
+    expectDisplay(second);
+    await act(async () => {
+      history.back();
+    });
+    expect(await screen.findByText("Message 22")).toBeInTheDocument();
+    expect(screen.queryByText("Message 33")).not.toBeInTheDocument();
+    expectDisplay(first);
+    await act(async () => {
+      history.forward();
+    });
+    expect(await screen.findByText("Message 33")).toBeInTheDocument();
+    expectDisplay(second);
+  },
+  { timeout: 15_000 },
+);
+
+it.each(["main", "separate"] as const)(
+  "keeps the delivered New Chat Session and both question drafts when its card is clicked in %s",
+  async (windowKind) => {
+    const notifications = hostNotifications();
+    const newChatPath = `/projects/${target.projectID}/chat`;
+    const view = renderChat(notifications.bridge, {
+      mainPath: newChatPath,
+      configure({ nativeBridge }) {
+        vi.spyOn(nativeBridge.app, "isMainWindow").mockReturnValue(windowKind === "main");
+      },
+      pages: [transcriptPage(null), transcriptPage(null)],
+      transcriptPrompts: (sessionID) => (sessionID === target.sessionID ? twoQuestions : null),
+    });
+    onTestFinished(view.unmount);
+    vi.spyOn(view.services.api, "listWorkspaces").mockResolvedValue({
+      projectID: target.projectID,
+      offset: 0,
+      workspaces: [opening.workspace],
+      nextOffset: null,
+    });
+    const send = await submitDeliveringSession(view, "Start a Session", target.sessionID);
+    expect(send.mock.calls[0]?.slice(0, 2)).toEqual([
+      expect.objectContaining({ kind: "new_chat", projectID: target.projectID }),
+      { kind: "text", text: "Start a Session" },
+    ]);
+    await waitFor(() => {
+      expect(view.handlers).toHaveLength(1);
+    });
+    expect(window.location.pathname).toBe(newChatPath);
+    await fillQuestionDrafts();
+    expect(notifications.bridge.reportChatDisplay).toHaveBeenLastCalledWith({
+      chat: target,
+      pickerVisible: true,
+    });
+    const clicked = promptCard("Q1");
+    await act(async () => {
+      await notifications.activate(clicked);
+    });
+    await expectQuestionDraftsAfterSelectingFirst();
+    expect(window.location.pathname).toBe(newChatPath);
+    expect(view.answer).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   { origin: "the parent Session opened from the catalog", sameSession: true },

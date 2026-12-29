@@ -188,6 +188,104 @@ describe("native notification activation host boundary", () => {
     }
   });
 
+  it("reports the latest displayed Session when the receiver finishes registering", async () => {
+    const registering = registrationSignal<unknown>();
+    const release = registrationSignal<undefined>();
+    const updated = registrationSignal<undefined>();
+    const calls: unknown[] = [];
+    const cleanupFailure = vi.fn(async () => undefined);
+    mockIPC(
+      async (command, payload) => {
+        if (command === "register_attention_receiver") {
+          registering.signal(payload);
+          await release.registered;
+        } else if (command === "attention_chat_display") {
+          calls.push(payload);
+          updated.signal(undefined);
+        } else if (command === "unregister_attention_receiver") {
+          calls.push(payload);
+        } else {
+          throw new Error(`Unexpected command: ${command}`);
+        }
+        return null;
+      },
+      { shouldMockEvents: true },
+    );
+    mockWindows("native-dialog-new-chat-123");
+    const bridge = createTauriNativeNotifications({ platform: "macos" });
+    const first = { chat: { projectID: "project", sessionID: "first" }, pickerVisible: false };
+    const next = { chat: { projectID: "project", sessionID: "next" }, pickerVisible: true };
+    const away = { chat: null, pickerVisible: false };
+    await bridge.reportChatDisplay(first);
+    const iterator = Stream.toAsyncIterable(bridge.observe(async () => undefined, cleanupFailure))[
+      Symbol.asyncIterator
+    ]();
+    const pending = iterator.next();
+    const initial = await registering.registered;
+    try {
+      await bridge.reportChatDisplay(next);
+      expect(calls).toEqual([]);
+      release.signal(undefined);
+      await updated.registered;
+      await bridge.reportChatDisplay(away);
+    } finally {
+      release.signal(undefined);
+      await iterator.return?.();
+      await pending;
+    }
+    const { key } = z.object({ key: z.uuid() }).parse(initial);
+    expect(initial).toEqual({ key, display: first });
+    await bridge.reportChatDisplay(first);
+    expect(calls).toEqual([{ key, display: next }, { key, display: away }, { key }]);
+    expect(cleanupFailure).not.toHaveBeenCalled();
+  });
+
+  it("finishes withdrawal and unlistens before closing the activation stream", async () => {
+    const ready = registrationSignal<undefined>();
+    const withdrawing = registrationSignal<undefined>();
+    const release = registrationSignal<undefined>();
+    let removed = false;
+    mockIPC(async (command, payload) => {
+      if (command === "plugin:event|listen") {
+        const request = listenRequest(payload);
+        if (request === null) throw new Error("Missing listener");
+        return request.handler;
+      }
+      if (command === "main_window_ready") {
+        if (z.object({ ready: z.boolean() }).parse(payload).ready) {
+          ready.signal(undefined);
+        } else {
+          withdrawing.signal(undefined);
+          await release.registered;
+        }
+        return null;
+      }
+      if (command === "plugin:event|unlisten") {
+        removed = true;
+        return null;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    mockWindows("main");
+    const notifications = createTauriNativeNotifications({ platform: "macos" });
+    const iterator = Stream.toAsyncIterable(notifications.activations(async () => undefined))[
+      Symbol.asyncIterator
+    ]();
+    const pending = iterator.next();
+    await ready.registered;
+    const closed = iterator.return?.().then(() => removed);
+    await withdrawing.registered;
+    try {
+      expect(removed).toBe(false);
+      // Let a premature stream close settle while the host still holds the withdrawal.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    } finally {
+      release.signal(undefined);
+    }
+    expect(await closed).toBe(true);
+    await pending;
+  });
+
   it("preserves host activation targets and withdraws readiness on teardown", async () => {
     const ready = registrationSignal<undefined>();
     const readiness: unknown[] = [];

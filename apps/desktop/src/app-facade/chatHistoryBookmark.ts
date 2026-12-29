@@ -48,12 +48,13 @@ export function useChatHistoryBookmark(projectID: string, routeSessionID: string
       )
         return;
       const state = sessionChatHistoryStateSchema.parse(location.state);
-      const metadata = state.sessionChat;
+      const metadata = state.sessionChat?.projectID === projectID ? state.sessionChat : null;
       history.replace(
         location.href,
         {
           ...state,
           sessionChat: {
+            ...metadata,
             projectID,
             catalogOrigin: metadata?.catalogOrigin ?? null,
             deliveredSessionID: sessionID,

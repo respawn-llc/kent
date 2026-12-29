@@ -3,7 +3,11 @@ import { useLocation, useRouter } from "@tanstack/react-router";
 import { useAtomMount } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
-import type { NativeNotificationSessionTarget, SessionNotificationAction } from "@app/native-bridge";
+import type {
+  NativeNotificationActivation,
+  NativeNotificationSessionTarget,
+  SessionNotificationAction,
+} from "@app/native-bridge";
 import { observeAttentionActivation } from "./AttentionViewModel";
 import {
   newChatRoutePath,
@@ -101,25 +105,22 @@ export function useChatNotificationIntent(): ChatNotificationIntent | null {
   }, [pending, consume]);
 }
 
-export function NativeChatNotificationReceiver({ sessionID }: Pick<SessionChatTarget, "sessionID">) {
+export function NativeChatNotificationReceiver({ sessionID }: Readonly<{ sessionID: string | null }>) {
   const services = useAppServices();
   const publish = useContext(ChatNotificationContext)?.publish;
+  const activate = useStableCallback(({ target }: NativeNotificationActivation) => {
+    if (target.kind === "session_prompt" && target.sessionID === sessionID && target.action !== undefined)
+      publish?.({ ...target, action: target.action });
+  });
   const observation = useMemo(
     () =>
       Atom.make(
         services.nativeBridge.capabilities.platform === "macos"
-          ? observeAttentionActivation(services, ({ target }) => {
-              if (
-                target.kind === "session_prompt" &&
-                target.sessionID === sessionID &&
-                target.action !== undefined
-              )
-                publish?.({ ...target, action: target.action });
-            })
+          ? observeAttentionActivation(services, activate)
           : Effect.succeed(null),
         { initialValue: null },
       ),
-    [services, sessionID, publish],
+    [services, activate],
   );
   useAtomMount(observation);
   return null;

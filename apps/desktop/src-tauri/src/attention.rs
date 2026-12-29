@@ -108,9 +108,26 @@ struct Active {
     surface: Option<Shown>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ChatDisplay {
+    chat: Option<Chat>,
+    picker_visible: bool,
+}
+
 struct Receiver {
     key: ReceiverKey,
-    picker: Option<Chat>,
+    display: Option<ChatDisplay>,
+}
+
+impl Receiver {
+    fn picker(&self) -> Option<&Chat> {
+        self.display
+            .as_ref()
+            .filter(|display| display.picker_visible)?
+            .chat
+            .as_ref()
+    }
 }
 
 type ReceiverKey = String;
@@ -152,7 +169,7 @@ impl Receivers {
                     let receiver = receivers.get(&label);
                     Window {
                         receiver: receiver.map(|value| value.key.clone()),
-                        picker: receiver.and_then(|value| value.picker.clone()),
+                        picker: receiver.and_then(Receiver::picker).cloned(),
                         label,
                         focused,
                     }
@@ -202,6 +219,34 @@ pub(super) enum WindowEvent {
 }
 
 impl Owner {
+    #[cfg(target_os = "macos")]
+    pub(super) fn session_window<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        session_id: &str,
+    ) -> Option<tauri::WebviewWindow<R>> {
+        // A New Chat keeps its original window label after delivery. Use the
+        // live route even when there is no picker or the window is minimized.
+        let dedicated = crate::main_window::native_chat_window_label(session_id);
+        let mut windows = app.webview_windows();
+        let receivers = self.receivers.lock();
+        let display = |label: &str| receivers.get(label).and_then(|r| r.display.as_ref());
+        let label = windows
+            .keys()
+            .filter(|label| label.as_str() != "main")
+            .filter(|label| {
+                display(label)
+                    .and_then(|d| d.chat.as_ref())
+                    .is_some_and(|chat| chat.session_id == session_id)
+            })
+            .min_by_key(|label| (*label != &dedicated, *label))
+            // A dedicated Chat can receive a click before its first route report.
+            .or_else(|| display(&dedicated).is_none().then_some(&dedicated))?
+            .clone();
+        drop(receivers);
+        windows.remove(&label)
+    }
+
     pub(super) fn start(&self, app: &AppHandle) {
         let mut observation = self.observation.lock().expect("Attention observation");
         if matches!(*observation, Observation::NotStarted) {
@@ -553,7 +598,8 @@ impl Delivery {
         let picker = receivers
             .lock()
             .get(label)
-            .and_then(|receiver| receiver.picker.clone());
+            .and_then(Receiver::picker)
+            .cloned();
         let Some(chat) = picker else { return };
         let Some(window) = app.get_webview_window(label) else {
             return;
@@ -594,13 +640,13 @@ pub(super) struct Toast {
 pub(super) fn register_attention_receiver(
     window: tauri::WebviewWindow,
     key: ReceiverKey,
-    picker: Option<Chat>,
+    display: Option<ChatDisplay>,
 ) {
     let owner = window.state::<Owner>();
     let previous = owner
         .receivers
         .lock()
-        .insert(window.label().to_owned(), Receiver { key, picker });
+        .insert(window.label().to_owned(), Receiver { key, display });
     if let Some(previous) = previous {
         Owner::retire_presentations(window.app_handle(), previous.key);
     }
@@ -614,10 +660,10 @@ pub(super) fn unregister_attention_receiver(window: tauri::WebviewWindow, key: R
 }
 
 #[tauri::command]
-pub(super) fn attention_picker_display(
+pub(super) fn attention_chat_display(
     window: tauri::WebviewWindow,
     key: ReceiverKey,
-    picker: Option<Chat>,
+    display: Option<ChatDisplay>,
 ) {
     let owner = window.state::<Owner>();
     if let Some(receiver) = owner
@@ -626,7 +672,7 @@ pub(super) fn attention_picker_display(
         .get_mut(window.label())
         .filter(|receiver| receiver.key == key)
     {
-        receiver.picker = picker;
+        receiver.display = display;
     } else {
         return;
     }
@@ -789,6 +835,58 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_session_click_follows_a_new_chat_window_across_delivery_and_navigation() {
+        let app = tauri::test::mock_app();
+        let owner = Owner::default();
+        let new_chat = "native-dialog-new-chat-123";
+        let dedicated = crate::main_window::native_chat_window_label("old");
+        for label in ["main", new_chat, &dedicated] {
+            tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .unwrap();
+        }
+        let show = |label: &str, session: Option<&str>, picker: bool| {
+            let display: ChatDisplay = serde_json::from_value(serde_json::json!({
+                "chat": session.map(|id| serde_json::json!({"projectID": "project", "sessionID": id})),
+                "pickerVisible": picker,
+            })).unwrap();
+            owner.receivers.lock().insert(
+                label.to_owned(),
+                Receiver {
+                    key: label.to_owned(),
+                    display: Some(display),
+                },
+            );
+        };
+        let destination = |session| {
+            owner
+                .session_window(app.handle(), session)
+                .map(|w| w.label().to_owned())
+        };
+        show("main", Some(SESSION), true);
+        show(new_chat, None, false);
+        assert_eq!(destination(SESSION), None);
+        show(new_chat, Some(SESSION), false);
+        assert_eq!(destination(SESSION).as_deref(), Some(new_chat));
+        assert!(owner.receivers.lock()[new_chat].picker().is_none());
+
+        show(new_chat, Some("next"), true);
+        assert_eq!(destination(SESSION), None);
+        assert_eq!(destination("next").as_deref(), Some(new_chat));
+        show(new_chat, None, false);
+        assert_eq!(destination("next"), None);
+
+        // A dedicated label is usable during startup, until the window reports its route.
+        assert_eq!(destination("old").as_deref(), Some(dedicated.as_str()));
+        show(&dedicated, Some("other"), false);
+        assert_eq!(destination("old"), None);
+        assert_eq!(destination("other").as_deref(), Some(dedicated.as_str()));
+        show("closed", Some(SESSION), false);
+        assert_eq!(destination(SESSION), None);
+    }
+
     #[test]
     fn automatic_only_suppresses_prompts_for_the_focused_picker() {
         let window = Window {
@@ -908,7 +1006,7 @@ mod tests {
                 label.into(),
                 Receiver {
                     key: key.clone(),
-                    picker: None,
+                    display: None,
                 },
             );
         }

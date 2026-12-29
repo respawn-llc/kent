@@ -20,6 +20,29 @@ fn assert_independent_delivery(
 }
 
 #[test]
+fn an_accepted_default_action_survives_retirement_and_response_delivery() {
+    let request_id = "response-accepted-before-retirement";
+    let (sender, receiver) = oneshot::channel();
+    let handle = NotificationHandle {
+        notification_id: request_id.to_owned(),
+        guard: PendingGuard::new(request_id.to_owned(), receiver),
+        timeout: None,
+        has_actions: true,
+    };
+    let registration = handle.response_registration();
+    delegate::register_response_sender(request_id.to_owned(), registration.clone(), sender);
+    let action = default_action_id();
+    let accepted = delegate::take_response_sender(request_id, action).unwrap();
+
+    assert!(!registration.retire_unless_default_received());
+    let click = NotificationResponse::from_objc(request_id.to_owned(), action.to_owned(), None);
+    accepted.send(click.clone()).unwrap();
+    assert_eq!(block_on(handle.response()).unwrap(), click);
+    assert!(!registration.retire_unless_default_received());
+    delegate::tests::assert_request_released(request_id);
+}
+
+#[test]
 fn cancelling_a_waiting_response_unregisters_only_its_request() {
     let request_id = "response-wait-cancelled";
     let other_id = "response-wait-cancelled-neighbor";
