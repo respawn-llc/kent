@@ -37,11 +37,12 @@
   transform: translateY(var(--space-2));
 }
 
-.chat-prompt-picker-fold-loading {
+.chat-prompt-picker-loading {
   position: absolute;
   z-index: 1;
   inset-block-start: var(--space-2);
   inset-inline-end: var(--space-7);
+  pointer-events: none;
 }
 
 .chat-prompt-picker-size {

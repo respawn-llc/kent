@@ -132,7 +132,6 @@ function PromptPickerContent({
                       count: state.batchToolCallIDs.length,
                     })}
                   </span>
-                  {materializing && <Spinner size="sm" tone="inherit" />}
                   <IconTooltipButton
                     label={t("chat.picker.next")}
                     disabled={navigationDisabled}
@@ -212,8 +211,8 @@ function PromptPickerContent({
           }}
         />
       </div>
-      {collapsed && materializing && (
-        <span className="chat-prompt-picker-fold-loading">
+      {materializing && (
+        <span className="chat-prompt-picker-loading">
           <Spinner size="sm" tone="inherit" />
         </span>
       )}

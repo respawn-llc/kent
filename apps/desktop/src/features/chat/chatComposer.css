@@ -23,8 +23,9 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-2);
+  --chat-composer-editor-min-height: calc(1lh + var(--space-2));
   --chat-composer-form-max-height: max(
-    0px,
+    var(--chat-composer-editor-min-height),
     calc(
       var(--chat-composer-available-height) / 3 - var(--chat-composer-controls-height, 0px) - var(--space-2) -
         var(--space-2) - var(--space-2)
@@ -52,7 +53,7 @@
 }
 
 .chat-composer-editor {
-  min-height: calc(1lh + var(--space-2));
+  min-height: var(--chat-composer-editor-min-height);
   flex-shrink: 1;
   resize: none;
   overflow-y: auto;
