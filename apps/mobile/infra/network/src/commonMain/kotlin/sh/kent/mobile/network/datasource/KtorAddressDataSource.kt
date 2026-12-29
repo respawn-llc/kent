@@ -10,45 +10,34 @@ import io.ktor.http.takeFrom
 import pro.respawn.apiresult.ApiResult
 import pro.respawn.apiresult.orThrow
 import pro.respawn.apiresult.recover
-import pro.respawn.kmmutils.inputforms.Form
-import pro.respawn.kmmutils.inputforms.Input
-import pro.respawn.kmmutils.inputforms.ValidationStrategy
-import pro.respawn.kmmutils.inputforms.default.Rules
-import sh.kent.mobile.domain.AddressDraft
 import sh.kent.mobile.domain.AddressParser
 import sh.kent.mobile.domain.Endpoint
 import sh.kent.mobile.domain.WebSocketTransport
 
 internal class KtorAddressDataSource : AddressParser {
-    override fun classifyDraft(text: String): AddressDraft? {
+    override fun parse(text: String): Endpoint? {
         val address = text.trim()
         val transport = WebSocketTransport.entries.firstOrNull {
             address.startsWith(it.protocol.name + SchemeSeparator, ignoreCase = true)
         }
-        if (WebSocketTransport.entries.any { address.equals(it.protocol.name + SchemeSeparator.dropLast(1), ignoreCase = true) }) {
-            return AddressDraft(text, null)
-        }
         val target = if (transport == null) address else address.drop(transport.protocol.name.length + SchemeSeparator.length)
-        val rawAuthority = target.substringBefore('/')
-        val path = target.drop(rawAuthority.length)
-        if (path.isNotEmpty() && (rawAuthority.isEmpty() || !RpcPath.startsWith(path))) return null
+        val authority = target.substringBefore('/')
+        val path = target.drop(authority.length)
+        if (path.isNotEmpty() && path != RpcPath) return null
 
-        val authority = if (transport == null) rawAuthority.bracketIpv6Draft() else rawAuthority
-        if (!authority.isAddressDraft()) {
-            return if (transport == null && rawAuthority.isTwoIpv6Groups()) AddressDraft(text, null) else null
-        }
-        val endpoint = if (path.isEmpty() || path == RpcPath) parse(authority, transport ?: WebSocketTransport.Encrypted) else null
-        return AddressDraft(text, endpoint)
+        val normalized = if (transport == null) authority.bracketIpv6() else authority
+        return parseAuthority(normalized, transport ?: WebSocketTransport.Encrypted)
     }
 }
 
-private fun parse(authority: String, transport: WebSocketTransport): Endpoint? {
-    if (authorityForm(authority) !is Input.Valid) return null
+private fun parseAuthority(authority: String, transport: WebSocketTransport): Endpoint? {
+    // Keep URL components such as credentials and queries out of the authority before handing it to Ktor.
+    if (authority.isEmpty() || !authority.all { it.isHostCharacter() || it in ":[]" }) return null
     val builder = parseTarget(transport.protocol, authority) ?: return null
     if (!builder.host.isCompleteHost()) return null
     if (builder.host != authority) {
-        val portText = authority.removePrefix("${builder.host}:")
-        if (portText.isEmpty() || !portText.all { it in '0'..'9' } || builder.port <= 0) return null
+        val portPrefix = "${builder.host}:"
+        if (!authority.startsWith(portPrefix) || !authority.drop(portPrefix.length).all { it in '0'..'9' } || builder.port <= 0) return null
     }
     return Endpoint(builder.host, builder.port.takeUnless { it == DEFAULT_PORT }, transport)
 }
@@ -79,32 +68,9 @@ private fun parseTarget(scheme: URLProtocol, authority: String): URLBuilder? {
 
 private const val SchemeSeparator = "://"
 private const val RpcPath = "/rpc"
-private val authorityForm = Form(ValidationStrategy.FailFast, Rules.NonEmpty, Rules.NoWhitespace)
+private fun String.bracketIpv6() = if (!startsWith('[') && count { it == ':' } > 1) "[$this]" else this
 
-private fun String.bracketIpv6Draft() = if (count { it == ':' } > 1 && all(Char::isIpv6DraftCharacter)) "[$this]" else this
-
-private fun String.isTwoIpv6Groups(): Boolean {
-    val groups = split(':', limit = 3)
-    return groups.size == 2 && groups.all { it.length in 1..4 && it.all(Char::isHexDigit) }
-}
-
-// Ktor can discard parts of malformed URLs. Account for every character before retaining a draft.
-private fun String.isAddressDraft(): Boolean {
-    if (!startsWith('[')) {
-        return substringBefore(':').all { it.isHostDraftCharacter() } &&
-            substringAfter(':', missingDelimiterValue = "").all { it.isPortDraftCharacter() }
-    }
-    val close = indexOf(']')
-    if (close < 0) return drop(1).all { it.isIpv6DraftCharacter() }
-    val suffix = substring(close + 1)
-    return substring(1, close).all { it.isIpv6DraftCharacter() } &&
-        (suffix.isEmpty() || (suffix.startsWith(':') && suffix.drop(1).all { it.isPortDraftCharacter() }))
-}
-
-private fun Char.isPortDraftCharacter() = this in '0'..'9' || this in ".+- "
-private fun Char.isHostDraftCharacter() = this in '0'..'9' || this in 'a'..'z' || this in 'A'..'Z' || this in ".- "
-private fun Char.isHexDigit() = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
-private fun Char.isIpv6DraftCharacter() = isHexDigit() || this in ":."
+private fun Char.isHostCharacter() = this in '0'..'9' || this in 'a'..'z' || this in 'A'..'Z' || this in ".-"
 
 private const val MaxHostLength = 253
 private const val MaxLabelLength = 63
@@ -117,7 +83,7 @@ private fun String.isCompleteHost(): Boolean {
     }
     if (all { it == '.' || it in '0'..'9' }) return isNumericIp(this)
     return length <= MaxHostLength && removeSuffix(".").split('.').all { label ->
-        label.length in 1..MaxLabelLength && label.first() != '-' && label.last() != '-'
+        label.length in 1..MaxLabelLength && label.first() != '-' && label.last() != '-' && label.all(Char::isHostCharacter)
     }
 }
 

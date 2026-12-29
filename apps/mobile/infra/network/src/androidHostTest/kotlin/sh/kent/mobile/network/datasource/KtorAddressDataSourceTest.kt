@@ -12,22 +12,19 @@ class KtorAddressDataSourceTest :
         val parser = KtorAddressDataSource()
 
         "a bare address uses encrypted WebSocket transport" {
-            val text = "kent.local:$TestPort"
-            val draft = requireNotNull(parser.classifyDraft(text))
-            draft.text shouldBe text
-            val url = requireNotNull(draft.endpoint).toUrl()
+            val url = requireNotNull(parser.parse("kent.local:$TestPort")).toUrl()
             url.host shouldBe "kent.local"
             url.port shouldBe TestPort
             url.protocol shouldBe URLProtocol.WSS
         }
 
         "an explicit WebSocket scheme is preserved" {
-            requireNotNull(parser.classifyDraft("ws://kent.local:8080")?.endpoint).toUrl().protocol shouldBe URLProtocol.WS
-            requireNotNull(parser.classifyDraft("wss://kent.local:$TestPort")?.endpoint).toUrl().protocol shouldBe URLProtocol.WSS
+            requireNotNull(parser.parse("ws://kent.local:8080")).toUrl().protocol shouldBe URLProtocol.WS
+            requireNotNull(parser.parse("wss://kent.local:$TestPort")).toUrl().protocol shouldBe URLProtocol.WSS
 
             listOf("ws://kent.local:80" to URLProtocol.WS, "wss://kent.local:443" to URLProtocol.WSS)
                 .forEach { (text, protocol) ->
-                    val url = requireNotNull(parser.classifyDraft(text)?.endpoint).toUrl()
+                    val url = requireNotNull(parser.parse(text)).toUrl()
                     url.protocol shouldBe protocol
                     url.specifiedPort shouldBe protocol.defaultPort
                 }
@@ -35,57 +32,43 @@ class KtorAddressDataSourceTest :
 
         "padding and an optional rpc path resolve to the same connection target" {
             listOf("localhost:80", "ws://kent.local:8080", "wss://[::1]:$TestPort", "2001:db8::7").forEach { address ->
-                val target = requireNotNull(parser.classifyDraft(address)?.endpoint)
+                val target = requireNotNull(parser.parse(address))
                 target.toUrl().encodedPath shouldBe "/rpc"
                 listOf("$address ", "$address/rpc", "\t $address/rpc \n").forEach { text ->
-                    val draft = requireNotNull(parser.classifyDraft(text))
-                    draft.text shouldBe text
-                    draft.endpoint shouldBe target
+                    parser.parse(text) shouldBe target
                 }
             }
         }
 
-        "ordinary incomplete addresses remain editable exactly as entered" {
-            val paddedAddress = "  ws://kent.local:8080/rpc  "
-            listOf("ws://kent.local:1", "wss://[2001:db8::7]:$TestPort", "2001:db8::7", paddedAddress).forEach { address ->
-                for (length in 0..address.length) {
-                    val prefix = address.take(length)
-                    requireNotNull(parser.classifyDraft(prefix)).text shouldBe prefix
-                }
-            }
+        "incomplete addresses are rejected" {
             val partialPaths = listOf("/", "/r", "/rp").map { "  ws://kent.local:8080$it" }
             (listOf("", "wss:/", "wss://", "kent.local:", "wss://[2001:db8:") + partialPaths).forEach { text ->
-                val draft = requireNotNull(parser.classifyDraft(text))
-                draft.text shouldBe text
-                draft.endpoint shouldBe null
+                parser.parse(text) shouldBe null
             }
         }
 
-        "ordinary invalid host and port drafts remain editable without a connection URL" {
+        "invalid hosts and ports are rejected" {
             listOf(
                 "bad name", "-invalid.local", "256.0.0.1", "127.1", "01.2.3.4", "[::::]", "[192.168.1.4]", "[192.168.1.4::]",
                 "localhost:0", "localhost:-1", "localhost:+80", "localhost:8.0",
                 "localhost:65536", "localhost: 80", "localhost:80 /rpc",
             ).forEach { text ->
-                val draft = requireNotNull(parser.classifyDraft(text))
-                draft.text shouldBe text
-                draft.endpoint shouldBe null
+                parser.parse(text) shouldBe null
             }
         }
 
         "IP literals resolve to the intended authority" {
-            requireNotNull(parser.classifyDraft("192.168.1.4")?.endpoint).toUrl().host shouldBe "192.168.1.4"
-            requireNotNull(parser.classifyDraft("::1")?.endpoint).toUrl().host shouldBe "[::1]"
-            requireNotNull(parser.classifyDraft("2001:db8::7")?.endpoint).toUrl().host shouldBe "[2001:db8::7]"
-            requireNotNull(parser.classifyDraft("[::ffff:192.168.1.4]")?.endpoint).toUrl().host shouldBe "[::ffff:192.168.1.4]"
-            val ipv6 = requireNotNull(parser.classifyDraft("wss://[::1]:$TestPort")?.endpoint).toUrl()
+            requireNotNull(parser.parse("192.168.1.4")).toUrl().host shouldBe "192.168.1.4"
+            requireNotNull(parser.parse("::1")).toUrl().host shouldBe "[::1]"
+            requireNotNull(parser.parse("2001:db8::7")).toUrl().host shouldBe "[2001:db8::7]"
+            requireNotNull(parser.parse("[::ffff:192.168.1.4]")).toUrl().host shouldBe "[::ffff:192.168.1.4]"
+            val ipv6 = requireNotNull(parser.parse("wss://[::1]:$TestPort")).toUrl()
             ipv6.host shouldBe "[::1]"
             ipv6.port shouldBe TestPort
         }
 
-        "complete and malformed user-info are rejected before retention" {
-            val standaloneHost = "wss://qa-user"
-            requireNotNull(parser.classifyDraft(standaloneHost)).text shouldBe standaloneHost
+        "complete and malformed user info are rejected" {
+            requireNotNull(parser.parse("wss://qa-user")).host shouldBe "qa-user"
             listOf(
                 "wss://qa-user:qa-password@kent.local",
                 "qa-user:qa-password@kent.local",
@@ -97,7 +80,7 @@ class KtorAddressDataSourceTest :
                 "wss://qa-user%40kent.local",
                 " wss://qa-user:qa-password@kent.local/rpc ",
                 " wss://qa-user:qa-password@/rpc ",
-            ).forEach { text -> parser.classifyDraft(text) shouldBe null }
+            ).forEach { text -> parser.parse(text) shouldBe null }
         }
 
         "unsupported address components are rejected even if URL parsing would discard them" {
@@ -109,6 +92,6 @@ class KtorAddressDataSourceTest :
                 " https://kent.local/rpc ", " wss:///rpc ",
                 " kent.local/RPC ", " kent.local/rpc/ ", " kent.local//rpc ",
                 " kent.local/rpc?token=qa-token ", " kent.local/rpc#qa-token ",
-            ).forEach { text -> parser.classifyDraft(text) shouldBe null }
+            ).forEach { text -> parser.parse(text) shouldBe null }
         }
     })

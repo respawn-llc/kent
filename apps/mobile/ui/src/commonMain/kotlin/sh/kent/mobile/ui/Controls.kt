@@ -45,13 +45,16 @@ fun FormField(
 )
 
 @Composable
-fun KentButton(label: String, enabled: Boolean, loading: Boolean, onClick: () -> Unit) =
-    Button(onClick = onClick, enabled = enabled && !loading, shape = RoundedCornerShape(12.dp)) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(text = label, modifier = Modifier.alpha(if (loading) 0f else 1f))
-            if (loading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-        }
+fun KentButton(label: String, loading: Boolean, onClick: () -> Unit) = Button(
+    onClick = onClick,
+    enabled = !loading,
+    shape = RoundedCornerShape(12.dp),
+) {
+    Box(contentAlignment = Alignment.Center) {
+        Text(text = label, modifier = Modifier.alpha(if (loading) 0f else 1f))
+        if (loading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
     }
+}
 
 @Composable
 fun KentSelector(label: String, selected: Boolean, enabled: Boolean = true, select: () -> Unit) = FilterChip(

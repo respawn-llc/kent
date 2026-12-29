@@ -19,14 +19,10 @@ import pro.respawn.flowmvi.plugins.reduce
 import pro.respawn.flowmvi.plugins.whileSubscribed
 import pro.respawn.flowmvi.savedstate.api.Saver
 import pro.respawn.kmmutils.inputforms.Input
-import pro.respawn.kmmutils.inputforms.Rule
-import pro.respawn.kmmutils.inputforms.ValidationError
 import pro.respawn.kmmutils.inputforms.dsl.empty
 import pro.respawn.kmmutils.inputforms.dsl.emptyInput
-import pro.respawn.kmmutils.inputforms.dsl.validate
 import sh.kent.mobile.arch.BuildFlags
 import sh.kent.mobile.arch.configure
-import sh.kent.mobile.domain.AddressDraft
 import sh.kent.mobile.domain.AddressParser
 import sh.kent.mobile.domain.ConnectionException
 import sh.kent.mobile.domain.ConnectionFailure
@@ -64,10 +60,7 @@ sealed interface SettingsIntent : MVIIntent {
     data class ThemeSelected(val value: Brightness) : SettingsIntent
     data class ClockFormatSelected(val value: ClockFormat) : SettingsIntent
     data class DeviceColorsChanged(val enabled: Boolean) : SettingsIntent
-    sealed interface AddressEdited : SettingsIntent {
-        data class Admitted(val draft: AddressDraft) : AddressEdited
-        data object Rejected : AddressEdited
-    }
+    data class AddressEdited(val text: String) : SettingsIntent
     data object ConnectClicked : SettingsIntent
 }
 
@@ -76,7 +69,7 @@ class SettingsContainer(
     @Assisted scope: CoroutineScope,
     saver: Saver<SettingsState>,
     repository: ConnectionRepository,
-    private val addressParser: AddressParser,
+    addressParser: AddressParser,
     flags: BuildFlags,
     preferences: SettingsManager<UISettings>,
 ) : Container<SettingsState, SettingsIntent, Nothing> {
@@ -84,10 +77,6 @@ class SettingsContainer(
     fun interface Factory {
         fun create(scope: CoroutineScope): SettingsContainer
     }
-
-    // Rejected text can contain credentials; keep it out of the intent stream.
-    internal fun addressEdited(text: String): SettingsIntent.AddressEdited = addressParser.classifyDraft(text)
-        ?.let { SettingsIntent.AddressEdited.Admitted(it) } ?: SettingsIntent.AddressEdited.Rejected
 
     override val store = store<SettingsState, SettingsIntent, Nothing>(SettingsState(), scope) {
         configure(flags, name = "Settings", saver = saver)
@@ -112,20 +101,12 @@ class SettingsContainer(
                     is SettingsIntent.DeviceColorsChanged -> preferences.update { it.copy(deviceColors = intent.enabled) }
                     is SettingsIntent.AddressEdited -> updateState {
                         if (connecting) return@updateState this
-                        val edited = when (intent) {
-                            is SettingsIntent.AddressEdited.Admitted -> {
-                                if (!address.hasRejectedEdit && intent.draft.text == address.value) return@updateState this
-                                intent.draft.text.emptyInput()
-                            }
-                            is SettingsIntent.AddressEdited.Rejected -> address.value.validate(rejectedAddressEdit)
-                        }
-                        copy(address = edited, connection = ConnectionStatus.Idle)
+                        copy(address = intent.text.emptyInput(), connection = ConnectionStatus.Idle)
                     }
                     is SettingsIntent.ConnectClicked -> {
-                        if (connecting || address.hasRejectedEdit) return@withState
-                        val draft = addressParser.classifyDraft(address.value)
-                        val validated = Validations.serverAddress(draft)
-                        val endpoint = draft?.endpoint
+                        if (connecting) return@withState
+                        val endpoint = addressParser.parse(address.value)
+                        val validated = Validations.serverAddress(address.value, endpoint)
                         updateState {
                             copy(address = validated, connection = if (endpoint == null) ConnectionStatus.Idle else ConnectionStatus.Connecting)
                         }
@@ -143,9 +124,3 @@ class SettingsContainer(
         }
     }
 }
-
-internal class RejectedAddressEdit(value: String) : ValidationError.Generic(value)
-
-private val rejectedAddressEdit = Rule { sequenceOf(RejectedAddressEdit(it)) }
-
-internal val Input.hasRejectedEdit: Boolean get() = this is Input.Invalid && errors.any { it is RejectedAddressEdit }

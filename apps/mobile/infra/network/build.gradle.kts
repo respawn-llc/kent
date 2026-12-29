@@ -18,7 +18,6 @@ kotlin {
         implementation(libs.ktor.http)
         implementation(libs.ktor.client.websockets)
         implementation(libs.wire.runtime)
-        implementation(libs.inputforms)
     }
     sourceSets.androidMain.dependencies {
         implementation(libs.ktor.client.okhttp)

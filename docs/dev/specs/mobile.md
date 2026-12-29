@@ -21,7 +21,8 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 
 - The mobile app must connect to one already configured and operational Kent server.
 - Users must be able to enter the server address manually and change it in Settings.
-- Settings must restore the saved server address draft when reopened, including after an app restart. Restoring the draft must leave Connect idle.
+- Settings must keep the server address draft exactly as entered, including incomplete or invalid text. Settings must restore the draft when reopened, including after an app restart. Restoring the draft must leave Connect idle.
+- Settings must validate the address only when the user selects Connect. If the address is invalid or includes credentials, Settings must show an error and keep the draft editable without opening a connection.
 - In Settings, users enter a server address and select Connect. Settings must show green success feedback only after the WebSocket opens and the Kent handshake succeeds on that socket. The app must close the socket after the exchange. This action must not save a configured server, open a Session, or subscribe to updates.
 - When the user submits an address, Settings must ignore surrounding whitespace and accept the address with or without the `/rpc` path. Settings must connect to `/rpc` in either case.
 - Settings must use `wss://` for an address without a scheme. All build variants must honor explicit `ws://` and `wss://`. The app must permit cleartext WebSocket connections in its platform network policies. When the platform identifies a policy block, Settings must report that refusal.

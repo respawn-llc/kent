@@ -15,8 +15,7 @@
     <string name="device_colors">Device colors</string>
     <string name="server">Server</string>
     <string name="server_address">Server address</string>
-    <string name="address_invalid">Enter a complete server address, such as wss://example.com:8443/rpc.</string>
-    <string name="address_rejected">Enter a host and optional port, such as example.com:8443, with or without /rpc. Use wss:// when available. ws:// is also accepted.</string>
+    <string name="address_invalid">Enter a server address without credentials, such as wss://example.com:8443/rpc.</string>
     <string name="connect">Connect</string>
     <string name="retry">Retry</string>
     <string name="connection_success">Connection verified · %1$s</string>

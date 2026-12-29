@@ -29,7 +29,6 @@ import sh.kent.mobile.domain.settings.SettingsStorageFailure.Reason
 import sh.kent.mobile.domain.settings.UISettings
 import sh.kent.mobile.settings.resources.Res
 import sh.kent.mobile.settings.resources.address_invalid
-import sh.kent.mobile.settings.resources.address_rejected
 import sh.kent.mobile.settings.resources.appearance
 import sh.kent.mobile.settings.resources.clock_format
 import sh.kent.mobile.settings.resources.clock_hours_12
@@ -69,7 +68,7 @@ fun SettingsScreen(container: SettingsContainer, supportsColors: Boolean): Unit 
     when (val appearance = state.appearance) {
         is AppearanceState.Error -> DestinationError(appearance.exception.reason.message())
         is AppearanceState.Loading -> DestinationProgress()
-        is AppearanceState.Content -> SettingsForm(state, appearance.preferences, supportsColors, container::addressEdited)
+        is AppearanceState.Content -> SettingsForm(state, appearance.preferences, supportsColors)
     }
 }
 
@@ -83,38 +82,33 @@ private fun Reason.message(): String = when (this) {
 
 @Composable
 context(_: IntentReceiver<SettingsIntent>)
-private fun SettingsForm(state: SettingsState, appearance: UISettings, supportsColors: Boolean, addressEdited: (String) -> SettingsIntent.AddressEdited) =
-    Column(
-        modifier = Modifier.verticalScroll(rememberScrollState()).safeDrawingPadding().padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(text = stringResource(resource = Res.string.settings), style = MaterialTheme.typography.displayLarge)
-        SectionHeading(label = stringResource(resource = Res.string.appearance))
-        AppearanceControls(appearance = appearance, supportsColors = supportsColors)
-        ServerControls(state, addressEdited)
-    }
+private fun SettingsForm(state: SettingsState, appearance: UISettings, supportsColors: Boolean) = Column(
+    modifier = Modifier.verticalScroll(rememberScrollState()).safeDrawingPadding().padding(20.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+) {
+    Text(text = stringResource(resource = Res.string.settings), style = MaterialTheme.typography.displayLarge)
+    SectionHeading(label = stringResource(resource = Res.string.appearance))
+    AppearanceControls(appearance = appearance, supportsColors = supportsColors)
+    ServerControls(state)
+}
 
 @Composable
 context(_: IntentReceiver<SettingsIntent>)
-private fun ServerControls(state: SettingsState, addressEdited: (String) -> SettingsIntent.AddressEdited) {
+private fun ServerControls(state: SettingsState) {
     val connection = state.connection
     val address = state.address
-    val rejectedAddressMessage = stringResource(Res.string.address_rejected)
     val invalidAddressMessage = stringResource(Res.string.address_invalid)
     SectionHeading(label = stringResource(resource = Res.string.server))
     FormField(
         label = stringResource(resource = Res.string.server_address),
         value = address.value,
         enabled = !state.connecting,
-        error = address.validationMessage { error ->
-            if (error is RejectedAddressEdit) rejectedAddressMessage else invalidAddressMessage
-        },
+        error = address.validationMessage { invalidAddressMessage },
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
-        change = { addressEdited(it).send() },
+        change = { SettingsIntent.AddressEdited(it).send() },
     )
     KentButton(
         label = stringResource(resource = if (connection is ConnectionStatus.Failed) Res.string.retry else Res.string.connect),
-        enabled = !address.hasRejectedEdit,
         loading = state.connecting,
         onClick = { SettingsIntent.ConnectClicked.send() },
     )
