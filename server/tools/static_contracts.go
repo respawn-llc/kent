@@ -7,6 +7,7 @@ import (
 	"core/shared/jsoncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+	"core/shared/transcriptmodel"
 
 	invjsonschema "github.com/invopop/jsonschema"
 )
@@ -102,7 +103,7 @@ func (c StaticToolContracts) definition(id toolspec.ID) (Definition, bool) {
 
 type PreparedInput struct {
 	Canonical       []byte
-	ShellInputField *string
+	ShellFields     *transcript.ShellArgumentFields
 	ValidationError error
 }
 
@@ -126,11 +127,11 @@ func (c StaticToolContracts) prepareInputOutcome(id toolspec.ID, raw []byte) (Pr
 	if err != nil {
 		return PreparedInput{}, err
 	}
-	var selectedCanonicalField *string
+	var selections map[string]jsoncontract.ObjectFieldSelection
 	if id == toolspec.ToolWriteStdin {
-		selectedCanonicalField = textutil.Value("chars")
+		selections = make(map[string]jsoncontract.ObjectFieldSelection)
 	}
-	projected, selection, err := value.ProjectObjectWithMatcher(contract.fields, func(name string) (string, int, bool) {
+	projected, err := value.ProjectObjectWithMatcher(contract.fields, func(name string) (string, int, bool) {
 		if canonical, priority, ok := toolspec.MatchModelParameterName(id, name); ok {
 			return canonical, priority, true
 		}
@@ -140,13 +141,26 @@ func (c StaticToolContracts) prepareInputOutcome(id toolspec.ID, raw []byte) (Pr
 			}
 		}
 		return "", 0, false
-	}, selectedCanonicalField)
+	}, selections)
 	if err != nil {
 		return PreparedInput{}, err
 	}
-	var shellInputField *string
-	if selection != nil && selection.Conflicting {
-		shellInputField = textutil.Value(selection.SourceName)
+	var shellFields *transcript.ShellArgumentFields
+	for field, selection := range selections {
+		if !selection.Conflicting {
+			continue
+		}
+		if shellFields == nil {
+			shellFields = &transcript.ShellArgumentFields{}
+		}
+		switch field {
+		case "chars":
+			shellFields.ShellInputField = textutil.Value(selection.SourceName)
+		case "session_id":
+			shellFields.ShellSessionField = textutil.Value(selection.SourceName)
+		case "yield_time_ms":
+			shellFields.ShellWaitField = textutil.Value(selection.SourceName)
+		}
 	}
 	canonical, err := projected.CompactJSON()
 	if err != nil {
@@ -154,11 +168,11 @@ func (c StaticToolContracts) prepareInputOutcome(id toolspec.ID, raw []byte) (Pr
 	}
 	validated, err := contract.schema.ValidateValue(canonical)
 	if err != nil {
-		return PreparedInput{Canonical: canonical, ShellInputField: shellInputField, ValidationError: err}, nil
+		return PreparedInput{Canonical: canonical, ShellFields: shellFields, ValidationError: err}, nil
 	}
 	validatedJSON, err := validated.CompactJSON()
 	if err != nil {
 		return PreparedInput{}, err
 	}
-	return PreparedInput{Canonical: validatedJSON, ShellInputField: shellInputField}, nil
+	return PreparedInput{Canonical: validatedJSON, ShellFields: shellFields}, nil
 }

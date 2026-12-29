@@ -178,8 +178,8 @@ func testAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T,
 	}
 	savedCallMeta := transcript.DecodeAcceptedToolCallMeta(savedCall.ToolCalls[0].Presentation)
 	if savedCallMeta.Kind != transcript.ToolCallMetaDecodeCurrent ||
-		savedCallMeta.AcceptedShellInputField == nil ||
-		*savedCallMeta.AcceptedShellInputField != selectedField {
+		savedCallMeta.ShellArgumentFields == nil || savedCallMeta.ShellInputField == nil ||
+		*savedCallMeta.ShellInputField != selectedField {
 		t.Fatalf("saved Shell input call field reference = %+v, raw=%s, want %q",
 			savedCallMeta, savedCall.ToolCalls[0].Presentation, selectedField)
 	}
@@ -191,6 +191,50 @@ func testAcceptedShellInputUsesAndPersistsTheSelectedOriginalField(t *testing.T,
 	}
 }
 
+func TestSavedShellPollUsesAcceptedTargetAndWait(t *testing.T) {
+	registry := newTestToolRegistry(t, tools.HandlerRegistration{
+		ID: toolspec.ToolWriteStdin, Handler: toolfixture.InputCaptureHandler{Inputs: make(chan json.RawMessage, 1)},
+	})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, registry, Config{Model: "gpt-6-sol"})
+	original := llm.ToolCall{ID: "poll", Name: string(toolspec.ToolWriteStdin),
+		Input: json.RawMessage(`{"process_id":12,"shell_id":34,"yield_ms":1000,"wait_ms":3000}`)}
+	prepared, err := prepareExecutorToolCalls(engine, []llm.ToolCall{original}, &llm.NativeResponse{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var executed struct {
+		Session int64 `json:"session_id"`
+		Wait    int64 `json:"yield_time_ms"`
+	}
+	if err := json.Unmarshal(prepared[0].call.Input, &executed); err != nil {
+		t.Fatal(err)
+	}
+	original.Presentation = prepared[0].call.Presentation
+	saved := transcriptCallMeta(original, callArgumentsOriginal)
+	if saved.ShellSessionID == nil || *saved.ShellSessionID != executed.Session ||
+		saved.ShellPollMs == nil || *saved.ShellPollMs != executed.Wait {
+		t.Fatalf("saved poll = %+v, want executed %+v", saved, executed)
+	}
+}
+
+func TestHistoricalShellPollOmitsAmbiguousTargetOrWait(t *testing.T) {
+	meta := tools.BuildCallTranscriptMeta(string(toolspec.ToolWriteStdin), tools.ToolCallContext{},
+		json.RawMessage(`{"session_id":12,"yield_time_ms":1000}`))
+	for _, fixture := range []struct {
+		raw        string
+		wantTarget bool
+	}{
+		{`{"process_id":12,"shell_id":34,"yield_time_ms":1000}`, false},
+		{`{"session_id":12,"yield_ms":1000,"wait_ms":3000}`, true},
+	} {
+		saved := transcriptCallMeta(llm.ToolCall{ID: "poll", Name: meta.ToolName, Input: json.RawMessage(fixture.raw),
+			Presentation: transcript.EncodeToolCallMeta(meta)}, callArgumentsOriginal)
+		if (saved.ShellSessionID != nil) != fixture.wantTarget || saved.ShellPollMs != nil || saved.CompactText != meta.CompactText {
+			t.Errorf("projected uncertain saved arguments %s as %+v", fixture.raw, saved)
+		}
+	}
+}
+
 func TestAcceptedCustomShellInputProjectsTheSelectedOriginalField(t *testing.T) {
 	const inputFromStdin = "  selected stdin\nline  "
 	originalInput := json.RawMessage(`{"session_id":12,"input":"value from input","stdin":"  selected stdin\nline  "}`)
@@ -198,7 +242,7 @@ func TestAcceptedCustomShellInputProjectsTheSelectedOriginalField(t *testing.T) 
 	selectedField := "stdin"
 	presentation, err := transcript.TryEncodeAcceptedToolCallMeta(
 		transcript.ToolCallMeta{ToolName: string(toolspec.ToolWriteStdin)},
-		&selectedField,
+		&transcript.ShellArgumentFields{ShellInputField: &selectedField},
 	)
 	if err != nil {
 		t.Fatalf("encode accepted custom Shell input presentation: %v", err)

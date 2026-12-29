@@ -85,7 +85,7 @@ func TestPersistedNativeShellInputRowsRecoverOriginalAliasAndSurviveInterruption
 	}
 
 	selectedField := "stdin"
-	acceptedPresentation, err := transcript.TryEncodeAcceptedToolCallMeta(oldPresentation, &selectedField)
+	acceptedPresentation, err := transcript.TryEncodeAcceptedToolCallMeta(oldPresentation, &transcript.ShellArgumentFields{ShellInputField: &selectedField})
 	if err != nil {
 		t.Fatalf("encode accepted Shell input field reference: %v", err)
 	}

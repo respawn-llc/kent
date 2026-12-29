@@ -31,14 +31,14 @@ func TestDecodeToolCallMetaRoundTripsNonEmptyMetadata(t *testing.T) {
 func TestAcceptedToolCallReferenceDoesNotBecomeDisplayMetadata(t *testing.T) {
 	selectedField := "stdin"
 	meta := ToolCallMeta{ToolName: string(toolspec.ToolWriteStdin)}
-	raw, err := TryEncodeAcceptedToolCallMeta(meta, &selectedField)
+	raw, err := TryEncodeAcceptedToolCallMeta(meta, &ShellArgumentFields{ShellInputField: &selectedField})
 	if err != nil {
 		t.Fatalf("encode accepted tool call metadata: %v", err)
 	}
 	accepted := DecodeAcceptedToolCallMeta(raw)
 	if accepted.Kind != ToolCallMetaDecodeCurrent ||
-		accepted.AcceptedShellInputField == nil ||
-		*accepted.AcceptedShellInputField != selectedField {
+		accepted.ShellArgumentFields == nil || accepted.ShellInputField == nil ||
+		*accepted.ShellInputField != selectedField {
 		t.Fatalf("accepted call metadata = %+v, want source field %q", accepted, selectedField)
 	}
 	if accepted.Meta == nil || accepted.Meta.ToolName != string(toolspec.ToolWriteStdin) {

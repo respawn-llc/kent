@@ -23,7 +23,7 @@ func TestSavedShellInputUsesAcceptedEmptyFieldWithoutFallingThrough(t *testing.T
 	var meta transcript.ToolCallMeta
 	ProjectWriteStdinArguments(&meta,
 		json.RawMessage(`{"session_id":12,"input":"","stdin":"text"}`),
-		&selectedField,
+		&transcript.ShellArgumentFields{ShellInputField: &selectedField},
 	)
 	if meta.ShellInput != nil {
 		t.Fatalf("saved Shell input = %q, want absent for selected empty field", *meta.ShellInput)

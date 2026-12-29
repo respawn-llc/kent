@@ -137,7 +137,7 @@ func TestWriteStdinPreparationTracksOnlyTheAcceptedConflictingAlias(t *testing.T
 	if err != nil {
 		t.Fatalf("prepare conflicting Shell input: %v", err)
 	}
-	if prepared.ShellInputField == nil {
+	if prepared.ShellFields == nil || prepared.ShellFields.ShellInputField == nil {
 		t.Fatal("conflicting Shell input did not preserve its accepted source field")
 	}
 	var canonical struct {
@@ -149,9 +149,9 @@ func TestWriteStdinPreparationTracksOnlyTheAcceptedConflictingAlias(t *testing.T
 	acceptedValue, exists := map[string]string{
 		"input": "from input",
 		"stdin": "from stdin",
-	}[*prepared.ShellInputField]
+	}[*prepared.ShellFields.ShellInputField]
 	if !exists || canonical.Chars != acceptedValue {
-		t.Fatalf("prepared Shell input source=%q chars=%q", *prepared.ShellInputField, canonical.Chars)
+		t.Fatalf("prepared Shell input source=%q chars=%q", *prepared.ShellFields.ShellInputField, canonical.Chars)
 	}
 
 	unambiguous, err := staticContractTestWriteStdinOwner(t).prepareInputOutcome(
@@ -161,8 +161,8 @@ func TestWriteStdinPreparationTracksOnlyTheAcceptedConflictingAlias(t *testing.T
 	if err != nil {
 		t.Fatalf("prepare unambiguous Shell input: %v", err)
 	}
-	if unambiguous.ShellInputField != nil {
-		t.Fatalf("unambiguous Shell input preserved source field %q", *unambiguous.ShellInputField)
+	if unambiguous.ShellFields != nil {
+		t.Fatalf("unambiguous Shell input preserved source fields %+v", unambiguous.ShellFields)
 	}
 }
 

@@ -116,37 +116,41 @@ func shellToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMessage
 }
 
 // ProjectWriteStdinArguments fills interaction facts and returns the summary for new calls.
-func ProjectWriteStdinArguments(meta *transcript.ToolCallMeta, raw json.RawMessage, selectedField *string) string {
+func ProjectWriteStdinArguments(meta *transcript.ToolCallMeta, raw json.RawMessage, accepted *transcript.ShellArgumentFields) string {
 	payload, err := jsoncontract.DecodeValue(raw)
 	if err != nil {
 		return strings.TrimSpace(string(raw))
 	}
-	canonicalField := "chars"
-	fields, selection, err := payload.ProjectObjectWithMatcher(
+	sources := accepted.Sources()
+	selections := make(map[string]jsoncontract.ObjectFieldSelection)
+	fields, err := payload.ProjectObjectWithMatcher(
 		[]string{"session_id", "yield_time_ms", "chars"},
 		func(name string) (string, int, bool) {
-			return toolspec.MatchModelParameterName(toolspec.ToolWriteStdin, name)
+			canonical, priority, ok := toolspec.MatchModelParameterName(toolspec.ToolWriteStdin, name)
+			source := sources[canonical]
+			return canonical, priority, ok && (source == nil || *source == name)
 		},
-		&canonicalField,
+		selections,
 	)
 	if err != nil {
 		return renderPlain(payload)
 	}
-	if selectedField != nil {
-		meta.ShellInput = exactWriteStdinInputField(payload, *selectedField)
-	} else if selection != nil && !selection.Conflicting {
-		meta.ShellInput = exactWriteStdinInputField(payload, selection.SourceName)
+	if !selections["chars"].Conflicting {
+		meta.ShellInput = exactWriteStdinInputField(fields, "chars")
 	}
 	sessionID, ok := intField(fields, "session_id")
-	if !ok {
+	if !ok || selections["session_id"].Conflicting {
 		return string(toolspec.ToolWriteStdin)
 	}
 	meta.ShellSessionID = textutil.Value(int64(sessionID))
-	if selectedField == nil && selection != nil && selection.Conflicting {
+	if selections["chars"].Conflicting {
 		return string(toolspec.ToolWriteStdin)
 	}
 	if meta.ShellInput != nil {
 		return fmt.Sprintf("write stdin session %d", sessionID)
+	}
+	if selections["yield_time_ms"].Conflicting {
+		return string(toolspec.ToolWriteStdin)
 	}
 	ms, _ := intField(fields, "yield_time_ms")
 	meta.ShellPollMs = textutil.Value(int64(max(ms, 0)))

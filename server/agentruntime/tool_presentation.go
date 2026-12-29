@@ -50,7 +50,7 @@ func normalizeToolCallsForTranscriptChecked(calls []llm.ToolCall, workingDir str
 func normalizeToolCallForTranscriptChecked(
 	call llm.ToolCall,
 	workingDir string,
-	shellInputField *string,
+	shellFields *transcript.ShellArgumentFields,
 ) (llm.ToolCall, error) {
 	projection, err := projectToolCallTranscriptPresentation(
 		call,
@@ -60,22 +60,22 @@ func normalizeToolCallForTranscriptChecked(
 	if err != nil {
 		return llm.ToolCall{}, err
 	}
-	if shellInputField == nil {
-		shellInputField = projection.acceptedShellInputField
+	if shellFields == nil {
+		shellFields = projection.shellFields
 	}
-	return normalizeToolCallWithMeta(call, projection.meta, shellInputField)
+	return normalizeToolCallWithMeta(call, projection.meta, shellFields)
 }
 
 func normalizeToolCallWithMeta(
 	call llm.ToolCall,
 	meta *transcript.ToolCallMeta,
-	shellInputField *string,
+	shellFields *transcript.ShellArgumentFields,
 ) (llm.ToolCall, error) {
 	normalized := call
 	if meta == nil {
 		return normalized, nil
 	}
-	presentation, err := transcript.TryEncodeAcceptedToolCallMeta(*meta, shellInputField)
+	presentation, err := transcript.TryEncodeAcceptedToolCallMeta(*meta, shellFields)
 	if err != nil {
 		return llm.ToolCall{}, fmt.Errorf(
 			"encode accepted tool call presentation for tool call %q: %w",
@@ -88,8 +88,8 @@ func normalizeToolCallWithMeta(
 }
 
 type toolCallTranscriptProjection struct {
-	meta                    *transcript.ToolCallMeta
-	acceptedShellInputField *string
+	meta        *transcript.ToolCallMeta
+	shellFields *transcript.ShellArgumentFields
 }
 
 type callArgumentsSource uint8
@@ -128,19 +128,19 @@ func projectToolCallTranscriptPresentation(
 	if meta != nil && meta.ToolName == string(toolspec.ToolWriteStdin) &&
 		decoded.Kind != transcript.ToolCallMetaDecodeAbsent &&
 		decoded.Kind != transcript.ToolCallMetaDecodeInvalid {
-		var selectedField *string
+		var selectedFields *transcript.ShellArgumentFields
 		input := call.Input
 		if argumentsSource == callArgumentsOriginal {
-			selectedField = decoded.AcceptedShellInputField
+			selectedFields = decoded.ShellArgumentFields
 			if call.Custom && call.CustomInput != nil {
 				input = normalizeRuntimeToolInput(*call.CustomInput)
 			}
 		}
-		tools.ProjectWriteStdinArguments(meta, input, selectedField)
+		tools.ProjectWriteStdinArguments(meta, input, selectedFields)
 	}
 	return toolCallTranscriptProjection{
-		meta:                    meta,
-		acceptedShellInputField: decoded.AcceptedShellInputField,
+		meta:        meta,
+		shellFields: decoded.ShellArgumentFields,
 	}, nil
 }
 

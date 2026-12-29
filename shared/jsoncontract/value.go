@@ -83,11 +83,11 @@ type ObjectFieldSelection struct {
 func (v Value) ProjectObjectWithMatcher(
 	fields []string,
 	matcher ObjectFieldMatcher,
-	selectedCanonicalField *string,
-) (Value, *ObjectFieldSelection, error) {
+	selections map[string]ObjectFieldSelection,
+) (Value, error) {
 	source, ok := v.value.(map[string]any)
 	if !ok {
-		return Value{}, nil, fmt.Errorf("JSON value is not an object")
+		return Value{}, fmt.Errorf("JSON value is not an object")
 	}
 	allowed := make(map[string]struct{}, len(fields))
 	for _, field := range fields {
@@ -95,7 +95,6 @@ func (v Value) ProjectObjectWithMatcher(
 	}
 	projected := make(map[string]any, len(fields))
 	priorities := make(map[string]int, len(fields))
-	var selection *ObjectFieldSelection
 	for name, value := range source {
 		canonical, priority, matched := matcher(name)
 		if !matched {
@@ -105,25 +104,26 @@ func (v Value) ProjectObjectWithMatcher(
 			continue
 		}
 		if previous, exists := priorities[canonical]; exists && previous <= priority {
-			if previous == priority && selectedCanonicalField != nil &&
-				canonical == *selectedCanonicalField && selection != nil {
+			if previous == priority && selections != nil {
 				equal, err := equalJSONValues(projected[canonical], value)
 				if err != nil {
-					return Value{}, nil, fmt.Errorf("compare projected field %q: %w", canonical, err)
+					return Value{}, fmt.Errorf("compare projected field %q: %w", canonical, err)
 				}
 				if !equal {
+					selection := selections[canonical]
 					selection.Conflicting = true
+					selections[canonical] = selection
 				}
 			}
 			continue
 		}
 		projected[canonical] = value
 		priorities[canonical] = priority
-		if selectedCanonicalField != nil && canonical == *selectedCanonicalField {
-			selection = &ObjectFieldSelection{SourceName: name}
+		if selections != nil {
+			selections[canonical] = ObjectFieldSelection{SourceName: name}
 		}
 	}
-	return Value{value: projected}, selection, nil
+	return Value{value: projected}, nil
 }
 
 func equalJSONValues(left, right any) (bool, error) {

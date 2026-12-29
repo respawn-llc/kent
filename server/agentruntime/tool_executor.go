@@ -15,6 +15,7 @@ import (
 	"core/server/workflowruntime"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+	"core/shared/transcriptmodel"
 )
 
 type defaultToolExecutor struct {
@@ -265,7 +266,7 @@ func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall, native *llm.
 			executableCall.Input = executorInputForCustomTool(toolID, customInput)
 		}
 		var inputErr error
-		var shellInputField *string
+		var shellFields *transcript.ShellArgumentFields
 		if knownTool && toolID != toolspec.ToolCompleteNode && engine != nil && engine.registry != nil {
 			if _, registered := engine.registry.Get(toolID); registered {
 				rawInput := append(json.RawMessage(nil), executableCall.Input...)
@@ -276,7 +277,7 @@ func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall, native *llm.
 				} else {
 					executableCall.Input = input.Canonical
 					if native != nil && toolID == toolspec.ToolWriteStdin {
-						shellInputField = input.ShellInputField
+						shellFields = input.ShellFields
 					}
 					if input.ValidationError != nil {
 						inputErr = fmt.Errorf("prepare %q input: %w", toolID, input.ValidationError)
@@ -284,7 +285,7 @@ func prepareExecutorToolCalls(engine *Engine, calls []llm.ToolCall, native *llm.
 				}
 			}
 		}
-		normalized, err := normalizeToolCallForTranscriptChecked(executableCall, engine.transcriptWorkingDir(), shellInputField)
+		normalized, err := normalizeToolCallForTranscriptChecked(executableCall, engine.transcriptWorkingDir(), shellFields)
 		if err != nil {
 			return nil, fmt.Errorf("normalize accepted tool call presentation: %w", err)
 		}
