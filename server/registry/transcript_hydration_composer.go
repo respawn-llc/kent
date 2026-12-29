@@ -17,11 +17,12 @@ func (r *RuntimeRegistry) composeTranscriptHydration(
 	snapshot runtime.TranscriptHydrationSnapshot,
 	tailPage runtime.TranscriptSegmentPage,
 ) (*transcriptpb.Hydration, error) {
-	identities, err := r.metadata.SessionIdentities(ctx, runtimeview.TranscriptReferencedSessions(runtime.TranscriptCommittedRowFactsFromSnapshot(tailPage.Snapshot)))
+	projection := runtimeview.PrepareTranscriptSegment(tailPage)
+	identities, err := r.metadata.SessionIdentities(ctx, projection.ReferencedSessions())
 	if err != nil {
 		return nil, err
 	}
-	tailSegment, err := runtimeview.TranscriptTailSegmentFromSegment(tailPage, identities)
+	tailSegment, err := projection.Tail(identities)
 	if err != nil {
 		return nil, transcriptHydrationProjectionError{
 			cause: fmt.Errorf("project transcript hydration tail segment: %w", err),
@@ -33,12 +34,11 @@ func (r *RuntimeRegistry) composeTranscriptHydration(
 			cause: fmt.Errorf("project transcript hydration: %w", err),
 		}
 	}
-	readModel, err := r.RuntimeReadModelFeedSnapshot(ctx, sessionID)
+	readModel, err := entry.feedSnapshot(sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("build transcript runtime read model: %w", err)
 	}
 	hydration.RuntimeReadModelUpdate = readModel
-	hydration.ActiveStep = transcriptActiveStepFromRuntimeReadModel(readModel)
 	clearMismatchedActiveFacts(hydration)
 	hydration.SessionStatus, err = runtimeview.TranscriptSessionStatusFromRuntime(entry.engine)
 	if err != nil {
@@ -54,7 +54,7 @@ func (r *RuntimeRegistry) composeTranscriptHydration(
 	}
 	hydration.SessionIdentity.ExecutionTarget = target
 
-	hydration.PendingPrompts, err = r.transcriptPendingPrompts(sessionID, readModel.Activity.ActiveStep)
+	hydration.PendingPrompts, err = entry.transcriptPendingPrompts(sessionID, readModel.Activity.ActiveStep)
 	if err != nil {
 		return nil, err
 	}
@@ -63,21 +63,6 @@ func (r *RuntimeRegistry) composeTranscriptHydration(
 		return nil, fmt.Errorf("build transcript background activities: %w", err)
 	}
 	return hydration, nil
-}
-
-func transcriptActiveStepFromRuntimeReadModel(
-	update *runtimepb.ReadModelUpdate,
-) *transcriptpb.StepState {
-	active := update.Activity.ActiveStep
-	if active == nil {
-		return nil
-	}
-	return &transcriptpb.StepState{
-		StepId:     active.StepId,
-		Lifecycle:  transcriptpb.StepLifecycle_STEP_LIFECYCLE_STARTED,
-		ActiveKind: active.ActiveKind,
-		Status:     transcriptpb.RunStatus_RUN_STATUS_RUNNING,
-	}
 }
 
 func clearMismatchedActiveFacts(hydration *transcriptpb.Hydration) {
@@ -89,7 +74,6 @@ func clearMismatchedActiveFacts(hydration *transcriptpb.Hydration) {
 		hydration.ActiveAssistants = nil
 		hydration.ActiveThinkingStatus = nil
 		hydration.ActiveReasoningTraces = nil
-		hydration.ActiveStep = nil
 		hydration.ActiveCompaction = nil
 		hydration.InFlightTools = nil
 		return
@@ -113,11 +97,6 @@ func clearMismatchedActiveFacts(hydration *transcriptpb.Hydration) {
 		}
 		hydration.ActiveReasoningTraces = traces
 	}
-	if hydration.ActiveStep != nil &&
-		(hydration.ActiveStep.StepId != active.StepId ||
-			hydration.ActiveStep.ActiveKind != active.ActiveKind) {
-		hydration.ActiveStep = nil
-	}
 	if hydration.ActiveCompaction != nil && hydration.ActiveCompaction.StepId != active.StepId {
 		hydration.ActiveCompaction = nil
 	}
@@ -132,11 +111,11 @@ func clearMismatchedActiveFacts(hydration *transcriptpb.Hydration) {
 	}
 }
 
-func (r *RuntimeRegistry) transcriptPendingPrompts(
+func (e *authorityRuntimeEntry) transcriptPendingPrompts(
 	sessionID string,
 	activeStep *runtimepb.ActiveStep,
 ) ([]*transcriptpb.Prompt, error) {
-	snapshots := r.pendingPrompts.List(sessionID)
+	snapshots := listPendingPrompts(e.prompts())
 	if len(snapshots) == 0 {
 		return nil, nil
 	}

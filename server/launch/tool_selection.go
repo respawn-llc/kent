@@ -25,25 +25,13 @@ func retainedPreparedToolTargets(prepared PreparedRunPromptOverrides, meta sessi
 		return prepared, nil
 	}
 	var err error
-	prepared.OverrideConfig, err = ApplyRetainedToolSelection(prepared.OverrideConfig, meta)
+	prepared.overrideConfig, err = ApplyRetainedToolSelection(prepared.overrideConfig, meta)
 	if err != nil {
 		return PreparedRunPromptOverrides{}, err
 	}
-	if prepared.BaseTarget != nil {
-		target, err := retainedToolTarget(*prepared.BaseTarget, meta)
-		if err != nil {
-			return PreparedRunPromptOverrides{}, err
-		}
-		prepared.BaseTarget = &target
-	}
-	if prepared.NamedTarget != nil {
-		named := *prepared.NamedTarget
-		target, err := retainedToolTarget(PreparedBaseTarget{Settings: named.Settings, Source: named.Source, EnabledTools: named.EnabledTools}, meta)
-		if err != nil {
-			return PreparedRunPromptOverrides{}, err
-		}
-		named.Settings, named.Source, named.EnabledTools = target.Settings, target.Source, target.EnabledTools
-		prepared.NamedTarget = &named
+	prepared.target, err = retainedToolTarget(prepared.target, meta)
+	if err != nil {
+		return PreparedRunPromptOverrides{}, err
 	}
 	return prepared, nil
 }
@@ -56,4 +44,17 @@ func retainedToolTarget(target PreparedBaseTarget, meta session.Meta) (PreparedB
 	target.Settings, target.Source = app.Settings, app.Source
 	target.EnabledTools, err = ActiveToolIDsForPlan(app.Settings, app.Source, meta.Locked)
 	return target, err
+}
+
+func (r *RuntimeSettings) BindRetainedTools(meta session.Meta) error {
+	if meta.RetainedToolSelection == nil {
+		return nil
+	}
+	target, err := retainedToolTarget(PreparedBaseTarget{Settings: r.ActiveSettings, Source: r.Source}, meta)
+	if err != nil {
+		return err
+	}
+	r.ActiveSettings, r.Source, r.EnabledTools = target.Settings, target.Source, target.EnabledTools
+	r.requireTools(r.RequiredTools)
+	return nil
 }

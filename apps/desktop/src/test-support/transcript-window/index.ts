@@ -1,23 +1,73 @@
 import type { ChatTranscriptPage, ChatTranscriptPayloadByKind } from "@/api";
+import { create, decode, encode } from "@app/server-api-contract";
+import {
+  CommittedRowSchema,
+  EntryVisibility,
+  RowIntegrity,
+  type ReasoningTraceIdentityValid,
+} from "@app/server-api-contract/gen/kent/api/transcript/transcript_pb";
 export { readWireUser } from "./wireUser";
 
 import type { TranscriptPageRequest, TranscriptWindow } from "@/app-facade";
 
-export function row(sequence: number): ChatTranscriptPayloadByKind["committed_row"] {
+type Committed = ChatTranscriptPayloadByKind["committed_row"];
+type RowInit = NonNullable<Parameters<typeof create<typeof CommittedRowSchema>>[1]>;
+type BranchInit = Exclude<NonNullable<RowInit["row"]>, { case: undefined }>;
+type RowOf<Case extends Committed["row"]["case"]> = Committed & {
+  row: Extract<Committed["row"], { case: Case }>;
+};
+
+export function providerReasoningIdentity(itemId: string, summaryIndex = 0n): ReasoningTraceIdentityValid {
   return {
-    Kind: "user",
-    Locator: { event_sequence: sequence, row_ordinal: 1 },
-    Visibility: "ongoing",
-    Integrity: 0,
-    User: { Text: `Message ${String(sequence)}`, QueueItemIDs: [] },
-    Assistant: null,
-    Tool: null,
-    ToolCall: null,
-    ReasoningTrace: null,
-    Notice: null,
-    ReviewerFeedback: null,
-    ReviewerError: null,
+    $typeName: "kent.api.transcript.ReasoningTraceIdentity",
+    identity: {
+      case: "provider",
+      value: { $typeName: "kent.api.transcript.ProviderReasoningTraceIdentity", itemId, summaryIndex },
+    },
   };
+}
+
+export function kentReasoningIdentity(value: string): ReasoningTraceIdentityValid {
+  return {
+    $typeName: "kent.api.transcript.ReasoningTraceIdentity",
+    identity: { case: "kentTraceId", value },
+  };
+}
+
+export function committed<const Branch extends BranchInit>(
+  sequence: number,
+  branch: Branch,
+  options: Readonly<{ ordinal?: number; visibility?: EntryVisibility; integrity?: RowIntegrity }> = {},
+): RowOf<Branch["case"]> {
+  const value = create(CommittedRowSchema, {
+    row: branch,
+    locator: { eventSequence: BigInt(sequence), rowOrdinal: options.ordinal ?? 1 },
+    visibility: options.visibility ?? EntryVisibility.ONGOING,
+    integrity: options.integrity ?? RowIntegrity.VALID,
+  });
+  if (!isFixtureBranch<Branch["case"]>(value, branch.case)) throw new Error("Invalid committed row fixture.");
+  return value;
+}
+
+function isFixtureBranch<Case extends BranchInit["case"]>(
+  value: ReturnType<typeof create<typeof CommittedRowSchema>>,
+  branch: Case,
+): value is RowOf<Case> {
+  return value.locator !== undefined && value.row.case === branch;
+}
+
+export function row(
+  sequence: number,
+  user: Extract<BranchInit, { case: "user" }>["value"] = {},
+): RowOf<"user"> {
+  return committed(sequence, { case: "user", value: { text: `Message ${String(sequence)}`, ...user } });
+}
+
+export function userWithUnknownField(sequence: number, value: number): RowOf<"user"> {
+  const bytes = encode(CommittedRowSchema, row(sequence));
+  const decoded = decode(CommittedRowSchema, new Uint8Array([...bytes, 0xa0, 0x06, value]));
+  if (!isFixtureBranch(decoded, "user")) throw new Error("Expected committed User fixture.");
+  return decoded;
 }
 
 export function page(
@@ -43,7 +93,9 @@ export function visit(window: TranscriptWindow, direction: "older" | "newer"): T
 }
 
 export function sequences(window: TranscriptWindow): number[] {
-  return window.snapshot.items.flatMap((item) => ("row" in item ? [item.row.Locator.event_sequence] : []));
+  return window.snapshot.items.flatMap((item) =>
+    "row" in item ? [Number(item.row.locator.eventSequence)] : [],
+  );
 }
 
 export const idle: ChatTranscriptPayloadByKind["runtime_read_model_update"]["Activity"] = {
@@ -51,7 +103,6 @@ export const idle: ChatTranscriptPayloadByKind["runtime_read_model_update"]["Act
   ActiveStep: null,
   Reviewer: "inactive",
   QueueAccepting: true,
-  DiagnosticRecovery: false,
 };
 
 export function hydration(
@@ -70,16 +121,9 @@ export function hydration(
       ExecutionTarget: null,
     },
     SessionStatus: {
-      ReviewerFrequency: "off",
-      ReviewerEnabled: false,
       AutoCompactionEnabled: true,
-      QuestionsEnabled: true,
-      FastModeAvailable: false,
-      FastModeEnabled: false,
-      ThinkingLevel: "medium",
       CompactionMode: "local",
       CompactionCount: count,
-      Workflow: null,
     },
     RuntimeReadModelUpdate: {
       Version: { Epoch: "epoch", Generation: 1, Sequence: 1 },
@@ -90,7 +134,6 @@ export function hydration(
     ActiveThinkingStatus: null,
     ActiveReasoningTraces: [],
     InFlightTools: [],
-    ActiveStep: null,
     ActiveCompaction: compaction,
     PendingPrompts: [],
     BackgroundActivities: [],

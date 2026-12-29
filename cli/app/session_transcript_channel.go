@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"core/cli/app/internal/runtimeattach"
+	"core/cli/tui/transcriptrender"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/serverapi"
@@ -27,11 +28,13 @@ const (
 )
 
 type ongoingTranscriptEvent struct {
-	Kind    ongoingTranscriptEventKind
-	Message *transcriptpb.Message
-	Page    *transcriptpb.Page
-	Err     error
-	Reason  *ongoing.RehydrateReason
+	Kind     ongoingTranscriptEventKind
+	Message  *transcriptpb.Message
+	Previews transcriptStatusPreviews
+	Page     *transcriptpb.Page
+	Err      error
+	Reason   *ongoing.RehydrateReason
+	Loss     error
 }
 
 type ongoingTranscriptEventStream struct {
@@ -49,6 +52,7 @@ func startSessionTranscriptEvents(
 	sessionID string,
 	readHistory sessionTranscriptHistoryReader,
 	subscribe sessionTranscriptSubscriber,
+	links transcriptrender.MarkdownLinkPresentation,
 	observers ...func(*transcriptpb.Message),
 ) ongoingTranscriptEventStream {
 	out := make(chan ongoingTranscriptEvent, 64)
@@ -102,7 +106,7 @@ func startSessionTranscriptEvents(
 				return
 			}
 			connectionFailureReported = false
-			reopen, stop, _ := pumpSessionTranscriptSubscription(pollCtx, sub, out, requests, observers...)
+			reopen, stop, loss := pumpSessionTranscriptSubscription(pollCtx, sub, out, requests, links, observers...)
 			if stop {
 				return
 			}
@@ -112,7 +116,7 @@ func startSessionTranscriptEvents(
 			select {
 			case <-pollCtx.Done():
 				return
-			case out <- ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: reopen}:
+			case out <- ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: reopen, Loss: loss}:
 			}
 		}
 	}()
@@ -135,6 +139,7 @@ func pumpSessionTranscriptSubscription(
 	sub serverapi.TranscriptSubscription,
 	out chan<- ongoingTranscriptEvent,
 	requests <-chan ongoing.RehydrateReason,
+	links transcriptrender.MarkdownLinkPresentation,
 	observers ...func(*transcriptpb.Message),
 ) (reopen *ongoing.RehydrateReason, stop bool, lossErr error) {
 	subClosed := false
@@ -176,10 +181,11 @@ func pumpSessionTranscriptSubscription(
 					observe(result.message)
 				}
 			}
+			event := prepareTranscriptEvent(result.message, links)
 			select {
 			case <-ctx.Done():
 				return nil, true, nil
-			case out <- ongoingTranscriptEvent{Kind: ongoingTranscriptEventMessage, Message: result.message}:
+			case out <- event:
 			}
 		}
 	}

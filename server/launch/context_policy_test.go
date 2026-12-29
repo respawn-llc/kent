@@ -15,7 +15,11 @@ func TestApplyContextPolicyUsesFinalRoleResolvedSettings(t *testing.T) {
 	settings.CompactionMode = config.CompactionModeNative
 
 	plan := ApplyContextPolicy(
-		SessionPlan{ActiveSettings: settings},
+		SessionPlan{
+			RuntimeSettings: RuntimeSettings{
+				ActiveSettings: settings,
+			},
+		},
 		llm.ProviderCapabilities{SupportsResponsesCompact: false},
 	)
 	if plan.ActiveSettings.CompactionMode != config.CompactionModeLocal {

@@ -349,6 +349,7 @@ func prepareSessionUIRun(
 		return nil, uiLoopRequest{}, err
 	}
 	return runtimePlan, uiLoopRequest{
+		connectionManagement:         server.ConnectionManagementClient(),
 		sessionLifecycle:             server.SessionLifecycleClient(),
 		ctx:                          ctx,
 		wiring:                       runtimePlan.Wiring,

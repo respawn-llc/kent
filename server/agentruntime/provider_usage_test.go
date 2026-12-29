@@ -28,7 +28,7 @@ func TestProviderUsageObservationsSurviveSessionReopen(t *testing.T) {
 
 			request := providerUsageTestRequest(store.Meta().SessionID, withPromptCache)
 			for index := range client.responses {
-				if _, err := generateTestActiveStep(context.Background(), engine, fmt.Sprintf("usage-%d", index), client, request); err != nil {
+				if _, err := generateInActiveTestRun(t, context.Background(), engine, client, request); err != nil {
 					t.Fatalf("generate response %d: %v", index, err)
 				}
 			}
@@ -42,7 +42,7 @@ func TestProviderUsageObservationsSurviveSessionReopen(t *testing.T) {
 			}
 			reopenedClient := &fakeClient{responses: []llm.Response{providerUsageTestResponse(7)}}
 			reopenedEngine := mustNewTestEngine(t, reopened, reopenedClient, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-			if _, err := generateTestActiveStep(context.Background(), reopenedEngine, "usage-2", reopenedClient, request); err != nil {
+			if _, err := generateInActiveTestRun(t, context.Background(), reopenedEngine, reopenedClient, request); err != nil {
 				t.Fatalf("generate response after reopen: %v", err)
 			}
 

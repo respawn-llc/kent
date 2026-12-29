@@ -118,7 +118,7 @@ func inspectEventRecordStream(
 	if !kindPresent {
 		return eventRecordStreamInspection{}, errors.New("event kind is required")
 	}
-	if err := validateEventKind(inspection.Kind); err != nil {
+	if _, err := eventPayloadDecoder(inspection.Kind); err != nil {
 		return eventRecordStreamInspection{}, err
 	}
 	if inspection.Kind != EventKindToolCompletion {

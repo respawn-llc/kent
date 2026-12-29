@@ -31,25 +31,22 @@ func TestThinkingForkPortability(t *testing.T) {
 				update := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 					Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("high"),
 				}})[0]
-				history, err := sessionProviderHistoryItemFromLLM(0, update)
-				if err != nil {
-					t.Fatal(err)
-				}
+				history := sessionProviderHistoryItemFromLLM(update)
 				var payload session.EventRecordPayload = session.ConfigurationUpdateRecord{Item: history}
 				if checkpoint {
 					payload = session.HistoryReplacementRecord{
 						Engine: "remote", Mode: session.CompactionModeManual, Items: []session.ProviderHistoryItem{history},
 					}
 				}
-				if _, _, err := log.AppendRecord(textutil.Value("source-step"), payload); err != nil {
+				if _, _, err := log.BorrowTranscriptWriter().AppendRecord(textutil.Value("source-step"), payload); err != nil {
 					t.Fatal(err)
 				}
-				if _, _, err := log.AppendRecord(nil, session.MessageRecord{
+				if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{
 					Role: session.MessageRoleUser, Content: textutil.Value("retained"),
 				}); err != nil {
 					t.Fatal(err)
 				}
-				target, _, err := log.AppendRecord(nil, session.MessageRecord{
+				target, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{
 					Role: session.MessageRoleUser, Content: textutil.Value("cut"),
 				})
 				if err != nil {

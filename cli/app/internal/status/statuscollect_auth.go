@@ -52,27 +52,30 @@ func authInfoFromFacts(facts *authpb.StatusFacts, failure *authpb.StatusFailure)
 		}
 	}
 	info := AuthInfo{
-		Connection: facts.GetSessionConnection(),
-		Visible:    facts != nil,
-		Method:     facts.GetMethod(),
-		Provider:   provider,
+		Visible:  true,
+		Provider: provider,
 	}
-	switch facts.GetMethod() {
-	case authpb.AuthMethod_AUTH_METHOD_OAUTH:
-		info.Summary = ConnectionModeLabel(facts.GetMethod())
-		if facts.GetOauth() != nil && facts.GetOauth().Email != nil {
-			info.Summary = facts.GetOauth().GetEmail()
+	if session, ok := facts.GetConnectionIdentity().(*authpb.StatusFacts_SessionConnectionId); ok {
+		info.ConnectionID = &session.SessionConnectionId
+	}
+	switch method := facts.GetMethodFacts().(type) {
+	case *authpb.StatusFacts_Oauth:
+		info.Method = authpb.AuthMethod_AUTH_METHOD_OAUTH
+		info.Summary = ConnectionModeLabel(info.Method)
+		if method.Oauth.Email != nil {
+			info.Summary = method.Oauth.GetEmail()
 		}
-	case authpb.AuthMethod_AUTH_METHOD_API_KEY:
-		info.Summary = ConnectionModeLabel(facts.GetMethod())
-		if facts.GetApiKey() != nil {
-			info.Summary += " (" + facts.GetApiKey().EnvironmentVariable + ")"
-		}
+	case *authpb.StatusFacts_ApiKey:
+		info.Method = authpb.AuthMethod_AUTH_METHOD_API_KEY
+		info.Summary = ConnectionModeLabel(info.Method) + " (" + method.ApiKey.EnvironmentVariable + ")"
 		if provider != "" {
 			details = append(details, authProviderDetailLabel(facts.GetProvider()))
 		}
+	case *authpb.StatusFacts_NoAuth:
+		info.Method = authpb.AuthMethod_AUTH_METHOD_NONE
+		info.Summary = ConnectionModeLabel(info.Method)
 	default:
-		info.Summary = ConnectionModeLabel(facts.GetMethod())
+		panic(fmt.Sprintf("invalid Connection Auth facts: %T", method))
 	}
 	if failure != nil {
 		details = append(details, strings.TrimSpace(failure.GetCause()))

@@ -1,7 +1,20 @@
 import { describe, expect, it } from "bun:test";
 
-import type { ChatTranscriptPage, ChatTranscriptPayloadByKind } from "@/api";
-import { hydration, page, row, sequences, visit } from "@/test-support/transcript-window";
+import {
+  AssistantPhase,
+  EntryVisibility,
+  type ChatTranscriptPage,
+  type ChatTranscriptPayloadByKind,
+} from "@/api";
+import {
+  committed,
+  hydration,
+  page,
+  row,
+  sequences,
+  userWithUnknownField,
+  visit,
+} from "@/test-support/transcript-window";
 
 import { TranscriptWindow } from "./index";
 
@@ -12,35 +25,40 @@ function open(window: TranscriptWindow, tail: ChatTranscriptPage): void {
 }
 
 describe("bounded transcript window", () => {
+  it("reuses a committed row when a later page carries different unknown protobuf fields", () => {
+    const resident = userWithUnknownField(30, 1);
+    const incoming = userWithUnknownField(30, 2);
+    const window = new TranscriptWindow();
+    open(window, page([resident], null));
+    const visible = window.snapshot.items[0];
+
+    expect(window.dispatch({ kind: "replace-window", page: page([incoming], null) }).kind).toBe("accepted");
+    expect(window.snapshot.items[0]).toBe(visible);
+  });
+
   it("retains both conflicting payloads as diagnostic evidence without replacing resident rows", () => {
     const window = new TranscriptWindow();
     const resident = row(30);
     open(window, page([resident], null));
-    if (resident.User === null) throw new Error("Expected user fixture");
-    const incoming = { ...resident, User: { ...resident.User, Text: "changed" } };
+    const incoming = row(30, { text: "changed" });
     const before = window.snapshot;
     const result = window.dispatch({ kind: "replace-window", page: page([incoming], null) });
     expect(result.kind).toBe("contract-failure");
     if (result.kind !== "contract-failure") throw new Error("Expected conflicting payload rejection");
-    expect(result.error.cause).toEqual({ locator: incoming.Locator, resident, incoming });
+    expect(JSON.parse(JSON.stringify(result.error.cause))).toMatchObject({
+      locator: { eventSequence: "30", rowOrdinal: 1 },
+      resident: { user: { text: resident.row.value.text } },
+      incoming: { user: { text: incoming.row.value.text } },
+    });
     expect(window.snapshot).toBe(before);
   });
 
   it("finishes a live stream when its persisted completed row arrived first", () => {
     const window = new TranscriptWindow();
-    const completed = {
-      ...row(30),
-      Kind: "assistant",
-      User: null,
-      Assistant: {
-        StepID: "step",
-        StreamID: null,
-        Phase: "commentary",
-        Text: "Finished",
-        CondensedText: null,
-        committed_at_unix_ms: null,
-      },
-    } as const;
+    const completed = committed(30, {
+      case: "assistant",
+      value: { stepId: "step", phase: AssistantPhase.COMMENTARY, text: "Finished" },
+    });
     open(window, page([completed], null));
     window.dispatch({
       kind: "live-fact",
@@ -57,33 +75,30 @@ describe("bounded transcript window", () => {
     expect(
       window.dispatch({
         kind: "committed-row",
-        row: { ...completed, Assistant: { ...completed.Assistant, StreamID: "stream" } },
+        row: {
+          ...completed,
+          row: { case: "assistant", value: { ...completed.row.value, streamId: "stream" } },
+        },
       }).kind,
     ).toBe("accepted");
     expect(window.snapshot.items).toHaveLength(1);
     expect(window.snapshot.items[0]).toMatchObject({
       kind: "assistant",
       state: "committed",
-      value: { Text: completed.Assistant.Text },
+      value: { text: completed.row.value.text },
     });
   });
 
   it("can revisit streamed assistant history when persisted pages omit live stream correlation", () => {
     const window = new TranscriptWindow();
-    const streamed = {
-      ...row(40),
-      Kind: "assistant",
-      User: null,
-      Assistant: {
-        StepID: "step",
-        StreamID: "stream",
-        Phase: "commentary",
-        Text: "Finished",
-        CondensedText: null,
-        committed_at_unix_ms: null,
-      },
+    const streamed = committed(40, {
+      case: "assistant",
+      value: { stepId: "step", streamId: "stream", phase: AssistantPhase.COMMENTARY, text: "Finished" },
+    });
+    const persisted = {
+      ...streamed,
+      row: { case: "assistant", value: { ...streamed.row.value, streamId: undefined } },
     } as const;
-    const persisted = { ...streamed, Assistant: { ...streamed.Assistant, StreamID: null } };
     open(window, page([row(30)], 300));
     expect(window.dispatch({ kind: "committed-row", row: streamed }).kind).toBe("accepted");
     expect(
@@ -116,7 +131,15 @@ describe("bounded transcript window", () => {
     expect(
       window.dispatch({
         kind: "replace-window",
-        page: page([{ ...persisted, Assistant: { ...persisted.Assistant, Text: "Different content" } }], 200),
+        page: page(
+          [
+            {
+              ...persisted,
+              row: { case: "assistant", value: { ...persisted.row.value, text: "Different content" } },
+            },
+          ],
+          200,
+        ),
       }).kind,
     ).toBe("contract-failure");
   });
@@ -234,7 +257,7 @@ describe("bounded transcript window", () => {
     expect(window.snapshot.items[0]).toMatchObject({
       state: "committed",
       kind: "user",
-      value: source.User,
+      value: source.row.value,
     });
     expect(window.snapshot.older).toEqual({ kind: "idle", cursor: 987 });
     expect(window.snapshot.newer).toEqual({ kind: "idle", cursor: null });
@@ -286,7 +309,7 @@ describe("bounded transcript window", () => {
   it("keeps empty and hidden-only shells navigable without rendering hidden rows", () => {
     const window = new TranscriptWindow();
     open(window, page([], 987));
-    const hidden = { ...row(20), Visibility: "hidden" } as const;
+    const hidden = { ...row(20), visibility: EntryVisibility.HIDDEN } as const;
     window.dispatch({
       kind: "page-success",
       request: visit(window, "older"),
@@ -477,12 +500,10 @@ describe("bounded transcript window", () => {
       kind: "live-fact",
       fact: {
         kind: "tool_start",
-        payload: {
-          StepID: "step",
-          ToolCallID: "tool",
-          ToolName: "shell",
-          Presentation: null,
-        },
+        payload: committed(1, {
+          case: "toolCall",
+          value: { stepId: "step", toolCallId: "tool", toolName: "shell" },
+        }).row.value,
       },
     });
     const request = visit(window, "older");

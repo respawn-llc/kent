@@ -13,10 +13,8 @@ func TestSessionConnectionBindingSurvivesReopen(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
 	open := testsetup.StoreOpener(t, root)
 	persistence := open()
-	binding, err := persistence.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, persistence, workspace)
+
 	store, err := session.Create(
 		filepath.Join(root, "projects", binding.ProjectID, "sessions"),
 		"sessions", workspace, sessioncontract.SessionCategoryMain,

@@ -39,16 +39,6 @@ export async function listAttention(
   };
 }
 
-export async function countAttentionTasks(transport: RpcTransport): Promise<number> {
-  const method = AttentionReadService.method.countTasks;
-  // Scheduled reads must not accumulate behind one handshake and dispatch in a burst.
-  const response = requireUnarySuccess(
-    method,
-    await transport.callDescriptor(method, create(method.input), { controlOpening: "rejectConcurrent" }),
-  );
-  return response.taskCount;
-}
-
 export async function listTaskAttention(transport: RpcTransport, taskId: string): Promise<TaskAttention> {
   const method = AttentionReadService.method.listTask;
   const response = requireUnarySuccess(
@@ -108,7 +98,6 @@ export function attentionItem(value: GeneratedAttentionItem): AttentionItem {
         kind: "interrupted_current_node",
         message: detail.message ?? null,
         currentNode: taskCurrentNode(detail.currentNode),
-        sessionID: detail.sessionId ?? null,
         detailJSON: detail.details === undefined ? null : interruptionDiagnosticJSON(detail.details),
       };
     }

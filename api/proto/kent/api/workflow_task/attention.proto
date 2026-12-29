@@ -245,10 +245,6 @@ message InterruptedAttention {
     }
   ];
   AttentionCurrentNode current_node = 2 [(buf.validate.field).required = true];
-  optional string session_id = 3 [
-    (buf.validate.field).string.uuid = true,
-    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
-  ];
   optional InterruptedCurrentNodeDetails details = 4;
 }
 
@@ -329,18 +325,6 @@ message AttentionListResult {
   }
 }
 
-message AttentionCountTasksSuccess {
-  int32 task_count = 1 [(buf.validate.field).int32.gte = 0];
-}
-
-message AttentionCountTasksResult {
-  oneof outcome {
-    option (buf.validate.oneof).required = true;
-    AttentionCountTasksSuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
-    AttentionListError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
-  }
-}
-
 message TaskAttentionListRequest {
   string task_id = 1 [(buf.validate.field).string.min_len = 1];
 }
@@ -388,11 +372,11 @@ message AttentionNotificationID {
 }
 
 message WorkflowApprovalState {
-  string approval_id = 1 [
+  string source_node_name = 3 [
     (buf.validate.field).string.min_len = 1,
     (buf.validate.field).string.(kent.api.shared.nonblank) = true
   ];
-  optional string message = 2;
+  repeated string target_node_names = 4 [(buf.validate.field).repeated.items.string.min_len = 1];
 }
 
 message InterruptedCurrentNodeState {
@@ -409,7 +393,10 @@ message QuestionFocus {
 }
 
 message ApprovalFocus {
-  string approval_id = 1 [(buf.validate.field).string.min_len = 1];
+  string approval_id = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.(kent.api.shared.nonblank) = true
+  ];
 }
 
 message InterruptedCurrentNodeFocus {}
@@ -511,11 +498,10 @@ message AttentionNotification {
   };
   option (buf.validate.message).cel = {
     id: "kent.workflow_task.notification_workflow_approval_state"
-    message: "Workflow approval notifications require a matching Workflow Task approval focus"
+    message: "Workflow approval notifications require a Workflow Task approval focus"
     expression:
       "!has(this.workflow_approval) || "
-      "(has(this.target.workflow_task) && has(this.target.workflow_task.focus.approval) && "
-      "this.target.workflow_task.focus.approval.approval_id == this.workflow_approval.approval_id)"
+      "(has(this.target.workflow_task) && has(this.target.workflow_task.focus.approval))"
   };
   option (buf.validate.message).cel = {
     id: "kent.workflow_task.notification_interrupted_state"
@@ -546,6 +532,12 @@ message ResolvedAttentionNotification {
   ];
 }
 
+message AttentionNotificationSubscribeRequest {
+  // Include a snapshot on subscription and updates when the global Inbox
+  // Task count changes. This never replays pending alerts.
+  bool include_inbox_task_count = 1;
+}
+
 message AttentionNotificationEvent {
   uint64 sequence = 1 [(buf.validate.field).uint64 = {
     gte: 1
@@ -557,6 +549,7 @@ message AttentionNotificationEvent {
     ResolvedAttentionNotification resolved = 5;
     kent.api.attention.SessionNamingFailure session_naming_failure = 6;
     kent.api.attention.SessionTurnEnd session_turn_end = 7;
+    uint32 inbox_task_count = 8;
   }
 }
 
@@ -584,15 +577,6 @@ message AttentionNotificationStartResult {
 }
 
 service AttentionReadService {
-  rpc CountTasks(google.protobuf.Empty) returns (AttentionCountTasksResult) {
-    option (kent.api.shared.kent_method) = {
-      kind: OPERATION_KIND_UNARY
-      authentication_stage: AUTHENTICATION_STAGE_SERVER
-      scope_policy: SCOPE_POLICY_NONE
-      direction: DIRECTION_CLIENT_TO_SERVER
-      unary_connection: UNARY_CONNECTION_MULTIPLEXED
-    };
-  }
   rpc List(AttentionListRequest) returns (AttentionListResult) {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_UNARY
@@ -614,7 +598,7 @@ service AttentionReadService {
 }
 
 service AttentionNotificationService {
-  rpc Subscribe(google.protobuf.Empty) returns (AttentionNotificationStartResult) {
+  rpc Subscribe(AttentionNotificationSubscribeRequest) returns (AttentionNotificationStartResult) {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_SUBSCRIPTION
       authentication_stage: AUTHENTICATION_STAGE_SERVER

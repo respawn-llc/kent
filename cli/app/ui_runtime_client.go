@@ -94,7 +94,7 @@ func (c *sessionRuntimeClient) readContext(timeout time.Duration) (context.Conte
 }
 
 func (c *sessionRuntimeClient) refreshMainViewSync(timeout time.Duration) (*runtimepb.MainView, error) {
-	view, err := c.fetchMainViewSync(timeout)
+	view, err := c.fetchMainViewSync(timeout, c.notifyConnectionState)
 	if err != nil {
 		c.mu.Lock()
 		c.hasMainView = true
@@ -105,15 +105,18 @@ func (c *sessionRuntimeClient) refreshMainViewSync(timeout time.Duration) (*runt
 	return c.storeMainView(view), nil
 }
 
-func (c *sessionRuntimeClient) fetchMainView() (*runtimepb.MainView, error) {
-	return c.fetchMainViewSync(uiRuntimeHydrationReadTimeout)
+func (c *sessionRuntimeClient) fetchMainView(observe func(error)) (*runtimepb.MainView, error) {
+	if observe == nil {
+		observe = c.notifyConnectionState
+	}
+	return c.fetchMainViewSync(uiRuntimeHydrationReadTimeout, observe)
 }
 
-func (c *sessionRuntimeClient) fetchMainViewSync(timeout time.Duration) (*runtimepb.MainView, error) {
+func (c *sessionRuntimeClient) fetchMainViewSync(timeout time.Duration, observe func(error)) (*runtimepb.MainView, error) {
 	ctx, cancel := c.readContext(timeout)
 	defer cancel()
 	resp, err := c.reads.GetSessionMainView(ctx, &sessionpb.MainViewRequest{SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: c.sessionID}}})
-	c.notifyConnectionState(err)
+	observe(err)
 	if err != nil {
 		view, _ := c.cachedMainView()
 		return view, err

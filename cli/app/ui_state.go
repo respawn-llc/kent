@@ -6,6 +6,7 @@ import runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"core/cli/app/commands"
@@ -27,6 +28,8 @@ type uiModel struct {
 	drafts             *uiDraftPersistence
 	presentationTarget uiPresentationTarget
 	eventDispatcher    *uiEventDispatcher
+	programStatus      *programStatusEmitter
+	turnStatus         *uiTurnPresentation
 	uiRuntimeFeatureState
 	uiInputFeatureState
 	uiPresentationFeatureState
@@ -87,7 +90,6 @@ type uiInputFeatureState struct {
 	promptHistorySelection *int
 	promptHistoryDraft     *tuiinput.EditorSnapshot
 	activity               uiActivity
-	runtimeLifecycle       uiRuntimeLifecycle
 	reviewerEnabled        bool
 	reviewerMode           string
 	autoCompactionEnabled  bool
@@ -99,7 +101,6 @@ type uiInputFeatureState struct {
 
 	injectedQueue    []*injectedRuntimeQueueItem
 	pendingInterrupt *uiPendingInterrupt
-	currentStepID    string
 
 	modelName                 string
 	configuredModelName       *string
@@ -201,13 +202,13 @@ type uiStatusFeatureState struct {
 }
 
 type uiTranscriptFeatureState struct {
-	runtimeConnection         clientui.RuntimeConnectionLifecycle
-	pendingWorkRefresh        pendingWorkRefreshOwner
-	runtimeMainViewToken      uint64
-	runtimeMainViewBusy       bool
-	runtimeMainViewPendingSet bool
-	detailTranscript          uiDetailTranscriptWindow
-	pendingDetailTranscript   *uiPendingDetailTranscriptRequest
+	runtimeConnection       clientui.RuntimeConnectionLifecycle
+	pendingWorkRefresh      pendingWorkRefreshOwner
+	runtimeMainViewToken    uint64
+	runtimeMainViewInFlight *atomic.Pointer[error]
+	runtimeMainViewPending  *runtimeMainViewRequest
+	detailTranscript        uiDetailTranscriptWindow
+	pendingDetailTranscript *uiPendingDetailTranscriptRequest
 }
 
 type uiKeyboardFeatureState struct {

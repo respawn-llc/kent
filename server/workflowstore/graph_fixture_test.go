@@ -75,7 +75,7 @@ func TestNewWorkflowGraphSaveRequestPreservesProductGraph(t *testing.T) {
 	}
 
 	req := NewWorkflowGraphSaveRequest(def, 7)
-	if req.ExpectedVersion != 7 || req.Confirmed {
+	if req.ExpectedVersion != 7 || req.Confirmation != nil {
 		t.Fatalf("request metadata = %+v, want version 7 unconfirmed", req)
 	}
 	if len(req.NodeGroups) != 2 ||
@@ -102,7 +102,7 @@ func TestNewWorkflowGraphSaveRequestPreservesProductGraph(t *testing.T) {
 	if len(req.TransitionGroups) != 1 || req.TransitionGroups[0].Description != "Select after implementation." {
 		t.Fatalf("transition groups = %+v, want description preserved", req.TransitionGroups)
 	}
-	if len(req.Edges) != 1 || !reflect.DeepEqual(req.Edges[0], EdgeRecord{
+	if len(req.Edges) != 1 || !reflect.DeepEqual(req.Edges[0], workflow.Edge{
 		ID:                 providerEdgeID,
 		WorkflowID:         workflowID,
 		TransitionGroupID:  testTransitionGroupID("transition-review"),
@@ -149,7 +149,7 @@ func TestWorkflowGraphSaveFixtureRequestReportsTypedRejectionDetails(t *testing.
 	}
 	if result.Saved ||
 		workflowGraphSaveBlockerCount(result.Blockers, "validation_failed") == 0 ||
-		!hasWorkflowValidationCode(result.ValidationErrors, workflow.CodeDuplicateNodeID) {
+		!hasWorkflowValidationCode(result.ValidationResults[workflow.ValidationContextDraft].Errors, workflow.CodeDuplicateNodeID) {
 		t.Fatalf("rejected fixture = %+v, want validation blocker and duplicate-node detail", result)
 	}
 }
@@ -170,12 +170,12 @@ func TestWorkflowGraphSaveFixtureUsesOneAtomicSaveAndConverterNoop(t *testing.T)
 		done := nodeByKind(t, def, workflow.NodeKindTerminal)
 		req.Nodes = append(req.Nodes, NodeRecord{ID: agentID, WorkflowID: created.ID, Key: "agent", Kind: workflow.NodeKindAgent, DisplayName: "Agent", SubagentRole: "coder"})
 		req.TransitionGroups = append(req.TransitionGroups,
-			TransitionGroupRecord{ID: startGroup, WorkflowID: created.ID, SourceNodeID: workflow.NodeIDOf(start), TransitionID: "start", DisplayName: "Start", Description: "Begin work."},
-			TransitionGroupRecord{ID: doneGroup, WorkflowID: created.ID, SourceNodeID: agentID, TransitionID: "done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: startGroup, WorkflowID: created.ID, SourceNodeID: workflow.NodeIDOf(start), TransitionID: "start", DisplayName: "Start", Description: "Begin work."},
+			workflow.TransitionGroup{ID: doneGroup, WorkflowID: created.ID, SourceNodeID: agentID, TransitionID: "done", DisplayName: "Done"},
 		)
 		req.Edges = append(req.Edges,
-			EdgeRecord{ID: testEdgeID("edge-start"), WorkflowID: created.ID, TransitionGroupID: startGroup, Key: "start", TargetNodeID: agentID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-done"), WorkflowID: created.ID, TransitionGroupID: doneGroup, Key: "done", TargetNodeID: workflow.NodeIDOf(done), ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-start"), WorkflowID: created.ID, TransitionGroupID: startGroup, Key: "start", TargetNodeID: agentID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-done"), WorkflowID: created.ID, TransitionGroupID: doneGroup, Key: "done", TargetNodeID: workflow.NodeIDOf(done), ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
 		)
 	})
 	if !result.Changed || result.Version != before+1 {
@@ -197,7 +197,7 @@ func TestWorkflowGraphSaveFixtureUsesOneAtomicSaveAndConverterNoop(t *testing.T)
 	if err != nil {
 		t.Fatalf("PreviewWorkflowGraphSave converter noop: %v", err)
 	}
-	if preview.Changed || !preview.CanSave || len(preview.Blockers) != 0 || len(preview.ValidationErrors) != 0 {
+	if preview.Changed || !preview.CanSave || len(preview.Blockers) != 0 || len(preview.ValidationResults[workflow.ValidationContextDraft].Errors) != 0 {
 		t.Fatalf("converter preview = %+v, want equivalent no-op graph", preview)
 	}
 	saved, err := store.SaveWorkflowGraph(ctx, noop)

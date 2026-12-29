@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"log/slog"
 
 	"core/server/attentionnotify"
 	"core/server/workflowview"
@@ -11,6 +12,48 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// An opted-in Desktop stream interleaves count snapshots with live alerts.
+// Its sequence includes both kinds of frames. The single stream reader runs
+// projection work outside the broker and never delays a publishing Runtime.
+type inboxSubscription struct {
+	*attentionSubscription
+	sequence uint64
+	last     *uint32
+	refresh  bool
+}
+
+func (s *inboxSubscription) Next(ctx context.Context) (*taskpb.AttentionNotificationEvent, error) {
+	if s.refresh {
+		count, err := s.registry.inboxTaskCount(ctx)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		s.refresh = false
+		if err != nil {
+			// Keep the last badge and continue delivering alerts. The next
+			// change or subscription will request a fresh projection.
+			slog.Warn("Inbox Task count unavailable", "error", err)
+		} else if s.last == nil || *s.last != count {
+			s.last = &count
+			s.sequence++
+			return &taskpb.AttentionNotificationEvent{
+				Sequence: s.sequence,
+				Payload:  &taskpb.AttentionNotificationEvent_InboxTaskCount{InboxTaskCount: count},
+			}, nil
+		}
+	}
+	event, err := s.attentionSubscription.Next(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.refresh = event.GetPending() != nil || event.GetResolved() != nil
+	// Keep broker identities stable across reconnects. Alerts occupy the
+	// even positions, leaving the following slot for a changed count.
+	event.Sequence *= 2
+	s.sequence = event.Sequence
+	return event, nil
+}
 
 type attentionSubscription struct {
 	native   *attentionnotify.Subscription
@@ -63,7 +106,7 @@ func attentionNotification(pending *clientui.AttentionNotification) (*taskpb.Att
 	result := &taskpb.AttentionNotification{
 		Id: id, OccurredAt: timestamppb.New(pending.OccurredAt), Revision: pending.Revision, Target: target,
 	}
-	switch pending.Kind {
+	switch pending.ID.Kind {
 	case clientui.AttentionNotificationKindQuestion:
 		question, err := attentionQuestionState(pending.Question)
 		if err != nil {
@@ -74,7 +117,7 @@ func attentionNotification(pending *clientui.AttentionNotification) (*taskpb.Att
 		result.State = &taskpb.AttentionNotification_Approval{Approval: attentionApprovalState(pending.Approval)}
 	case clientui.AttentionNotificationKindWorkflowApproval:
 		result.State = &taskpb.AttentionNotification_WorkflowApproval{WorkflowApproval: &taskpb.WorkflowApprovalState{
-			ApprovalId: pending.WorkflowApproval.ApprovalID, Message: textutil.OptionalExactString(pending.WorkflowApproval.Message),
+			SourceNodeName: pending.WorkflowApproval.SourceNodeName, TargetNodeNames: pending.WorkflowApproval.TargetNodeNames,
 		}}
 	case clientui.AttentionNotificationKindInterruptedCurrentNode:
 		state := pending.InterruptedCurrentNode

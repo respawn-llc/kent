@@ -22,7 +22,13 @@ func TestCompactedOutputCodecSupportedVersions(t *testing.T) {
 				pending := HistoryReplacementRecord{
 					Engine: string(engine), Mode: CompactionModeManual,
 					CompactionNumber: intPointer(3), CommittedEntryStart: intPointer(19),
-					CompactedOutput: &CompactedOutput{Summary: []ProviderHistoryItem{item}},
+					CompactedOutput: &CompactedOutput{
+						Summary: []ProviderHistoryItem{item},
+						PreservedInstructions: &CompactionPreservedInstructions{
+							Introduction: "  Original introduction.\n\nSecond paragraph.\n",
+							Messages:     []PreservedInstruction{{Text: "first"}, {Text: " \n second \n\n---\n\n message\n"}},
+						},
+					},
 				}
 				prepared := pending
 				prepared.CompactedOutput = nil
@@ -104,6 +110,15 @@ func TestCompactedOutputValidation(t *testing.T) {
 		}},
 		{"carryover role", func(record *HistoryReplacementRecord) {
 			record.CompactedOutput.PreservedUserMessage = &MessageRecord{Role: MessageRoleDeveloper}
+		}},
+		{"blank preserved instructions introduction", func(record *HistoryReplacementRecord) {
+			record.CompactedOutput.PreservedInstructions = &CompactionPreservedInstructions{Introduction: " \n", Messages: []PreservedInstruction{{Text: "original"}}}
+		}},
+		{"missing preserved instructions messages", func(record *HistoryReplacementRecord) {
+			record.CompactedOutput.PreservedInstructions = &CompactionPreservedInstructions{Introduction: "original introduction"}
+		}},
+		{"blank preserved instructions message", func(record *HistoryReplacementRecord) {
+			record.CompactedOutput.PreservedInstructions = &CompactionPreservedInstructions{Introduction: "original introduction", Messages: []PreservedInstruction{{Text: "first"}, {Text: " "}}}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

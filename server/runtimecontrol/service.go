@@ -9,7 +9,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/metadata"
 	"core/server/promptcommands"
-	"core/server/promptcontrol"
+	"core/server/runtimeview"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	servicecontract "core/shared/apicontract"
@@ -20,7 +20,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
 	"core/shared/serverapi"
-	"core/shared/transcriptmodel"
 
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -34,27 +33,37 @@ type SessionSettingsPublisher interface {
 }
 
 type PromptHistoryStore interface {
-	RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error)
+	RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) error
 }
 
 type PromptCommandResolver interface {
 	ResolvePromptCommand(ctx context.Context, sessionID, name, arguments string) (promptcommands.ResolvedCommand, error)
 }
 
+type RuntimeOpeningService interface {
+	Open(context.Context, runtimeids.SessionID, *serverapi.RunPromptOverrides) error
+}
+
 type Service struct {
 	metadata       *metadata.Store
 	authority      *sessionruntime.Authority
+	runtimes       RuntimeOpeningService
 	feedback       SessionSettingFeedbackPublisher
 	promptStore    PromptHistoryStore
 	promptCommands PromptCommandResolver
 	persisted      session.PersistedSessionResolver
-	pendingPrompts promptcontrol.PendingPromptSource
+	pendingPrompts runtimeview.PendingPromptSource
 	attention      servicecontract.AttentionNotificationService
 	settings       SessionSettingsPublisher
 }
 
 func NewService(authority *sessionruntime.Authority, metadataStore *metadata.Store) *Service {
 	return &Service{authority: authority, metadata: metadataStore}
+}
+
+func (s *Service) WithRuntimeOpeningService(runtimes RuntimeOpeningService) *Service {
+	s.runtimes = runtimes
+	return s
 }
 
 func (s *Service) WithSessionSettingsPublisher(publisher SessionSettingsPublisher) *Service {
@@ -102,7 +111,7 @@ func (s *Service) WithPersistedSessionResolver(resolver session.PersistedSession
 	return s
 }
 
-func (s *Service) WithLiveWatchPromptSources(prompts promptcontrol.PendingPromptSource, attention servicecontract.AttentionNotificationService) *Service {
+func (s *Service) WithLiveWatchPromptSources(prompts runtimeview.PendingPromptSource, attention servicecontract.AttentionNotificationService) *Service {
 	if s != nil {
 		s.pendingPrompts, s.attention = prompts, attention
 	}
@@ -258,16 +267,22 @@ func (s *Service) SetSessionName(ctx context.Context, req *runtimepb.SetSessionN
 	return err
 }
 
-func (s *Service) AppendCommittedEntry(ctx context.Context, req *transcriptpb.AppendCommittedEntryRequest) error {
-	visibility := protoapi.AppendVisibilityFromProto(req.Visibility)
+func (s *Service) ReportOperatorFeedback(ctx context.Context, req *transcriptpb.ReportOperatorFeedbackRequest) error {
+	var kind runtime.OperatorFeedbackKind
+	switch req.Kind {
+	case transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO:
+		kind = runtime.FeedbackCommandInfo
+	case transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_ERROR:
+		kind = runtime.FeedbackCommandError
+	case transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_RUNTIME_ERROR:
+		kind = runtime.FeedbackRuntimeError
+	default:
+		return errors.New("invalid operator feedback kind")
+	}
 	return s.withRuntime(ctx, req.SessionId, func(callbackCtx context.Context, engine *runtime.Engine) error {
-		if visibility == transcript.EntryVisibilityAuto && strings.TrimSpace(req.GetNoticeId()) != "" {
-			return engine.AppendCommittedEntryWithNoticeID(callbackCtx, req.Role, req.Text, req.GetNoticeId())
-		}
-		if visibility == transcript.EntryVisibilityAuto {
-			return engine.AppendCommittedEntry(callbackCtx, req.Role, req.Text)
-		}
-		return engine.AppendCommittedEntryWithVisibility(callbackCtx, req.Role, req.Text, visibility)
+		return engine.ReportOperatorFeedback(callbackCtx, runtime.OperatorFeedback{
+			Kind: kind, Text: req.Text, NoticeID: req.NoticeId,
+		})
 	})
 }
 
@@ -311,13 +326,7 @@ func admitManualCompaction(
 	req *runtimepb.CompactContextRequest,
 	accept runtime.CommandAcceptance,
 ) error {
-	_, err := engine.CompactContextAdmissionWithAcceptance(
-		ctx,
-
-		protoapi.ManualCompactionAdmissionFromProto(req.Admission),
-		accept,
-	)
-	return err
+	return engine.CompactContextAdmissionWithAcceptance(ctx, protoapi.ManualCompactionAdmissionFromProto(req.Admission), accept)
 }
 
 func (s *Service) ListPendingWork(ctx context.Context, req *runtimepb.ListPendingWorkRequest) (*runtimepb.ListPendingWorkSuccess, error) {
@@ -370,13 +379,12 @@ func (s *Service) RemovePendingWork(ctx context.Context, req *runtimepb.RemovePe
 }
 
 func (s *Service) RecordPromptHistory(ctx context.Context, req *promptpb.RecordHistoryRequest) error {
-	_, err := s.recordPromptHistory(ctx, req.SessionId, req.Text)
-	return err
+	return s.recordPromptHistory(ctx, req.SessionId, req.Text)
 }
 
-func (s *Service) recordPromptHistory(ctx context.Context, sessionID string, text string) (metadata.PromptHistoryRecord, error) {
+func (s *Service) recordPromptHistory(ctx context.Context, sessionID string, text string) error {
 	if s == nil || s.promptStore == nil {
-		return metadata.PromptHistoryRecord{}, nil
+		return nil
 	}
 	return s.promptStore.RecordPromptHistoryEntry(ctx, metadata.PromptHistoryEntry{
 		SessionID: strings.TrimSpace(sessionID),

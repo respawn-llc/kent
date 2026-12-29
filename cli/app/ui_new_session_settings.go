@@ -144,7 +144,7 @@ func (m *uiModel) applyNewSessionSettingsLoaded(msg newSessionSettingsLoadedMsg)
 	m.statusConfig.Source = source
 	m.projectNewSessionSettings()
 	var clear tea.Cmd
-	if msg.readiness != nil && msg.readiness.AuthRequired && !msg.readiness.AuthReady {
+	if msg.readiness != nil && msg.readiness.Method != authpb.AuthMethod_AUTH_METHOD_NONE && !msg.readiness.AuthReady {
 		clear = m.showTransientStatusNotice(uiStatusNotice{Text: "Sign in with /login to send a message.", Kind: uiStatusNoticeInfo})
 		if !m.newSessionConnectionReady() {
 			m.restoreNavigationPrompt()
@@ -193,7 +193,7 @@ func (m *uiModel) newSessionConnectionReady() bool {
 	if choice != nil && len(choice.GetConnectionSelection().GetIds()) > 1 {
 		return true
 	}
-	return state.readiness == nil || !state.readiness.AuthRequired || state.readiness.AuthReady
+	return state.readiness == nil || state.readiness.Method == authpb.AuthMethod_AUTH_METHOD_NONE || state.readiness.AuthReady
 }
 
 func (m *uiModel) gateNewSessionInput(text string, intent newSessionInputIntent) (bool, tea.Cmd) {

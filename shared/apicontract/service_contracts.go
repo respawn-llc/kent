@@ -100,7 +100,7 @@ type ProcessObservationService interface {
 }
 
 type ProjectViewService interface {
-	ListProjects(ctx context.Context, req *emptypb.Empty) (*projectpb.ProjectListSuccess, error)
+	ListProjects(ctx context.Context, req *projectpb.ProjectListRequest) (*projectpb.ProjectListSuccess, error)
 	ListProjectHome(ctx context.Context, req *projectpb.ProjectHomeListRequest) (*projectpb.ProjectHomeListSuccess, error)
 	ResolveProjectKey(ctx context.Context, req *projectpb.ResolveKeyRequest) (*projectpb.ResolveKeySuccess, error)
 	ResolveProjectPath(ctx context.Context, req *projectpb.ResolvePathRequest) (*projectpb.ResolvePathSuccess, error)
@@ -119,7 +119,7 @@ type ProjectViewService interface {
 }
 
 type AttentionNotificationService interface {
-	SubscribeAttentionNotifications(ctx context.Context, req *emptypb.Empty) (AttentionNotificationSubscription, error)
+	SubscribeAttentionNotifications(ctx context.Context, req *taskpb.AttentionNotificationSubscribeRequest) (AttentionNotificationSubscription, error)
 	SubscribeSessionAttentionNotifications(ctx context.Context, req *attentionpb.SubscribeRequest) (serverapi.SessionAttentionNotificationSubscription, error)
 }
 
@@ -148,7 +148,7 @@ type ServerStatusService interface {
 
 type RuntimeControlService interface {
 	SetSessionName(ctx context.Context, req *runtimepb.SetSessionNameRequest) error
-	AppendCommittedEntry(ctx context.Context, req *transcriptpb.AppendCommittedEntryRequest) error
+	ReportOperatorFeedback(ctx context.Context, req *transcriptpb.ReportOperatorFeedbackRequest) error
 	SubmitUserTurn(ctx context.Context, req *runtimepb.SubmitUserTurnRequest) (*runtimepb.SubmitUserTurnSuccess, error)
 	CompactContext(ctx context.Context, req *runtimepb.CompactContextRequest) error
 	RecordPromptHistory(ctx context.Context, req *promptpb.RecordHistoryRequest) error
@@ -276,7 +276,6 @@ type WorkflowService interface {
 	CompleteWorkflowTask(ctx context.Context, req *taskpb.CompleteRequest) (*taskpb.CompleteSuccess, error)
 	DeleteWorkflowTask(ctx context.Context, req *taskpb.DeleteRequest) (*taskpb.DeleteSuccess, error)
 	ListWorkflowAttention(ctx context.Context, req *taskpb.AttentionListRequest) (*taskpb.AttentionListSuccess, error)
-	CountWorkflowAttentionTasks(ctx context.Context, req *emptypb.Empty) (*taskpb.AttentionCountTasksSuccess, error)
 	ListWorkflowTaskAttention(ctx context.Context, req *taskpb.TaskAttentionListRequest) (*taskpb.TaskAttentionListSuccess, error)
 	AddWorkflowTaskComment(ctx context.Context, req *taskpb.CommentAddRequest) (*taskpb.CommentAddSuccess, error)
 	ListWorkflowTaskComments(ctx context.Context, req *taskpb.TaskOffsetPageRequest) (*taskpb.CommentListSuccess, error)

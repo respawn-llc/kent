@@ -29,7 +29,7 @@ func TestAcknowledgedInterruptIgnoresLateCompletion(t *testing.T) {
 			if cmd := model.applyRuntimeControlDone(done); cmd != nil {
 				t.Fatal("acknowledged Interrupt's late completion produced UI effects")
 			}
-			if model.runtimeMainViewBusy {
+			if model.runtimeMainViewInFlight != nil {
 				t.Fatal("acknowledged Interrupt's late completion refreshed Runtime state")
 			}
 		})
@@ -76,11 +76,11 @@ func TestInterruptCompletionsCannotAffectReplacementAttempt(t *testing.T) {
 						}
 						ignoreOld := func() {
 							t.Helper()
-							pending, refreshBusy := model.hasPendingInterrupt(), model.runtimeMainViewBusy
+							pending, refreshBusy := model.hasPendingInterrupt(), model.runtimeMainViewInFlight != nil
 							if cmd := model.applyRuntimeControlDone(oldDone); cmd != nil {
 								t.Fatal("replaced Interrupt completion produced UI effects")
 							}
-							if model.hasPendingInterrupt() != pending || model.runtimeMainViewBusy != refreshBusy {
+							if model.hasPendingInterrupt() != pending || (model.runtimeMainViewInFlight != nil) != refreshBusy {
 								t.Fatal("replaced Interrupt completion changed pending state or refreshed")
 							}
 						}
@@ -125,7 +125,7 @@ func TestInterruptOwnerFollowsSessionAdoption(t *testing.T) {
 			if model.hasPendingInterrupt() {
 				t.Fatal("adopting another Session retained the departed Interrupt")
 			}
-			if cmd := model.applyRuntimeControlDone(done); cmd != nil || model.runtimeMainViewBusy {
+			if cmd := model.applyRuntimeControlDone(done); cmd != nil || model.runtimeMainViewInFlight != nil {
 				t.Fatal("departed Session's completion produced UI effects or refreshed")
 			}
 			_ = model.applyRuntimeSessionMetadata(&runtimepb.SessionView{SessionId: originalSession})
@@ -170,10 +170,10 @@ func TestAcceptedStopReadFailureRemainsVisibleWithoutReplayingStop(t *testing.T)
 			if model.transientStatus == "" || model.transientStatusKind != uiStatusNoticeError {
 				t.Fatal("failed authoritative read after accepted Stop did not surface an error")
 			}
-			if !model.runtimeActivityBusy() || !model.hasPendingInterrupt() {
+			if !model.isBusy() || !model.hasPendingInterrupt() {
 				t.Fatal("failed read fabricated an idle projection")
 			}
-			if reads.count != 1 || model.runtimeMainViewBusy || model.runtimeMainViewPendingSet {
+			if reads.count != 1 || model.runtimeMainViewInFlight != nil || model.runtimeMainViewPending != nil {
 				t.Fatal("failed read scheduled automatic recovery")
 			}
 			_, exit := model.inputController().handleRuntimeCtrlC(nil)
@@ -221,15 +221,15 @@ func TestAcceptedStopRefreshesAuthoritativeActivity(t *testing.T) {
 			if refresh == nil {
 				t.Fatal("accepted Stop did not schedule an independent Runtime read")
 			}
-			if !model.hasPendingInterrupt() || !model.runtimeActivityBusy() {
+			if !model.hasPendingInterrupt() || !model.isBusy() {
 				t.Fatal("Stop status cleared busy state before an authoritative read")
 			}
 			for _, msg := range collectCmdMessages(t, refresh) {
 				next, _ := model.Update(msg)
 				model = next.(*uiModel)
 			}
-			if model.runtimeActivityBusy() != test.wantBusy || model.hasPendingInterrupt() != test.wantBusy {
-				t.Fatalf("refreshed busy/pending = %t/%t, want %t", model.runtimeActivityBusy(), model.hasPendingInterrupt(), test.wantBusy)
+			if model.isBusy() != test.wantBusy || model.hasPendingInterrupt() != test.wantBusy {
+				t.Fatalf("refreshed busy/pending = %t/%t, want %t", model.isBusy(), model.hasPendingInterrupt(), test.wantBusy)
 			}
 		})
 	}
@@ -271,12 +271,26 @@ func TestRuntimeCtrlCInterruptsRestartedAgentLoopInsteadOfQuitting(t *testing.T)
 	if client.interruptCalls != 2 {
 		t.Fatalf("interrupt calls after second-run Ctrl+C = %d, want 2", client.interruptCalls)
 	}
+
+	_, thirdInterrupt := model.inputController().handleRuntimeCtrlC(nil)
+	messages := collectCmdMessages(t, thirdInterrupt)
+	if len(messages) != 1 {
+		t.Fatalf("repeated Ctrl+C on successor sent %d messages, want one Quit", len(messages))
+	}
+	if _, quits := messages[0].(tea.QuitMsg); !quits || !model.forcedLocalExit || client.interruptCalls != 2 {
+		t.Fatal("repeated Ctrl+C on the successor did not detach locally without replaying Stop")
+	}
 }
 
 func TestRuntimeCtrlCExitsWhenInterruptIsPendingForCurrentRun(t *testing.T) {
 	client := &runtimeControlFakeClient{}
-	model := newProjectedClosedUIModel(client)
+	model := newSizedProjectedClosedUIModel(client, 80, 3)
 	model.setRuntimeActivityBusyForTest(true)
+	writer := &shortProgramStatusWriter{err: errors.New("unexpected terminal write")}
+	model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
+	model.setTurnStatus(uiTurnPresentation{state: uiTurnWorking}, programStatusOrdinary)
+	model.transientStatus = "existing notice"
+	model.transientStatusKind = uiStatusNoticeError
 
 	_, firstInterrupt := model.inputController().handleRuntimeCtrlC(nil)
 	_ = collectCmdMessages(t, firstInterrupt)
@@ -289,6 +303,10 @@ func TestRuntimeCtrlCExitsWhenInterruptIsPendingForCurrentRun(t *testing.T) {
 	}
 
 	_, secondInterrupt := model.inputController().handleRuntimeCtrlC(nil)
+	_, secondInterrupt = finalizeUIUpdate(model, secondInterrupt)
+	if writer.writes != 0 {
+		t.Fatalf("undersized forced detach attempted %d status writes", writer.writes)
+	}
 	messages := collectCmdMessages(t, secondInterrupt)
 	if len(messages) != 1 {
 		t.Fatalf("second Ctrl+C messages = %d, want one Quit message", len(messages))
@@ -316,10 +334,6 @@ func TestRuntimeCtrlCUsesServerRunningLifecycleWithoutActiveKindPolicy(t *testin
 					ActiveKind: kind, StepId: ongoingTestStepID().String()}}); err != nil {
 				t.Fatalf("apply running %s activity: %v", kind, err)
 			}
-			if !model.runtimeLifecycle.Run.IsRunning() {
-				t.Fatalf("server running lifecycle for %s was not running", kind)
-			}
-
 			_, command := model.inputController().handleRuntimeCtrlC(nil)
 			for _, message := range collectCmdMessages(t, command) {
 				if _, quits := message.(tea.QuitMsg); quits {
@@ -333,23 +347,36 @@ func TestRuntimeCtrlCUsesServerRunningLifecycleWithoutActiveKindPolicy(t *testin
 	}
 }
 
-func TestRuntimeCtrlCExitsWheneverServerRuntimeIsNotRunning(t *testing.T) {
-	for _, state := range []runtimepb.ActivityState{runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE, runtimepb.ActivityState_RUNTIME_ACTIVITY_STARTING, runtimepb.ActivityState_RUNTIME_ACTIVITY_DRAINING, runtimepb.ActivityState_RUNTIME_ACTIVITY_CLOSING} {
-		t.Run(string(state), func(t *testing.T) {
-			model := newProjectedClosedUIModel(&runtimeControlFakeClient{})
+func TestRuntimeCtrlCExitsWithoutLiveExecution(t *testing.T) {
+	for _, test := range []struct {
+		state       runtimepb.ActivityState
+		blocksInput bool
+	}{
+		{runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE, false},
+		{runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE, false},
+		{runtimepb.ActivityState_RUNTIME_ACTIVITY_STARTING, true},
+		{runtimepb.ActivityState_RUNTIME_ACTIVITY_DRAINING, false},
+		{runtimepb.ActivityState_RUNTIME_ACTIVITY_CLOSING, true},
+	} {
+		t.Run(test.state.String(), func(t *testing.T) {
+			client := &runtimeControlFakeClient{}
+			model := newProjectedClosedUIModel(client)
 			if err := model.applyRuntimeActivityProjection(&runtimepb.Activity{
-				State:    state,
+				State:    test.state,
 				Reviewer: runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE}); err != nil {
-				t.Fatalf("apply %s activity: %v", state, err)
+				t.Fatalf("apply activity: %v", err)
+			}
+			if got := model.blocksRuntimeInput(); got != test.blocksInput {
+				t.Fatalf("blocks input = %t, want %t", got, test.blocksInput)
 			}
 
 			_, command := model.inputController().handleRuntimeCtrlC(nil)
 			messages := collectCmdMessages(t, command)
 			if len(messages) != 1 {
-				t.Fatalf("%s Ctrl+C messages = %d, want one Quit message", state, len(messages))
+				t.Fatalf("Ctrl+C messages = %d, want one Quit message", len(messages))
 			}
-			if _, quits := messages[0].(tea.QuitMsg); !quits {
-				t.Fatalf("%s Ctrl+C message = %T, want tea.QuitMsg", state, messages[0])
+			if _, quits := messages[0].(tea.QuitMsg); !quits || model.forcedLocalExit || client.interruptCalls != 0 {
+				t.Fatalf("Ctrl+C message = %T, forced exit = %t, Stop calls = %d; want ordinary exit without Stop", messages[0], model.forcedLocalExit, client.interruptCalls)
 			}
 		})
 	}
@@ -385,9 +412,6 @@ func TestRuntimeCtrlCInterruptsPendingQuestionWithoutObservedStep(t *testing.T) 
 	client := &runtimeControlFakeClient{}
 	model := newProjectedClosedUIModel(client)
 	model, _ = updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("ask-1", "Question?")})
-	if model.currentStepID != "" || !model.ask.hasCurrent() {
-		t.Fatal("expected a pending Question without an observed active Step")
-	}
 	_, first := model.inputController().handleRuntimeCtrlC(nil)
 	for _, message := range collectCmdMessages(t, first) {
 		if _, quits := message.(tea.QuitMsg); quits {

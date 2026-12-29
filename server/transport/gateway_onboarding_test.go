@@ -2,7 +2,6 @@ package transport
 
 import (
 	"context"
-	"errors"
 	"net/http/httptest"
 	"testing"
 
@@ -70,15 +69,17 @@ func TestGatewayOnboardingFinalizeErrorContracts(t *testing.T) {
 		context.Context,
 		*onboardingpb.FinalizeRequest,
 	) (*onboardingpb.FinalizeSuccess, error) {
-		return nil, serverapi.NewOnboardingFinalizeError(
-			serverapi.OnboardingFinalizeInvalidRequest,
-			serverapi.OnboardingInvalidRequestDetails{
-				FieldErrors: []serverapi.OnboardingFinalizeFieldError{{Field: "theme", Code: "unsupported"}},
+		return nil, &serverapi.OnboardingFinalizeError{Failure: &onboardingpb.FinalizeError{
+			Code: string(serverapi.ErrOnboardingFinalizeInvalidRequest),
+			Detail: &onboardingpb.FinalizeError_InvalidRequest{
+				InvalidRequest: &onboardingpb.InvalidRequestDetails{
+					FieldErrors: []*onboardingpb.FieldError{{Field: "theme", Code: "unsupported"}},
+				},
 			},
-			nil,
-		)
+		}}
 	})
-	if decoded := protoapi.OnboardingFinalizeErrorFromProto(result.GetError()); !errors.Is(decoded, serverapi.ErrOnboardingFinalizeInvalidRequest) {
-		t.Fatalf("decoded error = %v, want invalid_request", decoded)
+	fields := result.GetError().GetInvalidRequest().GetFieldErrors()
+	if result.GetError().GetCode() != "invalid_request" || len(fields) != 1 || fields[0].Field != "theme" || fields[0].Code != "unsupported" {
+		t.Fatalf("invalid request facts lost: %v", result)
 	}
 }

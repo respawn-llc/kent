@@ -17,6 +17,31 @@ import (
 
 type questionBatchTestHandler struct{}
 
+func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
+	var finished atomic.Int32
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
+		newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolAskQuestion, Handler: questionBatchCompletionHandler{}}),
+		Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}, OnEvent: func(event Event) {
+			if event.Kind == EventQuestionCandidateFinished && event.FinishedQuestionCandidate != nil && *event.FinishedQuestionCandidate == "candidate" {
+				finished.Add(1)
+			}
+		}})
+	step, release := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer release()
+	calls, err := prepareExecutorToolCalls(engine, []llm.ToolCall{
+		{ID: "candidate", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepareQuestionBatch(engine, step, calls)
+	executor := defaultToolExecutor{engine: engine}
+	err = executor.ExecuteToolCalls(t.Context(), step, calls, testResultGroupCollector(t, "different-call"))
+	if err == nil || finished.Load() != 1 {
+		t.Fatalf("rejected report: err=%v, finished=%d", err, finished.Load())
+	}
+}
+
 type questionBatchCompletionHandler struct {
 	pending chan struct{}
 	release chan struct{}
@@ -46,8 +71,7 @@ func TestSkippedQuestionCandidatePublishesFinishedBeforeEarlierQuestionAnswer(t 
 				finished <- string(*event.FinishedQuestionCandidate)
 			}
 		}})
-	stepID := runtimeTestStepID("skipped-question")
-	restore := setTestActiveStep(engine, stepID)
+	stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restore()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -110,8 +134,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 				}
 			},
 		})
-	stepID := runtimeTestStepID("batch-step")
-	restore := setTestActiveStep(engine, stepID)
+	stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restore()
 	calls := make([]llm.ToolCall, 5)
 	for index := range calls {
@@ -132,7 +155,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 		select {
 		case request := <-pending:
 			seen[string(request.ToolCallID)] = true
-			if request.QuestionBatch == nil || request.QuestionBatch.PreparedPromptCount != len(calls) {
+			if request.QuestionBatch == nil || len(request.QuestionBatch.BatchToolCallIDs) != len(calls) {
 				t.Fatalf("Question has no original batch metadata: %+v", request)
 			}
 		case <-time.After(3 * time.Second):
@@ -205,7 +228,7 @@ func TestFiveSlowQuestionsEmitOneReminderOnlyWhenBatchResumes(t *testing.T) {
 	for range calls {
 		select {
 		case request := <-pending:
-			if request.QuestionBatch == nil || request.QuestionBatch.PreparedPromptCount != 5 {
+			if request.QuestionBatch == nil || len(request.QuestionBatch.BatchToolCallIDs) != 5 {
 				t.Fatal("Question missing batch identity")
 			}
 		case err := <-done:
@@ -268,8 +291,7 @@ func TestOrdinaryCompletionRecordsActivityBeforeSiblingQuestionAnswer(t *testing
 		tools.HandlerRegistration{ID: toolspec.ToolAskQuestion, Handler: tools.NewAskQuestionTool(broker, func() bool { return true })},
 		tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}},
 	), Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion, toolspec.ToolExecCommand}})
-	stepID := runtimeTestStepID("activity before human answer")
-	restore := setTestActiveStep(engine, stepID)
+	stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restore()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -306,19 +328,19 @@ func TestOrdinaryCompletionRecordsActivityBeforeSiblingQuestionAnswer(t *testing
 }
 
 func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.T) {
-	engine := &Engine{
-		registry: newTestToolRegistry(t, tools.HandlerRegistration{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
+		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID:      toolspec.ToolAskQuestion,
 			Handler: questionBatchTestHandler{},
-		}),
-	}
-	prepared, err := prepareExecutorToolCalls(engine, "step-1", false, []llm.ToolCall{
+		}), Config{Model: "gpt-6-sol"})
+	prepared, err := prepareExecutorToolCalls(engine, []llm.ToolCall{
 		{ID: "ask-1", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"First?"}`)},
 		{ID: "ask-2", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Second?"}`)},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("prepareExecutorToolCalls: %v", err)
 	}
+	prepareQuestionBatch(engine, "step-1", prepared)
 	for index, call := range prepared {
 		if call.askQuestionBatch == nil {
 			t.Fatalf("prepared call %d has no question batch", index)
@@ -327,7 +349,6 @@ func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.
 			t.Fatalf("prepared call %d step identity = %q, want step-1", index, call.askQuestionBatch.StepID)
 		}
 		if call.askQuestionBatch.CandidateOrdinal != index ||
-			call.askQuestionBatch.PreparedPromptCount != 2 ||
 			len(call.askQuestionBatch.BatchToolCallIDs) != 2 {
 			t.Fatalf("prepared call %d batch = %+v", index, call.askQuestionBatch)
 		}

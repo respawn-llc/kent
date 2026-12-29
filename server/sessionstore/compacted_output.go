@@ -3,8 +3,12 @@ package session
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"time"
 
 	"core/server/workflow"
+	"core/shared/textutil"
 )
 
 type CompactionEngine string
@@ -26,10 +30,21 @@ func validateCompactionEngine(engine CompactionEngine) error {
 // CompactedOutput retains the immutable result of compaction until an operation
 // supplies its generation context. It is not yet a prepared provider history.
 type CompactedOutput struct {
-	Summary               []ProviderHistoryItem  `json:"summary"`
-	ContinuingCurrentNode *CompactionCurrentNode `json:"continuing_current_node,omitempty"`
-	PreservedUserMessage  *MessageRecord         `json:"preserved_user_message,omitempty"`
-	FutureAgentMessage    *MessageRecord         `json:"future_agent_message,omitempty"`
+	PreservedInstructions *CompactionPreservedInstructions `json:"preserved_instructions,omitempty"`
+	Summary               []ProviderHistoryItem            `json:"summary"`
+	ContinuingCurrentNode *CompactionCurrentNode           `json:"continuing_current_node,omitempty"`
+	PreservedUserMessage  *MessageRecord                   `json:"preserved_user_message,omitempty"`
+	FutureAgentMessage    *MessageRecord                   `json:"future_agent_message,omitempty"`
+}
+
+type CompactionPreservedInstructions struct {
+	Introduction string                 `json:"introduction"`
+	Messages     []PreservedInstruction `json:"messages"`
+}
+
+type PreservedInstruction struct {
+	Text string     `json:"text"`
+	At   *time.Time `json:"at,omitempty"`
 }
 
 type CompactionCurrentNode struct {
@@ -44,10 +59,12 @@ func (node CompactionCurrentNode) Reference() (workflow.CurrentNodeReference, er
 
 func normalizeCompactedOutput(record CompactedOutput) (CompactedOutput, error) {
 	var err error
-	if record.ContinuingCurrentNode != nil {
-		if _, err := record.ContinuingCurrentNode.Reference(); err != nil {
+	if node := textutil.Pointer(record.ContinuingCurrentNode); node != nil {
+		if _, err := node.Reference(); err != nil {
 			return CompactedOutput{}, fmt.Errorf("continuing Current Node: %w", err)
 		}
+		node.TransitionBranchKey = textutil.Pointer(node.TransitionBranchKey)
+		record.ContinuingCurrentNode = node
 	}
 	if len(record.Summary) == 0 {
 		return CompactedOutput{}, errors.New("compacted output summary is required")
@@ -55,6 +72,25 @@ func normalizeCompactedOutput(record CompactedOutput) (CompactedOutput, error) {
 	record.Summary, err = normalizeProviderHistoryItems(record.Summary)
 	if err != nil {
 		return CompactedOutput{}, err
+	}
+	if instructions := record.PreservedInstructions; instructions != nil {
+		if record.PreservedUserMessage != nil {
+			return CompactedOutput{}, errors.New("compacted output may carry only one preserved instructions reminder")
+		}
+		if strings.TrimSpace(instructions.Introduction) == "" || len(instructions.Messages) == 0 {
+			return CompactedOutput{}, errors.New("preserved instructions require an introduction and at least one original message")
+		}
+		messages := slices.Clone(instructions.Messages)
+		for i, message := range messages {
+			messages[i].At = textutil.Pointer(message.At)
+			if strings.TrimSpace(message.Text) == "" {
+				return CompactedOutput{}, fmt.Errorf("preserved instructions message %d is blank", i+1)
+			}
+		}
+		record.PreservedInstructions = &CompactionPreservedInstructions{
+			Introduction: instructions.Introduction,
+			Messages:     messages,
+		}
 	}
 	if record.PreservedUserMessage != nil {
 		if record.PreservedUserMessage.Role != MessageRoleDeveloper ||

@@ -8,12 +8,7 @@ import (
 	"core/shared/textutil"
 )
 
-type defaultPhaseProtocol struct {
-	engine *Engine
-}
-
-func (p *defaultPhaseProtocol) EnabledForModel(ctx context.Context) bool {
-	e := p.engine
+func (e *Engine) phaseProtocolEnabledForModel(ctx context.Context) bool {
 	state := e.phaseProtocolState()
 	if enabled, resolved := state.Snapshot(); resolved {
 		return enabled
@@ -36,8 +31,9 @@ func (e *Engine) phaseProtocolState() *phaseProtocolState {
 	return e.phaseState
 }
 
-func (p *defaultPhaseProtocol) Apply(ctx context.Context, resp llm.Response, assistant llm.Message, localToolCalls []llm.ToolCall, hostedToolExecutions []hostedToolExecution) (phaseProtocolTurn, error) {
-	phaseProtocolEnabled := p.EnabledForModel(ctx)
+func (e *Engine) applyPhaseProtocol(ctx context.Context, resp llm.Response) (phaseProtocolTurn, error) {
+	assistant := resp.Assistant
+	phaseProtocolEnabled := e.phaseProtocolEnabledForModel(ctx)
 	structuredPhaseProtocol := shouldTreatMissingAssistantPhaseAsCommentary(resp)
 	effectivePhase := resp.ProviderPhase
 	providerPhase := effectivePhase.Value()
@@ -74,7 +70,7 @@ func (p *defaultPhaseProtocol) Apply(ctx context.Context, resp llm.Response, ass
 	}
 	effectivePhasePresent := effectivePhase.Value() != nil
 	enforcePhaseProtocol := phaseProtocolEnabled && (structuredPhaseProtocol || effectivePhasePresent)
-	if resp.EndTurn != nil && !p.engine.goalActive() && !p.engine.currentNodeExecutionActive() {
+	if resp.EndTurn != nil && !e.goalActive() && !e.currentNodeExecutionActive() {
 		enforcePhaseProtocol = false
 	}
 	missingAssistantPhase := enforcePhaseProtocol && effectivePhase.IsAbsent()
@@ -82,22 +78,12 @@ func (p *defaultPhaseProtocol) Apply(ctx context.Context, resp llm.Response, ass
 		effectivePhase = llm.CommentaryProviderPhase()
 		assistant.Phase = textutil.Value(llm.MessagePhaseCommentary)
 	}
-	if len(localToolCalls) > 0 {
-		assistant.ToolCalls = append([]llm.ToolCall(nil), localToolCalls...)
-	}
-	if len(hostedToolExecutions) > 0 {
-		for _, hosted := range hostedToolExecutions {
-			assistant.ToolCalls = append(assistant.ToolCalls, hosted.Call)
-		}
-	}
 	if len(resp.ReasoningItems) > 0 && len(assistant.ReasoningItems) == 0 {
 		assistant.ReasoningItems = append([]llm.ReasoningItem(nil), resp.ReasoningItems...)
 	}
 	return phaseProtocolTurn{
 		Assistant:             assistant,
 		EffectivePhase:        effectivePhase,
-		LocalToolCalls:        localToolCalls,
-		HostedToolExecutions:  hostedToolExecutions,
 		EnforcePhaseProtocol:  enforcePhaseProtocol,
 		MissingAssistantPhase: missingAssistantPhase,
 	}, nil

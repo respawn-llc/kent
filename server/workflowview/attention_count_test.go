@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
+	"core/server/runtimeview"
 	"core/server/sessionruntime"
 	"core/server/tools"
 	"core/server/workflow"
@@ -18,7 +20,6 @@ import (
 	"core/shared/runtimeids"
 
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type countItemKind int
@@ -101,7 +102,7 @@ func checkAttentionCount(t *testing.T, attention *Attention, expected ...countEx
 	count, err := attention.CountTasks(t.Context())
 	if err != nil {
 		t.Errorf("CountTasks for %d distinct Tasks: %v", len(wantTasks), err)
-	} else if count == nil || int(count.TaskCount) != len(wantTasks) {
+	} else if int(count) != len(wantTasks) {
 		t.Errorf("CountTasks = %v, want %d distinct Tasks", count, len(wantTasks))
 	}
 }
@@ -111,7 +112,7 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 	feed := make(countPromptFeed, 8)
 	authority := fixture.newPromptAuthority(t, feed)
 	plan := fixture.newAgentRuntimePlan(t)
-	prompts := currentNodeViewPrompts{bySession: make(map[string][]*promptpb.ObservationQuestion)}
+	prompts := currentNodeViewPrompts{}
 	definitions := mustDefinitionProjection(t, fixture.store)
 	attention, err := NewAttention(fixture.metadata, definitions, authority, prompts)
 	if err != nil {
@@ -137,11 +138,11 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 
 	questionRequest := countQuestionRequest()
 	question := parallel.startCurrentNodePromptUsing(t, nodes[0], questionRequest, authority, plan)
-	prompts.bySession[question.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, question)}
+	prompts[question.sessionID.String()] = []runtimeview.PendingPromptSnapshot{feed.await(t, question)}
 	t.Run("question_only", func(t *testing.T) { checkAttentionCount(t, attention, ordinary) })
 
 	approval := parallel.startCurrentNodePromptUsing(t, nodes[1], workflowViewApprovalRequest(), authority, plan)
-	prompts.bySession[approval.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, approval)}
+	prompts[approval.sessionID.String()] = []runtimeview.PendingPromptSnapshot{feed.await(t, approval)}
 	t.Run("live_overlap", func(t *testing.T) { checkAttentionCount(t, attention, ordinary, runtimeApproval) })
 
 	interruptAttentionNode(t, fixture, nodes[2], workflow.CurrentNodeInterruptionReason("server_restart"))
@@ -151,10 +152,7 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 
 	// A second Project in the very same store and workflow.
 	second := fixture
-	second.binding, err = fixture.metadata.RegisterWorkspaceBinding(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	second.binding = testsetup.ProjectForWorkspace(t, fixture.metadata, t.TempDir())
 	if second.binding.ProjectID == fixture.binding.ProjectID {
 		t.Fatal("second fixture Project reused the first Project identity")
 	}
@@ -185,46 +183,42 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 	retired := fixture.startCurrentNodePromptUsing(t, fixture.startTask(t, "Retired question"), countQuestionRequest(), authority, plan)
 	_ = feed.await(t, retired)
 	standalone := fixture.startPromptExecution(t, fixture.newCurrentNodeViewSession(t), countQuestionRequest(), authority, plan, nil)
-	prompts.bySession[standalone.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, standalone)}
+	prompts[standalone.sessionID.String()] = []runtimeview.PendingPromptSnapshot{feed.await(t, standalone)}
 	interruptAttentionNode(t, second, second.startTask(t, "User interrupt"), workflow.CurrentNodeInterruptionReasonUserInterrupt)
 	interruptAttentionNode(t, second, second.startTask(t, "Runtime cancellation"), workflow.CurrentNodeInterruptionReasonRuntimeCanceled)
 	fixture.createBacklogTask(t, "No attention")
 	disjoint := fixture.startTask(t, "Question-only Task alongside durable attention")
 	disjointQuestion := fixture.startCurrentNodePromptUsing(t, disjoint, countQuestionRequest(), authority, plan)
-	prompts.bySession[disjointQuestion.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, disjointQuestion)}
+	prompts[disjointQuestion.sessionID.String()] = []runtimeview.PendingPromptSnapshot{feed.await(t, disjointQuestion)}
 	disjointItem := countQuestionItem(disjoint.task.ID, countOrdinary)
 	t.Run("mixed_with_exclusions", func(t *testing.T) {
 		checkAttentionCount(t, attention, ordinary, runtimeApproval, interruption, approvalItem, errorItem, disjointItem)
 	})
 	disjointQuestion.resolve(t, fixture.ctx, workflowViewQuestionAnswer("Yes"))
-	delete(prompts.bySession, disjointQuestion.sessionID.String())
+	delete(prompts, disjointQuestion.sessionID.String())
 	t.Run("disjoint_live_task_resolved", func(t *testing.T) {
 		checkAttentionCount(t, attention, ordinary, runtimeApproval, interruption, approvalItem, errorItem)
 	})
 
-	// Check propagation of a read error without treating it as a successful
-	// zero or returning only the durable portion of the result.
-	t.Run("failed_live_read", func(t *testing.T) {
-		cause := errors.New("fixture prompt source unavailable")
-		failed, err := NewAttention(fixture.metadata, definitions, authority, failingCountPromptSource{cause})
-		if err != nil {
-			t.Fatal(err)
+	t.Run("inconsistent_live_prompt", func(t *testing.T) {
+		snapshot := &prompts[question.sessionID.String()][0]
+		snapshot.Request.Approval = true
+		defer func() { snapshot.Request.Approval = false }()
+		if _, err := attention.List(t.Context(), &taskpb.AttentionListRequest{PageSize: 40}); err == nil {
+			t.Fatal("Inbox accepted a prompt with a mismatched kind")
 		}
-		if _, err := failed.List(t.Context(), &taskpb.AttentionListRequest{PageSize: 40}); !errors.Is(err, cause) {
-			t.Fatalf("fixture List error = %v, want source failure", err)
-		}
-		if result, err := failed.CountTasks(t.Context()); result != nil || !errors.Is(err, cause) {
-			t.Errorf("CountTasks failed live read = %v, %v, want source failure and no result", result, err)
+		if _, err := attention.CountTasks(t.Context()); err == nil {
+			t.Fatal("count omitted an inconsistent live prompt without reporting the failure")
 		}
 	})
 
 	question.resolve(t, fixture.ctx, workflowViewQuestionAnswer("Yes"))
-	delete(prompts.bySession, question.sessionID.String())
+	delete(prompts, question.sessionID.String())
 	t.Run("partial_resolution", func(t *testing.T) {
 		checkAttentionCount(t, attention, runtimeApproval, interruption, approvalItem, errorItem)
 	})
 	approval.resolve(t, fixture.ctx, tools.AskQuestionApproval{Decision: tools.AskQuestionApprovalDecisionAllowOnce})
-	delete(prompts.bySession, approval.sessionID.String())
+	delete(prompts, approval.sessionID.String())
 	t.Run("only_durable_on_overlapping_task", func(t *testing.T) {
 		checkAttentionCount(t, attention, interruption, approvalItem, errorItem)
 	})
@@ -251,7 +245,7 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 
 	liveOnly := fixture.startTask(t, "Live-only Task")
 	finalQuestion := fixture.startCurrentNodePromptUsing(t, liveOnly, countQuestionRequest(), authority, plan)
-	prompts.bySession[finalQuestion.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, finalQuestion)}
+	prompts[finalQuestion.sessionID.String()] = []runtimeview.PendingPromptSnapshot{feed.await(t, finalQuestion)}
 	t.Run("live_only_task", func(t *testing.T) {
 		checkAttentionCount(t, attention, countQuestionItem(liveOnly.task.ID, countOrdinary))
 	})
@@ -262,7 +256,7 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 
 	approvalOnly := fixture.startTask(t, "Runtime Approval-only Task")
 	finalApproval := fixture.startCurrentNodePromptUsing(t, approvalOnly, workflowViewApprovalRequest(), authority, plan)
-	prompts.bySession[finalApproval.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, finalApproval)}
+	prompts[finalApproval.sessionID.String()] = []runtimeview.PendingPromptSnapshot{feed.await(t, finalApproval)}
 	t.Run("runtime_approval_only_task", func(t *testing.T) {
 		checkAttentionCount(t, attention, countQuestionItem(approvalOnly.task.ID, countRuntimeApproval))
 	})
@@ -308,8 +302,8 @@ func TestAttentionCountTasksBeyondFirstPage(t *testing.T) {
 		if _, err := attention.List(ctx, &taskpb.AttentionListRequest{PageSize: 40}); !errors.Is(err, context.Canceled) {
 			t.Fatalf("fixture List error = %v, want canceled database read", err)
 		}
-		if result, err := attention.CountTasks(ctx); result != nil || !errors.Is(err, context.Canceled) {
-			t.Errorf("CountTasks failed durable read = %v, %v, want canceled database read and no result", result, err)
+		if result, err := attention.CountTasks(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("CountTasks failed durable read = %v, %v, want canceled database read", result, err)
 		}
 	})
 }
@@ -339,52 +333,27 @@ func countQuestionRequest() tools.AskQuestionRequest {
 // Observes publication by the real execution authority, including standalone
 // Sessions. The fixture controls the materialized projection separately to
 // exercise the live-reference/materialization intersection.
-type countPromptFeed chan *promptpb.ObservationQuestion
+type countPromptFeed chan runtimeview.PendingPromptSnapshot
 
 func (f countPromptFeed) PromptPendingScope(scope sessionruntime.ExecutionScope, request tools.AskQuestionRequest, createdAt time.Time) error {
-	resource, ok := scope.Resource()
-	if !ok {
-		return errors.New("fixture expected an Agent prompt")
-	}
-	if request.Approval {
-		f <- &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Approval{Approval: &promptpb.Approval{
-			SessionId: resource.SessionID().String(), StepId: request.StepID, ToolCallId: string(request.ToolCallID),
-			CreatedAt: timestamppb.New(createdAt), Question: &request.Question,
-			Options: []*promptpb.ApprovalOption{
-				{Decision: promptpb.ApprovalDecision_APPROVAL_DECISION_ALLOW_ONCE},
-				{Decision: promptpb.ApprovalDecision_APPROVAL_DECISION_DENY},
-			},
-		}}}
-	} else {
-		f <- &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Ask{Ask: &promptpb.Question{
-			SessionId: resource.SessionID().String(), StepId: request.StepID, ToolCallId: string(request.ToolCallID),
-			CreatedAt: timestamppb.New(createdAt), Question: request.Question,
-		}}}
-	}
+	f <- runtimeview.PendingPromptSnapshot{Request: request, ScopeID: scope.ID(), CreatedAt: createdAt}
 	return nil
 }
 
 func (countPromptFeed) PromptResolvedScope(sessionruntime.ExecutionScope, string) error { return nil }
 
-func (f countPromptFeed) await(t *testing.T, prompt currentNodeViewPrompt) *promptpb.ObservationQuestion {
+func (f countPromptFeed) await(t *testing.T, prompt currentNodeViewPrompt) runtimeview.PendingPromptSnapshot {
 	t.Helper()
 	select {
 	case snapshot := <-f:
-		details, err := pendingPromptDetails(snapshot)
-		if err != nil || details.GetSessionId() != prompt.sessionID.String() || details.GetToolCallId() != string(prompt.request.ToolCallID) {
+		if snapshot.Request.ToolCallID != prompt.request.ToolCallID {
 			t.Fatalf("unexpected prompt publication: %+v", snapshot)
 		}
 		return snapshot
 	case <-time.After(3 * time.Second):
 		t.Fatal("fixture prompt was not published")
-		return nil
+		return runtimeview.PendingPromptSnapshot{}
 	}
-}
-
-type failingCountPromptSource struct{ cause error }
-
-func (f failingCountPromptSource) ListPendingPrompts(string) ([]*promptpb.ObservationQuestion, error) {
-	return nil, f.cause
 }
 
 func attentionCountParallelWorkflow(t *testing.T, store *workflowstore.Store) runtimeids.WorkflowID {
@@ -400,11 +369,11 @@ func attentionCountParallelWorkflow(t *testing.T, store *workflowstore.Store) ru
 		request.Nodes = append(request.Nodes, workflowstore.NodeRecord{ID: join, WorkflowID: created.ID, Key: "join", Kind: workflow.NodeKindJoin, DisplayName: "Join"})
 		addGroup := func(source workflow.NodeID, key string) workflow.TransitionGroupID {
 			id := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
-			request.TransitionGroups = append(request.TransitionGroups, workflowstore.TransitionGroupRecord{ID: id, WorkflowID: created.ID, SourceNodeID: source, TransitionID: workflow.TransitionID(key), DisplayName: key})
+			request.TransitionGroups = append(request.TransitionGroups, workflow.TransitionGroup{ID: id, WorkflowID: created.ID, SourceNodeID: source, TransitionID: workflow.TransitionID(key), DisplayName: key})
 			return id
 		}
 		addEdge := func(group workflow.TransitionGroupID, target workflow.NodeID, key, prompt string) {
-			request.Edges = append(request.Edges, workflowstore.EdgeRecord{
+			request.Edges = append(request.Edges, workflow.Edge{
 				ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: group, Key: workflow.ModelKey(key), TargetNodeID: target,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: prompt,
 			})

@@ -17,11 +17,9 @@ import (
 	"core/shared/sessioncontract"
 )
 
-var dialConfiguredRemote = client.DialConfiguredRemoteForProjectWorkspaceID
 var dialConfiguredProjectViewRemote = func(ctx context.Context, cfg config.Connection) (remoteattach.ProjectViewRemote, error) {
-	return client.DialConfiguredRemote(ctx, cfg)
+	return client.DialRemote(ctx, client.ConfiguredTarget(cfg))
 }
-var dialConfiguredRuntimeLiveControlRemote = client.DialConfiguredRemote
 
 var configuredRemoteAttachTimeout = 500 * time.Millisecond
 var configuredRemoteWorkspaceDiscoveryTimeout = 5 * time.Second
@@ -72,7 +70,9 @@ func startRunPromptClientWithWorkspaceConfig(ctx context.Context, workspaceConfi
 		AttachTimeout:    configuredRemoteAttachTimeout,
 		DiscoveryTimeout: configuredRemoteWorkspaceDiscoveryTimeout,
 		DialProjectView:  dialConfiguredProjectViewRemote,
-		DialWorkspace:    dialConfiguredRemote,
+		DialWorkspace: func(ctx context.Context, cfg config.Connection, projectID, workspaceID string) (*client.Remote, error) {
+			return client.DialRemoteForProjectWorkspaceID(ctx, client.ConfiguredTarget(cfg), projectID, workspaceID)
+		},
 	})
 	if err != nil {
 		var rootMismatch *serverattach.RootMismatchServerError
@@ -94,7 +94,7 @@ func startRuntimeLiveControlClient(ctx context.Context, opts Options) (apicontra
 	}
 	attachCtx, cancel := context.WithTimeout(ctx, configuredRemoteAttachTimeout)
 	defer cancel()
-	remote, err := dialConfiguredRuntimeLiveControlRemote(attachCtx, cfg)
+	remote, err := client.DialRemote(attachCtx, client.ConfiguredTarget(cfg))
 	if err != nil {
 		return nil, nil, err
 	}

@@ -107,6 +107,10 @@ type providerRegistry struct {
 var globalProviderRegistry = mustBuildProviderRegistry(providerContracts())
 
 func providerContracts() []ProviderContract {
+	// API metadata: https://developers.openai.com/api/docs/models/gpt-6.3-astra
+	// Codex declares low as the fixed-effort default.
+	astra63 := gpt6ModelContract("gpt-6.3-astra", time.May, []string{"low", "medium", "high", "xhigh", "max"}, TokenPricing{8_000, 400, 40_000}, 272_000)
+	astra63.DefaultReasoningEffort = textutil.Value("low")
 	return []ProviderContract{
 		{
 			Provider:  ProviderGrok,
@@ -257,6 +261,7 @@ func providerContracts() []ProviderContract {
 				},
 			},
 			ModelContracts: []ModelCapabilityContract{
+				astra63,
 				// API metadata verified 2026-11-17:
 				// https://developers.openai.com/api/docs/models/gpt-6.2-astra
 				// https://developers.openai.com/api/docs/models/gpt-6.2-sol

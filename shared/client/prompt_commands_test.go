@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	"core/server/authmanager"
 	"core/server/authservice"
 	"core/server/onboardingimports"
@@ -38,9 +39,9 @@ func TestRemotePromptCommandCatalogUsesAttachedWorkspaceAndValidatesResponse(t *
 		})
 	})
 
-	remote, err := DialRemoteURLForProjectWorkspace(context.Background(), "ws"+server.URL[len("http"):], "project-1", "/workspace-b")
+	remote, err := DialRemoteForProjectWorkspace(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), "project-1", "/workspace-b")
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProjectWorkspace: %v", err)
+		t.Fatalf("DialRemoteForProjectWorkspace: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	catalog, err := remote.GetPromptCommandCatalog(context.Background(), &promptcommandpb.GetCatalogRequest{})
@@ -71,9 +72,9 @@ func TestRemotePromptCommandErrorRoundTripsTypedKind(t *testing.T) {
 			}},
 		})
 	})
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	var typed *serverapi.PromptCommandError
@@ -227,9 +228,9 @@ func TestRemotePromptCommandImportCatalogAndInvocationUseServerRoots(t *testing.
 		}
 	}))
 	defer server.Close()
-	remote, err := DialRemoteURLForProjectWorkspace(context.Background(), "ws"+server.URL[len("http"):], "project-1", clientRoot)
+	remote, err := DialRemoteForProjectWorkspace(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), "project-1", clientRoot)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProjectWorkspace: %v", err)
+		t.Fatalf("DialRemoteForProjectWorkspace: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	catalog, err := remote.GetPromptCommandCatalog(context.Background(), &promptcommandpb.GetCatalogRequest{})

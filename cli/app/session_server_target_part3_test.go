@@ -85,7 +85,7 @@ func TestStartSessionServerUsesConfiguredDaemonForProcessFlows(t *testing.T) {
 		LoadOptions:           config.LoadOptions{Model: "gpt-6-sol"},
 	}, nil)
 
-	fixture.daemon.Background().SetMinimumExecToBgTime(time.Millisecond)
+	fixture.background.SetMinimumExecToBgTime(time.Millisecond)
 
 	server := fixture.attachRemoteSessionServer(t, Options{WorkspaceRoot: workspace, WorkspaceRootExplicit: true}, newHeadlessAuthInteractor())
 	processes := server.SessionUIClients()
@@ -96,7 +96,7 @@ func TestStartSessionServerUsesConfiguredDaemonForProcessFlows(t *testing.T) {
 		t.Fatalf("PlanSession: %v", err)
 	}
 
-	result, err := fixture.daemon.Background().Start(context.Background(), shelltool.ExecRequest{
+	result, err := fixture.background.Start(context.Background(), shelltool.ExecRequest{
 		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
 		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
 		Command:             []string{"/bin/sh", "-lc", "printf 'daemon process output\n'; sleep 0.2"},
@@ -107,7 +107,7 @@ func TestStartSessionServerUsesConfiguredDaemonForProcessFlows(t *testing.T) {
 		OwnerStepID:         "step-1",
 	})
 	if err != nil {
-		t.Fatalf("Background().Start: %v", err)
+		t.Fatalf("start background process: %v", err)
 	}
 	if !result.Backgrounded {
 		t.Fatal("expected backgrounded process")

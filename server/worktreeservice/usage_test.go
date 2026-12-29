@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
 	"core/server/agentruntime"
@@ -29,9 +30,9 @@ import (
 func TestListWorktreesMarksNonterminalTaskWorktreeInUse(t *testing.T) {
 	env := newEmulatedServiceTestEnv(t)
 	task, _ := createTaskWorktreeTestTask(t, env)
-	materialized, err := materializeInitialTaskWorktree(env.ctx, env.service, InitialTaskWorktreeMaterializationRequest{
-		TaskID:         task.ID,
-		ResolvedTarget: resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot),
+	materialized, err := env.service.PrepareTaskExecutionRoot(env.ctx, TaskExecutionRootPreparationRequest{
+		TaskID:   task.ID,
+		Snapshot: taskTargetSnapshot(resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)),
 	})
 	if err != nil {
 		t.Fatalf("materialize task Worktree: %v", err)
@@ -110,9 +111,9 @@ func TestListWorktreesExcludesTerminalTaskFromInUse(t *testing.T) {
 func TestListWorktreesMarksMissingTaskWorktreeInUse(t *testing.T) {
 	env := newEmulatedServiceTestEnv(t)
 	task, _ := createTaskWorktreeTestTask(t, env)
-	materialized, err := materializeInitialTaskWorktree(env.ctx, env.service, InitialTaskWorktreeMaterializationRequest{
-		TaskID:         task.ID,
-		ResolvedTarget: resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot),
+	materialized, err := env.service.PrepareTaskExecutionRoot(env.ctx, TaskExecutionRootPreparationRequest{
+		TaskID:   task.ID,
+		Snapshot: taskTargetSnapshot(resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)),
 	})
 	if err != nil {
 		t.Fatalf("materialize task Worktree: %v", err)
@@ -371,7 +372,9 @@ func startWorktreeUsageSessionExecution(
 	enabledTools []toolspec.ID,
 ) sessionruntime.ExecutionHandle {
 	t.Helper()
-	plan := deleteActivityRuntimePlanWithTools(t, env, worktreeRoot, client, "off", nil, enabledTools, nil)
+	options := deleteActivityOptions(t, env, worktreeRoot, client)
+	options.EnabledTools = enabledTools
+	plan := sessionfixture.Plan(t, options)
 	handle, err := env.authority.StartAgentExecution(context.Background(), sessionruntime.AgentExecutionRequest{
 		Descriptor: openDeleteActivitySessionDescriptor(t, sessionID),
 		Runtime:    &plan,

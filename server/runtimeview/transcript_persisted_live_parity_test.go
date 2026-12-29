@@ -33,7 +33,7 @@ func TestIdleReminderProjectsTypedNoticeBeforeHumanInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := log.AppendRecord(textutil.Value(projectionStepID), session.MessageRecord{
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(textutil.Value(projectionStepID), session.MessageRecord{
 		Role: session.MessageRoleAssistant, Content: textutil.Value("prior work"),
 	}); err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func TestIdleReminderProjectsTypedNoticeBeforeHumanInput(t *testing.T) {
 	}
 	var rows []*transcriptpb.CommittedRow
 	for _, event := range events {
-		messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		messages, err := PrepareTranscriptEvent(event).Messages(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +146,7 @@ func assertPersistedLiveTranscriptParity(t *testing.T, store *session.Store, eve
 	page, hydration := mustProjectNewestPersistedTranscript(t, store, eventLog)
 	liveRows := make(map[transcript.CommittedRowLocator]*transcriptpb.CommittedRow)
 	for _, event := range events {
-		messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		messages, err := PrepareTranscriptEvent(event).Messages(nil)
 		if err != nil {
 			t.Fatalf("project actual live event %q: %v", event.Kind, err)
 		}
@@ -320,6 +320,177 @@ func TestPersistedWebSearchTranscriptMatchesActualEngineLiveDelivery(t *testing.
 	}
 }
 
+func TestPersistedShellInputMatchesAcceptedLiveInputAtSharedLocator(t *testing.T) {
+	store := newRuntimeViewStore(t)
+	arguments, err := json.Marshal(struct {
+		SessionID int    `json:"session_id"`
+		Input     string `json:"input"`
+		Stdin     string `json:"stdin"`
+	}{
+		SessionID: 12,
+		Input:     "  first line\nsecond line  ",
+		Stdin:     "competing supplied value",
+	})
+	if err != nil {
+		t.Fatalf("encode native Shell input arguments: %v", err)
+	}
+	providerItem, err := json.Marshal(struct {
+		Type      string `json:"type"`
+		ID        string `json:"id"`
+		CallID    string `json:"call_id"`
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	}{
+		Type: "function_call", ID: "call-shell-input", CallID: "call-shell-input",
+		Name: string(toolspec.ToolWriteStdin), Arguments: string(arguments),
+	})
+	if err != nil {
+		t.Fatalf("encode native Shell input provider item: %v", err)
+	}
+	assistant, err := llm.MessageFromNativeResponse(session.NativeResponseBody{
+		Format: session.NativeResponseOpenAI,
+		Items:  [][]byte{providerItem},
+	})
+	if err != nil {
+		t.Fatalf("decode native Shell input call: %v", err)
+	}
+
+	handler := toolfixture.InputCaptureHandler{Inputs: make(chan json.RawMessage, 1)}
+	registry := toolfixture.NewRegistry(t, tools.HandlerRegistration{
+		ID: toolspec.ToolWriteStdin, Handler: handler,
+	})
+	eventLog, err := store.MaterializeEventLog()
+	if err != nil {
+		t.Fatalf("materialize event log: %v", err)
+	}
+	var events []runtime.Event
+	engine, err := runtime.New(
+		store,
+		eventLog,
+		scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{
+			{
+				Response: llm.Response{
+					Assistant: assistant,
+					ToolCalls: assistant.ToolCalls,
+					Usage:     llm.Usage{WindowTokens: 200000},
+				},
+			},
+			{
+				Response: scriptedllm.FinalAnswer("done").Response,
+				ExpectedToolResults: []scriptedllm.ExpectedToolResult{{
+					CallID: "call-shell-input", Name: string(toolspec.ToolWriteStdin),
+				}},
+			},
+		}}),
+		registry,
+		runtime.Config{
+			Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolWriteStdin},
+			ProjectWorkspaceContextReader: testsetup.OpenSessionProjectWorkspaceContextReader(t, store),
+			OnEvent: func(event runtime.Event) {
+				if event.CommittedTranscriptChanged {
+					events = append(events, event)
+				}
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("create Shell input parity engine: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := engine.Close(); err != nil {
+			t.Errorf("close Shell input parity engine: %v", err)
+		}
+	})
+	if _, err := engine.SubmitUserMessage(t.Context(), "write exact text"); err != nil {
+		t.Fatalf("submit Shell input: %v", err)
+	}
+
+	executableInput := <-handler.Inputs
+	var decodedInput struct {
+		Chars string `json:"chars"`
+	}
+	if err := json.Unmarshal(executableInput, &decodedInput); err != nil {
+		t.Fatalf("decode accepted Shell input %s: %v", executableInput, err)
+	}
+	if decodedInput.Chars == "" {
+		t.Fatal("accepted Shell input is empty")
+	}
+	var livePendingToolRow *transcriptpb.CommittedRow
+	var liveToolRow *transcriptpb.CommittedRow
+	foundLiveStart := false
+	for _, event := range events {
+		if event.Kind == runtime.EventToolCallStarted {
+			if start := event.ToolCall; start != nil && start.Presentation != nil &&
+				start.Presentation.ShellInput != nil &&
+				*start.Presentation.ShellInput == decodedInput.Chars {
+				foundLiveStart = true
+			}
+		}
+		messages, projectErr := PrepareTranscriptEvent(event).Messages(nil)
+		if projectErr != nil {
+			t.Fatalf("project live Shell input event %q: %v", event.Kind, projectErr)
+		}
+		for _, message := range messages {
+			row := message.GetCommittedRow()
+			if row != nil && row.GetToolCall() != nil &&
+				row.GetToolCall().GetToolCallId() == "call-shell-input" {
+				livePendingToolRow = row
+			}
+			if row != nil && row.GetTool() != nil && row.GetTool().GetToolCallId() == "call-shell-input" {
+				liveToolRow = row
+			}
+		}
+	}
+	if !foundLiveStart {
+		t.Fatal("live Shell input start did not expose the accepted exact value")
+	}
+	if livePendingToolRow == nil || livePendingToolRow.GetToolCall().GetPresentation() == nil ||
+		livePendingToolRow.GetToolCall().GetPresentation().GetShellSessionId() != 12 ||
+		livePendingToolRow.GetToolCall().GetPresentation().ShellInput == nil ||
+		*livePendingToolRow.GetToolCall().GetPresentation().ShellInput != decodedInput.Chars {
+		t.Fatalf("live pending Shell input = %v, want %q", livePendingToolRow, decodedInput.Chars)
+	}
+	if liveToolRow == nil || liveToolRow.GetTool().Presentation == nil ||
+		liveToolRow.GetTool().Presentation.ShellInput == nil ||
+		*liveToolRow.GetTool().Presentation.ShellInput != decodedInput.Chars {
+		t.Fatalf("live Shell input completion = %v", liveToolRow)
+	}
+	if !proto.Equal(livePendingToolRow.GetLocator(), liveToolRow.GetLocator()) {
+		t.Fatalf("pending and completed Shell input locators differ: %v / %v", livePendingToolRow, liveToolRow)
+	}
+
+	page, hydration := mustProjectNewestPersistedTranscript(t, store, eventLog)
+	var persistedToolRow *transcriptpb.CommittedRow
+	var persistedToolRowIndex *int
+	for index, row := range page.Entries {
+		if row.GetTool() != nil && row.GetTool().GetToolCallId() == "call-shell-input" {
+			persistedToolRow = row
+			persistedToolRowIndex = textutil.Value(index)
+		}
+	}
+	if persistedToolRow == nil || persistedToolRowIndex == nil ||
+		persistedToolRow.GetTool().Presentation == nil ||
+		persistedToolRow.GetTool().Presentation.GetShellSessionId() != 12 ||
+		persistedToolRow.GetTool().Presentation.ShellInput == nil ||
+		*persistedToolRow.GetTool().Presentation.ShellInput != decodedInput.Chars {
+		t.Fatalf("bounded saved Shell input completion = %v", persistedToolRow)
+	}
+	if len(hydration.TailSegment.Entries) != len(page.Entries) {
+		t.Fatalf("saved page/hydration row counts = %d/%d", len(page.Entries), len(hydration.TailSegment.Entries))
+	}
+	hydratedToolRow := hydration.TailSegment.Entries[*persistedToolRowIndex]
+	if !proto.Equal(persistedToolRow, hydratedToolRow) ||
+		!proto.Equal(durableParityRow(liveToolRow), persistedToolRow) {
+		t.Fatalf(
+			"Shell input rows differ at %v:\nlive: %v\npage: %v\nhydration: %v",
+			liveToolRow.Locator,
+			liveToolRow,
+			persistedToolRow,
+			hydratedToolRow,
+		)
+	}
+}
+
 func newParityToolRegistry(t *testing.T, store *session.Store) *tools.Registry {
 	t.Helper()
 	manager, err := shelltool.NewManager(t.TempDir())
@@ -405,7 +576,7 @@ func TestPersistedTranscriptParityAtIntermediateToolCommits(t *testing.T) {
 					t.Errorf("tool outcome %q: failed=%t, expected known=%t failed=%t", result.CallID, result.IsError, exists, isError)
 				}
 			}
-			messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+			messages, err := PrepareTranscriptEvent(event).Messages(nil)
 			if err != nil {
 				t.Errorf("project intermediate event %q: %v", event.Kind, err)
 				return
@@ -531,7 +702,7 @@ func TestPersistedHistoryReplacementMatchesActualEngineLiveDelivery(t *testing.T
 			if err != nil {
 				t.Fatalf("read pre-compaction segment: %v", err)
 			}
-			beforeWire, err := TranscriptTailSegmentFromSegment(before, nil)
+			beforeWire, err := PrepareTranscriptSegment(before).Tail(nil)
 			if err != nil {
 				t.Fatalf("project pre-compaction segment: %v", err)
 			}
@@ -540,7 +711,7 @@ func TestPersistedHistoryReplacementMatchesActualEngineLiveDelivery(t *testing.T
 			}
 			var beforeLive []*transcriptpb.CommittedRow
 			for _, event := range events {
-				messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+				messages, err := PrepareTranscriptEvent(event).Messages(nil)
 				if err != nil {
 					t.Fatalf("project pre-compaction live event: %v", err)
 				}
@@ -585,7 +756,7 @@ func TestPersistedHistoryReplacementMatchesActualEngineLiveDelivery(t *testing.T
 					if err != nil {
 						t.Fatalf("read recurrent segment: %v", err)
 					}
-					wire, err := TranscriptTailSegmentFromSegment(recurrent, nil)
+					wire, err := PrepareTranscriptSegment(recurrent).Tail(nil)
 					if err != nil {
 						t.Fatalf("project recurrent segment: %v", err)
 					}
@@ -609,15 +780,12 @@ func mustProjectNewestPersistedTranscript(
 	if err != nil {
 		t.Fatalf("scan newest transcript page: %v", err)
 	}
-	page, err := TranscriptPageFromSegment(
-		store.Meta().SessionID,
-		segment, nil)
+	page, err := PrepareTranscriptSegment(segment).Page(store.Meta().SessionID, nil)
 
 	if err != nil {
 		t.Fatalf("project persisted page: %v", err)
 	}
-	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{},
-		runtime.TranscriptCommittedRowFactsFromSnapshot(segment.Snapshot), nil)
+	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, runtime.TranscriptCommittedRowFactsFromSnapshot(segment.Snapshot))
 
 	return page, hydration
 }
@@ -631,7 +799,7 @@ func TestPersistedUserRollbackTargetMatchesLiveDelivery(t *testing.T) {
 		t.Fatalf("materialize event log: %v", err)
 	}
 	stepID := transcriptProjectionStepID
-	record, _, err := eventLog.AppendRecord(&stepID, session.MessageRecord{
+	record, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(&stepID, session.MessageRecord{
 		Role:    session.MessageRoleUser,
 		Content: textutil.Value(text),
 	})
@@ -682,7 +850,7 @@ func TestPersistedUserRollbackTargetMatchesLiveDelivery(t *testing.T) {
 	}
 	for _, fixture := range liveEvents {
 		t.Run(fixture.name, func(t *testing.T) {
-			liveMessages, err := TranscriptMessagesFromRuntimeEventChecked(fixture.event, nil)
+			liveMessages, err := PrepareTranscriptEvent(fixture.event).Messages(nil)
 			if err != nil {
 				t.Fatalf("project live event: %v", err)
 			}
@@ -710,7 +878,7 @@ func TestPersistedDeveloperNoticeDiagnosticCodeMatchesLiveDelivery(t *testing.T)
 	}
 	stepID := transcriptProjectionStepID
 	messageType := session.MessageTypeEnvironment
-	record, _, err := eventLog.AppendRecord(&stepID, session.MessageRecord{
+	record, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(&stepID, session.MessageRecord{
 		Role:        session.MessageRoleDeveloper,
 		MessageType: &messageType,
 		Content:     textutil.Value(text),
@@ -728,7 +896,7 @@ func TestPersistedDeveloperNoticeDiagnosticCodeMatchesLiveDelivery(t *testing.T)
 		EventSequence:     record.Seq(),
 		CommittedAtUnixMs: record.CommittedAtUnixMs(),
 	}
-	liveMessages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	liveMessages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:   runtime.EventConversationUpdated,
 		StepID: textutil.Value(stepID),
 		Message: llm.Message{
@@ -737,7 +905,7 @@ func TestPersistedDeveloperNoticeDiagnosticCodeMatchesLiveDelivery(t *testing.T)
 			Content:     textutil.Value(text),
 		},
 		CommittedProvenance: provenance,
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project live developer message: %v", err)

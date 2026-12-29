@@ -11,16 +11,12 @@ import (
 
 func (c *Remote) Promote(ctx context.Context, request *sessionlaunchpb.SessionPromoteRequest) (*emptypb.Empty, error) {
 	return callGeneratedBinary(c, ctx, sessionLifecycleMethod("Promote"), request,
-		&sessionlaunchpb.SessionPromoteResult{}, func(failure *sessionlaunchpb.SessionPromoteError) error {
-			return generatedOperationFailure(failure.Code)
-		})
+		&sessionlaunchpb.SessionPromoteResult{}, operationCodeError)
 }
 
 func (c *Remote) ResolveTransition(ctx context.Context, request *sessionlaunchpb.SessionResolveTransitionRequest) (*sessionlaunchpb.SessionDirective, error) {
 	return callGeneratedBinary(c, ctx, sessionLifecycleMethod("ResolveTransition"), request,
-		&sessionlaunchpb.SessionResolveTransitionResult{}, func(failure *sessionlaunchpb.SessionResolveTransitionError) error {
-			return generatedOperationFailure(failure.Code)
-		})
+		&sessionlaunchpb.SessionResolveTransitionResult{}, operationCodeError)
 }
 
 func (c *Remote) RetargetSessionWorkspace(ctx context.Context, request *sessionlaunchpb.SessionRetargetWorkspaceRequest) (*sessionlaunchpb.SessionRetargetWorkspaceSuccess, error) {
@@ -30,22 +26,13 @@ func (c *Remote) RetargetSessionWorkspace(ctx context.Context, request *sessionl
 
 func (c *Remote) GetInitialInput(ctx context.Context, request *sessionlaunchpb.SessionInitialInputRequest) (*sessionlaunchpb.SessionInitialInputSuccess, error) {
 	return callGeneratedBinary(c, ctx, sessionLifecycleMethod("GetInitialInput"), request,
-		&sessionlaunchpb.SessionInitialInputResult{}, func(failure *sessionlaunchpb.SessionInitialInputError) error {
-			return generatedOperationFailure(failure.Code)
-		})
+		&sessionlaunchpb.SessionInitialInputResult{}, operationCodeError)
 }
 
 func (c *Remote) PersistInputDraft(ctx context.Context, request *sessionlaunchpb.SessionPersistInputDraftRequest) (*emptypb.Empty, error) {
-	control, err := c.draftControl(ctx, request.SessionId)
+	remote, err := c.draftRemote(request.GetSessionId())
 	if err != nil {
 		return nil, err
 	}
-	method := sessionLifecycleMethod("PersistInputDraft")
-	result := &sessionlaunchpb.SessionPersistInputDraftResult{}
-	if err := control.callBinary(ctx, method, request, result); err != nil {
-		return nil, err
-	}
-	return decodeGeneratedResult(method, result, func(failure *sessionlaunchpb.SessionPersistInputDraftError) error {
-		return generatedOperationFailure(failure.Code)
-	})
+	return callGeneratedBinary(remote, ctx, sessionLifecycleMethod("PersistInputDraft"), request, &sessionlaunchpb.SessionPersistInputDraftResult{}, operationCodeError)
 }

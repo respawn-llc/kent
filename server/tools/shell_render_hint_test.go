@@ -44,7 +44,7 @@ func TestDetectShellRenderHintRecognizesSimpleFileViewCommands(t *testing.T) {
 func TestDetectShellRenderHintDefaultsToShellForGeneralCommands(t *testing.T) {
 	ctx := ToolCallContext{DefaultShellPath: "/bin/zsh", GOOS: "darwin"}
 	commands := []string{
-		"./gradlew -p apps/respawn detektFormat > docs/tmp/build-triage-2026-03-15/detektFormat.log 2>&1",
+		"./gradlew -p apps/sample detektFormat > build/logs/detektFormat.log 2>&1",
 		"git status --short",
 	}
 
@@ -75,7 +75,7 @@ func TestDetectShellRenderHintUsesExplicitWindowsExecShell(t *testing.T) {
 }
 
 func TestDetectShellRenderHintFallsBackToWindowsCommandDialect(t *testing.T) {
-	command := `copy /y C:\Users\nek\src.txt C:\Temp\dst.txt`
+	command := `copy /y C:\Users\engineer\src.txt C:\Temp\dst.txt`
 	requireShellRenderHint(t, ToolCallContext{GOOS: "windows"}, json.RawMessage(`{"command":`+jsonQuoted(command)+`}`), command, transcript.ToolShellDialectWindowsCommand)
 }
 

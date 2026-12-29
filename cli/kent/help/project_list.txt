@@ -1,1 +1,6 @@
-List Projects with keys you can use in other commands. Use --json for UUIDs and canonical Workspace paths.
+Usage: kent project list [--offset <n>] [--limit <n>] [--json]
+
+List one page of Projects with keys you can use in other commands. The offset
+defaults to 0 and the limit defaults to 20 (maximum 100). Use --json for UUIDs
+and canonical Workspace paths. If another page exists, its offset is printed
+to stderr.

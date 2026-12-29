@@ -94,7 +94,7 @@ endpoint = "http://127.0.0.1:8000/v1"
 
 [subagents.worker]
 connection = ["codex-1", "codex-2"]
-model = "gpt-6-astra"
+model = "gpt-6.3-astra"
 
 [reviewer]
 connection = "api"

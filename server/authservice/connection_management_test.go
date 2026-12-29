@@ -25,6 +25,29 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
+func TestAddConnectionChecksConfiguredCatalog(t *testing.T) {
+	resolver := NewConnectionResolver(t.TempDir(), nil, nil, config.Loaders{
+		Global: func(config.LoadOptions) (config.App, error) {
+			return config.App{
+				Source: config.SourceReport{Files: []config.ConfigFileReport{{Exists: true}}},
+				Settings: config.Settings{Connections: map[config.ConnectionID]config.ProviderConnection{
+					"personal": {Protocol: config.ConnectionChatGPT},
+				}},
+			}, nil
+		},
+	})
+	service := NewBootstrapService(t.Context(), resolver, auth.OpenAIOAuthOptions{})
+	_, err := service.GetBootstrapStatus(t.Context(), &authpb.GetBootstrapStatusRequest{
+		Target: &authpb.ConnectionTarget{Target: &authpb.ConnectionTarget_AddConnection{
+			AddConnection: &authpb.ConnectionDefinition{Id: "personal", Protocol: authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT},
+		}},
+	})
+	var duplicate *config.ConnectionAlreadyExistsError
+	if !errors.As(err, &duplicate) || duplicate.ID != "personal" {
+		t.Fatalf("expected duplicate connection error, got %v", err)
+	}
+}
+
 func TestConnectionCatalogPreservesConfiguredSetsAndDefaultEdit(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
 	db := databaseseed.OpenEmptyMetadataDatabase(t)
@@ -55,6 +78,9 @@ endpoint = "http://localhost:1234/v1"
 [connections.b]
 protocol = "responses"
 endpoint = "http://localhost:1234/v1"
+[connections.decision]
+protocol = "system_one"
+endpoint = "http://localhost:1234/v1"
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -74,10 +100,24 @@ endpoint = "http://localhost:1234/v1"
 		if err != nil {
 			t.Fatal(err)
 		}
+		eligibility := make(map[string]bool, len(catalog.GetConnections()))
+		for _, definition := range catalog.GetConnections() {
+			eligibility[definition.GetId()] = definition.GetGenerationEligible()
+		}
+		if want := (map[string]bool{"a": true, "b": true, "decision": false}); !reflect.DeepEqual(eligibility, want) {
+			t.Fatalf("catalog generation eligibility = %v, want %v", eligibility, want)
+		}
 		if catalog.DefaultSelection == nil || !reflect.DeepEqual(catalog.DefaultSelection.Ids, []string{"a", "unknown", "b"}) ||
 			catalog.WorkspaceSelection == nil || !reflect.DeepEqual(catalog.WorkspaceSelection.Ids, []string{"b", "unknown"}) {
 			t.Fatalf("configured selections = %+v", catalog)
 		}
+	}
+	_, err = service.ConfigureConnection(t.Context(), &authpb.ConfigureConnectionRequest{
+		Change: &authpb.ConfigureConnectionRequest_DefaultConnectionId{DefaultConnectionId: "decision"},
+	})
+	var invalidDefault *config.ConnectionReferenceError
+	if !errors.As(err, &invalidDefault) || invalidDefault.Connection == nil || *invalidDefault.Connection != "decision" {
+		t.Fatalf("Decision-only default edit = %v, want invalid connection reference", err)
 	}
 	if _, err := service.ConfigureConnection(t.Context(), &authpb.ConfigureConnectionRequest{
 		Change: &authpb.ConfigureConnectionRequest_DefaultConnectionId{DefaultConnectionId: "b"},

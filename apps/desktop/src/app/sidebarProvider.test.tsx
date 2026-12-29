@@ -144,7 +144,7 @@ const childResult = {
   task: {
     id: "task-child",
     shortID: "KENT-2",
-    status: { kind: "backlog", nativeState: "active", nodeIDs: [], attentionTypes: [] },
+    status: { kind: "backlog", nodeIDs: [], attentionTypes: [] },
     title: "Child",
     workflowID: "workflow-1",
   },
@@ -406,6 +406,47 @@ describe("SidebarProvider stack", () => {
     expect(result.current.shell.activeDestination).toBeNull();
     expect(await reopenedHandle.lifecycle).toBe("released");
   });
+
+  it.each([false, true])(
+    "keeps the opening position as attention rows grow (targeted: %s)",
+    async (targeted) => {
+      const geometry = installVirtualizedScrollGeometry(600);
+      const focus = installAttentionTargetScrollSpy();
+      const view = mountSidebarTaskDetail(targeted ? { kind: "question", askIDs: ["ask-1"] } : undefined);
+      try {
+        const question = await screen.findByLabelText(appI18n.t("task.question"));
+        const list = screen.getByTestId("task-detail-island-stack");
+        const inbox = within(list)
+          .getAllByRole("listitem")
+          .find((row) => row.contains(question));
+        if (!inbox) throw new Error("Missing Task Inbox row");
+        const opening = targeted ? 120 : 0;
+        if (targeted) {
+          await waitFor(() => {
+            expect(focus.focusTargets[0]?.contains(question)).toBe(true);
+          });
+          // Happy DOM has no layout. Model the scroll event from the native jump.
+          list.scrollTop = opening;
+          fireEvent.scroll(list);
+        }
+        expect(list.scrollTop).toBe(opening);
+        act(() => {
+          geometry.resize(inbox, 960);
+        });
+        expect(list.scrollTop).toBe(opening);
+        list.scrollTop = 880;
+        fireEvent.scroll(list);
+        act(() => {
+          geometry.resize(inbox, 1000);
+        });
+        expect(list.scrollTop).toBe(880);
+      } finally {
+        view.unmount();
+        geometry.restore();
+        focus.restore();
+      }
+    },
+  );
 
   it(
     "opens a history-restored Task at the top without replaying its earlier attention target",
@@ -896,7 +937,7 @@ describe("SidebarProvider stack", () => {
     });
     const teardownPage = requireNavigator(view.result.current);
     view.unmount();
-    expect(teardownRoot?.lifecycle).resolves.toBe("released");
+    expect(await teardownRoot?.lifecycle).toBe("released");
     expect(teardownPage.close()).toBe("stale");
     teardownRoot?.release();
   });

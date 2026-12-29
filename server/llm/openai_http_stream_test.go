@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/shared/config"
@@ -241,7 +242,7 @@ func TestGenerate_RejectsMalformedReasoningCoordinates(t *testing.T) {
 				`{"type":"response.completed","response":{"output":[]}}`,
 				`[DONE]`,
 			)
-			_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+			_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 			if err == nil {
 				t.Fatal("malformed reasoning coordinate was accepted")
 			}
@@ -292,7 +293,7 @@ func TestGenerate_RejectsConflictingReasoningIdentities(t *testing.T) {
 			}
 			events = append(events, `[DONE]`)
 			transport := newOpenAIStreamTestTransport(t, events...)
-			_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+			_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 			if err == nil {
 				t.Fatal("conflicting reasoning identity was accepted")
 			}
@@ -314,7 +315,7 @@ func TestGeneratePreservesDistinctReasoningTracesWithSameText(t *testing.T) {
 		`{"type":"response.completed","response":{"output":[]}}`,
 		`[DONE]`,
 	)
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -337,7 +338,7 @@ func TestGenerateCompletedReasoningTextOverridesStreamedPartial(t *testing.T) {
 		`{"type":"response.completed","response":{"output":[{"type":"reasoning","id":"reason_1","summary":[{"type":"summary_text","text":"completed final"}]}]}}`,
 		`[DONE]`,
 	)
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -357,7 +358,7 @@ func TestGenerate_AcceptsCompletedResponseEOFWithoutDoneSentinel(t *testing.T) {
 		``,
 	}, "\n"))
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -391,7 +392,7 @@ func TestGenerate_SalvagesCompletedResponseBeforeTrailingMalformedEvent(t *testi
 				``,
 			}, "\n"))
 
-			resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+			resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 			if err != nil {
 				t.Fatalf("Generate failed: %v", err)
 			}
@@ -417,7 +418,7 @@ func TestGenerate_MapsResponseIncompleteEventToProviderAPIError(t *testing.T) {
 		``,
 	}, "\n"))
 
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err == nil {
 		t.Fatal("expected response incomplete event")
 	}
@@ -442,6 +443,49 @@ func TestGenerate_MapsResponseIncompleteEventToProviderAPIError(t *testing.T) {
 	}
 }
 
+func TestGenerateKeepsFinalPhaseOnItsSourceAcrossReversedCompletion(t *testing.T) {
+	final := `{"type":"message","id":"final","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"answer"}]}`
+	unphased := `{"type":"message","id":"other","role":"assistant","content":[{"type":"output_text","text":"other"}]}`
+	transport := newOpenAIStreamTestTransport(t,
+		`{"type":"response.output_item.added","output_index":0,"item":`+final+`}`,
+		`{"type":"response.output_item.added","output_index":1,"item":`+unphased+`}`,
+		`{"type":"response.output_item.done","output_index":1,"item":`+unphased+`}`,
+		`{"type":"response.output_item.done","output_index":0,"item":`+final+`}`,
+		`{"type":"response.completed","response":{"id":"response","output":[]}}`,
+		`[DONE]`,
+	)
+	response, err := transport.Generate(t.Context(), Request{
+		SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high",
+	}, StreamCallbacks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.OutputItems) != 2 || response.OutputItems[0].Phase != nil ||
+		!response.ProviderPhase.Is(MessagePhaseFinal) || optionalStringValue(response.AssistantText) != "answer" {
+		t.Fatalf("final phase and content lost source association: %+v", response.OutputItems)
+	}
+}
+
+func TestGenerateRejectsUnidentifiableFinalizedCall(t *testing.T) {
+	for _, typ := range []string{"function_call", "custom_tool_call"} {
+		transport := newOpenAIRawStreamTestTransport(t, strings.Join([]string{
+			`event: response.output_item.done`,
+			fmt.Sprintf(`data: {"type":"response.output_item.done","output_index":0,"item":{"type":%q}}`, typ),
+			``,
+			`event: response.completed`,
+			`data: {"type":"response.completed","response":{"id":"response","output":[]}}`,
+			``, ``,
+		}, "\n"))
+		_, err := transport.Generate(t.Context(), Request{
+			SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high",
+		}, StreamCallbacks{})
+		var providerErr *ProviderAPIError
+		if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderContract {
+			t.Fatalf("finalized %s without a name or identity: %v", typ, err)
+		}
+	}
+}
+
 func TestGenerate_MapsResponseIncompleteWithoutReasonToProviderContractError(t *testing.T) {
 	transport := newOpenAIRawStreamTestTransport(t, strings.Join([]string{
 		`event: response.incomplete`,
@@ -450,7 +494,7 @@ func TestGenerate_MapsResponseIncompleteWithoutReasonToProviderContractError(t *
 		``,
 	}, "\n"))
 
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err == nil {
 		t.Fatal("expected response incomplete event")
 	}
@@ -485,7 +529,7 @@ func TestGenerate_RejectsCompletedEventWithoutResponsePayload(t *testing.T) {
 				``,
 			}, "\n"))
 
-			_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+			_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 			if err == nil {
 				t.Fatal("expected provider contract error")
 			}
@@ -527,7 +571,7 @@ func TestGenerate_RejectsPreTerminalMalformedResponsesStream(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			transport := newOpenAIRawStreamTestTransport(t, stream)
 
-			_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+			_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 			if err == nil {
 				t.Fatal("expected provider contract error")
 			}
@@ -552,7 +596,7 @@ func TestGenerate_LeavesPreResponseEOFRetryable(t *testing.T) {
 		return nil, io.EOF
 	})}
 
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err == nil {
 		t.Fatal("expected pre-response EOF")
 	}
@@ -597,6 +641,77 @@ func TestGenerateWithRetryRetriesWrappedEOFBeforeResponseCompletion(t *testing.T
 	if response.Assistant.Content == nil || *response.Assistant.Content != "recovered" {
 		t.Fatalf("assistant response = %+v, want recovered response", response.Assistant)
 	}
+}
+
+func TestProviderOverloadSignals(t *testing.T) {
+	for _, test := range []struct {
+		connection config.ProviderConnection
+		openAI     bool
+		deepSeek   bool
+	}{
+		{config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}, true, false},
+		{config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value("https://compatible.example/v1")}, true, false},
+		{config.ProviderConnection{Protocol: config.ConnectionChatGPT}, true, false},
+		{config.ProviderConnection{Protocol: config.ConnectionDeepSeekAPIKey, EnvironmentVariable: textutil.Value("DEEPSEEK_API_KEY")}, false, true},
+		{config.ProviderConnection{Protocol: config.ConnectionGrokAPIKey, EnvironmentVariable: textutil.Value("XAI_API_KEY")}, false, false},
+		{config.ProviderConnection{Protocol: config.ConnectionGrokCLIProxy}, false, false},
+		{config.ProviderConnection{Protocol: config.ConnectionGrokOAuthAPI}, false, false},
+	} {
+		variant := testConnectionRegistration(t, test.connection).Variant
+		t.Run(variant.ProviderID, func(t *testing.T) {
+			mapper := newResponsesRequestErrorMapper(variant.ProviderID)
+			for _, response := range []struct {
+				status int
+				body   string
+				long   bool
+			}{
+				{503, `{"error":{"code":"server_is_overloaded"}}`, test.openAI || test.deepSeek},
+				{400, `{"error":{"code":"server_is_overloaded"}}`, test.openAI},
+				{503, "", test.deepSeek},
+				{429, `{"error":{"code":"slow_down"}}`, false},
+				{500, `{"error":{"message":"server_is_overloaded"}}`, false},
+			} {
+				err := mapper.Map(nil, &http.Response{
+					StatusCode: response.status, Body: io.NopCloser(strings.NewReader(response.body)),
+				}, "generate")
+				var failure *ProviderAPIError
+				if !errors.As(err, &failure) || IsLongRetryError(err) != response.long {
+					t.Errorf("HTTP %d %q: expected long retry=%t, got %v", response.status, response.body, response.long, err)
+				}
+			}
+		})
+	}
+}
+
+func TestGenerateWithRetryRetriesStructuredHTTP400Overload(t *testing.T) {
+	transport := newTestHTTPTransport(t, staticAuthHeader{}, testConnectionRegistration(t, config.ProviderConnection{
+		Protocol: config.ConnectionResponses,
+		Endpoint: textutil.Value("https://compatible.example/v1"),
+	}))
+	var requestCount atomic.Int32
+	transport.Client = &http.Client{Transport: httpclient.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requestCount.Add(1)
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"server_error","code":"server_is_overloaded","message":"busy"}}`)),
+			Request:    request,
+		}, nil
+	})}
+	client := NewResponsesClient(transport, nil)
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, err := GenerateWithRetry(t.Context(), func(ctx context.Context, callbacks StreamCallbacks, _ func()) (Response, error) {
+			return client.Generate(ctx, Request{
+				Model:           "gpt-6-sol",
+				SessionID:       textutil.Value("test-session"),
+				ToolChoiceMode:  ToolChoiceModeAutomatic,
+				ReasoningEffort: "high",
+			}, callbacks)
+		}, GenerationRetryOptions{Policy: RetryAgentStep})
+		if !IsLongRetryError(err) || requestCount.Load() != 7 || time.Since(start) != 15*time.Minute {
+			t.Fatalf("error=%v requests=%d elapsed=%s, want retry schedule within 20 minutes", err, requestCount.Load(), time.Since(start))
+		}
+	})
 }
 
 func TestGenerateWithRetryRetriesNormallyClosedStreamBeforeResponseCompletion(t *testing.T) {
@@ -696,7 +811,7 @@ func TestGenerate_EmitsAssistantDeltasAndToolCalls(t *testing.T) {
 
 	var deltas []AssistantDelta
 	var reasoning []ReasoningSummaryDelta
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnAssistantDelta: func(delta AssistantDelta) {
 			deltas = append(deltas, delta)
 		},
@@ -762,7 +877,7 @@ func TestGenerate_PreservesWhitespaceOnlyFunctionArgumentDelta(t *testing.T) {
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -792,7 +907,7 @@ func TestGenerate_EmitsUnknownPhaseWhenDeltaPrecedesAssistantItem(t *testing.T) 
 	)
 
 	var deltas []AssistantDelta
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnAssistantDelta: func(delta AssistantDelta) {
 			deltas = append(deltas, delta)
 		},
@@ -829,7 +944,7 @@ func TestGenerateRejectsUnmatchedAssistantDelta(t *testing.T) {
 	)
 
 	var deltas []AssistantDelta
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"),
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"),
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high",
 	}, StreamCallbacks{
@@ -863,7 +978,7 @@ func TestGenerate_RejectsCompletedMessageThatConflictsWithDisplayedDeltas(t *tes
 	)
 
 	var deltas []AssistantDelta
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnAssistantDelta: func(delta AssistantDelta) {
 			deltas = append(deltas, delta)
 		},
@@ -900,7 +1015,7 @@ func TestGenerate_OmitsNonFinalEmptyAssistantContentBeforeToolCall(t *testing.T)
 	)
 
 	var deltas []AssistantDelta
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnAssistantDelta: func(delta AssistantDelta) {
 			deltas = append(deltas, delta)
 		},
@@ -927,7 +1042,7 @@ func TestGenerate_UsesFinalizedOutputTextWhenProviderOmitsDeltas(t *testing.T) {
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -953,7 +1068,7 @@ func TestGenerate_DeliversTrailingWhitespaceBeforeToolCallWithoutBuffering(t *te
 	)
 
 	var deltas []AssistantDelta
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnAssistantDelta: func(delta AssistantDelta) {
 			deltas = append(deltas, delta)
 		},
@@ -981,7 +1096,7 @@ func TestGenerate_IgnoresStructuredTrailingWhitespaceShimWithoutDeltaConsumer(t 
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -1002,7 +1117,7 @@ func TestGenerate_IgnoresLeadingWhitespaceAssistantShimBeforeContent(t *testing.
 	)
 
 	var deltas []AssistantDelta
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnAssistantDelta: func(delta AssistantDelta) {
 			deltas = append(deltas, delta)
 		},
@@ -1028,7 +1143,7 @@ func TestGenerate_PreservesInterleavedDeltasButRejectsUnmatchedSources(t *testin
 	)
 
 	var deltas []AssistantDelta
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnAssistantDelta: func(delta AssistantDelta) {
 			deltas = append(deltas, delta)
 		},
@@ -1051,7 +1166,7 @@ func TestGenerate_RejectsPendingSourceAfterAnotherSourceFinalizes(t *testing.T) 
 		`[DONE]`,
 	)
 
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	var providerErr *ProviderAPIError
 	if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderContract {
 		t.Fatalf("pending source was accepted: %v", err)
@@ -1092,7 +1207,7 @@ func TestGenerate_PreservesWhitespaceBetweenAssistantContent(t *testing.T) {
 	)
 
 	var deltas []AssistantDelta
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnAssistantDelta: func(delta AssistantDelta) {
 			deltas = append(deltas, delta)
 		},
@@ -1116,7 +1231,7 @@ func TestGenerate_DoesNotRepairMultiMessageAssistantOutputWithAggregateText(t *t
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -1134,7 +1249,7 @@ func TestGenerate_DoesNotRepairMultiMessageAssistantOutputWithAggregateText(t *t
 func TestGenerate_MapsStructuredStreamErrorToProviderAPIError(t *testing.T) {
 	transport := newOpenAIStreamTestTransport(t, `{"type":"error","error":{"type":"invalid_request_error","code":"context_length_exceeded","param":"input","message":"too many tokens"}}`)
 
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err == nil {
 		t.Fatal("expected stream error")
 	}
@@ -1155,7 +1270,7 @@ func TestGenerate_MapsProviderOverloadCodeWithoutMessageMatching(t *testing.T) {
 		`{"type":"error","error":{"type":"server_error","code":"server_is_overloaded","param":"request","message":"not the overload wording"}}`,
 		`[DONE]`,
 	)
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	var providerErr *ProviderAPIError
 	if err == nil || !errors.As(err, &providerErr) {
 		t.Fatalf("expected ProviderAPIError, got %T", err)
@@ -1173,7 +1288,7 @@ func TestGenerate_MapsResponseErrorEventToProviderAPIError(t *testing.T) {
 		`[DONE]`,
 	)
 
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err == nil {
 		t.Fatal("expected response error event")
 	}
@@ -1188,7 +1303,7 @@ func TestGenerate_MapsResponseFailedEventToProviderAPIError(t *testing.T) {
 		`[DONE]`,
 	)
 
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err == nil {
 		t.Fatal("expected response failed event")
 	}
@@ -1203,7 +1318,7 @@ func TestGenerate_ReturnsUnknownProviderErrorForUnrecognizedStructuredStreamErro
 		`[DONE]`,
 	)
 
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err == nil {
 		t.Fatal("expected unrecognized stream error")
 	}
@@ -1226,7 +1341,7 @@ func TestGenerate_ParsesCustomPatchToolCall(t *testing.T) {
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -1256,7 +1371,7 @@ func TestGenerate_PartitionsReasoningStatusFromTrace(t *testing.T) {
 	)
 
 	var reasoning []ReasoningSummaryDelta
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnReasoningSummaryDelta: func(delta ReasoningSummaryDelta) {
 			reasoning = append(reasoning, delta)
 		},
@@ -1299,7 +1414,7 @@ func TestGenerate_StatusOnlyReasoningRemainsProviderHistoryButNotTrace(t *testin
 		`[DONE]`,
 	)
 	var deltas []ReasoningSummaryDelta
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnReasoningSummaryDelta: func(delta ReasoningSummaryDelta) {
 			deltas = append(deltas, delta)
 		},
@@ -1343,7 +1458,7 @@ func TestGenerate_ReasoningCallbacksCarryCurrentAccumulatedStatus(t *testing.T) 
 	)
 
 	var reasoning []ReasoningSummaryDelta
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnReasoningSummaryDelta: func(delta ReasoningSummaryDelta) {
 			reasoning = append(reasoning, delta)
 		},
@@ -1381,7 +1496,7 @@ func TestGenerate_ReasoningCallbackNilStatusMeansCurrentAbsence(t *testing.T) {
 	)
 
 	var reasoning []ReasoningSummaryDelta
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnReasoningSummaryDelta: func(delta ReasoningSummaryDelta) {
 			reasoning = append(reasoning, delta)
 		},
@@ -1410,7 +1525,7 @@ func TestGenerate_EmptyReasoningSnapshotClearsCurrentStatus(t *testing.T) {
 	)
 
 	var reasoning []ReasoningSummaryDelta
-	_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
+	_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{
 		OnReasoningSummaryDelta: func(delta ReasoningSummaryDelta) {
 			reasoning = append(reasoning, delta)
 		},
@@ -1442,7 +1557,7 @@ func TestGenerate_RejectsEmptyCompletedMessageAfterAssistantDeltas(t *testing.T)
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err == nil {
 		t.Fatalf("Generate response = %+v, want provider contract error", resp)
 	}
@@ -1462,7 +1577,7 @@ func TestGenerate_PreservesAssistantOutputItemPhaseWhenCompletedPhaseIsMissing(t
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -1492,7 +1607,7 @@ func TestGenerate_PrefersPhaseResolvedAssistantTextOverRawDeltaConcatenation(t *
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -1520,7 +1635,7 @@ func TestGenerate_EmitsCommentaryThenFinalDeltasWithTheirOutputItemPhases(t *tes
 	var deltas []AssistantDelta
 	resp, err := transport.Generate(
 		context.Background(),
-		ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"},
+		Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"},
 		StreamCallbacks{OnAssistantDelta: func(delta AssistantDelta) {
 			deltas = append(deltas, delta)
 		}},
@@ -1552,7 +1667,7 @@ func TestGenerate_KeepsFinalizedAssistantAtNonZeroOutputIndex(t *testing.T) {
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -1581,7 +1696,7 @@ func TestGenerate_PreservesHostedWebSearchOutputItemFromStream(t *testing.T) {
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic, Model: "gpt-6-sol", ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}

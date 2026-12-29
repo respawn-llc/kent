@@ -34,14 +34,17 @@ func (c *sessionRuntimeClient) mergeMainViewCandidate(
 	view = proto.Clone(view).(*runtimepb.MainView)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	decision := decideRuntimeTuple(c.mainView.Version, view.Version, ingress)
+	decision, err := classifyRuntimeTuple(c.mainView, runtimeTupleFromMainView(view), ingress)
+	if err != nil {
+		panic(err)
+	}
 	c.mainView.Status = view.Status
 	c.mainView.Session = view.Session
 	if decision == runtimeTupleApply {
 		applyRuntimeTuple(c.mainView, runtimeTupleFromMainView(view))
 	}
 	c.hasMainView = true
-	return runtimeTupleMergeResult{decision: decision, view: proto.Clone(c.mainView).(*runtimepb.MainView), project: decision == runtimeTupleApply}
+	return runtimeTupleMergeResult{decision: decision, view: proto.Clone(c.mainView).(*runtimepb.MainView)}
 }
 
 func (c *sessionRuntimeClient) patchMainView(apply func(view *runtimepb.MainView)) {

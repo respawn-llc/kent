@@ -33,7 +33,6 @@ export type DescriptorSubscriptionInput<
 
 export type RpcCallOptions = Readonly<{
   timeoutMs?: number | null;
-  controlOpening?: "join" | "rejectConcurrent";
 }>;
 
 export type RpcDedicatedCallOptions = RpcCallOptions &
@@ -51,12 +50,12 @@ export type ProjectAttachment = Readonly<{
 }>;
 
 export type SessionAttachment = Readonly<{
-  projectID: string;
-  workspaceID: string;
-  workspaceRoot: string;
   sessionID: string;
 }>;
 export type SessionAttachmentTarget = Readonly<{ sessionID: string }>;
+export type SessionAttachmentResult =
+  | Readonly<{ kind: "attached"; attachment: SessionAttachment; projectID: string }>
+  | Readonly<{ kind: "unavailable" }>;
 
 export type AttachedProjectDescriptorCall<Method extends DescMethod> = Readonly<{
   projectID: string;
@@ -66,6 +65,7 @@ export type AttachedProjectDescriptorCall<Method extends DescMethod> = Readonly<
 }>;
 
 export type RpcTransport = Readonly<{
+  attachSession(target: SessionAttachmentTarget): Promise<SessionAttachmentResult>;
   callDescriptorAttachedSession<Method extends DescMethod>(
     target: SessionAttachmentTarget,
     method: Method,

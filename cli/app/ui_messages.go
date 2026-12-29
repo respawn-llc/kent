@@ -24,10 +24,8 @@ type promptCatalogRefreshDoneMsg struct {
 	err     error
 }
 
-type committedEntryPersistDoneMsg struct {
+type operatorFeedbackDoneMsg struct {
 	noticeID string
-	role     string
-	text     string
 	err      error
 }
 
@@ -136,13 +134,15 @@ type runtimeConnectionStateChangedMsg struct {
 }
 
 type runtimeMainViewRefreshedMsg struct {
-	token uint64
-	view  *runtimepb.MainView
-	err   error
+	token   uint64
+	request runtimeMainViewRequest
+	view    *runtimepb.MainView
+	err     error
 }
 
 type runtimeMainViewRetryMsg struct {
-	token uint64
+	token   uint64
+	request runtimeMainViewRequest
 }
 
 type detailTranscriptLoadMsg struct {
@@ -181,6 +181,7 @@ const (
 
 type askEvent struct {
 	prompt             *transcriptpb.Prompt
+	statusPreview      string
 	resolvedToolCallID runtimeids.ToolCallID
 	origin             promptDeliveryOrigin
 }

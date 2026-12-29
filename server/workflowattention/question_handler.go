@@ -2,11 +2,9 @@ package workflowattention
 
 import (
 	"context"
-	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	askquestion "core/server/tools"
 	"core/server/workflow"
@@ -16,12 +14,6 @@ import (
 
 type QuestionAwaiter interface {
 	AwaitPromptResolution(context.Context, string, askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error)
-}
-
-type QuestionAttentionRegistry interface {
-	PrepareTaskQuestionBatch(batch askquestion.AskQuestionBatchMetadata, sessionID string, target *clientui.AttentionNotificationTarget, preview string, occurredAt time.Time) error
-	MarkTaskQuestionCleared(batch askquestion.AskQuestionBatchMetadata, askID string)
-	MarkTaskQuestionSkipped(batch askquestion.AskQuestionBatchMetadata)
 }
 
 type ApprovalQuestionAttentionRegistry interface {
@@ -57,9 +49,7 @@ type TaskQuestionRequest struct {
 	Question askquestion.AskQuestionRequest
 }
 
-// HandleTaskQuestion owns only volatile prompt waiting and attention
-// lifecycle. It must never persist a waiting-question marker.
-func HandleTaskQuestion(ctx context.Context, awaiter QuestionAwaiter, attention QuestionAttentionRegistry, req TaskQuestionRequest) (askquestion.AskQuestionResolution, error) {
+func HandleTaskQuestion(ctx context.Context, awaiter QuestionAwaiter, req TaskQuestionRequest) (askquestion.AskQuestionResolution, error) {
 	if err := req.Context.validate(); err != nil {
 		return nil, err
 	}
@@ -70,15 +60,8 @@ func HandleTaskQuestion(ctx context.Context, awaiter QuestionAwaiter, attention 
 	if askReq.Origin != askquestion.AskQuestionOriginModelTool || askReq.QuestionBatch == nil {
 		return nil, fmt.Errorf("workflow task question missing batch metadata: operation=ask_question task_id=%s node_id=%s step_id=%s call_id=%s approval=%t", req.Context.Task.ID, req.Context.CurrentNode.NodeID, askReq.StepID, askReq.ToolCallID, askReq.Approval)
 	}
-	askReq.AttentionTarget = TaskQuestionAttentionTarget(req.Context, *askReq.QuestionBatch)
-	resolution, askErr := awaiter.AwaitPromptResolution(ctx, req.Context.SessionID, askReq)
-	if attention != nil {
-		attention.MarkTaskQuestionCleared(*askReq.QuestionBatch, string(askReq.ToolCallID))
-		if askquestion.ShouldSkipRemainingQuestionBatch(askErr, context.Cause(ctx)) {
-			MarkTaskQuestionBatchSkipped(attention, *askReq.QuestionBatch, string(askReq.ToolCallID))
-		}
-	}
-	return resolution, askErr
+	askReq.AttentionTarget = taskQuestionAttentionTarget(req.Context, append([]string(nil), askReq.QuestionBatch.BatchToolCallIDs...))
+	return awaiter.AwaitPromptResolution(ctx, req.Context.SessionID, askReq)
 }
 
 func HandleTaskApprovalQuestion(ctx context.Context, awaiter QuestionAwaiter, attention ApprovalQuestionAttentionRegistry, req TaskQuestionRequest) (askquestion.AskQuestionResolution, error) {
@@ -101,62 +84,13 @@ func HandleTaskApprovalQuestion(ctx context.Context, awaiter QuestionAwaiter, at
 	return resolution, askErr
 }
 
-func PrepareSkippedTaskQuestionBatch(attention QuestionAttentionRegistry, context TaskQuestionContext, batch askquestion.AskQuestionBatchMetadata, occurredAt time.Time) error {
-	if attention == nil {
-		return nil
-	}
-	if err := context.validate(); err != nil {
-		return err
-	}
-	target := TaskQuestionAttentionTarget(context, batch)
-	err := attention.PrepareTaskQuestionBatch(batch, context.SessionID, target, "", occurredAt)
-	MarkTaskQuestionBatchSkipped(attention, batch, "")
-	return err
-}
-
-func MarkTaskQuestionBatchSkipped(attention QuestionAttentionRegistry, batch askquestion.AskQuestionBatchMetadata, materializedAskID string) {
-	if attention == nil {
-		return
-	}
-	for _, askID := range batch.BatchToolCallIDs {
-		if askID == "" || askID == materializedAskID {
-			continue
-		}
-		skipped := batch
-		skipped.BatchToolCallIDs = append([]string(nil), batch.BatchToolCallIDs...)
-		skipped.ToolCallID = runtimeids.ToolCallID(askID)
-		attention.MarkTaskQuestionSkipped(skipped)
-	}
-}
-
-func TaskQuestionAttentionTarget(context TaskQuestionContext, batch askquestion.AskQuestionBatchMetadata) *clientui.AttentionNotificationTarget {
-	return taskQuestionAttentionTarget(context, clientui.AttentionNotificationFocusQuestion, append([]string(nil), batch.BatchToolCallIDs...))
-}
-
 func TaskApprovalQuestionAttentionTarget(context TaskQuestionContext, askID string) *clientui.AttentionNotificationTarget {
-	return taskQuestionAttentionTarget(context, clientui.AttentionNotificationFocusQuestion, []string{strings.TrimSpace(askID)})
+	return taskQuestionAttentionTarget(context, []string{strings.TrimSpace(askID)})
 }
 
-func taskQuestionAttentionTarget(context TaskQuestionContext, focusKind clientui.AttentionNotificationFocusKind, askIDs []string) *clientui.AttentionNotificationTarget {
-	nodeID := string(context.CurrentNode.NodeID)
-	workflowID := context.Task.WorkflowID
-	target := &clientui.AttentionNotificationTarget{
-		Kind:          clientui.AttentionNotificationTargetWorkflowTask,
-		ProjectID:     strings.TrimSpace(context.Task.ProjectID),
-		WorkflowID:    &workflowID,
-		TaskID:        strings.TrimSpace(string(context.Task.ID)),
-		TaskShortID:   strings.TrimSpace(context.Task.ShortID),
-		TaskTitle:     strings.TrimSpace(context.Task.Title),
-		SessionID:     strings.TrimSpace(context.SessionID),
-		CurrentNodeID: &nodeID,
-		Focus: &clientui.AttentionNotificationTaskDetailFocus{
-			Kind:   focusKind,
-			AskIDs: askIDs,
-		},
-	}
-	if branchKey, branchScoped := context.CurrentNode.TransitionBranchKey(); branchScoped {
-		value := string(branchKey)
-		target.CurrentNodeBranchKey = &value
-	}
-	return target
+func taskQuestionAttentionTarget(context TaskQuestionContext, askIDs []string) *clientui.AttentionNotificationTarget {
+	task := context.Task
+	target := workflowTaskTarget(task.ProjectID, task.WorkflowID, context.CurrentNode, task.ShortID, task.Title, new(strings.TrimSpace(context.SessionID)),
+		clientui.AttentionNotificationTaskDetailFocus{Kind: clientui.AttentionNotificationFocusQuestion, AskIDs: askIDs})
+	return &target
 }

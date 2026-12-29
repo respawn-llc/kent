@@ -2,14 +2,16 @@ package registry
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -81,38 +83,23 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	settings := config.DefaultOnboardingSettings()
 	settings.Model = "gpt-6-sol"
 	settings = testsetup.ProviderSettings(settings)
-	filesystemContext, err := runtimewire.NewFilesystemContext(
-		workspaceRoot,
-		workspaceRoot,
-		"exact-scope-test",
-	)
-	if err != nil {
-		t.Fatalf("new filesystem context: %v", err)
-	}
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
-		Settings:              settings,
-		FilesystemContext:     filesystemContext,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		Client:                exactScopeTaskWakeClient{},
+	plan := sessionfixture.WorkspacePlan(t, workspaceRoot, "exact-scope-test", exactScopeTaskWakeClient{}, launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("new runtime plan: %v", err)
-	}
 	events := &exactScopeTaskWakeEvents{}
-	registry := NewRuntimeRegistry(nil).WithWorkflowEventPublisher(events.publish)
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:   persistenceRoot,
-		OpenRunLog:        testsetup.OpenMemoryRunLog,
-		ConfigLoaders:     testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(persistenceRoot, workspaceRoot, settings, testsetup.OmitReviewerContextWindow)),
-		ResourceLifecycle: registry,
-		StoreOptions:      persistence.Options(),
-	})
-	t.Cleanup(func() {
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close authority: %v", err)
+	wakeFailure := errors.New("Workflow notification failed")
+	registry := NewRuntimeRegistry(nil).WithWorkflowEventPublisher(func(ctx context.Context, event workflowcontract.Event) error {
+		if event.Action == workflowcontract.EventActionQuestionWaiting && event.RelatedIDs[1] == "failed-wake" {
+			return wakeFailure
 		}
+		return events.publish(ctx, event)
+	})
+	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(persistenceRoot, workspaceRoot, settings, testsetup.OmitReviewerContextWindow))
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
+		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil, loaders),
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		ResourceLifecycle:  registry,
+		StoreOptions:       persistence.Options(),
 	})
 	_, err = authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
 		SessionID: sessionID,
@@ -155,9 +142,11 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		Workflow: &sessionruntime.WorkflowAgentExecution{
 			Reference: workflowRef,
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Instructions: workflowruntime.TaskInstructions{
-					CurrentNode: workflowRef.CurrentNode,
-					WorkflowID:  workflowRef.WorkflowID,
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{
+						CurrentNode: workflowRef.CurrentNode,
+						WorkflowID:  workflowRef.WorkflowID,
+					},
 				},
 			},
 		},
@@ -208,6 +197,15 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		cleared.RelatedIDs[1] != string(request.ToolCallID) {
 		t.Fatalf("workflow cleared event = %+v", cleared)
 	}
+	failed := request
+	failed.ToolCallID = "failed-wake"
+	if err := registry.PromptPendingScope(workflowHandle.Scope(), failed, time.Now().UTC()); !errors.Is(err, wakeFailure) {
+		t.Fatalf("workflow wake failure: %v", err)
+	}
+	if pending := registry.ListPendingPrompts(sessionID.String()); len(pending) != 0 {
+		t.Fatalf("pending after failed publication: %+v", pending)
+	}
+	beforeNonWorkflow := len(events.snapshot())
 	if err := workflowHandle.Stop(t.Context()); err != nil {
 		t.Fatalf("stop workflow execution: %v", err)
 	}
@@ -232,7 +230,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	if err := <-nonWorkflowPromptDone; err != nil {
 		t.Fatalf("non-workflow prompt projection: %v", err)
 	}
-	if projected := events.snapshot(); len(projected) != 2 {
+	if projected := events.snapshot(); len(projected) != beforeNonWorkflow {
 		t.Fatalf("non-workflow wake events = %+v, want workflow event only", projected)
 	}
 	nonWorkflowResource, ok := nonWorkflowHandle.Scope().Resource()

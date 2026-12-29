@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,6 +22,9 @@ func TestProjectListPathDisplay(t *testing.T) {
 	home := filepath.Dir(root)
 	t.Setenv("HOME", home)
 	t.Chdir(fixture.a.CanonicalRoot)
+	t.Run("JSON pages", func(t *testing.T) {
+		assertProjectListJSONPages(t, fixture)
+	})
 	var out, stderr bytes.Buffer
 	if code := projectListSubcommand(nil, &out, &stderr); code != 0 {
 		t.Fatalf("project list exited %d: %s", code, &stderr)
@@ -70,6 +74,49 @@ func TestProjectListPathDisplay(t *testing.T) {
 		}
 	}
 	t.Fatalf("project list JSON omitted the key, UUID, or canonical path: %s", &out)
+}
+
+func assertProjectListJSONPages(t *testing.T, fixture worktreeCommandFixture) {
+	t.Helper()
+	seen := make(map[string]bool)
+	for offset, wantRows := range []int{1, 1, 0} {
+		var out, stderr bytes.Buffer
+		if code := projectListSubcommand([]string{"--json", "--limit", "1", "--offset", strconv.Itoa(offset)}, &out, &stderr); code != 0 {
+			t.Fatalf("project list offset %d exited %d: %s", offset, code, &stderr)
+		}
+		var projects []projectIdentityOutput
+		if err := json.Unmarshal(out.Bytes(), &projects); err != nil {
+			t.Fatal(err)
+		}
+		if projects == nil || len(projects) != wantRows {
+			t.Fatalf("page at offset %d = %s, want %d projects", offset, &out, wantRows)
+		}
+		for _, project := range projects {
+			if seen[project.ID] {
+				t.Fatalf("Project %s appeared on multiple pages", project.ID)
+			}
+			seen[project.ID] = true
+		}
+		wantContinuation := ""
+		if offset == 0 {
+			wantContinuation = nextOffsetLine(1) + "\n"
+		}
+		if stderr.String() != wantContinuation {
+			t.Fatalf("continuation at offset %d = %q, want %q", offset, &stderr, wantContinuation)
+		}
+	}
+	if !seen[fixture.a.ProjectID] || !seen[fixture.other.ProjectID] {
+		t.Fatalf("unexpected listed Projects: %v", seen)
+	}
+}
+
+func TestProjectListRejectsInvalidPagination(t *testing.T) {
+	for _, args := range [][]string{{"--offset", "-1"}, {"--offset", "2147483648"}, {"--limit", "0"}, {"--limit", "101"}} {
+		var out, stderr bytes.Buffer
+		if code := projectListSubcommand(args, &out, &stderr); code != 2 {
+			t.Fatalf("project list %v exited %d: %s", args, code, &stderr)
+		}
+	}
 }
 
 func TestWorktreeListPathDisplayPreservesNonPathSelectors(t *testing.T) {

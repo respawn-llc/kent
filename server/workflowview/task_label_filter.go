@@ -7,14 +7,10 @@ import (
 	"slices"
 
 	"core/server/metadata/sqlitegen"
+	"core/server/workflowstore"
 	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-	"core/shared/serverapi"
 )
-
-type workflowProjectLabelByIDReader interface {
-	ListProjectLabelsByIDs(context.Context, []string) ([]sqlitegen.ListProjectLabelsByIDsRow, error)
-}
 
 type workflowTaskLabelFilterQueryArgs struct {
 	kind                 string
@@ -25,7 +21,7 @@ type workflowTaskLabelFilterQueryArgs struct {
 
 func resolveWorkflowTaskLabelFilter(
 	ctx context.Context,
-	queries workflowProjectLabelByIDReader,
+	queries *sqlitegen.Queries,
 	projectID string,
 	filter *taskpb.LabelFilter,
 ) (workflowTaskLabelFilterQueryArgs, error) {
@@ -45,26 +41,8 @@ func resolveWorkflowTaskLabelFilter(
 		slices.Sort(excludedLabelIDs)
 		allLabelIDs := append(append([]string{}, labelIDs...), excludedLabelIDs...)
 		slices.Sort(allLabelIDs)
-		rows, err := queries.ListProjectLabelsByIDs(ctx, allLabelIDs)
-		if err != nil {
+		if err := workflowstore.ValidateLabelReferences(ctx, queries, projectID, nil, allLabelIDs); err != nil {
 			return workflowTaskLabelFilterQueryArgs{}, err
-		}
-		projectByLabelID := make(map[string]string, len(rows))
-		for _, row := range rows {
-			projectByLabelID[row.ID] = row.ProjectID
-		}
-		for _, labelID := range allLabelIDs {
-			labelProjectID, exists := projectByLabelID[labelID]
-			if !exists {
-				return workflowTaskLabelFilterQueryArgs{}, &serverapi.WorkflowLabelError{
-					Reason: serverapi.WorkflowLabelErrorReasonLabelNotFound, ProjectID: &projectID, LabelID: &labelID,
-				}
-			}
-			if labelProjectID != projectID {
-				return workflowTaskLabelFilterQueryArgs{}, &serverapi.WorkflowLabelError{
-					Reason: serverapi.WorkflowLabelErrorReasonWrongProject, ProjectID: &projectID, LabelID: &labelID,
-				}
-			}
 		}
 	}
 	included, err := json.Marshal(labelIDs)

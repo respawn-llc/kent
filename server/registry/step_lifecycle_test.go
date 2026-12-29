@@ -13,13 +13,14 @@ import (
 )
 
 func TestStepLifecyclePublishesRegistryLiveActivity(t *testing.T) {
+	registry := NewRuntimeRegistry(nil)
+	sink := runtimewire.NewStepLifecycle(registry)
 	for kind, wantKind := range map[runtime.ActiveKind]runtimepb.ActivityActiveKind{
 		runtime.ActiveKindGoalLoop:           runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_GOAL_LOOP,
 		runtime.ActiveKindUserShell:          runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_SHELL,
 		runtime.ActiveKindRuntimeMaintenance: runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_RUNTIME_MAINTENANCE,
 	} {
 		t.Run(string(kind), func(t *testing.T) {
-			registry := NewRuntimeRegistry(nil)
 			store := newRegistryTestSession(t, t.TempDir(), "workspace", t.TempDir())
 			metadata := testharness.OpenStore(t, filepath.Dir(store.Dir()))
 			testharness.ImportSessionProjectWorkspaceContext(t, metadata, store)
@@ -31,7 +32,7 @@ func TestStepLifecyclePublishesRegistryLiveActivity(t *testing.T) {
 				Model:                         "gpt-6-sol",
 				ThinkingLevel:                 "medium",
 				ProjectWorkspaceContextReader: metadata,
-				StepLifecycle:                 runtimewire.NewStepLifecycleSink(store.Identity().ID.String(), registry),
+				StepLifecycle:                 sink,
 			})
 			if err != nil {
 				t.Fatal(err)

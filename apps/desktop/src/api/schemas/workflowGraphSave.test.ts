@@ -8,7 +8,7 @@ import { workflowSavePreview } from "../clientWorkflowProjection";
 
 const edgeID = "40000000-0000-4000-8000-000000000001";
 
-it("preserves graph impact and blocker identities through generated validation", () => {
+it("preserves graph removal counts and blocker identities through generated validation", () => {
   const reference = { entityType: GraphEntityType.WORKFLOW_GRAPH_ENTITY_TYPE_EDGE, entityId: edgeID };
   const preview = create(GraphSavePreviewSuccessSchema, {
     changed: true,
@@ -25,8 +25,7 @@ it("preserves graph impact and blocker identities through generated validation",
     ],
   });
   expect(workflowSavePreview(validate(GraphSavePreviewSuccessSchema, preview))).toMatchObject({
-    changed: true,
-    impact: { removedEntities: [{ entityID: edgeID, entityType: "edge" }] },
+    impact: { removedEdgeCount: 1 },
     blockers: [{ affectedEntities: [{ entityID: edgeID, entityType: "edge" }] }],
   });
 });

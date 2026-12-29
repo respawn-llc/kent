@@ -63,38 +63,3 @@ func (value *CommittedAtUnixMs) UnmarshalJSON(data []byte) error {
 	*value = CommittedAtUnixMs(raw)
 	return nil
 }
-
-type committedAtUnixMsField struct {
-	value   CommittedAtUnixMs
-	present bool
-}
-
-func (field *committedAtUnixMsField) UnmarshalJSON(data []byte) error {
-	var value CommittedAtUnixMs
-	if err := value.UnmarshalJSON(data); err != nil {
-		return err
-	}
-	field.value = value
-	field.present = true
-	return nil
-}
-
-// DecodeCommittedAtUnixMsField applies encoding/json's case-insensitive field
-// matching while retaining presence and rejecting null, including when a
-// differently-cased duplicate appears anywhere in the object.
-func DecodeCommittedAtUnixMsField(data []byte, fieldName string) (*CommittedAtUnixMs, bool, error) {
-	if fieldName != "committed_at_unix_ms" {
-		return nil, false, fmt.Errorf("unsupported committed-time field %q", fieldName)
-	}
-	var decoded struct {
-		CommittedAt committedAtUnixMsField `json:"committed_at_unix_ms"`
-	}
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return nil, false, err
-	}
-	if !decoded.CommittedAt.present {
-		return nil, false, nil
-	}
-	value := decoded.CommittedAt.value
-	return &value, true, nil
-}

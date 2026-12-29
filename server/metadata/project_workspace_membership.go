@@ -16,6 +16,14 @@ import (
 // resolved absolute path. A nil Workspace means the Project has no attachment
 // containing that path; missing Projects and failed reads are errors.
 func (s *Store) FindContainingProjectWorkspace(ctx context.Context, projectID, resolvedPath string) (*sqlitegen.Workspace, error) {
+	paths, err := ancestorPaths(resolvedPath)
+	if err != nil {
+		return nil, err
+	}
+	return containingProjectWorkspace(ctx, s.queries, projectID, paths)
+}
+
+func ancestorPaths(resolvedPath string) ([]string, error) {
 	if !filepath.IsAbs(resolvedPath) {
 		return nil, errors.New("Workspace membership requires an absolute resolved path")
 	}
@@ -26,11 +34,15 @@ func (s *Store) FindContainingProjectWorkspace(ctx context.Context, projectID, r
 			break
 		}
 	}
+	return ancestors, nil
+}
+
+func containingProjectWorkspace(ctx context.Context, q *sqlitegen.Queries, projectID string, ancestors []string) (*sqlitegen.Workspace, error) {
 	encoded, err := json.Marshal(ancestors)
 	if err != nil {
 		return nil, err
 	}
-	row, err := s.queries.FindContainingProjectWorkspace(ctx, sqlitegen.FindContainingProjectWorkspaceParams{
+	row, err := q.FindContainingProjectWorkspace(ctx, sqlitegen.FindContainingProjectWorkspaceParams{
 		ProjectID: projectID, AncestorsJson: string(encoded),
 	})
 	if errors.Is(err, sql.ErrNoRows) {

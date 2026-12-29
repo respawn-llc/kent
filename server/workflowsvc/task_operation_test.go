@@ -2,6 +2,8 @@ package workflowsvc
 
 import (
 	"context"
+	"core/server/worktreeservice"
+	"core/shared/workflowcontract"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -160,7 +162,7 @@ func admitWorkflowServiceTask(ctx context.Context, service *Service, taskID work
 		return workflowstore.StartTaskResult{}, err
 	}
 	return service.currentNodeExecution.StartTask(ctx, taskID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 	})
 }
@@ -202,12 +204,12 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	ref, oid := "HEAD", strings.Repeat("a", 40)
 	root, worktreeID := filepath.Join(t.TempDir(), "managed"), "worktree-"+task.Task.Id
 	targets := &recordingExecutionTargetInfrastructure{
-		resolution: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeHead, RequestedRef: &ref, CommitOID: &oid, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
-		materialize: func(id workflow.TaskID) (ExecutionTargetMaterialization, error) {
+		resolution: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeHead, RequestedRef: &ref, CommitOID: &oid, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		materialize: func(id workflow.TaskID) (worktree.TaskWorktreeMaterialization, error) {
 			close(entered)
 			<-release
 			bindWorkflowServiceManagedWorktree(t, ctx, metadataStore, binding.WorkspaceID, id, worktreeID, root, false)
-			return ExecutionTargetMaterialization{RetainedRoot: &workflowstore.ManagedExecutionRoot{WorktreeID: worktreeID, Root: root}}, nil
+			return testMaterialization(worktreeID, root), nil
 		},
 	}
 	service.executionTargets = targets
@@ -290,7 +292,7 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	if err != nil || !reflect.DeepEqual(after, afterDuplicate) {
 		t.Fatalf("duplicate Start changed Current Nodes: %+v, %v", afterDuplicate, err)
 	}
-	if len(targets.setupRequirements) != 1 {
-		t.Fatalf("accepted Start ran setup %d times", len(targets.setupRequirements))
+	if targets.setupAttempts != 1 {
+		t.Fatalf("accepted Start ran setup %d times", targets.setupAttempts)
 	}
 }

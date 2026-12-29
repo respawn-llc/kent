@@ -3,7 +3,6 @@ package serverapi
 import (
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 
 	"core/shared/runtimeids"
@@ -55,17 +54,6 @@ func (p ProjectReference) Validate() error {
 		return errors.New("project name is required")
 	}
 	return nil
-}
-
-func (e *SessionRetargetError) SortedCandidateProjects() []ProjectReference {
-	if e == nil {
-		return nil
-	}
-	sorted := append([]ProjectReference(nil), e.CandidateProjects...)
-	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].ID < sorted[j].ID
-	})
-	return sorted
 }
 
 func sessionRetargetReasonLabel(reason SessionRetargetErrorReason) string {

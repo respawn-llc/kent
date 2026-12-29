@@ -408,7 +408,7 @@ func TestCurrentEventLogPreservesValidFinalRecordWithoutNewline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create record: %v", err)
 	}
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode record: %v", err)
 	}
@@ -831,7 +831,7 @@ func appendCurrentTestBytes(t *testing.T, path string, payload []byte) int64 {
 
 func appendCurrentTestRecord(t *testing.T, path string, record EventRecord) int64 {
 	t.Helper()
-	line, err := encodeEventRecordV1(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV1, record)
 	if err != nil {
 		t.Fatalf("encode raw current event record: %v", err)
 	}

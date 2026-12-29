@@ -194,8 +194,7 @@ func projectDeleteHasUnfinishedWork(ctx context.Context, operations projectDelet
 		return false, nil
 	}
 	task := response.Tasks[0]
-	if task.Status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE ||
-		task.Status.NativeState == taskpb.TaskNativeState_TASK_NATIVE_STATE_TERMINAL {
+	if task.Status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE {
 		return false, errors.New("project deletion task preflight returned an invalid task status")
 	}
 	return true, nil

@@ -127,6 +127,13 @@ func (m *uiModel) ongoingFrameInput() ongoing.FrameInput {
 		}
 		sections = append(sections, ongoing.FrameSection{Kind: kind, Lines: append([]string(nil), lines...)})
 	}
+	if m.ask.hasCurrent() {
+		lines := joinFacts(compactNonEmptyStrings(transcriptPromptQuestion(m.ask.current.prompt)))
+		for _, queued := range m.ask.queue {
+			lines = append(lines, joinFacts(compactNonEmptyStrings(transcriptPromptQuestion(queued.prompt)))...)
+		}
+		appendSection(ongoing.FrameSectionPendingPrompt, terminalSafeFrameLinesForWidth(lines, width))
+	}
 	inputPane := layout.inputPaneProjectionWithBudget(width, max(1, height-3), style)
 	if entries := layout.queuedMessages(); len(entries) > 0 {
 		sections = append(sections, ongoing.FrameSection{

@@ -12,8 +12,9 @@ func ActiveStepFromRuntimeSnapshot(snapshot *runtime.RunSnapshot) *ActiveStepSna
 		return nil
 	}
 	return &ActiveStepSnapshot{
-		StepID:     snapshot.StepID,
-		ActiveKind: MustClientActiveKindFromRuntime(snapshot.ActiveKind),
+		StepID:                snapshot.StepID,
+		ActiveKind:            MustClientActiveKindFromRuntime(snapshot.ActiveKind),
+		OwningAgentTurnStepID: snapshot.OwningAgentTurnStepID,
 	}
 }
 

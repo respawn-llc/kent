@@ -35,6 +35,9 @@ func parseImportReferences(inputs []string, github bool) ([]*taskimportpb.Refere
 				return nil, fmt.Errorf("generic import requires issue URLs: %q", value)
 			}
 			first, last, interval := strings.Cut(value, "-")
+			if !interval {
+				first, last, interval = strings.Cut(value, "..")
+			}
 			number, err := strconv.ParseInt(first, 10, 64)
 			if err != nil || number <= 0 {
 				return nil, fmt.Errorf("invalid issue reference %q", value)
@@ -124,7 +127,7 @@ func taskImportSubcommand(args []string, stdout, stderr io.Writer) int {
 		if errors.As(err, &rejected) && rejected.Detail.WorkspaceBindingAmbiguous != nil {
 			detail := proto.CloneOf(rejected.Detail)
 			ambiguous := protoapi.WorkspaceBindingAmbiguousFromProto(detail.WorkspaceBindingAmbiguous)
-			detail.Diagnostic = presentWorkspaceAmbiguity(ctx, remote, ambiguous, rerunWithProject).Error()
+			detail.Diagnostic = presentWorkspaceAmbiguity(ambiguous, rerunWithProject).Error()
 			err = &serverapi.TaskImportError{Detail: detail}
 		}
 		return output.finish(result, err)

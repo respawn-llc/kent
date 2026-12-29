@@ -512,7 +512,7 @@ func TestTaskSetupGuidanceContracts(t *testing.T) {
 				},
 				Diagnostic:               "failed twice",
 				ScriptPath:               &script,
-				ExecutionTarget:          &worktreepb.SetupExecutionTargetSelection{Mode: worktreepb.SetupExecutionTargetMode_WORKTREE_SETUP_EXECUTION_TARGET_MODE_HEAD},
+				ExecutionTarget:          &worktreepb.SetupExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 				RetainedWorktree:         taskContractSetupWorktree("/tmp/retained").GetRegistered(),
 				RetainedPreviousWorktree: &worktreepb.RetainedPreviousWorktree{Worktree: taskContractSetupWorktree("/tmp/previous").GetRegistered()},
 			},
@@ -718,11 +718,7 @@ func equalTaskDependencyDirections(
 }
 
 func taskContractStatus(kind taskpb.TaskStatusKind) *taskpb.TaskStatus {
-	native, err := protoapi.TaskNativeState(kind)
-	if err != nil {
-		panic("invalid task status")
-	}
-	return &taskpb.TaskStatus{Kind: kind, NativeState: native}
+	return &taskpb.TaskStatus{Kind: kind}
 }
 
 func taskContractSetupWorktree(root string) *worktreepb.TopologyEntry {

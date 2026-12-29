@@ -12,17 +12,14 @@ import (
 	"core/server/runlog"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
-	"core/server/tools"
+	"core/shared/clientui"
 	"core/shared/serverapi"
-	"core/shared/textutil"
 )
 
 type API struct {
-	metadataStore            *metadata.Store
-	recoveredWarningProvider func() (string, bool, error)
-	authority                *Authority
-	runtimeClientFactory     runtimewire.RuntimeClientFactory
-	managedWorktreeBaseDir   string
+	metadataStore *metadata.Store
+	authority     *Authority
+	options       APIOptions
 }
 
 type APIOptions struct {
@@ -32,13 +29,7 @@ type APIOptions struct {
 }
 
 func NewAPI(metadataStore *metadata.Store, authority *Authority, options APIOptions) *API {
-	return &API{
-		metadataStore:            metadataStore,
-		recoveredWarningProvider: options.RecoveredWarningProvider,
-		authority:                authority,
-		runtimeClientFactory:     options.RuntimeClientFactory,
-		managedWorktreeBaseDir:   options.ManagedWorktreeBaseDir,
-	}
+	return &API{metadataStore: metadataStore, authority: authority, options: options}
 }
 
 func appendRecoveredWarning(store *session.Store, provider func() (string, bool, error)) error {
@@ -55,25 +46,8 @@ func appendRecoveredWarning(store *session.Store, provider func() (string, bool,
 	if store.Meta().GeneratedRecoveredWarningIssued {
 		return nil
 	}
-	eventLog, err := store.MaterializeEventLog()
-	if err != nil {
-		return err
-	}
-	warningText := warning
-	_, err = eventLog.AppendGeneratedRecoveredWarning(session.LocalEntryRecord{
-		Visibility: session.EntryVisibilityOngoing,
-		Role:       "warning",
-		Text:       &warningText,
-	})
+	_, err = store.AppendGeneratedRecoveredWarning(warning)
 	return err
-}
-
-func applyAgentSelection(store *session.Store, target *session.ChatSettingsState) (bool, error) {
-	if target == nil {
-		return false, nil
-	}
-	result, err := store.CommitChatSettingsState(*target)
-	return result.Changed, err
 }
 
 func (s *API) ActivateSessionRuntime(ctx context.Context, req launch.SessionPlan) (err error) {
@@ -83,6 +57,9 @@ func (s *API) ActivateSessionRuntime(ctx context.Context, req launch.SessionPlan
 	if s == nil || s.authority == nil {
 		return errors.New("session runtime authority is required")
 	}
+	if s.metadataStore == nil {
+		return errors.New("metadata store is required")
+	}
 	identity, err := s.metadataStore.SessionIdentity(ctx, sessionID)
 	if err != nil {
 		return err
@@ -91,53 +68,30 @@ func (s *API) ActivateSessionRuntime(ctx context.Context, req launch.SessionPlan
 	resource, err := s.authority.openRuntime(ctx, RuntimeOpenRequest{
 		SessionID: sessionID,
 	}, func(activationCtx context.Context, store *session.Store) (*AgentRuntimePlan, AgentResourceSelection, error) {
-		agentSelectionChanged := false
+		meta := store.Meta()
+		var selection *session.ChatSettingsState
 		if req.ActivationAgentSelection != nil {
 			target := *req.ActivationAgentSelection
-			target.ConnectionID = store.Meta().ConnectionID
-			var targetErr error
-			agentSelectionChanged, targetErr = applyAgentSelection(store, &target)
+			target.ConnectionID = meta.ConnectionID
+			projected, changed, targetErr := session.ProjectChatSettingsState(meta, target)
 			if targetErr != nil {
 				return nil, nil, targetErr
 			}
+			if changed {
+				selection = &target
+				meta = projected
+			}
 		}
-		persisted := store.Meta().ChatSettings
-		if persisted != nil && req.ThinkingOverrideExplicit {
-			cloned := *persisted
-			cloned.Thinking = nil
-			persisted = &cloned
+		resolved := req
+		if err := resolved.BindChatSettings(meta.ChatSettings); err != nil {
+			return nil, nil, err
 		}
-		current := &session.ChatSettingsOverrides{
-			Supervisor:     textutil.Value(req.ActiveSettings.Reviewer.Frequency),
-			Thinking:       textutil.Value(req.ActiveSettings.ThinkingLevel),
-			Fast:           textutil.Value(req.ActiveSettings.PriorityRequestMode),
-			Questions:      &req.QuestionsEnabled,
-			AutoCompaction: &req.AutoCompactionEnabled,
-		}
-		effective, resolveErr := session.ResolveEffectiveChatSettings(
-			persisted,
-			current,
-			session.ChatSettings{
-				Supervisor:     req.ActiveSettings.Reviewer.Frequency,
-				Thinking:       req.ActiveSettings.ThinkingLevel,
-				Fast:           req.ActiveSettings.PriorityRequestMode,
-				Questions:      req.QuestionsEnabled,
-				AutoCompaction: req.AutoCompactionEnabled,
-			},
-		)
-		if resolveErr != nil {
-			return nil, nil, resolveErr
-		}
-		req.ActiveSettings.Reviewer.Frequency = effective.Supervisor
-		req.ActiveSettings.ThinkingLevel = effective.Thinking
-		req.ActiveSettings.PriorityRequestMode = effective.Fast
-		req.QuestionsEnabled = effective.Questions
-		req.AutoCompactionEnabled = effective.AutoCompaction
-		plan, planErr := s.interactiveRuntimePlan(ctx, req, sessionID.String())
+		resolved.ActivationAgentSelection = selection
+		plan, planErr := s.interactiveRuntimePlan(activationCtx, resolved)
 		if planErr != nil {
 			return nil, nil, planErr
 		}
-		if agentSelectionChanged {
+		if selection != nil {
 			return &plan, ReplaceAgentResource{}, nil
 		}
 		return &plan, OpenAgentResource{}, nil
@@ -152,73 +106,59 @@ func (s *API) ActivateSessionRuntime(ctx context.Context, req launch.SessionPlan
 	return err
 }
 
-func (s *API) interactiveRuntimePlan(ctx context.Context, req launch.SessionPlan, sessionID string) (AgentRuntimePlan, error) {
-	if s == nil || s.metadataStore == nil {
-		return AgentRuntimePlan{}, errors.New("metadata store is required")
-	}
-	target, err := s.metadataStore.ResolveSessionExecutionTarget(ctx, sessionID)
+func (s *API) interactiveRuntimePlan(ctx context.Context, req launch.SessionPlan) (AgentRuntimePlan, error) {
+	planner := launch.Planner{ExecutionTargets: s.metadataStore, SessionProjects: s.metadataStore, ManagedWorktreeRoots: s.metadataStore}
+	execution, err := planner.ResolveExecutionContext(ctx, req.Descriptor.SessionID().String())
 	if err != nil {
 		return AgentRuntimePlan{}, err
 	}
-	if err := context.Cause(ctx); err != nil {
-		return AgentRuntimePlan{}, err
-	}
-	projectID, err := s.metadataStore.ResolveSessionProjectID(ctx, sessionID)
+	req.PreparedExecutionContext = execution
+	options, err := SessionRuntimeOptions(req, s.options.ManagedWorktreeBaseDir, launch.ModeInteractive)
 	if err != nil {
 		return AgentRuntimePlan{}, err
 	}
-	managedWorktreeRoots, err := s.metadataStore.ListManagedWorktreeRoots(ctx)
+	options.ClientFactory = s.options.RuntimeClientFactory
+	options.RecoveredWarningProvider = s.options.RecoveredWarningProvider
+	return NewAgentRuntimePlan(options)
+}
+
+func SessionRuntimeOptions(plan launch.SessionPlan, baseDir string, mode launch.Mode) (AgentRuntimePlanOptions, error) {
+	target := clientui.NormalizeSessionExecutionTarget(plan.ExecutionTarget)
+	if target == nil || target.WorkspaceRoot == "" || target.EffectiveWorkdir == "" {
+		return AgentRuntimePlanOptions{}, fmt.Errorf("session %q requires a workspace and working directory", plan.Descriptor.SessionID())
+	}
+	options, err := RuntimeOptionsForRoot(plan, baseDir, executionRoots(target))
 	if err != nil {
-		return AgentRuntimePlan{}, err
+		return AgentRuntimePlanOptions{}, err
 	}
-	executionRoot := target.WorkspaceRoot
-	var currentWorktreeRoot *string
-	if target.Worktree != nil {
-		executionRoot = target.Worktree.Root
-		root := target.Worktree.Root
-		currentWorktreeRoot = &root
+	source := "interactive"
+	options.AgentSelection = plan.ActivationAgentSelection
+	if mode == launch.ModeHeadless {
+		source = "run_prompt"
+		options.Headless = true
 	}
-	filesystemContext, err := runtimewire.NewFilesystemContext(target.EffectiveWorkdir, executionRoot, projectID)
+	options.StartLogLines = []string{
+		fmt.Sprintf("app.%s.start session_id=%s workspace=%s workdir=%s model=%s", source, plan.Descriptor.SessionID(), target.WorkspaceRoot, target.EffectiveWorkdir, plan.ActiveSettings.Model),
+		fmt.Sprintf("config.settings files=%+v", plan.Source.Files),
+	}
+	for _, line := range runlog.FormatConfigSourceLines(plan.Source.Sources) {
+		options.StartLogLines = append(options.StartLogLines, "config.source "+line)
+	}
+	return options, nil
+}
+
+func RuntimeOptionsForRoot(plan launch.SessionPlan, baseDir string, roots runtimewire.ExecutionRoots) (AgentRuntimePlanOptions, error) {
+	filesystem, err := roots.FilesystemContext(plan.ProjectID, baseDir, plan.ManagedWorktreeRoots)
 	if err != nil {
-		return AgentRuntimePlan{}, err
+		return AgentRuntimePlanOptions{}, err
 	}
-	startLogLines := []string{
-		fmt.Sprintf(
-			"app.interactive.start session_id=%s workspace=%s workdir=%s model=%s",
-			sessionID,
-			target.WorkspaceRoot,
-			target.EffectiveWorkdir,
-			req.ActiveSettings.Model,
-		),
-		fmt.Sprintf(
-			"config.settings files=%+v",
-			req.Source.Files,
-		),
-	}
-	for _, line := range runlog.FormatConfigSourceLines(req.Source.Sources) {
-		startLogLines = append(startLogLines, "config.source "+line)
-	}
-	var managedWorktreePathContext *tools.ManagedWorktreePathContext
-	if strings.TrimSpace(s.managedWorktreeBaseDir) != "" {
-		managedWorktreePathContext, err = tools.NewManagedWorktreePathContext(s.managedWorktreeBaseDir, currentWorktreeRoot, managedWorktreeRoots)
-		if err != nil {
-			return AgentRuntimePlan{}, err
-		}
-	}
-	return NewAgentRuntimePlan(AgentRuntimePlanOptions{
-		ConnectionScope:          req.ConnectionScope,
-		MainWorkspaceRoot:        target.WorkspaceRoot,
-		Settings:                 req.ActiveSettings,
-		EnabledTools:             req.EnabledTools,
-		FilesystemContext:        tools.FilesystemContext{Access: filesystemContext.Access, ManagedWorktree: managedWorktreePathContext},
-		Sources:                  req.Source.Sources,
-		ExplicitToolSelection:    req.ExplicitToolSelection,
-		QuestionsEnabled:         &req.QuestionsEnabled,
-		AutoCompactionEnabled:    &req.AutoCompactionEnabled,
-		ClientFactory:            s.runtimeClientFactory,
-		StartLogLines:            startLogLines,
-		RecoveredWarningProvider: s.recoveredWarningProvider,
-	})
+	return AgentRuntimePlanOptions{
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			RuntimeSettings:   plan.RuntimeSettings,
+			MainWorkspaceRoot: roots.Workspace,
+			FilesystemContext: filesystem,
+		},
+	}, nil
 }
 
 func runtimeUnavailableErr(sessionID string) error {

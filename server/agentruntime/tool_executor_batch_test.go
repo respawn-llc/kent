@@ -57,13 +57,13 @@ func assertWorkflowToolSiblingsConcurrent(t *testing.T, call llm.ToolCall) {
 	publishTestWorkflowExecution(t, engine, testWorkflowConfig(
 		&fakeWorkflowController{}, config.WorkflowCompletionModeTool,
 	))
-	restoreStep := setTestActiveStep(engine, runtimeTestStepID("concurrent-file-tools"))
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		results, err := engine.executeToolCalls(ctx, runtimeTestStepID("concurrent-file-tools"), calls)
+		results, err := engine.executeToolCalls(ctx, activeStepID, calls)
 		if err == nil {
 			if len(results) != len(calls) {
 				err = fmt.Errorf("received %d results, want %d", len(results), len(calls))
@@ -95,19 +95,21 @@ type toolExecutionProbe struct {
 	warnings []tools.ModelWarning
 }
 
-func testResultGroupRosterFromPreparedCalls(calls []executorToolCall) []resultGroupCallIdentity {
-	accepted := acceptedResponseCalls{
-		local: make([]llm.ToolCall, len(calls)),
-		order: make([]acceptedResponseCallRef, len(calls)),
+func (e *Engine) executeToolCalls(ctx context.Context, stepID string, calls []llm.ToolCall) ([]tools.Result, error) {
+	local, err := prepareExecutorToolCalls(e, calls, nil)
+	if err != nil {
+		return nil, err
 	}
-	for index, call := range calls {
-		accepted.local[index] = call.call
-		accepted.order[index] = acceptedResponseCallRef{
-			source: acceptedResponseCallLocal,
-			index:  index,
-		}
+	accepted, err := orderAcceptedCalls(local, nil, nil)
+	if err != nil {
+		return nil, err
 	}
-	return resultGroupRosterFromAcceptedCalls(accepted)
+	return e.executeAcceptedToolCalls(ctx, stepID, accepted)
+}
+
+func (e *Engine) executeAcceptedToolCalls(ctx context.Context, stepID string, calls acceptedResponseCalls) ([]tools.Result, error) {
+	results, _, err := e.executeAcceptedToolCallsCoordinated(ctx, stepID, calls)
+	return results, err
 }
 
 type durabilityToolHandler struct {
@@ -235,8 +237,7 @@ func TestExecuteToolCallsCommitsHandlerErrorAsHonestResult(t *testing.T) {
 		Config{Model: "gpt-6-sol"},
 	)
 
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	results, err := engine.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
 		ID:    "handler-error",
@@ -285,8 +286,7 @@ func TestExecuteSiblingToolCallsIndependentlyAdmitOneApprovalAndCommitOneGroup(t
 		},
 	}
 
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	results, err := engine.executeToolCalls(context.Background(), stepID, calls)
 	if err != nil {

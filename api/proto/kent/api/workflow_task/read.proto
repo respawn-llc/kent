@@ -27,17 +27,6 @@ enum TaskStatusKind {
   TASK_STATUS_KIND_ACTIVE = 8;
 }
 
-enum TaskNativeState {
-  TASK_NATIVE_STATE_UNSPECIFIED = 0;
-  TASK_NATIVE_STATE_TERMINAL = 1;
-  TASK_NATIVE_STATE_WAITING_ASK = 2;
-  TASK_NATIVE_STATE_WAITING_APPROVAL = 3;
-  TASK_NATIVE_STATE_INTERRUPTED = 4;
-  TASK_NATIVE_STATE_RUNNING = 5;
-  TASK_NATIVE_STATE_QUEUED = 6;
-  TASK_NATIVE_STATE_ACTIVE = 7;
-}
-
 enum TaskAttentionKind {
   TASK_ATTENTION_KIND_UNSPECIFIED = 0;
   TASK_ATTENTION_KIND_QUESTION = 1;
@@ -588,28 +577,11 @@ message TaskStatus {
     defined_only: true
     not_in: [0]
   }];
-  TaskNativeState native_state = 2 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
-  }];
   repeated string node_ids = 3 [(buf.validate.field).repeated.items.string.min_len = 1];
   repeated TaskAttentionKind attention_types = 4 [(buf.validate.field).repeated.items.enum = {
     defined_only: true
     not_in: [0]
   }];
-
-  option (buf.validate.message).cel = {
-    id: "kent.workflow_task.status_native_state"
-    message: "status kind and native state must match"
-    expression:
-      "(this.kind == 1 && this.native_state == 1) || "
-      "(this.kind == 2 && this.native_state == 2) || "
-      "(this.kind == 3 && this.native_state == 3) || "
-      "(this.kind == 4 && this.native_state == 4) || "
-      "(this.kind == 5 && this.native_state == 5) || "
-      "(this.kind == 6 && this.native_state == 6) || "
-      "(this.kind in [7, 8] && this.native_state == 7)"
-  };
 }
 
 message TaskActions {

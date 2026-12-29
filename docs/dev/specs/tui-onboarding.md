@@ -42,7 +42,7 @@
 - The defaults path writes the default configuration.
 - Generated configuration model examples must use the configured main model. If that model cannot be determined, the example may use GPT-6 Luna.
 - Generated configuration context-window examples must use the configured main model's context window.
-- For Grok connections, the default model must be Grok 4.7. Other connections must default to GPT-6.1 Sol with a 272,000-token context window.
+- Grok connections must default to Grok 4.7. DeepSeek connections must default to `deepseek-flash`. All other connections must use the [global model default](core-runtime-tools.md#authentication-and-configuration) with a 272,000-token context window.
 - When Supervisor is enabled, the Defaults option uses GPT-6 Luna on first-party OpenAI connections and the primary model on other providers.
 - Custom setup must pre-fill Supervisor with the primary model.
 - Custom setup must use the selected Supervisor model at finalization.
@@ -63,7 +63,7 @@
 - The TUI must seed operational setup choices from server-provided facts, not client configuration. Setup facts must include only the values needed by the human-facing setup flow. The server must own operational settings outside that flow and must not send them through the client for storage.
 - Capability Facts must not wait for an in-progress startup activation to publish newer settings. A separate setup attempt may observe a newer published snapshot.
 - Model facts include the complete built-in known-model list and each model's capabilities.
-- GPT-6 Astra, GPT-6.1 Sol, GPT-6 Sol, and GPT-6 Luna must use a 272,000-token default context window. Their optional large window must be 872,000 tokens for ChatGPT subscription connections and 1,050,000 tokens for OpenAI API-key connections. Setup must display and persist the window for the selected connection.
+- GPT-6.3 Astra, GPT-6 Astra, GPT-6.1 Sol, GPT-6 Sol, and GPT-6 Luna must use a 272,000-token default context window. Their optional large window must be 872,000 tokens for ChatGPT subscription connections and 1,050,000 tokens for OpenAI API-key connections. Setup must display and persist the window for the selected connection.
 - Model facts include one fallback for non-empty unknown model names, so every client applies the same behavior.
 - Provider capability facts cover both the current effective provider and explicit provider choices.
 - An unknown explicit provider fails with an unsupported-provider error. Kent must not replace it with the current provider.

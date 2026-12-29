@@ -77,7 +77,6 @@ func TestCompleteCurrentNodeMaterializesChainedInputsAndPriorTransitionParameter
 	}
 	if !doneResult.CommitReceipt.Committed ||
 		len(doneResult.AutomaticIntents) != 0 ||
-		doneResult.SourceSessionID == nil || *doneResult.SourceSessionID != *audit.SessionID ||
 		doneResult.SessionReuseClassification != workflow.SessionReuseNone {
 		t.Fatalf("terminal completion outcome = %+v, want complete no-successor facts", doneResult)
 	}
@@ -309,11 +308,11 @@ func TestResolveCurrentNodeStartContextUsesLatestSourceSessionAfterRepeatedVisit
 		retryGroupID := testTransitionGroupID("group-review-retry-" + workflowID.String())
 		alternateGroupID := testTransitionGroupID("group-plan-alternate-" + workflowID.String())
 		req.TransitionGroups = append(req.TransitionGroups,
-			TransitionGroupRecord{ID: retryGroupID, WorkflowID: workflowID, SourceNodeID: workflow.NodeIDOf(review), TransitionID: "retry", DisplayName: "Retry"},
-			TransitionGroupRecord{ID: alternateGroupID, WorkflowID: workflowID, SourceNodeID: workflow.NodeIDOf(plan), TransitionID: "alternate", DisplayName: "Alternate"},
+			workflow.TransitionGroup{ID: retryGroupID, WorkflowID: workflowID, SourceNodeID: workflow.NodeIDOf(review), TransitionID: "retry", DisplayName: "Retry"},
+			workflow.TransitionGroup{ID: alternateGroupID, WorkflowID: workflowID, SourceNodeID: workflow.NodeIDOf(plan), TransitionID: "alternate", DisplayName: "Alternate"},
 		)
 		req.Edges = append(req.Edges,
-			EdgeRecord{
+			workflow.Edge{
 				ID:                testEdgeID("edge-review-retry-" + workflowID.String()),
 				WorkflowID:        workflowID,
 				TransitionGroupID: retryGroupID,
@@ -324,7 +323,7 @@ func TestResolveCurrentNodeStartContextUsesLatestSourceSessionAfterRepeatedVisit
 				ContextMode:       workflow.ContextModeNewSession,
 				PromptTemplate:    "Retry.",
 			},
-			EdgeRecord{
+			workflow.Edge{
 				ID:                testEdgeID("edge-plan-alternate-" + workflowID.String()),
 				WorkflowID:        workflowID,
 				TransitionGroupID: alternateGroupID,
@@ -497,14 +496,14 @@ func TestCompleteCurrentNodePreservesPathSpecificPriorParametersAcrossLoop(t *te
 			Description: "Audit findings.", Purpose: workflow.ParameterPurposeOrdinary,
 		}}
 		reworkGroupID := testTransitionGroupID("group-rework-" + workflowID.String())
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           reworkGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(audit),
 			TransitionID: "rework",
 			DisplayName:  "Rework",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-rework-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: reworkGroupID,
@@ -584,14 +583,14 @@ func TestCompleteCurrentNodeJoinCarriesPriorParametersAndMaterializesJoinOutput(
 			req.Edges[index].TargetNodeID = auditID
 			req.Edges[index].PromptTemplate = "Audit {{.Params.synthesize.joined}} from {{.Params.split.summary}} and {{.Params.split.commentary}}."
 		}
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           auditGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: auditID,
 			TransitionID: "audit_done",
 			DisplayName:  "Done",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-audit-done-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: auditGroupID,
@@ -893,14 +892,14 @@ func TestResolveCurrentNodeStartContextRendersEmptyForAmbiguousFanoutSessionScop
 		splitB := edgeByKey(t, def, "split_b")
 		workflowGraphSaveEdgeRecord(t, req.Edges, splitB.ID).TargetNodeID = workflow.NodeIDOf(implA)
 		shortcutGroupID := testTransitionGroupID("group-plan-shortcut-" + workflowID.String())
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           shortcutGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: workflow.NodeIDOf(plan),
 			TransitionID: "shortcut",
 			DisplayName:  "Shortcut",
 		})
-		req.Edges = append(req.Edges, EdgeRecord{
+		req.Edges = append(req.Edges, workflow.Edge{
 			ID:                testEdgeID("edge-plan-shortcut-" + workflowID.String()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: shortcutGroupID,
@@ -1000,7 +999,7 @@ func TestCompleteCurrentNodeJoinDerivesProvidersFromThreeIncomingBranches(t *tes
 			DisplayName:  "Implement C",
 			SubagentRole: "coder",
 		})
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID:           branchCGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: branchCID,
@@ -1008,7 +1007,7 @@ func TestCompleteCurrentNodeJoinDerivesProvidersFromThreeIncomingBranches(t *tes
 			DisplayName:  "Join",
 		})
 		req.Edges = append(req.Edges,
-			EdgeRecord{
+			workflow.Edge{
 				ID:                testEdgeID("edge-split-c-" + workflowID.String()),
 				WorkflowID:        workflowID,
 				TransitionGroupID: testTransitionGroupID("group-split-" + workflowID.String()),
@@ -1017,7 +1016,7 @@ func TestCompleteCurrentNodeJoinDerivesProvidersFromThreeIncomingBranches(t *tes
 				ContextMode:       workflow.ContextModeNewSession,
 				PromptTemplate:    "C.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
 			},
-			EdgeRecord{
+			workflow.Edge{
 				ID:                testEdgeID("edge-join-c-" + workflowID.String()),
 				WorkflowID:        workflowID,
 				TransitionGroupID: branchCGroupID,
@@ -1122,16 +1121,16 @@ func createMaterializedCurrentNodeWorkflow(t *testing.T, ctx context.Context, st
 			},
 		)
 		req.TransitionGroups = append(req.TransitionGroups,
-			TransitionGroupRecord{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: workflow.NodeIDOf(start), TransitionID: "start", DisplayName: "Start"},
-			TransitionGroupRecord{ID: reviewGroupID, WorkflowID: created.ID, SourceNodeID: planID, TransitionID: "review", DisplayName: "Review"},
-			TransitionGroupRecord{ID: auditGroupID, WorkflowID: created.ID, SourceNodeID: reviewID, TransitionID: "audit", DisplayName: "Audit"},
-			TransitionGroupRecord{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: auditID, TransitionID: "done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: workflow.NodeIDOf(start), TransitionID: "start", DisplayName: "Start"},
+			workflow.TransitionGroup{ID: reviewGroupID, WorkflowID: created.ID, SourceNodeID: planID, TransitionID: "review", DisplayName: "Review"},
+			workflow.TransitionGroup{ID: auditGroupID, WorkflowID: created.ID, SourceNodeID: reviewID, TransitionID: "audit", DisplayName: "Audit"},
+			workflow.TransitionGroup{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: auditID, TransitionID: "done", DisplayName: "Done"},
 		)
 		req.Edges = append(req.Edges,
-			EdgeRecord{ID: testEdgeID("edge-start-" + created.ID.String()), WorkflowID: created.ID, TransitionGroupID: startGroupID, Key: "start", TargetNodeID: planID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Plan the work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-review-" + created.ID.String()), WorkflowID: created.ID, TransitionGroupID: reviewGroupID, Key: "review", TargetNodeID: reviewID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Review {{.Params.summary}}.", Parameters: []workflow.Parameter{{Key: "summary", Description: "Review summary.", Purpose: workflow.ParameterPurposeOrdinary}}, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-audit-" + created.ID.String()), WorkflowID: created.ID, TransitionGroupID: auditGroupID, Key: "audit", TargetNodeID: auditID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Audit {{.Params.review.summary}}.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
-			EdgeRecord{ID: testEdgeID("edge-done-" + created.ID.String()), WorkflowID: created.ID, TransitionGroupID: doneGroupID, Key: "done", TargetNodeID: workflow.NodeIDOf(done), ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-start-" + created.ID.String()), WorkflowID: created.ID, TransitionGroupID: startGroupID, Key: "start", TargetNodeID: planID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Plan the work.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-review-" + created.ID.String()), WorkflowID: created.ID, TransitionGroupID: reviewGroupID, Key: "review", TargetNodeID: reviewID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Review {{.Params.summary}}.", Parameters: []workflow.Parameter{{Key: "summary", Description: "Review summary.", Purpose: workflow.ParameterPurposeOrdinary}}, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-audit-" + created.ID.String()), WorkflowID: created.ID, TransitionGroupID: auditGroupID, Key: "audit", TargetNodeID: auditID, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Audit {{.Params.review.summary}}.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
+			workflow.Edge{ID: testEdgeID("edge-done-" + created.ID.String()), WorkflowID: created.ID, TransitionGroupID: doneGroupID, Key: "done", TargetNodeID: workflow.NodeIDOf(done), ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured},
 		)
 	})
 	return created.ID

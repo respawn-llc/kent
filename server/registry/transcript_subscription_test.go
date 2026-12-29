@@ -20,7 +20,7 @@ func init() {
 	transcriptContractViolationsPanic = true
 }
 
-func transcriptBrokerHydration(t *testing.T) *transcriptpb.Event {
+func transcriptBrokerHydration(t *testing.T) func() (*transcriptpb.Hydration, error) {
 	t.Helper()
 	sessionID, err := runtimeids.ParseSessionID("11111111-1111-4111-8111-111111111111")
 	if err != nil {
@@ -46,7 +46,7 @@ func transcriptBrokerHydration(t *testing.T) *transcriptpb.Event {
 		},
 		TailSegment: &transcriptpb.TailSegment{Entries: []*transcriptpb.CommittedRow{}},
 	}
-	return &transcriptpb.Event{Payload: &transcriptpb.Event_Hydration{Hydration: hydration}}
+	return func() (*transcriptpb.Hydration, error) { return hydration, nil }
 }
 
 func transcriptBrokerDiagnostic(code transcriptpb.OperationalDiagnosticCode, detail string) *transcriptpb.Event {
@@ -66,7 +66,7 @@ func mustRegistryStepID(t *testing.T) runtimeids.StepID {
 }
 
 func TestTranscriptSubscriptionBrokerSequencesEachSubscriberFromHydration(t *testing.T) {
-	broker := newTranscriptSubscriptionBroker()
+	broker := new(sessionFeedSequencer)
 	first, err := broker.Subscribe(transcriptBrokerHydration(t))
 	if err != nil {
 		t.Fatalf("Subscribe first: %v", err)
@@ -108,13 +108,18 @@ func TestTranscriptSubscriptionBrokerSequencesEachSubscriberFromHydration(t *tes
 
 func TestTranscriptSubscriptionBrokerCloseAndOverflowUseTerminalErrors(t *testing.T) {
 	t.Run("broker close", func(t *testing.T) {
-		broker := newTranscriptSubscriptionBroker()
+		broker := new(sessionFeedSequencer)
 		sub, err := broker.Subscribe(transcriptBrokerHydration(t))
 		if err != nil {
 			t.Fatalf("Subscribe: %v", err)
 		}
-		_ = nextTranscriptMessage(t, sub)
-		broker.Close(io.EOF)
+		id := nextTranscriptMessage(t, sub).Event.GetHydration().SessionIdentity.SessionId
+		if err := broker.Close(id); err != nil {
+			t.Fatal(err)
+		}
+		if final := nextTranscriptMessage(t, sub).Event.GetRuntimeReadModelUpdate(); final.GetActivity().GetState() != runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
+			t.Fatalf("final activity = %v", final)
+		}
 		_, err = sub.Next(context.Background())
 		if !errors.Is(err, io.EOF) {
 			t.Fatalf("Next after close error = %v, want EOF", err)
@@ -122,7 +127,7 @@ func TestTranscriptSubscriptionBrokerCloseAndOverflowUseTerminalErrors(t *testin
 	})
 
 	t.Run("subscriber overflow", func(t *testing.T) {
-		broker := newTranscriptSubscriptionBroker()
+		broker := new(sessionFeedSequencer)
 		sub, err := broker.Subscribe(transcriptBrokerHydration(t))
 		if err != nil {
 			t.Fatalf("Subscribe: %v", err)
@@ -149,7 +154,7 @@ func TestTranscriptSubscriptionBrokerCloseAndOverflowUseTerminalErrors(t *testin
 }
 
 func TestTranscriptSubscriptionBrokerPanicsOnContractViolationInTestMode(t *testing.T) {
-	broker := newTranscriptSubscriptionBroker()
+	broker := new(sessionFeedSequencer)
 	sub, err := broker.Subscribe(transcriptBrokerHydration(t))
 	if err != nil {
 		t.Fatalf("Subscribe: %v", err)
@@ -170,7 +175,7 @@ func TestTranscriptSubscriptionBrokerPanicsOnContractViolationInTestMode(t *test
 }
 
 func TestTranscriptSubscriptionBrokerPublishesCommittedReasoningTraceRow(t *testing.T) {
-	broker := newTranscriptSubscriptionBroker()
+	broker := new(sessionFeedSequencer)
 	sub, err := broker.Subscribe(transcriptBrokerHydration(t))
 	if err != nil {
 		t.Fatalf("Subscribe: %v", err)
@@ -195,25 +200,11 @@ func TestTranscriptSubscriptionBrokerPublishesCommittedReasoningTraceRow(t *test
 	}
 }
 
-func TestSessionFeedSequencerBuildsHydrationWithoutPriorRuntimeReadModel(t *testing.T) {
-	h := transcriptBrokerHydration(t).GetHydration()
-	sub, err := newSessionFeedSequencer(newTranscriptSubscriptionBroker()).Subscribe(func() (*transcriptpb.Hydration, error) {
-		return h, nil
-	})
-	if err != nil {
-		t.Fatalf("subscribe without prior read-model: %v", err)
-	}
-	defer func() { _ = sub.Close() }()
-	if message := nextTranscriptMessage(t, sub); message.Sequence != 1 || message.Event.GetHydration() == nil {
-		t.Fatalf("first message = %+v, want sequence 1 hydration", message)
-	}
-}
-
 func TestSessionFeedSequencerHydrationProjectionUsesContractFailurePolicy(t *testing.T) {
 	t.Run("production returns contract error", func(t *testing.T) {
 		restore := withTranscriptContractViolationPanic(false)
 		defer restore()
-		_, err := newSessionFeedSequencer(newTranscriptSubscriptionBroker()).Subscribe(func() (*transcriptpb.Hydration, error) {
+		_, err := new(sessionFeedSequencer).Subscribe(func() (*transcriptpb.Hydration, error) {
 			return &transcriptpb.Hydration{}, transcriptHydrationProjectionError{cause: errors.New("malformed hydration locator")}
 		})
 		if err == nil {
@@ -232,7 +223,7 @@ func TestSessionFeedSequencerHydrationProjectionUsesContractFailurePolicy(t *tes
 				t.Fatal("malformed hydration projection did not panic")
 			}
 		}()
-		_, _ = newSessionFeedSequencer(newTranscriptSubscriptionBroker()).Subscribe(func() (*transcriptpb.Hydration, error) {
+		_, _ = new(sessionFeedSequencer).Subscribe(func() (*transcriptpb.Hydration, error) {
 			return &transcriptpb.Hydration{}, transcriptHydrationProjectionError{cause: errors.New("malformed hydration locator")}
 		})
 	})
@@ -319,7 +310,7 @@ func TestTranscriptSubscriptionContractValidatesLiveLocatorProgression(t *testin
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			hydration := transcriptBrokerHydrationWithLocators(t, test.hydrated)
-			broker := newTranscriptSubscriptionBroker()
+			broker := new(sessionFeedSequencer)
 			sub, err := broker.Subscribe(hydration)
 			if err != nil {
 				t.Fatalf("subscribe with test broker: %v", err)
@@ -349,13 +340,13 @@ func TestTranscriptSubscriptionContractValidatesLiveLocatorProgression(t *testin
 	}
 }
 
-func transcriptBrokerHydrationWithLocators(t *testing.T, locators []*transcriptpb.CommittedRowLocator) *transcriptpb.Event {
+func transcriptBrokerHydrationWithLocators(t *testing.T, locators []*transcriptpb.CommittedRowLocator) func() (*transcriptpb.Hydration, error) {
 	t.Helper()
-	hydration := transcriptBrokerHydration(t).GetHydration()
+	hydration, _ := transcriptBrokerHydration(t)()
 	for _, locator := range locators {
 		hydration.TailSegment.Entries = append(hydration.TailSegment.Entries, transcriptBrokerCommittedRow(t, locator))
 	}
-	return &transcriptpb.Event{Payload: &transcriptpb.Event_Hydration{Hydration: hydration}}
+	return func() (*transcriptpb.Hydration, error) { return hydration, nil }
 }
 
 func transcriptBrokerCommittedRow(t *testing.T, locator *transcriptpb.CommittedRowLocator) *transcriptpb.CommittedRow {

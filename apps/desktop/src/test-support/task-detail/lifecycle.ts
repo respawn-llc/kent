@@ -18,7 +18,6 @@ export function pausedTaskFixture(
       ...task.task,
       status: create(read.TaskStatusSchema, {
         kind: read.TaskStatusKind.INTERRUPTED,
-        nativeState: read.TaskNativeState.INTERRUPTED,
       }),
       currentNodes: sessionIDs.map((sessionID, index) =>
         create(AttentionCurrentNodeSchema, {
@@ -66,7 +65,6 @@ export function backlogTaskFixture(base: TaskFixture): TaskFixture {
       currentNodes: [],
       status: create(read.TaskStatusSchema, {
         kind: read.TaskStatusKind.BACKLOG,
-        nativeState: read.TaskNativeState.ACTIVE,
       }),
     }),
   };

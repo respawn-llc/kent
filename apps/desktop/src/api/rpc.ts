@@ -8,18 +8,22 @@ import {
 } from "./descriptorRpc";
 import { TransportError } from "./errors";
 import {
+  classifyResultFailure,
   unaryConnectionPolicy,
   type DescMessage,
   type DescMethod,
   type MessageShape,
   type MessageValidType,
 } from "@app/server-api-contract";
+import { ConnectionService } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import {
   openSocket,
+  requestSessionAttachment,
   sendSocketDescriptorRequest,
   runSocketDescriptorSubscription,
   setupSocket,
   requireSessionAttachment,
+  type SessionAttachmentAttempt,
 } from "./rpcSocket";
 import { TerminalSubscriptionError } from "./subscriptionErrors";
 import { requireProjectAttachment } from "./chatAttachment";
@@ -31,7 +35,7 @@ import type {
   RpcSubscription,
   RpcTransport,
   ProjectAttachment,
-  SessionAttachment,
+  SessionAttachmentResult,
   SessionAttachmentTarget,
 } from "./transport";
 
@@ -39,7 +43,6 @@ const socketOpenTimeoutMs = 10_000;
 const rpcRequestTimeoutMs = 30_000;
 
 type PendingRequestBase = Readonly<{
-  socket: WebSocket;
   label: string;
   timeout: ReturnType<typeof setTimeout> | null;
   reject(error: Error): void;
@@ -54,9 +57,8 @@ export function createRpcTransport(
   endpoint: string,
   reportInvalidResponse: (error: unknown) => void,
   expectedRootId = "",
-  ownerLifetime?: AbortSignal,
 ): RpcTransport {
-  return new RpcWebSocketTransport(endpoint, reportInvalidResponse, expectedRootId, ownerLifetime);
+  return new RpcWebSocketTransport(endpoint, reportInvalidResponse, expectedRootId);
 }
 
 class RpcWebSocketTransport implements RpcTransport {
@@ -67,18 +69,11 @@ class RpcWebSocketTransport implements RpcTransport {
   #nextID = 1;
   #pending = new Map<string, PendingRequest>();
   #reportInvalidResponse: (error: unknown) => void;
-  #ownerLifetime: AbortSignal | undefined;
 
-  constructor(
-    endpoint: string,
-    reportInvalidResponse: (error: unknown) => void,
-    expectedRootId: string,
-    ownerLifetime?: AbortSignal,
-  ) {
+  constructor(endpoint: string, reportInvalidResponse: (error: unknown) => void, expectedRootId: string) {
     this.#endpoint = endpoint;
     this.#reportInvalidResponse = reportInvalidResponse;
     this.#expectedRootId = expectedRootId;
-    this.#ownerLifetime = ownerLifetime;
   }
 
   async callDescriptor<Method extends DescMethod>(
@@ -91,7 +86,7 @@ class RpcWebSocketTransport implements RpcTransport {
         if (options?.signal !== undefined) {
           throw new TransportError("AbortSignal requires a dedicated operation descriptor.");
         }
-        const socket = await this.#open(options?.controlOpening);
+        const socket = await this.#open();
         return this.#sendDescriptor(socket, method, request, options);
       }
       case "dedicated":
@@ -130,18 +125,58 @@ class RpcWebSocketTransport implements RpcTransport {
     request: MessageShape<Method["input"]>,
     options?: RpcDedicatedCallOptions,
   ): Promise<MessageValidType<Method["output"]>> {
-    const attachedSessionID = target.sessionID.trim();
-    if (attachedSessionID.length === 0) {
-      throw new TransportError("Session attachment requires a Session ID.");
-    }
-    return this.#withDedicatedSocket(
-      options,
-      async (socket, requestOptions, attachment) => {
-        requireSessionAttachment(attachment, { sessionID: attachedSessionID });
-        return sendSocketDescriptorRequest(socket, method, request, requestOptions);
-      },
-      { sessionID: attachedSessionID },
-    );
+    return this.#withDedicatedSessionSocket(target, options, async (socket, requestOptions, attempt) => {
+      requireSessionAttachment(attempt);
+      return sendSocketDescriptorRequest(socket, method, request, requestOptions);
+    });
+  }
+
+  async attachSession(target: SessionAttachmentTarget): Promise<SessionAttachmentResult> {
+    return this.#withDedicatedSessionSocket(target, undefined, async (_socket, _requestOptions, attempt) => {
+      if (attempt.kind === "attached") {
+        return {
+          kind: "attached",
+          attachment: attempt.attachment,
+          projectID: attempt.projectID,
+        };
+      }
+      if (
+        classifyResultFailure(ConnectionService.method.attachSession.output, attempt.failure).kind ===
+        "generic"
+      ) {
+        throw attempt.error;
+      }
+      switch (attempt.failure.detail.case) {
+        case "sessionNotFound":
+        case "projectNotFound":
+        case "workspaceNotRegistered":
+        case "projectUnavailable":
+          return { kind: "unavailable" };
+        case "internalFailure":
+        case "serverNotReady":
+        case undefined:
+          throw attempt.error;
+      }
+    });
+  }
+
+  async #withDedicatedSessionSocket<Result>(
+    target: SessionAttachmentTarget,
+    options: RpcDedicatedCallOptions | undefined,
+    run: (
+      socket: WebSocket,
+      requestOptions: Readonly<{ timeoutMilliseconds: number | null; signal?: AbortSignal }>,
+      attempt: SessionAttachmentAttempt,
+    ) => Promise<Result>,
+  ): Promise<Result> {
+    return this.#withDedicatedSocket(options, async (socket, requestOptions) => {
+      const attempt = await requestSessionAttachment(
+        socket,
+        target,
+        sessionAttachmentRequestOptions(options?.signal),
+      );
+      return run(socket, requestOptions, attempt);
+    });
   }
 
   async #withDedicatedSocket<Result>(
@@ -149,12 +184,11 @@ class RpcWebSocketTransport implements RpcTransport {
     run: (
       socket: WebSocket,
       requestOptions: Readonly<{ timeoutMilliseconds: number | null; signal?: AbortSignal }>,
-      attachment: ProjectAttachment | SessionAttachment | null,
+      attachment: Awaited<ReturnType<typeof setupSocket>>,
     ) => Promise<Result>,
     attachmentTarget?: Readonly<{
-      sessionID?: string;
-      projectID?: string;
-      workspace?: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
+      projectID: string;
+      workspace: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
     }>,
   ): Promise<Result> {
     const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs, options?.signal);
@@ -199,17 +233,11 @@ class RpcWebSocketTransport implements RpcTransport {
     };
   }
 
-  async #open(controlOpening: RpcCallOptions["controlOpening"]): Promise<WebSocket> {
-    if (this.#ownerLifetime?.aborted === true) {
-      throw new TransportError("Control connection owner was disposed.");
-    }
+  async #open(): Promise<WebSocket> {
     if (this.#socket?.readyState === WebSocket.OPEN) {
       return this.#socket;
     }
     if (this.#opening !== null) {
-      if (controlOpening === "rejectConcurrent") {
-        throw new TransportError("Control connection is still opening.");
-      }
       return this.#opening;
     }
     this.#opening = this.#connectControl();
@@ -221,52 +249,26 @@ class RpcWebSocketTransport implements RpcTransport {
   }
 
   async #connectControl(): Promise<WebSocket> {
-    const signal = this.#ownerLifetime;
-    const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs, signal);
-    const disconnect = (error: TransportError) => {
-      signal?.removeEventListener("abort", abort);
-      if (this.#socket === socket) {
-        this.#socket = null;
-      }
-      this.#rejectSocketRequests(socket, error);
-      if (socket.readyState < WebSocket.CLOSING) socket.close();
-    };
-    const abort = () => {
-      disconnect(new TransportError("Control connection owner was disposed."));
-    };
-    signal?.addEventListener("abort", abort, { once: true });
+    const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs);
+    socket.addEventListener("message", (event) => {
+      this.#handleControlMessage(event);
+    });
+    socket.addEventListener("close", () => {
+      this.#handleControlClose();
+    });
+    socket.addEventListener("error", () => {
+      this.#handleControlError();
+    });
     try {
       await setupSocket(socket, {
         timeoutMilliseconds: rpcRequestTimeoutMs,
         expectedRootId: this.#expectedRootId,
-        ...(signal === undefined ? {} : { signal }),
       });
-      if (signal?.aborted === true || socket.readyState !== WebSocket.OPEN) {
-        throw new TransportError("Control connection closed before publication.");
-      }
     } catch (error) {
-      signal?.removeEventListener("abort", abort);
-      if (socket.readyState < WebSocket.CLOSING) socket.close();
+      socket.close();
       throw error;
     }
     this.#socket = socket;
-    socket.addEventListener("message", (event) => {
-      if (this.#socket === socket) this.#handleControlMessage(event);
-    });
-    socket.addEventListener(
-      "close",
-      () => {
-        disconnect(new TransportError("Kent service connection closed."));
-      },
-      { once: true },
-    );
-    socket.addEventListener(
-      "error",
-      () => {
-        disconnect(new TransportError("Kent service connection failed."));
-      },
-      { once: true },
-    );
     return socket;
   }
 
@@ -276,7 +278,7 @@ class RpcWebSocketTransport implements RpcTransport {
     request: MessageShape<Method["input"]>,
     options?: RpcCallOptions,
   ): Promise<MessageValidType<Method["output"]>> {
-    if (this.#ownerLifetime?.aborted === true || socket.readyState !== WebSocket.OPEN) {
+    if (socket.readyState !== WebSocket.OPEN) {
       throw new TransportError("WebSocket is not open.");
     }
     const id = `gui-${this.#nextID.toString()}`;
@@ -294,7 +296,6 @@ class RpcWebSocketTransport implements RpcTransport {
               reject(new TransportError(`${operation} request timed out.`));
             }, timeoutMs);
       this.#pending.set(id, {
-        socket,
         label: operation,
         timeout,
         complete: (response) => {
@@ -363,11 +364,24 @@ class RpcWebSocketTransport implements RpcTransport {
     return pending;
   }
 
-  #rejectSocketRequests(socket: WebSocket, error: Error): void {
-    for (const [id, request] of this.#pending) {
-      if (request.socket === socket) {
-        this.#takePending(id)?.reject(error);
+  #handleControlClose(): void {
+    this.#socket = null;
+    this.#rejectAll(new TransportError("Kent service connection closed."));
+  }
+
+  #handleControlError(): void {
+    this.#socket = null;
+    this.#rejectAll(new TransportError("Kent service connection failed."));
+  }
+
+  #rejectAll(error: Error): void {
+    const pending = [...this.#pending.values()];
+    this.#pending.clear();
+    for (const request of pending) {
+      if (request.timeout !== null) {
+        clearTimeout(request.timeout);
       }
+      request.reject(error);
     }
   }
 
@@ -400,11 +414,21 @@ class RpcWebSocketTransport implements RpcTransport {
     try {
       const attachment = await setupSocket(
         socket,
-        socketSetupOptions(this.#expectedRootId, { signal }, attachmentTarget),
+        socketSetupOptions(
+          this.#expectedRootId,
+          { signal },
+          attachmentTarget === undefined || "sessionID" in attachmentTarget ? undefined : attachmentTarget,
+        ),
       );
-      if (attachmentTarget !== undefined) {
-        if ("sessionID" in attachmentTarget) requireSessionAttachment(attachment, attachmentTarget);
-        else requireProjectAttachment(attachment, attachmentTarget);
+      if (attachmentTarget !== undefined && "sessionID" in attachmentTarget) {
+        const attempt = await requestSessionAttachment(
+          socket,
+          attachmentTarget,
+          sessionAttachmentRequestOptions(signal),
+        );
+        requireSessionAttachment(attempt);
+      } else if (attachmentTarget !== undefined) {
+        requireProjectAttachment(attachment, attachmentTarget);
       }
       await run(socket);
     } finally {
@@ -418,14 +442,21 @@ function abortSignalWasRequested(signal: AbortSignal): boolean {
   return signal.aborted;
 }
 
+function sessionAttachmentRequestOptions(
+  signal: AbortSignal | undefined,
+): Readonly<{ timeoutMilliseconds: number; signal?: AbortSignal }> {
+  return signal === undefined
+    ? { timeoutMilliseconds: rpcRequestTimeoutMs }
+    : { timeoutMilliseconds: rpcRequestTimeoutMs, signal };
+}
+
 function socketSetupOptions(
   expectedRootId: string,
   options: RpcDedicatedCallOptions | undefined,
   attachmentTarget:
     | Readonly<{
-        sessionID?: string;
-        projectID?: string;
-        workspace?: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
+        projectID: string;
+        workspace: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
       }>
     | undefined,
 ): Parameters<typeof setupSocket>[1] {
@@ -433,7 +464,6 @@ function socketSetupOptions(
     timeoutMilliseconds: number;
     expectedRootId: string;
     signal?: AbortSignal;
-    sessionID?: string;
     projectSelector?: Readonly<{
       projectID: string;
       workspace: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
@@ -445,10 +475,7 @@ function socketSetupOptions(
   if (options?.signal !== undefined) {
     result.signal = options.signal;
   }
-  if (attachmentTarget?.sessionID !== undefined) {
-    result.sessionID = attachmentTarget.sessionID;
-  }
-  if (attachmentTarget?.projectID !== undefined && attachmentTarget.workspace !== undefined) {
+  if (attachmentTarget !== undefined) {
     result.projectSelector = {
       projectID: attachmentTarget.projectID,
       workspace: attachmentTarget.workspace,

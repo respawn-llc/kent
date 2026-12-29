@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"core/server/sessionstore"
+	"core/shared/config"
 )
 
 func TestLookupModelKnowledgeCutoff(t *testing.T) {
@@ -212,7 +213,7 @@ func TestModelDisplayLabel(t *testing.T) {
 		{model: "gpt-6-sol", thinkingLevel: "high", want: "gpt-6-sol high"},
 		{model: "claude-3-7-sonnet", thinkingLevel: "high", want: "claude-3-7-sonnet high"},
 		{model: "custom-alias", thinkingLevel: "high", want: "custom-alias high"},
-		{model: "", thinkingLevel: "", want: "gpt-6.2-sol"},
+		{model: "", thinkingLevel: "", want: config.DefaultModel()},
 	}
 
 	for _, tc := range tests {

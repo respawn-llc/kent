@@ -8,7 +8,6 @@ import (
 	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestOptionalSessionNumberRequiresIdentity(t *testing.T) {
@@ -19,12 +18,6 @@ func TestOptionalSessionNumberRequiresIdentity(t *testing.T) {
 		number *int64
 	}{{nil, nil}, {&id, nil}, {&id, &number}, {nil, &number}} {
 		for _, message := range []proto.Message{
-			&taskpb.ObserveQuestion{
-				SessionId: pair.id, ShortId: pair.number,
-				Question: &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Ask{
-					Ask: &promptpb.Question{SessionId: id, StepId: id, ToolCallId: "call-1", Question: "Continue?", CreatedAt: timestamppb.Now()},
-				}},
-			},
 			&taskpb.ObserveFailure{SessionId: pair.id, ShortId: pair.number, Failure: &promptpb.LiveWatchFailure{Reason: "failed"}},
 			&sessionpb.QuestionHistoryQuestion{AnsweredBySessionId: pair.id, AnsweredBySessionShortId: pair.number, Question: "Continue?", Answer: "Yes"},
 		} {

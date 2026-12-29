@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"core/internal/testharness/testsetup"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -11,15 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"core/internal/testharness/postprocessfixture"
 	"core/prompts"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
 	shelltool "core/server/tools/shell"
-	"core/server/tools/shell/postprocess"
 	"core/shared/clientui"
-	"core/shared/config"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -112,38 +108,18 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		}},
 		Usage: llm.Usage{InputTokens: textutil.Value(1000), OutputTokens: textutil.Value(100), WindowTokens: 200000, ContextUsage: &llm.ContextUsage{Tokens: 1000, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}}
-	manager, err := shelltool.NewManager(t.TempDir(), shelltool.WithMinimumExecToBgTime(time.Millisecond))
-	if err != nil {
-		t.Fatalf("new shell manager: %v", err)
-	}
-	t.Cleanup(func() {
-		if closeErr := manager.Close(); closeErr != nil {
-			t.Fatalf("close shell manager: %v", closeErr)
-		}
-	})
-	startShell := func(ownerSessionID, displayCommand string) shelltool.ExecResult {
-		t.Helper()
-		result, startErr := manager.Start(context.Background(), shelltool.ExecRequest{
-			OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
-			Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
-			Command:             []string{"/bin/sh", "-c", "read line"},
-			DisplayCommand:      displayCommand,
-			OwnerSessionID:      ownerSessionID,
-			Workdir:             store.Meta().WorkspaceRoot,
-			YieldTime:           time.Millisecond,
-			KeepStdinOpen:       true,
-		})
-		if startErr != nil {
-			t.Fatalf("start shell %q: %v", displayCommand, startErr)
-		}
-		if !result.Running {
-			t.Fatalf("shell %q did not remain running: %+v", displayCommand, result)
-		}
-		return result
-	}
-	ownedShell := startShell(store.Meta().SessionID, "owned running shell")
-	foreignShell := startShell("foreign-session", "foreign running shell")
+	shells := newBackgroundShellTestFixture(t)
+	manager := shells.manager
+	ownedShell := shells.start(
+		t, store.Meta().SessionID, store.Meta().WorkspaceRoot, "owned running shell", true,
+		"/bin/sh", "-c", "read line",
+	)
+	foreignShell := shells.start(
+		t, "foreign-session", store.Meta().WorkspaceRoot, "foreign running shell", true,
+		"/bin/sh", "-c", "read line",
+	)
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
+		Decision:               testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		GlobalConfigDir:        globalConfigDir,
 		BackgroundShellManager: manager,
@@ -161,14 +137,13 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		t.TempDir(),
 		t.TempDir(),
 	))
-	stepID := runtimeTestStepID("step-1")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
-	if err := eng.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := seedMessages(eng, &stepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 
-	if _, _, err := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, true); err != nil {
+	if _, _, err := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary); err != nil {
 		t.Fatalf("compactNow: %v", err)
 	}
 	if _, err := eng.buildActiveTurnDispatchRequest(t.Context(), stepID, nil, true); err != nil {
@@ -227,6 +202,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 
 	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{
+		Decision:               testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		GlobalConfigDir:        globalConfigDir,
 		BackgroundShellManager: manager,
@@ -258,48 +234,16 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 	globalConfigDir := t.TempDir()
 	agentsPath := filepath.Join(globalConfigDir, agentsFileName)
 	writeTestFile(t, agentsPath, t.Name()+"/before-compaction")
-	manager, err := shelltool.NewManager(t.TempDir(), shelltool.WithMinimumExecToBgTime(time.Millisecond))
-	if err != nil {
-		t.Fatalf("new shell manager: %v", err)
-	}
-	t.Cleanup(func() {
-		if closeErr := manager.Close(); closeErr != nil {
-			t.Fatalf("close shell manager: %v", closeErr)
-		}
-	})
-
-	finishing, err := manager.Start(context.Background(), shelltool.ExecRequest{
-		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
-		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
-		Command:             []string{"/bin/sh", "-c", "read line"},
-		DisplayCommand:      "finishing shell",
-		OwnerSessionID:      store.Meta().SessionID,
-		Workdir:             store.Meta().WorkspaceRoot,
-		YieldTime:           time.Millisecond,
-		KeepStdinOpen:       true,
-	})
-	if err != nil {
-		t.Fatalf("start finishing shell: %v", err)
-	}
-	if !finishing.Running {
-		t.Fatalf("finishing shell did not remain running: %+v", finishing)
-	}
-	remaining, err := manager.Start(context.Background(), shelltool.ExecRequest{
-		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
-		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
-		Command:             []string{"/bin/sh", "-c", "read line"},
-		DisplayCommand:      "remaining shell",
-		OwnerSessionID:      store.Meta().SessionID,
-		Workdir:             store.Meta().WorkspaceRoot,
-		YieldTime:           time.Millisecond,
-		KeepStdinOpen:       true,
-	})
-	if err != nil {
-		t.Fatalf("start remaining shell: %v", err)
-	}
-	if !remaining.Running {
-		t.Fatalf("remaining shell did not remain running: %+v", remaining)
-	}
+	shells := newBackgroundShellTestFixture(t)
+	manager := shells.manager
+	finishing := shells.start(
+		t, store.Meta().SessionID, store.Meta().WorkspaceRoot, "finishing shell", true,
+		"/bin/sh", "-c", "read line",
+	)
+	remaining := shells.start(
+		t, store.Meta().SessionID, store.Meta().WorkspaceRoot, "remaining shell", true,
+		"/bin/sh", "-c", "read line",
+	)
 
 	client := &heldRuntimeCompactionClient{
 		fakeCompactionClient: &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{{
@@ -321,24 +265,19 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 	}
 	t.Cleanup(releaseCompaction)
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
+		Decision:               testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 		GlobalConfigDir:        globalConfigDir,
 	})
-	if err := steerTestActiveStep(eng, "running-shell-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact this")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
 	compactionDone := make(chan error, 1)
-	stepID := runtimeTestStepID("running-shell-compaction")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	go func() {
-		_, _, compactErr := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, false)
+		_, _, compactErr := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary)
 		compactionDone <- compactErr
 	}()
 	select {
@@ -394,19 +333,10 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 	if err != nil || terminated.Running {
 		t.Fatalf("wait for shell completion during idle interval: result=%+v error=%v", terminated, err)
 	}
-	startedLater, err := manager.Start(t.Context(), shelltool.ExecRequest{
-		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
-		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
-		Command:             []string{"/bin/sh", "-c", "read line"},
-		DisplayCommand:      "shell started while dormant",
-		OwnerSessionID:      store.Meta().SessionID,
-		Workdir:             store.Meta().WorkspaceRoot,
-		YieldTime:           time.Millisecond,
-		KeepStdinOpen:       true,
-	})
-	if err != nil || !startedLater.Running {
-		t.Fatalf("start shell while dormant: result=%+v error=%v", startedLater, err)
-	}
+	startedLater := shells.start(
+		t, store.Meta().SessionID, store.Meta().WorkspaceRoot, "shell started while dormant", true,
+		"/bin/sh", "-c", "read line",
+	)
 	client.responses = []llm.Response{finalOutputItemResponse("done")}
 	if _, err := eng.SubmitUserMessage(t.Context(), "continue"); err != nil {
 		t.Fatalf("dispatch next turn: %v", err)
@@ -483,30 +413,12 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 func TestCompactionReplacementOmitsRunningShellReminderWhenNoOwnedShellsRemain(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
-	manager, err := shelltool.NewManager(t.TempDir(), shelltool.WithMinimumExecToBgTime(time.Millisecond))
-	if err != nil {
-		t.Fatalf("new shell manager: %v", err)
-	}
-	t.Cleanup(func() {
-		if closeErr := manager.Close(); closeErr != nil {
-			t.Fatalf("close shell manager: %v", closeErr)
-		}
-	})
-	foreign, err := manager.Start(context.Background(), shelltool.ExecRequest{
-		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
-		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
-		Command:             []string{"/bin/sh", "-c", "sleep 30"},
-		DisplayCommand:      "foreign running shell",
-		OwnerSessionID:      "foreign-session",
-		Workdir:             store.Meta().WorkspaceRoot,
-		YieldTime:           time.Millisecond,
-	})
-	if err != nil {
-		t.Fatalf("start foreign shell: %v", err)
-	}
-	if !foreign.Running {
-		t.Fatalf("foreign shell did not remain running: %+v", foreign)
-	}
+	shells := newBackgroundShellTestFixture(t)
+	manager := shells.manager
+	foreign := shells.start(
+		t, "foreign-session", store.Meta().WorkspaceRoot, "foreign running shell", false,
+		"/bin/sh", "-c", "sleep 30",
+	)
 
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{{
 		OutputItems: []llm.ResponseItem{llm.ResponseItem{
@@ -520,12 +432,7 @@ func TestCompactionReplacementOmitsRunningShellReminderWhenNoOwnedShellsRemain(t
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 	})
-	if err := steerTestActiveStep(eng, "no-owned-shells-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact this")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	if _, _, err := compactNowInActiveTestRun(t, eng, compactionModeManual, compactionInstructionsInput{}); err != nil {
@@ -564,32 +471,14 @@ func TestCompactionReplacementOmitsRunningShellReminderWhenNoOwnedShellsRemain(t
 func TestCompactionRunningShellReminderNormalizesAndLimitsCommandPreview(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
-	manager, err := shelltool.NewManager(t.TempDir(), shelltool.WithMinimumExecToBgTime(time.Millisecond))
-	if err != nil {
-		t.Fatalf("new shell manager: %v", err)
-	}
-	t.Cleanup(func() {
-		if closeErr := manager.Close(); closeErr != nil {
-			t.Fatalf("close shell manager: %v", closeErr)
-		}
-	})
+	shells := newBackgroundShellTestFixture(t)
+	manager := shells.manager
 	longUnicodeArgument := strings.Repeat("界", 150)
 	displayCommand := "kent run \\\n  --workspace /tmp/project \\\n  --message " + longUnicodeArgument
-	shell, err := manager.Start(context.Background(), shelltool.ExecRequest{
-		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
-		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
-		Command:             []string{"/bin/sh", "-c", "sleep 30"},
-		DisplayCommand:      displayCommand,
-		OwnerSessionID:      store.Meta().SessionID,
-		Workdir:             store.Meta().WorkspaceRoot,
-		YieldTime:           time.Millisecond,
-	})
-	if err != nil {
-		t.Fatalf("start shell: %v", err)
-	}
-	if !shell.Running {
-		t.Fatalf("shell did not remain running: %+v", shell)
-	}
+	shell := shells.start(
+		t, store.Meta().SessionID, store.Meta().WorkspaceRoot, displayCommand, false,
+		"/bin/sh", "-c", "sleep 30",
+	)
 
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{{
 		OutputItems: []llm.ResponseItem{llm.ResponseItem{
@@ -603,12 +492,7 @@ func TestCompactionRunningShellReminderNormalizesAndLimitsCommandPreview(t *test
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 	})
-	if err := steerTestActiveStep(eng, "shell-preview-input", steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact this")}},
-	)); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	if _, _, err := compactNowInActiveTestRun(t, eng, compactionModeManual, compactionInstructionsInput{}); err != nil {
@@ -707,10 +591,10 @@ func newCommittedCompactionFixture(t *testing.T, observer session.PersistenceObs
 		Model:   "gpt-6-sol",
 		OnEvent: func(event Event) { fixture.events = append(fixture.events, event) },
 	})
-	if err := fixture.engine.steer(runtimeTestStepID("step-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := seedMessages(fixture.engine, textutil.Value(runtimeTestStepID("step-1")), steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
-	fixture.engine.compactionRuntimeState().SetSoonReminderIssued(true)
+	fixture.engine.compaction.SetSoonReminderIssued(true)
 	if err := store.SetCompactionSoonReminderIssued(true); err != nil {
 		t.Fatalf("persist compaction reminder: %v", err)
 	}

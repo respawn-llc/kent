@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	projectWorkspacesDefaultLimit   = 20
+	projectCatalogDefaultLimit      = 20
 	projectWorkspacesCommandTimeout = 5 * time.Second
 )
 
@@ -38,7 +38,7 @@ func projectWorkspacesSubcommand(args []string, stdout io.Writer, stderr io.Writ
 	fs := newCommandFlagSet(config.Command+" project workspaces", stderr, projectWorkspacesUsage)
 	projectFlag := fs.String("project", "", "Project key, UUID, or attached Workspace path")
 	offsetFlag := fs.Int("offset", 0, "zero-based Workspace offset (default 0)")
-	limitFlag := fs.Int("limit", projectWorkspacesDefaultLimit, "maximum number of Workspaces to return (1-100)")
+	limitFlag := fs.Int("limit", projectCatalogDefaultLimit, "maximum number of Workspaces to return (1-100)")
 	jsonOut := fs.Bool("json", false, "write catalog facts as JSON")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode

@@ -53,12 +53,7 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 	if code := taskListSubcommand(nil, &out, &stderr); code != 1 {
 		t.Fatalf("task list exited %d: %s", code, &stderr)
 	}
-	projectKey := f.a.ProjectKey
-	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, projectKey, f.other.ProjectKey, "--project"} {
-		if !bytes.Contains(stderr.Bytes(), []byte(want)) {
-			t.Fatalf("task list error omitted %q: %s", want, &stderr)
-		}
-	}
+	projectKey := discoverSharedProject(t, f)
 	stderr.Reset()
 	if code := taskListSubcommand([]string{"--project", projectKey}, &out, &stderr); code != 0 {
 		t.Fatalf("task list --project %s exited %d: %s", projectKey, code, &stderr)
@@ -121,7 +116,7 @@ func TestTaskShowFullIDUsesImplicitProjectForNotice(t *testing.T) {
 	}
 }
 
-func TestTaskImportReportsProjectChoicesForSharedWorkspace(t *testing.T) {
+func TestTaskImportDirectsToProjectDiscoveryForSharedWorkspace(t *testing.T) {
 	f := newWorktreeCommandFixture(t)
 	if _, err := f.core.MetadataStore().AttachWorkspaceToProject(t.Context(), f.other.ProjectID, f.a.CanonicalRoot); err != nil {
 		t.Fatal(err)
@@ -131,11 +126,27 @@ func TestTaskImportReportsProjectChoicesForSharedWorkspace(t *testing.T) {
 	if code := taskImportSubcommand([]string{"https://github.com/example/repo/issues/1"}, &out, &stderr); code != 1 {
 		t.Fatalf("task import exited %d: %s", code, &stderr)
 	}
-	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, f.a.ProjectKey, f.other.ProjectKey, "--project"} {
-		if !bytes.Contains(stderr.Bytes(), []byte(want)) {
-			t.Fatalf("task import error omitted %q: %s", want, &stderr)
-		}
+	discoverSharedProject(t, f)
+}
+
+func discoverSharedProject(t *testing.T, f worktreeCommandFixture) string {
+	t.Helper()
+	var out, stderr bytes.Buffer
+	if code := projectListSubcommand([]string{"--json"}, &out, &stderr); code != 0 {
+		t.Fatalf("project list exited %d: %s", code, &stderr)
 	}
+	var projects []projectIdentityOutput
+	if err := json.Unmarshal(out.Bytes(), &projects); err != nil {
+		t.Fatal(err)
+	}
+	keys := make(map[string]string)
+	for _, project := range projects {
+		keys[project.ID] = project.Key
+	}
+	if keys[f.a.ProjectID] != f.a.ProjectKey || keys[f.other.ProjectID] != f.other.ProjectKey {
+		t.Fatalf("project list omitted shared workspace projects: %v", keys)
+	}
+	return keys[f.a.ProjectID]
 }
 
 func taskShowFixture(t *testing.T) *taskpb.TaskDetail {

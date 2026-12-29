@@ -92,9 +92,9 @@ func prepareSharedRuntimeWiring(
 	}
 	var transcriptStream ongoingTranscriptEventStream
 	if lifecycleProxy != nil {
-		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, clients.SessionViews.GetSessionTranscriptPage, subscribeTranscript, lifecycleProxy.AcceptTranscript)
+		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, clients.SessionViews.GetSessionTranscriptPage, subscribeTranscript, currentTerminalCapabilities().MarkdownLinks, lifecycleProxy.AcceptTranscript)
 	} else {
-		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, clients.SessionViews.GetSessionTranscriptPage, subscribeTranscript)
+		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, clients.SessionViews.GetSessionTranscriptPage, subscribeTranscript, currentTerminalCapabilities().MarkdownLinks)
 	}
 	transcriptEvents := transcriptStream.Events
 	eventDispatcher := newUIEventDispatcher(transcriptEvents)

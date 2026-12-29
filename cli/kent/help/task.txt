@@ -13,7 +13,7 @@ Usage of kent task:
   kent task show <short-id-or-task-id> [--project <project>] [--json]
   kent task sessions <short-id-or-task-id> [--project <project>] [--offset <n>] [--limit <n>] [--json]
   kent task wait <short-id-or-task-id> [--project <project>] [--json]
-  kent task watch <short-id-or-task-id> [--project <project>] [--json]
+  kent task watch <short-id-or-task-id> [--project <project>] [--json] [--ignore-questions] [--ignore-approvals]
   kent task delete <short-id-or-task-id> [--project <project>]
   kent task dep add --blocker <short-id-or-task-id> --blocked <short-id-or-task-id> [--project <project>] [--json]
   kent task dep remove --blocker <short-id-or-task-id> --blocked <short-id-or-task-id> [--project <project>] [--json]
@@ -31,6 +31,9 @@ Usage of kent task:
   kent task comments <add|list|replace|delete> ... (alias of kent task comment)
 
 Create tasks, start or resume their workflow work, inspect progress, and manage task comments.
+
+  `wait` returns when the task finishes, fails, or is interrupted.
+  `watch` also returns when an agent asks a question or requests access.
 
 Task references:
   Commands accept a task ID or project-scoped short ID such as `KENT-123`.

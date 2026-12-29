@@ -1,9 +1,8 @@
 package protoapi
 
 import (
-	"fmt"
-
 	pb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/workflowcontract"
 )
 
 var TaskObservationMode = workflowValueNames(map[pb.ObservationMode]string{
@@ -60,16 +59,6 @@ var TaskCardinality = workflowValueNames(map[pb.MatchingWorkflowCardinality]stri
 	pb.MatchingWorkflowCardinality_MATCHING_WORKFLOW_CARDINALITY_MULTIPLE: "multiple",
 })
 
-var TaskNativeStateName = workflowValueNames(map[pb.TaskNativeState]string{
-	pb.TaskNativeState_TASK_NATIVE_STATE_TERMINAL:         "terminal",
-	pb.TaskNativeState_TASK_NATIVE_STATE_WAITING_ASK:      "waiting_ask",
-	pb.TaskNativeState_TASK_NATIVE_STATE_WAITING_APPROVAL: "waiting_approval",
-	pb.TaskNativeState_TASK_NATIVE_STATE_INTERRUPTED:      "interrupted",
-	pb.TaskNativeState_TASK_NATIVE_STATE_RUNNING:          "running",
-	pb.TaskNativeState_TASK_NATIVE_STATE_QUEUED:           "queued",
-	pb.TaskNativeState_TASK_NATIVE_STATE_ACTIVE:           "active",
-})
-
 var TaskExecutionTargetProvenance = workflowValueNames(map[pb.ExecutionTargetProvenance]string{
 	pb.ExecutionTargetProvenance_EXECUTION_TARGET_PROVENANCE_RESOLVED:        "resolved",
 	pb.ExecutionTargetProvenance_EXECUTION_TARGET_PROVENANCE_LEGACY_OBSERVED: "legacy_observed",
@@ -104,6 +93,18 @@ var TaskDependencyMutationOutcome = workflowValueNames(map[pb.DependencyMutation
 	pb.DependencyMutationOutcome_DEPENDENCY_MUTATION_OUTCOME_ALREADY_ABSENT:  "already_absent",
 })
 
+var TaskLabelErrorReason = workflowValueNames(map[pb.LabelErrorReason]string{
+	pb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_NAME:      "invalid_name",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_NAME_CONFLICT:     "name_conflict",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_CATALOG_LIMIT:     "catalog_limit",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_PROJECT_NOT_FOUND: "project_not_found",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_LABEL_NOT_FOUND:   "label_not_found",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_TASK_NOT_FOUND:    "task_not_found",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_WRONG_PROJECT:     "wrong_project",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_FILTER:    "invalid_filter",
+	pb.LabelErrorReason_LABEL_ERROR_REASON_INVALID_MUTATION:  "invalid_mutation",
+})
+
 var TaskDependencyErrorReason = workflowValueNames(map[pb.DependencyErrorReason]string{
 	pb.DependencyErrorReason_DEPENDENCY_ERROR_REASON_MISSING_TASK:     "missing_task",
 	pb.DependencyErrorReason_DEPENDENCY_ERROR_REASON_SELF:             "self_dependency",
@@ -125,11 +126,11 @@ var TaskSessionStatus = workflowValueNames(map[pb.SessionStatus]string{
 })
 
 var TaskExecutionResolutionCode = workflowValueNames(map[pb.ExecutionTargetResolutionCode]string{
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_INVALID_REVISION:         "invalid_revision",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_NON_COMMIT:               "non_commit",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_GIT_FAILURE:              "git_failure",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_MISSING:   "default_branch_missing",
-	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_AMBIGUOUS: "default_branch_ambiguous",
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_INVALID_REVISION:         string(workflowcontract.ExecutionTargetUnavailableCauseInvalidRevision),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_NON_COMMIT:               string(workflowcontract.ExecutionTargetUnavailableCauseNonCommit),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_GIT_FAILURE:              string(workflowcontract.ExecutionTargetUnavailableCauseGitFailure),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_MISSING:   string(workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchMissing),
+	pb.ExecutionTargetResolutionCode_EXECUTION_TARGET_RESOLUTION_CODE_DEFAULT_BRANCH_AMBIGUOUS: string(workflowcontract.ExecutionTargetUnavailableCauseDefaultBranchAmbiguous),
 })
 
 var TaskInitialBranchReason = workflowValueNames(map[pb.InitialBranchErrorReason]string{
@@ -140,27 +141,6 @@ var TaskInitialBranchReason = workflowValueNames(map[pb.InitialBranchErrorReason
 	pb.InitialBranchErrorReason_INITIAL_BRANCH_ERROR_REASON_OPERATION_CANNOT_CREATE_WORKTREE: "operation_cannot_create_worktree",
 	pb.InitialBranchErrorReason_INITIAL_BRANCH_ERROR_REASON_POST_CREATION_MISMATCH:           "post_creation_mismatch",
 })
-
-func TaskNativeState(kind pb.TaskStatusKind) (pb.TaskNativeState, error) {
-	switch kind {
-	case pb.TaskStatusKind_TASK_STATUS_KIND_DONE:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_TERMINAL, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_WAITING_ASK, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_WAITING_APPROVAL:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_WAITING_APPROVAL, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_INTERRUPTED, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_RUNNING:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_RUNNING, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_QUEUED:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_QUEUED, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG, pb.TaskStatusKind_TASK_STATUS_KIND_ACTIVE:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_ACTIVE, nil
-	default:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_UNSPECIFIED, fmt.Errorf("invalid Task status %v", kind)
-	}
-}
 
 func TaskGroupDefinitions() []*pb.ProjectTaskGroupDefinition {
 	return []*pb.ProjectTaskGroupDefinition{

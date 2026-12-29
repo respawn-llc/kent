@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/textutil"
@@ -22,11 +23,11 @@ func SteerPersistedGoalNotice(
 	kind GoalNoticeKind,
 	goal *session.GoalState,
 ) (session.CommitReceipt, error) {
-	message, err := goalNoticeMessage(kind, goal)
+	engine, err := newPersistedSteeringEngine(store)
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	return SteerPersistedMessage(store, message)
+	return engine.steerDormantWithCommitReceipt(steering.PersistedGoalNotice[*outputReducer](kind, goal))
 }
 
 func goalNoticeMessage(kind GoalNoticeKind, goal *session.GoalState) (llm.Message, error) {

@@ -141,10 +141,8 @@ func TestReadDormantSessionChatContextUsesProductionPersistenceResolverWithoutEv
 	persistenceRoot := t.TempDir()
 	workspaceRoot := t.TempDir()
 	metadataStore := testsetup.OpenStore(t, persistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspaceRoot)
+
 	store, err := session.Create(
 		filepath.Join(persistenceRoot, "projects", binding.ProjectID, "sessions"),
 		filepath.Base(binding.CanonicalRoot),

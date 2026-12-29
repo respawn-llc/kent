@@ -89,25 +89,23 @@ function attentionEvent(event: pb.AttentionNotificationEventValid): AttentionNot
       return { type: "pending", sequence, pending: attentionNotification(event.payload.value) };
     case "resolved": {
       const value = event.payload.value;
-      const id = attentionID(value.id);
       return {
         type: "resolved",
         sequence,
-        id,
-        kind: id.kind,
+        id: attentionID(value.id),
         occurredAt: new Date(timestampMillis(value.occurredAt)).toISOString(),
       };
     }
+    case "inboxTaskCount":
+      throw new ContractError("Received an Inbox count on an alerts-only subscription.");
     case undefined:
       throw new ContractError("Attention notification has no event.");
   }
 }
 
 function attentionNotification(value: pb.AttentionNotificationValid): AttentionNotification {
-  const id = attentionID(value.id);
   const base: AttentionNotification = {
-    id,
-    kind: id.kind,
+    id: attentionID(value.id),
     occurredAt: new Date(timestampMillis(value.occurredAt)).toISOString(),
     revision: Number(value.revision),
     target: attentionTarget(value.target),
@@ -124,6 +122,7 @@ function attentionNotification(value: pb.AttentionNotificationValid): AttentionN
         question: {
           preview: state.preview,
           displayCount: state.displayCount,
+          accessFileCount: state.accessFileCount,
         },
       };
     }
@@ -142,8 +141,8 @@ function attentionNotification(value: pb.AttentionNotificationValid): AttentionN
       return {
         ...base,
         workflowApproval: {
-          approvalID: value.state.value.approvalId,
-          message: value.state.value.message,
+          sourceNodeName: value.state.value.sourceNodeName,
+          targetNodeNames: value.state.value.targetNodeNames,
         },
       };
     case "interruptedCurrentNode": {
@@ -169,6 +168,7 @@ function attentionTarget(value: pb.AttentionNotificationTargetValid): AttentionN
         kind: "session_prompt",
         projectID: value.target.value.projectId,
         sessionID: value.target.value.sessionId,
+        shortID: value.target.value.shortId,
       };
     case "workflowTask": {
       const target = value.target.value;

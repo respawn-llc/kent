@@ -2,12 +2,12 @@ package runtimeview
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"core/server/agentruntime"
 	"core/server/goalview"
 	"core/server/llm"
-	"core/server/runtimeactivity"
 	"core/server/sessionstore"
 	"core/server/tools"
 	shelltool "core/server/tools/shell"
@@ -158,35 +158,37 @@ func transcriptToolStartsFromRuntime(starts []runtime.TranscriptLiveToolStart) (
 	}
 	out := make([]*transcriptpb.ToolStart, 0, len(starts))
 	for index, start := range starts {
-		presentation, err := transcriptToolPresentation(start.ToolName, start.Presentation)
+		projected, err := transcriptToolStart(start)
 		if err != nil {
 			return nil, fmt.Errorf("in-flight tool %d: %w", index, err)
-		}
-		projected := &transcriptpb.ToolStart{
-			OutputIndex:  textutil.Pointer(start.OutputIndex),
-			StepId:       strings.TrimSpace(start.StepID),
-			ToolCallId:   strings.TrimSpace(string(start.ToolCallID)),
-			ToolName:     strings.TrimSpace(start.ToolName),
-			Presentation: presentation,
 		}
 		out = append(out, projected)
 	}
 	return out, nil
 }
 
-func TranscriptMessagesFromRuntimeEventChecked(evt runtime.Event, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.Event, error) {
-	if evt.Kind == runtime.EventQuestionCandidateFinished {
-		return nil, nil
-	}
-	messages, err := transcriptMessagesFromRuntimeEvent(evt, identities)
+type TranscriptEvent struct {
+	transcriptRows
+	event runtime.Event
+}
+
+func PrepareTranscriptEvent(evt runtime.Event) TranscriptEvent {
+	return TranscriptEvent{runtime.TranscriptCommittedRowFactsFromEvent(evt), evt}
+}
+
+func (e TranscriptEvent) Messages(identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.Event, error) {
+	messages, err := e.messages(identities)
 	if err != nil {
-		return nil, fmt.Errorf("runtime transcript event %q: %w", evt.Kind, err)
+		return nil, fmt.Errorf("runtime transcript event %q: %w", e.event.Kind, err)
 	}
 	return messages, nil
 }
 
-func transcriptMessagesFromRuntimeEvent(evt runtime.Event, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.Event, error) {
+func (e TranscriptEvent) messages(identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.Event, error) {
+	evt := e.event
 	switch evt.Kind {
+	case runtime.EventQuestionCandidateFinished:
+		return nil, nil
 	case runtime.EventAssistantSourceComplete:
 		if evt.AssistantSource == nil {
 			return nil, fmt.Errorf("assistant source completion omitted source")
@@ -271,11 +273,14 @@ func transcriptMessagesFromRuntimeEvent(evt runtime.Event, identities map[runtim
 		reset := &transcriptpb.ReasoningTraceReset{StepId: stepID}
 		return []*transcriptpb.Event{{Payload: &transcriptpb.Event_ReasoningTraceReset{ReasoningTraceReset: reset}}}, nil
 	case runtime.EventToolCallStarted:
-		starts, err := runtime.TranscriptToolStartFactsFromEventChecked(evt)
+		if evt.ToolCall == nil {
+			return nil, nil
+		}
+		start, err := transcriptToolStart(*evt.ToolCall)
 		if err != nil {
 			return nil, err
 		}
-		return transcriptToolStartMessages(starts)
+		return []*transcriptpb.Event{{Payload: &transcriptpb.Event_ToolStart{ToolStart: start}}}, nil
 	case runtime.EventToolCallAborted:
 		return transcriptToolAbortMessages(evt)
 	case runtime.EventQueuedUserMessageStatus:
@@ -304,25 +309,26 @@ func transcriptMessagesFromRuntimeEvent(evt runtime.Event, identities map[runtim
 		runtime.EventContextFactsPersistFailed,
 		runtime.EventInFlightClearFailed:
 		return transcriptOperationalDiagnosticMessages(evt)
-	case runtime.EventUserMessageFlushed:
-		messages, err := transcriptFeedStateMessages(evt)
-		if err != nil {
-			return nil, err
-		}
+	}
+	messages, err := transcriptFeedStateMessages(evt)
+	if err != nil {
+		return nil, err
+	}
+	if evt.Kind == runtime.EventUserMessageFlushed {
 		flushed, err := transcriptUserMessageFlushedMessages(evt)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := transcriptCommittedRowMessages(evt, identities)
-		return append(append(messages, flushed...), rows...), err
-	default:
-		messages, err := transcriptFeedStateMessages(evt)
-		if err != nil {
-			return nil, err
-		}
-		rows, err := transcriptCommittedRowMessages(evt, identities)
-		return append(messages, rows...), err
+		messages = append(messages, flushed...)
 	}
+	rows, err := e.project(identities)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		messages = append(messages, &transcriptpb.Event{Payload: &transcriptpb.Event_CommittedRow{CommittedRow: row}})
+	}
+	return messages, nil
 }
 
 func transcriptLiveRunFinishedMessages(evt runtime.Event) ([]*transcriptpb.Event, error) {
@@ -553,26 +559,7 @@ func TranscriptSessionIdentityFromRuntime(
 	}, nil
 }
 
-func transcriptCommittedRowMessages(evt runtime.Event, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.Event, error) {
-	rowFacts := runtime.TranscriptCommittedRowFactsFromEvent(evt)
-	if len(rowFacts) == 0 {
-		return nil, nil
-	}
-	out := make([]*transcriptpb.Event, 0, len(rowFacts))
-	for _, fact := range rowFacts {
-		row, err := transcriptRowFromFact(fact, identities)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, &transcriptpb.Event{Payload: &transcriptpb.Event_CommittedRow{CommittedRow: row}})
-	}
-	return out, nil
-}
-
-func transcriptRowsFromFactsChecked(facts []runtime.TranscriptCommittedRowFact, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.CommittedRow, error) {
-	if len(facts) == 0 {
-		return []*transcriptpb.CommittedRow{}, nil
-	}
+func (facts transcriptRows) project(identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.CommittedRow, error) {
 	rows := make([]*transcriptpb.CommittedRow, 0, len(facts))
 	for _, fact := range facts {
 		row, err := transcriptRowFromFact(fact, identities)
@@ -616,20 +603,18 @@ func transcriptAssistantSourceState(state runtime.AssistantSourceState) transcri
 	}
 }
 
-func transcriptToolStartMessages(starts []runtime.TranscriptLiveToolStart) ([]*transcriptpb.Event, error) {
-	projected, err := transcriptToolStartsFromRuntime(starts)
+func transcriptToolStart(start runtime.TranscriptLiveToolStart) (*transcriptpb.ToolStart, error) {
+	presentation, err := transcriptToolPresentation(start.ToolName, start.Presentation)
 	if err != nil {
 		return nil, err
 	}
-	if len(projected) == 0 {
-		return nil, nil
-	}
-	out := make([]*transcriptpb.Event, 0, len(projected))
-	for index := range projected {
-		start := projected[index]
-		out = append(out, &transcriptpb.Event{Payload: &transcriptpb.Event_ToolStart{ToolStart: start}})
-	}
-	return out, nil
+	return &transcriptpb.ToolStart{
+		OutputIndex:  textutil.Pointer(start.OutputIndex),
+		StepId:       strings.TrimSpace(start.StepID),
+		ToolCallId:   strings.TrimSpace(string(start.ToolCallID)),
+		ToolName:     strings.TrimSpace(start.ToolName),
+		Presentation: presentation,
+	}, nil
 }
 
 func transcriptToolAbortMessages(evt runtime.Event) ([]*transcriptpb.Event, error) {
@@ -646,7 +631,7 @@ func transcriptToolAbortMessages(evt runtime.Event) ([]*transcriptpb.Event, erro
 	}
 	abort := &transcriptpb.ToolAbort{
 		StepId:     stepID,
-		ToolCallId: strings.TrimSpace(string(evt.ToolCall.ID)),
+		ToolCallId: strings.TrimSpace(string(evt.ToolCall.ToolCallID)),
 		Reason:     reason,
 	}
 	if reason == transcriptpb.ToolAbortReason_TOOL_ABORT_REASON_FAILED {
@@ -708,37 +693,32 @@ func transcriptUserMessageFlushedMessages(evt runtime.Event) ([]*transcriptpb.Ev
 }
 
 func transcriptStepStateMessages(evt runtime.Event) ([]*transcriptpb.Event, error) {
-	if evt.RunState == nil || evt.RunState.Lifecycle.Phase == runtime.RunLifecycleIdle {
+	if evt.RunState == nil {
 		return nil, nil
 	}
 	stepID, err := transcriptRequiredStepID(evt.StepID)
 	if err != nil {
 		return nil, err
 	}
-	activeKind, err := runtimeactivity.ClientActiveKindFromRuntime(evt.RunState.ActiveKind)
-	if err != nil {
-		return nil, err
+	if !evt.RunState.ActiveKind.Valid() {
+		return nil, fmt.Errorf("unsupported Step kind %q", evt.RunState.ActiveKind)
 	}
-	state := &transcriptpb.StepState{
-		StepId:     stepID,
-		ActiveKind: activeKind,
-	}
+	state := &transcriptpb.StepState{StepId: stepID}
 	switch evt.RunState.Status {
 	case runtime.RunStatusRunning:
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_RUNNING
 	case runtime.RunStatusCompleted:
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_COMPLETED
+		if evt.RunState.AssistantFinal != nil {
+			state.FinishDetail = &transcriptpb.StepState_AssistantFinal{AssistantFinal: *evt.RunState.AssistantFinal}
+		}
 	case runtime.RunStatusInterrupted:
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_INTERRUPTED
 	case runtime.RunStatusFailed:
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_FAILED
+		state.FinishDetail = &transcriptpb.StepState_Failure{Failure: transcriptStepFailure(evt.RunState)}
 	}
-	switch evt.RunState.Lifecycle.Phase {
-	case runtime.RunLifecycleRunning:
-		state.Lifecycle = transcriptpb.StepLifecycle_STEP_LIFECYCLE_STARTED
-	case runtime.RunLifecycleFinished:
-		state.Lifecycle = transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED
-	}
+	state.IsAgentTurnFinish = evt.RunState.Status != runtime.RunStatusRunning && evt.RunState.ActiveKind.IsAgentTurn()
 	return []*transcriptpb.Event{{Payload: &transcriptpb.Event_StepState{StepState: state}}}, nil
 }
 
@@ -967,6 +947,25 @@ func transcriptReasoningTraceIdentityProjection(identity *runtime.TranscriptReas
 }
 
 func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowFact) (*transcriptpb.NoticeRow, error) {
+	if decision := fact.Decision; decision != nil {
+		var reason transcriptpb.NoticeReason
+		switch decision.Reason {
+		case transcript.DecisionFallback:
+			reason = transcriptpb.NoticeReason_NOTICE_REASON_DECISION_FALLBACK
+		case transcript.DecisionSelectionFailure:
+			reason = transcriptpb.NoticeReason_NOTICE_REASON_DECISION_SELECTION_FAILURE
+		case transcript.DecisionAuthentication:
+			reason = transcriptpb.NoticeReason_NOTICE_REASON_DECISION_AUTHENTICATION
+		default:
+			return nil, fmt.Errorf("unsupported Decision warning reason %q", decision.Reason)
+		}
+		return &transcriptpb.NoticeRow{
+			Reason:               reason,
+			Severity:             transcriptpb.NoticeSeverity_NOTICE_SEVERITY_WARNING,
+			StepId:               textutil.Pointer(stepID),
+			DecisionConnectionId: textutil.Value(string(decision.Connection)),
+		}, nil
+	}
 	reasons := map[string]transcriptpb.NoticeReason{
 		transcript.NoticeReasonCacheWarning:           transcriptpb.NoticeReason_NOTICE_REASON_CACHE_WARNING,
 		transcript.NoticeReasonCompaction:             transcriptpb.NoticeReason_NOTICE_REASON_COMPACTION,
@@ -978,6 +977,7 @@ func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowF
 		transcript.NoticeReasonReasoningOmission:      transcriptpb.NoticeReason_NOTICE_REASON_REASONING_OMISSION,
 		transcript.NoticeReasonConnectionFallback:     transcriptpb.NoticeReason_NOTICE_REASON_CONNECTION_FALLBACK,
 		transcript.NoticeReasonConnectionsUnavailable: transcriptpb.NoticeReason_NOTICE_REASON_CONNECTIONS_UNAVAILABLE,
+		transcript.NoticeReasonPreservedInstructions:  transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS,
 	}
 	reason := reasons[strings.TrimSpace(fact.Reason)]
 	severities := map[string]transcriptpb.NoticeSeverity{
@@ -991,15 +991,16 @@ func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowF
 		return nil, err
 	}
 	notice := &transcriptpb.NoticeRow{
-		Reason:         reason,
-		Severity:       severity,
-		StepId:         textutil.Pointer(stepID),
-		LegacyText:     optionalStringPointer(fact.LegacyText),
-		SourcePath:     textutil.OptionalTrimmedString(fact.SourcePath),
-		Worktree:       worktree,
-		CondensedText:  optionalNonBlankString(fact.CondensedText),
-		CompactLabel:   optionalNonBlankString(fact.CompactLabel),
-		ThinkingEffort: textutil.Pointer(fact.ThinkingEffort),
+		Reason:                reason,
+		Severity:              severity,
+		StepId:                textutil.Pointer(stepID),
+		LegacyText:            optionalStringPointer(fact.LegacyText),
+		SourcePath:            textutil.OptionalTrimmedString(fact.SourcePath),
+		Worktree:              worktree,
+		CondensedText:         optionalNonBlankString(fact.CondensedText),
+		CompactLabel:          optionalNonBlankString(fact.CompactLabel),
+		ThinkingEffort:        textutil.Pointer(fact.ThinkingEffort),
+		PreservedInstructions: slices.Clone(fact.PreservedInstructions),
 	}
 	if messageType := strings.TrimSpace(string(fact.MessageType)); messageType != "" {
 		typed, err := transcriptNoticeMessageType(llm.MessageType(messageType))

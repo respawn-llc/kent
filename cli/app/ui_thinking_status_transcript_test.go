@@ -15,7 +15,7 @@ import (
 func TestThinkingStatusUpdatesStayOutOfTranscriptAndKeepDetailTraceRenderable(t *testing.T) {
 	var output bytes.Buffer
 	surface := ongoing.NewSurface(&output)
-	runtimeClient := newUIRuntimeClientWithReads(ongoingTestSessionID().String(), &countingSessionViewClient{}).(*sessionRuntimeClient)
+	runtimeClient := newUIRuntimeClientWithReads(ongoingTestSessionID().String(), &countingSessionViewClient{})
 	model := sizedTestUIModel(
 		newProjectedTestUIModel(runtimeClient, WithUIOngoingSurface(surface)),
 		80,
@@ -24,8 +24,8 @@ func TestThinkingStatusUpdatesStayOutOfTranscriptAndKeepDetailTraceRenderable(t 
 	model.ongoingTranscript = newOngoingTranscriptController(
 		surface,
 		model.ongoingFrameInput,
-		runtimeClient.admitTranscriptMessageState,
-		model.applyAdmittedTranscriptMessageState,
+		runtimeClient.(*sessionRuntimeClient).admitTranscriptMessageState,
+		model.applyPreparedTranscriptState,
 	)
 
 	hydration := ongoingHydrationMessage(1)

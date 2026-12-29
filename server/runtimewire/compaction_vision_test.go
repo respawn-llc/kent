@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/scriptedllm"
+	"core/server/launch"
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/config"
@@ -31,13 +32,18 @@ func TestCompactionEnablesAstraImageHandlerInExistingRuntime(t *testing.T) {
 	active.Model = "gpt-6-astra"
 	active.ThinkingLevel = "medium"
 	active.CompactionMode = "local"
-	wiring, err := newTestRuntimeWiringWithBackground(t,
-		store, materializedRuntimeWireEventLog(t, store), active,
-		[]toolspec.ID{toolspec.ToolViewImage}, nil, nil, nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-			FilesystemContext: runtimeWireFilesystemContext(t, root), Client: client,
-			GlobalConfigDir: t.TempDir(),
-		}))
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		Client:            client,
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings:        active,
+			EnabledTools:          []toolspec.ID{toolspec.ToolViewImage},
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+		},
+	}, RuntimeDependencies{
+		Store: store,
+	})
 
 	if err != nil {
 		t.Fatal(err)

@@ -140,7 +140,7 @@ func TestGenerateAccumulatesOutputItemProviderPhase(t *testing.T) {
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), Model: "gpt-6-sol", ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), Model: "gpt-6-sol", ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("generate stream: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestGenerateKeepsFinalizedResponseProviderPhase(t *testing.T) {
 		`[DONE]`,
 	)
 
-	resp, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"), Model: "gpt-6-sol", ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high"}, StreamCallbacks{})
+	resp, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"), Model: "gpt-6-sol", ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high"}, StreamCallbacks{})
 	if err != nil {
 		t.Fatalf("generate stream: %v", err)
 	}
@@ -169,12 +169,12 @@ type providerPhaseProjectionTransport struct {
 	response ResponsesResponse
 }
 
-func (t providerPhaseProjectionTransport) Generate(context.Context, ResponsesRequest, StreamCallbacks) (ResponsesResponse, error) {
+func (t providerPhaseProjectionTransport) Generate(context.Context, Request, StreamCallbacks) (ResponsesResponse, error) {
 	return t.response, nil
 }
 
-func (providerPhaseProjectionTransport) Compact(context.Context, ResponsesRequest) (ResponsesCompactionResponse, error) {
-	return ResponsesCompactionResponse{}, nil
+func (providerPhaseProjectionTransport) Compact(context.Context, Request) (CompactionResponse, error) {
+	return CompactionResponse{}, nil
 }
 
 func newProviderPhaseResponseTransport(t *testing.T, phaseField string) *HTTPTransport {

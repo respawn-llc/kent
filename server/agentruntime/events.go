@@ -131,10 +131,6 @@ type Event struct {
 	Kind                         EventKind
 	StepID                       *string
 	CommittedTranscriptChanged   bool
-	TranscriptRevision           int64
-	CommittedEntryCount          int
-	CommittedEntryStart          int
-	CommittedEntryStartSet       bool
 	CommittedProvenance          *TranscriptCommittedRowProvenance
 	Error                        string
 	AssistantDelta               string
@@ -154,7 +150,7 @@ type Event struct {
 	UserMessageBatchQueuedItems  []QueuedUserMessageIdentity
 	Message                      llm.Message
 	ModelResponse                *ModelResponseTrace
-	ToolCall                     *llm.ToolCall
+	ToolCall                     *TranscriptLiveToolStart
 	PreparedQuestionBatch        *tools.AskQuestionBatchMetadata
 	FinishedQuestionCandidate    *runtimeids.ToolCallID
 	ToolResult                   *tools.Result
@@ -215,11 +211,13 @@ type GoalStatusUpdate struct {
 }
 
 type RunState struct {
-	Lifecycle  RunLifecycle
-	ActiveKind ActiveKind
-	Status     RunStatus
-	StartedAt  time.Time
-	FinishedAt time.Time
+	ActiveKind     ActiveKind
+	Status         RunStatus
+	StartedAt      time.Time
+	FinishedAt     time.Time
+	AssistantFinal *string
+	Failure        error
+	RuntimeAborted bool
 }
 
 type BackgroundShellEvent struct {

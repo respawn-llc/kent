@@ -56,7 +56,7 @@ func TestRetainedSessionTargetSharesCallerTransaction(t *testing.T) {
 			t.Fatalf("committed target was not published: %+v", target)
 		}
 	}
-	foreign, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	foreign, err := store.CreateProjectForWorkspaceWithKey(t.Context(), t.TempDir(), "Project", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,16 +75,16 @@ func TestRetainedSessionTargetSharesCallerTransaction(t *testing.T) {
 
 func TestPreparedSessionSharesCallerTransaction(t *testing.T) {
 	store, cfg := newMetadataTestStoreWithoutBinding(t)
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
+	binding, err := store.CreateProjectForWorkspaceWithKey(t.Context(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := runtimeids.NewSessionID()
-	descriptor, err := session.NewCreateSessionDescriptor(id, filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions"), "workspace", cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain)
-	if err != nil {
-		t.Fatal(err)
+	creationTarget := session.CreationTarget{
+		SessionID: id, ContainerDir: filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions"), ContainerName: "workspace",
+		WorkspaceRoot: cfg.WorkspaceRoot, Category: sessioncontract.SessionCategoryMain,
 	}
-	creation, err := session.PrepareCreation(session.CreationRequest{Descriptor: descriptor})
+	creation, err := session.PrepareCreation(session.CreationRequest{Target: creationTarget})
 	if err != nil {
 		t.Fatal(err)
 	}

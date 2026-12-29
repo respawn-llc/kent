@@ -196,7 +196,7 @@ func prepareLifecyclePTYFixtureRuntime(
 		t, processConfig.WorkspaceRoot, processConfig.PersistenceRoot,
 	), nil)
 	store := fixture.daemon.MetadataStore()
-	sessionID, err := runtime.SeedSession(ctx, store, processConfig.WorkspaceRoot)
+	sessionID, err := runtime.SeedSession(ctx, store, processConfig.WorkspaceRoot, session.MaterializedEventLog.BorrowTranscriptWriter)
 	if err != nil {
 		_ = runtime.Close()
 		return nil, nil, "", err

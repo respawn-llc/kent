@@ -25,7 +25,7 @@ func (e *Engine) buildSystemPromptSnapshotForRoot(locked session.LockedContract,
 	if len(enabledTools) == 0 && !locked.HasEnabledTools {
 		enabledTools = e.cfg.EnabledTools
 	}
-	includeToolPreambles := e.toolPreamblesEnabled(locked.ToolPreambles == nil || *locked.ToolPreambles)
+	includeToolPreambles := locked.ToolPreambles == nil || *locked.ToolPreambles
 	return e.buildSystemPromptSnapshotFromConfig(includeToolPreambles, workspaceRoot, systemPromptSnapshotOptions{
 		WorkspaceRoot:    workspaceRoot,
 		GlobalConfigDir:  e.cfg.GlobalConfigDir,

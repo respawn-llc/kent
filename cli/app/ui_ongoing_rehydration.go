@@ -41,17 +41,34 @@ func (m *uiModel) scheduleOngoingResizeRehydration() tea.Cmd {
 }
 
 func (m *uiModel) admitOngoingRehydration(reason ongoing.RehydrateReason) {
+	m.openOngoingRehydration(reason, nil)
+}
+
+func (m *uiModel) recoverOngoingRehydration(reason ongoing.RehydrateReason) {
 	state := &m.ongoingRehydration
-	if state.closed || state.reopen != nil || m.requestOngoingOpen == nil {
+	if state.reopen != nil && *state.reopen == ongoingReopenRequested {
+		return
+	}
+	state.reopen = nil
+	m.openOngoingRehydration(reason, new(ongoingReopenRequested))
+}
+
+func (m *uiModel) openOngoingRehydration(reason ongoing.RehydrateReason, entry *ongoingReopenPhase) {
+	state := &m.ongoingRehydration
+	if state.closed || state.reopen != nil || (entry == nil && m.requestOngoingOpen == nil) {
 		return
 	}
 	if state.resizeDue() && m.nativeOngoingSurfaceActive() {
 		reason = ongoing.RehydrateReasonResize
 		state.pending = nil
 	}
-	phase := ongoingReopenRequested
-	state.reopen = &phase
-	m.requestOngoingOpen(reason)
+	if entry == nil {
+		entry = new(ongoingReopenRequested)
+	}
+	state.reopen = entry
+	if m.requestOngoingOpen != nil {
+		m.requestOngoingOpen(reason)
+	}
 }
 
 func (m *uiModel) admitDueOngoingResize() {

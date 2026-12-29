@@ -92,15 +92,17 @@ type ProviderSelectionError struct {
 	Err   error
 }
 
+const ProviderSelectionRecoveryAction = "select a named connection with the connection setting"
+
 func (e *ProviderSelectionError) Error() string {
 	if e == nil {
 		return "provider selection error"
 	}
 	model := strings.TrimSpace(e.Model)
 	if model == "" {
-		return "could not resolve provider access; select a named connection with the connection setting"
+		return "could not resolve provider access; " + ProviderSelectionRecoveryAction
 	}
-	return fmt.Sprintf("could not resolve provider access for model %q; select a named connection with the connection setting", model)
+	return fmt.Sprintf("could not resolve provider access for model %q; %s", model, ProviderSelectionRecoveryAction)
 }
 
 func (e *ProviderSelectionError) Unwrap() error {
@@ -232,7 +234,7 @@ func UserFacingError(err error) string {
 		if authErr.ConnectionID != nil {
 			if errors.Is(authErr.Err, auth.ErrOAuthRefreshFailed) {
 				detail := strings.TrimRight(authErr.Error(), ".")
-				return fmt.Sprintf("Failed to authenticate the provider connection: %s.\nRun /login to authenticate connection %s, used for this session.", detail, *authErr.ConnectionID)
+				return fmt.Sprintf("Failed to authenticate the provider connection: %s.\n%s, used for this session.", detail, NamedConnectionLoginAction(*authErr.ConnectionID))
 			}
 			return authErr.Error()
 		}
@@ -243,11 +245,11 @@ func UserFacingError(err error) string {
 	var providerErr *ProviderAPIError
 	if errors.As(err, &providerErr) {
 		if providerErr.Code == UnifiedErrorCodeProtocolVersion {
-			return fmt.Sprintf("The provider rejected this client version. Update Kent before trying again. %s", providerErr.Error())
+			return ProviderVersionRecoveryAction + " " + providerErr.Error()
 		}
 		if IsAuthenticationError(providerErr) {
 			if providerErr.ConnectionID != nil {
-				return fmt.Sprintf("Failed to authenticate the provider connection: %s. Run /login to authenticate connection %s, used for this session.", strings.TrimRight(providerErr.Error(), "."), *providerErr.ConnectionID)
+				return fmt.Sprintf("Failed to authenticate the provider connection: %s. %s, used for this session.", strings.TrimRight(providerErr.Error(), "."), NamedConnectionLoginAction(*providerErr.ConnectionID))
 			}
 			message := authenticationFailedWarning(providerErr.ProviderID, providerErr.StatusCode)
 			if diagnostic := optionalDiagnosticValue(providerErr.AuthorizationDiagnostic); diagnostic != "" {
@@ -260,6 +262,12 @@ func UserFacingError(err error) string {
 		}
 	}
 	return ""
+}
+
+const ProviderVersionRecoveryAction = "The provider rejected this client version. Update Kent before trying again."
+
+func NamedConnectionLoginAction(connectionID config.ConnectionID) string {
+	return fmt.Sprintf("Run /login to authenticate connection %s", connectionID)
 }
 
 func optionalDiagnosticValue(value *string) string {
