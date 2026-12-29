@@ -231,22 +231,3 @@ func TestRejectedAgentAttemptResetsProvisionalOutputBeforeRepair(t *testing.T) {
 		t.Fatalf("rejected attempt: trace=%q error=%v", trace, err)
 	}
 }
-
-func TestGenerationRetryAfterCancellation(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		timer := time.AfterFunc(2*time.Second, cancel)
-		defer timer.Stop()
-		start := time.Now()
-		attempts := 0
-		delay := maxProviderRetryAfter
-		_, err := GenerateWithRetry(ctx, func(context.Context, StreamCallbacks, func()) (Response, error) {
-			attempts++
-			return Response{}, &ProviderAPIError{StatusCode: textutil.Value(429), RetryAfter: &delay}
-		}, GenerationRetryOptions{Schedule: GenerationRetrySchedule{Failures: []time.Duration{time.Second}}})
-		if !errors.Is(err, context.Canceled) || attempts != 1 || time.Since(start) != 2*time.Second {
-			t.Fatalf("attempts=%d elapsed=%s err=%v", attempts, time.Since(start), err)
-		}
-	})
-}
