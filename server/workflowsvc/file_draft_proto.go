@@ -3,7 +3,6 @@ package workflowsvc
 import (
 	"errors"
 	"fmt"
-	"maps"
 
 	"core/server/workflow"
 	"core/server/workflowfile"
@@ -116,7 +115,7 @@ func fileDefinition(in *pb.FileDraft, id runtimeids.WorkflowID) workflowfile.Def
 type fileEdit struct {
 	base  *workflowfile.Document
 	next  workflowfile.Definition
-	edits workflowfile.Renames
+	edits workflowfile.Edit
 }
 
 func prepareFileEdit(in *pb.FileDraftEdit) (draft fileEdit, err error) {
@@ -128,7 +127,7 @@ func prepareFileEdit(in *pb.FileDraftEdit) (draft fileEdit, err error) {
 	if draft.base.ID.String() != in.GetDraft().GetWorkflowId() {
 		return draft, errors.New("Workflow Draft UUID does not match its base")
 	}
-	draft.edits, err = fileDraftRenames(draft.base.Definition, in.Draft)
+	draft.edits.Retained, err = fileDraftCorrespondence(in.Draft)
 	if err != nil {
 		return draft, err
 	}
@@ -144,59 +143,46 @@ func prepareFileEdit(in *pb.FileDraftEdit) (draft fileEdit, err error) {
 	return draft, nil
 }
 
-func fileDraftRenames(base workflowfile.Definition, draft *pb.FileDraft) (r workflowfile.Renames, err error) {
-	r.Groups, err = draftKeyRenames("Group", base.Groups, draft.Groups, func(v *pb.FileDraft_Group) *string { return v.OriginalKey })
+func fileDraftCorrespondence(draft *pb.FileDraft) (r workflow.KeyPairs, err error) {
+	r.Groups, err = draftKeyPairs("Group", draft.Groups, func(v *pb.FileDraft_Group) *string { return v.OriginalKey })
 	if err != nil {
 		return r, err
 	}
-	r.Nodes, err = draftKeyRenames("Node", base.Nodes, draft.Nodes, func(v *pb.FileDraft_Node) *string { return v.OriginalKey })
+	r.Nodes, err = draftKeyPairs("Node", draft.Nodes, func(v *pb.FileDraft_Node) *string { return v.OriginalKey })
 	if err != nil {
 		return r, err
 	}
-	r.Transitions, err = draftKeyRenames("Transition", base.Transitions, draft.Transitions, func(v *pb.FileDraft_Transition) *string { return v.OriginalKey })
+	r.Transitions, err = draftKeyPairs("Transition", draft.Transitions, func(v *pb.FileDraft_Transition) *string { return v.OriginalKey })
 	if err != nil {
 		return r, err
 	}
-	r.Branches = make(map[workflowfile.BranchRef]workflowfile.BranchRef)
+	r.Branches = make(map[workflow.BranchKey]workflow.BranchKey)
 	for key, transition := range draft.Transitions {
 		for branch, value := range transition.Branches {
 			if value.OriginalKey == nil {
 				continue
 			}
-			from := fileBranchRef(value.OriginalKey)
-			if _, ok := base.Transitions[from.Transition].Branches[from.Branch]; !ok {
-				return r, fmt.Errorf("unknown original Workflow Branch key %q in Transition %q", from.Branch, from.Transition)
-			}
-			if transition.OriginalKey == nil || workflowfile.Key(*transition.OriginalKey) != from.Transition {
-				return r, fmt.Errorf("original Workflow Branch %q from Transition %q cannot belong to Transition %q", from.Branch, from.Transition, key)
-			}
-			to := workflowfile.BranchRef{Transition: fileKey(key), Branch: fileKey(branch)}
+			from := workflow.BranchKey{Transition: workflow.ModelKey(value.OriginalKey.Transition), Branch: workflow.ModelKey(value.OriginalKey.Branch)}
+			to := workflow.BranchKey{Transition: workflow.ModelKey(key), Branch: workflow.ModelKey(branch)}
 			if err := claimDraftKey("Branch", r.Branches, from, to); err != nil {
 				return r, err
 			}
 		}
 	}
-	// Key matching already follows retained Branches to the renamed Transition.
-	maps.DeleteFunc(r.Branches, func(from, to workflowfile.BranchRef) bool { return from.Branch == to.Branch })
 	return r, nil
 }
 
-func draftKeyRenames[B, V any](kind string, base workflowfile.Keyed[B], draft map[string]V, original func(V) *string) (map[workflowfile.Key]workflowfile.Key, error) {
-	pairs := make(map[workflowfile.Key]workflowfile.Key)
+func draftKeyPairs[V any](kind string, draft map[string]V, original func(V) *string) (map[workflow.ModelKey]workflow.ModelKey, error) {
+	pairs := make(map[workflow.ModelKey]workflow.ModelKey)
 	for key, value := range draft {
 		origin := original(value)
 		if origin == nil {
 			continue
 		}
-		from := fileKey(*origin)
-		if _, ok := base[from]; !ok {
-			return nil, fmt.Errorf("unknown original Workflow %s key %q", kind, from)
-		}
-		if err := claimDraftKey(kind, pairs, from, fileKey(key)); err != nil {
+		if err := claimDraftKey(kind, pairs, workflow.ModelKey(*origin), workflow.ModelKey(key)); err != nil {
 			return nil, err
 		}
 	}
-	maps.DeleteFunc(pairs, func(from, to workflowfile.Key) bool { return from == to })
 	return pairs, nil
 }
 

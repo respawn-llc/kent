@@ -98,7 +98,7 @@ func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.
 		old.Branches = append(old.Branches, k)
 		oldBranches = append(oldBranches, fileIdentity[workflow.BranchKey]{k, string(v.ID)})
 	}
-	match, err := workflow.BindGraphKeys(old, doc.GraphKeys(), r, true)
+	match, err := workflow.MatchAppliedGraphKeys(old, doc.GraphKeys(), r)
 	if err != nil {
 		return d, workflow.KeyPairs{}, err
 	}

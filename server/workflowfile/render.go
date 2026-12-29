@@ -10,11 +10,10 @@ import (
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
-type Renames struct {
-	Nodes, Groups, Transitions map[Key]Key
-	Branches                   map[BranchRef]BranchRef
-	ParameterLists             []ParameterListEdit
-	JoinLists                  []JoinListEdit
+type Edit struct {
+	Retained       workflow.KeyPairs
+	ParameterLists []ParameterListEdit
+	JoinLists      []JoinListEdit
 }
 
 type JoinListEdit = ListEdit[workflow.ModelKey]
@@ -41,17 +40,22 @@ func (d Definition) GraphKeys() (out workflow.GraphKeys) {
 	}
 	return
 }
-func (r Renames) domainPairs() workflow.KeyPairs {
-	keys := func(in map[Key]Key) map[workflow.ModelKey]workflow.ModelKey {
-		out := map[workflow.ModelKey]workflow.ModelKey{}
-		for a, b := range in {
-			out[workflow.ModelKey(a)] = workflow.ModelKey(b)
+func changedKeys(retained workflow.KeyPairs) workflow.KeyPairs {
+	keys := func(in map[workflow.ModelKey]workflow.ModelKey) map[workflow.ModelKey]workflow.ModelKey {
+		out := make(map[workflow.ModelKey]workflow.ModelKey)
+		for from, to := range in {
+			if from != to {
+				out[from] = to
+			}
 		}
 		return out
 	}
-	out := workflow.KeyPairs{Nodes: keys(r.Nodes), Groups: keys(r.Groups), Transitions: keys(r.Transitions), Branches: map[workflow.BranchKey]workflow.BranchKey{}}
-	for a, b := range r.Branches {
-		out.Branches[branchKey(a)] = branchKey(b)
+	out := workflow.KeyPairs{Nodes: keys(retained.Nodes), Groups: keys(retained.Groups), Transitions: keys(retained.Transitions), Branches: make(map[workflow.BranchKey]workflow.BranchKey)}
+	for from, to := range retained.Branches {
+		// A retained Branch follows a renamed Transition without its own rename.
+		if from.Branch != to.Branch {
+			out.Branches[from] = to
+		}
 	}
 	return out
 }
@@ -85,7 +89,7 @@ func (d Definition) Encode() ([]byte, *Document, error) {
 }
 
 // Render consumes the opened tree. Live and opened can share the same document.
-func (d *Document) Render(next Definition, edit Renames, live *Document) ([]byte, *Document, *SavedEdit, error) {
+func (d *Document) Render(next Definition, edit Edit, live *Document) ([]byte, *Document, *SavedEdit, error) {
 	var normalized []byte
 	var err error
 	if live != nil {
@@ -99,8 +103,8 @@ func (d *Document) Render(next Definition, edit Renames, live *Document) ([]byte
 	if tree == nil {
 		return nil, nil, nil, fmt.Errorf("expected an unedited Workflow document")
 	}
-	original, pairs := d.Definition, edit.domainPairs()
-	match, err := workflow.BindGraphKeys(original.GraphKeys(), next.GraphKeys(), pairs, false)
+	original := d.Definition
+	match, err := workflow.MatchDraftGraphKeys(original.GraphKeys(), next.GraphKeys(), edit.Retained)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -125,7 +129,7 @@ func (d *Document) Render(next Definition, edit Renames, live *Document) ([]byte
 			return nil, nil, nil, fmt.Errorf("saved Transition %q has different branch keys", to)
 		}
 	}
-	return raw, check, &SavedEdit{pairs: pairs}, nil
+	return raw, check, &SavedEdit{pairs: changedKeys(match.Retained)}, nil
 }
 
 // finalize installs the requested header unless the prepared graph is
@@ -316,7 +320,7 @@ func branchKey(ref BranchRef) workflow.BranchKey {
 	return workflow.BranchKey{Transition: workflow.ModelKey(ref.Transition), Branch: workflow.ModelKey(ref.Branch)}
 }
 
-func editValues(root *yaml.RNode, old, next Definition, kept workflow.KeyPairs, edit Renames) error {
+func editValues(root *yaml.RNode, old, next Definition, kept workflow.KeyPairs, edit Edit) error {
 	w := &valueEdits{values: map[fieldTarget]any{}, editedSequence: map[*yaml.Node]struct{}{}}
 	w.fields(root, fieldEdit{"name", old.Name, next.Name}, fieldEdit{"description", old.Description, next.Description})
 	editObject(w, root, "execution_target_policy", old.ExecutionTargetPolicy, next.ExecutionTargetPolicy, func(a, b ExecutionTarget) []fieldEdit {

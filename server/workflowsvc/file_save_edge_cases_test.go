@@ -20,6 +20,7 @@ import (
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
 	"google.golang.org/protobuf/proto"
+	"sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
 func TestSaveWorkflowFileRejectsChangesDuringValidation(t *testing.T) {
@@ -124,7 +125,8 @@ name: Exact rename
 nodes:
   start: {kind: start}
   work: {kind: agent, subagent_role: coder}
-  %s: {kind: terminal}
+  %s: {kind: terminal, x-note: old end}
+  spare: {kind: terminal, x-note: spare}
 transitions:
   begin: {from: start, name: Begin, branches: {next: {to: work, prompt: {text: Work}}}}
   %s: {from: work, name: Finish, branches: {%s: {to: %s, x-note: keep}}}
@@ -144,6 +146,39 @@ transitions:
 	opened, err := s.OpenWorkflowFile(ctx, isolatedTarget(selection), settings)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, from := range []string{"", "spare"} {
+		name := "replace"
+		if from != "" {
+			name = "rename onto deleted key"
+		}
+		t.Run(name, func(t *testing.T) {
+			edit := proto.CloneOf(opened.Edit)
+			delete(edit.Draft.Nodes, "end")
+			if from == "" {
+				edit.Draft.Nodes["end"] = &pb.FileDraft_Node{Kind: "terminal"}
+			} else {
+				edit.Draft.Nodes["end"] = edit.Draft.Nodes[from]
+				delete(edit.Draft.Nodes, from)
+			}
+			dst := filepath.Join(ws.CanonicalRoot, fmt.Sprintf("copy-%s.kwf", name))
+			copy, err := s.SaveWorkflowFileCopy(ctx, &pb.FileCopyRequest{Destination: &pb.FileSelection{Path: dst}, Edit: edit}, settings)
+			if err != nil || copy.GetOutcome() != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED {
+				t.Fatalf("Save copy: %v, %v", copy, err)
+			}
+			root, err := yaml.Parse(string(copy.GetSaved().GetBase().GetAuthoredBytes()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			node, err := root.Pipe(yaml.Lookup("nodes", "end"))
+			if err != nil || node.IsNil() {
+				t.Fatal(node, err)
+			}
+			note := node.Field("x-note")
+			if from == "" && note != nil || from != "" && (note == nil || yaml.GetValue(note.Value) != from) {
+				t.Fatalf("unexpected YAML on replacement: %s", copy.GetSaved().GetBase().GetAuthoredBytes())
+			}
+		})
 	}
 	edit := opened.Edit
 	edit.Draft.Nodes["intermediate"] = edit.Draft.Nodes["end"]
@@ -192,6 +227,25 @@ transitions:
 		!proto.Equal(saved.Transitions["complete"].Branches["approved"].GetOriginalKey(), &pb.FileBranchKey{Transition: "complete", Branch: "approved"}) {
 		t.Fatalf("saved Draft has origins from a different base: %v", saved)
 	}
+	t.Run("apply rename onto deleted key", func(t *testing.T) {
+		saved.Nodes["renamed"] = saved.Nodes["spare"]
+		delete(saved.Nodes, "spare")
+		got, err := s.SaveWorkflowFile(ctx, &pb.FileSaveRequest{
+			Selection: selection,
+			Edit:      &pb.FileDraftEdit{Draft: saved, Base: result.GetSaved().GetBase()},
+			Confirmation: &pb.GraphSaveConfirmation{
+				ExpectedRemovedNodeCount: 1,
+			},
+		}, settings)
+		if err != nil || got.GetOutcome() != pb.FileSaveOutcome_FILE_SAVE_OUTCOME_SAVED ||
+			got.GetApply().GetOutcome() != pb.FileApplyOutcome_FILE_APPLY_OUTCOME_APPLIED {
+			t.Fatalf("Save and Apply: %v, %v", got, err)
+		}
+		applied, _, err := s.store.GetDefinition(ctx, id)
+		if err != nil || taskNodeID(t, applied, "renamed") != taskNodeID(t, after, "spare") {
+			t.Fatalf("Apply lost the moved Node's identity: %v", err)
+		}
+	})
 }
 
 func taskNodeID(t *testing.T, d workflow.Definition, key string) workflow.NodeID {

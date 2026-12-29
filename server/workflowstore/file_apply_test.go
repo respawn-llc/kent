@@ -208,7 +208,7 @@ func TestFileApplyBindsExistingWorkflow(t *testing.T) {
 	transitions["finish"] = transitions["done"]
 	transitions["done"] = transitions["start"]
 	delete(transitions, "start")
-	raw, saved, evidence := saveEditedDefinition(t, opened, req.Definition, workflowfile.Renames{Transitions: map[workflowfile.Key]workflowfile.Key{"start": "done", "done": "finish"}})
+	raw, saved, evidence := saveEditedDefinition(t, opened, req.Definition, workflow.KeyPairs{Transitions: map[workflow.ModelKey]workflow.ModelKey{"start": "done", "done": "finish"}})
 	req.Definition, req.Hash, req.SavedEdit = saved.Definition, sha256.Sum256(raw), evidence
 	apply(FileApplied)
 	nodes, err := s.ListCurrentNodes(ctx, task.ID)

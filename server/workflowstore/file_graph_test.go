@@ -64,9 +64,13 @@ func TestFileGraphMatchesScopedRenamesBeforeKeys(t *testing.T) {
 	}
 }
 
-func saveEditedDefinition(t *testing.T, opened *workflowfile.Document, next workflowfile.Definition, edits workflowfile.Renames) ([]byte, *workflowfile.Document, *workflowfile.SavedEdit) {
+func saveEditedDefinition(t *testing.T, opened *workflowfile.Document, next workflowfile.Definition, renamed workflow.KeyPairs) ([]byte, *workflowfile.Document, *workflowfile.SavedEdit) {
 	t.Helper()
-	data, saved, evidence, err := opened.Render(next, edits, nil)
+	match, err := workflow.MatchAppliedGraphKeys(opened.GraphKeys(), next.GraphKeys(), renamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, saved, evidence, err := opened.Render(next, workflowfile.Edit{Retained: match.Retained}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,14 +98,14 @@ transitions: {}
 			next.Nodes = maps.Clone(d.Nodes)
 			next.Revision++
 			next.Nodes[key] = workflowfile.Node{Kind: workflow.NodeKindAgent, Assignee: new("coder")}
-			_, d, _ = saveEditedDefinition(t, d, next, workflowfile.Renames{})
+			_, d, _ = saveEditedDefinition(t, d, next, workflow.KeyPairs{})
 		}
 		dest := key + "_v2"
 		next := d.Definition
 		next.Nodes = maps.Clone(d.Nodes)
 		next.Nodes[dest] = d.Nodes[key]
 		delete(next.Nodes, key)
-		raw, saved, edit := saveEditedDefinition(t, d, next, workflowfile.Renames{Nodes: map[workflowfile.Key]workflowfile.Key{key: dest}})
+		raw, saved, edit := saveEditedDefinition(t, d, next, workflow.KeyPairs{Nodes: map[workflow.ModelKey]workflow.ModelKey{workflow.ModelKey(key): workflow.ModelKey(dest)}})
 		d = saved
 		req := FileApplyRequest{Definition: d.Definition, Path: filepath.Join(b.CanonicalRoot, "renames.kwf"), Hash: sha256.Sum256(raw), SavedEdit: edit}
 		req.ReadRoles = func(*string) (workflow.RoleResolver, error) {
@@ -253,9 +257,9 @@ transitions:
 	branches := req.Definition.Transitions["fan_out"].Branches
 	branches["verify"] = branches["review"]
 	delete(branches, "review")
-	raw, saved, edit := saveEditedDefinition(t, opened, req.Definition, workflowfile.Renames{
-		Transitions: map[workflowfile.Key]workflowfile.Key{"split": "fan_out"},
-		Branches:    map[workflowfile.BranchRef]workflowfile.BranchRef{{Transition: "split", Branch: "review"}: {Transition: "fan_out", Branch: "verify"}},
+	raw, saved, edit := saveEditedDefinition(t, opened, req.Definition, workflow.KeyPairs{
+		Transitions: map[workflow.ModelKey]workflow.ModelKey{"split": "fan_out"},
+		Branches:    map[workflow.BranchKey]workflow.BranchKey{{Transition: "split", Branch: "review"}: {Transition: "fan_out", Branch: "verify"}},
 	})
 	req.Definition, req.Hash, req.SavedEdit = saved.Definition, sha256.Sum256(raw), edit
 	var node workflow.NodeID
