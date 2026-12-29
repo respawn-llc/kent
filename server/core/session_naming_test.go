@@ -20,6 +20,7 @@ import (
 	"core/shared/config"
 	"core/shared/protoapi"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
@@ -43,6 +44,8 @@ func TestNamingFailurePublishesAttention(t *testing.T) {
 
 func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	releaseMain := make(chan struct{})
 	nanoStarted := make(chan struct{})
 	releaseNano := make(chan struct{})
 	requests := make(chan string, 10)
@@ -63,14 +66,20 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 				} else {
 					modelstub.WriteCompletedResponseStream(w, "Fix invoice totals", 10, 4)
 				}
+			case <-ctx.Done():
 			case <-r.Context().Done():
 				t.Error("naming was canceled by the completed Turn/caller")
 			}
 		} else {
-			modelstub.WriteCompletedResponseStream(w, "Fixed", 10, 4)
+			select {
+			case <-releaseMain:
+				modelstub.WriteCompletedResponseStream(w, "Fixed", 10, 4)
+			case <-ctx.Done():
+			}
 		}
 	}))
 	defer endpoint.Close()
+	defer cancel()
 	root, workspace := t.TempDir(), t.TempDir()
 	body := fmt.Sprintf("model = \"gpt-6-sol\"\nconnection = \"local\"\n[connections.local]\nprotocol = \"responses\"\nendpoint = %q\n[nano]\nconnection = \"local\"\nmodel = \"gpt-6-sol\"\n[nano.features]\nsession_naming = %t\n", endpoint.URL, optOut)
 	if err := os.WriteFile(filepath.Join(root, "config.toml"), []byte(body), 0o600); err != nil {
@@ -111,13 +120,6 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 		t.Fatal(err)
 	}
 	defer sessionAttention.Close()
-	catalogChanges, err := app.WorkflowClient().SubscribeWorkflowProject(t.Context(), &workflowpb.ProjectSubscribeRequest{ProjectId: &binding.ProjectID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer catalogChanges.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
 	chatfixture.OpenRuntime(t, app.ChatMutationClient(), app.SessionTranscriptClient(), id)
 	if err := meta.UpdateSessionExecutionTarget(t.Context(), metadata.SessionExecutionTargetUpdate{
 		SessionID: id, Workspace: &metadata.SessionExecutionTargetUpdateWorkspace{ID: binding.WorkspaceID},
@@ -136,14 +138,37 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 	if err != nil {
 		t.Fatal(err)
 	}
+	catalogChanges, err := app.WorkflowClient().SubscribeWorkflowProject(t.Context(), &workflowpb.ProjectSubscribeRequest{ProjectId: &binding.ProjectID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer catalogChanges.Close()
+	requireCatalogChange := func(reason string) {
+		t.Helper()
+		change, err := catalogChanges.Next(ctx)
+		if err != nil {
+			t.Fatalf("%s did not invalidate Session catalog: %v", reason, err)
+		}
+		if change.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
+			t.Fatalf("expected Session catalog change for %s, got %v", reason, change.Resource)
+		}
+	}
 	caller, endCaller := context.WithCancel(ctx)
+	defer endCaller()
 	if _, err := app.RuntimeControlClient().SubmitUserTurn(caller, &runtimepb.SubmitUserTurnRequest{
 		QueueItemId: runtimeids.NewQueueItemID().String(), SessionId: id, Input: input,
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Keep the main response and naming response behind separate gates.
+	// Consume both status invalidations before naming can commit, so neither
+	// can stand in for the publication of the saved name.
+	requireCatalogChange("Turn start")
+	requireCatalogSessionStatus(t, app, binding.ProjectID, id, projectpb.SessionCategory_SESSION_CATEGORY_MAIN, projectpb.SessionStatus_SESSION_STATUS_WORKING)
+	close(releaseMain)
+	requireCatalogChange("Turn completion")
+	requireCatalogSessionStatus(t, app, binding.ProjectID, id, projectpb.SessionCategory_SESSION_CATEGORY_MAIN, projectpb.SessionStatus_SESSION_STATUS_IDLE)
 	if optOut {
-		defer endCaller()
 		close(releaseNano)
 		if first := <-requests; first != "gpt-6-sol" {
 			t.Fatalf("main model = %s", first)
@@ -168,7 +193,6 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 		t.Fatal(ctx.Err())
 	}
 	endCaller()
-	close(releaseNano)
 	record, err := meta.ResolvePersistedSession(ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -176,6 +200,10 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 	if preview := record.Meta.FirstPromptPreview; preview != "Fix invoice totals" {
 		t.Fatalf("initial user preview = %q", preview)
 	}
+	if record.Meta.Name != nil {
+		t.Fatalf("Session already named before naming response: %q", *record.Meta.Name)
+	}
+	close(releaseNano)
 	if namingFails {
 		desktopEvent, err := desktopAttention.Next(ctx)
 		if err != nil {
@@ -207,25 +235,12 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 		}
 		return
 	}
-	// A status change may invalidate the same catalog before naming commits.
-	// Re-read only on an invalidation, just as a subscribed client does.
-	for {
-		change, err := catalogChanges.Next(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if change.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
-			t.Fatalf("saved name did not invalidate Session catalog: %v", change.Resource)
-		}
-		record, err = meta.ResolvePersistedSession(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if record.Meta.Name != nil {
-			break
-		}
+	requireCatalogChange("saved name")
+	record, err = meta.ResolvePersistedSession(ctx, id)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if *record.Meta.Name != "Fix invoice totals" {
+	if record.Meta.Name == nil || *record.Meta.Name != "Fix invoice totals" {
 		t.Fatalf("saved title = %v", record.Meta.Name)
 	}
 }
