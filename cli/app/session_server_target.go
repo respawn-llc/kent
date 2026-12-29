@@ -70,7 +70,7 @@ func startSessionServer(ctx context.Context, opts Options, interactor authIntera
 }
 
 func attachConfiguredStartupRemote(ctx context.Context, cfg config.Connection) (attached *client.Remote, returnErr error) {
-	remote, err := client.DialConfiguredRemote(ctx, cfg)
+	remote, err := client.DialRemote(ctx, client.ConfiguredTarget(cfg))
 	if err != nil {
 		return nil, newConfiguredServerPreflightError(cfg, "attach", err)
 	}

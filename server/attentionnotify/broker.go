@@ -2,7 +2,6 @@ package attentionnotify
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -10,49 +9,25 @@ import (
 
 	"core/shared/clientui"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
-	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/textutil"
 )
 
 const defaultBufferSize = 64
 
-type RoutingKind string
-
-const (
-	RoutingWorkflowTask  RoutingKind = "workflow_task"
-	RoutingSessionPrompt RoutingKind = "session_prompt"
-)
-
-type RoutingScope struct {
-	Kind       RoutingKind
-	ProjectID  string
-	WorkflowID *runtimeids.WorkflowID
-	TaskID     string
-	SessionID  string
-}
-
 type Broker struct {
 	mu          sync.Mutex
-	nextID      uint64
 	nextSeq     uint64
 	bufferSize  int
 	closed      bool
-	subscribers map[uint64]*Subscription
+	subscribers map[*Subscription]struct{}
 }
 
 type Subscription struct {
-	filter  deliveryFilter
-	ch      chan clientui.AttentionNotificationEvent
-	onClose func()
-
-	mu   sync.Mutex
-	err  error
-	done bool
-}
-
-type deliveryFilter struct {
-	desktopRoot bool
-	sessionID   string
+	sessionID *string
+	ch        chan clientui.AttentionNotificationEvent
+	broker    *Broker
+	err       error
 }
 
 type Option func(*Broker)
@@ -68,7 +43,7 @@ func WithBufferSize(size int) Option {
 func NewBroker(options ...Option) *Broker {
 	broker := &Broker{
 		bufferSize:  defaultBufferSize,
-		subscribers: map[uint64]*Subscription{},
+		subscribers: map[*Subscription]struct{}{},
 	}
 	for _, option := range options {
 		if option != nil {
@@ -79,86 +54,82 @@ func NewBroker(options ...Option) *Broker {
 }
 
 func (b *Broker) SubscribeDesktop() (*Subscription, error) {
-	return b.subscribe(deliveryFilter{desktopRoot: true})
+	return b.subscribe(nil)
 }
 
 func (b *Broker) SubscribeSession(sessionID string) (*Subscription, error) {
-	return b.subscribe(deliveryFilter{sessionID: sessionID})
+	return b.subscribe(&sessionID)
 }
 
-func (b *Broker) subscribe(filter deliveryFilter) (*Subscription, error) {
+func (b *Broker) subscribe(sessionID *string) (*Subscription, error) {
 	if b == nil {
 		return nil, fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
-	sub := &Subscription{filter: filter, ch: make(chan clientui.AttentionNotificationEvent, b.bufferSize)}
+	sub := &Subscription{broker: b, sessionID: sessionID, ch: make(chan clientui.AttentionNotificationEvent, b.bufferSize)}
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.subscribers[sub] = struct{}{}
 	if b.closed {
-		b.mu.Unlock()
-		sub.closeWithError(io.EOF)
-		return sub, nil
-	}
-	id := b.nextID
-	b.nextID++
-	b.subscribers[id] = sub
-	b.mu.Unlock()
-	sub.onClose = func() {
-		b.mu.Lock()
-		delete(b.subscribers, id)
-		b.mu.Unlock()
+		b.closeLocked(sub, io.EOF)
 	}
 	return sub, nil
 }
 
-func (b *Broker) PublishPending(scope RoutingScope, notification clientui.AttentionNotification) error {
+func (b *Broker) PublishPending(notification clientui.AttentionNotification) error {
 	event := clientui.AttentionNotificationEvent{
 		Type:    clientui.AttentionNotificationEventPending,
 		Pending: &notification,
 	}
-	return b.publish(scope, event)
+	return b.publish(promptDeliverySession(notification.ID.Kind, textutil.OptionalExactString(notification.Target.SessionID)), event)
 }
 
-func (b *Broker) PublishResolved(scope RoutingScope, id clientui.AttentionNotificationID, occurredAt time.Time) error {
-	resolvedID := id
-	resolvedAt := occurredAt
+func (b *Broker) PublishResolved(sessionID *string, id clientui.AttentionNotificationID, occurredAt time.Time) error {
 	event := clientui.AttentionNotificationEvent{
 		Type:       clientui.AttentionNotificationEventResolved,
-		ID:         &resolvedID,
-		OccurredAt: &resolvedAt,
+		ID:         &id,
+		OccurredAt: &occurredAt,
 	}
-	return b.publish(scope, event)
+	return b.publish(promptDeliverySession(id.Kind, sessionID), event)
+}
+
+func promptDeliverySession(kind clientui.AttentionNotificationKind, sessionID *string) *string {
+	switch kind {
+	case clientui.AttentionNotificationKindQuestion, clientui.AttentionNotificationKindApproval:
+		return sessionID
+	default:
+		return nil
+	}
 }
 
 func (b *Broker) PublishSessionNamingFailure(failure *attentionpb.SessionNamingFailure) error {
 	event := clientui.AttentionNotificationEvent{Type: clientui.AttentionNotificationEventSessionNamingFailure, SessionNamingFailure: failure}
-	return b.publish(RoutingScope{Kind: RoutingSessionPrompt, ProjectID: failure.ProjectId, SessionID: failure.SessionId}, event)
+	return b.publish(textutil.OptionalExactString(failure.SessionId), event)
 }
 
 func (b *Broker) PublishSessionTurnEnd(completion *attentionpb.SessionTurnEnd) error {
 	event := clientui.AttentionNotificationEvent{Type: clientui.AttentionNotificationEventSessionTurnEnd, SessionTurnEnd: completion}
-	return b.publish(RoutingScope{Kind: RoutingSessionPrompt, ProjectID: completion.ProjectId, SessionID: completion.SessionId}, event)
+	return b.publish(textutil.OptionalExactString(completion.SessionId), event)
 }
 
-func (b *Broker) publish(scope RoutingScope, event clientui.AttentionNotificationEvent) error {
+func (b *Broker) publish(sessionID *string, event clientui.AttentionNotificationEvent) error {
 	if b == nil {
 		return fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.closed {
-		b.mu.Unlock()
 		return io.EOF
 	}
 	b.nextSeq++
 	event.Sequence = b.nextSeq
-	subs := make([]*Subscription, 0, len(b.subscribers))
-	for _, sub := range b.subscribers {
-		if deliveryMatches(sub.filter, scope) {
-			subs = append(subs, sub)
+	for sub := range b.subscribers {
+		if sub.sessionID != nil && (sessionID == nil || *sub.sessionID != *sessionID) {
+			continue
 		}
-	}
-	b.mu.Unlock()
-	for _, sub := range subs {
-		if !sub.publish(event) {
-			sub.closeWithError(serverapi.ErrStreamGap)
+		select {
+		case sub.ch <- event:
+		default:
+			b.closeLocked(sub, serverapi.ErrStreamGap)
 		}
 	}
 	return nil
@@ -169,53 +140,18 @@ func (b *Broker) Close(err error) {
 		return
 	}
 	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
+	defer b.mu.Unlock()
 	b.closed = true
-	subs := make([]*Subscription, 0, len(b.subscribers))
-	for id, sub := range b.subscribers {
-		subs = append(subs, sub)
-		delete(b.subscribers, id)
-	}
-	b.mu.Unlock()
-	for _, sub := range subs {
-		sub.closeWithError(err)
+	for sub := range b.subscribers {
+		b.closeLocked(sub, err)
 	}
 }
 
-func deliveryMatches(filter deliveryFilter, scope RoutingScope) bool {
-	if filter.desktopRoot {
-		return scope.Kind == RoutingWorkflowTask || scope.Kind == RoutingSessionPrompt
-	}
-	if filter.sessionID == "" {
-		return false
-	}
-	switch scope.Kind {
-	case RoutingSessionPrompt:
-		return scope.SessionID == filter.sessionID
-	case RoutingWorkflowTask:
-		return scope.SessionID == filter.sessionID
-	default:
-		return false
-	}
-}
-
-func (s *Subscription) publish(event clientui.AttentionNotificationEvent) bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.done {
-		return false
-	}
-	select {
-	case s.ch <- event:
-		return true
-	default:
-		return false
+func (b *Broker) closeLocked(sub *Subscription, err error) {
+	if _, active := b.subscribers[sub]; active {
+		delete(b.subscribers, sub)
+		sub.err = err
+		close(sub.ch)
 	}
 }
 
@@ -230,8 +166,6 @@ func (s *Subscription) Next(ctx context.Context) (clientui.AttentionNotification
 		if ok {
 			return event, nil
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		if s.err != nil {
 			return clientui.AttentionNotificationEvent{}, serverapi.NormalizeStreamError(s.err)
 		}
@@ -243,28 +177,8 @@ func (s *Subscription) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.closeWithError(io.EOF)
+	s.broker.mu.Lock()
+	s.broker.closeLocked(s, io.EOF)
+	s.broker.mu.Unlock()
 	return nil
 }
-
-func (s *Subscription) closeWithError(err error) {
-	if s == nil {
-		return
-	}
-	var onClose func()
-	s.mu.Lock()
-	if s.done {
-		s.mu.Unlock()
-		return
-	}
-	s.done = true
-	s.err = err
-	close(s.ch)
-	onClose = s.onClose
-	s.mu.Unlock()
-	if onClose != nil {
-		onClose()
-	}
-}
-
-var ErrBatchNotFound = errors.New("question batch is not registered")

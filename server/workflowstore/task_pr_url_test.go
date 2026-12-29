@@ -73,10 +73,8 @@ func TestTaskPRURLReopens(t *testing.T) {
 	root := t.TempDir()
 	open := testsetup.StoreOpener(t, root)
 	db := open()
-	binding, err := db.RegisterWorkspaceBinding(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, db, t.TempDir())
+
 	store, err := New(db)
 	if err != nil {
 		t.Fatal(err)

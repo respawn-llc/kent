@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 
-	"core/server/agentruntime"
 	"core/server/launch"
 	"core/server/metadata"
 	"core/server/sessionstore"
@@ -14,6 +14,7 @@ import (
 	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
+	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
@@ -21,12 +22,12 @@ import (
 	"core/shared/toolspec"
 )
 
-// plannedCurrentNodeSession contains only private preparation. The admitted
-// queue owns it after the cutover; before that, discarding it has no effects.
+// plannedCurrentNodeSession contains private preparation for the admitted queue
+// to materialize after the cutover.
 type plannedCurrentNodeSession struct {
 	creation       *session.CreationPlan
 	outgoing       *launch.SessionPlan
-	finalizeTarget func(context.Context) (preparedCurrentNodeAgentSession, runtime.WorkflowAssignment, error)
+	finalizeTarget func(context.Context, *config.ConnectionID) (preparedCurrentNodeAgentSession, error)
 }
 
 func (s *Starter) PrepareCurrentNode(
@@ -34,9 +35,6 @@ func (s *Starter) PrepareCurrentNode(
 	input workflowstore.CurrentNodeStartContext,
 	delivery workflowruntime.TaskPromptDelivery,
 ) (workflowexecution.CurrentNodePreparation, error) {
-	if s.closed.Load() {
-		return workflowexecution.CurrentNodePreparation{}, errors.New("workflow runtime starter closed")
-	}
 	if input.Node.Kind == workflow.NodeKindScript {
 		_, err := currentNodeScriptCommand(input, s.connectionResolver.PersistenceRoot())
 		return workflowexecution.CurrentNodePreparation{}, err
@@ -103,9 +101,13 @@ func (s *Starter) PrepareCurrentNode(
 	var plan launch.SessionPlan
 	var meta session.Meta
 	var cloneSourceMeta *session.Meta
+	resume := launch.SessionRequest{
+		Mode: launch.ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(*id),
+		SkipContinuationAgentRoleValidation: input.ContextMode == workflow.ContextModeCompactAndContinueSession,
+	}
 	if fresh && input.CurrentNode.SessionID == nil {
 		prepared, err := planner.PrepareSession(ctx, launch.SessionPreparationRequest{
-			Request:   launch.SessionRequest{Mode: launch.ModeHeadless, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()), PreparedPromptFacingTarget: freshOverrides.Target},
+			Request:   launch.SessionRequest{Mode: launch.ModeHeadless, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()), PreparedOverrides: freshOverrides},
 			SessionID: *id, ExecutionTarget: target, ProjectID: input.Task.ProjectID, ManagedWorktreeRoots: roots,
 		})
 		if err != nil {
@@ -127,6 +129,10 @@ func (s *Starter) PrepareCurrentNode(
 			}
 			preparation.creation = &creation
 			meta = creation.Snapshot().Meta
+			meta.ConnectionID, err = freshOverrides.ConnectionID()
+			if err != nil {
+				return workflowexecution.CurrentNodePreparation{}, err
+			}
 		} else if meta.LastSequence == 0 && !meta.ConversationEstablished && meta.ModelRequestCount == 0 {
 			var thinking session.ForkThinking
 			var sourceRecord *session.PersistedSessionRecord
@@ -161,13 +167,16 @@ func (s *Starter) PrepareCurrentNode(
 				delivery = workflowruntime.TaskPromptDeliveryAssignment
 			}
 		}
-		plan, err = planner.PlanPreparedSession(ctx, launch.SessionRequest{
-			Mode: launch.ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(*id),
-			SkipContinuationAgentRoleValidation: input.ContextMode == workflow.ContextModeCompactAndContinueSession,
-		}, meta, execution)
+		plan, err = planner.PlanPreparedSession(ctx, resume, meta, execution)
 		if err != nil {
 			return workflowexecution.CurrentNodePreparation{}, err
 		}
+	}
+	// The remaining plans describe the same Session. Carry its selected binding
+	// through the projected reset and target Agent preparation.
+	meta.ConnectionID, err = plan.ActiveSettings.Connection.ConcreteID()
+	if err != nil {
+		return workflowexecution.CurrentNodePreparation{}, err
 	}
 	if input.ContextMode == workflow.ContextModeCompactAndContinueSession {
 		needsCompaction := delivery != workflowruntime.TaskPromptDeliveryResume
@@ -183,29 +192,18 @@ func (s *Starter) PrepareCurrentNode(
 			if cloneSourceMeta != nil {
 				outgoingMeta := *cloneSourceMeta
 				outgoingMeta.SessionID = id.String()
-				outgoing, err = planner.PlanPreparedSession(ctx, launch.SessionRequest{
-					Mode: launch.ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(*id),
-					SkipContinuationAgentRoleValidation: true,
-				}, outgoingMeta, execution)
+				outgoingMeta.ConnectionID = meta.ConnectionID
+				outgoing, err = planner.PlanPreparedSession(ctx, resume, outgoingMeta, execution)
 				if err != nil {
 					return workflowexecution.CurrentNodePreparation{}, err
 				}
 			}
 			preparation.outgoing = &outgoing
 			meta = session.ProjectSnapshotBoundary(meta, session.SnapshotBoundaryWorkflowContextReset)
-			plan, err = planner.PlanPreparedSession(ctx, launch.SessionRequest{
-				Mode: launch.ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(*id),
-				SkipContinuationAgentRoleValidation: true,
-			}, meta, execution)
+			plan, err = planner.PlanPreparedSession(ctx, resume, meta, execution)
 			if err != nil {
 				return workflowexecution.CurrentNodePreparation{}, err
 			}
-		}
-	}
-	if selection.Origin == workflow.AssigneeOriginTransitionSelected {
-		plan, err = launch.WithRequiredRunPromptTools(plan, []toolspec.ID{toolspec.ToolAskQuestion})
-		if err != nil {
-			return workflowexecution.CurrentNodePreparation{}, err
 		}
 	}
 	overrides := serverapi.RunPromptOverrides{}
@@ -213,22 +211,29 @@ func (s *Starter) PrepareCurrentNode(
 		(delivery != workflowruntime.TaskPromptDeliveryResume || preparation.outgoing != nil) {
 		overrides = workflowPromptOverrides(selection.Assignee)
 	}
-	var overridesPlan launch.PreparedRunPromptOverrides
-	if freshOverrides != nil {
-		overridesPlan = *freshOverrides
-	} else {
-		overridesPlan, err = launch.PrepareRunPromptOverridesWithContext(ctx, cfg, overrides, launch.RunPromptPreparationContext{
-			Mode: launch.ModeHeadless, LockedContract: meta.Locked,
-			Rotation: s.connectionRotation, ConnectionID: meta.ConnectionID,
-			OmittedTarget: &launch.PreparedBaseTarget{ConnectionScope: plan.ConnectionScope, Settings: plan.ActiveSettings, Source: plan.Source, EnabledTools: plan.EnabledTools},
-		})
-		if err != nil {
-			return workflowexecution.CurrentNodePreparation{}, err
+	thinking := workflowThinkingMutationFor(input, selection, delivery)
+	prepareTarget := func(ctx context.Context, planner launch.Planner, plan launch.SessionPlan, meta session.Meta, prepared *launch.PreparedRunPromptOverrides) (launch.SessionPlan, error) {
+		required := plan.RequiredTools
+		if selection.Origin == workflow.AssigneeOriginTransitionSelected {
+			required = append(slices.Clone(required), toolspec.ToolAskQuestion)
 		}
+		if prepared == nil {
+			resolved, err := launch.PrepareRunPromptOverridesWithContext(ctx, planner.Config, overrides, launch.RunPromptPreparationContext{
+				Mode: launch.ModeHeadless, LockedContract: meta.Locked,
+				Rotation: planner.Rotation, ConnectionID: meta.ConnectionID,
+				OmittedTarget: &launch.PreparedBaseTarget{ConnectionScope: plan.ConnectionScope, Settings: plan.ActiveSettings, Source: plan.Source, EnabledTools: plan.EnabledTools},
+			})
+			if err != nil {
+				return launch.SessionPlan{}, err
+			}
+			prepared = &resolved
+		}
+		target, _, err := planner.ApplyPreparedRunPromptOverridesFromMeta(plan, meta, *prepared, launch.RunPromptOverrideOptions{
+			RequiredTools: required, WorkflowThinking: thinking,
+		})
+		return target, err
 	}
-	targetPlan, _, err := planner.ApplyPreparedRunPromptOverridesFromMeta(plan, meta, overrides, overridesPlan, launch.RunPromptOverrideOptions{
-		RequiredTools: plan.RequiredTools, WorkflowThinking: workflowThinkingMutationFor(input, selection, delivery),
-	})
+	targetPlan, err := prepareTarget(ctx, planner, plan, meta, freshOverrides)
 	if err != nil {
 		return workflowexecution.CurrentNodePreparation{}, err
 	}
@@ -260,16 +265,34 @@ func (s *Starter) PrepareCurrentNode(
 		return workflowexecution.CurrentNodePreparation{}, err
 	}
 	input.CurrentNode.SessionID = id
-	targetPlan.SessionName, targetPlan.FirstPromptPreview, targetPlan.WorktreeReminder = &name, preview, reminder
-	finalizeTarget := func(ctx context.Context) (preparedCurrentNodeAgentSession, runtime.WorkflowAssignment, error) {
-		return s.finalizeCurrentNodeAgent(ctx, input, preparedCurrentNodeAgentSession{root: root, plan: targetPlan})
+	finalizeTarget := func(ctx context.Context, saved *config.ConnectionID) (preparedCurrentNodeAgentSession, error) {
+		target := targetPlan
+		if saved != nil && *saved != *meta.ConnectionID {
+			refreshed := planner
+			if err := s.connectionResolver.RefreshCatalog(&refreshed.Config.Settings); err != nil {
+				return preparedCurrentNodeAgentSession{}, err
+			}
+			if _, defined := refreshed.Config.Settings.Connections[*saved]; defined {
+				rebound := meta
+				rebound.ConnectionID = saved
+				base, err := refreshed.PlanPreparedSession(ctx, resume, rebound, execution)
+				if err != nil {
+					return preparedCurrentNodeAgentSession{}, err
+				}
+				target, err = prepareTarget(ctx, refreshed, base, rebound, nil)
+				if err != nil {
+					return preparedCurrentNodeAgentSession{}, err
+				}
+			}
+		}
+		target.SessionName, target.FirstPromptPreview, target.WorktreeReminder = &name, preview, reminder
+		return s.finalizeCurrentNodeAgent(ctx, input, preparedCurrentNodeAgentSession{root: root, plan: target})
 	}
 	prepared := preparedCurrentNodeAgentSession{root: root, plan: plan}
-	var assignment runtime.WorkflowAssignment
 	if preparation.outgoing != nil {
 		preparation.finalizeTarget = finalizeTarget
 	} else {
-		prepared, assignment, err = finalizeTarget(ctx)
+		prepared, err = finalizeTarget(ctx, nil)
 		if err != nil {
 			return workflowexecution.CurrentNodePreparation{}, err
 		}
@@ -299,37 +322,26 @@ func (s *Starter) PrepareCurrentNode(
 		}
 		binding.Snapshot = &snapshot
 	}
-	return workflowexecution.CurrentNodePreparation{
-		Session: binding,
-		Assignment: &currentNodeAgentAssignmentSteer{
-			reference: input.CurrentNode.Reference, input: input, prepared: prepared,
-			starter: s, assignment: assignment, ready: make(chan struct{}),
-			planned: preparation, delivery: delivery,
-		},
-	}, nil
+	return workflowexecution.NewAgentPreparation(binding, s.bindAgentStart(input, preparation, prepared, thinking, delivery)), nil
 }
 
-func (s *Starter) finalizeCurrentNodeAgent(ctx context.Context, input workflowstore.CurrentNodeStartContext, prepared preparedCurrentNodeAgentSession) (preparedCurrentNodeAgentSession, runtime.WorkflowAssignment, error) {
+func (s *Starter) finalizeCurrentNodeAgent(ctx context.Context, input workflowstore.CurrentNodeStartContext, prepared preparedCurrentNodeAgentSession) (preparedCurrentNodeAgentSession, error) {
 	if input.CurrentNode.Scheduling == nil {
-		return preparedCurrentNodeAgentSession{}, runtime.WorkflowAssignment{}, errors.New("Agent preparation requires scheduling state")
+		return preparedCurrentNodeAgentSession{}, errors.New("Agent preparation requires scheduling state")
 	}
 	var err error
 	prepared.client, err = s.newWorkflowProviderClient(ctx, prepared.plan)
 	if err != nil {
-		return preparedCurrentNodeAgentSession{}, runtime.WorkflowAssignment{}, err
-	}
-	prepared.mode, err = s.resolveCurrentNodeCompletionMode(ctx, input, prepared.plan)
-	if err != nil {
-		return preparedCurrentNodeAgentSession{}, runtime.WorkflowAssignment{}, err
+		return preparedCurrentNodeAgentSession{}, err
 	}
 	if _, err := s.buildCurrentNodeAgentRuntimePlan(input, prepared); err != nil {
-		return preparedCurrentNodeAgentSession{}, runtime.WorkflowAssignment{}, err
+		return preparedCurrentNodeAgentSession{}, err
 	}
-	assignment, err := s.currentNodeAgentAssignment(ctx, input, prepared)
+	prepared.prompt, err = currentNodePrompt(ctx, s.metadata, input, prepared.plan, s.taskAwarenessSource)
 	if err != nil {
-		return preparedCurrentNodeAgentSession{}, runtime.WorkflowAssignment{}, err
+		return preparedCurrentNodeAgentSession{}, err
 	}
-	return prepared, assignment, nil
+	return prepared, nil
 }
 
 func currentNodeSessionExecutionTargetUpdate(root workflowstore.ExecutionRoot, id runtimeids.SessionID) metadata.SessionExecutionTargetUpdate {
@@ -354,7 +366,7 @@ func (s *Starter) prepareCurrentNodeClone(ctx context.Context, planner launch.Pl
 	return session.PrepareClone(target, source, nil, thinking, s.storeOptions...)
 }
 
-func (p *plannedCurrentNodeSession) materialize(ctx context.Context, starter *Starter, input workflowstore.CurrentNodeStartContext, prepared *preparedCurrentNodeAgentSession, assignment *runtime.WorkflowAssignment) error {
+func (p *plannedCurrentNodeSession) materialize(ctx context.Context, starter *Starter, input workflowstore.CurrentNodeStartContext, prepared *preparedCurrentNodeAgentSession) error {
 	if err := starter.store.ValidateCurrentNodeSessionBinding(ctx, prepared.plan.Descriptor.SessionID(), input.CurrentNode.Reference); err != nil {
 		return err
 	}
@@ -367,26 +379,40 @@ func (p *plannedCurrentNodeSession) materialize(ctx context.Context, starter *St
 		if err := starter.compactOutgoingCurrentNodeSession(ctx, input, prepared.root, *p.outgoing); err != nil {
 			return err
 		}
-		target, targetAssignment, err := p.finalizeTarget(ctx)
+		var saved *config.ConnectionID
+		if err := starter.runtimeAuthority.WithSessionStore(ctx, prepared.plan.Descriptor, func(_ context.Context, store *session.Store) error {
+			saved = store.Meta().ConnectionID
+			return nil
+		}); err != nil {
+			return err
+		}
+		target, err := p.finalizeTarget(ctx, saved)
 		if err != nil {
 			return err
 		}
-		*prepared, *assignment = target, targetAssignment
+		*prepared = target
 	}
-	return starter.withSessionStore(ctx, prepared.plan.Descriptor, func(_ context.Context, store *session.Store) error {
-		if p.outgoing != nil || store.Meta().ConnectionID == nil {
-			if _, err := prepared.plan.ActiveSettings.SelectedConnection(); err != nil {
-				return err
-			}
-			id, err := prepared.plan.ActiveSettings.Connection.ConcreteID()
-			if err != nil {
-				return err
-			}
-			if err := store.SetConnectionID(*id); err != nil {
+	return starter.runtimeAuthority.WithSessionStore(ctx, prepared.plan.Descriptor, func(_ context.Context, store *session.Store) error {
+		plan := &prepared.plan
+		if err := starter.connectionResolver.RefreshCatalog(&plan.ActiveSettings); err != nil {
+			return err
+		}
+		meta := store.Meta()
+		id, _, err := starter.connectionRotation.ApplyPreparedSessionConnection(ctx, meta, &plan.ActiveSettings, plan.Source.Sources, plan.ConnectionScope)
+		if err != nil {
+			return err
+		}
+		mode, err := starter.resolveCurrentNodeCompletionMode(ctx, input, *plan)
+		if err != nil {
+			return err
+		}
+		prepared.prompt.CompletionMode = mode
+		if meta.ConnectionID == nil {
+			if err := store.SetConnectionID(id); err != nil {
 				return err
 			}
 		}
-		if err := store.SetWorkflowSnapshot(session.WorkflowSnapshot{CompletionMode: prepared.mode}); err != nil {
+		if err := store.SetWorkflowSnapshot(session.WorkflowSnapshot{CompletionMode: mode}); err != nil {
 			return err
 		}
 		if prepared.plan.Continuation != nil {
@@ -403,7 +429,7 @@ func (p *plannedCurrentNodeSession) materialize(ctx context.Context, starter *St
 
 func (p *plannedCurrentNodeSession) materializeCreation(ctx context.Context, starter *Starter) error {
 	if source := p.creation.SourceDescriptor(); source != nil {
-		return starter.withSessionStore(ctx, *source, func(ctx context.Context, store *session.Store) error {
+		return starter.runtimeAuthority.WithSessionStore(ctx, *source, func(ctx context.Context, store *session.Store) error {
 			log, err := store.MaterializeEventLog()
 			if err != nil {
 				return err

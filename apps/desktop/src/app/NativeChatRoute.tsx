@@ -1,5 +1,5 @@
 import { useMemo, useRef, type ReactNode, type RefObject } from "react";
-import type { NativeMainNavigation } from "@app/native-bridge";
+import type { NativeMainNavigationRequest } from "@app/native-bridge";
 import { useStableCallback } from "@/ui";
 import { ChatDestination } from "@/features/chat";
 import {
@@ -35,7 +35,7 @@ export function NativeChatRoute({
       body: errorMessage(error),
     });
   });
-  const requestMainNavigation = useStableCallback(async (destination: NativeMainNavigation) => {
+  const requestMainNavigation = useStableCallback(async (destination: NativeMainNavigationRequest) => {
     try {
       await nativeBridge.window.requestMainNavigation(destination);
     } catch (error) {

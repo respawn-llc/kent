@@ -53,6 +53,9 @@ export type SessionAttachment = Readonly<{
   sessionID: string;
 }>;
 export type SessionAttachmentTarget = Readonly<{ sessionID: string }>;
+export type SessionAttachmentResult =
+  | Readonly<{ kind: "attached"; attachment: SessionAttachment; projectID: string }>
+  | Readonly<{ kind: "unavailable" }>;
 
 export type AttachedProjectDescriptorCall<Method extends DescMethod> = Readonly<{
   projectID: string;
@@ -62,6 +65,7 @@ export type AttachedProjectDescriptorCall<Method extends DescMethod> = Readonly<
 }>;
 
 export type RpcTransport = Readonly<{
+  attachSession(target: SessionAttachmentTarget): Promise<SessionAttachmentResult>;
   callDescriptorAttachedSession<Method extends DescMethod>(
     target: SessionAttachmentTarget,
     method: Method,

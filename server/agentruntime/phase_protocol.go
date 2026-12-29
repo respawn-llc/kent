@@ -31,7 +31,8 @@ func (e *Engine) phaseProtocolState() *phaseProtocolState {
 	return e.phaseState
 }
 
-func (e *Engine) applyPhaseProtocol(ctx context.Context, resp llm.Response, assistant llm.Message, localToolCalls []llm.ToolCall, hostedToolExecutions []hostedToolExecution) (phaseProtocolTurn, error) {
+func (e *Engine) applyPhaseProtocol(ctx context.Context, resp llm.Response) (phaseProtocolTurn, error) {
+	assistant := resp.Assistant
 	phaseProtocolEnabled := e.phaseProtocolEnabledForModel(ctx)
 	structuredPhaseProtocol := shouldTreatMissingAssistantPhaseAsCommentary(resp)
 	effectivePhase := resp.ProviderPhase
@@ -77,22 +78,12 @@ func (e *Engine) applyPhaseProtocol(ctx context.Context, resp llm.Response, assi
 		effectivePhase = llm.CommentaryProviderPhase()
 		assistant.Phase = textutil.Value(llm.MessagePhaseCommentary)
 	}
-	if len(localToolCalls) > 0 {
-		assistant.ToolCalls = append([]llm.ToolCall(nil), localToolCalls...)
-	}
-	if len(hostedToolExecutions) > 0 {
-		for _, hosted := range hostedToolExecutions {
-			assistant.ToolCalls = append(assistant.ToolCalls, hosted.Call)
-		}
-	}
 	if len(resp.ReasoningItems) > 0 && len(assistant.ReasoningItems) == 0 {
 		assistant.ReasoningItems = append([]llm.ReasoningItem(nil), resp.ReasoningItems...)
 	}
 	return phaseProtocolTurn{
 		Assistant:             assistant,
 		EffectivePhase:        effectivePhase,
-		LocalToolCalls:        localToolCalls,
-		HostedToolExecutions:  hostedToolExecutions,
 		EnforcePhaseProtocol:  enforcePhaseProtocol,
 		MissingAssistantPhase: missingAssistantPhase,
 	}, nil

@@ -9,6 +9,10 @@
 - Workflow and Task commands report remote-close failures to stderr after command work finishes. A close failure must not change a successful exit code. An operation failure has a nonzero exit code.
 - JSON mode for every TUI command prints exactly one final JSON object to stdout and uses quiet progress behavior.
 
+## Shared resources
+
+- `kent resource` must follow the [Shared Resource Lease contract](shared-resource-leases.md#cli-and-scripted-use) for claims, inspection, release and cancellation.
+
 ## Project And Workspace Commands
 
 ### Project selection
@@ -179,7 +183,7 @@
 - Kent must assign each new Session a Session Short ID from one increasing sequence across Projects within its persistence root.
 - Assigned Session Short IDs must be unchanged across restarts. Kent must never reassign them after Session deletion.
 - Kent must leave existing Sessions without a Session Short ID unnumbered, including when they are resumed or displayed.
-- Every CLI command that accepts a Session selector must accept its full UUID or assigned Session Short ID.
+- Every CLI command that accepts a Session selector must accept its full UUID, assigned Session Short ID, or [Session link](desktop-chat.md#session-links). A Session link must behave the same as its UUID, including when passed to `kent --session`.
 - Numeric selectors must represent positive decimal numbers. Leading zeros must be accepted and normalized to the unpadded number. Signs, zero, negative numbers, whitespace, and out-of-range values must be rejected.
 - Ordinary CLI output must use the assigned Session Short ID wherever Kent presents a Session selector. For an unnumbered Session, it must use the full UUID. The diagnostic `kent session-id` output must also include the full UUID.
 - Technical JSON output must use full UUID Session identities.
@@ -295,6 +299,7 @@
 - After successful Goal completion, the CLI must print `Goal marked as completed, changes will come into effect in a few seconds. After that you may end your turn normally.`
 - Goal CLI never mutates Session storage directly. It submits Goal commands to the server.
 - Any `kent service` command that affects server state detects invocation by Kent itself and refuses to run because it is human-only.
+- On macOS, `kent service install` must capture the user's login-shell `PATH` in the LaunchAgent's `EnvironmentVariables.PATH` when installing or replacing the service. It must preserve executable lookup order for the server and its subprocesses without copying unrelated shell variables. Reinstalling the service must refresh that path under the [service replacement rules](release-distribution.md).
 
 ## Headless Run And Shared Control
 
@@ -351,7 +356,7 @@
 - Run stop returns after direct exact-live cancellation. Cancellation closes pending Question and access-request calls through the ordinary interrupted execution outcome. Pending human Steering for the stopped execution is removed when that execution unwinds. The CLI neither waits for that cleanup nor promises restoration.
 - `kent run wait <session-id>` waits for an active Session's final result.
 - `kent run wait …` always selects the Run wait command. A headless prompt beginning with `wait` uses `kent run -- wait …`.
-- Run wait requires a canonical UUIDv4 Session ID or Session Short ID, rejects attempts by a Session to target itself, and fails without final-answer output if no execution is active.
+- Run wait requires a [Session selector](#session-selectors-and-presentation), rejects attempts by a Session to target itself, and fails without final-answer output if no execution is active.
 - Run wait stays blocked while a regular Question or access request is pending.
 - Run wait returns only for a Final answer, no-final result, Execution error, or Interrupted outcome.
 - An explicit stop is an Interrupted outcome.
@@ -378,7 +383,7 @@
 - Human Run wait and watch use the no-final-result presentation and exit code 1.
 - Run watch prints authoritative reason and diagnostic text for Execution error and Interrupted outcomes.
 - Human Run watch exits 0 after a Question or Final answer, 1 after an Execution error, and 130 after an Interrupted outcome or explicit stop.
-- Run control commands accept only `--persistence-root`, plus `--output-mode=json` for wait and watch and the [Observation Prompt Filters](#observation-prompt-filters) for watch.
+- Run control commands accept only `--persistence-root`, plus `--output-mode=json` and the [possible-cycle override](shared-resource-leases.md#possible-deadlocks) `--force` for wait and watch, and the [Observation Prompt Filters](#observation-prompt-filters) for watch.
 - Run control commands reject workspace, model, provider, agent, timeout, tools, and progress flags.
 - Headless stdin is not a steering channel.
 - `kent worktree list`, `create`, and `delete` must accept `--project <project>` and `--workspace <workspace-id>`.
@@ -427,6 +432,7 @@
 ## Task Observation
 
 - `kent task wait <task>` and `kent task watch <task>` resolve a Project-scoped Task and observe it through server-owned event notification.
+- Both commands must accept `--force` for the [possible-cycle override](shared-resource-leases.md#possible-deadlocks).
 - Task observation never polls read commands or mutates the Task.
 - Task wait ignores Questions, access requests, Workflow Transition Approvals, and successful intermediate Node completion.
 - Task wait returns for a current-work Interrupted outcome, a current Session or Script Execution error, or Task done.
@@ -537,7 +543,7 @@
 ### GitHub issue import
 
 - `kent task import <URL>...` must recognize GitHub issue URLs and use the same import behavior as `kent task import gh`.
-- `kent task import gh` must accept issue URLs, issue numbers, comma-separated references, inclusive number ranges, and several references per invocation.
+- `kent task import gh` must accept issue URLs, issue numbers, comma-separated references, inclusive number ranges (`1119-1142` or `1119..1142`), and several references per invocation.
 - Import must accept explicit Project, Workflow, source Workspace, and `--repo owner/repo` selection without hardcoded repository-to-Project mappings.
 - Source repository selection must prefer the supplied issue URL or explicit repository, then the current directory's GitHub remote, then the linked Project's Main Workspace GitHub remote. An explicit URL must identify its own source repository. A conflicting explicit repository must be rejected.
 - Destination Project selection must use explicit `--project` or the current directory's Workspace links. When that Workspace belongs to several Projects, import must require explicit Project selection. Import must not infer another destination Project by searching other Workspaces' Git remotes.

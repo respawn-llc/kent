@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"core/internal/testharness/httpclient"
 	"core/shared/config"
 	"errors"
 	"net/http/httptest"
@@ -178,10 +179,8 @@ func newSessionRemovalGatewayFixture(t *testing.T) sessionRemovalGatewayFixture 
 	persistenceRoot := t.TempDir()
 	workspaceRoot := t.TempDir()
 	metadataStore := testsetup.OpenStore(t, persistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspaceRoot)
+
 	persisted, err := session.Create(
 		filepath.Join(persistenceRoot, "projects", binding.ProjectID, "sessions"),
 		binding.WorkspaceName,
@@ -220,9 +219,9 @@ func newSessionRemovalGatewayRemote(t *testing.T, service apicontract.SessionLif
 	}
 	server := httptest.NewServer(gateway.Handler())
 	t.Cleanup(server.Close)
-	remote, err := client.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := client.DialRemote(t.Context(), client.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
+		t.Fatalf("DialRemote: %v", err)
 	}
 	t.Cleanup(func() { _ = remote.Close() })
 	return remote

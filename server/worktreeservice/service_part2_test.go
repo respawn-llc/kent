@@ -260,10 +260,8 @@ func newServiceTestEnvWithGit(t *testing.T, lifecycle sessionruntime.AgentResour
 		t.Fatal(err)
 	}
 	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(ctx, cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	canonicalWorkspaceRoot, err := config.CanonicalWorkspaceRoot(cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("CanonicalWorkspaceRoot: %v", err)

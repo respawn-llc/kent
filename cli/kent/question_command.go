@@ -559,11 +559,17 @@ func listPendingSessionPrompt(
 	if err != nil {
 		return questionCommandPendingQuestion{}, false, err
 	}
-	prompt, ok := serverapi.FirstPendingPromptObservation(asks, approvals)
-	if !ok {
+	var first *serverapi.ObservationQuestion
+	for i := range asks {
+		first = serverapi.ObservationQuestion{Ask: &asks[i]}.Earliest(first)
+	}
+	for i := range approvals {
+		first = serverapi.ObservationQuestion{Approval: &approvals[i]}.Earliest(first)
+	}
+	if first == nil {
 		return questionCommandPendingQuestion{}, false, nil
 	}
-	return pendingQuestionFromObservation(prompt.Question)
+	return pendingQuestionFromObservation(*first)
 }
 
 func listPendingSessionPromptByID(
@@ -836,7 +842,7 @@ func openConfiguredSessionRemote(ctx context.Context, sessionID string) (*client
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, questionCommandTimeout)
 	defer cancel()
-	remote, err := client.DialConfiguredRemoteForSession(dialCtx, cfg, sessionID)
+	remote, err := client.DialRemoteForSession(dialCtx, client.ConfiguredTarget(cfg), sessionID)
 	if err != nil {
 		return nil, err
 	}

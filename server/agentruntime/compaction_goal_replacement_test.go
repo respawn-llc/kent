@@ -59,9 +59,11 @@ func TestCompactionOmitsActiveGoalContinuationWhenGoalIsNotActive(t *testing.T) 
 			mustCreateTestSession(t),
 			workflowClient,
 			&workflowruntime.CurrentNodeExecutionConfig{
-				ScopeID:        runtimeids.NewExecutionScopeID(),
-				CompletionMode: workflowruntime.CompletionModeTool,
-				Controller:     &externallyCompletedWorkflowController{},
+				PromptContract: workflowruntime.PromptContract{
+					CompletionMode: workflowruntime.CompletionModeTool,
+				},
+				ScopeID:    runtimeids.NewExecutionScopeID(),
+				Controller: &externallyCompletedWorkflowController{},
 			},
 			Config{Model: "gpt-6-sol"},
 		)
@@ -76,7 +78,7 @@ func assertInactiveGoalCompaction(t *testing.T, engine *Engine, name string) {
 	t.Helper()
 	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer finish()
-	if err := engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input " + name)}})); err != nil {
+	if err := seedMessages(engine, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input " + name)}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	_, receipt, err := engine.compactNow(
@@ -84,7 +86,7 @@ func assertInactiveGoalCompaction(t *testing.T, engine *Engine, name string) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		false,
+		llm.RetryOrdinary,
 	)
 	if err != nil || !receipt.Committed {
 		t.Fatalf("compact inactive goal context: receipt=%+v error=%v", receipt, err)

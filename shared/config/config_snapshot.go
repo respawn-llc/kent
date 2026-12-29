@@ -1,5 +1,29 @@
 package config
 
+import (
+	"maps"
+
+	"core/shared/textutil"
+)
+
+// CloneForAgent isolates mutable Agent overrides. Process settings, provider
+// definitions and declaration evidence are shared read-only across Agents.
+func (s Settings) CloneForAgent() Settings {
+	s.PreSubmitCompactionLeadTokens = textutil.Pointer(s.PreSubmitCompactionLeadTokens)
+	s.Shell.PostprocessHook = textutil.Pointer(s.Shell.PostprocessHook)
+	s.SystemPromptFile = textutil.Pointer(s.SystemPromptFile)
+	s.Reviewer.SystemPromptFile = textutil.Pointer(s.Reviewer.SystemPromptFile)
+	s.EnabledTools = maps.Clone(s.EnabledTools)
+	s.SkillToggles = maps.Clone(s.SkillToggles)
+	s.Subagents = maps.Clone(s.Subagents)
+	for name, role := range s.Subagents {
+		role.Settings = role.Settings.CloneForAgent()
+		role.Sources = maps.Clone(role.Sources)
+		s.Subagents[name] = role
+	}
+	return s
+}
+
 // NewInputApp captures settings declared together as typed inputs.
 func NewInputApp(root, workspace string, settings Settings, source SourceReport) App {
 	baseDir, err := resolveWorktreeBaseDir(root, settings.Worktrees.BaseDir)

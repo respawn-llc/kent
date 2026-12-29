@@ -4,6 +4,7 @@ import (
 	"context"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/scriptedllm"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/promptcommands"
@@ -40,6 +42,7 @@ import (
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
+	"core/shared/transcriptmodel"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -69,6 +72,38 @@ func TestRejectedRuntimeCompactionPreservesIdleLifetime(t *testing.T) {
 	})
 }
 
+func TestOperatorFeedbackPreservesCategoryAndNoticeIdentity(t *testing.T) {
+	var entries []runtime.Event
+	store, _, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{
+		OnEvent: func(event runtime.Event) {
+			if event.Kind == runtime.EventLocalEntryAdded {
+				entries = append(entries, event)
+			}
+		},
+	})
+	for i, tc := range []struct {
+		kind transcriptpb.OperatorFeedbackKind
+		role string
+	}{
+		{transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO, string(transcript.EntryRoleSystem)},
+		{transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_ERROR, "error"},
+		{transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_RUNTIME_ERROR, string(transcript.EntryRoleDeveloperErrorFeedback)},
+	} {
+		req := &transcriptpb.ReportOperatorFeedbackRequest{
+			SessionId: store.Meta().SessionID, Kind: tc.kind, Text: "feedback", NoticeId: fmt.Sprintf("notice-%d", i),
+		}
+		if err := service.ReportOperatorFeedback(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != i+1 || entries[i].LocalEntry == nil {
+			t.Fatalf("feedback for %v: %+v", tc.kind, entries)
+		}
+		if entry := entries[i].LocalEntry; entry.Role != tc.role || entry.NoticeID != req.NoticeId || entry.Text != req.Text {
+			t.Fatalf("feedback for %v: %+v", tc.kind, entry)
+		}
+	}
+}
+
 func TestCommittedRuntimeWriteRefreshesIdleLifetime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store, _, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{})
@@ -77,8 +112,8 @@ func TestCommittedRuntimeWriteRefreshesIdleLifetime(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(2 * time.Minute)
-		if err := service.AppendCommittedEntry(t.Context(), &transcriptpb.AppendCommittedEntryRequest{
-			SessionId: sessionID.String(), Role: "system", Text: "accepted",
+		if err := service.ReportOperatorFeedback(t.Context(), &transcriptpb.ReportOperatorFeedbackRequest{
+			SessionId: sessionID.String(), Kind: transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO, Text: "accepted", NoticeId: "notice",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -724,10 +759,12 @@ func runtimeControlExactExecution(t *testing.T) *workflowruntime.CurrentNodeExec
 		t.Fatalf("create runtime-control Current Node reference: %v", err)
 	}
 	return &workflowruntime.CurrentNodeExecutionConfig{
-		ScopeID: runtimeids.NewExecutionScopeID(),
-		Instructions: workflowruntime.TaskInstructions{
-			CurrentNode: reference,
+		PromptContract: workflowruntime.PromptContract{
+			Instructions: workflowruntime.TaskInstructions{
+				CurrentNode: reference,
+			},
 		},
+		ScopeID: runtimeids.NewExecutionScopeID(),
 	}
 }
 
@@ -792,33 +829,20 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 	}
 	var reviewerClientFactory runtimewire.RuntimeClientFactory
 	if cfg.Reviewer.ClientFactory != nil {
-		reviewerClientFactory = runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		reviewerClientFactory = func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return cfg.Reviewer.ClientFactory()
-		})
+		}
 	}
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-		Settings:              settings,
-		EnabledTools:          enabledTools,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client:                       client,
-		ReviewerClientFactory:        reviewerClientFactory,
-		ProviderCapabilitiesOverride: cfg.ProviderCapabilitiesOverride,
-		OnEvent:                      cfg.OnEvent,
+	options := sessionfixture.WorkspaceOptions(t, store.Meta().WorkspaceRoot, "test", client, launch.RuntimeSettings{
+		ActiveSettings: settings, EnabledTools: enabledTools,
+		QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("new authority runtime plan: %v", err)
-	}
+	options.ReviewerClientFactory = reviewerClientFactory
+	options.ProviderCapabilitiesOverride = cfg.ProviderCapabilitiesOverride
+	options.OnEvent = cfg.OnEvent
+	plan := sessionfixture.Plan(t, options)
 	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
 		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		ProjectWorkspaceContextReader: cfg.ProjectWorkspaceContextReader,
@@ -837,11 +861,6 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 	}); err != nil {
 		t.Fatalf("open authority runtime: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close authority: %v", err)
-		}
-	})
 	var engine *runtime.Engine
 	if err := authority.WithCurrentRuntime(context.Background(), sessionID, func(_ context.Context, current *runtime.Engine) error {
 		engine = current
@@ -979,7 +998,7 @@ func TestServicePendingQuestionInterruptsAndAllowsNextTurn(t *testing.T) {
 	store, engine, service := newRuntimeControlTestServiceWithFeeds(t, client, nil, runtime.Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
 		OnEvent: func(event runtime.Event) {
-			if event.Kind != runtime.EventToolCallStarted || event.ToolCall == nil || event.ToolCall.ID != "ask-cancel" {
+			if event.Kind != runtime.EventToolCallStarted || event.ToolCall == nil || event.ToolCall.ToolCallID != "ask-cancel" {
 				return
 			}
 			if event.StepID == nil {
@@ -1225,7 +1244,15 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, handle, accepted, err := service.SubmitLiveSteer(t.Context(), runtimeids.NewQueueItemID().String(), prepared, engine, nil)
+			history := runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID)
+			history.SetRecordContextError(context.Canceled)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			_, handle, accepted, err := service.SubmitLiveSteer(ctx, runtimeids.NewQueueItemID().String(), prepared, engine, func(commit func() (bool, error)) (bool, error) {
+				committed, err := commit()
+				stop()
+				return committed, err
+			})
 			if err != nil || !accepted || handle == nil {
 				t.Fatalf("acceptance = %t, handle=%v, err=%v", accepted, handle, err)
 			}
@@ -1234,7 +1261,9 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			if err != nil || outcome.Status != runtime.RunStatusCompleted {
 				t.Fatalf("outcome = %+v, err=%v", outcome, err)
 			}
-			waitForRuntimeControlPromptHistoryCount(t, runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID), prepared.HistoryText(), 1)
+			if count := history.CountText(prepared.HistoryText()); count != 1 {
+				t.Fatalf("accepted history count = %d", count)
+			}
 		})
 	}
 }
@@ -2151,11 +2180,11 @@ func TestServiceCommittedGoalStartsLoopAfterCallerDisconnects(t *testing.T) {
 	}
 }
 
-func TestServiceAppendCommittedEntryCallerCancellationStopsOnlyWait(t *testing.T) {
-	synctest.Test(t, testServiceAppendCommittedEntryCallerCancellationStopsOnlyWait)
+func TestServiceReportOperatorFeedbackCallerCancellationStopsOnlyWait(t *testing.T) {
+	synctest.Test(t, testServiceReportOperatorFeedbackCallerCancellationStopsOnlyWait)
 }
 
-func testServiceAppendCommittedEntryCallerCancellationStopsOnlyWait(t *testing.T) {
+func testServiceReportOperatorFeedbackCallerCancellationStopsOnlyWait(t *testing.T) {
 	store, engine, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{})
 	stepStarted := make(chan struct{})
 	releaseStep := make(chan struct{})
@@ -2172,9 +2201,10 @@ func testServiceAppendCommittedEntryCallerCancellationStopsOnlyWait(t *testing.T
 	caller, cancel := context.WithCancel(t.Context())
 	appendDone := make(chan error, 1)
 	go func() {
-		appendDone <- service.AppendCommittedEntry(caller, &transcriptpb.AppendCommittedEntryRequest{
+		appendDone <- service.ReportOperatorFeedback(caller, &transcriptpb.ReportOperatorFeedbackRequest{
 			SessionId: store.Meta().SessionID,
-			Role:      "system",
+			Kind:      transcriptpb.OperatorFeedbackKind_OPERATOR_FEEDBACK_KIND_COMMAND_INFO,
+			NoticeId:  "notice",
 			Text:      "accepted after cancellation",
 		})
 	}()
@@ -2735,12 +2765,12 @@ func TestServiceAdmitQueuedPromptCommandUsesExpandedExecutionAndCanonicalPresent
 		t.Fatal(err)
 	}
 	prepared.QueueItemID = request.QueueItemId
-	result, err := service.AdmitChatQueuedUserInput(t.Context(), request.SessionId, prepared)
+	result, err := service.AdmitChatUserTurn(t.Context(), request.SessionId, runtimeinput.PendingWorkLaneQueue, prepared)
 	if err != nil {
-		t.Fatalf("AdmitChatQueuedUserInput: %v", err)
+		t.Fatal(err)
 	}
 	if !result.Accepted || result.QueueItemID.IsZero() {
-		t.Fatalf("AdmitChatQueuedUserInput = %+v, want accepted Queue Item", result)
+		t.Fatalf("queue admission = %+v, want accepted Queue Item", result)
 	}
 	status := waitForRuntimeControlQueuedStatus(t, statuses, result.QueueItemID.String(), runtime.QueuedUserMessageAccepted)
 	if status.Text != "/review src" {
@@ -2769,15 +2799,8 @@ func TestServiceAdmitQueuedPromptCommandUsesExpandedExecutionAndCanonicalPresent
 }
 
 func TestServiceChatAdmissionsPreservePromptHistoryFailureAfterAcceptance(t *testing.T) {
-	tests := []struct {
-		name string
-		run  func(*Service, context.Context, string, PreparedUserTurn) (serverapi.ChatInputAdmissionResult, error)
-	}{
-		{name: "Steer", run: (*Service).AdmitChatUserTurn},
-		{name: "Queue", run: (*Service).AdmitChatQueuedUserInput},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
+	for _, lane := range []runtimeinput.PendingWorkLane{runtimeinput.PendingWorkLaneSteer, runtimeinput.PendingWorkLaneQueue} {
+		t.Run(string(lane), func(t *testing.T) {
 			store, engine, service := newRuntimeControlTestService(t, finalResponseRuntimeControlClient(), nil, runtime.Config{})
 			historyErr := errors.New("prompt history unavailable")
 			runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID).SetRecordError(historyErr)
@@ -2787,17 +2810,12 @@ func TestServiceChatAdmissionsPreservePromptHistoryFailureAfterAcceptance(t *tes
 				t.Fatal(err)
 			}
 			prepared.QueueItemID = runtimeids.NewQueueItemID().String()
-			result, err := test.run(
-				service,
-				t.Context(),
-				store.Meta().SessionID,
-				prepared,
-			)
+			result, err := service.AdmitChatUserTurn(t.Context(), store.Meta().SessionID, lane, prepared)
 			if err != nil {
-				t.Fatalf("%s admission: %v", test.name, err)
+				t.Fatalf("%s admission: %v", lane, err)
 			}
 			if !result.Accepted || result.QueueItemID.IsZero() {
-				t.Fatalf("%s result = %+v, want accepted Queue Item", test.name, result)
+				t.Fatalf("%s result = %+v, want accepted Queue Item", lane, result)
 			}
 			if !errors.Is(result.PromptHistoryFailure, historyErr) {
 				t.Fatalf("prompt-history failure = %v, want %v", result.PromptHistoryFailure, historyErr)

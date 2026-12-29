@@ -19,7 +19,9 @@ type ApprovalAttentionProjection struct {
 	WorkflowID       runtimeids.WorkflowID
 	TaskShortID      string
 	TaskTitle        string
-	SessionID        string
+	SourceNodeName   string
+	TargetNodeNames  []string
+	SessionID        *string
 	OccurredAtUnixMs int64
 }
 
@@ -29,7 +31,7 @@ type InterruptedCurrentNodeAttentionProjection struct {
 	WorkflowID             runtimeids.WorkflowID
 	TaskShortID            string
 	TaskTitle              string
-	SessionID              string
+	SessionID              *string
 	InterruptionReason     string
 	InterruptionDetailJSON string
 	OccurredAtUnixMs       int64
@@ -44,7 +46,24 @@ func (s *Store) PendingApprovalAttentionProjection(ctx context.Context, approval
 	if err := approvalID.Validate(); err != nil {
 		return ApprovalAttentionProjection{}, false, err
 	}
-	return pendingApprovalAttentionProjection(ctx, s.queries, approvalID)
+	projection, found, err := pendingApprovalAttentionProjection(ctx, s.queries, approvalID)
+	if err != nil || !found {
+		return projection, found, err
+	}
+	approval, err := s.PendingApproval(ctx, approvalID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ApprovalAttentionProjection{}, false, nil
+	}
+	if err != nil {
+		return ApprovalAttentionProjection{}, false, err
+	}
+	projection.SourceNodeName = approval.Transition.SourceDisplayName
+	for _, branch := range approval.Branches {
+		if branch.Target != nil {
+			projection.TargetNodeNames = append(projection.TargetNodeNames, branch.Target.DisplayName)
+		}
+	}
+	return projection, true, nil
 }
 
 func pendingApprovalAttentionProjection(ctx context.Context, q *sqlitegen.Queries, approvalID workflow.ApprovalID) (ApprovalAttentionProjection, bool, error) {
@@ -70,9 +89,9 @@ func approvalAttentionProjectionFromRow(row sqlitegen.ListPendingApprovalAttenti
 	if err != nil {
 		return ApprovalAttentionProjection{}, err
 	}
-	sessionID := ""
+	var sessionID *string
 	if sourceSession != nil {
-		sessionID = sourceSession.String()
+		sessionID = new(sourceSession.String())
 	}
 	return ApprovalAttentionProjection{
 		ApprovalID:       approvalID,
@@ -125,9 +144,9 @@ func interruptionAttentionProjection(task sqlitegen.TaskRecord, currentNode work
 	if err != nil {
 		return InterruptedCurrentNodeAttentionProjection{}, fmt.Errorf("encode interrupted current node attention detail: %w", err)
 	}
-	sessionID := ""
+	var sessionID *string
 	if currentNode.SessionID != nil {
-		sessionID = currentNode.SessionID.String()
+		sessionID = new(currentNode.SessionID.String())
 	}
 	return InterruptedCurrentNodeAttentionProjection{
 		CurrentNode:            currentNode.Reference,
@@ -206,6 +225,10 @@ func (s *Store) workflowAttentionResolution(ctx context.Context, q *sqlitegen.Qu
 	if err != nil {
 		return TaskAttentionResolution{}, err
 	}
+	return s.workflowTasksAttentionResolution(ctx, q, taskIDs)
+}
+
+func (s *Store) workflowTasksAttentionResolution(ctx context.Context, q *sqlitegen.Queries, taskIDs []string) (TaskAttentionResolution, error) {
 	approvals, err := taskApprovalAttentionResolutions(ctx, q, taskIDs)
 	if err != nil {
 		return TaskAttentionResolution{}, err

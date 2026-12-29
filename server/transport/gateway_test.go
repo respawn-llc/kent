@@ -16,6 +16,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	"core/internal/testharness/chatfixture"
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
@@ -119,6 +120,7 @@ func (gatewayChatLifecycleAdmission) PrepareUserTurn(ctx context.Context, sessio
 func (a gatewayChatLifecycleAdmission) AdmitChatUserTurn(
 	context.Context,
 	string,
+	runtimeinput.PendingWorkLane,
 	runtimecontrol.PreparedUserTurn,
 ) (serverapi.ChatInputAdmissionResult, error) {
 	close(a.accepted)
@@ -126,14 +128,6 @@ func (a gatewayChatLifecycleAdmission) AdmitChatUserTurn(
 		QueueItemID: a.queueItemID,
 		Accepted:    true,
 	}, nil
-}
-
-func (gatewayChatLifecycleAdmission) AdmitChatQueuedUserInput(
-	context.Context,
-	string,
-	runtimecontrol.PreparedUserTurn,
-) (serverapi.ChatInputAdmissionResult, error) {
-	panic("unexpected Queue admission")
 }
 
 func (gatewayChatLifecycleAdmission) AdmitManualCompaction(
@@ -548,7 +542,7 @@ func TestGatewayDisconnectKeepsRuntimeAvailable(t *testing.T) {
 
 func dialGatewayRemote(t *testing.T, server *httptest.Server) *remoteclient.Remote {
 	t.Helper()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	remote, err := remoteclient.DialRemote(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -679,13 +673,13 @@ func TestGatewayRemoteTaskSearchRoundsTripIndexedResponse(t *testing.T) {
 	defer server.Close()
 	task := createGatewaySearchableTask(t, appCore)
 
-	remote, err := remoteclient.DialRemoteURLForProject(
+	remote, err := remoteclient.DialRemoteForProject(
 		context.Background(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		appCore.ProjectID(),
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -717,13 +711,13 @@ func TestGatewayRemoteWorkflowTaskSessionsRoundsTripPage(t *testing.T) {
 	defer server.Close()
 	task := createGatewaySearchableTask(t, appCore)
 
-	remote, err := remoteclient.DialRemoteURLForProject(
+	remote, err := remoteclient.DialRemoteForProject(
 		context.Background(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		appCore.ProjectID(),
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -1000,9 +994,9 @@ func TestGatewayRejectsSessionAccessOutsideAttachedProject(t *testing.T) {
 
 	_, server := newGatewayTestServerForConfig(t, resolvedA.Config, metadataStore)
 
-	remote, err := remoteclient.DialRemoteURLForProject(context.Background(), "ws"+server.URL[len("http"):], bindingA.ProjectID)
+	remote, err := remoteclient.DialRemoteForProject(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), bindingA.ProjectID)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -1053,13 +1047,13 @@ func TestGatewayAuthorizesNewChatAndSessionSettingsTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveProjectSourceWorkspace: %v", err)
 	}
-	remote, err := remoteclient.DialRemoteURLForProject(
+	remote, err := remoteclient.DialRemoteForProject(
 		t.Context(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		appCore.ProjectID(),
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -1200,9 +1194,9 @@ func TestGatewayAllowsOptionalSessionLifecycleRequestsWithoutSessionID(t *testin
 	binding := registerGatewayTestBinding(t, metadataStore, resolved.Config)
 	_, server := newGatewayTestServerForConfig(t, resolved.Config, metadataStore)
 
-	remote, err := remoteclient.DialRemoteURLForProject(context.Background(), "ws"+server.URL[len("http"):], binding.ProjectID)
+	remote, err := remoteclient.DialRemoteForProject(context.Background(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), binding.ProjectID)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -1245,13 +1239,13 @@ func TestGatewayComposerDraftRoundTripKeepsServerAvailable(t *testing.T) {
 	appCore, server := newGatewayTestServer(t)
 	store := createGatewayAuthoritativeSession(t, appCore)
 
-	remote, err := remoteclient.DialRemoteURLForProject(
+	remote, err := remoteclient.DialRemoteForProject(
 		context.Background(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		appCore.ProjectID(),
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 

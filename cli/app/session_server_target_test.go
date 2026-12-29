@@ -135,9 +135,8 @@ func startConfiguredDaemonFixture(
 	if store == nil {
 		store = testsetup.OpenStore(t, cfg.PersistenceRoot)
 	}
-	if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-		t.Fatal(err)
-	}
+	testsetup.ProjectForWorkspace(t, store, workspace)
+
 	daemon, _, background := newMemoryAppTestServer(t, cfg, store, loadOptions)
 	t.Cleanup(func() {
 		if err := daemon.Close(); err != nil {
@@ -518,7 +517,7 @@ func startRemoteMultiClientRuntimeFixture(t *testing.T, openAIBaseURL string) *r
 		t.Fatalf("loadSessionServerConfig workspace B: %v", err)
 	}
 	cfgB := resolvedB.Config
-	remoteB, err := client.DialRemoteURL(context.Background(), cfgB.RPCURL())
+	remoteB, err := client.DialRemote(context.Background(), client.WebSocketTarget(cfgB.RPCURL()))
 	if err != nil {
 		t.Fatalf("DialRemote workspace B: %v", err)
 	}

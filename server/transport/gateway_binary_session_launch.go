@@ -17,25 +17,23 @@ import (
 func registerSessionLaunchGatewayBinaryBindings(bindings map[string]gatewayBinaryBinding) error {
 	service := sessionlaunchpb.File_kent_api_session_launch_session_launch_proto.Services().ByName("SessionLaunchService")
 	return registerSessionLaunchUnary(bindings, service, "Plan",
-		func() *sessionlaunchpb.SessionPlanRequest { return &sessionlaunchpb.SessionPlanRequest{} },
 		apicontract.SessionLaunchService.PlanSession,
 		binarySessionPlanFailure,
 	)
 }
 
 func registerSessionLaunchUnary[
-	Request proto.Message,
-	Success proto.Message,
+	Request gatewayRequest[Payload],
+	Success proto.Message, Payload any,
 ](
 	bindings map[string]gatewayBinaryBinding,
 	service protoreflect.ServiceDescriptor,
 	method protoreflect.Name,
-	newRequest func() Request,
 	invoke func(apicontract.SessionLaunchService, context.Context, Request) (Success, error),
 	failureDetail func(*Gateway, *connectionState, Request, error) proto.Message,
 ) error {
 	return registerGatewayBinaryUnary(
-		bindings, service, method, gatewayBinaryCoreActiveOrdinary, newRequest, nil,
+		bindings, service, method, gatewayBinaryCoreActiveOrdinary, nil,
 		func(g *Gateway, ctx context.Context, state *connectionState, request Request) (Success, error) {
 			client, err := g.sessionLaunchClientForState(ctx, state)
 			if err != nil {

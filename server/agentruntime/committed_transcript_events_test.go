@@ -12,6 +12,7 @@ import (
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -39,7 +40,7 @@ func TestCommittedLocalEntrySteeringSerializesPersistProjectEmitOrder(t *testing
 
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- eng.AppendCommittedEntry(t.Context(), "system", "first")
+		firstDone <- eng.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "first", NoticeID: "first"})
 	}()
 	select {
 	case <-firstEntered:
@@ -49,7 +50,7 @@ func TestCommittedLocalEntrySteeringSerializesPersistProjectEmitOrder(t *testing
 
 	secondDone := make(chan error, 1)
 	go func() {
-		secondDone <- eng.AppendCommittedEntry(t.Context(), "system", "second")
+		secondDone <- eng.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "second", NoticeID: "second"})
 	}()
 	select {
 	case err := <-secondDone:
@@ -103,11 +104,11 @@ func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) 
 
 	cacheDone := make(chan error, 1)
 	go func() {
-		cacheDone <- eng.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
-			request: persistedCacheRequestObserved{
-				DigestVersion: requestCacheDigestVersion,
-				CacheKey:      "session-1/cache-key",
-				Scope:         transcript.CacheWarningScopeConversation,
+		cacheDone <- eng.observeProviderResponse(steeringProvenance{exactStep: textutil.Value(typedTestStepID(t, stepID))}, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
+			request: session.CacheRequestObservationRecord{
+				DigestVersion: session.CacheDigestV1,
+				CacheKey:      textutil.Value("session-1/cache-key"),
+				Scope:         textutil.Value(session.CacheScopeConversation),
 				ChunkCount:    1,
 				TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 			},
@@ -115,7 +116,7 @@ func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) 
 				Scope:  transcript.CacheWarningScopeConversation,
 				Reason: transcript.CacheWarningReasonNonPostfix,
 			},
-			previousCachedInputTokens: 10,
+			previousCachedInputTokens: textutil.Value(10),
 		}, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
 	}()
 	select {
@@ -126,7 +127,7 @@ func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) 
 
 	appendDone := make(chan error, 1)
 	go func() {
-		appendDone <- eng.AppendCommittedEntry(t.Context(), "system", "feedback")
+		appendDone <- eng.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "feedback", NoticeID: "notice"})
 	}()
 	select {
 	case err := <-appendDone:
@@ -184,11 +185,11 @@ func TestCacheWarningPublishesBeforeCommittedAssistant(t *testing.T) {
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if err := eng.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
-		request: persistedCacheRequestObserved{
-			DigestVersion: requestCacheDigestVersion,
-			CacheKey:      "session-1/cache-key",
-			Scope:         transcript.CacheWarningScopeConversation,
+	if err := eng.observeProviderResponse(steeringProvenance{exactStep: textutil.Value(typedTestStepID(t, stepID))}, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
+		request: session.CacheRequestObservationRecord{
+			DigestVersion: session.CacheDigestV1,
+			CacheKey:      textutil.Value("session-1/cache-key"),
+			Scope:         textutil.Value(session.CacheScopeConversation),
 			ChunkCount:    1,
 			TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 		},
@@ -196,13 +197,12 @@ func TestCacheWarningPublishesBeforeCommittedAssistant(t *testing.T) {
 			Scope:  transcript.CacheWarningScopeConversation,
 			Reason: transcript.CacheWarningReasonNonPostfix,
 		},
-		previousCachedInputTokens: 10,
+		previousCachedInputTokens: textutil.Value(10),
 	}, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)}); err != nil {
 		t.Fatalf("observe cache warning: %v", err)
 	}
 
-	assistant := llm.Message{
-		Role:    llm.RoleAssistant,
+	assistant := steering.AssistantResponse{
 		Content: textutil.Value("checking service"),
 		Phase:   textutil.Value(llm.MessagePhaseCommentary),
 		ToolCalls: []llm.ToolCall{
@@ -210,7 +210,7 @@ func TestCacheWarningPublishesBeforeCommittedAssistant(t *testing.T) {
 			{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"ps"}`)},
 		},
 	}
-	if err := eng.steer(stepID, steerAssistantCommitIntent(assistant, &steeringAssistantCommitResult{})); err != nil {
+	if err := eng.steer(stepID, steering.AssistantCommit[*outputReducer](assistant, &steeringAssistantCommitResult{})); err != nil {
 		t.Fatalf("commit assistant: %v", err)
 	}
 	committed := committedTranscriptEventsWithEntries(events)
@@ -268,7 +268,7 @@ func TestHistoryReplacementSerializesAgainstCommittedLocalEntryAppend(t *testing
 
 	appendDone := make(chan error, 1)
 	go func() {
-		appendDone <- eng.AppendCommittedEntry(t.Context(), "system", "feedback")
+		appendDone <- eng.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "feedback", NoticeID: "notice"})
 	}()
 	select {
 	case err := <-appendDone:
@@ -289,7 +289,7 @@ func TestHistoryReplacementSerializesAgainstCommittedLocalEntryAppend(t *testing
 	}
 }
 
-func TestToolResultMirrorMessageDoesNotEmitGenericCommittedAdvance(t *testing.T) {
+func TestResultGroupPublishesOneCommittedToolResult(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	events := make([]Event, 0, 16)
@@ -301,20 +301,28 @@ func TestToolResultMirrorMessageDoesNotEmitGenericCommittedAdvance(t *testing.T)
 	defer restoreStep()
 
 	call := llm.ToolCall{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}
-	if err := eng.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}})); err != nil {
+	if err := seedMessages(eng, &stepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}); err != nil {
 		t.Fatalf("append assistant message: %v", err)
 	}
+	recordResultGroupTestCallStart(t, eng, stepID, call)
 	result := tools.Result{CallID: call.ID, Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"/tmp","exit_code":0,"truncated":false}`)}
-	if err := eng.steer(stepID, steerToolCompletionIntent(result)); err != nil {
-		t.Fatalf("persist tool completion: %v", err)
-	}
+	result.Summary = textutil.Value("original")
+	result.CondensedText = textutil.Value("condensed")
+	result.PresentationDelta = &transcript.ToolResultPresentationDelta{ShellExitCode: textutil.Value(0)}
 
 	start := len(events)
-	if err := eng.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleTool, ToolCallID: textutil.Value(call.ID), Name: textutil.Value(string(result.Name)), Content: textutil.Value(string(result.Output))}})); err != nil {
-		t.Fatalf("append tool mirror message: %v", err)
+	if err := reportAndFlushSingleResult(t, eng, stepID, call, result); err != nil {
+		t.Fatalf("persist tool result group: %v", err)
 	}
-	if got := events[start:]; len(got) != 0 {
-		t.Fatalf("expected no generic committed advance for tool mirror message, got %+v", got)
+	if got := events[start:]; len(got) != 1 || got[0].Kind != EventToolCallCompleted || !got[0].CommittedTranscriptChanged {
+		t.Fatalf("result group events = %+v, want one committed tool completion", got)
+	}
+	*result.Summary = "handler"
+	*events[start].ToolResult.CondensedText = "subscriber"
+	*events[start].ToolResult.Presentation.ShellExitCode = 1
+	stored, ok := eng.transcriptRuntimeState().ToolCompletionSnapshot(call.ID)
+	if !ok || *stored.Summary != "original" || *stored.CondensedText != "condensed" || *stored.Presentation.ShellExitCode != 0 {
+		t.Fatalf("committed result changed after delivery: %+v", stored)
 	}
 }
 
@@ -335,10 +343,10 @@ func TestVisibleToolMessageMutationPublishesCommittedEventBeforeLocalEntry(t *te
 		Name:       textutil.Value(string(toolspec.ToolExecCommand)),
 		Content:    textutil.Value(string(mustJSON(map[string]any{"output": "done", "exit_code": 0, "truncated": false}))),
 	}
-	if err := eng.steer(activeStepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{toolMessage})); err != nil {
+	if err := seedMessages(eng, &activeStepID, steeringMessageEventDefault, toolMessage); err != nil {
 		t.Fatalf("append visible tool message: %v", err)
 	}
-	if err := eng.steer(activeStepID, steerLocalEntryIntent(storedLocalEntry{Role: "system", Text: "local note"})); err != nil {
+	if err := seedStepLocal(eng, activeStepID, storedLocalEntry{Role: "system", Text: "local note"}); err != nil {
 		t.Fatalf("append local entry: %v", err)
 	}
 
@@ -370,26 +378,23 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 		engine: eng,
 	}
 
-	_, _, err := executor.materializeFinalAnswerToolCalls(
-		context.Background(),
-		stepID,
-		acceptedResponseCalls{
-			local: []llm.ToolCall{{
-				ID:    "call-1",
-				Name:  string(toolspec.ToolExecCommand),
-				Input: json.RawMessage(`{"cmd":"pwd"}`),
-			}},
-			order: []acceptedResponseCallRef{{
-				source: acceptedResponseCallLocal,
-				index:  0,
-			}},
-		},
-		stepLoopOptions{},
-	)
+	local, err := prepareExecutorToolCalls(eng, []llm.ToolCall{{
+		ID:    "call-1",
+		Name:  string(toolspec.ToolExecCommand),
+		Input: json.RawMessage(`{"cmd":"pwd"}`),
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := orderAcceptedCalls(local, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = executor.materializeFinalAnswerToolCalls(context.Background(), stepID, accepted)
 	if err != nil {
 		t.Fatalf("materialize final-answer tool calls: %v", err)
 	}
-	if err := eng.steer(stepID, steerLocalEntryIntent(storedLocalEntry{Role: "reasoning", Text: "local note"})); err != nil {
+	if err := seedStepLocal(eng, stepID, storedLocalEntry{Role: "reasoning", Text: "local note"}); err != nil {
 		t.Fatalf("append local entry: %v", err)
 	}
 	var published []Event
@@ -435,7 +440,7 @@ func TestStepLoopPublishesCommentaryAssistantWithToolCallsBeforeReasoningAndTool
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if _, err := eng.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
+	if _, err := eng.runStepLoop(context.Background(), activeStepID); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 
@@ -486,7 +491,7 @@ func TestStepLoopPersistsReasoningProgressAsDetailOnly(t *testing.T) {
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if _, err := eng.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
+	if _, err := eng.runStepLoop(context.Background(), activeStepID); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 
@@ -572,10 +577,7 @@ func TestHistoryReplacementPublishesCompactionPreservedUserMessageBeforeLocalEnt
 	compactionStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	carryover, ok := compactionPreservedUserMessage("keep the active requirement")
-	if !ok {
-		t.Fatal("expected non-empty compaction-preserved user message")
-	}
+	carryover := llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionPreservedUserMessage), Content: textutil.Value("keep the active requirement")}
 	receipt, err := replaceTestPreparedHistory(eng, compactionStepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{
 		{Role: llm.RoleUser, MessageType: textutil.Value(llm.MessageTypeCompactionSummary), Content: textutil.Value("summary")},
 		carryover,
@@ -583,7 +585,7 @@ func TestHistoryReplacementPublishesCompactionPreservedUserMessageBeforeLocalEnt
 	if err != nil || !receipt.Committed {
 		t.Fatalf("replace history receipt=%+v error=%v", receipt, err)
 	}
-	if err := eng.steer(compactionStepID, steerLocalEntryIntent(storedLocalEntry{Role: "compaction_summary", Text: "summary"})); err != nil {
+	if err := seedStepLocal(eng, compactionStepID, storedLocalEntry{Role: "compaction_summary", Text: "summary"}); err != nil {
 		t.Fatalf("append local entry: %v", err)
 	}
 

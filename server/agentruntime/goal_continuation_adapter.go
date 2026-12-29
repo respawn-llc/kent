@@ -26,17 +26,13 @@ func (c goalContinuation) activeGoal() (session.GoalState, bool) {
 	return *goal, true
 }
 
-func (c goalContinuation) nudgeMessage() (llm.Message, bool) {
-	goal, ok := c.activeGoal()
-	if !ok {
-		return llm.Message{}, false
-	}
+func goalNudgeMessage(goal session.GoalState, workingDir string) llm.Message {
 	return normalizeMessageForTranscript(llm.Message{
 		Role:           llm.RoleDeveloper,
 		MessageType:    textutil.Value(llm.MessageTypeGoal),
 		Content:        textutil.Value(prompts.RenderGoalNudgePrompt(goal.Objective, string(goal.Status))),
 		CompactContent: textutil.Value(clientui.GoalNudgeCompactLabel),
-	}, c.engine.transcriptWorkingDir()), true
+	}, workingDir)
 }
 
 func (c goalContinuation) reminderContext() (string, string, bool) {

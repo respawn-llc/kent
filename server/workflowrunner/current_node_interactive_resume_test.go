@@ -17,6 +17,7 @@ import (
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
+	"core/shared/workflowcontract"
 )
 
 func waitForInteractiveResumeResponse(t *testing.T, barrier *testsetup.StartBarrier) {
@@ -106,7 +107,7 @@ func TestTaskResumeReusesSessionRunningAfterInteractiveSend(t *testing.T) {
 					t.Fatal(err)
 				}
 				prepared.QueueItemID = runtimeids.NewQueueItemID().String()
-				queued, queueErr := service.AdmitChatQueuedUserInput(t.Context(), sessionID.String(), prepared)
+				queued, queueErr := service.AdmitChatUserTurn(t.Context(), sessionID.String(), runtimeinput.PendingWorkLaneQueue, prepared)
 				if queueErr == nil || queued.Accepted {
 					t.Fatalf("queue on interrupted Session: accepted=%t, error=%v; want rejection", queued.Accepted, queueErr)
 				}
@@ -225,7 +226,7 @@ func testTaskResumeContinuesSiblingAfterSelectedInteractiveSend(t *testing.T, un
 	task := f.createTask(t, workflowID)
 	_, err := f.controller.StartTask(t.Context(), task.ID, &workflowstore.ExecutionTargetCandidate{
 		Snapshot: workflowstore.ExecutionTargetSnapshot{
-			Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
+			Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		},
 		Root: workflowstore.ExecutionRoot{SourceWorkspaceID: f.workspaceID, SourceWorkspaceRoot: f.workspace},
 	})

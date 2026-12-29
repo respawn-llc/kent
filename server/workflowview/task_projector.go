@@ -21,73 +21,31 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-type TaskProjector struct{}
-
-type TaskStatusInput struct {
+type taskStatusInput struct {
 	TaskID             string
 	Kind               string
 	NodeIDsJSON        string
 	AttentionTypesJSON string
-	Done               bool
 }
 
-type TaskFactsInput struct {
-	Status            workflowTaskStatusFact
-	CurrentNodes      []workflow.CurrentNode
-	LiveExecutions    []sessionruntime.TaskExecution
-	ConcurrencyQueued []workflow.CurrentNodeReference
-	Definition        definitionSnapshot
-	CanDelete         bool
-}
-
-type TaskFacts struct {
-	Status  *taskpb.TaskStatus
-	Actions *taskpb.TaskActions
-	Done    bool
-}
-
-func NewTaskProjector() *TaskProjector {
-	return &TaskProjector{}
-}
-
-func (*TaskProjector) DecodeStatus(input TaskStatusInput) (workflowTaskStatusFact, error) {
+func decodeStatus(input taskStatusInput) (*taskpb.TaskStatus, error) {
 	kind, err := protoapi.TaskStatusKind.Encode(input.Kind)
 	if err != nil {
-		return workflowTaskStatusFact{}, fmt.Errorf("workflow task status record for task %q has invalid kind %q", input.TaskID, input.Kind)
+		return nil, fmt.Errorf("workflow task status record for task %q has invalid kind %q", input.TaskID, input.Kind)
 	}
 	nodeIDs, err := workflowTaskStatusIDs(input.TaskID, "node_ids_json", input.NodeIDsJSON)
 	if err != nil {
-		return workflowTaskStatusFact{}, err
+		return nil, err
 	}
 	attentionTypes, err := workflowTaskStatusAttentionTypes(input.TaskID, input.AttentionTypesJSON)
 	if err != nil {
-		return workflowTaskStatusFact{}, err
+		return nil, err
 	}
-	return workflowTaskStatusFact{
-		Status: &taskpb.TaskStatus{
-			Kind:           kind,
-			NodeIds:        nodeIDs,
-			AttentionTypes: attentionTypes,
-		},
-		Done: input.Done,
+	return &taskpb.TaskStatus{
+		Kind:           kind,
+		NodeIds:        nodeIDs,
+		AttentionTypes: attentionTypes,
 	}, nil
-}
-
-func (*TaskProjector) ProjectTaskFacts(input TaskFactsInput) TaskFacts {
-	done := input.Status.Done || currentNodesContainTerminal(input.CurrentNodes, input.Definition.nodeKinds)
-	return TaskFacts{
-		Status: input.Status.Status,
-		Actions: taskActions(
-			!input.Definition.executionValidation.HasBlockingErrors(),
-			done,
-			input.Status.Status,
-			input.CurrentNodes,
-			input.LiveExecutions,
-			input.ConcurrencyQueued,
-			input.CanDelete,
-		),
-		Done: done,
-	}
 }
 
 func Comment(comment workflowstore.CommentRecord) (*taskpb.Comment, error) {
@@ -189,7 +147,7 @@ func workflowTaskStatusAttentionTypes(taskID string, encoded string) ([]taskpb.T
 	return out, nil
 }
 
-func taskSummary(task sqlitegen.TaskRecord, status *taskpb.TaskStatus, done bool) *taskpb.TaskSummary {
+func taskSummary(task sqlitegen.TaskRecord, status *taskpb.TaskStatus) *taskpb.TaskSummary {
 	return &taskpb.TaskSummary{
 		Id:                task.ID,
 		ProjectId:         task.ProjectID,
@@ -200,29 +158,24 @@ func taskSummary(task sqlitegen.TaskRecord, status *taskpb.TaskStatus, done bool
 		SourceWorkspaceId: metadata.OptionalString(task.SourceWorkspaceID),
 		CreatedAt:         timestamppb.New(time.UnixMilli(task.CreatedAtUnixMs)),
 		UpdatedAt:         timestamppb.New(time.UnixMilli(task.UpdatedAtUnixMs)),
-		Done:              done,
+		Done:              taskDone(status),
 		ActiveNodeIds:     append([]string(nil), status.NodeIds...),
 	}
 }
 
-func currentNodesContainTerminal(nodes []workflow.CurrentNode, nodeKinds map[string]workflow.NodeKind) bool {
-	for _, currentNode := range nodes {
-		if nodeKinds[string(currentNode.Reference.NodeID)] == workflow.NodeKindTerminal {
-			return true
-		}
-	}
-	return false
+func taskDone(status *taskpb.TaskStatus) bool {
+	return status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE
 }
 
 func taskActions(
 	executionReady bool,
-	done bool,
 	status *taskpb.TaskStatus,
 	currentNodes []workflow.CurrentNode,
 	live []sessionruntime.TaskExecution,
 	concurrencyQueued []workflow.CurrentNodeReference,
 	canDelete bool,
 ) *taskpb.TaskActions {
+	done := taskDone(status)
 	hasLiveExecution := len(live) != 0
 	hasInterruptibleExecution := false
 	for _, execution := range live {

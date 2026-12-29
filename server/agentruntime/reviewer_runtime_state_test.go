@@ -8,7 +8,7 @@ import (
 
 func TestReviewerRuntimeStateReservesBeforeInvocation(t *testing.T) {
 	state := newReviewerRuntimeState(nil, nil)
-	stepID := runtimeTestStepID("reviewer-phase")
+	stepID := typedTestStepID(t, "reviewer-phase")
 
 	if !state.Reserve(stepID) {
 		t.Fatal("Reserve returned false")
@@ -19,7 +19,7 @@ func TestReviewerRuntimeStateReservesBeforeInvocation(t *testing.T) {
 	if got := state.Activity(); got != runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE {
 		t.Fatalf("reserved Reviewer activity = %q, want inactive", got)
 	}
-	if state.Reserve(runtimeTestStepID("reviewer-second")) {
+	if state.Reserve(typedTestStepID(t, "reviewer-second")) {
 		t.Fatal("Reserve accepted a second Reviewer request")
 	}
 	if !state.Start(stepID) {

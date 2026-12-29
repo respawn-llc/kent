@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"testing"
 
-	"core/internal/testharness/testsetup"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/shared/config"
@@ -43,12 +42,12 @@ func TestPlannerReadsOlderAncestryAsMetadataWithoutOpeningTranscript(t *testing.
 	}
 	planner.PersistedSessions = resolver
 
-	plan, err := planner.PlanSession(context.Background(), SessionRequest{
+	plan, err := planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(mustMetadataOnlyAncestrySessionID(t, caller.Meta().SessionID))),
 	})
 	if err != nil {
-		t.Fatalf("PlanSession metadata-only ancestry: %v", err)
+		t.Fatalf("plan child from metadata-only ancestry: %v", err)
 	}
 	if plan.Descriptor.SessionID().IsZero() {
 		t.Fatal("metadata-only ancestry did not create a child")
@@ -63,20 +62,9 @@ func newMetadataOnlyAncestryPlanner(t *testing.T) (Planner, string, *sessiontest
 	root := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
 	persistence := sessiontest.NewPersistence()
-	return Planner{
-		Config: config.App{
-			WorkspaceRoot:   "/tmp/workspace-a",
-			PersistenceRoot: root,
-			Settings: testsetup.ProviderSettings(config.Settings{
-				Model:            "gpt-6-sol",
-				MaxSubagentDepth: 2,
-			}),
-		},
-		ContainerDir:      containerDir,
-		StoreOptions:      persistence.Options(),
-		PersistedSessions: persistence,
-		SessionProjects:   testSessionProjectResolver{}, ManagedWorktreeRoots: testSessionProjectResolver{},
-	}, containerDir, persistence
+	app := loadLaunchConfig(t, "/tmp/workspace-a", `model = "gpt-6-sol"`, `max_subagent_depth = 2`)
+	app.PersistenceRoot = root
+	return newPersistenceBackedTestPlanner(app, containerDir, persistence), containerDir, persistence
 }
 
 func createMetadataOnlyAncestryCaller(t *testing.T, containerDir string, persistence *sessiontest.Persistence) *session.Store {
@@ -139,7 +127,7 @@ func TestPlannerUsesSelectedCallerRoleDepthLimit(t *testing.T) {
 	planner, containerDir, persistence := newSubagentDepthPlanner(t, "max_subagent_depth = 1\n[subagents.worker]\nmax_subagent_depth = 0\n")
 	caller := createDepthPolicyCaller(t, containerDir, persistence, sessioncontract.SessionCategoryMain, sessiontest.AgentRole("worker"))
 	callerID := mustTypedIntentSessionID(t, caller.Meta().SessionID)
-	opened, err := planner.PlanSession(context.Background(), SessionRequest{
+	opened, err := planExistingTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: serverapi.OpenExistingSessionLaunchIntent(callerID),
 	})
@@ -154,7 +142,7 @@ func TestPlannerUsesSelectedCallerRoleDepthLimit(t *testing.T) {
 		t.Fatalf("read session container before launch: %v", err)
 	}
 
-	_, err = planner.PlanSession(context.Background(), SessionRequest{
+	_, err = planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(callerID)),
 	})
@@ -174,7 +162,7 @@ func TestPlannerUsesGlobalDepthForBaseConfigInteractiveCaller(t *testing.T) {
 	caller := createTypedIntentSession(t, containerDir, sessioncontract.SessionCategoryMain, persistence)
 	callerID := mustTypedIntentSessionID(t, caller.Meta().SessionID)
 
-	opened, err := planner.PlanSession(context.Background(), SessionRequest{
+	opened, err := planExistingTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeInteractive,
 		Intent: serverapi.OpenExistingSessionLaunchIntent(callerID),
 	})
@@ -185,7 +173,7 @@ func TestPlannerUsesGlobalDepthForBaseConfigInteractiveCaller(t *testing.T) {
 		t.Fatalf("opened caller max_subagent_depth = %d, want global limit 1", opened.ActiveSettings.MaxSubagentDepth)
 	}
 
-	childPlan, err := planner.PlanSession(context.Background(), SessionRequest{
+	childPlan, err := planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(callerID)),
 	})
@@ -209,7 +197,7 @@ func TestPlannerUsesHeadlessDefaultRoleDepthLimit(t *testing.T) {
 	)
 	callerID := mustTypedIntentSessionID(t, caller.Meta().SessionID)
 
-	_, err := planner.PlanSession(context.Background(), SessionRequest{
+	_, err := planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(callerID)),
 	})
@@ -226,7 +214,7 @@ func TestPlannerRoleWithoutDepthOverrideInheritsGlobal(t *testing.T) {
 		sessiontest.AgentRole("worker"),
 	)
 	callerID := mustTypedIntentSessionID(t, caller.Meta().SessionID)
-	childPlan, err := planner.PlanSession(context.Background(), SessionRequest{
+	childPlan, err := planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(callerID)),
 	})
@@ -239,7 +227,7 @@ func TestPlannerRoleWithoutDepthOverrideInheritsGlobal(t *testing.T) {
 	}
 
 	childID := mustTypedIntentSessionID(t, child.Meta().SessionID)
-	_, err = planner.PlanSession(context.Background(), SessionRequest{
+	_, err = planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(childID)),
 	})
@@ -257,7 +245,7 @@ func TestPlannerDoesNotUseGlobalLimitForUnavailableCallerRole(t *testing.T) {
 	)
 	callerID := mustTypedIntentSessionID(t, caller.Meta().SessionID)
 
-	_, err := planner.PlanSession(context.Background(), SessionRequest{
+	_, err := planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(callerID)),
 	})
@@ -280,7 +268,7 @@ func TestPlannerAllowsSelectedRoleOverrideAtNestedDepth(t *testing.T) {
 		sessiontest.AgentRole("high"),
 	)
 	callerID := mustTypedIntentSessionID(t, caller.Meta().SessionID)
-	childPlan, err := planner.PlanSession(context.Background(), SessionRequest{
+	childPlan, err := planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(callerID)),
 	})
@@ -293,7 +281,7 @@ func TestPlannerAllowsSelectedRoleOverrideAtNestedDepth(t *testing.T) {
 	}
 
 	childID := mustTypedIntentSessionID(t, child.Meta().SessionID)
-	grandchildPlan, err := planner.PlanSession(context.Background(), SessionRequest{
+	grandchildPlan, err := planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(childID)),
 	})
@@ -316,7 +304,7 @@ func TestPlannerKeepsAbsoluteDepthAcrossCallerRoleChanges(t *testing.T) {
 		sessiontest.AgentRole("high"),
 	)
 	rootID := mustTypedIntentSessionID(t, root.Meta().SessionID)
-	childPlan, err := planner.PlanSession(context.Background(), SessionRequest{
+	childPlan, err := planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(rootID)),
 	})
@@ -333,7 +321,7 @@ func TestPlannerKeepsAbsoluteDepthAcrossCallerRoleChanges(t *testing.T) {
 	}
 
 	childID := mustTypedIntentSessionID(t, child.Meta().SessionID)
-	_, err = planner.PlanSession(context.Background(), SessionRequest{
+	_, err = planNewTestSession(context.Background(), planner, SessionRequest{
 		Mode:   ModeHeadless,
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.ParentAgentSessionCreateOrigin(childID)),
 	})
@@ -371,7 +359,7 @@ func assertSubagentDepthError(t *testing.T, err error, attemptedDepth, maxDepth 
 	t.Helper()
 	var policyErr *protocol.SubagentLaunchPolicyError
 	if !errors.As(err, &policyErr) {
-		t.Fatalf("PlanSession error = %v, want structured depth rejection", err)
+		t.Fatalf("launch error = %v, want structured depth rejection", err)
 	}
 	if policyErr.Kind != protocol.SubagentLaunchPolicyMaxDepthExceeded ||
 		policyErr.AttemptedDepth == nil || *policyErr.AttemptedDepth != attemptedDepth ||

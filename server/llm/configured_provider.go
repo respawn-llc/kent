@@ -13,15 +13,20 @@ import (
 // ResolveEffectiveProviderCapabilities preserves the historical request
 // contract independently of the selected connection's actual transport.
 func ResolveEffectiveProviderCapabilities(locked *session.LockedContract, settings config.Settings) (ProviderCapabilities, error) {
-	actual, err := ResolveRuntimeProviderCapabilities(settings)
+	provider, err := ResolveRuntimeProvider(settings)
 	if err != nil {
 		return ProviderCapabilities{}, err
 	}
-	contract, present := ProviderCapabilitiesFromLocked(locked)
-	if !present {
-		return actual, nil
+	return provider.RequestCapabilities(locked, nil), nil
+}
+
+func (p ResolvedProvider) RequestCapabilities(locked *session.LockedContract, override *ProviderCapabilities) ProviderCapabilities {
+	if override == nil {
+		if contract, present := ProviderCapabilitiesFromLocked(locked); present {
+			override = &contract
+		}
 	}
-	return EffectiveProviderCapabilities(&contract, actual), nil
+	return EffectiveProviderCapabilities(override, p.Capabilities)
 }
 
 func EffectiveProviderCapabilities(contract *ProviderCapabilities, actual ProviderCapabilities) ProviderCapabilities {
@@ -36,22 +41,39 @@ func EffectiveProviderCapabilities(contract *ProviderCapabilities, actual Provid
 }
 
 func ResolveRuntimeProviderCapabilities(settings config.Settings) (ProviderCapabilities, error) {
-	connection, err := settings.SelectedConnection()
-	if err != nil {
-		return ProviderCapabilities{}, err
-	}
-	return ResolveConnectionCapabilities(connection)
+	provider, err := ResolveRuntimeProvider(settings)
+	return provider.Capabilities, err
 }
 
-func ResolveConnectionCapabilities(connection config.ProviderConnection) (ProviderCapabilities, error) {
+type ResolvedProvider struct {
+	Registration   ProviderVariantRegistration
+	Capabilities   ProviderCapabilities
+	TokenEstimator TokenEstimator
+}
+
+func ResolveRuntimeProvider(settings config.Settings) (ResolvedProvider, error) {
+	connection, err := settings.SelectedConnection()
+	if err != nil {
+		return ResolvedProvider{}, err
+	}
+	return ResolveProviderConnection(connection)
+}
+
+func ResolveProviderConnection(connection config.ProviderConnection) (ResolvedProvider, error) {
 	selected, err := ResolveConnectionVariant(connection)
 	if err != nil {
-		return ProviderCapabilities{}, err
+		return ResolvedProvider{}, err
 	}
-	if override, ok := ProviderCapabilitiesFromOverride(connection.Capabilities); ok {
-		return selected.Variant.capabilitiesWithOverride(&override), nil
+	resolved := ResolvedProvider{Registration: selected, TokenEstimator: selected.Variant.TokenEstimator}
+	if resolved.TokenEstimator == nil {
+		resolved.TokenEstimator = DefaultTokenEstimator{}
 	}
-	return selected.Variant.capabilitiesWithOverride(nil), nil
+	var override *ProviderCapabilities
+	if value, ok := ProviderCapabilitiesFromOverride(connection.Capabilities); ok {
+		override = &value
+	}
+	resolved.Capabilities = selected.Variant.capabilitiesWithOverride(override)
+	return resolved, nil
 }
 
 func (variant ProviderVariantContract) capabilitiesWithOverride(override *ProviderCapabilities) ProviderCapabilities {
@@ -63,18 +85,6 @@ func (variant ProviderVariantContract) capabilitiesWithOverride(override *Provid
 	caps.SupportsSpeechToText = variant.Speech != nil
 	caps.ReasoningType = textutil.Pointer(variant.ReasoningType)
 	return caps
-}
-
-func ResolveConnectionTokenEstimator(connection config.ProviderConnection) (TokenEstimator, error) {
-	selected, err := ResolveConnectionVariant(connection)
-	if err != nil {
-		return nil, err
-	}
-	variant := selected.Variant
-	if variant.TokenEstimator != nil {
-		return variant.TokenEstimator, nil
-	}
-	return DefaultTokenEstimator{}, nil
 }
 
 func ResolveConnectionVariant(connection config.ProviderConnection) (ProviderVariantRegistration, error) {

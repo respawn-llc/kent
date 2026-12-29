@@ -73,9 +73,17 @@ func attentionQuestionState(question *clientui.AttentionNotificationQuestionStat
 	if err != nil {
 		return nil, err
 	}
-	return &attentionpb.QuestionState{
+	state := &attentionpb.QuestionState{
 		Preview: question.Preview, DisplayCount: displayCount,
-	}, nil
+	}
+	if question.AccessFileCount != nil {
+		count, err := protoapi.Int32(*question.AccessFileCount, "access file count")
+		if err != nil {
+			return nil, err
+		}
+		state.AccessFileCount = &count
+	}
+	return state, nil
 }
 
 func attentionApprovalState(approval *clientui.AttentionNotificationApprovalState) *attentionpb.ApprovalState {

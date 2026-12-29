@@ -21,7 +21,7 @@
 - Task Start must be idempotent. Concurrent Start requests must wait for the accepted Start to finish. If the Task has already left its Start Node, Start must succeed with its existing Current Nodes without preparing an Execution Target, starting execution again, or changing the Task. An unsuccessful Start must not make another Start report success.
 - Automation runs automatic Nodes until terminal or blocked by a Question, Approval/manual gate, error, capacity, interruption, or validation.
 - Task status combines Current Nodes with current live activity. Kent must not store a second lifecycle status that can disagree with them.
-- Running and waiting require matching Exact Execution Scope evidence. Queued status requires either a queued Exact Execution Scope or Workflow Execution's live automatic-concurrency queue ownership. A current Terminal Node makes the Task done.
+- Running and waiting require matching Exact Execution Scope evidence. [Task Status and Listing](#task-status-and-listing) defines Queued status. A current Terminal Node makes the Task done.
 - A Project owns one shared Label catalog for every linked Workflow board. Tasks can use only Labels from their Project.
 - Labels are many-to-many organizational metadata on tasks. They never affect workflow state, scheduling, prompts, task status, or execution.
 
@@ -232,6 +232,7 @@
 
 ## Node Completion
 
+- Agent completion must satisfy the [Session lease and pending claim checks](shared-resource-leases.md#session-completion-and-interruption) in every completion mode.
 - Agent Nodes must produce a Transition Result to complete. Ordinary natural language cannot complete them.
 - A Transition Result selects an outgoing Transition and supplies the Transition Parameters that its targets require.
 - If a Node's display label is empty, completion acknowledgement must use the Node Key. Otherwise, it must show the display label. A Fan-Out acknowledgement must identify its destination by the Transition Label or, if that label is empty, the Transition Key.
@@ -239,7 +240,10 @@
 - Completion modes are `structured_output`, dynamic `complete_node` tool, `shell_command`, and `unstructured_output`. Global `[workflow].completion_mode` selects `auto`, `structured_output`, `tool`, `shell_command`, or `unstructured_output`. Agent nodes can override it with the same values or inherit the global default.
 - Start, join, and terminal nodes reject non-empty completion-mode overrides.
 - A completion-mode override belongs to the source Agent Node, not to a Transition Branch. Transitions define the possible branches and Parameter Requirements.
-- `auto` resolves when an Agent Node prepares its first model request without a saved Workflow Snapshot, after Session planning and tool availability are known. Shell-unavailable agent execution uses `unstructured_output`. Workflows with any literal `continue_session` branch use `shell_command`. All other agent execution uses structured output when provider capabilities support it and dynamic tool mode otherwise. `compact_and_continue_session` must not trigger shell fallback. A Node-level `auto` override applies this policy even when the global config is a fixed mode.
+- `auto` must resolve before the first model request of a Session Contract generation. A Node-level `auto` override applies this policy even when the configured default is a fixed mode.
+- Kent must prioritize prompt-cache continuity, then completion safety, then submission token cost. Kent must compare the schemas that the current Workflow can present to the same Session through `continue_session`, including indirect reuse and cycles. `compact_and_continue_session` starts a fresh comparison at the target.
+- If the schema can change within the generation, `auto` must select `shell_command` when the shell is available and `unstructured_output` otherwise. If the schema is stable, `auto` must select `structured_output` when the provider supports it and `tool` otherwise.
+- Each assignment must use the current Node's Runtime Parameter Contract. Workflow edits and Kent upgrades may invalidate the cached prefix. A restart on the same version, a connection change or a failed compaction must preserve the selected completion mode.
 - Kent must store the selected effective completion mode in the Session's Workflow Snapshot before dispatching its first model request.
 - Resume and `continue_session` that reuse the same Session ID must reuse the Workflow Snapshot's effective completion mode even when the latest global setting or Agent Node override would select another mode. Full-history fan-out copies must have distinct new Session IDs and select fresh settings and snapshots for their target assignments, including their effective completion modes.
 - Manual, automatic, handoff, and Workflow Pre-Compaction must leave the Workflow Snapshot unchanged. A later `continue_session` must use that snapshot even when pre-compaction ran speculatively before the target Node was known.
@@ -532,6 +536,7 @@
 - When Agent and Script Nodes are both eligible within their applicable capacity, Kent gives neither kind priority. The same-Task continuation preference applies across both kinds.
 - Explicit Start, Resume, approval, and executable manual move may exceed the agent concurrency limit without preempting other work.
 - Resuming a Task whose automatic Agent Current Nodes are waiting for capacity promotes those queued Nodes into explicit admission. The same Resume action covers an automatically queued first execution and a queued continuation.
+- Workflow Execution must apply [Task lease release and reacquisition](shared-resource-leases.md#task-interruption-and-continuation) independently of the Agent concurrency limit.
 - Public Task Resume must select every eligible interrupted Current Node on the Task.
 - Resume must complete Execution Target and execution-plan preparation before its atomic cutover. It must report applied only after that cutover, without waiting for Agent or Script execution to finish.
 - Send/Steer to a saved Session resolves one exact Session, Current Node, and parallel branch.
@@ -590,7 +595,7 @@
 - One primary status uses this precedence: done, live question, live or persisted workflow approval, running, queued, interrupted, backlog, active.
 - All interruption causes must use the same interrupted status and offer Resume. When a server restart stops a Current Node's running or queued execution, that Node must show interrupted and offer Resume.
 - An interruption reason must be optional. Manual interruption and server restart must not expose copyable error diagnostics. Interruptions caused by errors must include their diagnostic details.
-- Running and live-Question status require matching Exact Execution Scope evidence. `queued` requires either a matching queued Exact Execution Scope or Workflow Execution's live automatic-concurrency queue ownership. `running` means an agent loop or Script process is actively executing. `waiting_question` is not running and is not interruptible. Durable Current Node scheduling state and interruption metadata never prove liveness.
+- Running and live-Question status require matching Exact Execution Scope evidence. `queued` requires a matching queued Exact Execution Scope or a live Workflow Execution queue entry for Agent capacity or Task resource reacquisition. `running` means an agent loop or Script process is actively executing. `waiting_question` is not running and is not interruptible. Durable Current Node scheduling state and interruption metadata never prove liveness.
 - Task information exposes `can_delete` from the same live state. Delete treats this as a hint and checks Quiescence again before making changes.
 - When parallel branches differ, Task status must report every applicable attention kind and its Session and Current Node references.
 - Workflow validity is workflow-level state and is not a task status.

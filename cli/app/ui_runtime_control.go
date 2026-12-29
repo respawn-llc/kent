@@ -387,7 +387,7 @@ func (m *uiModel) applyRuntimeControlDone(msg runtimeControlDoneMsg) tea.Cmd {
 		errText := runtimeattach.FormatSubmissionError(msg.err)
 		return sequenceCmds(
 			recovery,
-			m.appendLocalEntryWithNoticeID("error", errText, ""),
+			m.reportOperatorFeedback(feedbackCommandError, errText),
 			m.sendTransientStatusWithNoticeID(errText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""),
 		)
 	}

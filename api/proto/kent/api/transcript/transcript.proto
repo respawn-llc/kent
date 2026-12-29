@@ -27,13 +27,11 @@ enum EntryVisibility {
   ENTRY_VISIBILITY_HIDDEN = 4;
 }
 
-enum AppendVisibility {
-  APPEND_VISIBILITY_UNSPECIFIED = 0;
-  APPEND_VISIBILITY_AUTO = 1;
-  APPEND_VISIBILITY_ONGOING = 2;
-  APPEND_VISIBILITY_ONGOING_COLLAPSED = 3;
-  APPEND_VISIBILITY_DETAIL = 4;
-  APPEND_VISIBILITY_HIDDEN = 5;
+enum OperatorFeedbackKind {
+  OPERATOR_FEEDBACK_KIND_UNSPECIFIED = 0;
+  OPERATOR_FEEDBACK_KIND_COMMAND_INFO = 1;
+  OPERATOR_FEEDBACK_KIND_COMMAND_ERROR = 2;
+  OPERATOR_FEEDBACK_KIND_RUNTIME_ERROR = 3;
 }
 
 enum RowIntegrity {
@@ -146,6 +144,10 @@ enum NoticeReason {
   NOTICE_REASON_REASONING_OMISSION = 8;
   NOTICE_REASON_CONNECTION_FALLBACK = 9;
   NOTICE_REASON_CONNECTIONS_UNAVAILABLE = 10;
+  NOTICE_REASON_DECISION_FALLBACK = 11;
+  NOTICE_REASON_DECISION_SELECTION_FAILURE = 12;
+  NOTICE_REASON_DECISION_AUTHENTICATION = 13;
+  NOTICE_REASON_PRESERVED_INSTRUCTIONS = 15;
 }
 
 enum NoticeSeverity {
@@ -528,6 +530,18 @@ message NoticeRow {
   optional ReasoningOmission reasoning_omission = 19;
   optional ConnectionReplacement connection_fallback = 20;
   optional ConnectionsUnavailable connections_unavailable = 21;
+  optional string decision_connection_id = 22 [(buf.validate.field).string.(kent.api.shared.connection_id) = true];
+  repeated string preserved_instructions = 23 [(buf.validate.field).repeated.items.string.(kent.api.shared.nonblank) = true];
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.preserved_instructions_payload"
+    message: "Only a preserved-instructions notice carries a nonempty list of instructions"
+    expression: "(size(this.preserved_instructions) > 0) == (this.reason == 15)"
+  };
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.decision_connection"
+    message: "Decision warnings require the serving connection"
+    expression: "has(this.decision_connection_id) == (this.reason in [11, 12, 13])"
+  };
   optional string thinking_effort = 18 [
     (buf.validate.field).string.min_len = 1,
     (buf.validate.field).cel = {
@@ -563,7 +577,8 @@ message NoticeRow {
       "(this.reason == 6 && has(this.provider_model_mismatch) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.reasoning_omission) && !has(this.diagnostic) && !has(this.background)) || "
       "(this.reason == 7 && this.severity == 1 && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.reasoning_omission) && !has(this.diagnostic) && !has(this.background)) || "
       "(this.reason == 8 && this.severity == 2 && has(this.reasoning_omission) && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.diagnostic) && !has(this.background)) || "
-      "(this.reason in [9, 10] && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.reasoning_omission) && !has(this.diagnostic) && !has(this.background))"
+      "(this.reason in [9, 10, 11, 12, 13, 14] && !has(this.message_type) && !has(this.legacy_text) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.provider_model_mismatch) && !has(this.reasoning_omission) && !has(this.diagnostic) && !has(this.background)) || "
+      "(this.reason == 15 && this.severity == 1 && !has(this.message_type) && !has(this.legacy_text) && !has(this.notice_id) && !has(this.source_path) && !has(this.worktree) && !has(this.cache_warning) && !has(this.compaction) && !has(this.tool_output_repair) && !has(this.diagnostic) && !has(this.background) && !has(this.condensed_text) && !has(this.compact_label) && !has(this.provider_model_mismatch) && !has(this.reasoning_omission))"
   };
 }
 
@@ -1363,18 +1378,17 @@ message LatestFinalAnswerSuccess {
 message SubscribeRequest {
   kent.api.shared.SessionSelector session_id = 1 [(buf.validate.field).required = true];
 }
-message AppendCommittedEntryRequest {
+message ReportOperatorFeedbackRequest {
   string session_id = 1 [
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
-  string role = 2;
-  string text = 3;
-  optional AppendVisibility visibility = 4 [(buf.validate.field).enum = {
+  OperatorFeedbackKind kind = 2 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
   }];
-  optional string notice_id = 5 [(buf.validate.field).string.min_len = 1];
+  string text = 3 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  string notice_id = 5 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
 }
 message PageError {
   string code = 1 [
@@ -1430,7 +1444,7 @@ message SubscribeError {
     }];
   }
 }
-message AppendCommittedEntryError {
+message ReportOperatorFeedbackError {
   string code = 1 [
     (buf.validate.field).string.min_len = 1,
     (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
@@ -1477,11 +1491,11 @@ message SubscribeResult {
     SubscribeError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
   }
 }
-message AppendCommittedEntryResult {
+message ReportOperatorFeedbackResult {
   oneof outcome {
     option (buf.validate.oneof).required = true;
     google.protobuf.Empty success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
-    AppendCommittedEntryError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
+    ReportOperatorFeedbackError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
   }
 }
 
@@ -1543,8 +1557,8 @@ service StreamService {
   }
 }
 
-service AppendService {
-  rpc AppendCommittedEntry(AppendCommittedEntryRequest) returns (AppendCommittedEntryResult) {
+service FeedbackService {
+  rpc ReportOperatorFeedback(ReportOperatorFeedbackRequest) returns (ReportOperatorFeedbackResult) {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_UNARY
       authentication_stage: AUTHENTICATION_STAGE_SERVER

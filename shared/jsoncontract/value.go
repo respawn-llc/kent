@@ -73,7 +73,18 @@ type ObjectField struct {
 
 type ObjectFieldMatcher func(name string) (canonical string, priority int, ok bool)
 
-func (v Value) ProjectObjectWithMatcher(fields []string, matcher ObjectFieldMatcher) (Value, error) {
+// ObjectFieldSelection identifies the source key selected for a projected field.
+type ObjectFieldSelection struct {
+	SourceName string
+	// Conflicting reports distinct values among equally ranked source keys.
+	Conflicting bool
+}
+
+func (v Value) ProjectObjectWithMatcher(
+	fields []string,
+	matcher ObjectFieldMatcher,
+	selections map[string]ObjectFieldSelection,
+) (Value, error) {
 	source, ok := v.value.(map[string]any)
 	if !ok {
 		return Value{}, fmt.Errorf("JSON value is not an object")
@@ -93,12 +104,38 @@ func (v Value) ProjectObjectWithMatcher(fields []string, matcher ObjectFieldMatc
 			continue
 		}
 		if previous, exists := priorities[canonical]; exists && previous <= priority {
+			if previous == priority && selections != nil {
+				equal, err := equalJSONValues(projected[canonical], value)
+				if err != nil {
+					return Value{}, fmt.Errorf("compare projected field %q: %w", canonical, err)
+				}
+				if !equal {
+					selection := selections[canonical]
+					selection.Conflicting = true
+					selections[canonical] = selection
+				}
+			}
 			continue
 		}
 		projected[canonical] = value
 		priorities[canonical] = priority
+		if selections != nil {
+			selections[canonical] = ObjectFieldSelection{SourceName: name}
+		}
 	}
 	return Value{value: projected}, nil
+}
+
+func equalJSONValues(left, right any) (bool, error) {
+	leftJSON, err := json.Marshal(left)
+	if err != nil {
+		return false, err
+	}
+	rightJSON, err := json.Marshal(right)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(leftJSON, rightJSON), nil
 }
 
 func (v Value) ProjectObject(fields []ObjectField) (Value, error) {

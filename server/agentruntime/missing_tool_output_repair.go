@@ -1,14 +1,15 @@
 package runtime
 
 import (
-	"core/shared/runtimeids"
 	"errors"
 	"fmt"
 	"strings"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
@@ -70,12 +71,6 @@ type danglingToolCall struct {
 	stepID *string
 }
 
-type steeringMissingToolOutputRepair struct {
-	repairStepID *string
-	disposition  missingToolOutputRepairDisposition
-	repaired     int
-}
-
 func (e *Engine) repairMissingToolOutputsByAppending(
 	repairStepID *string,
 	disposition missingToolOutputRepairDisposition,
@@ -83,21 +78,27 @@ func (e *Engine) repairMissingToolOutputsByAppending(
 	if e == nil || e.store == nil {
 		return 0, nil
 	}
-	repair := &steeringMissingToolOutputRepair{repairStepID: textutil.Pointer(repairStepID), disposition: disposition}
-	intent := steeringIntent{
-		priority: steeringPriorityNormal,
-		items:    []steeringItem{{missingToolOutputRepair: repair}},
-	}
+	var repaired int
+	intent := steering.RepairMissingToolOutputs[*outputReducer](disposition, &repaired)
 	var err error
 	if stepID, present := textutil.OptionalExact(repairStepID); present {
 		err = e.steer(stepID, intent)
 	} else {
 		err = e.steerOrdered(sessionSteeringProvenance(), intent)
 	}
-	return repair.repaired, err
+	return repaired, err
 }
 
-func (e *Engine) repairMissingToolOutputsByAppendingRaw(
+func (out *outputReducer) RepairMissingToolOutputs(disposition missingToolOutputRepairDisposition, repaired *int) error {
+	count, err := out.repairMissingToolOutputsByAppendingRaw(out.stepID(), disposition)
+	*repaired = count
+	if count > 0 {
+		out.activity = workflowPostCompletionDurableActivity
+	}
+	return err
+}
+
+func (e *outputReducer) repairMissingToolOutputsByAppendingRaw(
 	repairStepID *string,
 	disposition missingToolOutputRepairDisposition,
 ) (int, error) {
@@ -112,14 +113,10 @@ func (e *Engine) repairMissingToolOutputsByAppendingRaw(
 		}
 		repairStepID = textutil.Value(normalized)
 	}
-	chat := e.transcriptRuntimeState().chatProjection()
-	if chat == nil {
-		return 0, nil
-	}
 	// Live repair runs only on a generation or compaction request. The Agent
 	// Step joins all tool workers before either request can start, so a call
 	// left without output here can no longer produce one.
-	dangling := chat.danglingToolCalls()
+	dangling := e.transcriptRuntimeState().danglingToolCalls()
 	if len(dangling) == 0 {
 		return 0, nil
 	}
@@ -169,20 +166,15 @@ func (e *Engine) repairMissingToolOutputsByAppendingRaw(
 			})
 		}
 	}
-	records, receipt, appendErr := e.eventLog.AppendRecordBatchAtomic(inputs)
+	records, receipt, appendErr := e.writer.AppendRecordBatchAtomic(inputs)
 	if !receipt.Committed {
 		return 0, appendErr
 	}
 	recordIndex := 0
 	var projectionErr error
-	for index, completion := range prepared {
+	for _, completion := range prepared {
 		nextRecordIndex := recordIndex + len(completion.records)
-		feedbackStepID := dangling[index].stepID
-		if completion.feedback != nil {
-			feedbackStepID = repairStepID
-		}
-		applied, err := e.applyPreparedFinalizedToolCompletion(
-			feedbackStepID,
+		events, err := e.applyPreparedFinalizedToolCompletion(
 			completion,
 			records[recordIndex:nextRecordIndex],
 		)
@@ -191,16 +183,9 @@ func (e *Engine) repairMissingToolOutputsByAppendingRaw(
 			projectionErr = errors.Join(projectionErr, err)
 			continue
 		}
-		projectionErr = errors.Join(
-			projectionErr,
-			e.publishCommittedFinalizedToolCompletion(
-				dangling[index].stepID,
-				feedbackStepID,
-				completion.completion,
-				&applied.completionProvenance,
-				applied.feedbackProvenance,
-			),
-		)
+		for _, event := range events {
+			projectionErr = errors.Join(projectionErr, e.publishToolCompletionEvent(event))
+		}
 	}
 	return len(dangling), errors.Join(appendErr, projectionErr)
 }

@@ -95,9 +95,8 @@ func startStandingRunPromptServer(t *testing.T, workspace, openAIBaseURL string,
 	if metadataStore == nil {
 		metadataStore = testsetup.OpenStore(t, cfg.PersistenceRoot)
 	}
-	if _, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-		t.Fatal(err)
-	}
+	testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 	loadOptions := config.LoadOptions{Model: "gpt-6-sol"}
 	cfg.Settings.Model = loadOptions.Model
 	srv, _, _ := newMemoryAppTestServer(t, cfg, metadataStore, loadOptions)
@@ -217,10 +216,8 @@ func newAppRuntimeEngineWithStore(t *testing.T, store *session.Store, client llm
 
 func mustRegisterAppBinding(t *testing.T, store *metadata.Store, workspaceRoot string) metadata.Binding {
 	t.Helper()
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), workspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, workspaceRoot)
+
 	return binding
 }
 

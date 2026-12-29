@@ -45,12 +45,12 @@ func TestManualRemoteCompactionRebuildsCanonicalPrefixOrder(t *testing.T) {
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
 		}),
-		Config{Model: "gpt-6-sol", GlobalConfigDir: globalConfigDir, HeadlessMode: true},
+		Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", GlobalConfigDir: globalConfigDir, HeadlessMode: true},
 	)
 	if err := store.SetHeadlessActive(true); err != nil {
 		t.Fatalf("enable headless context: %v", err)
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
@@ -60,7 +60,7 @@ func TestManualRemoteCompactionRebuildsCanonicalPrefixOrder(t *testing.T) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		false,
+		llm.RetryOrdinary,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {

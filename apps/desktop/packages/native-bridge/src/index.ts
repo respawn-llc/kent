@@ -56,6 +56,7 @@ export type {
   NativeFileSelection,
   NativeFileTarget,
   NativeOutputFile,
+  NativeSaveFilePickerOptions,
 } from "./fileSystem";
 export type {
   DesktopSelfUpdate,
@@ -131,7 +132,7 @@ export type NativeBridge = Readonly<{
     closeCurrent(): Promise<void>;
     isFocused(): Promise<boolean>;
     focusMain(): Promise<void>;
-    requestMainNavigation(destination: NativeMainNavigation): Promise<void>;
+    requestMainNavigation(destination: NativeMainNavigationRequest): Promise<void>;
     mainNavigationRequests(
       reportOverflow: NativeOverflowReporter,
     ): Stream.Stream<NativeMainNavigation, Error>;
@@ -151,10 +152,14 @@ export type NativeWindowGlassTint = Readonly<{
   alpha: number;
 }>;
 
-export type NativeMainNavigation =
+export type NativeMainNavigationRequest =
   | Readonly<{ kind: "home" }>
   | Readonly<{ kind: "sessionChat"; projectID: string; sessionID: string }>
   | Readonly<{ kind: "taskDetail"; taskID: string }>;
+export type NativeMainNavigation =
+  NativeMainNavigationRequest | Readonly<{ kind: "sessionLink"; url: string }>;
+export type NativeMainNavigationEvent =
+  NativeMainNavigation | Readonly<{ kind: "workflowFile"; path: string }>;
 
 const mainNavigationEvent = "app://main-navigation";
 
@@ -311,13 +316,13 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
       },
       isFocused: tauriWindowFocus.isFocused,
       focusMain: tauriWindowFocus.focusMain,
-      async requestMainNavigation(destination: NativeMainNavigation): Promise<void> {
+      async requestMainNavigation(destination: NativeMainNavigationRequest): Promise<void> {
         await invoke("open_main_window", { destination });
       },
       mainNavigationRequests: (reportOverflow) =>
         nativeObservation(async (handler) => {
-          const unlisten = await listen<NativeMainNavigation>(mainNavigationEvent, (event) => {
-            handler(event.payload);
+          const unlisten = await listen<NativeMainNavigationEvent>(mainNavigationEvent, (event) => {
+            if (event.payload.kind !== "workflowFile") handler(event.payload);
           });
           try {
             await invoke("main_window_ready", { channel: "navigation" });
@@ -368,7 +373,7 @@ function isTauriRuntime(): boolean {
 
 function validateExternalUrl(url: string): string {
   const parsed = new URL(url);
-  if (!["http:", "https:", "mailto:"].includes(parsed.protocol)) {
+  if (!["http:", "https:", "mailto:", "kent:"].includes(parsed.protocol)) {
     throw new Error("External link protocol is not allowed.");
   }
   return parsed.toString();

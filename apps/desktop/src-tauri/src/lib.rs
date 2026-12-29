@@ -97,22 +97,53 @@ async fn select_directory(app: tauri::AppHandle, title: String) -> Result<Option
         .map_err(|_| "Directory picker closed before returning a result.".to_string())?
 }
 
+#[derive(serde::Deserialize)]
+struct FilePickerFilter {
+    name: String,
+    extensions: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveDestination {
+    directory: Option<PathBuf>,
+    file_name: Option<String>,
+}
+
 #[tauri::command]
-async fn select_file(app: tauri::AppHandle, title: String) -> Result<Option<String>, String> {
+async fn select_file(
+    app: tauri::AppHandle,
+    title: String,
+    filter: Option<FilePickerFilter>,
+    save_destination: Option<SaveDestination>,
+) -> Result<Option<String>, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title(title)
-        .pick_file(move |selection| {
-            let result = selection
-                .map(|path| {
-                    path.into_path()
-                        .map(|path| path.to_string_lossy().to_string())
-                        .map_err(|error| format!("File picker returned invalid path: {error}"))
-                })
-                .transpose();
-            let _ = sender.send(result);
-        });
+    let mut dialog = app.dialog().file().set_title(title);
+    if let Some(filter) = filter {
+        let extensions: Vec<_> = filter.extensions.iter().map(String::as_str).collect();
+        dialog = dialog.add_filter(filter.name, &extensions);
+    }
+    let complete = move |selection: Option<tauri_plugin_dialog::FilePath>| {
+        let result = selection
+            .map(|path| {
+                path.into_path()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .map_err(|error| format!("File picker returned invalid path: {error}"))
+            })
+            .transpose();
+        let _ = sender.send(result);
+    };
+    if let Some(destination) = save_destination {
+        if let Some(directory) = destination.directory {
+            dialog = dialog.set_directory(directory);
+        }
+        if let Some(file_name) = destination.file_name {
+            dialog = dialog.set_file_name(file_name);
+        }
+        dialog.save_file(complete);
+    } else {
+        dialog.pick_file(complete);
+    }
     receiver
         .await
         .map_err(|_| "File picker closed before returning a result.".to_string())?
@@ -229,6 +260,8 @@ pub fn run() {
         context
     };
     let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let builder = main_window::install_single_instance_plugin(builder);
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(speech_linux::init());
     builder
@@ -241,7 +274,7 @@ pub fn run() {
         .manage(os_notifications::State::default())
         .manage(attention::Owner::default())
         .manage(speech::SpeechState::default())
-        .manage(main_window::State::default())
+        .manage(main_window::State::initial())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 attention::Owner::window_closed(window.app_handle(), window.label());
@@ -269,7 +302,7 @@ pub fn run() {
             let launch = settings::DesktopLaunch::from_settings(&loaded);
             app.manage(owner);
             app.manage(launch);
-            main_window::create(app.handle()).map_err(std::io::Error::other)?;
+            main_window::open_initial(app.handle()).map_err(std::io::Error::other)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -323,13 +356,14 @@ pub fn run() {
                 app.state::<attention::Owner>().stop();
             }
             #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                main_window::open_mac_session_link(app, urls.clone());
+            }
+            #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) = main_window::open_main_window(app, None).await {
-                        eprintln!("Reopen main window failed: {error}");
-                    }
-                });
+                if let Err(error) = main_window::activate_from_os(app, None) {
+                    eprintln!("Reopen main window failed: {error}");
+                }
             }
         });
 }
@@ -412,7 +446,7 @@ fn validate_external_url(url: &str) -> Result<(), String> {
         .split_once(':')
         .ok_or_else(|| "External link URL is missing a scheme.".to_string())?;
     match scheme.to_ascii_lowercase().as_str() {
-        "http" | "https" | "mailto" => Ok(()),
+        "http" | "https" | "mailto" | "kent" => Ok(()),
         _ => Err("External link protocol is not allowed.".to_string()),
     }
 }

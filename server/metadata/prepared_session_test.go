@@ -56,7 +56,7 @@ func TestRetainedSessionTargetSharesCallerTransaction(t *testing.T) {
 			t.Fatalf("committed target was not published: %+v", target)
 		}
 	}
-	foreign, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	foreign, err := store.CreateProjectForWorkspaceWithKey(t.Context(), t.TempDir(), "Project", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestRetainedSessionTargetSharesCallerTransaction(t *testing.T) {
 
 func TestPreparedSessionSharesCallerTransaction(t *testing.T) {
 	store, cfg := newMetadataTestStoreWithoutBinding(t)
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
+	binding, err := store.CreateProjectForWorkspaceWithKey(t.Context(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
 		t.Fatal(err)
 	}

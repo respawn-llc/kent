@@ -84,7 +84,6 @@ func TestDeclinedQuestionAllowsPreparedSuccessorToMaterialize(t *testing.T) {
 		}
 		return tools.AskQuestionAnswer{Freeform: textutil.Value("continue")}, nil
 	})
-	var skipped []tools.AskQuestionBatchMetadata
 	engine := mustNewTestEngine(
 		t,
 		mustCreateFileTestSession(t),
@@ -96,11 +95,6 @@ func TestDeclinedQuestionAllowsPreparedSuccessorToMaterialize(t *testing.T) {
 		Config{
 			Model:        "gpt-6-sol",
 			EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
-			AskQuestionBatchSkipped: func(batch tools.AskQuestionBatchMetadata) {
-				mu.Lock()
-				defer mu.Unlock()
-				skipped = append(skipped, batch)
-			},
 		},
 	)
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
@@ -126,8 +120,5 @@ func TestDeclinedQuestionAllowsPreparedSuccessorToMaterialize(t *testing.T) {
 	}
 	if len(materialized) != 2 || materialized[0] == materialized[1] {
 		t.Fatalf("materialized Questions = %v, want both prepared Questions", materialized)
-	}
-	if len(skipped) != 0 {
-		t.Fatalf("decline marked prepared successor skipped: %+v", skipped)
 	}
 }

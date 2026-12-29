@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/config"
@@ -138,7 +139,7 @@ func TestReviewerSystemPromptFileMissingFailsWithoutSnapshot(t *testing.T) {
 		t.Fatalf("ensure locked: %v", err)
 	}
 	err := withActiveTestRunContext(t, t.Context(), eng, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
-		_, err := eng.prepareReviewerRequest(ctx, stepID, newObservedModelClient(&fakeClient{}))
+		_, err := eng.prepareReviewerRequest(ctx, typedTestStepID(t, stepID), &fakeClient{})
 		return err
 	})
 	if !errors.Is(err, errReadReviewerSystemPromptFile) {
@@ -438,7 +439,7 @@ func TestSubmitUserMessageRejectedAfterClose(t *testing.T) {
 	if _, err := engine.SubmitUserMessage(context.Background(), "stale turn"); !errors.Is(err, ErrEngineClosed) {
 		t.Fatalf("SubmitUserMessage after close err=%v, want ErrEngineClosed", err)
 	}
-	if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("stale append")}})); !errors.Is(err, ErrEngineClosed) {
+	if err := engine.steerRuntime(steering.Approval[*outputReducer]("stale append")); !errors.Is(err, ErrEngineClosed) {
 		t.Fatalf("steer after close err=%v, want ErrEngineClosed", err)
 	}
 }

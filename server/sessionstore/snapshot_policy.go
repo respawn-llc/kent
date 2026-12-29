@@ -59,8 +59,8 @@ func (s *Store) SetWorkflowSnapshot(snapshot WorkflowSnapshot) error {
 	if err := ValidateWorkflowSnapshot(&snapshot); err != nil {
 		return err
 	}
-	return s.mutateAndPersist(func() error {
-		s.meta.WorkflowSnapshot = cloneWorkflowSnapshot(&snapshot)
+	return s.mutateAndPersist(func(meta *Meta) error {
+		meta.WorkflowSnapshot = cloneWorkflowSnapshot(&snapshot)
 		return nil
 	})
 }

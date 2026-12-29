@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -110,14 +111,14 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsOwnerLiveFacts(t *testing.T
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	outputIndex, partIndex := int64(0), int64(0)
-	if err := engine.steer(stepID, steerReasoningDeltaIntent(llm.ReasoningSummaryDelta{
+	if err := engine.steer(stepID, steering.ReasoningDelta[*outputReducer](llm.ReasoningSummaryDelta{
 		SourceCoordinate: &llm.ReasoningSourceCoordinate{OutputIndex: &outputIndex, PartIndex: &partIndex},
 		Text:             "inspect the repository", CurrentStatus: &llm.ReasoningStatus{Text: "Planning"},
 	})); err != nil {
 		t.Fatalf("reasoning: %v", err)
 	}
 	for _, call := range []llm.ToolCall{{ID: "call-1", Name: "shell"}, {ID: "call-2", Name: "patch"}} {
-		if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, call); err != nil {
+		if _, _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, call); err != nil {
 			t.Fatalf("tool %s: %v", call.ID, err)
 		}
 	}
@@ -132,7 +133,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsOwnerLiveFacts(t *testing.T
 		snapshot.InFlightTools[1].ToolCallID != "call-2" {
 		t.Fatalf("owner facts = tools %+v", snapshot.InFlightTools)
 	}
-	if err := engine.steer(stepID, steerClearStreamingStateIntent(), steerResetReasoningStateIntent()); err != nil {
+	if err := engine.steer(stepID, steering.ClearStreamingState[*outputReducer](), steering.ResetReasoningState[*outputReducer]()); err != nil {
 		t.Fatalf("reset reasoning: %v", err)
 	}
 	afterReset := hydrationSnapshot(t, engine)
@@ -148,10 +149,9 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 	engine := newTranscriptHydrationSnapshotTestEngine(t, &fakeClient{})
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindCompaction)
 	defer restoreStep()
-	engine.compactionRuntimeState().SetCount(7)
-	if err := engine.steer(stepID,
-		steerCompactionActivityIntent(true, "remote", 8, ActiveKindCompaction),
-		steerEventIntent(Event{Kind: EventCompactionStarted, StepID: exactStepIDPointer(stepID), Compaction: &CompactionStatus{Mode: "remote", Count: 8}}),
+	engine.compaction.SetCount(7)
+	if err := engine.steer(stepID, steering.CompactionActivity[*outputReducer](compactionModeManual, 8),
+		steering.CompactionStarted[*outputReducer](compactionModeManual, "openai"),
 	); err != nil {
 		t.Fatalf("steer active owner events: %v", err)
 	}
@@ -173,9 +173,8 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 		t.Fatalf("goal = %+v", snapshot.Goal)
 	}
 
-	if err := engine.steer(stepID,
-		steerCompactionActivityIntent(false, "", 0, ActiveKindCompaction),
-		steerEventIntent(Event{Kind: EventCompactionCompleted, StepID: exactStepIDPointer(stepID)}),
+	if err := engine.steer(stepID, steering.CompactionFinished[*outputReducer](),
+		steering.CompactionCompleted[*outputReducer](compactionModeManual, "local", "openai", 8),
 	); err != nil {
 		t.Fatalf("steer terminal owner events: %v", err)
 	}
@@ -193,7 +192,7 @@ func TestEngineCloseAbortsLiveToolsWithTheirRecordedExactStep(t *testing.T) {
 	})
 	stepID := runtimeTestStepID("close-live-tool")
 	call := llm.ToolCall{ID: "call-close", Name: "shell"}
-	if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, call); err != nil {
+	if _, _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, call); err != nil {
 		t.Fatalf("record live tool: %v", err)
 	}
 
@@ -204,7 +203,7 @@ func TestEngineCloseAbortsLiveToolsWithTheirRecordedExactStep(t *testing.T) {
 		t.Fatalf("live tools after close = %+v, want none", live)
 	}
 	for _, event := range events {
-		if event.Kind == EventToolCallAborted && event.ToolCall != nil && event.ToolCall.ID == call.ID {
+		if event.Kind == EventToolCallAborted && event.ToolCall != nil && event.ToolCall.ToolCallID == call.ID {
 			if event.StepID == nil || *event.StepID != stepID {
 				t.Fatalf("aborted tool Step = %v, want %s", event.StepID, stepID)
 			}

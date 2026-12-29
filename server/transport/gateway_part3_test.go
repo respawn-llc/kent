@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"core/internal/testharness/httpclient"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	serverbootstrap "core/server/bootstrap"
@@ -42,13 +43,10 @@ import (
 
 func TestGatewaySessionAttachEstablishesProjectForUnboundServer(t *testing.T) {
 	appCore, server := newUnboundGatewayTestServer(t)
-	binding, err := appCore.MetadataStore().RegisterWorkspaceBinding(
-		context.Background(),
-		appCore.Config().WorkspaceRoot,
-	)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, appCore.MetadataStore(),
+
+		appCore.Config().WorkspaceRoot)
+
 	store, err := session.Create(
 		filepath.Join(appCore.Config().PersistenceRoot, "projects", binding.ProjectID, "sessions"),
 		filepath.Base(appCore.Config().WorkspaceRoot),
@@ -63,13 +61,13 @@ func TestGatewaySessionAttachEstablishesProjectForUnboundServer(t *testing.T) {
 		t.Fatalf("EnsureDurable: %v", err)
 	}
 
-	remote, err := remoteclient.DialRemoteURLForSession(
+	remote, err := remoteclient.DialRemoteForSession(
 		context.Background(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		store.Meta().SessionID,
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForSession: %v", err)
+		t.Fatalf("DialRemoteForSession: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	status, err := remote.GetWorktreeStatus(
@@ -145,9 +143,8 @@ func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, o
 		gitInspector = worktree.NewGitInspector(git)
 	}
 	if bindWorkspace {
-		if _, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-			t.Fatalf("RegisterWorkspaceBinding: %v", err)
-		}
+		testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 	}
 	resolved.Config.Settings = testsetup.ProviderSettings(resolved.Config.Settings)
 	if !ready {
@@ -277,13 +274,13 @@ func TestGatewayReturnsCompleteDormantMainViewWithActiveGoal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseSessionID: %v", err)
 	}
-	remote, err := remoteclient.DialRemoteURLForProject(
+	remote, err := remoteclient.DialRemoteForProject(
 		t.Context(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		appCore.ProjectID(),
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 
@@ -345,13 +342,13 @@ func TestGatewayGoalObservationHydratesDormantSessionAndPublishesMutation(t *tes
 	defer func() { _ = appCore.Close() }()
 	defer server.Close()
 	store := createGatewayAuthoritativeSession(t, appCore)
-	remote, err := remoteclient.DialRemoteURLForProject(
+	remote, err := remoteclient.DialRemoteForProject(
 		t.Context(),
-		"ws"+server.URL[len("http"):],
+		remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)),
 		appCore.ProjectID(),
 	)
 	if err != nil {
-		t.Fatalf("DialRemoteURLForProject: %v", err)
+		t.Fatalf("DialRemoteForProject: %v", err)
 	}
 	defer func() { _ = remote.Close() }()
 	subscription, err := remote.SubscribeGoalObservation(t.Context(), &runtimepb.GoalObserveRequest{

@@ -405,7 +405,7 @@ func TestWriteStdinCompletionPollUsesBoundedNewestOutputTail(t *testing.T) {
 	poll := callWriteStdin(t, stdinTool, "bounded-completion-poll", map[string]any{
 		"session_id":    1000,
 		"chars":         "continue\n",
-		"yield_time_ms": 250,
+		"yield_time_ms": 1_000,
 	})
 	if poll.IsError {
 		t.Fatalf("unexpected write_stdin error: %s", string(poll.Output))

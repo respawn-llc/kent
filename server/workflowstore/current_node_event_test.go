@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"core/server/workflow"
 	"core/shared/workflowcontract"
@@ -17,6 +18,25 @@ type recordingCurrentNodeEventPublisher struct {
 func (p *recordingCurrentNodeEventPublisher) PublishWorkflowEvent(_ context.Context, event workflowcontract.Event) error {
 	p.events = append(p.events, event)
 	return p.err
+}
+
+func TestWorkflowEventPublicationSnapshotsRelatedIDs(t *testing.T) {
+	ctx, store, _ := newTestStoreContext(t)
+	WithNow(func() time.Time { return time.UnixMilli(42) })(store)
+	publisher := &recordingCurrentNodeEventPublisher{}
+	store.SetWorkflowEventPublisher(publisher)
+	ids := []string{"session-1"}
+	if err := store.PublishWorkflowEvent(ctx, workflowcontract.Event{
+		Resource: workflowcontract.EventResourceTask, Action: workflowcontract.EventActionStarted,
+		PrimaryEntityID: "task-1", RelatedIDs: ids,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ids[0] = "mutated"
+	event := publisher.events[0]
+	if event.OccurredAtUnixMs != 42 || len(event.RelatedIDs) != 1 || event.RelatedIDs[0] != "session-1" {
+		t.Fatalf("published event = %+v", event)
+	}
 }
 
 func TestCurrentNodeTaskEventPublicationUsesCommittedTaskIdentity(t *testing.T) {

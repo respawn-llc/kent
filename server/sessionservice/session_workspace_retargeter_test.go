@@ -15,6 +15,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -189,10 +190,8 @@ func newRealSessionRetargetFixture(t *testing.T, useBlockingObserver bool, sourc
 	if err := os.MkdirAll(retargetRoot, 0o755); err != nil {
 		t.Fatalf("MkdirAll retarget: %v", err)
 	}
-	sourceBinding, err := metadataStore.RegisterWorkspaceBinding(ctx, sourceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding source: %v", err)
-	}
+	sourceBinding := testsetup.ProjectForWorkspace(t, metadataStore, sourceRoot)
+
 	targetProject, err := metadataStore.CreateProjectForWorkspaceWithKey(ctx, targetRoot, "Target", "")
 	if err != nil {
 		t.Fatalf("CreateProjectForWorkspace target: %v", err)
@@ -295,27 +294,31 @@ func (f realSessionRetargetFixture) openRuntime(t *testing.T) {
 func (f realSessionRetargetFixture) runtimePlan(t *testing.T, client llm.Client, enabled ...toolspec.ID) sessionruntime.AgentRuntimePlan {
 	t.Helper()
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: f.sourceBinding.CanonicalRoot,
-		EnabledTools:      enabled,
-		Settings: testsetup.WriteProviderSettings(t, f.metadata.PersistenceRoot(), config.Settings{
-			Model:    "gpt-6-sol",
-			Reviewer: config.ReviewerSettings{Frequency: "off"},
-			Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		}),
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(f.sourceBinding.CanonicalRoot, f.sourceBinding.CanonicalRoot, f.sourceBinding.ProjectID)
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			context.ManagedWorktree, err = tools.NewManagedWorktreePathContext(f.managedBase, nil, nil)
-			if err != nil {
-				t.Fatalf("NewManagedWorktreePathContext: %v", err)
-			}
-			return context
-		}(),
-		Client: client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: f.sourceBinding.CanonicalRoot,
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(f.sourceBinding.CanonicalRoot, f.sourceBinding.CanonicalRoot, f.sourceBinding.ProjectID)
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				context.ManagedWorktree, err = tools.NewManagedWorktreePathContext(f.managedBase, nil, nil)
+				if err != nil {
+					t.Fatalf("NewManagedWorktreePathContext: %v", err)
+				}
+				return context
+			}(),
+			Client: client,
+			RuntimeSettings: launch.RuntimeSettings{
+				EnabledTools: enabled,
+				ActiveSettings: testsetup.WriteProviderSettings(t, f.metadata.PersistenceRoot(), config.Settings{
+					Model:    "gpt-6-sol",
+					Reviewer: config.ReviewerSettings{Frequency: "off"},
+					Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+				}),
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewAgentRuntimePlan: %v", err)

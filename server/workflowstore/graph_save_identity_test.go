@@ -28,11 +28,11 @@ func TestWorkflowGraphSaveRejectsMalformedIdentityWithoutMutation(t *testing.T) 
 				ID: nodeID, WorkflowID: f.workflowID, Key: "added", Kind: workflow.NodeKindAgent,
 				DisplayName: "Added", SubagentRole: workflow.DefaultAgentRole,
 			})
-			req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+			req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 				ID: groupID, WorkflowID: f.workflowID, SourceNodeID: req.Nodes[1].ID,
 				TransitionID: "added", DisplayName: "Added",
 			})
-			req.Edges = append(req.Edges, EdgeRecord{
+			req.Edges = append(req.Edges, workflow.Edge{
 				ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: f.workflowID,
 				TransitionGroupID: groupID, Key: "added", TargetNodeID: nodeID,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured,
@@ -57,7 +57,7 @@ func TestWorkflowGraphSaveValidatesEveryIdentityAndReference(t *testing.T) {
 	const invalid = "aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa"
 	for name, change := range map[string]func(*WorkflowGraphSaveRequest){
 		"node group": func(req *WorkflowGraphSaveRequest) {
-			req.NodeGroups = append(req.NodeGroups, NodeGroupRecord{ID: invalid, WorkflowID: req.WorkflowID, Key: "added"})
+			req.NodeGroups = append(req.NodeGroups, workflow.NodeGroup{ID: invalid, WorkflowID: req.WorkflowID, Key: "added"})
 		},
 		"node":                 func(req *WorkflowGraphSaveRequest) { req.Nodes[0].ID = workflow.NodeID(invalid) },
 		"node group reference": func(req *WorkflowGraphSaveRequest) { id := invalid; req.Nodes[0].GroupID = &id },

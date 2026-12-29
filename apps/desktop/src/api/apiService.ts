@@ -97,6 +97,9 @@ export type ApiSubscription = Readonly<{
   close(): void;
 }>;
 
+export type SessionLinkResolution =
+  Readonly<{ kind: "resolved"; projectID: string; sessionID: string }> | Readonly<{ kind: "unavailable" }>;
+
 export interface ApiService {
   speechAvailability(): Promise<SpeechAvailable | null>;
   getSubscriptionConnections(): Promise<readonly SubscriptionConnection[]>;
@@ -107,6 +110,7 @@ export interface ApiService {
   observeProcesses(target: ProcessScope): Stream.Stream<readonly DesktopProcess[], ProcessObservationError>;
   killProcess(processID: string): Promise<void>;
   getReadiness(): Promise<ServerReadiness>;
+  resolveSessionLink(sessionID: string): Promise<SessionLinkResolution>;
   listProjects(pageToken: string | null): Promise<ProjectPage>;
   listSessionPage(projectID: string, category: SessionCategory, offset: number): Promise<SessionCatalogPage>;
   listWorkspaces(projectID: string, offset: number): Promise<WorkspaceCatalogPage>;

@@ -16,6 +16,8 @@ func EstimateConsumption(model string, usage Usage) (int64, error) {
 	price := TokenPricing{Input: 1_000, CachedInput: 100, Output: 10_000}
 	if contract, known := LookupModelCapabilityContract(model); known && contract.TokenPricing != nil {
 		price = *contract.TokenPricing
+	} else if limits, known := LookupDecisionLimits(model); known && limits.Pricing != nil {
+		price = *limits.Pricing
 	}
 	var input, cached, output int64
 	if usage.InputTokens != nil {

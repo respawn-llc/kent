@@ -10,8 +10,10 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
+	"core/server/runtimeview"
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -21,12 +23,13 @@ import (
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/config"
-	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
+
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/google/uuid"
@@ -118,10 +121,8 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	t.Setenv(config.PersistenceRootEnvName, filepath.Join(home, "kent-root"))
 	cfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, "kent-root"), workspaceRoot, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, cfg.WorkspaceRoot)
+
 	if err := metadataStore.SetProjectKey(t.Context(), binding.ProjectID, "WOR"); err != nil {
 		t.Fatalf("SetProjectKey: %v", err)
 	}
@@ -156,10 +157,8 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 			t.Errorf("close fixture authority: %v", err)
 		}
 	})
-	projector := NewTaskProjector()
 	projection, err := NewTaskStatusProjection(
 		store,
-		projector,
 		quiescence,
 	)
 	if err != nil {
@@ -169,7 +168,7 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	if err != nil {
 		t.Fatalf("NewTaskDependencyCounter: %v", err)
 	}
-	dependencies, err := NewTaskDependencies(metadataStore, projection, dependencyCounter)
+	dependencies, err := NewTaskDependencies(projection, dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}
@@ -235,7 +234,7 @@ func (f currentNodeViewFixture) startExistingTask(t *testing.T, task workflowsto
 		t.Fatal(err)
 	}
 	plan, err := f.store.PlanTaskStart(f.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
 	})
 	if err != nil {
@@ -449,9 +448,11 @@ func (f currentNodeViewFixture) startCurrentNodePrompt(
 		Workflow: &sessionruntime.WorkflowAgentExecution{
 			Reference: workflowRef,
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Instructions: workflowruntime.TaskInstructions{
-					CurrentNode: workflowRef.CurrentNode,
-					WorkflowID:  workflowRef.WorkflowID,
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{
+						CurrentNode: workflowRef.CurrentNode,
+						WorkflowID:  workflowRef.WorkflowID,
+					},
 				},
 			},
 		},
@@ -537,18 +538,22 @@ func (f currentNodeViewFixture) newAgentRuntimePlan(t *testing.T) sessionruntime
 	settings.ModelContextWindow = 200_000
 	settings.Reviewer.Frequency = "off"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     f.cfg.WorkspaceRoot,
-		Settings:              settings,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(f.cfg.WorkspaceRoot, f.cfg.WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client: currentNodeViewLLMClient{},
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: f.cfg.WorkspaceRoot,
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(f.cfg.WorkspaceRoot, f.cfg.WorkspaceRoot, "test")
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				return context
+			}(),
+			Client: currentNodeViewLLMClient{},
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewAgentRuntimePlan: %v", err)
@@ -558,7 +563,7 @@ func (f currentNodeViewFixture) newAgentRuntimePlan(t *testing.T) sessionruntime
 
 func (f currentNodeViewFixture) attention(t *testing.T) *Attention {
 	t.Helper()
-	attention, err := NewAttention(f.metadata, mustDefinitionProjection(t, f.store), f.authority, emptyCurrentNodeViewPrompts{})
+	attention, err := NewAttention(f.metadata, mustDefinitionProjection(t, f.store), f.authority, currentNodeViewPrompts{})
 	if err != nil {
 		t.Fatalf("NewAttention: %v", err)
 	}
@@ -584,18 +589,18 @@ func currentNodeViewWorkflow(t *testing.T, store *workflowstore.Store, requiresA
 			Kind: workflow.NodeKindAgent, DisplayName: "Agent", SubagentRole: "coder",
 		})
 		request.TransitionGroups = append(request.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: startNodeID, TransitionID: "start", DisplayName: "Start"},
-			workflowstore.TransitionGroupRecord{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: agentNodeID, TransitionID: "done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: startGroupID, WorkflowID: created.ID, SourceNodeID: startNodeID, TransitionID: "start", DisplayName: "Start"},
+			workflow.TransitionGroup{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: agentNodeID, TransitionID: "done", DisplayName: "Done"},
 		)
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: startEdgeID, WorkflowID: created.ID,
 				TransitionGroupID: startGroupID, Key: "start", TargetNodeID: agentNodeID,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured,
 				ThinkingSelection: workflow.ThinkingSelectionConfigured,
 				ContextMode:       workflow.ContextModeNewSession, PromptTemplate: "Do work.",
 			},
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: doneEdgeID, WorkflowID: created.ID,
 				TransitionGroupID: doneGroupID, Key: "done", TargetNodeID: terminalNodeID,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured,
@@ -704,16 +709,8 @@ func (currentNodeViewLLMClient) ProviderCapabilities(context.Context) (llm.Provi
 	return llm.InferProviderCapabilities("openai")
 }
 
-type currentNodeViewPrompts struct {
-	bySession map[string][]*promptpb.ObservationQuestion
-}
+type currentNodeViewPrompts map[string][]runtimeview.PendingPromptSnapshot
 
-func (p currentNodeViewPrompts) ListPendingPrompts(sessionID string) ([]*promptpb.ObservationQuestion, error) {
-	return append([]*promptpb.ObservationQuestion(nil), p.bySession[sessionID]...), nil
-}
-
-type emptyCurrentNodeViewPrompts struct{}
-
-func (emptyCurrentNodeViewPrompts) ListPendingPrompts(string) ([]*promptpb.ObservationQuestion, error) {
-	return nil, nil
+func (p currentNodeViewPrompts) ListPendingPrompts(sessionID string) []runtimeview.PendingPromptSnapshot {
+	return p[sessionID]
 }

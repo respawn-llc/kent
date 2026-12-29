@@ -34,7 +34,7 @@ func TestPersistedShellCompletionHydratesFullExitStatus(t *testing.T) {
 				t.Fatal(err)
 			}
 			stepID := transcriptProjectionStepID
-			if _, _, err := eventLog.AppendRecord(&stepID, session.MessageRecord{
+			if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(&stepID, session.MessageRecord{
 				Role: session.MessageRoleAssistant,
 				ToolCalls: []session.MessageToolCallRecord{{
 					CallID: "call-status", Name: "exec_command",
@@ -43,7 +43,7 @@ func TestPersistedShellCompletionHydratesFullExitStatus(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := eventLog.AppendRecord(&stepID, session.ToolCompletionRecord{
+			if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(&stepID, session.ToolCompletionRecord{
 				CallID: "call-status", Name: "exec_command",
 				OutputKind: session.ToolOutputKindFunction,
 				Output:     json.RawMessage(`"completed"`), Presentation: presentation,

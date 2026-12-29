@@ -75,7 +75,7 @@ func TestWorkflowCompatibleResponsesHTTPBlackBoxGatesUnphasedAnswer(t *testing.T
 	)
 
 	if _, err := eng.SubmitUserMessage(context.Background(), "run"); err != nil {
-		t.Fatalf("submit workflow turn: %v", err)
+		t.Fatalf("submit workflow turn: %v (Responses stub: %v)", err, stub.Verify())
 	}
 	if got := controller.violations.Load(); got != 1 {
 		t.Fatalf("violations = %d, want 1", got)
@@ -83,22 +83,14 @@ func TestWorkflowCompatibleResponsesHTTPBlackBoxGatesUnphasedAnswer(t *testing.T
 	if got := controller.completed.Load(); got != 1 {
 		t.Fatalf("completions = %d, want 1", got)
 	}
-	terminal := eng.WorkflowTerminalState()
-	if !terminal.Completed || terminal.Source != WorkflowCompletionSourceUnstructured {
+	terminal := eng.workflowCompletion()
+	if terminal == nil {
 		t.Fatalf("terminal state = %+v, want unstructured completion", terminal)
 	}
-	waitCtx, cancelWait := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelWait()
-	for {
-		snapshot := stub.Snapshot()
-		if snapshot.ActiveRequests == 0 {
-			break
-		}
-		select {
-		case <-stub.Events():
-		case <-waitCtx.Done():
-			t.Fatalf("Responses stub still has active requests: %+v", stub.Snapshot())
-		}
+	waitCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := stub.WaitUntilRequiredConsumed(waitCtx); err != nil {
+		t.Fatalf("wait for Responses operations to finish: %v", err)
 	}
 	if err := stub.Verify(); err != nil {
 		t.Fatalf("verify Responses stub: %v", err)

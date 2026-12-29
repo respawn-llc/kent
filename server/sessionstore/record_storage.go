@@ -47,9 +47,20 @@ type MutableRecordSnapshot interface {
 	RecordSnapshot
 	Version() int
 	Revision() int64
-	PrepareAppend([]EventRecord) (RecordAppendCandidate, error)
+	PrepareAppend(RecordBatch) (RecordAppendCandidate, error)
 	Relocated(string) MutableRecordSnapshot
 	OpenReplaySnapshot(revision int64) (RecordSnapshot, int64, error)
+}
+
+// RecordBatch keeps admitted records private until storage has prepared the append.
+type RecordBatch struct {
+	records []EventRecord
+}
+
+func (b RecordBatch) Len() int { return len(b.records) }
+
+func (b RecordBatch) StoredRecord(version, index int) (EventRecord, int64, error) {
+	return roundTripRecord(version, b.records[index])
 }
 
 type RecordAppendCandidate struct {
@@ -67,6 +78,14 @@ func EventLogHeaderSize(version int) (int64, error) {
 // PrepareStoredEventRecord returns the record as read back from its versioned
 // encoding and the length of its complete record line.
 func PrepareStoredEventRecord(version int, record EventRecord) (EventRecord, int64, error) {
+	normalized, err := newEventRecord(record.seq, record.stepID, record.payload, record.committedAtUnixMs)
+	if err != nil {
+		return EventRecord{}, 0, err
+	}
+	return roundTripRecord(version, normalized)
+}
+
+func roundTripRecord(version int, record EventRecord) (EventRecord, int64, error) {
 	line, err := encodeEventRecordForVersion(version, record)
 	if err != nil {
 		return EventRecord{}, 0, err
@@ -146,8 +165,8 @@ func (s fileRecordSnapshot) OpenRecordCursor() (RecordCursor, error) {
 	return s.openRecordCursor(activeTailReverseChunkBytes)
 }
 
-func (s fileRecordSnapshot) PrepareAppend(records []EventRecord) (RecordAppendCandidate, error) {
-	end, err := s.appendRecords(records)
+func (s fileRecordSnapshot) PrepareAppend(batch RecordBatch) (RecordAppendCandidate, error) {
+	end, err := s.appendRecords(batch.records)
 	return RecordAppendCandidate{Snapshot: s, EndOffset: end}, err
 }
 

@@ -10,6 +10,7 @@ import (
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -61,7 +62,7 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 				startTransition = transition.ID
 			}
 		}
-		req.NodeGroups = append(req.NodeGroups, workflowstore.NodeGroupRecord{
+		req.NodeGroups = append(req.NodeGroups, workflow.NodeGroup{
 			ID: groupID, WorkflowID: fixture.workflowID, Key: "parallel", DisplayName: new("Delivery"),
 		})
 		for i := range req.Nodes {
@@ -79,8 +80,8 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 			}
 		}
 		req.TransitionGroups = append(req.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: otherTransition, WorkflowID: fixture.workflowID, SourceNodeID: otherID, TransitionID: "other_done", DisplayName: "Done"},
-			workflowstore.TransitionGroupRecord{ID: joinTransition, WorkflowID: fixture.workflowID, SourceNodeID: joinID, TransitionID: "joined", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: otherTransition, WorkflowID: fixture.workflowID, SourceNodeID: otherID, TransitionID: "other_done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: joinTransition, WorkflowID: fixture.workflowID, SourceNodeID: joinID, TransitionID: "joined", DisplayName: "Done"},
 		)
 		for _, edge := range []struct {
 			group  workflow.TransitionGroupID
@@ -91,7 +92,7 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 			if edge.target == otherID {
 				prompt = "Work."
 			}
-			req.Edges = append(req.Edges, workflowstore.EdgeRecord{
+			req.Edges = append(req.Edges, workflow.Edge{
 				ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: fixture.workflowID,
 				TransitionGroupID: edge.group, TargetNodeID: edge.target, Key: edge.key,
 				AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
@@ -101,7 +102,7 @@ func TestProjectTaskListStageUsesNamedGroupDuringParallelWork(t *testing.T) {
 	})
 	task := fixture.createBacklogTask(t, "Parallel stage")
 	plan, err := fixture.store.PlanTaskStart(fixture.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
-		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: fixture.binding.WorkspaceID, SourceWorkspaceRoot: fixture.binding.CanonicalRoot},
 	})
 	if err != nil {

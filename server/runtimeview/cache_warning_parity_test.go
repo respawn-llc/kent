@@ -29,7 +29,7 @@ func TestCacheWarningLivePersistedHydrationAndPageParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			record, _, err := eventLog.AppendRecord(fixture.stepID, session.CacheWarningRecord{
+			record, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(fixture.stepID, session.CacheWarningRecord{
 				Scope: session.CacheScopeConversation, Reason: session.CacheWarningReasonReuseDropped,
 				LostInputTokens: textutil.Value(173824),
 			})

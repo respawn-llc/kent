@@ -132,7 +132,7 @@ type providerAttemptLog struct {
 	ConnectionID  string  `json:"connection_id"`
 	AccountID     string  `json:"account_id"`
 	Model         string  `json:"model"`
-	CacheKey      string  `json:"cache_key"`
+	CacheKey      *string `json:"cache_key"`
 	Outcome       string  `json:"outcome"`
 	UsageReported bool    `json:"usage_reported"`
 	InputTokens   *int    `json:"input_tokens"`
@@ -145,16 +145,21 @@ type providerAttemptLog struct {
 
 func TestProviderAttemptDiagnosticsPreserveIdentityAndReportedUsage(t *testing.T) {
 	tests := []struct {
-		name        string
-		status      int
-		event       string
-		failed      bool
-		hasUsage    bool
-		canceled    bool
-		compact     bool
-		debugOff    bool
-		errorStatus *int
+		name         string
+		status       int
+		event        string
+		failed       bool
+		hasUsage     bool
+		canceled     bool
+		compact      bool
+		debugOff     bool
+		disableCache bool
+		errorStatus  *int
 	}{
+		{
+			name: "unsupported cache key", status: http.StatusOK, disableCache: true,
+			event: `{"type":"response.completed","response":{"id":"response-1","model":"gpt-6-sol","output":[]}}`,
+		},
 		{
 			name: "generation without debug", status: http.StatusOK, debugOff: true,
 			event: `{"type":"response.completed","response":{"id":"response-1","model":"gpt-6-sol","output":[]}}`,
@@ -227,6 +232,13 @@ func TestProviderAttemptDiagnosticsPreserveIdentityAndReportedUsage(t *testing.T
 			transport.ConnectionID = textutil.Value(config.ConnectionID("personal"))
 			request := testCodexResponsesRequest(newTestCodexDispatch(t))
 			request.PromptCacheKey = *request.SessionID
+			wantKey := textutil.Value(request.PromptCacheKey)
+			if test.disableCache {
+				caps := transport.registration.Variant.Capabilities
+				caps.SupportsPromptCacheKey = false
+				transport.RequestCapabilities = &caps
+				wantKey = nil
+			}
 			for range 2 {
 				ctx, cancel := context.WithCancel(context.Background())
 				var err error
@@ -272,7 +284,7 @@ func TestProviderAttemptDiagnosticsPreserveIdentityAndReportedUsage(t *testing.T
 				finished := records[1]
 				if finished.ConnectionID != "personal" || finished.AccountID != "acc-1" ||
 					finished.SessionID != *request.SessionID || finished.Model != request.Model ||
-					finished.CacheKey != request.PromptCacheKey {
+					!textutil.EqualOptional(finished.CacheKey, wantKey) {
 					t.Fatalf("dispatch identity changed: %+v", finished)
 				}
 				outcome := "completed"

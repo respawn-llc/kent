@@ -2,6 +2,7 @@ package workflowsvc
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"errors"
 	"reflect"
@@ -11,7 +12,7 @@ import (
 
 	"core/internal/testharness/scriptedllm"
 	"core/server/authservice"
-	"core/server/runtimewire"
+	"core/server/launch"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/tools"
@@ -23,7 +24,7 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"core/shared/textutil"
+
 	"google.golang.org/protobuf/proto"
 )
 
@@ -138,28 +139,14 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	filesystemContext, err := runtimewire.NewFilesystemContext(
-		binding.CanonicalRoot,
-		binding.CanonicalRoot,
-		binding.ProjectID,
-	)
-	if err != nil {
-		t.Fatalf("NewFilesystemContext: %v", err)
-	}
 	settings := appCfg.Settings
 	settings = testsetup.WriteProviderSettings(t, metadataStore.PersistenceRoot(), settings)
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200_000
 	settings.Reviewer.Frequency = "off"
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
-		Settings:          settings, FilesystemContext: filesystemContext,
-		QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(true),
-		Client: scriptedllm.NewClient(scriptedllm.Script{}),
+	plan := sessionfixture.WorkspacePlan(t, binding.CanonicalRoot, binding.ProjectID, scriptedllm.NewClient(scriptedllm.Script{}), launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("NewAgentRuntimePlan: %v", err)
-	}
 	stepID := *currentNodeCompletionStepID(t)
 	request := tools.AskQuestionRequest{
 		ToolCallID: "force-complete-pending-approval", StepID: stepID.String(), Question: "Allow access?", Approval: true,
@@ -172,9 +159,12 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 		Workflow: &sessionruntime.WorkflowAgentExecution{
 			Reference: sessionruntime.WorkflowExecutionRef{ProjectID: binding.ProjectID, WorkflowID: workflowID, CurrentNode: source},
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
-				Contract:       workflowruntime.CompletionContract{Transitions: []workflowruntime.CompletionTransition{{ID: "next"}}},
-				CompletionMode: workflowruntime.CompletionModeTool, Controller: controller,
-				Instructions: workflowruntime.TaskInstructions{CurrentNode: source},
+				PromptContract: workflowruntime.PromptContract{
+					Contract:       workflowruntime.CompletionContract{Transitions: []workflow.CompletionTransition{{ID: "next"}}},
+					CompletionMode: workflowruntime.CompletionModeTool,
+					Instructions:   workflowruntime.TaskInstructions{CurrentNode: source},
+				},
+				Controller: controller,
 			},
 		},
 		Resource: sessionruntime.OpenAgentResource{},
@@ -533,7 +523,6 @@ func (s *currentNodeCompletionExecutionStub) CompleteSessionCurrentNode(
 		return workflowruntime.CompletionResult{}, s.sessionErr
 	}
 	return workflowruntime.CompletionResult{
-		State:           workflowruntime.CompletionStateApplied,
 		CommittedResult: s.sessionResult,
 		Diagnostic:      s.sessionDiagnostic,
 	}, nil

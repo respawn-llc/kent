@@ -18,9 +18,9 @@ import (
 	"core/server/registry"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
-	"core/server/workflow"
 	"core/server/workflowstore"
 	"core/shared/config"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/proto"
@@ -59,7 +59,7 @@ func TestDeleteTaskWorktreeBlocksGitMainBeforeCleanupSideEffects(t *testing.T) {
 	commitOID := strings.Repeat("a", 40)
 	plan, err := workflowStore.PlanTaskStart(env.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
 		Snapshot: workflowstore.ExecutionTargetSnapshot{
-			Mode:         workflow.ExecutionTargetModeHead,
+			Mode:         workflowcontract.ExecutionTargetModeHead,
 			RequestedRef: &requestedRef,
 			CommitOID:    &commitOID,
 			Provenance:   workflowstore.ExecutionTargetProvenanceResolved,
@@ -105,7 +105,7 @@ func TestDeleteTaskWorktreeBlocksGitMainBeforeCleanupSideEffects(t *testing.T) {
 		t.Fatalf("GetWorktreeRecordByID before delete: %v", err)
 	}
 
-	_, err = env.service.DeleteTaskWorktree(env.ctx, DeleteTaskWorktreeRequest{TaskID: string(task.ID)})
+	_, err = env.service.DeleteTaskWorktree(env.ctx, string(task.ID))
 	if !errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 		t.Fatalf("DeleteTaskWorktree error = %v, want ErrWorktreeBlocked", err)
 	}
@@ -154,10 +154,8 @@ func newStructuredTaskDeletionEnv(t *testing.T) *serviceTestEnv {
 		t.Fatalf("config.Load: %v", err)
 	}
 	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(ctx, cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	workspaceRoot, err := config.CanonicalWorkspaceRoot(cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("CanonicalWorkspaceRoot: %v", err)

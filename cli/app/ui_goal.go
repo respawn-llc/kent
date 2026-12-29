@@ -36,7 +36,7 @@ func (c uiInputController) handleGoalCommand(mode commands.GoalMode, objective s
 		return m, m.goalRuntimeCommand(goalRuntimeCheckClear, "")
 	default:
 		errText := "Usage: /goal [show|pause|resume|clear|<objective>]"
-		return m, sequenceCmds(c.model.appendLocalEntryWithNoticeID("error", errText, ""), c.model.sendTransientStatusWithNoticeID(errText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
+		return m, sequenceCmds(c.model.reportOperatorFeedback(feedbackCommandError, errText), c.model.sendTransientStatusWithNoticeID(errText, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 	}
 }
 
@@ -342,7 +342,7 @@ func (m *uiModel) applyGoalRuntimeDone(msg goalRuntimeDoneMsg) tea.Cmd {
 			return nil
 		}
 		return sequenceCmds(
-			m.appendLocalEntryWithNoticeID("error", detailErr, ""),
+			m.reportOperatorFeedback(feedbackCommandError, detailErr),
 			m.sendTransientStatusWithNoticeID(detailErr, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""),
 		)
 	}

@@ -40,12 +40,18 @@ func loadSessionPickerProviderInfo(ctx context.Context, connections apicontract.
 	if err != nil {
 		return nil, err
 	}
-	switch len(catalog.Connections) {
+	var eligible []*authpb.ConnectionDefinition
+	for _, definition := range catalog.Connections {
+		if definition.GetGenerationEligible() {
+			eligible = append(eligible, definition)
+		}
+	}
+	switch len(eligible) {
 	case 0:
 		return nil, nil
 	case 1:
 		response, err := auth.GetStatus(ctx, &authpb.GetStatusRequest{
-			Provider:              &authpb.ProviderSelection{ConnectionId: catalog.Connections[0].GetId()},
+			Provider:              &authpb.ProviderSelection{ConnectionId: eligible[0].GetId()},
 			SkipSubscriptionUsage: true,
 		})
 		if err != nil {
@@ -53,7 +59,7 @@ func loadSessionPickerProviderInfo(ctx context.Context, connections apicontract.
 		}
 		return sessionPickerSingleConnection{auth: status.AuthStageFromResponse(response).Auth}, nil
 	default:
-		return sessionPickerConnectionCount(len(catalog.Connections)), nil
+		return sessionPickerConnectionCount(len(eligible)), nil
 	}
 }
 

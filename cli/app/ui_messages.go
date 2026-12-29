@@ -24,10 +24,8 @@ type promptCatalogRefreshDoneMsg struct {
 	err     error
 }
 
-type committedEntryPersistDoneMsg struct {
+type operatorFeedbackDoneMsg struct {
 	noticeID string
-	role     string
-	text     string
 	err      error
 }
 

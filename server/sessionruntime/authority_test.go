@@ -17,6 +17,7 @@ import (
 	"core/internal/testharness/runtimewirefixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
@@ -240,7 +241,7 @@ func TestDestructiveSessionAdmissionHasOneAtomicWinner(t *testing.T) {
 	}
 }
 
-func TestWithExactExecutionsDoesNotBlockTaskExecutionObservation(t *testing.T) {
+func TestWithExactExecutionDoesNotBlockTaskExecutionObservation(t *testing.T) {
 	sleepPath, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Skipf("sleep executable unavailable: %v", err)
@@ -266,7 +267,7 @@ func TestWithExactExecutionsDoesNotBlockTaskExecutionObservation(t *testing.T) {
 	release := make(chan struct{})
 	operationDone := make(chan error, 1)
 	go func() {
-		operationDone <- authority.WithExactExecutions([]ExecutionHandle{handle}, func() error {
+		operationDone <- authority.WithExactExecution(handle, func() error {
 			close(entered)
 			<-release
 			return nil
@@ -872,7 +873,7 @@ func TestDetachedScriptAdmissionRunsAfterValidationAndBeforePublication(t *testi
 	}
 	admitted := false
 	handle, launch, err := detached.Publish(context.Background(), func() error {
-		if authority.workflowExecutionByCurrentNodeLocked(ref, detached.workflowKey) != nil {
+		if authority.workflowExecutionByCurrentNodeLocked(ref) != nil {
 			return errors.New("Script became live before durable admission")
 		}
 		admitted = true
@@ -1147,10 +1148,11 @@ func TestTerminalScriptIsNotRunningWhileCleanupCompletes(t *testing.T) {
 		}
 	})
 	taskID := workflow.TaskID("task-terminal-script")
+	ref := workflowExecutionRefForTest(t, taskID, "node-terminal-script", nil)
 	finalizeStarted := make(chan struct{})
 	releaseFinalize := make(chan struct{})
 	handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
-		Workflow: workflowExecutionRefForTest(t, taskID, "node-terminal-script", nil),
+		Workflow: ref,
 		Command:  ScriptCommand{Path: truePath},
 		Finalize: func(context.Context, ExecutionScope, ScriptResult, error) error {
 			close(finalizeStarted)
@@ -1189,10 +1191,31 @@ func TestTerminalScriptIsNotRunningWhileCleanupCompletes(t *testing.T) {
 	if selectionCalled {
 		t.Fatal("terminal Script cleanup authorized Task Interrupt")
 	}
+	if _, live := authority.ExecutionByScope(handle.Scope().ID()); !live {
+		t.Fatal("terminal Script lost its completion scope")
+	}
+	if _, live := authority.ExecutionByCurrentNode(ref.ProjectID, ref.WorkflowID, ref.CurrentNode); live {
+		t.Fatal("finalizing Script still occupies its Current Node")
+	}
+	next, err := authority.PrepareDetachedScriptExecution(t.Context(), DetachedScriptExecutionRequest{
+		Workflow: ref, Command: ScriptCommand{Path: truePath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Cancel()
+	successor, launch, err := next.Publish(t.Context(), func() error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer launch()
 
 	close(releaseFinalize)
 	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("Wait: %v", err)
+	}
+	if live, ok := authority.ExecutionByCurrentNode(ref.ProjectID, ref.WorkflowID, ref.CurrentNode); !ok || live.Scope().ID() != successor.Scope().ID() {
+		t.Fatal("retiring Script displaced its successor")
 	}
 }
 
@@ -1357,13 +1380,9 @@ func TestStaleRuntimeReferenceCannotAffectReplacement(t *testing.T) {
 	}
 
 	var staleCallbackCalls int
-	staleErr := authority.WithRuntime(context.Background(), first, func(_ context.Context, engine *runtime.Engine) error {
+	staleErr := authority.WithRuntime(context.Background(), first, func(context.Context, *runtime.Engine) error {
 		staleCallbackCalls++
-		thinking, err := workflow.NewThinkingValue("max")
-		if err != nil {
-			return err
-		}
-		return engine.SetWorkflowThinkingValue(thinking)
+		return nil
 	})
 	if staleErr == nil {
 		t.Fatal("stale assignment callback unexpectedly succeeded")
@@ -1547,12 +1566,17 @@ func TestAgentExecutionBindsAndClearsShellCorrelation(t *testing.T) {
 	settings.ShellOutputMaxChars = 16_000
 	settings.Reviewer.Frequency = "off"
 	plan, err := NewAgentRuntimePlan(AgentRuntimePlanOptions{
-		Settings:          settings,
-		EnabledTools:      []toolspec.ID{toolspec.ToolExecCommand},
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		Client:                client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: fixture.config.WorkspaceRoot,
+			FilesystemContext: runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
+			Client:            client,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				EnabledTools:          []toolspec.ID{toolspec.ToolExecCommand},
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
+		},
 	})
 	if err != nil {
 		t.Fatalf("new runtime plan: %v", err)
@@ -1660,10 +1684,12 @@ func TestExecutionCleanupAlwaysReleasesWorkflowBinding(t *testing.T) {
 			}
 			workflowRef := workflowExecutionRefForTest(t, "task-cleanup-binding", "node-cleanup-binding", nil)
 			executionConfig := &workflowruntime.CurrentNodeExecutionConfig{
-				ScopeID: runtimeids.NewExecutionScopeID(),
-				Instructions: workflowruntime.TaskInstructions{
-					CurrentNode: workflowRef.CurrentNode,
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{
+						CurrentNode: workflowRef.CurrentNode,
+					},
 				},
+				ScopeID: runtimeids.NewExecutionScopeID(),
 			}
 			plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 			attachment, err := fixture.authority.OpenRuntime(context.Background(), RuntimeOpenRequest{
@@ -1739,10 +1765,12 @@ func TestOrdinaryExecutionCannotStartWithRetainedWorkflowActivation(t *testing.T
 	)
 	if err := fixture.authority.WithRuntime(context.Background(), attachment, func(_ context.Context, engine *runtime.Engine) error {
 		binding, publicationErr := engine.BindCurrentNodeExecution(&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: runtimeids.NewExecutionScopeID(),
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: workflowRef.CurrentNode,
+			PromptContract: workflowruntime.PromptContract{
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: workflowRef.CurrentNode,
+				},
 			},
+			ScopeID: runtimeids.NewExecutionScopeID(),
 		})
 		if publicationErr != nil {
 			return publicationErr
@@ -2127,16 +2155,11 @@ func TestAuthorityWithDormantSessionStoreRejectsBlockedAndClosedAdmission(t *tes
 		release, blockErr := authority.BlockSessionStarts(
 			context.Background(),
 			[]runtimeids.SessionID{sessionID},
-			SessionStartBlockMaintenance,
 		)
 		if blockErr != nil {
 			t.Fatalf("block session starts: %v", blockErr)
 		}
-		t.Cleanup(func() {
-			if releaseErr := release.Close(context.Background()); releaseErr != nil {
-				t.Errorf("release session-start block: %v", releaseErr)
-			}
-		})
+		t.Cleanup(release.Release)
 
 		callbackCalled := false
 		_, admissionErr := authority.WithDormantSessionStore(
@@ -2742,13 +2765,13 @@ func TestCurrentTaskExecutionSnapshotExposesPendingPromptKinds(t *testing.T) {
 	if len(prompts) != 2 {
 		t.Fatalf("pending prompts = %+v, want two prompts", prompts)
 	}
-	want := []PendingPromptReference{
-		{ToolCallID: "approval-a", Kind: PendingPromptKindSessionApproval},
-		{ToolCallID: "question-z", Kind: PendingPromptKindQuestion},
+	want := PendingPromptReferences{
+		"approval-a": {StepID: requests[1].StepID, Kind: PendingPromptKindSessionApproval},
+		"question-z": {StepID: requests[0].StepID, Kind: PendingPromptKindQuestion},
 	}
 	for index, expected := range want {
 		if prompts[index] != expected {
-			t.Fatalf("pending prompt %d = %+v, want %+v", index, prompts[index], expected)
+			t.Fatalf("pending prompt %q = %+v, want %+v", index, prompts[index], expected)
 		}
 	}
 	if err := handle.Stop(context.Background()); err != nil {
@@ -2813,7 +2836,7 @@ func TestCurrentTaskExecutionSnapshotRejectsDuplicatePendingToolCallIDs(t *testi
 
 func TestTaskExecutionRejectsPendingPromptsForQueuedAndScript(t *testing.T) {
 	ref := workflowExecutionRefForTest(t, "task-invalid-prompt-state", "node-invalid-prompt-state", nil)
-	pending := []PendingPromptReference{{ToolCallID: "question", Kind: PendingPromptKindQuestion}}
+	pending := PendingPromptReferences{"question": {Kind: PendingPromptKindQuestion}}
 	for name, execution := range map[string]TaskExecution{
 		"queued": {
 			Ref:            ref,
@@ -3022,9 +3045,11 @@ func startWorkflowAgentExecutionForTest(
 	t.Helper()
 	if request.Config == nil {
 		request.Config = &workflowruntime.CurrentNodeExecutionConfig{
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: request.Workflow.CurrentNode,
-				WorkflowID:  request.Workflow.WorkflowID,
+			PromptContract: workflowruntime.PromptContract{
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: request.Workflow.CurrentNode,
+					WorkflowID:  request.Workflow.WorkflowID,
+				},
 			},
 		}
 	}
@@ -3074,11 +3099,16 @@ func authorityTestRuntimePlan(t *testing.T, fixture sessionRuntimeFixture, clien
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
 	options := AgentRuntimePlanOptions{
-		Settings:          settings,
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: filesystem,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		Client:                client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: fixture.config.WorkspaceRoot,
+			FilesystemContext: filesystem,
+			Client:            client,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: true,
+			},
+		},
 	}
 	if len(onEvent) != 0 {
 		options.OnEvent = onEvent[0]

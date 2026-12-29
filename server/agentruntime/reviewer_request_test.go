@@ -15,6 +15,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/config"
+	"core/shared/llmerrors"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -38,7 +39,7 @@ func TestBuildReviewerTranscriptMessagesSummarizesViewImagePayloads(t *testing.T
 		},
 	}
 
-	got := buildReviewerTranscriptMessages(messages)
+	_, _, got := reviewerInput(llm.ItemsFromMessages(messages))
 	if len(got) != 2 {
 		t.Fatalf("reviewer transcript messages = %d, want 2 (%+v)", len(got), got)
 	}
@@ -50,6 +51,42 @@ func TestBuildReviewerTranscriptMessagesSummarizesViewImagePayloads(t *testing.T
 	}
 	if strings.Contains(messageContent(got[1]), "base64") || strings.Contains(messageContent(got[1]), "data:application/pdf") {
 		t.Fatalf("expected reviewer transcript to omit binary payloads, got %q", messageContent(got[1]))
+	}
+}
+
+func TestExplicitReviewerSurfacesRemovedConnectionOnce(t *testing.T) {
+	t.Parallel()
+	removed := &llmerrors.ConnectionRemovedError{ID: "removed"}
+	client := &fakeClient{errors: []error{&llm.AuthError{ConnectionID: &removed.ID, Err: removed}}}
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+		Model:    "gpt-6-sol",
+		Reviewer: ReviewerConfig{Model: "gpt-6-sol", ConnectionID: &removed.ID},
+	})
+	_, err := runReviewerSuggestionsInActiveTestRun(t, t.Context(), engine, client)
+	if !errors.Is(err, removed) || len(client.calls) != 1 {
+		t.Fatalf("Reviewer calls = %d, failure = %v", len(client.calls), err)
+	}
+}
+
+func TestInheritedReviewerReportsSelectionFailureForRemovedConnection(t *testing.T) {
+	t.Parallel()
+	selectionFailure := errors.New("no eligible replacement")
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+		Model:        "gpt-6-sol",
+		ConnectionID: textutil.Value(config.ConnectionID("removed")),
+		ResolveConnection: func(context.Context, ConnectionSelectionRequest) (*PreparedConnection, error) {
+			return nil, selectionFailure
+		},
+		Reviewer: ReviewerConfig{
+			Model: "gpt-6-sol", InheritsConnection: true,
+			ConnectionClientFactory: func(config.ConnectionID) (llm.Client, error) {
+				return nil, errors.New("removed credentials")
+			},
+		},
+	})
+	_, err := runReviewerSuggestionsInActiveTestRun(t, t.Context(), engine, &fakeClient{})
+	if !errors.Is(err, selectionFailure) {
+		t.Fatalf("Reviewer failure = %v, want Session selection error", err)
 	}
 }
 
@@ -151,7 +188,7 @@ func TestBuildReviewerRequestPreservesTranscriptBytes(t *testing.T) {
 		Model:    "gpt-6-sol",
 		Reviewer: ReviewerConfig{Model: "gpt-6-sol"},
 	})
-	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(seedContent)}})); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value(seedContent)}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 
@@ -184,13 +221,12 @@ func TestReviewerRebuildRetainsGenerationSkillsWithoutMutatingMainTranscript(t *
 		persistedSkills,
 		{Role: llm.RoleUser, Content: textutil.Value("request")},
 	}
-	items := reviewerItemsFromMessages(messages)
+	items := llm.ItemsFromMessages(messages)
 	original := llm.CloneResponseItems(items)
 	disabledPolicy := config.ResolveSkillPolicy(config.Settings{SkillToggles: map[string]bool{"review-skill": false}})
 	rebuilt, err := buildReviewerRequestItemsWithBuilder(
 		items,
 		newMetaContextBuilder(workspace, "gpt-6-sol", "medium", disabledPolicy, time.Now()),
-		false,
 	)
 	if err != nil {
 		t.Fatalf("build reviewer request messages: %v", err)
@@ -217,7 +253,7 @@ func TestReviewerSuggestions_ReopenKeepsPromptCachePrefixStable(t *testing.T) {
 	}
 	eng := mustNewTestEngine(t, store, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
 	t.Cleanup(func() { _ = eng.Close() })
-	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("first request")}})); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("first request")}); err != nil {
 		t.Fatalf("append first message: %v", err)
 	}
 	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), eng, reviewerClient); err != nil {
@@ -233,7 +269,7 @@ func TestReviewerSuggestions_ReopenKeepsPromptCachePrefixStable(t *testing.T) {
 	}
 	reopenedEng := mustNewTestEngine(t, reopened, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
 	t.Cleanup(func() { _ = reopenedEng.Close() })
-	if err := steerInActiveTestRun(t, reopenedEng, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("second request")}})); err != nil {
+	if err := seedActiveMessages(t, reopenedEng, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("second request")}); err != nil {
 		t.Fatalf("append second message: %v", err)
 	}
 	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), reopenedEng, reviewerClient); err != nil {

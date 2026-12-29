@@ -19,6 +19,7 @@ import (
 
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/requestfixture"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/attentionnotify"
@@ -30,6 +31,7 @@ import (
 	"core/server/metadata/sqlitegen"
 	"core/server/registry"
 	"core/server/runtimecontrol"
+	"core/server/runtimeview"
 	"core/server/sessionlaunch"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -45,6 +47,7 @@ import (
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
 	"core/shared/sessionenv"
@@ -522,27 +525,32 @@ func TestHeadlessRuntimeUsesServerManagedWorktreeNamespace(t *testing.T) {
 
 	authority := newTestHeadlessRuntimeAuthority(root, authManager, nil, persistence.Options()...)
 	launcher := &headlessPromptLauncher{boot: HeadlessBootstrap{
+		Operations:             sessionfixture.Operations(t),
 		RuntimeAuthority:       authority,
 		ManagedWorktreeBaseDir: serverManagedBase,
 	}}
 	runtimePlan, err := launcher.prepareRuntime(context.Background(), launch.SessionPlan{
 		Descriptor: descriptor,
-		ActiveSettings: testsetup.WriteProviderSettings(t, root, testsetup.WithResponsesProvider(config.Settings{
-			Model: "gpt-6-sol",
-			Shell: config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		}, "http://127.0.0.1:1")),
 		BaseSettings: config.Settings{
 			Worktrees: config.WorktreeSettings{BaseDir: projectManagedBase},
 		},
-		ExecutionTarget: &worktreepb.SessionExecutionTarget{
-			WorkspaceRoot:    workspace,
-			EffectiveWorkdir: workdir,
-			Worktree: &worktreepb.SessionExecutionWorktreeTarget{
-				Root: currentWorktree,
+		PreparedExecutionContext: launch.PreparedExecutionContext{
+			ExecutionTarget: &worktreepb.SessionExecutionTarget{
+				WorkspaceRoot:    workspace,
+				EffectiveWorkdir: workdir,
+				Worktree: &worktreepb.SessionExecutionWorktreeTarget{
+					Root: currentWorktree,
+				},
 			},
+			ProjectID:            "project-a",
+			ManagedWorktreeRoots: []string{currentWorktree},
 		},
-		ProjectID:            "project-a",
-		ManagedWorktreeRoots: []string{currentWorktree},
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings: testsetup.WriteProviderSettings(t, root, testsetup.WithResponsesProvider(config.Settings{
+				Model: "gpt-6-sol",
+				Shell: config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+			}, "http://127.0.0.1:1")),
+		},
 	}, nil, nil)
 	if err != nil {
 		t.Fatalf("prepareRuntime: %v", err)
@@ -565,7 +573,7 @@ type observedPendingPromptSource struct {
 	once        sync.Once
 }
 
-func (s *observedPendingPromptSource) ListPendingPrompts(sessionID string) []registry.PendingPromptSnapshot {
+func (s *observedPendingPromptSource) ListPendingPrompts(sessionID string) []runtimeview.PendingPromptSnapshot {
 	prompts := s.registry.ListPendingPrompts(sessionID)
 	if len(prompts) == 0 {
 		s.once.Do(func() { close(s.initialRead) })
@@ -616,6 +624,7 @@ func newSelectedRunPromptFixture(
 		authority:         observed.authority,
 		initialPromptRead: observed.initialPromptRead,
 		client: NewInProcessRunPromptClient(HeadlessBootstrap{
+			Operations:       sessionfixture.Operations(t),
 			SessionLaunch:    newTestHeadlessSessionLaunch(t, cfg, containerDir, authManager, persistence),
 			RuntimeAuthority: observed.authority,
 			PromptHistory:    history,
@@ -631,10 +640,8 @@ func TestHeadlessSiblingWorkspacePatchUsesProjectBoundary(t *testing.T) {
 	workspace := t.TempDir()
 	sibling := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	if _, err := meta.AttachWorkspaceToProject(ctx, binding.ProjectID, sibling); err != nil {
 		t.Fatalf("AttachWorkspaceToProject: %v", err)
 	}
@@ -685,6 +692,7 @@ func TestHeadlessSiblingWorkspacePatchUsesProjectBoundary(t *testing.T) {
 	}
 	authority, liveRunObserver := newObservedTestHeadlessRuntimeAuthority(t, root, store, meta, authManager, nil, meta.AuthoritativeSessionStoreOptions()...)
 	client := NewInProcessRunPromptClient(HeadlessBootstrap{
+		Operations: sessionfixture.Operations(t),
 		SessionLaunch: sessionlaunch.NewService(launch.Planner{
 			Config:            cfg,
 			ContainerDir:      containerDir,
@@ -728,10 +736,8 @@ func TestHeadlessChildUsesInheritedExecutionTargetAfterWorktreeReminderWasConsum
 		}
 	}
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(
 		containerDir,
@@ -844,6 +850,7 @@ func TestHeadlessChildUsesInheritedExecutionTargetAfterWorktreeReminderWasConsum
 	cfg.Settings.Shell.PostprocessingMode = config.ShellPostprocessingModeBuiltin
 	authority, liveRunObserver := newObservedTestHeadlessRuntimeAuthority(t, root, parent, meta, authManager, nil, meta.AuthoritativeSessionStoreOptions()...)
 	client := NewInProcessRunPromptClient(HeadlessBootstrap{
+		Operations: sessionfixture.Operations(t),
 		SessionLaunch: sessionlaunch.NewService(launch.Planner{
 			Config:            cfg,
 			ContainerDir:      containerDir,
@@ -932,10 +939,8 @@ func TestWorkflowCallerDeniedTargetLeavesNoHeadlessLaunchArtifacts(t *testing.T)
 	root := t.TempDir()
 	workspace := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(containerDir, filepath.Base(containerDir), workspace, sessioncontract.SessionCategoryMain, meta.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -1039,6 +1044,7 @@ func TestWorkflowCallerDeniedTargetLeavesNoHeadlessLaunchArtifacts(t *testing.T)
 	}, sessionlaunch.ChatSettingsOwner{}, meta,
 	)
 	client := NewInProcessRunPromptClient(HeadlessBootstrap{
+		Operations:       sessionfixture.Operations(t),
 		SessionLaunch:    sessionLauncher,
 		Metadata:         meta,
 		RuntimeAuthority: authority,
@@ -1160,10 +1166,8 @@ func TestWorkflowCallerLaunchesDefaultAndCustomHeadlessSubagents(t *testing.T) {
 	root := t.TempDir()
 	workspace := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(containerDir, filepath.Base(containerDir), workspace, sessioncontract.SessionCategoryMain, meta.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -1232,6 +1236,7 @@ func TestWorkflowCallerLaunchesDefaultAndCustomHeadlessSubagents(t *testing.T) {
 	}
 	authority, liveRunObserver := newObservedTestHeadlessRuntimeAuthority(t, root, parent, meta, authManager, nil, meta.AuthoritativeSessionStoreOptions()...)
 	client := NewInProcessRunPromptClient(HeadlessBootstrap{
+		Operations: sessionfixture.Operations(t),
 		SessionLaunch: sessionlaunch.NewService(launch.Planner{
 			Config:            cfg,
 			ContainerDir:      containerDir,
@@ -1428,6 +1433,7 @@ func TestInProcessRunPromptClientUsesSelectedSessionConnection(t *testing.T) {
 	history := &recordingPromptHistoryStore{}
 	authority, liveRunObserver := newObservedTestHeadlessRuntimeAuthority(t, root, store, nil, authManager, nil, persistence.Options()...)
 	client := NewInProcessRunPromptClient(HeadlessBootstrap{
+		Operations:       sessionfixture.Operations(t),
 		SessionLaunch:    newTestHeadlessSessionLaunch(t, cfg, containerDir, authManager, persistence),
 		RuntimeAuthority: authority,
 		LiveRunObserver:  liveRunObserver,
@@ -1497,8 +1503,7 @@ func TestInProcessRunPromptClientUsesSelectedSessionConnection(t *testing.T) {
 
 func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 	t.Run("post-final queued model work", func(t *testing.T) {
-		ctx, cancel := context.WithCancelCause(t.Context())
-		defer cancel(context.Canceled)
+		const timeout = 5 * time.Second
 		firstStarted, releaseFirst := make(chan struct{}), make(chan struct{})
 		queuedStarted, releaseQueued := make(chan struct{}), make(chan struct{})
 		var calls atomic.Int32
@@ -1523,8 +1528,8 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 		id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
 		done := make(chan error, 1)
 		go func() {
-			_, err := fixture.client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
-				Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "start",
+			_, err := fixture.client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+				Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "start", Timeout: timeout,
 			}), nil)
 			done <- err
 		}()
@@ -1540,7 +1545,7 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 		err = fixture.authority.RunCurrentTurn(t.Context(), descriptor,
 			func(commit func() (bool, error)) (bool, error) { return commit() },
 			func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
-				_, err := engine.QueueUserInputWithAcceptance(ctx, runtime.QueuedUserInput{
+				_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{
 					ID: runtimeids.NewQueueItemID().String(), ExecutionText: "later", CanonicalPresentation: "later",
 				}, accept)
 				return err
@@ -1554,15 +1559,12 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("queued provider request did not start")
 		}
-		// Exercise deadline cleanup after queued work actually starts. The scope
-		// timer's expiry and real execution cleanup are tested with a virtual clock.
-		cancel(context.DeadlineExceeded)
 		select {
 		case err := <-done:
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("RunPrompt error = %v, want deadline exceeded", err)
 			}
-		case <-time.After(4 * time.Second):
+		case <-time.After(timeout + 4*time.Second):
 			t.Fatal("RunPrompt did not finish deadline cleanup while waiting for queued model work")
 		}
 		if _, active := fixture.authority.SessionExecution(id); active {
@@ -2159,6 +2161,7 @@ func TestInProcessRunPromptClientUsesActiveShellPostprocessorWithSuppliedBackgro
 	}
 	authority, liveRunObserver := newObservedTestHeadlessRuntimeAuthority(t, root, store, nil, authManager, background, persistence.Options()...)
 	client := NewInProcessRunPromptClient(HeadlessBootstrap{
+		Operations:       sessionfixture.Operations(t),
 		SessionLaunch:    newTestHeadlessSessionLaunch(t, cfg, containerDir, authManager, persistence),
 		RuntimeAuthority: authority,
 		LiveRunObserver:  liveRunObserver,
@@ -2343,6 +2346,7 @@ func TestInProcessRunPromptClientUnregistersRuntimeAfterCompletion(t *testing.T)
 	}
 	authority, liveRunObserver := newObservedTestHeadlessRuntimeAuthority(t, root, store, nil, authManager, nil, persistence.Options()...)
 	client := NewInProcessRunPromptClient(HeadlessBootstrap{
+		Operations:       sessionfixture.Operations(t),
 		SessionLaunch:    newTestHeadlessSessionLaunch(t, cfg, containerDir, authManager, persistence),
 		RuntimeAuthority: authority,
 		LiveRunObserver:  liveRunObserver,
@@ -2424,6 +2428,7 @@ func TestHeadlessRunPromptOverridesRespectLockedModelContract(t *testing.T) {
 	cfg.Settings.EnabledTools = map[toolspec.ID]bool{toolspec.ToolPatch: true}
 	authority, liveRunObserver := newObservedTestHeadlessRuntimeAuthority(t, root, store, nil, authManager, nil, persistence.Options()...)
 	client := NewInProcessRunPromptClient(HeadlessBootstrap{
+		Operations:       sessionfixture.Operations(t),
 		SessionLaunch:    newTestHeadlessSessionLaunch(t, cfg, containerDir, authManager, persistence),
 		RuntimeAuthority: authority,
 		LiveRunObserver:  liveRunObserver,

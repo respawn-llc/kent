@@ -326,9 +326,9 @@ func TestUpdateSessionExecutionTargetRejectsCrossWorkspaceWorktree(t *testing.T)
 	store, cfgA, bindingA := newMetadataTestStore(t)
 	workspaceB := t.TempDir()
 	cfgB := loadMetadataTestConfig(t, workspaceB, cfgA.PersistenceRoot)
-	bindingB, err := store.RegisterWorkspaceBinding(ctx, cfgB.WorkspaceRoot)
+	bindingB, err := store.CreateProjectForWorkspaceWithKey(ctx, cfgB.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding workspaceB: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey workspaceB: %v", err)
 	}
 	projectSessionsDir := filepath.Join(filepath.Join(cfgA.PersistenceRoot, "projects"), bindingA.ProjectID, "sessions")
 	sess, err := session.Create(projectSessionsDir, filepath.Base(projectSessionsDir), cfgA.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
@@ -521,9 +521,9 @@ func newReopenableMetadataTestStore(t *testing.T) (*Store, config.App, Binding, 
 	cfg := loadMetadataTestConfig(t, t.TempDir(), filepath.Join(t.TempDir(), "persistence"))
 	open := metadataTestStoreOpener(t, cfg.PersistenceRoot)
 	store := open()
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
+	binding, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey: %v", err)
 	}
 	return store, cfg, binding, open
 }
@@ -531,9 +531,9 @@ func newReopenableMetadataTestStore(t *testing.T) (*Store, config.App, Binding, 
 func newMetadataTestStoreForBoundWorkspace(t *testing.T, workspace string) (*Store, config.App, Binding) {
 	t.Helper()
 	store, cfg := newMetadataTestStoreForWorkspace(t, workspace)
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
+	binding, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey: %v", err)
 	}
 	return store, cfg, binding
 }

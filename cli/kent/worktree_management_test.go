@@ -101,17 +101,13 @@ func newWorktreeCommandFixtureWithGit(t *testing.T, git *testsetup.GitEmulator) 
 	}
 	t.Cleanup(func() { _ = app.Close() })
 	store := app.MetadataStore()
-	a, err := store.RegisterWorkspaceBinding(context.Background(), root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a := testsetup.ProjectForWorkspace(t, store, root)
+
 	bRoot, otherRoot := t.TempDir(), t.TempDir()
 	initialize(t, bRoot)
 	initialize(t, otherRoot)
-	other, err := store.RegisterWorkspaceBinding(context.Background(), otherRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := testsetup.ProjectForWorkspace(t, store, otherRoot)
+
 	b, err := store.AttachWorkspaceToProject(context.Background(), other.ProjectID, bRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -693,7 +689,7 @@ func TestWorktreeCommandRejectedManagementLeavesStateUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	remote, err := client.DialConfiguredRemoteForProjectWorkspaceID(context.Background(), cfg.Connection(), f.b.ProjectID, f.b.WorkspaceID)
+	remote, err := client.DialRemoteForProjectWorkspaceID(context.Background(), client.ConfiguredTarget(cfg.Connection()), f.b.ProjectID, f.b.WorkspaceID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -829,10 +825,8 @@ func TestWorktreeEnterSelectsProjectForSharedWorkspace(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				third, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
-				if err != nil {
-					t.Fatal(err)
-				}
+				third := testsetup.ProjectForWorkspace(t, store, t.TempDir())
+
 				for _, projectID := range []string{other.ProjectID, third.ProjectID} {
 					if _, err := store.AttachWorkspaceToProject(t.Context(), projectID, worktree.Git.CanonicalRoot); err != nil {
 						t.Fatal(err)

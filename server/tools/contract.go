@@ -157,13 +157,6 @@ func (d Definition) FormatToolResult(result Result) string {
 	return d.contract.Transcript.FormatResult(result)
 }
 
-func (d Definition) DecodeHostedOutput(item HostedToolOutput) (HostedExecution, bool) {
-	if d.contract.Runtime.DecodeHostedOutput == nil {
-		return HostedExecution{}, false
-	}
-	return d.contract.Runtime.DecodeHostedOutput(item)
-}
-
 func (d Definition) EnablesNativeWebSearch(mode string) bool {
 	return d.contract.Runtime.NativeWebSearch && strings.EqualFold(strings.TrimSpace(mode), "native")
 }
@@ -279,24 +272,16 @@ func NeedsNativeWebSearch(ids []toolspec.ID, mode string) bool {
 	return false
 }
 
-func HostedExecutionsFromOutputs(items []HostedToolOutput, defs []Definition) []HostedExecution {
-	if len(items) == 0 {
-		return nil
+func DecodeHostedOutput(item HostedToolOutput, defs []Definition) (HostedExecution, bool) {
+	if execution, ok := decodeHostedCustomToolOutput(item); ok {
+		return execution, true
 	}
-	out := make([]HostedExecution, 0, len(items))
-	for _, item := range items {
-		if execution, ok := decodeHostedCustomToolOutput(item); ok {
-			out = append(out, execution)
-			continue
-		}
-		for _, def := range defs {
-			execution, ok := def.DecodeHostedOutput(item)
-			if !ok {
-				continue
+	for _, def := range defs {
+		if decode := def.contract.Runtime.DecodeHostedOutput; decode != nil {
+			if execution, ok := decode(item); ok {
+				return execution, true
 			}
-			out = append(out, execution)
-			break
 		}
 	}
-	return out
+	return HostedExecution{}, false
 }

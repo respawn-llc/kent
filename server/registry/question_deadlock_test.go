@@ -12,6 +12,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
@@ -87,10 +88,8 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 	t.Helper()
 	root, workspace := t.TempDir(), t.TempDir()
 	persistence := testsetup.OpenStore(t, root)
-	binding, err := persistence.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, persistence, workspace)
+
 	store, err := session.Create(
 		filepath.Join(root, "projects", binding.ProjectID, "sessions"), "sessions",
 		workspace, sessioncontract.SessionCategoryMain, persistence.AuthoritativeSessionStoreOptions()...,
@@ -125,33 +124,39 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 		questionCall = 2
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: filesystem.Access.ExecutionTargetRoot.LexicalPath,
-		Settings:          settings, FilesystemContext: filesystem,
-		EnabledTools:     []toolspec.ID{toolspec.ToolAskQuestion},
-		QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(false),
-		Client: &questionDeadlockClient{generate: func(_ context.Context, call int32) (llm.Response, error) {
-			response := questionDeadlockResponse(call, questionCall)
-			if delayedSupervisor && call > questionCall {
-				response.Assistant.Content = textutil.Value("")
-			}
-			return response, nil
-		}},
-		ReviewerClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
-			return &questionDeadlockClient{generate: func(ctx context.Context, _ int32) (llm.Response, error) {
-				select {
-				case <-releaseReviewer:
-					return llm.Response{
-						Assistant: llm.Message{
-							Role:    llm.RoleAssistant,
-							Content: textutil.Value(`{"suggestions":["Ask the user before continuing."]}`),
-						},
-						Usage: llm.Usage{WindowTokens: 200000},
-					}, nil
-				case <-ctx.Done():
-					return llm.Response{}, context.Cause(ctx)
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: filesystem.Access.ExecutionTargetRoot.LexicalPath,
+			FilesystemContext: filesystem,
+			Client: &questionDeadlockClient{generate: func(_ context.Context, call int32) (llm.Response, error) {
+				response := questionDeadlockResponse(call, questionCall)
+				if delayedSupervisor && call > questionCall {
+					response.Assistant.Content = textutil.Value("")
 				}
-			}}, nil
-		}),
+				return response, nil
+			}},
+			ReviewerClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+				return &questionDeadlockClient{generate: func(ctx context.Context, _ int32) (llm.Response, error) {
+					select {
+					case <-releaseReviewer:
+						return llm.Response{
+							Assistant: llm.Message{
+								Role:    llm.RoleAssistant,
+								Content: textutil.Value(`{"suggestions":["Ask the user before continuing."]}`),
+							},
+							Usage: llm.Usage{WindowTokens: 200000},
+						}, nil
+					case <-ctx.Done():
+						return llm.Response{}, context.Cause(ctx)
+					}
+				}}, nil
+			},
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings:        settings,
+				EnabledTools:          []toolspec.ID{toolspec.ToolAskQuestion},
+				QuestionsEnabled:      true,
+				AutoCompactionEnabled: false,
+			},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -9,7 +9,7 @@ import (
 func TestForkInheritsCurrentThinkingOutsideRollbackHistory(t *testing.T) {
 	parent := newSessionTestStore(t)
 	log := materializedForkEventLog(t, parent)
-	target, _, err := log.AppendRecord(nil, forkUserMessageRecord("older input"))
+	target, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, forkUserMessageRecord("older input"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestIndependentChildDoesNotInheritThinkingProtocolState(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := materializedForkEventLog(t, parent)
-	if _, _, err := log.AppendRecord(nil, ConfigurationUpdateRecord{Item: ProviderHistoryItem{
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, ConfigurationUpdateRecord{Item: ProviderHistoryItem{
 		Type: ProviderHistoryItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("low"),
 		Raw: []byte(`{"type":"configuration_update","reasoning":{"effort":"low"}}`),
 	}}); err != nil {

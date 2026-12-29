@@ -39,7 +39,7 @@ type providerAttemptDiagnostic struct {
 
 func (t *HTTPTransport) startProviderAttempt(
 	ctx context.Context,
-	request ResponsesRequest,
+	request Request,
 	preparation responsesDispatchPreparation,
 	requestedTier *string,
 	operation providerAttemptOperation,
@@ -58,8 +58,8 @@ func (t *HTTPTransport) startProviderAttempt(
 			"connection_id", diagnosticOptional(t.ConnectionID),
 			"account_id", diagnosticOptional(textutil.OptionalTrimmedString(preparation.mode.AccountID)),
 			"provider_id", preparation.variant.ProviderID,
-			"model", request.Model,
-			"cache_key", diagnosticOptional(textutil.OptionalTrimmedString(request.PromptCacheKey)),
+			"model", preparation.payload.Model,
+			"cache_key", diagnosticOptional(textutil.OptionalTrimmedString(preparation.payload.PromptCacheKey.Value)),
 			"requested_service_tier", diagnosticOptional(requestedTier),
 		),
 	}

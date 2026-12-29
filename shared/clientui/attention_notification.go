@@ -67,8 +67,9 @@ type AttentionNotification struct {
 }
 
 type AttentionNotificationQuestionState struct {
-	Preview      string `json:"preview,omitempty"`
-	DisplayCount int    `json:"display_count"`
+	Preview         string `json:"preview,omitempty"`
+	DisplayCount    int    `json:"display_count"`
+	AccessFileCount *int   `json:"access_file_count,omitempty"`
 }
 
 type AttentionNotificationApprovalState struct {
@@ -77,7 +78,8 @@ type AttentionNotificationApprovalState struct {
 }
 
 type AttentionNotificationWorkflowApprovalState struct {
-	Message string `json:"message,omitempty"`
+	SourceNodeName  string   `json:"source_node_name"`
+	TargetNodeNames []string `json:"target_node_names,omitempty"`
 }
 
 type AttentionNotificationInterruptedCurrentNodeState struct {

@@ -39,7 +39,7 @@ func testProviderCompactionFailurePreservesThinkingBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-		_, _, err := engine.compactNow(t.Context(), stepID, compactionModeManual, compactionInstructionsInput{}, true)
+		_, _, err := engine.compactNow(t.Context(), stepID, compactionModeManual, compactionInstructionsInput{}, llm.RetryOrdinary)
 		return err
 	})
 	if !errors.Is(err, providerErr) {
@@ -105,11 +105,8 @@ func TestLocalCompactionKeepsCommittedThinkingAcrossToolRetry(t *testing.T) {
 				item := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 					Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("medium"),
 				}})[0]
-				history, err := sessionProviderHistoryItemFromLLM(0, item)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, _, err := log.AppendRecord(textutil.Value("prior-step"), session.ConfigurationUpdateRecord{Item: history}); err != nil {
+				history := sessionProviderHistoryItemFromLLM(item)
+				if _, _, err := log.BorrowTranscriptWriter().AppendRecord(textutil.Value("prior-step"), session.ConfigurationUpdateRecord{Item: history}); err != nil {
 					t.Fatal(err)
 				}
 			}

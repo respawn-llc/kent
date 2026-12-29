@@ -15,6 +15,7 @@ import (
 	"core/server/attentionnotify"
 	"core/server/llm"
 	"core/server/registry"
+	"core/server/runtimeview"
 	"core/server/tools"
 	servicecontract "core/shared/apicontract"
 	"core/shared/clientui"
@@ -35,18 +36,18 @@ func mustRuntimeControlStepID(t *testing.T) runtimeids.StepID {
 }
 
 type liveWatchPromptSourceStub struct {
-	items  []registry.PendingPromptSnapshot
+	items  []runtimeview.PendingPromptSnapshot
 	listed chan struct{}
 }
 
-func (s liveWatchPromptSourceStub) ListPendingPrompts(string) []registry.PendingPromptSnapshot {
+func (s liveWatchPromptSourceStub) ListPendingPrompts(string) []runtimeview.PendingPromptSnapshot {
 	if s.listed != nil {
 		select {
 		case s.listed <- struct{}{}:
 		default:
 		}
 	}
-	return append([]registry.PendingPromptSnapshot(nil), s.items...)
+	return append([]runtimeview.PendingPromptSnapshot(nil), s.items...)
 }
 
 type failingLiveWatchAttention struct{ err error }
@@ -61,13 +62,13 @@ func (f failingLiveWatchAttention) SubscribeSessionAttentionNotifications(contex
 
 type liveWatchMutablePromptSource struct {
 	mu     sync.RWMutex
-	items  []registry.PendingPromptSnapshot
+	items  []runtimeview.PendingPromptSnapshot
 	listed chan struct{}
 }
 
-func (s *liveWatchMutablePromptSource) ListPendingPrompts(string) []registry.PendingPromptSnapshot {
+func (s *liveWatchMutablePromptSource) ListPendingPrompts(string) []runtimeview.PendingPromptSnapshot {
 	s.mu.RLock()
-	items := append([]registry.PendingPromptSnapshot(nil), s.items...)
+	items := append([]runtimeview.PendingPromptSnapshot(nil), s.items...)
 	s.mu.RUnlock()
 	if s.listed != nil {
 		select {
@@ -78,14 +79,14 @@ func (s *liveWatchMutablePromptSource) ListPendingPrompts(string) []registry.Pen
 	return items
 }
 
-func (s *liveWatchMutablePromptSource) set(items ...registry.PendingPromptSnapshot) {
+func (s *liveWatchMutablePromptSource) set(items ...runtimeview.PendingPromptSnapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.items = append([]registry.PendingPromptSnapshot(nil), items...)
+	s.items = append([]runtimeview.PendingPromptSnapshot(nil), items...)
 }
 
-func liveWatchQuestionSnapshot(toolCallID, stepID, question string, createdAt time.Time) registry.PendingPromptSnapshot {
-	return registry.PendingPromptSnapshot{
+func liveWatchQuestionSnapshot(toolCallID, stepID, question string, createdAt time.Time) runtimeview.PendingPromptSnapshot {
+	return runtimeview.PendingPromptSnapshot{
 		Request: tools.AskQuestionRequest{
 			ToolCallID: runtimeids.ToolCallID(toolCallID), StepID: stepID, Question: question,
 		},
@@ -93,8 +94,8 @@ func liveWatchQuestionSnapshot(toolCallID, stepID, question string, createdAt ti
 	}
 }
 
-func liveWatchAccessApprovalSnapshot(toolCallID, stepID, question string, createdAt time.Time) registry.PendingPromptSnapshot {
-	return registry.PendingPromptSnapshot{
+func liveWatchAccessApprovalSnapshot(toolCallID, stepID, question string, createdAt time.Time) runtimeview.PendingPromptSnapshot {
+	return runtimeview.PendingPromptSnapshot{
 		Request: tools.AskQuestionRequest{
 			ToolCallID: runtimeids.ToolCallID(toolCallID), StepID: stepID, Question: question, Approval: true,
 			ApprovalOptions: []tools.AskQuestionApprovalOption{
@@ -177,7 +178,7 @@ func TestLiveWatchReturnsInitialPendingQuestionWhenNoRunIsActive(t *testing.T) {
 	sessionID := store.Meta().SessionID
 	attention := registry.NewRuntimeRegistry(service.metadata).WithAttentionNotifications(attentionnotify.NewBroker(), testharness.SessionNavigationBinding)
 	service.WithLiveWatchPromptSources(
-		liveWatchPromptSourceStub{items: []registry.PendingPromptSnapshot{{
+		liveWatchPromptSourceStub{items: []runtimeview.PendingPromptSnapshot{{
 			Request:   tools.AskQuestionRequest{ToolCallID: "ask-1", StepID: mustRuntimeControlStepID(t).String(), Question: "Continue?"},
 			CreatedAt: time.Now().UTC(),
 		}}},
@@ -200,7 +201,7 @@ func TestLiveWatchDistinguishesIdleExcludedPromptsFromNoPrompts(t *testing.T) {
 	now := time.Unix(100, 0).UTC()
 	for _, test := range []struct {
 		name     string
-		prompts  []registry.PendingPromptSnapshot
+		prompts  []runtimeview.PendingPromptSnapshot
 		excluded []promptpb.ObservationPromptKind
 		wantErr  error
 	}{
@@ -210,7 +211,7 @@ func TestLiveWatchDistinguishesIdleExcludedPromptsFromNoPrompts(t *testing.T) {
 		},
 		{
 			name: "only excluded prompts",
-			prompts: []registry.PendingPromptSnapshot{
+			prompts: []runtimeview.PendingPromptSnapshot{
 				liveWatchQuestionSnapshot("ask-1", stepID, "Continue?", now),
 				liveWatchAccessApprovalSnapshot("approval-1", stepID, "Allow access?", now.Add(time.Second)),
 			},
@@ -255,19 +256,19 @@ func TestLiveWatchFiltersMixedInitialPendingPrompts(t *testing.T) {
 	approval := liveWatchAccessApprovalSnapshot("approval-1", stepID, "Allow access?", firstCreatedAt.Add(time.Second))
 	for _, test := range []struct {
 		name         string
-		prompts      []registry.PendingPromptSnapshot
+		prompts      []runtimeview.PendingPromptSnapshot
 		excluded     promptpb.ObservationPromptKind
 		wantQuestion bool
 	}{
 		{
 			name:         "exclude earliest Question and return Approval",
-			prompts:      []registry.PendingPromptSnapshot{question, approval},
+			prompts:      []runtimeview.PendingPromptSnapshot{question, approval},
 			excluded:     promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION,
 			wantQuestion: false,
 		},
 		{
 			name: "exclude earliest Approval and return Question",
-			prompts: []registry.PendingPromptSnapshot{
+			prompts: []runtimeview.PendingPromptSnapshot{
 				liveWatchAccessApprovalSnapshot("approval-1", stepID, "Allow access?", firstCreatedAt),
 				liveWatchQuestionSnapshot("ask-1", stepID, "Continue?", firstCreatedAt.Add(time.Second)),
 			},
@@ -408,9 +409,7 @@ func publishLiveWatchPromptNotification(
 	default:
 		t.Fatalf("unsupported prompt notification kind %q", kind)
 	}
-	if err := broker.PublishPending(attentionnotify.RoutingScope{
-		Kind: attentionnotify.RoutingSessionPrompt, SessionID: sessionID.String(),
-	}, notification); err != nil {
+	if err := broker.PublishPending(notification); err != nil {
 		t.Fatalf("PublishPending: %v", err)
 	}
 }
@@ -435,7 +434,7 @@ func startLiveWatchFixture(
 	t *testing.T,
 	model llm.Client,
 	started <-chan struct{},
-	initialPrompts []registry.PendingPromptSnapshot,
+	initialPrompts []runtimeview.PendingPromptSnapshot,
 	excluded []promptpb.ObservationPromptKind,
 ) *liveWatchFixture {
 	t.Helper()
@@ -453,7 +452,7 @@ func startLiveWatchFixture(
 		sessionID: mustRuntimeControlSessionID(t, store.Meta().SessionID),
 		ctx:       ctx,
 		prompts: &liveWatchMutablePromptSource{
-			items:  append([]registry.PendingPromptSnapshot(nil), initialPrompts...),
+			items:  append([]runtimeview.PendingPromptSnapshot(nil), initialPrompts...),
 			listed: make(chan struct{}, 5),
 		},
 		broker:    attentionnotify.NewBroker(),
@@ -554,7 +553,7 @@ func TestLiveWatchReturnsTerminalResultAfterBothPromptKindsExcluded(t *testing.T
 		t,
 		client,
 		client.started,
-		[]registry.PendingPromptSnapshot{
+		[]runtimeview.PendingPromptSnapshot{
 			liveWatchQuestionSnapshot("ask-1", stepID, "Continue?", now),
 			liveWatchAccessApprovalSnapshot("approval-1", stepID, "Allow access?", now.Add(time.Second)),
 		},
