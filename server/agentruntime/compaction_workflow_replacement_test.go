@@ -67,7 +67,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		t.Fatalf("persist terminal output: %v", err)
 	}
 
-	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindCompaction)
 	_, receipt, err := engine.compactNow(
 		context.Background(),
 		stepID,
@@ -197,10 +197,21 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	fixture.client.compactionResponses = []llm.CompactionResponse{
 		remoteCompactionReplacement(1_000, 100, 200_000),
 	}
+	commitNotice := func(id string) {
+		receipt, err := fixture.engine.steerRuntimeWithCommitReceipt(
+			steering.BackgroundNotice[*outputReducer](BackgroundShellEvent{
+				Type: BackgroundShellEventCompleted, ID: id, ActivityID: uuid.New(),
+			}),
+		)
+		if err != nil || !receipt.Committed {
+			t.Fatalf("commit passive Background Notice: receipt=%+v error=%v", receipt, err)
+		}
+	}
+	fixture.client.onCompact = func() { commitNotice("during") }
 
 	var receipt session.CommitReceipt
 	var stepID string
-	err := withActiveTestRun(t, fixture.engine, ActiveKindUserTurn, func(_ context.Context, activeStepID string) error {
+	err := withActiveTestRun(t, fixture.engine, ActiveKindCompaction, func(_ context.Context, activeStepID string) error {
 		stepID = activeStepID
 
 		var compactErr error
@@ -219,17 +230,7 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	if !fixture.engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("committed post-completion replacement did not expose a boundary")
 	}
-	noticeReceipt, noticeErr := fixture.engine.steerRuntimeWithCommitReceipt(
-		steering.BackgroundNotice[*outputReducer](BackgroundShellEvent{
-			Type:       BackgroundShellEventCompleted,
-			ID:         "workflow-shell",
-			ActivityID: uuid.New(),
-			NoticeText: "completed background shell",
-		}),
-	)
-	if noticeErr != nil || !noticeReceipt.Committed {
-		t.Fatalf("commit passive Background Notice: receipt=%+v error=%v", noticeReceipt, noticeErr)
-	}
+	commitNotice("after")
 	if !fixture.engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("passive Background Notice consumed the live post-completion boundary")
 	}
@@ -254,11 +255,12 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 		t.Fatal("restored boundary did not have one successful consumption")
 	}
 	resumedRequest := buildActiveTurnRequestForTest(t, reopened, nil, true)
-	backgroundNotices, preparedSummaries := 0, 0
+	var backgroundNotices []string
+	preparedSummaries := 0
 	for _, item := range resumedRequest.Items {
 		if item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil &&
 			*item.MessageType == llm.MessageTypeBackgroundNotice {
-			backgroundNotices++
+			backgroundNotices = append(backgroundNotices, *item.Name)
 		}
 		if item.Type == llm.ResponseItemTypeCompaction ||
 			item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil &&
@@ -266,9 +268,9 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 			preparedSummaries++
 		}
 	}
-	if backgroundNotices != 1 || preparedSummaries != 1 {
+	if !reflect.DeepEqual(backgroundNotices, []string{"during", "after"}) || preparedSummaries != 1 {
 		t.Fatalf(
-			"reopened request has background notices=%d and prepared summaries=%d, want one each",
+			"reopened request has background notices=%v and prepared summaries=%d, want both in order and one summary",
 			backgroundNotices,
 			preparedSummaries,
 		)
@@ -422,7 +424,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 		t.Fatalf("persist terminal output: %v", err)
 	}
 
-	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindCompaction)
 	_, receipt, err := engine.compactNow(
 		context.Background(),
 		stepID,
@@ -790,19 +792,14 @@ func TestWorkflowPostCompletionCompactionUsesLocalGenerateClient(t *testing.T) {
 
 func commitWorkflowPostCompletionTestSummary(t *testing.T, engine *Engine) {
 	t.Helper()
-	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, _ string) error {
+	err := withActiveTestRun(t, engine, ActiveKindCompaction, func(_ context.Context, stepID string) error {
 		output := compactionOutput{
 			summary: llm.ItemsFromMessages([]llm.Message{{
 				Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionSummary),
 				Content: textutil.Value("completed assignment"),
 			}}),
 		}
-		_, err := engine.replaceCompactedHistory(
-			runtimeTestStepID("post-completion"),
-			string(session.CompactionEngineLocal),
-			compactionModeWorkflowPostCompletion,
-			output,
-		)
+		_, err := engine.replaceCompactedHistory(stepID, string(session.CompactionEngineLocal), compactionModeWorkflowPostCompletion, output)
 		return err
 	})
 	if err != nil {

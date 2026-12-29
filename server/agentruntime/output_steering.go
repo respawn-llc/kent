@@ -91,11 +91,6 @@ func (e *Engine) steerOrdered(provenance steeringProvenance, intents ...steering
 	return err
 }
 
-func (e *Engine) steerOrderedRaw(provenance steeringProvenance, intents ...steeringIntent) error {
-	_, err := e.applySteering(provenance, intents...)
-	return err
-}
-
 func (e *Engine) steerOrderedClose(provenance steeringProvenance, intents ...steeringIntent) error {
 	_, err := e.steerWithCommitReceiptCloseRaw(provenance, intents...)
 	return err
@@ -213,11 +208,20 @@ func (e *Engine) steerWithCommitReceipt(stepID string, intents ...steeringIntent
 }
 
 func (e *Engine) steerRuntimeWithCommitReceipt(intents ...steeringIntent) (session.CommitReceipt, error) {
-	return await(context.Background(), e, eiq.Steer[runtimeReducer](intents))
+	return e.enqueueSteering(sessionSteeringProvenance(), intents...)
 }
 
-func (r runtimeReducer) Steer(_ context.Context, intents []steeringIntent) (session.CommitReceipt, error) {
-	return r.engine.steerWithCommitReceiptRaw(sessionSteeringProvenance(), intents...)
+type queuedSteering struct {
+	provenance steeringProvenance
+	intents    []steeringIntent
+}
+
+func (e *Engine) enqueueSteering(provenance steeringProvenance, intents ...steeringIntent) (session.CommitReceipt, error) {
+	return await(context.Background(), e, eiq.Steer[runtimeReducer](queuedSteering{provenance, intents}))
+}
+
+func (r runtimeReducer) Steer(_ context.Context, batch queuedSteering) (session.CommitReceipt, error) {
+	return r.engine.steerWithCommitReceiptRaw(batch.provenance, batch.intents...)
 }
 
 func (e *Engine) steerDormantWithCommitReceipt(intent steeringIntent) (session.CommitReceipt, error) {
@@ -310,13 +314,7 @@ func (out *outputReducer) appendReviewerRecord(stepID string, record session.Eve
 	}))
 }
 
-func steerHistoryReplacementIntent(
-	engine string,
-	mode compactionMode,
-	compactionNumber int,
-	lastCommittedAssistantFinalAnswer *string,
-	output compactionOutput,
-) steeringIntent {
+func steerHistoryReplacementIntent(engine string, mode compactionMode, compactionNumber int, lastCommittedAssistantFinalAnswer *string, output compactionOutput) steeringIntent {
 	return historyReplacementIntent(historyReplacementPayload{
 		Engine:                            normalizeHistoryReplacementEngine(engine),
 		Mode:                              string(mode),
@@ -404,15 +402,12 @@ func (out *outputReducer) CompactionActivity(mode compactionMode, count int) err
 }
 
 func (out *outputReducer) CompactionFinished() error {
-	stepID, err := out.requireExactStepID()
-	if err != nil {
-		return err
+	stepID, provenanceErr := out.requireExactStepID()
+	if provenanceErr != nil {
+		return provenanceErr
 	}
 	out.compaction.ClearActive(stepID)
-	if err := out.emitRaw(Event{Kind: EventRuntimeActivityChanged}); err != nil {
-		return err
-	}
-	return out.backgroundFlow.commitDeferredSessionNotices(out)
+	return out.emitRaw(Event{Kind: EventRuntimeActivityChanged})
 }
 
 func (out *outputReducer) AgentActivity(completedAt time.Time) error {
@@ -619,6 +614,13 @@ func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
 }
 
 func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacementPayload) (session.CommitReceipt, error) {
+	tail, err := e.workflowNoticeTail(payload.Output, nil)
+	if err != nil {
+		return session.CommitReceipt{}, fmt.Errorf("project workflow compaction notices: %w", err)
+	}
+	if payload.Output != nil && len(tail) == 0 {
+		payload.Output.workflowInputRevision = nil
+	}
 	projectedStart := e.CommittedTranscriptEntryCount()
 	payload.CommittedEntryStart = &projectedStart
 	payload.LatestRollbackCandidate = e.transcriptRuntimeState().LatestRollbackCandidate()
@@ -640,7 +642,7 @@ func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacem
 		return receipt, appendErr
 	}
 	e.invalidateCompactedRuntime()
-	entries, installErr := e.installHistoryReplacement(appended, payload)
+	entries, installErr := e.installHistoryReplacement(appended, payload, tail)
 	if installErr != nil {
 		return receipt, errors.Join(appendErr, installErr)
 	}

@@ -150,11 +150,7 @@ func (e *execution) finish(runErr error, stopErr error) {
 		}
 		e.resource.releasePin()
 		if abort {
-			closeErr = authority.retireFailedRuntime(
-				context.Background(),
-				e.resource,
-				runtime.QueuedUserMessageFailureClosing,
-			)
+			closeErr = authority.retireExactResource(context.Background(), e.resource, runtime.QueuedUserMessageFailureClosing, executionErr)
 		}
 	}
 	finalErr := executionErr

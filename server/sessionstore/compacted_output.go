@@ -30,6 +30,7 @@ func validateCompactionEngine(engine CompactionEngine) error {
 // CompactedOutput retains the immutable result of compaction until an operation
 // supplies its generation context. It is not yet a prepared provider history.
 type CompactedOutput struct {
+	WorkflowInputRevision *int64                           `json:"workflow_input_revision,omitempty"`
 	PreservedInstructions *CompactionPreservedInstructions `json:"preserved_instructions,omitempty"`
 	Summary               []ProviderHistoryItem            `json:"summary"`
 	ContinuingCurrentNode *CompactionCurrentNode           `json:"continuing_current_node,omitempty"`
@@ -59,6 +60,12 @@ func (node CompactionCurrentNode) Reference() (workflow.CurrentNodeReference, er
 
 func normalizeCompactedOutput(record CompactedOutput) (CompactedOutput, error) {
 	var err error
+	if revision := textutil.Pointer(record.WorkflowInputRevision); revision != nil {
+		if *revision < 1 {
+			return CompactedOutput{}, errors.New("workflow compaction input revision must be positive")
+		}
+		record.WorkflowInputRevision = revision
+	}
 	if node := textutil.Pointer(record.ContinuingCurrentNode); node != nil {
 		if _, err := node.Reference(); err != nil {
 			return CompactedOutput{}, fmt.Errorf("continuing Current Node: %w", err)

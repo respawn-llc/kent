@@ -251,11 +251,12 @@ func (s *chatStore) ReplaceHistoryAtCommittedEntryStart(
 	s.installWorkingSetLocked(&compactionCheckpoint{Items: llm.CloneResponseItems(preparedItems)}, committedEntryStart, projectedEntries)
 }
 
-func (s *chatStore) BeginGeneration(_ *string, committedEntryStart int, entries []ChatEntry) {
+func (s *chatStore) BeginGeneration(committedEntryStart int, entries []ChatEntry, tail []llm.ResponseItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	clear(s.calls)
 	s.installWorkingSetLocked(nil, &committedEntryStart, entries)
+	s.providerItems = tail
 }
 
 func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry, instructions *session.CompactionPreservedInstructions) {
@@ -322,12 +323,6 @@ func (s *chatStore) SnapshotRequestItems() ([]llm.ResponseItem, *int) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.snapshotProviderItemsLocked()
-}
-
-func (s *chatStore) HasRequestItems() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.providerItems) > 0 || s.compact != nil && len(s.compact.Items) > 0
 }
 
 func (s *chatStore) AppendConfigurationItem(item llm.ResponseItem) {

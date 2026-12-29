@@ -254,6 +254,9 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, assistant ll
 			_, _, compactErr := e.compactNow(stepCtx, stepID, compactionModeAuto, compactionInstructionsInput{}, llm.RetrySingleAttempt)
 			return compactErr
 		})
+		if fatal, ok := resultGroupFatalFromError(err); ok {
+			return fatal
+		}
 		e.surfaceRunError(err)
 		return nil
 	}) {
@@ -340,7 +343,11 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, errCompactionDisabledModeNone
 	}
 
-	if !e.transcriptRuntimeState().HasRequestItems() {
+	input, replacementEnd, workflowInputRevision, err := e.compactionInput(mode)
+	if err != nil {
+		return compactionResult{}, session.CommitReceipt{}, err
+	}
+	if len(input) == 0 {
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
 
@@ -362,19 +369,10 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, err
 	}
 	defer func() {
-		if finishErr := e.steer(stepID, steering.CompactionFinished[*outputReducer]()); finishErr != nil {
-			if fatal, ok := resultGroupFatalFromError(finishErr); ok && fatal.Committed {
-				e.handleRuntimeAbort(fatal)
-			} else {
-				err = errors.Join(err, fmt.Errorf("finish compaction and commit deferred background notices: %w", finishErr))
-			}
+		if err := e.steer(stepID, steering.CompactionFinished[*outputReducer]()); err != nil {
+			e.surfaceRunError(fmt.Errorf("clear compaction activity: %w", err))
 		}
 	}()
-
-	input, replacementEnd := e.transcriptRuntimeState().SnapshotRequestItems()
-	if len(input) == 0 {
-		return compactionResult{}, session.CommitReceipt{}, nil
-	}
 	if err := e.steer(stepID, steering.CompactionStarted[*outputReducer](mode, providerID)); err != nil {
 		return compactionResult{}, session.CommitReceipt{}, err
 	}
@@ -464,7 +462,7 @@ func (e *Engine) compactNow(
 	}
 
 	output := compactionOutput{
-		summary: result.items,
+		summary: result.items, workflowInputRevision: workflowInputRevision,
 	}
 	if mode != compactionModeWorkflowPostCompletion && !e.WorkflowCompleted() {
 		if execution, active := e.currentNodeExecutionConfig(); active {

@@ -69,26 +69,26 @@ import (
 const currentNodeRunnerWait = 60 * time.Second
 
 type currentNodeRunnerFixture struct {
-	cfg               config.App
-	metadata          *metadata.Store
-	store             *workflowstore.Store
-	authority         *sessionruntime.Authority
-	runtimes          *registry.RuntimeRegistry
-	controller        *workflowexecution.CurrentNodeController
-	starter           *Starter
-	executionTargets  *worktree.Service
-	projectID         string
-	workspaceID       string
-	workspace         string
-	client            currentNodeRunnerClient
-	roles             testsetup.RoleResolver
-	persistenceGate   *sessiontest.PersistenceGate
-	background        *shell.Manager
-	backgroundUpdates chan agentruntime.BackgroundShellEvent
-	controllerClose   error
-	events            currentNodeRunnerEvents
-	configLoaders     config.Loaders
-	configSnapshot    atomic.Pointer[config.App]
+	cfg              config.App
+	metadata         *metadata.Store
+	store            *workflowstore.Store
+	authority        *sessionruntime.Authority
+	runtimes         *registry.RuntimeRegistry
+	controller       *workflowexecution.CurrentNodeController
+	starter          *Starter
+	executionTargets *worktree.Service
+	projectID        string
+	workspaceID      string
+	workspace        string
+	client           currentNodeRunnerClient
+	roles            testsetup.RoleResolver
+	persistenceGate  *sessiontest.PersistenceGate
+	background       *shell.Manager
+	backgroundNotice chan struct{}
+	controllerClose  error
+	events           currentNodeRunnerEvents
+	configLoaders    config.Loaders
+	configSnapshot   atomic.Pointer[config.App]
 
 	mu             sync.Mutex
 	clientRequests []runtimewire.RuntimeClientRequest
@@ -277,7 +277,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 		background:  background,
 	}
 	if background != nil {
-		fixture.backgroundUpdates = make(chan agentruntime.BackgroundShellEvent, 32)
+		fixture.backgroundNotice = make(chan struct{}, 1)
 	}
 	if !fromDisk {
 		fixture.setCurrentNodeConfig(base)
@@ -310,11 +310,11 @@ func newCurrentNodeRunnerFixtureForConfig(
 		Background:                    background,
 		PromptFeed:                    fixture.runtimes,
 		EventFeed: func(resource runtimeids.SessionResourceRef, event agentruntime.Event) {
-			if fixture.backgroundUpdates != nil &&
-				event.Kind == agentruntime.EventBackgroundUpdated &&
-				event.Background != nil {
+			if fixture.backgroundNotice != nil && event.Kind == agentruntime.EventConversationUpdated &&
+				event.CommittedTranscriptChanged && event.Message.MessageType != nil &&
+				*event.Message.MessageType == llm.MessageTypeBackgroundNotice {
 				select {
-				case fixture.backgroundUpdates <- *event.Background:
+				case fixture.backgroundNotice <- struct{}{}:
 				default:
 				}
 			}
@@ -4858,18 +4858,10 @@ func TestWorkflowHandoffDeliversBackgroundNoticeToSuccessorQuestion(t *testing.T
 		t.Fatalf("release background shell: %v", err)
 	}
 
-	completionDeadline := time.NewTimer(currentNodeRunnerWait)
-	defer completionDeadline.Stop()
-waitForCompletion:
-	for {
-		select {
-		case event := <-f.backgroundUpdates:
-			if event.Type == agentruntime.BackgroundShellEventCompleted {
-				break waitForCompletion
-			}
-		case <-completionDeadline.C:
-			t.Fatal("background completion did not arrive while Workflow compaction was gated")
-		}
+	select {
+	case <-f.backgroundNotice:
+	case <-time.After(currentNodeRunnerWait):
+		t.Fatal("background notice did not commit while Workflow compaction was gated")
 	}
 	if err := f.authority.WithCurrentRuntime(t.Context(), sessionID, func(ctx context.Context, engine *agentruntime.Engine) error {
 		_, err := engine.SetGoal(ctx, "preserve notice order through compaction", session.GoalActorUser)
@@ -4992,23 +4984,23 @@ waitForCompletion:
 		t.Fatalf("provider request count before answering = %d, want source shell, source completion, and successor's first Question", len(requests))
 	}
 	successorRequest := requests[2]
-	hasBackgroundNotice := false
+	backgroundNotices := 0
 	hasCompactionSummary := false
 	for _, item := range successorRequest.Items {
-		hasBackgroundNotice = hasBackgroundNotice ||
-			(item.Type == llm.ResponseItemTypeMessage &&
-				item.MessageType != nil &&
-				*item.MessageType == llm.MessageTypeBackgroundNotice)
+		if item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil &&
+			*item.MessageType == llm.MessageTypeBackgroundNotice {
+			backgroundNotices++
+		}
 		hasCompactionSummary = hasCompactionSummary ||
 			item.Type == llm.ResponseItemTypeCompaction ||
 			(item.Type == llm.ResponseItemTypeMessage &&
 				item.MessageType != nil &&
 				*item.MessageType == llm.MessageTypeCompactionSummary)
 	}
-	if !hasBackgroundNotice || !hasCompactionSummary {
+	if backgroundNotices != 1 || !hasCompactionSummary {
 		t.Fatalf(
-			"successor's first request has background notice=%t, prepared compaction summary=%t",
-			hasBackgroundNotice,
+			"successor's first request has background notices=%d, prepared compaction summary=%t",
+			backgroundNotices,
 			hasCompactionSummary,
 		)
 	}

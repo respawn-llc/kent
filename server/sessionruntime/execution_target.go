@@ -480,36 +480,23 @@ func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shellt
 	if current != nil {
 		_, workflowExecution = current.scope.Workflow()
 	}
-	workflowNoticeOnly := queueNotice &&
-		(workflowExecution || (current == nil && resourceSessionHasWorkflowContract(resource)))
-	if queueNotice && current == nil && !workflowNoticeOnly {
-		err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
-			if recordErr := engine.RecordBackgroundShellUpdate(backgroundEvent); recordErr != nil {
-				return recordErr
-			}
-			return nil
-		})
-		if err != nil {
-			return backgroundDeliveryError(err)
-		}
-		a.startBackgroundContinuation(resource, backgroundEvent)
-		return nil
-	}
+	workflowNoticeOnly := queueNotice && (workflowExecution || resourceSessionHasWorkflowContract(resource))
+	startChatTurn := queueNotice && current == nil && !workflowNoticeOnly
 	err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
-		var updateErr error
-		if workflowNoticeOnly {
-			updateErr = engine.HandleBackgroundShellUpdateNoticeOnly(backgroundEvent)
-		} else {
-			updateErr = engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
+		switch {
+		case workflowNoticeOnly:
+			return engine.HandleBackgroundShellUpdateNoticeOnly(backgroundEvent)
+		case startChatTurn:
+			return engine.RecordBackgroundShellUpdate(backgroundEvent)
+		default:
+			return engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
 		}
-		return backgroundDeliveryError(updateErr)
 	})
-	return err
-}
-
-func backgroundDeliveryError(err error) error {
 	if errors.Is(err, runtime.ErrEngineClosed) {
 		return errors.Join(serverapi.ErrRuntimeUnavailable, err)
+	}
+	if err == nil && startChatTurn {
+		a.startBackgroundContinuation(resource, backgroundEvent)
 	}
 	return err
 }
@@ -712,7 +699,7 @@ func (a *Authority) withMaintenanceResourceAdmission(
 		gate.lock.Unlock()
 	}
 	if retire {
-		err = errors.Join(err, a.retireExactResource(context.WithoutCancel(ctx), resource, runtime.QueuedUserMessageFailureRuntimeUnavailable))
+		err = errors.Join(err, a.retireExactResource(context.WithoutCancel(ctx), resource, runtime.QueuedUserMessageFailureRuntimeUnavailable, nil))
 	}
 	return err
 }

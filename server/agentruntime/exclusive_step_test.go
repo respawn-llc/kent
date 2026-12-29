@@ -991,6 +991,7 @@ func TestExclusiveStepRuntimeAbortClosesAdmission(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			store := mustCreateFileTestSession(t)
 			lifecycleErr := errors.New("step-ended publication failed")
+			events := &liveRunEventCollector{}
 			stepLifecycle := func(_ string, snapshot RunSnapshot) error {
 				if snapshot.Status != RunStatusRunning {
 					return lifecycleErr
@@ -1002,7 +1003,7 @@ func TestExclusiveStepRuntimeAbortClosesAdmission(t *testing.T) {
 				store,
 				&fakeClient{},
 				tools.NewRegistry(),
-				Config{Model: "gpt-6-sol", StepLifecycle: stepLifecycle},
+				Config{Model: "gpt-6-sol", StepLifecycle: stepLifecycle, OnEvent: events.accept},
 			)
 			lifecycle := &defaultExclusiveStepLifecycle{engine: eng}
 			cause := errors.New("result group persistence failed")
@@ -1026,6 +1027,10 @@ func TestExclusiveStepRuntimeAbortClosesAdmission(t *testing.T) {
 			)
 			if !errors.Is(err, fatal) || !errors.Is(err, lifecycleErr) {
 				t.Fatalf("runtime abort error = %v, want fatal and step-ended failure", err)
+			}
+			result := events.single(t)
+			if result.Status != RunStatusFailed || !errors.Is(result.Error, fatal) {
+				t.Fatalf("terminal Live Run result = %+v, want the failed Runtime abort", result)
 			}
 			diagnostics := 0
 			for _, entry := range eng.ChatSnapshot().Entries {

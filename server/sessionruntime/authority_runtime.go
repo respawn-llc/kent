@@ -86,91 +86,44 @@ func (a *Authority) withActivationAdmission(ctx context.Context, id runtimeids.S
 	}
 }
 
-type exactResourceRetirementClaim struct {
-	engine           *runtime.Engine
-	releaseAdmission func()
-	state            AgentResourceState
-	admitted         bool
-	claimed          bool
-}
-
-func (a *Authority) claimExactResourceRetirement(resource *agentResource) exactResourceRetirementClaim {
+func (a *Authority) retireExactResource(ctx context.Context, resource *agentResource, reason runtime.QueuedUserMessageFailureReason, abort error) error {
 	if resource == nil {
-		return exactResourceRetirementClaim{}
+		return nil
 	}
 	sessionID := resource.ref.SessionID()
 	gate, releaseGate := a.gateFor(sessionID)
+	defer releaseGate()
 	gate.lock.Lock()
 
 	a.mu.Lock()
 	admitted := a.resources[sessionID] == resource
 	a.mu.Unlock()
 	resource.mu.Lock()
-	if !admitted {
-		state := resource.state
+	if !admitted || resource.state == AgentResourceClosed || (abort != nil && resource.state == AgentResourceDraining) {
 		resource.mu.Unlock()
 		gate.lock.Unlock()
-		releaseGate()
-		return exactResourceRetirementClaim{state: state}
+		return nil
 	}
 	if resource.state != AgentResourceReady {
-		state := resource.state
+		descriptor := resource.descriptorLocked()
 		resource.mu.Unlock()
 		gate.lock.Unlock()
-		releaseGate()
-		return exactResourceRetirementClaim{state: state, admitted: true}
-	}
-
-	engine := a.beginResourceRetirementLocked(resource)
-	return exactResourceRetirementClaim{
-		engine: engine,
-		releaseAdmission: func() {
-			gate.lock.Unlock()
-			releaseGate()
-		},
-		state:    AgentResourceReady,
-		admitted: true,
-		claimed:  true,
-	}
-}
-
-func (a *Authority) retireExactResource(ctx context.Context, resource *agentResource, reason runtime.QueuedUserMessageFailureReason) error {
-	claim := a.claimExactResourceRetirement(resource)
-	if !claim.admitted || claim.state == AgentResourceClosed {
-		return nil
-	}
-	if !claim.claimed {
 		return fmt.Errorf(
 			"retire resource %s generation %d from state %d",
-			resource.ref.SessionID(),
-			resource.ref.Generation(),
-			claim.state,
+			descriptor.Ref.SessionID(),
+			descriptor.Ref.Generation(),
+			descriptor.State,
 		)
 	}
-	defer claim.releaseAdmission()
-	_, err := a.finishAdmittedResourceRetirement(ctx, resource, reason, claim.engine)
-	return err
-}
-
-func (a *Authority) retireFailedRuntime(
-	ctx context.Context,
-	resource *agentResource,
-	reason runtime.QueuedUserMessageFailureReason,
-) error {
-	claim := a.claimExactResourceRetirement(resource)
-	if !claim.admitted || claim.state == AgentResourceClosed || claim.state == AgentResourceDraining {
-		return nil
+	engine := a.beginResourceRetirementLocked(resource)
+	if abort != nil {
+		// A failing Step can still have callbacks that need Session admission
+		// to finish. Draining already excludes a replacement.
+		gate.lock.Unlock()
+	} else {
+		defer gate.lock.Unlock()
 	}
-	if !claim.claimed {
-		return fmt.Errorf(
-			"retire failed Runtime %s generation %d from state %d",
-			resource.ref.SessionID(),
-			resource.ref.Generation(),
-			claim.state,
-		)
-	}
-	claim.releaseAdmission()
-	_, err := a.finishAdmittedResourceRetirement(ctx, resource, reason, claim.engine)
+	_, err := a.finishAdmittedResourceRetirement(ctx, resource, reason, engine)
 	return err
 }
 

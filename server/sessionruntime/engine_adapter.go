@@ -193,10 +193,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 			resource.mu.Unlock()
 		},
 		LifecycleRuntimeAbort: func(runtimeAbort error) error {
-			if runtimeAbort == nil {
-				return a.retireExactResource(context.Background(), resource, runtime.QueuedUserMessageFailureClosing)
-			}
-			return a.retireFailedRuntime(context.Background(), resource, runtime.QueuedUserMessageFailureClosing)
+			return a.retireExactResource(context.Background(), resource, runtime.QueuedUserMessageFailureClosing, runtimeAbort)
 		},
 		SubmitAgentSteer: func(ctx context.Context, steer runtime.AgentSteer) error {
 			descriptor, err := session.NewOpenSessionDescriptor(resource.ref.SessionID())

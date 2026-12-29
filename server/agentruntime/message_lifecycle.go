@@ -150,7 +150,11 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 			e.resetLocalDiagnostics()
 			manualEligible = false
 			clear(generationsByStep)
-			if _, err := e.installHistoryReplacement(record, replacement); err != nil {
+			tail, err := e.workflowNoticeTail(replacement.Output, &activeWindow.StartOffset)
+			if err != nil {
+				return fmt.Errorf("restore workflow compaction notices: %w", err)
+			}
+			if _, err := e.installHistoryReplacement(record, replacement, tail); err != nil {
 				return err
 			}
 			rollbackLocator.ObserveCompaction(replacement.LatestRollbackCandidate)
