@@ -46,7 +46,7 @@ func TestDeepSeekReasoningTextStreamsAndPersists(t *testing.T) {
 		`{"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Answer"}]}}`,
 		deepSeekCompletedEvent(output, usage),
 	}
-	transport, server := newDeepSeekTestTransport(t, func(w http.ResponseWriter, r *http.Request) {
+	transport, _ := newDeepSeekTestTransport(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/responses" {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -109,7 +109,6 @@ func TestDeepSeekReasoningTextStreamsAndPersists(t *testing.T) {
 	if cost, err := EstimateConsumption("deepseek-flash", response.Usage); err != nil || cost != 302400 {
 		t.Fatalf("consumption = %d, %v; want 302400", cost, err)
 	}
-	_ = server
 }
 
 func TestDeepSeekReasoningEstimatorCountsPlaintextOnce(t *testing.T) {
@@ -256,5 +255,36 @@ func TestDeepSeek422IsNonRetriableAndRetryAfterIsExtracted(t *testing.T) {
 	}
 	if got := RetryDelay(err, time.Second); got != 3*time.Second {
 		t.Fatalf("retry delay = %s, want 3s", got)
+	}
+}
+
+func TestNativePlaintextReasoningPresentationOnReload(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  *modelcontract.ReasoningType
+		text string
+		want string
+	}{
+		{"heading and body", textutil.Value(modelcontract.ReasoningTypeUnencrypted), "**Check**\nPlan", "**Check**\nPlan"},
+		{"heading only", textutil.Value(modelcontract.ReasoningTypeUnencrypted), "**Check**", "**Check**"},
+		{"generic compatible", nil, "**Check**\nPlan", "Plan"},
+		{"untagged plaintext", nil, "Plan", "Plan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(fmt.Sprintf(`{"type":"reasoning","id":"r","content":[{"type":"reasoning_text","text":%q}]}`, tc.text))
+			msg, err := MessageFromNativeResponse(session.NativeResponseBody{
+				Format: session.NativeResponseOpenAI, ReasoningType: tc.typ, Items: [][]byte{raw},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := msg.NativeResponse.PresentationItems()
+			if len(items) != 1 || len(items[0].ReasoningSummary) != 1 || items[0].ReasoningSummary[0].Text != tc.want {
+				t.Fatalf("presentation = %+v, want %q", items, tc.want)
+			}
+			if got := msg.NativeResponse.Record().Items[0]; string(got) != string(raw) {
+				t.Fatalf("restoration changed retained provider item: %s", got)
+			}
+		})
 	}
 }

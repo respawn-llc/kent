@@ -3,6 +3,7 @@ package llm
 import (
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -40,3 +41,34 @@ func TestResponseRetryAfterBoundsNumericHints(t *testing.T) {
 }
 
 func durationPointer(value time.Duration) *time.Duration { return &value }
+
+func TestResponseRetryAfterHTTPDate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		for _, tc := range []struct {
+			name  string
+			date  string
+			until time.Duration
+			want  time.Duration
+		}{
+			{"ahead", now.Add(time.Hour).Format(http.TimeFormat), time.Hour + 5*time.Second, 5 * time.Second},
+			{"behind", now.Add(-time.Hour).Format(http.TimeFormat), -time.Hour + 5*time.Second, 5 * time.Second},
+			{"missing date", "", 4 * time.Second, 4 * time.Second},
+			{"invalid date", "invalid", 4 * time.Second, 4 * time.Second},
+			{"past", now.Format(http.TimeFormat), -time.Minute, 0},
+			{"bounded", now.Format(http.TimeFormat), time.Hour, maxProviderRetryAfter},
+		} {
+			h := http.Header{"Retry-After": {now.Add(tc.until).Format(http.TimeFormat)}}
+			if tc.date != "" {
+				h.Set("Date", tc.date)
+			}
+			got := responseRetryAfter(h)
+			if got == nil {
+				t.Fatalf("%s: missing retry delay", tc.name)
+			}
+			if *got != tc.want {
+				t.Errorf("%s: delay = %s, want %s", tc.name, *got, tc.want)
+			}
+		}
+	})
+}

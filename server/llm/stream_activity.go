@@ -64,20 +64,9 @@ func (b *streamActivityBody) Read(p []byte) (int, error) {
 
 func (b *streamActivityBody) observe(data []byte) {
 	for _, value := range data {
-		if b.lineStart {
-			switch value {
-			case ':':
-				b.ping()
-				b.lineStart = false
-			case '\r':
-			case '\n':
-			default:
-				b.lineStart = false
-			}
-			continue
+		if b.lineStart && value == ':' {
+			b.ping()
 		}
-		if value == '\n' {
-			b.lineStart = true
-		}
+		b.lineStart = value == '\r' || value == '\n'
 	}
 }

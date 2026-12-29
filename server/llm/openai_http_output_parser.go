@@ -205,45 +205,32 @@ func (p *parsedResponseOutput) addReasoning(item responses.ResponseOutputItemUni
 	source.ID = textutil.OptionalTrimmedString(reasoningItem.ID)
 	source.VerbatimReasoning = verbatimReasoningFromContent(reasoningItem.Content)
 	source.EncryptedContent = textutil.OptionalTrimmedString(reasoningItem.EncryptedContent)
-	for summaryIndex, summary := range reasoningItem.Summary {
-		if strings.TrimSpace(summary.Text) == "" {
-			continue
+	appendPart := func(index int64, text string) {
+		if strings.TrimSpace(text) == "" {
+			return
 		}
-		index := int64(summaryIndex)
 		var identity *ReasoningItemIdentity
 		if source.ID != nil {
 			identity = &ReasoningItemIdentity{ItemID: *source.ID, PartIndex: &index}
 		}
-		entry := ReasoningEntry{
+		source.ReasoningSummary = append(source.ReasoningSummary, ReasoningEntry{
 			Role: textutil.Value(reasoningRoleSummary),
-			Text: summary.Text,
+			Text: text,
 			SourceCoordinate: &ReasoningSourceCoordinate{
 				OutputIndex: textutil.Value(source.OutputIndex),
 				PartIndex:   textutil.Value(index),
 			},
 			ItemIdentity: identity,
-		}
-		source.ReasoningSummary = append(source.ReasoningSummary, entry)
+		})
+	}
+	for i, summary := range reasoningItem.Summary {
+		appendPart(int64(i), summary.Text)
 	}
 	if len(source.ReasoningSummary) == 0 && policy != nil && policy.plaintextReasoning() {
-		for partIndex, text := range source.VerbatimReasoning {
-			if strings.TrimSpace(text) == "" {
-				continue
+		for i, part := range reasoningItem.Content {
+			if part.Type == "reasoning_text" {
+				appendPart(int64(i), part.Text)
 			}
-			index := int64(partIndex)
-			var identity *ReasoningItemIdentity
-			if source.ID != nil {
-				identity = &ReasoningItemIdentity{ItemID: *source.ID, PartIndex: &index}
-			}
-			source.ReasoningSummary = append(source.ReasoningSummary, ReasoningEntry{
-				Role: textutil.Value(reasoningRoleSummary),
-				Text: text,
-				SourceCoordinate: &ReasoningSourceCoordinate{
-					OutputIndex: textutil.Value(source.OutputIndex),
-					PartIndex:   textutil.Value(index),
-				},
-				ItemIdentity: identity,
-			})
 		}
 	}
 	p.CanonicalItems = append(p.CanonicalItems, source)
