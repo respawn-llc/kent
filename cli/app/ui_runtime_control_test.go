@@ -475,7 +475,7 @@ func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
 	if !m.hasPendingInterrupt() {
 		t.Fatal("interrupt attempt was not marked pending")
 	}
-	done := cmd().(runtimeControlDoneMsg)
+	done := cmd().(interruptDoneMsg)
 	next, _ := m.Update(done)
 	updated := next.(*uiModel)
 
@@ -679,19 +679,43 @@ func TestThinkingRuntimeCompletionUsesStatusOnly(t *testing.T) {
 	}
 }
 
+func TestSessionRenameAppliesLatestRequestedNameAfterPendingWrite(t *testing.T) {
+	client := &runtimeControlFakeClient{}
+	m := newProjectedTestUIModel(client)
+	first := m.renameCommand(sessionNameCommandMutation("first"))
+	for _, name := range []string{"second", "third"} {
+		if m.renameCommand(sessionNameCommandMutation(name)) != nil {
+			t.Fatal("concurrent rename escaped the pending write")
+		}
+	}
+	_, followUp := m.Update(first())
+	select {
+	case msg := <-runUntilMessage[renameDoneMsg](followUp):
+		if err, ok := msg.(error); ok {
+			t.Fatal(err)
+		}
+		_, _ = m.Update(msg)
+	case <-time.After(time.Second):
+		t.Fatal("follow-up rename did not finish")
+	}
+	if m.sessionName == nil || *m.sessionName != "third" {
+		t.Fatalf("latest requested name was not applied: %v", m.sessionName)
+	}
+}
+
 func TestRuntimeControlCompletionsAreScopedPerOperation(t *testing.T) {
 	client := &runtimeControlFakeClient{}
 	m := newProjectedTestUIModel(client)
 	m.startupCmds = nil
 
-	sessionCmd := m.runtimeControlCommand(runtimeControlSetSessionName, sessionNameCommandMutation("incident triage"))
+	sessionCmd := m.renameCommand(sessionNameCommandMutation("incident triage"))
 	thinkingCmd := m.chatSettingsMutationCommand(&chatsettingspb.MutationOperation{Operation: &chatsettingspb.MutationOperation_Thinking{Thinking: "high"}})
 	sessionMsgs := collectCmdMessages(t, sessionCmd)
 	thinkingMsgs := collectCmdMessages(t, thinkingCmd)
 
-	var sessionDone runtimeControlDoneMsg
+	var sessionDone renameDoneMsg
 	for _, msg := range sessionMsgs {
-		if typed, ok := msg.(runtimeControlDoneMsg); ok {
+		if typed, ok := msg.(renameDoneMsg); ok {
 			sessionDone = typed
 		}
 	}

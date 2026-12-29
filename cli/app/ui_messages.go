@@ -55,20 +55,14 @@ type goalRuntimeDoneMsg struct {
 	err            error
 }
 
-type runtimeControlOperation string
-
-const (
-	runtimeControlSetSessionName runtimeControlOperation = "set_session_name"
-	runtimeControlInterrupt      runtimeControlOperation = "interrupt"
-)
-
-type runtimeControlDoneMsg struct {
+type interruptDoneMsg struct {
 	interrupt *uiPendingInterrupt
-	token     uint64
-	sessionID string
-	operation runtimeControlOperation
-	name      *runtimepb.SessionNameMutation
 	err       error
+}
+
+type renameDoneMsg struct {
+	rename *sessionRename
+	err    error
 }
 
 type chatSettingsDoneMsg struct {
@@ -168,8 +162,8 @@ type clipboardImageDiscardDoneMsg struct {
 }
 
 type clipboardTextCopyDoneMsg struct {
-	operationToken *uint64
-	Err            error
+	operation *uiFinalAnswerOperation
+	Err       error
 }
 
 type promptDeliveryOrigin uint8

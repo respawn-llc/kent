@@ -117,8 +117,12 @@ func (m *uiModel) reduceInputAsyncMessage(msg tea.Msg) uiFeatureUpdateResult {
 		return handledUIFeatureUpdate(m, m.sendTransientStatusWithNoticeID(msg.err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 	case promptCatalogRefreshDoneMsg:
 		return handledUIFeatureUpdate(m, m.handlePromptCatalogRefreshDone(msg))
-	case runtimeControlDoneMsg:
-		cmd := m.applyRuntimeControlDone(msg)
+	case interruptDoneMsg:
+		cmd := m.applyInterruptDone(msg)
+		m.layout().syncViewport()
+		return handledUIFeatureUpdate(m, cmd)
+	case renameDoneMsg:
+		cmd := m.applyRenameDone(msg)
 		m.layout().syncViewport()
 		return handledUIFeatureUpdate(m, cmd)
 	case chatSettingsDoneMsg:

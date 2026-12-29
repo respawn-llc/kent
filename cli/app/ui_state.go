@@ -95,34 +95,31 @@ type uiInputFeatureState struct {
 	autoCompactionEnabled  bool
 	questionsEnabled       bool
 	localConversationTurn  bool
-	runtimeControlToken    uint64
-	runtimeControlTokens   map[runtimeControlOperation]uint64
-	runtimeControlPending  map[runtimeControlOperation]runtimeControlPendingState
+	pendingRename          *sessionRename
 
 	injectedQueue    []*injectedRuntimeQueueItem
 	pendingInterrupt *uiPendingInterrupt
 
-	modelName                 string
-	configuredModelName       *string
-	thinkingLevel             string
-	fastModeAvailable         bool
-	fastModeEnabled           bool
-	modelContractLocked       bool
-	spinnerFrame              int
-	spinnerClock              frameAnimationClock
-	spinnerTickDue            time.Time
-	spinnerGeneration         uint64
-	spinnerTickToken          uint64
-	commandRegistry           *commands.Registry
-	promptCatalog             apicontract.PromptCommandCatalogService
-	promptCatalogEntries      []commands.PromptCommandCatalogEntry
-	finalAnswerOperation      *uiFinalAnswerOperation
-	finalAnswerOperationToken uint64
-	slashCommandFilter        string
-	slashCommandFilterSet     bool
-	slashCommandSelection     int
-	pathReferenceSearch       uiPathReferenceSearch
-	pathReference             uiPathReferenceState
+	modelName             string
+	configuredModelName   *string
+	thinkingLevel         string
+	fastModeAvailable     bool
+	fastModeEnabled       bool
+	modelContractLocked   bool
+	spinnerFrame          int
+	spinnerClock          frameAnimationClock
+	spinnerTickDue        time.Time
+	spinnerGeneration     uint64
+	spinnerTickToken      uint64
+	commandRegistry       *commands.Registry
+	promptCatalog         apicontract.PromptCommandCatalogService
+	promptCatalogEntries  []commands.PromptCommandCatalogEntry
+	finalAnswerOperation  *uiFinalAnswerOperation
+	slashCommandFilter    string
+	slashCommandFilterSet bool
+	slashCommandSelection int
+	pathReferenceSearch   uiPathReferenceSearch
+	pathReference         uiPathReferenceState
 }
 
 type uiPresentationFeatureState struct {

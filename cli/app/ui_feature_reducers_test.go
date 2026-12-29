@@ -122,13 +122,4 @@ func TestUIUpdateRoutesClipboardPasteMessagesThroughReducer(t *testing.T) {
 	if cmd != nil {
 		t.Fatalf("did not expect command after successful clipboard image paste, got %T", cmd())
 	}
-
-	next, cmd = updated.Update(clipboardTextCopyDoneMsg{})
-	updated = next.(*uiModel)
-	if updated.transientStatus != "Copied final answer to clipboard" || updated.transientStatusKind != uiStatusNoticeSuccess {
-		t.Fatalf("expected clipboard copy reducer success status, got %q kind=%d", updated.transientStatus, updated.transientStatusKind)
-	}
-	if cmd == nil {
-		t.Fatal("expected clipboard text copy reducer to schedule status clear")
-	}
 }

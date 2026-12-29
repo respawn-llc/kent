@@ -372,8 +372,8 @@ func TestHydrationAdmissionSerializesUnaryAndStopRefreshUntilWholeEventCompletes
 	}
 	assertRuntimeTupleView(t, runtimeClient.MainView(), wantV11)
 
-	interruptCommand := m.runtimeControlCommand(runtimeControlInterrupt, nil)
-	interruptMessage, ok := interruptCommand().(runtimeControlDoneMsg)
+	interruptCommand := m.interruptCommand()
+	interruptMessage, ok := interruptCommand().(interruptDoneMsg)
 	if !ok {
 		t.Fatalf("interrupt command returned an unexpected message")
 	}

@@ -808,13 +808,12 @@ func clipboardContentRunes(content uiClipboardContent) ([]rune, error) {
 	}
 }
 
-func (m *uiModel) copyClipboardTextCmdForOperation(token uint64, text string) tea.Cmd {
+func (m *uiModel) copyClipboardTextCmdForOperation(op *uiFinalAnswerOperation, text string) tea.Cmd {
 	copier := m.clipboardTextCopier
-	copyText := text
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), clipboardTextCopyTimeout)
 		defer cancel()
-		return clipboardTextCopyDoneMsg{operationToken: &token, Err: copyClipboardText(ctx, copier, copyText)}
+		return clipboardTextCopyDoneMsg{operation: op, Err: copyClipboardText(ctx, copier, text)}
 	}
 }
 
@@ -826,13 +825,10 @@ func copyClipboardText(ctx context.Context, copier uiClipboardTextCopier, text s
 }
 
 func (m *uiModel) handleClipboardTextCopyDone(msg clipboardTextCopyDoneMsg) tea.Cmd {
-	if msg.operationToken != nil {
-		op := m.finalAnswerOperation
-		if op == nil || op.token != *msg.operationToken || op.phase != uiFinalAnswerOperationClipboard {
-			return nil
-		}
-		m.finalAnswerOperation = nil
+	if !m.ownsFinalAnswerOperation(msg.operation, uiFinalAnswerOperationClipboard) {
+		return nil
 	}
+	m.finalAnswerOperation = nil
 	if msg.Err != nil {
 		message, kind := clipboardTextCopyStatus(msg.Err)
 		return m.sendTransientStatusWithNoticeID(message, kind, transientStatusDuration, uiStatusNoticeReplace, "")

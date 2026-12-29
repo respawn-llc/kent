@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 
 import {
   type TaskSearchResult as SearchResult,
@@ -10,7 +10,6 @@ import { prefersReducedMotion } from "@/ui";
 export type TaskSearchScrollRequest = Readonly<{
   behavior: "auto" | "smooth";
   key: string;
-  requestID: number;
 }>;
 
 export function useTaskSearchSelection(
@@ -21,7 +20,6 @@ export function useTaskSearchSelection(
   const memory = useTaskSearchMemory();
   const selected = memory.selectionFor(projectID);
   const [scrollRequest, setScrollRequest] = useState<TaskSearchScrollRequest | null>(null);
-  const nextScrollRequestIDRef = useRef(1);
   const activeKey = resolveActiveSearchResult(results, selected, projectID, displayedQuery);
   const select = useCallback(
     (key: string): void => {
@@ -33,32 +31,24 @@ export function useTaskSearchSelection(
     },
     [displayedQuery, memory, projectID],
   );
-  const requestReveal = useCallback(
-    (key: string, behavior: "auto" | "smooth"): void => {
-      const requestID = nextScrollRequestIDRef.current;
-      nextScrollRequestIDRef.current += 1;
-      setScrollRequest({ behavior, key, requestID });
+  const revealImmediately = useCallback(
+    (key: string) => {
+      setScrollRequest({ behavior: "auto", key });
     },
     [setScrollRequest],
   );
   const selectAndReveal = useCallback(
     (key: string): void => {
       select(key);
-      requestReveal(key, prefersReducedMotion() ? "auto" : "smooth");
+      setScrollRequest({ key, behavior: prefersReducedMotion() ? "auto" : "smooth" });
     },
-    [requestReveal, select],
+    [select, setScrollRequest],
   );
   const revealActive = useCallback((): void => {
     if (activeKey !== null) {
-      requestReveal(activeKey, "auto");
+      revealImmediately(activeKey);
     }
-  }, [activeKey, requestReveal]);
-  const revealImmediately = useCallback(
-    (key: string): void => {
-      requestReveal(key, "auto");
-    },
-    [requestReveal],
-  );
+  }, [activeKey, revealImmediately]);
   return {
     activeKey,
     activeResult: results.find((result) => result.key === activeKey) ?? null,

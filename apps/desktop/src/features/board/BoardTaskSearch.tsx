@@ -321,7 +321,6 @@ function TaskSearchResultList({
     },
     [onSelect, selectedKey],
   );
-  const immediateScrollRequest = scrollRequest?.behavior === "auto" ? scrollRequest : null;
   return (
     <VirtualizedInfiniteList
       ariaLabel={t("taskSearch.results")}
@@ -332,8 +331,7 @@ function TaskSearchResultList({
       header={listHeader}
       id={listID}
       initialScrollAlign="auto"
-      initialScrollKey={immediateScrollRequest?.key}
-      initialScrollRequestKey={immediateScrollRequest?.requestID.toString()}
+      initialScroll={scrollRequest?.behavior === "auto" ? scrollRequest : undefined}
       isFetchingNextPage={search.paginationUsesVisibleData && search.request.isFetchingNextPage}
       items={search.results}
       loadMoreKey={

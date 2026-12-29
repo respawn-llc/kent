@@ -1,4 +1,7 @@
-import type { MutationOptions, QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type MutationOptions, type QueryClient } from "@tanstack/react-query";
+import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
+import { useMemo } from "react";
 import { z } from "zod";
 import { mutationCacheAtom, submitKeyedMutation } from "@/app-facade";
 
@@ -11,14 +14,16 @@ export function taskRequestKey(group: TaskRequestGroup, taskID: string) {
   return [...groupKey(group), taskID] as const;
 }
 
-export function pendingTaskIDs(client: QueryClient, group: TaskRequestGroup) {
-  return mutationCacheAtom(client, (cache): ReadonlySet<string> => {
-    const ids = new Set<string>();
-    for (const mutation of cache.findAll({ mutationKey: groupKey(group), status: "pending" })) {
-      ids.add(taskIDSchema.parse(mutation.options.mutationKey?.[2]));
-    }
-    return ids;
-  });
+export function usePendingTaskIDs(group: TaskRequestGroup): ReadonlySet<string> {
+  const client = useQueryClient();
+  const pending = useMemo(() => {
+    const ids = mutationCacheAtom(client, (cache) => {
+      const requests = cache.findAll({ mutationKey: groupKey(group), status: "pending" });
+      return new Set(requests.map((request) => taskIDSchema.parse(request.options.mutationKey?.[2])));
+    });
+    return Atom.withEquality(ids, (a, b) => a.size === b.size && a.isSubsetOf(b));
+  }, [client, group]);
+  return useAtomValue(pending);
 }
 
 export function submitTaskRequest<A>(

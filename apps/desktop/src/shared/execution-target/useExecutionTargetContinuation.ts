@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useAtomSet } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import type {
@@ -27,7 +27,7 @@ import {
   type TaskInitiatingAction,
   type TaskInitiatingActionResult,
 } from "./executionTargetContinuation";
-import { pendingTaskIDs, submitTaskRequest } from "./taskRequests";
+import { submitTaskRequest, usePendingTaskIDs } from "./taskRequests";
 
 export type PendingTaskInitiatingAction =
   | Readonly<{
@@ -158,12 +158,7 @@ function createTaskInitiatingActions(client: QueryClient) {
       }),
     { concurrent: true },
   );
-  return {
-    startMove: pendingTaskIDs(client, "start-move"),
-    resume: pendingTaskIDs(client, "resume"),
-    run,
-    preview,
-  } as const;
+  return { run, preview } as const;
 }
 
 export function useTaskInitiatingActionController(options: Options) {
@@ -171,8 +166,8 @@ export function useTaskInitiatingActionController(options: Options) {
   const client = useQueryClient();
   const model = useMemo(() => createTaskInitiatingActions(client), [client]);
   const [pending, setPending] = useState<PendingTaskInitiatingAction | null>(null);
-  const pendingStartMoveTaskIDs = useAtomValue(model.startMove);
-  const pendingResumeTaskIDs = useAtomValue(model.resume);
+  const pendingStartMoveTaskIDs = usePendingTaskIDs("start-move");
+  const pendingResumeTaskIDs = usePendingTaskIDs("resume");
   const submit = useAtomSet(model.run, { mode: "value" });
   const preview = useAtomSet(model.preview, { mode: "value" });
   const confirmationTaskID = pending === null ? null : taskInitiatingActionTaskID(pending.action);

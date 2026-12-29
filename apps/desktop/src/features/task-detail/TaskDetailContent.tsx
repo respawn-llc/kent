@@ -66,7 +66,7 @@ export function TaskDetailContent({
     newCommentBody,
     descriptionPresentation,
     selectedTab,
-    dependencyFocus: localDependencyFocusRequest,
+    dependencyFocus,
   } = editing;
   const promptAnswerState = useAtomValue(model.prompts.state);
   const primaryFocusRequest = useAtomValue(model.prompts.focus);
@@ -82,10 +82,6 @@ export function TaskDetailContent({
   };
   if (draftState === null) throw new Error("Loaded Task requires an editing baseline");
   const draft = draftState.draft;
-  const focusPresentation = taskDetailFocusPresentation({
-    initialFocus,
-    localDependencyFocusRequest,
-  });
 
   function saveDraft(nextDraft: TaskDraft = draft, onSaved?: () => void): void {
     if (speech.description.busy) return;
@@ -140,8 +136,7 @@ export function TaskDetailContent({
           canSaveDraft={editing.canSave && !speech.description.busy}
           descriptionPresentation={descriptionPresentation}
           editingComment={editingComment}
-          focusRequestKey={dependencyFocusRequestKey(detail.id, localDependencyFocusRequest)}
-          initialFocus={focusPresentation}
+          initialFocus={dependencyFocus ?? initialFocus}
           mutations={mutations}
           newCommentBody={newCommentBody}
           relationshipNavigationAvailable={relationshipNavigationAvailable}
@@ -180,19 +175,6 @@ export function TaskDetailContent({
       </TaskDeleteProvider>
     </TaskInitiatingActionProvider>
   );
-}
-
-function taskDetailFocusPresentation({
-  initialFocus,
-  localDependencyFocusRequest,
-}: Readonly<{
-  initialFocus: TaskDetailInitialFocus | undefined;
-  localDependencyFocusRequest: number | null;
-}>): TaskDetailInitialFocus | undefined {
-  if (localDependencyFocusRequest !== null) {
-    return { kind: "dependencies" };
-  }
-  return initialFocus;
 }
 
 function presentTaskDependencies({
@@ -273,8 +255,4 @@ function hasRelationshipNavigation(
   openSidebar: SidebarRootController["open"] | undefined,
 ): boolean {
   return navigator !== undefined || openSidebar !== undefined;
-}
-
-function dependencyFocusRequestKey(taskID: string, request: number | null): string | undefined {
-  return request === null ? undefined : `${taskID}:dependencies:${request.toString()}`;
 }
