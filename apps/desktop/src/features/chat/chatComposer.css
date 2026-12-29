@@ -37,8 +37,8 @@
   --chat-composer-form-max-height: max(
     0px,
     calc(
-      var(--chat-composer-available-height) - var(--chat-composer-controls-height, 0px) - var(--space-4) -
-        var(--space-2) - var(--space-2) - var(--space-2) - var(--space-2)
+      var(--chat-composer-available-height) - var(--chat-composer-controls-height, 0px) - var(--space-2) -
+        var(--space-2) - var(--space-2)
     )
   );
 }
