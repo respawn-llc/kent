@@ -1,13 +1,12 @@
-import { MutationObserver, useIsMutating, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useIsMutating, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
-import * as Effect from "effect/Effect";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { ApiService, TaskDeleteResponse } from "@/api";
-import { queryAction, useAppServices, useStatusController, type StatusController } from "@/app-facade";
-import { notifyTaskDeletionCleanup } from "@/shared/task-delete";
+import { keyedQueryAction, useAppServices, useStatusController, type StatusController } from "@/app-facade";
+import { notifyTaskDeletionCleanup, taskDeletionMutationKey } from "@/shared/task-delete";
 import { refreshBoardAfterTaskDelete } from "./useBoardData";
 
 export type BoardDeleteCompletion = Readonly<{
@@ -15,7 +14,7 @@ export type BoardDeleteCompletion = Readonly<{
   onError(error: unknown): void;
 }>;
 
-const taskDeletionMutationKey = ["board-task-delete"] as const;
+const boardDeleteMeta = { origin: "board" } as const;
 
 function createBoardTaskDeletions(
   api: ApiService,
@@ -24,9 +23,11 @@ function createBoardTaskDeletions(
   t: TFunction,
 ) {
   const task = Atom.family((taskID: string) =>
-    queryAction(
-      new MutationObserver<TaskDeleteResponse, Error, BoardDeleteCompletion>(client, {
-        mutationKey: taskDeletionMutationKey,
+    keyedQueryAction<TaskDeleteResponse, Error, BoardDeleteCompletion>(
+      client,
+      [...taskDeletionMutationKey, taskID],
+      {
+        meta: boardDeleteMeta,
         mutationFn: async () => api.deleteTask(taskID),
         onSuccess: async (result, input) => {
           notifyTaskDeletionCleanup(result, push, t);
@@ -35,18 +36,11 @@ function createBoardTaskDeletions(
         onError: (error, input) => {
           input.onError(error);
         },
-      }),
+      },
     ),
   );
   const submit = Atom.fn<BoardDeleteCompletion & Readonly<{ taskID: string }>>()(
-    (input, get) =>
-      Effect.gen(function* () {
-        const action = task(input.taskID);
-        // Keep Query observation attached through confirmation replacement, even
-        // when no dialog is reading this Task's pending state.
-        yield* Atom.mount(action.request);
-        yield* get.setResult(action.submit, input);
-      }).pipe(Effect.scoped),
+    (input, get) => get.setResult(task(input.taskID).submit, input),
     { concurrent: true },
   );
   return { task, submit } as const;
@@ -61,13 +55,17 @@ export function useBoardTaskDeletions() {
   return {
     task: model.task,
     submit: useAtomSet(model.submit, { mode: "value" }),
-    pending: useIsMutating({ mutationKey: taskDeletionMutationKey }) > 0,
+    pending:
+      useIsMutating({
+        mutationKey: taskDeletionMutationKey,
+        predicate: (mutation) => mutation.meta === boardDeleteMeta,
+      }) > 0,
   };
 }
 
 export function useBoardTaskDeletion(owner: ReturnType<typeof useBoardTaskDeletions>, taskID: string) {
   return {
-    ...useAtomValue(owner.task(taskID).request),
+    isPending: useAtomValue(owner.task(taskID).pending),
     submit: (input: BoardDeleteCompletion) => {
       owner.submit({ ...input, taskID });
     },

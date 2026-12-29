@@ -1,22 +1,19 @@
 import { useMemo } from "react";
-import { useQueryClient, MutationObserver, type QueryClient } from "@tanstack/react-query";
-import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useTranslation } from "react-i18next";
-import * as Atom from "effect/reactivity/Atom";
-import * as Effect from "effect/Effect";
-import type { TaskDependencyDirection, TaskDependencyItem, TaskDetail } from "@/api";
+import type { TaskDependencyDirection, TaskDependencyItem } from "@/api";
 import { errorMessage } from "@/api";
 import {
   invalidateProjectBoardQueries,
-  mutationPendingAtom,
-  queryAtom,
+  keyedQueryAction,
   queryKeys,
   useAppServices,
   useStatusController,
   type TaskSearchResult,
   type AppServices,
 } from "@/app-facade";
-import { optimisticTaskDependencyRemoval, type TaskDependencyPair } from "./dependencyCache";
+import type { TaskDependencyPair } from "./dependencyCache";
 
 export type DependencyInteraction =
   | Readonly<{ kind: "persisted"; taskID: string; onChanged?: (() => void) | undefined }>
@@ -35,35 +32,22 @@ function createDependencyActions({
   api,
   client,
   projectID,
-  taskID,
   pair,
   report,
 }: Readonly<{
   api: AppServices["api"];
   client: QueryClient;
   projectID: string;
-  taskID: string;
   pair: TaskDependencyPair;
   report(kind: Submission["kind"], error: unknown): void;
 }>) {
   const mutationKey = ["task-dependency", pair.blockerTaskID, pair.blockedTaskID] as const;
-  const observer = new MutationObserver(client, {
-    mutationKey,
+  return keyedQueryAction(client, mutationKey, {
     mutationFn: async (input: Submission) =>
       input.kind === "add"
         ? api.addTaskDependency(pair.blockerTaskID, pair.blockedTaskID)
         : api.removeTaskDependency(pair.blockerTaskID, pair.blockedTaskID),
-    async onMutate(input) {
-      if (input.kind === "add") return { previous: null };
-      await client.cancelQueries({ queryKey: queryKeys.task(taskID) });
-      const previous = client.getQueryData<TaskDetail>(queryKeys.task(taskID)) ?? null;
-      client.setQueryData<TaskDetail>(queryKeys.task(taskID), (current) =>
-        current === undefined ? current : optimisticTaskDependencyRemoval(current, pair),
-      );
-      return { previous };
-    },
-    onError(error, input, context) {
-      if (context?.previous != null) client.setQueryData(queryKeys.task(taskID), context.previous);
+    onError(error, input) {
       report(input.kind, error);
     },
     async onSuccess(_response, input) {
@@ -77,21 +61,9 @@ function createDependencyActions({
       input.onSuccess?.();
     },
   });
-  const filters = { mutationKey, exact: true };
-  const pending = mutationPendingAtom(client, filters);
-  const request = queryAtom(observer);
-  const submit = Atom.fn<Submission>()(
-    (input) =>
-      Effect.gen(function* () {
-        if (client.isMutating(filters) > 0) return;
-        yield* Effect.tryPromise(async () => observer.mutate(input)).pipe(Effect.ignore);
-      }),
-    { concurrent: true },
-  );
-  return { request, pending, submit } as const;
 }
 
-export function useTaskDependencyActions(projectID: string, taskID: string, pair: TaskDependencyPair) {
+export function useTaskDependencyActions(projectID: string, pair: TaskDependencyPair) {
   const { api } = useAppServices();
   const client = useQueryClient();
   const { t } = useTranslation();
@@ -103,7 +75,6 @@ export function useTaskDependencyActions(projectID: string, taskID: string, pair
         api,
         client,
         projectID,
-        taskID,
         pair: { blockerTaskID, blockedTaskID },
         report(kind, error) {
           push({
@@ -115,14 +86,10 @@ export function useTaskDependencyActions(projectID: string, taskID: string, pair
           });
         },
       }),
-    [api, client, projectID, taskID, blockerTaskID, blockedTaskID, t, push],
+    [api, client, projectID, blockerTaskID, blockedTaskID, t, push],
   );
-  useAtomMount(model.request);
-  const submit = useAtomSet(model.submit, { mode: "value" });
   return {
     pending: useAtomValue(model.pending),
-    submit: (input: Submission) => {
-      submit(input);
-    },
+    submit: useAtomSet(model.submit, { mode: "value" }),
   };
 }

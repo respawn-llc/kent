@@ -198,7 +198,3 @@ export function taskDependencyRemovedRoute(pair: DependencyPair): FakeRoute {
     }),
   };
 }
-
-export function taskDependencyRemovalFailure(error: Error): FakeRoute {
-  return { descriptor: lifecycle.TaskDependencyService.method.remove, error };
-}

@@ -4,9 +4,56 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { appI18n } from "@/i18n";
-import { createTaskDetailTestServices, taskDetailResponse } from "@/test-support/task-detail";
+import {
+  createTaskDetailTestServices,
+  taskActionFixture,
+  taskDetailResponse,
+} from "@/test-support/task-detail";
 import { deferred } from "@/test-support/chat-runtime";
 import { createTaskDetailViewModel, useTaskDetailActions, useTaskDetailReads } from "./TaskDetailViewModel";
+
+it("shares a pending deletion across Task Detail destinations in the same window", async () => {
+  const services = createTaskDetailTestServices(taskActionFixture(taskDetailResponse, { canDelete: true }));
+  const response = deferred<Awaited<ReturnType<typeof services.api.deleteTask>>>();
+  const remove = vi.spyOn(services.api, "deleteTask").mockReturnValue(response.promise);
+  const client = new QueryClient();
+  function open() {
+    const model = createTaskDetailViewModel({
+      services,
+      client,
+      taskID: "task-1",
+      enabled: true,
+      t: appI18n.t,
+      push: vi.fn(),
+    });
+    return renderHook(
+      () => ({ reads: useTaskDetailReads(model, true), actions: useTaskDetailActions(model) }),
+      { wrapper: ({ children }: { children: ReactNode }) => <RegistryProvider>{children}</RegistryProvider> },
+    );
+  }
+  const { result: first, unmount } = open();
+  await waitFor(() => {
+    expect(first.current.reads.detail.isSuccess).toBe(true);
+  });
+  const dismiss = vi.fn(async () => ({ kind: "accepted" as const }));
+  await act(async () => {
+    first.current.actions.remove({ dismiss });
+  });
+  unmount();
+  const { result: second } = open();
+  await waitFor(() => {
+    expect(second.current.reads.detail.isSuccess).toBe(true);
+    expect(second.current.actions.deletionPending).toBe(true);
+  });
+  await act(async () => {
+    second.current.actions.remove({ dismiss });
+  });
+  await act(async () => {
+    response.resolve({});
+  });
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(dismiss).toHaveBeenCalledTimes(1);
+});
 
 it("admits only one comment submission when invoked twice in the same turn", async () => {
   const services = createTaskDetailTestServices(taskDetailResponse);

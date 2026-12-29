@@ -237,7 +237,6 @@ function PersistedDependencyRow({
   }>) {
   const action = useTaskDependencyActions(
     props.projectID,
-    interaction.taskID,
     taskDependencyPairForDirection(interaction.taskID, props.direction, props.item.taskID),
   );
   return (

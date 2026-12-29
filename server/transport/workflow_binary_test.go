@@ -197,7 +197,8 @@ func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 		t.Fatalf("CreateAndLinkWorkflowToProject: %v", err)
 	}
 
-	body := "a" + strings.Repeat("я", 60)
+	preview := "a" + strings.Repeat("я", 95)
+	body := preview + "б"
 	created, err := remote.CreateWorkflowTask(t.Context(), &taskpb.CreateRequest{
 		ProjectId: app.ProjectID(),
 		Title:     "Unicode body preview",
@@ -207,8 +208,8 @@ func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 		t.Fatalf("CreateWorkflowTask: %v", err)
 	}
 	taskID := created.GetSummary().GetId()
-	if got := created.GetSummary().GetBodyPreview(); got != body {
-		t.Fatalf("created Task preview = %q, want %q", got, body)
+	if created.GetBody() != body || created.GetSummary().GetBodyPreview() != preview {
+		t.Fatalf("created Task = %+v, want full body %q and preview %q", created, body, preview)
 	}
 
 	initialDetail, err := remote.GetWorkflowTask(t.Context(), &taskpb.GetRequest{TaskId: proto.String(taskID)})
@@ -217,7 +218,7 @@ func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 	}
 	if initialDetail.GetTask().GetBody() != body ||
 		initialDetail.GetTask().GetSummary().GetId() != taskID ||
-		initialDetail.GetTask().GetSummary().GetBodyPreview() != body {
+		initialDetail.GetTask().GetSummary().GetBodyPreview() != preview {
 		t.Fatalf("created Task detail = %+v, want ID %q and full body %q", initialDetail.GetTask(), taskID, body)
 	}
 

@@ -523,6 +523,7 @@ The browser is an unsupported developer fixture for checking shared UI when cont
 - A pop-out completion from a replaced destination leaves the replacement sidebar open.
 - Each relationship row has an accessible trailing Remove action rendered as a minimal uncircled red `X`.
 - Remove acts immediately without confirmation.
+- While removal is pending, Desktop must show a spinner on the relationship row. After success, Desktop must refresh the relationships and progress counts from the server.
 - Dependency actions use icon-only controls outside confirmation dialogs.
 - The `Blocked by` picker's New Task action opens the ordinary New Task form for a new Blocker Task.
 - The `Blocks` picker's New Task action opens the ordinary New Task form for a new Blocked Task.

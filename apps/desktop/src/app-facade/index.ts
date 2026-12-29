@@ -21,7 +21,13 @@ export * from "./chatTranscriptObservation";
 export * from "./chatTranscriptHost";
 export * from "./debugFailure";
 export { projectEventDiagnostics } from "./projectEventDiagnostics";
-export { infiniteQueryReadActions, queryReadActions, queryAction, useQueryAction } from "./queryAction";
+export {
+  infiniteQueryReadActions,
+  keyedQueryAction,
+  queryReadActions,
+  queryAction,
+  useQueryAction,
+} from "./queryAction";
 export { useProjectObservation, ProjectObservationFailure } from "./useProjectObservation";
 export * from "./formatters";
 export * from "./nativeHooks";

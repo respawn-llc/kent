@@ -109,7 +109,7 @@ export function TaskDetailContent({
       taskID={detail.id}
     >
       <TaskDeleteProvider
-        pending={actions.deletion.isPending}
+        pending={actions.deletionPending}
         onDelete={() => {
           actions.remove({ dismiss: onDeleteDismiss });
         }}
