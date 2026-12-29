@@ -16,7 +16,7 @@ func (c *Remote) RunPrompt(ctx context.Context, request *runpromptpb.Request, pr
 	result := &runpromptpb.Result{}
 	if err := c.callProgress(ctx, "run-prompt", method, request, result, func() proto.Message { return &runpromptpb.ProgressEvent{} }, func(event proto.Message) {
 		if progress != nil {
-			progress.PublishRunPromptProgress(event.(*runpromptpb.ProgressEvent))
+			progress.PublishRunPromptProgress(ctx, event.(*runpromptpb.ProgressEvent))
 		}
 	}); err != nil {
 		return nil, err

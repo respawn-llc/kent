@@ -868,7 +868,7 @@ func TestRunThinkingPersistsWhileBusy(t *testing.T) {
 				ThinkingLevel: "high", AgentRole: textutil.Value("worker"),
 				Model: "unavailable-model", Tools: "unavailable-tool", Theme: "dark", ModelTimeoutSeconds: 1,
 			},
-		}), serverapi.RunPromptProgressFunc(func(event *runpromptpb.ProgressEvent) {
+		}), serverapi.RunPromptProgressFunc(func(_ context.Context, event *runpromptpb.ProgressEvent) {
 			if accepted := event.GetActiveSteerAccepted(); accepted != nil {
 				admitted <- accepted
 			}

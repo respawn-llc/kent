@@ -94,28 +94,49 @@ type queuedInputBinding struct {
 }
 
 type QueuedInputCapture struct {
-	once  sync.Once
-	bound chan queuedInputBinding
+	once   sync.Once
+	bound  chan struct{}
+	result queuedInputBinding
 }
 
 func NewQueuedInputCapture() *QueuedInputCapture {
-	return &QueuedInputCapture{bound: make(chan queuedInputBinding, 1)}
+	return &QueuedInputCapture{bound: make(chan struct{})}
 }
 
 func (c *QueuedInputCapture) resolve(handle *LiveRunWaitHandle, err error) {
 	if c != nil {
-		c.once.Do(func() { c.bound <- queuedInputBinding{handle: handle, err: err} })
+		c.once.Do(func() {
+			c.result = queuedInputBinding{handle: handle, err: err}
+			close(c.bound)
+		})
 	}
+}
+
+// Settled follows the same Live Run completion that Wait hands to observers.
+func (c *QueuedInputCapture) Settled() bool {
+	select {
+	case <-c.bound:
+		if c.result.handle == nil {
+			return true
+		}
+		select {
+		case <-c.result.handle.Done():
+			return true
+		default:
+		}
+	default:
+	}
+	return false
 }
 
 func (c *QueuedInputCapture) Wait(ctx context.Context, executionDone <-chan struct{}) (*LiveRunWaitHandle, error) {
 	select {
-	case bound := <-c.bound:
-		return bound.handle, bound.err
+	case <-c.bound:
+		return c.result.handle, c.result.err
 	case <-executionDone:
 		select {
-		case bound := <-c.bound:
-			return bound.handle, bound.err
+		case <-c.bound:
+			return c.result.handle, c.result.err
 		default:
 			return nil, ErrNoActiveLiveRun
 		}

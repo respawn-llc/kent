@@ -55,36 +55,35 @@ type observedContinuationProgress struct {
 }
 
 func (o *runObservation) Complete(timeout time.Duration) (response *runpromptpb.Success, err error) {
-	ctx := o.ctx
+	ctx, cancelObservation := context.WithCancelCause(o.ctx)
+	defer cancelObservation(nil)
 	if o.cancel != nil {
 		defer o.cancel()
-		defer func() {
-			if err != nil && !errors.Is(err, serverapi.ErrRunProgressOverflow) && errors.Is(context.Cause(o.ctx), errContinuationTimeout) {
-				err = errors.Join(context.DeadlineExceeded, o.execution.Stop(context.Background()))
-			}
-		}()
 	}
+	var finish func() error
 	if o.delivery != nil {
-		var finish func() error
-		ctx, finish = o.delivery.progress.observe(ctx, o.delivery.sink, o.delivery.first)
-		defer func() {
-			if overflow := finish(); overflow != nil {
-				err = overflow
-			}
-		}()
-	}
-	if o.stopProgress != nil {
-		defer o.stopProgress()
+		finish = o.delivery.progress.deliver(ctx, cancelObservation, o.delivery.sink, o.delivery.first)
 	}
 	if o.recordHistory != nil {
 		o.recordHistory()
 	}
-	if o.cancel == nil {
-		var cancel context.CancelFunc
-		ctx, cancel = observationContext(ctx, timeout)
-		defer cancel()
+	if o.cancel == nil && timeout > 0 {
+		timer := time.AfterFunc(timeout, func() { cancelObservation(context.DeadlineExceeded) })
+		defer timer.Stop()
 	}
-	return o.observe(ctx)
+	response, err = o.observe(ctx)
+	if err != nil && o.cancel != nil && errors.Is(context.Cause(ctx), errContinuationTimeout) {
+		err = errors.Join(context.DeadlineExceeded, o.execution.Stop(context.Background()))
+	}
+	if o.stopProgress != nil {
+		o.stopProgress()
+	}
+	if finish != nil {
+		if overflow := finish(); overflow != nil {
+			err = overflow
+		}
+	}
+	return response, err
 }
 
 func (o *runObservation) observe(ctx context.Context) (*runpromptpb.Success, error) {

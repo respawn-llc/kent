@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -57,14 +58,14 @@ type runAdmissionCollector struct {
 	progress serverapi.RunPromptProgressSink
 }
 
-func (c *runAdmissionCollector) PublishRunPromptProgress(event *runpromptpb.ProgressEvent) {
+func (c *runAdmissionCollector) PublishRunPromptProgress(ctx context.Context, event *runpromptpb.ProgressEvent) {
 	if accepted := event.GetActiveSteerAccepted(); accepted != nil {
 		c.mu.Lock()
 		c.accepted = accepted
 		c.mu.Unlock()
 	}
 	if c.progress != nil {
-		c.progress.PublishRunPromptProgress(event)
+		c.progress.PublishRunPromptProgress(ctx, event)
 	}
 }
 

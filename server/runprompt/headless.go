@@ -254,9 +254,12 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 		var cancel context.CancelFunc
 		var progress *continuationProgress
 		var loggingProgress serverapi.RunPromptProgressSink
+		if request.observe != nil {
+			candidate.Capture = runtime.NewQueuedInputCapture()
+		}
 		if request.observe != nil && request.observe.progress != nil {
-			progress = newContinuationProgress()
-			candidate.Observe = func(evt runtime.Event) { PublishRunPromptProgress(progress, evt) }
+			progress = newContinuationProgress(candidate.Capture)
+			candidate.Observe = func(evt runtime.Event) { PublishRunPromptProgress(ctx, progress, evt) }
 			loggingProgress = progress
 		}
 		if active {
@@ -266,7 +269,7 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 			}
 			candidate.Resource = &resource
 		} else {
-			runtimePlan, err := l.agentRuntimePlan(plan.Plan, nil, loggingProgress)
+			runtimePlan, err := l.agentRuntimePlan(ctx, plan.Plan, nil, loggingProgress)
 			if err != nil {
 				if progress != nil {
 					progress.discard()
@@ -292,7 +295,6 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 				}
 				if request.observe != nil {
 					admissionCtx, cancel = continuationTimeoutContext(ctx, request.observe.timeout)
-					candidate.Capture = runtime.NewQueuedInputCapture()
 				}
 			}
 		}
@@ -401,7 +403,7 @@ func (p *headlessRuntimePlan) CloseWithFailure(failed bool) error {
 }
 
 func (l *headlessPromptLauncher) prepareRuntime(ctx context.Context, plan launch.SessionPlan, progress serverapi.RunPromptProgressSink, agentSteer *runtime.AgentSteer) (*headlessRuntimePlan, error) {
-	prepared, err := l.runtimeLaunchRequest(plan, progress, agentSteer)
+	prepared, err := l.runtimeLaunchRequest(ctx, plan, progress, agentSteer)
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +420,7 @@ type preparedRuntimeLaunch struct {
 	plan    *headlessRuntimePlan
 }
 
-func (l *headlessPromptLauncher) agentRuntimePlan(plan launch.SessionPlan, progress, loggingProgress serverapi.RunPromptProgressSink) (sessionruntime.AgentRuntimePlan, error) {
+func (l *headlessPromptLauncher) agentRuntimePlan(ctx context.Context, plan launch.SessionPlan, progress, loggingProgress serverapi.RunPromptProgressSink) (sessionruntime.AgentRuntimePlan, error) {
 	if l.boot.RuntimeAuthority == nil {
 		return sessionruntime.AgentRuntimePlan{}, errors.New("headless run prompt requires a session runtime authority")
 	}
@@ -428,19 +430,20 @@ func (l *headlessPromptLauncher) agentRuntimePlan(plan launch.SessionPlan, progr
 	}
 	options.OnLoggingFailure = func(message string) {
 		if loggingProgress != nil {
-			loggingProgress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{
+			loggingProgress.PublishRunPromptProgress(ctx, &runpromptpb.ProgressEvent{
 				Payload: &runpromptpb.ProgressEvent_RunLoggingFailed{RunLoggingFailed: runPromptFailure(message)},
 			})
+
 		}
 	}
 	options.OnEvent = func(evt runtime.Event) {
-		PublishRunPromptProgress(progress, evt)
+		PublishRunPromptProgress(ctx, progress, evt)
 	}
 	return sessionruntime.NewAgentRuntimePlan(options)
 }
 
-func (l *headlessPromptLauncher) runtimeLaunchRequest(plan launch.SessionPlan, progress serverapi.RunPromptProgressSink, agentSteer *runtime.AgentSteer) (*preparedRuntimeLaunch, error) {
-	runtimePlan, err := l.agentRuntimePlan(plan, progress, progress)
+func (l *headlessPromptLauncher) runtimeLaunchRequest(ctx context.Context, plan launch.SessionPlan, progress serverapi.RunPromptProgressSink, agentSteer *runtime.AgentSteer) (*preparedRuntimeLaunch, error) {
+	runtimePlan, err := l.agentRuntimePlan(ctx, plan, progress, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -619,7 +622,8 @@ func (r *headlessPromptRuntime) publishSessionStarted() {
 	}
 	started := r.sessionStarted
 	r.sessionStarted = nil
-	r.progress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{
+	r.progress.PublishRunPromptProgress(r.ctx, &runpromptpb.ProgressEvent{
 		Payload: &runpromptpb.ProgressEvent_SessionStarted{SessionStarted: started},
 	})
+
 }

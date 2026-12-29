@@ -14,16 +14,18 @@ import (
 func TestSlowRunProgressReaderEndsOnlyObservation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	progress := newContinuationProgress()
+	progress := newContinuationProgress(nil)
 	sink := testsetup.NewStartBarrier()
 	defer sink.Unblock()
 	event := &runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_AssistantMessage{
 		AssistantMessage: &runpromptpb.AssistantMessage{Phase: runpromptpb.MessagePhase_MESSAGE_PHASE_COMMENTARY, Content: "update"},
 	}}
-	observation, finish := progress.observe(ctx, serverapi.RunPromptProgressFunc(func(*runpromptpb.ProgressEvent) {
-		_ = sink.ArriveAndWait(ctx)
+	observation, cancelObservation := context.WithCancelCause(ctx)
+	defer cancelObservation(nil)
+	finish := progress.deliver(observation, cancelObservation, serverapi.RunPromptProgressFunc(func(writeCtx context.Context, _ *runpromptpb.ProgressEvent) {
+		_ = sink.ArriveAndWait(writeCtx)
 	}), nil)
-	progress.PublishRunPromptProgress(event)
+	progress.PublishRunPromptProgress(context.Background(), event)
 	select {
 	case <-sink.Entered():
 	case <-ctx.Done():
@@ -33,7 +35,7 @@ func TestSlowRunProgressReaderEndsOnlyObservation(t *testing.T) {
 	go func() {
 		defer close(produced)
 		for range 1000 {
-			progress.PublishRunPromptProgress(event)
+			progress.PublishRunPromptProgress(context.Background(), event)
 		}
 	}()
 	select {
@@ -44,8 +46,15 @@ func TestSlowRunProgressReaderEndsOnlyObservation(t *testing.T) {
 	if !errors.Is(context.Cause(observation), serverapi.ErrRunProgressOverflow) || context.Cause(ctx) != nil {
 		t.Fatalf("observation cause = %v; run context cause = %v", context.Cause(observation), context.Cause(ctx))
 	}
-	sink.Unblock()
-	if err := finish(); !errors.Is(err, serverapi.ErrRunProgressOverflow) {
-		t.Fatalf("observation completion = %v", err)
+	finished := testsetup.Start(func() (struct{}, error) {
+		return struct{}{}, finish()
+	})
+	select {
+	case result := <-finished:
+		if !errors.Is(result.Err, serverapi.ErrRunProgressOverflow) {
+			t.Fatalf("observation completion = %v", result.Err)
+		}
+	case <-ctx.Done():
+		t.Fatal("overflow did not end the blocked progress write")
 	}
 }

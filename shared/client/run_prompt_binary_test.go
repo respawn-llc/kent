@@ -55,7 +55,7 @@ func TestRunPromptRejectsMalformedExpectedProgress(t *testing.T) {
 	result, err := remote.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
 		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
 		Prompt: "continue",
-	}), serverapi.RunPromptProgressFunc(func(*runpromptpb.ProgressEvent) { delivered.Add(1) }))
+	}), serverapi.RunPromptProgressFunc(func(context.Context, *runpromptpb.ProgressEvent) { delivered.Add(1) }))
 	var invalid *protovalidate.ValidationError
 	if !errors.As(err, &invalid) || result != nil || delivered.Load() != 0 {
 		t.Fatalf("malformed progress: result=%v error=%v delivered=%d", result, err, delivered.Load())

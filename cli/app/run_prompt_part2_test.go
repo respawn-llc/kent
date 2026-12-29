@@ -118,7 +118,7 @@ func TestRunPromptCreatesSessionAndPersistsDurableTranscript(t *testing.T) {
 		WorkspaceRoot:         workspace,
 		WorkspaceRootExplicit: true,
 		Model:                 "gpt-6-sol",
-	}, "hello from user", 0, serverapi.RunPromptProgressFunc(func(progress *runpromptpb.ProgressEvent) {
+	}, "hello from user", 0, serverapi.RunPromptProgressFunc(func(_ context.Context, progress *runpromptpb.ProgressEvent) {
 		progresses = append(progresses, progress)
 	}))
 	if err != nil {

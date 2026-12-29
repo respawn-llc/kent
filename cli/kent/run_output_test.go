@@ -32,9 +32,10 @@ func TestRunPresentationUsesShortSelectorsAndUUIDJSON(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	renderer := newRunProgressRenderer(&stdout, &stderr)
 	number := short.Int64()
-	renderer.PublishRunPromptProgress(&runpromptpb.ProgressEvent{
+	renderer.PublishRunPromptProgress(context.Background(), &runpromptpb.ProgressEvent{
 		Payload: &runpromptpb.ProgressEvent_SessionStarted{SessionStarted: &runpromptpb.SessionStarted{SessionId: id.String(), ShortId: &number}},
 	})
+
 	renderer.Complete("done", nil, buildRunContinueHint(identity.String(), ""))
 	for _, output := range []string{stdout.String(), stderr.String()} {
 		if !strings.Contains(output, short.String()) || strings.Contains(output, id.String()) {

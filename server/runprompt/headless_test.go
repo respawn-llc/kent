@@ -105,7 +105,7 @@ func TestRunPromptActiveContinuationWaitsForAcceptingExecution(t *testing.T) {
 	}
 	original, continued := make(chan outcome, 1), make(chan outcome, 1)
 	progressEvents := make(chan *runpromptpb.ProgressEvent, 8)
-	progress := serverapi.RunPromptProgressFunc(func(event *runpromptpb.ProgressEvent) { progressEvents <- event })
+	progress := serverapi.RunPromptProgressFunc(func(_ context.Context, event *runpromptpb.ProgressEvent) { progressEvents <- event })
 	go run("start", original)
 	<-started
 	<-history.recorded
@@ -666,11 +666,68 @@ func TestIdleRunContinuationReportsRunLogFailure(t *testing.T) {
 	notice := false
 	result, err := fixture.client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
 		Intent: serverapi.OpenExistingSessionLaunchIntent(mustRunPromptSessionID(t, fixture.store.Meta().SessionID)), Prompt: "continue",
-	}), serverapi.RunPromptProgressFunc(func(progress *runpromptpb.ProgressEvent) {
+	}), serverapi.RunPromptProgressFunc(func(_ context.Context, progress *runpromptpb.ProgressEvent) {
 		notice = notice || progress.GetRunLoggingFailed() != nil
 	}))
 	if err != nil || result.GetFinalAnswer() != "continued" || !notice {
 		t.Fatalf("idle continuation = %v, %v; logging notice = %t", result, err, notice)
+	}
+}
+
+func TestIdleRunContinuationStopsAtDeadlineWhileProgressWriteUnwinds(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	providerStarted := make(chan struct{})
+	providerRelease := make(chan struct{})
+	httpServer := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(providerStarted)
+		select {
+		case <-r.Context().Done():
+		case <-providerRelease:
+		}
+	}))
+	defer httpServer.Close()
+	defer close(providerRelease)
+	fixture := newSelectedRunPromptFixtureWithLog(t, httpServer.URL, nil, func(string) (io.Writer, io.Closer, error) {
+		return failingRunLogWriter{}, nil, nil
+	})
+	id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
+	writeStarted, writeCanceled := make(chan struct{}), make(chan struct{})
+	unwind := testsetup.NewStartBarrier()
+	defer unwind.Unblock()
+	result := testsetup.Start(func() (*runpromptpb.Success, error) {
+		return fixture.client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+			Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "continue", Timeout: 2 * time.Second,
+		}), serverapi.RunPromptProgressFunc(func(writeCtx context.Context, p *runpromptpb.ProgressEvent) {
+			if p.GetRunLoggingFailed() != nil {
+				close(writeStarted)
+				<-writeCtx.Done()
+				close(writeCanceled)
+				_ = unwind.ArriveAndWait(ctx)
+			}
+		}))
+	})
+	for _, ready := range []<-chan struct{}{writeStarted, providerStarted} {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatal("did not reach Run and progress gates")
+		}
+	}
+	execution, live := fixture.authority.SessionExecution(id)
+	if !live {
+		t.Fatal("expected a running execution")
+	}
+	for _, done := range []<-chan struct{}{writeCanceled, execution.Done()} {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal("Run deadline did not cancel progress and retire the execution")
+		}
+	}
+	unwind.Unblock()
+	if got := <-result; !errors.Is(got.Err, context.DeadlineExceeded) {
+		t.Fatalf("Run result after deadline = %+v", got)
 	}
 }
 
@@ -1309,7 +1366,7 @@ func TestWorkflowCallerLaunchesDefaultAndCustomHeadlessSubagents(t *testing.T) {
 	request.Intent.GetCreateNew().Origin = &sessionlaunchpb.SessionCreateRequestOrigin_ParentAgentSessionId{
 		ParentAgentSessionId: protoapi.SessionSelectorToProto(*parentRecord.ShortID),
 	}
-	response, err := client.RunPrompt(ctx, request, serverapi.RunPromptProgressFunc(func(progress *runpromptpb.ProgressEvent) {
+	response, err := client.RunPrompt(ctx, request, serverapi.RunPromptProgressFunc(func(_ context.Context, progress *runpromptpb.ProgressEvent) {
 		if _, ok := progress.Payload.(*runpromptpb.ProgressEvent_SessionStarted); !ok {
 			return
 		}
@@ -1486,7 +1543,7 @@ func TestInProcessRunPromptClientUsesSelectedSessionConnection(t *testing.T) {
 		Intent: serverapi.OpenExistingSessionLaunchIntent(mustRunPromptSessionID(t, store.Meta().SessionID)),
 		Prompt: "  hello  ",
 	}
-	response, err := client.RunPrompt(context.Background(), requestfixture.RunPrompt(t, request), serverapi.RunPromptProgressFunc(func(progress *runpromptpb.ProgressEvent) {
+	response, err := client.RunPrompt(context.Background(), requestfixture.RunPrompt(t, request), serverapi.RunPromptProgressFunc(func(_ context.Context, progress *runpromptpb.ProgressEvent) {
 		progresses = append(progresses, progress)
 	}))
 	if err != nil {
@@ -1542,75 +1599,125 @@ func TestInProcessRunPromptClientUsesSelectedSessionConnection(t *testing.T) {
 	}
 }
 
+type gatedRunOutcomeObserver struct {
+	LiveRunObserver
+	gate *testsetup.StartBarrier
+}
+
+func (o gatedRunOutcomeObserver) ObserveLiveRun(ctx context.Context, id runtimeids.SessionID, handle *runtime.LiveRunWaitHandle) (*promptpb.LiveWatchSuccess, error) {
+	result, err := o.LiveRunObserver.ObserveLiveRun(ctx, id, handle)
+	if err == nil {
+		err = o.gate.ArriveAndWait(ctx)
+	}
+	return result, err
+}
+
 func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
-	t.Run("post-final queued model work", func(t *testing.T) {
-		ctx := t.Context()
-		firstStarted, releaseFirst := make(chan struct{}), make(chan struct{})
-		queuedStarted, releaseQueued := make(chan struct{}), make(chan struct{})
-		var calls atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if calls.Add(1) == 1 {
-				close(firstStarted)
-				<-releaseFirst
-				modelstub.WriteCompletedResponseStream(w, "first result", 1, 1)
-			} else {
-				close(queuedStarted)
-				<-releaseQueued
-				modelstub.WriteCompletedResponseStream(w, "queued result", 1, 1)
+	for _, scenario := range []struct {
+		name      string
+		holdReply bool
+	}{{"post-final queued model work", false}, {"progress stops at first result", true}} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx := t.Context()
+			firstStarted, releaseFirst := make(chan struct{}), make(chan struct{})
+			queuedStarted, releaseQueued := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					close(firstStarted)
+					<-releaseFirst
+					modelstub.WriteCompletedResponseStream(w, "first result", 1, 1)
+				} else {
+					close(queuedStarted)
+					<-releaseQueued
+					modelstub.WriteCompletedResponseStream(w, "queued result", 1, 1)
+				}
+			}))
+			var firstOnce sync.Once
+			unblockFirst := func() { firstOnce.Do(func() { close(releaseFirst) }) }
+			unblockQueued := sync.OnceFunc(func() { close(releaseQueued) })
+			defer func() {
+				unblockFirst()
+				unblockQueued()
+				server.Close()
+			}()
+			fixture := newSelectedRunPromptFixture(t, server.URL, nil)
+			var gate *testsetup.StartBarrier
+			if scenario.holdReply {
+				gate = testsetup.NewStartBarrier()
+				defer gate.Unblock()
+				boot := &fixture.client.(*inProcessRunPromptService).launcher.boot
+				boot.LiveRunObserver = gatedRunOutcomeObserver{LiveRunObserver: boot.LiveRunObserver, gate: gate}
 			}
-		}))
-		var firstOnce sync.Once
-		unblockFirst := func() { firstOnce.Do(func() { close(releaseFirst) }) }
-		defer func() {
-			unblockFirst()
-			close(releaseQueued)
-			server.Close()
-		}()
-		fixture := newSelectedRunPromptFixture(t, server.URL, nil)
-		id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
-		done := testsetup.Start(func() (*runpromptpb.Success, error) {
-			return fixture.client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
-				Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "start",
-			}), nil)
-		})
-		select {
-		case <-firstStarted:
-		case <-time.After(10 * time.Second):
-			t.Fatal("first provider request did not start")
-		}
-		descriptor, err := session.NewScopedOpenSessionDescriptor(id, fixture.store.Dir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = fixture.authority.RunCurrentTurn(t.Context(), descriptor,
-			func(commit func() (bool, error)) (bool, error) { return commit() },
-			func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
-				_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{
-					ID: runtimeids.NewQueueItemID().String(), ExecutionText: "later", CanonicalPresentation: "later",
-				}, accept)
-				return err
+			var progress []string
+			id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
+			done := testsetup.Start(func() (*runpromptpb.Success, error) {
+				return fixture.client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
+					Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "start",
+				}), serverapi.RunPromptProgressFunc(func(_ context.Context, event *runpromptpb.ProgressEvent) {
+					if assistant := event.GetAssistantMessage(); assistant != nil {
+						progress = append(progress, assistant.Content)
+					}
+				}))
 			})
-		if err != nil {
-			t.Fatal(err)
-		}
-		unblockFirst()
-		select {
-		case <-queuedStarted:
-		case <-time.After(10 * time.Second):
-			t.Fatal("queued provider request did not start")
-		}
-		select {
-		case result := <-done:
-			if result.Err != nil || result.Value.GetFinalAnswer() != "first result" {
-				t.Fatalf("RunPrompt outcome = %+v, %v", result.Value, result.Err)
+			select {
+			case <-firstStarted:
+			case <-time.After(10 * time.Second):
+				t.Fatal("first provider request did not start")
 			}
-		case <-time.After(4 * time.Second):
-			t.Fatal("RunPrompt waited for the later Queue result")
-		}
-		if _, active := fixture.authority.SessionExecution(id); !active {
-			t.Fatal("RunPrompt stopped the later Queue input")
-		}
-	})
+			descriptor, err := session.NewScopedOpenSessionDescriptor(id, fixture.store.Dir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = fixture.authority.RunCurrentTurn(t.Context(), descriptor,
+				func(commit func() (bool, error)) (bool, error) { return commit() },
+				func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
+					_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{
+						ID: runtimeids.NewQueueItemID().String(), ExecutionText: "later", CanonicalPresentation: "later",
+					}, accept)
+					return err
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			unblockFirst()
+			select {
+			case <-queuedStarted:
+			case <-time.After(10 * time.Second):
+				t.Fatal("queued provider request did not start")
+			}
+			if gate != nil {
+				select {
+				case <-gate.Entered():
+				case <-time.After(4 * time.Second):
+					t.Fatal("first outcome was not ready")
+				}
+				execution, live := fixture.authority.SessionExecution(id)
+				if !live {
+					t.Fatal("queued execution retired before provider release")
+				}
+				unblockQueued()
+				if err := execution.Wait(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				gate.Unblock()
+			}
+			select {
+			case result := <-done:
+				if result.Err != nil || result.Value.GetFinalAnswer() != "first result" {
+					t.Fatalf("RunPrompt outcome = %+v, %v", result.Value, result.Err)
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("RunPrompt waited for the later Queue result")
+			}
+			if !reflect.DeepEqual(progress, []string{"first result"}) {
+				t.Fatalf("RunPrompt progress = %v", progress)
+			}
+			if _, active := fixture.authority.SessionExecution(id); !scenario.holdReply && !active {
+				t.Fatal("RunPrompt stopped the later Queue input")
+			}
+		})
+	}
 
 	t.Run("prompt history", func(t *testing.T) {
 		var providerCalls atomic.Int32

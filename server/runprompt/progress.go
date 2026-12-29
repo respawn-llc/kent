@@ -24,11 +24,11 @@ func newRunPromptProgressDelivery(sink serverapi.RunPromptProgressSink) *runProm
 	return &runPromptProgressDelivery{sink: sink}
 }
 
-func (d *runPromptProgressDelivery) PublishRunPromptProgress(progress *runpromptpb.ProgressEvent) {
+func (d *runPromptProgressDelivery) PublishRunPromptProgress(ctx context.Context, progress *runpromptpb.ProgressEvent) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	if !d.closed && d.sink != nil {
-		d.sink.PublishRunPromptProgress(progress)
+		d.sink.PublishRunPromptProgress(ctx, progress)
 	}
 }
 
@@ -46,16 +46,17 @@ type continuationProgress struct {
 	closed   bool
 	overflow bool
 	cancel   context.CancelCauseFunc
+	capture  *runtime.QueuedInputCapture
 }
 
-func newContinuationProgress() *continuationProgress {
-	return &continuationProgress{events: make(chan *runpromptpb.ProgressEvent, 64)}
+func newContinuationProgress(capture *runtime.QueuedInputCapture) *continuationProgress {
+	return &continuationProgress{events: make(chan *runpromptpb.ProgressEvent, 64), capture: capture}
 }
 
-func (p *continuationProgress) PublishRunPromptProgress(progress *runpromptpb.ProgressEvent) {
+func (p *continuationProgress) PublishRunPromptProgress(_ context.Context, progress *runpromptpb.ProgressEvent) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || p.overflow {
+	if p.closed || p.overflow || p.capture != nil && p.capture.Settled() {
 		return
 	}
 	select {
@@ -84,8 +85,7 @@ func (p *continuationProgress) discard() {
 	}
 }
 
-func (p *continuationProgress) observe(ctx context.Context, sink serverapi.RunPromptProgressSink, first *runpromptpb.ProgressEvent) (context.Context, func() error) {
-	ctx, cancel := context.WithCancelCause(ctx)
+func (p *continuationProgress) deliver(ctx context.Context, cancel context.CancelCauseFunc, sink serverapi.RunPromptProgressSink, first *runpromptpb.ProgressEvent) func() error {
 	p.mu.Lock()
 	p.cancel = cancel
 	if p.overflow {
@@ -95,19 +95,18 @@ func (p *continuationProgress) observe(ctx context.Context, sink serverapi.RunPr
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if first != nil {
-			sink.PublishRunPromptProgress(first)
+		if first != nil && ctx.Err() == nil {
+			sink.PublishRunPromptProgress(ctx, first)
 		}
 		for event := range p.events {
-			if !errors.Is(context.Cause(ctx), serverapi.ErrRunProgressOverflow) {
-				sink.PublishRunPromptProgress(event)
+			if ctx.Err() == nil {
+				sink.PublishRunPromptProgress(ctx, event)
 			}
 		}
 	}()
-	return ctx, func() error {
+	return func() error {
 		p.close()
 		<-done
-		defer cancel(nil)
 		if errors.Is(context.Cause(ctx), serverapi.ErrRunProgressOverflow) {
 			return serverapi.ErrRunProgressOverflow
 		}
@@ -115,7 +114,7 @@ func (p *continuationProgress) observe(ctx context.Context, sink serverapi.RunPr
 	}
 }
 
-func PublishRunPromptProgress(progress serverapi.RunPromptProgressSink, evt runtime.Event) {
+func PublishRunPromptProgress(ctx context.Context, progress serverapi.RunPromptProgressSink, evt runtime.Event) {
 	if progress == nil {
 		return
 	}
@@ -123,7 +122,7 @@ func PublishRunPromptProgress(progress serverapi.RunPromptProgressSink, evt runt
 	if !ok {
 		return
 	}
-	progress.PublishRunPromptProgress(state)
+	progress.PublishRunPromptProgress(ctx, state)
 }
 
 func RunPromptProgressFromRuntimeEvent(evt runtime.Event) (*runpromptpb.ProgressEvent, bool) {

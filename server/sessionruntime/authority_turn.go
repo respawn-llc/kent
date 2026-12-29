@@ -549,7 +549,7 @@ func (a *Authority) AcceptContinuation(ctx context.Context, input ContinuationIn
 					})
 				}
 				scope := current.scope.ID()
-				accepted.Item, accepted.Outcome, _, err = engine.QueueSteerForActiveRun(ctx, input.Message.ID, input.Message.ExecutionText, input.Agent, runtime.QueueInputOwner{Scope: &scope}, acceptObserved)
+				accepted.Item, accepted.Outcome, _, err = engine.QueueSteerForActiveRun(ctx, input.Message.ID, input.Message.ExecutionText, input.Agent, runtime.QueueInputOwner{Scope: &scope, Capture: input.Capture}, acceptObserved)
 				accepted.SessionName, accepted.engine = engine.SessionName(), engine
 				return err
 			})

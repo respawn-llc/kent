@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -24,7 +25,7 @@ func newRunProgressRenderer(stdout io.Writer, stderr io.Writer) *runProgressRend
 	return &runProgressRenderer{stdout: stdout, stderr: stderr, mode: runProgressModeStderr}
 }
 
-func (r *runProgressRenderer) PublishRunPromptProgress(progress *runpromptpb.ProgressEvent) {
+func (r *runProgressRenderer) PublishRunPromptProgress(_ context.Context, progress *runpromptpb.ProgressEvent) {
 	if r == nil {
 		return
 	}

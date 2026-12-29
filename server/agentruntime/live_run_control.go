@@ -273,6 +273,8 @@ func (e *Engine) QueueSteerForActiveRun(ctx context.Context, id string, text str
 	if err := context.Cause(ctx); err != nil {
 		return QueuedUserMessage{}, nil, false, err
 	}
+	capture := owner.Capture
+	owner.Capture = nil
 	accepted, err := runCommandAcceptance(accept, func() (bool, error) {
 		if err := context.Cause(ctx); err != nil {
 			return false, err
@@ -282,6 +284,7 @@ func (e *Engine) QueueSteerForActiveRun(ctx context.Context, id string, text str
 			return false, queueErr
 		}
 		item = queuedItem
+		capture.resolve(group.outcome, nil)
 		e.scheduleQueuedUserInjections()
 		return true, nil
 	})

@@ -44,7 +44,7 @@ func registerRunPromptGatewayBinaryBinding(bindings map[string]gatewayBinaryBind
 			}
 			return binaryAuthReadinessFailure(err)
 		},
-		func(g *Gateway, ctx context.Context, state *connectionState, request *runpromptpb.Request, emit func(proto.Message) error) (proto.Message, error) {
+		func(g *Gateway, ctx context.Context, state *connectionState, request *runpromptpb.Request, emit func(context.Context, proto.Message) error) (proto.Message, error) {
 			runCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			client, err := g.runPromptClientForState(runCtx, state)
@@ -53,13 +53,17 @@ func registerRunPromptGatewayBinaryBinding(bindings map[string]gatewayBinaryBind
 			}
 			var mu sync.Mutex
 			var progressErr error
-			sink := serverapi.RunPromptProgressFunc(func(event *runpromptpb.ProgressEvent) {
+			sink := serverapi.RunPromptProgressFunc(func(progressCtx context.Context, event *runpromptpb.ProgressEvent) {
 				mu.Lock()
 				defer mu.Unlock()
-				if progressErr != nil {
+				if progressErr != nil || runCtx.Err() != nil {
 					return
 				}
-				if err := emit(event); err != nil {
+				writeCtx, cancelWrite := context.WithCancel(progressCtx)
+				defer cancelWrite()
+				stop := context.AfterFunc(runCtx, cancelWrite)
+				defer stop()
+				if err := emit(writeCtx, event); err != nil && progressCtx.Err() == nil {
 					progressErr = err
 					cancel()
 				}

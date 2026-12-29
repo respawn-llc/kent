@@ -120,9 +120,10 @@ func (s rejectedRunPrompt) RunPrompt(context.Context, *runpromptpb.Request, serv
 }
 
 func (s controlledRunPrompt) RunPrompt(ctx context.Context, _ *runpromptpb.Request, sink serverapi.RunPromptProgressSink) (*runpromptpb.Success, error) {
-	sink.PublishRunPromptProgress(&runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_AssistantMessage{
+	sink.PublishRunPromptProgress(ctx, &runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_AssistantMessage{
 		AssistantMessage: &runpromptpb.AssistantMessage{Phase: runpromptpb.MessagePhase_MESSAGE_PHASE_COMMENTARY, Content: "partial answer"},
 	}})
+
 	select {
 	case <-s.release:
 		return &runpromptpb.Success{
@@ -206,7 +207,7 @@ func TestRunPromptBinaryDeliversProgressBeforeFinalAnswer(t *testing.T) {
 		response, err := client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
 			Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
 			Prompt: "continue",
-		}), serverapi.RunPromptProgressFunc(func(event *runpromptpb.ProgressEvent) { progress <- event }))
+		}), serverapi.RunPromptProgressFunc(func(_ context.Context, event *runpromptpb.ProgressEvent) { progress <- event }))
 		done <- result{response: response, err: err}
 	}()
 	select {

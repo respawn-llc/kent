@@ -47,12 +47,12 @@ func requireRunPromptFinalAnswer(t *testing.T, result RunPromptResult) string {
 }
 
 func (s staticRunPromptService) RunPrompt(
-	_ context.Context,
+	ctx context.Context,
 	_ *runpromptpb.Request,
 	sink serverapi.RunPromptProgressSink,
 ) (*runpromptpb.Success, error) {
 	for _, event := range s.progress {
-		sink.PublishRunPromptProgress(event)
+		sink.PublishRunPromptProgress(ctx, event)
 	}
 	return s.response, s.err
 }
