@@ -167,16 +167,6 @@ function createHomeSessionCatalogModel(
     disposed = false;
     return () => {
       disposed = true;
-      // StrictMode reconnects effects synchronously to the same model.
-      queueMicrotask(() => {
-        if (!disposed) return;
-        for (const group of enabled ? sessionGroups : []) {
-          client.removeQueries({
-            exact: true,
-            queryKey: queryKeys.projectSessionGroupCatalog(projectID, category, group),
-          });
-        }
-      });
     };
   };
 

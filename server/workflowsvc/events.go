@@ -29,7 +29,6 @@ type sessionGroupEntryKey struct {
 
 type workflowProjectEventBroker struct {
 	publisherID         string
-	entryMu             sync.RWMutex
 	sessionGroupEntries map[sessionGroupEntryKey]uint64
 	mu                  sync.Mutex
 	subscribers         map[*workflowProjectSubscription]struct{}
@@ -68,6 +67,26 @@ func (b *workflowProjectEventBroker) subscribe(projectID *string, workflowID *ru
 }
 
 func (b *workflowProjectEventBroker) PublishWorkflowEvent(_ context.Context, event workflowcontract.Event) error {
+	return b.publishProjectEvent(event, nil)
+}
+
+// PublishSessionGroupEntry updates the same in-memory Project projection that
+// supplies Page versions, without a store call or a wait for client delivery.
+func (s *Service) PublishSessionGroupEntry(_ context.Context, projectID string, entry workflowcontract.SessionGroupEntry) error {
+	category, err := protoapi.SessionCategoryToProto(entry.Category)
+	if err != nil {
+		return err
+	}
+	group, err := sessionGroupToProto(entry.Group)
+	if err != nil {
+		return err
+	}
+	event := workflowcontract.SessionCatalogUpdate(projectID)
+	event.OccurredAtUnixMs = time.Now().UnixMilli()
+	return s.events.publishProjectEvent(event, &projectpb.SessionGroupEntry{Category: category, Group: group})
+}
+
+func (b *workflowProjectEventBroker) publishProjectEvent(event workflowcontract.Event, groupEntry *projectpb.SessionGroupEntry) error {
 	if b == nil {
 		return nil
 	}
@@ -84,10 +103,6 @@ func (b *workflowProjectEventBroker) PublishWorkflowEvent(_ context.Context, eve
 		value := event.WorkflowID.String()
 		workflowID = &value
 	}
-	groupEntry, err := b.projectSessionGroupEntry(event)
-	if err != nil {
-		return err
-	}
 	projected := &pb.ProjectEvent{
 		SessionGroupEntry: groupEntry,
 		ProjectId:         event.ProjectID, WorkflowId: workflowID,
@@ -97,41 +112,6 @@ func (b *workflowProjectEventBroker) PublishWorkflowEvent(_ context.Context, eve
 	}
 	b.publish(projected)
 	return nil
-}
-
-// projectSessionGroupEntry assigns the publication version to a status group
-// change before recipients are selected. Entries into Needs Attention advance
-// the count for their (Project, category) even when nobody observes the event.
-func (b *workflowProjectEventBroker) projectSessionGroupEntry(event workflowcontract.Event) (*projectpb.SessionGroupEntry, error) {
-	entry := event.SessionGroupEntry
-	if entry == nil {
-		return nil, nil
-	}
-	if event.Resource != workflowcontract.EventResourceSessionCatalog {
-		return nil, errors.New("session group entry is only valid for session catalog events")
-	}
-	if event.ProjectID == nil {
-		return nil, errors.New("session group entry requires a project")
-	}
-	category, err := protoapi.SessionCategoryToProto(entry.Category)
-	if err != nil {
-		return nil, err
-	}
-	group, err := sessionGroupToProto(entry.Group)
-	if err != nil {
-		return nil, err
-	}
-	projected := &projectpb.SessionGroupEntry{Category: category, Group: group}
-	if entry.Group != sessioncontract.SessionGroupNeedsAttention {
-		return projected, nil
-	}
-	key := sessionGroupEntryKey{projectID: *event.ProjectID, category: entry.Category}
-	b.entryMu.Lock()
-	b.sessionGroupEntries[key]++
-	entries := b.sessionGroupEntries[key]
-	b.entryMu.Unlock()
-	projected.EntryVersion = &projectpb.SessionGroupEntryVersion{PublisherId: b.publisherID, Entries: entries}
-	return projected, nil
 }
 
 func sessionGroupToProto(group sessioncontract.SessionGroup) (projectpb.SessionGroup, error) {
@@ -148,8 +128,8 @@ func sessionGroupToProto(group sessioncontract.SessionGroup) (projectpb.SessionG
 }
 
 func (b *workflowProjectEventBroker) sessionGroupEntryVersion(projectID string, category sessioncontract.SessionCategory) *projectpb.SessionGroupEntryVersion {
-	b.entryMu.RLock()
-	defer b.entryMu.RUnlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return &projectpb.SessionGroupEntryVersion{
 		PublisherId: b.publisherID,
 		Entries:     b.sessionGroupEntries[sessionGroupEntryKey{projectID: projectID, category: category}],
@@ -157,8 +137,8 @@ func (b *workflowProjectEventBroker) sessionGroupEntryVersion(projectID string, 
 }
 
 func (b *workflowProjectEventBroker) releaseSessionGroupEntries(projectID string) {
-	b.entryMu.Lock()
-	defer b.entryMu.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	for key := range b.sessionGroupEntries {
 		if key.projectID == projectID {
 			delete(b.sessionGroupEntries, key)
@@ -169,6 +149,13 @@ func (b *workflowProjectEventBroker) releaseSessionGroupEntries(projectID string
 func (b *workflowProjectEventBroker) publish(event *pb.ProjectEvent) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// Assign versions under the publication lock so concurrent entries reach
+	// subscribers in version order, even after a period with no observers.
+	if entry := event.SessionGroupEntry; entry != nil && entry.Group == projectpb.SessionGroup_SESSION_GROUP_NEEDS_ATTENTION {
+		key := sessionGroupEntryKey{projectID: event.GetProjectId(), category: protoapi.SessionCategoryFromProto(entry.Category)}
+		b.sessionGroupEntries[key]++
+		entry.EntryVersion = &projectpb.SessionGroupEntryVersion{PublisherId: b.publisherID, Entries: b.sessionGroupEntries[key]}
+	}
 	for sub := range b.subscribers {
 		if !workflowSubscriptionMatches(sub, event) {
 			continue

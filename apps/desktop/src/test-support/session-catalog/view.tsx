@@ -2,7 +2,15 @@ import { fireEvent, render, screen, type RenderResult } from "@testing-library/r
 import { mock, vi } from "bun:test";
 import type { ComponentType } from "react";
 import { appI18n } from "@/i18n";
-import type { SessionChatCatalogReturn, SessionChatTarget } from "@/app-facade";
+import {
+  clearLastProjectRoute,
+  writeLastProjectContentTab,
+  SidebarRootContext,
+  SidebarShellContext,
+  SessionChatCatalogReturnContext,
+  type SessionChatCatalogReturn,
+  type SessionChatTarget,
+} from "@/app-facade";
 import { TestAppProviders } from "../app-services";
 import { createTestSidebarController, createTestSidebarShell } from "../sidebar";
 import {
@@ -12,18 +20,20 @@ import {
 import type { Category, Group, catalogFixture } from "./index";
 
 export const sessionTargets: SessionChatTarget[] = [];
-const actualFacade = await import("@/app-facade");
-await mock.module("@/app-facade", () => ({
-  ...actualFacade,
-  useAppNavigation: () => ({
-    openSessionChat: async (target: SessionChatTarget) => {
-      sessionTargets.push(target);
-    },
-    selectHomeProject: vi.fn(),
-    openProject: vi.fn(),
-  }),
-  useStatusController: () => ({ push: vi.fn(), dismiss: vi.fn() }),
-}));
+export async function installCatalogNavigationMock() {
+  const actualFacade = await import("@/app-facade");
+  await mock.module("@/app-facade", () => ({
+    ...actualFacade,
+    useAppNavigation: () => ({
+      openSessionChat: async (target: SessionChatTarget) => {
+        sessionTargets.push(target);
+      },
+      selectHomeProject: vi.fn(),
+      openProject: vi.fn(),
+    }),
+    useStatusController: () => ({ push: vi.fn(), dismiss: vi.fn() }),
+  }));
+}
 
 const groupLabels: Readonly<Record<Group, string>> = {
   [SessionGroup.NEEDS_ATTENTION]: "home.prototype.sessionGroups.needs_attention",
@@ -67,19 +77,19 @@ export function createCatalogView(
     const shell = createTestSidebarShell();
     const content = (project: string | null, catalogReturn: SessionChatCatalogReturn | null = null) => (
       <TestAppProviders services={fixture.services} queryClient={fixture.queryClient} skipAnimations>
-        <actualFacade.SidebarRootContext.Provider value={sidebar}>
-          <actualFacade.SidebarShellContext.Provider value={shell}>
-            <actualFacade.SessionChatCatalogReturnContext.Provider value={{ catalogReturn, consume }}>
+        <SidebarRootContext.Provider value={sidebar}>
+          <SidebarShellContext.Provider value={shell}>
+            <SessionChatCatalogReturnContext.Provider value={{ catalogReturn, consume }}>
               {project === null ? null : (
                 <HomeRoute destination={{ kind: "project", projectID: project }} key={project} />
               )}
-            </actualFacade.SessionChatCatalogReturnContext.Provider>
-          </actualFacade.SidebarShellContext.Provider>
-        </actualFacade.SidebarRootContext.Provider>
+            </SessionChatCatalogReturnContext.Provider>
+          </SidebarShellContext.Provider>
+        </SidebarRootContext.Provider>
       </TestAppProviders>
     );
-    actualFacade.clearLastProjectRoute(fixture.services.storageNamespace, projectID);
-    actualFacade.writeLastProjectContentTab(
+    clearLastProjectRoute(fixture.services.storageNamespace, projectID);
+    writeLastProjectContentTab(
       fixture.services.storageNamespace,
       projectID,
       category === SessionCategory.MAIN ? "sessions" : "subagents",

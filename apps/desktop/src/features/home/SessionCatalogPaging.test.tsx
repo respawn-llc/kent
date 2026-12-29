@@ -15,11 +15,14 @@ import {
   subagent,
   type Group,
   createCatalogView,
+  installCatalogNavigationMock,
   findGroupHeader,
   groupHeader,
+  selectCategory,
   sessionTargets,
 } from "@/test-support/session-catalog";
 
+await installCatalogNavigationMock();
 const { HomeRoute } = await import("@/features/home");
 const renderCatalog = createCatalogView(HomeRoute);
 beforeAll(async () => initializeI18n());
@@ -100,6 +103,41 @@ describe("Session catalog grouped infinite scroll", () => {
       }
     },
   );
+
+  it("refreshes the retained Session pages when returning from Subagents", async () => {
+    const fixture = catalogFixture();
+    fixture.queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 4_000 } });
+    fixture.setGroup(inactive, sessions("History", 100, 51));
+    const geometry = installVirtualizedScrollGeometry(600);
+    let view: ReturnType<typeof renderCatalog> | undefined;
+    try {
+      view = renderCatalog(fixture);
+      await fixture.expectFirstPass();
+      const list = await listForRow("History 1");
+      await scrollToPage(fixture, { list, wireGroup: inactive, group: "inactive" }, 50, "end");
+      const before = fixture.requests.length;
+      selectCategory(subagent);
+      await fixture.expectFirstPass(before, subagent);
+      await settled(fixture);
+
+      const revisit = fixture.requests.length;
+      selectCategory(main);
+      await listForRow("History 1");
+      await settled(fixture);
+      const requests = fixture.requests.slice(revisit).map(({ request }) => request);
+      expect(requests.every((request) => request.category === main)).toBe(true);
+      expect(
+        requests.filter((request) => request.group === inactive).map((request) => request.offset),
+      ).toEqual([0, 50]);
+    } finally {
+      try {
+        view?.unmount();
+        fixture.queryClient.clear();
+      } finally {
+        geometry.restore();
+      }
+    }
+  });
 
   it("shows older attention and active Sessions independently of 200 newer inactive Sessions", async () => {
     const fixture = catalogFixture();
@@ -222,13 +260,18 @@ describe("Session catalog grouped infinite scroll", () => {
           await waitFor(() => {
             expect(offsets(fixture, "inactive")).toEqual([50]);
           });
+          await settled(fixture);
           expect(groupHeader(inactive)).toHaveAttribute("aria-expanded", "false");
-          expect(
+          const requestedFirstPage = (start: number) =>
             fixture.requests
-              .slice(changeStart)
-              .some(({ request }) => request.group === inactive && request.offset === 0),
-          ).toBe(false);
+              .slice(start)
+              .some(({ request }) => request.group === inactive && request.offset === 0);
+          expect(requestedFirstPage(changeStart)).toBe(false);
+          const expandStart = fixture.requests.length;
           fireEvent.click(groupHeader(inactive));
+          await waitFor(() => {
+            expect(requestedFirstPage(expandStart)).toBe(true);
+          });
         }
         if (state === "reset fails") {
           fireEvent.click(await screen.findByRole("button", { name: appI18n.t("app.retry") }));

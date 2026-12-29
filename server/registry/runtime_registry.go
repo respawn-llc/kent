@@ -42,6 +42,7 @@ type RuntimeRegistry struct {
 	attentionBroker            *attentionnotify.Broker
 	attentionNavigation        func(context.Context, string) (*sessionlaunchpb.SessionNavigationBinding, error)
 	workflowEventPublisher     func(context.Context, workflowcontract.Event) error
+	sessionGroupPublisher      func(context.Context, string, workflowcontract.SessionGroupEntry) error
 	executionTargetResolver    func(context.Context, string) (*worktreepb.SessionExecutionTarget, error)
 	backgroundProcessSnapshots func() []shelltool.Snapshot
 }

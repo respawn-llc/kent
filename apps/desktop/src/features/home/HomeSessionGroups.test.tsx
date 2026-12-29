@@ -17,6 +17,7 @@ import {
   type Category,
   type Group,
   createCatalogView,
+  installCatalogNavigationMock,
   findGroupHeader,
   groupHeader,
   queryGroupHeader,
@@ -24,6 +25,7 @@ import {
   sessionTargets,
 } from "@/test-support/session-catalog";
 
+await installCatalogNavigationMock();
 const { HomeRoute } = await import("@/features/home");
 const renderCatalog = createCatalogView(HomeRoute);
 
@@ -725,6 +727,19 @@ it("retains disclosure across empty Active/Inactive and reopens Attention after 
   await settled(fixture);
   await expectExpanded(attention, true);
   expect(await screen.findByRole("button", { name: "Idle session" })).toBeVisible();
+
+  fireEvent.click(groupHeader(inactive));
+  await expectExpanded(inactive, true);
+  fixture.move(waiting, active);
+  await fixture.emit(waiting, active);
+  await waitFor(() => {
+    expect(queryGroupHeader(inactive)).toBeNull();
+  });
+  await settled(fixture);
+  fixture.move(waiting, inactive);
+  await fixture.emit(waiting, inactive);
+  await expectExpanded(inactive, true);
+  expect(await screen.findByRole("button", { name: "Waiting session" })).toBeVisible();
 });
 
 it("continues to show readable pages after registration failure, retries observation explicitly and refreshes current membership", async () => {

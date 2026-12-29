@@ -22,11 +22,20 @@ type SessionCatalogEntrySnapshot struct {
 	Group     sessioncontract.SessionGroup
 }
 
+// Group transitions are published by the in-memory owner of the entry
+// versions returned by Page. They never go through the workflow store sink.
+func (r *RuntimeRegistry) WithSessionGroupPublisher(publish func(context.Context, string, workflowcontract.SessionGroupEntry) error) *RuntimeRegistry {
+	if r != nil {
+		r.sessionGroupPublisher = publish
+	}
+	return r
+}
+
 // Read the initial scope once during registration. Visibility changes update
 // this immutable projection on commit. Draining and retirement never need a
 // database connection, including when a metadata writer is blocked.
 func (r *RuntimeRegistry) loadSessionCatalogRoute(ctx context.Context, entry *authorityRuntimeEntry) {
-	if r.metadata == nil || r.workflowEventPublisher == nil {
+	if r.metadata == nil || r.sessionGroupPublisher == nil {
 		return
 	}
 	id := entry.ref.SessionID()
@@ -43,16 +52,21 @@ func (r *RuntimeRegistry) loadSessionCatalogRoute(ctx context.Context, entry *au
 }
 
 func (r *RuntimeRegistry) SessionCatalogVisibilityChanged(ctx context.Context, change metadata.SessionCatalogVisibility) error {
-	event := workflowcontract.SessionCatalogUpdate(change.ProjectID)
 	if entry := r.authorityEntryBySession(change.SessionID.String()); entry != nil {
 		entry.catalogRoute.Store(&change.SessionCatalogRouting)
 		if change.LaunchVisible {
-			event.SessionGroupEntry = &workflowcontract.SessionGroupEntry{
-				Category: change.Category, Group: sessionCatalogGroup(entry),
+			if r.sessionGroupPublisher == nil {
+				return errors.New("Session group publisher is required for catalog visibility")
 			}
+			return r.sessionGroupPublisher(ctx, change.ProjectID, workflowcontract.SessionGroupEntry{
+				Category: change.Category, Group: sessionCatalogGroup(entry),
+			})
 		}
 	}
-	return r.workflowEventPublisher(ctx, event)
+	if r.workflowEventPublisher == nil {
+		return errors.New("workflow publisher is required for catalog visibility")
+	}
+	return r.workflowEventPublisher(ctx, workflowcontract.SessionCatalogUpdate(change.ProjectID))
 }
 
 // SessionCatalogEntries reports registered Runtime generations in live groups,
@@ -114,16 +128,15 @@ func (r *RuntimeRegistry) publishSessionCatalogChange(
 	entry *authorityRuntimeEntry,
 	previous, current sessioncontract.SessionGroup,
 ) {
-	if previous == current || r.workflowEventPublisher == nil {
+	if previous == current || r.sessionGroupPublisher == nil {
 		return
 	}
 	route := entry.catalogRoute.Load()
 	if route == nil || !route.LaunchVisible {
 		return
 	}
-	event := workflowcontract.SessionCatalogUpdate(route.ProjectID)
-	event.SessionGroupEntry = &workflowcontract.SessionGroupEntry{Category: route.Category, Group: current}
-	if err := r.workflowEventPublisher(ctx, event); err != nil {
+	group := workflowcontract.SessionGroupEntry{Category: route.Category, Group: current}
+	if err := r.sessionGroupPublisher(ctx, route.ProjectID, group); err != nil {
 		log.Printf("publish Session catalog group %s for Session %q: %v", current, entry.ref.SessionID(), err)
 	}
 }

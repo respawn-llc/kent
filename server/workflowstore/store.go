@@ -476,9 +476,6 @@ func (s *Store) PublishWorkflowEvent(ctx context.Context, event workflowcontract
 	if event.WorkflowID != nil {
 		event.WorkflowID = new(*event.WorkflowID)
 	}
-	if event.SessionGroupEntry != nil {
-		event.SessionGroupEntry = new(*event.SessionGroupEntry)
-	}
 	event.RelatedIDs = append([]string(nil), event.RelatedIDs...)
 	s.eventMu.RLock()
 	sink := s.eventSink

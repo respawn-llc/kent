@@ -3,6 +3,7 @@ package workflowsvc
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,8 +84,41 @@ func TestSessionCatalogBurstPreservesWorkflowEventCapacity(t *testing.T) {
 	}
 }
 
+func TestSessionCatalogGroupVersionsFollowConcurrentDeliveryOrder(t *testing.T) {
+	broker := newWorkflowProjectEventBroker()
+	service := &Service{events: broker}
+	sub := broker.subscribe(nil, nil)
+	defer func() { _ = sub.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	entry := workflowcontract.SessionGroupEntry{Category: sessioncontract.SessionCategoryMain, Group: sessioncontract.SessionGroupNeedsAttention}
+	start := make(chan struct{})
+	var writers sync.WaitGroup
+	for range workflowProjectEventBufferSize {
+		writers.Go(func() {
+			<-start
+			if err := service.PublishSessionGroupEntry(ctx, "project", entry); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(start)
+	writers.Wait()
+	for i := range workflowProjectEventBufferSize {
+		got, err := sub.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version := got.GetSessionGroupEntry().GetEntryVersion()
+		if version.GetEntries() != uint64(i+1) || version.GetPublisherId() != broker.publisherID {
+			t.Fatalf("entry %d delivered with version %v", i+1, version)
+		}
+	}
+}
+
 func TestSessionCatalogInvalidationsPreserveGroupTransitions(t *testing.T) {
 	broker := newWorkflowProjectEventBroker()
+	service := &Service{events: broker}
 	sub := broker.subscribe(nil, nil)
 	defer func() { _ = sub.Close() }()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -98,10 +132,8 @@ func TestSessionCatalogInvalidationsPreserveGroupTransitions(t *testing.T) {
 		if err := broker.PublishWorkflowEvent(ctx, event); err != nil {
 			t.Fatal(err)
 		}
-		event.SessionGroupEntry = &workflowcontract.SessionGroupEntry{
-			Category: sessioncontract.SessionCategoryMain, Group: group,
-		}
-		if err := broker.PublishWorkflowEvent(ctx, event); err != nil {
+		entry := workflowcontract.SessionGroupEntry{Category: sessioncontract.SessionCategoryMain, Group: group}
+		if err := service.PublishSessionGroupEntry(ctx, "project", entry); err != nil {
 			t.Fatal(err)
 		}
 	}

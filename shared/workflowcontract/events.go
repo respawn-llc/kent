@@ -42,23 +42,21 @@ const (
 	EventActionDependenciesChanged EventAction = "dependencies_changed"
 )
 
-// SessionGroupEntry is attached to a session catalog event whose Session
-// changed status group. The domain publisher supplies the destination group;
-// the event publisher assigns the publication version.
+// SessionGroupEntry records the destination of a membership change.
+// The Project broker assigns its version when publishing to subscribers.
 type SessionGroupEntry struct {
 	Category sessioncontract.SessionCategory
 	Group    sessioncontract.SessionGroup
 }
 
 type Event struct {
-	ProjectID         *string
-	WorkflowID        *runtimeids.WorkflowID
-	Resource          EventResource
-	Action            EventAction
-	PrimaryEntityID   string
-	RelatedIDs        []string
-	OccurredAtUnixMs  int64
-	SessionGroupEntry *SessionGroupEntry
+	ProjectID        *string
+	WorkflowID       *runtimeids.WorkflowID
+	Resource         EventResource
+	Action           EventAction
+	PrimaryEntityID  string
+	RelatedIDs       []string
+	OccurredAtUnixMs int64
 }
 
 func SessionCatalogUpdate(projectID string) Event {

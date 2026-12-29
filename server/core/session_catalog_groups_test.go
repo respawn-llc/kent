@@ -25,6 +25,7 @@ import (
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/protocol"
 	"core/shared/runtimeids"
+	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/workflowcontract"
@@ -609,23 +610,42 @@ func TestSessionCatalogGroupMembershipSwapKeepsActiveCardinality(t *testing.T) {
 	assertCatalogPage(t, f.page(t, pid, catalogMain, &group, nil, nil), &group, true, nil, older)
 }
 
+// Group versions belong to the same in-memory Project broker as Page reads.
+// A failed or delayed workflow sink must not hold an activity transition.
+func TestSessionCatalogGroupEntrySurvivesUnavailableWorkflowSink(t *testing.T) {
+	f := newCatalogFixture(t, catalogNoModel(t))
+	f.app.runtimeRegistry.WithWorkflowEventPublisher(func(context.Context, workflowcontract.Event) error {
+		return context.DeadlineExceeded
+	})
+	id := f.registered(t, catalogMain, time.Now())
+	group := catalogAttention
+	version := func() uint64 {
+		return catalogVersion(t, f.page(t, f.binding.ProjectID, catalogMain, &group, nil, nil)).Entries
+	}
+	before := version()
+	f.publish(id, catalogWaiting)
+	if got := version(); got != before+1 {
+		t.Fatalf("entry version after a new pending request = %d, want %d", got, before+1)
+	}
+}
+
 func TestSessionCatalogGroupDrainPageWhilePublisherHeld(t *testing.T) {
 	f := newCatalogFixture(t, catalogNoModel(t))
 	id := f.registered(t, catalogMain, time.Now())
 	reg := f.app.runtimeRegistry
-	published := make(chan workflowcontract.Event, 1)
+	published := make(chan string, 1)
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	var first sync.Once
-	reg.WithWorkflowEventPublisher(func(ctx context.Context, event workflowcontract.Event) error {
-		if event.Resource != workflowcontract.EventResourceSessionCatalog {
-			return nil
-		}
+	reg.WithSessionGroupPublisher(func(ctx context.Context, projectID string, entry workflowcontract.SessionGroupEntry) error {
 		first.Do(func() {
+			if entry.Category != sessioncontract.SessionCategoryMain || entry.Group != sessioncontract.SessionGroupActive {
+				t.Errorf("held drain entry = %+v", entry)
+			}
 			// Deliver the published event before holding the publisher's
 			// return. The reader can now observe the lifecycle boundary.
-			published <- event
+			published <- projectID
 			select {
 			case <-release:
 			case <-ctx.Done():
@@ -636,9 +656,9 @@ func TestSessionCatalogGroupDrainPageWhilePublisherHeld(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- f.app.runtimeAuthority.Close(context.Background()) }()
 	select {
-	case event := <-published:
-		if event.ProjectID == nil || *event.ProjectID != f.binding.ProjectID || event.Resource != workflowcontract.EventResourceSessionCatalog {
-			t.Fatalf("held catalog publication scope: %+v", event)
+	case projectID := <-published:
+		if projectID != f.binding.ProjectID {
+			t.Fatalf("held catalog publication scope: %q", projectID)
 		}
 	case err := <-done:
 		t.Fatalf("Runtime retired before calling catalog publisher: %v", err)

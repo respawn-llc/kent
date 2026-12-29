@@ -348,6 +348,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	if err != nil {
 		return nil, fmt.Errorf("workflow bundle: service: %w", err)
 	}
+	runtimeRegistry.WithSessionGroupPublisher(workflowService.PublishSessionGroupEntry)
 	projectService.WithSessionGroupCatalogSource(sessionGroupCatalogSource{
 		registry: runtimeRegistry,
 		workflow: workflowService,

@@ -12,6 +12,7 @@ import { createBrowserNativeBridge } from "../native-bridge";
 import { projectEventsFixture } from "../project-events";
 export {
   createCatalogView,
+  installCatalogNavigationMock,
   findGroupHeader,
   groupHeader,
   queryGroupHeader,

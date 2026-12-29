@@ -55,6 +55,8 @@ export function sessionGroupCatalogInfiniteQueryOptions(
     ): number | undefined =>
       firstPageParam === 0 ? undefined : Math.max(0, firstPageParam - sessionCatalogPageSize),
     maxPages: sessionGroupCatalogMaxPages[group],
+    // Read the retained window again on category entry, including quick switches.
+    staleTime: 0,
     enabled,
   });
 }
