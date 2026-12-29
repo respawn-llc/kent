@@ -553,11 +553,7 @@ func (i QueuedUserInput) Validate() error {
 }
 
 func plainQueuedUserInput(text string) QueuedUserInput {
-	return queuedUserText(runtimeids.NewQueueItemID(), text)
-}
-
-func queuedUserText(id runtimeids.QueueItemID, text string) QueuedUserInput {
-	return QueuedUserInput{ID: id.String(), ExecutionText: text, CanonicalPresentation: text}
+	return QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: text, CanonicalPresentation: text}
 }
 
 func (e *Engine) QueueUserMessage(ctx context.Context, text string) (QueuedUserMessage, error) {
@@ -837,21 +833,12 @@ func (e *Engine) submitUserMessage(ctx context.Context, text string, onActive fu
 }
 
 func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, onActive func(), onFlushed func(), accept CommandAcceptance) (UserTurnResult, error) {
-	return e.runUserInput(ctx, text, nil, initialInputHooks{onActive: onActive, onFlushed: onFlushed, accept: accept})
-}
-
-func (e *Engine) runUserInput(ctx context.Context, text string, id *runtimeids.QueueItemID, hooks initialInputHooks) (UserTurnResult, error) {
 	if text == "" {
 		return UserTurnResult{}, errors.New("empty message")
 	}
+	hooks := initialInputHooks{onActive: onActive, onFlushed: onFlushed, accept: accept}
 	result, err := e.runInitialInput(ctx, hooks, func(ctx context.Context, accept CommandAcceptance) (QueuedUserMessage, error) {
-		var input QueuedUserInput
-		if id == nil {
-			input = plainQueuedUserInput(text)
-		} else {
-			input = queuedUserText(*id, text)
-		}
-		return e.queueUserInput(ctx, runtimeinput.PendingWorkLaneSteer, input, false, accept)
+		return e.queueUserInput(ctx, runtimeinput.PendingWorkLaneSteer, plainQueuedUserInput(text), false, accept)
 	})
 	return userTurnResultFromStepLoop(result), err
 }

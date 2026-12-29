@@ -13,6 +13,10 @@ import (
 	"core/shared/runtimeinput"
 )
 
+func queuedUserText(id runtimeids.QueueItemID, text string) QueuedUserInput {
+	return QueuedUserInput{ID: id.String(), ExecutionText: text, CanonicalPresentation: text}
+}
+
 func TestStopBeforeQueuedTurnClaimRemovesOnlyItsInput(t *testing.T) {
 	var stoppedEvents []string
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), &hookClient{response: finalTextResponse("done")}, tools.NewRegistry(), Config{Model: "gpt-6-sol", OnEvent: func(event Event) {
