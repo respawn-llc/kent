@@ -154,6 +154,31 @@ func TestBrokerDoesNotReplayEventsToNewSubscriber(t *testing.T) {
 	fixture.requireNoEvent(sub, "default subscription replayed old event")
 }
 
+func TestInboxChangesCoalesceWithoutTakingAnAlertSlot(t *testing.T) {
+	fixture := newBrokerFixture(t, WithBufferSize(1))
+	desktop := fixture.subscribeDesktop()
+	session := fixture.subscribeSession("session-1")
+	inbox, err := fixture.SubscribeDesktopWithInbox()
+	fixture.noError("SubscribeDesktopWithInbox", err)
+	for range 100 {
+		fixture.InvalidateInbox()
+	}
+	fixture.publishPending(testQuestionNotification("first", 1))
+	event, changed, err := inbox.NextOrInboxChange(t.Context())
+	if err != nil || !changed || event == nil || event.Pending == nil {
+		t.Fatalf("coalesced change: event=%+v, changed=%t, err=%v", event, changed, err)
+	}
+	for _, sub := range []*Subscription{desktop, session} {
+		if alert, dirty, err := sub.NextOrInboxChange(t.Context()); err != nil || dirty || alert == nil || alert.Sequence != event.Sequence {
+			t.Fatalf("unexpected change on alert-only stream: %+v, %t, %v", alert, dirty, err)
+		}
+	}
+	fixture.publishPending(testQuestionNotification("second", 1))
+	if next, dirty, err := inbox.NextOrInboxChange(t.Context()); err != nil || dirty || next == nil || next.Sequence <= event.Sequence {
+		t.Fatalf("expected next alert only: %+v, %t, %v", next, dirty, err)
+	}
+}
+
 func TestBrokerClosesLaggingSubscriberWithStreamGap(t *testing.T) {
 	fixture := newBrokerFixture(t, WithBufferSize(1))
 	sub := fixture.subscribeDesktop()

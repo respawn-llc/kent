@@ -24,35 +24,51 @@ type inboxSubscription struct {
 }
 
 func (s *inboxSubscription) Next(ctx context.Context) (*taskpb.AttentionNotificationEvent, error) {
-	if s.refresh {
-		count, err := s.registry.inboxTaskCount(ctx)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	for {
+		if s.refresh {
+			s.refresh = false
+			event, err := s.snapshot(ctx)
+			if err != nil || event != nil {
+				return event, err
+			}
 		}
-		s.refresh = false
+		alert, changed, err := s.native.NextOrInboxChange(ctx)
 		if err != nil {
-			// Keep the last badge and continue delivering alerts. The next
-			// change or subscription will request a fresh projection.
-			slog.Warn("Inbox Task count unavailable", "error", err)
-		} else if s.last == nil || *s.last != count {
-			s.last = &count
-			s.sequence++
-			return &taskpb.AttentionNotificationEvent{
-				Sequence: s.sequence,
-				Payload:  &taskpb.AttentionNotificationEvent_InboxTaskCount{InboxTaskCount: count},
-			}, nil
+			return nil, err
 		}
+		if alert == nil {
+			s.refresh = true
+			continue
+		}
+		s.refresh = changed || alert.Type == clientui.AttentionNotificationEventPending || alert.Type == clientui.AttentionNotificationEventResolved
+		// Alerts retain their identities across reconnects. A broker change
+		// reserves room for an updated count even when it has no alert.
+		s.sequence = alert.Sequence * 2
+		alert.Sequence = s.sequence
+		return s.project(ctx, *alert)
 	}
-	event, err := s.attentionSubscription.Next(ctx)
+}
+
+func (s *inboxSubscription) snapshot(ctx context.Context) (*taskpb.AttentionNotificationEvent, error) {
+	count, err := s.registry.inboxTaskCount(ctx)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
-		return nil, err
+		// Keep the last badge and continue delivering alerts. The next
+		// change or subscription will request a fresh projection.
+		slog.Warn("Inbox Task count unavailable", "error", err)
+		return nil, nil
 	}
-	s.refresh = event.GetPending() != nil || event.GetResolved() != nil
-	// Keep broker identities stable across reconnects. Alerts occupy the
-	// even positions, leaving the following slot for a changed count.
-	event.Sequence *= 2
-	s.sequence = event.Sequence
-	return event, nil
+	if s.last != nil && *s.last == count {
+		return nil, nil
+	}
+	s.last = &count
+	s.sequence++
+	return &taskpb.AttentionNotificationEvent{
+		Sequence: s.sequence,
+		Payload:  &taskpb.AttentionNotificationEvent_InboxTaskCount{InboxTaskCount: count},
+	}, nil
 }
 
 type attentionSubscription struct {
@@ -67,6 +83,10 @@ func (s *attentionSubscription) Next(ctx context.Context) (*taskpb.AttentionNoti
 	if err != nil {
 		return nil, err
 	}
+	return s.project(ctx, event)
+}
+
+func (s *attentionSubscription) project(ctx context.Context, event clientui.AttentionNotificationEvent) (*taskpb.AttentionNotificationEvent, error) {
 	result := &taskpb.AttentionNotificationEvent{Sequence: event.Sequence}
 	switch event.Type {
 	case clientui.AttentionNotificationEventSessionTurnEnd:

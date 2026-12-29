@@ -15,6 +15,7 @@ import (
 	askquestion "core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowruntime"
+	"core/shared/apicontract"
 	"core/shared/clientui"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -101,6 +102,48 @@ func TestCompletedAssistantTurnPublishesAttentionWithoutTranscriptSubscriber(t *
 	}
 }
 
+type inboxReader struct {
+	apicontract.AttentionNotificationSubscription
+	registry     *RuntimeRegistry
+	lastSequence uint64
+}
+
+func subscribeInbox(t *testing.T, registry *RuntimeRegistry) *inboxReader {
+	t.Helper()
+	r := &inboxReader{registry: registry}
+	r.subscribe(t)
+	return r
+}
+
+func (r *inboxReader) subscribe(t *testing.T) {
+	t.Helper()
+	sub, err := r.registry.SubscribeAttentionNotifications(t.Context(), &taskpb.AttentionNotificationSubscribeRequest{IncludeInboxTaskCount: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Close() })
+	r.AttentionNotificationSubscription = sub
+}
+
+func (r *inboxReader) next(t *testing.T) *taskpb.AttentionNotificationEvent {
+	t.Helper()
+	event := nextRegistryAttentionEvent(t, r)
+	if event.Sequence <= r.lastSequence {
+		t.Fatalf("out-of-order event %v after sequence %d", event, r.lastSequence)
+	}
+	r.lastSequence = event.Sequence
+	return event
+}
+
+func (r *inboxReader) count(t *testing.T, want uint32) {
+	t.Helper()
+	event := r.next(t)
+	count, ok := event.Payload.(*taskpb.AttentionNotificationEvent_InboxTaskCount)
+	if !ok || count.InboxTaskCount != want {
+		t.Fatalf("count frame = %v, want %d", event, want)
+	}
+}
+
 func TestInboxSubscriptionPreservesAlertsAcrossCountReads(t *testing.T) {
 	broker := attentionnotify.NewBroker()
 	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
@@ -123,50 +166,27 @@ func TestInboxSubscriptionPreservesAlertsAcrossCountReads(t *testing.T) {
 			return 0, nil
 		}
 	})
-	request := &taskpb.AttentionNotificationSubscribeRequest{IncludeInboxTaskCount: true}
-	sub, err := registry.SubscribeAttentionNotifications(t.Context(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = sub.Close() }()
-	lastSequence := uint64(0)
-	next := func() *taskpb.AttentionNotificationEvent {
-		t.Helper()
-		event := nextRegistryAttentionEvent(t, sub)
-		if event.Sequence <= lastSequence {
-			t.Fatalf("out-of-order event %v after sequence %d", event, lastSequence)
-		}
-		lastSequence = event.Sequence
-		return event
-	}
-	checkCount := func(want uint32) {
-		t.Helper()
-		event := next()
-		count, ok := event.Payload.(*taskpb.AttentionNotificationEvent_InboxTaskCount)
-		if !ok || count.InboxTaskCount != want {
-			t.Fatalf("count frame = %v, want %d", event, want)
-		}
-	}
-	checkCount(0)
-	if event := next(); event.GetPending() == nil {
+	reader := subscribeInbox(t, registry)
+	reader.count(t, 0)
+	if event := reader.next(t); event.GetPending() == nil {
 		t.Fatalf("missed pending alert during registration: %v", event)
 	}
-	checkCount(1)
+	reader.count(t, 1)
 	resolvePendingPromptForTest(registry, engine.SessionID(), "ask-1")
 	finishTaskQuestionCandidate(t, registry, engine.SessionID(), "ask-2")
-	if !resolvedQuestionIDMatches(next(), registryTestStepID) {
+	if !resolvedQuestionIDMatches(reader.next(t), registryTestStepID) {
 		t.Fatal("missing Task resolution")
 	}
 
 	// A failed refresh must not replace the badge with zero or interrupt
 	// delivery. The next change reads the complete projection again.
 	projectPendingPromptForTest(registry, engine.SessionID(), askquestion.AskQuestionRequest{ToolCallID: "session", StepID: registryTestStepID, Question: "Proceed?"})
-	if event := next(); event.GetPending().GetTarget().GetSessionPrompt() == nil {
+	if event := reader.next(t); event.GetPending().GetTarget().GetSessionPrompt() == nil {
 		t.Fatalf("expected a standalone Session alert after the failed count: %v", event)
 	}
-	checkCount(0)
+	reader.count(t, 0)
 	resolvePendingPromptForTest(registry, engine.SessionID(), "session")
-	if !resolvedQuestionIDMatches(next(), "session") {
+	if !resolvedQuestionIDMatches(reader.next(t), "session") {
 		t.Fatal("missing Session resolution")
 	}
 	sendTurn := func() {
@@ -176,24 +196,21 @@ func TestInboxSubscriptionPreservesAlertsAcrossCountReads(t *testing.T) {
 		}
 	}
 	sendTurn()
-	if event := next(); event.GetSessionTurnEnd() == nil {
+	if event := reader.next(t); event.GetSessionTurnEnd() == nil {
 		t.Fatalf("unchanged count should not emit another frame: %v", event)
 	}
-	if err := sub.Close(); err != nil {
+	if err := reader.Close(); err != nil {
 		t.Fatal(err)
 	}
-	sub, err = registry.SubscribeAttentionNotifications(t.Context(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reader.subscribe(t)
 	// The native alert ID incorporates the sequence. Reconnection must not
 	// reuse an earlier alert ID merely because the stream was replaced.
-	snapshot := nextRegistryAttentionEvent(t, sub)
+	snapshot := nextRegistryAttentionEvent(t, reader)
 	if count, ok := snapshot.Payload.(*taskpb.AttentionNotificationEvent_InboxTaskCount); !ok || count.InboxTaskCount != 0 {
 		t.Fatalf("reconnected snapshot: %v", snapshot)
 	}
 	sendTurn()
-	if event := next(); event.GetSessionTurnEnd() == nil {
+	if event := reader.next(t); event.GetSessionTurnEnd() == nil {
 		t.Fatalf("unexpected replay: %v", event)
 	}
 }
@@ -304,6 +321,37 @@ func TestRuntimeRegistryPublishesGenericApprovalToSessionAttention(t *testing.T)
 	if event, err := newSub.Next(shortRegistryContext(t)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("new subscription replayed a pending approval: event=%+v, err=%v", event, err)
 	}
+}
+
+func TestInboxSubscriptionTracksMaterializedBatchQuestionsWithoutExtraAlerts(t *testing.T) {
+	broker := attentionnotify.NewBroker(attentionnotify.WithBufferSize(1))
+	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
+	engine := newRegistryTestRuntime(t, nil)
+	id := engine.SessionID()
+	registerReady(t, registry, id, engine)
+	t.Cleanup(func() { closeRuntime(registry, id, engine) })
+	registry.WithInboxTaskCount(func(context.Context) (uint32, error) {
+		if len(registry.ListPendingPrompts(id)) > 0 {
+			return 1, nil
+		}
+		return 0, nil
+	})
+	reader := subscribeInbox(t, registry)
+	reader.count(t, 0)
+	projectPendingPromptForTest(registry, id, taskBatchAskRequest(id, "ask-1"))
+	if reader.next(t).GetPending() == nil {
+		t.Fatal("missing batch alert")
+	}
+	reader.count(t, 1)
+	resolvePendingPromptForTest(registry, id, "ask-1")
+	reader.count(t, 0)
+	projectPendingPromptForTest(registry, id, taskBatchAskRequest(id, "ask-2"))
+	reader.count(t, 1)
+	resolvePendingPromptForTest(registry, id, "ask-2")
+	if !resolvedQuestionIDMatches(reader.next(t), registryTestStepID) {
+		t.Fatal("missing batch resolution")
+	}
+	reader.count(t, 0)
 }
 
 func TestRuntimeRegistryResolvesTaskQuestionAttentionWhenLastCandidateFinishes(t *testing.T) {

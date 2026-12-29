@@ -26,6 +26,7 @@ type Broker struct {
 type Subscription struct {
 	sessionID *string
 	ch        chan clientui.AttentionNotificationEvent
+	inbox     chan struct{}
 	broker    *Broker
 	err       error
 }
@@ -54,18 +55,22 @@ func NewBroker(options ...Option) *Broker {
 }
 
 func (b *Broker) SubscribeDesktop() (*Subscription, error) {
-	return b.subscribe(nil)
+	return b.subscribe(nil, nil)
+}
+
+func (b *Broker) SubscribeDesktopWithInbox() (*Subscription, error) {
+	return b.subscribe(nil, make(chan struct{}, 1))
 }
 
 func (b *Broker) SubscribeSession(sessionID string) (*Subscription, error) {
-	return b.subscribe(&sessionID)
+	return b.subscribe(&sessionID, nil)
 }
 
-func (b *Broker) subscribe(sessionID *string) (*Subscription, error) {
+func (b *Broker) subscribe(sessionID *string, inbox chan struct{}) (*Subscription, error) {
 	if b == nil {
 		return nil, fmt.Errorf("attention notification stream is unavailable: %w", serverapi.ErrStreamUnavailable)
 	}
-	sub := &Subscription{broker: b, sessionID: sessionID, ch: make(chan clientui.AttentionNotificationEvent, b.bufferSize)}
+	sub := &Subscription{broker: b, sessionID: sessionID, inbox: inbox, ch: make(chan clientui.AttentionNotificationEvent, b.bufferSize)}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.subscribers[sub] = struct{}{}
@@ -73,6 +78,22 @@ func (b *Broker) subscribe(sessionID *string) (*Subscription, error) {
 		b.closeLocked(sub, io.EOF)
 	}
 	return sub, nil
+}
+
+// InvalidateInbox coalesces changes that do not publish an alert. The wake-up
+// has its own slot so it cannot displace an ordered notification.
+func (b *Broker) InvalidateInbox() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.nextSeq++
+	for sub := range b.subscribers {
+		if sub.inbox != nil {
+			select {
+			case sub.inbox <- struct{}{}:
+			default:
+			}
+		}
+	}
 }
 
 func (b *Broker) PublishPending(notification clientui.AttentionNotification) error {
@@ -156,21 +177,49 @@ func (b *Broker) closeLocked(sub *Subscription, err error) {
 }
 
 func (s *Subscription) Next(ctx context.Context) (clientui.AttentionNotificationEvent, error) {
-	if s == nil {
-		return clientui.AttentionNotificationEvent{}, io.EOF
+	for {
+		alert, _, err := s.NextOrInboxChange(ctx)
+		if err != nil {
+			return clientui.AttentionNotificationEvent{}, err
+		}
+		if alert != nil {
+			return *alert, nil
+		}
 	}
+}
+
+// NextOrInboxChange returns a coalesced change with any queued alert. With no
+// queued alert the caller only refreshes its snapshot.
+func (s *Subscription) NextOrInboxChange(ctx context.Context) (*clientui.AttentionNotificationEvent, bool, error) {
+	if s == nil {
+		return nil, false, io.EOF
+	}
+	var event clientui.AttentionNotificationEvent
+	var ok, changed bool
 	select {
 	case <-ctx.Done():
-		return clientui.AttentionNotificationEvent{}, ctx.Err()
-	case event, ok := <-s.ch:
-		if ok {
-			return event, nil
+		return nil, false, ctx.Err()
+	case event, ok = <-s.ch:
+		select {
+		case <-s.inbox:
+			changed = true
+		default:
 		}
-		if s.err != nil {
-			return clientui.AttentionNotificationEvent{}, serverapi.NormalizeStreamError(s.err)
+	case <-s.inbox:
+		changed = true
+		select {
+		case event, ok = <-s.ch:
+		default:
+			return nil, true, nil
 		}
-		return clientui.AttentionNotificationEvent{}, io.EOF
 	}
+	if ok {
+		return &event, changed, nil
+	}
+	if s.err != nil {
+		return nil, false, serverapi.NormalizeStreamError(s.err)
+	}
+	return nil, false, io.EOF
 }
 
 func (s *Subscription) Close() error {

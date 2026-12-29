@@ -66,7 +66,11 @@ func (r *RuntimeRegistry) SubscribeAttentionNotifications(_ context.Context, req
 	}
 	// Register first. A change during the initial read must still wake the
 	// subscriber, without replaying alerts from before registration.
-	sub, err := r.attentionBroker.SubscribeDesktop()
+	subscribe := r.attentionBroker.SubscribeDesktop
+	if req.GetIncludeInboxTaskCount() {
+		subscribe = r.attentionBroker.SubscribeDesktopWithInbox
+	}
+	sub, err := subscribe()
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +126,12 @@ func (r *RuntimeRegistry) publishPromptAttention(entry *authorityRuntimeEntry, s
 		return
 	}
 	batch := entry.batch
-	if r.attentionBroker == nil || batch.attentionPublished {
+	if r.attentionBroker == nil {
+		return
+	}
+	if batch.attentionPublished {
+		// A later candidate can put the Task back in Inbox without a new alert.
+		r.attentionBroker.InvalidateInbox()
 		return
 	}
 	notification := clientui.AttentionNotification{
@@ -188,10 +197,9 @@ func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot ru
 		return
 	}
 	req := snapshot.Request
-	if isTaskQuestionBatch(req) {
-		return
-	}
-	if req.IsTaskScopedApprovalQuestion() {
+	if isTaskQuestionBatch(req) || req.IsTaskScopedApprovalQuestion() {
+		// The Task can leave Inbox before the batch or approval alert resolves.
+		r.attentionBroker.InvalidateInbox()
 		return
 	}
 	id := clientui.AttentionNotificationID{
