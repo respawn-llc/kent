@@ -111,11 +111,6 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 		t.Fatal(err)
 	}
 	defer sessionAttention.Close()
-	catalogChanges, err := app.WorkflowClient().SubscribeWorkflowProject(t.Context(), &workflowpb.ProjectSubscribeRequest{ProjectId: &binding.ProjectID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer catalogChanges.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	chatfixture.OpenRuntime(t, app.ChatMutationClient(), app.SessionTranscriptClient(), id)
@@ -168,7 +163,13 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 		t.Fatal(ctx.Err())
 	}
 	endCaller()
+	// Subscribe while naming is still gated, after the initial setup.
+	catalogChanges, err := app.WorkflowClient().SubscribeWorkflowProject(ctx, &workflowpb.ProjectSubscribeRequest{ProjectId: &binding.ProjectID})
 	close(releaseNano)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer catalogChanges.Close()
 	record, err := meta.ResolvePersistedSession(ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -207,25 +208,25 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 		}
 		return
 	}
-	// A status change may invalidate the same catalog before naming commits.
-	// Re-read only on an invalidation, just as a subscribed client does.
+	// Group transitions are independent of naming. Require a plain
+	// catalog invalidation before reading the committed title.
 	for {
 		change, err := catalogChanges.Next(ctx)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("saved name did not invalidate Session catalog: %v", err)
 		}
 		if change.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
-			t.Fatalf("saved name did not invalidate Session catalog: %v", change.Resource)
+			t.Fatalf("unexpected resource while waiting for the saved name: %v", change.Resource)
 		}
-		record, err = meta.ResolvePersistedSession(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if record.Meta.Name != nil {
+		if change.SessionGroupEntry == nil {
 			break
 		}
 	}
-	if *record.Meta.Name != "Fix invoice totals" {
+	record, err = meta.ResolvePersistedSession(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Meta.Name == nil || *record.Meta.Name != "Fix invoice totals" {
 		t.Fatalf("saved title = %v", record.Meta.Name)
 	}
 }
