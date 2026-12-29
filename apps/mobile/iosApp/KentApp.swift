@@ -3,16 +3,21 @@ import SwiftUI
 
 @main
 struct KentApp: App {
+    private let host = IosApp()
+
     var body: some Scene {
         WindowGroup {
-            AppRootView().ignoresSafeArea()
+            ComposeRoot(host: host)
+                .ignoresSafeArea()
         }
     }
 }
 
-private struct AppRootView: UIViewControllerRepresentable {
+private struct ComposeRoot: UIViewControllerRepresentable {
+    let host: IosApp
+
     func makeUIViewController(context: Context) -> UIViewController {
-        AppViewControllerKt.AppViewController()
+        host.viewController()
     }
 
     func updateUIViewController(_ controller: UIViewController, context: Context) {}
