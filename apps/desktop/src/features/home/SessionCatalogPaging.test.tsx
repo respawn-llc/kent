@@ -104,6 +104,71 @@ describe("Session catalog grouped infinite scroll", () => {
     },
   );
 
+  it("refreshes, pages and retries Inactive while an Active continuation is pending", async () => {
+    const fixture = catalogFixture();
+    fixture.setGroup(active, sessions("Running", 100, 51));
+    const last = session("Last saved", 1);
+    fixture.setGroup(inactive, [...sessions("History", 200, 50), last]);
+    const geometry = installVirtualizedScrollGeometry(600);
+    let view: ReturnType<typeof renderCatalog> | undefined;
+    try {
+      view = renderCatalog(fixture);
+      await fixture.expectFirstPass();
+      await fixture.open();
+      await fixture.expectFirstPass(3);
+      await settled(fixture);
+      fireEvent.click(await findGroupHeader(inactive));
+      const running = await listForRow("Running 1");
+      const history = await listForRow("History 1");
+      const start = fixture.requests.length;
+      fixture.holdPages(true);
+      scrollToEdge(running, "end");
+      await fixture.expectCalls(start + 1);
+      const pending = fixture.requests[start];
+      if (pending === undefined) throw new Error("Expected the Active continuation.");
+      expect(pending.request).toMatchObject({ group: active, offset: 50 });
+      fixture.holdPages(false);
+
+      await fixture.emit(last);
+      await waitFor(() => {
+        expect(fixture.queryClient.isFetching()).toBe(1);
+        expect(
+          fixture.requests
+            .slice(start + 1)
+            .map(({ request }) => request.group)
+            .sort(),
+        ).toEqual([attention, inactive].sort());
+      });
+      fixture.failNextPage(inactive, 50);
+      scrollToEdge(history, "end");
+      fireEvent.click(await within(history).findByRole("button", { name: appI18n.t("app.retry") }));
+      expect(await within(history).findByRole("button", { name: "Last saved" })).toBeVisible();
+      expect(offsets(fixture, "inactive")).toEqual([0, 50]);
+      expect(offsets(fixture, "active")).toEqual([0]);
+
+      await act(async () => {
+        pending.release();
+      });
+      await settled(fixture);
+      const groupOffsets = (group: Group) =>
+        fixture.requests
+          .slice(start)
+          .filter(({ request }) => request.group === group)
+          .map(({ request }) => request.offset);
+      expect(groupOffsets(active)).toEqual([50, 0, 50]);
+      expect(groupOffsets(inactive)).toEqual([0, 50, 50]);
+    } finally {
+      try {
+        fixture.holdPages(false);
+        view?.unmount();
+        fixture.queryClient.clear();
+        await fixture.release(0);
+      } finally {
+        geometry.restore();
+      }
+    }
+  });
+
   it("refreshes the retained Session pages when returning from Subagents", async () => {
     const fixture = catalogFixture();
     fixture.queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 4_000 } });

@@ -95,38 +95,30 @@ function createHomeSessionCatalogModel(
   } as const;
   const resetGroups = new Set<SessionGroup>();
   let disposed = false;
-  const isDisposed = () => disposed;
-  let refreshing = false;
-  let pendingRefresh = false;
+  const pendingRefresh = new Set<SessionGroup>();
+
+  const refresh = async (group: SessionGroup) => {
+    if (pendingRefresh.has(group)) return;
+    const observer = groups[group].observer;
+    const query = observer.getCurrentQuery();
+    if (query.state.fetchStatus === "fetching") {
+      // Coalesce signals during this group's read. A failed read also needs
+      // a fresh pass, and no other group's paging should wait for it.
+      pendingRefresh.add(group);
+      await Promise.allSettled([query.promise]);
+      pendingRefresh.delete(group);
+      if (disposed) return;
+    }
+    await observer.refetch({ cancelRefetch: false });
+  };
 
   const refreshAll = () => {
     if (disposed || !enabled) return;
-    pendingRefresh = true;
-    if (refreshing) return;
-    refreshing = true;
-    void (async () => {
-      while (pendingRefresh && !isDisposed()) {
-        // A signal received during an existing read requires a new pass.
-        await Promise.allSettled(
-          sessionGroups.map(async (group) => {
-            const query = groups[group].observer.getCurrentQuery();
-            return query.state.fetchStatus === "fetching" ? query.promise : undefined;
-          }),
-        );
-        if (isDisposed()) return;
-        pendingRefresh = false;
-        await Promise.allSettled(
-          sessionGroups.map(async (group) => groups[group].observer.refetch({ cancelRefetch: false })),
-        );
-      }
-    })().finally(() => {
-      refreshing = false;
-      if (pendingRefresh && !disposed) refreshAll();
-    });
+    for (const group of sessionGroups) void refresh(group);
   };
 
   const read = (group: SessionGroup, direction: "next" | "previous" | "retry") => {
-    if (disposed || !enabled || pendingRefresh) return false;
+    if (disposed || !enabled || pendingRefresh.has(group)) return false;
     const observer = groups[group].observer;
     const current = observer.getCurrentResult();
     if (current.isFetching) return false;
@@ -146,7 +138,7 @@ function createHomeSessionCatalogModel(
   };
 
   const resetEmptyWindow = (group: SessionGroup) => {
-    if (disposed || !enabled || pendingRefresh) return;
+    if (disposed || !enabled || pendingRefresh.has(group)) return;
     const current = groups[group].observer.getCurrentResult();
     if (!current.isSuccess || current.isFetching) return;
     const { pages, pageParams } = current.data;
