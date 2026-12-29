@@ -476,11 +476,13 @@ func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shellt
 	resource.mu.Lock()
 	current := resource.current
 	resource.mu.Unlock()
-	workflowExecution := false
+	var workflowExecution bool
 	if current != nil {
 		_, workflowExecution = current.scope.Workflow()
+	} else if queueNotice {
+		workflowExecution = resourceSessionHasWorkflowContract(resource)
 	}
-	workflowNoticeOnly := queueNotice && (workflowExecution || resourceSessionHasWorkflowContract(resource))
+	workflowNoticeOnly := queueNotice && workflowExecution
 	startChatTurn := queueNotice && current == nil && !workflowNoticeOnly
 	err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
 		switch {

@@ -42,7 +42,8 @@ func (e *Engine) setGenerationContext(generation generationContext) {
 }
 
 type compactionOutput struct {
-	workflowInputRevision *int64
+	workflowInputEnd      *int
+	backgroundNotices     []llm.ResponseItem
 	preservedInstructions *session.CompactionPreservedInstructions
 	summary               []llm.ResponseItem
 	continuingCurrentNode *workflow.CurrentNodeReference
@@ -258,7 +259,7 @@ func (e *Engine) installGenerationContext(record session.EventRecord) ([]ChatEnt
 }
 
 func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutput, error) {
-	output := compactionOutput{preservedInstructions: record.PreservedInstructions, workflowInputRevision: record.WorkflowInputRevision}
+	output := compactionOutput{preservedInstructions: record.PreservedInstructions}
 	if record.ContinuingCurrentNode != nil {
 		reference, err := record.ContinuingCurrentNode.Reference()
 		if err != nil {
@@ -271,6 +272,10 @@ func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutpu
 		return compactionOutput{}, err
 	}
 	output.summary = summary
+	output.backgroundNotices, err = restoredProviderHistory(record.BackgroundNotices)
+	if err != nil {
+		return compactionOutput{}, err
+	}
 	if record.PreservedUserMessage != nil {
 		message, err := llmMessageFromSessionRecord(*record.PreservedUserMessage)
 		if err != nil {
@@ -289,7 +294,10 @@ func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutpu
 }
 
 func compactedOutputRecord(output compactionOutput) (session.CompactedOutput, error) {
-	record := session.CompactedOutput{PreservedInstructions: output.preservedInstructions, WorkflowInputRevision: output.workflowInputRevision}
+	record := session.CompactedOutput{
+		PreservedInstructions: output.preservedInstructions,
+		BackgroundNotices:     sessionProviderHistory(output.backgroundNotices),
+	}
 	if node := output.continuingCurrentNode; node != nil {
 		record.ContinuingCurrentNode = &session.CompactionCurrentNode{TaskID: node.TaskID, NodeID: node.NodeID}
 		if branch, present := node.TransitionBranchKey(); present {

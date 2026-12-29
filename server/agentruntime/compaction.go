@@ -343,10 +343,7 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, errCompactionDisabledModeNone
 	}
 
-	input, replacementEnd, workflowInputRevision, err := e.compactionInput(mode)
-	if err != nil {
-		return compactionResult{}, session.CommitReceipt{}, err
-	}
+	input, replacementEnd, appendPosition := e.transcriptRuntimeState().snapshotWithAppendPosition()
 	if len(input) == 0 {
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
@@ -461,8 +458,9 @@ func (e *Engine) compactNow(
 		return compactionResult{}, session.CommitReceipt{}, compactionFailure(result, err)
 	}
 
-	output := compactionOutput{
-		summary: result.items, workflowInputRevision: workflowInputRevision,
+	output := compactionOutput{summary: result.items}
+	if mode == compactionModeWorkflowPostCompletion {
+		output.workflowInputEnd = &appendPosition
 	}
 	if mode != compactionModeWorkflowPostCompletion && !e.WorkflowCompleted() {
 		if execution, active := e.currentNodeExecutionConfig(); active {

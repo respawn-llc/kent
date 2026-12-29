@@ -11,57 +11,17 @@ import (
 	"core/shared/transcriptmodel"
 )
 
-// The notices already own their transcript rows. Carry only their provider
-// items across the replacement, from the first record outside the snapshot
-// through the last record before the replacement.
-func (e *Engine) workflowNoticeTail(output *compactionOutput, endOffset *int64) ([]llm.ResponseItem, error) {
-	if output == nil || output.workflowInputRevision == nil {
-		return nil, nil
-	}
-	revision := *output.workflowInputRevision
-	stop := func(record session.EventRecord) bool { return record.Seq() <= revision+1 }
-	var window session.EventRecordWindow
-	var err error
-	if endOffset == nil {
-		window, err = e.eventLog.ReadNewestSegmentBackward(stop)
-	} else {
-		window, err = e.eventLog.ReadSegmentBackward(*endOffset, stop)
-	}
-	if err != nil {
-		return nil, err
-	}
-	var notices []llm.Message
-	for _, record := range window.Records {
-		if record.Seq() <= revision {
-			continue
-		}
-		payload, err := record.Payload()
-		if err != nil {
-			return nil, err
-		}
-		message, ok := payload.(session.MessageRecord)
-		if !ok || message.MessageType == nil || *message.MessageType != session.MessageTypeBackgroundNotice {
-			continue
-		}
-		notice, err := llmMessageFromSessionRecord(message)
-		if err != nil {
-			return nil, err
-		}
-		notices = append(notices, notice)
-	}
-	return llm.ItemsFromMessages(notices), nil
-}
-
 // Both live commits and bounded restoration install the same durable generation.
 // Preparation changes readiness, not the completed compaction's lifecycle.
-func (e *Engine) installHistoryReplacement(record session.EventRecord, replacement historyReplacementPayload, tail []llm.ResponseItem) ([]ChatEntry, error) {
+func (e *Engine) installHistoryReplacement(record session.EventRecord, replacement historyReplacementPayload) ([]ChatEntry, error) {
 	entries, err := committedCompactionEntries(record, transcriptEntriesFromHistoryReplacement(replacement))
 	if err != nil {
 		return nil, err
 	}
 	if replacement.Output != nil {
 		e.setGenerationContext(pendingGenerationContext{replacement: replacement})
-		e.transcriptRuntimeState().BeginGeneration(*replacement.CommittedEntryStart, entries, tail)
+		// The original commits already own the transcript rows.
+		e.transcriptRuntimeState().BeginGeneration(*replacement.CommittedEntryStart, entries, replacement.Output.backgroundNotices)
 	} else {
 		e.setGenerationContext(preparedGenerationContext{})
 		e.transcriptRuntimeState().ReplaceHistoryAtCommittedEntryStart(

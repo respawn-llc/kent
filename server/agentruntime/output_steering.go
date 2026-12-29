@@ -614,12 +614,13 @@ func (e *outputReducer) ReasoningDelta(delta llm.ReasoningSummaryDelta) error {
 }
 
 func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacementPayload) (session.CommitReceipt, error) {
-	tail, err := e.workflowNoticeTail(payload.Output, nil)
-	if err != nil {
-		return session.CommitReceipt{}, fmt.Errorf("project workflow compaction notices: %w", err)
-	}
-	if payload.Output != nil && len(tail) == 0 {
-		payload.Output.workflowInputRevision = nil
+	if output := payload.Output; output != nil && output.workflowInputEnd != nil {
+		notices, err := e.transcriptRuntimeState().backgroundNoticesSince(*output.workflowInputEnd)
+		if err != nil {
+			return session.CommitReceipt{}, err
+		}
+		output.backgroundNotices = notices
+		output.workflowInputEnd = nil
 	}
 	projectedStart := e.CommittedTranscriptEntryCount()
 	payload.CommittedEntryStart = &projectedStart
@@ -642,7 +643,7 @@ func (e *outputReducer) replaceHistoryRaw(stepID string, payload historyReplacem
 		return receipt, appendErr
 	}
 	e.invalidateCompactedRuntime()
-	entries, installErr := e.installHistoryReplacement(appended, payload, tail)
+	entries, installErr := e.installHistoryReplacement(appended, payload)
 	if installErr != nil {
 		return receipt, errors.Join(appendErr, installErr)
 	}

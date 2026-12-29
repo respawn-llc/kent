@@ -18,6 +18,7 @@ import (
 	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/runtimeids"
+	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 
@@ -197,6 +198,19 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	fixture.client.compactionResponses = []llm.CompactionResponse{
 		remoteCompactionReplacement(1_000, 100, 200_000),
 	}
+	if err := fixture.engine.Close(); err != nil {
+		t.Fatalf("close source engine before configuring Thinking history: %v", err)
+	}
+	update := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
+		Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("high"),
+	}})[0]
+	log := mustMaterializeTestEventLog(t, fixture.store)
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.ConfigurationUpdateRecord{
+		Item: sessionProviderHistoryItemFromLLM(update),
+	}); err != nil {
+		t.Fatalf("persist native Thinking update: %v", err)
+	}
+	fixture.engine = mustNewTestEngine(t, fixture.store, fixture.client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	commitNotice := func(id string) {
 		receipt, err := fixture.engine.steerRuntimeWithCommitReceipt(
 			steering.BackgroundNotice[*outputReducer](BackgroundShellEvent{
@@ -207,6 +221,7 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 			t.Fatalf("commit passive Background Notice: receipt=%+v error=%v", receipt, err)
 		}
 	}
+	commitNotice("before")
 	fixture.client.onCompact = func() { commitNotice("during") }
 
 	var receipt session.CommitReceipt
@@ -246,6 +261,27 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 		t.Fatalf("close source engine: %v", err)
 	}
 	reopenedStore := mustOpenFileTestSession(t, fixture.store.Dir())
+	clone, err := session.CloneSession(mustMaterializeTestEventLog(t, reopenedStore), new("workflow clone"),
+		sessioncontract.SessionCategoryMain, session.ForkThinking{Desired: "medium", PreserveNativeUpdates: false})
+	if err != nil {
+		t.Fatalf("clone pending workflow handoff: %v", err)
+	}
+	var clonedThinkingUpdates int
+	if err := mustMaterializeTestEventLog(t, clone).WalkRecords(func(record session.EventRecord) error {
+		payload, err := record.Payload()
+		if err != nil {
+			return err
+		}
+		if _, ok := payload.(session.ConfigurationUpdateRecord); ok {
+			clonedThinkingUpdates++
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("inspect cloned Thinking history: %v", err)
+	}
+	if clonedThinkingUpdates != 0 {
+		t.Fatalf("cloned native Thinking updates = %d, want none", clonedThinkingUpdates)
+	}
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if !reopened.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("passive Background Notice consumed the restored post-completion boundary")
@@ -254,27 +290,34 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 		reopened.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("restored boundary did not have one successful consumption")
 	}
-	resumedRequest := buildActiveTurnRequestForTest(t, reopened, nil, true)
-	var backgroundNotices []string
-	preparedSummaries := 0
-	for _, item := range resumedRequest.Items {
-		if item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil &&
-			*item.MessageType == llm.MessageTypeBackgroundNotice {
-			backgroundNotices = append(backgroundNotices, *item.Name)
+	checkNotices := func(t *testing.T, engine *Engine) {
+		t.Helper()
+		resumedRequest := buildActiveTurnRequestForTest(t, engine, nil, true)
+		var backgroundNotices []string
+		preparedSummaries := 0
+		for _, item := range resumedRequest.Items {
+			if item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil &&
+				*item.MessageType == llm.MessageTypeBackgroundNotice {
+				backgroundNotices = append(backgroundNotices, *item.Name)
+			}
+			if item.Type == llm.ResponseItemTypeCompaction ||
+				item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil &&
+					*item.MessageType == llm.MessageTypeCompactionSummary {
+				preparedSummaries++
+			}
 		}
-		if item.Type == llm.ResponseItemTypeCompaction ||
-			item.Type == llm.ResponseItemTypeMessage && item.MessageType != nil &&
-				*item.MessageType == llm.MessageTypeCompactionSummary {
-			preparedSummaries++
+		if !reflect.DeepEqual(backgroundNotices, []string{"during", "after"}) || preparedSummaries != 1 {
+			t.Fatalf(
+				"request has background notices=%v and prepared summaries=%d, want both in order and one summary",
+				backgroundNotices,
+				preparedSummaries,
+			)
 		}
 	}
-	if !reflect.DeepEqual(backgroundNotices, []string{"during", "after"}) || preparedSummaries != 1 {
-		t.Fatalf(
-			"reopened request has background notices=%v and prepared summaries=%d, want both in order and one summary",
-			backgroundNotices,
-			preparedSummaries,
-		)
-	}
+	checkNotices(t, reopened)
+	t.Run("cloned generation", func(t *testing.T) {
+		checkNotices(t, mustNewTestEngine(t, clone, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"}))
+	})
 
 	stepID = runtimeTestStepID("ordinary-replacement")
 	stepID, restoreStep := holdActiveTestRun(t, reopened, ActiveKindUserTurn)
