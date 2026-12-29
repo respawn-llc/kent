@@ -161,8 +161,7 @@ func TestTaskStartDefaultBranchResolutionFailureRoundTrip(t *testing.T) {
 	defer func() { _ = remote.Close() }()
 
 	response, err := remote.StartWorkflowTask(t.Context(), &taskpb.StartRequest{
-		TaskId:           uuid.NewString(),
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: uuid.NewString(),
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_DEFAULT_BRANCH,
 		},

@@ -180,11 +180,10 @@ const (
 )
 
 type TaskExecutionRootPreparationRequest struct {
-	Purpose          TaskExecutionRootPreparationPurpose
-	TaskID           workflow.TaskID
-	SetupOperationID *worktreecontract.SetupOperationID
-	Snapshot         workflowstore.ExecutionTargetSnapshot
-	BranchName       *string
+	Purpose    TaskExecutionRootPreparationPurpose
+	TaskID     workflow.TaskID
+	Snapshot   workflowstore.ExecutionTargetSnapshot
+	BranchName *string
 }
 
 type TaskWorktreeMaterialization struct {
@@ -192,16 +191,7 @@ type TaskWorktreeMaterialization struct {
 	Worktree                 *worktreepb.TopologyEntry
 	Created                  bool
 	CreatedBranch            bool
-	SetupResult              WorktreeSetupResult
 }
-
-type WorktreeSetupResult uint8
-
-const (
-	SetupNoTargetPreparation WorktreeSetupResult = iota
-	SetupNoConfiguredScript
-	SetupCompleted
-)
 
 type boundManagedTaskWorktree struct {
 	materialization TaskWorktreeMaterialization
@@ -222,8 +212,7 @@ func (s *Service) prepareTaskSetup(b boundManagedTaskWorktree, settings config.W
 			WorkspaceID: b.workspace.WorkspaceID,
 			WorktreeID:  b.record.ID,
 		},
-		CreatedBranch:    b.materialization.CreatedBranch,
-		RetainedWorktree: b.materialization.Worktree,
+		CreatedBranch: b.materialization.CreatedBranch,
 	})
 }
 
@@ -466,21 +455,22 @@ func (s *Service) prepareTaskTarget(ctx context.Context, task sqlitegen.TaskReco
 			if err := s.refreshTaskCheckout(ctx, &bound); err != nil {
 				return TaskWorktreeMaterialization{}, err
 			}
-			ready, err := s.metadata.Queries().TaskWorktreeSetupSucceeded(ctx, record.ID)
+			marker, err := s.taskSetupMarker(ctx, bound.record)
 			if err != nil {
-				return bound.materialization, fmt.Errorf("read Task Worktree setup outcome: %w", err)
+				return bound.materialization, err
 			}
-			if ready {
-				bound.materialization.SetupResult = SetupCompleted
+			if _, err := os.Lstat(marker); err == nil {
 				return bound.materialization, nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return bound.materialization, err
 			}
 			settings, err := s.worktreeSetupSettings(workspace.RootPath)
 			if err != nil {
 				return bound.materialization, err
 			}
-			return s.runTaskSetup(ctx, bound, req.SetupOperationID, settings, req.Purpose)
+			return s.runTaskSetup(ctx, bound, settings, req.Purpose)
 		}
-		previous, err = s.releaseProvisionalTaskWorktree(ctx, task, workspace, record)
+		previous, err = s.releaseProvisionalTaskWorktree(ctx, &task, workspace, record)
 		if err != nil {
 			return TaskWorktreeMaterialization{}, err
 		}
@@ -514,12 +504,11 @@ func (s *Service) prepareManagedTaskWorktree(
 		return TaskWorktreeMaterialization{}, err
 	}
 	return s.createManagedTaskWorktree(ctx, managedTaskWorktreeCreationRequest{
-		Task:             task,
-		Workspace:        workspace,
-		CreateSpec:       CreateSpec{BaseRef: strings.TrimSpace(*req.Snapshot.CommitOID), CreateBranch: true, BranchName: branchName.Name()},
-		Root:             root,
-		SetupOperationID: req.SetupOperationID,
-		Purpose:          req.Purpose,
+		Task:       task,
+		Workspace:  workspace,
+		CreateSpec: CreateSpec{BaseRef: strings.TrimSpace(*req.Snapshot.CommitOID), CreateBranch: true, BranchName: branchName.Name()},
+		Root:       root,
+		Purpose:    req.Purpose,
 	})
 }
 
@@ -583,11 +572,15 @@ func (m TaskWorktreeMaterialization) ManagedRoot() *workflowstore.ManagedExecuti
 
 func (s *Service) releaseProvisionalTaskWorktree(
 	ctx context.Context,
-	task sqlitegen.TaskRecord,
+	task *sqlitegen.TaskRecord,
 	workspace taskSourceWorkspace,
 	record metadata.WorktreeRecord,
 ) (*worktreepb.RetainedPreviousWorktree, error) {
 	recorded, err := worktreeGitMetadataFromRecord(record)
+	if err != nil {
+		return nil, err
+	}
+	pending, err := recorded.taskBranch(record.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -603,19 +596,26 @@ func (s *Service) releaseProvisionalTaskWorktree(
 	}
 	topology := registeredTopologyEntry(syncedWorktree{record: record, git: live})
 	branchName, named := worktreeNamedBranch(live)
-	if safelyRecreatable {
-		if record.CreatedBranch && !named {
-			return nil, &ManagedWorktreeIdentityError{Kind: ManagedWorktreeIdentityErrorDetachedHead}
-		}
-		if err := s.git.Remove(ctx, workspace.RootPath, record.CanonicalRoot, false); err != nil {
-			return nil, err
-		}
+	if safelyRecreatable && record.CreatedBranch && !named {
+		return nil, &ManagedWorktreeIdentityError{Kind: ManagedWorktreeIdentityErrorDetachedHead}
 	}
-	if err := s.unbindTaskManagedWorktree(ctx, task); err != nil {
+	task.ManagedWorktreeID = sql.NullString{}
+	task.PendingInitialManagedBranchName = sql.NullString{String: pending.Name(), Valid: true}
+	updated, err := s.metadata.Queries().UpdateTaskManagedWorktree(ctx, sqlitegen.UpdateTaskManagedWorktreeParams{
+		ID: task.ID, PendingInitialManagedBranchName: task.PendingInitialManagedBranchName,
+		UpdatedAtUnixMs: time.Now().UTC().UnixMilli(),
+	})
+	if err != nil {
 		return nil, err
+	}
+	if updated != 1 {
+		return nil, sql.ErrNoRows
 	}
 	if !safelyRecreatable {
 		return &worktreepb.RetainedPreviousWorktree{Worktree: topology.GetRegistered()}, nil
+	}
+	if err := s.git.Remove(ctx, workspace.RootPath, record.CanonicalRoot, false); err != nil {
+		return nil, err
 	}
 	if record.CreatedBranch {
 		if err := s.git.deleteBranch(ctx, workspace.RootPath, branchName, true); err != nil {
@@ -626,21 +626,6 @@ func (s *Service) releaseProvisionalTaskWorktree(
 		return nil, err
 	}
 	return nil, nil
-}
-
-func (s *Service) unbindTaskManagedWorktree(ctx context.Context, task sqlitegen.TaskRecord) error {
-	updated, err := s.metadata.Queries().UpdateTaskManagedWorktree(ctx, sqlitegen.UpdateTaskManagedWorktreeParams{
-		ID:                task.ID,
-		ManagedWorktreeID: sql.NullString{},
-		UpdatedAtUnixMs:   time.Now().UTC().UnixMilli(),
-	})
-	if err != nil {
-		return err
-	}
-	if updated != 1 {
-		return sql.ErrNoRows
-	}
-	return nil
 }
 
 func (s *Service) RestoreLockedTaskWorktree(ctx context.Context, req workflow.ExecutionTargetRestoreRequest) (TaskWorktreeMaterialization, error) {
@@ -714,7 +699,7 @@ func (s *Service) resolveLockedTaskWorktree(ctx context.Context, req workflow.Ex
 	if err != nil {
 		var identityErr *ManagedWorktreeIdentityError
 		if errors.As(err, &identityErr) && identityErr.Kind == ManagedWorktreeIdentityErrorRootMissing {
-			return s.resolveMissingLockedTaskWorktree(ctx, req, task, workspace, record)
+			return s.resolveMissingLockedTaskWorktree(ctx, task, workspace, record)
 		}
 		return nil, lockedTaskWorktreeIdentityError(err)
 	}
@@ -830,16 +815,15 @@ func (s *Service) refreshTaskCheckout(ctx context.Context, bound *boundManagedTa
 }
 
 type managedTaskWorktreeCreationRequest struct {
-	Purpose          TaskExecutionRootPreparationPurpose
-	Task             sqlitegen.TaskRecord
-	Workspace        taskSourceWorkspace
-	CreateSpec       CreateSpec
-	Root             string
-	SetupOperationID *worktreecontract.SetupOperationID
-	ExistingRecord   *metadata.WorktreeRecord
+	Purpose        TaskExecutionRootPreparationPurpose
+	Task           sqlitegen.TaskRecord
+	Workspace      taskSourceWorkspace
+	CreateSpec     CreateSpec
+	Root           string
+	ExistingRecord *metadata.WorktreeRecord
 }
 
-func (s *Service) resolveMissingLockedTaskWorktree(ctx context.Context, req workflow.ExecutionTargetRestoreRequest, task sqlitegen.TaskRecord, workspace taskSourceWorkspace, record metadata.WorktreeRecord) (func(context.Context) (TaskWorktreeMaterialization, error), error) {
+func (s *Service) resolveMissingLockedTaskWorktree(ctx context.Context, task sqlitegen.TaskRecord, workspace taskSourceWorkspace, record metadata.WorktreeRecord) (func(context.Context) (TaskWorktreeMaterialization, error), error) {
 	if _, err := s.managedRoots.resolveExplicitRoot(record.CanonicalRoot, workspace.RootPath); err != nil {
 		return nil, &lockedTaskWorktreeError{Cause: serverapi.WorkflowLockedExecutionTargetCauseInvalidRoot, Err: err}
 	}
@@ -869,7 +853,7 @@ func (s *Service) resolveMissingLockedTaskWorktree(ctx context.Context, req work
 		return s.createManagedTaskWorktree(ctx, managedTaskWorktreeCreationRequest{
 			Task: task, Workspace: workspace,
 			CreateSpec: CreateSpec{BaseRef: branchName}, Root: record.CanonicalRoot,
-			SetupOperationID: req.SetupOperationID, ExistingRecord: &record,
+			ExistingRecord: &record,
 		})
 	}, nil
 }
@@ -914,8 +898,12 @@ func persistedTaskWorktreeBranch(record metadata.WorktreeRecord) (localBranch, e
 	if err != nil {
 		return localBranch{}, err
 	}
+	return persisted.taskBranch(record.ID)
+}
+
+func (persisted GitWorktree) taskBranch(id string) (localBranch, error) {
 	if persisted.RecordedBranch == nil {
-		return localBranch{}, fmt.Errorf("task Worktree %q has no persisted named branch", record.ID)
+		return localBranch{}, fmt.Errorf("task Worktree %q has no persisted named branch", id)
 	}
 	return *persisted.RecordedBranch, nil
 }
@@ -983,7 +971,7 @@ func (s *Service) createManagedTaskWorktree(ctx context.Context, req managedTask
 	if err != nil {
 		return TaskWorktreeMaterialization{}, err
 	}
-	return s.runTaskSetup(ctx, bound, req.SetupOperationID, setupSettings, req.Purpose)
+	return s.runTaskSetup(ctx, bound, setupSettings, req.Purpose)
 }
 
 func (s *Service) registerTaskWorktree(ctx context.Context, req managedTaskWorktreeCreationRequest, record metadata.WorktreeRecord) error {
@@ -1118,28 +1106,40 @@ func (s *Service) createManagedTaskWorktreeCheckout(ctx context.Context, req man
 	}, nil
 }
 
+func (s *Service) taskSetupMarker(ctx context.Context, record metadata.WorktreeRecord) (string, error) {
+	// Git removes this private directory when the checkout is removed, even if
+	// a later checkout reuses its path, branch and Kent registration.
+	dir, err := s.git.gitPath(ctx, record.CanonicalRoot, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "kent-setup-"+record.ID), nil
+}
+
 func (s *Service) runTaskSetup(
-	ctx context.Context, bound boundManagedTaskWorktree, id *worktreecontract.SetupOperationID,
+	ctx context.Context, bound boundManagedTaskWorktree,
 	settings config.WorktreeSettings, purpose TaskExecutionRootPreparationPurpose,
 ) (TaskWorktreeMaterialization, error) {
 	attempt, err := s.prepareTaskSetup(bound, settings)
 	materialized := bound.materialization
 	if err == nil {
 		if attempt == nil {
-			materialized.SetupResult = SetupNoConfiguredScript
 			return materialized, nil
 		}
-		err = s.executeSetupAttempt(ctx, *attempt, id)
+		err = s.runSetupScript(ctx, *attempt)
 		if err == nil {
 			if err := s.refreshTaskCheckout(ctx, &bound); err != nil {
 				return materialized, err
 			}
 			if !bound.task.ExecutionTargetMode.Valid {
-				if err := s.metadata.Queries().RecordTaskWorktreeSetupSuccess(ctx, bound.record.ID); err != nil {
+				marker, err := s.taskSetupMarker(ctx, bound.record)
+				if err != nil {
+					return materialized, err
+				}
+				if err := os.Mkdir(marker, 0o700); err != nil {
 					return materialized, fmt.Errorf("record Task Worktree setup success: %w", err)
 				}
 			}
-			bound.materialization.SetupResult = SetupCompleted
 			return bound.materialization, nil
 		}
 	}
@@ -1152,20 +1152,6 @@ func (s *Service) runTaskSetup(
 		retained.Details.RecoveryDisposition = worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_FRESH_REPLACEMENT
 	}
 	return materialized, retained
-}
-
-func TaskSetupFailure(err error) *worktreepb.SetupFailed {
-	var retained *worktreecontract.SetupRetainedError
-	if !errors.As(err, &retained) {
-		return nil
-	}
-	details := retained.Details
-	failed := setupFailureFromError(retained, details.Worktree)
-	failed.ScriptPath = &details.ScriptPath
-	failed.Diagnostic = details.Diagnostic
-	failed.RecoveryDisposition = details.RecoveryDisposition
-	failed.RetainedPreviousWorktree = details.RetainedPreviousWorktree
-	return failed
 }
 
 func (s *Service) classifyInitialTaskBranchAddFailure(
@@ -1653,9 +1639,8 @@ func (s *Service) createWorktree(ctx context.Context, req *worktreepb.CreateRequ
 			WorkspaceID: workspaceCtx.WorkspaceID,
 			WorktreeID:  created.record.ID,
 		},
-		CreatedBranch:    createdBranch,
-		RetainedWorktree: retainedWorktree,
-	}); err != nil {
+		CreatedBranch: createdBranch,
+	}, retainedWorktree.GetRegistered()); err != nil {
 		scriptPath, ok := setupScriptPathFromError(err)
 		if !ok {
 			return nil, err
@@ -1862,15 +1847,12 @@ type setupExecutionRequest struct {
 	WorktreeRoot        string
 	ScriptPayload       setupScriptPayload
 	CreatedBranch       bool
-	RetainedWorktree    *worktreepb.TopologyEntry
 }
 
 type preparedSetupAttempt struct {
-	started        *worktreepb.SetupStarted
 	scriptPath     string
 	payload        setupScriptPayload
 	timeoutSeconds int
-	retained       *worktreepb.TopologyEntry
 }
 
 func (s *Service) prepareSetupAttempt(req setupExecutionRequest) (*preparedSetupAttempt, error) {
@@ -1906,15 +1888,9 @@ func (s *Service) prepareSetupAttempt(req setupExecutionRequest) (*preparedSetup
 		CreatedBranch:       req.CreatedBranch,
 	}
 	return &preparedSetupAttempt{
-		started: &worktreepb.SetupStarted{
-			SourceWorkspaceRoot: payload.SourceWorkspaceRoot,
-			WorktreeRoot:        payload.WorktreeRoot,
-			ScriptPath:          scriptPath,
-		},
 		scriptPath:     scriptPath,
 		payload:        payload,
 		timeoutSeconds: settings.SetupTimeoutSeconds,
-		retained:       req.RetainedWorktree,
 	}, nil
 }
 
@@ -1974,16 +1950,6 @@ func (i *GitInspector) probeRecreationUnchanged(ctx context.Context, root string
 	return !empty, err
 }
 
-func (s *Service) executeSetupAttempt(ctx context.Context, attempt preparedSetupAttempt, id *worktreecontract.SetupOperationID) error {
-	if id != nil {
-		s.publishSetupEvent(&worktreepb.SetupEvent{
-			SetupOperationId: id.String(),
-			Phase:            &worktreepb.SetupEvent_Started{Started: attempt.started},
-		})
-	}
-	return s.runSetupScript(ctx, attempt.scriptPath, attempt.payload, attempt.timeoutSeconds)
-}
-
 func setupFailureFromError(err error, retained *worktreepb.RegisteredFacts) *worktreepb.SetupFailed {
 	failed := &worktreepb.SetupFailed{
 		RecoveryDisposition: worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_RETRY_EXISTING,
@@ -2028,7 +1994,7 @@ func setupFailureFromError(err error, retained *worktreepb.RegisteredFacts) *wor
 	return failed
 }
 
-func (s *Service) runSetupForWorktree(ctx context.Context, operationID worktreecontract.SetupOperationID, req setupExecutionRequest) error {
+func (s *Service) runSetupForWorktree(ctx context.Context, operationID worktreecontract.SetupOperationID, req setupExecutionRequest, retained *worktreepb.RegisteredFacts) error {
 	attempt, err := s.prepareSetupAttempt(req)
 	if err != nil {
 		s.publishSetupEvent(&worktreepb.SetupEvent{
@@ -2040,7 +2006,7 @@ func (s *Service) runSetupForWorktree(ctx context.Context, operationID worktreec
 					Cause: &worktreepb.SetupFailureCause_Operational{Operational: &emptypb.Empty{}},
 				},
 				Diagnostic:       err.Error(),
-				RetainedWorktree: req.RetainedWorktree.GetRegistered(),
+				RetainedWorktree: retained,
 			}},
 		})
 		return err
@@ -2048,11 +2014,19 @@ func (s *Service) runSetupForWorktree(ctx context.Context, operationID worktreec
 	if attempt == nil {
 		return nil
 	}
-	if err := s.executeSetupAttempt(ctx, *attempt, &operationID); err != nil {
+	s.publishSetupEvent(&worktreepb.SetupEvent{
+		SetupOperationId: operationID.String(),
+		Phase: &worktreepb.SetupEvent_Started{Started: &worktreepb.SetupStarted{
+			SourceWorkspaceRoot: attempt.payload.SourceWorkspaceRoot,
+			WorktreeRoot:        attempt.payload.WorktreeRoot,
+			ScriptPath:          attempt.scriptPath,
+		}},
+	})
+	if err := s.runSetupScript(ctx, *attempt); err != nil {
 		s.publishSetupEvent(&worktreepb.SetupEvent{
 			SetupOperationId: operationID.String(),
 			Phase: &worktreepb.SetupEvent_Failed{
-				Failed: setupFailureFromError(err, attempt.retained.GetRegistered()),
+				Failed: setupFailureFromError(err, retained),
 			},
 		})
 		return err
@@ -2080,7 +2054,8 @@ func (s *Service) worktreeSetupSettings(sourceWorkspaceRoot string) (config.Work
 	return settings, nil
 }
 
-func (s *Service) runSetupScript(ctx context.Context, scriptPath string, payload setupScriptPayload, timeoutSeconds int) error {
+func (s *Service) runSetupScript(ctx context.Context, attempt preparedSetupAttempt) error {
+	scriptPath, payload, timeoutSeconds := attempt.scriptPath, attempt.payload, attempt.timeoutSeconds
 	setupCtx := ctx
 	var cancel context.CancelFunc
 	if timeoutSeconds > 0 {
@@ -2152,10 +2127,6 @@ func (s *Service) publishSetupEvent(evt *worktreepb.SetupEvent) {
 		return
 	}
 	s.setupBroker.Publish(evt)
-}
-
-func (s *Service) PublishWorkflowTaskSetupEvent(evt *worktreepb.SetupEvent) {
-	s.publishSetupEvent(evt)
 }
 
 type setupScriptError struct {

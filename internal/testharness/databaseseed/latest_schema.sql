@@ -1,7 +1,3 @@
-CREATE TABLE task_worktree_setup_successes (
-    worktree_id TEXT PRIMARY KEY NOT NULL REFERENCES worktrees(id) ON DELETE CASCADE
-);
-
 CREATE TABLE workflow_sources (
     workflow_id BLOB PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
     workspace_id TEXT REFERENCES workspaces(id),

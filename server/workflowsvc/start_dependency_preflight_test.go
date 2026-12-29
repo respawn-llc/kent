@@ -11,7 +11,6 @@ import (
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 
-	"core/shared/worktreecontract"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -57,9 +56,8 @@ func TestStartDependencyPreflightWarnsBeforeExecutionTargetWorkAndProceedSkipsRe
 	branchName := "feature/dependency-warning"
 
 	warning, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:           blocked.Task.Id,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
-		BranchName:       &branchName,
+		TaskId:     blocked.Task.Id,
+		BranchName: &branchName,
 	})
 	if err != nil {
 		t.Fatalf("start warning: %v", err)
@@ -85,7 +83,6 @@ func TestStartDependencyPreflightWarnsBeforeExecutionTargetWorkAndProceedSkipsRe
 
 	proceeded, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
 		TaskId:                     blocked.Task.Id,
-		SetupOperationId:           worktreecontract.NewSetupOperationID().String(),
 		ProceedDespiteDependencies: true,
 	})
 	if err != nil {
@@ -116,8 +113,7 @@ func TestStartDependencyPreflightReturnsBeforeTargetInfrastructure(t *testing.T)
 	service.executionTargets = nil
 
 	_, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:           taskID,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: taskID,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD,
 		},

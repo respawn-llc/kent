@@ -247,10 +247,6 @@ message DependencyConfirmationRequired {
 message StartRequest {
   string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   optional string invoking_session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
-  string setup_operation_id = 3 [
-    (buf.validate.field).string.uuid = true,
-    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
-  ];
   optional ExecutionTargetSelection execution_target = 4;
   optional string branch_name = 5 [(buf.validate.field).string.min_len = 1];
   bool proceed_despite_dependencies = 6;
@@ -258,6 +254,7 @@ message StartRequest {
 
 message StartApplied {
   repeated AttentionCurrentNode current_nodes = 1 [(buf.validate.field).repeated.min_items = 1];
+  optional kent.api.worktree.RetainedPreviousWorktree retained_previous_worktree = 2;
 }
 
 message StartSuccess {
@@ -279,16 +276,13 @@ message InterruptRequest {
 message ResumeRequest {
   string task_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   optional string invoking_session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
-  string setup_operation_id = 3 [
-    (buf.validate.field).string.uuid = true,
-    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
-  ];
   optional ExecutionTargetSelection execution_target = 4;
   optional string branch_name = 5 [(buf.validate.field).string.min_len = 1];
 }
 
 message ResumeApplied {
   repeated AttentionCurrentNode current_nodes = 1 [(buf.validate.field).repeated.min_items = 1];
+  optional kent.api.worktree.RetainedPreviousWorktree retained_previous_worktree = 2;
 }
 
 message ResumeSuccess {

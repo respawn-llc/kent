@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"core/shared/workflowcontract"
-	"core/shared/worktreecontract"
 )
 
 type ExecutionTargetPolicy struct {
@@ -21,7 +20,6 @@ type ExecutionTargetSelection struct {
 type ExecutionTargetRestoreRequest struct {
 	TaskID                 TaskID
 	InitialBranchAssertion *string
-	SetupOperationID       *worktreecontract.SetupOperationID
 }
 
 type ConfiguredExecutionTargetUnavailable struct {

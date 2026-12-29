@@ -22,13 +22,13 @@ func TestInitialBindingFailureRollsBackWorktreeRegistration(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base); err == nil {
+	if _, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base); err == nil {
 		t.Fatal("Start succeeded despite binding failure")
 	}
 	if _, err := env.store.DB().ExecContext(env.ctx, `DROP TRIGGER fail_binding`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base); err != nil {
+	if _, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base); err != nil {
 		t.Fatalf("retry after binding failure: %v", err)
 	}
 }

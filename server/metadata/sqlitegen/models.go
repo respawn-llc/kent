@@ -350,10 +350,6 @@ type TaskSearchShortIDFt struct {
 	ShortID string
 }
 
-type TaskWorktreeSetupSuccess struct {
-	WorktreeID string
-}
-
 type Workflow struct {
 	ID                       runtimeids.WorkflowID
 	Name                     string

@@ -1172,6 +1172,7 @@ LIMIT 2;
 UPDATE tasks
 SET
     managed_worktree_id = sqlc.narg(managed_worktree_id),
+    pending_initial_managed_branch_name = sqlc.narg(pending_initial_managed_branch_name),
     updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
 WHERE id = sqlc.arg(id);
 
@@ -1851,14 +1852,6 @@ ON CONFLICT(canonical_root_path) DO UPDATE SET
     origin_session_id = excluded.origin_session_id,
     git_metadata_json = excluded.git_metadata_json,
     updated_at_unix_ms = excluded.updated_at_unix_ms;
-
--- name: TaskWorktreeSetupSucceeded :one
-SELECT EXISTS (
-    SELECT 1 FROM task_worktree_setup_successes WHERE worktree_id = sqlc.arg(worktree_id)
-);
-
--- name: RecordTaskWorktreeSetupSuccess :exec
-INSERT INTO task_worktree_setup_successes (worktree_id) VALUES (sqlc.arg(worktree_id));
 
 -- name: DeleteWorktreeByID :execrows
 DELETE FROM worktrees

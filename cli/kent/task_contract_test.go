@@ -498,72 +498,6 @@ func TestTaskMoveStructuredValuesSelectionAndDependencyGuidance(t *testing.T) {
 	}
 }
 
-func TestTaskSetupGuidanceContracts(t *testing.T) {
-	script := "/repo/setup.sh"
-	failed := &worktreepb.SetupEvent{
-		Phase: &worktreepb.SetupEvent_Failed{
-			Failed: &worktreepb.SetupFailed{
-				RecoveryDisposition: worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_RETRY_EXISTING,
-				RetryReadiness:      worktreepb.SetupRetryReadiness_WORKTREE_SETUP_RETRY_READY,
-				Cause: &worktreepb.SetupFailureCause{
-					Cause: &worktreepb.SetupFailureCause_ProcessExit{
-						ProcessExit: &worktreepb.SetupProcessExit{ExitCode: 1},
-					},
-				},
-				Diagnostic:               "failed twice",
-				ScriptPath:               &script,
-				ExecutionTarget:          &worktreepb.SetupExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
-				RetainedWorktree:         taskContractSetupWorktree("/tmp/retained").GetRegistered(),
-				RetainedPreviousWorktree: &worktreepb.RetainedPreviousWorktree{Worktree: taskContractSetupWorktree("/tmp/previous").GetRegistered()},
-			},
-		},
-	}
-	start, err := projectTaskSetupGuidance(taskSetupObservedActionStart, "task-1", nil, failed, nil)
-	if err != nil ||
-		start.Outcome != taskSetupOutcomeObservedSetupFailure ||
-		start.RetainedRoot == nil ||
-		*start.RetainedRoot != "/tmp/retained" ||
-		start.RetainedPreviousRoot == nil ||
-		len(start.Actions) != 5 ||
-		start.Actions[0].Kind != taskSetupActionRetry ||
-		start.Actions[0].Args[2] != "start" ||
-		start.Actions[0].Args[len(start.Actions[0].Args)-1] != "head" {
-		t.Fatalf("start setup guidance=%+v err=%v", start, err)
-	}
-	resume, err := projectTaskSetupGuidance(taskSetupObservedActionResume, "task-1", nil, failed, nil)
-	if err != nil || resume.Outcome != taskSetupOutcomeObservedSetupFailure ||
-		resume.Actions[0].Args[2] != "resume" {
-		t.Fatalf("resume setup guidance=%+v err=%v", resume, err)
-	}
-	completed, err := projectTaskSetupGuidance(taskSetupObservedActionStart, "task-1", nil, &worktreepb.SetupEvent{
-		Phase: &worktreepb.SetupEvent_NotRequired{
-			NotRequired: &worktreepb.SetupNotRequired{
-				Reason:                   worktreepb.SetupNotRequiredReason_WORKTREE_SETUP_NOT_REQUIRED_REASON_NO_CONFIGURED_SCRIPT,
-				RetainedPreviousWorktree: &worktreepb.RetainedPreviousWorktree{Worktree: taskContractSetupWorktree("/tmp/orphan").GetRegistered()},
-			},
-		},
-	}, nil)
-	if err != nil ||
-		completed.Outcome != taskSetupOutcomeCompleted ||
-		completed.RetainedPreviousRoot == nil ||
-		len(completed.Actions) != 1 ||
-		completed.Actions[0].Kind != taskSetupActionListWorktrees {
-		t.Fatalf("completed setup guidance=%+v err=%v", completed, err)
-	}
-	observation, err := projectTaskSetupGuidance(
-		taskSetupObservedActionStart,
-		"task-1",
-		nil,
-		nil,
-		context.DeadlineExceeded,
-	)
-	if err != nil ||
-		observation.Outcome != taskSetupOutcomeObservationFailure ||
-		len(observation.Actions) != 2 {
-		t.Fatalf("observation guidance=%+v err=%v", observation, err)
-	}
-}
-
 func TestTaskMoveSetupRecoveryPreservesStructuredInput(t *testing.T) {
 	project, commentary, transition := "project-1", "note", "next"
 	base, err := taskMoveRecoveryArgs(
@@ -590,16 +524,11 @@ func TestTaskMoveSetupRecoveryPreservesStructuredInput(t *testing.T) {
 		},
 	}
 	decoded := &worktreecontract.SetupRetainedError{Details: proto.Clone(setupErr.Details).(*worktreepb.SetupRetainedDetails)}
-	guidance, err := projectRetainedSetupGuidance(base, target, decoded)
+	actions, err := taskSetupRecoveryActions(base, target, nil, decoded.Details.RecoveryDisposition)
 	if err != nil ||
-		guidance.Outcome != taskSetupOutcomeMoveSetupFailure ||
-		guidance.RetainedRoot == nil ||
-		*guidance.RetainedRoot != "/tmp/retained" ||
-		guidance.RetainedPreviousRoot == nil ||
-		*guidance.RetainedPreviousRoot != "/tmp/previous" ||
-		len(guidance.Actions) != 5 ||
-		!slices.Contains(guidance.Actions[0].Args, `{"plan":{"summary":"done"}}`) {
-		t.Fatalf("move setup guidance=%+v err=%v", guidance, err)
+		len(actions) != 5 ||
+		!slices.Contains(actions[0].Args, `{"plan":{"summary":"done"}}`) {
+		t.Fatalf("move setup actions=%+v err=%v", actions, err)
 	}
 	decoded.Details.Diagnostic = " "
 	if err := protoapi.Validate(decoded.Details); err == nil {
@@ -626,14 +555,14 @@ func TestTaskMoveReplacementSetupFailureRequiresFreshBranch(t *testing.T) {
 			Diagnostic:          "setup process failed", ScriptPath: "/repo/setup.sh",
 		},
 	}
-	guidance, err := projectRetainedSetupGuidance(base, nil, setupErr)
+	actions, err := taskSetupRecoveryActions(base, nil, nil, setupErr.Details.RecoveryDisposition)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(guidance.Actions) != 4 {
-		t.Fatalf("replacement choices = %+v", guidance.Actions)
+	if len(actions) != 4 {
+		t.Fatalf("replacement choices = %+v", actions)
 	}
-	for _, action := range guidance.Actions {
+	for _, action := range actions {
 		if action.Kind == taskSetupActionRetry {
 			t.Fatal("replacement failure offered retry in retained root")
 		}

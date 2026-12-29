@@ -132,6 +132,12 @@ describe("task lifecycle client", () => {
       request: { taskId: "task-1" },
       options: { timeoutMs: null },
     });
+    expect(transport.descriptorCalls[0]?.request).toEqual(
+      create(lifecycle.TaskLifecycleService.method.start.input, {
+        taskId: "task-1",
+        proceedDespiteDependencies: false,
+      }),
+    );
     expect(transport.descriptorCalls[1]?.request).toMatchObject({
       branchName: "task-reopened",
       targetNodeId: "node-2",
@@ -197,30 +203,32 @@ describe("task lifecycle client", () => {
 
   it("maps resumed and already-resumed Task outcomes", async () => {
     for (const outcome of ["applied", "noOp"] as const) {
-      const client = new ApiClient(
-        new FakeRpcTransport([
-          {
-            descriptor: lifecycle.TaskLifecycleService.method.resume,
-            result: create(lifecycle.ResumeResultSchema, {
-              outcome: {
-                case: "success",
-                value: {
-                  outcome: {
-                    case: outcome,
-                    value: {
-                      currentNodes: [{ nodeId: "node-1", sessionId: "11111111-1111-4111-8111-111111111111" }],
-                    },
+      const transport = new FakeRpcTransport([
+        {
+          descriptor: lifecycle.TaskLifecycleService.method.resume,
+          result: create(lifecycle.ResumeResultSchema, {
+            outcome: {
+              case: "success",
+              value: {
+                outcome: {
+                  case: outcome,
+                  value: {
+                    currentNodes: [{ nodeId: "node-1", sessionId: "11111111-1111-4111-8111-111111111111" }],
                   },
                 },
               },
-            }),
-          },
-        ]),
-        unexpectedProjectOverflow,
-      );
-      expect(client.resumeTask({ taskID: "task-1" })).resolves.toMatchObject({
+            },
+          }),
+        },
+      ]);
+      const client = new ApiClient(transport, unexpectedProjectOverflow);
+      expect(await client.resumeTask({ taskID: "task-1" })).toMatchObject({
         outcome: outcome === "noOp" ? "no_op" : "applied",
       });
+      expect(transport.descriptorCalls[0]?.request).toEqual(
+        create(lifecycle.TaskLifecycleService.method.resume.input, { taskId: "task-1" }),
+      );
+      expect(transport.descriptorCalls[0]?.options).toEqual({ timeoutMs: null });
     }
   });
 

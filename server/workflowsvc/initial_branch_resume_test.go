@@ -15,7 +15,6 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
 	"core/shared/workflowcontract"
-	"core/shared/worktreecontract"
 )
 
 func TestServiceTaskResumeEligibilityRejectsExplicitBranchBeforePendingMutation(t *testing.T) {
@@ -30,7 +29,7 @@ func TestServiceTaskResumeEligibilityRejectsExplicitBranchBeforePendingMutation(
 	service.executionTargets = targets
 	branchName := "feature/ineligible-resume"
 	_, err := service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
-		TaskId: task.Task.Id, SetupOperationId: worktreecontract.NewSetupOperationID().String(), BranchName: &branchName,
+		TaskId: task.Task.Id, BranchName: &branchName,
 	})
 	var conflict *workflowexecution.TaskResumeConflictError
 	if !errors.As(err, &conflict) || conflict.TaskID != taskID {
@@ -81,7 +80,7 @@ func TestServiceTaskResumeRequiresSelectionForMissingLockedWorktree(t *testing.T
 	targets := &recordingExecutionTargetInfrastructure{initialBranchAssertionErr: expected}
 	service.executionTargets = targets
 	response, err := service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
-		TaskId: task.Task.Id, SetupOperationId: worktreecontract.NewSetupOperationID().String(), BranchName: &requestedBranch,
+		TaskId: task.Task.Id, BranchName: &requestedBranch,
 	})
 	if !errors.Is(err, expected) || response.GetApplied() != nil {
 		t.Fatalf("Resume branch mismatch = %+v, %v", response, err)
@@ -92,7 +91,7 @@ func TestServiceTaskResumeRequiresSelectionForMissingLockedWorktree(t *testing.T
 	targets.initialBranchAssertionErr = nil
 	targets.restoreErr = &serverapi.WorkflowLockedExecutionTargetError{Cause: serverapi.WorkflowLockedExecutionTargetCauseMissingBranch}
 	response, err = service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
-		TaskId: task.Task.Id, SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: task.Task.Id,
 	})
 	if err != nil || response.GetSelectionRequired() == nil || response.GetSelectionRequired().GetOriginalTargetUnavailable() == nil || response.GetApplied() != nil {
 		t.Fatalf("Resume = %+v, %v; want original target selection", response, err)

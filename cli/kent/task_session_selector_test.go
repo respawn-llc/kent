@@ -3,19 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
-	"net"
-	"net/http/httptest"
-	"os"
 	"testing"
 
-	"core/server/transport"
 	"core/shared/apicontract"
 	"core/shared/config"
 	"core/shared/protoapi"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-	"core/shared/protocol"
 	"core/shared/runtimeids"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -57,21 +52,7 @@ func TestWorkflowCommandsSubmitNormalizedSessionSelectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	capture := &taskSelectorCapture{WorkflowService: service}
-	gateway, err := transport.NewGateway(resumeNoOpGateway{GatewayDependencies: fixture.core, workflows: capture}, protocol.ServerIdentity{
-		ProtocolVersion: protocol.Version, ServerID: "selector-test", PID: os.Getpid(),
-		PersistenceRootID: config.PersistenceRootHash(fixture.core.Config().PersistenceRoot),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(gateway.Handler())
-	t.Cleanup(server.Close)
-	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KENT_SERVER_HOST", host)
-	t.Setenv("KENT_SERVER_PORT", port)
+	useTaskLifecycleCommandGateway(t, fixture, capture, nil)
 	for _, input := range []string{fixture.sessionID, record.ShortID.String(), "000" + record.ShortID.String(), "9007199254740991"} {
 		for _, command := range []string{"interrupt", "complete"} {
 			t.Run(command+"/"+input, func(t *testing.T) {

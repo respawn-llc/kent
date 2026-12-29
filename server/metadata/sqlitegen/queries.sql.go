@@ -8429,16 +8429,6 @@ func (q *Queries) ReconcileTaskResume(ctx context.Context, arg ReconcileTaskResu
 	return result.RowsAffected()
 }
 
-const recordTaskWorktreeSetupSuccess = `-- name: RecordTaskWorktreeSetupSuccess :exec
-INSERT INTO task_worktree_setup_successes (worktree_id) VALUES (?1)
-`
-
-func (q *Queries) RecordTaskWorktreeSetupSuccess(ctx context.Context, worktreeID string) error {
-	_, err := q.db.ExecContext(ctx, recordTaskWorktreeSetupSuccess, worktreeID)
-	err = recordQueryError(ctx, err, recordTaskWorktreeSetupSuccess, 1)
-	return err
-}
-
 const renameProjectLabel = `-- name: RenameProjectLabel :one
 UPDATE project_labels
 SET
@@ -8910,20 +8900,6 @@ func (q *Queries) SetWorkflowAbsoluteSource(ctx context.Context, arg SetWorkflow
 	return err
 }
 
-const taskWorktreeSetupSucceeded = `-- name: TaskWorktreeSetupSucceeded :one
-SELECT EXISTS (
-    SELECT 1 FROM task_worktree_setup_successes WHERE worktree_id = ?1
-)
-`
-
-func (q *Queries) TaskWorktreeSetupSucceeded(ctx context.Context, worktreeID string) (bool, error) {
-	row := q.db.QueryRowContext(ctx, taskWorktreeSetupSucceeded, worktreeID)
-	var exists bool
-	err := recordQueryError(ctx, row.Scan(&exists), taskWorktreeSetupSucceeded, 1)
-
-	return exists, err
-}
-
 const touchTaskUpdatedAt = `-- name: TouchTaskUpdatedAt :execrows
 UPDATE tasks
 SET updated_at_unix_ms = ?1
@@ -9238,19 +9214,27 @@ const updateTaskManagedWorktree = `-- name: UpdateTaskManagedWorktree :execrows
 UPDATE tasks
 SET
     managed_worktree_id = ?1,
-    updated_at_unix_ms = ?2
-WHERE id = ?3
+    pending_initial_managed_branch_name = ?2,
+    updated_at_unix_ms = ?3
+WHERE id = ?4
 `
 
 type UpdateTaskManagedWorktreeParams struct {
-	ManagedWorktreeID sql.NullString
-	UpdatedAtUnixMs   int64
-	ID                string
+	ManagedWorktreeID               sql.NullString
+	PendingInitialManagedBranchName sql.NullString
+	UpdatedAtUnixMs                 int64
+	ID                              string
 }
 
 func (q *Queries) UpdateTaskManagedWorktree(ctx context.Context, arg UpdateTaskManagedWorktreeParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateTaskManagedWorktree, arg.ManagedWorktreeID, arg.UpdatedAtUnixMs, arg.ID)
-	err = recordQueryError(ctx, err, updateTaskManagedWorktree, 3)
+	result, err := q.db.ExecContext(ctx, updateTaskManagedWorktree,
+		arg.ManagedWorktreeID,
+		arg.PendingInitialManagedBranchName,
+		arg.UpdatedAtUnixMs,
+		arg.ID,
+	)
+	err = recordQueryError(ctx, err, updateTaskManagedWorktree, 4)
+
 	if err != nil {
 		return 0, err
 	}

@@ -40,19 +40,12 @@ func prepareManagedTaskExecutionRoot(
 	ctx context.Context,
 	service *Service,
 	taskID workflow.TaskID,
-	setupOperationID *worktreecontract.SetupOperationID,
 	resolvedTarget GitRevision,
 ) (TaskWorktreeMaterialization, error) {
 	return service.PrepareTaskExecutionRoot(ctx, TaskExecutionRootPreparationRequest{
-		TaskID:           taskID,
-		SetupOperationID: setupOperationID,
-		Snapshot:         taskTargetSnapshot(resolvedTarget),
+		TaskID:   taskID,
+		Snapshot: taskTargetSnapshot(resolvedTarget),
 	})
-}
-
-func newWorktreeSetupOperationIDPointer() *worktreecontract.SetupOperationID {
-	value := worktreecontract.NewSetupOperationID()
-	return &value
 }
 
 func taskWorktreeID(entry *worktreepb.TopologyEntry) string {
@@ -1178,7 +1171,7 @@ func TestMaterializeInitialTaskWorktreeCreatesFromResolvedCommitAndRecordsImmuta
 	}
 }
 
-func TestMaterializeInitialTaskWorktreeRunsSetupAndPublishesProgressBeforeReturning(t *testing.T) {
+func TestMaterializeInitialTaskWorktreeWaitsForSetup(t *testing.T) {
 	env := newServiceTestEnv(t)
 	task, _ := createTaskWorktreeTestTask(t, env)
 	startedPath := filepath.Join(t.TempDir(), "started")
@@ -1189,36 +1182,18 @@ func TestMaterializeInitialTaskWorktreeRunsSetupAndPublishesProgressBeforeReturn
 	writeExecutableFile(t, filepath.Join(env.workspaceRoot, scriptRelpath), fmt.Sprintf("#!/bin/sh\nprintf started > %q\ncat > %q\nwhile [ ! -f %q ]; do sleep 0.02; done\nprintf marker > %q\n", startedPath, payloadPath, releasePath, markerPath))
 	env.service.setupScript = scriptRelpath
 	resolvedTarget := resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)
-	setupID := worktreecontract.NewSetupOperationID()
-	sub, err := env.service.SubscribeWorktreeSetup(env.ctx, &worktreepb.SetupSubscribeRequest{SetupOperationId: setupID.String()})
-	if err != nil {
-		t.Fatalf("SubscribeWorktreeSetup: %v", err)
-	}
-	defer func() { _ = sub.Close() }()
 	type materializationResult struct {
 		resp TaskWorktreeMaterialization
 		err  error
 	}
 	resultCh := make(chan materializationResult, 1)
 	go func() {
-		resp, err := env.service.PrepareTaskExecutionRoot(env.ctx, TaskExecutionRootPreparationRequest{
-			TaskID:           task.ID,
-			SetupOperationID: &setupID,
-			Snapshot:         taskTargetSnapshot(resolvedTarget),
-		})
+		resp, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, resolvedTarget)
 		resultCh <- materializationResult{resp: resp, err: err}
 	}()
 
 	if got := waitForFileText(t, startedPath); got != "started" {
 		t.Fatalf("started marker = %q, want started", got)
-	}
-	evt, err := sub.Next(env.ctx)
-	if err != nil {
-		t.Fatalf("setup event: %v", err)
-	}
-	if evt.GetStarted() == nil || evt.GetSetupOperationId() != setupID.String() ||
-		evt.GetStarted().GetScriptPath() == "" || evt.GetStarted().GetWorktreeRoot() == "" {
-		t.Fatalf("started setup event = %+v", evt)
 	}
 	select {
 	case result := <-resultCh:
@@ -1340,7 +1315,7 @@ func TestPrepareTaskExecutionRootRejectsRepositoryReplacedBySetup(t *testing.T) 
 	base := resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)
 	env.service.setupScript = "replace.sh"
 	writeExecutableFile(t, filepath.Join(env.workspaceRoot, env.service.setupScript), "#!/bin/sh\nset -e\ncd \"$3\"\nmv .git .git-original\ngit init -q\n")
-	_, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base)
+	_, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base)
 	var identity *ManagedWorktreeIdentityError
 	if !errors.As(err, &identity) || identity.Kind != ManagedWorktreeIdentityErrorSourceRepositoryMismatch {
 		t.Fatalf("setup replaced repository: %v", err)
@@ -1355,15 +1330,15 @@ func TestPrepareTaskExecutionRootRetriesCleanRetainedRootExplicitly(t *testing.T
 	scriptRelpath := filepath.Join("scripts", "retry-clean-setup.sh")
 	writeExecutableFile(t, filepath.Join(env.workspaceRoot, scriptRelpath), fmt.Sprintf("#!/bin/sh\ncount=0\nif [ -f %q ]; then count=$(cat %q); fi\ncount=$((count + 1))\nprintf '%%s' \"$count\" > %q\nif [ \"$count\" = \"1\" ]; then exit 3; fi\n", countPath, countPath, countPath))
 	env.service.setupScript = scriptRelpath
-	first, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base)
+	first, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base)
 	if !errors.Is(err, worktreecontract.ErrWorktreeSetupRetained) {
 		t.Fatalf("first setup = %v, want retained failure", err)
 	}
 	if got := waitForFileText(t, countPath); got != "1" {
 		t.Fatalf("setup attempt count = %q, want 1", got)
 	}
-	retried, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base)
-	if err != nil || retried.SetupResult != SetupCompleted {
+	retried, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base)
+	if err != nil {
 		t.Fatalf("explicit setup retry = %+v, %v", retried, err)
 	}
 	if retried.Created || taskWorktreeID(retried.Worktree) != taskWorktreeID(first.Worktree) || taskWorktreeRoot(retried.Worktree) != taskWorktreeRoot(first.Worktree) {
@@ -1373,12 +1348,77 @@ func TestPrepareTaskExecutionRootRetriesCleanRetainedRootExplicitly(t *testing.T
 		t.Fatalf("total attempts across two actions = %q, want 2", got)
 	}
 	// Later preparation can fail after setup but before the Task is started.
-	reused, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base)
+	reused, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base)
 	if err != nil || taskWorktreeID(reused.Worktree) != taskWorktreeID(retried.Worktree) {
 		t.Fatalf("reuse prepared checkout = %+v, %v", reused, err)
 	}
 	if got := waitForFileText(t, countPath); got != "2" {
 		t.Fatalf("setup ran again after success: %q attempts", got)
+	}
+	root := reused.ManagedRoot().Root
+	runGit(t, env.workspaceRoot, "worktree", "remove", root)
+	runGit(t, env.workspaceRoot, "worktree", "add", root, task.ShortID)
+	if _, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForFileText(t, countPath); got != "3" {
+		t.Fatalf("setup attempts after checkout recreation = %q", got)
+	}
+}
+
+func TestSwitchProvisionalCommitReusesRecordedBranch(t *testing.T) {
+	env := newServiceTestEnv(t)
+	task, store := createTaskWorktreeTestTask(t, env)
+	const branch = "custom-setup"
+	if err := store.ReplacePendingInitialManagedBranchName(env.ctx, task.ID, branch); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func() TaskWorktreeMaterialization {
+		base := resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)
+		result, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	prepare()
+	runGit(t, env.workspaceRoot, "commit", "--allow-empty", "-m", "new base")
+	root := prepare().ManagedRoot().Root
+	if got := strings.TrimSpace(runGit(t, root, "branch", "--show-current")); got != branch {
+		t.Fatalf("branch = %q, want %q", got, branch)
+	}
+	if resolveTaskWorktreeTestHEAD(t, env, root).CommitOID != resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot).CommitOID {
+		t.Fatal("checkout used stale base")
+	}
+}
+
+func TestFailedProvisionalReleaseKeepsCheckoutForRetry(t *testing.T) {
+	env := newServiceTestEnv(t)
+	task, _ := createTaskWorktreeTestTask(t, env)
+	base := resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)
+	env.service.setupScript = "setup.sh"
+	script := filepath.Join(env.workspaceRoot, env.service.setupScript)
+	writeExecutableFile(t, script, "#!/bin/sh\nexit 1\n")
+	first, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base)
+	if !errors.Is(err, worktreecontract.ErrWorktreeSetupRetained) {
+		t.Fatal(err)
+	}
+	if _, err := env.store.DB().ExecContext(env.ctx, `
+		CREATE TRIGGER reject_detach BEFORE UPDATE OF managed_worktree_id ON tasks
+		WHEN NEW.managed_worktree_id IS NULL
+		BEGIN SELECT RAISE(ABORT, 'detach failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.service.PrepareTaskExecutionRoot(env.ctx, TaskExecutionRootPreparationRequest{
+		TaskID:   task.ID,
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+	}); err == nil {
+		t.Fatal("target switch succeeded despite failed detach")
+	}
+	writeExecutableFile(t, script, "#!/bin/sh\nexit 0\n")
+	retry, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base)
+	if err != nil || retry.ManagedRoot().WorktreeID != first.ManagedRoot().WorktreeID {
+		t.Fatalf("retry after failed detach: %+v, %v", retry, err)
 	}
 }
 
@@ -1391,11 +1431,11 @@ func TestPrepareTaskExecutionRootRetriesIgnoredOrEmptyChangedRootInPlace(t *test
 	writeExecutableFile(t, filepath.Join(env.workspaceRoot, scriptRelpath), fmt.Sprintf("#!/bin/sh\ncount=0\nif [ -f %q ]; then count=$(cat %q); fi\ncount=$((count + 1))\nprintf '%%s' \"$count\" > %q\nif [ \"$count\" = \"1\" ]; then printf 'setup-change.txt\\n' >> \"$(git rev-parse --git-path info/exclude)\"; printf changed > \"$PWD/setup-change.txt\"; exit 3; fi\nif [ ! -f \"$PWD/setup-change.txt\" ]; then exit 9; fi\n", countPath, countPath, countPath))
 	env.service.setupScript = scriptRelpath
 
-	materialized, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base)
+	materialized, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base)
 	if !errors.Is(err, worktreecontract.ErrWorktreeSetupRetained) {
 		t.Fatalf("first setup = %v, want retained failure", err)
 	}
-	materialized, err = prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base)
+	materialized, err = prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base)
 	if err != nil {
 		t.Fatalf("PrepareTaskExecutionRoot: %v", err)
 	}
@@ -1498,6 +1538,12 @@ func TestPrepareCompletedReplacementSetupFailureRetainsFreshUnboundRoot(t *testi
 	if prepared.ManagedRoot() == nil {
 		t.Fatal("missing retained replacement root")
 	}
+	details := retained.Details
+	if details.GetRecoveryDisposition() != worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_FRESH_REPLACEMENT ||
+		details.GetWorktree().GetKent().GetWorktreeId() != prepared.ManagedRoot().WorktreeID ||
+		details.GetWorktree().GetGit().GetCanonicalRoot() != prepared.ManagedRoot().Root {
+		t.Fatalf("retained replacement details = %+v", details)
+	}
 	if got := waitForFileText(t, filepath.Join(prepared.ManagedRoot().Root, "attempts")); got != "attempt" {
 		t.Fatalf("setup ran more than once: %q", got)
 	}
@@ -1523,16 +1569,14 @@ func TestPrepareTaskExecutionRootFinalSetupFailureRetainsCurrentRootAndBinding(t
 	task, _ := createTaskWorktreeTestTask(t, env)
 	base := resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)
 	countPath := filepath.Join(t.TempDir(), "count")
-	scriptRelpath := filepath.Join("scripts", "fails-twice.sh")
+	scriptRelpath := filepath.Join("scripts", "setup-fails.sh")
 	writeExecutableFile(t, filepath.Join(env.workspaceRoot, scriptRelpath), fmt.Sprintf(
-		"#!/bin/sh\ncount=0\nif [ -f %q ]; then count=$(cat %q); fi\ncount=$((count + 1))\nprintf '%%s' \"$count\" > %q\nif [ \"$count\" = \"1\" ]; then printf changed > \"$PWD/setup-change.txt\"; exit 3; fi\nexit 7\n",
-		countPath,
-		countPath,
+		"#!/bin/sh\nprintf 1 >> %q\nprintf changed > \"$PWD/setup-change.txt\"\nexit 3\n",
 		countPath,
 	))
 	env.service.setupScript = scriptRelpath
 
-	materialized, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, nil, base)
+	materialized, err := prepareManagedTaskExecutionRoot(env.ctx, env.service, task.ID, base)
 	var retained *worktreecontract.SetupRetainedError
 	if !errors.As(err, &retained) || retained.Details.GetWorktree() == nil {
 		t.Fatalf("PrepareTaskExecutionRoot error = %T %v, want retained setup failure", err, err)
@@ -1540,9 +1584,17 @@ func TestPrepareTaskExecutionRootFinalSetupFailureRetainsCurrentRootAndBinding(t
 	if got := waitForFileText(t, countPath); got != "1" {
 		t.Fatalf("setup attempt count = %q, want 1", got)
 	}
-	if failed := TaskSetupFailure(err); failed.GetCause().GetProcessExit().GetExitCode() != 3 ||
-		failed.GetRetainedWorktree().GetKent().GetWorktreeId() != taskWorktreeID(materialized.Worktree) {
-		t.Fatalf("setup result = %+v, want process exit 3", failed)
+	var scriptErr *setupScriptError
+	if !errors.As(err, &scriptErr) || scriptErr.ExitCode == nil || *scriptErr.ExitCode != 3 {
+		t.Fatalf("setup failure = %v, want process exit 3", err)
+	}
+	details := retained.Details
+	if details.GetScriptPath() != filepath.Join(env.workspaceRoot, scriptRelpath) ||
+		details.GetDiagnostic() != scriptErr.Error() ||
+		details.GetRecoveryDisposition() != worktreepb.SetupRecoveryDisposition_SETUP_RECOVERY_DISPOSITION_RETRY_EXISTING ||
+		details.GetWorktree().GetKent().GetWorktreeId() != taskWorktreeID(materialized.Worktree) ||
+		details.GetWorktree().GetGit().GetCanonicalRoot() != taskWorktreeRoot(materialized.Worktree) {
+		t.Fatalf("retained setup details = %+v", details)
 	}
 	row, err := env.store.Queries().GetTask(env.ctx, string(task.ID))
 	if err != nil {
@@ -1563,6 +1615,9 @@ func TestPrepareTaskExecutionRootFinalSetupFailureRetainsCurrentRootAndBinding(t
 	}
 	if _, err := os.Stat(record.CanonicalRoot); err != nil {
 		t.Fatalf("failed setup worktree root unavailable: %v", err)
+	}
+	if got := waitForFileText(t, filepath.Join(record.CanonicalRoot, "setup-change.txt")); got != "changed" {
+		t.Fatalf("retained setup change = %q", got)
 	}
 	persisted, err := worktreeGitMetadataFromRecord(record)
 	if err != nil {

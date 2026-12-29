@@ -18,7 +18,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
-	"core/shared/worktreecontract"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -40,7 +39,6 @@ func TestWorkflowSessionCannotStartItsOwnTask(t *testing.T) {
 	_, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
 		TaskId:            task.Task.Id,
 		InvokingSessionId: proto.String(sessionID.String()),
-		SetupOperationId:  worktreecontract.NewSetupOperationID().String(),
 	})
 	var denied *serverapi.WorkflowTaskMutationSelfTargetError
 	if !errors.As(err, &denied) || denied.TaskID != task.Task.Id {
@@ -140,7 +138,6 @@ func TestWorkflowSessionCannotInterruptOrResumeItsOwnTask(t *testing.T) {
 	_, resumeErr := service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
 		TaskId:            task.Task.Id,
 		InvokingSessionId: proto.String(sessionID.String()),
-		SetupOperationId:  worktreecontract.NewSetupOperationID().String(),
 	})
 	var resumeDenied *serverapi.WorkflowTaskMutationSelfTargetError
 	if !errors.As(resumeErr, &resumeDenied) || resumeDenied.TaskID != task.Task.Id {
@@ -170,7 +167,6 @@ func TestWorkflowSessionCanStartAnotherTask(t *testing.T) {
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
 		TaskId:            targetTask.Task.Id,
 		InvokingSessionId: proto.String(sessionID.String()),
-		SetupOperationId:  worktreecontract.NewSetupOperationID().String(),
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
 		},
@@ -298,7 +294,6 @@ func TestWorkflowSessionCanInterruptAndResumeAnotherTask(t *testing.T) {
 	if _, err := service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
 		TaskId:            targetTask.Task.Id,
 		InvokingSessionId: proto.String(sessionID.String()),
-		SetupOperationId:  worktreecontract.NewSetupOperationID().String(),
 		ExecutionTarget:   &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE},
 	}); err != nil {
 		t.Fatalf("ResumeWorkflowTask: %v", err)
@@ -332,7 +327,6 @@ func TestWorkflowTaskMutationRejectsUnknownInvokingSession(t *testing.T) {
 	if _, err := service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
 		TaskId:            task.Task.Id,
 		InvokingSessionId: proto.String(unknownSessionID.String()),
-		SetupOperationId:  worktreecontract.NewSetupOperationID().String(),
 	}); !errors.Is(err, session.ErrSessionNotFound) {
 		t.Fatalf("ResumeWorkflowTask error = %v, want unknown Session failure", err)
 	}
@@ -343,15 +337,13 @@ func TestWorkflowTaskMutationRejectsUnknownInvokingSession(t *testing.T) {
 	_, err = service.StartWorkflowTask(ctx, &taskpb.StartRequest{
 		TaskId:            task.Task.Id,
 		InvokingSessionId: proto.String(unknownSessionID.String()),
-		SetupOperationId:  worktreecontract.NewSetupOperationID().String(),
 	})
 	if !errors.Is(err, session.ErrSessionNotFound) {
 		t.Fatalf("StartWorkflowTask error = %v, want unknown Session failure", err)
 	}
 
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		TaskId:           task.Task.Id,
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+		TaskId: task.Task.Id,
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
 		},
@@ -380,7 +372,6 @@ func TestUnboundSessionCanMutateAnyTask(t *testing.T) {
 	if _, err := service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
 		TaskId:            task.Task.Id,
 		InvokingSessionId: proto.String(sessionID.String()),
-		SetupOperationId:  worktreecontract.NewSetupOperationID().String(),
 		ExecutionTarget:   &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE},
 	}); err != nil {
 		t.Fatalf("ResumeWorkflowTask with unbound Session: %v", err)
@@ -429,7 +420,6 @@ func TestUnboundSessionCanMutateAnyTask(t *testing.T) {
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
 		TaskId:            task.Task.Id,
 		InvokingSessionId: proto.String(sessionID.String()),
-		SetupOperationId:  worktreecontract.NewSetupOperationID().String(),
 		ExecutionTarget: &taskpb.ExecutionTargetSelection{
 			Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE,
 		},

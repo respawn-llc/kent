@@ -21,7 +21,6 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 
-	"core/shared/worktreecontract"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -222,7 +221,7 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	finished := make(chan result, 1)
 	go func() {
 		response, err := service.StartWorkflowTask(clientCtx, &taskpb.StartRequest{
-			TaskId: task.Task.Id, SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+			TaskId:          task.Task.Id,
 			ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 		})
 		finished <- result{response: response, err: err}
@@ -246,7 +245,7 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	duplicateFinished := make(chan result, 1)
 	go func() {
 		response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-			TaskId: task.Task.Id, SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+			TaskId:          task.Task.Id,
 			ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_HEAD},
 		})
 		duplicateFinished <- result{response: response, err: err}
@@ -262,7 +261,7 @@ func TestServiceAcceptedStartPreparesBeforeCutoverAndSurvivesClientCancellation(
 	otherFinished := make(chan result, 1)
 	go func() {
 		response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-			TaskId: other.Task.Id, SetupOperationId: worktreecontract.NewSetupOperationID().String(),
+			TaskId:          other.Task.Id,
 			ExecutionTarget: &taskpb.ExecutionTargetSelection{Mode: pb.ExecutionTargetMode_WORKFLOW_EXECUTION_TARGET_MODE_NONE},
 		})
 		otherFinished <- result{response: response, err: err}

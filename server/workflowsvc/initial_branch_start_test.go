@@ -16,8 +16,6 @@ import (
 	"core/server/workflowstore"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-
-	"core/shared/worktreecontract"
 )
 
 func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T) {
@@ -69,7 +67,7 @@ func TestServiceTaskStartMaterializesLatestTaskScopedPendingBranch(t *testing.T)
 		t.Fatalf("initial branch preflight: %v", err)
 	}
 	response, err := service.StartWorkflowTask(ctx, &taskpb.StartRequest{
-		SetupOperationId: worktreecontract.NewSetupOperationID().String(), TaskId: task.Task.Id, BranchName: &branchB,
+		TaskId: task.Task.Id, BranchName: &branchB,
 	})
 	if err != nil || response.GetApplied() == nil {
 		t.Fatalf("StartWorkflowTask = %+v, %v; want placed task", response, err)
