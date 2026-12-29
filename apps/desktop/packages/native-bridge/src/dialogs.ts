@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { LogicalPosition } from "@tauri-apps/api/dpi";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { NativePlatform } from "./capabilities";
 import type { NativeWindowGlassStatus } from "./windowGlass";
 
 export type NativeDialogWindowOptions = Readonly<{
@@ -20,12 +21,13 @@ export type NativeDialogOpenResult = "created" | "reused";
 
 export async function openNativeDialogWindow(
   options: NativeDialogWindowOptions,
+  platform: NativePlatform,
 ): Promise<NativeDialogOpenResult> {
   const url = routeWithParams(options.route, options.params);
   const label = options.label.startsWith("native-dialog-") ? options.label : `native-dialog-${options.label}`;
   const existing = await WebviewWindow.getByLabel(label);
   if (existing !== null) {
-    await bringDialogToFront(label);
+    await bringDialogToFront(existing, label, platform);
     return "reused";
   }
   const placement = await centeredOnCurrentWindow(options);
@@ -61,7 +63,7 @@ export async function openNativeDialogWindow(
     });
     window
       .once("tauri://created", () => {
-        prepareNativeDialogWindow(label).then(resolve, reject);
+        prepareNativeDialogWindow(label, window, platform).then(resolve, reject);
       })
       .catch(reject);
     window
@@ -99,13 +101,17 @@ async function centeredOnCurrentWindow(options: NativeDialogWindowOptions): Prom
   };
 }
 
-async function prepareNativeDialogWindow(label: string): Promise<void> {
+async function prepareNativeDialogWindow(
+  label: string,
+  window: WebviewWindow,
+  platform: NativePlatform,
+): Promise<void> {
   try {
     await applyNativeWindowGlass(label);
   } catch (error) {
     void appendDialogGlassWarning(label, error);
   } finally {
-    await bringDialogToFront(label);
+    await bringDialogToFront(window, label, platform);
   }
 }
 
@@ -132,7 +138,17 @@ function nativeErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function bringDialogToFront(label: string): Promise<void> {
+async function bringDialogToFront(
+  window: WebviewWindow,
+  label: string,
+  platform: NativePlatform,
+): Promise<void> {
+  if (platform === "linux") {
+    await window.show();
+    await window.unminimize();
+    await window.setFocus();
+    return;
+  }
   await invoke("show_native_dialog_window", { label });
 }
 
