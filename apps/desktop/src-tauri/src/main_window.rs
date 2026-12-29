@@ -225,6 +225,7 @@ fn show_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<()
     window.set_focus().map_err(|error| error.to_string())
 }
 
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 pub fn show_native_dialog_window(app: tauri::AppHandle, label: String) -> Result<(), String> {
     let window = app
