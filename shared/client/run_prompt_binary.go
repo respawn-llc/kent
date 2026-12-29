@@ -16,15 +16,12 @@ func (c *Remote) RunPrompt(ctx context.Context, request *runpromptpb.Request, pr
 	result := &runpromptpb.Result{}
 	if err := c.callProgress(ctx, "run-prompt", method, request, result, func() proto.Message { return &runpromptpb.ProgressEvent{} }, func(event proto.Message) {
 		if progress != nil {
-			progress.PublishRunPromptProgress(ctx, event.(*runpromptpb.ProgressEvent))
+			progress.PublishRunPromptProgress(event.(*runpromptpb.ProgressEvent))
 		}
 	}); err != nil {
 		return nil, err
 	}
 	return decodeGeneratedResult(method, result, func(failure *runpromptpb.Error) error {
-		if failure.GetProgressOverflow() != nil {
-			return serverapi.ErrRunProgressOverflow
-		}
 		if rejected := failure.GetSelectionRejected(); rejected != nil {
 			return &serverapi.RunSelectionRejectedError{Reason: rejected.Reason}
 		}

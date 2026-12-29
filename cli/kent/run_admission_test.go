@@ -25,13 +25,12 @@ type acceptedSteerFailure struct {
 }
 
 func (s acceptedSteerFailure) RunPrompt(ctx context.Context, _ *runpromptpb.Request, progress serverapi.RunPromptProgressSink) (*runpromptpb.Success, error) {
-	progress.PublishRunPromptProgress(ctx, &runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_ActiveSteerAccepted{
+	progress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_ActiveSteerAccepted{
 		ActiveSteerAccepted: &runpromptpb.ActiveSteerAccepted{IgnoredSettings: []runpromptpb.IgnoredRunSetting{
 			runpromptpb.IgnoredRunSetting_IGNORED_RUN_SETTING_AGENT,
 			runpromptpb.IgnoredRunSetting_IGNORED_RUN_SETTING_MODEL,
 		}},
 	}})
-
 	select {
 	case <-s.release:
 		return nil, errors.New("observed execution failed")
@@ -87,9 +86,9 @@ func TestRunAdmissionWarningsSurviveRemoteTerminalFailure(t *testing.T) {
 			runPromptApp = func(ctx context.Context, opts app.Options, prompt string, timeout time.Duration, progress serverapi.RunPromptProgressSink) (app.RunPromptResult, error) {
 				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				defer cancel()
-				return app.RunPrompt(ctx, opts, prompt, timeout, serverapi.RunPromptProgressFunc(func(ctx context.Context, event *runpromptpb.ProgressEvent) {
+				return app.RunPrompt(ctx, opts, prompt, timeout, serverapi.RunPromptProgressFunc(func(event *runpromptpb.ProgressEvent) {
 					if progress != nil {
-						progress.PublishRunPromptProgress(ctx, event)
+						progress.PublishRunPromptProgress(event)
 					}
 					if event.GetActiveSteerAccepted() != nil {
 						var err error

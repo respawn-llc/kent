@@ -69,9 +69,6 @@ func parseRunOutputMode(raw string) (runOutputMode, error) {
 }
 
 func runErrorMessage(err error) string {
-	if errors.Is(err, serverapi.ErrRunProgressOverflow) {
-		return "Run progress fell behind. The run can continue independently."
-	}
 	if errors.Is(err, serverapi.ErrRuntimeWatchPromptsExcluded) {
 		return "Run watch found pending prompts, but every one is excluded by the selected filters."
 	}
@@ -127,9 +124,6 @@ func runErrorMessage(err error) string {
 func runErrorCode(err error) string {
 	if err == nil {
 		return ""
-	}
-	if errors.Is(err, serverapi.ErrRunProgressOverflow) {
-		return "progress_overflow"
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"

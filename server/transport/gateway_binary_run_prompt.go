@@ -17,9 +17,6 @@ func registerRunPromptGatewayBinaryBinding(bindings map[string]gatewayBinaryBind
 	method := runpromptpb.File_kent_api_run_prompt_run_prompt_proto.Services().ByName("RunService").Methods().ByName("Prompt")
 	return registerGatewayProgress(bindings, method,
 		func(request *runpromptpb.Request, err error) proto.Message {
-			if errors.Is(err, serverapi.ErrRunProgressOverflow) {
-				return &runpromptpb.ProgressOverflow{}
-			}
 			var rejected *serverapi.RunSelectionRejectedError
 			if errors.As(err, &rejected) {
 				return &chatsettingspb.MutationRejected{Reason: rejected.Reason}
@@ -53,14 +50,12 @@ func registerRunPromptGatewayBinaryBinding(bindings map[string]gatewayBinaryBind
 			}
 			var mu sync.Mutex
 			var progressErr error
-			sink := serverapi.RunPromptProgressFunc(func(progressCtx context.Context, event *runpromptpb.ProgressEvent) {
+			sink := serverapi.RunPromptProgressFunc(func(event *runpromptpb.ProgressEvent) {
 				mu.Lock()
 				defer mu.Unlock()
-				if progressErr != nil || runCtx.Err() != nil || progressCtx.Err() != nil {
+				if progressErr != nil {
 					return
 				}
-				// Canceling a WebSocket write closes the connection. Let an
-				// in-flight frame finish so the terminal result can follow it.
 				if err := emit(event); err != nil {
 					progressErr = err
 					cancel()

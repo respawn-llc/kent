@@ -252,15 +252,18 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 		}
 		admissionCtx := ctx
 		var cancel context.CancelFunc
-		var progress *continuationProgress
-		var loggingProgress serverapi.RunPromptProgressSink
+		var progress serverapi.RunPromptProgressSink
 		if request.observe != nil {
-			candidate.Capture = runtime.NewQueuedInputCapture()
-		}
-		if request.observe != nil && request.observe.progress != nil {
-			progress = newContinuationProgress(candidate.Capture)
-			candidate.Observe = func(evt runtime.Event) { PublishRunPromptProgress(ctx, progress, evt) }
-			loggingProgress = progress
+			capture := runtime.NewQueuedInputCapture()
+			candidate.Capture = capture
+			progress = request.observe.progress
+			if progress != nil {
+				candidate.Observe = func(evt runtime.Event) {
+					if !capture.Settled() {
+						PublishRunPromptProgress(progress, evt)
+					}
+				}
+			}
 		}
 		if active {
 			resource, ok := execution.Scope().Resource()
@@ -269,28 +272,19 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 			}
 			candidate.Resource = &resource
 		} else {
-			runtimePlan, err := l.agentRuntimePlan(ctx, plan.Plan, nil, loggingProgress)
+			runtimePlan, err := l.agentRuntimePlan(plan.Plan, nil, progress)
 			if err != nil {
-				if progress != nil {
-					progress.discard()
-				}
 				return continuationResult{}, err
 			}
 			resource, err := authority.PrepareIdleContinuation(ctx, id, sessionruntime.AgentExecutionRequest{
 				Descriptor: plan.Plan.Descriptor, Runtime: &runtimePlan, Resource: sessionruntime.ReplaceAgentResource{},
 			})
 			if err != nil {
-				if progress != nil {
-					progress.discard()
-				}
 				return continuationResult{}, err
 			}
 			candidate.Resource, candidate.Idle = resource, true
 			if resource != nil {
 				if err := steer.RecordHistory(ctx); err != nil {
-					if progress != nil {
-						progress.discard()
-					}
 					return continuationResult{}, err
 				}
 				if request.observe != nil {
@@ -306,25 +300,17 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 			if accepted != nil && accepted.StopProgress != nil {
 				accepted.StopProgress()
 			}
-			if progress != nil {
-				progress.discard()
-			}
 			if err != nil {
 				return continuationResult{}, err
 			}
 			continue
 		}
-		var delivery *observedContinuationProgress
-		if progress != nil {
-			delivery = &observedContinuationProgress{ctx: ctx, progress: progress, sink: request.observe.progress}
-			if active {
-				delivery.first = &runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_ActiveSteerAccepted{ActiveSteerAccepted: &runpromptpb.ActiveSteerAccepted{IgnoredSettings: request.observe.ignored}}}
-			}
+		if active && progress != nil {
+			progress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{Payload: &runpromptpb.ProgressEvent_ActiveSteerAccepted{ActiveSteerAccepted: &runpromptpb.ActiveSteerAccepted{IgnoredSettings: request.observe.ignored}}})
 		}
 		result := continuationResult{identity: identity, queueItemID: accepted.Item.ID, started: accepted.Started}
-		var recordHistory func()
 		if active {
-			recordHistory = func() { steer.RecordAcceptedHistory(ctx, accepted.ReportPromptHistoryPersistError) }
+			steer.RecordAcceptedHistory(ctx, accepted.ReportPromptHistoryPersistError)
 		}
 		if request.observe != nil {
 			response := runResponse(identity)
@@ -335,10 +321,8 @@ func (l *headlessPromptLauncher) continueSession(ctx context.Context, steer runt
 			result.observation = &runObservation{
 				identity: identity, waitContext: admissionCtx, cancel: cancel, observer: l.boot.LiveRunObserver,
 				response: response, capture: accepted.Capture,
-				execution: accepted.ExecutionHandle, stopProgress: accepted.StopProgress, delivery: delivery, recordHistory: recordHistory,
+				execution: accepted.ExecutionHandle, stopProgress: accepted.StopProgress,
 			}
-		} else if recordHistory != nil {
-			recordHistory()
 		}
 		return result, nil
 	}
@@ -403,7 +387,7 @@ func (p *headlessRuntimePlan) CloseWithFailure(failed bool) error {
 }
 
 func (l *headlessPromptLauncher) prepareRuntime(ctx context.Context, plan launch.SessionPlan, progress serverapi.RunPromptProgressSink, agentSteer *runtime.AgentSteer) (*headlessRuntimePlan, error) {
-	prepared, err := l.runtimeLaunchRequest(ctx, plan, progress, agentSteer)
+	prepared, err := l.runtimeLaunchRequest(plan, progress, agentSteer)
 	if err != nil {
 		return nil, err
 	}
@@ -420,7 +404,7 @@ type preparedRuntimeLaunch struct {
 	plan    *headlessRuntimePlan
 }
 
-func (l *headlessPromptLauncher) agentRuntimePlan(ctx context.Context, plan launch.SessionPlan, progress, loggingProgress serverapi.RunPromptProgressSink) (sessionruntime.AgentRuntimePlan, error) {
+func (l *headlessPromptLauncher) agentRuntimePlan(plan launch.SessionPlan, progress, loggingProgress serverapi.RunPromptProgressSink) (sessionruntime.AgentRuntimePlan, error) {
 	if l.boot.RuntimeAuthority == nil {
 		return sessionruntime.AgentRuntimePlan{}, errors.New("headless run prompt requires a session runtime authority")
 	}
@@ -430,20 +414,20 @@ func (l *headlessPromptLauncher) agentRuntimePlan(ctx context.Context, plan laun
 	}
 	options.OnLoggingFailure = func(message string) {
 		if loggingProgress != nil {
-			loggingProgress.PublishRunPromptProgress(ctx, &runpromptpb.ProgressEvent{
+			loggingProgress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{
 				Payload: &runpromptpb.ProgressEvent_RunLoggingFailed{RunLoggingFailed: runPromptFailure(message)},
 			})
 
 		}
 	}
 	options.OnEvent = func(evt runtime.Event) {
-		PublishRunPromptProgress(ctx, progress, evt)
+		PublishRunPromptProgress(progress, evt)
 	}
 	return sessionruntime.NewAgentRuntimePlan(options)
 }
 
-func (l *headlessPromptLauncher) runtimeLaunchRequest(ctx context.Context, plan launch.SessionPlan, progress serverapi.RunPromptProgressSink, agentSteer *runtime.AgentSteer) (*preparedRuntimeLaunch, error) {
-	runtimePlan, err := l.agentRuntimePlan(ctx, plan, progress, progress)
+func (l *headlessPromptLauncher) runtimeLaunchRequest(plan launch.SessionPlan, progress serverapi.RunPromptProgressSink, agentSteer *runtime.AgentSteer) (*preparedRuntimeLaunch, error) {
+	runtimePlan, err := l.agentRuntimePlan(plan, progress, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -622,7 +606,7 @@ func (r *headlessPromptRuntime) publishSessionStarted() {
 	}
 	started := r.sessionStarted
 	r.sessionStarted = nil
-	r.progress.PublishRunPromptProgress(r.ctx, &runpromptpb.ProgressEvent{
+	r.progress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{
 		Payload: &runpromptpb.ProgressEvent_SessionStarted{SessionStarted: started},
 	})
 

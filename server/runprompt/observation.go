@@ -11,7 +11,6 @@ import (
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	"core/shared/runtimeids"
-	"core/shared/serverapi"
 )
 
 type runCompletion interface {
@@ -35,64 +34,29 @@ func observationContext(ctx context.Context, timeout time.Duration) (context.Con
 }
 
 type runObservation struct {
-	identity      runtimeids.SessionIdentity
-	waitContext   context.Context
-	stopProgress  func()
-	observer      LiveRunObserver
-	response      *runpromptpb.Success
-	capture       *runtime.QueuedInputCapture
-	execution     sessionruntime.ExecutionHandle
-	cancel        context.CancelFunc
-	delivery      *observedContinuationProgress
-	recordHistory func()
-}
-
-type observedContinuationProgress struct {
-	ctx      context.Context
-	progress *continuationProgress
-	sink     serverapi.RunPromptProgressSink
-	first    *runpromptpb.ProgressEvent
+	identity     runtimeids.SessionIdentity
+	waitContext  context.Context
+	stopProgress func()
+	observer     LiveRunObserver
+	response     *runpromptpb.Success
+	capture      *runtime.QueuedInputCapture
+	execution    sessionruntime.ExecutionHandle
+	cancel       context.CancelFunc
 }
 
 func (o *runObservation) Complete(timeout time.Duration) (response *runpromptpb.Success, err error) {
-	waitCtx, cancelWait := context.WithCancelCause(o.waitContext)
-	defer cancelWait(nil)
-	var finish func() error
-	var cancelDelivery context.CancelCauseFunc
-	if o.delivery != nil {
-		var deliveryCtx context.Context
-		deliveryCtx, cancelDelivery = context.WithCancelCause(o.delivery.ctx)
-		defer cancelDelivery(nil)
-		finish = o.delivery.progress.deliver(deliveryCtx, func(cause error) {
-			cancelWait(cause)
-			cancelDelivery(cause)
-		}, o.delivery.sink, o.delivery.first)
-	}
-	if o.recordHistory != nil {
-		o.recordHistory()
-	}
+	waitCtx := o.waitContext
 	stopDeadline := o.cancel
 	if stopDeadline == nil {
 		waitCtx, stopDeadline = observationContext(waitCtx, timeout)
 	}
 	response, err = o.awaitAcceptedInput(waitCtx)
-	cause := context.Cause(waitCtx)
 	stopDeadline()
-	if cause != nil && errors.Is(err, cause) {
-		if cancelDelivery != nil {
-			cancelDelivery(cause)
-		}
-		if errors.Is(cause, errContinuationTimeout) {
-			err = errors.Join(context.DeadlineExceeded, o.execution.Stop(context.Background()))
-		}
+	if errors.Is(err, errContinuationTimeout) {
+		err = errors.Join(context.DeadlineExceeded, o.execution.Stop(context.Background()))
 	}
 	if o.stopProgress != nil {
 		o.stopProgress()
-	}
-	if finish != nil {
-		if overflow := finish(); overflow != nil {
-			err = overflow
-		}
 	}
 	return response, err
 }

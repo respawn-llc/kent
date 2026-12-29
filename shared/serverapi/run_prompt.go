@@ -1,7 +1,6 @@
 package serverapi
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -12,8 +11,6 @@ import (
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 )
-
-var ErrRunProgressOverflow = errors.New("run progress overflow")
 
 type RunSelectionRejectedError struct {
 	Reason chatsettingspb.MutationRejectionReason
@@ -93,13 +90,13 @@ func (o RunPromptOverrides) HasConfigOverrides() bool {
 }
 
 type RunPromptProgressSink interface {
-	PublishRunPromptProgress(context.Context, *runpromptpb.ProgressEvent)
+	PublishRunPromptProgress(*runpromptpb.ProgressEvent)
 }
 
-type RunPromptProgressFunc func(context.Context, *runpromptpb.ProgressEvent)
+type RunPromptProgressFunc func(*runpromptpb.ProgressEvent)
 
-func (fn RunPromptProgressFunc) PublishRunPromptProgress(ctx context.Context, progress *runpromptpb.ProgressEvent) {
+func (fn RunPromptProgressFunc) PublishRunPromptProgress(progress *runpromptpb.ProgressEvent) {
 	if fn != nil {
-		fn(ctx, progress)
+		fn(progress)
 	}
 }

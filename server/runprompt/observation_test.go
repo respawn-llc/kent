@@ -55,7 +55,7 @@ func TestRunPromptTimerStopsPostFinalQueuedExecution(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prepared, err := launcher.runtimeLaunchRequest(t.Context(), planned.Plan, nil, nil)
+		prepared, err := launcher.runtimeLaunchRequest(planned.Plan, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

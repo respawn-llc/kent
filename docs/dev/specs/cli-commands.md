@@ -340,7 +340,6 @@
 - New Sessions announce the actual configured launch command followed by `run steer <session-id> "prompt"` only after steering is available.
 - Resumed Sessions do not announce it.
 - Compaction-start and recoverable-failure notices are visible. Routine tool, Reviewer, and completion status is hidden.
-- If an existing-Session Run's progress reader falls too far behind, Run must report a progress error and end that observation. The accepted execution continues independently.
 - `-q` and `--quiet` select final-result-only `--progress-mode=quiet`.
 - A blocked model-originated child launch returns attempted depth and configured limit.
 - Model-facing command output for that block says: “You are already a subagent, so you shouldn't spawn more subagents to prevent overloading the machine and infinite recursion. Do not attempt to use subagents anymore and complete the task on your own”.

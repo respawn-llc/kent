@@ -105,7 +105,7 @@ func TestRunPromptActiveContinuationWaitsForAcceptingExecution(t *testing.T) {
 	}
 	original, continued := make(chan outcome, 1), make(chan outcome, 1)
 	progressEvents := make(chan *runpromptpb.ProgressEvent, 8)
-	progress := serverapi.RunPromptProgressFunc(func(_ context.Context, event *runpromptpb.ProgressEvent) { progressEvents <- event })
+	progress := serverapi.RunPromptProgressFunc(func(event *runpromptpb.ProgressEvent) { progressEvents <- event })
 	go run("start", original)
 	<-started
 	<-history.recorded
@@ -666,131 +666,11 @@ func TestIdleRunContinuationReportsRunLogFailure(t *testing.T) {
 	notice := false
 	result, err := fixture.client.RunPrompt(t.Context(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
 		Intent: serverapi.OpenExistingSessionLaunchIntent(mustRunPromptSessionID(t, fixture.store.Meta().SessionID)), Prompt: "continue",
-	}), serverapi.RunPromptProgressFunc(func(_ context.Context, progress *runpromptpb.ProgressEvent) {
+	}), serverapi.RunPromptProgressFunc(func(progress *runpromptpb.ProgressEvent) {
 		notice = notice || progress.GetRunLoggingFailed() != nil
 	}))
 	if err != nil || result.GetFinalAnswer() != "continued" || !notice {
 		t.Fatalf("idle continuation = %v, %v; logging notice = %t", result, err, notice)
-	}
-}
-
-func TestIdleRunContinuationStopsAtDeadlineWhileProgressWriteUnwinds(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	providerStarted := make(chan struct{})
-	providerRelease := make(chan struct{})
-	httpServer := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		close(providerStarted)
-		select {
-		case <-r.Context().Done():
-		case <-providerRelease:
-		}
-	}))
-	defer httpServer.Close()
-	defer close(providerRelease)
-	fixture := newSelectedRunPromptFixtureWithLog(t, httpServer.URL, nil, func(string) (io.Writer, io.Closer, error) {
-		return failingRunLogWriter{}, nil, nil
-	})
-	id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
-	writeStarted, writeCanceled := make(chan struct{}), make(chan struct{})
-	unwind := testsetup.NewStartBarrier()
-	defer unwind.Unblock()
-	result := testsetup.Start(func() (*runpromptpb.Success, error) {
-		return fixture.client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
-			Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "continue", Timeout: 2 * time.Second,
-		}), serverapi.RunPromptProgressFunc(func(writeCtx context.Context, p *runpromptpb.ProgressEvent) {
-			if p.GetRunLoggingFailed() != nil {
-				close(writeStarted)
-				<-writeCtx.Done()
-				close(writeCanceled)
-				_ = unwind.ArriveAndWait(ctx)
-			}
-		}))
-	})
-	for _, ready := range []<-chan struct{}{writeStarted, providerStarted} {
-		select {
-		case <-ready:
-		case <-ctx.Done():
-			t.Fatal("did not reach Run and progress gates")
-		}
-	}
-	execution, live := fixture.authority.SessionExecution(id)
-	if !live {
-		t.Fatal("expected a running execution")
-	}
-	for _, done := range []<-chan struct{}{writeCanceled, execution.Done()} {
-		select {
-		case <-done:
-		case <-ctx.Done():
-			t.Fatal("Run deadline did not cancel progress and retire the execution")
-		}
-	}
-	unwind.Unblock()
-	if got := <-result; !errors.Is(got.Err, context.DeadlineExceeded) {
-		t.Fatalf("Run result after deadline = %+v", got)
-	}
-}
-
-func TestIdleRunContinuationDrainsProgressAfterCompletionDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	provider := testsetup.NewStartBarrier()
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if provider.ArriveAndWait(r.Context()) == nil {
-			modelstub.WriteCompletedResponseStream(w, "continued", 1, 1)
-		}
-	}))
-	defer httpServer.Close()
-	defer provider.Unblock()
-	fixture := newSelectedRunPromptFixtureWithLog(t, httpServer.URL, nil, func(string) (io.Writer, io.Closer, error) {
-		return failingRunLogWriter{}, nil, nil
-	})
-	id := mustRunPromptSessionID(t, fixture.store.Meta().SessionID)
-	write := testsetup.NewStartBarrier()
-	defer write.Unblock()
-	writeContext := make(chan context.Context, 1)
-	const timeout = 2 * time.Second
-	gotFinal := false
-	request := requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
-		Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "continue", Timeout: timeout,
-	})
-	result := testsetup.Start(func() (*runpromptpb.Success, error) {
-		return fixture.client.RunPrompt(ctx, request, serverapi.RunPromptProgressFunc(func(writeCtx context.Context, p *runpromptpb.ProgressEvent) {
-			if p.GetRunLoggingFailed() != nil {
-				writeContext <- writeCtx
-				_ = write.ArriveAndWait(ctx)
-			}
-			gotFinal = gotFinal || p.GetAssistantMessage().GetPhase() == runpromptpb.MessagePhase_MESSAGE_PHASE_FINAL
-		}))
-	})
-	for _, ready := range []<-chan struct{}{write.Entered(), provider.Entered()} {
-		select {
-		case <-ready:
-		case <-ctx.Done():
-			t.Fatal("did not reach provider and progress gates")
-		}
-	}
-	execution, live := fixture.authority.SessionExecution(id)
-	if !live {
-		t.Fatal("expected a running execution")
-	}
-	provider.Unblock()
-	select {
-	case <-execution.Done():
-	case <-ctx.Done():
-		t.Fatal("execution did not finish while progress was held")
-	}
-	select {
-	case <-time.After(timeout):
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	if err := (<-writeContext).Err(); err != nil {
-		t.Errorf("completion deadline canceled response delivery: %v", err)
-	}
-	write.Unblock()
-	if got := <-result; got.Err != nil || got.Value.GetFinalAnswer() != "continued" || !gotFinal {
-		t.Fatalf("Run result = %v, %v; final progress delivered = %t", got.Value, got.Err, gotFinal)
 	}
 }
 
@@ -1429,7 +1309,7 @@ func TestWorkflowCallerLaunchesDefaultAndCustomHeadlessSubagents(t *testing.T) {
 	request.Intent.GetCreateNew().Origin = &sessionlaunchpb.SessionCreateRequestOrigin_ParentAgentSessionId{
 		ParentAgentSessionId: protoapi.SessionSelectorToProto(*parentRecord.ShortID),
 	}
-	response, err := client.RunPrompt(ctx, request, serverapi.RunPromptProgressFunc(func(_ context.Context, progress *runpromptpb.ProgressEvent) {
+	response, err := client.RunPrompt(ctx, request, serverapi.RunPromptProgressFunc(func(progress *runpromptpb.ProgressEvent) {
 		if _, ok := progress.Payload.(*runpromptpb.ProgressEvent_SessionStarted); !ok {
 			return
 		}
@@ -1606,7 +1486,7 @@ func TestInProcessRunPromptClientUsesSelectedSessionConnection(t *testing.T) {
 		Intent: serverapi.OpenExistingSessionLaunchIntent(mustRunPromptSessionID(t, store.Meta().SessionID)),
 		Prompt: "  hello  ",
 	}
-	response, err := client.RunPrompt(context.Background(), requestfixture.RunPrompt(t, request), serverapi.RunPromptProgressFunc(func(_ context.Context, progress *runpromptpb.ProgressEvent) {
+	response, err := client.RunPrompt(context.Background(), requestfixture.RunPrompt(t, request), serverapi.RunPromptProgressFunc(func(progress *runpromptpb.ProgressEvent) {
 		progresses = append(progresses, progress)
 	}))
 	if err != nil {
@@ -1717,7 +1597,7 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 			done := testsetup.Start(func() (*runpromptpb.Success, error) {
 				return fixture.client.RunPrompt(ctx, requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
 					Intent: serverapi.OpenExistingSessionLaunchIntent(id), Prompt: "start",
-				}), serverapi.RunPromptProgressFunc(func(_ context.Context, event *runpromptpb.ProgressEvent) {
+				}), serverapi.RunPromptProgressFunc(func(event *runpromptpb.ProgressEvent) {
 					if assistant := event.GetAssistantMessage(); assistant != nil {
 						progress = append(progress, assistant.Content)
 					}
