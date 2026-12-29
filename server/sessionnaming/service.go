@@ -90,28 +90,29 @@ func (s *Service) save(ctx context.Context, id string, summary *string, namingEr
 		_ *runtime.Engine,
 	) (bool, error) {
 		meta := store.Meta()
-		var title string
+		var title *string
 		if namingErr == nil {
 			if summary == nil {
 				return false, errors.New("successful Session naming requires a Nano title")
 			}
-			var err error
-			title, err = InterpretTitle(*summary, meta.EffectiveCategory(), store.Identity().ShortID)
+			interpretedTitle, err := InterpretTitle(*summary, meta.EffectiveCategory(), store.Identity().ShortID)
 			if err != nil {
 				namingErr = err
+			} else {
+				title = &interpretedTitle
 			}
 		}
 		if namingErr != nil {
-			formattedTitle, eligible, err := s.formattedName(ctx, id, store)
+			formattedTitle, err := s.formattedName(ctx, id, store)
 			if err != nil {
 				return false, err
 			}
-			if !eligible {
-				return false, nil
-			}
 			title = formattedTitle
 		}
-		result, err := store.MutateNameIfUnnamed(title)
+		if title == nil {
+			return false, nil
+		}
+		result, err := store.MutateNameIfUnnamed(*title)
 		mutation = result
 		return false, err
 	})
@@ -125,27 +126,23 @@ func (s *Service) formattedName(
 	ctx context.Context,
 	id string,
 	store *session.Store,
-) (string, bool, error) {
+) (*string, error) {
 	meta := store.Meta()
 	if meta.IsModelSpawnedSubagent() {
-		return "", false, nil
+		return nil, nil
 	}
 	hasWorkflowTask, err := s.sessionHasWorkflowTask(ctx, id)
 	if err != nil {
-		return "", false, err
+		return nil, err
 	}
 	if hasWorkflowTask {
-		return "", false, nil
+		return nil, nil
 	}
 	role := config.DefaultSubagentRole
 	if selected := session.ContinuationAgentRole(meta); selected != nil {
 		role = *selected
 	}
-	name := session.FormatAutomaticSessionName(role, store.Identity())
-	if name == nil {
-		return "", false, nil
-	}
-	return *name, true, nil
+	return session.FormatAutomaticSessionName(role, store.Identity()), nil
 }
 
 func (s *Service) report(ctx context.Context, id string, err error, headless bool) {
