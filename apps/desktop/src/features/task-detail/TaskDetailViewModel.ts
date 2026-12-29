@@ -200,7 +200,6 @@ export function useTaskDetailActions(model: TaskDetailViewModel) {
   useAtomMount(model.editing.state);
   useAtomMount(model.commentActions.request);
   useAtomMount(model.update.request);
-  useAtomMount(model.lifecycle.interruptRequest);
   useAtomMount(model.lifecycle.approvalRequest);
   useAtomMount(model.prompts.state);
   return {
@@ -218,7 +217,7 @@ export function useTaskDetailActions(model: TaskDetailViewModel) {
     interrupt: useAtomSet(model.lifecycle.interrupt),
     approve: useAtomSet(model.lifecycle.approve),
     remove: useAtomSet(model.lifecycle.remove),
-    interruptRequest: useAtomValue(model.lifecycle.interruptRequest),
+    interruptPending: useAtomValue(model.lifecycle.interruptPending),
     approvalRequest: useAtomValue(model.lifecycle.approvalRequest),
     deletionPending: useAtomValue(model.lifecycle.deletionPending),
     answer: useAtomSet(model.prompts.answer),

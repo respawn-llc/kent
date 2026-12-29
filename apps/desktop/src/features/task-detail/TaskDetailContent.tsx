@@ -71,7 +71,7 @@ export function TaskDetailContent({
   const promptAnswerState = useAtomValue(model.prompts.state);
   const primaryFocusRequest = useAtomValue(model.prompts.focus);
   const mutations = {
-    interruptPending: actions.interruptRequest.isPending,
+    interruptPending: actions.interruptPending,
     approvalPending: actions.approvalRequest.isPending,
     interrupt: () => {
       actions.interrupt({ onChanged: onMutated });

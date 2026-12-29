@@ -14,25 +14,32 @@ import * as Atom from "effect/reactivity/Atom";
 import { mutationPendingAtom, queryAtom } from "./queryAtom";
 
 // Actions shared across mounts must check the same cache entry their readers observe.
+export function submitKeyedMutation<A, E, V, C>(
+  client: QueryClient,
+  mutationKey: MutationKey,
+  options: MutationOptions<A, E, V, C>,
+  input: V,
+) {
+  return Effect.gen(function* () {
+    if (client.isMutating({ mutationKey, exact: true }) > 0) return;
+    yield* Effect.tryPromise(async () =>
+      client
+        .getMutationCache()
+        .build(client, { ...options, mutationKey })
+        .execute(input),
+    ).pipe(Effect.ignore);
+  });
+}
+
 export function keyedQueryAction<A, E, V = void, C = unknown>(
   client: QueryClient,
   mutationKey: MutationKey,
   options: MutationOptions<A, E, V, C>,
 ) {
   const filters = { mutationKey, exact: true };
-  const submit = Atom.fn<V>()(
-    (input) =>
-      Effect.gen(function* () {
-        if (client.isMutating(filters) > 0) return;
-        yield* Effect.tryPromise(async () =>
-          client
-            .getMutationCache()
-            .build(client, { ...options, mutationKey })
-            .execute(input),
-        ).pipe(Effect.ignore);
-      }),
-    { concurrent: true },
-  );
+  const submit = Atom.fn<V>()((input) => submitKeyedMutation(client, mutationKey, options, input), {
+    concurrent: true,
+  });
   return { submit, pending: mutationPendingAtom(client, filters) } as const;
 }
 

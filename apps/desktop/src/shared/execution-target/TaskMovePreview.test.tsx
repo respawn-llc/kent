@@ -51,19 +51,26 @@ it("admits independent Task previews and replaces the dialog with the newest rec
     .mockReturnValueOnce(second.promise);
   const { result } = renderHook(
     () => {
-      const actions = useTaskInitiatingActionController({
+      const options: Parameters<typeof useTaskInitiatingActionController>[0] = {
         execute: async (action, selection) => executeTaskInitiatingAction(services.api, action, selection),
         onApplied: vi.fn(),
         onAppliedError: vi.fn(),
         onError: vi.fn(),
-      });
-      return actions;
+      };
+      return {
+        ...useTaskInitiatingActionController(options),
+        other: useTaskInitiatingActionController(options),
+      };
     },
     { wrapper: ({ children }) => <TestAppProviders services={services}>{children}</TestAppProviders> },
   );
   await act(async () => {
-    for (const taskID of ["task-1", "task-1", "task-2"]) {
-      result.current.preview({
+    for (const [taskID, controller] of [
+      ["task-1", result.current],
+      ["task-1", result.current.other],
+      ["task-2", result.current],
+    ] as const) {
+      controller.preview({
         taskID,
         targetNodeID: "node-2",
         execute: async () => services.api.previewMoveTask(taskID, "node-2"),
@@ -74,6 +81,7 @@ it("admits independent Task previews and replaces the dialog with the newest rec
   });
   expect(preview).toHaveBeenCalledTimes(2);
   expect(result.current.pendingStartMoveTaskIDs).toEqual(new Set(["task-1", "task-2"]));
+  expect(result.current.other.pendingStartMoveTaskIDs).toEqual(new Set(["task-1", "task-2"]));
   const response: TaskMovePreviewResponse = {
     outcome: "transition",
     transition: {

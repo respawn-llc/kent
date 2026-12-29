@@ -24,6 +24,7 @@ export { projectEventDiagnostics } from "./projectEventDiagnostics";
 export {
   infiniteQueryReadActions,
   keyedQueryAction,
+  submitKeyedMutation,
   queryReadActions,
   queryAction,
   useQueryAction,

@@ -5,6 +5,7 @@ import type { TFunction } from "i18next";
 import { errorMessage, isTaskMissingError, WorktreeError, type TaskDetail } from "@/api";
 import { keyedQueryAction, queryAtom, type AppServices, type StatusController } from "@/app-facade";
 import { taskActionErrorMessage } from "@/shared/task-mutations";
+import { taskRequestKey } from "@/shared/execution-target";
 import { notifyTaskDeletionCleanup, taskDeletionMutationKey } from "@/shared/task-delete";
 import type { TaskDetailCompletion } from "./TaskDetailCommentActions";
 import type { TaskDetailDeleteDismissal } from "./taskDetailDismissal";
@@ -37,7 +38,7 @@ export function createTaskDetailLifecycleActions({
     await refreshTaskDetail(client, taskID, input.projectID);
     input.onChanged?.();
   };
-  const interruptObserver = new MutationObserver(client, {
+  const interruption = keyedQueryAction(client, taskRequestKey("interrupt", taskID), {
     mutationFn: async () => services.api.interruptTask(taskID),
     onSuccess: async (_result, input: Completion) => refresh(input),
     onError: (error) => {
@@ -64,18 +65,11 @@ export function createTaskDetailLifecycleActions({
     },
   });
   const interrupt = Atom.fn<TaskDetailCompletion>()(
-    (input) =>
+    (input, get) =>
       Effect.gen(function* () {
         const task = detail();
-        if (
-          task === undefined ||
-          !task.actions.canInterrupt ||
-          interruptObserver.getCurrentResult().isPending
-        )
-          return;
-        yield* Effect.tryPromise(async () =>
-          interruptObserver.mutate({ ...input, projectID: task.projectID }),
-        ).pipe(Effect.ignore);
+        if (!task?.actions.canInterrupt) return;
+        yield* get.setResult(interruption.submit, { ...input, projectID: task.projectID });
       }),
     { concurrent: true },
   );
@@ -139,7 +133,7 @@ export function createTaskDetailLifecycleActions({
     approve,
     remove,
     deletionPending: deletion.pending,
-    interruptRequest: queryAtom(interruptObserver),
+    interruptPending: interruption.pending,
     approvalRequest: queryAtom(approvalObserver),
     refresh,
   } as const;

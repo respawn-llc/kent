@@ -17,3 +17,4 @@ export {
   type TaskInitiatingActionController,
 } from "./useExecutionTargetContinuation";
 export { useTaskInterruptAction } from "./useTaskInterruptAction";
+export { taskRequestKey } from "./taskRequests";
