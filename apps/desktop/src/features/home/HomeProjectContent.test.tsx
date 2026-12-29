@@ -14,9 +14,11 @@ import { createTestServices, startupRoutes, TestAppProviders } from "@/test-supp
 import { createBrowserNativeBridge } from "@/test-support/native-bridge";
 import { deferred } from "@/test-support/chat-runtime";
 import { projectEventsFixture } from "@/test-support/project-events";
+import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
 
 import { appI18n, initializeI18n } from "@/i18n";
 import { clearLastProjectRoute, formatRelativeTime, type SessionChatTarget } from "@/app-facade";
+import type { SessionCatalogStatus, SessionCatalogSummary } from "@/api";
 import type { ProjectTasksViewMemory } from "./projectTasksViewMemory";
 
 it.each(["main", "subagent"] as const)(
@@ -83,9 +85,6 @@ it.each(["main", "subagent"] as const)(
   },
 );
 
-type CatalogStatus =
-  "working" | "compacting" | "waiting_for_question" | "waiting_for_approval" | "error" | "stopped" | "idle";
-
 const catalogStatuses = [
   "working",
   "compacting",
@@ -94,7 +93,7 @@ const catalogStatuses = [
   "error",
   "stopped",
   "idle",
-] as const satisfies readonly CatalogStatus[];
+] as const satisfies readonly SessionCatalogStatus[];
 
 function accessibleDescription(name: string): string | null {
   let description: string | null = null;
@@ -116,14 +115,7 @@ type ProjectQueryFixture = Readonly<{
 
 const fixture: {
   projectQuery: ProjectQueryFixture;
-  sessions: readonly {
-    id: string;
-    name: string | null;
-    shortID: bigint | null;
-    firstPromptPreview: string | null;
-    updatedAt: number;
-    status: CatalogStatus;
-  }[];
+  sessions: readonly SessionCatalogSummary[];
   sessionTargets: SessionChatTarget[];
 } = {
   projectQuery: {
@@ -403,11 +395,15 @@ it.each(
 
     const target = { catalogOrigin: { category }, projectID: "project-1", sessionID };
     fireEvent.click(row);
-    row.focus();
+    act(() => {
+      row.focus();
+    });
     await user.keyboard("{Enter}");
     expect(fixture.sessionTargets).toEqual([target, target]);
 
-    screen.getByRole("button", { name: "Previous chat" }).focus();
+    act(() => {
+      screen.getByRole("button", { name: "Previous chat" }).focus();
+    });
     await user.tab();
     expect(row).toHaveFocus();
     expect(
@@ -415,7 +411,9 @@ it.each(
     ).toBeVisible();
     await user.tab();
     expect(screen.getByRole("button", { name: "Next chat" })).toHaveFocus();
-    row.focus();
+    act(() => {
+      row.focus();
+    });
     await user.tab({ shift: true });
     expect(screen.getByRole("button", { name: "Previous chat" })).toHaveFocus();
 
@@ -461,6 +459,91 @@ it("keeps the existing read-error boundary when the Session catalog has no rows"
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
   expect(list).toHaveBeenCalled();
+});
+
+it("reports a failed background read alongside the retained Sessions and retries only the read", async () => {
+  const services = createTestServices(startupRoutes);
+  const events = projectEventsFixture(services.transport);
+  const row: SessionCatalogSummary = {
+    id: "retained-session",
+    shortID: null,
+    name: "Review chat",
+    firstPromptPreview: null,
+    updatedAt: 1,
+    status: "working",
+  };
+  fixture.sessions = [row];
+  render(<HomeProjectContent projectID="project-1" />, services);
+  fireEvent.click(screen.getByRole("tab", { name: appI18n.t("home.prototype.sessions") }));
+  await screen.findByRole("button", { name: "Review chat" });
+  await waitFor(() => {
+    expect(events.activeCount).toBe(1);
+  });
+  const starts = events.startCount;
+  vi.spyOn(services.api, "listSessionPage").mockRejectedValueOnce(new Error("catalog refresh failed"));
+  await act(async () => {
+    events.emit({
+      action: "updated",
+      resource: "session_catalog",
+      projectID: "project-1",
+      entityID: "project-1",
+    });
+  });
+  expect(await screen.findByRole("alert")).toHaveTextContent("catalog refresh failed");
+  expect(screen.getByRole("button", { name: "Review chat" })).toBeVisible();
+
+  fixture.sessions = [{ ...row, name: "Reviewed chat", status: "idle" }];
+  fireEvent.click(screen.getByRole("button", { name: appI18n.t("app.retry") }));
+  expect(await screen.findByRole("button", { name: "Reviewed chat" })).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(events.startCount).toBe(starts);
+});
+
+it("retains loaded Sessions and retries only the failed continuation", async () => {
+  const services = createTestServices(startupRoutes);
+  const rows = Array.from({ length: 51 }, (_, index): SessionCatalogSummary => ({
+    id: String(index),
+    shortID: null,
+    name: "Chat " + String(index),
+    firstPromptPreview: null,
+    updatedAt: 51 - index,
+    status: "idle",
+  }));
+  const geometry = installVirtualizedScrollGeometry(600);
+  let view: ReturnType<typeof render> | undefined;
+  try {
+    view = render(<HomeProjectContent projectID="project-1" />, services);
+    const offsets: number[] = [];
+    let fail = true;
+    vi.spyOn(services.api, "listSessionPage").mockImplementation(async (projectID, category, offset) => {
+      offsets.push(offset);
+      if (offset === 50 && fail) throw new Error("next page unavailable");
+      return {
+        projectID,
+        category,
+        sessions: rows.slice(offset, offset + 50),
+        nextOffset: offset === 0 ? 50 : null,
+      };
+    });
+    fireEvent.click(screen.getByRole("tab", { name: appI18n.t("home.prototype.sessions") }));
+    await screen.findByRole("button", { name: "Chat 0" });
+    const list = screen.getByRole("list");
+    list.scrollTop = list.scrollHeight - list.clientHeight;
+    fireEvent.scroll(list);
+
+    expect(await within(list).findByRole("alert")).toHaveTextContent("next page unavailable");
+    expect(within(list).getByRole("button", { name: "Chat 49" })).toBeVisible();
+    fireEvent.scroll(list);
+    expect(offsets).toEqual([0, 50]);
+    fail = false;
+    fireEvent.click(within(list).getByRole("button", { name: appI18n.t("app.retry") }));
+    expect(await within(list).findByRole("button", { name: "Chat 50" })).toBeVisible();
+    expect(within(list).queryByRole("alert")).toBeNull();
+    expect(offsets).toEqual([0, 50, 50]);
+  } finally {
+    view?.unmount();
+    geometry.restore();
+  }
 });
 
 it("recovers the catalog through the visible Retry after live observation fails", async () => {

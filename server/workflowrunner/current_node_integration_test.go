@@ -2517,6 +2517,8 @@ func testWorkflowPostCompletionCAC(t *testing.T, interrupt bool) {
 		if err != nil || len(nodes) != 1 || nodes[0].Scheduling == nil || nodes[0].Scheduling.Interruption == nil {
 			t.Fatalf("target not durably interrupted: %v, %v", nodes, err)
 		}
+	} else {
+		requireCatalogWorkflowTerminal(t, f, workflowID, task.ID)
 	}
 	requireWorkflowCatalogStatus(t, f, source.SessionID, want)
 	if interrupt {

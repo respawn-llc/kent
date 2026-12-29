@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "bun:test";
 
-import type { SessionCatalogPage, SessionCategory } from "@/api";
+import type { SessionCatalogPage, SessionCategory, SessionCatalogSummary } from "@/api";
 import {
   createTestServices,
   startupRoutes,
@@ -13,15 +13,6 @@ import { projectEventsFixture } from "@/test-support/project-events";
 import { useHomeSessionPages } from "./HomeProjectModel";
 
 type CatalogRowStatus = "idle" | "error" | "compacting" | "stopped";
-
-type CatalogRowFixture = Readonly<{
-  id: string;
-  shortID: bigint | null;
-  name: string | null;
-  firstPromptPreview: string | null;
-  updatedAt: number;
-  status: CatalogRowStatus;
-}>;
 
 type CatalogRequest = Readonly<{
   projectID: string;
@@ -37,7 +28,7 @@ function catalogFixture() {
 
   function page(projectID: string, category: SessionCategory, offset: number): SessionCatalogPage {
     requests.push({ projectID, category, offset });
-    const rows: readonly CatalogRowFixture[] = [
+    const rows: readonly SessionCatalogSummary[] = [
       {
         id: `${category}-${String(offset)}`,
         shortID: null,

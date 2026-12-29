@@ -18,6 +18,7 @@ import {
   useStatusController,
 } from "@/app-facade";
 import {
+  autoLoadAvailable,
   ControlTooltip,
   directionalBoundary,
   EmptyState,
@@ -147,27 +148,14 @@ function SessionList({
 }: Readonly<{
   category: "main" | "subagent";
   projectID: string;
-  query: Readonly<{
-    data:
-      | Readonly<{
-          pages: readonly Readonly<{ sessions: readonly SessionCatalogSummary[] }>[];
-        }>
-      | undefined;
-    error: Error | null;
-    fetchNextPage: () => void;
-    hasNextPage: boolean;
-    isError: boolean;
-    isFetchingNextPage: boolean;
-    isPending: boolean;
-    refetch: () => void;
-  }>;
+  query: ReturnType<typeof useHomeSessionPages>;
 }>) {
   const { t } = useTranslation();
   const navigation = useAppNavigation();
   const { nativeBridge } = useAppServices();
   const sessions = query.data?.pages.flatMap((page) => page.sessions) ?? [];
   const initialBoundary = directionalBoundary({
-    failed: query.isError,
+    failed: query.isError && !query.isFetchNextPageError,
     loading: query.isPending,
     message: query.isError ? errorMessage(query.error) : "",
     onRetry: () => {
@@ -175,40 +163,55 @@ function SessionList({
     },
     retryLabel: t("app.retry"),
   });
+  const nextBoundary = directionalBoundary({
+    failed: query.isFetchNextPageError,
+    loading: query.isFetchingNextPage,
+    message: query.isFetchNextPageError ? errorMessage(query.error) : "",
+    onRetry: () => {
+      query.fetchNextPage();
+    },
+    retryLabel: t("app.retry"),
+  });
   return (
-    <VirtualizedInfiniteList
-      className="h-full min-h-0 overflow-auto px-[var(--space-4)] hide-scrollbar contain-strict"
-      empty={
-        initialBoundary === undefined ? (
-          <EmptyState
-            body={t("home.prototype.noSessionsBody")}
-            fullPage={false}
-            title={t("home.prototype.noSessionsTitle")}
+    <div className="flex h-full min-h-0 flex-col">
+      {sessions.length > 0 && initialBoundary !== undefined ? (
+        <InfiniteListBoundary direction="replacement" state={initialBoundary} />
+      ) : null}
+      <VirtualizedInfiniteList
+        className="min-h-0 flex-1 overflow-auto px-[var(--space-4)] hide-scrollbar contain-strict"
+        empty={
+          initialBoundary === undefined ? (
+            <EmptyState
+              body={t("home.prototype.noSessionsBody")}
+              fullPage={false}
+              title={t("home.prototype.noSessionsTitle")}
+            />
+          ) : (
+            <InfiniteListBoundary direction="initial" state={initialBoundary} />
+          )
+        }
+        estimateSize={() => 96}
+        getItemKey={(session) => session.id}
+        hasNextPage={autoLoadAvailable(query.hasNextPage, nextBoundary)}
+        nextBoundary={nextBoundary}
+        isFetchingNextPage={query.isFetchingNextPage}
+        items={sessions}
+        onLoadMore={() => {
+          query.fetchNextPage();
+        }}
+        paddingEnd={16}
+        paddingStart={16}
+        renderItem={(session) => (
+          <SessionCatalogRow
+            category={category}
+            nativeWindowsAvailable={nativeBridge.capabilities.dialogWindows}
+            onOpen={async (target) => navigation.openSessionChat(target)}
+            projectID={projectID}
+            session={session}
           />
-        ) : (
-          <InfiniteListBoundary direction="initial" state={initialBoundary} />
-        )
-      }
-      estimateSize={() => 96}
-      getItemKey={(session) => session.id}
-      hasNextPage={query.hasNextPage}
-      isFetchingNextPage={query.isFetchingNextPage}
-      items={sessions}
-      onLoadMore={() => {
-        query.fetchNextPage();
-      }}
-      paddingEnd={16}
-      paddingStart={16}
-      renderItem={(session) => (
-        <SessionCatalogRow
-          category={category}
-          nativeWindowsAvailable={nativeBridge.capabilities.dialogWindows}
-          onOpen={async (target) => navigation.openSessionChat(target)}
-          projectID={projectID}
-          session={session}
-        />
-      )}
-    />
+        )}
+      />
+    </div>
   );
 }
 

@@ -22,6 +22,19 @@ import (
 	"core/shared/toolspec"
 )
 
+func requireCatalogWorkflowTerminal(t *testing.T, f *currentNodeRunnerFixture, workflowID runtimeids.WorkflowID, taskID workflow.TaskID) {
+	t.Helper()
+	definition, _, err := f.store.GetDefinition(t.Context(), workflowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminalID := currentNodeKindID(t, definition, workflow.NodeKindTerminal)
+	nodes, err := f.store.ListCurrentNodes(t.Context(), taskID)
+	if err != nil || len(nodes) != 1 || nodes[0].Reference.NodeID != terminalID {
+		t.Fatalf("target did not complete to terminal node: %v, %v", nodes, err)
+	}
+}
+
 func requireWorkflowCatalogStatus(t *testing.T, f *currentNodeRunnerFixture, id string, want projectpb.SessionStatus) {
 	t.Helper()
 	owner := operation.NewOperationOwner()
@@ -386,15 +399,7 @@ func testWorkflowCatalogCompaction(t *testing.T, mode, outcome string) {
 		requireWorkflowCatalogStatus(t, f, *targetRequest.SessionID, projectpb.SessionStatus_SESSION_STATUS_WORKING)
 		releaseTarget()
 		f.waitForTaskQuiescence(t, task.ID)
-		definition, _, err := f.store.GetDefinition(t.Context(), workflowID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		terminalID := currentNodeKindID(t, definition, workflow.NodeKindTerminal)
-		nodes, err := f.store.ListCurrentNodes(t.Context(), task.ID)
-		if err != nil || len(nodes) != 1 || nodes[0].Reference.NodeID != terminalID {
-			t.Fatalf("target did not complete to terminal node: %v, %v", nodes, err)
-		}
+		requireCatalogWorkflowTerminal(t, f, workflowID, task.ID)
 		requireWorkflowCatalogStatus(t, f, sessionID, projectpb.SessionStatus_SESSION_STATUS_IDLE)
 		return
 	}
