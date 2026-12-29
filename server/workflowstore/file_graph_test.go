@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -63,6 +64,19 @@ func TestFileGraphMatchesScopedRenamesBeforeKeys(t *testing.T) {
 	}
 }
 
+func saveEditedDefinition(t *testing.T, opened *workflowfile.Document, next workflowfile.Definition, renamed workflow.KeyPairs) ([]byte, *workflowfile.Document, *workflowfile.SavedEdit) {
+	t.Helper()
+	match, err := workflow.MatchAppliedGraphKeys(opened.GraphKeys(), next.GraphKeys(), renamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, saved, evidence, err := opened.Render(next, workflowfile.Edit{Retained: match.Retained}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data, saved, evidence
+}
+
 func TestFileApplyDocumentOnlyRenames(t *testing.T) {
 	ctx, s, b := newTestStoreContext(t)
 	s.db.SetMaxOpenConns(1)
@@ -80,28 +94,19 @@ transitions: {}
 	}
 	for _, key := range []workflowfile.Key{"review", "extra"} {
 		if key == "extra" {
-			d.Revision++
-			d.Nodes[key] = workflowfile.Node{Kind: workflow.NodeKindAgent, Assignee: new("coder")}
-			raw, _, err := d.Render(workflowfile.Renames{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			d, err = workflowfile.Decode(raw)
-			if err != nil {
-				t.Fatal(err)
-			}
+			next := d.Definition
+			next.Nodes = maps.Clone(d.Nodes)
+			next.Revision++
+			next.Nodes[key] = workflowfile.Node{Kind: workflow.NodeKindAgent, Assignee: new("coder")}
+			_, d, _ = saveEditedDefinition(t, d, next, workflow.KeyPairs{})
 		}
 		dest := key + "_v2"
-		d.Nodes[dest] = d.Nodes[key]
-		delete(d.Nodes, key)
-		raw, edit, err := d.Render(workflowfile.Renames{Nodes: map[workflowfile.Key]workflowfile.Key{key: dest}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		d, err = workflowfile.Decode(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
+		next := d.Definition
+		next.Nodes = maps.Clone(d.Nodes)
+		next.Nodes[dest] = d.Nodes[key]
+		delete(next.Nodes, key)
+		raw, saved, edit := saveEditedDefinition(t, d, next, workflow.KeyPairs{Nodes: map[workflow.ModelKey]workflow.ModelKey{workflow.ModelKey(key): workflow.ModelKey(dest)}})
+		d = saved
 		req := FileApplyRequest{Definition: d.Definition, Path: filepath.Join(b.CanonicalRoot, "renames.kwf"), Hash: sha256.Sum256(raw), SavedEdit: edit}
 		req.ReadRoles = func(*string) (workflow.RoleResolver, error) {
 			read, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -243,23 +248,20 @@ transitions:
 		t.Fatal(joined)
 	}
 	req := observe(3, "split", "review", nil)
-	doc := workflowfile.Document{Definition: req.Definition}
-	original, _, err := doc.Render(workflowfile.Renames{})
+	_, opened, err := req.Definition.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened, err := workflowfile.Decode(original)
-	if err != nil {
-		t.Fatal(err)
-	}
-	branches := opened.Transitions["split"].Branches
+	req.Definition.Transitions["fan_out"] = req.Definition.Transitions["split"]
+	delete(req.Definition.Transitions, "split")
+	branches := req.Definition.Transitions["fan_out"].Branches
 	branches["verify"] = branches["review"]
 	delete(branches, "review")
-	raw, edit, err := opened.Render(workflowfile.Renames{Branches: map[workflowfile.BranchRef]workflowfile.BranchRef{{Transition: "split", Branch: "review"}: {Transition: "split", Branch: "verify"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Definition, req.Hash, req.SavedEdit = opened.Definition, sha256.Sum256(raw), edit
+	raw, saved, edit := saveEditedDefinition(t, opened, req.Definition, workflow.KeyPairs{
+		Transitions: map[workflow.ModelKey]workflow.ModelKey{"split": "fan_out"},
+		Branches:    map[workflow.BranchKey]workflow.BranchKey{{Transition: "split", Branch: "review"}: {Transition: "fan_out", Branch: "verify"}},
+	})
+	req.Definition, req.Hash, req.SavedEdit = saved.Definition, sha256.Sum256(raw), edit
 	var node workflow.NodeID
 	for _, n := range def.Nodes {
 		if workflow.NodeKey(n) == "left" {
@@ -274,7 +276,8 @@ transitions:
 	if err := s.db.QueryRowContext(ctx, `SELECT session_id FROM session_workflow_node_associations WHERE node_id=? AND transition_branch_key='review' LIMIT 1`, nodeID).Scan(&session); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"review", "verify"} {
+	for _, scope := range []workflow.BranchKey{{Transition: "split", Branch: "review"}, {Transition: "fan_out", Branch: "verify"}} {
+		key := string(scope.Branch)
 		row := sqlitegen.UpsertBranchSessionWorkflowNodeAssociationParams{SessionID: session, NodeID: nodeID, TransitionBranchKey: sql.NullString{Valid: true, String: key}, AssociatedAtUnixMs: 123}
 		if err := s.queries.UpsertBranchSessionWorkflowNodeAssociation(ctx, row); err != nil {
 			t.Fatal(err)
@@ -282,7 +285,7 @@ transitions:
 		result, err := s.ApplyWorkflowFile(ctx, req)
 		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {
 			r := b.FileReference
-			return r != nil && r.Reason == FileSavedSession && r.TaskID == task.ID && r.SessionID != nil && *r.SessionID == session && r.Branch != nil && string(r.Branch.Branch) == key
+			return r != nil && r.Reason == FileSavedSession && r.TaskID == task.ID && r.SessionID != nil && *r.SessionID == session && r.Branch != nil && *r.Branch == scope
 		}) {
 			t.Fatal(result.Outcome, result.Graph.Blockers, err)
 		}

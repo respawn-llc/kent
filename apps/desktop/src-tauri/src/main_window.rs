@@ -7,7 +7,7 @@ use crate::AttentionNotificationActivation;
 #[serde(untagged)]
 enum Destination {
     Ordinary(OrdinaryDestination),
-    SessionLink(SessionLinkDestination),
+    Os(OsDestination),
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -24,11 +24,13 @@ pub enum OrdinaryDestination {
     TaskDetail { task_id: String },
 }
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind")]
-enum SessionLinkDestination {
+pub(crate) enum OsDestination {
     #[serde(rename = "sessionLink", rename_all = "camelCase")]
     SessionLink { url: String },
+    #[serde(rename = "workflowFile")]
+    WorkflowFile { path: String },
 }
 
 #[derive(Default)]
@@ -43,7 +45,8 @@ impl State {
     pub fn initial() -> Self {
         Self {
             navigation: Mutex::new(Delivery {
-                pending: initial_session_link().map(os_session_link_destination),
+                pending: initial_session_link()
+                    .map(|url| Destination::Os(OsDestination::SessionLink { url })),
                 ..Delivery::default()
             }),
             ..Self::default()
@@ -287,8 +290,11 @@ pub fn open_initial(app: &tauri::AppHandle) -> Result<(), String> {
     open(app, None)
 }
 
-pub fn activate_from_os(app: &tauri::AppHandle, url: Option<String>) -> Result<(), String> {
-    let request = url.map(|url| Request::Navigation(os_session_link_destination(url)));
+pub(crate) fn activate_from_os(
+    app: &tauri::AppHandle,
+    destination: Option<OsDestination>,
+) -> Result<(), String> {
+    let request = destination.map(Destination::Os).map(Request::Navigation);
     let state = app.state::<State>();
     // A forwarded opener must not block initial UI-thread window creation.
     if state.initial_startup() && app.get_webview_window("main").is_none() {
@@ -336,8 +342,9 @@ fn initial_session_link() -> Option<String> {
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn activate_from_arguments(app: &tauri::AppHandle, arguments: Vec<String>) {
-    let url = session_link_argument(arguments.into_iter().skip(1));
-    if let Err(error) = activate_from_os(app, url) {
+    let destination = session_link_argument(arguments.into_iter().skip(1))
+        .map(|url| OsDestination::SessionLink { url });
+    if let Err(error) = activate_from_os(app, destination) {
         eprintln!("Open main window from second launch failed: {error}");
     }
 }
@@ -361,7 +368,7 @@ pub fn open_mac_session_link(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
     else {
         return;
     };
-    if let Err(error) = activate_from_os(app, Some(url)) {
+    if let Err(error) = activate_from_os(app, Some(OsDestination::SessionLink { url })) {
         eprintln!("Open Session link from macOS failed: {error}");
     }
 }
@@ -369,10 +376,6 @@ pub fn open_mac_session_link(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
 enum Request {
     Navigation(Destination),
     Notification(AttentionNotificationActivation),
-}
-
-fn os_session_link_destination(url: String) -> Destination {
-    Destination::SessionLink(SessionLinkDestination::SessionLink { url })
 }
 
 fn open<R: tauri::Runtime>(
