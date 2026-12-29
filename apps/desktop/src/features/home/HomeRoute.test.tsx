@@ -106,7 +106,7 @@ it.each(["created", "attached"] as const)(
       });
       expect(create).toHaveBeenLastCalledWith("Authored Project", "AUTH", "/Kent");
       await act(async () => {
-        retried.resolve(binding);
+        retried.resolve({ projectID: binding.projectID });
       });
     }
     await waitFor(() => {

@@ -14,6 +14,7 @@ import {
   useFloatingNodeId,
   useFloatingRootContext,
   useHover,
+  useFocus,
   useInteractions,
   useMergeRefs,
   useTransitionStatus,
@@ -37,6 +38,7 @@ function TooltipProvider({
 type TooltipProps = Readonly<{
   children: React.ReactNode;
   open?: boolean;
+  openOnFocus?: boolean;
   defaultOpen?: boolean;
   onOpenChange?(open: boolean): void;
   delayDuration?: number;
@@ -52,6 +54,7 @@ function Tooltip(props: TooltipProps) {
 
 function useTooltipController({
   open: controlledOpen,
+  openOnFocus = false,
   defaultOpen = false,
   onOpenChange,
   delayDuration,
@@ -75,13 +78,14 @@ function useTooltipController({
     delay: { open: delayDuration ?? providerDelay },
     handleClose: safePolygon({ requireIntent: false }),
   });
+  const focus = useFocus(context, { enabled: openOnFocus });
   const dismiss = useDismiss(context, { referencePress: true, ancestorScroll: true });
   return {
     context,
     nodeId,
     setReference,
     setFloating,
-    ...useInteractions([hover, dismiss]),
+    ...useInteractions([hover, focus, dismiss]),
   };
 }
 

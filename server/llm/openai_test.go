@@ -9,11 +9,11 @@ import (
 
 type streamingOnlyTransport struct{}
 
-func (streamingOnlyTransport) Compact(context.Context, ResponsesRequest) (ResponsesCompactionResponse, error) {
-	return ResponsesCompactionResponse{}, nil
+func (streamingOnlyTransport) Compact(context.Context, Request) (CompactionResponse, error) {
+	return CompactionResponse{}, nil
 }
 
-func (streamingOnlyTransport) Generate(_ context.Context, _ ResponsesRequest, callbacks StreamCallbacks) (ResponsesResponse, error) {
+func (streamingOnlyTransport) Generate(_ context.Context, _ Request, callbacks StreamCallbacks) (ResponsesResponse, error) {
 	if callbacks.OnAssistantDelta != nil {
 		callbacks.OnAssistantDelta(AssistantDelta{Text: "Hel"})
 		callbacks.OnAssistantDelta(AssistantDelta{Text: "lo"})
@@ -21,7 +21,7 @@ func (streamingOnlyTransport) Generate(_ context.Context, _ ResponsesRequest, ca
 	return ResponsesResponse{AssistantText: textutil.Value("Hello"), ProviderPhase: AbsentProviderPhase()}, nil
 }
 
-func TestRequestAsResponsesClonesPreparedSchemaCarriers(t *testing.T) {
+func TestDispatchSnapshotClonesPreparedSchemaCarriers(t *testing.T) {
 	request := Request{
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: ToolChoiceModeAutomatic,
@@ -34,7 +34,7 @@ func TestRequestAsResponsesClonesPreparedSchemaCarriers(t *testing.T) {
 			Schema: mustTestStructuredSchema(t, testReviewerStructuredOutput{}),
 		}, ReasoningEffort: "high",
 	}
-	projected := RequestAsResponses(request)
+	projected := request.dispatchSnapshot()
 	request.Tools[0].Name = "mutated"
 	request.StructuredOutput.Name = "mutated"
 	if len(projected.Tools) != 1 ||
@@ -102,7 +102,7 @@ type trailingWhitespaceStreamingTransport struct {
 
 func (trailingWhitespaceStreamingTransport) Generate(
 	_ context.Context,
-	_ ResponsesRequest,
+	_ Request,
 	callbacks StreamCallbacks,
 ) (ResponsesResponse, error) {
 	if callbacks.OnAssistantDelta != nil {

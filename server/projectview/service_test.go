@@ -2,6 +2,7 @@ package projectview
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,15 +11,15 @@ import (
 	"time"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/operation"
 	"core/server/registry"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
-	"core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
@@ -27,7 +28,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 )
 
 func TestServiceUpdateProjectPersistsMetadataForSubsequentReads(t *testing.T) {
@@ -883,10 +883,8 @@ func TestMetadataServiceResolveProjectPathMapsRegisteredWorktreeRootToProject(t 
 	if err != nil || exact.Result != projectpb.ProjectWorkspaceGetResult_PROJECT_WORKSPACE_GET_RESULT_NOT_ATTACHED || exact.Workspace != nil {
 		t.Fatalf("exact lookup of unrecorded Workspace alias = %+v, error = %v", exact, err)
 	}
-	other, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := testsetup.ProjectForWorkspace(t, store, t.TempDir())
+
 	attached, err := store.AttachWorkspaceToProject(t.Context(), other.ProjectID, worktreeRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -1177,40 +1175,21 @@ func newProjectViewRuntimeAuthority(
 	if err != nil {
 		t.Fatalf("parse session ID: %v", err)
 	}
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               cfg.PersistenceRoot,
+	loaders := testsetup.StaticConfigLoaders(cfg)
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, loaders),
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(cfg),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-	})
-	t.Cleanup(func() {
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close runtime authority: %v", err)
-		}
 	})
 
 	settings := cfg.Settings
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     sessionStore.Meta().WorkspaceRoot,
-		Settings:              settings,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, contextErr := runtimewire.NewFilesystemContext(sessionStore.Meta().WorkspaceRoot, sessionStore.Meta().WorkspaceRoot, "test")
-			if contextErr != nil {
-				t.Fatalf("NewFilesystemContext: %v", contextErr)
-			}
-			return context
-		}(),
-		Client: projectViewTestLLMClient{},
+	plan := sessionfixture.WorkspacePlan(t, sessionStore.Meta().WorkspaceRoot, "test", projectViewTestLLMClient{}, launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
-	if err != nil {
-		t.Fatalf("new runtime plan: %v", err)
-	}
 	return authority, sessionID, plan
 }
 
@@ -1237,10 +1216,8 @@ func openProjectViewMetadataFixture(t testing.TB, workspace string, openStore fu
 	t.Helper()
 	cfg := testsetup.ProgrammaticConfigAt(t.TempDir(), workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	store := openStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	return store, cfg, binding
 }
 

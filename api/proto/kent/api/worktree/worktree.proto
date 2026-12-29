@@ -11,6 +11,7 @@ import "kent/api/session_retarget/session_retarget.proto";
 import "kent/api/shared/foundation.proto";
 import "kent/api/shared/validation.proto";
 import "kent/api/shared/session_selector.proto";
+import "kent/api/workflow_definition/workflow_definition.proto";
 
 option go_package = "core/shared/protoapi/gen/kent/api/worktree;worktreepb";
 
@@ -91,15 +92,6 @@ enum SetupRetryReadiness {
   WORKTREE_SETUP_RETRY_READINESS_UNSPECIFIED = 0;
   WORKTREE_SETUP_RETRY_READY = 1;
   WORKTREE_SETUP_NON_RETRYABLE = 2;
-}
-
-enum SetupExecutionTargetMode {
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_UNSPECIFIED = 0;
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_NONE = 1;
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_HEAD = 2;
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_DEFAULT_BRANCH = 3;
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_CUSTOM_REF = 4;
-  WORKTREE_SETUP_EXECUTION_TARGET_MODE_ASK_ON_FIRST_EXECUTION = 5;
 }
 
 message GitFacts {
@@ -1100,7 +1092,7 @@ message RetainedPreviousWorktree {
 }
 
 message SetupExecutionTargetSelection {
-  SetupExecutionTargetMode mode = 1 [(buf.validate.field).enum = {
+  kent.api.workflow_definition.ExecutionTargetMode mode = 1 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
   }];

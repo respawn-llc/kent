@@ -14,17 +14,12 @@ import type {
 
 export { defaultWorkflowExecutionTargetPolicy } from "./workflowExecutionTarget";
 export type {
-  TaskApproveApplied,
   TaskApproveResponse,
-  TaskMoveApplied,
-  TaskMoveNoOp,
   TaskMoveResponse,
   TaskMovePreviewChoice,
   TaskMovePreviewResponse,
   TaskMoveRequiredValue,
-  TaskStartApplied,
   TaskStartResponse,
-  TaskResumeApplied,
   TaskResumeResponse,
   WorkflowExecutionTargetActionResponse,
   WorkflowExecutionTarget,
@@ -41,10 +36,9 @@ export type {
 
 export type ServerCause = Readonly<{
   code: string;
-  severity: string;
+  diagnosticID?: string;
   summary?: string;
   nextAction?: string;
-  diagnosticID?: string;
 }>;
 
 export type SubagentRoleSummary = Readonly<{
@@ -162,7 +156,6 @@ export type ProjectDeleteBlocker = Readonly<{
 }>;
 
 export type ProjectDeleteResponse = Readonly<{
-  projectID: string;
   deleted: boolean;
   blockers: readonly ProjectDeleteBlocker[];
 }>;
@@ -400,14 +393,8 @@ export type WorkflowGraphSaveImpact = Readonly<{
   removedNodeCount: number;
   removedTransitionGroupCount: number;
   removedEdgeCount: number;
-  removedEntities: readonly WorkflowGraphEntityReference[];
   nodeTaskReferenceCount: number;
   edgeTaskReferenceCount: number;
-  activeCurrentNodeCount: number;
-  pendingApprovalCount: number;
-  startNodeChangeCount: number;
-  lastTerminalChangeCount: number;
-  taskReferencedNodeKindChangeCount: number;
 }>;
 
 export type WorkflowGraphSaveBlocker = Readonly<{
@@ -418,12 +405,8 @@ export type WorkflowGraphSaveBlocker = Readonly<{
 }>;
 
 export type WorkflowGraphSavePreview = Readonly<{
-  changed: boolean;
-  currentVersion: number;
-  validationResults: WorkflowGraphValidationResults;
   impact: WorkflowGraphSaveImpact;
   blockers: readonly WorkflowGraphSaveBlocker[];
-  canSave: boolean;
   confirmationRequired: boolean;
 }>;
 
@@ -462,7 +445,6 @@ export type WorkflowDeleteBlocker = Readonly<{
 
 export type WorkflowDeleteResponse = Readonly<{
   deleted: boolean;
-  impact: WorkflowDeleteImpact;
   blockers: readonly WorkflowDeleteBlocker[];
 }>;
 
@@ -495,7 +477,6 @@ export type TaskStatusKind =
 
 export type TaskStatus = Readonly<{
   kind: TaskStatusKind;
-  nativeState: string;
   nodeIDs: readonly string[];
   attentionTypes: readonly string[];
 }>;
@@ -568,16 +549,6 @@ export type TaskDependencies = Readonly<{
   unsatisfiedBlockerCount: number;
   directlyBlockedTaskCount: number;
   directions: readonly TaskDependencyDirectionProjection[];
-}>;
-
-export type TaskDependencyMutationOutcome = "added" | "already_present" | "removed" | "already_absent";
-
-export type TaskDependencyMutationResponse = Readonly<{
-  outcome: TaskDependencyMutationOutcome;
-  blockerTaskID: string;
-  blockerShortID: string;
-  blockedTaskID: string;
-  blockedShortID: string;
 }>;
 
 export type TaskDependencyListDirection = Omit<TaskDependencyDirectionProjection, "addAvailability">;
@@ -713,7 +684,6 @@ export type CommentActivityItem = Readonly<{
   type: "comment";
   taskID: string;
   occurredAt: number;
-  updatedAt: number;
   comment: TaskComment;
 }>;
 
@@ -722,7 +692,6 @@ export type SessionStartedActivityItem = Readonly<{
   type: "session_started";
   taskID: string;
   occurredAt: number;
-  updatedAt: number;
   sessionID: string;
   sessionName: string;
 }>;

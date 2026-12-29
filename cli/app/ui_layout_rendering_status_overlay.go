@@ -177,8 +177,8 @@ func (l uiViewLayout) statusOverlayContentLines(width int) []string {
 	showAccountSection := authSummary != "" || subscriptionSummary != "" || hasSubscriptionRows || l.statusSectionLoading(uiStatusSectionAuth)
 	if showAccountSection {
 		appendSectionTitle("Auth")
-		if connection := snapshot.Auth.Connection; connection != nil {
-			appendWrapped(fmt.Sprintf("Session Connection: %s (%s)", connection.ConnectionId, status.ConnectionModeLabel(connection.Method)), lipgloss.Style{})
+		if connectionID := snapshot.Auth.ConnectionID; connectionID != nil {
+			appendWrapped(fmt.Sprintf("Session Connection: %s (%s)", *connectionID, status.ConnectionModeLabel(snapshot.Auth.Method)), lipgloss.Style{})
 		}
 		if authSummary != "" {
 			appendWrapped(authSummary, boldStyle)

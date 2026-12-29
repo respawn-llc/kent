@@ -56,7 +56,7 @@ func (s *Store) materializeDurableEventLogWithMutationHeld() (MaterializedEventL
 		s.mu.Unlock()
 		return MaterializedEventLog{}, err
 	}
-	if !s.persisted {
+	if s.persistence != storeCommitted {
 		s.mu.Unlock()
 		return MaterializedEventLog{}, errors.New("current event log requires durable session metadata")
 	}

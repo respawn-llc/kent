@@ -9,18 +9,40 @@ import (
 	"core/shared/workflowcontract"
 )
 
-// RunSessionCatalogUpdates delivers best-effort invalidations in the server
-// lifecycle, independently of the execution that changed the read model.
+// The caller holds catalogMu. Coalesce only the wakeup, retaining each
+// changed Session until the worker takes its batch. No I/O runs under the lock.
+func (r *RuntimeRegistry) enqueueSessionCatalogChange(id runtimeids.SessionID) {
+	if r.catalogChanges == nil {
+		return
+	}
+	if len(r.catalogChanges) == 0 {
+		r.catalogWake <- struct{}{}
+	}
+	r.catalogChanges[id] = struct{}{}
+}
+
+// RunSessionCatalogUpdates isolates catalog delivery from live execution.
+// Changes during a slow publication go into the next batch.
 func (r *RuntimeRegistry) RunSessionCatalogUpdates(ctx context.Context) error {
-	defer r.catalogUpdatesClosed.Store(true)
+	defer func() {
+		r.catalogMu.Lock()
+		r.catalogChanges = nil
+		r.catalogMu.Unlock()
+	}()
 	for {
-		if ctx.Err() != nil {
-			return nil
-		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case id := <-r.catalogChanges:
+		case <-r.catalogWake:
+		}
+		r.catalogMu.Lock()
+		batch := r.catalogChanges
+		r.catalogChanges = make(map[runtimeids.SessionID]struct{})
+		r.catalogMu.Unlock()
+		for id := range batch {
+			if ctx.Err() != nil {
+				return nil
+			}
 			if err := r.PublishSessionCatalogUpdated(ctx, id); err != nil && ctx.Err() == nil {
 				log.Printf("publish session catalog status for session %s: %v", id, err)
 			}

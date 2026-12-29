@@ -2,9 +2,9 @@ package core
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/internal/testharness/requestfixture"
@@ -59,18 +59,20 @@ func TestSessionCatalogPendingPromptCreationTimeTie(t *testing.T) {
 }
 
 func exerciseSessionCatalogPromptTransitions(t *testing.T, firstApproval, secondApproval, sameCreationTime bool) {
+	synctest.Test(t, func(t *testing.T) {
+		runCatalogPromptTransitions(t, firstApproval, secondApproval, sameCreationTime)
+	})
+}
+
+func runCatalogPromptTransitions(t *testing.T, firstApproval, secondApproval, sameCreationTime bool) {
 	settings := config.DefaultOnboardingSettings()
 	settings.Reviewer.Frequency = "off"
+	// External sleep inhibitors cannot participate in virtual-time waits.
+	settings.PreventSleep = config.SleepPreventionModeNever
 	cfg := testsetup.ProgrammaticConfig(t, settings)
 	meta := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := meta.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	control, err := meta.RegisterWorkspaceBinding(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, cfg.WorkspaceRoot)
+	control := testsetup.ProjectForWorkspace(t, meta, t.TempDir())
 	if control.ProjectID == binding.ProjectID {
 		t.Fatal("control subscription is not scoped to another Project")
 	}
@@ -113,9 +115,9 @@ func exerciseSessionCatalogPromptTransitions(t *testing.T, firstApproval, second
 	}}})
 	app := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
 		MetadataStore: meta,
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return model, nil
-		}),
+		},
 	})
 	defer emit()
 	defer release()
@@ -163,8 +165,8 @@ func exerciseSessionCatalogPromptTransitions(t *testing.T, firstApproval, second
 	if err := model.WaitUntilActive(ctx); err != nil {
 		t.Fatal(err)
 	}
-	authority := app.bundles.Runtime.runtimeAuthority
-	registry := app.bundles.Runtime.runtimeRegistry
+	authority := app.runtimeAuthority
+	registry := app.runtimeRegistry
 	handle, live := authority.SessionExecution(id)
 	if !live {
 		t.Fatal("provider entry did not have an exact live execution")
@@ -266,42 +268,48 @@ func exerciseSessionCatalogPromptTransitions(t *testing.T, firstApproval, second
 		}
 		requireCatalogSessionStatus(t, app, binding.ProjectID, id.String(), projectpb.SessionCategory_SESSION_CATEGORY_MAIN, want)
 	}
-	readCatalogUpdate := func(nextCtx context.Context, sub apicontract.WorkflowEventSubscription, projectID string) bool {
-		t.Helper()
-		for {
-			event, err := sub.Next(nextCtx)
-			if errors.Is(err, context.DeadlineExceeded) {
-				return false
+	// The provider holds the Step open. Drain through the real subscription
+	// until the producer, worker and reader are all blocked before each check.
+	observe := func(sub apicontract.WorkflowEventSubscription, projectID string) func(bool) {
+		updates := make(chan struct{}, 1)
+		go func() {
+			for {
+				event, err := sub.Next(ctx)
+				if err != nil {
+					if ctx.Err() == nil {
+						t.Errorf("read Project subscription: %v", err)
+					}
+					return
+				}
+				if event.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
+					continue
+				}
+				if event.Action != workflowpb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_UPDATED ||
+					event.GetProjectId() != projectID || event.PrimaryEntityId != projectID {
+					t.Errorf("unexpected catalog event: %v", event)
+				}
+				select {
+				case updates <- struct{}{}:
+				default:
+				}
 			}
-			if err != nil {
-				t.Fatal(err)
+		}()
+		return func(want bool) {
+			t.Helper()
+			synctest.Wait()
+			var received bool
+			select {
+			case <-updates:
+				received = true
+			default:
 			}
-			if event.Resource != workflowpb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG {
-				continue
+			if received != want {
+				t.Errorf("Project %s catalog invalidation = %t, want %t", projectID, received, want)
 			}
-			if event.Action != workflowpb.ProjectEventAction_WORKFLOW_PROJECT_EVENT_ACTION_UPDATED ||
-				event.GetProjectId() != projectID || event.PrimaryEntityId != projectID {
-				t.Errorf("unexpected catalog event: %v", event)
-			}
-			return true
 		}
 	}
-	nextCatalogUpdate := func() {
-		t.Helper()
-		nextCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		if !readCatalogUpdate(nextCtx, catalog, binding.ProjectID) {
-			t.Errorf("no catalog update for Project %s", binding.ProjectID)
-		}
-	}
-	drainSetupUpdates := func() {
-		t.Helper()
-		nextCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-		defer cancel()
-		for readCatalogUpdate(nextCtx, catalog, binding.ProjectID) {
-			// Multiple invalidations of the previous transition are permitted.
-		}
-	}
+	checkUpdate := observe(catalog, binding.ProjectID)
+	checkOther := observe(otherCatalog, control.ProjectID)
 	page := func() *projectpb.SessionPageSuccess {
 		t.Helper()
 		result, err := app.ProjectViewClient().ListSessionPage(ctx, &projectpb.SessionPageRequest{
@@ -339,9 +347,8 @@ func exerciseSessionCatalogPromptTransitions(t *testing.T, firstApproval, second
 	// request has a lexicographically earlier ID; chronological ordering wins
 	// except in the tie scenario.
 	waitPrompts(0)
-	nextCatalogUpdate()
+	checkUpdate(true)
 	requireCatalogSessionStatus(t, app, binding.ProjectID, id.String(), projectpb.SessionCategory_SESSION_CATEGORY_MAIN, projectpb.SessionStatus_SESSION_STATUS_WORKING)
-	drainSetupUpdates()
 	// While the same Step is held, emit actual assistant and reasoning
 	// callbacks via the scripted provider. No catalog change may result.
 	emit()
@@ -361,54 +368,45 @@ func exerciseSessionCatalogPromptTransitions(t *testing.T, firstApproval, second
 	}
 	waitPrompts(0)
 	requireCatalogSessionStatus(t, app, binding.ProjectID, id.String(), projectpb.SessionCategory_SESSION_CATEGORY_MAIN, projectpb.SessionStatus_SESSION_STATUS_WORKING)
-	streamCtx, cancelStream := context.WithTimeout(ctx, 150*time.Millisecond)
-	if readCatalogUpdate(streamCtx, catalog, binding.ProjectID) {
-		t.Error("unchanged assistant/reasoning stream invalidated Session catalog")
-	}
-	cancelStream()
+	checkUpdate(false)
 	// The following real prompt transition must deliver an update on the
 	// very same subscription, so a silent producer cannot satisfy this check.
 	first := register("z-first", firstApproval)
 	waitPrompts(1)
-	nextCatalogUpdate()
+	checkUpdate(true)
 	checkPending("z-first", firstApproval)
-	drainSetupUpdates()
+	if !sameCreationTime {
+		// The second prompt has a smaller ID. Advance the virtual clock
+		// so chronological order and ID order are deliberately different.
+		time.Sleep(time.Nanosecond)
+	}
 	second := register("a-second", secondApproval)
 	waitPrompts(2)
 	if sameCreationTime {
-		nextCatalogUpdate()
+		checkUpdate(true)
 		checkPending("a-second", secondApproval)
-		drainSetupUpdates()
 		before := page()
 		resolve("a-second", secondApproval, second)
 		waitPrompts(1)
-		nextCatalogUpdate()
+		checkUpdate(true)
 		checkPending("z-first", firstApproval)
 		checkStatusOnlyChange(before)
-		drainSetupUpdates()
 		resolve("z-first", firstApproval, first)
 	} else {
+		checkUpdate(false)
 		checkPending("z-first", firstApproval)
-		drainSetupUpdates()
 		before := page()
 		resolve("z-first", firstApproval, first)
 		waitPrompts(1)
-		if firstApproval != secondApproval {
-			nextCatalogUpdate()
-		}
+		checkUpdate(firstApproval != secondApproval)
 		checkPending("a-second", secondApproval)
 		checkStatusOnlyChange(before)
-		drainSetupUpdates()
 		resolve("a-second", secondApproval, second)
 	}
 	waitPrompts(0)
-	nextCatalogUpdate()
+	checkUpdate(true)
 	requireCatalogSessionStatus(t, app, binding.ProjectID, id.String(), projectpb.SessionCategory_SESSION_CATEGORY_MAIN, projectpb.SessionStatus_SESSION_STATUS_WORKING)
-	otherCtx, cancelOther := context.WithTimeout(ctx, 150*time.Millisecond)
-	defer cancelOther()
-	if readCatalogUpdate(otherCtx, otherCatalog, control.ProjectID) {
-		t.Error("catalog status change leaked to control Project")
-	}
+	checkOther(false)
 	release()
 	if err := handle.Wait(ctx); err != nil {
 		t.Fatal(err)

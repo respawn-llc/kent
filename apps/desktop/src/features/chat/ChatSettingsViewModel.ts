@@ -14,7 +14,7 @@ import {
 import { queryAtom, queryKeys, type AppServices } from "@/app-facade";
 import { showStatusToast } from "@/ui";
 import { chatOperationFailureMessage } from "./chatSettingsPresentation";
-import { loadedState, loadingState, settingsReducer, type SettingsState } from "./chatSettingsState";
+import { activateSettings, loadedState, loadingState, type SettingsState } from "./chatSettingsState";
 import { composerReadOptions, composerRequestOptions } from "./ComposerDraftViewModel";
 
 export function createChatSettingsViewModel({
@@ -163,7 +163,7 @@ export function createChatSettingsViewModel({
         if (input.operation.kind !== "agent" || scope.selected.kind === "new_chat")
           get.set(scope.local, {
             source: initial,
-            state: settingsReducer(get(scope.state), { kind: "activated", operation: input.operation }),
+            state: activateSettings(get(scope.state), input.operation),
           });
         if (scope.selected.kind === "new_chat") {
           input.completed(null);

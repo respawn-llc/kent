@@ -27,10 +27,9 @@ func testProviderUsageExcludesFailedTransportAndRetainsSuccessfulRetry(t *testin
 	}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 
-	if _, err := generateTestActiveStep(
-		context.Background(),
+	if _, err := generateInActiveTestRun(
+		t, context.Background(),
 		engine,
-		"retry-usage",
 		client,
 		providerUsageTestRequest(store.Meta().SessionID, false),
 	); err != nil {
@@ -55,15 +54,14 @@ func TestProviderUsagePersistenceFailureDoesNotRetryProviderAndRetainsCommittedF
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	gate.FailAfterCommit(observerErr)
 
-	_, err := generateTestActiveStep(
-		context.Background(),
+	_, err := generateInActiveTestRun(
+		t, context.Background(),
 		engine,
-		"persist-usage",
 		client,
 		providerUsageTestRequest(store.Meta().SessionID, false),
 	)
-	if err == nil || !errors.Is(err, observerErr) {
-		t.Fatalf("usage persistence error = %v, want %v", err, observerErr)
+	if !errors.Is(err, llm.ErrProviderObservation) || !errors.Is(err, observerErr) {
+		t.Fatalf("usage persistence error = %v, want provider observation failure wrapping %v", err, observerErr)
 	}
 	if got := fakeClientCallCount(client); got != 1 {
 		t.Fatalf("provider calls = %d, want one without accounting retry", got)

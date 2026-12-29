@@ -255,7 +255,8 @@ describe("Chat Main View admission", () => {
       executionTarget: { workspaceID: "workspace-1" },
       activity: { state: "running" },
       status: {
-        reviewerFrequency: "edits",
+        autoCompactionEnabled: false,
+        compactionMode: "native",
         contextUsage: {
           usedTokens: 0,
           windowTokens: 0,
@@ -338,7 +339,7 @@ describe("Chat Main View admission", () => {
     expect(admitted.state.view).toMatchObject({
       sessionName: null,
       activity: { state: "running" },
-      status: { reviewerFrequency: "edits" },
+      status: { autoCompactionEnabled: false, compactionMode: "native" },
     });
     expect(admitted.goalFact).toBeNull();
   });

@@ -218,8 +218,8 @@ func TestBackgroundShellNoticeFlushesOnFirstAvailableSlot(t *testing.T) {
 	for _, evt := range events {
 		if evt.Kind == EventBackgroundUpdated && evt.Background != nil && evt.Background.ID == "1000" {
 			hasImmediateBackgroundUpdate = true
-			if evt.CommittedEntryCount != 0 || evt.CommittedEntryStartSet {
-				t.Fatalf("background update should not claim committed transcript range, got %+v", evt)
+			if evt.CommittedTranscriptChanged || len(TranscriptCommittedRowFactsFromEvent(evt)) != 0 {
+				t.Fatalf("background update should be transient, got %+v", evt)
 			}
 			break
 		}
@@ -339,38 +339,6 @@ func testSteerAcceptedDuringReviewerAppearsInMainAgentFollowUp(t *testing.T) {
 	}
 }
 
-func TestEmitRawClearsCommittedRangeForBackgroundUpdated(t *testing.T) {
-	t.Parallel()
-	store := mustCreateFileTestSession(t)
-	var events []Event
-	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
-		Model: "gpt-6-sol",
-		OnEvent: func(evt Event) {
-			events = append(events, evt)
-		},
-	})
-
-	eng.emitRaw(Event{
-		Kind:                   EventBackgroundUpdated,
-		CommittedEntryCount:    99,
-		CommittedEntryStart:    42,
-		CommittedEntryStartSet: true,
-		Background: &BackgroundShellEvent{
-			Type:       BackgroundShellEventCompleted,
-			ID:         "bg-1",
-			State:      "completed",
-			NoticeText: "Background shell bg-1 completed (exit 0)",
-		},
-	})
-
-	if len(events) != 1 {
-		t.Fatalf("events = %d, want 1", len(events))
-	}
-	if got := events[0]; got.CommittedEntryCount != 0 || got.CommittedEntryStart != 0 || got.CommittedEntryStartSet {
-		t.Fatalf("background update committed range = count:%d start:%d set:%t, want zero unset", got.CommittedEntryCount, got.CommittedEntryStart, got.CommittedEntryStartSet)
-	}
-}
-
 func TestDeferredFinalWithBackgroundNoticeStillRunsReviewerAndEmitsAssistantEvent(t *testing.T) {
 	dir := t.TempDir()
 	store := mustCreateFileTestSessionAt(t, dir)
@@ -477,7 +445,7 @@ func TestDeferredFinalWithBackgroundNoticeStillRunsReviewerAndEmitsAssistantEven
 	}
 }
 
-func TestFinalAssistantBeforeSameTurnBackgroundNoticeKeepsCommittedFrontierContiguous(t *testing.T) {
+func TestFinalAssistantPrecedesSameTurnBackgroundNotice(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	store := mustCreateFileTestSessionAt(t, dir)
@@ -553,7 +521,6 @@ func TestFinalAssistantBeforeSameTurnBackgroundNoticeKeepsCommittedFrontierConti
 	mu.Lock()
 	defer mu.Unlock()
 	committedEvents := committedTranscriptEventsWithEntries(events)
-	assertRuntimeEventsAdvanceCommittedFrontierContiguously(t, committedEvents)
 	assistantIdx := -1
 	backgroundIdx := -1
 	for idx, evt := range committedEvents {

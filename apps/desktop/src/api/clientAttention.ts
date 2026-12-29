@@ -98,7 +98,6 @@ export function attentionItem(value: GeneratedAttentionItem): AttentionItem {
         kind: "interrupted_current_node",
         message: detail.message ?? null,
         currentNode: taskCurrentNode(detail.currentNode),
-        sessionID: detail.sessionId ?? null,
         detailJSON: detail.details === undefined ? null : interruptionDiagnosticJSON(detail.details),
       };
     }

@@ -16,7 +16,7 @@ func TestQueuedUserMessageOwnerDiscardPreservesOtherQueuedIdentities(t *testing.
 	if _, removed := engine.messageFlow.DiscardQueuedUserMessage(target.ID); !removed {
 		t.Fatal("target queued identity was not discarded")
 	}
-	queue := engine.messageFlow.(*defaultMessageLifecycle).queue.Snapshot()
+	queue := engine.messageFlow.PendingUserMessages()
 	if len(queue) != 2 || queue[0].ID != first.ID || queue[1].ID != last.ID {
 		t.Fatalf("remaining queued identities = %+v", queue)
 	}

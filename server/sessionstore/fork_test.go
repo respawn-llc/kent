@@ -49,14 +49,14 @@ func appendForkTestRecords(
 ) {
 	t.Helper()
 	for i := 0; i < userMessages; i++ {
-		if _, _, err := log.AppendRecord(
+		if _, _, err := log.BorrowTranscriptWriter().AppendRecord(
 			forkStringPointer("step"),
 			forkUserMessageRecord("prompt"),
 		); err != nil {
 			t.Fatalf("append user message %d: %v", i, err)
 		}
 		for f := 0; f < perMessageFiller; f++ {
-			if _, _, err := log.AppendRecord(forkStringPointer("step"), LocalEntryRecord{
+			if _, _, err := log.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), LocalEntryRecord{
 				Visibility: EntryVisibilityHidden,
 				Role:       "test",
 				Text:       forkStringPointer("filler"),
@@ -87,7 +87,7 @@ func TestCloneSessionStreamsLargeHistoryAcrossChunks(t *testing.T) {
 	markSessionTestLocked(t, parent, sessionTestLockedContract())
 	parentLog := materializedForkEventLog(t, parent)
 	appendForkTestRecords(t, parentLog, 6, 4)
-	if _, _, err := parentLog.AppendRecord(forkStringPointer("step"), MessageRecord{
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), MessageRecord{
 		Role:        MessageRoleDeveloper,
 		MessageType: forkMessageTypePointer(MessageTypeHeadlessMode),
 		Content:     forkStringPointer("x"),
@@ -129,7 +129,7 @@ func TestCloneSessionDoesNotInheritGoal(t *testing.T) {
 		t.Fatalf("SetGoal: %v", err)
 	}
 	parentLog := materializedForkEventLog(t, parent)
-	if _, _, err := parentLog.AppendRecord(forkStringPointer("step"), forkUserMessageRecord("source")); err != nil {
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), forkUserMessageRecord("source")); err != nil {
 		t.Fatalf("append source message: %v", err)
 	}
 
@@ -148,7 +148,7 @@ func TestStreamedForkAndCloneRequireAndPersistCategory(t *testing.T) {
 		t.Fatalf("create parent: %v", err)
 	}
 	parentLog := materializedForkEventLog(t, parent)
-	target, _, err := parentLog.AppendRecord(forkStringPointer("step"), forkUserMessageRecord("fork target"))
+	target, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), forkUserMessageRecord("fork target"))
 	if err != nil {
 		t.Fatalf("append fork target: %v", err)
 	}
@@ -317,21 +317,21 @@ func TestForkAtUserMessageRebasesTypedHistoryReplacementRollbackCandidate(t *tes
 	root := t.TempDir()
 	parent := newSessionTestStoreAt(t, root)
 	parentLog := materializedForkEventLog(t, parent)
-	first, _, err := parentLog.AppendRecord(
+	first, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(
 		forkStringPointer("step"),
 		forkUserMessageRecord("before compaction"),
 	)
 	if err != nil {
 		t.Fatalf("append first user message: %v", err)
 	}
-	if _, _, err := parentLog.AppendRecord(forkStringPointer("step"), MessageRecord{
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), MessageRecord{
 		Role:        MessageRoleDeveloper,
 		MessageType: forkMessageTypePointer(MessageTypeCompactionSoonReminder),
 		Content:     forkStringPointer("compact now"),
 	}); err != nil {
 		t.Fatalf("append compaction reminder: %v", err)
 	}
-	if _, _, err := parentLog.AppendHistoryReplacement(
+	if _, _, err := parentLog.BorrowTranscriptWriter().AppendHistoryReplacement(
 		forkStringPointer("step"),
 		HistoryReplacementRecord{
 			Engine: "local",
@@ -344,7 +344,7 @@ func TestForkAtUserMessageRebasesTypedHistoryReplacementRollbackCandidate(t *tes
 	); err != nil {
 		t.Fatalf("append history replacement: %v", err)
 	}
-	target, _, err := parentLog.AppendRecord(forkStringPointer("step"), forkUserMessageRecord("fork target"))
+	target, _, err := parentLog.BorrowTranscriptWriter().AppendRecord(forkStringPointer("step"), forkUserMessageRecord("fork target"))
 	if err != nil {
 		t.Fatalf("append fork target: %v", err)
 	}
@@ -408,7 +408,7 @@ func TestForkRebasesLatestCandidateAcrossMultipleCandidatesAndFiller(t *testing.
 		forkUserMessageRecord("fork target"),
 	}
 	stepID := "step"
-	appended, receipt, err := parentLog.AppendRecordsAtomic(&stepID, payloads)
+	appended, receipt, err := parentLog.BorrowTranscriptWriter().AppendRecordsAtomic(&stepID, payloads)
 	if err != nil || !receipt.Committed {
 		t.Fatalf("append fork fixtures: receipt=%+v err=%v", receipt, err)
 	}
@@ -483,7 +483,7 @@ func TestCloneSessionDerivesLatestHeadlessAndReminderState(t *testing.T) {
 		),
 	}
 	stepID := "step"
-	if _, receipt, err := parentLog.AppendRecordsAtomic(
+	if _, receipt, err := parentLog.BorrowTranscriptWriter().AppendRecordsAtomic(
 		&stepID,
 		payloads,
 	); err != nil || !receipt.Committed {

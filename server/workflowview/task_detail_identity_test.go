@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"core/internal/testharness/testsetup"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
@@ -45,10 +46,8 @@ func TestTaskDetailShortIDLookupsPreserveProjectAndCardinality(t *testing.T) {
 		t.Fatalf("GetTaskByProjectShortID missing Task error = %v, want sql.ErrNoRows", err)
 	}
 
-	otherBinding, err := fixture.metadata.RegisterWorkspaceBinding(fixture.ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	otherBinding := testsetup.ProjectForWorkspace(t, fixture.metadata, t.TempDir())
+
 	if _, err := fixture.store.LinkWorkflowWithDefaultPolicy(
 		fixture.ctx,
 		otherBinding.ProjectID,
@@ -110,7 +109,6 @@ func TestTaskDetailByProjectShortIDFailsIfTaskDisappearsBeforeProjection(t *test
 	started := fixture.startTask(t, "Task removed during detail projection")
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		taskStatusLiveObservationSourceFunc(func(taskIDs []workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
 			observation, err := fixture.quiescence.ObserveWorkflowTaskExecutions(taskIDs)
 			if err != nil {
@@ -125,7 +123,7 @@ func TestTaskDetailByProjectShortIDFailsIfTaskDisappearsBeforeProjection(t *test
 	if err != nil {
 		t.Fatalf("NewTaskStatusProjection: %v", err)
 	}
-	dependencies, err := NewTaskDependencies(fixture.metadata, projection, fixture.dependencyCounter)
+	dependencies, err := NewTaskDependencies(projection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}

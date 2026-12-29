@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,11 +30,15 @@ func TestNormalizeTaskObservationErrorClassifiesClosedEventStream(t *testing.T) 
 }
 
 type observationTaskDetailStub struct {
-	detail *taskpb.TaskDetail
-	nodes  []workflow.CurrentNode
+	detail  *taskpb.TaskDetail
+	nodes   []workflow.CurrentNode
+	getTask func(context.Context, string) (*taskpb.TaskDetail, error)
 }
 
-func (s observationTaskDetailStub) GetTask(context.Context, string) (*taskpb.TaskDetail, error) {
+func (s observationTaskDetailStub) GetTask(ctx context.Context, taskID string) (*taskpb.TaskDetail, error) {
+	if s.getTask != nil {
+		return s.getTask(ctx, taskID)
+	}
 	return s.detail, nil
 }
 
@@ -75,6 +81,134 @@ func (s observationAttentionStub) ListTask(context.Context, *taskpb.TaskAttentio
 	return &taskpb.TaskAttentionListSuccess{Items: s.items}, nil
 }
 
+type sequencedObservationAttention struct {
+	mu    sync.RWMutex
+	items []*taskpb.AttentionItem
+	reads chan struct{}
+}
+
+func (s *sequencedObservationAttention) List(context.Context, *taskpb.AttentionListRequest) (*taskpb.AttentionListSuccess, error) {
+	return &taskpb.AttentionListSuccess{}, nil
+}
+
+func (s *sequencedObservationAttention) ListTask(context.Context, *taskpb.TaskAttentionListRequest) (*taskpb.TaskAttentionListSuccess, error) {
+	s.mu.RLock()
+	items := s.items
+	s.mu.RUnlock()
+	s.reads <- struct{}{}
+	return &taskpb.TaskAttentionListSuccess{Items: items}, nil
+}
+
+func (s *sequencedObservationAttention) setItems(items []*taskpb.AttentionItem) {
+	s.mu.Lock()
+	s.items = items
+	s.mu.Unlock()
+}
+
+type taskObservationWatchResult struct {
+	response *taskpb.ObserveSuccess
+	err      error
+}
+
+type taskObservationWatchFixture struct {
+	ctx       context.Context
+	projectID string
+	taskID    string
+	detailMu  *sync.RWMutex
+	detail    *taskpb.TaskDetail
+	attention *sequencedObservationAttention
+	events    *workflowProjectEventBroker
+	result    chan taskObservationWatchResult
+}
+
+func newTaskObservationWatchFixture(
+	t *testing.T,
+	initialItems []*taskpb.AttentionItem,
+	excluded []promptpb.ObservationPromptKind,
+) *taskObservationWatchFixture {
+	t.Helper()
+	const projectID = "project-1"
+	const taskID = "task-1"
+	detail := &taskpb.TaskDetail{
+		Summary: &taskpb.TaskSummary{
+			Id: taskID, ProjectId: projectID, WorkflowId: runtimeids.NewWorkflowID().String(), ShortId: "KNT-1",
+		},
+		Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION},
+	}
+	attention := &sequencedObservationAttention{
+		items: initialItems,
+		reads: make(chan struct{}, 4),
+	}
+	detailMu := &sync.RWMutex{}
+	taskDetail := observationTaskDetailStub{getTask: func(context.Context, string) (*taskpb.TaskDetail, error) {
+		detailMu.RLock()
+		defer detailMu.RUnlock()
+		return proto.Clone(detail).(*taskpb.TaskDetail), nil
+	}}
+	events := newWorkflowProjectEventBroker()
+	service := &Service{readModels: ReadModels{
+		Definitions: observationDefinitionStub{},
+		TaskDetail:  taskDetail,
+		Attention:   attention,
+	}, events: events}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	fixture := &taskObservationWatchFixture{
+		ctx: ctx, projectID: projectID, taskID: taskID, detailMu: detailMu,
+		detail: detail, attention: attention, events: events,
+		result: make(chan taskObservationWatchResult, 1),
+	}
+	t.Cleanup(cancel)
+	go func() {
+		response, err := service.ObserveWorkflowTask(ctx, &taskpb.ObserveRequest{
+			TaskId: taskID, ProjectId: projectID,
+			Mode:                taskpb.ObservationMode_OBSERVATION_MODE_WATCH,
+			ExcludedPromptKinds: excluded,
+		})
+		fixture.result <- taskObservationWatchResult{response: response, err: err}
+	}()
+	fixture.waitForProjection(t, "initial attention projection did not complete")
+	return fixture
+}
+
+func (f *taskObservationWatchFixture) waitForProjection(t *testing.T, failure string) {
+	t.Helper()
+	select {
+	case <-f.attention.reads:
+	case <-f.ctx.Done():
+		t.Fatal(failure)
+	}
+}
+
+func (f *taskObservationWatchFixture) setAttention(items ...*taskpb.AttentionItem) {
+	f.attention.setItems(items)
+}
+
+func (f *taskObservationWatchFixture) setStatus(status taskpb.TaskStatusKind) {
+	f.detailMu.Lock()
+	f.detail.Status = &taskpb.TaskStatus{Kind: status}
+	f.detailMu.Unlock()
+}
+
+func (f *taskObservationWatchFixture) publishTaskEvent() {
+	projectID := f.projectID
+	f.events.publish(&pb.ProjectEvent{
+		ProjectId:       &projectID,
+		Resource:        pb.ProjectEventResource_WORKFLOW_PROJECT_EVENT_RESOURCE_TASK,
+		PrimaryEntityId: f.taskID,
+	})
+}
+
+func (f *taskObservationWatchFixture) observe(t *testing.T) taskObservationWatchResult {
+	t.Helper()
+	select {
+	case result := <-f.result:
+		return result
+	case <-f.ctx.Done():
+		t.Fatalf("Task watch did not return: %v", f.ctx.Err())
+		return taskObservationWatchResult{}
+	}
+}
+
 func TestObserveWorkflowTaskWaitReturnsCurrentWorkFailuresWhenAttentionUnavailable(t *testing.T) {
 	_, _, binding, metadataStore := newWorkflowServiceTestContextWithMetadata(t)
 	sessionID := createPersistedWorkflowServiceSession(t, metadataStore, binding)
@@ -98,7 +232,7 @@ func TestObserveWorkflowTaskWaitReturnsCurrentWorkFailuresWhenAttentionUnavailab
 		TaskDetail: observationTaskDetailStub{
 			detail: &taskpb.TaskDetail{Summary: &taskpb.TaskSummary{
 				Id: taskID, ProjectId: projectID, WorkflowId: workflowID.String(), ShortId: "T-1",
-			}, Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED, NativeState: taskpb.TaskNativeState_TASK_NATIVE_STATE_INTERRUPTED}},
+			}, Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED}},
 			nodes: []workflow.CurrentNode{
 				{
 					Reference: currentNode,
@@ -232,6 +366,23 @@ func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
 			CreatedAt: timestamppb.New(createdAt.Add(time.Second)),
 			Batch:     &promptpb.QuestionBatch{ToolCallIds: []string{"access-1", "ask-1"}, UnmaterializedCount: 1},
 		}}},
+		{Question: &promptpb.ObservationQuestion_Approval{Approval: &promptpb.Approval{
+			SessionId: sessionID.String(), ShortId: &shortID, StepId: stepID.String(), ToolCallId: "approval-1",
+			Question: proto.String("Proceed?"), CreatedAt: timestamppb.New(createdAt),
+			Options: []*promptpb.ApprovalOption{
+				{Decision: promptpb.ApprovalDecision_APPROVAL_DECISION_ALLOW_ONCE},
+			},
+		}}},
+	}
+	for _, prompt := range slices.Clone(prompts) {
+		withoutShortID := proto.Clone(prompt).(*promptpb.ObservationQuestion)
+		switch selected := withoutShortID.Question.(type) {
+		case *promptpb.ObservationQuestion_Ask:
+			selected.Ask.ShortId = nil
+		case *promptpb.ObservationQuestion_Approval:
+			selected.Approval.ShortId = nil
+		}
+		prompts = append(prompts, withoutShortID)
 	}
 	items := make([]*taskpb.AttentionItem, 0, len(prompts))
 	expected := make([]*promptpb.ObservationQuestion, 0, len(prompts))
@@ -278,9 +429,135 @@ func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
 	for i, outcome := range response.Outcomes {
 		question := outcome.GetQuestion()
 		if question == nil || !proto.Equal(question.Question, expected[i]) ||
-			question.GetSessionId() != sessionID.String() || question.ShortId == nil || *question.ShortId != shortID ||
 			question.NodeKey == nil || *question.NodeKey != "implement" {
 			t.Fatalf("observed question %d = %+v, want canonical prompt %+v", i, question, expected[i])
 		}
+	}
+}
+
+func TestObserveWorkflowTaskWatchFiltersMixedPendingPrompts(t *testing.T) {
+	sessionID := runtimeids.NewSessionID().String()
+	items := []*taskpb.AttentionItem{
+		{Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
+			CurrentNode: &taskpb.AttentionCurrentNode{NodeId: "node-1"},
+			Question: &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Ask{
+				Ask: &promptpb.Question{SessionId: sessionID, Question: "Continue?"},
+			}},
+		}}},
+		{Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
+			CurrentNode: &taskpb.AttentionCurrentNode{NodeId: "node-1"},
+			Question: &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Approval{
+				Approval: &promptpb.Approval{SessionId: sessionID},
+			}},
+		}}},
+	}
+	for _, test := range []struct {
+		name         string
+		excluded     promptpb.ObservationPromptKind
+		wantQuestion bool
+	}{
+		{
+			name:         "exclude Questions and keep access Approvals",
+			excluded:     promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION,
+			wantQuestion: false,
+		},
+		{
+			name:         "exclude access Approvals and keep Questions",
+			excluded:     promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_APPROVAL,
+			wantQuestion: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service := &Service{readModels: ReadModels{
+				Definitions: observationDefinitionStub{},
+				TaskDetail: observationTaskDetailStub{detail: &taskpb.TaskDetail{
+					Summary: &taskpb.TaskSummary{
+						Id: "task-1", ProjectId: "project-1", WorkflowId: runtimeids.NewWorkflowID().String(),
+					},
+					Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION},
+				}},
+				Attention: observationAttentionStub{items: items},
+			}}
+			service.events = newWorkflowProjectEventBroker()
+			response, err := service.ObserveWorkflowTask(t.Context(), &taskpb.ObserveRequest{
+				TaskId: "task-1", ProjectId: "project-1",
+				Mode:                taskpb.ObservationMode_OBSERVATION_MODE_WATCH,
+				ExcludedPromptKinds: []promptpb.ObservationPromptKind{test.excluded},
+			})
+			if err != nil {
+				t.Fatalf("observe workflow task: %v", err)
+			}
+			if len(response.Outcomes) != 1 {
+				t.Fatalf("outcomes = %v, want only the eligible prompt", response.Outcomes)
+			}
+			question := response.Outcomes[0].GetQuestion()
+			if question == nil {
+				t.Fatalf("outcome = %v, want an eligible prompt", response.Outcomes[0])
+			}
+			gotQuestion := question.Question.GetAsk() != nil
+			if gotQuestion != test.wantQuestion {
+				t.Fatalf("eligible prompt = %v, want Question=%v", question.Question, test.wantQuestion)
+			}
+		})
+	}
+}
+
+func TestObserveWorkflowTaskWatchWaitsPastExcludedPromptForEligiblePrompt(t *testing.T) {
+	sessionID := runtimeids.NewSessionID().String()
+	excluded := &taskpb.AttentionItem{Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
+		CurrentNode: &taskpb.AttentionCurrentNode{NodeId: "node-1"},
+		Question: &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Ask{
+			Ask: &promptpb.Question{SessionId: sessionID, Question: "Continue?"},
+		}},
+	}}}
+	eligible := &taskpb.AttentionItem{Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
+		CurrentNode: &taskpb.AttentionCurrentNode{NodeId: "node-1"},
+		Question: &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Approval{
+			Approval: &promptpb.Approval{SessionId: sessionID},
+		}},
+	}}}
+	fixture := newTaskObservationWatchFixture(t, nil, []promptpb.ObservationPromptKind{
+		promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION,
+	})
+	fixture.setAttention(excluded)
+	fixture.publishTaskEvent()
+	fixture.waitForProjection(t, "newly arrived excluded prompt projection did not complete")
+
+	fixture.setAttention(excluded, eligible)
+	fixture.publishTaskEvent()
+	observed := fixture.observe(t)
+	if observed.err != nil || len(observed.response.GetOutcomes()) != 1 ||
+		observed.response.Outcomes[0].GetQuestion().GetQuestion().GetApproval() == nil {
+		t.Fatalf("observe = %+v, err=%v; want the newly pending eligible Approval", observed.response, observed.err)
+	}
+}
+
+func TestObserveWorkflowTaskWatchReturnsDoneAfterBothPromptKindsExcluded(t *testing.T) {
+	sessionID := runtimeids.NewSessionID().String()
+	items := []*taskpb.AttentionItem{
+		{Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
+			CurrentNode: &taskpb.AttentionCurrentNode{NodeId: "node-1"},
+			Question: &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Ask{
+				Ask: &promptpb.Question{SessionId: sessionID, Question: "Continue?"},
+			}},
+		}}},
+		{Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
+			CurrentNode: &taskpb.AttentionCurrentNode{NodeId: "node-1"},
+			Question: &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Approval{
+				Approval: &promptpb.Approval{SessionId: sessionID},
+			}},
+		}}},
+	}
+	kindFilters := []promptpb.ObservationPromptKind{
+		promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION,
+		promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_APPROVAL,
+	}
+	fixture := newTaskObservationWatchFixture(t, items, kindFilters)
+	fixture.setStatus(taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE)
+	fixture.publishTaskEvent()
+	observed := fixture.observe(t)
+	if observed.err != nil || len(observed.response.GetOutcomes()) != 1 ||
+		observed.response.Outcomes[0].GetDone() == nil {
+		t.Fatalf("observe = %+v, err=%v; want Task Done", observed.response, observed.err)
 	}
 }

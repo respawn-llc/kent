@@ -10,7 +10,6 @@ import (
 	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowconfig"
-	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/config"
@@ -37,7 +36,7 @@ func TestResumeDerivesNewProtectedPromptInputsWithoutBackfillingHistory(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := prepared.Assignment.(workflowexecution.CurrentNodeAssignmentPreparation).Prepare(t.Context()); err != nil {
+	if _, err := prepared.Assignment(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	record, err := f.metadata.ResolvePersistedSession(t.Context(), prepared.Session.SessionID.String())
@@ -101,7 +100,7 @@ func TestResumeUsesSavedSettingsWhenThinkingSelectionIsAbsent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := prepared.Assignment.(workflowexecution.CurrentNodeAssignmentPreparation).Prepare(t.Context()); err != nil {
+			if _, err := prepared.Assignment(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			record, err := f.metadata.ResolvePersistedSession(t.Context(), prepared.Session.SessionID.String())
@@ -157,7 +156,7 @@ func TestResumeAfterWorkflowEditRecoversDeletedAgentAndProjectsNewThinkingInput(
 		ScriptedCancellation(), ScriptedCancellation(),
 	)
 	f.cfg.Settings.CompactionMode = config.CompactionModeNone
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
+	f.cfg.Settings.CompactionMode = config.CompactionModeNone
 	f.changeConfig(t, f.cfg)
 	var err error
 	f.store, err = workflowstore.New(f.metadata, workflowstore.WithRoleResolver(workflowconfig.Catalog{App: f.cfg}))

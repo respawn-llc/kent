@@ -7,6 +7,7 @@ import { executionTargetEnglish } from "./executionTargetEn";
 import { speechEnglish } from "./speechEn";
 import { subscriptionUsageEnglish } from "./subscriptionUsageEn";
 import { projectContentEnglish } from "./projectContentEn";
+import attentionEnglish from "./attentionEn.json";
 
 export const englishResources = {
   translation: {
@@ -95,24 +96,15 @@ export const englishResources = {
       continue: "Continue",
       confirm: "Confirm",
       retry: "Try again",
+      sessionLink: {
+        invalid: "This Session link is malformed.",
+        opening: "Opening Session…",
+        openFailed: "Could not verify this Session link with the server. Try activating it again.",
+        unavailable: "Session not found or unavailable",
+      },
       collapse: "Collapse",
       expand: "Expand",
-      attention: {
-        sessionEnded: "Session ended: {{name}}",
-        sessionNamingFailed: "Session naming failed",
-        sessionNamingFailureHelp: "You can name this session manually. Check the server logs for details.",
-        listenerFailed: "Live attention updates stopped",
-        open: "Open",
-        questionTitle: "Question",
-        approvalTitle: "Action required",
-        interruptedCurrentNodeTitle: "Current Node interrupted",
-        questionFallback: "question from agent",
-        approvalFallback: "action required",
-        interruptedCurrentNodeFallback: "current node interrupted",
-        interruptedCurrentNodeScriptFailed: "The workflow script did not complete successfully.",
-        interruptedCurrentNodeRuntimeFailed: "The workflow execution stopped unexpectedly.",
-        interruptedCurrentNodeProtocolCap: "The workflow execution exceeded its safety limit.",
-      },
+      attention: attentionEnglish,
     },
     chatTranscript: {
       thinking: "Thinking...",
@@ -146,6 +138,9 @@ export const englishResources = {
         cacheReasonUnknown: "{{reason}}",
         compaction: "Context compacted",
         compactionCount: "Context compacted for the {{ordinal}} time.",
+        preservedUserMessage: "Last user message preserved for compaction",
+        preservedInstructions_one: "Preserved {{count}} user instruction",
+        preservedInstructions_other: "Preserved {{count}} user instructions",
         repairFreshResource: "Closed {{count}} {{noun}} with no committed output while restoring the session",
         repairLiveProviderRejection:
           "Closed {{count}} interrupted {{noun}} with a synthetic result to repair the transcript after a provider error",
@@ -160,6 +155,10 @@ export const englishResources = {
         connectionAlreadyAttempted: "{{id}}: already attempted",
         reasoningOmission:
           "Conversation was switched to another provider/model - reasoning was lost, degrading output quality",
+        decision_authentication: "Check the definition and credentials for connection {{connection}}.",
+        decision_fallback: "Decision connection {{connection}} failed. Trying Nano.",
+        decision_selection_failure:
+          "Decision selection failed. Compaction will try to carry forward any previously selected user messages.",
         worktreeEnter: "Switched worktree to {{name}}{{cwd}}",
         worktreeEnterCwd: "Switched worktree to {{name}}: {{cwd}}",
         worktreeExit: "Switched worktree to main workspace{{cwd}}",
@@ -453,8 +452,7 @@ export const englishResources = {
     },
     task: {
       approvalChoiceUnavailable: "The selected transition is unavailable. Move this Task to continue.",
-      contextSelectionRequired:
-        "Move this Task and choose its context to continue. Move replaces all parallel positions and Join progress; existing conversations and files are preserved.",
+      contextSelectionRequired: attentionEnglish.interruptionCopy.contextSelectionRequired,
       accessApprovalIntro: "Agent wants to access a batch of files, but {{count}} are outside workspace dir:",
       accessApprovalSingle: "Agent wants to access a file {{path}}.",
       accessApprovalSingleQuestion: "Allow?",

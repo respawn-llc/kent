@@ -1,6 +1,10 @@
 package runtime
 
-import "core/shared/textutil"
+import (
+	"errors"
+
+	"core/shared/textutil"
+)
 
 // SessionCatalogExecutionState projects actual execution and its outcome.
 // Actionable prompts are owned separately and are not part of this fact.
@@ -24,7 +28,6 @@ type SessionCatalogExecutionChange struct {
 // sink before work starts. The observer must not perform I/O or call back
 // into the Engine. Registration itself does not publish an execution fact.
 func (e *Engine) SetSessionCatalogExecutionObserver(observer func(SessionCatalogExecutionChange)) {
-	e.ensureOrchestrationCollaborators()
 	c := e.liveRun
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -37,11 +40,15 @@ func (c *liveRunCoordinator) publishCatalogExecutionLocked(change SessionCatalog
 	}
 }
 
-func catalogExecutionOutcome(status RunStatus) SessionCatalogExecutionState {
+func catalogExecutionOutcome(status RunStatus, err error) SessionCatalogExecutionState {
 	switch status {
 	case RunStatusCompleted:
 		return SessionCatalogExecutionIdle
 	case RunStatusFailed:
+		// Completing a Goal between admission and execution is a successful exit.
+		if errors.Is(err, errGoalLoopInactive) {
+			return SessionCatalogExecutionIdle
+		}
 		return SessionCatalogExecutionError
 	case RunStatusInterrupted:
 		return SessionCatalogExecutionStopped
@@ -50,16 +57,6 @@ func catalogExecutionOutcome(status RunStatus) SessionCatalogExecutionState {
 	}
 }
 
-type catalogCompactionPurpose uint8
-
-const (
-	catalogCompactionPhase catalogCompactionPurpose = iota + 1
-	catalogCompactionExecution
-)
-
-// catalogCompactionStep belongs to the exclusive Step executing a qualifying
-// compaction. The compactor marks actual execution, and the Step owner publishes
-// the terminal outcome after finalizing the Step.
 type catalogCompactionStep struct {
 	started bool
 }
@@ -89,7 +86,6 @@ func (e *Engine) startCatalogCompactionExecution(execution *catalogCompactionSte
 // no-op guards pass. Even a requested compaction is a phase of a retained
 // live group if one is already executing.
 func (e *Engine) beginCatalogCompaction(execution *catalogCompactionStep) func() {
-	e.ensureOrchestrationCollaborators()
 	c := e.liveRun
 	c.mu.Lock()
 	start := SessionCatalogExecutionChange{Compacting: textutil.Value(true)}
@@ -113,6 +109,6 @@ func (e *Engine) finishCatalogCompactionStep(execution *catalogCompactionStep, e
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.publishCatalogExecutionLocked(SessionCatalogExecutionChange{
-		State: textutil.Value(catalogExecutionOutcome(statusFromRunError(err))),
+		State: textutil.Value(catalogExecutionOutcome(statusFromRunError(err), err)),
 	})
 }

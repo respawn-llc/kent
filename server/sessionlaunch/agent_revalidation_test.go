@@ -2,6 +2,7 @@ package sessionlaunch
 
 import (
 	"context"
+	"core/internal/testharness/sessionfixture"
 	"errors"
 	"maps"
 	"path/filepath"
@@ -13,11 +14,11 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/metadata"
 	"core/server/operation"
 	"core/server/registry"
-	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionservice"
 	"core/server/sessionstore"
@@ -28,6 +29,15 @@ import (
 	"core/shared/serverapi"
 	"core/shared/textutil"
 )
+
+func revalidationPlan(t *testing.T, cfg config.App, questions bool) sessionruntime.AgentRuntimePlan {
+	t.Helper()
+	cfg.Settings.Connection = config.SingleConnection("a")
+	return sessionfixture.WorkspacePlan(t, cfg.WorkspaceRoot, "test", sessionLaunchRuntimeClient{}, launch.RuntimeSettings{
+		ActiveSettings: cfg.Settings, Source: cfg.Source,
+		QuestionsEnabled: questions, AutoCompactionEnabled: true,
+	})
+}
 
 func TestChatSettingsRefreshOnlyWhenAppliedToLiveRuntime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -60,20 +70,7 @@ func TestChatSettingsRefreshOnlyWhenAppliedToLiveRuntime(t *testing.T) {
 		if err := read(); !errors.Is(err, serverapi.ErrRuntimeUnavailable) {
 			t.Fatalf("dormant settings activated Runtime: %v", err)
 		}
-		filesystem, err := runtimewire.NewFilesystemContext(cfg.WorkspaceRoot, cfg.WorkspaceRoot, "test")
-		if err != nil {
-			t.Fatal(err)
-		}
-		settings := cfg.Settings
-		settings.Connection = config.SingleConnection("a")
-		plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-			MainWorkspaceRoot: cfg.WorkspaceRoot, Settings: settings, Sources: cfg.Source.Sources,
-			FilesystemContext: filesystem, Client: sessionLaunchRuntimeClient{},
-			QuestionsEnabled: textutil.Value(false), AutoCompactionEnabled: textutil.Value(true),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		plan := revalidationPlan(t, cfg, false)
 		if _, err := service.settingsOwner.Authority.OpenRuntime(t.Context(), sessionruntime.RuntimeOpenRequest{
 			SessionID: id, Runtime: &plan,
 		}); err != nil {
@@ -113,15 +110,13 @@ func agentReplacementFixture(t *testing.T) (config.App, *Service, *metadata.Stor
 	}
 	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
 	db := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := db.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, db, cfg.WorkspaceRoot)
+
 	rotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot, StoreOptions: db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
+	authority := sessionfixture.Authority(t, sessionruntime.AuthorityOptions{
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
+		StoreOptions:       db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
 	})
-	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	changes := NewSettingsBroadcaster(func(runtimeids.SessionID) error { return nil })
 	t.Cleanup(func() { _ = changes.Close() })
 	service := NewService(launch.Planner{
@@ -151,20 +146,7 @@ func replaceAgentDuringStop(t *testing.T, cfg config.App, service *Service, id r
 	var current atomic.Pointer[config.App]
 	current.Store(&cfg)
 	service.planner.ReloadConfig = func() (config.App, error) { return *current.Load(), nil }
-	filesystem, err := runtimewire.NewFilesystemContext(cfg.WorkspaceRoot, cfg.WorkspaceRoot, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings := cfg.Settings
-	settings.Connection = config.SingleConnection("a")
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: cfg.WorkspaceRoot, Settings: settings, Sources: cfg.Source.Sources,
-		FilesystemContext: filesystem, Client: sessionLaunchRuntimeClient{},
-		QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(true),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	plan := revalidationPlan(t, cfg, true)
 	descriptor, err := session.NewOpenSessionDescriptor(id)
 	if err != nil {
 		t.Fatal(err)

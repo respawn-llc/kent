@@ -27,7 +27,7 @@ import {
 } from "@/test-support/chat-runtime";
 import { question, approval } from "@/test-support/chat-prompts";
 import { approvalDecisionLabel } from "@/shared/prompt-presentation";
-import { row } from "@/test-support/transcript-window";
+import { committed, row } from "@/test-support/transcript-window";
 import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
 import { installAnimationFrameTestSupport } from "@/test-support/scheduling";
 import { appI18n } from "@/i18n";
@@ -352,17 +352,15 @@ it("keeps streamed output and drafts usable when reviewer suggestions are follow
       view.handlers[0]?.onEvent({
         sequence: 2,
         kind: "committed_row",
-        payload: {
-          ...row(2),
-          Kind: "reviewer_feedback",
-          User: null,
-          ReviewerFeedback: {
-            ID: crypto.randomUUID(),
-            StepID: prompt.stepID,
-            Suggestions: ["Check the result"],
-            SuggestionCount: 1,
+        payload: committed(2, {
+          case: "reviewerFeedback",
+          value: {
+            id: crypto.randomUUID(),
+            stepId: prompt.stepID,
+            suggestions: ["Check the result"],
+            suggestionCount: 1,
           },
-        },
+        }),
       });
     });
     await user.click(within(list).getByRole("button", { expanded: false }));
@@ -594,9 +592,7 @@ it("blocks parent interaction while Edit is pending and restores its draft after
     vi.spyOn(services.api.chat, "forkEdit").mockReturnValue(response.promise);
     vi.spyOn(services.api.chat, "getTranscriptPage").mockResolvedValue({
       ...transcriptPage(null),
-      entries: [
-        { ...row(1), User: { Text: "original message", RollbackTargetID: "rollback", QueueItemIDs: [] } },
-      ],
+      entries: [row(1, { text: "original message", rollbackTargetId: "rollback", queueItemIds: [] })],
     });
   });
   const user = userEvent.setup({ delay: null });
@@ -619,7 +615,7 @@ it("keeps the parent draft when child creation succeeds but departure saving fai
     vi.spyOn(services.api.chat, "forkEdit").mockResolvedValue("child-session");
     vi.spyOn(services.api.chat, "getTranscriptPage").mockResolvedValue({
       ...transcriptPage(null),
-      entries: [{ ...row(1), User: { Text: "original", RollbackTargetID: "rollback", QueueItemIDs: [] } }],
+      entries: [row(1, { text: "original", rollbackTargetId: "rollback", queueItemIds: [] })],
     });
   });
   navigation.openParentSession.mockImplementationOnce(async (sessionID: string) =>
@@ -839,7 +835,8 @@ it.each(["page-first", "hydration-first"] as const)(
       await waitFor(() => {
         expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
       });
-      const latestText = entries.at(-1)?.User?.Text;
+      const last = entries.at(-1);
+      const latestText = last?.row.case === "user" ? last.row.value.text : undefined;
       if (latestText === undefined) throw new Error("Latest message is missing.");
       expect(await screen.findByText(latestText)).toBeInTheDocument();
     } finally {

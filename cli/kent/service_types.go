@@ -137,7 +137,7 @@ func (e serviceCommandError) Error() string {
 	return fmt.Sprintf("%s %s failed: %s", e.Name, strings.Join(e.Args, " "), detail)
 }
 
-var runServiceCommand = func(ctx context.Context, name string, args ...string) (serviceCommandResult, error) {
+func runServiceCommand(ctx context.Context, name string, args ...string) (serviceCommandResult, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	configureNoWindow(cmd)
 	stdout, err := cmd.Output()
@@ -156,16 +156,13 @@ var runServiceCommand = func(ctx context.Context, name string, args ...string) (
 }
 
 var serviceHTTPClient = &http.Client{Timeout: 500 * time.Millisecond}
-var resolveServiceExecutablePath = defaultServiceExecutablePath
-var loadServiceSpec = defaultLoadServiceSpec
-var serviceBackendFactory = currentServiceBackend
 
 func defaultLoadServiceSpec() (serviceSpec, error) {
 	cfg, err := config.LoadGlobal(config.LoadOptions{})
 	if err != nil {
 		return serviceSpec{}, err
 	}
-	executable, err := resolveServiceExecutablePath()
+	executable, err := defaultServiceExecutablePath()
 	if err != nil {
 		return serviceSpec{}, err
 	}

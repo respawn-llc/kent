@@ -407,7 +407,12 @@ it.each(
     await user.keyboard("{Enter}");
     expect(fixture.sessionTargets).toEqual([target, target]);
 
-    row.focus();
+    screen.getByRole("button", { name: "Previous chat" }).focus();
+    await user.tab();
+    expect(row).toHaveFocus();
+    expect(
+      await screen.findByRole("tooltip", { name: appI18n.t(`home.prototype.sessionStatus.${status}`) }),
+    ).toBeVisible();
     await user.tab();
     expect(screen.getByRole("button", { name: "Next chat" })).toHaveFocus();
     row.focus();

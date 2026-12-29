@@ -17,7 +17,7 @@ func ConnectionAuthMethod(connection config.ProviderConnection) authpb.AuthMetho
 	return authpb.AuthMethod_AUTH_METHOD_NONE
 }
 
-func SessionConnection(settings config.Settings, binding *config.ConnectionID) (*authpb.ConnectionFacts, error) {
+func SessionConnectionForDisplay(settings config.Settings, binding *config.ConnectionID) (*config.ProviderConnection, error) {
 	if binding == nil {
 		return nil, nil
 	}
@@ -28,8 +28,5 @@ func SessionConnection(settings config.Settings, binding *config.ConnectionID) (
 	if len(settings.Connections) <= 1 {
 		return nil, nil
 	}
-	return &authpb.ConnectionFacts{
-		ConnectionId: string(*binding),
-		Method:       ConnectionAuthMethod(definition),
-	}, nil
+	return &definition, nil
 }

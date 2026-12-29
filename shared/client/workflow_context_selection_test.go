@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
 	"core/shared/worktreecontract"
@@ -23,7 +24,7 @@ func TestRemoteWorkflowContextSelectionRestriction(t *testing.T) {
 			Detail: &taskpb.ResumeError_ContextSelectionRequired{ContextSelectionRequired: &taskpb.ContextSelectionRequiredDetails{TaskId: "task-restricted"}},
 		}}})
 	})
-	remote, err := DialRemoteURL(ctx, "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(ctx, WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}

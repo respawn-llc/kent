@@ -17,8 +17,8 @@ func (s *Store) AdoptOriginalThinkingEffort(effort string) error {
 	if err := ValidateOriginalThinkingEffort(&effort); err != nil {
 		return err
 	}
-	return s.mutateAndPersist(func() error {
-		adoptOriginalThinkingEffort(&s.meta, effort)
+	return s.mutateAndPersist(func(meta *Meta) error {
+		adoptOriginalThinkingEffort(meta, effort)
 		return nil
 	})
 }
@@ -47,12 +47,12 @@ func (s *Store) SetThinkingOverride(effort *string) error {
 	if effort != nil && strings.TrimSpace(*effort) == "" {
 		return errors.New("Thinking effort is required")
 	}
-	return s.mutateAndPersist(func() error {
-		if s.meta.ChatSettings == nil {
-			s.meta.ChatSettings = &ChatSettingsOverrides{}
+	return s.mutateAndPersist(func(meta *Meta) error {
+		if meta.ChatSettings == nil {
+			meta.ChatSettings = &ChatSettingsOverrides{}
 		}
-		s.meta.ChatSettings.Thinking = textutil.Pointer(effort)
-		return normalizeMetaChatSettings(&s.meta)
+		meta.ChatSettings.Thinking = textutil.Pointer(effort)
+		return normalizeMetaChatSettings(meta)
 	})
 }
 
@@ -207,30 +207,19 @@ func (s *Store) CommitChatSettingsState(target ChatSettingsState) (ChatSettingsC
 	if s == nil {
 		return ChatSettingsCommitResult{}, errors.New("Session store is required")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	projected, changed, err := ProjectChatSettingsState(s.meta, target)
-	if err != nil || !changed {
-		s.mu.Unlock()
-		return ChatSettingsCommitResult{}, err
-	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return ChatSettingsCommitResult{}, err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.ChatSettings = projected.ChatSettings
-	s.meta.ConnectionID = projected.ConnectionID
-	s.meta.Continuation = projected.Continuation
-	s.meta.Locked = projected.Locked
-	s.meta.UpdatedAt = storeTimestamp(s.options)
-
-	receipt, err := s.persistMetadataMutationWithCommitReceiptLocked(checkpoint)
-	if !receipt.Committed {
-		changed = false
-	}
-	return ChatSettingsCommitResult{CommitReceipt: receipt, Changed: changed}, err
+	receipt, err := s.updateMetadata(func(next *Meta) (metadataEdit, error) {
+		projected, changed, err := ProjectChatSettingsState(*next, target)
+		if err != nil || !changed {
+			return metadataUnchanged, err
+		}
+		next.ChatSettings = projected.ChatSettings
+		next.ConnectionID = projected.ConnectionID
+		next.Continuation = projected.Continuation
+		next.Locked = projected.Locked
+		next.UpdatedAt = storeTimestamp(s.options)
+		return persistMetadata, nil
+	})
+	return ChatSettingsCommitResult{CommitReceipt: receipt, Changed: receipt.Committed}, err
 }
 
 func NormalizeChatSettingsOverrides(overrides *ChatSettingsOverrides) (*ChatSettingsOverrides, error) {
@@ -315,7 +304,7 @@ func InitializeChatDraft(store *Store, state ChatDraftState) error {
 	defer store.mutationMu.Unlock()
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if store.persisted {
+	if store.persistence != storeLazy {
 		return errors.New("Chat draft initialization requires a non-durable Session")
 	}
 	if store.meta.Category == nil || *store.meta.Category != sessioncontract.SessionCategoryMain {

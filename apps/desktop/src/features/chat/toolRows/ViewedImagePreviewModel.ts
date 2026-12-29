@@ -26,7 +26,7 @@ export type ViewedImagePreviewInput = Readonly<{
   client: QueryClient;
   target: ChatSessionTarget;
   path: string;
-  locator: ChatTranscriptCommittedRow["Locator"];
+  locator: ChatTranscriptCommittedRow["locator"];
 }>;
 
 export function createViewedImagePreviewModel(input: ViewedImagePreviewInput) {

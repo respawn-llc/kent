@@ -273,7 +273,7 @@ func TestForkAndCloneLeaveContextFactsAbsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := materializedForkEventLog(t, parent)
-	target, _, err := log.AppendRecord(
+	target, _, err := log.BorrowTranscriptWriter().AppendRecord(
 		forkStringPointer("step"),
 		forkUserMessageRecord("target"),
 	)

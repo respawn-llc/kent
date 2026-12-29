@@ -17,13 +17,6 @@ type PromptHistoryEntry struct {
 	CreatedAt time.Time
 }
 
-type PromptHistoryRecord struct {
-	Sequence  int64
-	SessionID string
-	Text      string
-	CreatedAt time.Time
-}
-
 func (s *Store) ReadPromptHistory(ctx context.Context, sessionID string) ([]string, error) {
 	if s == nil || s.queries == nil {
 		return nil, errors.New("metadata store is required")
@@ -38,20 +31,20 @@ func (s *Store) ReadPromptHistory(ctx context.Context, sessionID string) ([]stri
 	return history, nil
 }
 
-func (s *Store) RecordPromptHistoryEntry(ctx context.Context, entry PromptHistoryEntry) (PromptHistoryRecord, error) {
+func (s *Store) RecordPromptHistoryEntry(ctx context.Context, entry PromptHistoryEntry) error {
 	if s == nil || s.queries == nil {
-		return PromptHistoryRecord{}, errors.New("metadata store is required")
+		return errors.New("metadata store is required")
 	}
 	normalized := normalizePromptHistoryEntry(entry)
-	inserted, err := s.queries.InsertSessionPromptHistoryEntry(ctx, sqlitegen.InsertSessionPromptHistoryEntryParams{
+	err := s.queries.InsertSessionPromptHistoryEntry(ctx, sqlitegen.InsertSessionPromptHistoryEntryParams{
 		SessionID:       normalized.SessionID,
 		Text:            normalized.Text,
 		CreatedAtUnixMs: normalized.CreatedAt.UTC().UnixMilli(),
 	})
 	if err != nil {
-		return PromptHistoryRecord{}, fmt.Errorf("insert prompt history: %w", err)
+		return fmt.Errorf("insert prompt history: %w", err)
 	}
-	return promptHistoryRecordFromRow(inserted), nil
+	return nil
 }
 
 func normalizePromptHistoryEntry(entry PromptHistoryEntry) PromptHistoryEntry {
@@ -64,13 +57,4 @@ func normalizePromptHistoryEntry(entry PromptHistoryEntry) PromptHistoryEntry {
 		normalized.CreatedAt = time.Now().UTC()
 	}
 	return normalized
-}
-
-func promptHistoryRecordFromRow(row sqlitegen.SessionPromptHistoryEntry) PromptHistoryRecord {
-	return PromptHistoryRecord{
-		Sequence:  row.Sequence,
-		SessionID: row.SessionID,
-		Text:      row.Text,
-		CreatedAt: time.UnixMilli(row.CreatedAtUnixMs).UTC(),
-	}
 }

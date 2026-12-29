@@ -62,7 +62,7 @@ func assertCatalogStatusThroughMaintenance(t *testing.T, app *Core, projectID, s
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	go func() {
-		done <- app.bundles.Runtime.runtimeAuthority.RunSessionMaintenance(
+		done <- app.runtimeAuthority.RunSessionMaintenance(
 			ctx, sessionID, func(ctx context.Context, _ *session.Store, active *sessionruntime.ActiveRuntimeMaintenance) error {
 				entered <- active != nil
 				select {
@@ -98,10 +98,7 @@ func assertCatalogStatusThroughMaintenance(t *testing.T, app *Core, projectID, s
 
 func TestSessionCatalogStatusesPreserveProjectCategoryWindows(t *testing.T) {
 	app, cfg, first, _ := newChatCommandCore(t, nil)
-	second, err := app.MetadataStore().RegisterWorkspaceBinding(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := testsetup.ProjectForWorkspace(t, app.MetadataStore(), t.TempDir())
 	if first.ProjectID == second.ProjectID {
 		t.Fatal("expected distinct Projects")
 	}
@@ -172,7 +169,7 @@ func TestSessionCatalogStatusesPreserveProjectCategoryWindows(t *testing.T) {
 					if row.Status != projectpb.SessionStatus_SESSION_STATUS_IDLE {
 						nonIdle = append(nonIdle, row.SessionId)
 					}
-					if _, exists := app.bundles.Runtime.runtimeRegistry.RuntimeMainViewSnapshot(row.SessionId); exists {
+					if _, exists := app.runtimeRegistry.RuntimeMainViewSnapshot(row.SessionId); exists {
 						t.Fatal("catalog read activated a dormant Runtime")
 					}
 				}
@@ -249,7 +246,7 @@ func TestSessionCatalogRetainsTerminalOutcomeUntilNextExecution(t *testing.T) {
 			if err := control.SetName(new("Catalog control")); err != nil {
 				t.Fatal(err)
 			}
-			registry := app.bundles.Runtime.runtimeRegistry
+			registry := app.runtimeRegistry
 			assertStatus := func(want projectpb.SessionStatus) {
 				t.Helper()
 				requireCatalogSessionStatus(t, app, projectID, id.String(), category, want)
@@ -264,7 +261,7 @@ func TestSessionCatalogRetainsTerminalOutcomeUntilNextExecution(t *testing.T) {
 			}
 			retire := func() {
 				t.Helper()
-				authority := app.bundles.Runtime.runtimeAuthority
+				authority := app.runtimeAuthority
 				testsetup.RequireUntil(t, time.Now().Add(5*time.Second), time.Millisecond, func() bool {
 					retired, retireErr := authority.RetireIdleRuntime(t.Context(), id.String())
 					if retireErr != nil {
@@ -415,7 +412,7 @@ func TestSessionCatalogWorkingDuringUserShell(t *testing.T) {
 	}, "accepted Shell did not reach its execution barrier")
 	requireCatalogSessionStatus(t, app, binding.ProjectId, id, projectpb.SessionCategory_SESSION_CATEGORY_MAIN, projectpb.SessionStatus_SESSION_STATUS_WORKING)
 	releaseShell()
-	authority := app.bundles.Runtime.runtimeAuthority
+	authority := app.runtimeAuthority
 	testsetup.RequireUntil(t, time.Now().Add(5*time.Second), time.Millisecond, func() bool {
 		retired, err := authority.RetireIdleRuntime(t.Context(), id)
 		if err != nil {

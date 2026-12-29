@@ -51,7 +51,7 @@ type reconnectRetryRuntimeControlClient struct {
 	recordCalls      int
 	submitRequestID  []string
 	recordRequestID  []string
-	localEntries     []*transcriptpb.AppendCommittedEntryRequest
+	localEntries     []*transcriptpb.ReportOperatorFeedbackRequest
 	showGoalResp     *runtimepb.GoalShowSuccess
 	setGoalResp      *runtimepb.GoalMutationSuccess
 	pauseGoalResp    *runtimepb.GoalMutationSuccess
@@ -76,17 +76,17 @@ func (c *reconnectRetryRuntimeControlClient) recordRequestIDs() []string {
 	return append([]string(nil), c.recordRequestID...)
 }
 
-func (c *reconnectRetryRuntimeControlClient) appendedLocalEntries() []*transcriptpb.AppendCommittedEntryRequest {
+func (c *reconnectRetryRuntimeControlClient) appendedLocalEntries() []*transcriptpb.ReportOperatorFeedbackRequest {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return append([]*transcriptpb.AppendCommittedEntryRequest(nil), c.localEntries...)
+	return append([]*transcriptpb.ReportOperatorFeedbackRequest(nil), c.localEntries...)
 }
 
 func (c *reconnectRetryRuntimeControlClient) SetSessionName(context.Context, *runtimepb.SetSessionNameRequest) error {
 	return nil
 }
 
-func (c *reconnectRetryRuntimeControlClient) AppendCommittedEntry(_ context.Context, req *transcriptpb.AppendCommittedEntryRequest) error {
+func (c *reconnectRetryRuntimeControlClient) ReportOperatorFeedback(_ context.Context, req *transcriptpb.ReportOperatorFeedbackRequest) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.localEntries = append(c.localEntries, req)

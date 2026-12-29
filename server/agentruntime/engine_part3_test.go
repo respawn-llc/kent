@@ -344,8 +344,7 @@ func TestSubmitUserMessageContinuesAfterHostedToolOnlyTurn(t *testing.T) {
 			continue
 		}
 		completion := persistedToolCompletionForTest(t, evt)
-		name := completion.Name
-		if strings.TrimSpace(name) == string(toolspec.ToolWebSearch) {
+		if completion.Name == toolspec.ToolWebSearch {
 			hostedCompletionCount++
 		}
 	}
@@ -435,7 +434,7 @@ func TestMixedAcceptedCallsPersistInProviderOutputOrder(t *testing.T) {
 			EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand, toolspec.ToolWebSearch},
 			OnEvent: func(event Event) {
 				if event.Kind == EventToolCallStarted && event.ToolCall != nil {
-					startedCallIDs = append(startedCallIDs, string(event.ToolCall.ID))
+					startedCallIDs = append(startedCallIDs, string(event.ToolCall.ToolCallID))
 				}
 			},
 		},
@@ -750,7 +749,7 @@ func TestGrokHostedCustomCallAppearsAfterReopenAndReplaysUnchanged(t *testing.T)
 
 func TestSubmitUserMessageContinuesAfterInvalidHostedWebSearch(t *testing.T) {
 	store := mustCreateFileTestSession(t)
-	var hostedStart *llm.ToolCall
+	var hostedStart *TranscriptLiveToolStart
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -775,7 +774,7 @@ func TestSubmitUserMessageContinuesAfterInvalidHostedWebSearch(t *testing.T) {
 		WebSearchMode: "native",
 		EnabledTools:  []toolspec.ID{toolspec.ToolWebSearch},
 		OnEvent: func(evt Event) {
-			if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ID == "ws_invalid" {
+			if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ToolCallID == "ws_invalid" {
 				call := *evt.ToolCall
 				hostedStart = &call
 			}
@@ -811,7 +810,7 @@ func TestSubmitUserMessageContinuesAfterInvalidHostedWebSearch(t *testing.T) {
 	if hostedStart == nil {
 		t.Fatal("expected explicit hosted tool start event")
 	}
-	if meta := decodeToolCallMeta(*hostedStart); meta == nil || meta.Command != "web search" {
+	if meta := hostedStart.Presentation; meta == nil || meta.Command != "web search" {
 		t.Fatalf("hosted tool start presentation = %+v, want typed query input", meta)
 	}
 

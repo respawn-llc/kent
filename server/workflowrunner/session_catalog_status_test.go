@@ -73,8 +73,8 @@ func TestWorkflowSessionCatalogBranchCloneCompactionFailure(t *testing.T) {
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
 	release := sync.OnceFunc(func() { close(client.release) })
 	t.Cleanup(release)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNone
+	f.changeConfig(t, f.cfg)
 	workflowID, branches := createCurrentNodeFanoutWorkflow(t, f.store, true, workflow.ContextModeCompactAndContinueSession)
 	// Only one branch needs compaction, so the held provider request is
 	// unambiguously attributable to that branch's Exact Execution Scope.
@@ -98,8 +98,8 @@ func TestWorkflowSessionCatalogBranchCloneCompactionFailure(t *testing.T) {
 	if len(client.CompactionCalls()) != 0 {
 		t.Fatal("source was already compacted before branch clone")
 	}
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 
 	applied := make(chan error, 1)
 	go func() {
@@ -212,15 +212,15 @@ func testWorkflowCatalogCompaction(t *testing.T, mode, outcome string) {
 	releaseTarget := func() { targetOnce.Do(func() { close(targetRelease) }) }
 	t.Cleanup(releaseCompaction)
 	t.Cleanup(releaseTarget)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
 	if mode == "lazy" {
-		f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
+		f.cfg.Settings.CompactionMode = config.CompactionModeNone
 	}
 	if mode == "post-completion" {
 		threshold := 1
-		f.starter.cfg.Settings.Workflow.PreCompactionTokens = &threshold
+		f.cfg.Settings.Workflow.PreCompactionTokens = &threshold
 	}
-	f.changeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.cfg)
 	first := currentNodeWorkflowStep{kind: workflow.NodeKindAgent, role: "coder", prompt: "First."}
 	second := currentNodeWorkflowStep{kind: workflow.NodeKindAgent, role: "coder", prompt: "Second."}
 	last := currentNodeWorkflowStep{kind: workflow.NodeKindAgent, role: "reviewer", prompt: "Review."}
@@ -252,8 +252,8 @@ func testWorkflowCatalogCompaction(t *testing.T, mode, outcome string) {
 		if len(client.CompactionCalls()) != 0 {
 			t.Fatal("source already compacted before lazy preparation")
 		}
-		f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-		f.changeConfig(t, f.starter.cfg)
+		f.cfg.Settings.CompactionMode = config.CompactionModeNative
+		f.changeConfig(t, f.cfg)
 		applied = make(chan error, 1)
 		go func() {
 			_, err := f.controller.ApplyPendingApproval(t.Context(), approval.ID)

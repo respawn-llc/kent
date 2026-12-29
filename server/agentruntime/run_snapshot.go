@@ -15,11 +15,12 @@ type RunSnapshot struct {
 	StepID                string
 	Status                RunStatus
 	ActiveKind            ActiveKind
-	GoalLoop              bool
 	StartedAt             time.Time
 	FinishedAt            time.Time
 	OwningAgentTurnStepID *string
 }
+
+type StepLifecycle func(sessionID string, snapshot RunSnapshot) error
 
 type ActiveKind string
 

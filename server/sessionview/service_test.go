@@ -339,9 +339,8 @@ func testSessionTranscriptPageObservesRevisionAdvance(t *testing.T, open func(te
 	t.Helper()
 	dir := t.TempDir()
 	persistence := open(t, dir)
-	if _, err := persistence.RegisterWorkspaceBinding(t.Context(), dir); err != nil {
-		t.Fatal(err)
-	}
+	testsetup.ProjectForWorkspace(t, persistence, dir)
+
 	store, err := session.Create(dir, "ws", dir, sessioncontract.SessionCategoryMain, persistence.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
 		t.Fatal(err)
@@ -390,6 +389,7 @@ func TestServiceDormantHistoryReplacementStartsNewTranscriptSegment(t *testing.T
 }
 
 func TestServiceSessionTranscriptPageKeepsDormantPersistedCompactionSummaryAndCarryover(t *testing.T) {
+	const savedCarryover = "Last user message before handoff\n\ncarry this forward"
 	dir := t.TempDir()
 	store := newSessionViewStore(t, dir, "ws", dir)
 	appendSessionViewMessage(t, store, "11111111-1111-4111-8111-111111111111", session.MessageRoleUser, "before compaction", nil, nil)
@@ -402,7 +402,7 @@ func TestServiceSessionTranscriptPageKeepsDormantPersistedCompactionSummaryAndCa
 		Role:       "compaction_summary",
 		Text:       sessionViewStringPointer("condensed summary"),
 	})
-	appendSessionViewMessage(t, store, "11111111-1111-4111-8111-111111111111", session.MessageRoleDeveloper, "Last user message before handoff\n\ncarry this forward", nil, sessionViewMessageTypePointer(session.MessageTypeCompactionPreservedUserMessage))
+	appendSessionViewMessage(t, store, "11111111-1111-4111-8111-111111111111", session.MessageRoleDeveloper, savedCarryover, nil, sessionViewMessageTypePointer(session.MessageTypeCompactionPreservedUserMessage))
 	svc := newDormantMainViewTestService(t, store, availableSessionExecutionTarget(dir))
 
 	response, err := svc.GetSessionTranscriptPage(context.Background(), &transcriptpb.PageRequest{SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: store.Meta().SessionID}}})
@@ -416,7 +416,11 @@ func TestServiceSessionTranscriptPageKeepsDormantPersistedCompactionSummaryAndCa
 	if notice := entries[0].GetNotice(); notice == nil || notice.GetDiagnostic() == nil || notice.GetDiagnostic().GetCode() != "compaction_summary" || notice.GetDiagnostic().GetDetail() != "condensed summary" {
 		t.Fatalf("expected persisted compaction summary entry, got %+v", entries[0])
 	}
-	if notice := entries[1].GetNotice(); notice == nil || notice.GetMessageType() != transcriptpb.NoticeMessageType_NOTICE_MESSAGE_TYPE_COMPACTION_PRESERVED_USER_MESSAGE || entries[1].Visibility != transcriptpb.EntryVisibility_ENTRY_VISIBILITY_DETAIL {
+	notice := entries[1].GetNotice()
+	if notice.GetMessageType() != transcriptpb.NoticeMessageType_NOTICE_MESSAGE_TYPE_COMPACTION_PRESERVED_USER_MESSAGE ||
+		notice.GetReason() != transcriptpb.NoticeReason_NOTICE_REASON_RUNTIME_DIAGNOSTIC ||
+		notice.GetDiagnostic().GetDetail() != savedCarryover ||
+		entries[1].Visibility != transcriptpb.EntryVisibility_ENTRY_VISIBILITY_DETAIL {
 		t.Fatalf("expected legacy compaction-preserved user entry, got %+v", entries[1])
 	}
 }

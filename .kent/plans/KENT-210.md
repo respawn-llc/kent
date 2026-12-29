@@ -56,7 +56,7 @@
 ### Protocol, documentation, and versioning
 
 - `shared/protocol/version.json` currently contains protocol version `73`; `shared/protocol/protocol.go` embeds it and `shared/client/remote_rpc.go` sends it during handshake.
-- Public CLI help is `cli/kent/help/task.txt`; public product documentation is under `docs/src/content/docs`. The repository `kent-tasks` skill is outside this worktree at `/Users/nek/.kent/.generated/skills/kent-tasks/SKILL.md` and is the documented CLI task-management guidance source.
+- Public CLI help is `cli/kent/help/task.txt`; public product documentation is under `docs/src/content/docs`. The `kent-tasks` skill is the documented CLI task-management guidance source.
 
 ## Design
 

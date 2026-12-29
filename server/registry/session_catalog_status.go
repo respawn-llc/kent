@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"core/server/agentruntime"
+	"core/server/runtimeview"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -18,9 +19,9 @@ type catalogExecutionFact struct {
 // SessionCatalogStatus reads independently published execution and pending
 // prompt facts. It never acquires or retains a runtime resource.
 func (r *RuntimeRegistry) SessionCatalogStatus(id runtimeids.SessionID) projectpb.SessionStatus {
-	var first *PendingPromptSnapshot
-	for _, prompt := range r.pendingPrompts.load(id.String()) {
-		if first == nil || serverapi.PendingPromptPrecedes(prompt.CreatedAt, string(prompt.Request.ToolCallID), first.CreatedAt, string(first.Request.ToolCallID)) {
+	var first *runtimeview.PendingPromptSnapshot
+	for _, prompt := range r.authorityEntryBySession(id.String()).prompts() {
+		if first == nil || serverapi.PendingPromptPrecedes(prompt.CreatedAt, prompt.Request.ToolCallID, first.CreatedAt, first.Request.ToolCallID) {
 			first = &prompt
 		}
 	}
@@ -111,15 +112,4 @@ func (r *RuntimeRegistry) signalSessionCatalogStatusLocked(entry *authorityRunti
 	}
 	entry.catalogStatus = status
 	r.enqueueSessionCatalogChange(id)
-}
-
-func (r *RuntimeRegistry) enqueueSessionCatalogChange(id runtimeids.SessionID) {
-	if r.catalogUpdatesClosed.Load() {
-		return
-	}
-	// Saturation may drop notification, never the already published fact.
-	select {
-	case r.catalogChanges <- id:
-	default:
-	}
 }

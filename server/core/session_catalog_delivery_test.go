@@ -6,11 +6,14 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
+	"core/server/launch"
 	"core/server/operation"
 	"core/server/projectview"
 	"core/server/registry"
@@ -22,6 +25,7 @@ import (
 	"core/shared/llmerrors"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/sessioncontract"
 	"core/shared/toolspec"
 	"core/shared/workflowcontract"
@@ -105,10 +109,7 @@ func newCatalogDeliveryFixture(t *testing.T, onEvent func(runtime.Event), steps 
 	settings.Reviewer.Frequency = "off"
 	cfg := testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)
 	m := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := m.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, m, cfg.WorkspaceRoot)
 	options := m.AuthoritativeSessionStoreOptions()
 	dir := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions")
 	s, err := session.Create(dir, filepath.Base(dir), cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, options...)
@@ -134,10 +135,11 @@ func newCatalogDeliveryFixture(t *testing.T, onEvent func(runtime.Event), steps 
 		t.Fatal(err)
 	}
 	a := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConfigLoaders:       testsetup.StaticConfigLoaders(cfg),
+		ConnectionResolver:  authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(cfg)),
+		OpenRunLog:          testsetup.OpenMemoryRunLog,
 		WorkspaceMembership: m, ProjectWorkspaceContextReader: m,
-		PersistenceRoot: cfg.PersistenceRoot, StoreOptions: options,
-		PromptFeed: r, ResourceLifecycle: r, StepLifecycle: authorityStepLifecycle{registry: r},
+		StoreOptions: options,
+		PromptFeed:   r, ResourceLifecycle: r, StepLifecycle: runtimewire.NewStepLifecycle(r),
 		EventFeed: func(ref runtimeids.SessionResourceRef, event runtime.Event) {
 			if err := r.PublishAuthorityRuntimeEvent(ref, event); err != nil {
 				t.Errorf("publish actual runtime event: %v", err)
@@ -161,11 +163,15 @@ func newCatalogDeliveryFixture(t *testing.T, onEvent func(runtime.Event), steps 
 		t.Fatal(err)
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		Settings: cfg.Settings, MainWorkspaceRoot: cfg.WorkspaceRoot, FilesystemContext: filesystem,
-		QuestionsEnabled: new(true), AutoCompactionEnabled: new(false),
-		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
-		Client:       scriptedllm.NewClient(scriptedllm.Script{Steps: steps}),
-		OnEvent:      onEvent,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: cfg.WorkspaceRoot, FilesystemContext: filesystem,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings: cfg.Settings, QuestionsEnabled: true,
+				EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+			},
+			Client: scriptedllm.NewClient(scriptedllm.Script{Steps: steps}),
+		},
+		OnEvent: onEvent,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +218,7 @@ func (f *catalogDeliveryFixture) capture(t *testing.T, ctx context.Context) *run
 	var waiter *runtime.LiveRunWaitHandle
 	err := f.authority.WithCurrentRuntime(ctx, f.id, func(_ context.Context, engine *runtime.Engine) error {
 		var err error
-		waiter, err = engine.CaptureActiveRunResult(ctx)
+		waiter, err = engine.CaptureActiveRunResult()
 		return err
 	})
 	if err != nil {
@@ -299,7 +305,7 @@ func catalogDeliveryBarrier(failure error) (scriptedllm.Step, <-chan struct{}, f
 
 func requireCatalogDeliveryRun(t *testing.T, waiter *runtime.LiveRunWaitHandle, want runtime.RunStatus) runtime.LiveRunResult {
 	t.Helper()
-	result, err := waiter.Wait()
+	result, err := waiter.Wait(t.Context())
 	if result.Status != want {
 		t.Fatalf("captured live result = %+v (%v), want %v", result, err, want)
 	}
@@ -316,78 +322,96 @@ func TestSessionCatalogDeliveryDoesNotOwnExecution(t *testing.T) {
 	const idle = projectpb.SessionStatus_SESSION_STATUS_IDLE
 	providerErr := llmerrors.NewProviderContractError("scripted", nil, errors.New("controlled provider failure"))
 	t.Run("delayed_error_and_successor", func(t *testing.T) {
-		first, firstStarted, firstRelease := catalogDeliveryBarrier(providerErr)
-		second, secondStarted, secondRelease := catalogDeliveryBarrier(nil)
-		f := newCatalogDeliveryFixture(t, nil, first, second)
-		defer firstRelease()
-		defer secondRelease()
-		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-		defer cancel()
-		h := f.start(t, ctx)
-		requireCatalogProviderEntry(t, ctx, h, firstStarted)
-		f.status(t, working)
-		catalogDeliveryWait(t, f.sink.seen, "Working notification")
-		waiter := f.capture(t, ctx)
-		fault := f.sink.arm(t, nil)
-		release := sync.OnceFunc(func() { close(fault.release) })
-		defer release()
-		firstRelease()
-		if err := h.Wait(ctx); !errors.Is(err, providerErr) {
-			t.Fatalf("operation did not return its provider failure: %v", err)
-		}
-		requireCatalogDeliveryRun(t, waiter, runtime.RunStatusFailed)
-		entered := catalogDeliveryWait(t, fault.entered, "held Error notification")
-		if entered {
-			fault.requireHeld(t)
-		}
-		f.status(t, failed)
-		f.retire(t, ctx)
-		f.status(t, failed)
-		next := f.start(t, ctx)
-		requireCatalogProviderEntry(t, ctx, next, secondStarted)
-		f.status(t, working)
-		nextWaiter := f.capture(t, ctx)
-		secondRelease()
-		if err := next.Wait(ctx); err != nil {
-			t.Fatal(err)
-		}
-		requireCatalogDeliveryRun(t, nextWaiter, runtime.RunStatusCompleted)
-		f.status(t, idle)
-		if entered {
-			fault.requireHeld(t)
-		}
-		release()
-		if entered {
-			fault.requireReturned(t, nil)
-		}
-		f.status(t, idle)
+		synctest.Test(t, func(t *testing.T) {
+			first, firstStarted, firstRelease := catalogDeliveryBarrier(providerErr)
+			second, secondStarted, secondRelease := catalogDeliveryBarrier(nil)
+			f := newCatalogDeliveryFixture(t, nil, first, second)
+			defer firstRelease()
+			defer secondRelease()
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			h := f.start(t, ctx)
+			requireCatalogProviderEntry(t, ctx, h, firstStarted)
+			f.status(t, working)
+			// Settle every Working invalidation while the provider is still
+			// gated, before the next delivery is armed to block or fail.
+			synctest.Wait()
+			select {
+			case <-f.sink.seen:
+			default:
+				t.Fatal("missing Working notification")
+			}
+			waiter := f.capture(t, ctx)
+			fault := f.sink.arm(t, nil)
+			release := sync.OnceFunc(func() { close(fault.release) })
+			defer release()
+			firstRelease()
+			if err := h.Wait(ctx); !errors.Is(err, providerErr) {
+				t.Fatalf("operation did not return its provider failure: %v", err)
+			}
+			requireCatalogDeliveryRun(t, waiter, runtime.RunStatusFailed)
+			entered := catalogDeliveryWait(t, fault.entered, "held Error notification")
+			if entered {
+				fault.requireHeld(t)
+			}
+			f.status(t, failed)
+			f.retire(t, ctx)
+			f.status(t, failed)
+			next := f.start(t, ctx)
+			requireCatalogProviderEntry(t, ctx, next, secondStarted)
+			f.status(t, working)
+			nextWaiter := f.capture(t, ctx)
+			secondRelease()
+			if err := next.Wait(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireCatalogDeliveryRun(t, nextWaiter, runtime.RunStatusCompleted)
+			f.status(t, idle)
+			if entered {
+				fault.requireHeld(t)
+			}
+			release()
+			if entered {
+				fault.requireReturned(t, nil)
+			}
+			f.status(t, idle)
+		})
 	})
 	t.Run("rejected_stop_delivery", func(t *testing.T) {
-		first, started, unblock := catalogDeliveryBarrier(nil)
-		f := newCatalogDeliveryFixture(t, nil, first)
-		defer unblock()
-		ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
-		defer cancel()
-		h := f.start(t, ctx)
-		if !catalogDeliveryWait(t, started, "provider entry") {
-			t.FailNow()
-		}
-		f.status(t, working)
-		catalogDeliveryWait(t, f.sink.seen, "Working notification")
-		waiter := f.capture(t, ctx)
-		deliveryErr := errors.New("catalog sink rejected delivery")
-		fault := f.sink.arm(t, deliveryErr)
-		f.interrupt(t, ctx)
-		if err := h.Wait(ctx); !errors.Is(err, context.Canceled) {
-			t.Fatalf("interrupted operation = %v, want canceled", err)
-		}
-		requireCatalogDeliveryRun(t, waiter, runtime.RunStatusInterrupted)
-		if catalogDeliveryWait(t, fault.entered, "attempted Stopped notification") {
-			fault.requireReturned(t, deliveryErr)
-		}
-		f.status(t, stopped)
-		f.retire(t, ctx)
-		f.status(t, stopped)
+		synctest.Test(t, func(t *testing.T) {
+			first, started, unblock := catalogDeliveryBarrier(nil)
+			f := newCatalogDeliveryFixture(t, nil, first)
+			defer unblock()
+			ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+			defer cancel()
+			h := f.start(t, ctx)
+			if !catalogDeliveryWait(t, started, "provider entry") {
+				t.FailNow()
+			}
+			f.status(t, working)
+			// Settle every Working invalidation while the provider is still
+			// gated, before the next delivery is armed to block or fail.
+			synctest.Wait()
+			select {
+			case <-f.sink.seen:
+			default:
+				t.Fatal("missing Working notification")
+			}
+			waiter := f.capture(t, ctx)
+			deliveryErr := errors.New("catalog sink rejected delivery")
+			fault := f.sink.arm(t, deliveryErr)
+			f.interrupt(t, ctx)
+			if err := h.Wait(ctx); !errors.Is(err, context.Canceled) {
+				t.Fatalf("interrupted operation = %v, want canceled", err)
+			}
+			requireCatalogDeliveryRun(t, waiter, runtime.RunStatusInterrupted)
+			if catalogDeliveryWait(t, fault.entered, "attempted Stopped notification") {
+				fault.requireReturned(t, deliveryErr)
+			}
+			f.status(t, stopped)
+			f.retire(t, ctx)
+			f.status(t, stopped)
+		})
 	})
 	t.Run("queued_successor_and_old_working_notification", func(t *testing.T) {
 		first, firstStarted, firstRelease := catalogDeliveryBarrier(nil)
@@ -409,9 +433,9 @@ func TestSessionCatalogDeliveryDoesNotOwnExecution(t *testing.T) {
 		waiter := f.capture(t, ctx)
 		itemID := runtimeids.NewQueueItemID()
 		err := f.authority.WithCurrentRuntime(ctx, f.id, func(ctx context.Context, engine *runtime.Engine) error {
-			item, err := engine.QueueUserInput(ctx, runtime.QueuedUserInput{
+			item, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{
 				ID: itemID.String(), ExecutionText: "queued successor", CanonicalPresentation: "queued successor",
-			})
+			}, nil)
 			if err == nil && item.ID != itemID.String() {
 				return errors.New("queue did not accept the requested item")
 			}

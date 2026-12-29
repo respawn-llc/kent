@@ -39,10 +39,13 @@ func TestOpenAIBlankFinalResponsePresence(t *testing.T) {
 				t.Fatalf("unmarshal output: %v", err)
 			}
 
-			items, assistantText, phase, _, _, _, _, err := parseOutputItems(output, openAIResponsesPolicy{})
+			parsed, err := parseOutputItems(output, openAIResponsesPolicy{})
 			if err != nil {
 				t.Fatalf("parse output: %v", err)
 			}
+			items := parsed.CanonicalItems
+			resolved := resolveAssistantOutput(parsed.AssistantSegments)
+			assistantText, phase := resolved.Content, providerPhaseProjection(resolved.ProviderPhase)
 			if !equalOptionalString(assistantText, test.wantContent) {
 				t.Fatalf("assistant text = %#v, want %#v", assistantText, test.wantContent)
 			}
@@ -200,7 +203,7 @@ func TestOpenAIBlankFinalStreamingRejectsPendingUnmaterializedOutput(t *testing.
 				`[DONE]`,
 			}
 			transport := newOpenAIStreamTestTransport(t, events...)
-			_, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"),
+			_, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"),
 				Model:          "gpt-6-sol",
 				ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high",
 			}, StreamCallbacks{})
@@ -216,7 +219,7 @@ func TestOpenAIBlankFinalRejectsMalformedContentShape(t *testing.T) {
 		`{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_invalid","type":"message","role":"assistant","phase":"final_answer","content":{}}}`,
 		`[DONE]`,
 	)
-	if _, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"),
+	if _, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"),
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high",
 	}, StreamCallbacks{}); err == nil {
@@ -233,7 +236,7 @@ func TestOpenAIBlankFinalStreamingPresence(t *testing.T) {
 		`[DONE]`,
 	)
 
-	response, err := transport.Generate(context.Background(), ResponsesRequest{SessionID: textutil.Value("test-session"),
+	response, err := transport.Generate(context.Background(), Request{SessionID: textutil.Value("test-session"),
 		ToolChoiceMode: ToolChoiceModeAutomatic,
 		Model:          "gpt-6-sol", ReasoningEffort: "high",
 	}, StreamCallbacks{})

@@ -19,6 +19,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/prompts"
 	runtimepkg "core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
@@ -30,11 +31,33 @@ import (
 	"core/shared/config"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
+
+func planActivation(ctx context.Context, planner launch.Planner, request launch.SessionRequest) (launch.SessionPlan, error) {
+	id, _ := request.Intent.SessionID()
+	record, err := planner.ResolveExistingSession(ctx, id)
+	if err != nil {
+		return launch.SessionPlan{}, err
+	}
+	prepared, _, err := planner.PrepareExistingSelection(ctx, request.Mode, serverapi.RunPromptOverrides{}, *record.Meta)
+	if err != nil {
+		return launch.SessionPlan{}, err
+	}
+	plan, _, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, request, record, prepared, launch.RunPromptOverrideOptions{})
+	return plan, err
+}
+
+func activationSettings(settings config.Settings) launch.RuntimeSettings {
+	return launch.RuntimeSettings{
+		ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true,
+		Source: config.SourceReport{Sources: map[string]config.Origin{}},
+	}
+}
 
 func activationDescriptor(t testing.TB, id runtimeids.SessionID) session.SessionDescriptor {
 	t.Helper()
@@ -71,15 +94,16 @@ func TestSyncExecutionTargetAfterCompactionDeliversSwitch(t *testing.T) {
 					{Assistant: llm.Message{Role: llm.RoleAssistant, Phase: new(llm.MessagePhaseFinal), Content: new("done")}},
 				}}
 				fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-					RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+					RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 						return client, nil
-					}),
+					},
 				})
 				settings := testsetup.ProviderSettings(config.DefaultOnboardingSettings())
 				settings.CompactionMode = config.CompactionModeLocal
 				settings.Reviewer.Frequency = "off"
-				request := launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), QuestionsEnabled: true, AutoCompactionEnabled: true,
-					ActiveSettings: settings, Source: config.SourceReport{Sources: map[string]config.Origin{}},
+				request := launch.SessionPlan{
+					Descriptor:      activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)),
+					RuntimeSettings: activationSettings(settings),
 				}
 				err := fixture.api.ActivateSessionRuntime(t.Context(), request)
 				if err != nil {
@@ -93,7 +117,7 @@ func TestSyncExecutionTargetAfterCompactionDeliversSwitch(t *testing.T) {
 					if _, err := engine.SubmitUserMessage(ctx, "start"); err != nil {
 						return err
 					}
-					if err := engine.CompactContext(ctx, ""); err != nil {
+					if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 						return err
 					}
 					deadline := time.Now().Add(5 * time.Second)
@@ -168,9 +192,9 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("fork answer"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}},
 		}}
 		fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-			RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+			RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 				return client, nil
-			}),
+			},
 		})
 		t.Setenv("KENT_TOOLS", "exec_command")
 		cfg, err := config.Load(fixture.config.WorkspaceRoot, fixture.config.WorkspaceRoot, config.LoadOptions{
@@ -189,7 +213,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			t.Fatal(err)
 		}
 		request := launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)}
-		plan, err := planner.PlanSession(t.Context(), request)
+		plan, err := planActivation(t.Context(), planner, request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,7 +230,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, record, override, prepared, launch.RunPromptOverrideOptions{})
+		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, record, prepared, launch.RunPromptOverrideOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +242,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			if _, err := engine.SubmitUserMessage(ctx, "first"); err != nil {
 				return err
 			}
-			if err := engine.CompactContext(ctx, ""); err != nil {
+			if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 				return err
 			}
 			deadline := time.Now().Add(5 * time.Second)
@@ -249,7 +273,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			reopened, err := planner.PlanSession(t.Context(), request)
+			reopened, err := planActivation(t.Context(), planner, request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -260,7 +284,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		reopened, err := planner.PlanSession(t.Context(), request)
+		reopened, err := planActivation(t.Context(), planner, request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -323,11 +347,11 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		forkPlan, err := planner.PlanSession(t.Context(), launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(childID)})
+		forkPlan, err := planActivation(t.Context(), planner, launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(childID)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if forkPlan.ModelContractLocked {
+		if forkPlan.Locked != nil {
 			t.Fatal("interactive fork started with its source's generation snapshot")
 		}
 		if err := fixture.api.ActivateSessionRuntime(t.Context(), forkPlan); err != nil {
@@ -374,7 +398,7 @@ func TestOlderSessionAdoptsToolListAtCompactionBoundary(t *testing.T) {
 		})
 	}
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) { return client, nil }),
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) { return client, nil },
 	})
 	id, err := runtimeids.ParseSessionID(fixture.store.Meta().SessionID)
 	if err != nil {
@@ -387,7 +411,7 @@ func TestOlderSessionAdoptsToolListAtCompactionBoundary(t *testing.T) {
 			t.Fatal(err)
 		}
 		planner := launch.Planner{Config: cfg, ContainerDir: filepath.Dir(fixture.store.Dir()), PersistedSessions: fixture.metadata, ExecutionTargets: fixture.metadata, SessionProjects: fixture.metadata, ManagedWorktreeRoots: fixture.metadata}
-		plan, err := planner.PlanSession(t.Context(), launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)})
+		plan, err := planActivation(t.Context(), planner, launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +453,7 @@ func TestOlderSessionAdoptsToolListAtCompactionBoundary(t *testing.T) {
 		t.Fatal("an adopted list must not change requests before compaction")
 	}
 	if err := fixture.authority.WithCurrentRuntime(t.Context(), id, func(ctx context.Context, engine *runtimepkg.Engine) error {
-		if err := engine.CompactContext(ctx, ""); err != nil {
+		if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 			return err
 		}
 		deadline := time.Now().Add(5 * time.Second)
@@ -520,10 +544,10 @@ func TestAppendRecoveredWarningIfNeededPersistsOnce(t *testing.T) {
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
 		RecoveredWarningProvider: func() (string, bool, error) { return warning, true, nil },
 	})
-	if err := appendRecoveredWarning(fixture.store, fixture.api.recoveredWarningProvider); err != nil {
+	if err := appendRecoveredWarning(fixture.store, fixture.api.options.RecoveredWarningProvider); err != nil {
 		t.Fatalf("append warning: %v", err)
 	}
-	if err := appendRecoveredWarning(fixture.store, fixture.api.recoveredWarningProvider); err != nil {
+	if err := appendRecoveredWarning(fixture.store, fixture.api.options.RecoveredWarningProvider); err != nil {
 		t.Fatalf("append duplicate warning: %v", err)
 	}
 	count := recoveredWarningEntryCount(t, fixture.store, warning)
@@ -540,7 +564,7 @@ func TestAppendRecoveredWarningIfNeededPersistsOnce(t *testing.T) {
 	if !reopened.Meta().GeneratedRecoveredWarningIssued {
 		t.Fatal("expected generated recovered warning marker to survive reopen")
 	}
-	if err := appendRecoveredWarning(reopened, fixture.api.recoveredWarningProvider); err != nil {
+	if err := appendRecoveredWarning(reopened, fixture.api.options.RecoveredWarningProvider); err != nil {
 		t.Fatalf("append warning after reopen: %v", err)
 	}
 	reopenedCount := recoveredWarningEntryCount(t, reopened, warning)
@@ -611,7 +635,7 @@ func TestAppendRecoveredWarningIfNeededSurfacesProviderError(t *testing.T) {
 			return "", false, providerErr
 		},
 	})
-	if err := appendRecoveredWarning(fixture.store, fixture.api.recoveredWarningProvider); !errors.Is(err, providerErr) {
+	if err := appendRecoveredWarning(fixture.store, fixture.api.options.RecoveredWarningProvider); !errors.Is(err, providerErr) {
 		t.Fatalf("warning lookup error = %v, want %v", err, providerErr)
 	}
 }
@@ -625,7 +649,13 @@ func TestActivateSessionRuntimeRetainsTargetWhenProjectionFails(t *testing.T) {
 	if err := fixture.metadata.Close(); err != nil {
 		t.Fatal(err)
 	}
-	err = fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{Descriptor: activationDescriptor(t, id), QuestionsEnabled: true, AutoCompactionEnabled: true})
+	err = fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{
+		Descriptor: activationDescriptor(t, id),
+		RuntimeSettings: launch.RuntimeSettings{
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+		},
+	})
 	var target *serverapi.SessionTargetError
 	if err == nil || !errors.As(err, &target) || target.SessionID() == nil || *target.SessionID() != id || target.Projection() != nil {
 		t.Fatalf("activation projection failure lost canonical target: %v", err)
@@ -638,7 +668,7 @@ func TestServicePassesRuntimeClientFactoryIntoInteractiveRuntime(t *testing.T) {
 		t.Fatalf("lock Session model: %v", err)
 	}
 	calls := 0
-	factory := runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, req runtimewire.RuntimeClientRequest) (llm.Client, error) {
+	factory := func(_ context.Context, req runtimewire.RuntimeClientRequest) (llm.Client, error) {
 		calls++
 		if req.Purpose != runtimewire.RuntimeClientPurposeMain {
 			t.Fatalf("factory purpose = %v, want main", req.Purpose)
@@ -647,16 +677,22 @@ func TestServicePassesRuntimeClientFactoryIntoInteractiveRuntime(t *testing.T) {
 			t.Fatalf("factory context window = %d, want current configured window 40", req.ActiveSettings.ModelContextWindow)
 		}
 		return &sessionRuntimeTestLLMClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}}, nil
-	})
+	}
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{RuntimeClientFactory: factory})
 	settings := testsetup.ProviderSettings(config.DefaultOnboardingSettings())
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 40
 	settings.CompactionMode = config.CompactionModeNative
 	settings.Reviewer.Frequency = "off"
-	err := fixture.api.ActivateSessionRuntime(context.Background(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), QuestionsEnabled: true,
-		AutoCompactionEnabled: true,
-		ActiveSettings:        settings, EnabledTools: []toolspec.ID{toolspec.ToolExecCommand}, Source: config.SourceReport{Sources: map[string]config.Origin{}},
+	err := fixture.api.ActivateSessionRuntime(context.Background(), launch.SessionPlan{
+		Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)),
+		RuntimeSettings: launch.RuntimeSettings{
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+			ActiveSettings:        settings,
+			EnabledTools:          []toolspec.ID{toolspec.ToolExecCommand},
+			Source:                config.SourceReport{Sources: map[string]config.Origin{}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
@@ -681,9 +717,9 @@ func TestSessionFastModeRemainsEngineLocalAcrossActivationMutationAndReopen(t *t
 		}
 		sessiontest.CommitChatSettingsTestState(t, fixture.store, func(settings *session.ChatSettingsOverrides) { settings.Fast = textutil.Value(true) })
 		sessiontest.CommitChatSettingsTestState(t, second, func(settings *session.ChatSettingsOverrides) { settings.Fast = textutil.Value(false) })
-		factory := runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		factory := func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return &sessionRuntimeTestLLMClient{}, nil
-		})
+		}
 		fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
 			RuntimeClientFactory: factory,
 		})
@@ -723,15 +759,19 @@ func TestSessionFastModeRemainsEngineLocalAcrossActivationMutationAndReopen(t *t
 func TestActivateSessionRuntimeUsesTypedQuestionAndAutoCompactionSettings(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return &sessionRuntimeTestLLMClient{}, nil
-		}),
+		},
 	})
 	settings := sessionRuntimeFastSettings(false)
-	err := fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{Descriptor: activationDescriptor(t, fixture.store.Identity().ID), ActiveSettings: settings,
-		QuestionsEnabled:      false,
-		AutoCompactionEnabled: false,
-		Source:                config.SourceReport{Sources: map[string]config.Origin{}},
+	err := fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{
+		Descriptor: activationDescriptor(t, fixture.store.Identity().ID),
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings:        settings,
+			QuestionsEnabled:      false,
+			AutoCompactionEnabled: false,
+			Source:                config.SourceReport{Sources: map[string]config.Origin{}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
@@ -751,16 +791,16 @@ func TestActivateSessionRuntimeCommitsPlannedAgentSelection(t *testing.T) {
 	}
 	fixture.store = child
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return &sessionRuntimeTestLLMClient{}, nil
-		}),
+		},
 	})
 	settings := sessionRuntimeFastSettings(true)
 	settings.Reviewer.Frequency = "all"
 	settings.ThinkingLevel = "high"
-	err = fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), ActiveSettings: settings,
-		QuestionsEnabled:      false,
-		AutoCompactionEnabled: false, ActivationAgentSelection: &session.ChatSettingsState{
+	err = fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{
+		Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)),
+		ActivationAgentSelection: &session.ChatSettingsState{
 			AgentRole: textutil.Value("worker"), Settings: &session.ChatSettingsOverrides{
 				Supervisor:     new("all"),
 				Thinking:       new("high"),
@@ -768,7 +808,13 @@ func TestActivateSessionRuntimeCommitsPlannedAgentSelection(t *testing.T) {
 				Questions:      new(false),
 				AutoCompaction: new(false),
 			},
-		}, Source: config.SourceReport{Sources: map[string]config.Origin{}},
+		},
+		RuntimeSettings: launch.RuntimeSettings{
+			ActiveSettings:        settings,
+			QuestionsEnabled:      false,
+			AutoCompactionEnabled: false,
+			Source:                config.SourceReport{Sources: map[string]config.Origin{}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
@@ -800,9 +846,9 @@ func TestActivateSessionRuntimePreservesDefaultRoleIdentity(t *testing.T) {
 	for _, role := range []*string{nil, textutil.Value(config.DefaultSubagentRole)} {
 		fixture := newSessionRuntimeFixture(t)
 		fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-			RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+			RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 				return &sessionRuntimeTestLLMClient{}, nil
-			}),
+			},
 		})
 		if err := fixture.store.SetContinuationContext(session.ContinuationContext{
 			AgentRole: textutil.Value(config.DefaultSubagentRole),
@@ -812,7 +858,11 @@ func TestActivateSessionRuntimePreservesDefaultRoleIdentity(t *testing.T) {
 		settings := sessionRuntimeFastSettings(false)
 		state := sessiontest.CompleteChatSettingsState(t, config.DefaultSubagentRole, settings.Reviewer.Frequency, settings.ThinkingLevel, false, true, true)
 		state.AgentRole = role
-		err := fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), ActiveSettings: settings, QuestionsEnabled: true, AutoCompactionEnabled: true, ActivationAgentSelection: &state, Source: config.SourceReport{Sources: map[string]config.Origin{}}})
+		err := fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{
+			Descriptor:               activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)),
+			ActivationAgentSelection: &state,
+			RuntimeSettings:          activationSettings(settings),
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -829,11 +879,15 @@ func TestActivateSessionRuntimePreservesDefaultRoleIdentity(t *testing.T) {
 }
 
 func TestActivateSessionRuntimeReplacesReadyRuntimeAfterAgentSelection(t *testing.T) {
+	synctest.Test(t, testAgentActivationDuringTargetChange)
+}
+
+func testAgentActivationDuringTargetChange(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return &sessionRuntimeTestLLMClient{}, nil
-		}),
+		},
 	})
 	activateSessionRuntimeForFastTest(
 		t,
@@ -844,9 +898,10 @@ func TestActivateSessionRuntimeReplacesReadyRuntimeAfterAgentSelection(t *testin
 	)
 
 	settings := sessionRuntimeFastSettings(true)
-	err := fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), ActiveSettings: settings,
-		QuestionsEnabled:      true,
-		AutoCompactionEnabled: true, ActivationAgentSelection: &session.ChatSettingsState{
+	id := fixture.store.Identity().ID
+	request := launch.SessionPlan{
+		Descriptor: activationDescriptor(t, id),
+		ActivationAgentSelection: &session.ChatSettingsState{
 			AgentRole: textutil.Value("worker"), Settings: &session.ChatSettingsOverrides{
 				Supervisor:     new(settings.Reviewer.Frequency),
 				Thinking:       new(settings.ThinkingLevel),
@@ -854,12 +909,42 @@ func TestActivateSessionRuntimeReplacesReadyRuntimeAfterAgentSelection(t *testin
 				Questions:      new(true),
 				AutoCompaction: new(true),
 			},
-		}, Source: config.SourceReport{Sources: map[string]config.Origin{}},
+		},
+		RuntimeSettings: activationSettings(settings),
+	}
+	binding, err := fixture.metadata.ResolveSessionNavigationBinding(t.Context(), id.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(fixture.config.WorkspaceRoot, "updated")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target, err = config.CanonicalWorkspaceRoot(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activated := make(chan error, 1)
+	err = fixture.authority.WithCurrentRuntime(t.Context(), id, func(context.Context, *runtimepkg.Engine) error {
+		go func() { activated <- fixture.api.ActivateSessionRuntime(t.Context(), request) }()
+		synctest.Wait()
+		return fixture.metadata.UpdateSessionExecutionTarget(t.Context(), metadata.SessionExecutionTargetUpdate{
+			SessionID: id.String(), Workspace: &metadata.SessionExecutionTargetUpdateWorkspace{ID: binding.WorkspaceId},
+			CwdRelpath: "updated",
+		})
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = <-activated
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
 	}
-	if !currentSessionRuntimeEngine(t, fixture.authority, fixture.store.Meta().SessionID).FastModeEnabled() {
+	engine := currentSessionRuntimeEngine(t, fixture.authority, id.String())
+	if got := engine.TranscriptWorkingDir(); got != target {
+		t.Fatalf("replacement working directory = %q, want %q", got, target)
+	}
+	if !engine.FastModeEnabled() {
 		t.Fatal("replacement runtime Fast = false, want selected Agent baseline true")
 	}
 
@@ -868,18 +953,17 @@ func TestActivateSessionRuntimeReplacesReadyRuntimeAfterAgentSelection(t *testin
 func TestActivateSessionRuntimeUsesLatestPersistedQuestionAndAutoCompactionSettings(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return &sessionRuntimeTestLLMClient{}, nil
-		}),
+		},
 	})
 	sessiontest.CommitChatSettingsTestState(t, fixture.store, func(settings *session.ChatSettingsOverrides) {
 		settings.Questions, settings.AutoCompaction = textutil.Value(false), textutil.Value(false)
 	})
 
-	err := fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), ActiveSettings: sessionRuntimeFastSettings(false),
-		QuestionsEnabled:      true,
-		AutoCompactionEnabled: true,
-		Source:                config.SourceReport{Sources: map[string]config.Origin{}},
+	err := fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{
+		Descriptor:      activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)),
+		RuntimeSettings: activationSettings(sessionRuntimeFastSettings(false)),
 	})
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
@@ -894,9 +978,9 @@ func TestActivateSessionRuntimeUsesLatestPersistedQuestionAndAutoCompactionSetti
 func TestActivateSessionRuntimeRevalidatesSettingsChangedAfterPlanning(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return &sessionRuntimeTestLLMClient{}, nil
-		}),
+		},
 	})
 	sessiontest.CommitChatSettingsTestState(t, fixture.store, func(settings *session.ChatSettingsOverrides) {
 		settings.Supervisor, settings.Thinking, settings.Fast, settings.Questions, settings.AutoCompaction = new("off"), new("low"), new(false), new(true), new(true)
@@ -909,7 +993,7 @@ func TestActivateSessionRuntimeRevalidatesSettingsChangedAfterPlanning(t *testin
 		PersistedSessions: fixture.metadata, ExecutionTargets: fixture.metadata,
 		SessionProjects: fixture.metadata, ManagedWorktreeRoots: fixture.metadata,
 	}
-	plan, err := planner.PlanSession(t.Context(), launch.SessionRequest{
+	plan, err := planActivation(t.Context(), planner, launch.SessionRequest{
 		Mode:   launch.ModeInteractive,
 		Intent: serverapi.OpenExistingSessionLaunchIntent(fixture.store.Identity().ID),
 	})
@@ -933,19 +1017,18 @@ func TestActivateSessionRuntimeRevalidatesSettingsChangedAfterPlanning(t *testin
 func TestActivateSessionRuntimePreservesExplicitThinkingOverPersistedSetting(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return &sessionRuntimeTestLLMClient{}, nil
-		}),
+		},
 	})
 	sessiontest.CommitChatSettingsTestState(t, fixture.store, func(settings *session.ChatSettingsOverrides) { settings.Thinking = textutil.Value("low") })
 	settings := sessionRuntimeFastSettings(false)
 	settings.ThinkingLevel = "high"
 
-	err := fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), ActiveSettings: settings,
-		QuestionsEnabled:         true,
-		AutoCompactionEnabled:    true,
+	err := fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{
+		Descriptor:               activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)),
 		ThinkingOverrideExplicit: true,
-		Source:                   config.SourceReport{Sources: map[string]config.Origin{}},
+		RuntimeSettings:          activationSettings(settings),
 	})
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
@@ -968,10 +1051,9 @@ func sessionRuntimeFastSettings(enabled bool) config.Settings {
 
 func activateSessionRuntimeForFastTest(t *testing.T, api *API, sessionID string, label string, settings config.Settings) {
 	t.Helper()
-	err := api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, sessionID)), ActiveSettings: settings,
-		QuestionsEnabled:      true,
-		AutoCompactionEnabled: true,
-		Source:                config.SourceReport{Sources: map[string]config.Origin{}},
+	err := api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{
+		Descriptor:      activationDescriptor(t, requestfixture.SessionID(t, sessionID)),
+		RuntimeSettings: activationSettings(settings),
 	})
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime %s: %v", label, err)
@@ -1024,21 +1106,27 @@ func TestActivateSessionRuntimeAllowsNativeEditInSiblingWorkspace(t *testing.T) 
 		},
 	}}
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return client, nil
-		}),
+		},
 	})
-	err = fixture.api.ActivateSessionRuntime(context.Background(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), QuestionsEnabled: true,
-		AutoCompactionEnabled: true,
-		ActiveSettings: testsetup.ProviderSettings(config.Settings{
-			Model:              "gpt-6-sol",
-			ThinkingLevel:      "medium",
-			ModelContextWindow: 200000,
-			AllowNonCwdEdits:   false,
-			Reviewer:           config.ReviewerSettings{Frequency: "off"},
-			Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
-			Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		}), EnabledTools: []toolspec.ID{toolspec.ToolEdit}, Source: config.SourceReport{Sources: map[string]config.Origin{}},
+	err = fixture.api.ActivateSessionRuntime(context.Background(), launch.SessionPlan{
+		Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)),
+		RuntimeSettings: launch.RuntimeSettings{
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+			ActiveSettings: testsetup.ProviderSettings(config.Settings{
+				Model:              "gpt-6-sol",
+				ThinkingLevel:      "medium",
+				ModelContextWindow: 200000,
+				AllowNonCwdEdits:   false,
+				Reviewer:           config.ReviewerSettings{Frequency: "off"},
+				Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
+				Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+			}),
+			EnabledTools: []toolspec.ID{toolspec.ToolEdit},
+			Source:       config.SourceReport{Sources: map[string]config.Origin{}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
@@ -1136,14 +1224,21 @@ func TestActivateSessionRuntimeDeniesEditInForeignManagedWorktree(t *testing.T) 
 	}}
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
 		ManagedWorktreeBaseDir: managedBase,
-		RuntimeClientFactory:   runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) { return client, nil }),
+		RuntimeClientFactory:   func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) { return client, nil },
 	})
-	err = fixture.api.ActivateSessionRuntime(context.Background(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), QuestionsEnabled: true, AutoCompactionEnabled: true,
-		ActiveSettings: testsetup.ProviderSettings(config.Settings{
-			Model: "gpt-6-sol", ThinkingLevel: "medium", ModelContextWindow: 200000,
-			Reviewer: config.ReviewerSettings{Frequency: "off"}, Timeouts: config.Timeouts{ModelRequestSeconds: 1},
-			Shell: config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		}), EnabledTools: []toolspec.ID{toolspec.ToolEdit}, Source: config.SourceReport{Sources: map[string]config.Origin{}},
+	err = fixture.api.ActivateSessionRuntime(context.Background(), launch.SessionPlan{
+		Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)),
+		RuntimeSettings: launch.RuntimeSettings{
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+			ActiveSettings: testsetup.ProviderSettings(config.Settings{
+				Model: "gpt-6-sol", ThinkingLevel: "medium", ModelContextWindow: 200000,
+				Reviewer: config.ReviewerSettings{Frequency: "off"}, Timeouts: config.Timeouts{ModelRequestSeconds: 1},
+				Shell: config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+			}),
+			EnabledTools: []toolspec.ID{toolspec.ToolEdit},
+			Source:       config.SourceReport{Sources: map[string]config.Origin{}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
@@ -1215,14 +1310,20 @@ func TestActivateSessionRuntimeRejectsManagedWorktreeOutsideServerNamespace(t *t
 	}
 	err = NewAPI(fixture.metadata, fixture.authority, APIOptions{
 		ManagedWorktreeBaseDir: t.TempDir(),
-	}).ActivateSessionRuntime(context.Background(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), QuestionsEnabled: true,
-		AutoCompactionEnabled: true,
-		ActiveSettings: config.Settings{
-			Model: "gpt-6-sol", ThinkingLevel: "medium", ModelContextWindow: 200000,
-			Reviewer: config.ReviewerSettings{Frequency: "off"},
-			Timeouts: config.Timeouts{ModelRequestSeconds: 1},
-			Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		}, EnabledTools: []toolspec.ID{toolspec.ToolEdit}, Source: config.SourceReport{Sources: map[string]config.Origin{}},
+	}).ActivateSessionRuntime(context.Background(), launch.SessionPlan{
+		Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)),
+		RuntimeSettings: launch.RuntimeSettings{
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+			ActiveSettings: config.Settings{
+				Model: "gpt-6-sol", ThinkingLevel: "medium", ModelContextWindow: 200000,
+				Reviewer: config.ReviewerSettings{Frequency: "off"},
+				Timeouts: config.Timeouts{ModelRequestSeconds: 1},
+				Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+			},
+			EnabledTools: []toolspec.ID{toolspec.ToolEdit},
+			Source:       config.SourceReport{Sources: map[string]config.Origin{}},
+		},
 	})
 	if err == nil {
 		t.Fatal("ActivateSessionRuntime accepted a managed Worktree outside the server namespace")
@@ -1239,9 +1340,8 @@ func TestActivateSessionRuntimeUsesActiveShellPostprocessingWithSuppliedManager(
 	}
 	t.Cleanup(func() { _ = background.Close() })
 	authority := NewAuthority(AuthorityOptions{
-		ConfigLoaders:                 fixture.loaders,
+		ConnectionResolver:            fixture.connections,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               fixture.config.PersistenceRoot,
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		Background:                    background,
@@ -1268,24 +1368,30 @@ func TestActivateSessionRuntimeUsesActiveShellPostprocessingWithSuppliedManager(
 		},
 	}}
 	fixture.api = NewAPI(fixture.metadata, authority, APIOptions{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return client, nil
-		}),
+		},
 	})
 	sessionID := fixture.store.Meta().SessionID
 
-	err = fixture.api.ActivateSessionRuntime(context.Background(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, sessionID)), QuestionsEnabled: true,
-		AutoCompactionEnabled: true,
-		ActiveSettings: testsetup.ProviderSettings(config.Settings{
-			Model:                  "gpt-6-sol",
-			ThinkingLevel:          "medium",
-			ModelContextWindow:     200000,
-			MinimumExecToBgSeconds: 1,
-			ShellOutputMaxChars:    16_000,
-			Reviewer:               config.ReviewerSettings{Frequency: "off"},
-			Timeouts:               config.Timeouts{ModelRequestSeconds: 1},
-			Shell:                  config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		}), EnabledTools: []toolspec.ID{toolspec.ToolExecCommand}, Source: config.SourceReport{Sources: map[string]config.Origin{}},
+	err = fixture.api.ActivateSessionRuntime(context.Background(), launch.SessionPlan{
+		Descriptor: activationDescriptor(t, requestfixture.SessionID(t, sessionID)),
+		RuntimeSettings: launch.RuntimeSettings{
+			QuestionsEnabled:      true,
+			AutoCompactionEnabled: true,
+			ActiveSettings: testsetup.ProviderSettings(config.Settings{
+				Model:                  "gpt-6-sol",
+				ThinkingLevel:          "medium",
+				ModelContextWindow:     200000,
+				MinimumExecToBgSeconds: 1,
+				ShellOutputMaxChars:    16_000,
+				Reviewer:               config.ReviewerSettings{Frequency: "off"},
+				Timeouts:               config.Timeouts{ModelRequestSeconds: 1},
+				Shell:                  config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+			}),
+			EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
+			Source:       config.SourceReport{Sources: map[string]config.Origin{}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
@@ -1326,12 +1432,12 @@ func TestActivateSessionRuntimeUsesActiveShellPostprocessingWithSuppliedManager(
 }
 
 type sessionRuntimeFixture struct {
-	config    config.App
-	loaders   config.Loaders
-	metadata  *metadata.Store
-	store     *session.Store
-	api       *API
-	authority *Authority
+	config      config.App
+	metadata    *metadata.Store
+	store       *session.Store
+	api         *API
+	authority   *Authority
+	connections *authservice.ConnectionResolver
 }
 
 func newSessionRuntimeFixture(t *testing.T) sessionRuntimeFixture {
@@ -1364,10 +1470,8 @@ func newSessionRuntimeFixtureWithPersistence(t *testing.T, open runlog.OpenSink,
 		openStore = testsetup.OpenStore
 	}
 	metadataStore := openStore(t, appCfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), appCfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, appCfg.WorkspaceRoot)
+
 	projectSessionsDir := filepath.Join(filepath.Join(appCfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
 	store, err := session.Create(projectSessionsDir, filepath.Base(projectSessionsDir), appCfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, metadataStore.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -1376,10 +1480,10 @@ func newSessionRuntimeFixtureWithPersistence(t *testing.T, open runlog.OpenSink,
 	if err := store.SetName(new("session-a")); err != nil {
 		t.Fatalf("SetName: %v", err)
 	}
+	connections := authservice.NewConnectionResolver(appCfg.PersistenceRoot, nil, nil, loaders)
 	authority := NewAuthority(AuthorityOptions{
+		ConnectionResolver:            connections,
 		OpenRunLog:                    open,
-		ConfigLoaders:                 loaders,
-		PersistenceRoot:               appCfg.PersistenceRoot,
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  metadataStore.AuthoritativeSessionStoreOptions(),
@@ -1390,5 +1494,5 @@ func newSessionRuntimeFixtureWithPersistence(t *testing.T, open runlog.OpenSink,
 		}
 	})
 	api := NewAPI(metadataStore, authority, APIOptions{})
-	return sessionRuntimeFixture{config: appCfg, loaders: loaders, metadata: metadataStore, store: store, api: api, authority: authority}
+	return sessionRuntimeFixture{config: appCfg, metadata: metadataStore, store: store, api: api, authority: authority, connections: connections}
 }

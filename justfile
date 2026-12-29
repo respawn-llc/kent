@@ -104,9 +104,21 @@ _lint-protobuf:
     GOOS= GOARCH= go tool -modfile=tools.mod buf lint
 
 [private]
-_gen-go:
+_gen-descriptor:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p shared/protoapi/gen
+    descriptor=shared/protoapi/gen/kent_api.binpb
+    candidate="$(mktemp "${descriptor}.XXXXXX")"
+    trap 'if [ -f "$candidate" ]; then unlink "$candidate"; fi' EXIT
+    GOOS= GOARCH= go tool -modfile=tools.mod buf build --as-file-descriptor-set --exclude-source-info --output "$candidate"
+    if ! cmp -s "$candidate" "$descriptor"; then
+        mv "$candidate" "$descriptor"
+    fi
+
+[private]
+_gen-go: _gen-descriptor
     GOOS= GOARCH= go tool -modfile=tools.mod buf generate --template buf.gen.go.yaml
-    GOOS= GOARCH= go tool -modfile=tools.mod buf build --as-file-descriptor-set --exclude-source-info --output shared/protoapi/gen/kent_api.binpb
 
 [private]
 _gen-typescript:

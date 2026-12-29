@@ -148,14 +148,14 @@ func TestConvergingIncomingEdgesKeepIndependentSelections(t *testing.T) {
 			SubagentRole: "coder",
 		})
 		req.TransitionGroups = append(req.TransitionGroups,
-			TransitionGroupRecord{
+			workflow.TransitionGroup{
 				ID:           alternateGroupID,
 				WorkflowID:   workflowID,
 				SourceNodeID: workflow.NodeIDOf(plan),
 				TransitionID: "alternate",
 				DisplayName:  "Alternate",
 			},
-			TransitionGroupRecord{
+			workflow.TransitionGroup{
 				ID:           alternateDoneGroupID,
 				WorkflowID:   workflowID,
 				SourceNodeID: alternateID,
@@ -164,7 +164,7 @@ func TestConvergingIncomingEdgesKeepIndependentSelections(t *testing.T) {
 			},
 		)
 		req.Edges = append(req.Edges,
-			EdgeRecord{
+			workflow.Edge{
 				ID:                testEdgeID("edge-plan-alternate-" + workflowID.String()),
 				WorkflowID:        workflowID,
 				TransitionGroupID: alternateGroupID,
@@ -175,7 +175,7 @@ func TestConvergingIncomingEdgesKeepIndependentSelections(t *testing.T) {
 				ContextMode:       workflow.ContextModeNewSession,
 				PromptTemplate:    "Alternate.",
 			},
-			EdgeRecord{
+			workflow.Edge{
 				ID:                testEdgeID("edge-alternate-audit-" + workflowID.String()),
 				WorkflowID:        workflowID,
 				TransitionGroupID: alternateDoneGroupID,
@@ -432,14 +432,14 @@ func appendRetainedTargetReturnToReviewFixture(
 	identity string,
 ) {
 	groupID := testTransitionGroupID("group-" + identity + "-return-review-" + workflowID.String())
-	req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+	req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 		ID:           groupID,
 		WorkflowID:   workflowID,
 		SourceNodeID: workflow.NodeIDOf(source),
 		TransitionID: "return_review",
 		DisplayName:  "Return Review",
 	})
-	req.Edges = append(req.Edges, EdgeRecord{
+	req.Edges = append(req.Edges, workflow.Edge{
 		ID:                testEdgeID("edge-" + identity + "-return-review-" + workflowID.String()),
 		WorkflowID:        workflowID,
 		TransitionGroupID: groupID,

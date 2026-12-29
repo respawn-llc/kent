@@ -8,21 +8,18 @@ import (
 	"time"
 
 	"core/server/llm"
-	"core/server/sessionstore"
-	"core/server/tools"
 	"core/shared/config"
 	"core/shared/rollbacktarget"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
-	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
 
 type transcriptRuntimeState struct {
-	mu                      sync.Mutex
-	cwd                     string
-	chat                    *chatStore
-	liveTools               *transcriptLiveToolLedger
+	mu  sync.Mutex
+	cwd string
+	*chatStore
+	liveTools               transcriptLiveToolLedger
 	reasoning               *transcriptReasoningAggregate
 	latestRollbackCandidate *rollbacktarget.CandidateLocator
 	connectionReplacement   *config.ConnectionReplacement
@@ -57,8 +54,7 @@ func (s *transcriptRuntimeState) correlateNativeToolEvent(evt *Event) {
 func newTranscriptRuntimeState(cwd string) *transcriptRuntimeState {
 	return &transcriptRuntimeState{
 		cwd:       strings.TrimSpace(cwd),
-		chat:      newChatStore(),
-		liveTools: newTranscriptLiveToolLedger(),
+		chatStore: newChatStore(),
 		now:       time.Now,
 	}
 }
@@ -119,85 +115,38 @@ func (s *transcriptRuntimeState) LatestRollbackCandidate() *rollbacktarget.Candi
 	return textutil.Pointer(s.latestRollbackCandidate)
 }
 
-func (s *transcriptRuntimeState) chatProjection() *chatStore {
-	if s == nil {
-		return nil
+func (s *transcriptRuntimeState) RecordLiveToolStart(stepID string, call llm.ToolCall) (TranscriptLiveToolStart, liveToolStartChange, error) {
+	start, err := transcriptLiveToolStartFromCall(stepID, call)
+	if err != nil {
+		return TranscriptLiveToolStart{}, liveToolStartUnchanged, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.chat == nil {
-		s.chat = newChatStore()
-	}
-	return s.chat
-}
-
-func (s *transcriptRuntimeState) liveToolLedger() *transcriptLiveToolLedger {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.liveTools == nil {
-		s.liveTools = newTranscriptLiveToolLedger()
-	}
-	return s.liveTools
-}
-
-func (s *transcriptRuntimeState) RecordLiveToolStart(stepID string, call llm.ToolCall) (liveToolStartChange, error) {
-	if ledger := s.liveToolLedger(); ledger != nil {
-		start, err := transcriptLiveToolStartFromCallChecked(stepID, call)
-		if err != nil {
-			return liveToolStartUnchanged, err
-		}
-		return ledger.RecordStart(start)
-	}
-	return liveToolStartUnchanged, nil
+	return start, s.liveTools.RecordStart(start), nil
 }
 
 func (s *transcriptRuntimeState) CompleteLiveTool(callID runtimeids.ToolCallID) {
-	if ledger := s.liveToolLedger(); ledger != nil {
-		ledger.Complete(callID)
-	}
+	s.liveTools.Complete(callID)
 }
 
-func (s *transcriptRuntimeState) SeedLiveTools(starts []TranscriptLiveToolStart) {
-	if ledger := s.liveToolLedger(); ledger != nil {
-		ledger.Seed(starts)
-	}
-}
-
-func (s *transcriptRuntimeState) ToolCallSnapshot(callID runtimeids.ToolCallID) (llm.ToolCall, bool, error) {
-	if ledger := s.liveToolLedger(); ledger != nil {
-		if start, ok := ledger.Lookup(callID); ok && start.Presentation != nil {
-			presentation, err := transcript.TryEncodeToolCallMeta(*start.Presentation)
-			if err != nil {
-				return llm.ToolCall{}, false, fmt.Errorf(
-					"encode live tool call presentation snapshot: %w",
-					err,
-				)
-			}
-			return llm.ToolCall{
-				ID:           start.ToolCallID,
-				Name:         start.ToolName,
-				Presentation: presentation,
-			}, true, nil
+func (s *transcriptRuntimeState) ToolPresentation(callID runtimeids.ToolCallID) (*transcript.ToolCallMeta, error) {
+	if start, ok := s.liveTools.Lookup(callID); ok && start.Presentation != nil {
+		if !start.Presentation.Valid() {
+			return nil, fmt.Errorf("invalid live tool presentation for %q", callID)
 		}
+		return start.Presentation, nil
 	}
-	if chat := s.chatProjection(); chat != nil {
-		call, ok := chat.toolCallSnapshot(callID)
-		return call, ok, nil
+	call, ok := s.toolCallSnapshot(callID)
+	if !ok {
+		return nil, nil
 	}
-	return llm.ToolCall{}, false, nil
+	projection, err := projectToolCallTranscriptPresentation(call, s.WorkingDir(), callArgumentsOriginal)
+	return projection.meta, err
 }
 
 func (s *transcriptRuntimeState) LiveToolSnapshot() []TranscriptLiveToolStart {
 	if s == nil {
 		return nil
 	}
-	if ledger := s.liveToolLedger(); ledger != nil {
-		return ledger.Snapshot()
-	}
-	return nil
+	return s.liveTools.Snapshot()
 }
 
 type transcriptReasoningCoordinate struct {
@@ -256,13 +205,7 @@ func (s *transcriptRuntimeState) SetReasoningState(stepID string, delta llm.Reas
 			// A completed status heading can replace an incomplete provisional
 			// trace. Thinking STATUS must never remain transcript content in
 			// either the Go TUI or Desktop; other real traces stay untouched.
-			s.reasoning.traces = slices.Delete(s.reasoning.traces, index, index+1)
-			delete(s.reasoning.bySource, coordinate)
-			for key, ordinal := range s.reasoning.bySource {
-				if ordinal > index {
-					s.reasoning.bySource[key] = ordinal - 1
-				}
-			}
+			s.reasoning.removeTrace(coordinate, index)
 			return nil, true, nil
 		}
 		return nil, false, nil
@@ -293,68 +236,13 @@ func (s *transcriptRuntimeState) SetReasoningState(stepID string, delta llm.Reas
 	return &trace.Identity, false, nil
 }
 
-func (s *transcriptRuntimeState) ReasoningDurationMs(
-	stepID string,
-	coordinate *llm.ReasoningSourceCoordinate,
-) (*int64, error) {
-	if s == nil || coordinate == nil {
-		return nil, nil
+func (r *transcriptReasoningAggregate) removeTrace(key transcriptReasoningCoordinate, index int) {
+	r.traces = slices.Delete(r.traces, index, index+1)
+	delete(r.bySource, key)
+	for i := index; i < len(r.traces); i++ {
+		source := r.traces[i].Source
+		r.bySource[transcriptReasoningCoordinate{output: *source.OutputIndex, part: *source.PartIndex}] = i
 	}
-	if err := coordinate.Validate(); err != nil {
-		return nil, err
-	}
-	key := transcriptReasoningCoordinate{
-		output: *coordinate.OutputIndex,
-		part:   *coordinate.PartIndex,
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.reasoning == nil || s.reasoning.stepID != strings.TrimSpace(stepID) {
-		return nil, fmt.Errorf("reasoning trace owner step is not active")
-	}
-	index, ok := s.reasoning.bySource[key]
-	if !ok {
-		return nil, fmt.Errorf("reasoning trace source coordinate was not provisionally emitted")
-	}
-	trace := s.reasoning.traces[index]
-	if trace.startedAt.IsZero() {
-		return nil, fmt.Errorf("reasoning trace start time is missing")
-	}
-	elapsed := s.now().Sub(trace.startedAt)
-	if elapsed < 0 {
-		return nil, fmt.Errorf("reasoning trace clock moved backwards")
-	}
-	duration := elapsed.Milliseconds()
-	return &duration, nil
-}
-
-func (s *transcriptRuntimeState) ObserveReasoningItemIdentity(
-	stepID string,
-	coordinate *llm.ReasoningSourceCoordinate,
-	identity *llm.ReasoningItemIdentity,
-) error {
-	if s == nil || identity == nil {
-		return nil
-	}
-	if coordinate == nil {
-		return fmt.Errorf("reasoning item identity requires a source coordinate")
-	}
-	if err := coordinate.Validate(); err != nil {
-		return err
-	}
-	if err := identity.Validate(); err != nil {
-		return err
-	}
-	key := transcriptReasoningCoordinate{output: *coordinate.OutputIndex, part: *coordinate.PartIndex}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.reasoning == nil || s.reasoning.stepID != strings.TrimSpace(stepID) {
-		return fmt.Errorf("reasoning trace owner step is not active")
-	}
-	if _, ok := s.reasoning.bySource[key]; !ok {
-		return fmt.Errorf("reasoning trace source coordinate was not provisionally emitted")
-	}
-	return s.observeReasoningItemIdentityLocked(key, identity)
 }
 
 func (s *transcriptRuntimeState) observeReasoningItemIdentityLocked(
@@ -444,172 +332,10 @@ func (s *transcriptRuntimeState) ConsumeReasoningTrace(stepID string, coordinate
 	if !ok {
 		return fmt.Errorf("reasoning trace source coordinate was not provisionally emitted")
 	}
-	s.reasoning.traces = append(s.reasoning.traces[:index], s.reasoning.traces[index+1:]...)
-	s.reasoning.bySource = make(map[transcriptReasoningCoordinate]int, len(s.reasoning.traces))
-	for idx, trace := range s.reasoning.traces {
-		source := trace.Source
-		s.reasoning.bySource[transcriptReasoningCoordinate{
-			output: *source.OutputIndex,
-			part:   *source.PartIndex,
-		}] = idx
-	}
+	s.reasoning.removeTrace(key, index)
 	return nil
-}
-
-func (s *transcriptRuntimeState) SnapshotMessages() []llm.Message {
-	if chat := s.chatProjection(); chat != nil {
-		return chat.snapshotMessages()
-	}
-	return nil
-}
-
-func (s *transcriptRuntimeState) SnapshotItems() []llm.ResponseItem {
-	if chat := s.chatProjection(); chat != nil {
-		return chat.snapshotItems()
-	}
-	return nil
-}
-
-func (s *transcriptRuntimeState) SnapshotRequestItems() ([]llm.ResponseItem, *int) {
-	chat := s.chatProjection()
-	chat.mu.RLock()
-	defer chat.mu.RUnlock()
-	return chat.snapshotProviderItemsLocked()
-}
-
-func (s *transcriptRuntimeState) CommittedEntryCount() int {
-	if chat := s.chatProjection(); chat != nil {
-		return chat.committedEntryCount()
-	}
-	return 0
-}
-
-func (s *transcriptRuntimeState) StreamingSnapshot() ([]AssistantStreamSnapshot, string) {
-	if chat := s.chatProjection(); chat != nil {
-		return chat.streamingSnapshot()
-	}
-	return nil, ""
-}
-
-func (s *transcriptRuntimeState) LastCommittedAssistantFinalAnswer() *string {
-	if chat := s.chatProjection(); chat != nil {
-		return chat.cachedLastCommittedAssistantFinalAnswer()
-	}
-	return nil
-}
-
-func (s *transcriptRuntimeState) SeedLastCommittedAssistantFinalAnswerIfAbsent(answer *string) {
-	if chat := s.chatProjection(); chat != nil {
-		chat.seedLastCommittedAssistantFinalAnswerIfAbsent(answer)
-	}
-}
-
-func (s *transcriptRuntimeState) EstimatedProviderTokens() int {
-	if chat := s.chatProjection(); chat != nil {
-		return chat.estimatedProviderTokens()
-	}
-	return 0
-}
-
-func (s *transcriptRuntimeState) ToolCompletionSnapshot(callID runtimeids.ToolCallID) (tools.Result, bool) {
-	if chat := s.chatProjection(); chat != nil {
-		chat.mu.Lock()
-		defer chat.mu.Unlock()
-		result, ok := chat.toolCompletions[callID]
-		if !ok {
-			return tools.Result{}, false
-		}
-		return result, true
-	}
-	return tools.Result{}, false
-}
-
-func (s *transcriptRuntimeState) ToolCompletionCount() int {
-	if chat := s.chatProjection(); chat != nil {
-		chat.mu.Lock()
-		defer chat.mu.Unlock()
-		return len(chat.toolCompletions)
-	}
-	return 0
-}
-
-func (s *transcriptRuntimeState) ValidateMessage(stepID *string, msg llm.Message) error {
-	return s.chatProjection().validateMessage(stepID, msg)
-}
-
-func (s *transcriptRuntimeState) AppendMessage(stepID *string, msg llm.Message) error {
-	return s.chatProjection().appendMessage(stepID, msg)
-}
-
-func (s *transcriptRuntimeState) AppendConfigurationItem(item llm.ResponseItem) {
-	chat := s.chatProjection()
-	chat.mu.Lock()
-	defer chat.mu.Unlock()
-	chat.providerItems = append(chat.providerItems, llm.CloneResponseItems([]llm.ResponseItem{item})...)
-	chat.transcriptEntryCount++
-	chat.providerTokenEstimateDirty = true
-}
-
-func (s *transcriptRuntimeState) CountLocalEntry(entry ChatEntry) {
-	s.chatProjection().countLocalEntry(entry)
 }
 
 func (s *transcriptRuntimeState) CountCacheWarning(warning transcript.CacheWarning) {
 	s.CountLocalEntry(ChatEntry{CacheWarning: &warning})
-}
-
-func (s *transcriptRuntimeState) AppendStreamingDelta(stepID string, baseRevision int64, baseCommittedEntryCount int, delta llm.AssistantDelta) assistantStreamingAppend {
-	return s.chatProjection().appendStreamingDelta(stepID, baseRevision, baseCommittedEntryCount, delta)
-}
-
-func (s *transcriptRuntimeState) RecordStoredToolCompletion(completion storedToolCompletion) {
-	s.chatProjection().recordToolCompletionWithProviderItems(tools.Result{
-		CallID:              completion.CallID,
-		Name:                toolspec.ID(completion.Name),
-		IsError:             completion.IsError,
-		ProviderItemOnly:    completion.ProviderItemOnly,
-		Output:              completion.Output,
-		Summary:             completion.Summary,
-		CondensedText:       completion.CondensedText,
-		Presentation:        completion.Presentation,
-		QuestionAnswer:      cloneAskQuestionAnswer(completion.QuestionAnswer),
-		AnsweredBySessionID: cloneOptionalRuntimeSessionID(completion.AnsweredBySessionID),
-	}, completion.ProviderItems)
-}
-
-func (s *transcriptRuntimeState) RestoreToolCompletionRecord(record session.ToolCompletionRecord) error {
-	return s.chatProjection().restoreToolCompletionRecord(record)
-}
-
-func (s *transcriptRuntimeState) ReplaceHistoryAtCommittedEntryStart(
-	stepID *string,
-	items []llm.ResponseItem,
-	committedEntryStart *int,
-	projectedEntries []ChatEntry,
-) {
-	s.chatProjection().replaceHistoryAtCommittedEntryStart(
-		stepID,
-		items,
-		committedEntryStart,
-		projectedEntries,
-	)
-}
-
-func (s *transcriptRuntimeState) BeginGeneration(stepID *string, committedEntryStart int, entries []ChatEntry) {
-	s.chatProjection().beginGeneration(stepID, committedEntryStart, entries)
-}
-
-func (s *transcriptRuntimeState) ClearStreamingAssistantState() []AssistantStreamSnapshot {
-	chat := s.chatProjection()
-	streams := chat.discardStreaming()
-	chat.clearStreamingError()
-	return streams
-}
-
-func (s *transcriptRuntimeState) SetStreamingError(text string) {
-	s.chatProjection().setStreamingError(text)
-}
-
-func (s *transcriptRuntimeState) ClearStreamingError() {
-	s.chatProjection().clearStreamingError()
 }

@@ -1,10 +1,10 @@
 package serverapi
 
 import (
-	"sort"
 	"time"
 
 	"core/shared/clientui"
+	"core/shared/runtimeids"
 )
 
 type ObservationQuestion struct {
@@ -12,42 +12,33 @@ type ObservationQuestion struct {
 	Approval *clientui.PendingApproval `json:"approval,omitempty"`
 }
 
-type PendingPromptObservation struct {
-	ID        string
-	CreatedAt time.Time
-	Question  ObservationQuestion
+func (q ObservationQuestion) StepID() runtimeids.StepID {
+	if q.Ask != nil {
+		return q.Ask.StepID
+	}
+	return q.Approval.StepID
 }
 
-// PendingPromptPrecedes is the ordering of actionable prompts in observations.
-func PendingPromptPrecedes(leftTime time.Time, leftID string, rightTime time.Time, rightID string) bool {
-	if !leftTime.Equal(rightTime) {
-		return leftTime.Before(rightTime)
+func (q ObservationQuestion) order() (time.Time, runtimeids.ToolCallID) {
+	if q.Ask != nil {
+		return q.Ask.CreatedAt, q.Ask.ToolCallID
 	}
-	return leftID < rightID
+	return q.Approval.CreatedAt, q.Approval.ToolCallID
 }
 
-func FirstPendingPromptObservation(
-	asks []clientui.PendingAsk,
-	approvals []clientui.PendingApproval,
-) (PendingPromptObservation, bool) {
-	prompts := make([]PendingPromptObservation, 0, len(asks)+len(approvals))
-	for index := range asks {
-		prompts = append(prompts, PendingPromptObservation{
-			ID: string(asks[index].ToolCallID), CreatedAt: asks[index].CreatedAt,
-			Question: ObservationQuestion{Ask: &asks[index]},
-		})
+func (q ObservationQuestion) Earliest(other *ObservationQuestion) *ObservationQuestion {
+	if other == nil {
+		return &q
 	}
-	for index := range approvals {
-		prompts = append(prompts, PendingPromptObservation{
-			ID: string(approvals[index].ToolCallID), CreatedAt: approvals[index].CreatedAt,
-			Question: ObservationQuestion{Approval: &approvals[index]},
-		})
+	at, id := q.order()
+	otherAt, otherID := other.order()
+	if PendingPromptPrecedes(at, id, otherAt, otherID) {
+		return &q
 	}
-	sort.SliceStable(prompts, func(i, j int) bool {
-		return PendingPromptPrecedes(prompts[i].CreatedAt, prompts[i].ID, prompts[j].CreatedAt, prompts[j].ID)
-	})
-	if len(prompts) == 0 {
-		return PendingPromptObservation{}, false
-	}
-	return prompts[0], true
+	return other
+}
+
+// PendingPromptPrecedes orders actionable prompts for both Watch and the Session catalog.
+func PendingPromptPrecedes(at time.Time, id runtimeids.ToolCallID, otherAt time.Time, otherID runtimeids.ToolCallID) bool {
+	return at.Before(otherAt) || (at.Equal(otherAt) && id < otherID)
 }

@@ -21,6 +21,7 @@ import (
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 )
 
 type catalogGeneration struct {
@@ -171,7 +172,7 @@ func TestSessionCatalogRejectedCompactionPreservesOutcome(t *testing.T) {
 			}
 			f.status(t, want)
 			h := f.startWith(t, ctx, func(ctx context.Context, engine *runtime.Engine) error {
-				return engine.CompactContext(ctx, "")
+				return engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil)
 			})
 			if err := h.Wait(ctx); !errors.Is(err, runtime.ErrManualCompactionTooSoon) {
 				t.Fatalf("manual compaction admission: %v; want too-soon rejection", err)
@@ -243,7 +244,7 @@ func TestSessionCatalogRetainedGoalBetweenSteps(t *testing.T) {
 					return errors.New("barrier did not hold a live Goal continuation without an active Step")
 				}
 				var err error
-				held, err = engine.CaptureActiveRunResult(ctx)
+				held, err = engine.CaptureActiveRunResult()
 				return err
 			}); err != nil {
 				t.Fatal(err)
@@ -281,7 +282,7 @@ func TestSessionCatalogRetainedGoalBetweenSteps(t *testing.T) {
 			}
 			results := make([]runtime.LiveRunResult, 0, 3)
 			for _, waiter := range []*runtime.LiveRunWaitHandle{original, held, continued} {
-				result, err := waiter.Wait()
+				result, err := waiter.Wait(t.Context())
 				if result.Status != runtime.RunStatusCompleted || (err != nil && !errors.Is(err, runtime.ErrLiveRunNoFinalAnswer)) {
 					t.Fatalf("continued Goal Live Run = %+v, %v; want completion", result, err)
 				}
@@ -317,14 +318,11 @@ frequency = "off"
 	}
 	provider := &catalogCompactionClient{generations: make(chan catalogGeneration), compactions: make(chan catalogCompaction)}
 	app := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return provider, nil
-		}),
+		},
 	})
-	binding, err := app.MetadataStore().RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, app.MetadataStore(), workspace)
 	target := newChatCommandTarget(t, app, binding.ProjectID, binding.WorkspaceID)
 	target.GetNewChat().InitialSettings.AutoCompactionEnabled = new(true)
 	var rawID string
@@ -367,11 +365,11 @@ frequency = "off"
 	}
 	first := awaitGeneration()
 	assertStatus(projectpb.SessionStatus_SESSION_STATUS_WORKING)
-	authority := app.bundles.Runtime.runtimeAuthority
+	authority := app.runtimeAuthority
 	var handle *runtime.LiveRunWaitHandle
 	if err := authority.WithCurrentRuntime(ctx, id, func(ctx context.Context, engine *runtime.Engine) error {
 		var captureErr error
-		handle, captureErr = engine.CaptureActiveRunResult(ctx)
+		handle, captureErr = engine.CaptureActiveRunResult()
 		return captureErr
 	}); err != nil {
 		t.Fatal(err)
@@ -383,7 +381,7 @@ frequency = "off"
 	waitForResult := func(handle *runtime.LiveRunWaitHandle) <-chan terminalResult {
 		finished := make(chan terminalResult, 1)
 		go func() {
-			result, err := handle.Wait()
+			result, err := handle.Wait(t.Context())
 			finished <- terminalResult{result: result, err: err}
 		}()
 		return finished
@@ -441,7 +439,7 @@ frequency = "off"
 		var held *runtime.LiveRunWaitHandle
 		if err := authority.WithCurrentRuntime(ctx, id, func(ctx context.Context, engine *runtime.Engine) error {
 			var captureErr error
-			held, captureErr = engine.CaptureActiveRunResult(ctx)
+			held, captureErr = engine.CaptureActiveRunResult()
 			return captureErr
 		}); err != nil {
 			t.Fatalf("Goal group was not retained during Eager: %v", err)
@@ -496,7 +494,7 @@ frequency = "off"
 				if err != nil {
 					return err
 				}
-				continuing, err = engine.CaptureActiveRunResult(ctx)
+				continuing, err = engine.CaptureActiveRunResult()
 				return err
 			}); err != nil {
 				t.Fatal(err)

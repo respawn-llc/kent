@@ -23,7 +23,7 @@ import (
 	"core/shared/sessionenv"
 )
 
-var bindingCommandRPCTimeout = 5 * time.Second
+const bindingCommandRPCTimeout = 5 * time.Second
 
 func projectSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	if len(args) > 0 {
@@ -415,7 +415,7 @@ func openBindingCommandRemoteLifecycle(ctx context.Context, path string) (config
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
 	defer cancel()
-	remote, err := client.DialConfiguredRemote(dialCtx, cfg)
+	remote, err := client.DialRemote(dialCtx, client.ConfiguredTarget(cfg))
 	if err != nil {
 		return config.Connection{}, nil, err
 	}

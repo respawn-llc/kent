@@ -35,13 +35,27 @@ SELECT task_id, 'agent', 'admitted'
 FROM workflow_task_status_records
 WHERE task_id IN ('done', 'question', 'approval-live', 'both-live', 'approval-durable', 'running', 'queued');
 INSERT INTO task_current_nodes (task_id, node_id, scheduling_state)
-VALUES ('saved-script', 'script', 'admitted')
+VALUES ('saved-script', 'script', 'admitted');
+CREATE VIEW task_records AS SELECT
+	task_id AS id, 'project' AS project_id, 'link' AS project_workflow_link_id,
+	x'0123456789ab4def8123456789abcdef' AS workflow_id, 1 AS workflow_revision_seen,
+	1 AS task_seq, task_id AS short_id, task_id AS title, '' AS body, '' AS source_url,
+	NULL AS pr_url, NULL AS source_workspace_id, NULL AS managed_worktree_id,
+	NULL AS pending_initial_managed_branch_name, NULL AS execution_target_mode,
+	NULL AS execution_target_requested_ref, NULL AS execution_target_resolved_ref,
+	NULL AS execution_target_commit_oid, NULL AS execution_target_provenance,
+	1 AS created_at_unix_ms, 1 AS updated_at_unix_ms, '{}' AS metadata_json
+FROM workflow_task_status_records;
+CREATE TABLE task_pending_approvals (id TEXT PRIMARY KEY, source_task_id TEXT NOT NULL);
+INSERT INTO task_pending_approvals VALUES
+	('first', 'approval-durable'), ('second', 'approval-durable'),
+	('third', 'approval-live'), ('unrelated', 'other');
 `); err != nil {
 		t.Fatalf("create status projection fixture: %v", err)
 	}
 
 	rows, err := New(db).ListWorkflowTaskStatusProjectionByTasks(t.Context(), ListWorkflowTaskStatusProjectionByTasksParams{
-		TaskIdsJson: `["approval-durable","approval-live","both-live","done","queued","question","running","saved-script","stale-question","stale-queued","stale-running"]`,
+		TaskIdsJson: `["running","approval-durable","approval-live","both-live","done","queued","question","saved-script","stale-question","stale-queued","stale-running"]`,
 		LiveTaskStatesJson: `[
 				{"task_id":"approval-durable","has_running":true},
 				{"task_id":"approval-live","has_waiting_approval":true},
@@ -58,34 +72,36 @@ VALUES ('saved-script', 'script', 'admitted')
 	if len(rows) != 11 {
 		t.Fatalf("status projection rows = %d, want 11: %+v", len(rows), rows)
 	}
+	if rows[0].TaskRecord.ID != "running" || rows[0].PendingCount != 0 ||
+		rows[1].PendingCount != 2 || rows[2].PendingCount != 1 {
+		t.Fatalf("unexpected projection order or approval counts: %+v", rows[:3])
+	}
 	byTask := make(map[string]ListWorkflowTaskStatusProjectionByTasksRow, len(rows))
 	for _, row := range rows {
-		byTask[row.TaskID] = row
+		byTask[row.TaskRecord.ID] = row
 	}
 	for taskID, want := range map[string]struct {
 		kind      string
-		rank      int64
 		attention string
 	}{
-		"done":             {kind: "done", rank: 1, attention: "[]"},
-		"question":         {kind: "waiting_question", rank: 2, attention: `["question"]`},
-		"approval-live":    {kind: "waiting_approval", rank: 3, attention: `["approval"]`},
-		"both-live":        {kind: "waiting_question", rank: 2, attention: `["approval","question"]`},
-		"approval-durable": {kind: "waiting_approval", rank: 3, attention: `["approval"]`},
-		"running":          {kind: "running", rank: 5, attention: "[]"},
-		"queued":           {kind: "queued", rank: 6, attention: "[]"},
-		"saved-script":     {kind: "interrupted", rank: 4, attention: "[]"},
-		"stale-running":    {kind: "active", rank: 8, attention: "[]"},
-		"stale-queued":     {kind: "active", rank: 8, attention: "[]"},
-		"stale-question":   {kind: "active", rank: 8, attention: `[]`},
+		"done":             {kind: "done", attention: "[]"},
+		"question":         {kind: "waiting_question", attention: `["question"]`},
+		"approval-live":    {kind: "waiting_approval", attention: `["approval"]`},
+		"both-live":        {kind: "waiting_question", attention: `["approval","question"]`},
+		"approval-durable": {kind: "waiting_approval", attention: `["approval"]`},
+		"running":          {kind: "running", attention: "[]"},
+		"queued":           {kind: "queued", attention: "[]"},
+		"saved-script":     {kind: "interrupted", attention: "[]"},
+		"stale-running":    {kind: "active", attention: "[]"},
+		"stale-queued":     {kind: "active", attention: "[]"},
+		"stale-question":   {kind: "active", attention: `[]`},
 	} {
 		row, ok := byTask[taskID]
 		if !ok {
 			t.Fatalf("status projection omitted task %q", taskID)
 		}
-		if row.Kind != want.kind || row.PrimaryStatusRank != want.rank || row.AttentionTypesJson != want.attention {
-			t.Errorf("status projection %q = kind=%q rank=%d attention=%q, want kind=%q rank=%d attention=%q",
-				taskID, row.Kind, row.PrimaryStatusRank, row.AttentionTypesJson, want.kind, want.rank, want.attention)
+		if row.Kind != want.kind || row.AttentionTypesJson != want.attention {
+			t.Errorf("status projection %q = kind=%q attention=%q, want %+v", taskID, row.Kind, row.AttentionTypesJson, want)
 		}
 	}
 }

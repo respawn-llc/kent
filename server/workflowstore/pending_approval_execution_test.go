@@ -27,7 +27,7 @@ func TestApproveTransitionExpandedToFanout(t *testing.T) {
 				alternateEdgeID = second.ID
 				second.Key = "alternate_b"
 				second.TransitionGroupID = testTransitionGroupID("alternate-b")
-				req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+				req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 					ID: second.TransitionGroupID, WorkflowID: workflowID,
 					SourceNodeID: testNodeID("node-plan-" + workflowID.String()), TransitionID: "alternate_b", DisplayName: "Alternate B",
 				})
@@ -79,7 +79,7 @@ func TestApproveTransitionExpandedToFanout(t *testing.T) {
 				return
 			}
 			if err != nil || len(applied.Mutation.Removed) != 1 || !applied.Mutation.Removed[0].Equal(source.Reference) ||
-				len(applied.AutomaticIntents) != 2 {
+				len(applied.Mutation.Created) != 2 {
 				t.Fatalf("approve did not replace the source and start both branches: %+v, %v", applied, err)
 			}
 			pending, err := store.ListPendingApprovals(ctx, task.ID)
@@ -139,7 +139,7 @@ func TestApproveTransitionRewiredToJoin(t *testing.T) {
 		req.Nodes = append(req.Nodes, NodeRecord{
 			ID: midID, WorkflowID: workflowID, Key: "mid", Kind: workflow.NodeKindAgent, SubagentRole: "coder",
 		})
-		req.TransitionGroups = append(req.TransitionGroups, TransitionGroupRecord{
+		req.TransitionGroups = append(req.TransitionGroups, workflow.TransitionGroup{
 			ID: midGroup, WorkflowID: workflowID, SourceNodeID: midID, TransitionID: "arrive", DisplayName: "Arrive",
 		})
 		req.Edges = append(req.Edges, approved)

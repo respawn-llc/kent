@@ -16,6 +16,7 @@ import { WindowFocusProvider } from "@/app-facade";
 import { WindowChromeTitleProvider } from "@/app-facade";
 import { ChatPromptPresenceProvider } from "@/app-facade";
 import { DesktopPreferences } from "./DesktopPreferences";
+import { NativeAttentionWindow } from "./NativeAttentionWindow";
 
 void initializeI18n();
 
@@ -39,6 +40,7 @@ export function AppProviders({ services, children }: AppProvidersProps) {
                     <ChatPromptPresenceProvider>
                       <DesktopPreferences>
                         <NativeWindowObservations services={services} />
+                        <NativeAttentionWindow />
                         {children}
                       </DesktopPreferences>
                     </ChatPromptPresenceProvider>

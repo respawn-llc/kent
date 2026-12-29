@@ -101,12 +101,12 @@ func TestQuestionHistoryCursorMaxHandoffsOneDetectsOmissionWithoutDecodingOlderC
 		t.Fatalf("encode header: %v", err)
 	}
 	replacement := mustHistoryReplacementRecord(t, 2)
-	replacementLine, err := encodeEventRecordV2(replacement)
+	replacementLine, err := encodeEventRecordForVersion(EventLogVersionV2, replacement)
 	if err != nil {
 		t.Fatalf("encode replacement: %v", err)
 	}
 	newest := mustQuestionHistoryCursorRecord(t, 3, "newest")
-	newestLine, err := encodeEventRecordV2(newest)
+	newestLine, err := encodeEventRecordForVersion(EventLogVersionV2, newest)
 	if err != nil {
 		t.Fatalf("encode newest: %v", err)
 	}
@@ -164,14 +164,14 @@ func TestQuestionHistoryCursorRejectsCorruptReplacementAtBoundary(t *testing.T) 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
-			olderLine, err := encodeEventRecordV2(
+			olderLine, err := encodeEventRecordForVersion(EventLogVersionV2,
 				mustQuestionHistoryCursorRecord(t, 1, "older"),
 			)
 			if err != nil {
 				t.Fatalf("encode older: %v", err)
 			}
 			newest := mustQuestionHistoryCursorRecord(t, 3, "newest")
-			newestLine, err := encodeEventRecordV2(newest)
+			newestLine, err := encodeEventRecordForVersion(EventLogVersionV2, newest)
 			if err != nil {
 				t.Fatalf("encode newest: %v", err)
 			}
@@ -203,7 +203,7 @@ func TestQuestionHistoryCursorRejectsCorruptReplacementAtBoundary(t *testing.T) 
 
 func TestQuestionHistoryCursorStreamsLargeReplacementBoundaryWithoutMaterializingItems(t *testing.T) {
 	newest := mustQuestionHistoryCursorRecord(t, 2, "newest")
-	newestLine, err := encodeEventRecordV2(newest)
+	newestLine, err := encodeEventRecordForVersion(EventLogVersionV2, newest)
 	if err != nil {
 		t.Fatalf("encode newest: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestQuestionHistoryCursorRejectsSkippedV2TypedAnswerCorruption(t *testing.T
 func TestQuestionHistoryCursorRejectsCandidateTrailingGarbage(t *testing.T) {
 	dir := t.TempDir()
 	record := mustQuestionHistoryCursorRecord(t, 1, "question")
-	line, err := encodeEventRecordV2(record)
+	line, err := encodeEventRecordForVersion(EventLogVersionV2, record)
 	if err != nil {
 		t.Fatalf("encode Question completion: %v", err)
 	}
@@ -464,7 +464,7 @@ func TestQuestionHistoryCursorReadsCompleteUnterminatedTail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode header: %v", err)
 	}
-	line, err := encodeEventRecordV2(
+	line, err := encodeEventRecordForVersion(EventLogVersionV2,
 		mustQuestionHistoryCursorRecord(t, 1, "unterminated"),
 	)
 	if err != nil {
@@ -562,7 +562,7 @@ func TestQuestionHistoryCursorSurfacesCompleteDecodeFailure(t *testing.T) {
 func TestQuestionHistoryCursorDoesNotWaitForSessionMutationLock(t *testing.T) {
 	store := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(nil, mustQuestionHistoryCursorPayload(t, "visible")); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, mustQuestionHistoryCursorPayload(t, "visible")); err != nil {
 		t.Fatalf("append fixture: %v", err)
 	}
 	store.mutationMu.Lock()

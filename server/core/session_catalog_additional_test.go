@@ -13,7 +13,9 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/authmanager"
+	"core/server/launch"
 	"core/server/llm"
+	"core/server/metadata"
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -52,7 +54,7 @@ func TestSessionCatalogBackgroundCompletionExecution(t *testing.T) {
 		scriptedllm.FinalAnswer("waiting for background process"),
 		completion,
 	}})
-	app, projectID, id := newCatalogScriptSession(t, cfg, model)
+	app, projectID, id := newCatalogScriptSession(t, cfg, testsetup.OpenStore(t, cfg.PersistenceRoot), model)
 	defer followup.Unblock()
 	releaseProcess := func() {
 		if err := os.WriteFile(releasePath, nil, 0o600); err != nil {
@@ -70,7 +72,7 @@ func TestSessionCatalogBackgroundCompletionExecution(t *testing.T) {
 		t.Fatalf("initial turn admission = %v, %v", result, err)
 	}
 	if !testsetup.Until(time.Now().Add(5*time.Second), time.Millisecond, func() bool {
-		for _, snapshot := range app.Background().List() {
+		for _, snapshot := range app.background.List() {
 			if snapshot.OwnerSessionID == id.String() && snapshot.Backgrounded && snapshot.Running {
 				return true
 			}
@@ -87,7 +89,7 @@ func TestSessionCatalogBackgroundCompletionExecution(t *testing.T) {
 				}
 			}
 		}
-		t.Fatalf("model tool did not start a real background process; processes=%+v, remaining provider steps=%d", app.Background().List(), model.RemainingSteps())
+		t.Fatalf("model tool did not start a real background process; processes=%+v, remaining provider steps=%d", app.background.List(), model.RemainingSteps())
 	}
 	waitCatalogResidentIdle(t, app, id)
 	select {
@@ -120,7 +122,7 @@ func TestSessionCatalogQueuedBeforeActualStart(t *testing.T) {
 	first, second := scriptedllm.FinalAnswer("initial response"), scriptedllm.FinalAnswer("successor response")
 	first.BeforeResponse, second.BeforeResponse = initial.ArriveAndWait, successor.ArriveAndWait
 	model := scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{first, second}})
-	app, projectID, id := newCatalogScriptSession(t, cfg, model)
+	app, projectID, id := newCatalogScriptSession(t, cfg, testsetup.OpenStore(t, cfg.PersistenceRoot), model)
 	defer initial.Unblock()
 	defer successor.Unblock()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -157,7 +159,7 @@ func TestSessionCatalogQueuedBeforeActualStart(t *testing.T) {
 	defer maintenance.Unblock()
 	maintenanceDone := make(chan error, 1)
 	go func() {
-		maintenanceDone <- app.bundles.Runtime.runtimeAuthority.RunSessionMaintenance(
+		maintenanceDone <- app.runtimeAuthority.RunSessionMaintenance(
 			ctx, id.String(), func(ctx context.Context, _ *session.Store, active *sessionruntime.ActiveRuntimeMaintenance) error {
 				if active == nil {
 					t.Error("maintenance did not enter the resident Runtime")
@@ -205,7 +207,7 @@ func TestSessionCatalogQueuedBeforeActualStart(t *testing.T) {
 	assertStatus(projectpb.SessionStatus_SESSION_STATUS_IDLE)
 }
 
-func TestSessionCatalogIdleAgentReplacementRetainsError(t *testing.T) {
+func TestSessionCatalogIdleAgentReplacementRetainsErrorUntilRestart(t *testing.T) {
 	settings := config.DefaultOnboardingSettings()
 	settings.Reviewer.Frequency = "off"
 	cfg := testsetup.ProgrammaticConfig(t, settings)
@@ -219,7 +221,8 @@ func TestSessionCatalogIdleAgentReplacementRetainsError(t *testing.T) {
 		return providerErr
 	}
 	model := scriptedllm.NewClient(scriptedllm.Script{Steps: []scriptedllm.Step{failing}})
-	app, projectID, id := newCatalogScriptSession(t, cfg, model)
+	open := testsetup.StoreOpener(t, cfg.PersistenceRoot)
+	app, projectID, id := newCatalogScriptSession(t, cfg, open(), model)
 	defer provider.Unblock()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -237,7 +240,7 @@ func TestSessionCatalogIdleAgentReplacementRetainsError(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("failing turn did not reach provider")
 	}
-	authority := app.bundles.Runtime.runtimeAuthority
+	authority := app.runtimeAuthority
 	handle, live := authority.SessionExecution(id)
 	if !live {
 		t.Fatal("failing turn did not have an exact live execution")
@@ -245,13 +248,13 @@ func TestSessionCatalogIdleAgentReplacementRetainsError(t *testing.T) {
 	var waiter *runtime.LiveRunWaitHandle
 	if err := authority.WithCurrentRuntime(ctx, id, func(_ context.Context, engine *runtime.Engine) error {
 		var err error
-		waiter, err = engine.CaptureActiveRunResult(ctx)
+		waiter, err = engine.CaptureActiveRunResult()
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	provider.Unblock()
-	runResult, runErr := waiter.Wait()
+	runResult, runErr := waiter.Wait(t.Context())
 	if runResult.Status != runtime.RunStatusFailed || !errors.Is(runErr, providerErr) {
 		t.Fatalf("terminal live run = %+v, %v; want provider failure", runResult, runErr)
 	}
@@ -273,20 +276,26 @@ func TestSessionCatalogIdleAgentReplacementRetainsError(t *testing.T) {
 	if got := len(model.Requests()); got != 1 {
 		t.Fatalf("idle Agent replacement started a model request: total requests = %d", got)
 	}
-}
-
-func newCatalogScriptSession(t *testing.T, cfg config.App, model llm.Client) (*Core, string, runtimeids.SessionID) {
-	t.Helper()
-	meta := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := meta.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
+	if err := app.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// Reopen the same directory. The Session remains discoverable, but
+	// terminal execution outcomes belong only to the previous server.
+	reopened := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{MetadataStore: open()})
+	requireCatalogSessionStatus(t, reopened, projectID, id.String(), category, projectpb.SessionStatus_SESSION_STATUS_IDLE)
+	if _, active := reopened.runtimeRegistry.RuntimeMainViewSnapshot(id.String()); active {
+		t.Fatal("reading the reopened catalog activated a Runtime")
+	}
+}
+
+func newCatalogScriptSession(t *testing.T, cfg config.App, meta *metadata.Store, model llm.Client) (*Core, string, runtimeids.SessionID) {
+	t.Helper()
+	binding := testsetup.ProjectForWorkspace(t, meta, cfg.WorkspaceRoot)
 	app := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
 		MetadataStore: meta,
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return model, nil
-		}),
+		},
 	})
 	store := createCoreSettingsSession(t, app, cfg, binding.ProjectID)
 	if err := store.SetName(new("Catalog execution fixture")); err != nil {
@@ -304,14 +313,18 @@ func openCatalogRuntime(t *testing.T, app *Core, cfg config.App, projectID strin
 		t.Fatal(err)
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: cfg.WorkspaceRoot, Settings: cfg.Settings,
-		FilesystemContext: filesystem, Sources: cfg.Source.Sources, Client: model,
-		EnabledTools: enabledTools, QuestionsEnabled: &questions, AutoCompactionEnabled: &autoCompaction,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: cfg.WorkspaceRoot, FilesystemContext: filesystem, Client: model,
+			RuntimeSettings: launch.RuntimeSettings{
+				ActiveSettings: cfg.Settings, Source: cfg.Source,
+				EnabledTools: enabledTools, QuestionsEnabled: questions, AutoCompactionEnabled: autoCompaction,
+			},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.bundles.Runtime.runtimeAuthority.OpenRuntime(t.Context(), sessionruntime.RuntimeOpenRequest{SessionID: id, Runtime: &plan}); err != nil {
+	if _, err := app.runtimeAuthority.OpenRuntime(t.Context(), sessionruntime.RuntimeOpenRequest{SessionID: id, Runtime: &plan}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -319,7 +332,7 @@ func openCatalogRuntime(t *testing.T, app *Core, cfg config.App, projectID strin
 func waitCatalogResidentIdle(t *testing.T, app *Core, id runtimeids.SessionID) {
 	t.Helper()
 	testsetup.RequireUntil(t, time.Now().Add(5*time.Second), time.Millisecond, func() bool {
-		view, resident := app.bundles.Runtime.runtimeRegistry.RuntimeMainViewSnapshot(id.String())
+		view, resident := app.runtimeRegistry.RuntimeMainViewSnapshot(id.String())
 		return resident && view.GetActivity().GetState() == runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE
 	}, "resident Runtime did not become idle")
 }

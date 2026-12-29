@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"core/server/operation"
 	servicecontract "core/shared/apicontract"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	"core/shared/serverapi"
@@ -25,15 +26,17 @@ func (s *inProcessRunPromptService) RunPrompt(ctx context.Context, req *runpromp
 	if err != nil {
 		return nil, err
 	}
-	return s.runPrompt(ctx, input, progress)
+	delivery := newRunPromptProgressDelivery(progress)
+	defer delivery.Close()
+	return operation.Run(ctx, s.launcher.boot.Operations, func(scope operation.OperationScope) (*runpromptpb.Success, error) {
+		return s.runPrompt(scope.Context(), input, delivery)
+	})
 }
 
 func (s *inProcessRunPromptService) runPrompt(ctx context.Context, req serverapi.RunPromptRequest, progress serverapi.RunPromptProgressSink) (response *runpromptpb.Success, err error) {
 	req.Prompt = strings.TrimSpace(req.Prompt)
 
-	delivery := newRunPromptProgressDelivery(progress)
-	defer delivery.Close()
-	runtimeHandle, err := s.launcher.prepareHeadlessPrompt(ctx, req, delivery)
+	runtimeHandle, err := s.launcher.prepareHeadlessPrompt(ctx, req, progress)
 	if err != nil {
 		return nil, err
 	}

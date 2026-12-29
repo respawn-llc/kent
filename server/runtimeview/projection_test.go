@@ -185,7 +185,7 @@ func TestMainViewFromRuntimeBundlesStatusAndSession(t *testing.T) {
 	finalAnswer := "final answer"
 	finalPhase := session.MessagePhaseFinal
 	stepID := projectionStepID
-	if _, _, err := eventLog.AppendRecord(
+	if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(
 		&stepID,
 		session.MessageRecord{
 			Role:    session.MessageRoleAssistant,
@@ -273,14 +273,16 @@ func TestMainViewFromWorkflowRuntimeIncludesWorkflowStatus(t *testing.T) {
 	})
 	binding, err := eng.BindCurrentNodeExecution(
 		&workflowruntime.CurrentNodeExecutionConfig{
-			ScopeID: runtimeids.NewExecutionScopeID(),
-			Instructions: workflowruntime.TaskInstructions{
-				CurrentNode: workflow.CurrentNodeReference{
-					TaskID: workflow.TaskID(projectionWorkflowTask),
-					NodeID: workflow.NodeID("10000000-0000-4000-8000-000000000007"),
+			PromptContract: workflowruntime.PromptContract{
+				Instructions: workflowruntime.TaskInstructions{
+					CurrentNode: workflow.CurrentNodeReference{
+						TaskID: workflow.TaskID(projectionWorkflowTask),
+						NodeID: workflow.NodeID("10000000-0000-4000-8000-000000000007"),
+					},
+					WorkflowID: testsetup.WorkflowID(t, "runtimeview-projection"),
 				},
-				WorkflowID: testsetup.WorkflowID(t, "runtimeview-projection"),
 			},
+			ScopeID: runtimeids.NewExecutionScopeID(),
 		},
 	)
 	if err != nil {

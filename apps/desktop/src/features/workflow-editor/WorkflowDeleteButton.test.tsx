@@ -23,7 +23,6 @@ const fixture = {
   deleteWorkflow: vi.fn<ApiService["deleteWorkflow"]>(async () => ({
     blockers: [],
     deleted: true,
-    impact,
   })),
   previewWorkflowDelete: vi.fn(async () => impact),
   push: vi.fn<(notice: StatusNotice) => void>(),
@@ -178,7 +177,7 @@ describe("WorkflowDeleteButton completion", () => {
     fixture.matchRoute.mockReturnValue(false);
     view.unmount();
     await act(async () => {
-      response.resolve({ deleted: true, blockers: [], impact: fixture.impact });
+      response.resolve({ deleted: true, blockers: [] });
     });
     await waitFor(() => {
       expect(onDeleted).toHaveBeenCalledTimes(1);

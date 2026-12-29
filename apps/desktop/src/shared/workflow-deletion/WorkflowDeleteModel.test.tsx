@@ -53,7 +53,7 @@ it("admits only one preview and one deletion for duplicate submissions", async (
   });
   expect(deletion).toHaveBeenCalledTimes(1);
   await act(async () => {
-    result.resolve({ deleted: true, blockers: [], impact: previewImpact });
+    result.resolve({ deleted: true, blockers: [] });
   });
   expect(onCompleted).toHaveBeenCalledTimes(1);
 });

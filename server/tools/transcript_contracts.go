@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"core/shared/jsoncontract"
+	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 	patchformat "core/shared/transcriptmodel/patchformat"
@@ -90,27 +91,81 @@ func viewImageToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMes
 
 func shellToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMessage) transcript.ToolCallMeta {
 	return func(ctx ToolCallContext, raw json.RawMessage) transcript.ToolCallMeta {
-		command, inlineMeta := formatToolInput(toolID, raw)
-		command = strings.TrimSpace(command)
-		if command == "" {
-			command = defaultToolCallFallback
-		}
-		renderHint := detectShellRenderHint(ctx, toolID, raw, command)
-		if toolID == toolspec.ToolWriteStdin {
-			renderHint = nil
-		}
-		return transcript.ToolCallMeta{
+		meta := transcript.ToolCallMeta{
 			ToolName:           string(toolID),
 			IsShell:            true,
 			UserInitiated:      ParseShellToolCallUserInitiated(raw),
-			Command:            command,
-			CompactText:        command,
-			InlineMeta:         inlineMeta,
-			TimeoutLabel:       inlineMeta,
-			RenderHint:         renderHint,
 			RawOutputRequested: parseShellToolCallRawOutputRequested(raw),
 		}
+		if toolID == toolspec.ToolWriteStdin {
+			meta.Command = ProjectWriteStdinArguments(&meta, raw, nil)
+		} else {
+			meta.Command, meta.InlineMeta = formatToolInput(toolID, raw)
+			meta.TimeoutLabel = meta.InlineMeta
+		}
+		meta.Command = strings.TrimSpace(meta.Command)
+		if meta.Command == "" {
+			meta.Command = defaultToolCallFallback
+		}
+		meta.CompactText = meta.Command
+		if toolID != toolspec.ToolWriteStdin {
+			meta.RenderHint = detectShellRenderHint(ctx, toolID, raw, meta.Command)
+		}
+		return meta
 	}
+}
+
+// ProjectWriteStdinArguments fills interaction facts and returns the summary for new calls.
+func ProjectWriteStdinArguments(meta *transcript.ToolCallMeta, raw json.RawMessage, accepted *transcript.ShellArgumentFields) string {
+	payload, err := jsoncontract.DecodeValue(raw)
+	if err != nil {
+		return strings.TrimSpace(string(raw))
+	}
+	sources := accepted.Sources()
+	selections := make(map[string]jsoncontract.ObjectFieldSelection)
+	fields, err := payload.ProjectObjectWithMatcher(
+		[]string{"session_id", "yield_time_ms", "chars"},
+		func(name string) (string, int, bool) {
+			canonical, priority, ok := toolspec.MatchModelParameterName(toolspec.ToolWriteStdin, name)
+			source := sources[canonical]
+			return canonical, priority, ok && (source == nil || *source == name)
+		},
+		selections,
+	)
+	if err != nil {
+		return renderPlain(payload)
+	}
+	if !selections["chars"].Conflicting {
+		meta.ShellInput = exactWriteStdinInputField(fields, "chars")
+	}
+	sessionID, ok := intField(fields, "session_id")
+	if !ok || selections["session_id"].Conflicting {
+		return string(toolspec.ToolWriteStdin)
+	}
+	meta.ShellSessionID = textutil.Value(int64(sessionID))
+	if selections["chars"].Conflicting {
+		return string(toolspec.ToolWriteStdin)
+	}
+	if meta.ShellInput != nil {
+		return fmt.Sprintf("write stdin session %d", sessionID)
+	}
+	if selections["yield_time_ms"].Conflicting {
+		return string(toolspec.ToolWriteStdin)
+	}
+	ms, _ := intField(fields, "yield_time_ms")
+	meta.ShellPollMs = textutil.Value(int64(max(ms, 0)))
+	if ms > 0 {
+		return fmt.Sprintf("Polled session %d for %s", sessionID, time.Duration(ms)*time.Millisecond)
+	}
+	return fmt.Sprintf("poll session %d", sessionID)
+}
+
+func exactWriteStdinInputField(payload jsoncontract.Value, fieldName string) *string {
+	value, present := exactStringField(payload, fieldName)
+	if !present || value == "" {
+		return nil
+	}
+	return &value
 }
 
 func askQuestionToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMessage) transcript.ToolCallMeta {
@@ -659,9 +714,6 @@ type hostedWebSearchAction struct {
 
 func decodeHostedWebSearchOutput(item HostedToolOutput) (HostedExecution, bool) {
 	raw := item.Raw
-	if len(raw) == 0 || !json.Valid(raw) {
-		return HostedExecution{}, false
-	}
 	var payload hostedWebSearchPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return HostedExecution{}, false
@@ -710,9 +762,6 @@ func decodeHostedWebSearchOutput(item HostedToolOutput) (HostedExecution, bool) 
 		return HostedExecution{}, false
 	}
 	output := append(json.RawMessage(nil), raw...)
-	if !json.Valid(output) {
-		output = mustJSON(map[string]any{"raw": string(raw)})
-	}
 	isError := strings.EqualFold(strings.TrimSpace(payload.Status), "failed")
 	// Malformed optional query lists remain in the saved completion so the
 	// display projection can report their decoding failure.
@@ -740,9 +789,6 @@ func decodeHostedWebSearchOutput(item HostedToolOutput) (HostedExecution, bool) 
 }
 
 func decodeHostedCustomToolOutput(item HostedToolOutput) (HostedExecution, bool) {
-	if !json.Valid(item.Raw) {
-		return HostedExecution{}, false
-	}
 	var payload struct {
 		Type   string          `json:"type"`
 		CallID string          `json:"call_id"`
@@ -768,9 +814,6 @@ func decodeHostedCustomToolOutput(item HostedToolOutput) (HostedExecution, bool)
 			input = json.RawMessage(encoded)
 		}
 	}
-	if !json.Valid(input) {
-		return HostedExecution{}, false
-	}
 	return HostedExecution{
 		Call:   HostedCall{ID: runtimeids.ToolCallID(callID), Name: toolspec.ID(name), Input: append(json.RawMessage(nil), input...), ProviderItem: append(json.RawMessage(nil), item.Raw...)},
 		Result: Result{CallID: runtimeids.ToolCallID(callID), Name: toolspec.ID(name), Output: append(json.RawMessage(nil), item.Raw...), IsError: strings.EqualFold(payload.Status, "failed"), ProviderItemOnly: true},
@@ -784,22 +827,6 @@ func formatToolInput(toolID toolspec.ID, raw json.RawMessage) (string, string) {
 	}
 	if _, err := payload.ObjectFields(); err != nil {
 		return renderPlain(payload), ""
-	}
-	if toolID == toolspec.ToolWriteStdin {
-		sessionID, _ := intField(payload, "session_id")
-		chars, _ := stringField(payload, "chars")
-		if chars == "" {
-			if yieldTimeMS, ok := intField(payload, "yield_time_ms"); ok && yieldTimeMS > 0 {
-				pollDuration := time.Duration(yieldTimeMS) * time.Millisecond
-				pollDurationText := "0s"
-				if pollDuration > 0 {
-					pollDurationText = pollDuration.String()
-				}
-				return fmt.Sprintf("Polled session %d for %s", sessionID, pollDurationText), ""
-			}
-			return fmt.Sprintf("poll session %d", sessionID), ""
-		}
-		return fmt.Sprintf("write stdin session %d", sessionID), ""
 	}
 	if toolID == toolspec.ToolExecCommand {
 		if cmd, ok := stringField(payload, "cmd"); ok {

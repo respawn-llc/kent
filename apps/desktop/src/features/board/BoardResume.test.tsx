@@ -59,7 +59,7 @@ const cards: readonly BoardCard[] = ["task-a", "task-b"].map((id) => ({
     isPrimary: true,
     updatedAt: 1,
   },
-  status: { kind: "interrupted", nativeState: "interrupted", nodeIDs: ["node-1"], attentionTypes: [] },
+  status: { kind: "interrupted", nodeIDs: ["node-1"], attentionTypes: [] },
   actions: { canResume: true, canStart: false, canInterrupt: false, canDelete: true },
   labelIDs: [],
   dependencyProgress: null,
@@ -117,7 +117,7 @@ it("resumes another Board card while the first Resume remains pending", async ()
     await waitFor(() => {
       expect(resume.mock.calls.map(([input]) => input.taskID)).toEqual(["task-a", "task-b"]);
     });
-    const applied: TaskResumeResponse = { outcome: "applied", applied: { currentNodes: [] } };
+    const applied: TaskResumeResponse = { outcome: "applied" };
     await act(async () => {
       b.resolve(applied);
     });

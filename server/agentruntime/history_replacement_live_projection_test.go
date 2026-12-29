@@ -26,21 +26,15 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 		Usage: llm.Usage{InputTokens: textutil.Value(100), WindowTokens: 200_000, ContextUsage: &llm.ContextUsage{Tokens: 100, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
+		Decision:       testCompactionDecision(),
 		Model:          "gpt-6-sol",
 		CompactionMode: "native",
 		OnEvent:        func(event Event) { events = append(events, event) },
 	})
-	if err := steerTestActiveStep(engine,
-		"input",
-		steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventNone,
-			true,
-			[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}},
-		),
-	); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
+	completeManualEligibilityAgentStep(t, engine)
 	scheduleManualCompactionAndWait(t, engine)
 
 	liveFacts := make([]TranscriptCommittedRowFact, 0)
@@ -104,10 +98,6 @@ func assertSingleCompactionSummaryAndPreservedUserFact(
 	wantPreservedUserMessage string,
 ) {
 	t.Helper()
-	wantMessage, ok := compactionPreservedUserMessage(wantPreservedUserMessage)
-	if !ok || wantMessage.Content == nil {
-		t.Fatalf("invalid expected preserved user message %q", wantPreservedUserMessage)
-	}
 	summaries := 0
 	preservedUsers := 0
 	for _, fact := range facts {
@@ -119,15 +109,15 @@ func assertSingleCompactionSummaryAndPreservedUserFact(
 		if fact.Kind != TranscriptCommittedRowFactNotice || fact.Notice == nil {
 			continue
 		}
-		switch fact.Notice.MessageType {
-		case llm.MessageTypeCompactionSummary:
+		switch {
+		case fact.Notice.MessageType == llm.MessageTypeCompactionSummary:
 			summaries++
-		case llm.MessageTypeCompactionPreservedUserMessage:
-			if fact.Notice.DiagnosticDetail != *wantMessage.Content {
+		case fact.Notice.Reason == transcript.NoticeReasonPreservedInstructions:
+			if !reflect.DeepEqual(fact.Notice.PreservedInstructions, []string{wantPreservedUserMessage}) {
 				t.Fatalf(
-					"preserved user detail = %q, want %q",
-					fact.Notice.DiagnosticDetail,
-					*wantMessage.Content,
+					"preserved instructions = %q, want one instruction %q",
+					fact.Notice.PreservedInstructions,
+					wantPreservedUserMessage,
 				)
 			}
 			preservedUsers++
@@ -171,30 +161,19 @@ func TestHistoryReplacementProjectsPreservedUserContextWithoutReplayingUserTurns
 		},
 	})
 
-	if err := steerTestActiveStep(engine,
-		"compaction",
+	if err := steerInActiveTestRun(t, engine,
 		steerTestPreparedHistoryIntent("local", compactionModeAuto, 1, nil, preparedCompactionHistory{items: items}),
 	); err != nil {
 		t.Fatalf("persist history replacement: %v", err)
 	}
 
 	live := make([]TranscriptCommittedRowFact, 0)
-	projectedRows := 0
 	for index := range events {
 		event := events[index]
 		if event.Kind != EventLocalEntryAdded || !event.LocalEntryProjected {
 			continue
 		}
-		if !event.CommittedEntryStartSet ||
-			event.CommittedEntryStart != projectedRows ||
-			event.CommittedEntryCount != projectedRows+1 {
-			t.Fatalf("projected row coordinates = %+v at index %d", event, projectedRows)
-		}
-		projectedRows++
 		live = append(live, TranscriptCommittedRowFactsFromEvent(event)...)
-	}
-	if projectedRows == 0 || len(live) == 0 {
-		t.Fatalf("history replacement emitted no projected transcript facts: %+v", events)
 	}
 	if len(live) != 4 {
 		t.Fatalf("projected transcript facts = %+v, want summary, two preserved messages, and environment", live)
@@ -305,9 +284,8 @@ func TestEligibleHistoryReplacementTimestampParityAcrossPersistedAndLiveProjecti
 			Content:     textutil.Value("replacement summary"),
 		},
 	})
-	if err := steerTestActiveStep(
-		engine,
-		"eligible replacement",
+	if err := steerInActiveTestRun(
+		t, engine,
 		steerTestPreparedHistoryIntent("local", compactionModeAuto, 1, nil, preparedCompactionHistory{items: items}),
 	); err != nil {
 		t.Fatalf("persist eligible history replacement: %v", err)

@@ -179,10 +179,8 @@ func promptControlAgentSessions(t *testing.T) (*metadata.Store, *session.Store, 
 	t.Helper()
 	cfg := testsetup.ProgrammaticConfig(t, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	persistedSessions := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := persistedSessions.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, persistedSessions, cfg.WorkspaceRoot)
+
 	options := persistedSessions.AuthoritativeSessionStoreOptions()
 	container := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions")
 	target, err := session.Create(

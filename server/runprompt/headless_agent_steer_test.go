@@ -10,6 +10,7 @@ import (
 
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/requestfixture"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
 	"core/server/authmanager"
@@ -47,10 +48,8 @@ func runPromptSenderProvenanceCase(t *testing.T, agent bool, create bool) {
 	root := t.TempDir()
 	workspace := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	storeOptions := meta.AuthoritativeSessionStoreOptions()
 	createSession := func(category sessioncontract.SessionCategory) *session.Store {
@@ -124,7 +123,8 @@ func runPromptSenderProvenanceCase(t *testing.T, agent bool, create bool) {
 	history := &recordingPromptHistoryStore{}
 	authority, liveRunObserver := newObservedTestHeadlessRuntimeAuthority(t, root, nil, meta, authManager, nil, storeOptions...)
 	client := NewInProcessRunPromptClient(HeadlessBootstrap{
-		Metadata: meta,
+		Operations: sessionfixture.Operations(t),
+		Metadata:   meta,
 		SessionLaunch: sessionlaunch.NewService(launch.Planner{
 			Config:            cfg,
 			ContainerDir:      containerDir,

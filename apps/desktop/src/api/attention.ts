@@ -31,7 +31,6 @@ export type InterruptedCurrentNodeAttentionItem = AttentionItemBase &
   Readonly<{
     kind: "interrupted_current_node";
     currentNode: TaskCurrentNode;
-    sessionID: string | null;
     detailJSON: string | null;
     message: string | null;
   }>;

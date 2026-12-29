@@ -242,7 +242,7 @@ function SessionCatalogRow({
   };
   return (
     <div className="group/session-catalog relative min-w-0">
-      <ControlTooltip className="absolute inset-0" label={statusLabel}>
+      <ControlTooltip className="absolute inset-0" label={statusLabel} openOnFocus>
         <Item
           className="h-full w-full group-hover/session-catalog:bg-[var(--color-island-1)]"
           aria-describedby={statusDescriptionID}
