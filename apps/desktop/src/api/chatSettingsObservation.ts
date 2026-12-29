@@ -33,7 +33,6 @@ export function chatSettingsObservation(
           emit({
             kind: "snapshot",
             snapshot: {
-              sessionName: value.sessionName ?? null,
               settings: settings(value.settings),
               session: sessionFacts(value.session, sessionID),
             },

@@ -1,7 +1,16 @@
 import { expect, onTestFinished, vi } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type userEvent from "@testing-library/user-event";
-import type { ChatTranscriptCommittedRow, ChatTranscriptMessage } from "@/api";
+import {
+  AssistantPhase,
+  NoticeMessageType,
+  NoticeReason,
+  NoticeSeverity,
+  PatchChangedLineKind,
+  ToolPresentationKind,
+  type ChatTranscriptCommittedRow,
+  type ChatTranscriptMessage,
+} from "@/api";
 import { appI18n } from "@/i18n";
 import { question } from "@/test-support/chat-prompts";
 import { hydration, target, transcriptPage } from "@/test-support/chat-runtime";
@@ -10,7 +19,7 @@ import {
   installVirtualizedScrollGeometry,
 } from "@/test-support/resize-observer";
 import { installAnimationFrameTestSupport } from "@/test-support/scheduling";
-import { row } from "@/test-support/transcript-window";
+import { committed, row } from "@/test-support/transcript-window";
 import { sessionWithPrompts } from "./fixture";
 import { chromeID, ChromeSurface } from "./conversationChrome";
 
@@ -18,7 +27,6 @@ type Row = ChatTranscriptCommittedRow;
 type User = ReturnType<typeof userEvent.setup>;
 type Chat = ReturnType<typeof sessionWithPrompts>;
 type Event = Exclude<ChatTranscriptMessage, { kind: "hydration" }>;
-type ToolPresentation = NonNullable<NonNullable<Row["Tool"]>["Presentation"]>;
 
 const text = {
   request: "Prepare the monthly report",
@@ -39,7 +47,7 @@ const toolName = "read_file";
 const history = () => within(screen.getByRole("list"));
 
 function userRow(sequence: number, message: string, ids: readonly string[] = []): Row {
-  return { ...row(sequence), User: { Text: message, QueueItemIDs: ids } };
+  return row(sequence, { text: message, queueItemIds: [...ids] });
 }
 
 function assistant(
@@ -48,12 +56,15 @@ function assistant(
   phase: "final_answer" | "commentary" = "final_answer",
   streamID: string | null = null,
 ): Row {
-  return {
-    ...row(sequence),
-    Kind: "assistant",
-    User: null,
-    Assistant: { Text: message, StepID: stepID, StreamID: streamID, Phase: phase },
-  };
+  return committed(sequence, {
+    case: "assistant",
+    value: {
+      text: message,
+      stepId: stepID,
+      streamId: streamID ?? undefined,
+      phase: phase === "final_answer" ? AssistantPhase.FINAL : AssistantPhase.COMMENTARY,
+    },
+  });
 }
 
 function assistantDelta(
@@ -88,143 +99,107 @@ async function visibleAssistantRow(marker: string) {
   });
 }
 
-function tool(
+type ToolOptions = Readonly<{ isError?: boolean; name?: string }>;
+
+function toolFacts(
   sequence: number,
   summary: string,
   payload: string,
-  { isError = false, name = toolName }: Readonly<{ isError?: boolean; name?: string }> = {},
-): Row {
+  { isError = false, name = toolName }: ToolOptions,
+) {
   return {
-    ...row(sequence),
-    Kind: "tool",
-    User: null,
-    Tool: {
-      ViewedImageKind: null,
-      StepID: stepID,
-      ToolCallID: `test-tool-${String(sequence)}`,
-      ToolName: name,
-      Text: payload,
-      CondensedText: summary,
-      IsError: isError,
-      AnsweredBySessionID: null,
-      AnsweredBySessionShortID: null,
-    },
+    stepId: stepID,
+    toolCallId: `test-tool-${String(sequence)}`,
+    toolName: name,
+    text: payload,
+    condensedText: summary,
+    isError,
   };
 }
 
-function presentation(name: string, summary: string): ToolPresentation {
-  return {
-    ToolName: name,
-    Presentation: "default",
-    RenderBehavior: "default",
-    IsShell: false,
-    UserInitiated: false,
-    Command: "",
-    CompactText: summary,
-    InlineMeta: "",
-    TimeoutLabel: "",
-    PatchPresentation: null,
-    Question: "",
-    Suggestions: [],
-    RecommendedOptionIndex: 0,
-    OmitSuccessfulResult: false,
-    RawOutputRequested: false,
-    OutputTruncated: false,
-    MovedToBackground: false,
-  };
+function tool(sequence: number, summary: string, payload: string, options: ToolOptions = {}): Row {
+  return committed(sequence, { case: "tool", value: toolFacts(sequence, summary, payload, options) });
+}
+
+function presentation(summary: string, kind = ToolPresentationKind.DEFAULT) {
+  return { presentation: kind, renderBehavior: kind, compactText: summary };
 }
 
 function toolCall(result: Row, summary: string): Row {
-  if (result.Kind !== "tool" || result.Tool === null) throw new Error("Missing tool result.");
-  const { StepID, ToolCallID, ToolName } = result.Tool;
-  if (StepID == null || ToolCallID === null || ToolName === null)
+  if (result.row.case !== "tool") throw new Error("Missing tool result.");
+  const { stepId, toolCallId, toolName } = result.row.value;
+  if (stepId === undefined || toolCallId === undefined || toolName === undefined)
     throw new Error("Missing tool call identity.");
-  return {
-    ...result,
-    Kind: "tool_call",
-    Tool: null,
-    ToolCall: { StepID, ToolCallID, ToolName, Presentation: presentation(ToolName, summary) },
-  };
+  return committed(Number(result.locator.eventSequence), {
+    case: "toolCall",
+    value: { stepId, toolCallId, toolName, presentation: presentation(summary) },
+  });
 }
 
 function historicalQuestion(sequence: number, prompt: string, answer: string, isError = false): Row {
-  const result = tool(sequence, prompt, answer, { isError, name: "ask_question" });
-  if (result.Tool === null) throw new Error("Missing Question result.");
-  return {
-    ...result,
-    Tool: {
-      ...result.Tool,
-      Presentation: {
-        ...presentation("ask_question", prompt),
-        Presentation: "ask_question",
-        RenderBehavior: "ask_question",
-        Question: prompt,
-      },
-      QuestionAnswer: isError ? null : { SelectedOptionNumber: null, Freeform: answer },
+  return committed(sequence, {
+    case: "tool",
+    value: {
+      ...toolFacts(sequence, prompt, answer, { name: "ask_question", isError }),
+      presentation: { ...presentation(prompt, ToolPresentationKind.ASK_QUESTION), question: prompt },
+      questionAnswer: isError ? undefined : { freeform: answer },
     },
-  };
+  });
 }
 
 function notice(
   sequence: number,
   message: string,
-  severity: NonNullable<Row["Notice"]>["Severity"],
-  type?: string,
+  severity: "info" | "warning" | "error",
+  type?: "manual_compaction_carryover" | "error_feedback",
 ): Row {
-  return {
-    ...row(sequence),
-    Kind: "notice",
-    User: null,
-    Notice: {
-      Reason: "runtime_diagnostic",
-      Severity: severity,
-      MessageType: type ?? null,
-      Diagnostic: { Code: "fixture", Detail: message },
-      CompactLabel: message,
-    },
+  const severities = {
+    info: NoticeSeverity.INFO,
+    warning: NoticeSeverity.WARNING,
+    error: NoticeSeverity.ERROR,
   };
+  const types = {
+    manual_compaction_carryover: NoticeMessageType.COMPACTION_PRESERVED_USER_MESSAGE,
+    error_feedback: NoticeMessageType.ERROR_FEEDBACK,
+  };
+  return committed(sequence, {
+    case: "notice",
+    value: {
+      reason: NoticeReason.RUNTIME_DIAGNOSTIC,
+      severity: severities[severity],
+      messageType: type === undefined ? undefined : types[type],
+      diagnostic: { code: type ?? "fixture", detail: message },
+      compactLabel: message,
+    },
+  });
 }
 
 function reportPatch(sequence: number, path: string, added: string): Row {
-  const result = tool(sequence, path, added, { name: "patch" });
-  if (result.Tool === null) throw new Error("Missing Patch result.");
-  return {
-    ...result,
-    Tool: {
-      ...result.Tool,
-      Presentation: {
-        ...presentation("patch", path),
-        PatchPresentation: {
-          Variant: "changes",
-          InvalidInput: null,
-          Files: [
-            {
-              Path: { Absolute: `/workspace/${path}`, Relative: path },
-              Added: 1,
-              Removed: 0,
-              Operations: [
-                {
-                  Kind: "update",
-                  Source: null,
-                  Deletion: null,
-                  Groups: [{ Lines: [{ Kind: "added", Content: added }] }],
-                },
-              ],
-            },
-          ],
-        },
+  const line = { kind: PatchChangedLineKind.ADDED, content: added };
+  const operation = { case: "update" as const, value: { groups: [{ lines: [line] }] } };
+  const file = {
+    path: { absolute: `/workspace/${path}`, relative: path },
+    added: 1,
+    removed: 0,
+    operations: [{ operation }],
+  };
+  return committed(sequence, {
+    case: "tool",
+    value: {
+      ...toolFacts(sequence, path, added, { name: "patch" }),
+      presentation: {
+        ...presentation(path),
+        patchPresentation: { presentation: { case: "changes", value: { files: [file] } } },
       },
     },
-  };
+  });
 }
 
 function reasoning(sequence: number, summary: string): Row {
-  return {
-    ...row(sequence),
-    Kind: "reasoning_trace",
-    User: null,
-    ReasoningTrace: { StepID: stepID, Text: summary, CompactText: summary },
-  };
+  return committed(sequence, {
+    case: "reasoningTrace",
+    value: { stepId: stepID, text: summary, compactText: summary },
+  });
 }
 
 function mountedChat(

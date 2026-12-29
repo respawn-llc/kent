@@ -15,6 +15,7 @@ import (
 	"core/server/attentionnotify"
 	"core/server/llm"
 	"core/server/registry"
+	"core/server/runtimeview"
 	"core/server/tools"
 	servicecontract "core/shared/apicontract"
 	"core/shared/clientui"
@@ -35,18 +36,18 @@ func mustRuntimeControlStepID(t *testing.T) runtimeids.StepID {
 }
 
 type liveWatchPromptSourceStub struct {
-	items  []registry.PendingPromptSnapshot
+	items  []runtimeview.PendingPromptSnapshot
 	listed chan struct{}
 }
 
-func (s liveWatchPromptSourceStub) ListPendingPrompts(string) []registry.PendingPromptSnapshot {
+func (s liveWatchPromptSourceStub) ListPendingPrompts(string) []runtimeview.PendingPromptSnapshot {
 	if s.listed != nil {
 		select {
 		case s.listed <- struct{}{}:
 		default:
 		}
 	}
-	return append([]registry.PendingPromptSnapshot(nil), s.items...)
+	return append([]runtimeview.PendingPromptSnapshot(nil), s.items...)
 }
 
 type failingLiveWatchAttention struct{ err error }
@@ -60,20 +61,51 @@ func (f failingLiveWatchAttention) SubscribeSessionAttentionNotifications(contex
 }
 
 type liveWatchMutablePromptSource struct {
-	mu    sync.RWMutex
-	items []registry.PendingPromptSnapshot
+	mu     sync.RWMutex
+	items  []runtimeview.PendingPromptSnapshot
+	listed chan struct{}
 }
 
-func (s *liveWatchMutablePromptSource) ListPendingPrompts(string) []registry.PendingPromptSnapshot {
+func (s *liveWatchMutablePromptSource) ListPendingPrompts(string) []runtimeview.PendingPromptSnapshot {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return append([]registry.PendingPromptSnapshot(nil), s.items...)
+	items := append([]runtimeview.PendingPromptSnapshot(nil), s.items...)
+	s.mu.RUnlock()
+	if s.listed != nil {
+		select {
+		case s.listed <- struct{}{}:
+		default:
+		}
+	}
+	return items
 }
 
-func (s *liveWatchMutablePromptSource) set(items ...registry.PendingPromptSnapshot) {
+func (s *liveWatchMutablePromptSource) set(items ...runtimeview.PendingPromptSnapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.items = append([]registry.PendingPromptSnapshot(nil), items...)
+	s.items = append([]runtimeview.PendingPromptSnapshot(nil), items...)
+}
+
+func liveWatchQuestionSnapshot(toolCallID, stepID, question string, createdAt time.Time) runtimeview.PendingPromptSnapshot {
+	return runtimeview.PendingPromptSnapshot{
+		Request: tools.AskQuestionRequest{
+			ToolCallID: runtimeids.ToolCallID(toolCallID), StepID: stepID, Question: question,
+		},
+		CreatedAt: createdAt,
+	}
+}
+
+func liveWatchAccessApprovalSnapshot(toolCallID, stepID, question string, createdAt time.Time) runtimeview.PendingPromptSnapshot {
+	return runtimeview.PendingPromptSnapshot{
+		Request: tools.AskQuestionRequest{
+			ToolCallID: runtimeids.ToolCallID(toolCallID), StepID: stepID, Question: question, Approval: true,
+			ApprovalOptions: []tools.AskQuestionApprovalOption{
+				{Decision: tools.AskQuestionApprovalDecisionDeny},
+				{Decision: tools.AskQuestionApprovalDecisionAllowOnce},
+			},
+			AccessTargets: []tools.FileAccessTarget{{RequestedPath: "/outside", ResolvedPath: "/outside"}},
+		},
+		CreatedAt: createdAt,
+	}
 }
 
 type liveWatchObservedAttention struct {
@@ -146,7 +178,7 @@ func TestLiveWatchReturnsInitialPendingQuestionWhenNoRunIsActive(t *testing.T) {
 	sessionID := store.Meta().SessionID
 	attention := registry.NewRuntimeRegistry(service.metadata).WithAttentionNotifications(attentionnotify.NewBroker(), testharness.SessionNavigationBinding)
 	service.WithLiveWatchPromptSources(
-		liveWatchPromptSourceStub{items: []registry.PendingPromptSnapshot{{
+		liveWatchPromptSourceStub{items: []runtimeview.PendingPromptSnapshot{{
 			Request:   tools.AskQuestionRequest{ToolCallID: "ask-1", StepID: mustRuntimeControlStepID(t).String(), Question: "Continue?"},
 			CreatedAt: time.Now().UTC(),
 		}}},
@@ -161,6 +193,114 @@ func TestLiveWatchReturnsInitialPendingQuestionWhenNoRunIsActive(t *testing.T) {
 		response.Outcome.GetQuestion().GetAsk() == nil ||
 		response.Outcome.GetQuestion().GetAsk().ToolCallId != "ask-1" {
 		t.Fatalf("LiveWatch response = %+v", response)
+	}
+}
+
+func TestLiveWatchDistinguishesIdleExcludedPromptsFromNoPrompts(t *testing.T) {
+	stepID := mustRuntimeControlStepID(t).String()
+	now := time.Unix(100, 0).UTC()
+	for _, test := range []struct {
+		name     string
+		prompts  []runtimeview.PendingPromptSnapshot
+		excluded []promptpb.ObservationPromptKind
+		wantErr  error
+	}{
+		{
+			name:    "empty projection",
+			wantErr: serverapi.ErrRuntimeNoActiveRun,
+		},
+		{
+			name: "only excluded prompts",
+			prompts: []runtimeview.PendingPromptSnapshot{
+				liveWatchQuestionSnapshot("ask-1", stepID, "Continue?", now),
+				liveWatchAccessApprovalSnapshot("approval-1", stepID, "Allow access?", now.Add(time.Second)),
+			},
+			excluded: []promptpb.ObservationPromptKind{
+				promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION,
+				promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_APPROVAL,
+			},
+			wantErr: serverapi.ErrRuntimeWatchPromptsExcluded,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, _, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{})
+			attention := registry.NewRuntimeRegistry(service.metadata).WithAttentionNotifications(
+				attentionnotify.NewBroker(), testharness.SessionNavigationBinding,
+			)
+			service.WithLiveWatchPromptSources(liveWatchPromptSourceStub{items: test.prompts}, attention)
+
+			_, err := service.LiveWatch(t.Context(), &promptpb.LiveWatchRequest{
+				SessionId:           requestfixture.Selector(t, store.Meta().SessionID),
+				ExcludedPromptKinds: append([]promptpb.ObservationPromptKind(nil), test.excluded...),
+			})
+			if !errors.Is(err, test.wantErr) {
+				t.Fatalf("LiveWatch error = %v, want %v", err, test.wantErr)
+			}
+			if test.wantErr == serverapi.ErrRuntimeWatchPromptsExcluded &&
+				errors.Is(err, serverapi.ErrRuntimeNoActiveRun) {
+				t.Fatalf("LiveWatch error = %v, must distinguish excluded prompts from an empty projection", err)
+			}
+			var target *serverapi.SessionTargetError
+			if !errors.As(err, &target) || target.SessionID() == nil ||
+				target.SessionID().String() != store.Meta().SessionID {
+				t.Fatalf("LiveWatch error target = %v, want the watched Session", target)
+			}
+		})
+	}
+}
+
+func TestLiveWatchFiltersMixedInitialPendingPrompts(t *testing.T) {
+	stepID := mustRuntimeControlStepID(t).String()
+	firstCreatedAt := time.Unix(100, 0).UTC()
+	question := liveWatchQuestionSnapshot("ask-1", stepID, "Continue?", firstCreatedAt)
+	approval := liveWatchAccessApprovalSnapshot("approval-1", stepID, "Allow access?", firstCreatedAt.Add(time.Second))
+	for _, test := range []struct {
+		name         string
+		prompts      []runtimeview.PendingPromptSnapshot
+		excluded     promptpb.ObservationPromptKind
+		wantQuestion bool
+	}{
+		{
+			name:         "exclude earliest Question and return Approval",
+			prompts:      []runtimeview.PendingPromptSnapshot{question, approval},
+			excluded:     promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION,
+			wantQuestion: false,
+		},
+		{
+			name: "exclude earliest Approval and return Question",
+			prompts: []runtimeview.PendingPromptSnapshot{
+				liveWatchAccessApprovalSnapshot("approval-1", stepID, "Allow access?", firstCreatedAt),
+				liveWatchQuestionSnapshot("ask-1", stepID, "Continue?", firstCreatedAt.Add(time.Second)),
+			},
+			excluded:     promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_APPROVAL,
+			wantQuestion: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, _, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{})
+			attention := registry.NewRuntimeRegistry(service.metadata).WithAttentionNotifications(
+				attentionnotify.NewBroker(), testharness.SessionNavigationBinding,
+			)
+			service.WithLiveWatchPromptSources(liveWatchPromptSourceStub{items: test.prompts}, attention)
+
+			response, err := service.LiveWatch(t.Context(), &promptpb.LiveWatchRequest{
+				SessionId: requestfixture.Selector(t, store.Meta().SessionID),
+				ExcludedPromptKinds: []promptpb.ObservationPromptKind{
+					test.excluded,
+				},
+			})
+			if err != nil {
+				t.Fatalf("LiveWatch: %v", err)
+			}
+			question := response.Outcome.GetQuestion()
+			if question == nil {
+				t.Fatalf("LiveWatch outcome = %+v, want an eligible prompt", response.Outcome)
+			}
+			gotQuestion := question.GetAsk() != nil
+			if gotQuestion != test.wantQuestion {
+				t.Fatalf("LiveWatch prompt = %+v, want Question=%v", question, test.wantQuestion)
+			}
+		})
 	}
 }
 
@@ -204,71 +344,232 @@ func TestLiveWatchSurfacesAttentionStreamFailureWhileRunIsBlocked(t *testing.T) 
 
 func TestLiveWatchPromptWakeWinsWhileRunIsBlocked(t *testing.T) {
 	client := newLiveWatchBlockingClient()
-	store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{})
-	runDone := make(chan error, 1)
-	go func() {
-		_, err := service.SubmitUserTurn(context.Background(), runtimeControlUserTurnRequest(store, "watch-prompt", "hello"))
-		runDone <- err
-	}()
-	<-client.started
-
-	askView := &liveWatchMutablePromptSource{}
-	broker := attentionnotify.NewBroker()
-	attention := registry.NewRuntimeRegistry(service.metadata).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
-	observed := &liveWatchObservedAttention{
-		AttentionNotificationService: attention,
-		subscribed:                   make(chan struct{}),
-	}
-	service.WithLiveWatchPromptSources(askView, observed)
-	watchDone := make(chan *promptpb.LiveWatchSuccess, 1)
-	watchErr := make(chan error, 1)
-	go func() {
-		response, err := service.LiveWatch(context.Background(), &promptpb.LiveWatchRequest{SessionId: requestfixture.Selector(t, store.Meta().SessionID)})
-		watchDone <- response
-		watchErr <- err
-	}()
-	<-observed.subscribed
-
+	fixture := startLiveWatchFixture(t, client, client.started, nil, nil)
 	now := time.Now().UTC()
-	askView.set(registry.PendingPromptSnapshot{
-		Request:   tools.AskQuestionRequest{ToolCallID: "ask-1", StepID: mustRuntimeControlStepID(t).String(), Question: "Continue?"},
-		CreatedAt: now,
-	})
-	if err := broker.PublishPending(
-		attentionnotify.RoutingScope{Kind: attentionnotify.RoutingSessionPrompt, SessionID: store.Meta().SessionID},
-		clientui.AttentionNotification{
-			ID:         clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindQuestion, UUID: "ask-1"},
-			Kind:       clientui.AttentionNotificationKindQuestion,
-			OccurredAt: now,
-			Revision:   1,
-			Target: clientui.AttentionNotificationTarget{
-				Kind:      clientui.AttentionNotificationTargetSessionPrompt,
-				ProjectID: "project-1",
-				SessionID: store.Meta().SessionID,
-			},
-			Question: &clientui.AttentionNotificationQuestionState{
-				Preview:      "Continue?",
-				DisplayCount: 1,
-			},
+	fixture.prompts.set(liveWatchQuestionSnapshot(
+		"ask-1", mustRuntimeControlStepID(t).String(), "Continue?", now,
+	))
+	fixture.publishPrompt(t, clientui.AttentionNotificationKindQuestion, "ask-1", now)
+	observed := fixture.observe(t)
+	if observed.err != nil || observed.response.Outcome.GetQuestion() == nil ||
+		observed.response.Outcome.GetQuestion().GetAsk() == nil ||
+		observed.response.Outcome.GetQuestion().GetAsk().ToolCallId != "ask-1" {
+		t.Fatalf("LiveWatch result = %+v, want pending Question", observed)
+	}
+}
+
+func TestLiveWatchWaitsPastExcludedNotificationForEligiblePrompt(t *testing.T) {
+	client := newLiveWatchBlockingClient()
+	excludedKinds := []promptpb.ObservationPromptKind{
+		promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION,
+	}
+	fixture := startLiveWatchFixture(t, client, client.started, nil, excludedKinds)
+	stepID := mustRuntimeControlStepID(t).String()
+	now := time.Unix(100, 0).UTC()
+	ask := liveWatchQuestionSnapshot("ask-1", stepID, "Continue?", now)
+	approval := liveWatchAccessApprovalSnapshot("approval-1", stepID, "Allow access?", now.Add(time.Second))
+	fixture.prompts.set(ask)
+	fixture.publishPrompt(t, clientui.AttentionNotificationKindQuestion, "ask-1", now)
+	fixture.waitForProjection(t)
+
+	fixture.prompts.set(ask, approval)
+	fixture.publishPrompt(t, clientui.AttentionNotificationKindApproval, "approval-1", now.Add(time.Second))
+	observed := fixture.observe(t)
+	question := observed.response.GetOutcome().GetQuestion()
+	if observed.err != nil || question == nil || question.GetApproval() == nil ||
+		question.GetApproval().ToolCallId != "approval-1" {
+		t.Fatalf("LiveWatch result = %+v, want newly pending eligible Approval", observed)
+	}
+}
+
+func publishLiveWatchPromptNotification(
+	t *testing.T,
+	broker *attentionnotify.Broker,
+	sessionID runtimeids.SessionID,
+	kind clientui.AttentionNotificationKind,
+	promptID string,
+	occurredAt time.Time,
+) {
+	t.Helper()
+	notification := clientui.AttentionNotification{
+		ID:         clientui.AttentionNotificationID{Kind: kind, UUID: promptID},
+		OccurredAt: occurredAt,
+		Revision:   1,
+		Target: clientui.AttentionNotificationTarget{
+			Kind:      clientui.AttentionNotificationTargetSessionPrompt,
+			ProjectID: "project-1",
+			SessionID: sessionID.String(),
 		},
-	); err != nil {
+	}
+	switch kind {
+	case clientui.AttentionNotificationKindQuestion:
+		notification.Question = &clientui.AttentionNotificationQuestionState{Preview: "pending", DisplayCount: 1}
+	case clientui.AttentionNotificationKindApproval:
+		notification.Approval = &clientui.AttentionNotificationApprovalState{}
+	default:
+		t.Fatalf("unsupported prompt notification kind %q", kind)
+	}
+	if err := broker.PublishPending(notification); err != nil {
 		t.Fatalf("PublishPending: %v", err)
 	}
-	if err := <-watchErr; err != nil {
-		t.Fatalf("LiveWatch: %v", err)
+}
+
+type liveWatchFixtureResult struct {
+	response *promptpb.LiveWatchSuccess
+	err      error
+}
+
+type liveWatchFixture struct {
+	sessionID runtimeids.SessionID
+	ctx       context.Context
+	prompts   *liveWatchMutablePromptSource
+	broker    *attentionnotify.Broker
+	watchDone chan liveWatchFixtureResult
+	runDone   chan error
+	interrupt func() error
+	completed bool
+}
+
+func startLiveWatchFixture(
+	t *testing.T,
+	model llm.Client,
+	started <-chan struct{},
+	initialPrompts []runtimeview.PendingPromptSnapshot,
+	excluded []promptpb.ObservationPromptKind,
+) *liveWatchFixture {
+	t.Helper()
+	store, engine, service := newRuntimeControlTestService(t, model, nil, runtime.Config{})
+	runDone := make(chan error, 1)
+	go func() {
+		_, err := service.SubmitUserTurn(
+			context.Background(),
+			runtimeControlUserTurnRequest(store, "watch-fixture", "hello"),
+		)
+		runDone <- err
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	fixture := &liveWatchFixture{
+		sessionID: mustRuntimeControlSessionID(t, store.Meta().SessionID),
+		ctx:       ctx,
+		prompts: &liveWatchMutablePromptSource{
+			items:  append([]runtimeview.PendingPromptSnapshot(nil), initialPrompts...),
+			listed: make(chan struct{}, 5),
+		},
+		broker:    attentionnotify.NewBroker(),
+		watchDone: make(chan liveWatchFixtureResult, 1),
+		runDone:   runDone,
+		interrupt: engine.Interrupt,
 	}
-	response := <-watchDone
-	if response.Outcome.GetQuestion() == nil ||
-		response.Outcome.GetQuestion() == nil ||
-		response.Outcome.GetQuestion().GetAsk() == nil ||
-		response.Outcome.GetQuestion().GetAsk().ToolCallId != "ask-1" {
-		t.Fatalf("LiveWatch outcome = %+v", response.Outcome)
-	}
-	if err := engine.Interrupt(); err != nil {
-		t.Fatalf("Interrupt: %v", err)
-	}
+	t.Cleanup(func() {
+		cancel()
+		if fixture.completed {
+			return
+		}
+		select {
+		case <-fixture.runDone:
+			fixture.completed = true
+			return
+		default:
+		}
+		if err := fixture.interrupt(); err != nil {
+			t.Errorf("Interrupt Run: %v", err)
+		}
+		select {
+		case <-fixture.runDone:
+			fixture.completed = true
+		case <-time.After(3 * time.Second):
+			t.Error("Run did not stop")
+		}
+	})
 	select {
-	case <-runDone:
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("Run did not reach the model: %v", ctx.Err())
+	}
+
+	attention := registry.NewRuntimeRegistry(service.metadata).WithAttentionNotifications(
+		fixture.broker, testharness.SessionNavigationBinding,
+	)
+	service.WithLiveWatchPromptSources(fixture.prompts, attention)
+	sessionSelector := requestfixture.Selector(t, fixture.sessionID.String())
+	go func() {
+		response, err := service.LiveWatch(ctx, &promptpb.LiveWatchRequest{
+			SessionId:           sessionSelector,
+			ExcludedPromptKinds: append([]promptpb.ObservationPromptKind(nil), excluded...),
+		})
+		fixture.watchDone <- liveWatchFixtureResult{response: response, err: err}
+	}()
+	fixture.waitForProjection(t)
+	return fixture
+}
+
+func (f *liveWatchFixture) waitForProjection(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.prompts.listed:
+	case <-f.ctx.Done():
+		t.Fatalf("pending-prompt projection did not complete: %v", f.ctx.Err())
+	}
+}
+
+func (f *liveWatchFixture) publishPrompt(
+	t *testing.T,
+	kind clientui.AttentionNotificationKind,
+	promptID string,
+	occurredAt time.Time,
+) {
+	t.Helper()
+	publishLiveWatchPromptNotification(t, f.broker, f.sessionID, kind, promptID, occurredAt)
+}
+
+func (f *liveWatchFixture) observe(t *testing.T) liveWatchFixtureResult {
+	t.Helper()
+	select {
+	case result := <-f.watchDone:
+		return result
+	case <-f.ctx.Done():
+		t.Fatalf("LiveWatch did not return: %v", f.ctx.Err())
+		return liveWatchFixtureResult{}
+	}
+}
+
+func (f *liveWatchFixture) waitForRun(t *testing.T) error {
+	t.Helper()
+	select {
+	case err := <-f.runDone:
+		f.completed = true
+		return err
+	case <-f.ctx.Done():
+		t.Fatalf("Run did not finish: %v", f.ctx.Err())
+		return nil
+	}
+}
+
+func TestLiveWatchReturnsTerminalResultAfterBothPromptKindsExcluded(t *testing.T) {
+	client := newLiveWatchReleasableFinalClient()
+	now := time.Unix(100, 0).UTC()
+	stepID := mustRuntimeControlStepID(t).String()
+	fixture := startLiveWatchFixture(
+		t,
+		client,
+		client.started,
+		[]runtimeview.PendingPromptSnapshot{
+			liveWatchQuestionSnapshot("ask-1", stepID, "Continue?", now),
+			liveWatchAccessApprovalSnapshot("approval-1", stepID, "Allow access?", now.Add(time.Second)),
+		},
+		[]promptpb.ObservationPromptKind{
+			promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION,
+			promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_APPROVAL,
+		},
+	)
+	close(client.release)
+	observed := fixture.observe(t)
+	final := observed.response.GetOutcome().GetFinalAnswer()
+	if observed.err != nil || final == nil || final.GetResult() != "done" {
+		t.Fatalf("LiveWatch result = %+v, want terminal final answer", observed)
+	}
+	if err := fixture.waitForRun(t); err != nil {
+		t.Fatalf("Run: %v", err)
 	}
 }
 
@@ -319,40 +620,15 @@ func TestLiveWatchCancellationWhileRunIsBlocked(t *testing.T) {
 
 func TestLiveWatchTerminalCompletionWinsWhileRunIsBlocked(t *testing.T) {
 	client := newLiveWatchReleasableFinalClient()
-	store, engine, service := newRuntimeControlTestService(t, client, nil, runtime.Config{})
-	runDone := make(chan error, 1)
-	go func() {
-		_, err := service.SubmitUserTurn(context.Background(), runtimeControlUserTurnRequest(store, "watch-terminal", "hello"))
-		runDone <- err
-	}()
-	<-client.started
-
-	broker := attentionnotify.NewBroker()
-	attention := registry.NewRuntimeRegistry(service.metadata).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
-	observed := &liveWatchObservedAttention{
-		AttentionNotificationService: attention,
-		subscribed:                   make(chan struct{}),
-	}
-	service.WithLiveWatchPromptSources(liveWatchPromptSourceStub{}, observed)
-	watchDone := make(chan *promptpb.LiveWatchSuccess, 1)
-	watchErr := make(chan error, 1)
-	go func() {
-		response, err := service.LiveWatch(context.Background(), &promptpb.LiveWatchRequest{SessionId: requestfixture.Selector(t, store.Meta().SessionID)})
-		watchDone <- response
-		watchErr <- err
-	}()
-	<-observed.subscribed
+	fixture := startLiveWatchFixture(t, client, client.started, nil, nil)
 	close(client.release)
-	if err := <-watchErr; err != nil {
-		t.Fatalf("LiveWatch: %v", err)
+	observed := fixture.observe(t)
+	if observed.err != nil || observed.response.GetOutcome().GetFinalAnswer() == nil {
+		t.Fatalf("LiveWatch result = %+v, want final answer", observed)
 	}
-	if response := <-watchDone; response.Outcome.GetFinalAnswer() == nil {
-		t.Fatalf("LiveWatch outcome = %+v, want final answer", response.Outcome)
+	if err := fixture.waitForRun(t); err != nil {
+		t.Fatalf("Run: %v", err)
 	}
-	select {
-	case <-runDone:
-	}
-	_ = engine
 }
 
 func TestLiveWatchReturnsInterruptedOutcomeWhenRunStops(t *testing.T) {

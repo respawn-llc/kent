@@ -23,7 +23,6 @@ const idle: ChatRuntimeActivity = {
   activeStep: null,
   reviewer: "inactive",
   queueAccepting: true,
-  diagnosticRecovery: false,
 };
 async function setup(intent: "send" | "queue" = "send", activity?: ChatRuntimeActivity) {
   const services = createTestServices([]);

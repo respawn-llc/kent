@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { PendingWorkItemID } from "@/api";
+import { EntryVisibility, type PendingWorkItemID } from "@/api";
 import { appI18n } from "@/i18n";
 import { approvalDecisionLabel } from "@/shared/prompt-presentation";
 import { approval, question } from "@/test-support/chat-prompts";
@@ -35,7 +35,7 @@ import {
   stepID,
   type Chat,
 } from "@/test-support/chat-destination";
-import { row } from "@/test-support/transcript-window";
+import { committed, kentReasoningIdentity } from "@/test-support/transcript-window";
 import { installChatStorageFixture } from "./chatStorageFixture";
 
 let restoreStorage: () => void;
@@ -99,7 +99,7 @@ it("omits all intermediate rows, including twenty collapsed tools, and restores 
     detail,
     reasoning(25, text.reason),
     notice(26, text.carryover, "info", "manual_compaction_carryover"),
-    { ...assistant(27, text.hidden), Visibility: "hidden" as const },
+    { ...assistant(27, text.hidden), visibility: EntryVisibility.HIDDEN },
     assistant(28, text.final),
   ];
   const { hydrate } = mountedChat(entries, undefined, { height: 5000 });
@@ -178,23 +178,19 @@ it("admits each category independently, retains actions, and separates failed to
     historicalQuestion(8, interrupted, "Fixture: interrupted", true),
     notice(9, text.warning, "warning"),
     notice(10, text.carryover, "info", "manual_compaction_carryover"),
-    {
-      ...row(11),
-      User: null,
-      Kind: "reviewer_feedback" as const,
-      ReviewerFeedback: {
-        ID: "report-feedback",
-        StepID: stepID,
-        Suggestions: ["Explain the totals"],
-        SuggestionCount: 1,
+    committed(11, {
+      case: "reviewerFeedback",
+      value: {
+        id: "report-feedback",
+        stepId: stepID,
+        suggestions: ["Explain the totals"],
+        suggestionCount: 1,
       },
-    },
-    {
-      ...row(12),
-      User: null,
-      Kind: "reviewer_error" as const,
-      ReviewerError: { ID: "report-review-error", StepID: stepID, Detail: text.reviewerError },
-    },
+    }),
+    committed(12, {
+      case: "reviewerError",
+      value: { id: "report-review-error", stepId: stepID, detail: text.reviewerError },
+    }),
     assistant(13, text.final),
     userRow(14, "Export the report as a table"),
     notice(15, text.error, "error", "error_feedback"),
@@ -225,7 +221,10 @@ it("admits each category independently, retains actions, and separates failed to
   expect(history().getByText(interrupted)).toBeVisible();
   expectOrder(text.request, toolMarker, approvalMarker, text.question, canceled, interrupted, text.final);
   await choose(user, option(text.warning), true);
-  expect(history().getByText(text.carryover)).toBeVisible();
+  const carried = entry(appI18n.t("chatTranscript.notice.preservedUserMessage"));
+  if (carried === undefined) throw new Error("Missing preserved message.");
+  await user.click(within(carried).getByRole("button", { name: appI18n.t("app.expand") }));
+  expect(await within(carried).findByText(text.carryover)).toBeVisible();
   expect(history().getByText(feedback)).toBeVisible();
   expect(history().queryByText(text.reason)).not.toBeInTheDocument();
   expect(history().queryByText(text.comment)).not.toBeInTheDocument();
@@ -407,14 +406,17 @@ it("projects live tool and reasoning activity independently and preserves one us
     {
       kind: "tool_start",
       sequence: 7,
-      payload: { StepID: outputStep, ToolCallID: "live-count", ToolName: runningTool },
+      payload: committed(5, {
+        case: "toolCall",
+        value: { stepId: outputStep, toolCallId: "live-count", toolName: runningTool },
+      }).row.value,
     },
     {
       kind: "reasoning_trace_update",
       sequence: 8,
       payload: {
         StepID: outputStep,
-        Identity: { Kent: "live-reason", Provider: null },
+        Identity: kentReasoningIdentity("live-reason"),
         CompactText: "Counted rows",
         Text: "Ledger count",
       },

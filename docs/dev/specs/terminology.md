@@ -20,6 +20,20 @@ A specially configured inference role that performs one model Step and returns i
 
 A positive incrementing number used to address a Session in CLI commands and agent-facing output. It is unique within a Kent persistence root and is never reassigned after deletion. The Session's UUID is its authoritative identity.
 
+### Session link
+
+A URL that addresses an existing Session by its full UUID. See [Session links](desktop-chat.md#session-links) for the accepted format.
+
+## Shared resources
+
+### Shared Resource
+
+A name that Sessions and Tasks on one Kent server use to coordinate access to a limited number of slots. The caller decides what the name and each slot represent.
+
+### Resource Lease
+
+One Session's or Task's current claim on one slot of a Shared Resource. A slot number identifies a position in the pool. A grant ID identifies one acquisition of that slot.
+
 ## Workflow
 
 ### Task
@@ -336,7 +350,7 @@ A model that evaluates named questions against shared input and returns typed an
 
 ### User message carried across compaction
 
-A user message carried across a compaction boundary in the model working set. Kent projects each such message into the transcript in provider order with detail-only visibility.
+A user message carried across a compaction boundary in the model working set. See [User instructions across compaction](core-runtime-tools.md#user-instructions-across-compaction) for transcript presentation.
 
 ### Transcript Mode
 

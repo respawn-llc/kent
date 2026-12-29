@@ -4,7 +4,7 @@ import type { TranscriptProvisionalItem, TranscriptRenderItem } from "./renderSl
 import type { TranscriptSelection } from "./selection";
 
 export type CommittedRow = ChatTranscriptPayloadByKind["committed_row"];
-export type TranscriptLocator = CommittedRow["Locator"];
+export type TranscriptLocator = CommittedRow["locator"];
 export type Hydration = ChatTranscriptPayloadByKind["hydration"];
 export type RuntimeActivity = ChatTranscriptPayloadByKind["runtime_read_model_update"]["Activity"];
 export type CompactionStatus = ChatTranscriptPayloadByKind["compaction_status"];
@@ -43,7 +43,7 @@ export type TranscriptWindowInput =
   | Readonly<{ kind: "history-scroll" }>
   | Readonly<{
       kind: "history-viewport";
-      rows: readonly Readonly<{ Locator: TranscriptLocator }>[];
+      rows: readonly Readonly<{ locator: TranscriptLocator }>[];
       liveRowsVisible?: true;
       thinkingStatusVisible?: true;
       edges: Readonly<Record<TranscriptDirection, boolean>>;

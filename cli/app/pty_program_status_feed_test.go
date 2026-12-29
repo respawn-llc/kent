@@ -369,9 +369,8 @@ exited:
 
 func programStatusFinishState(id string, kind runtimepb.ActivityActiveKind, status transcriptpb.RunStatus) *transcriptpb.StepState {
 	return &transcriptpb.StepState{
-		StepId: id, ActiveKind: kind, Status: status,
+		StepId: id, Status: status,
 		IsAgentTurnFinish: kind == runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
-		Lifecycle:         transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED,
 	}
 }
 

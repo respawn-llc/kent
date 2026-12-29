@@ -108,12 +108,12 @@ func (m *uiModel) reduceInputAsyncMessage(msg tea.Msg) uiFeatureUpdateResult {
 		}
 		m.logf("terminal.sequence_write_error err=%q stack=%s", msg.err.Error(), debug.Stack())
 		return handledUIFeatureUpdate(m, m.handleOngoingSurfaceError(msg.err))
-	case committedEntryPersistDoneMsg:
+	case operatorFeedbackDoneMsg:
 		m.observeRuntimeRequestResult(msg.err)
 		if msg.err == nil {
 			return handledUIFeatureUpdate(m, nil)
 		}
-		m.logf("committed_entry.persist_error notice_id=%q err=%q", msg.noticeID, msg.err.Error())
+		m.logf("operator_feedback.persist_error notice_id=%q err=%q", msg.noticeID, msg.err.Error())
 		return handledUIFeatureUpdate(m, m.sendTransientStatusWithNoticeID(msg.err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 	case promptCatalogRefreshDoneMsg:
 		return handledUIFeatureUpdate(m, m.handlePromptCatalogRefreshDone(msg))

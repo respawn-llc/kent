@@ -136,7 +136,7 @@ func TestCloneSettingsCopiesShellPostprocessHook(t *testing.T) {
 		},
 	}
 
-	cloned := cloneSettings(settings)
+	cloned := settings.CloneForAgent()
 	if cloned.Shell.PostprocessHook == settings.Shell.PostprocessHook {
 		t.Fatal("top-level shell postprocess hook pointer was aliased")
 	}

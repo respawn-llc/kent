@@ -218,7 +218,6 @@ describe("Sidebar destination completion ownership", () => {
       workflowID: "workflow-1",
       status: {
         kind: "backlog",
-        nativeState: "active",
         nodeIDs: [],
         attentionTypes: [],
       },

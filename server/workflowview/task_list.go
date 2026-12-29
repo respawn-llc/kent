@@ -144,19 +144,7 @@ func (l *TaskList) List(ctx context.Context, req *taskpb.ListRequest) (*taskpb.L
 	if err != nil {
 		return nil, err
 	}
-	dependencyRows, err := l.queries.ListTaskDependencyProgressByTasks(ctx, pageTaskIDs)
-	if err != nil {
-		return nil, err
-	}
-	progressRows := make([]taskDependencyProgressRow, 0, len(dependencyRows))
-	for _, row := range dependencyRows {
-		progressRows = append(progressRows, taskDependencyProgressRow{
-			taskID:         row.TaskID,
-			satisfiedCount: row.DependencySatisfiedCount,
-			totalCount:     row.DependencyTotalCount,
-		})
-	}
-	dependencyProgressByTask, err := projectTaskDependencyProgress(progressRows)
+	dependencyProgressByTask, err := taskDependencyProgress(ctx, l.queries, pageTaskIDs)
 	if err != nil {
 		return nil, err
 	}

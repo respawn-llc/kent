@@ -23,7 +23,7 @@ func TestWorkflowCompletionModeSurvivesCompaction(t *testing.T) {
 				t.Fatal("projection aliases retained metadata")
 			}
 			log := mustMaterializeSessionTestEventLog(t, store)
-			if _, receipt, err := log.AppendHistoryReplacement(nil, HistoryReplacementRecord{
+			if _, receipt, err := log.BorrowTranscriptWriter().AppendHistoryReplacement(nil, HistoryReplacementRecord{
 				Engine: "local", Mode: compaction,
 			}); err != nil || !receipt.Committed {
 				t.Fatalf("commit compaction: %+v, %v", receipt, err)

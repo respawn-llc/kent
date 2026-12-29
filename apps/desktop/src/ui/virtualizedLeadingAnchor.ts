@@ -104,7 +104,7 @@ export function useVirtualizedLeadingAnchor<TItem>({
   }, [getItemAnchorKey, getItemOccurrenceKey, itemStartIndex, items, orientation, scrollRef, virtualizer]);
 
   useLayoutEffect(() => {
-    if (behavior === "natural") {
+    if (behavior !== "preserve-leading-item") {
       leadingAnchorRef.current = null;
       previousAnchorEntriesRef.current = [];
       return;

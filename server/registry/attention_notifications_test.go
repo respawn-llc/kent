@@ -11,6 +11,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/attentionnotify"
 	"core/server/llm"
+	"core/server/runtimeview"
 	askquestion "core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowruntime"
@@ -44,8 +45,10 @@ func TestCompletedAssistantTurnPublishesAttentionWithoutTranscriptSubscriber(t *
 		{"headless", runtime.RunStatusCompleted, runtime.LiveRunResultAssistantFinalAnswer, true, false, runtime.Config{HeadlessMode: true}},
 		{"workflow", runtime.RunStatusCompleted, runtime.LiveRunResultAssistantFinalAnswer, true, false, runtime.Config{
 			CurrentNodeExecution: &workflowruntime.CurrentNodeExecutionConfig{
-				ScopeID:      runtimeids.NewExecutionScopeID(),
-				Instructions: workflowruntime.TaskInstructions{CurrentNode: node, WorkflowID: runtimeids.NewWorkflowID()},
+				PromptContract: workflowruntime.PromptContract{
+					Instructions: workflowruntime.TaskInstructions{CurrentNode: node, WorkflowID: runtimeids.NewWorkflowID()},
+				},
+				ScopeID: runtimeids.NewExecutionScopeID(),
 			},
 		}},
 	} {
@@ -144,17 +147,29 @@ func TestRuntimeRegistryDeliversGenericPromptAttentionToDesktopRootStream(t *tes
 }
 
 func TestRuntimeRegistryPublishesGenericApprovalToSessionAttention(t *testing.T) {
+	persistenceRoot := t.TempDir()
+	store := testharness.OpenStore(t, persistenceRoot)
+	session := newRegistryTestSession(t, persistenceRoot, "workspace", t.TempDir())
+	testharness.ImportSessionProjectWorkspaceContext(t, store, session)
+	sessionID := session.Meta().SessionID
+	identity, err := store.SessionIdentity(t.Context(), runtimeids.SessionIDFromProto(sessionID))
+	if err != nil || identity.ShortID == nil {
+		t.Fatalf("persisted Session identity = %+v, %v", identity, err)
+	}
 	broker := attentionnotify.NewBroker()
-	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
-	engine := newRegistryTestRuntime(t, nil)
-	registerReady(t, registry, engine.SessionID(), engine)
-	t.Cleanup(func() { closeRuntime(registry, engine.SessionID(), engine) })
-	sessionSub, err := registry.SubscribeSessionAttentionNotifications(context.Background(), &attentionpb.SubscribeRequest{SessionId: engine.SessionID()})
+	registry := NewRuntimeRegistry(store).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
+	sessionSub, err := registry.SubscribeSessionAttentionNotifications(t.Context(), &attentionpb.SubscribeRequest{SessionId: sessionID})
 	if err != nil {
 		t.Fatalf("SubscribeSessionAttentionNotifications: %v", err)
 	}
+	defer sessionSub.Close()
+	desktopSub, err := registry.SubscribeAttentionNotifications(t.Context(), &emptypb.Empty{})
+	if err != nil {
+		t.Fatalf("SubscribeAttentionNotifications: %v", err)
+	}
+	defer desktopSub.Close()
 
-	projectPendingPromptForTest(registry, engine.SessionID(), askquestion.AskQuestionRequest{
+	req := askquestion.AskQuestionRequest{
 		ToolCallID:    "approval-1",
 		StepID:        registryTestStepID,
 		Approval:      true,
@@ -163,7 +178,8 @@ func TestRuntimeRegistryPublishesGenericApprovalToSessionAttention(t *testing.T)
 			{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce},
 			{Decision: askquestion.AskQuestionApprovalDecisionDeny},
 		},
-	})
+	}
+	registry.publishAttentionPending(sessionID, runtimeview.PendingPromptSnapshot{Request: req, CreatedAt: time.Now()})
 
 	pending, err := sessionSub.Next(shortRegistryContext(t))
 	if err != nil {
@@ -171,13 +187,20 @@ func TestRuntimeRegistryPublishesGenericApprovalToSessionAttention(t *testing.T)
 	}
 	if pending.GetPending() == nil ||
 		pending.GetPending().Id.Kind != attentionpb.Kind_ATTENTION_KIND_APPROVAL ||
-		pending.GetPending().SessionId != engine.SessionID() ||
+		pending.GetPending().SessionId != sessionID ||
 		pending.GetPending().GetApproval() == nil ||
 		len(pending.GetPending().GetApproval().AccessTargets) != 1 ||
 		pending.GetPending().GetApproval().AccessTargets[0].RequestedPath != "../outside.txt" {
 		t.Fatalf("generic approval attention = %+v", pending)
 	}
-	newSub, err := registry.SubscribeSessionAttentionNotifications(context.Background(), &attentionpb.SubscribeRequest{SessionId: engine.SessionID()})
+	desktop := nextRegistryAttentionEvent(t, desktopSub).GetPending()
+	if target := desktop.GetTarget().GetSessionPrompt(); target.GetSessionId() != sessionID || target.GetShortId() != identity.ShortID.Int64() {
+		t.Fatalf("Desktop approval Session target = %+v, want identity %+v", target, identity)
+	}
+	if targets := desktop.GetApproval().GetAccessTargets(); len(targets) != 1 || targets[0].GetRequestedPath() != req.AccessTargets[0].RequestedPath {
+		t.Fatalf("Desktop file approval targets = %+v", targets)
+	}
+	newSub, err := registry.SubscribeSessionAttentionNotifications(t.Context(), &attentionpb.SubscribeRequest{SessionId: sessionID})
 	if err != nil {
 		t.Fatalf("SubscribeSessionAttentionNotifications: %v", err)
 	}
@@ -187,7 +210,7 @@ func TestRuntimeRegistryPublishesGenericApprovalToSessionAttention(t *testing.T)
 	}
 }
 
-func TestRuntimeRegistryPublishesTaskQuestionBatchWithoutGenericResolve(t *testing.T) {
+func TestRuntimeRegistryResolvesTaskQuestionAttentionWhenLastCandidateFinishes(t *testing.T) {
 	broker := attentionnotify.NewBroker()
 	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
 	engine := newRegistryTestRuntime(t, nil)
@@ -210,18 +233,12 @@ func TestRuntimeRegistryPublishesTaskQuestionBatchWithoutGenericResolve(t *testi
 	}
 	resolvePendingPromptForTest(registry, engine.SessionID(), "ask-1")
 	if event, err := desktopSub.Next(shortRegistryContext(t)); err == nil {
-		t.Fatalf("task question resolved from prompt answer before durable clear: %+v", event)
+		t.Fatalf("task question resolved with a candidate still outstanding: %+v", event)
 	}
-	skipped := *req.QuestionBatch
-	skipped.ToolCallID = "ask-2"
-	registry.MarkTaskQuestionSkipped(skipped)
-	if event, err := desktopSub.Next(shortRegistryContext(t)); err == nil {
-		t.Fatalf("skip published duplicate pending attention: %+v", event)
-	}
-	registry.MarkTaskQuestionCleared(*req.QuestionBatch, "ask-1")
+	finishTaskQuestionCandidate(t, registry, engine.SessionID(), "ask-2")
 	resolved := nextRegistryAttentionEvent(t, desktopSub)
 	if !resolvedQuestionIDMatches(resolved, registryTestStepID) {
-		t.Fatalf("durable clear resolved event = %+v", resolved)
+		t.Fatalf("resolved event = %+v", resolved)
 	}
 }
 
@@ -236,11 +253,13 @@ func TestRuntimeRegistryPublishesTaskApprovalPromptAsDurablyClearedQuestionAtten
 		t.Fatalf("SubscribeAttentionNotifications: %v", err)
 	}
 	target := clientui.AttentionNotificationTarget{
-		Kind:       clientui.AttentionNotificationTargetWorkflowTask,
-		ProjectID:  "project-1",
-		WorkflowID: registryTestWorkflowID(),
-		TaskID:     "task-1",
-		SessionID:  engine.SessionID(),
+		Kind:        clientui.AttentionNotificationTargetWorkflowTask,
+		ProjectID:   "project-1",
+		WorkflowID:  registryTestWorkflowID(),
+		TaskID:      "task-1",
+		TaskShortID: "KENT-1",
+		TaskTitle:   "Review build output",
+		SessionID:   engine.SessionID(),
 		Focus: &clientui.AttentionNotificationTaskDetailFocus{
 			Kind:   clientui.AttentionNotificationFocusQuestion,
 			AskIDs: []string{"approval-1"},
@@ -252,6 +271,10 @@ func TestRuntimeRegistryPublishesTaskApprovalPromptAsDurablyClearedQuestionAtten
 		Question:        "Approve protected path?",
 		Approval:        true,
 		AttentionTarget: &target,
+		AccessTargets: []askquestion.FileAccessTarget{
+			{RequestedPath: "../outside-a.txt", ResolvedPath: "/outside-a.txt"},
+			{RequestedPath: "../outside-b.txt", ResolvedPath: "/outside-b.txt"},
+		},
 		ApprovalOptions: []askquestion.AskQuestionApprovalOption{
 			{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce},
 			{Decision: askquestion.AskQuestionApprovalDecisionDeny},
@@ -266,8 +289,11 @@ func TestRuntimeRegistryPublishesTaskApprovalPromptAsDurablyClearedQuestionAtten
 		t.Fatalf("pending approval question event = %+v", pending)
 	}
 	question := pending.GetPending().GetQuestion()
-	if question == nil || question.Preview != req.Question || question.DisplayCount != 1 {
+	if question == nil || question.Preview != req.Question || question.DisplayCount != 1 || question.GetAccessFileCount() != 2 {
 		t.Fatalf("pending approval question state = %+v", question)
+	}
+	if workflow := pending.GetPending().GetTarget().GetWorkflowTask(); workflow.GetTaskShortId() != target.TaskShortID || workflow.GetTaskTitle() != target.TaskTitle {
+		t.Fatalf("pending approval Task identity = %+v", workflow)
 	}
 	if pending.GetPending().GetApproval() != nil {
 		t.Fatalf("task-scoped approval prompt must not publish approval attention: %+v", pending)
@@ -292,7 +318,7 @@ func (p *recordingWorkflowEventPublisher) PublishWorkflowEvent(_ context.Context
 	return nil
 }
 
-func TestRuntimeRegistrySkippedFirstTaskQuestionPreparesBatchBeforeMaterialization(t *testing.T) {
+func TestRuntimeRegistryDisabledTaskQuestionLeavesSiblingAttentionIntact(t *testing.T) {
 	broker := attentionnotify.NewBroker()
 	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
 	engine := newRegistryTestRuntime(t, nil)
@@ -302,24 +328,71 @@ func TestRuntimeRegistrySkippedFirstTaskQuestionPreparesBatchBeforeMaterializati
 	if err != nil {
 		t.Fatalf("SubscribeAttentionNotifications: %v", err)
 	}
-	first := taskBatchAskRequest(engine.SessionID(), "ask-1")
-	if err := registry.PrepareTaskQuestionBatch(*first.QuestionBatch, engine.SessionID(), first.AttentionTarget, first.Question, time.Now().UTC()); err != nil {
-		t.Fatalf("PrepareTaskQuestionBatch: %v", err)
+	rejected := taskBatchAskRequest(engine.SessionID(), "ask-2")
+	ref := registryTestResourceRef(engine.SessionID())
+	if err := registry.PublishAuthorityRuntimeEvent(ref, runtime.Event{
+		Kind: runtime.EventToolCallStarted, StepID: &rejected.StepID, PreparedQuestionBatch: rejected.QuestionBatch,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	registry.MarkTaskQuestionSkipped(*first.QuestionBatch)
+	finishTaskQuestionCandidate(t, registry, engine.SessionID(), "ask-2")
 
-	second := taskBatchAskRequest(engine.SessionID(), "ask-2")
-	projectPendingPromptForTest(registry, engine.SessionID(), second)
+	waiting := taskBatchAskRequest(engine.SessionID(), "ask-1")
+	projectPendingPromptForTest(registry, engine.SessionID(), waiting)
 
 	pending := nextRegistryAttentionEvent(t, desktopSub)
 	if pending.GetPending() == nil || pending.GetPending().GetQuestion().GetDisplayCount() != 1 {
-		t.Fatalf("pending after skipped first ask = %+v", pending)
+		t.Fatalf("expected attention for the one waiting Question, got %+v", pending)
 	}
-	resolvePendingPromptForTest(registry, engine.SessionID(), "ask-2")
-	registry.MarkTaskQuestionCleared(*second.QuestionBatch, "ask-2")
+	resolvePendingPromptForTest(registry, engine.SessionID(), "ask-1")
 	resolved := nextRegistryAttentionEvent(t, desktopSub)
 	if !resolvedQuestionIDMatches(resolved, registryTestStepID) {
 		t.Fatalf("resolved event = %+v", resolved)
+	}
+}
+
+func TestRuntimeRegistryInterruptedRunClearsTaskQuestionAttentionWithUnstartedSibling(t *testing.T) {
+	broker := attentionnotify.NewBroker()
+	registry := NewRuntimeRegistry(testharness.OpenStore(t, t.TempDir())).WithAttentionNotifications(broker, testharness.SessionNavigationBinding)
+	engine := newRegistryTestRuntime(t, nil)
+	registerReady(t, registry, engine.SessionID(), engine)
+	t.Cleanup(func() { closeRuntime(registry, engine.SessionID(), engine) })
+	sub, err := registry.SubscribeAttentionNotifications(context.Background(), &emptypb.Empty{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	waiting := taskBatchAskRequest(engine.SessionID(), "ask-1")
+	projectPendingPromptForTest(registry, engine.SessionID(), waiting)
+	if pending := nextRegistryAttentionEvent(t, sub); pending.GetPending() == nil {
+		t.Fatalf("pending event = %+v", pending)
+	}
+	resolvePendingPromptForTest(registry, engine.SessionID(), "ask-1")
+	if event, err := sub.Next(shortRegistryContext(t)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unstarted sibling should keep the batch open: event=%+v err=%v", event, err)
+	}
+	if err := registry.PublishAuthorityRuntimeEvent(registryTestResourceRef(engine.SessionID()), runtime.Event{
+		Kind: runtime.EventRunStateChanged, StepID: &waiting.StepID,
+		RunState: &runtime.RunState{ActiveKind: runtime.ActiveKindWorkflowTurn, Status: runtime.RunStatusInterrupted, FinishedAt: time.Now()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if resolved := nextRegistryAttentionEvent(t, sub); !resolvedQuestionIDMatches(resolved, waiting.StepID) {
+		t.Fatalf("interrupted run resolved event = %+v", resolved)
+	}
+	finishTaskQuestionCandidate(t, registry, engine.SessionID(), "ask-2")
+	if event, err := sub.Next(shortRegistryContext(t)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("late finish emitted attention: event=%+v err=%v", event, err)
+	}
+}
+
+func finishTaskQuestionCandidate(t *testing.T, registry *RuntimeRegistry, sessionID string, toolCallID runtimeids.ToolCallID) {
+	t.Helper()
+	stepID := registryTestStepID
+	if err := registry.PublishAuthorityRuntimeEvent(registryTestResourceRef(sessionID), runtime.Event{
+		Kind: runtime.EventQuestionCandidateFinished, StepID: &stepID, FinishedQuestionCandidate: &toolCallID,
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -360,13 +433,11 @@ func TestRuntimeRegistrySessionAttentionOnlyReceivesNewTaskQuestionBatchEvents(t
 	if event, err := sub.Next(shortRegistryContext(t)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("subscription replayed a question batch: event=%+v, err=%v", event, err)
 	}
-	skipped := *req.QuestionBatch
-	skipped.ToolCallID = "ask-2"
-	registry.MarkTaskQuestionSkipped(skipped)
+	finishTaskQuestionCandidate(t, registry, engine.SessionID(), "ask-2")
 	if event, err := sub.Next(shortRegistryContext(t)); err == nil {
 		t.Fatalf("skip published duplicate pending attention: %+v", event)
 	}
-	registry.MarkTaskQuestionCleared(*req.QuestionBatch, "ask-1")
+	resolvePendingPromptForTest(registry, engine.SessionID(), "ask-1")
 	resolved := nextRegistryAttentionEvent(t, sub).GetResolved()
 	if resolved == nil || resolved.Id.Kind != attentionpb.Kind_ATTENTION_KIND_QUESTION || resolved.Id.Uuid != registryTestStepID {
 		t.Fatalf("resolved event = %+v", resolved)
@@ -377,7 +448,9 @@ func nextRegistryAttentionEvent[T any](t *testing.T, sub interface {
 	Next(context.Context) (T, error)
 }) T {
 	t.Helper()
-	event, err := sub.Next(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	event, err := sub.Next(ctx)
 	if err != nil {
 		t.Fatalf("Next: %v", err)
 	}
@@ -408,12 +481,11 @@ func taskBatchAskRequest(sessionID, id string) askquestion.AskQuestionRequest {
 		StepID:     registryTestStepID,
 		Question:   "Proceed?",
 		QuestionBatch: &askquestion.AskQuestionBatchMetadata{
-			Origin:              askquestion.AskQuestionOriginModelTool,
-			StepID:              registryTestStepID,
-			ToolCallID:          runtimeids.ToolCallID(id),
-			BatchToolCallIDs:    []string{"ask-1", "ask-2"},
-			CandidateOrdinal:    0,
-			PreparedPromptCount: 2,
+			Origin:           askquestion.AskQuestionOriginModelTool,
+			StepID:           registryTestStepID,
+			ToolCallID:       runtimeids.ToolCallID(id),
+			BatchToolCallIDs: []string{"ask-1", "ask-2"},
+			CandidateOrdinal: 0,
 		},
 		AttentionTarget: &clientui.AttentionNotificationTarget{
 			Kind:          clientui.AttentionNotificationTargetWorkflowTask,

@@ -29,11 +29,17 @@ export type AttentionNotificationWorkflowTaskTarget = Readonly<{
 
 export type AttentionNotificationTarget =
   | AttentionNotificationWorkflowTaskTarget
-  | Readonly<{ kind: "session_prompt"; projectID: string; sessionID: string }>;
+  | Readonly<{
+      kind: "session_prompt";
+      projectID: string;
+      sessionID: string;
+      shortID?: bigint | undefined;
+    }>;
 
 export type AttentionNotificationQuestionState = Readonly<{
   preview?: string | undefined;
   displayCount: number;
+  accessFileCount?: number | undefined;
 }>;
 
 export type AttentionNotificationApprovalState = Readonly<{
@@ -42,8 +48,8 @@ export type AttentionNotificationApprovalState = Readonly<{
 }>;
 
 export type AttentionNotificationWorkflowApprovalState = Readonly<{
-  approvalID: string;
-  message?: string | undefined;
+  sourceNodeName: string;
+  targetNodeNames: readonly string[];
 }>;
 
 export type AttentionNotificationInterruptedCurrentNodeState = Readonly<{
@@ -54,7 +60,6 @@ export type AttentionNotificationInterruptedCurrentNodeState = Readonly<{
 
 export type AttentionNotification = Readonly<{
   id: AttentionNotificationID;
-  kind: AttentionNotificationKind;
   occurredAt: string;
   revision: number;
   question: AttentionNotificationQuestionState | null;
@@ -89,7 +94,6 @@ export type AttentionNotificationEvent =
       type: "resolved";
       sequence: number;
       id: AttentionNotificationID;
-      kind: AttentionNotificationKind;
       occurredAt: string;
     }>;
 

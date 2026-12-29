@@ -110,19 +110,33 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 			done <- err
 		}()
 		client.waitStarted(t, 1)
+		first, err := eng.CaptureActiveRunResult()
+		if err != nil {
+			t.Fatal(err)
+		}
 		client.releaseCall(1)
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
 		client.waitStarted(t, 2)
+		duringGoal, err := eng.CaptureActiveRunResult()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if got := events.count(); got != 0 {
 			t.Fatalf("Run finished while Goal work was executing: %d terminal events", got)
 		}
 		client.releaseCall(2)
 		waitEngineLifecycleTasks(t, eng)
 		result := events.single(t)
-		if result.Status != RunStatusCompleted || result.ResultKind != LiveRunResultAssistantFinalAnswer {
+		if result.Status != RunStatusCompleted || result.ResultKind != LiveRunResultAssistantFinalAnswer || messageContent(result.AssistantMessage) != "reply 1" {
 			t.Fatalf("result = %+v", result)
+		}
+		for _, observer := range []*LiveRunWaitHandle{first, duringGoal} {
+			waited, err := observer.Wait(t.Context())
+			if err != nil || waited.GroupID != result.GroupID || waited.StepID != result.StepID || messageContent(waited.AssistantMessage) != "reply 1" {
+				t.Fatalf("Goal continuation observation = %+v, %v", waited, err)
+			}
 		}
 	})
 
@@ -208,14 +222,21 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 		client := &fakeClient{responses: []llm.Response{
 			finalTextResponse("first"),
 		}}
-		stepLifecycle := newBlockingStepLifecycleSink()
+		endedStarted := make(chan struct{}, 1)
+		releaseEnded := make(chan struct{})
 		callbackStarted := make(chan struct{})
 		releaseCallback := make(chan struct{})
 		var terminalCallbacks int
 		var callbackMu sync.Mutex
 		eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
-			Model:         "gpt-6-sol",
-			StepLifecycle: stepLifecycle,
+			Model: "gpt-6-sol",
+			StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+				if snapshot.Status != RunStatusRunning {
+					endedStarted <- struct{}{}
+					<-releaseEnded
+				}
+				return nil
+			},
 			OnEvent: func(event Event) {
 				if event.Kind != EventLiveRunFinished {
 					return
@@ -236,17 +257,17 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 			_, err := eng.SubmitUserMessage(context.Background(), "first")
 			firstDone <- err
 		}()
-		<-stepLifecycle.endedStarted
-		waitHandle, err := eng.CaptureActiveRunResult(context.Background())
+		<-endedStarted
+		waitHandle, err := eng.CaptureActiveRunResult()
 		if err != nil {
 			t.Fatalf("capture active live-run waiter: %v", err)
 		}
 		waitDone := make(chan error, 1)
 		go func() {
-			_, err := waitHandle.Wait()
+			_, err := waitHandle.Wait(t.Context())
 			waitDone <- err
 		}()
-		close(stepLifecycle.releaseEnded)
+		close(releaseEnded)
 		<-callbackStarted
 		if err := <-waitDone; err != nil {
 			t.Fatalf("live-run waiter: %v", err)

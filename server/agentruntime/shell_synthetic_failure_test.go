@@ -54,7 +54,7 @@ func TestShellRepairOutputsArePlaintext(t *testing.T) {
 				}
 				engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 				if !fresh {
-					steerDanglingToolCall(t, engine, "step", call)
+					seedDanglingToolCall(t, engine, call)
 				}
 				if _, err := engine.SubmitUserMessage(context.Background(), "continue"); err != nil {
 					t.Fatal(err)
@@ -103,8 +103,7 @@ func TestInterruptedShellOutputsArePlaintext(t *testing.T) {
 			engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{
 				ID: tool, Handler: interruptedShellTool{started: started},
 			}), Config{Model: "gpt-6-sol"})
-			stepID := runtimeTestStepID("interrupted-shell")
-			restore := setTestActiveStep(engine, stepID)
+			stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 			defer restore()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -113,9 +112,13 @@ func TestInterruptedShellOutputsArePlaintext(t *testing.T) {
 			if tool == toolspec.ToolWriteStdin {
 				input = json.RawMessage(`{"session_id":1}`)
 			}
+			name := string(tool)
+			if tool == toolspec.ToolExecCommand {
+				name = "bash"
+			}
 			go func() {
 				_, err := engine.executeToolCalls(ctx, stepID, []llm.ToolCall{
-					{ID: "started", Name: string(tool), Input: input},
+					{ID: "started", Name: name, Input: input},
 				})
 				done <- err
 			}()
@@ -132,7 +135,10 @@ func TestInterruptedShellOutputsArePlaintext(t *testing.T) {
 			if !completion.IsError {
 				t.Fatal("interruption is not an error")
 			}
-			assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputInterruptedMessage)
+			if completion.Name != tool {
+				t.Errorf("interrupted tool name = %q, want canonical %q", completion.Name, tool)
+			}
+			assertSyntheticFailureOutput(t, completion.Output, string(tool), missingToolOutputInterruptedMessage)
 		})
 	}
 }

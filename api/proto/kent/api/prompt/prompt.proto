@@ -35,6 +35,12 @@ enum FollowUpKind {
   FOLLOW_UP_KIND_EXECUTION_CLOSED = 3;
 }
 
+enum ObservationPromptKind {
+  OBSERVATION_PROMPT_KIND_UNSPECIFIED = 0;
+  OBSERVATION_PROMPT_KIND_QUESTION = 1;
+  OBSERVATION_PROMPT_KIND_APPROVAL = 2;
+}
+
 message Question {
   optional int64 short_id = 9 [(buf.validate.field).int64 = {gt: 0 lte: 9007199254740991}];
   string tool_call_id = 1 [
@@ -478,6 +484,11 @@ message LiveWatchRequest {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
+  repeated ObservationPromptKind excluded_prompt_kinds = 3
+      [(buf.validate.field).repeated.items.enum = {
+        defined_only: true
+        not_in: [0]
+      }];
 }
 
 message ObservationQuestion {
@@ -556,6 +567,10 @@ message LiveWatchError {
     kent.api.shared.SessionIdentity no_active_run = 4 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL
       error_code: "no_active_run"
+    }];
+    kent.api.shared.SessionIdentity prompts_excluded = 9 [(kent.api.shared.kent_result_field) = {
+      role: RESULT_FIELD_ROLE_ERROR_DETAIL
+      error_code: "prompts_excluded"
     }];
     kent.api.shared.InternalFailureDetails stream_failed = 5 [(kent.api.shared.kent_result_field) = {
       role: RESULT_FIELD_ROLE_ERROR_DETAIL

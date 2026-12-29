@@ -79,6 +79,9 @@ func (s *Store) DeleteProject(ctx context.Context, req ProjectDeleteRequest) ([]
 	if err := q.DeleteProjectTasks(ctx, projectID); err != nil {
 		return nil, rollback(fmt.Errorf("delete project tasks: %w", err))
 	}
+	if err := metadata.PreserveWorkflowPaths(ctx, q, projectID, nil); err != nil {
+		return nil, rollback(err)
+	}
 	rows, err := q.DeleteProject(ctx, projectID)
 	if err != nil {
 		return nil, rollback(fmt.Errorf("delete project: %w", err))

@@ -1,3 +1,4 @@
+import { RunStatus } from "@/api";
 import {
   compareRows,
   compareTranscriptLocators,
@@ -62,11 +63,7 @@ export type State = Readonly<{
 }>;
 
 export function showsLive(state: State): boolean {
-  return (
-    state.snapshot.opening.kind === "ready" &&
-    state.frontier.newer === null &&
-    (state.lifecycle?.kind !== "stage" || state.lifecycle.presentation === "continuous-live")
-  );
+  return state.snapshot.opening.kind === "ready" && state.frontier.newer === null;
 }
 
 export function useful(
@@ -150,7 +147,7 @@ export function gapBoundaries(state: State): NonNullable<TranscriptWindowSnapsho
       : [
           {
             leftCursor,
-            anchor: anchor.Locator,
+            anchor: anchor.locator,
             side: right === undefined ? "after" : "before",
             boundary: read.boundary,
           },
@@ -217,7 +214,7 @@ function selectedReadingPosition(state: State, selection: TranscriptSelection): 
   return page === undefined
     ? null
     : {
-        origin: { locator: origin.Locator, page: { older: page.olderCursor, newer: page.newerCursor } },
+        origin: { locator: origin.locator, page: { older: page.olderCursor, newer: page.newerCursor } },
         seek: "message",
       };
 }
@@ -347,7 +344,8 @@ function gapRead(
 ) {
   const message = viewport.rows.find((row) =>
     state.snapshot.items.some(
-      (item) => item.state === "committed" && isMessage(item.kind) && compareRows(item.row, row) === 0,
+      (item) =>
+        item.state === "committed" && isMessage(item.row.row.case) && compareRows(item.row, row) === 0,
     ),
   );
   const direction =
@@ -360,7 +358,7 @@ function gapRead(
   };
 }
 
-function isMessage(kind: CommittedRow["Kind"]) {
+function isMessage(kind: CommittedRow["row"]["case"]) {
   return kind === "user" || kind === "assistant";
 }
 
@@ -371,11 +369,11 @@ export function messageInDirection(
   direction: TranscriptDirection,
 ) {
   return (
-    isMessage(row.Kind) &&
+    isMessage(row.row.case) &&
     includesRow(selection, row) &&
     (direction === "newer"
-      ? compareTranscriptLocators(row.Locator, origin.locator) >= 0
-      : compareTranscriptLocators(row.Locator, origin.locator) < 0)
+      ? compareTranscriptLocators(row.locator, origin.locator) >= 0
+      : compareTranscriptLocators(row.locator, origin.locator) < 0)
   );
 }
 
@@ -465,10 +463,8 @@ export function exteriorCanGrow(state: State, retained: ResidentSegments, direct
 
 export function admitLiveFact(state: State, fact: TranscriptLiveFact): State {
   if (fact.kind === "thinking_status_update") return project({ ...state, latestStatus: fact.payload });
-  const finished =
-    fact.kind === "step_state" &&
-    fact.payload.Lifecycle === "finished" &&
-    fact.payload.StepID === state.latestStatus?.StepID;
+  if (fact.kind === "step_state" && fact.payload.status === RunStatus.RUNNING) return state;
+  const finished = fact.kind === "step_state" && fact.payload.stepId === state.latestStatus?.StepID;
   return project({
     ...state,
     latestStatus: finished ? null : state.latestStatus,
@@ -508,11 +504,6 @@ export function admitRows(state: State, rows: readonly CommittedRow[]): State {
   const batch = rowBatch(rows);
   validateTail(batch);
   rows.forEach(committedCorrelation);
-  const lifecycle = state.lifecycle;
-  if (lifecycle?.kind === "stage") {
-    const shared = shareSegment(batch, [], lifecycle.rows);
-    return { ...state, lifecycle: { ...lifecycle, rows: mergeRows(lifecycle.rows, shared.entries) } };
-  }
   const shared = shareSegment(batch, state.segments, state.pool);
   const pool = mergeRows(state.pool, shared.entries);
   return project({ ...state, pool }, rows);
@@ -523,7 +514,6 @@ type Installation = Readonly<{
   frontier?: Frontier;
   operation: "replace" | "insert";
   admitted: readonly CommittedRow[];
-  stagingPresentation: "preserve-live" | "page-only";
   hydration?: Extract<TranscriptWindowInput, { hydration: Hydration }>["kind"];
 }>;
 
@@ -549,17 +539,7 @@ function installedHistory(
 }
 
 export function install(state: State, installation: Installation): State {
-  const {
-    segments,
-    frontier = originalFrontier(segments),
-    operation,
-    admitted,
-    stagingPresentation,
-  } = installation;
-  const lifecycle =
-    stagingPresentation === "page-only" && state.lifecycle?.kind === "stage"
-      ? { ...state.lifecycle, presentation: "page-only" as const }
-      : state.lifecycle;
+  const { segments, frontier = originalFrontier(segments), operation, admitted } = installation;
   const { gaps, pending } = installedHistory(state, frontier, installation);
   const boundary = (direction: TranscriptDirection) =>
     rebaseBoundary(
@@ -577,7 +557,6 @@ export function install(state: State, installation: Installation): State {
       gaps,
       reading: operation === "replace" ? null : state.reading,
       viewport: operation === "replace" ? null : state.viewport,
-      lifecycle,
       pending,
       snapshot: {
         ...state.snapshot,

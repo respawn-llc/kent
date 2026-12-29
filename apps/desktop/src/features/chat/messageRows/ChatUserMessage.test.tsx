@@ -26,7 +26,7 @@ it.each([100, 400])("preserves the original text flight when commitment arrives 
     confirmation: "awaiting",
     disposition: null,
   };
-  const value = { Text: input.text, QueueItemIDs: [input.inputID.toJSONValue()] };
+  const received = row(1, { text: input.text, queueItemIds: [input.inputID.toJSONValue()] });
   const composer = document.createElement("textarea");
   composer.value = input.text;
   document.body.append(composer);
@@ -41,8 +41,8 @@ it.each([100, 400])("preserves the original text flight when commitment arrives 
               kind: "user",
               state: "committed",
               key: "1:1",
-              row: { ...row(1), User: value },
-              value,
+              row: received,
+              value: received.row.value,
             }}
             edit={{ onEdit: vi.fn() }}
           />

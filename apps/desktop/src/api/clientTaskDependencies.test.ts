@@ -11,7 +11,7 @@ const item = create(read.DependencyItemSchema, {
   shortId: "KENT-2",
   title: "Prepare release",
   workflowId: "11111111-1111-4111-8111-111111111111",
-  status: { kind: read.TaskStatusKind.BACKLOG, nativeState: read.TaskNativeState.ACTIVE },
+  status: { kind: read.TaskStatusKind.BACKLOG },
   satisfaction: read.DependencySatisfaction.UNSATISFIED,
 });
 
@@ -34,13 +34,27 @@ function detailClient(dependencies: read.TaskDependencies) {
   );
 }
 
+async function expectRejected(promise: Promise<unknown>): Promise<void> {
+  return promise.then(
+    () => {
+      throw new Error("Expected the generated response contract to reject the mutation result.");
+    },
+    (error: unknown) => {
+      expect(error).toBeInstanceOf(Error);
+    },
+  );
+}
+
 describe("task dependency client contract", () => {
-  it("rejects outcomes belonging to the opposite dependency mutation", async () => {
-    for (const add of [true, false]) {
-      const value = create(lifecycle.DependencyMutationSuccessSchema, {
-        outcome: add
-          ? lifecycle.DependencyMutationOutcome.REMOVED
-          : lifecycle.DependencyMutationOutcome.ADDED,
+  it("rejects mutation outcomes that violate the generated response contract", async () => {
+    for (const { add, outcome } of [
+      { add: true, outcome: lifecycle.DependencyMutationOutcome.REMOVED },
+      { add: false, outcome: lifecycle.DependencyMutationOutcome.ADDED },
+      { add: true, outcome: lifecycle.DependencyMutationOutcome.UNSPECIFIED },
+      { add: false, outcome: lifecycle.DependencyMutationOutcome.UNSPECIFIED },
+    ]) {
+      const success = create(lifecycle.DependencyMutationSuccessSchema, {
+        outcome,
         blockerTaskId: "task-1",
         blockerShortId: "KENT-1",
         blockedTaskId: "task-2",
@@ -51,22 +65,24 @@ describe("task dependency client contract", () => {
           ? [
               {
                 descriptor: lifecycle.TaskDependencyService.method.add,
-                result: create(lifecycle.DependencyAddResultSchema, { outcome: { case: "success", value } }),
+                result: create(lifecycle.DependencyAddResultSchema, {
+                  outcome: { case: "success", value: success },
+                }),
               },
             ]
           : [
               {
                 descriptor: lifecycle.TaskDependencyService.method.remove,
                 result: create(lifecycle.DependencyRemoveResultSchema, {
-                  outcome: { case: "success", value },
+                  outcome: { case: "success", value: success },
                 }),
               },
             ],
       );
       const client = new ApiClient(transport, unexpectedProjectOverflow);
-      expect(
+      await expectRejected(
         add ? client.addTaskDependency("task-1", "task-2") : client.removeTaskDependency("task-1", "task-2"),
-      ).rejects.toThrow();
+      );
     }
   });
 
@@ -183,15 +199,14 @@ describe("task dependency client contract", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.addTaskDependency("task-1", "task-2")).resolves.toMatchObject({
-      outcome: "added",
-      blockerTaskID: "task-1",
-      blockedTaskID: "task-2",
-    });
-    expect(client.removeTaskDependency("task-1", "task-2")).resolves.toMatchObject({
-      outcome: "removed",
-    });
-    expect(client.listTaskDependencies("task-2", "blocked-by")).resolves.toMatchObject({
+    const [added, removed, dependencies] = await Promise.all([
+      client.addTaskDependency("task-1", "task-2"),
+      client.removeTaskDependency("task-1", "task-2"),
+      client.listTaskDependencies("task-2", "blocked-by"),
+    ]);
+    expect(added).toBeUndefined();
+    expect(removed).toBeUndefined();
+    expect(dependencies).toMatchObject({
       taskID: "task-2",
       shortID: "KENT-2",
       directions: [

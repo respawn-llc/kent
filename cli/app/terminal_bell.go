@@ -198,8 +198,8 @@ func projectedQuestionNotificationPreview(rows []string) string {
 }
 
 func attentionNotificationTitle(notification clientui.AttentionNotification) string {
-	if notification.Kind == clientui.AttentionNotificationKindApproval ||
-		notification.Kind == clientui.AttentionNotificationKindWorkflowApproval {
+	if notification.ID.Kind == clientui.AttentionNotificationKindApproval ||
+		notification.ID.Kind == clientui.AttentionNotificationKindWorkflowApproval {
 		return "Action required"
 	}
 	return "Question"
@@ -218,8 +218,8 @@ func attentionNotificationBody(notification clientui.AttentionNotification) stri
 }
 
 func attentionNotificationFallbackBody(notification clientui.AttentionNotification) string {
-	if notification.Kind == clientui.AttentionNotificationKindApproval ||
-		notification.Kind == clientui.AttentionNotificationKindWorkflowApproval {
+	if notification.ID.Kind == clientui.AttentionNotificationKindApproval ||
+		notification.ID.Kind == clientui.AttentionNotificationKindWorkflowApproval {
 		return "action required"
 	}
 	return "question from agent"
@@ -238,9 +238,6 @@ func attentionNotificationApprovalMessage(notification clientui.AttentionNotific
 			return *notification.Approval.Message
 		}
 		return clientui.FormatFileAccessApprovalMarkdown(notification.Approval.AccessTargets)
-	}
-	if notification.WorkflowApproval != nil {
-		return notification.WorkflowApproval.Message
 	}
 	return ""
 }

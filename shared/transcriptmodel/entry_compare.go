@@ -74,6 +74,9 @@ func ToolCallMetaEqual(left, right *ToolCallMeta) bool {
 		normalizedLeft.UserInitiated == normalizedRight.UserInitiated &&
 		normalizedLeft.Command == normalizedRight.Command &&
 		normalizedLeft.CompactText == normalizedRight.CompactText &&
+		textutil.EqualOptional(normalizedLeft.ShellInput, normalizedRight.ShellInput) &&
+		textutil.EqualOptional(normalizedLeft.ShellSessionID, normalizedRight.ShellSessionID) &&
+		textutil.EqualOptional(normalizedLeft.ShellPollMs, normalizedRight.ShellPollMs) &&
 		normalizedLeft.InlineMeta == normalizedRight.InlineMeta &&
 		normalizedLeft.TimeoutLabel == normalizedRight.TimeoutLabel &&
 		patchPresentationsEqual(normalizedLeft.PatchPresentation, normalizedRight.PatchPresentation) &&

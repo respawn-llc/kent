@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"core/shared/fileinstall"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -80,32 +81,10 @@ func sessionReattachAuthorityFromKey(key []byte) (*sessionReattachAuthority, err
 }
 
 func writeSessionReattachAuthorityKey(path string, key []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create Session reattach authority temporary file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("set Session reattach authority temporary permissions: %w", err)
-	}
-	if _, err := tmp.Write(key); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write Session reattach authority: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close Session reattach authority: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	stage := fileinstall.Options{Permissions: new(os.FileMode(0600))}
+	if _, err := stage.Write(path, key, fileinstall.Rename, nil); err != nil {
 		return fmt.Errorf("replace Session reattach authority: %w", err)
 	}
-	committed = true
 	return nil
 }
 

@@ -19,29 +19,22 @@ func registerWorkflowLabelGatewayBinaryBindings(bindings map[string]gatewayBinar
 	service := pb.File_kent_api_workflow_definition_workflow_definition_proto.Services().ByName("ProjectLabelService")
 	return errors.Join(
 		registerWorkflowUnary(bindings, service, "Create",
-			func() *pb.ProjectLabelCreateRequest { return &pb.ProjectLabelCreateRequest{} },
 			apicontract.WorkflowService.CreateWorkflowProjectLabel, binaryWorkflowProjectLabelFailure[*pb.ProjectLabelCreateRequest],
 			binaryWorkflowProjectLabelValidation[*pb.ProjectLabelCreateRequest]),
 		registerWorkflowUnary(bindings, service, "List",
-			func() *pb.ProjectLabelCatalogRequest { return &pb.ProjectLabelCatalogRequest{} },
 			apicontract.WorkflowService.ListWorkflowProjectLabels, binaryWorkflowProjectLabelFailure[*pb.ProjectLabelCatalogRequest]),
 		registerWorkflowUnary(bindings, service, "Rename",
-			func() *pb.ProjectLabelRenameRequest { return &pb.ProjectLabelRenameRequest{} },
 			apicontract.WorkflowService.RenameWorkflowProjectLabel, binaryWorkflowProjectLabelFailure[*pb.ProjectLabelRenameRequest],
 			binaryWorkflowProjectLabelValidation[*pb.ProjectLabelRenameRequest]),
 		registerWorkflowUnary(bindings, service, "Delete",
-			func() *pb.ProjectLabelDeleteRequest { return &pb.ProjectLabelDeleteRequest{} },
 			apicontract.WorkflowService.DeleteWorkflowProjectLabel, binaryWorkflowProjectLabelFailure[*pb.ProjectLabelDeleteRequest],
 			binaryWorkflowProjectLabelValidation[*pb.ProjectLabelDeleteRequest]),
 		registerWorkflowUnary(bindings, service, "Reorder",
-			func() *pb.ProjectLabelReorderRequest { return &pb.ProjectLabelReorderRequest{} },
 			apicontract.WorkflowService.ReorderWorkflowProjectLabels, binaryWorkflowProjectLabelFailure[*pb.ProjectLabelReorderRequest],
 			binaryWorkflowProjectLabelValidation[*pb.ProjectLabelReorderRequest]),
 		registerWorkflowUnary(bindings, taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskLabelReadService"), "Get",
-			func() *taskpb.LabelsGetRequest { return &taskpb.LabelsGetRequest{} },
 			apicontract.WorkflowService.GetWorkflowTaskLabels, binaryWorkflowTaskLabelFailure[*taskpb.LabelsGetRequest]),
 		registerWorkflowUnary(bindings, taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLabelService"), "Update",
-			func() *taskpb.LabelsUpdateRequest { return &taskpb.LabelsUpdateRequest{} },
 			apicontract.WorkflowService.UpdateWorkflowTaskLabels, binaryWorkflowTaskLabelFailure[*taskpb.LabelsUpdateRequest],
 			func(request *taskpb.LabelsUpdateRequest, err error) proto.Message {
 				if detail := protoapi.WorkflowTaskLabelValidationDetail(request.GetTaskId(), err); detail != nil {
@@ -75,7 +68,7 @@ func binaryWorkflowTaskLabelFailureDetail(taskID *string, err error) proto.Messa
 	case errors.As(err, &foreign):
 		return &taskpb.LabelErrorDetails{
 			Reason:    taskpb.LabelErrorReason_LABEL_ERROR_REASON_WRONG_PROJECT,
-			ProjectId: &foreign.TaskProjectID, TaskId: &foreign.TaskID, LabelId: &foreign.LabelID,
+			ProjectId: &foreign.ProjectID, TaskId: (*string)(foreign.TaskID), LabelId: &foreign.LabelID,
 		}
 	case errors.As(err, &mutation):
 		field := mutation.Field

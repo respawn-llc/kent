@@ -18,7 +18,6 @@ import {
   CreateSelectionReason,
   InitialBranchErrorReason,
   ExecutionTargetResolutionCode,
-  DependencyMutationOutcome,
   DependencyErrorReason,
   CommentAuthorKind,
 } from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
@@ -28,7 +27,6 @@ import {
 } from "@app/server-api-contract/gen/kent/api/workflow_task/attention_pb";
 import {
   TaskStatusKind,
-  TaskNativeState,
   TaskAttentionKind,
   ListSortField,
   ListSortDirection,
@@ -102,16 +100,6 @@ export const workflowEventAction = workflowEnum([
   [ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_DEPENDENCIES_CHANGED, "dependencies_changed"],
 ]);
 
-export const taskNativeState = workflowEnum([
-  [TaskNativeState.TERMINAL, "terminal"],
-  [TaskNativeState.WAITING_ASK, "waiting_ask"],
-  [TaskNativeState.WAITING_APPROVAL, "waiting_approval"],
-  [TaskNativeState.INTERRUPTED, "interrupted"],
-  [TaskNativeState.RUNNING, "running"],
-  [TaskNativeState.QUEUED, "queued"],
-  [TaskNativeState.ACTIVE, "active"],
-]);
-
 export const taskAttentionKind = workflowEnum([
   [TaskAttentionKind.QUESTION, "question"],
   [TaskAttentionKind.APPROVAL, "approval"],
@@ -153,13 +141,6 @@ export const taskDependencyDirection = workflowEnum([
 export const taskDependencySatisfaction = workflowEnum([
   [DependencySatisfaction.SATISFIED, "satisfied"],
   [DependencySatisfaction.UNSATISFIED, "unsatisfied"],
-]);
-
-export const taskDependencyMutationOutcome = workflowEnum([
-  [DependencyMutationOutcome.ADDED, "added"],
-  [DependencyMutationOutcome.ALREADY_PRESENT, "already_present"],
-  [DependencyMutationOutcome.REMOVED, "removed"],
-  [DependencyMutationOutcome.ALREADY_ABSENT, "already_absent"],
 ]);
 
 export const taskDependencyErrorReason = workflowEnum([

@@ -1,27 +1,34 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
 
-type lifecycleResource struct {
-	name  string
-	close func() error
-}
-
-func closeLifecycleResources(resources []lifecycleResource) error {
-	var err error
-	for i := len(resources) - 1; i >= 0; i-- {
-		resource := resources[i]
-		if resource.close == nil {
-			continue
-		}
-		if closeErr := resource.close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("%s: %w", resource.name, closeErr))
-		}
+func (s *Core) Close() error {
+	if s == nil {
+		return nil
 	}
-	return err
+	s.closeOnce.Do(func() {
+		record := func(name string, err error) {
+			if err != nil {
+				s.closeErr = errors.Join(s.closeErr, fmt.Errorf("%s: %w", name, err))
+			}
+		}
+		record("server operations", s.operations.Close())
+		s.sleep.Close()
+		record("workflow execution controller", s.controller.Close())
+		record("session runtime authority", s.runtimeAuthority.Close(context.Background()))
+		record("update status service", s.updates.Close())
+		if s.background != nil {
+			record("background manager", s.background.Close())
+		}
+		record("metadata store", s.metadataStore.Close())
+		record("persistence root lock", s.rootLease.Close())
+		record("Session settings observation", s.settingsChanges.Close())
+	})
+	return s.closeErr
 }
 
 // BundleResourceRequiredError reports that a required resource for a server

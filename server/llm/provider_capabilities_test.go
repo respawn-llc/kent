@@ -33,10 +33,11 @@ func TestGrokConnectionRouteIsIndependentOfCapabilities(t *testing.T) {
 			if err := connection.Validate(); err != nil {
 				t.Fatal(err)
 			}
-			selected, err := ResolveConnectionVariant(connection)
+			resolved, err := ResolveProviderConnection(connection)
 			if err != nil {
 				t.Fatal(err)
 			}
+			selected := resolved.Registration
 			if selected.Provider != ProviderGrok || selected.Variant.ProviderID != string(protocol) ||
 				selected.Variant.BaseURL == nil || *selected.Variant.BaseURL != endpoint {
 				t.Fatalf("selected transport = %+v", selected)
@@ -44,9 +45,9 @@ func TestGrokConnectionRouteIsIndependentOfCapabilities(t *testing.T) {
 			if selected.Variant.Capabilities.SupportsResponsesCompact != (protocol != config.ConnectionGrokCLIProxy) {
 				t.Fatalf("native compaction availability disagrees with selected route: %+v", selected.Variant)
 			}
-			caps, err := ResolveConnectionCapabilities(connection)
-			if err != nil || caps.ProviderID != "chatgpt-codex" {
-				t.Fatalf("request capability override = %+v, %v", caps, err)
+			caps := resolved.Capabilities
+			if caps.ProviderID != "chatgpt-codex" {
+				t.Fatalf("request capability override = %+v", caps)
 			}
 			id := config.ConnectionID("grok")
 			settings := config.Settings{Connection: config.SingleConnection(id), Connections: map[config.ConnectionID]config.ProviderConnection{id: connection}}

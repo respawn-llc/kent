@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ChatTranscriptPage } from "@/api";
+import { EntryVisibility, type ChatTranscriptPage } from "@/api";
 import { appI18n } from "@/i18n";
 import {
   assistant,
@@ -993,7 +993,7 @@ it("keeps the active selection through opening, observation and hidden-row integ
   await send({
     kind: "committed_row",
     sequence: 2,
-    payload: { ...row(3), Kind: "assistant", User: null, Visibility: "hidden" },
+    payload: { ...assistant(2, text.hidden), visibility: EntryVisibility.HIDDEN },
   });
   const integrityRetry = await retryButton();
   expect(history().getByText(text.request)).toBeVisible();

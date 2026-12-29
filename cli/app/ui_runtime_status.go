@@ -109,7 +109,7 @@ func (m *uiModel) statusLineLabel() string {
 	if m == nil {
 		return ""
 	}
-	if m.hasPendingInputAdmission() && !m.runtimeActivityBusy() {
+	if m.hasPendingInputAdmission() && !m.isBusy() {
 		return "sending"
 	}
 	if m.isCompacting() {
@@ -148,7 +148,7 @@ func (m *uiModel) statusLineSpinning() bool {
 	}
 	active := m.runtimeActivityProjection.GetActiveStep()
 	return (active == nil || active.OwningAgentTurnStepId == nil) &&
-		m.runtimeActivityBusy() && m.activity != uiActivityQuestion
+		m.isBusy() && m.activity != uiActivityQuestion
 }
 
 func (m *uiModel) setRuntimeContextUsage(sessionID string, usage *runtimepb.ContextUsage) {

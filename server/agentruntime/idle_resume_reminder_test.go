@@ -8,6 +8,7 @@ import (
 
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/workflow"
 	"core/shared/config"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -164,8 +165,7 @@ func TestIdleReminderInputFreeContinuationEligibility(t *testing.T) {
 			}
 			engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol", IdleResumeReminderSeconds: policy})
 			if test.conversation {
-				if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true,
-					[]llm.Message{{Role: llm.RoleAssistant, Content: textutil.Value("prior work")}})); err != nil {
+				if err := seedMessages(engine, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior work")}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -213,11 +213,10 @@ func TestFirstPostCompactionInputExcludesIdleReminder(t *testing.T) {
 	if err := store.RecordAgentActivity(now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("prior input")}})); err != nil {
+	if err := seedMessages(engine, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("prior input")}); err != nil {
 		t.Fatal(err)
 	}
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 	scheduleManualCompactionAndWait(t, engine)
 	if store.ContextFacts().LastAgentActivityAt == nil {
 		t.Fatal("compaction cleared activity")
@@ -251,8 +250,7 @@ func TestIdleReminderReusesUnansweredTailOnRetry(t *testing.T) {
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol", IdleResumeReminderSeconds: &threshold})
 	now := time.Now().Add(-3 * time.Hour)
 	engine.transcriptRuntimeState().now = func() time.Time { return now }
-	if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true,
-		[]llm.Message{{Role: llm.RoleAssistant, Content: textutil.Value("prior work")}})); err != nil {
+	if err := seedMessages(engine, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior work")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.RecordAgentActivity(now.Add(-2 * time.Hour)); err != nil {
@@ -337,7 +335,7 @@ func TestFreshWorkflowPromptExcludesIdleReminder(t *testing.T) {
 	}}
 	engine := mustNewWorkflowTestEngine(t, store, client, testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool),
 		Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}, IdleResumeReminderSeconds: textutil.Value(3600)})
-	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest())
+	steer, err := engine.SteerWorkflowAssignment(workflowAssignmentForCompactionTest(), workflow.KeepThinking())
 	if err != nil {
 		t.Fatal(err)
 	}

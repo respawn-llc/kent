@@ -1,11 +1,11 @@
 import { ContractError } from "@/api";
 
-import { mergeRows, shareSegment, validateAdjacent, validateTail } from "./segments";
+import { compareRows, mergeRows, shareSegment, validateAdjacent, validateTail } from "./segments";
 import { advanceGap } from "./historyGaps";
 import type { TranscriptSelection } from "./selection";
 import { hydratedLive } from "./live";
 import {
-  beginStage,
+  beginCompaction,
   bindStatus,
   classifyHydration,
   compactionStep,
@@ -193,7 +193,6 @@ export class TranscriptWindow {
       segments: [shareSegment(segment, this.state.segments, this.state.pool)],
       operation: "replace",
       admitted: segment.entries,
-      stagingPresentation: "page-only",
     });
     return { kind: "accepted", effects: [] };
   }
@@ -249,7 +248,6 @@ export class TranscriptWindow {
       frontier: { older: page.olderCursor, newer: page.newerCursor },
       operation: "insert",
       admitted: page.entries,
-      stagingPresentation: page.hasMoreBelow ? "preserve-live" : "page-only",
     });
   }
 
@@ -293,14 +291,18 @@ export class TranscriptWindow {
     const trimmed = trimNewlyExposedTail
       ? trimOutsideViewport(window.segments, trimEdge, history)
       : window.segments;
+    const first = page.entries[0];
+    const pool =
+      !page.hasMoreBelow && first !== undefined
+        ? this.state.pool.filter((row) => compareRows(row, first) >= 0)
+        : this.state.pool;
     this.state = install(
-      { ...this.state, trimEdge, gaps, deferredDetails, reading },
+      { ...this.state, trimEdge, pool, gaps, deferredDetails, reading },
       {
         segments: trimmed,
         frontier: rebasedFrontier(window.frontier, window.segments, trimmed),
         operation: "insert",
         admitted: page.entries,
-        stagingPresentation: page.hasMoreBelow ? "preserve-live" : "page-only",
       },
     );
   }
@@ -332,7 +334,6 @@ export class TranscriptWindow {
         frontier: rebasedFrontier(frontier, inserted, retained),
         operation: "insert",
         admitted: page.entries,
-        stagingPresentation: "preserve-live",
       },
     );
   }
@@ -352,7 +353,6 @@ export class TranscriptWindow {
         frontier: rebasedFrontier(frontier, segments, retained),
         operation: "insert",
         admitted: [],
-        stagingPresentation: "preserve-live",
       });
     }
     const gap = gapReadAtViewport(this.state, viewport);
@@ -537,7 +537,6 @@ export class TranscriptWindow {
           : rebasedFrontier(this.state.frontier, this.state.segments, segments),
       operation: appended === null ? "replace" : "insert",
       admitted: segment.entries,
-      stagingPresentation: "preserve-live",
       hydration: kind,
     });
     return {
@@ -553,7 +552,11 @@ export class TranscriptWindow {
     if (tail === undefined || cursor === null) return null;
     if (tail.hasMoreBelow) return segments;
     if (tail.olderCursor === cursor) return [...segments.slice(0, -1), compacted];
-    const previous = { ...tail, newerCursor: cursor, hasMoreBelow: true };
+    const first = compacted.entries[0];
+    const entries = mergeRows(tail.entries, this.state.pool).filter(
+      (row) => first === undefined || compareRows(row, first) < 0,
+    );
+    const previous = { ...tail, entries, newerCursor: cursor, hasMoreBelow: true };
     const history = [...segments.slice(0, -1), previous];
     const { selection, viewport } = this.state;
     const retained = selection.conversationOnly
@@ -571,13 +574,8 @@ export class TranscriptWindow {
       this.state = project({ ...this.state, activity });
       return { kind: "accepted", effects: [] };
     }
-    const lifecycle = step === null ? null : beginStage(this.state.checkpoint, step);
-    if (previous?.kind === "stage") {
-      const state = admitRows({ ...this.state, lifecycle: null }, previous.rows);
-      this.state = project({ ...state, activity, lifecycle });
-    } else {
-      this.state = project({ ...this.state, activity, lifecycle });
-    }
+    const lifecycle = step === null ? null : beginCompaction(this.state.checkpoint, step);
+    this.state = project({ ...this.state, activity, lifecycle });
     return { kind: "accepted", effects: [] };
   }
 
@@ -593,7 +591,7 @@ export class TranscriptWindow {
       if (status.State === "started") {
         const step = this.state.activity === null ? null : compactionStep(this.state.activity);
         if (step === null) throw new ContractError("Compaction begin requires active Runtime Activity.");
-        lifecycle = beginStage(this.state.checkpoint, step);
+        lifecycle = beginCompaction(this.state.checkpoint, step);
       } else {
         if (!sameCompaction(lifecycle.facts, status)) {
           throw new ContractError("Compaction status does not match the hydration-reflected completion.");
@@ -602,9 +600,9 @@ export class TranscriptWindow {
         return { kind: "accepted", effects: [] };
       }
     }
-    const attempt = bindStatus(lifecycle.attempt, status);
+    lifecycle = bindStatus(lifecycle, status);
     if (status.State === "completed") return this.completeCompaction(status.Count);
-    this.state = { ...this.state, lifecycle: { ...lifecycle, attempt } };
+    this.state = { ...this.state, lifecycle };
     return { kind: "accepted", effects: [] };
   }
 
@@ -616,21 +614,10 @@ export class TranscriptWindow {
       pending === null || keepAdmission
         ? this.state
         : updateBoundary(this.state, pending.request.direction, pending.placement, pending.previous);
-    const resident = state.segments;
-    const tail = resident.at(-1);
-    const settledTail =
-      tail === undefined ||
-      tail.hasMoreBelow ||
-      this.state.lifecycle?.kind !== "stage" ||
-      this.state.lifecycle.presentation !== "continuous-live"
-        ? null
-        : { ...tail, entries: mergeRows(tail.entries, this.state.pool) };
     const completed = {
       ...state,
-      segments: settledTail === null ? resident : [...resident.slice(0, -1), settledTail],
       checkpoint,
       lifecycle: null,
-      pool: [],
       provisional: [],
       pending: keepAdmission ? pending : null,
       snapshot: { ...state.snapshot, historyGaps: gapBoundaries(state), activeAssistants: [] },

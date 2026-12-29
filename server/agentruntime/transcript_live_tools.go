@@ -2,12 +2,12 @@ package runtime
 
 import (
 	"container/list"
-	"core/shared/runtimeids"
 	"fmt"
 	"strings"
 	"sync"
 
 	"core/server/llm"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
 )
@@ -21,18 +21,9 @@ type TranscriptLiveToolStart struct {
 }
 
 type transcriptLiveToolLedger struct {
-	mu       sync.Mutex
-	inFlight map[runtimeids.ToolCallID]TranscriptLiveToolStart
-	order    *list.List
-	nodes    map[runtimeids.ToolCallID]*list.Element
-}
-
-func newTranscriptLiveToolLedger() *transcriptLiveToolLedger {
-	return &transcriptLiveToolLedger{
-		inFlight: make(map[runtimeids.ToolCallID]TranscriptLiveToolStart),
-		order:    list.New(),
-		nodes:    make(map[runtimeids.ToolCallID]*list.Element),
-	}
+	mu    sync.Mutex
+	order list.List
+	nodes map[runtimeids.ToolCallID]*list.Element
 }
 
 type liveToolStartChange uint8
@@ -43,35 +34,21 @@ const (
 	liveToolStartUpdated
 )
 
-func (l *transcriptLiveToolLedger) RecordStart(start TranscriptLiveToolStart) (liveToolStartChange, error) {
-	if l == nil {
-		return liveToolStartUnchanged, nil
-	}
-	normalized, err := normalizeTranscriptLiveToolStart(start)
-	if err != nil {
-		return liveToolStartUnchanged, err
-	}
+func (l *transcriptLiveToolLedger) RecordStart(start TranscriptLiveToolStart) liveToolStartChange {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.inFlight == nil {
-		l.inFlight = make(map[runtimeids.ToolCallID]TranscriptLiveToolStart)
-	}
-	if l.order == nil {
-		l.order = list.New()
-	}
 	if l.nodes == nil {
 		l.nodes = make(map[runtimeids.ToolCallID]*list.Element)
 	}
-	if previous, ok := l.inFlight[normalized.ToolCallID]; ok {
-		if !webSearchTargetChanged(previous, normalized) {
-			return liveToolStartUnchanged, nil
+	if node := l.nodes[start.ToolCallID]; node != nil {
+		if !webSearchTargetChanged(node.Value.(TranscriptLiveToolStart), start) {
+			return liveToolStartUnchanged
 		}
-		l.inFlight[normalized.ToolCallID] = normalized
-		return liveToolStartUpdated, nil
+		node.Value = cloneTranscriptLiveToolStart(start)
+		return liveToolStartUpdated
 	}
-	l.inFlight[normalized.ToolCallID] = normalized
-	l.nodes[normalized.ToolCallID] = l.order.PushBack(normalized.ToolCallID)
-	return liveToolStartCreated, nil
+	l.nodes[start.ToolCallID] = l.order.PushBack(cloneTranscriptLiveToolStart(start))
+	return liveToolStartCreated
 }
 
 func webSearchTargetChanged(previous, next TranscriptLiveToolStart) bool {
@@ -83,14 +60,7 @@ func webSearchTargetChanged(previous, next TranscriptLiveToolStart) bool {
 }
 
 func (l *transcriptLiveToolLedger) Complete(callID runtimeids.ToolCallID) {
-	if l == nil {
-		return
-	}
-	if callID == "" {
-		return
-	}
 	l.mu.Lock()
-	delete(l.inFlight, callID)
 	if node := l.nodes[callID]; node != nil {
 		l.order.Remove(node)
 		delete(l.nodes, callID)
@@ -99,91 +69,33 @@ func (l *transcriptLiveToolLedger) Complete(callID runtimeids.ToolCallID) {
 }
 
 func (l *transcriptLiveToolLedger) Snapshot() []TranscriptLiveToolStart {
-	if l == nil {
-		return nil
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.order == nil || l.order.Len() == 0 {
+	if l.order.Len() == 0 {
 		return nil
 	}
 	out := make([]TranscriptLiveToolStart, 0, l.order.Len())
 	for node := l.order.Front(); node != nil; node = node.Next() {
-		callID := node.Value.(runtimeids.ToolCallID)
-		if start, ok := l.inFlight[callID]; ok {
-			out = append(out, cloneTranscriptLiveToolStart(start))
-		}
+		out = append(out, cloneTranscriptLiveToolStart(node.Value.(TranscriptLiveToolStart)))
 	}
 	return out
 }
 
 func (l *transcriptLiveToolLedger) Lookup(callID runtimeids.ToolCallID) (TranscriptLiveToolStart, bool) {
-	if l == nil {
-		return TranscriptLiveToolStart{}, false
-	}
-	if callID == "" {
-		return TranscriptLiveToolStart{}, false
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	start, ok := l.inFlight[callID]
-	if !ok {
+	node := l.nodes[callID]
+	if node == nil {
 		return TranscriptLiveToolStart{}, false
 	}
-	return cloneTranscriptLiveToolStart(start), true
+	return cloneTranscriptLiveToolStart(node.Value.(TranscriptLiveToolStart)), true
 }
 
-func (l *transcriptLiveToolLedger) Seed(starts []TranscriptLiveToolStart) {
-	if l == nil || len(starts) == 0 {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.inFlight == nil {
-		l.inFlight = make(map[runtimeids.ToolCallID]TranscriptLiveToolStart, len(starts))
-	}
-	if l.order == nil {
-		l.order = list.New()
-	}
-	if l.nodes == nil {
-		l.nodes = make(map[runtimeids.ToolCallID]*list.Element)
-	}
-	for _, start := range starts {
-		normalized, err := normalizeTranscriptLiveToolStart(start)
-		if err != nil {
-			continue
-		}
-		if _, exists := l.inFlight[normalized.ToolCallID]; !exists {
-			l.inFlight[normalized.ToolCallID] = normalized
-			l.nodes[normalized.ToolCallID] = l.order.PushBack(normalized.ToolCallID)
-		}
-	}
-}
-
-func normalizeTranscriptLiveToolStart(start TranscriptLiveToolStart) (TranscriptLiveToolStart, error) {
-	normalized := TranscriptLiveToolStart{
-		OutputIndex:  textutil.Pointer(start.OutputIndex),
-		StepID:       strings.TrimSpace(start.StepID),
-		ToolCallID:   start.ToolCallID,
-		ToolName:     strings.TrimSpace(start.ToolName),
-		Presentation: cloneTranscriptToolCallMeta(start.Presentation),
-	}
-	if err := normalized.ToolCallID.Validate(); err != nil {
+func transcriptLiveToolStartFromCall(stepID string, call llm.ToolCall) (TranscriptLiveToolStart, error) {
+	if err := call.ID.Validate(); err != nil {
 		return TranscriptLiveToolStart{}, fmt.Errorf("%w: %w", ErrMissingProviderToolCallID, err)
 	}
-	return normalized, nil
-}
-
-func transcriptLiveToolStartFromCall(stepID string, call llm.ToolCall) TranscriptLiveToolStart {
-	start, err := transcriptLiveToolStartFromCallChecked(stepID, call)
-	if err != nil {
-		panic(err)
-	}
-	return start
-}
-
-func transcriptLiveToolStartFromCallChecked(stepID string, call llm.ToolCall) (TranscriptLiveToolStart, error) {
-	presentation, err := transcriptToolCallMetaChecked(call, "")
+	projection, err := projectToolCallTranscriptPresentation(call, "", callArgumentsExecutable)
 	if err != nil {
 		return TranscriptLiveToolStart{}, fmt.Errorf("project live tool start: %w", err)
 	}
@@ -192,7 +104,7 @@ func transcriptLiveToolStartFromCallChecked(stepID string, call llm.ToolCall) (T
 		StepID:       strings.TrimSpace(stepID),
 		ToolCallID:   call.ID,
 		ToolName:     strings.TrimSpace(call.Name),
-		Presentation: presentation,
+		Presentation: projection.meta,
 	}, nil
 }
 

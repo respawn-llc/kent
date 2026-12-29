@@ -32,19 +32,17 @@ func TestCommittedCacheResponseObserverFailureRetainsLineage(t *testing.T) {
 		return snapshot.Meta.LastSequence > baselineSequence+1
 	}, observerErr)
 
-	if _, err := generateTestActiveStep(
-		context.Background(),
+	if _, err := generateInActiveTestRun(
+		t, context.Background(),
 		engine,
-		"first",
 		client,
 		cacheLineageRequest("conversation", transcript.CacheWarningScopeConversation, "alpha"),
 	); !errors.Is(err, observerErr) {
 		t.Fatalf("first cache observation error = %v, want observer error", err)
 	}
-	if _, err := generateTestActiveStep(
-		context.Background(),
+	if _, err := generateInActiveTestRun(
+		t, context.Background(),
 		engine,
-		"second",
 		client,
 		cacheLineageRequest("conversation", transcript.CacheWarningScopeConversation, "beta"),
 	); err != nil {
@@ -66,19 +64,17 @@ func TestVerboseCacheReuseDropPersistsTypedWarning(t *testing.T) {
 		CacheWarningMode: config.CacheWarningModeVerbose,
 	})
 
-	if _, err := generateTestActiveStep(
-		context.Background(),
+	if _, err := generateInActiveTestRun(
+		t, context.Background(),
 		engine,
-		"first",
 		client,
 		cacheLineageRequest("conversation", transcript.CacheWarningScopeConversation, "alpha"),
 	); err != nil {
 		t.Fatalf("first cache observation: %v", err)
 	}
-	if _, err := generateTestActiveStep(
-		context.Background(),
+	if _, err := generateInActiveTestRun(
+		t, context.Background(),
 		engine,
-		"second",
 		client,
 		cacheLineageRequest("conversation", transcript.CacheWarningScopeConversation, "alpha", "omega"),
 	); err != nil {
@@ -108,7 +104,7 @@ func TestReviewerCacheLineagePersistsScopedWarning(t *testing.T) {
 		cacheLineageRequest("reviewer", transcript.CacheWarningScopeReviewer, "gamma"),
 	}
 	for index, request := range requests {
-		if _, err := generateTestActiveStep(context.Background(), engine, "cache-lineage", client, request); err != nil {
+		if _, err := generateInActiveTestRun(t, context.Background(), engine, client, request); err != nil {
 			t.Fatalf("cache observation %d: %v", index, err)
 		}
 	}
@@ -126,7 +122,7 @@ func TestRebuiltAgentModelChangeWarnsAtDispatch(t *testing.T) {
 	key := store.Meta().SessionID
 	for _, contents := range [][]string{{"first"}, {"first", "second"}} {
 		request := cacheLineageRequest(key, transcript.CacheWarningScopeConversation, contents...)
-		if _, err := generateTestActiveStep(t.Context(), engine, "original-agent", client, request); err != nil {
+		if _, err := generateInActiveTestRun(t, t.Context(), engine, client, request); err != nil {
 			t.Fatalf("original Agent dispatch: %v", err)
 		}
 	}
@@ -147,7 +143,7 @@ func TestRebuiltAgentModelChangeWarnsAtDispatch(t *testing.T) {
 	for _, contents := range [][]string{{"first", "second", "third"}, {"first", "second", "third", "fourth"}} {
 		request := cacheLineageRequest(key, transcript.CacheWarningScopeConversation, contents...)
 		request.Model = "gpt-6-astra"
-		if _, err := generateTestActiveStep(t.Context(), replacement, "replacement-agent", replacementClient, request); err != nil {
+		if _, err := generateInActiveTestRun(t, t.Context(), replacement, replacementClient, request); err != nil {
 			t.Fatalf("replacement Agent dispatch: %v", err)
 		}
 	}

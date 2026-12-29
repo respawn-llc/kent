@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"core/internal/testharness/testsetup"
 	"core/server/workflow"
 )
 
@@ -75,10 +76,8 @@ func TestCreateTaskWithDependencyIntentsRollsBackOneInvalidRelationshipAmongVali
 	workflowID := createValidWorkflow(t, ctx, store)
 	linkWorkflow(t, ctx, store, binding.ProjectID, workflowID, true)
 	validRelated := createTask(t, ctx, store, CreateTaskRequest{ProjectID: binding.ProjectID, WorkflowID: &workflowID, Title: "Valid related", Body: "Body"})
-	otherBinding, err := store.metadata.RegisterWorkspaceBinding(ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	otherBinding := testsetup.ProjectForWorkspace(t, store.metadata, t.TempDir())
+
 	otherWorkflowID := createValidWorkflow(t, ctx, store)
 	linkWorkflow(t, ctx, store, otherBinding.ProjectID, otherWorkflowID, true)
 	invalidRelated := createTask(t, ctx, store, CreateTaskRequest{ProjectID: otherBinding.ProjectID, WorkflowID: &otherWorkflowID, Title: "Other", Body: "Body"})

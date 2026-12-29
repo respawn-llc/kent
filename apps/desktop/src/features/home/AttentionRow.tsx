@@ -7,10 +7,15 @@ import {
   formatRelativeTime,
   useAppServices,
   useNativeChatOpening,
-  usePathFormatter,
   type SessionChatTarget,
 } from "@/app-facade";
-import { IconTooltipButton, Item, ItemContent, PromptAccessTargets } from "@/ui";
+import {
+  attentionFileApproval,
+  attentionTaskInterrupted,
+  attentionTaskTitle,
+  attentionWorkflowApproval,
+} from "@/i18n";
+import { IconTooltipButton, Item, ItemContent } from "@/ui";
 import { attentionChatTarget } from "./attentionChatTarget";
 
 export const AttentionRow = memo(function AttentionRow({
@@ -21,13 +26,7 @@ export const AttentionRow = memo(function AttentionRow({
   const { t } = useTranslation();
   const { nativeBridge } = useAppServices();
   const nativeChat = useNativeChatOpening();
-  const message =
-    item.kind === "question"
-      ? item.question.question
-      : (item.message ??
-        (item.kind === "approval"
-          ? t("app.attention.approvalFallback")
-          : t("app.attention.interruptedCurrentNodeFallback")));
+  const subtitle = attentionSubtitle(item, t);
   const chatTarget = attentionChatTarget(item);
   const nativeWindowsAvailable = nativeBridge.capabilities.dialogWindows;
   const nativeOpening = chatTarget !== null && nativeChat.pendingSessionID === chatTarget.sessionID;
@@ -39,7 +38,7 @@ export const AttentionRow = memo(function AttentionRow({
     <div className="group/attention relative min-w-0" data-testid="attention-row">
       <Item
         className="absolute inset-0 h-full group-hover/attention:bg-[var(--color-island-1)]"
-        aria-label={`${item.taskShortID} ${item.taskTitle}`}
+        aria-label={attentionTaskTitle(t, item.taskShortID, item.taskTitle)}
         onClick={() => {
           onTaskDetail(item);
         }}
@@ -69,11 +68,12 @@ export const AttentionRow = memo(function AttentionRow({
             </span>
           )}
         </div>
-        <AttentionBody item={item} message={message} />
+        <span className="min-w-0 line-clamp-2 break-words text-sm text-[var(--color-muted)]">{subtitle}</span>
+        <span className="text-xs text-[var(--color-muted)]">{formatRelativeTime(item.occurredAt)}</span>
       </ItemContent>
     </div>
   );
-}, attentionRowPropsEqual);
+});
 
 type AttentionRowProps = Readonly<{
   item: AttentionItem;
@@ -96,54 +96,19 @@ function AttentionHeader({ item }: Readonly<{ item: AttentionItem }>) {
   );
 }
 
-function AttentionBody({ item, message }: Readonly<{ item: AttentionItem; message: string | null }>) {
-  const formatPath = usePathFormatter();
-  return (
-    <>
-      {item.kind === "question" &&
-      item.question.kind === "approval" &&
-      item.question.accessTargets.length > 0 ? (
-        <div className="min-w-0 line-clamp-2 break-words text-sm text-[var(--color-muted)]">
-          <PromptAccessTargets targets={item.question.accessTargets} formatPath={formatPath} />
-        </div>
-      ) : (
-        <span className="min-w-0 line-clamp-2 break-words text-sm text-[var(--color-muted)]">{message}</span>
-      )}
-      <span className="text-xs text-[var(--color-muted)]">{formatRelativeTime(item.occurredAt)}</span>
-    </>
-  );
-}
-
-function attentionRowPropsEqual(previous: AttentionRowProps, next: AttentionRowProps): boolean {
-  return (
-    previous.onTaskDetail === next.onTaskDetail &&
-    previous.onSessionChat === next.onSessionChat &&
-    attentionItemsEqual(previous.item, next.item)
-  );
-}
-
-function attentionItemsEqual(previous: AttentionItem, next: AttentionItem): boolean {
-  if (previous.kind !== next.kind) {
-    return false;
+function attentionSubtitle(item: AttentionItem, t: ReturnType<typeof useTranslation>["t"]): string | null {
+  switch (item.kind) {
+    case "question":
+      return item.question.kind === "approval" && item.question.accessTargets.length > 0
+        ? attentionFileApproval(t, item.question.accessTargets.length)
+        : item.question.question;
+    case "approval":
+      return attentionWorkflowApproval(
+        t,
+        item.approvalSnapshot.sourceNodeName,
+        item.approvalSnapshot.targets.map((target) => target.displayName),
+      );
+    case "interrupted_current_node":
+      return attentionTaskInterrupted(t, item.taskShortID);
   }
-  const sameMessage =
-    previous.kind === "question"
-      ? next.kind === "question" && previous.question.question === next.question.question
-      : next.kind !== "question" && previous.message === next.message;
-  return (
-    previous.id === next.id &&
-    previous.taskID === next.taskID &&
-    previous.taskShortID === next.taskShortID &&
-    previous.taskTitle === next.taskTitle &&
-    sameMessage &&
-    previous.occurredAt === next.occurredAt &&
-    attentionChatTargetsEqual(attentionChatTarget(previous), attentionChatTarget(next))
-  );
-}
-
-function attentionChatTargetsEqual(
-  previous: ReturnType<typeof attentionChatTarget>,
-  next: ReturnType<typeof attentionChatTarget>,
-): boolean {
-  return previous?.projectID === next?.projectID && previous?.sessionID === next?.sessionID;
 }

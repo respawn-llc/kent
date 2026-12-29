@@ -8,6 +8,7 @@ import (
 
 	"core/server/tools"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 )
 
 func TestClientInputIdentitySurvivesDeliveryAndReopen(t *testing.T) {
@@ -46,19 +47,19 @@ func TestClientInputIdentitySurvivesDeliveryAndReopen(t *testing.T) {
 	pendingWorkTestWait(t, started, "held provider")
 	ids := []string{runtimeids.NewQueueItemID().String(), runtimeids.NewQueueItemID().String()}
 	for _, id := range ids {
-		item, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), id, "identical", nil)
+		item, _, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), id, "identical", nil)
 		pendingWorkTestNoError(t, err)
 		if !accepted || item.ID != id {
 			t.Fatalf("admission replaced caller identity: item=%+v accepted=%t", item, accepted)
 		}
 	}
-	_, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), ids[0], "replacement", nil)
+	_, _, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), ids[0], "replacement", nil)
 	if accepted || !errors.Is(err, errDuplicateQueuedUserMessageID) {
 		t.Fatalf("duplicate active identity: accepted=%t err=%v", accepted, err)
 	}
-	_, err = engine.QueueUserInput(t.Context(), QueuedUserInput{
+	_, err = engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, QueuedUserInput{
 		ID: ids[0], ExecutionText: "replacement", CanonicalPresentation: "replacement",
-	})
+	}, nil)
 	if !errors.Is(err, errDuplicateQueuedUserMessageID) {
 		t.Fatalf("Queue replaced active Steer identity: %v", err)
 	}
@@ -108,7 +109,7 @@ func TestClientInputIdentitySurvivesDeliveryAndReopen(t *testing.T) {
 func TestQueuedUserInputRejectsMissingOrMalformedIdentity(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{})
 	for _, id := range []string{"", "invalid", "018f3f8c-5b1a-7b72-8cb9-01af2c01a7e8", " " + runtimeids.NewQueueItemID().String(), "540A27AA-1E97-4696-8483-6D528FF8BBDD"} {
-		_, err := engine.QueueUserInput(t.Context(), QueuedUserInput{ID: id, ExecutionText: "input", CanonicalPresentation: "input"})
+		_, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, QueuedUserInput{ID: id, ExecutionText: "input", CanonicalPresentation: "input"}, nil)
 		if err == nil {
 			t.Fatalf("accepted invalid identity %q", id)
 		}

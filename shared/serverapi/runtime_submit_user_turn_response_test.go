@@ -19,20 +19,13 @@ func TestRuntimeSubmitUserTurnResponseValidatesTypedOutcome(t *testing.T) {
 		{
 			name: "valid queued",
 			response: &runtimepb.SubmitUserTurnSuccess{Result: &runtimepb.SubmitUserTurnSuccess_Queued{
-				Queued: &runtimepb.SubmitUserTurnQueued{Steered: true, QueueItemId: runtimeids.NewQueueItemID().String()},
+				Queued: &runtimepb.SubmitUserTurnQueued{QueueItemId: runtimeids.NewQueueItemID().String()},
 			}},
 		},
 		{
 			name: "queued requires queue identity",
 			response: &runtimepb.SubmitUserTurnSuccess{Result: &runtimepb.SubmitUserTurnSuccess_Queued{
-				Queued: &runtimepb.SubmitUserTurnQueued{Steered: true},
-			}},
-			wantErr: true,
-		},
-		{
-			name: "queued must be steered",
-			response: &runtimepb.SubmitUserTurnSuccess{Result: &runtimepb.SubmitUserTurnSuccess_Queued{
-				Queued: &runtimepb.SubmitUserTurnQueued{QueueItemId: runtimeids.NewQueueItemID().String()},
+				Queued: &runtimepb.SubmitUserTurnQueued{},
 			}},
 			wantErr: true,
 		},

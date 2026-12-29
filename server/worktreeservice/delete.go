@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"core/server/metadata"
@@ -28,33 +27,25 @@ func (s *Service) deleteWorktree(ctx context.Context, req *worktreepb.DeleteRequ
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	workspaceCtx := management.binding
 	resolution, err := s.resolveWorktreeSelector(ctx, workspaceCtx, req.Selector)
 	if err != nil {
-		release()
 		return nil, err
 	}
-	if _, err := deletionSelector(resolution.match.entry); err != nil {
-		release()
+	entry := resolution.match.entry
+	if _, err := deletionSelector(entry); err != nil {
 		return nil, err
 	}
-	defer release()
-	result, err := s.executeDeleteLocked(ctx, workspaceCtx, resolution.match.entry, req)
-	if err != nil {
-		return nil, err
+	var record *metadata.WorktreeRecord
+	if id := topologyWorktreeID(entry); id != nil {
+		stored, err := s.metadata.GetWorktreeRecordByID(ctx, *id)
+		if err != nil {
+			return nil, err
+		}
+		record = &stored
 	}
-	return result, nil
-}
-
-func (s *Service) executeDeleteLocked(
-	ctx context.Context,
-	workspaceCtx metadata.Binding,
-	entry *worktreepb.TopologyEntry,
-	req *worktreepb.DeleteRequest,
-) (result *worktreepb.DeleteSuccess, resultErr error) {
-	var retargeted uint64
-	defer func() { resultErr = deletionProgressError(retargeted, resultErr) }()
-	target, record, err := s.deleteTarget(ctx, workspaceCtx, entry)
+	target, err := deletionTarget(entry, record)
 	if err != nil {
 		return nil, err
 	}
@@ -62,39 +53,23 @@ func (s *Service) executeDeleteLocked(
 	if err != nil {
 		return nil, err
 	}
-	var targetRoot *string
-	if target != nil {
-		targetRoot = &target.record.CanonicalRoot
-	} else if record != nil {
-		targetRoot = &record.CanonicalRoot
-	}
-	if err := s.checkDeleteTargetActivity(ctx, record, targetRoot, s.authority.HasBlockingWorktreeDeleteActivity); err != nil {
+	if err := s.checkDeleteTargetActivity(ctx, record, target.root(), s.authority.HasBlockingWorktreeDeleteActivity); err != nil {
 		return nil, err
 	}
 	if err := s.ensureDeleteFolderRemovalAuthorized(ctx, entry, req.ForceFolderRemoval); err != nil {
 		return nil, err
 	}
-	if record != nil {
-		retargeted, err = s.retargetDeleteSessions(ctx, workspaceCtx, *record)
-		if err != nil {
-			return nil, err
-		}
-	}
-	leftoverRoot := missingLeftoverRoot(entry)
-	if err := s.checkDeleteBackgroundProcesses(targetRoot); err != nil {
+	retargeted, err := s.removeWorktree(ctx, workspaceCtx, target, req.ForceFolderRemoval)
+	if err != nil {
 		return nil, err
 	}
-	if target != nil {
-		if err := s.git.Remove(ctx, workspaceCtx.CanonicalRoot, target.record.CanonicalRoot, req.ForceFolderRemoval); err != nil {
-			return nil, err
-		}
-	}
+	leftoverRoot := missingLeftoverRoot(entry)
 	if record != nil && !retainRecord {
 		if err := s.metadata.DeleteWorktreeRecordByID(ctx, record.ID); err != nil {
-			return nil, err
+			return nil, deletionProgressError(retargeted, err)
 		}
 	}
-	cleanup := s.cleanupDeletedBranch(ctx, workspaceCtx.CanonicalRoot, entry, record, req.BranchCleanupPolicy)
+	cleanup := s.cleanupDeletedBranch(ctx, workspaceCtx.CanonicalRoot, target, req.BranchCleanupPolicy)
 	return &worktreepb.DeleteSuccess{Cleanup: cleanup, LeftoverRoot: leftoverRoot}, nil
 }
 
@@ -120,46 +95,54 @@ func (s *Service) ensureDeleteFolderRemovalAuthorized(
 	return nil
 }
 
-func (s *Service) deleteTarget(
-	ctx context.Context,
-	workspaceCtx metadata.Binding,
-	entry *worktreepb.TopologyEntry,
-) (*syncedWorktree, *metadata.WorktreeRecord, error) {
+type worktreeDeletion struct {
+	record *metadata.WorktreeRecord
+	live   *GitWorktree
+}
+
+func (target worktreeDeletion) root() string {
+	if target.record != nil {
+		return target.record.CanonicalRoot
+	}
+	return target.live.Root
+}
+
+func deletionTarget(entry *worktreepb.TopologyEntry, record *metadata.WorktreeRecord) (worktreeDeletion, error) {
+	target := worktreeDeletion{record: record}
+	var facts *worktreepb.GitFacts
 	switch {
 	case entry.GetRegistered() != nil:
-		record, err := s.metadata.GetWorktreeRecordByID(ctx, entry.GetRegistered().GetKent().GetWorktreeId())
-		if err != nil {
-			return nil, nil, err
-		}
-		gitEntry, err := gitWorktreeFromFacts(entry.GetRegistered().GetGit())
-		if err != nil {
-			return nil, nil, err
-		}
-		target := syncedWorktree{record: record, git: gitEntry}
-		return &target, &record, nil
+		facts = entry.GetRegistered().GetGit()
 	case entry.GetExternal() != nil:
-		gitEntry, err := gitWorktreeFromFacts(entry.GetExternal().GetGit())
-		if err != nil {
-			return nil, nil, err
-		}
-		target := syncedWorktree{
-			record: metadata.WorktreeRecord{
-				WorkspaceID:   workspaceCtx.WorkspaceID,
-				CanonicalRoot: entry.GetExternal().GetGit().GetCanonicalRoot(),
-				DisplayName:   filepath.Base(entry.GetExternal().GetGit().GetCanonicalRoot()),
-			},
-			git: gitEntry,
-		}
-		return &target, nil, nil
+		facts = entry.GetExternal().GetGit()
 	case entry.GetMissing() != nil:
-		record, err := s.metadata.GetWorktreeRecordByID(ctx, entry.GetMissing().GetKent().GetWorktreeId())
-		if err != nil {
-			return nil, nil, err
-		}
-		return nil, &record, nil
+		return target, nil
 	default:
-		return nil, nil, errors.New("worktree topology variant is invalid")
+		return target, errors.New("worktree topology variant is invalid")
 	}
+	live, err := gitWorktreeFromFacts(facts)
+	if err != nil {
+		return target, err
+	}
+	target.live = &live
+	return target, nil
+}
+
+func (s *Service) removeWorktree(ctx context.Context, workspace metadata.Binding, target worktreeDeletion, force bool) (moved uint64, err error) {
+	defer func() { err = deletionProgressError(moved, err) }()
+	if target.record != nil {
+		moved, err = s.retargetDeleteSessions(ctx, workspace, *target.record)
+		if err != nil {
+			return moved, err
+		}
+	}
+	if err := s.checkDeleteBackgroundProcesses(target.root()); err != nil {
+		return moved, err
+	}
+	if target.live != nil {
+		return moved, s.git.Remove(ctx, workspace.CanonicalRoot, target.root(), force)
+	}
+	return moved, nil
 }
 
 func (s *Service) retainManagedTaskWorktreeRecord(ctx context.Context, record *metadata.WorktreeRecord) (bool, error) {
@@ -179,14 +162,14 @@ func (s *Service) retainManagedTaskWorktreeRecord(ctx context.Context, record *m
 func (s *Service) checkDeleteTargetActivity(
 	ctx context.Context,
 	record *metadata.WorktreeRecord,
-	worktreeRoot *string,
+	worktreeRoot string,
 	hasBlockingActivity func(context.Context, string) (bool, error),
 ) error {
 	if hasBlockingActivity == nil {
 		return errors.New("delete Runtime activity check is required")
 	}
-	if worktreeRoot != nil && strings.TrimSpace(*worktreeRoot) == "" {
-		return errors.New("delete target root must not be blank when present")
+	if strings.TrimSpace(worktreeRoot) == "" {
+		return errors.New("delete target root is required")
 	}
 	if err := s.checkDeleteBackgroundProcesses(worktreeRoot); err != nil {
 		return err
@@ -230,11 +213,11 @@ func (s *Service) checkDeleteTargetActivity(
 	return nil
 }
 
-func (s *Service) checkDeleteBackgroundProcesses(worktreeRoot *string) error {
-	if worktreeRoot == nil || s.processes == nil {
+func (s *Service) checkDeleteBackgroundProcesses(worktreeRoot string) error {
+	if s.processes == nil {
 		return nil
 	}
-	canonicalTarget, err := config.CanonicalWorkspaceRoot(*worktreeRoot)
+	canonicalTarget, err := config.CanonicalWorkspaceRoot(worktreeRoot)
 	if err != nil {
 		return errors.Join(worktreecontract.ErrWorktreeBlocked, err)
 	}
@@ -265,14 +248,18 @@ func missingLeftoverRoot(entry *worktreepb.TopologyEntry) *string {
 func (s *Service) cleanupDeletedBranch(
 	ctx context.Context,
 	workspaceRoot string,
-	entry *worktreepb.TopologyEntry,
-	record *metadata.WorktreeRecord,
+	target worktreeDeletion,
 	policy worktreepb.BranchCleanupMode,
 ) *worktreepb.BranchCleanupOutcome {
-	gitEntry, live, err := branchCleanupGitEntry(entry, record)
-	if err != nil {
-		return &worktreepb.BranchCleanupOutcome{
-			Kind: worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_NOT_APPLICABLE,
+	record, live := target.record, target.live
+	var gitEntry GitWorktree
+	if live != nil {
+		gitEntry = *live
+	} else {
+		var err error
+		gitEntry, err = worktreeGitMetadataFromRecord(*record)
+		if err != nil {
+			return &worktreepb.BranchCleanupOutcome{Kind: worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_NOT_APPLICABLE}
 		}
 	}
 	branchName, named := worktreeNamedBranch(gitEntry)
@@ -330,33 +317,5 @@ func (s *Service) cleanupDeletedBranch(
 	return &worktreepb.BranchCleanupOutcome{
 		Kind:       worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_DELETED,
 		BranchName: &branchName,
-	}
-}
-
-func branchCleanupGitEntry(
-	entry *worktreepb.TopologyEntry,
-	record *metadata.WorktreeRecord,
-) (GitWorktree, *GitWorktree, error) {
-	switch {
-	case entry.GetRegistered() != nil:
-		live, err := gitWorktreeFromFacts(entry.GetRegistered().GetGit())
-		if err != nil {
-			return GitWorktree{}, nil, err
-		}
-		return live, &live, nil
-	case entry.GetExternal() != nil:
-		live, err := gitWorktreeFromFacts(entry.GetExternal().GetGit())
-		if err != nil {
-			return GitWorktree{}, nil, err
-		}
-		return live, &live, nil
-	case entry.GetMissing() != nil:
-		if record == nil {
-			return GitWorktree{}, nil, nil
-		}
-		persisted, err := worktreeGitMetadataFromRecord(*record)
-		return persisted, nil, err
-	default:
-		return GitWorktree{}, nil, errors.New("worktree topology variant is invalid")
 	}
 }

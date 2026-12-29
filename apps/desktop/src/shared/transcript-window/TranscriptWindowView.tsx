@@ -71,7 +71,7 @@ const transcriptContentClassName = "mx-auto w-full max-w-[var(--chat-content-max
 const noLocalMessages: NonNullable<TranscriptWindowViewProps["localMessages"]> = [];
 
 function presentationKey(item: ViewItem): string {
-  const id = item.kind === "user" ? item.value.QueueItemIDs[0] : undefined;
+  const id = item.kind === "user" ? item.value.queueItemIds[0] : undefined;
   return id === undefined ? item.key : `input:${id}`;
 }
 
@@ -217,7 +217,7 @@ function useHistoryViewportObserver(
     (visible: readonly ViewItem[], edges: Readonly<Record<TranscriptDirection, boolean>>) => {
       onInput({
         kind: "history-viewport",
-        rows: visible.flatMap((item) => visibleCommittedRows(item).map(({ Locator }) => ({ Locator }))),
+        rows: visible.flatMap((item) => visibleCommittedRows(item).map(({ locator }) => ({ locator }))),
         ...(snapshot?.showsLive && visible.some(isLiveTailRow) ? { liveRowsVisible: true } : {}),
         ...(snapshot?.thinkingStatus != null && visible.some((item) => item.kind === "status")
           ? { thinkingStatusVisible: true }
@@ -274,7 +274,7 @@ function captureReadingAnchor(visible: readonly VisibleReadingItem<ViewItem>[]) 
     top,
   }));
   if (captured.length === 0) return null;
-  const locator = visible.flatMap(({ item }) => visibleCommittedRows(item))[0]?.Locator;
+  const locator = visible.flatMap(({ item }) => visibleCommittedRows(item))[0]?.locator;
   return (current: readonly ViewItem[]) => resolveReadingAnchor(captured, locator, current);
 }
 
@@ -285,7 +285,7 @@ function resolveReadingAnchor(
     message: boolean;
     top: number;
   }>[],
-  locator: ReturnType<typeof visibleCommittedRows>[number]["Locator"] | undefined,
+  locator: ReturnType<typeof visibleCommittedRows>[number]["locator"] | undefined,
   current: readonly ViewItem[],
 ) {
   const keys = new Map(current.map((item) => [presentationKey(item), item] as const));
@@ -306,7 +306,7 @@ function resolveReadingAnchor(
   for (const item of current) {
     if (!isMessage(item)) continue;
     // The projected live messages follow the committed portion of the window.
-    if (!("row" in item) || compareTranscriptLocators(item.row.Locator, locator) >= 0) {
+    if (!("row" in item) || compareTranscriptLocators(item.row.locator, locator) >= 0) {
       return { key: presentationKey(item), top: 0 };
     }
     predecessor = item;
@@ -417,7 +417,7 @@ function transcriptViewItems(
   localMessages: NonNullable<TranscriptWindowViewProps["localMessages"]>,
 ): readonly TranscriptSourceItem[] {
   const committedIDs = new Set(
-    snapshot?.items.flatMap((item) => (item.kind === "user" ? item.value.QueueItemIDs : [])) ?? [],
+    snapshot?.items.flatMap((item) => (item.kind === "user" ? item.value.queueItemIds : [])) ?? [],
   );
   const previews: readonly TranscriptSourceItem[] =
     snapshot?.newer.cursor != null
@@ -493,7 +493,7 @@ function groupAdjacentReasoningMembers(
     while (nextIndex < items.length) {
       const next = items[nextIndex];
       if (next === undefined) throw new Error("Transcript view item disappeared during grouping.");
-      if (next.kind !== "reasoning_trace" || next.value.StepID !== item.value.StepID) break;
+      if (next.kind !== "reasoning_trace" || reasoningStep(next) !== reasoningStep(item)) break;
       members.push(next);
       nextIndex += 1;
     }
@@ -511,6 +511,10 @@ function indexPreviousGroupMembers(
     for (const key of group.memberKeys) indexed.set(key, group);
   }
   return indexed;
+}
+
+function reasoningStep(item: ReasoningTraceItem): string {
+  return item.state === "committed" ? item.value.stepId : item.value.StepID;
 }
 
 function indexCurrentReasoningGroups(items: readonly GroupableTranscriptItem[]): ReadonlyMap<string, number> {
@@ -660,7 +664,7 @@ function insertGapBoundaries(
   if (!gaps?.length) return items;
   return items.flatMap<TranscriptSourceItem>((item) => {
     if (!("row" in item)) return [item];
-    const adjacent = gaps.filter(({ anchor }) => compareTranscriptLocators(anchor, item.row.Locator) === 0);
+    const adjacent = gaps.filter(({ anchor }) => compareTranscriptLocators(anchor, item.row.locator) === 0);
     if (adjacent.length === 0) return [item];
     const placement: Record<"before" | "after", AuxiliaryItem[]> = { before: [], after: [] };
     for (const gap of adjacent) {

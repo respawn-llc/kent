@@ -28,14 +28,17 @@ type pendingConnection struct {
 }
 
 func (s *BootstrapService) GetConnections(_ context.Context, req *authpb.GetConnectionsRequest) (*authpb.ConnectionCatalog, error) {
-	app, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: s.connections.root})
+	app, err := s.connections.globalConfig()
 	if err != nil {
 		return nil, err
 	}
 	result := &authpb.ConnectionCatalog{}
 	result.DefaultSelection = protoapi.ConnectionSelectionToProto(app.Settings.Connection)
 	for _, id := range slices.Sorted(maps.Keys(app.Settings.Connections)) {
-		result.Connections = append(result.Connections, protoapi.ConnectionToProto(id, app.Settings.Connections[id]))
+		definition := app.Settings.Connections[id]
+		entry := protoapi.ConnectionToProto(id, definition)
+		entry.GenerationEligible = definition.Protocol.SupportsGeneration()
+		result.Connections = append(result.Connections, entry)
 	}
 	if pending := s.pending.Load(); pending != nil {
 		result.PendingSetup = protoapi.ConnectionToProto(pending.id, pending.definition)
@@ -45,7 +48,7 @@ func (s *BootstrapService) GetConnections(_ context.Context, req *authpb.GetConn
 		if err != nil {
 			return nil, err
 		}
-		workspace, resolveErr := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Loaders{}).Resolve(*req.WorkspaceRoot)
+		workspace, resolveErr := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, s.connections.LoadWorkspace).Resolve(*req.WorkspaceRoot)
 		err = errors.Join(resolveErr, store.Close())
 		if err != nil {
 			return nil, err
@@ -79,6 +82,9 @@ func (s *BootstrapService) ConfigureConnection(_ context.Context, req *authpb.Co
 		id, definition, err := protoapi.ConnectionFromProto(change.PendingSetup)
 		if err != nil {
 			return nil, err
+		}
+		if !definition.Protocol.SupportsGeneration() {
+			return nil, &config.ConnectionReferenceError{Connection: &id}
 		}
 		s.pending.Store(&pendingConnection{id: id, definition: definition})
 	case *authpb.ConfigureConnectionRequest_DiscardSetup:
@@ -232,7 +238,7 @@ func (s *BootstrapService) targetSnapshot(ctx context.Context, target *authpb.Co
 }
 
 func (s *BootstrapService) requireUnusedID(id config.ConnectionID) error {
-	app, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: s.connections.root})
+	app, err := s.connections.globalConfig()
 	if err != nil {
 		return err
 	}

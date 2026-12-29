@@ -10,6 +10,7 @@ import (
 	"core/server/sessionstore/sessiontest"
 	"core/shared/config"
 	"core/shared/protoapi"
+	authpb "core/shared/protoapi/gen/kent/api/auth"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
@@ -114,6 +115,7 @@ func TestSessionChatSettingsReplacementMatchesInteractiveResumeAgentConnection(t
 	settings := read.GetSession()
 	if settings.Settings.SelectedAgent.Role != "worker" || settings.Settings.SelectedAgent.Model != "gpt-6-luna" ||
 		settings.Session.Connection == nil || settings.Session.Connection.ConnectionId != "worker-next" ||
+		settings.Session.Connection.Method != authpb.AuthMethod_AUTH_METHOD_NONE ||
 		settings.ConnectionReplacement == nil || settings.ConnectionReplacement.Current != "worker-next" {
 		t.Fatalf("replacement ignored selected Agent: %+v", settings)
 	}

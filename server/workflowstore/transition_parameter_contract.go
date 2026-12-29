@@ -16,13 +16,6 @@ const (
 	transitionContractContextResolutionDeferred
 )
 
-type transitionContractTargetSessionPolicyMode uint8
-
-const (
-	transitionContractTargetSessionPolicyNotNeeded transitionContractTargetSessionPolicyMode = iota
-	transitionContractTargetSessionPolicyRequired
-)
-
 func (s *Store) planTransitionParameterContract(
 	ctx context.Context,
 	q *sqlitegen.Queries,
@@ -36,27 +29,19 @@ func (s *Store) planTransitionParameterContract(
 	requireExecutionDescriptions bool,
 	contextResolutionMode transitionContractContextResolutionMode,
 ) (workflow.TransitionParameterContract, error) {
-	sessionPolicyRequired := transitionContractTargetSessionPolicyModeForEdge(edge) == transitionContractTargetSessionPolicyRequired
-	if currentSource == nil && sessionPolicyRequired {
-		return workflow.TransitionParameterContract{}, nil
-	}
 	edgeCount := 0
 	for _, candidate := range definition.Edges {
 		if candidate.TransitionGroupID == edge.TransitionGroupID {
 			edgeCount++
 		}
 	}
-	request := workflow.TransitionParameterContractRequest{
-		Edge:                         edge,
-		SourceKind:                   source.Kind(),
-		TargetKind:                   target.Kind(),
-		TargetRole:                   workflow.NodeSubagentRole(target),
-		FanOut:                       edgeCount > 1,
-		Catalog:                      s.roleResolver,
-		RequireExecutionDescriptions: requireExecutionDescriptions,
-	}
-	if !sessionPolicyRequired {
+	request := workflow.NewTransitionParameterContractRequest(edge, source, target, edgeCount > 1, s.roleResolver)
+	request.RequireExecutionDescriptions = requireExecutionDescriptions
+	if !request.NeedsSessionSelection() {
 		return workflow.PlanTransitionParameterContract(request)
+	}
+	if currentSource == nil {
+		return workflow.TransitionParameterContract{}, nil
 	}
 	var retainedSelection *workflow.AgentExecutionSelection
 	if contextResolutionMode == transitionContractContextResolutionDeferred &&
@@ -119,30 +104,4 @@ func (s *Store) planTransitionParameterContract(
 	}
 	request.RetainedSession = retainedSelection
 	return workflow.PlanTransitionParameterContract(request)
-}
-
-func transitionContractTargetSessionPolicyModeForEdge(edge workflow.Edge) transitionContractTargetSessionPolicyMode {
-	for _, parameter := range edge.Parameters {
-		purpose := workflow.CanonicalParameterPurpose(parameter.Purpose)
-		if (purpose == workflow.ParameterPurposeTargetAssignee &&
-			workflow.CanonicalAssigneeSelection(edge.AssigneeSelection) != workflow.AssigneeSelectionPreviousNode) ||
-			(purpose == workflow.ParameterPurposeTargetThinking &&
-				workflow.CanonicalThinkingSelection(edge.ThinkingSelection) != workflow.ThinkingSelectionPreviousNode) ||
-			(purpose != workflow.ParameterPurposeTargetAssignee &&
-				purpose != workflow.ParameterPurposeTargetThinking) {
-			continue
-		}
-		if edge.ContextMode == workflow.ContextModeContinueSession {
-			return transitionContractTargetSessionPolicyRequired
-		}
-	}
-	return transitionContractTargetSessionPolicyNotNeeded
-}
-
-func transitionBranchKeyForCurrentNode(reference workflow.CurrentNodeReference) *workflow.TransitionBranchKey {
-	branchKey, ok := reference.TransitionBranchKey()
-	if !ok {
-		return nil
-	}
-	return &branchKey
 }

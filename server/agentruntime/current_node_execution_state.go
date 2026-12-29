@@ -3,18 +3,16 @@ package runtime
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
-	"core/server/workflow"
 	"core/server/workflowruntime"
-	"core/shared/runtimeids"
 )
 
 type CurrentNodeExecutionBinding struct {
-	engine  *Engine
-	scopeID runtimeids.ExecutionScopeID
-	once    sync.Once
-	err     error
+	state *currentNodeExecutionState
+	once  sync.Once
+	err   error
 }
 
 func (e *Engine) BindCurrentNodeExecution(
@@ -32,108 +30,59 @@ func (e *Engine) BindCurrentNodeExecution(
 	}
 	cloned := cloneCurrentNodeExecutionConfig(config)
 	state.mu.Lock()
+	defer state.mu.Unlock()
 	if state.owner != nil {
-		state.mu.Unlock()
-		return nil, fmt.Errorf("current node execution scope %s cannot publish while scope %s owns the state", cloned.ScopeID, state.owner.scopeID)
+		return nil, fmt.Errorf("current node execution scope %s cannot publish while scope %s owns the state", cloned.ScopeID, state.config.ScopeID)
 	}
 	if state.config != nil && state.config.ScopeID == cloned.ScopeID &&
 		!state.config.Instructions.CurrentNode.Equal(cloned.Instructions.CurrentNode) {
-		state.mu.Unlock()
 		return nil, fmt.Errorf("current node execution scope %s cannot change Current Node", cloned.ScopeID)
 	}
-	state.config = cloned
-	state.delivery = newWorkflowPromptDeliveryState(cloned)
-	state.owner = &currentNodeExecutionOwner{scopeID: cloned.ScopeID}
-	state.mu.Unlock()
-	e.mu.Lock()
-	e.workflowTerminal = WorkflowTerminalState{}
-	e.mu.Unlock()
-	return &CurrentNodeExecutionBinding{engine: e, scopeID: cloned.ScopeID}, nil
+	state.currentNodeExecutionSnapshot = nodeExecutionSnapshot(cloned)
+	state.owner = &CurrentNodeExecutionBinding{state: state}
+	return state.owner, nil
 }
 
 type currentNodeExecutionSnapshot struct {
-	config   *workflowruntime.CurrentNodeExecutionConfig
-	delivery *workflowPromptDeliveryState
+	config     *workflowruntime.CurrentNodeExecutionConfig
+	delivery   *workflowPromptDeliveryState
+	completion *workflowruntime.CompletionResult
 }
 
 type currentNodeExecutionState struct {
-	mu       sync.RWMutex
-	config   *workflowruntime.CurrentNodeExecutionConfig
-	delivery *workflowPromptDeliveryState
-	owner    *currentNodeExecutionOwner
-}
-
-type currentNodeExecutionOwner struct {
-	scopeID runtimeids.ExecutionScopeID
+	mu sync.RWMutex
+	currentNodeExecutionSnapshot
+	owner *CurrentNodeExecutionBinding
 }
 
 func newCurrentNodeExecutionState() *currentNodeExecutionState {
 	return &currentNodeExecutionState{
-		delivery: newWorkflowPromptDeliveryState(nil),
+		currentNodeExecutionSnapshot: nodeExecutionSnapshot(nil),
 	}
+}
+
+func nodeExecutionSnapshot(config *workflowruntime.CurrentNodeExecutionConfig) currentNodeExecutionSnapshot {
+	return currentNodeExecutionSnapshot{config: config, delivery: newWorkflowPromptDeliveryState(config)}
 }
 
 func (b *CurrentNodeExecutionBinding) Close() error {
-	if b == nil || b.engine == nil {
+	if b == nil || b.state == nil {
 		return nil
 	}
 	b.once.Do(func() {
-		state := b.engine.currentNodeExecution
-		if state == nil {
-			b.err = errors.New("current node execution state is unavailable")
+		state := b.state
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		if state.owner != b {
+			b.err = errors.New("current node execution binding does not own the active scope")
 			return
 		}
-		state.mu.Lock()
-		switch {
-		case state.config == nil:
-			b.err = fmt.Errorf("current node execution scope %s is already unbound", b.scopeID)
-		case state.owner == nil:
-			b.err = fmt.Errorf("current node execution scope %s has no binding owner", b.scopeID)
-		case state.owner.scopeID != b.scopeID:
-			b.err = fmt.Errorf(
-				"current node execution scope %s cannot unbind active scope %s",
-				b.scopeID,
-				state.owner.scopeID,
-			)
-		default:
-			state.owner = nil
-		}
-		state.mu.Unlock()
-		if b.err == nil {
-			b.err = b.engine.finishCurrentNodeExecution()
+		state.owner = nil
+		if state.completion != nil {
+			state.currentNodeExecutionSnapshot = nodeExecutionSnapshot(nil)
 		}
 	})
 	return b.err
-}
-
-func (e *Engine) finishCurrentNodeExecution() error {
-	if e == nil {
-		return errors.New("runtime engine is required")
-	}
-	state := e.currentNodeExecution
-	if state == nil {
-		return errors.New("current node execution state is unavailable")
-	}
-	completed := e.WorkflowTerminalState().Completed
-	state.mu.Lock()
-	if state.owner != nil {
-		owner := state.owner.scopeID
-		state.mu.Unlock()
-		return fmt.Errorf("current node execution activation cannot finish while scope %s owns the state", owner)
-	}
-	if completed {
-		if state.config == nil {
-			state.mu.Unlock()
-			return errors.New("completed current node execution has no active config")
-		}
-		state.config = nil
-		state.delivery = newWorkflowPromptDeliveryState(nil)
-	}
-	state.mu.Unlock()
-	e.mu.Lock()
-	e.workflowTerminal = WorkflowTerminalState{}
-	e.mu.Unlock()
-	return nil
 }
 
 func (e *Engine) currentNodeExecutionSnapshot() currentNodeExecutionSnapshot {
@@ -142,10 +91,7 @@ func (e *Engine) currentNodeExecutionSnapshot() currentNodeExecutionSnapshot {
 	}
 	e.currentNodeExecution.mu.RLock()
 	defer e.currentNodeExecution.mu.RUnlock()
-	return currentNodeExecutionSnapshot{
-		config:   e.currentNodeExecution.config,
-		delivery: e.currentNodeExecution.delivery,
-	}
+	return e.currentNodeExecution.currentNodeExecutionSnapshot
 }
 
 func (e *Engine) currentNodeExecutionConfig() (*workflowruntime.CurrentNodeExecutionConfig, bool) {
@@ -173,19 +119,15 @@ func cloneCurrentNodeExecutionConfig(
 		return nil
 	}
 	cloned := *config
-	cloned.Contract.Transitions = append(
-		[]workflowruntime.CompletionTransition(nil),
-		config.Contract.Transitions...,
-	)
-	for index := range cloned.Contract.Transitions {
-		cloned.Contract.Transitions[index].Parameters = append(
-			[]workflow.Parameter(nil),
-			config.Contract.Transitions[index].Parameters...,
-		)
-	}
-	cloned.Instructions.Transitions = append(
-		[]workflowruntime.TransitionInstruction(nil),
-		config.Instructions.Transitions...,
-	)
+	cloned.PromptContract = cloneWorkflowPrompt(config.PromptContract)
 	return &cloned
+}
+
+func cloneWorkflowPrompt(prompt workflowruntime.PromptContract) workflowruntime.PromptContract {
+	prompt.Contract.Transitions = slices.Clone(prompt.Contract.Transitions)
+	for i := range prompt.Contract.Transitions {
+		transition := &prompt.Contract.Transitions[i]
+		transition.Parameters = slices.Clone(transition.Parameters)
+	}
+	return prompt
 }

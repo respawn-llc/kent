@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { CircleX, Gavel } from "lucide-react";
 
-import type { ChatTranscriptCommittedRow } from "@/api";
+import { EntryVisibility, type ChatTranscriptCommittedRow } from "@/api";
 import { StaticMarkdown } from "@/ui/markdown";
 
 import { reviewerFeedbackCopyText } from "./transcriptReviewerPolicy";
@@ -10,12 +10,12 @@ import { TranscriptDiagnosticRow } from "./TranscriptDiagnosticRow";
 
 export function TranscriptReviewerRow({ row }: Readonly<{ row: ChatTranscriptCommittedRow }>) {
   const { t } = useTranslation();
-  if (row.Kind !== "reviewer_feedback" && row.Kind !== "reviewer_error") return null;
-  if (row.Visibility === "hidden") return null;
+  const branch = row.row;
+  if (branch.case !== "reviewerFeedback" && branch.case !== "reviewerError") return null;
+  if (row.visibility === EntryVisibility.HIDDEN) return null;
 
-  if (row.Kind === "reviewer_feedback") {
-    if (row.ReviewerFeedback === null) throw new Error("Reviewer feedback row is missing its payload.");
-    const suggestions = [...row.ReviewerFeedback.Suggestions];
+  if (branch.case === "reviewerFeedback") {
+    const { suggestions, suggestionCount } = branch.value;
     return (
       <TranscriptFlatRow
         body={
@@ -32,16 +32,11 @@ export function TranscriptReviewerRow({ row }: Readonly<{ row: ChatTranscriptCom
         defaultExpanded={false}
         icon={<Gavel className="size-4 text-[var(--color-secondary)]" />}
         iconTone="neutral"
-        summary={t("chatTranscript.reviewerSuggestions", { count: row.ReviewerFeedback.SuggestionCount })}
+        summary={t("chatTranscript.reviewerSuggestions", { count: suggestionCount })}
       />
     );
   }
-  if (row.ReviewerError === null) throw new Error("Reviewer error row is missing its payload.");
   return (
-    <TranscriptDiagnosticRow
-      text={row.ReviewerError.Detail}
-      icon={<CircleX className="size-4" />}
-      tone="error"
-    />
+    <TranscriptDiagnosticRow text={branch.value.detail} icon={<CircleX className="size-4" />} tone="error" />
   );
 }

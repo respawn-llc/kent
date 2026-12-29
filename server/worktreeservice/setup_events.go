@@ -23,8 +23,6 @@ type setupSubscription struct {
 	broker *setupEventBroker
 	id     worktreecontract.SetupOperationID
 	events chan *worktreepb.SetupEvent
-	mu     sync.Mutex
-	closed bool
 }
 
 func newSetupEventBroker() *setupEventBroker {
@@ -65,19 +63,16 @@ func (b *setupEventBroker) Publish(evt *worktreepb.SetupEvent) {
 	}
 	terminal := setupEventTerminal(evt)
 	b.mu.Lock()
-	subscribers := make([]*setupSubscription, 0, len(b.subscribers[id]))
+	defer b.mu.Unlock()
 	for sub := range b.subscribers[id] {
-		subscribers = append(subscribers, sub)
-	}
-	if terminal {
-		delete(b.subscribers, id)
-	}
-	b.mu.Unlock()
-	for _, sub := range subscribers {
-		sub.publish(evt)
-		if terminal {
-			sub.Close()
+		select {
+		case sub.events <- evt:
+			if !terminal {
+				continue
+			}
+		default:
 		}
+		b.closeLocked(sub)
 	}
 }
 
@@ -111,49 +106,22 @@ func (s *setupSubscription) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
-	alreadyClosed := s.closed
-	if !s.closed {
-		s.closed = true
-		close(s.events)
-	}
-	s.mu.Unlock()
-	if !alreadyClosed {
-		s.removeFromBroker()
-	}
+	s.broker.mu.Lock()
+	s.broker.closeLocked(s)
+	s.broker.mu.Unlock()
 	return nil
 }
 
-func (s *setupSubscription) publish(evt *worktreepb.SetupEvent) {
-	if s == nil {
+func (b *setupEventBroker) closeLocked(sub *setupSubscription) {
+	subscribers := b.subscribers[sub.id]
+	if _, active := subscribers[sub]; !active {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return
+	delete(subscribers, sub)
+	close(sub.events)
+	if len(subscribers) == 0 {
+		delete(b.subscribers, sub.id)
 	}
-	select {
-	case s.events <- evt:
-	default:
-		s.closed = true
-		close(s.events)
-		s.removeFromBroker()
-	}
-}
-
-func (s *setupSubscription) removeFromBroker() {
-	if s == nil || s.broker == nil {
-		return
-	}
-	s.broker.mu.Lock()
-	if subscribers := s.broker.subscribers[s.id]; subscribers != nil {
-		delete(subscribers, s)
-		if len(subscribers) == 0 {
-			delete(s.broker.subscribers, s.id)
-		}
-	}
-	s.broker.mu.Unlock()
 }
 
 func (s *Service) SubscribeWorktreeSetup(_ context.Context, req *worktreepb.SetupSubscribeRequest) (SetupSubscription, error) {

@@ -15,10 +15,10 @@ import (
 func TestCurrentEventLogRejectsUnsupportedCacheDigestVersion(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
-	_, _, err := appendTestEvent(t, store, "legacy-request", persistedCacheRequestObserved{
+	_, _, err := appendTestEvent(t, store, "legacy-request", session.CacheRequestObservationRecord{
 		DigestVersion: 999,
-		CacheKey:      "cache-key-1",
-		Scope:         transcript.CacheWarningScopeConversation,
+		CacheKey:      textutil.Value("cache-key-1"),
+		Scope:         textutil.Value(session.CacheScopeConversation),
 		ChunkCount:    1,
 		TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 	})
@@ -45,7 +45,7 @@ func TestGenerateWithRetryClient_DoesNotInventCompactionCauseWithoutPriorLineage
 	client := &fakeClient{responses: []llm.Response{{Usage: llm.Usage{InputTokens: textutil.Value(12), ContextUsage: &llm.ContextUsage{Tokens: 12, MeasurementPoint: llm.ContextMeasurementInput}}}}}
 	eng := mustNewTestEngine(t, reopened, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CacheWarningMode: config.CacheWarningModeVerbose})
 
-	if _, err := generateTestActiveStep(context.Background(), eng, "step-1", client, testPromptCacheRequest(reopened.Meta().SessionID, "beta")); err != nil {
+	if _, err := generateInActiveTestRun(t, context.Background(), eng, client, testPromptCacheRequest(reopened.Meta().SessionID, "beta")); err != nil {
 		t.Fatalf("generate after reopen: %v", err)
 	}
 

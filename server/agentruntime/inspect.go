@@ -26,13 +26,12 @@ func PrepareInspectionRequest(ctx context.Context, eng *Engine, allowTools bool)
 	if _, pending := eng.generationContextSnapshot().(pendingGenerationContext); pending {
 		return llm.Request{}, errors.New("compacted output awaits its first live request; inspection cannot prepare generation context")
 	}
-	eng.ensureOrchestrationCollaborators()
 	stepID := uuid.NewString()
 	if err := eng.ensureMetaContextForRequest(ctx, stepID); err != nil {
 		return llm.Request{}, err
 	}
-	if err := (&defaultStepExecutor{engine: eng}).prepareModelTurn(ctx, stepID); err != nil {
+	if err := eng.stepFlow.prepareModelTurn(ctx, stepID); err != nil {
 		return llm.Request{}, err
 	}
-	return eng.buildContextFreeRequest(ctx, stepID, nil, allowTools)
+	return eng.buildRequest(ctx, nil, allowTools)
 }

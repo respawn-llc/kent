@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { ChatSessionTarget } from "@/api";
-import { useOptionalChatRuntimeSnapshot, type TranscriptRenderItem } from "@/app-facade";
+import { isQuestionTool, useOptionalChatRuntimeSnapshot, type TranscriptRenderItem } from "@/app-facade";
 import { useStableCallback } from "@/ui";
 import { useComposerSurface } from "./ChatComposerSurface";
 import { ChatTranscriptTail } from "./ChatTailSurface";
@@ -78,21 +78,25 @@ function Tool({
   target: ChatSessionTarget;
   effectiveWorkdir: string | null;
 }>) {
-  if (item.display.kind === "question") return <TranscriptAskQuestionSlot row={item.display.row} />;
-  const { presentation } = item.display;
+  if (isQuestionTool(item)) {
+    return item.state === "committed" && item.kind === "tool" ? (
+      <TranscriptAskQuestionSlot tool={item.value} />
+    ) : null;
+  }
   let slotItem: TranscriptToolSlotItem;
   if (item.kind === "tool_call") {
     slotItem = {
       kind: "call",
-      tool: { ...item.value.Call, Presentation: presentation },
+      tool: item.value.Call,
       activity: item.value.Activity === null ? "inactive" : "active",
     };
   } else if (item.state === "live") {
-    slotItem = { kind: "call", tool: { ...item.value, Presentation: presentation }, activity: "active" };
+    slotItem = { kind: "call", tool: item.value, activity: "active" };
   } else {
     slotItem = {
       kind: "committed",
-      row: { ...item.row, Kind: "tool", Tool: { ...item.value, Presentation: presentation } },
+      locator: item.row.locator,
+      tool: item.value,
     };
   }
   return <TranscriptToolSlot target={target} effectiveWorkdir={effectiveWorkdir} item={slotItem} />;

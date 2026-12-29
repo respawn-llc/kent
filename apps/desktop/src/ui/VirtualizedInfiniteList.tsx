@@ -64,6 +64,8 @@ export type { VirtualizedItemVisibilityTrigger } from "./virtualizedItemVisibili
 export type { VirtualizedEndAnchoring } from "./virtualizedEndAnchoring";
 export type { VisibleReadingItem } from "./virtualizedReadingAnchor";
 
+type LayoutChangeScrollBehavior = "preserve-leading-item" | "natural" | "fixed-offset";
+
 export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   items: readonly TItem[];
   getItemKey: (item: TItem) => string;
@@ -88,11 +90,10 @@ export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   initialScrollKey?: string | undefined;
   initialScrollRequestKey?: string | undefined;
   initialScrollAlign?: "auto" | "start" | undefined;
-  layoutChangeScrollBehavior?: "preserve-leading-item" | "natural" | undefined;
+  layoutChangeScrollBehavior?: LayoutChangeScrollBehavior | undefined;
   paddingEnd?: number | undefined;
   paddingStart?: number | undefined;
   className?: string | undefined;
-  nonAdjustingResizeItemKey?: string | undefined;
   hasPreviousPage?: boolean | undefined;
   isFetchingPreviousPage?: boolean | undefined;
   previousLoadKey?: string | undefined;
@@ -127,7 +128,7 @@ type VirtualizedInfiniteListResolvedProps<TItem> = Omit<
   itemRole: AriaRole;
   rowSpacing: "default" | "compact" | "tight";
   initialScrollAlign: "auto" | "start";
-  layoutChangeScrollBehavior: "preserve-leading-item" | "natural";
+  layoutChangeScrollBehavior: LayoutChangeScrollBehavior;
   paddingEnd: number;
   paddingStart: number;
   hasPreviousPage: boolean;
@@ -185,7 +186,6 @@ function VirtualizedInfiniteListContent<TItem>({
   paddingEnd,
   paddingStart,
   className,
-  nonAdjustingResizeItemKey,
   hasPreviousPage,
   isFetchingPreviousPage,
   previousLoadKey,
@@ -257,12 +257,14 @@ function VirtualizedInfiniteListContent<TItem>({
     options: endOptions,
   } = useVirtualizedEndAnchoring(endAnchoring, reading.emptyProjection);
   const flowLayout = endAnchoring !== undefined && !horizontal;
+  const fixedOffset = layoutChangeScrollBehavior === "fixed-offset";
   const virtualizer = useVirtualizer({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize,
     paddingEnd: boundaries.paddingEnd,
     paddingStart: boundaries.paddingStart,
+    scrollPaddingStart: fixedOffset ? paddingStart : 0,
     useFlushSync: flowLayout,
     getItemKey: (index) =>
       virtualizedRowKey({
@@ -286,7 +288,7 @@ function VirtualizedInfiniteListContent<TItem>({
     applyScrollRequest(virtualizer);
   }, [scrollRequest, applyScrollRequest, virtualizer]);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = resolveVirtualizedResizePolicy(
-    nonAdjustingResizeItemKey,
+    fixedOffset,
     endAnchoring !== undefined,
   );
   const virtualItems = virtualizer.getVirtualItems();
@@ -352,7 +354,7 @@ function VirtualizedInfiniteListContent<TItem>({
   }, [horizontal, items.length, validatedPixelOffsetRequest, virtualizer]);
 
   const onScroll = useVirtualizedLeadingAnchor({
-    behavior: endAnchoring === undefined ? layoutChangeScrollBehavior : "natural",
+    behavior: endAnchoring === undefined && !fixedOffset ? layoutChangeScrollBehavior : "natural",
     getItemAnchorKey: getItemAnchorKeyForItem,
     getItemOccurrenceKey: getItemOccurrenceKeyForItem,
     itemStartIndex,
@@ -475,7 +477,7 @@ function VirtualizedInfiniteListContent<TItem>({
       }}
       ref={setScrollElement}
       role={role}
-      style={endAnchoring === undefined ? undefined : { overflowAnchor: "none" }}
+      style={scrollContainerStyle(fixedOffset, paddingStart, endAnchoring)}
     >
       <div
         className={resolveVirtualizedInnerClassName(horizontal, hasHorizontalBoundary)}
@@ -493,4 +495,13 @@ function VirtualizedInfiniteListContent<TItem>({
       {footer}
     </div>
   );
+}
+
+function scrollContainerStyle(
+  fixedOffset: boolean,
+  paddingStart: number,
+  endAnchoring?: VirtualizedEndAnchoring,
+): React.CSSProperties | undefined {
+  if (fixedOffset) return { overflowAnchor: "none", scrollPaddingBlockStart: paddingStart };
+  return endAnchoring === undefined ? undefined : { overflowAnchor: "none" };
 }

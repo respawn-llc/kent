@@ -196,6 +196,34 @@ func (s *ResponsesStub) Verify() error {
 	return nil
 }
 
+// WaitUntilRequiredConsumed waits until each required operation's HTTP handler has exited.
+func (s *ResponsesStub) WaitUntilRequiredConsumed(ctx context.Context) (StubSnapshot, error) {
+	if s == nil {
+		return StubSnapshot{}, errors.New("Responses stub is nil")
+	}
+	for {
+		snapshot := s.Snapshot()
+		if snapshot.Failure != nil {
+			return snapshot, snapshot.Failure
+		}
+		if snapshot.RequiredConsumed() {
+			return snapshot, nil
+		}
+		select {
+		case <-ctx.Done():
+			snapshot = s.Snapshot()
+			if snapshot.Failure != nil {
+				return snapshot, snapshot.Failure
+			}
+			if snapshot.RequiredConsumed() {
+				return snapshot, nil
+			}
+			return snapshot, fmt.Errorf("wait for required model operations: %w", ctx.Err())
+		case <-s.Events():
+		}
+	}
+}
+
 func (s *ResponsesStub) ScriptedRequestCount() int {
 	if s == nil || s.scripted == nil {
 		return 0

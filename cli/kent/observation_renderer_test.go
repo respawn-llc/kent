@@ -62,7 +62,7 @@ func TestRunWatchApprovalHintTargetsSession(t *testing.T) {
 				}}),
 			},
 		},
-	}, "")
+	}, "", false, "")
 	if code != 0 {
 		t.Fatalf("writeRunWatchResponse exit code = %d", code)
 	}
@@ -87,7 +87,7 @@ func TestRunWatchRendersInterruptedReasonAndDiagnostic(t *testing.T) {
 				Reason: reason, Diagnostic: &diagnostic,
 			}},
 		},
-	}, "")
+	}, "", false, "")
 	if code != 130 {
 		t.Fatalf("writeRunWatchResponse exit code = %d, want 130", code)
 	}

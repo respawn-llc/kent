@@ -90,7 +90,7 @@ func TestPatchToolCallStartedUsesTranscriptWorkingDir(t *testing.T) {
 		TranscriptWorkingDir: "/worktree",
 		OnEvent: func(evt Event) {
 			if evt.Kind == EventToolCallStarted && evt.ToolCall != nil {
-				started = decodeToolCallMeta(*evt.ToolCall)
+				started = evt.ToolCall.Presentation
 			}
 		},
 	})
@@ -280,7 +280,7 @@ func TestReviewerTranscriptPathsUseRichEventsWithoutCommittedConversationUpdated
 		if evt.CommittedTranscriptChanged {
 			t.Fatalf("expected Runtime activity change to avoid committed transcript advancement, got %+v", evt)
 		}
-		if got := TranscriptEntriesFromEvent(evt); len(got) != 0 {
+		if got := TranscriptCommittedRowFactsFromEvent(evt); len(got) != 0 {
 			t.Fatalf("expected Runtime activity change transcript entries to be empty, got %+v", got)
 		}
 	}
@@ -295,7 +295,7 @@ func committedConversationUpdatedCountAfterLastUserFlush(events []Event) int {
 	}
 	count := 0
 	for _, evt := range events[start:] {
-		if evt.Kind == EventConversationUpdated && evt.CommittedTranscriptChanged && len(TranscriptEntriesFromEvent(evt)) == 0 {
+		if evt.Kind == EventConversationUpdated && evt.CommittedTranscriptChanged && len(TranscriptCommittedRowFactsFromEvent(evt)) == 0 {
 			count++
 		}
 	}

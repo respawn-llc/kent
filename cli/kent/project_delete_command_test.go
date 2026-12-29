@@ -117,8 +117,7 @@ func TestProjectDeleteAgentWithBacklogIsDeniedBeforeConfirmation(t *testing.T) {
 	const projectID, projectKey = "project-123", "APP"
 	remote := &projectDeleteTestOperations{
 		listResponse: projectDeleteTaskListResponse(projectID, &taskpb.TaskStatus{
-			Kind:        taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG,
-			NativeState: taskpb.TaskNativeState_TASK_NATIVE_STATE_ACTIVE,
+			Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG,
 		}),
 	}
 
@@ -138,8 +137,7 @@ func TestProjectDeleteHumanWithBacklogContinuesToConfirmation(t *testing.T) {
 	const projectID = "project-123"
 	remote := &projectDeleteTestOperations{
 		listResponse: projectDeleteTaskListResponse(projectID, &taskpb.TaskStatus{
-			Kind:        taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG,
-			NativeState: taskpb.TaskNativeState_TASK_NATIVE_STATE_ACTIVE,
+			Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG,
 		}),
 	}
 
@@ -202,8 +200,7 @@ func TestProjectDeleteRejectsInvalidPreflightScopesAndStatuses(t *testing.T) {
 		{
 			name: "terminal task",
 			response: projectDeleteTaskListResponse(projectID, &taskpb.TaskStatus{
-				Kind:        taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE,
-				NativeState: taskpb.TaskNativeState_TASK_NATIVE_STATE_TERMINAL,
+				Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE,
 			}),
 		},
 		{

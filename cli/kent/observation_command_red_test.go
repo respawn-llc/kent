@@ -53,6 +53,52 @@ func TestLiveControlSubcommandPreservesHeadlessControlVerbPrompts(t *testing.T) 
 	}
 }
 
+func TestRunCommandsRejectMalformedLinksOnlyInSelectorPositions(t *testing.T) {
+	t.Setenv(sessionenv.SessionIDEnv, "")
+	previousSteer, previousStop, previousPrompt := runLiveSteerApp, runLiveStopApp, runPromptApp
+	t.Cleanup(func() {
+		runLiveSteerApp, runLiveStopApp, runPromptApp = previousSteer, previousStop, previousPrompt
+	})
+	steers, stops, prompts := 0, 0, 0
+	runLiveSteerApp = func(context.Context, app.Options, runtimeids.SessionSelector, string) (*runtimepb.LiveSteerSuccess, error) {
+		steers++
+		return &runtimepb.LiveSteerSuccess{}, nil
+	}
+	runLiveStopApp = func(context.Context, app.Options, runtimeids.SessionSelector) (*runtimepb.LiveStopSuccess, error) {
+		stops++
+		return &runtimepb.LiveStopSuccess{}, nil
+	}
+	runPromptApp = func(context.Context, app.Options, string, time.Duration, serverapi.RunPromptProgressSink) (app.RunPromptResult, error) {
+		prompts++
+		return app.RunPromptResult{}, nil
+	}
+
+	for _, input := range []struct {
+		args []string
+	}{
+		{args: []string{"stop", "kent://session/not-a-uuid"}},
+		{args: []string{"steer", "kent://session/not-a-uuid", "continue"}},
+		{args: []string{"stop", "kent://session:bad/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"}},
+		{args: []string{"steer", "KENT://session:bad/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c", "continue"}},
+		{args: []string{"steer", " kent://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c", "continue"}},
+	} {
+		if code := runSubcommand(input.args); code != 2 {
+			t.Fatalf("malformed selector %v exit = %d, want 2", input.args, code)
+		}
+	}
+	for _, args := range [][]string{
+		{"stop", "kent://session/not-a-uuid", "because the link is invalid"},
+		{"--", "stop", "kent://session/not-a-uuid"},
+	} {
+		if code := runSubcommand(args); code != 0 {
+			t.Fatalf("prompt %v exit = %d, want 0", args, code)
+		}
+	}
+	if steers != 0 || stops != 0 || prompts != 2 {
+		t.Fatalf("dispatch counts: steer=%d stop=%d prompt=%d", steers, stops, prompts)
+	}
+}
+
 func TestRunSteerAndStopRouteNumericSelectorsBeforePromptLaunch(t *testing.T) {
 	t.Setenv(sessionenv.SessionIDEnv, "")
 	previousSteer, previousStop, previousPrompt := runLiveSteerApp, runLiveStopApp, runPromptApp
@@ -128,7 +174,7 @@ func TestIdleSteerHintDoesNotEchoSubmittedMessage(t *testing.T) {
 }
 
 func TestRunWatchStreamFailureDoesNotUseInterruptExitCode(t *testing.T) {
-	run := func(context.Context, app.Options, runtimeids.SessionSelector) app.RunLiveWatchResult {
+	run := func(context.Context, app.Options, runtimeids.SessionSelector, []promptpb.ObservationPromptKind) app.RunLiveWatchResult {
 		return app.RunLiveWatchResult{Error: fmt.Errorf("%w: %v", serverapi.ErrStreamFailed, context.Canceled)}
 	}
 	if code := runLiveWatchSubcommandWithCleanup([]string{runtimeids.NewSessionID().String()}, run); code != 1 {
@@ -137,7 +183,7 @@ func TestRunWatchStreamFailureDoesNotUseInterruptExitCode(t *testing.T) {
 }
 
 func TestRunWatchCallerCancellationKeepsInterruptExitCode(t *testing.T) {
-	run := func(context.Context, app.Options, runtimeids.SessionSelector) app.RunLiveWatchResult {
+	run := func(context.Context, app.Options, runtimeids.SessionSelector, []promptpb.ObservationPromptKind) app.RunLiveWatchResult {
 		return app.RunLiveWatchResult{Error: context.Canceled}
 	}
 	if code := runLiveWatchSubcommandWithCleanup([]string{runtimeids.NewSessionID().String()}, run); code != 130 {
@@ -150,7 +196,7 @@ func TestTaskObservationRendersDiscriminatorAndTaskTargetForOneQuestion(t *testi
 	response := &taskpb.ObserveSuccess{
 		TaskId: "task-1", TaskShortId: "T-1",
 		Outcomes: []*taskpb.ObserveOutcome{{Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{
-			SessionId: &sessionID, NodeKey: stringPointerForTest("build"),
+			NodeKey: stringPointerForTest("build"),
 			Question: observationQuestionForTest(t, serverapi.ObservationQuestion{Ask: &clientui.PendingAsk{
 				ToolCallID: "ask-1", SessionID: taskObservationSessionID(t, sessionID),
 				StepID: questionCommandStepID(), Question: "Proceed?", Suggestions: []string{"Yes"},
@@ -160,7 +206,7 @@ func TestTaskObservationRendersDiscriminatorAndTaskTargetForOneQuestion(t *testi
 	}
 	var output bytes.Buffer
 	projectRef := "workspace path/$branch"
-	if code := writeTaskObservation(&output, io.Discard, response, projectRef); code != 0 {
+	if code := writeTaskObservation(&output, io.Discard, response, projectRef, false); code != 0 {
 		t.Fatalf("writeTaskObservation exit code = %d", code)
 	}
 	text := output.String()
@@ -180,30 +226,33 @@ func TestTaskObservationRendersDiscriminatorAndTaskTargetForOneQuestion(t *testi
 
 func TestTaskObservationUsesSessionTargetsForParallelQuestions(t *testing.T) {
 	firstSession, secondSession := "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
-	firstShort, secondShort := int64(123), int64(124)
+	firstShort, err := runtimeids.NewSessionShortID(123)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondShort, err := runtimeids.NewSessionShortID(124)
+	if err != nil {
+		t.Fatal(err)
+	}
 	response := &taskpb.ObserveSuccess{
 		TaskId: "task-1", TaskShortId: "T-1",
 		Outcomes: []*taskpb.ObserveOutcome{
 			{Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{
-				SessionId: &firstSession,
-				ShortId:   &firstShort,
 				Question: observationQuestionForTest(t, serverapi.ObservationQuestion{Ask: &clientui.PendingAsk{
-					ToolCallID: "ask-1", SessionID: taskObservationSessionID(t, firstSession),
+					ToolCallID: "ask-1", SessionID: taskObservationSessionID(t, firstSession), ShortID: &firstShort,
 					StepID: questionCommandStepID(), Question: "One?", CreatedAt: time.UnixMilli(1),
 				}}),
 			}}},
 			{Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{
-				SessionId: &secondSession,
-				ShortId:   &secondShort,
 				Question: observationQuestionForTest(t, serverapi.ObservationQuestion{Ask: &clientui.PendingAsk{
-					ToolCallID: "ask-2", SessionID: taskObservationSessionID(t, secondSession),
+					ToolCallID: "ask-2", SessionID: taskObservationSessionID(t, secondSession), ShortID: &secondShort,
 					StepID: questionCommandStepID(), Question: "Two?", CreatedAt: time.UnixMilli(1),
 				}}),
 			}}},
 		},
 	}
 	var output bytes.Buffer
-	if code := writeTaskObservation(&output, io.Discard, response, "."); code != 0 {
+	if code := writeTaskObservation(&output, io.Discard, response, ".", false); code != 0 {
 		t.Fatalf("writeTaskObservation exit code = %d", code)
 	}
 	text := output.String()
@@ -211,6 +260,65 @@ func TestTaskObservationUsesSessionTargetsForParallelQuestions(t *testing.T) {
 	secondHint := commandString([]string{config.Command, "question", "answer", "--session", "124"})
 	if !strings.Contains(text, firstHint) || !strings.Contains(text, secondHint) {
 		t.Fatalf("parallel task observation output = %q", text)
+	}
+}
+
+func TestTaskObservationQuestionIdentityAcrossPromptKinds(t *testing.T) {
+	sessionID := runtimeids.NewSessionID()
+	shortID, err := runtimeids.NewSessionShortID(123)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, number := range []*runtimeids.SessionShortID{nil, &shortID} {
+		for _, kind := range []string{"ask", "approval", "access approval"} {
+			t.Run(fmt.Sprintf("%s/number=%v", kind, number), func(t *testing.T) {
+				question := serverapi.ObservationQuestion{}
+				switch kind {
+				case "ask":
+					question.Ask = &clientui.PendingAsk{
+						SessionID: sessionID, ShortID: number, StepID: questionCommandStepID(),
+						ToolCallID: "ask-1", Question: "Proceed?", CreatedAt: time.UnixMilli(1),
+					}
+				case "approval", "access approval":
+					question.Approval = &clientui.PendingApproval{
+						SessionID: sessionID, ShortID: number, StepID: questionCommandStepID(),
+						ToolCallID: "approval-1", Question: "Proceed?", CreatedAt: time.UnixMilli(1),
+						Options: []clientui.ApprovalOption{{Decision: clientui.ApprovalDecisionAllowOnce}},
+					}
+					if kind == "access approval" {
+						question.Approval.AccessTargets = []clientui.FileAccessTarget{
+							{RequestedPath: "/alias/file", ResolvedPath: "/real/file"},
+						}
+					}
+				}
+				outcome := &taskpb.ObserveOutcome{Outcome: &taskpb.ObserveOutcome_Question{
+					Question: &taskpb.ObserveQuestion{Question: observationQuestionForTest(t, question)},
+				}}
+				response := &taskpb.ObserveSuccess{
+					TaskId: "task-1", TaskShortId: "T-1",
+					Outcomes: []*taskpb.ObserveOutcome{outcome, outcome},
+				}
+				var stdout, stderr bytes.Buffer
+				if code := writeTaskObservation(&stdout, &stderr, response, ".", false); code != 0 || stderr.Len() != 0 {
+					t.Fatalf("write observation: code=%d stderr=%q", code, stderr.String())
+				}
+				identity := runtimeids.SessionIdentity{ID: sessionID, ShortID: number}
+				hint := commandString([]string{config.Command, "question", "answer", "--session", identity.String()})
+				if strings.Count(stdout.String(), hint) != 2 {
+					t.Fatalf("parallel prompts lost Session selector %q: %q", hint, stdout.String())
+				}
+				envelope, code, err := projectTaskObservationJSON(response.TaskId, response)
+				if err != nil || code != 0 || len(envelope.Outcomes) != 2 {
+					t.Fatalf("JSON observation: envelope=%+v code=%d err=%v", envelope, code, err)
+				}
+				for _, projected := range envelope.Outcomes {
+					result, ok := projected.(observationJSONQuestion)
+					if !ok || result.AnswerTarget.SessionID == nil || *result.AnswerTarget.SessionID != sessionID.String() {
+						t.Fatalf("JSON prompt lost Session identity: %+v", projected)
+					}
+				}
+			})
+		}
 	}
 }
 
