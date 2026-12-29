@@ -47,7 +47,7 @@
   display: flex;
   min-width: 0;
   min-height: 0;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   flex-direction: column;
   max-height: var(--chat-composer-form-max-height);
 }
