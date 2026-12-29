@@ -103,7 +103,7 @@ function PromptPickerContent({
       onKeyDownCapture={keyDown}
     >
       <div className="chat-prompt-picker-layout" ref={form} inert={collapsed}>
-        <ScrollRegion className="flex-1">
+        <ScrollRegion className="chat-prompt-picker-scroll-region flex-1">
           <div className="grid min-w-0 gap-[var(--space-3)]">
             <div
               className="prompt-picker-content"

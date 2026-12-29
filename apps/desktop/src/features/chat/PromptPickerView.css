@@ -31,6 +31,10 @@
   max-height: var(--chat-composer-form-max-height);
 }
 
+.chat-prompt-picker-scroll-region {
+  margin-inline-end: calc(var(--space-5) + var(--space-1));
+}
+
 .chat-prompt-picker[data-collapsed="true"] {
   height: calc(3.5lh + var(--space-2));
   flex: 0 0 calc(3.5lh + var(--space-2));
@@ -82,6 +86,7 @@
 }
 
 .chat-prompt-picker-toggle {
+  display: flex;
   position: absolute;
   z-index: 1;
   top: var(--space-2);

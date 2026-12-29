@@ -245,14 +245,15 @@ function PromptPickerFoldButton() {
   const { promptPicker, pickerCollapsed, togglePromptPicker } = useComposerSurface();
   if (promptPicker?.state.current == null) return null;
   return (
-    <IconTooltipButton
-      className="chat-prompt-picker-toggle"
-      label={t(pickerCollapsed ? "app.expand" : "app.collapse")}
-      onClick={togglePromptPicker}
-      size="icon-sm"
-    >
-      {pickerCollapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-    </IconTooltipButton>
+    <div className="chat-prompt-picker-toggle">
+      <IconTooltipButton
+        label={t(pickerCollapsed ? "app.expand" : "app.collapse")}
+        onClick={togglePromptPicker}
+        size="icon-sm"
+      >
+        {pickerCollapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+      </IconTooltipButton>
+    </div>
   );
 }
 
