@@ -2385,16 +2385,7 @@ func workflowGraphStoreSaveRequest(workflowID runtimeids.WorkflowID, expectedVer
 			req.Metadata.ExecutionTargetPolicy = &policy
 		}
 	}
-	if confirmation != nil {
-		req.Confirmation = &workflowstore.GraphImpactCounts{
-			RemovedNodeGroupCount:       confirmation.ExpectedRemovedNodeGroupCount,
-			RemovedNodeCount:            confirmation.ExpectedRemovedNodeCount,
-			RemovedTransitionGroupCount: confirmation.ExpectedRemovedTransitionGroupCount,
-			RemovedEdgeCount:            confirmation.ExpectedRemovedEdgeCount,
-			NodeTaskReferenceCount:      confirmation.ExpectedNodeTaskReferenceCount,
-			EdgeTaskReferenceCount:      confirmation.ExpectedEdgeTaskReferenceCount,
-		}
-	}
+	req.Confirmation = workflowFileConfirmation(confirmation)
 	return req, nil
 }
 

@@ -17,7 +17,7 @@ import (
 
 type workflowFileApplyOptions struct {
 	project      *string
-	confirmation *workflowstore.WorkflowGraphSaveImpact
+	confirmation *workflowstore.GraphImpactCounts
 	saved        *workflowfile.SavedEdit
 }
 
@@ -83,7 +83,7 @@ func (s *Service) applySelectedWorkflowFile(ctx context.Context, f WorkflowFileS
 		result, err = apply(req)
 	}
 	if result.Outcome == workflowstore.FileApplied {
-		s.publishLinkedWorkflowEvent(ctx, id, workflowcontract.EventResourceWorkflow, workflowcontract.EventActionGraphSaved, id.String())
+		s.publishLinkedWorkflowEvent(ctx, id, workflowcontract.EventActionGraphSaved)
 	}
 	if link := result.Link; link != nil {
 		s.publishProjectWorkflowEvent(ctx, link.ProjectID, id, workflowcontract.EventResourceWorkflowLink, workflowcontract.EventActionLinked, link.ID)

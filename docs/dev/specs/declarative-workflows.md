@@ -47,7 +47,7 @@
 - The Workflow file must own its name, description, Execution Target Policy, and applicable custom Git ref.
 - The Workflow file must own its complete authored Nodes, Node Groups, Transitions, Transition Branches, prompts, Parameters, Assignee names, thinking-selection rules, Approval settings, continuation settings, Join settings, and Script paths.
 - Schema version 1 must use YAML maps keyed by readable graph keys for `nodes`, `groups`, and `transitions`. Each Transition must contain its keyed `branches` map. Collections whose order matters, including Parameters, must use YAML lists.
-- A Parameter with a missing, null, or empty key must open for repair. Kent must allow an unrelated edit to save, including a graph edit, if it leaves the existing invalid key unchanged. Save must preserve the authored form. All three forms must block Apply with the same invalid-key diagnostic.
+- Kent must open a Workflow with a missing, null, or empty Parameter key for repair without rewriting the file. All Parameter keys must be valid before Save, Save copy, or Apply, even if the operator edits something else. Missing, null, and empty keys must produce the same invalid-key diagnostic.
 - Kent must derive Transition input bindings and output requirements from the authored Workflow. The file schema must not define fields for those computed lists.
 - Project links and defaults, remembered file locations, Recent files, Tasks, Sessions, pending answers and Approvals, worktree locations, and local activity dates must belong to local Kent state.
 - Role definitions, role system prompts, Provider Connections, credentials, and executable scripts must be external to the Workflow file.
@@ -226,7 +226,8 @@
 - If a Task has saved Parameters under the destination Transition key but none under the old key, Apply must allow the rename and keep those Parameters available under the destination key, unless that destination Transition is also being renamed. In a chain of renames, saved Parameters follow their original Transition to its new key.
 - Apply must block a GUI Fan-Out Transition Branch key rename if it would leave a saved or running reference without an unambiguous match, except for ambiguous Session associations on completed Tasks. Kent must explain the affected reference without changing the applied definition.
 - Apply must leave ambiguous Session associations on completed Tasks unchanged.
-- The immediate GUI Save and Apply must use its explicit key-rename information to update those references.
+- The immediate GUI Save and Apply must derive key renames from each existing Draft entity's original and final keys. If an entity returns to its original key before Save, Kent must not treat it as renamed.
+- The immediate GUI Save and Apply must use those renames to update saved references only if the file it reads matches the saved file exactly. If the file differs, Kent must use ordinary external-file validation.
 - If a later Apply lacks that rename information, it must use ordinary external-file validation and may block on references to old keys.
 - Kent must not persist rename information for retry or reconcile lost rename information.
 - GUI key renames must not rewrite sent Session conversation content.

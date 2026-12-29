@@ -10,6 +10,7 @@ import (
 	"core/server/workflowstore"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
+	"core/shared/workflowcontract"
 )
 
 func fileMap[K, L comparable, V, W any](in map[K]V, key func(K) L, value func(V) W) map[L]W {
@@ -82,7 +83,7 @@ func fileDraft(def workflowfile.Definition) *pb.FileDraft {
 func fileDefinition(in *pb.FileDraft, id runtimeids.WorkflowID) workflowfile.Definition {
 	out := workflowfile.Definition{ID: id, SchemaVersion: workflowfile.SchemaVersion, Name: in.Name, Description: in.Description}
 	if p := in.ExecutionTarget; p != nil {
-		out.ExecutionTargetPolicy = &workflowfile.ExecutionTarget{Mode: workflow.ExecutionTargetMode(p.Mode), CustomRef: p.CustomRef}
+		out.ExecutionTargetPolicy = &workflowfile.ExecutionTarget{Mode: workflowcontract.ExecutionTargetMode(p.Mode), CustomRef: p.CustomRef}
 	}
 	out.Groups = fileMap(in.Groups, fileKey, func(v *pb.FileDraft_Group) workflowfile.Group { return workflowfile.Group{Name: v.Name} })
 	out.Nodes = fileMap(in.Nodes, fileKey, func(v *pb.FileDraft_Node) workflowfile.Node {
@@ -157,11 +158,11 @@ func prepareFileEdit(in *pb.FileDraftEdit) (draft fileEdit, err error) {
 	return draft, nil
 }
 
-func workflowFileConfirmation(v *pb.GraphSaveConfirmation) *workflowstore.WorkflowGraphSaveImpact {
+func workflowFileConfirmation(v *pb.GraphSaveConfirmation) *workflowstore.GraphImpactCounts {
 	if v == nil {
 		return nil
 	}
-	return &workflowstore.WorkflowGraphSaveImpact{RemovedNodeGroupCount: v.ExpectedRemovedNodeGroupCount, RemovedNodeCount: v.ExpectedRemovedNodeCount,
+	return &workflowstore.GraphImpactCounts{RemovedNodeGroupCount: v.ExpectedRemovedNodeGroupCount, RemovedNodeCount: v.ExpectedRemovedNodeCount,
 		RemovedTransitionGroupCount: v.ExpectedRemovedTransitionGroupCount, RemovedEdgeCount: v.ExpectedRemovedEdgeCount,
 		NodeTaskReferenceCount: v.ExpectedNodeTaskReferenceCount, EdgeTaskReferenceCount: v.ExpectedEdgeTaskReferenceCount}
 }

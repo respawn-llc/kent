@@ -121,7 +121,7 @@
 ## Save, validation, and conflicts
 
 - Save and Apply and Discard share one bottom-right editor status area. It also shows unsaved state, validation issues, Apply blockers, remote conflicts, and errors.
-- Draft validation and execution validation are separate. Blocking draft-validation errors prevent graph-changing saves, except for the [existing invalid Parameter key case](declarative-workflows.md#file-content). Execution-validation errors must be visible but must not prevent a save limited to Workflow details.
+- Draft validation and execution validation are separate. Blocking draft-validation errors prevent graph-changing saves. All saves must follow the [Workflow file's Parameter key rules](declarative-workflows.md#file-content). Execution-validation errors must be visible but must not prevent a save limited to Workflow details.
 - Draft validation blocks prompts into non-agent targets, duplicate Transition Keys, invalid or duplicate Fan-Out Transition Branch Keys, invalid Parameter Keys or descriptions, invalid previous-Parameter references, and Join aggregate key collisions.
 - Execution validation blocks starting or executing an agent-target transition without a prompt.
 - Node-owned prompt and contract data outside the authored Transition contract is read-only in the editor. The editor never writes or round-trips it. A runnable definition must author Transition Prompts and Parameters.
