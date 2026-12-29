@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"time"
@@ -55,9 +54,7 @@ func (r AskQuestionRequest) Clone() AskQuestionRequest {
 	r.ApprovalOptions = append([]AskQuestionApprovalOption(nil), r.ApprovalOptions...)
 	r.AccessTargets = append([]FileAccessTarget(nil), r.AccessTargets...)
 	if r.QuestionBatch != nil {
-		batch := *r.QuestionBatch
-		batch.BatchToolCallIDs = append([]string(nil), batch.BatchToolCallIDs...)
-		r.QuestionBatch = &batch
+		r.QuestionBatch = r.QuestionBatch.Clone()
 	}
 	if r.AttentionTarget != nil {
 		target := *r.AttentionTarget
@@ -329,29 +326,22 @@ func (t *AskQuestionTool) QuestionsEnabled() bool {
 
 func (t *AskQuestionTool) Call(ctx context.Context, c Call) (Result, error) {
 	if !t.QuestionsEnabled() {
-		notifyAskQuestionBatchSkipped(c)
 		return ErrorResult(c, prompts.QuestionsDisabledPrompt), nil
 	}
 	req, prepareErr := DecodeAskQuestionToolRequest(c.ID, c.Input)
 	if prepareErr != nil {
-		notifyAskQuestionBatchSkipped(c)
 		return ErrorResult(c, prepareErr.Error()), nil
 	}
 	req.Origin = AskQuestionOriginModelTool
 	req.StepID = c.StepID
 	if c.AskQuestionBatch != nil {
-		batch := *c.AskQuestionBatch
-		batch.BatchToolCallIDs = append([]string(nil), c.AskQuestionBatch.BatchToolCallIDs...)
-		req.Origin = batch.Origin
-		req.StepID = batch.StepID
-		req.QuestionBatch = &batch
+		req.QuestionBatch = c.AskQuestionBatch.Clone()
+		req.Origin = req.QuestionBatch.Origin
+		req.StepID = req.QuestionBatch.StepID
 	}
 	askStartedAt := time.Now()
 	resolution, err := t.broker.Ask(ctx, req)
 	if err != nil {
-		if ShouldSkipRemainingQuestionBatch(err, context.Cause(ctx)) {
-			notifyAskQuestionBatchSkipped(c)
-		}
 		message := err.Error()
 		if errors.Is(err, context.Canceled) {
 			message = fmt.Sprintf(
@@ -387,21 +377,4 @@ func (t *AskQuestionTool) Call(ctx context.Context, c Call) (Result, error) {
 		}
 	}
 	return result, nil
-}
-
-// ShouldSkipRemainingQuestionBatch reports whether prepared ask_question
-// successors can no longer materialize. A declined prompt returns
-// context.Canceled while its execution context remains live, so it does not
-// skip those successors.
-func ShouldSkipRemainingQuestionBatch(askErr error, executionErr error) bool {
-	return executionErr != nil || errors.Is(askErr, io.EOF)
-}
-
-func notifyAskQuestionBatchSkipped(c Call) {
-	if c.AskQuestionBatch == nil || c.OnAskQuestionBatchSkipped == nil {
-		return
-	}
-	batch := *c.AskQuestionBatch
-	batch.BatchToolCallIDs = append([]string(nil), c.AskQuestionBatch.BatchToolCallIDs...)
-	c.OnAskQuestionBatchSkipped(batch)
 }

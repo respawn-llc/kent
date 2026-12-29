@@ -243,7 +243,10 @@ func (r *ConnectionRotation) ResolveSessionConnection(
 		if _, err := config.ParseConnectionID(string(*saved)); err != nil {
 			return "", nil, err
 		}
-		if _, present := settings.Connections[*saved]; present {
+		if definition, present := settings.Connections[*saved]; present {
+			if !definition.Protocol.SupportsGeneration() {
+				return "", nil, &config.ConnectionReferenceError{Connection: saved}
+			}
 			return *saved, nil, nil
 		}
 	}
@@ -289,14 +292,17 @@ func (r *ConnectionRotation) BindPreparedSessionConnection(ctx context.Context, 
 func (r *ConnectionRotation) resolvePreparedConnection(ctx context.Context, settings config.Settings, source config.SourceReport, scope config.ConnectionScope, saved *config.ConnectionID) (config.ConnectionID, *config.ConnectionReplacement, error) {
 	if saved != nil {
 		if _, present := settings.Connections[*saved]; present {
-			return *saved, nil, nil
+			return r.ResolveSessionConnection(ctx, settings, source, scope, saved, false)
 		}
 	}
 	planned, err := settings.Connection.ConcreteID()
 	if err != nil {
 		return "", nil, err
 	}
-	if _, present := settings.Connections[*planned]; present {
+	if definition, present := settings.Connections[*planned]; present {
+		if !definition.Protocol.SupportsGeneration() {
+			return "", nil, &config.ConnectionReferenceError{Connection: planned}
+		}
 		if saved == nil {
 			return *planned, nil, nil
 		}
@@ -342,7 +348,7 @@ func sessionConnectionCandidates(
 	}
 	members := make(config.ConnectionSelection, 0, len(settings.Connections))
 	for _, id := range settings.ConnectionOrder {
-		if _, present := settings.Connections[id]; present {
+		if settings.Connections[id].Protocol.SupportsGeneration() {
 			members = append(members, id)
 		}
 	}

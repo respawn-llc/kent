@@ -36,10 +36,10 @@ func (e *Engine) materializePendingWorktreeReminder(stepID string) error {
 	if state == nil {
 		return nil
 	}
-	activeItems := e.transcriptRuntimeState().metaContextSource()
+	activeItems := e.transcriptRuntimeState().SnapshotItems()
 	if state.Mode == session.WorktreeReminderModeExit {
 		// A new generation in the main workspace has no worktree context to exit.
-		if _, ok := activeItems.latestMetaContext(metaContextKindWorktree); !ok {
+		if _, ok := latestActiveMetaContextForSlot(activeItems, metaContextKindWorktree); !ok {
 			return nil
 		}
 	}

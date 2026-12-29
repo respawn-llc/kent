@@ -298,14 +298,14 @@ func TestWorkflowGraphSaveBlocksRetargetingEnteringEdgeReferencedByCurrentNode(t
 		DisplayName:  "Retarget Gate",
 		SubagentRole: "coder",
 	})
-	request.TransitionGroups = append(request.TransitionGroups, TransitionGroupRecord{
+	request.TransitionGroups = append(request.TransitionGroups, workflow.TransitionGroup{
 		ID:           gateGroupID,
 		WorkflowID:   workflowID,
 		SourceNodeID: gateNodeID,
 		TransitionID: "enter_review",
 		DisplayName:  "Enter Review",
 	})
-	request.Edges = append(request.Edges, EdgeRecord{
+	request.Edges = append(request.Edges, workflow.Edge{
 		ID:                gateEdgeID,
 		WorkflowID:        workflowID,
 		TransitionGroupID: gateGroupID,

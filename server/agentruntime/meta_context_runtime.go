@@ -10,7 +10,6 @@ import (
 	"core/prompts"
 	"core/server/llm"
 	"core/server/sessionstore"
-	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/shared/clientui"
 	"core/shared/config"
@@ -124,13 +123,13 @@ func (e *Engine) steerMetaContextIfChangedWithReceipt(stepID string, messages []
 	if len(messages) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().metaContextSource(), nil)
+	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().SnapshotItems(), nil)
 }
 
-func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems providerItemSource, warnings []string) (session.CommitReceipt, error) {
+func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems []llm.ResponseItem, warnings []string) (session.CommitReceipt, error) {
 	pending := make([]llm.Message, 0, len(messages))
 	for _, message := range messages {
-		if activeItems.matchesMetaContext(message) {
+		if latestActiveMetaContextMatches(activeItems, message) {
 			continue
 		}
 		pending = append(pending, message)
@@ -143,25 +142,22 @@ func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, acti
 }
 
 func latestActiveMetaContextMatches(items []llm.ResponseItem, desired llm.Message) bool {
-	return providerItemSource{nil, items}.matchesMetaContext(desired)
-}
-
-func (source providerItemSource) matchesMetaContext(desired llm.Message) bool {
 	// MessageType selects the typed context slot. Structured target facts carry
 	// worktree identity; rendered prompt text is presentation only.
 	desiredClassification, ok := classifyMetaContextMessage(desired)
 	if !ok {
 		return false
 	}
-	currentClassification, ok := source.latestMetaContext(desiredClassification.kind)
+	currentClassification, ok := latestActiveMetaContextForSlot(items, desiredClassification.kind)
 	if !ok {
 		return false
 	}
 	return sameMetaContextIdentity(currentClassification, desiredClassification)
 }
 
-func (source providerItemSource) latestMetaContext(kind metaContextKind) (metaContextClassification, bool) {
-	for _, item := range source.backward {
+func latestActiveMetaContextForSlot(items []llm.ResponseItem, kind metaContextKind) (metaContextClassification, bool) {
+	for idx := len(items) - 1; idx >= 0; idx-- {
+		item := items[idx]
 		if item.Type != llm.ResponseItemTypeMessage {
 			continue
 		}
@@ -180,11 +176,7 @@ func (source providerItemSource) latestMetaContext(kind metaContextKind) (metaCo
 }
 
 func workflowAssignmentIdentityFromItems(items []llm.ResponseItem) *string {
-	return providerItemSource{nil, items}.workflowAssignmentIdentity()
-}
-
-func (source providerItemSource) workflowAssignmentIdentity() *string {
-	current, ok := source.latestMetaContext(metaContextKindWorkflow)
+	current, ok := latestActiveMetaContextForSlot(items, metaContextKindWorkflow)
 	if !ok {
 		return nil
 	}
@@ -252,8 +244,8 @@ func (e *Engine) resolveWorkflowMetaContext(
 		return metaContextBuildOptions{}, false, errors.New("workflow prompt is unavailable")
 	}
 	kind, shouldInject, err := selectWorkflowTaskPrompt(
-		e.transcriptRuntimeState().metaContextSource().workflowAssignmentIdentity(),
-		prompt.Identity,
+		workflowAssignmentIdentityFromItems(e.transcriptRuntimeState().SnapshotItems()),
+		prompt.Identity(),
 		trigger,
 	)
 	if err != nil {
@@ -262,7 +254,7 @@ func (e *Engine) resolveWorkflowMetaContext(
 	if !shouldInject {
 		return metaContextBuildOptions{}, false, nil
 	}
-	mode, err := e.workflowCompletionMode(ctx)
+	mode, err := e.workflowCompletionMode(prompt)
 	if err != nil {
 		return metaContextBuildOptions{}, false, err
 	}
@@ -273,12 +265,7 @@ func (e *Engine) resolveWorkflowMetaContext(
 	promptCopy := *prompt
 	promptCopy.CompletionMode = mode
 	promptCopy.TaskAwareness = awareness
-	assignment := WorkflowAssignment{
-		ContextMode:    workflow.ContextMode(promptCopy.Instructions.ContextMode),
-		CompletionMode: mode,
-		Prompt:         promptCopy,
-	}
-	message, err := buildWorkflowAssignmentMessageForKind(assignment, kind)
+	message, err := buildWorkflowAssignmentMessageForKind(promptCopy, kind)
 	if err != nil {
 		return metaContextBuildOptions{}, false, err
 	}
@@ -451,7 +438,7 @@ func (e *Engine) steerMetaContextBuildResult(stepID string, metaResult metaConte
 	if e == nil || e.closed.Load() {
 		return session.CommitReceipt{}, ErrEngineClosed
 	}
-	return e.steerNewMetaContext(stepID, metaResult.Projection().Messages(), e.transcriptRuntimeState().metaContextSource(), metaResult.SkillWarnings)
+	return e.steerNewMetaContext(stepID, metaResult.Projection().Messages(), e.transcriptRuntimeState().SnapshotItems(), metaResult.SkillWarnings)
 }
 
 func (e *Engine) steerSessionMetaContextBuildResult(metaResult metaContextBuildResult) (session.CommitReceipt, error) {
@@ -512,9 +499,9 @@ func (e *Engine) generationMetaContextProjection(ctx context.Context, trigger wo
 	if err != nil {
 		return metaContextProjection{}, err
 	}
-	activeItems := e.transcriptRuntimeState().metaContextSource()
+	activeItems := e.transcriptRuntimeState().SnapshotItems()
 	for _, message := range switchMessages {
-		if activeItems.matchesMetaContext(message) {
+		if latestActiveMetaContextMatches(activeItems, message) {
 			opts.WorktreeReminder = nil
 		}
 	}

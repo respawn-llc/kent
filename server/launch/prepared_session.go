@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 
 	"core/server/sessionstore"
-	"core/shared/clientui"
 	"core/shared/config"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
@@ -80,14 +79,12 @@ func (p Planner) ApplyPreparedRunPromptOverridesFromMeta(plan SessionPlan, meta 
 	return p.applyPreparedRunPromptOverrides(plan, meta, nil, prepared, options)
 }
 
-func (p Planner) resolveSessionPlanExecutionContext(ctx context.Context, sessionID string, prepared *PreparedExecutionContext) (PreparedExecutionContext, error) {
-	if prepared != nil {
-		copy := *prepared
-		copy.ExecutionTarget = clientui.NormalizeSessionExecutionTarget(prepared.ExecutionTarget)
-		return copy, nil
-	}
+func (p Planner) ResolveExecutionContext(ctx context.Context, sessionID string) (PreparedExecutionContext, error) {
 	target, err := p.resolvePlannedExecutionTarget(ctx, sessionID)
 	if err != nil {
+		return PreparedExecutionContext{}, err
+	}
+	if err := context.Cause(ctx); err != nil {
 		return PreparedExecutionContext{}, err
 	}
 	if p.SessionProjects == nil {

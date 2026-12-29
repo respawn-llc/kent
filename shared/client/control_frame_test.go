@@ -11,6 +11,8 @@ import (
 
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"golang.org/x/net/websocket"
+
+	"core/internal/testharness/httpclient"
 )
 
 func TestRemoteRejectsTextHandshakeResponse(t *testing.T) {
@@ -27,7 +29,7 @@ func TestRemoteRejectsTextHandshakeResponse(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	remote, err := DialRemoteURL(ctx, "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(ctx, WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if remote != nil {
 		_ = remote.Close()
 		t.Fatal("nonbinary handshake established a connection")
@@ -71,7 +73,7 @@ func TestRemoteControlIgnoresTextWhileCallsPending(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	remote, err := DialRemoteURL(ctx, "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(ctx, WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}

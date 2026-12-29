@@ -139,17 +139,9 @@ func mergeReasoningItems(primary, secondary []ReasoningItem) []ReasoningItem {
 	return out
 }
 
-// A provider may replace an accumulated summary, then resume deltas.
-// Published entries keep the immutable string as it was at publication.
-type streamingReasoningEntry struct {
-	ReasoningEntry
-	deltas strings.Builder
-	status reasoningStatusStream
-}
-
 type reasoningAccumulator struct {
 	order         []reasoningCoordinate
-	items         map[reasoningCoordinate]*streamingReasoningEntry
+	items         map[reasoningCoordinate]*ReasoningEntry
 	reasoningIDs  []string
 	reasoningByID map[string]ReasoningItem
 	aliases       map[string]reasoningCoordinate
@@ -159,14 +151,14 @@ type reasoningAccumulator struct {
 func newReasoningAccumulator() *reasoningAccumulator {
 	return &reasoningAccumulator{
 		order:         make([]reasoningCoordinate, 0, 8),
-		items:         make(map[reasoningCoordinate]*streamingReasoningEntry, 8),
+		items:         make(map[reasoningCoordinate]*ReasoningEntry, 8),
 		reasoningIDs:  make([]string, 0, 4),
 		reasoningByID: make(map[string]ReasoningItem, 4),
 		aliases:       make(map[string]reasoningCoordinate, 8),
 	}
 }
 
-func (a *reasoningAccumulator) ensure(role string, coordinate reasoningCoordinate, identity *ReasoningItemIdentity) *streamingReasoningEntry {
+func (a *reasoningAccumulator) ensure(role string, coordinate reasoningCoordinate, identity *ReasoningItemIdentity) *ReasoningEntry {
 	role = strings.TrimSpace(role)
 	if role == "" || a == nil || a.err != nil {
 		return nil
@@ -196,14 +188,14 @@ func (a *reasoningAccumulator) ensure(role string, coordinate reasoningCoordinat
 	}
 	outputIndex := coordinate.output
 	partIndex := coordinate.part
-	entry := &streamingReasoningEntry{ReasoningEntry: ReasoningEntry{
+	entry := &ReasoningEntry{
 		Role: textutil.Value(role),
 		SourceCoordinate: &ReasoningSourceCoordinate{
 			OutputIndex: &outputIndex,
 			PartIndex:   &partIndex,
 		},
 		ItemIdentity: CloneReasoningItemIdentity(identity),
-	}}
+	}
 	a.items[coordinate] = entry
 	a.order = append(a.order, coordinate)
 	return entry
@@ -217,11 +209,7 @@ func (a *reasoningAccumulator) Append(role string, coordinate reasoningCoordinat
 	if entry == nil {
 		return
 	}
-	if entry.deltas.Len() == 0 {
-		entry.deltas.WriteString(entry.Text)
-	}
-	entry.deltas.WriteString(delta)
-	entry.Text = entry.deltas.String()
+	entry.Text += delta
 }
 
 func (a *reasoningAccumulator) Set(role string, coordinate reasoningCoordinate, identity *ReasoningItemIdentity, text string) {
@@ -229,12 +217,10 @@ func (a *reasoningAccumulator) Set(role string, coordinate reasoningCoordinate, 
 	if entry == nil {
 		return
 	}
-	entry.deltas.Reset()
-	entry.status = reasoningStatusStream{}
 	entry.Text = text
 }
 
-func (a *reasoningAccumulator) Current(coordinate reasoningCoordinate) *streamingReasoningEntry {
+func (a *reasoningAccumulator) Current(role string, coordinate reasoningCoordinate) *ReasoningEntry {
 	if a == nil || a.err != nil {
 		return nil
 	}
@@ -263,11 +249,12 @@ func (a *reasoningAccumulator) UpsertReasoningItem(item responses.ResponseOutput
 	if a == nil || item.Type != "reasoning" || a.err != nil {
 		return
 	}
-	id := strings.TrimSpace(item.ID)
+	reasoningItem := item.AsReasoning()
+	id := strings.TrimSpace(reasoningItem.ID)
 	if id == "" {
 		return
 	}
-	for idx, summary := range item.Summary {
+	for idx, summary := range reasoningItem.Summary {
 		partIndex := int64(idx)
 		coordinate, coordinateErr := reasoningSourceCoordinate(outputIndex, partIndex)
 		if coordinateErr != nil {
@@ -284,7 +271,7 @@ func (a *reasoningAccumulator) UpsertReasoningItem(item responses.ResponseOutput
 			return
 		}
 	}
-	encrypted := strings.TrimSpace(item.EncryptedContent)
+	encrypted := strings.TrimSpace(reasoningItem.EncryptedContent)
 	if encrypted == "" {
 		return
 	}

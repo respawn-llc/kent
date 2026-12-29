@@ -23,25 +23,23 @@ const (
 // Attempts are diagnostic only: they neither change provider requests nor add
 // anything to model-visible history. Missing usage is not a zero-token charge.
 type providerAttemptDiagnostic struct {
-	logger            *slog.Logger
-	started           time.Time
-	responseID        *string
-	servedModel       *string
-	servedTier        *string
-	usage             *Usage
-	totalTokens       *int64
-	reasoningTokens   *int64
-	incremental       *bool
-	incrementalReason *responsesContinuationReason
-	matchedItems      *int
-	transmittedItems  *int
-	localCompaction   bool
-	compactionOutput  *compactionOutputDiagnostic
+	logger           *slog.Logger
+	started          time.Time
+	responseID       *string
+	servedModel      *string
+	servedTier       *string
+	usage            *Usage
+	totalTokens      *int64
+	reasoningTokens  *int64
+	incremental      *bool
+	transmittedItems *int
+	localCompaction  bool
+	compactionOutput *compactionOutputDiagnostic
 }
 
 func (t *HTTPTransport) startProviderAttempt(
 	ctx context.Context,
-	request ResponsesRequest,
+	request Request,
 	preparation responsesDispatchPreparation,
 	requestedTier *string,
 	operation providerAttemptOperation,
@@ -60,8 +58,8 @@ func (t *HTTPTransport) startProviderAttempt(
 			"connection_id", diagnosticOptional(t.ConnectionID),
 			"account_id", diagnosticOptional(textutil.OptionalTrimmedString(preparation.mode.AccountID)),
 			"provider_id", preparation.variant.ProviderID,
-			"model", request.Model,
-			"cache_key", diagnosticOptional(textutil.OptionalTrimmedString(request.PromptCacheKey)),
+			"model", preparation.payload.Model,
+			"cache_key", diagnosticOptional(textutil.OptionalTrimmedString(preparation.payload.PromptCacheKey.Value)),
 			"requested_service_tier", diagnosticOptional(requestedTier),
 		),
 	}
@@ -147,8 +145,6 @@ func (a *providerAttemptDiagnostic) finish(ctx context.Context, response *http.R
 		"total_tokens", diagnosticOptional(a.totalTokens),
 		"reasoning_tokens", diagnosticOptional(a.reasoningTokens),
 		"incremental", diagnosticOptional(a.incremental),
-		"incremental_reason", diagnosticOptional(a.incrementalReason),
-		"matched_items", diagnosticOptional(a.matchedItems),
 		"transmitted_items", diagnosticOptional(a.transmittedItems),
 	)
 }

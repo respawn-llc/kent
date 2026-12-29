@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -46,6 +47,7 @@ type ChatEntry struct {
 	CacheWarning           *transcript.CacheWarning
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice
+	PreservedInstructions  []string
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
@@ -54,6 +56,7 @@ type ChatEntry struct {
 	CommittedProvenance    *TranscriptCommittedRowProvenance
 	ReviewerFeedback       *ReviewerFeedbackChatEntry
 	ReviewerError          *ReviewerErrorChatEntry
+	transcript.LocalNoticePayload
 }
 
 type ReviewerFeedbackChatEntry struct {
@@ -87,23 +90,6 @@ type AssistantStreamSnapshot struct {
 	Phase       llm.MessagePhase
 }
 
-// A live builder stays at a stable address as more output indices arrive.
-// Its strings are immutable snapshots, even while the next delta is appended.
-type assistantStream struct {
-	metadata AssistantStreamMetadata
-	id       uuid.UUID
-	phase    llm.MessagePhase
-	state    AssistantSourceState
-	text     strings.Builder
-}
-
-func (s *assistantStream) snapshot() AssistantStreamSnapshot {
-	return AssistantStreamSnapshot{
-		Metadata: *cloneAssistantStreamMetadata(&s.metadata), StreamID: s.id,
-		Phase: s.phase, SourceState: s.state, Text: s.text.String(),
-	}
-}
-
 type storedToolCompletion struct {
 	tools.Result
 	ProviderItems []llm.ResponseItem `json:"provider_items,omitempty"`
@@ -134,20 +120,20 @@ func (s *chatStore) toolCallLocked(id runtimeids.ToolCallID) *workingToolCall {
 type chatStore struct {
 	mu sync.RWMutex
 
-	// A checkpoint and its tail are append-only within one working set.
-	// Replacing either invalidates all previously verified input positions.
-	providerItems []llm.ResponseItem
-	compact       *compactionCheckpoint
-	workingSet    uint64
+	providerItems    []llm.ResponseItem
+	userInstructions []session.PreservedInstruction
+	compact          *compactionCheckpoint
+	workingSet       uint64
+	cachePrefix      []promptCacheHash
 
 	calls                             map[runtimeids.ToolCallID]*workingToolCall
-	streaming                         []*assistantStream
+	streaming                         []AssistantStreamSnapshot
 	streamingError                    string
 	cwd                               string
 	lastCommittedAssistantFinalAnswer *string
 	transcriptEntryCount              int
 
-	// Source items are append-only until a new working set or estimator is installed.
+	// Only immutable checkpoint and appended items enter the running sum.
 	estimatedSourceItems       int
 	estimatedSourceTokens      int
 	providerTokenEstimate      int
@@ -161,7 +147,8 @@ type assistantStreamingAppend struct {
 }
 
 type compactionCheckpoint struct {
-	Items []llm.ResponseItem
+	Items                 []llm.ResponseItem
+	preservedInstructions *session.CompactionPreservedInstructions
 }
 
 func (s *chatStore) idleResumeEvidence() (hasConversation, unansweredReminder bool) {
@@ -213,7 +200,7 @@ func (s *chatStore) ValidateMessage(stepID *string, msg llm.Message) error {
 	return s.validateMessageLocked(stepID, msg)
 }
 
-func (s *chatStore) AppendMessage(stepID *string, msg llm.Message) error {
+func (s *chatStore) AppendMessage(stepID *string, msg llm.Message, at *transcript.CommittedAtUnixMs) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var err error
@@ -225,6 +212,18 @@ func (s *chatStore) AppendMessage(stepID *string, msg llm.Message) error {
 		return err
 	}
 	providerItems := llm.ItemsFromMessages([]llm.Message{msg})
+	for _, item := range providerItems {
+		if item.IsCompactionBoundary() {
+			s.userInstructions = nil
+		}
+		if item.Type == llm.ResponseItemTypeMessage && item.Role != nil && *item.Role == llm.RoleUser && item.MessageType == nil && item.Content != nil && strings.TrimSpace(*item.Content) != "" {
+			message := session.PreservedInstruction{Text: *item.Content}
+			if at != nil {
+				message.At = textutil.Value(time.UnixMilli(at.UnixMs()))
+			}
+			s.userInstructions = append(s.userInstructions, message)
+		}
+	}
 	if msg.Role == llm.RoleTool && msg.ToolCallID != nil {
 		if call := s.calls[*msg.ToolCallID]; call != nil && call.completion != nil && call.completion.ProviderItemOnly {
 			providerItems = nil
@@ -254,7 +253,7 @@ func (s *chatStore) ReplaceHistoryAtCommittedEntryStart(
 	defer s.mu.Unlock()
 	preparedItems := llm.PrepareResponsesInputItems(items)
 	s.rebaseCallsLocked(stepID, preparedItems)
-	s.installWorkingSetLocked(&compactionCheckpoint{Items: preparedItems}, committedEntryStart, projectedEntries)
+	s.installWorkingSetLocked(&compactionCheckpoint{Items: llm.CloneResponseItems(preparedItems)}, committedEntryStart, projectedEntries)
 }
 
 func (s *chatStore) BeginGeneration(_ *string, committedEntryStart int, entries []ChatEntry) {
@@ -264,13 +263,23 @@ func (s *chatStore) BeginGeneration(_ *string, committedEntryStart int, entries 
 	s.installWorkingSetLocked(nil, &committedEntryStart, entries)
 }
 
-func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry) {
+func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry, instructions *session.CompactionPreservedInstructions) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.compact = &compactionCheckpoint{Items: llm.PrepareResponsesInputItems(items)}
-	s.workingSet++
+	s.compact = &compactionCheckpoint{Items: llm.CloneResponseItems(llm.PrepareResponsesInputItems(items)), preservedInstructions: instructions}
 	s.transcriptEntryCount += len(entries)
-	s.resetTokenEstimateLocked()
+	s.resetHistoryEstimatesLocked()
+}
+
+func (s *chatStore) compactionCandidates() (*session.CompactionPreservedInstructions, []session.PreservedInstruction) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.compact == nil || s.compact.preservedInstructions == nil {
+		return nil, slices.Clone(s.userInstructions)
+	}
+	instructions := *s.compact.preservedInstructions
+	instructions.Messages = slices.Clone(instructions.Messages)
+	return &instructions, slices.Concat(instructions.Messages, s.userInstructions)
 }
 
 func (s *chatStore) installWorkingSetLocked(checkpoint *compactionCheckpoint, committedEntryStart *int, projectedEntries []ChatEntry) {
@@ -282,7 +291,13 @@ func (s *chatStore) installWorkingSetLocked(checkpoint *compactionCheckpoint, co
 	s.transcriptEntryCount += len(projectedEntries)
 	s.compact = checkpoint
 	s.providerItems = nil
+	s.userInstructions = nil
+	s.resetHistoryEstimatesLocked()
+}
+
+func (s *chatStore) resetHistoryEstimatesLocked() {
 	s.workingSet++
+	s.cachePrefix = nil
 	s.resetTokenEstimateLocked()
 }
 
@@ -430,17 +445,6 @@ func (s *chatStore) RecordStoredToolCompletion(completion storedToolCompletion) 
 	}
 }
 
-func (s *chatStore) assistantStreamLocked(metadata *AssistantStreamMetadata) *assistantStream {
-	for _, stream := range s.streaming {
-		if textutil.EqualOptional(stream.metadata.OutputIndex, metadata.OutputIndex) {
-			return stream
-		}
-	}
-	stream := &assistantStream{metadata: *cloneAssistantStreamMetadata(metadata), id: uuid.New()}
-	s.streaming = append(s.streaming, stream)
-	return stream
-}
-
 func (s *chatStore) AppendStreamingDelta(stepID string, baseRevision int64, baseCommittedEntryCount int, delta llm.AssistantDelta) assistantStreamingAppend {
 	if delta.Text == "" {
 		return assistantStreamingAppend{}
@@ -448,22 +452,33 @@ func (s *chatStore) AppendStreamingDelta(stepID string, baseRevision int64, base
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	nextMetadata := newAssistantStreamMetadata(stepID, baseRevision, baseCommittedEntryCount)
-	nextMetadata.OutputIndex = delta.OutputIndex
+	nextMetadata.OutputIndex = textutil.Pointer(delta.OutputIndex)
 	var superseded []AssistantStreamSnapshot
-	if len(s.streaming) > 0 && assistantStreamingSegmentChanged(&s.streaming[0].metadata, nextMetadata) {
+	if len(s.streaming) > 0 && assistantStreamingSegmentChanged(&s.streaming[0].Metadata, nextMetadata) {
 		superseded = s.streamingSnapshotLocked()
 		s.streaming = nil
 	}
-	stream := s.assistantStreamLocked(nextMetadata)
-	if delta.OutputIndex == nil && stream.phase != "" && delta.Phase != "" && stream.phase != delta.Phase {
-		superseded = append(superseded, stream.snapshot())
-		*stream = assistantStream{metadata: *nextMetadata, id: uuid.New()}
+	var stream *AssistantStreamSnapshot
+	for i := range s.streaming {
+		if textutil.EqualOptional(s.streaming[i].Metadata.OutputIndex, delta.OutputIndex) {
+			stream = &s.streaming[i]
+			break
+		}
 	}
-	stream.text.WriteString(delta.Text)
+	if stream != nil && delta.OutputIndex == nil && stream.Phase != "" && delta.Phase != "" && stream.Phase != delta.Phase {
+		superseded = append(superseded, *stream)
+		*stream = AssistantStreamSnapshot{Metadata: *nextMetadata, StreamID: uuid.New()}
+	}
+	if stream == nil {
+		s.streaming = append(s.streaming, AssistantStreamSnapshot{Metadata: *nextMetadata, StreamID: uuid.New()})
+		stream = &s.streaming[len(s.streaming)-1]
+	}
+	stream.Text += delta.Text
 	if delta.Phase != "" {
-		stream.phase = delta.Phase
+		stream.Phase = delta.Phase
 	}
-	result := stream.snapshot()
+	result := *stream
+	result.Metadata = *cloneAssistantStreamMetadata(&stream.Metadata)
 	return assistantStreamingAppend{stream: &result, superseded: superseded}
 }
 
@@ -476,15 +491,26 @@ func (s *chatStore) StreamingSnapshot() ([]AssistantStreamSnapshot, string) {
 func (s *chatStore) completeStreamingSource(stepID string, revision int64, committedCount int, source llm.AssistantSource) (*AssistantStreamSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	metadata := newAssistantStreamMetadata(stepID, revision, committedCount)
-	metadata.OutputIndex = &source.OutputIndex
-	stream := s.assistantStreamLocked(metadata)
-	if stream.state != AssistantSourceStreaming || !strings.HasPrefix(source.Text, stream.text.String()) {
-		return nil, fmt.Errorf("assistant source completion conflicts with unfinished source at output %d", source.OutputIndex)
+	index := source.OutputIndex
+	var stream *AssistantStreamSnapshot
+	for i := range s.streaming {
+		if textutil.EqualOptional(s.streaming[i].Metadata.OutputIndex, &index) {
+			stream = &s.streaming[i]
+			break
+		}
 	}
-	stream.text.WriteString(source.Text[stream.text.Len():])
-	stream.phase, stream.state = source.Phase, AssistantSourceComplete
-	result := stream.snapshot()
+	if stream == nil {
+		metadata := newAssistantStreamMetadata(stepID, revision, committedCount)
+		metadata.OutputIndex = &index
+		s.streaming = append(s.streaming, AssistantStreamSnapshot{Metadata: *metadata, StreamID: uuid.New()})
+		stream = &s.streaming[len(s.streaming)-1]
+	}
+	if stream.SourceState != AssistantSourceStreaming || !strings.HasPrefix(source.Text, stream.Text) {
+		return nil, fmt.Errorf("assistant source completion conflicts with unfinished source at output %d", index)
+	}
+	stream.Text, stream.Phase, stream.SourceState = source.Text, source.Phase, AssistantSourceComplete
+	result := *stream
+	result.Metadata = *cloneAssistantStreamMetadata(&stream.Metadata)
 	return &result, nil
 }
 
@@ -534,12 +560,9 @@ func assistantStreamingSegmentChanged(current *AssistantStreamMetadata, next *As
 }
 
 func (s *chatStore) streamingSnapshotLocked() []AssistantStreamSnapshot {
-	if len(s.streaming) == 0 {
-		return nil
-	}
-	streams := make([]AssistantStreamSnapshot, len(s.streaming))
-	for i, stream := range s.streaming {
-		streams[i] = stream.snapshot()
+	streams := slices.Clone(s.streaming)
+	for i := range streams {
+		streams[i].Metadata = *cloneAssistantStreamMetadata(&streams[i].Metadata)
 	}
 	slices.SortStableFunc(streams, func(a, b AssistantStreamSnapshot) int {
 		if a.Metadata.OutputIndex == nil || b.Metadata.OutputIndex == nil {
@@ -568,7 +591,7 @@ func cloneTranscriptStreamID(streamID *uuid.UUID) *uuid.UUID {
 }
 
 func (s *chatStore) CountLocalEntry(entry ChatEntry) {
-	if strings.TrimSpace(entry.Text) == "" && entry.CacheWarning == nil && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil && entry.ReviewerFeedback == nil && entry.ReviewerError == nil {
+	if strings.TrimSpace(entry.Text) == "" && entry.CacheWarning == nil && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.Decision == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil && entry.ReviewerFeedback == nil && entry.ReviewerError == nil {
 		return
 	}
 	s.mu.Lock()
@@ -601,14 +624,6 @@ func (s *chatStore) SeedLastCommittedAssistantFinalAnswerIfAbsent(answer *string
 
 func (s *chatStore) SnapshotMessages() []llm.Message {
 	return llm.MessagesFromItems(s.SnapshotItems())
-}
-
-// Store-owned items are immutable. Writers append or replace whole slices.
-// The clipped view permits appending request-only items, but callers must
-// clone before modifying any element or passing ownership to a client.
-func (s *chatStore) requestItemsView() ([]llm.ResponseItem, *int) {
-	source, boundary := s.requestItemsSource()
-	return slices.Clip(source.joined()), boundary
 }
 
 // Keep the checkpoint separate from the live tail until dispatch. Only a
@@ -648,7 +663,7 @@ func (s *chatStore) visitPendingOutputsLocked(source providerItemSource, visit f
 	if len(s.calls) == 0 {
 		return
 	}
-	materializedToolResults := source.materializedToolCalls()
+	materializedToolResults := collectMaterializedToolCalls(source[:]...)
 	var pendingOutputs []llm.ResponseItem
 	inFunctionOutputRun := false
 	flushPendingOutputs := func(before int) {
@@ -712,7 +727,7 @@ func (s *chatStore) danglingToolCalls() []danglingToolCall {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	source := s.providerItemsSourceLocked()
-	materialized := source.materializedToolCalls()
+	materialized := collectMaterializedToolCalls(source[:]...)
 	seen := make(map[runtimeids.ToolCallID]struct{})
 	out := make([]danglingToolCall, 0)
 	for _, item := range source.all {
@@ -755,15 +770,6 @@ func isToolOutputItem(itemType llm.ResponseItemType) bool {
 // cross the boundary without copying the entire checkpoint.
 type providerItemSource [2][]llm.ResponseItem
 
-// Context slots are messages. Pending tool completions contain only outputs
-// and linked provider items, so a lookup can read the two immutable segments
-// without materializing pending outputs or copying their payloads.
-func (s *chatStore) metaContextSource() providerItemSource {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.providerItemsSourceLocked()
-}
-
 func (s *chatStore) providerItemsSourceLocked() providerItemSource {
 	var checkpoint []llm.ResponseItem
 	if s.compact != nil {
@@ -786,29 +792,6 @@ func (source providerItemSource) all(yield func(int, *llm.ResponseItem) bool) {
 		}
 		offset += len(part)
 	}
-}
-
-func (source providerItemSource) backward(yield func(int, *llm.ResponseItem) bool) {
-	offset := source.len()
-	for part := len(source) - 1; part >= 0; part-- {
-		items := source[part]
-		offset -= len(items)
-		for i := len(items) - 1; i >= 0; i-- {
-			if !yield(offset+i, &items[i]) {
-				return
-			}
-		}
-	}
-}
-
-func (source providerItemSource) joined() []llm.ResponseItem {
-	if len(source[0]) == 0 {
-		return source[1]
-	}
-	if len(source[1]) == 0 {
-		return source[0]
-	}
-	return slices.Concat(source[0], source[1])
 }
 
 // Pending results can split either side of the checkpoint. Copy each

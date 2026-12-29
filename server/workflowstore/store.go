@@ -136,10 +136,26 @@ type NodeRecord struct {
 	CompletionMode     string
 	ScriptPath         string
 	JoinInputProviders []workflow.JoinInputProvider
-	SortOrder          int64
+}
+
+func nodeRecord(node workflow.Node) NodeRecord {
+	identity := node.Identity()
+	var groupID *string
+	if id, ok := workflow.NodeGroupID(node); ok {
+		groupID = &id
+	}
+	return NodeRecord{
+		ID: identity.ID, WorkflowID: identity.WorkflowID, Key: identity.Key,
+		Kind: node.Kind(), DisplayName: identity.DisplayName, GroupID: groupID,
+		SubagentRole:       workflow.NodeSubagentRole(node),
+		CompletionMode:     workflow.NodeCompletionMode(node),
+		ScriptPath:         workflow.NodeScriptPath(node).String(),
+		JoinInputProviders: workflow.NodeJoinInputProviders(node),
+	}
 }
 
 func workflowNodeFromRecord(node NodeRecord) (workflow.Node, error) {
+	scriptPath, _ := workflow.PresentScriptPath(node.ScriptPath)
 	return workflow.NewNode(
 		workflow.NodeIdentity{
 			WorkflowID:  node.WorkflowID,
@@ -153,22 +169,9 @@ func workflowNodeFromRecord(node NodeRecord) (workflow.Node, error) {
 			SubagentRole:       node.SubagentRole,
 			CompletionMode:     node.CompletionMode,
 			JoinInputProviders: node.JoinInputProviders,
-			ScriptPath: func() workflow.OptionalScriptPath {
-				if scriptPath, ok := workflow.PresentScriptPath(node.ScriptPath); ok {
-					return scriptPath
-				}
-				return workflow.AbsentScriptPath()
-			}(),
+			ScriptPath:         scriptPath,
 		},
 	)
-}
-
-type NodeGroupRecord struct {
-	ID          string
-	WorkflowID  runtimeids.WorkflowID
-	Key         workflow.ModelKey
-	DisplayName *string
-	SortOrder   int64
 }
 
 type WorkflowEventPublisher interface {
@@ -179,34 +182,6 @@ type noopWorkflowEventPublisher struct{}
 
 func (noopWorkflowEventPublisher) PublishWorkflowEvent(context.Context, workflowcontract.Event) error {
 	return nil
-}
-
-type TransitionGroupRecord struct {
-	ID           workflow.TransitionGroupID
-	WorkflowID   runtimeids.WorkflowID
-	SourceNodeID workflow.NodeID
-	TransitionID workflow.TransitionID
-	DisplayName  string
-	Description  string
-	SortOrder    int64
-}
-
-type EdgeRecord struct {
-	ID                 workflow.EdgeID
-	WorkflowID         runtimeids.WorkflowID
-	TransitionGroupID  workflow.TransitionGroupID
-	Key                workflow.ModelKey
-	TargetNodeID       workflow.NodeID
-	AssigneeSelection  workflow.AssigneeSelection
-	ThinkingSelection  workflow.ThinkingSelection
-	RequiresApproval   bool
-	ContextMode        workflow.ContextMode
-	ContextSource      workflow.ContextSource
-	InputBindings      []workflow.InputBinding
-	PromptTemplate     string
-	Parameters         []workflow.Parameter
-	OutputRequirements []workflow.OutputRequirement
-	SortOrder          int64
 }
 
 type ProjectWorkflowLinkRecord struct {
@@ -258,36 +233,28 @@ type TaskRecord struct {
 // Current Node and the latest Workflow definition. It deliberately has no
 // historical execution identity or frozen execution snapshot.
 type CurrentNodeStartContext struct {
-	Task                           TaskRecord
-	Workflow                       WorkflowRecord
-	Node                           NodeRecord
-	CurrentNode                    workflow.CurrentNode
-	EnteringEdge                   workflow.Edge
-	SourceNodeKind                 workflow.NodeKind
-	ContextMode                    workflow.ContextMode
-	SourceSessionID                *runtimeids.SessionID
-	PromptSessionID                *runtimeids.SessionID
-	PriorSessionIDs                map[workflow.ModelKey]*runtimeids.SessionID
-	IsFanoutBranch                 bool
-	AcceptedTransitionPath         AcceptedTransitionPath
-	TransitionIDs                  []string
-	TransitionOptions              []TransitionOption
-	HasContinueSessionOutgoingEdge bool
-	TransitionPrompt               string
-	ParameterValues                map[string]string
-	ExecutionRoot                  *ExecutionRoot
+	Task                      TaskRecord
+	Workflow                  WorkflowRecord
+	Node                      NodeRecord
+	CurrentNode               workflow.CurrentNode
+	EnteringEdge              workflow.Edge
+	SourceNodeKind            workflow.NodeKind
+	ContextMode               workflow.ContextMode
+	SourceSessionID           *runtimeids.SessionID
+	PromptSessionID           *runtimeids.SessionID
+	PriorSessionIDs           map[workflow.ModelKey]*runtimeids.SessionID
+	IsFanoutBranch            bool
+	AcceptedTransitionPath    AcceptedTransitionPath
+	TransitionOptions         []workflow.CompletionTransition
+	CompletionSchemaMayChange func(context.Context) (bool, error)
+	TransitionPrompt          string
+	ParameterValues           map[string]string
+	ExecutionRoot             *ExecutionRoot
 }
 
 type AcceptedTransitionPath struct {
 	SourceNodeDisplayName string
 	TargetNodeDisplayName string
-}
-
-type TransitionOption struct {
-	ID          string
-	DisplayName string
-	Description string
-	Parameters  []workflow.Parameter
 }
 
 type CommentRecord struct {
@@ -500,39 +467,20 @@ func (s *Store) SetWorkflowEventPublisher(publisher WorkflowEventPublisher) {
 }
 
 func (s *Store) PublishWorkflowEvent(ctx context.Context, event workflowcontract.Event) error {
-	occurredAt := event.OccurredAtUnixMs
-	if occurredAt == 0 {
-		occurredAt = s.now().UnixMilli()
+	if event.OccurredAtUnixMs == 0 {
+		event.OccurredAtUnixMs = s.now().UnixMilli()
 	}
-	normalized := workflowcontract.Event{
-		ProjectID:        cloneWorkflowEventID(event.ProjectID),
-		WorkflowID:       cloneWorkflowEventWorkflowID(event.WorkflowID),
-		Resource:         event.Resource,
-		Action:           event.Action,
-		PrimaryEntityID:  event.PrimaryEntityID,
-		RelatedIDs:       append([]string(nil), event.RelatedIDs...),
-		OccurredAtUnixMs: occurredAt,
+	if event.ProjectID != nil {
+		event.ProjectID = new(*event.ProjectID)
 	}
+	if event.WorkflowID != nil {
+		event.WorkflowID = new(*event.WorkflowID)
+	}
+	event.RelatedIDs = append([]string(nil), event.RelatedIDs...)
 	s.eventMu.RLock()
 	sink := s.eventSink
 	s.eventMu.RUnlock()
-	return sink.PublishWorkflowEvent(ctx, normalized)
-}
-
-func cloneWorkflowEventID(id *string) *string {
-	if id == nil {
-		return nil
-	}
-	value := *id
-	return &value
-}
-
-func cloneWorkflowEventWorkflowID(id *runtimeids.WorkflowID) *runtimeids.WorkflowID {
-	if id == nil {
-		return nil
-	}
-	value := *id
-	return &value
+	return sink.PublishWorkflowEvent(ctx, event)
 }
 
 func (s *Store) GetDefinition(ctx context.Context, workflowID runtimeids.WorkflowID) (workflow.Definition, WorkflowRecord, error) {
@@ -616,7 +564,7 @@ func workflowRecordFromRow(row workflowRecordRow) WorkflowRecord {
 		Description: row.Description,
 		Version:     row.Version,
 		ExecutionTargetPolicy: workflow.ExecutionTargetPolicy{
-			Mode:      workflow.ExecutionTargetMode(row.ExecutionTargetPolicy),
+			Mode:      workflowcontract.ExecutionTargetMode(row.ExecutionTargetPolicy),
 			CustomRef: metadata.OptionalString(row.ExecutionTargetCustomRef),
 		}.Canonical(),
 	}

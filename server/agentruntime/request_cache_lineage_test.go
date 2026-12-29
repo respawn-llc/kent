@@ -40,7 +40,7 @@ func TestWorkflowCacheFriendlyCompletionModesKeepRequestMetadataStableAcrossCont
 				EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
 			})
 
-			reqBefore, err := eng.buildRequest(context.Background(), "step-before", true)
+			reqBefore, err := eng.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatalf("build before request: %v", err)
 			}
@@ -49,7 +49,7 @@ func TestWorkflowCacheFriendlyCompletionModesKeepRequestMetadataStableAcrossCont
 				t.Fatal("published Workflow execution is absent")
 			}
 			execution.Contract.Transitions[0].Parameters = []workflow.Parameter{{Key: "different", Description: "Changed transition output."}}
-			reqAfter, err := eng.buildRequest(context.Background(), "step-after", true)
+			reqAfter, err := eng.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatalf("build after request: %v", err)
 			}
@@ -122,17 +122,17 @@ func TestPromptCacheLineageExcludesToolChoiceMode(t *testing.T) {
 }
 
 func prepareCacheReuseDropResponse(ctx context.Context, eng *Engine, stepID string) (cacheObservedRequest, error) {
-	client := newObservedModelClient(&fakeClient{})
+	client := &fakeClient{}
 	baseline, err := eng.prepareCacheObservedRequest(ctx, stepID, client, testPromptCacheRequest("cache-key", "alpha"),
-		modelcontract.ProviderOperationPurposeGeneration, cacheResponseObservationExactStep)
+		modelcontract.ProviderOperationPurposeGeneration)
 	if err != nil {
 		return cacheObservedRequest{}, err
 	}
-	if err := baseline.complete(modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(4)}); err != nil {
+	if err := baseline.finishAttempt(nil, nil, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(4)}); err != nil {
 		return cacheObservedRequest{}, err
 	}
 	return eng.prepareCacheObservedRequest(ctx, stepID, client, testPromptCacheRequest("cache-key", "alpha", "omega"),
-		modelcontract.ProviderOperationPurposeGeneration, cacheResponseObservationExactStep)
+		modelcontract.ProviderOperationPurposeGeneration)
 }
 
 func TestCacheWarningObservationUsesCacheWarningModeVisibility(t *testing.T) {
@@ -160,7 +160,7 @@ func TestCacheWarningObservationUsesCacheWarningModeVisibility(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return observed.complete(modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
+				return observed.finishAttempt(nil, nil, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
 			}); err != nil {
 				t.Fatalf("observe cache reuse drop: %v", err)
 			}
@@ -190,17 +190,17 @@ func TestPromptCacheResponseAppliesLineageByCommitReceipt(t *testing.T) {
 		Model:            "gpt-6-sol",
 		CacheWarningMode: config.CacheWarningModeOff,
 	})
-	prepared := preparedCacheRequestObservation{request: persistedCacheRequestObserved{
-		DigestVersion: requestCacheDigestVersion,
-		CacheKey:      "cache-key",
-		Scope:         transcript.CacheWarningScopeConversation,
+	prepared := preparedCacheRequestObservation{request: session.CacheRequestObservationRecord{
+		DigestVersion: session.CacheDigestV1,
+		CacheKey:      textutil.Value("cache-key"),
+		Scope:         textutil.Value(session.CacheScopeConversation),
 		ChunkCount:    1,
 		TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 	}}
 	gate.FailAfterCommit(observerErr)
 
 	err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-		return eng.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, prepared, modelcontract.ProviderUsageEvidence{}, llm.Usage{
+		return eng.observeProviderResponse(steeringProvenance{exactStep: textutil.Value(typedTestStepID(t, stepID))}, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, prepared, modelcontract.ProviderUsageEvidence{}, llm.Usage{
 			CachedInputTokens: textutil.Value(7),
 		})
 	})
@@ -209,9 +209,9 @@ func TestPromptCacheResponseAppliesLineageByCommitReceipt(t *testing.T) {
 	}
 	tracker := eng.modelRequests().RequestCache()
 	tracker.mu.Lock()
-	lineage := tracker.lineage[prepared.request.CacheKey]
+	lineage := tracker.lineage[*prepared.request.CacheKey]
 	tracker.mu.Unlock()
-	if !lineage.hasResponse || !lineage.lastResponseHadReuse || lineage.lastCachedInputTokens != 7 {
+	if lineage.lastCachedInputTokens == nil || *lineage.lastCachedInputTokens != 7 {
 		t.Fatalf("committed cache response lineage = %+v", lineage)
 	}
 }
@@ -220,27 +220,27 @@ func TestHistoryReplacementPreservesReuseBaselineWhileSuppressingShapeWarning(t 
 	t.Parallel()
 	tracker := newRequestCacheTracker()
 	before := cacheLineageRequest("cache-key", transcript.CacheWarningScopeConversation, "before")
-	if _, err := tracker.Prepare(before, modelcontract.ProviderOperationPurposeGeneration); err != nil {
+	if _, err := tracker.Prepare(before, modelcontract.ProviderOperationPurposeGeneration, nil); err != nil {
 		t.Fatalf("prepare pre-compaction request: %v", err)
 	}
-	tracker.RecordResponse(persistedCacheResponseObserved{
-		DigestVersion:     requestCacheDigestVersion,
-		CacheKey:          "cache-key",
-		Scope:             transcript.CacheWarningScopeConversation,
-		ChunkCount:        1,
-		TerminalHash:      "before",
+	tracker.RecordResponse(session.CacheResponseObservationRecord{
+		DigestVersion:     textutil.Value(session.CacheDigestV1),
+		CacheKey:          textutil.Value("cache-key"),
+		Scope:             textutil.Value(session.CacheScopeConversation),
+		ChunkCount:        textutil.Value(1),
+		TerminalHash:      textutil.Value("before"),
 		CachedInputTokens: textutil.Value(7),
 	})
 	tracker.ResetAfterHistoryReplacement("cache-key")
 
-	after, err := tracker.Prepare(cacheLineageRequest("cache-key", transcript.CacheWarningScopeConversation, "after"), modelcontract.ProviderOperationPurposeGeneration)
+	after, err := tracker.Prepare(cacheLineageRequest("cache-key", transcript.CacheWarningScopeConversation, "after"), modelcontract.ProviderOperationPurposeGeneration, nil)
 	if err != nil {
 		t.Fatalf("prepare post-compaction request: %v", err)
 	}
 	if after.exactWarning != nil {
 		t.Fatalf("post-compaction request emitted replacement-shape warning: %+v", after.exactWarning)
 	}
-	if !after.hasPreviousResponse || !after.previousHadReuse || after.previousCachedInputTokens != 7 {
+	if after.previousCachedInputTokens == nil || *after.previousCachedInputTokens != 7 {
 		t.Fatalf("post-compaction reuse baseline = %+v", after)
 	}
 	if !shouldWarnOnCacheReuseDrop(config.CacheWarningModeVerbose, after, llm.Usage{CachedInputTokens: textutil.Value(0)}) {
@@ -460,7 +460,7 @@ func TestBuildRequest_SkipsPromptCacheKeyForUnsupportedProvider(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true}}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	req, err := eng.buildRequestWithExtraItems(context.Background(), "", []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
+	req, err := eng.buildRequest(context.Background(), []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -470,6 +470,26 @@ func TestBuildRequest_SkipsPromptCacheKeyForUnsupportedProvider(t *testing.T) {
 	if req.PromptCacheScope != "" {
 		t.Fatalf("PromptCacheScope = %q, want empty", req.PromptCacheScope)
 	}
+	err = withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return eng.observeProviderResponse(steeringProvenance{exactStep: textutil.Value(typedTestStepID(t, stepID))}, req, modelcontract.ProviderOperationPurposeGeneration,
+			preparedCacheRequestObservation{}, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(7)})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := collectTestEventRecords(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if response, ok := mustSessionEventPayload(event.Record).(session.CacheResponseObservationRecord); ok {
+			if response.ProviderUsage == nil || response.CacheKey != nil || response.CachedInputTokens != nil {
+				t.Fatalf("unkeyed provider observation = %+v", response)
+			}
+			return
+		}
+	}
+	t.Fatal("missing provider observation")
 }
 
 func TestBuildRequest_UsesBasePromptCacheKeyBeforeFirstCompactionWhenProviderSupportsIt(t *testing.T) {
@@ -477,7 +497,7 @@ func TestBuildRequest_UsesBasePromptCacheKeyBeforeFirstCompactionWhenProviderSup
 	store := mustCreateFileTestSession(t)
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true}}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	req, err := eng.buildRequestWithExtraItems(context.Background(), "", []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
+	req, err := eng.buildRequest(context.Background(), []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -498,7 +518,7 @@ func TestBuildRequest_KeepsPromptCacheKeyWithRequestSessionIDAfterCompaction(t *
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true}}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	eng.compaction.SetCount(1)
-	req, err := eng.buildRequestWithExtraItems(context.Background(), "", []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
+	req, err := eng.buildRequest(context.Background(), []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -527,7 +547,7 @@ func TestBuildRequest_KeepsPromptCacheKeyFromPersistedCompactionOnReopen(t *test
 	}
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true}}
 	eng := mustNewTestEngine(t, reopened, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	req, err := eng.buildRequestWithExtraItems(context.Background(), "", []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
+	req, err := eng.buildRequest(context.Background(), []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -558,7 +578,7 @@ func TestLocalCompactionSummary_UsesMainConversationRequestIdentityAndPrompt(t *
 		if err != nil {
 			return err
 		}
-		_, summaryErr := eng.compactLocal(ctx, stepID, input, compactionInstructions(instructionsInput), factory, modelRequestRetriesAllowed)
+		_, summaryErr := eng.compactLocal(ctx, stepID, input, compactionInstructions(instructionsInput), factory, llm.RetryOrdinary)
 		return summaryErr
 	}); err != nil {
 		t.Fatalf("local compaction summary: %v", err)
@@ -1023,7 +1043,7 @@ func TestCompactionSummaryPreservesGenerationCacheMetadata(t *testing.T) {
 			eng := mustNewWorkflowTestEngine(t, store, client,
 				testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeStructuredOutput),
 				Config{Model: "gpt-6-sol", CacheWarningMode: config.CacheWarningModeDefault})
-			before, err := eng.buildRequest(context.Background(), "before", true)
+			before, err := eng.buildRequest(context.Background(), nil, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1040,14 +1060,14 @@ func TestCompactionSummaryPreservesGenerationCacheMetadata(t *testing.T) {
 						if err != nil {
 							return err
 						}
-						_, err = eng.compactWithRetry(context.Background(), activeStepID, newObservedModelClient(client), req, modelRequestRetriesAllowed)
+						_, err = eng.compactWithRetry(context.Background(), activeStepID, client, req, llm.RetryOrdinary)
 						return err
 					}
 					factory, err := eng.localCompactionDispatchRequestFactory(activeStepID)
 					if err != nil {
 						return err
 					}
-					_, err = eng.compactLocal(ctx, activeStepID, before.Items, "summarize", factory, modelRequestRetriesAllowed)
+					_, err = eng.compactLocal(ctx, activeStepID, before.Items, "summarize", factory, llm.RetryOrdinary)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -1097,10 +1117,10 @@ func TestGenerateWithRetryClient_CompactionResetsConversationAndReviewerCacheBas
 	reviewerKey := reviewerSessionID(cacheKey)
 	compactionStepID := runtimeTestStepID("step-compact")
 
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-before"), newObservedModelClient(client), testPromptCacheRequest(cacheKey, "alpha"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-before"), client, testPromptCacheRequest(cacheKey, "alpha"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("main baseline generate: %v", err)
 	}
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-before"), newObservedModelClient(client), testReviewerPromptCacheRequest(reviewerKey, "review"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-before"), client, testReviewerPromptCacheRequest(reviewerKey, "review"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("reviewer baseline generate: %v", err)
 	}
 	if _, err := replaceTestPreparedHistory(eng, compactionStepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{{
@@ -1110,10 +1130,10 @@ func TestGenerateWithRetryClient_CompactionResetsConversationAndReviewerCacheBas
 	}})}); err != nil {
 		t.Fatalf("replace history: %v", err)
 	}
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-after"), newObservedModelClient(client), testPromptCacheRequest(cacheKey, "beta"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-after"), client, testPromptCacheRequest(cacheKey, "beta"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("main post-compaction generate: %v", err)
 	}
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-after"), newObservedModelClient(client), testReviewerPromptCacheRequest(reviewerKey, "follow-up review"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-after"), client, testReviewerPromptCacheRequest(reviewerKey, "follow-up review"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("reviewer post-compaction generate: %v", err)
 	}
 	if warnings := persistedCacheWarnings(t, store); len(warnings) != 0 {
@@ -1132,10 +1152,10 @@ func TestGenerateWithRetryClient_ReplayedCompactionResetsConversationAndReviewer
 	reviewerKey := reviewerSessionID(cacheKey)
 	compactionStepID := runtimeTestStepID("step-compact")
 
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-before"), newObservedModelClient(client), testPromptCacheRequest(cacheKey, "alpha"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("main-before"), client, testPromptCacheRequest(cacheKey, "alpha"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("main baseline generate: %v", err)
 	}
-	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-before"), newObservedModelClient(client), testReviewerPromptCacheRequest(reviewerKey, "review"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := eng.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-before"), client, testReviewerPromptCacheRequest(reviewerKey, "review"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("reviewer baseline generate: %v", err)
 	}
 	if _, err := replaceTestPreparedHistory(eng, compactionStepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{{
@@ -1159,10 +1179,10 @@ func TestGenerateWithRetryClient_ReplayedCompactionResetsConversationAndReviewer
 		Reviewer:         ReviewerConfig{Model: "gpt-6-sol"},
 		CacheWarningMode: config.CacheWarningModeDefault,
 	})
-	if _, err := replayed.generateWithRetryClient(context.Background(), runtimeTestStepID("main-after"), newObservedModelClient(replayClient), testPromptCacheRequest(cacheKey, "beta"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := replayed.generateWithRetryClient(context.Background(), runtimeTestStepID("main-after"), replayClient, testPromptCacheRequest(cacheKey, "beta"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("main replay generate: %v", err)
 	}
-	if _, err := replayed.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-after"), newObservedModelClient(replayClient), testReviewerPromptCacheRequest(reviewerKey, "follow-up review"), llm.StreamCallbacks{}, nil); err != nil {
+	if _, err := replayed.generateWithRetryClient(context.Background(), runtimeTestStepID("reviewer-after"), replayClient, testReviewerPromptCacheRequest(reviewerKey, "follow-up review"), llm.StreamCallbacks{}, nil); err != nil {
 		t.Fatalf("reviewer replay generate: %v", err)
 	}
 	if warnings := persistedCacheWarnings(t, reopened); len(warnings) != 0 {
@@ -1173,10 +1193,10 @@ func TestGenerateWithRetryClient_ReplayedCompactionResetsConversationAndReviewer
 func TestGenerateWithRetryClient_RestoreIgnoresRequestObservationWithoutResponse(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
-	if _, _, err := appendTestEvent(t, store, "legacy-request", persistedCacheRequestObserved{
-		DigestVersion: requestCacheDigestVersion,
-		CacheKey:      "cache-key-1",
-		Scope:         transcript.CacheWarningScopeConversation,
+	if _, _, err := appendTestEvent(t, store, "legacy-request", session.CacheRequestObservationRecord{
+		DigestVersion: session.CacheDigestV1,
+		CacheKey:      textutil.Value("cache-key-1"),
+		Scope:         textutil.Value(session.CacheScopeConversation),
 		ChunkCount:    1,
 		TerminalHash:  "0000000000000000000000000000000000000000000000000000000000000000",
 	}); err != nil {

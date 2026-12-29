@@ -1,6 +1,6 @@
 ---
 title: Nano, Supervisor, and Decision models
-description: Configure separate models for automatic session naming and code review.
+description: Configure separate models for automatic session naming, code review, and context compaction.
 ---
 
 ## Usage
@@ -35,6 +35,52 @@ model = "gpt-6.3-astra"
 
 Set `reviewer.verbose_output = true` to show the full supervisor feedback in the terminal transcript.
 
+## Decision models
+
+Decision models specialize in answering focused questions and estimating how confident they are in each answer. You can delegate routine judgment calls to a model you choose independently of your coding agent. Run it locally to keep decision requests on your machine, or use a hosted API to avoid running a model yourself.
+
+### Jev via the TypeSafe API
+
+Set `TYPESAFE_API_KEY` in the Kent server's environment or `.env` file, then add this to `~/.kent/config.toml`:
+
+```toml
+[connections.jev]
+protocol = "system_one"
+endpoint = "https://api.typesafe.ai/v1"
+environment_variable = "TYPESAFE_API_KEY"
+
+[decision]
+connection = "jev"
+model = "jev-latest"
+```
+
+### Local decision model
+
+For a local server that accepts System One requests at `http://localhost:8000/v1/systemone`, use the following configuration in `~/.kent/config.toml`. Substitute your model ID and context window.
+
+```toml
+[connections.local-decision]
+protocol = "system_one"
+endpoint = "http://localhost:8000/v1"
+
+[decision]
+connection = "local-decision"
+model = "example-decision-model"
+model_context_window = 262144
+```
+
+### Improve context compaction
+
+A decision model helps the agent remember your instructions, corrections, and deadlines through long sessions, even when a summary leaves out an important detail.
+
+Configuring a decision model enables this feature for both local and native compaction. Lower the threshold if the agent forgets important instructions. Raise it if too many one-off requests carry over.
+
+```toml
+[decision.features.compaction]
+enabled = true
+threshold = 0.65
+```
+
 ## Configuration reference
 
 ### Nano
@@ -42,7 +88,7 @@ Set `reviewer.verbose_output = true` to show the full supervisor feedback in the
 | Key                                                 | Type                   | Default                           | Usage                                                                                          |
 | --------------------------------------------------- | ---------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `nano.connection`                                   | string or string array | required                          | Existing connection name, or equivalent connections to rotate between.                         |
-| `nano.model`                                        | string                 | required                          | Model used for automatic naming.                                                               |
+| `nano.model`                                        | string                 | required                          | Model used for automatic naming and optional decision fallback.                                |
 | `nano.thinking_level`                               | string                 | model default, otherwise `medium` | Reasoning effort supported by the selected model.                                              |
 | `nano.model_verbosity`                              | string                 | provider default                  | `low`, `medium`, or `high`.                                                                    |
 | `nano.model_context_window`                         | int                    | model context window              | Required if Kent cannot determine the window. Minimum `2500`.                                  |
@@ -69,3 +115,14 @@ Supervisor settings use the `[reviewer]` table. Omitted model controls inherit t
 | `reviewer.verbose_output`                               | bool            | `false`                         | `KENT_REVIEWER_VERBOSE_OUTPUT`                               | Show full supervisor feedback in the terminal transcript.                                        |
 | `reviewer.model_capabilities.supports_reasoning_effort` | bool            | inherits main model capability  | `KENT_REVIEWER_MODEL_CAPABILITIES_SUPPORTS_REASONING_EFFORT` | Override reasoning-effort support for a custom model.                                            |
 | `reviewer.model_capabilities.supports_vision_inputs`    | bool            | inherits main model capability  | `KENT_REVIEWER_MODEL_CAPABILITIES_SUPPORTS_VISION_INPUTS`    | Override image and PDF input support for a custom model.                                         |
+
+### Decision
+
+| Key                                      | Type   | Default              | Usage                                                                      |
+| ---------------------------------------- | ------ | -------------------- | -------------------------------------------------------------------------- |
+| `decision.connection`                    | string | required             | One connection with `protocol = "system_one"`.                             |
+| `decision.model`                         | string | required             | Decision model ID served by the connection.                                |
+| `decision.model_context_window`          | int    | model context window | Token limit. Required for models outside Kent's catalog. Must be positive. |
+| `decision.nano_fallback`                 | bool   | `false`              | Send the request to the configured nano model if the decision model fails. |
+| `decision.features.compaction.enabled`   | bool   | `true`               | Carry selected user instructions across compactions.                       |
+| `decision.features.compaction.threshold` | float  | `0.65`               | Minimum confidence score for selection, from `0` to `1` inclusive.         |

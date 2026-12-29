@@ -18,9 +18,6 @@ func committedEventLogEnd(fp *os.File, size, firstOffset, sequence int64, versio
 	if sequence < 0 {
 		return 0, errors.New("committed event sequence must be non-negative")
 	}
-	if size < firstOffset {
-		return 0, fmt.Errorf("current event log size %d precedes first event offset %d", size, firstOffset)
-	}
 	if sequence == 0 {
 		return firstOffset, nil
 	}
@@ -38,17 +35,6 @@ func committedEventLogEnd(fp *os.File, size, firstOffset, sequence int64, versio
 		record, err := decodeEventRecordForVersion(version, bytes.TrimSpace(line))
 		if err == nil {
 			if record.Seq() == sequence && terminated {
-				// A bounded section may start mid-line. Even if its suffix
-				// decodes, it cannot establish a full record on its own.
-				if start == 0 && limit > firstOffset {
-					var preceding [1]byte
-					if _, err := fp.ReadAt(preceding[:], limit-1); err != nil {
-						return 0, fmt.Errorf("read committed event line boundary: %w", err)
-					}
-					if preceding[0] != '\n' {
-						break
-					}
-				}
 				return limit + end, nil
 			}
 			if record.Seq() < sequence {

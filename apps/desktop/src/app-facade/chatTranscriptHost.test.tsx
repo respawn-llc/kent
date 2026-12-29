@@ -153,8 +153,10 @@ it("does not wait for an adjacent read and ignores that read after Jump replaces
 it("ends local Jump feedback on departure", async () => {
   const view = await history();
   view.jump();
-  await act(async () => {
-    view.owner.dispose();
+  expect(view.owner.snapshot.jumpPending).toBe(true);
+  view.owner.dispose();
+  await waitFor(() => {
+    expect(view.fixture.closeTranscript).toHaveBeenCalledTimes(1);
   });
   await act(async () => {
     view.response.resolve(page([row(50)], 1));

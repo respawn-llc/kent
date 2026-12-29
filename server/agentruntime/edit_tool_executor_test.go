@@ -48,16 +48,16 @@ func TestExecuteToolCallsCanonicalizesEditAliases(t *testing.T) {
 	if persistedSummary != "edited file" {
 		t.Fatalf("persisted edit summary = %q, want %q", persistedSummary, "edited file")
 	}
-	var started *llm.ToolCall
+	var started *TranscriptLiveToolStart
 	for _, evt := range events {
-		if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ID == "call-replace" {
+		if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ToolCallID == "call-replace" {
 			started = evt.ToolCall
 		}
 	}
 	if started == nil {
 		t.Fatalf("events = %+v, want started event", events)
 	}
-	meta := transcriptToolCallMeta(*started, store.Meta().WorkspaceRoot)
+	meta := started.Presentation
 	if got := meta.ToolName; got != string(toolspec.ToolEdit) {
 		t.Fatalf("started tool name = %q, want edit", got)
 	}
@@ -104,16 +104,16 @@ func TestExecuteToolCallsCanonicalizesHiddenToolAndParameterAliases(t *testing.T
 	if got := string(handler.input); got != `{"cmd":"echo hi","workdir":"."}` {
 		t.Fatalf("handler input = %s, want canonical input", got)
 	}
-	var started *llm.ToolCall
+	var started *TranscriptLiveToolStart
 	for _, evt := range events {
-		if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ID == "call-run-command" {
+		if evt.Kind == EventToolCallStarted && evt.ToolCall != nil && evt.ToolCall.ToolCallID == "call-run-command" {
 			started = evt.ToolCall
 		}
 	}
 	if started == nil {
 		t.Fatalf("events = %+v, want started event", events)
 	}
-	if started.Name != string(toolspec.ToolExecCommand) || string(started.Input) != `{"cmd":"echo hi","workdir":"."}` {
+	if started.ToolName != string(toolspec.ToolExecCommand) || started.Presentation == nil || started.Presentation.Command != "echo hi" {
 		t.Fatalf("started call = %+v, want canonical name and input", *started)
 	}
 	facts := mustNewestTranscriptFacts(t, eng)

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"core/server/llm"
@@ -41,21 +40,13 @@ const (
 )
 
 type CompletionModeSelection struct {
-	ConfiguredMode         config.WorkflowCompletionMode
-	ProviderCapabilities   llm.ProviderCapabilities
-	HasContinueSessionEdge bool
-	ShellAvailable         bool
+	ConfiguredMode            config.WorkflowCompletionMode
+	CompletionSchemaMayChange bool
+	ShellAvailable            bool
 }
 
 type CompletionContract struct {
-	Transitions []CompletionTransition
-}
-
-type CompletionTransition struct {
-	ID          string
-	DisplayName string
-	Description string
-	Parameters  []workflow.Parameter
+	Transitions []workflow.CompletionTransition
 }
 
 // TaskPromptDelivery identifies whether the first turn in one process-local
@@ -70,27 +61,27 @@ const (
 // CurrentNodeExecutionConfig is the live, process-local control contract for
 // one admitted Current Node.
 type CurrentNodeExecutionConfig struct {
-	ScopeID                      runtimeids.ExecutionScopeID
-	TaskPromptDelivery           TaskPromptDelivery
-	Contract                     CompletionContract
-	CompletionMode               CompletionMode
+	ScopeID            runtimeids.ExecutionScopeID
+	TaskPromptDelivery TaskPromptDelivery
+	PromptContract
 	MaxInvalidCompletionAttempts int
-	UseAutomaticToolChoice       bool
 	Controller                   Controller
 	TaskAwarenessSource          TaskAwarenessSource
-	Instructions                 TaskInstructions
 }
 
 // PromptContract is the workflow prompt surface used to assemble a model
 // request. It intentionally excludes live execution control, which belongs
 // only to CurrentNodeExecutionConfig.
 type PromptContract struct {
-	Identity               string
 	CompletionMode         CompletionMode
 	UseAutomaticToolChoice bool
 	Instructions           TaskInstructions
-	Transitions            []CompletionTransition
+	Contract               CompletionContract
 	TaskAwareness          TaskAwareness
+}
+
+func (p PromptContract) Identity() string {
+	return CurrentNodePromptIdentity(p.Instructions.CurrentNode)
 }
 
 type TaskAwareness struct {
@@ -113,7 +104,6 @@ type TaskInstructions struct {
 	NodeDisplayName  string
 	ContextMode      string
 	SourceSessionID  string
-	Transitions      []TransitionInstruction
 	TransitionPrompt string
 }
 
@@ -129,12 +119,6 @@ func CurrentNodePromptIdentity(reference workflow.CurrentNodeReference) string {
 		return identity + "/branch/" + string(branchKey)
 	}
 	return identity
-}
-
-type TransitionInstruction struct {
-	ID          string
-	DisplayName string
-	Description string
 }
 
 type AgentCompletionProvenance struct {
@@ -159,7 +143,6 @@ type ScriptCompletionRequest struct {
 
 type CompletionResult struct {
 	TransitionID    workflow.TransitionID
-	State           string
 	CommittedResult workflowstore.CurrentNodeCompletionResult
 	Diagnostic      error
 	Continuation    CompletionContinuation `json:"-"`
@@ -171,18 +154,6 @@ type CompletionContinuation interface {
 	Continue(context.Context, error) error
 }
 
-const CompletionStateApplied = "applied"
-
-func (r CompletionResult) IsApplied() bool {
-	return r.State == CompletionStateApplied
-}
-
-type ViolationKind string
-
-const (
-	ViolationKindInvalidCompletion ViolationKind = "invalid_completion"
-)
-
 type ViolationResult struct {
 	Count       int64
 	Interrupted bool
@@ -190,33 +161,20 @@ type ViolationResult struct {
 
 type Controller interface {
 	CompleteAgentCurrentNode(context.Context, AgentCompletionRequest) (CompletionResult, error)
-	CompleteScriptCurrentNode(context.Context, ScriptCompletionRequest) (CompletionResult, error)
 	RecordProtocolViolation(context.Context, ViolationRequest) (ViolationResult, error)
-	ResetProtocolViolationBudget(context.Context, ViolationResetRequest) error
+	ResetProtocolViolationBudget(runtimeids.ExecutionScopeID) error
 }
 
 type ViolationRequest struct {
-	ScopeID   runtimeids.ExecutionScopeID
-	SessionID *runtimeids.SessionID
-	Kind      ViolationKind
-	MaxCount  int
-	Detail    string
+	ScopeID  runtimeids.ExecutionScopeID
+	MaxCount int
+	Detail   string
 }
 
-type ViolationResetRequest struct {
-	ScopeID   runtimeids.ExecutionScopeID
-	SessionID *runtimeids.SessionID
-}
-
-func SelectCompletionMode(selection CompletionModeSelection) (CompletionMode, error) {
+func SelectCompletionMode(selection CompletionModeSelection, provider func() (llm.ProviderCapabilities, error)) (CompletionMode, error) {
 	switch selection.ConfiguredMode {
 	case config.WorkflowCompletionModeTool:
 		return CompletionModeTool, nil
-	case config.WorkflowCompletionModeStructuredOutput:
-		if !ProviderSupportsStructuredOutput(selection.ProviderCapabilities) {
-			return "", ErrStructuredOutputUnsupported
-		}
-		return CompletionModeStructuredOutput, nil
 	case config.WorkflowCompletionModeShellCommand:
 		if !selection.ShellAvailable {
 			return "", ErrShellCompletionUnavailable
@@ -225,19 +183,27 @@ func SelectCompletionMode(selection CompletionModeSelection) (CompletionMode, er
 	case config.WorkflowCompletionModeUnstructured:
 		return CompletionModeUnstructuredOutput, nil
 	case config.WorkflowCompletionModeAuto, "":
-		if !selection.ShellAvailable {
+		if selection.CompletionSchemaMayChange {
+			if selection.ShellAvailable {
+				return CompletionModeShellCommand, nil
+			}
 			return CompletionModeUnstructuredOutput, nil
 		}
-		if selection.HasContinueSessionEdge {
-			return CompletionModeShellCommand, nil
-		}
-		if ProviderSupportsStructuredOutput(selection.ProviderCapabilities) {
-			return CompletionModeStructuredOutput, nil
-		}
-		return CompletionModeTool, nil
+	case config.WorkflowCompletionModeStructuredOutput:
 	default:
 		return "", fmt.Errorf("invalid workflow completion mode %q", selection.ConfiguredMode)
 	}
+	caps, err := provider()
+	if err != nil {
+		return "", err
+	}
+	if ProviderSupportsStructuredOutput(caps) {
+		return CompletionModeStructuredOutput, nil
+	}
+	if selection.ConfiguredMode == config.WorkflowCompletionModeStructuredOutput {
+		return "", ErrStructuredOutputUnsupported
+	}
+	return CompletionModeTool, nil
 }
 
 func ProviderSupportsStructuredOutput(caps llm.ProviderCapabilities) bool {
@@ -268,82 +234,7 @@ func StructuredOutput(contract CompletionContract) (*llm.StructuredOutput, error
 }
 
 func CompletionJSONSchema(contract CompletionContract) (json.RawMessage, error) {
-	transitions := normalizedTransitions(contract.Transitions)
-	transitionIDs := sortedTransitionIDs(transitions)
-	properties := map[string]any{
-		"commentary": commentaryProperty(),
-	}
-	required := []string{}
-	if len(transitions) > 1 {
-		properties["transition"] = transitionProperty(transitionIDs)
-		required = append(required, "transition")
-	}
-	required = append(required, "commentary")
-	for _, parameter := range schemaParameters(transitions) {
-		name := strings.TrimSpace(parameter.Key)
-		if len(transitions) == 1 {
-			properties[name] = parameterProperty(parameter)
-			required = append(required, name)
-			continue
-		}
-		properties[name] = nullableParameterProperty(parameter)
-		required = append(required, name)
-	}
-	schema := map[string]any{
-		"type":                 "object",
-		"additionalProperties": false,
-		"properties":           properties,
-		"required":             required,
-	}
-	raw, err := json.Marshal(schema)
-	if err != nil {
-		return nil, err
-	}
-	return raw, nil
-}
-
-func transitionProperty(transitionIDs []string) map[string]any {
-	property := map[string]any{
-		"type":        "string",
-		"description": "Transition to take. Required when multiple outgoing transitions are available.",
-	}
-	if len(transitionIDs) > 0 {
-		property["enum"] = transitionIDs
-	}
-	return property
-}
-
-func commentaryProperty() map[string]any {
-	return map[string]any{
-		"anyOf": []map[string]any{
-			{"type": "string"},
-			{"type": "null"},
-		},
-		"description": "Brief explanation of what was completed and why this transition was selected.",
-	}
-}
-
-func parameterProperty(parameter workflow.Parameter) map[string]any {
-	return map[string]any{
-		"type":        "string",
-		"description": strings.TrimSpace(parameter.Description),
-	}
-}
-
-func nullableParameterProperty(parameter workflow.Parameter) map[string]any {
-	description := strings.TrimSpace(parameter.Description)
-	if description == "" {
-		description = "Set to a string only when this parameter belongs to the selected transition; otherwise set null."
-	} else {
-		description += " Set to null when this parameter does not belong to the selected transition."
-	}
-	return map[string]any{
-		"anyOf": []map[string]any{
-			{"type": "string"},
-			{"type": "null"},
-		},
-		"description": description,
-	}
+	return workflow.CompletionJSONSchema(contract.Transitions)
 }
 
 type ParsedCompletion struct {
@@ -391,8 +282,8 @@ func DecodeCompletion(raw json.RawMessage, contract CompletionContract) (ParsedC
 			Message: "completion must be a JSON object",
 		}}}
 	}
-	transitions := normalizedTransitions(contract.Transitions)
-	knownParameters := parameterSet(schemaParameters(transitions))
+	transitions := workflow.NormalizeCompletionTransitions(contract.Transitions)
+	knownParameters := parameterSet(workflow.CompletionSchemaParameters(transitions))
 	parsed := ParsedCompletion{OutputValues: map[string]string{}}
 	issues := []ValidationIssue{}
 	seen := map[string]bool{}
@@ -444,7 +335,7 @@ func DecodeCompletion(raw json.RawMessage, contract CompletionContract) (ParsedC
 			parsed.OutputValues[field] = text
 		}
 	}
-	selected := CompletionTransition{}
+	selected := workflow.CompletionTransition{}
 	hasSelected := false
 	if !invalidFields["transition"] {
 		var transitionIssues []ValidationIssue
@@ -453,7 +344,7 @@ func DecodeCompletion(raw json.RawMessage, contract CompletionContract) (ParsedC
 	}
 	if hasSelected {
 		parsed.TransitionID = strings.TrimSpace(selected.ID)
-		selectedParameters := normalizedParameters(selected.Parameters)
+		selectedParameters := selected.Parameters
 		selectedParameterSet := parameterSet(selectedParameters)
 		for _, key := range sortedMapKeys(nullParameters) {
 			if selectedParameterSet[key] {
@@ -550,7 +441,7 @@ func ToolSuccessPayload(result CompletionResult) json.RawMessage {
 	raw, err := json.Marshal(map[string]any{
 		"status":     "completed",
 		"transition": string(result.TransitionID),
-		"state":      result.State,
+		"state":      "applied",
 	})
 	if err != nil {
 		return json.RawMessage(`{"status":"completed"}`)
@@ -611,9 +502,9 @@ func requiredParameterMissingIssue(parameter workflow.Parameter) ValidationIssue
 	}
 }
 
-func selectedTransition(value string, provided bool, transitions []CompletionTransition) (CompletionTransition, bool, []ValidationIssue) {
+func selectedTransition(value string, provided bool, transitions []workflow.CompletionTransition) (workflow.CompletionTransition, bool, []ValidationIssue) {
 	if len(transitions) == 0 {
-		return CompletionTransition{}, false, []ValidationIssue{{Code: "no_outgoing_transition", Field: "transition", Message: "no outgoing transition is available for this Current Node execution"}}
+		return workflow.CompletionTransition{}, false, []ValidationIssue{{Code: "no_outgoing_transition", Field: "transition", Message: "no outgoing transition is available for this Current Node execution"}}
 	}
 	transitionID := strings.TrimSpace(value)
 	if transitionID == "" {
@@ -624,74 +515,14 @@ func selectedTransition(value string, provided bool, transitions []CompletionTra
 		if provided {
 			message = "transition must be non-empty when multiple transitions are available"
 		}
-		return CompletionTransition{}, false, []ValidationIssue{{Code: "required_field_missing", Field: "transition", Message: message}}
+		return workflow.CompletionTransition{}, false, []ValidationIssue{{Code: "required_field_missing", Field: "transition", Message: message}}
 	}
 	for _, transition := range transitions {
 		if strings.TrimSpace(transition.ID) == transitionID {
 			return transition, true, nil
 		}
 	}
-	return CompletionTransition{}, false, []ValidationIssue{{Code: "invalid_transition", Field: "transition", Message: "transition is not declared by the advertised completion contract"}}
-}
-
-func normalizedTransitions(transitions []CompletionTransition) []CompletionTransition {
-	out := []CompletionTransition{}
-	seen := map[string]bool{}
-	for _, transition := range transitions {
-		id := strings.TrimSpace(transition.ID)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, CompletionTransition{
-			ID:          id,
-			DisplayName: strings.TrimSpace(transition.DisplayName),
-			Description: strings.TrimSpace(transition.Description),
-			Parameters:  normalizedParameters(transition.Parameters),
-		})
-	}
-	return out
-}
-
-func normalizedParameters(parameters []workflow.Parameter) []workflow.Parameter {
-	out := []workflow.Parameter{}
-	seen := map[string]bool{}
-	for _, parameter := range parameters {
-		key := strings.TrimSpace(parameter.Key)
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, workflow.Parameter{
-			Key:         key,
-			Description: strings.TrimSpace(parameter.Description),
-			Purpose:     workflow.CanonicalParameterPurpose(parameter.Purpose),
-		})
-	}
-	return out
-}
-
-func schemaParameters(transitions []CompletionTransition) []workflow.Parameter {
-	out := []workflow.Parameter{}
-	seen := map[string]bool{}
-	for _, transition := range transitions {
-		for _, parameter := range normalizedParameters(transition.Parameters) {
-			key := strings.TrimSpace(parameter.Key)
-			if key == "" || seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, workflow.Parameter{
-				Key:         key,
-				Description: strings.TrimSpace(parameter.Description),
-				Purpose:     workflow.CanonicalParameterPurpose(parameter.Purpose),
-			})
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return strings.TrimSpace(out[i].Key) < strings.TrimSpace(out[j].Key)
-	})
-	return out
+	return workflow.CompletionTransition{}, false, []ValidationIssue{{Code: "invalid_transition", Field: "transition", Message: "transition is not declared by the advertised completion contract"}}
 }
 
 func parameterSet(parameters []workflow.Parameter) map[string]bool {
@@ -702,17 +533,5 @@ func parameterSet(parameters []workflow.Parameter) map[string]bool {
 			out[key] = true
 		}
 	}
-	return out
-}
-
-func sortedTransitionIDs(transitions []CompletionTransition) []string {
-	out := make([]string, 0, len(transitions))
-	for _, transition := range transitions {
-		id := strings.TrimSpace(transition.ID)
-		if id != "" {
-			out = append(out, id)
-		}
-	}
-	sort.Strings(out)
 	return out
 }

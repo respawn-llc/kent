@@ -35,8 +35,7 @@ func (e *Engine) buildReviewerRequest(ctx context.Context) (llm.Request, error) 
 	if err := llm.ValidateModelReasoningEffort(reviewerCfg.Model, effort); err != nil {
 		return llm.Request{}, err
 	}
-	items, _ := e.transcriptRuntimeState().requestItemsView()
-	reviewerItems, err := buildReviewerRequestItemsWithBuilder(items, newActiveMetaContextBuilder(e.store, e.transcriptWorkingDir(), e.cfg.Model, e.ThinkingLevel(), e.cfg.GlobalConfigDir, e.cfg.SkillPolicy, e.reviewerMetaTimestamp()))
+	reviewerItems, err := buildReviewerRequestItemsWithBuilder(e.transcriptRuntimeState().SnapshotItems(), newActiveMetaContextBuilder(e.store, e.transcriptWorkingDir(), e.cfg.Model, e.ThinkingLevel(), e.cfg.GlobalConfigDir, e.cfg.SkillPolicy, e.reviewerMetaTimestamp()))
 	if err != nil {
 		return llm.Request{}, err
 	}
@@ -90,16 +89,13 @@ func (e *Engine) buildReviewerDispatchRequest(
 			llm.ErrInvalidRequest,
 		)
 	}
-	factory, err := newDispatchRequestFactory(dispatchRequestIdentity{
+	factory := dispatchRequestFactory{
 		SessionID:               reviewerSessionID(e.store.Meta().SessionID),
 		StepID:                  active.StepID,
 		CompactionGeneration:    e.compaction.Count(),
 		RequestKind:             llm.CodexRequestKindTurn.Optional(),
 		TurnStateLifetime:       llm.NewCodexTurnStateLifetime(),
 		SharedTurnStateLifetime: lifetime,
-	})
-	if err != nil {
-		return llm.Request{}, err
 	}
 	return factory.generation(req)
 }

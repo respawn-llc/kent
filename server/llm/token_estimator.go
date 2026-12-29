@@ -121,10 +121,15 @@ func EstimateItemContentBytes(estimator TokenEstimator, item ResponseItem) int {
 	size := 0
 	switch item.Type {
 	case ResponseItemTypeMessage:
-		if content, err := decodeMessageInputContent(item.Raw); err == nil && len(content) > 0 {
-			return estimateInputContentBytes(estimator, content)
-		}
 		size = stringBytes(item.Content)
+		var message struct {
+			Content json.RawMessage `json:"content"`
+		}
+		if len(item.Raw) > 0 && json.Unmarshal(item.Raw, &message) == nil {
+			if content, structured := openaiwire.DecodeInputContentItems(message.Content); structured {
+				size = estimateInputContentBytes(estimator, content)
+			}
+		}
 	case ResponseItemTypeFunctionCall, ResponseItemTypeCustomToolCall:
 		if item.Type == ResponseItemTypeFunctionCall {
 			size += len(item.Arguments)
@@ -137,12 +142,12 @@ func EstimateItemContentBytes(estimator TokenEstimator, item ResponseItem) int {
 			size += len(summary.Text)
 		}
 	case ResponseItemTypeFunctionCallOutput, ResponseItemTypeCustomToolOutput:
-		if item.Type == ResponseItemTypeFunctionCallOutput {
-			if content, structured := openaiwire.DecodeInputContentItems(item.Output); structured {
-				return estimateInputContentBytes(estimator, content)
-			}
+		content, structured := openaiwire.DecodeInputContentItems(item.Output)
+		if item.Type == ResponseItemTypeFunctionCallOutput && structured {
+			size = estimateInputContentBytes(estimator, content)
+		} else {
+			size += len(openaiwire.OutputText(bytes.TrimSpace(item.Output)))
 		}
-		size = openaiwire.OutputTextBytes(bytes.TrimSpace(item.Output))
 	}
 	return size
 }
@@ -168,7 +173,7 @@ func estimateInputContentBytes(estimator TokenEstimator, content []openaiwire.In
 }
 
 func referenceBytes(value string) int {
-	if scheme, _, found := strings.Cut(value, ":"); found && strings.EqualFold(scheme, "data") {
+	if strings.HasPrefix(strings.ToLower(value), "data:") {
 		return 0
 	}
 	return len(value)

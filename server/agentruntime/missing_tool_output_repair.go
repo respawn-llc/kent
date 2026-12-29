@@ -172,14 +172,9 @@ func (e *outputReducer) repairMissingToolOutputsByAppendingRaw(
 	}
 	recordIndex := 0
 	var projectionErr error
-	for index, completion := range prepared {
+	for _, completion := range prepared {
 		nextRecordIndex := recordIndex + len(completion.records)
-		feedbackStepID := dangling[index].stepID
-		if completion.feedback != nil {
-			feedbackStepID = repairStepID
-		}
-		applied, err := e.applyPreparedFinalizedToolCompletion(
-			feedbackStepID,
+		events, err := e.applyPreparedFinalizedToolCompletion(
 			completion,
 			records[recordIndex:nextRecordIndex],
 		)
@@ -188,16 +183,9 @@ func (e *outputReducer) repairMissingToolOutputsByAppendingRaw(
 			projectionErr = errors.Join(projectionErr, err)
 			continue
 		}
-		projectionErr = errors.Join(
-			projectionErr,
-			e.publishCommittedFinalizedToolCompletion(
-				dangling[index].stepID,
-				feedbackStepID,
-				completion,
-				&applied.completionProvenance,
-				applied.feedbackProvenance,
-			),
-		)
+		for _, event := range events {
+			projectionErr = errors.Join(projectionErr, e.publishToolCompletionEvent(event))
+		}
 	}
 	return len(dangling), errors.Join(appendErr, projectionErr)
 }
@@ -207,7 +195,7 @@ func (e *outputReducer) repairMissingToolOutputsByAppendingRaw(
 // window materializes recorded completions into output items, so a dangling call
 // here is exactly what a provider rejects with a missing-tool-output HTTP 400.
 func itemsHaveDanglingToolCalls(items []llm.ResponseItem) bool {
-	materialized := providerItemSource{items}.materializedToolCalls()
+	materialized := collectMaterializedToolCalls(items)
 	for _, item := range items {
 		if !isToolCallItem(item.Type) {
 			continue

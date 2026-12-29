@@ -1,10 +1,26 @@
 package toolfixture
 
 import (
+	"context"
+	"encoding/json"
+
 	"core/server/runtimewire/toolcontracts"
 	"core/server/tools"
 	"core/shared/jsoncontract"
 )
+
+type InputCaptureHandler struct {
+	Inputs chan json.RawMessage
+}
+
+func (h InputCaptureHandler) Call(_ context.Context, call tools.Call) (tools.Result, error) {
+	h.Inputs <- append(json.RawMessage(nil), call.Input...)
+	return tools.Result{
+		CallID: call.ID,
+		Name:   call.Name,
+		Output: json.RawMessage(`{"output":"terminal result"}`),
+	}, nil
+}
 
 func NewRegistry(t TestingT, registrations ...tools.HandlerRegistration) *tools.Registry {
 	t.Helper()

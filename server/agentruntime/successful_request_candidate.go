@@ -33,25 +33,13 @@ func (e *Engine) commitAcceptedResponseCandidate(stepID string, candidate succes
 	return mismatchWarningCommitted, errors.Join(warningErr, usageErr)
 }
 
-func (t *tokenUsageTracker) newSuccessfulRequestCandidate(estimator llm.TokenEstimator, observed cacheObservedRequest, response llm.Response) successfulRequestCandidate {
-	baseline, ok := t.estimateDispatchedItems(estimator, observed)
-	if !ok {
-		return newSuccessfulRequestCandidate(estimator, observed.request, response)
-	}
-	return candidateFromInputEstimate(estimator, observed.request, response, baseline)
-}
-
 func newSuccessfulRequestCandidate(estimator llm.TokenEstimator, request llm.Request, response llm.Response) successfulRequestCandidate {
-	return candidateFromInputEstimate(estimator, request, response, llm.EstimateItemsTokens(estimator, request.Items))
-}
-
-func candidateFromInputEstimate(estimator llm.TokenEstimator, request llm.Request, response llm.Response, baseline int) successfulRequestCandidate {
+	fullEstimate := llm.EstimateItemsTokens(estimator, request.Items)
+	baseline := fullEstimate
 	if response.Usage.ContextUsage != nil && response.Usage.ContextUsage.MeasurementPoint == llm.ContextMeasurementCompletedResponse {
 		baseline += llm.EstimateItemsTokens(estimator, response.OutputItems)
 	} else if !response.ReasoningIncluded {
-		for _, item := range pastReasoningBeforeLatestKentInstructionBoundary(request.Items) {
-			baseline -= estimator.EstimateItem(*item)
-		}
+		baseline -= llm.EstimateItemsTokens(estimator, pastReasoningBeforeLatestKentInstructionBoundary(request.Items))
 		if baseline < 0 {
 			baseline = 0
 		}

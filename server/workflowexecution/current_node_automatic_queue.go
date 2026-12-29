@@ -1,162 +1,110 @@
 package workflowexecution
 
 import (
+	"container/list"
 	"fmt"
 
 	"core/server/workflow"
 )
 
-type currentNodeAutomaticQueueLane uint8
-
-const (
-	currentNodeAutomaticAgentLane currentNodeAutomaticQueueLane = iota
-	currentNodeAutomaticScriptLane
-)
-
-type currentNodeAutomaticQueueLaneState struct {
-	first *currentNodeAutomaticQueueEntry
-	last  *currentNodeAutomaticQueueEntry
-}
-
-type currentNodeAutomaticQueueLanes [2]currentNodeAutomaticQueueLaneState
-
-type currentNodeAutomaticTaskQueue struct {
-	lanes currentNodeAutomaticQueueLanes
-}
-
+// Each entry participates in global FIFO and Task-local FIFO. Separate Script
+// lanes let selection skip Agents at capacity without walking either queue.
 type currentNodeAutomaticQueue struct {
-	lanes     currentNodeAutomaticQueueLanes
-	tasks     map[workflow.TaskID]*currentNodeAutomaticTaskQueue
+	global    automaticLanes
+	tasks     map[workflow.TaskID]*automaticLanes
 	nextOrder uint64
+}
+
+type automaticLanes struct {
+	agents  list.List
+	scripts list.List
 }
 
 type currentNodeAutomaticQueueEntry struct {
 	*currentNodeAdmission
-	order      uint64
-	policyPrev *currentNodeAutomaticQueueEntry
-	policyNext *currentNodeAutomaticQueueEntry
-	taskPrev   *currentNodeAutomaticQueueEntry
-	taskNext   *currentNodeAutomaticQueueEntry
+	order  uint64
+	global *list.Element
+	task   *list.Element
 }
 
-func currentNodeAutomaticQueueLaneForPolicy(policy currentNodeAdmissionPolicy) currentNodeAutomaticQueueLane {
-	switch policy {
-	case currentNodeAdmissionAutomaticAgent:
-		return currentNodeAutomaticAgentLane
-	case currentNodeAdmissionAutomaticScript:
-		return currentNodeAutomaticScriptLane
+func (lanes *automaticLanes) lane(kind workflow.NodeKind) *list.List {
+	switch kind {
+	case workflow.NodeKindAgent:
+		return &lanes.agents
+	case workflow.NodeKindScript:
+		return &lanes.scripts
 	default:
-		panic(fmt.Sprintf("automatic queue received non-automatic policy %d", policy))
+		panic(fmt.Sprintf("automatic queue received invalid Node kind %v", kind))
 	}
 }
 
-func (lanes *currentNodeAutomaticQueueLanes) lane(policy currentNodeAdmissionPolicy) *currentNodeAutomaticQueueLaneState {
-	return &lanes[currentNodeAutomaticQueueLaneForPolicy(policy)]
+func (lanes *automaticLanes) first(agentAvailable bool) *currentNodeAutomaticQueueEntry {
+	if lanes == nil {
+		return nil
+	}
+	var first *currentNodeAutomaticQueueEntry
+	if script := lanes.scripts.Front(); script != nil {
+		first = script.Value.(*currentNodeAutomaticQueueEntry)
+	}
+	if agent := lanes.agents.Front(); agentAvailable && agent != nil {
+		entry := agent.Value.(*currentNodeAutomaticQueueEntry)
+		if first == nil || entry.order < first.order {
+			return entry
+		}
+	}
+	return first
 }
 
 func (q *currentNodeAutomaticQueue) append(admission *currentNodeAdmission) {
-	start := admission.start
 	q.nextOrder++
 	if q.nextOrder == 0 {
 		panic("automatic queue order overflow")
 	}
-	entry := &currentNodeAutomaticQueueEntry{
-		currentNodeAdmission: admission,
-		order:                q.nextOrder,
-	}
-	admission.automaticEntry = entry
-
 	if q.tasks == nil {
-		q.tasks = make(map[workflow.TaskID]*currentNodeAutomaticTaskQueue)
+		q.tasks = make(map[workflow.TaskID]*automaticLanes)
 	}
-	taskQueue := q.tasks[start.reference.TaskID]
-	if taskQueue == nil {
-		taskQueue = &currentNodeAutomaticTaskQueue{}
-		q.tasks[start.reference.TaskID] = taskQueue
+	id := admission.reference.TaskID
+	if q.tasks[id] == nil {
+		q.tasks[id] = &automaticLanes{}
 	}
-	policyLane := q.lanes.lane(start.policy)
-	taskLane := taskQueue.lanes.lane(start.policy)
-	entry.policyPrev = policyLane.last
-	entry.taskPrev = taskLane.last
-	if policyLane.last == nil {
-		policyLane.first = entry
-	} else {
-		policyLane.last.policyNext = entry
-	}
-	policyLane.last = entry
-	if taskLane.last == nil {
-		taskLane.first = entry
-	} else {
-		taskLane.last.taskNext = entry
-	}
-	taskLane.last = entry
+	entry := &currentNodeAutomaticQueueEntry{currentNodeAdmission: admission, order: q.nextOrder}
+	entry.global = q.global.lane(admission.nodeKind).PushBack(entry)
+	entry.task = q.tasks[id].lane(admission.nodeKind).PushBack(entry)
+	admission.automaticEntry = entry
 }
 
 func (q *currentNodeAutomaticQueue) remove(entry *currentNodeAutomaticQueueEntry) *currentNodeAdmission {
-	taskQueue := q.tasks[entry.start.reference.TaskID]
-	if taskQueue == nil {
-		panic("automatic queue task index lost an entry")
-	}
-	policyLane := q.lanes.lane(entry.start.policy)
-	taskLane := taskQueue.lanes.lane(entry.start.policy)
-	if entry.policyPrev == nil {
-		policyLane.first = entry.policyNext
-	} else {
-		entry.policyPrev.policyNext = entry.policyNext
-	}
-	if entry.policyNext == nil {
-		policyLane.last = entry.policyPrev
-	} else {
-		entry.policyNext.policyPrev = entry.policyPrev
-	}
-	if entry.taskPrev == nil {
-		taskLane.first = entry.taskNext
-	} else {
-		entry.taskPrev.taskNext = entry.taskNext
-	}
-	if entry.taskNext == nil {
-		taskLane.last = entry.taskPrev
-	} else {
-		entry.taskNext.taskPrev = entry.taskPrev
-	}
-	if taskQueue.lanes[currentNodeAutomaticAgentLane].first == nil &&
-		taskQueue.lanes[currentNodeAutomaticScriptLane].first == nil {
-		delete(q.tasks, entry.start.reference.TaskID)
+	id := entry.reference.TaskID
+	task := q.tasks[id]
+	q.global.lane(entry.nodeKind).Remove(entry.global)
+	task.lane(entry.nodeKind).Remove(entry.task)
+	if task.agents.Len() == 0 && task.scripts.Len() == 0 {
+		delete(q.tasks, id)
 	}
 	entry.automaticEntry = nil
 	return entry.currentNodeAdmission
 }
 
 func (q *currentNodeAutomaticQueue) taskHead(taskID workflow.TaskID) *currentNodeAutomaticQueueEntry {
-	if task := q.tasks[taskID]; task != nil {
-		return firstEligibleAutomaticEntry(task.lanes, true)
-	}
-	return nil
+	return q.tasks[taskID].first(true)
 }
 
 func (q *currentNodeAutomaticQueue) clear() {
 	*q = currentNodeAutomaticQueue{}
 }
 
-func (q *currentNodeAutomaticQueue) selectEntry(lastTask *workflow.TaskID, agentAvailable bool) *currentNodeAutomaticQueueEntry {
-	if lastTask != nil {
-		if taskQueue := q.tasks[*lastTask]; taskQueue != nil {
-			candidate := firstEligibleAutomaticEntry(taskQueue.lanes, agentAvailable)
-			if candidate != nil {
-				return candidate
-			}
-		}
+func (q *currentNodeAutomaticQueue) collectQueuedAgents(queued map[workflow.TaskID][]workflow.CurrentNodeReference) {
+	for element := q.global.agents.Front(); element != nil; element = element.Next() {
+		ref := element.Value.(*currentNodeAutomaticQueueEntry).reference
+		queued[ref.TaskID] = append(queued[ref.TaskID], ref)
 	}
-	return firstEligibleAutomaticEntry(q.lanes, agentAvailable)
 }
 
-func firstEligibleAutomaticEntry(lanes currentNodeAutomaticQueueLanes, agentAvailable bool) *currentNodeAutomaticQueueEntry {
-	script := lanes[currentNodeAutomaticScriptLane].first
-	if agentAvailable {
-		agent := lanes[currentNodeAutomaticAgentLane].first
-		if agent != nil && (script == nil || agent.order < script.order) {
-			return agent
+func (q *currentNodeAutomaticQueue) selectEntry(lastTask *workflow.TaskID, agentAvailable bool) *currentNodeAutomaticQueueEntry {
+	if lastTask != nil {
+		if candidate := q.tasks[*lastTask].first(agentAvailable); candidate != nil {
+			return candidate
 		}
 	}
-	return script
+	return q.global.first(agentAvailable)
 }

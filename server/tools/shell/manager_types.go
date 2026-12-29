@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"core/server/tools/shell/postprocess"
 	"core/shared/runtimeids"
@@ -81,8 +80,6 @@ type completionOutput struct {
 	source  completionOutputSource
 	output  visibleShellOutput
 	removed int
-	// Set only for a successful projection of the complete capture.
-	preview *logPreviewOptions
 }
 
 type terminalEventCache struct {
@@ -98,7 +95,6 @@ type terminalCompletionCache struct {
 	artifact completionArtifact
 	warning  postprocess.Warning
 	removed  int
-	preview  *logPreviewOptions
 }
 
 func newFinalizedBackgroundEvent(eventType EventType, output string, warning postprocess.Warning, noticeSuppressed bool) processEvent {
@@ -214,8 +210,7 @@ type ExecRequest struct {
 	OwnerStepID          string
 	ExecutionCorrelation *runtimeids.ExecutionCorrelation
 	Workdir              string
-	YieldTime            time.Duration // Zero backgrounds an unfinished command immediately.
-	WaitForExit          bool          // No foreground deadline. Mutually exclusive with a nonzero YieldTime.
+	YieldTime            time.Duration
 	MaxOutputChars       int
 	KeepStdinOpen        bool
 	Raw                  bool
@@ -285,44 +280,42 @@ func (e *PollingCanceledError) Unwrap() error {
 }
 
 type processEntry struct {
-	id                   string
-	activityID           uuid.UUID
-	ownerSessionID       string
-	ownerStepID          string
-	executionCorrelation *runtimeids.ExecutionCorrelation
-	command              string
-	workdir              string
-	raw                  bool
-	postprocessor        *postprocess.Runner
-	preserveOutput       bool
-	startedAt            time.Time
-	finishedAt           time.Time
-	exitCode             *int
-	state                string
-	backgrounded         bool
-	capture              outputCapture
-	cmd                  *exec.Cmd
-	stdin                io.WriteCloser
-	log                  *asyncLogWriter
-	running              bool
-	stdinOpen            bool
-	lastUpdatedAt        time.Time
-	lastSignaledAt       time.Time
-	recentOutput         []byte
-	pendingOutput        []byte
-	pendingOmitted       int64
-	rawPreview           *outputPreviewBuilder
-	notify               chan struct{}
-	done                 chan struct{}
-	outputFinalized      chan struct{}
-	logErr               error
-	killRequested        bool
-	terminalEvent        *terminalEventCache
-	terminalDelivered    bool
-	accessOrder          atomic.Uint64
-	mu                   sync.Mutex
-	interactMu           sync.Mutex
-	publishedSnapshot    atomic.Pointer[processSnapshot]
+	id                    string
+	activityID            uuid.UUID
+	ownerSessionID        string
+	ownerStepID           string
+	executionCorrelation  *runtimeids.ExecutionCorrelation
+	command               string
+	workdir               string
+	raw                   bool
+	postprocessor         *postprocess.Runner
+	preserveOutput        bool
+	startedAt             time.Time
+	finishedAt            time.Time
+	exitCode              *int
+	state                 string
+	backgrounded          bool
+	capture               outputCapture
+	cmd                   *exec.Cmd
+	stdin                 io.WriteCloser
+	log                   *asyncLogWriter
+	running               bool
+	stdinOpen             bool
+	lastUpdatedAt         time.Time
+	lastSignaledAt        time.Time
+	recentOutput          []byte
+	recentOutputTruncated bool
+	pendingOutput         []byte
+	notify                chan struct{}
+	done                  chan struct{}
+	outputFinalized       chan struct{}
+	killRequested         bool
+	terminalEvent         *terminalEventCache
+	terminalDelivered     bool
+	accessOrder           atomic.Uint64
+	mu                    sync.Mutex
+	interactMu            sync.Mutex
+	publishedSnapshot     atomic.Pointer[processSnapshot]
 }
 
 func (p *processEntry) signal() {
@@ -333,7 +326,7 @@ func (p *processEntry) signal() {
 }
 
 func (p *processEntry) snapshotLocked() processSnapshot {
-	recentOutput, _ := p.recentOutputLocked()
+	recentOutput := string(p.recentOutput)
 	if !p.preserveOutput {
 		recentOutput = postprocess.SanitizeOutput(recentOutput)
 	}
@@ -373,18 +366,13 @@ func (p *processEntry) detachResourcesLocked() (io.Closer, *asyncLogWriter) {
 	return stdin, log
 }
 
-func (p *processEntry) closeAfterFailedStart(cause error) error {
-	p.mu.Lock()
-	stdin, log := p.detachResourcesLocked()
-	p.mu.Unlock()
-	return errors.Join(cause, closeDetachedResources(stdin, log))
-}
-
-func closeDetachedResources(stdin io.Closer, log *asyncLogWriter) error {
+func closeDetachedResources(stdin io.Closer, log *asyncLogWriter) {
 	if stdin != nil {
 		_ = stdin.Close()
 	}
-	return log.Close()
+	if log != nil {
+		_ = log.Close()
+	}
 }
 
 func (p *processEntry) finalizeOutput() {
@@ -392,79 +380,71 @@ func (p *processEntry) finalizeOutput() {
 	p.signal()
 }
 
-// Drop bytes outside the retained tail before appending. The caller can
-// reuse its chunk as soon as writeOutput returns, so copy even a full tail.
-func appendOutputTail(buf, chunk []byte, limit int) ([]byte, int) {
-	omitted := max(0, len(buf)+len(chunk)-limit)
-	if len(chunk) >= limit {
-		return append(buf[:0], chunk[len(chunk)-limit:]...), omitted
-	}
-	return append(buf[omitted:], chunk...), omitted
-}
-
-func (p *processEntry) prepareOutput(limit int) {
-	p.preserveOutput = p.postprocessor.PreservesRawOutput(p.raw)
-	if p.preserveOutput {
-		// With no transformations or hooks the final display budget can be
-		// applied while writing, even when waiting indefinitely for exit.
-		p.rawPreview = newBackgroundPreviewBuilder(limit, BackgroundOutputDefault, false)
-	}
-}
-
-func (p *processEntry) takeRawPreview() *outputPreviewBuilder {
-	if !p.preserveOutput {
-		return nil
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	preview := p.rawPreview
-	p.rawPreview = nil
-	return preview
-}
-
 func (p *processEntry) writeOutput(chunk []byte) error {
 	if len(chunk) == 0 {
 		return nil
 	}
 	p.mu.Lock()
-	log := p.log
-	if !p.backgrounded {
-		if p.rawPreview != nil {
-			p.rawPreview.WriteRaw(chunk)
-		} else {
-			var omitted int
-			p.pendingOutput, omitted = appendOutputTail(p.pendingOutput, chunk, maxPendingOutputBytes)
-			p.pendingOmitted += int64(omitted)
+	defer p.mu.Unlock()
+	if p.log != nil {
+		if err := p.log.Write(chunk); err != nil {
+			return err
 		}
 	}
-	// Retain enough bytes before the cut to distinguish a complete rune
-	// crossing it from unrelated invalid bytes in raw output.
-	p.recentOutput, _ = appendOutputTail(p.recentOutput, chunk, maxRecentPreviewBytes+utf8.UTFMax-1)
+	p.pendingOutput = append(p.pendingOutput, chunk...)
+	if len(p.pendingOutput) > maxPendingOutputBytes {
+		p.pendingOutput = append([]byte(nil), p.pendingOutput[len(p.pendingOutput)-maxPendingOutputBytes:]...)
+	}
+	p.recentOutput = append(p.recentOutput, chunk...)
+	if len(p.recentOutput) > maxRecentPreviewBytes {
+		p.recentOutputTruncated = true
+		p.recentOutput = append([]byte(nil), p.recentOutput[len(p.recentOutput)-maxRecentPreviewBytes:]...)
+	}
 	p.lastUpdatedAt = time.Now().UTC()
 	if p.lastSignaledAt.IsZero() || p.lastUpdatedAt.Sub(p.lastSignaledAt) >= shellOutputNotifyInterval {
 		p.lastSignaledAt = p.lastUpdatedAt
 		p.publishSnapshotLocked()
 		p.signal()
 	}
-	p.mu.Unlock()
-	// Stdout and Stderr share one writer, so exec.Cmd serializes these
-	// writes and Wait joins them before log finalization. A full log queue
-	// must not block foreground deadlines or access to the live preview.
-	return log.Write(chunk)
+	return nil
 }
 
-func (p *processEntry) recentOutputLocked() (string, bool) {
-	return truncateOutputTail(string(p.recentOutput), maxRecentPreviewBytes)
-}
-
-func (p *processEntry) recentOutputSnapshot() (string, bool) {
+func (p *processEntry) recentOutputSnapshot() ([]byte, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.recentOutputLocked()
+	return append([]byte(nil), p.recentOutput...), p.recentOutputTruncated
 }
 
-func (p *processEntry) setExited(exitCode int, state string) processSnapshot {
+func (p *processEntry) setExited(exitCode int, state string) {
 	p.mu.Lock()
+	p.recordExitLocked(exitCode, state)
+	stdin, log := p.detachResourcesLocked()
+	p.publishSnapshotLocked()
+	p.mu.Unlock()
+	closeDetachedResources(stdin, log)
+	p.finalizeOutput()
+}
+
+func (p *processEntry) isBackgrounded() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.backgrounded
+}
+
+func (p *processEntry) closeOnExit(exitCode int, state string) processSnapshot {
+	p.mu.Lock()
+	p.recordExitLocked(exitCode, state)
+	stdin, log := p.detachResourcesLocked()
+	p.mu.Unlock()
+	closeDetachedResources(stdin, log)
+	p.mu.Lock()
+	snapshot := p.publishSnapshotLocked()
+	p.mu.Unlock()
+	p.finalizeOutput()
+	return snapshot
+}
+
+func (p *processEntry) recordExitLocked(exitCode int, state string) {
 	p.running = false
 	p.finishedAt = time.Now().UTC()
 	p.lastUpdatedAt = p.finishedAt
@@ -473,24 +453,6 @@ func (p *processEntry) setExited(exitCode int, state string) processSnapshot {
 	if p.killRequested {
 		p.state = "killed"
 	}
-	stdin, log := p.detachResourcesLocked()
-	// Once running is false, transitionToBackground cannot change ownership.
-	// Publish a background exit only after its complete log is available.
-	backgrounded := p.backgrounded
-	var snapshot processSnapshot
-	if !backgrounded {
-		snapshot = p.publishSnapshotLocked()
-	}
-	p.mu.Unlock()
-	logErr := closeDetachedResources(stdin, log)
-	p.mu.Lock()
-	p.logErr = logErr
-	if backgrounded {
-		snapshot = p.publishSnapshotLocked()
-	}
-	p.mu.Unlock()
-	p.finalizeOutput()
-	return snapshot
 }
 
 func (p *processEntry) snapshot() processSnapshot {
@@ -507,9 +469,7 @@ func (p *processEntry) drainPending() []byte {
 	if len(p.pendingOutput) == 0 {
 		return nil
 	}
-	// writeOutput owns this buffer independently of the preview and log.
-	// Transfer it to the reader and start the next batch on new storage.
-	out := p.pendingOutput
+	out := append([]byte(nil), p.pendingOutput...)
 	p.pendingOutput = nil
 	return out
 }
@@ -520,45 +480,13 @@ func (p *processEntry) isRunning() bool {
 	return p.running
 }
 
-func (p *processEntry) finishForeground(ctx context.Context, output []byte) (processSnapshot, []byte, error) {
-	snapshot, moved := p.transitionToBackground()
-	if moved {
-		return snapshot, output, nil
-	}
-	// The collection deadline can win just before exit. In that case
-	// collection has not waited for the final log write and close.
-	if err := waitForShellCompletion(ctx, p.outputFinalized); err != nil {
-		return processSnapshot{}, nil, err
-	}
-	return snapshot, append(output, p.drainPending()...), nil
-}
-
-func waitForShellCompletion(ctx context.Context, done <-chan struct{}) error {
-	// A completed operation is authoritative even when the caller
-	// canceled between completion and checking the result.
-	select {
-	case <-done:
-		return nil
-	default:
-	}
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 func (p *processEntry) transitionToBackground() (processSnapshot, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.running {
-		return p.snapshot(), false
+		return p.snapshotLocked(), false
 	}
 	p.backgrounded = true
-	// Only the foreground reader consumes pending bytes. Polls use the
-	// independent preview, and terminal delivery reads the complete log.
-	p.pendingOutput = nil
 	p.state = "running"
 	return p.publishSnapshotLocked(), true
 }

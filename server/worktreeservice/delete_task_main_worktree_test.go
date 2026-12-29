@@ -18,9 +18,9 @@ import (
 	"core/server/registry"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
-	"core/server/workflow"
 	"core/server/workflowstore"
 	"core/shared/config"
+	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
 
 	"google.golang.org/protobuf/proto"
@@ -59,7 +59,7 @@ func TestDeleteTaskWorktreeBlocksGitMainBeforeCleanupSideEffects(t *testing.T) {
 	commitOID := strings.Repeat("a", 40)
 	plan, err := workflowStore.PlanTaskStart(env.ctx, task.ID, &workflowstore.ExecutionTargetCandidate{
 		Snapshot: workflowstore.ExecutionTargetSnapshot{
-			Mode:         workflow.ExecutionTargetModeHead,
+			Mode:         workflowcontract.ExecutionTargetModeHead,
 			RequestedRef: &requestedRef,
 			CommitOID:    &commitOID,
 			Provenance:   workflowstore.ExecutionTargetProvenanceResolved,

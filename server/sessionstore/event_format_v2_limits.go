@@ -3,7 +3,6 @@ package session
 import (
 	"bytes"
 	"fmt"
-	"unicode/utf8"
 
 	"github.com/go-faster/jx"
 )
@@ -34,17 +33,11 @@ func validateEventRecordV2FieldNames(line []byte) error {
 }
 
 func validateEventRecordV2ToolName(name string) error {
-	// encoding/json replaces each invalid input byte with U+FFFD. Apply
-	// the size limit to the name that the decoder will actually see.
-	size := 0
-	for _, r := range name {
-		size += utf8.RuneLen(r)
-		if size > eventRecordDiscriminatorMaxBytes {
-			return fmt.Errorf(
-				"tool name exceeds %d UTF-8 bytes",
-				eventRecordDiscriminatorMaxBytes,
-			)
-		}
+	if len(name) > eventRecordDiscriminatorMaxBytes {
+		return fmt.Errorf(
+			"tool name exceeds %d UTF-8 bytes",
+			eventRecordDiscriminatorMaxBytes,
+		)
 	}
 	return nil
 }

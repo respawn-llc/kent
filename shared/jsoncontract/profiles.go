@@ -14,16 +14,6 @@ type Structured struct {
 	prepared
 }
 
-// SameDocument compares the exact schema bytes and strictness sent to a
-// provider without exposing or copying the immutable compiled documents.
-func (f Function) SameDocument(other Function) bool {
-	return f.prepared.sameDocument(other.prepared)
-}
-
-func (s Structured) SameDocument(other Structured) bool {
-	return s.prepared.sameDocument(other.prepared)
-}
-
 func (p Preparer) Internal(owner string, source any, customizers ...Customize) (Internal, error) {
 	value, err := p.prepare(owner, source, profileInternal, customizers)
 	return Internal{prepared: value}, err

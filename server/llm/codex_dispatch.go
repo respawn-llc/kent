@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/openai/openai-go/v3/responses"
 	"golang.org/x/net/http/httpguts"
@@ -34,38 +35,25 @@ type CodexDispatchFacts struct {
 }
 
 type CodexDispatchContext struct {
-	facts CodexDispatchFacts
-	state *CodexDispatchState
-}
-
-type CodexDispatchState struct {
-	mu          sync.Mutex
-	turnState   *CodexTurnState
-	diagnostics map[CodexTurnStateDiagnosticCategory]struct{}
+	facts         CodexDispatchFacts
+	turnState     atomic.Pointer[codexTurnState]
+	invalidSource atomic.Pointer[codexTurnStateSource]
 }
 
 type CodexTurnStateLifetime struct {
 	mu    sync.Mutex
-	route *codexTurnStateRoute
-	state *CodexTurnState
+	state *codexTurnState
 }
 
-type CodexTurnState struct {
-	mu       sync.Mutex
-	value    string
-	hasValue bool
+type codexTurnState struct {
+	route codexTurnStateRoute
+	value atomic.Pointer[string]
 }
 
 type codexTurnStateRoute struct {
 	accountID string
 	endpoint  string
 }
-
-type CodexTurnStateDiagnosticCategory string
-
-const (
-	CodexTurnStateDiagnosticInvalid CodexTurnStateDiagnosticCategory = "provider_turn_state_invalid"
-)
 
 type codexTurnStateSource string
 
@@ -91,23 +79,14 @@ func NewCodexDispatchContext(facts CodexDispatchFacts) (*CodexDispatchContext, e
 	if err := facts.validate(); err != nil {
 		return nil, err
 	}
-	// Routing facts belong to this dispatch. Only turn state is shared.
-	if facts.RequestKind != nil {
-		facts.RequestKind = facts.RequestKind.Optional()
+	if facts.TurnStateLifetime == nil {
+		facts.TurnStateLifetime = NewCodexTurnStateLifetime()
 	}
-	lifetime := facts.TurnStateLifetime
-	if lifetime == nil {
-		lifetime = NewCodexTurnStateLifetime()
-		facts.TurnStateLifetime = lifetime
-	}
-	return &CodexDispatchContext{
-		facts: facts,
-		state: &CodexDispatchState{turnState: lifetime.currentState()},
-	}, nil
+	return &CodexDispatchContext{facts: facts}, nil
 }
 
 func NewCodexTurnStateLifetime() *CodexTurnStateLifetime {
-	return &CodexTurnStateLifetime{state: &CodexTurnState{}}
+	return &CodexTurnStateLifetime{}
 }
 
 func (c *CodexDispatchContext) TurnMetadataJSON() (string, error) {
@@ -129,7 +108,7 @@ func (c *CodexDispatchContext) TurnMetadataJSON() (string, error) {
 
 func (c *CodexDispatchContext) outboundProjection(
 	model string,
-	serviceTier *responses.ResponseNewParamsServiceTier,
+	serviceTier responses.ResponseNewParamsServiceTier,
 ) (codexDispatchProjection, error) {
 	metadata, err := c.TurnMetadataJSON()
 	if err != nil {
@@ -146,181 +125,80 @@ func (c *CodexDispatchContext) outboundProjection(
 }
 
 func (c *CodexDispatchContext) turnStateForRequest() (string, bool) {
-	return c.currentTurnState()
-}
-
-func (c *CodexDispatchContext) currentTurnState() (string, bool) {
-	if c == nil || c.state == nil {
-		return "", false
+	if c != nil {
+		if state := c.turnState.Load(); state != nil {
+			if value := state.value.Load(); value != nil {
+				return *value, true
+			}
+		}
 	}
-	c.state.mu.Lock()
-	state := c.state.turnState
-	c.state.mu.Unlock()
-	return state.current()
+	return "", false
 }
 
 func (c *CodexDispatchContext) bindTurnState(accountID *string, endpoint string) {
-	if c == nil || c.state == nil || c.facts.TurnStateLifetime == nil {
+	if accountID == nil {
+		c.turnState.Store(nil)
 		return
 	}
-	lifetime := c.facts.TurnStateLifetime
-	var state *CodexTurnState
-	if c.facts.SharedTurnStateLifetime != nil {
-		var shared bool
-		state, shared = c.facts.SharedTurnStateLifetime.bindRouteIfUnboundOrMatches(accountID, endpoint)
-		if shared {
-			lifetime.clear()
-		} else {
-			state = lifetime.bindRoute(accountID, endpoint)
+	route := codexTurnStateRoute{accountID: *accountID, endpoint: endpoint}
+	c.turnState.Store(c.facts.TurnStateLifetime.bind(route, c.facts.SharedTurnStateLifetime))
+}
+
+func (l *CodexTurnStateLifetime) bind(route codexTurnStateRoute, shared *CodexTurnStateLifetime) *codexTurnState {
+	var candidate *codexTurnState
+	if shared != nil {
+		shared.mu.Lock()
+		if shared.state == nil {
+			shared.state = &codexTurnState{route: route}
 		}
-	} else {
-		state = lifetime.bindRoute(accountID, endpoint)
+		candidate = shared.state
+		shared.mu.Unlock()
 	}
-	c.state.mu.Lock()
-	c.state.turnState = state
-	c.state.mu.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if candidate != nil && candidate.route == route {
+		l.state = nil
+		return candidate
+	}
+	if l.state == nil || l.state.route != route {
+		l.state = &codexTurnState{route: route}
+	}
+	return l.state
 }
 
 func (c *CodexDispatchContext) observeTurnStateCandidate(value string, source codexTurnStateSource) {
-	if c == nil || c.state == nil {
-		return
-	}
-	c.state.mu.Lock()
-	turnState := c.state.turnState
-	c.state.mu.Unlock()
 	if validateCodexHeaderValue(value) != nil {
 		c.observeInvalidTurnState(source)
 		return
 	}
-	if turnState == nil {
-		return
+	if state := c.turnState.Load(); state != nil {
+		state.value.CompareAndSwap(nil, &value)
 	}
-	turnState.accept(value)
 }
 
 func (c *CodexDispatchContext) observeInvalidTurnState(source codexTurnStateSource) {
-	c.state.mu.Lock()
-	shouldWarn := c.state.recordDiagnosticLocked(CodexTurnStateDiagnosticInvalid)
-	requestKind := c.facts.RequestKind
-	c.state.mu.Unlock()
-	c.warnUnusableTurnState(shouldWarn, CodexTurnStateDiagnosticInvalid, source, requestKind)
-}
-
-func (l *CodexTurnStateLifetime) currentState() *CodexTurnState {
-	if l == nil {
-		return nil
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.state
-}
-
-func (l *CodexTurnStateLifetime) bindRoute(accountID *string, endpoint string) *CodexTurnState {
-	if l == nil || accountID == nil {
-		return nil
-	}
-	route := codexTurnStateRoute{accountID: *accountID, endpoint: endpoint}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.route == nil || *l.route != route {
-		l.route = &route
-		l.state = &CodexTurnState{}
-	}
-	return l.state
-}
-
-func (l *CodexTurnStateLifetime) bindRouteIfUnboundOrMatches(accountID *string, endpoint string) (*CodexTurnState, bool) {
-	if l == nil || accountID == nil {
-		return nil, false
-	}
-	route := codexTurnStateRoute{accountID: *accountID, endpoint: endpoint}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.route != nil && *l.route != route {
-		return nil, false
-	}
-	if l.route == nil {
-		l.route = &route
-		l.state = &CodexTurnState{}
-	}
-	return l.state, true
-}
-
-func (l *CodexTurnStateLifetime) clear() {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	l.route = nil
-	l.state = &CodexTurnState{}
-	l.mu.Unlock()
-}
-
-func (s *CodexTurnState) current() (string, bool) {
-	if s == nil {
-		return "", false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.value, s.hasValue
-}
-
-func (s *CodexTurnState) accept(value string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.hasValue {
-		s.value = value
-		s.hasValue = true
-	}
-}
-
-func (s *CodexDispatchState) recordDiagnosticLocked(category CodexTurnStateDiagnosticCategory) bool {
-	if s.diagnostics == nil {
-		s.diagnostics = make(map[CodexTurnStateDiagnosticCategory]struct{}, 1)
-	}
-	if _, exists := s.diagnostics[category]; exists {
-		return false
-	}
-	s.diagnostics[category] = struct{}{}
-	return true
-}
-
-func (c *CodexDispatchContext) warnUnusableTurnState(
-	shouldWarn bool,
-	category CodexTurnStateDiagnosticCategory,
-	source codexTurnStateSource,
-	requestKind *CodexRequestKind,
-) {
-	if !shouldWarn {
+	if !c.invalidSource.CompareAndSwap(nil, &source) {
 		return
 	}
 	attributes := []any{
-		"category", category,
+		"category", "provider_turn_state_invalid",
 		"source", source,
 	}
-	if requestKind != nil {
+	if requestKind := c.facts.RequestKind; requestKind != nil {
 		attributes = append(attributes, "request_kind", *requestKind)
 	}
 	slog.Warn("ignored unusable provider turn state", attributes...)
 }
 
-func (c *CodexDispatchContext) TurnStateDiagnostics() []CodexTurnStateDiagnosticCategory {
-	if c == nil || c.state == nil {
-		return nil
-	}
-	c.state.mu.Lock()
-	defer c.state.mu.Unlock()
-	if _, exists := c.state.diagnostics[CodexTurnStateDiagnosticInvalid]; exists {
-		return []CodexTurnStateDiagnosticCategory{CodexTurnStateDiagnosticInvalid}
-	}
-	return nil
+func (c *CodexDispatchContext) ObservedInvalidTurnState() bool {
+	return c != nil && c.invalidSource.Load() != nil
 }
 
 func (c *CodexDispatchContext) validate() error {
 	if c == nil {
 		return fmt.Errorf("%w: Codex dispatch context is required", ErrInvalidRequest)
 	}
-	if c.state == nil {
+	if c.facts.TurnStateLifetime == nil {
 		return fmt.Errorf("%w: Codex dispatch state is required", ErrInvalidRequest)
 	}
 	return c.facts.validate()
@@ -363,29 +241,6 @@ func validateSessionDispatchPairing(sessionID *string, dispatch *CodexDispatchCo
 	return dispatch.validateForSession(*sessionID)
 }
 
-func validateOpenAIDispatch(
-	sessionID string,
-	model string,
-	dispatch *CodexDispatchContext,
-	isChatGPTCodex bool,
-	serviceTier *responses.ResponseNewParamsServiceTier,
-) (*codexDispatchProjection, error) {
-	if !isChatGPTCodex {
-		return nil, nil
-	}
-	if dispatch == nil {
-		return nil, fmt.Errorf("%w: Codex dispatch context is required for OAuth dispatch", ErrInvalidRequest)
-	}
-	if err := dispatch.validateForSession(sessionID); err != nil {
-		return nil, err
-	}
-	projection, err := dispatch.outboundProjection(model, serviceTier)
-	if err != nil {
-		return nil, err
-	}
-	return &projection, nil
-}
-
 func validateCodexHeaderValue(value string) error {
 	if len(value) == 0 {
 		return fmt.Errorf("value is required")
@@ -399,7 +254,7 @@ func validateCodexHeaderValue(value string) error {
 	return nil
 }
 
-func buildCodexRoutingHint(model string, serviceTier *responses.ResponseNewParamsServiceTier) (string, error) {
+func buildCodexRoutingHint(model string, serviceTier responses.ResponseNewParamsServiceTier) (string, error) {
 	if len(model) == 0 {
 		return "", fmt.Errorf("%w: Codex routing model is required", ErrInvalidRequest)
 	}
@@ -413,8 +268,8 @@ func buildCodexRoutingHint(model string, serviceTier *responses.ResponseNewParam
 		return "", fmt.Errorf("%w: Codex routing model is not a valid HTTP header field value", ErrInvalidRequest)
 	}
 	hint := "model=" + model
-	if serviceTier != nil {
-		hint += ";tier=" + string(*serviceTier)
+	if serviceTier != "" {
+		hint += ";tier=" + string(serviceTier)
 	}
 	if !httpguts.ValidHeaderFieldValue(hint) {
 		return "", fmt.Errorf("%w: Codex routing hint is not a valid HTTP header field value", ErrInvalidRequest)

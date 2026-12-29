@@ -52,7 +52,7 @@ func TestCompactChatGPTCodexCompressesLargeResponsesBodyWithZstd(t *testing.T) {
 	transport.Client = httpcompression.NewClient(newRewritingHTTPClient(t, server))
 	sessionID, dispatch := compressionDispatch(t, CodexRequestKindCompaction)
 
-	response, err := transport.Compact(context.Background(), ResponsesRequest{
+	response, err := transport.Compact(context.Background(), Request{
 		Model:          "gpt-5.6-sol",
 		SessionID:      sessionID,
 		CodexDispatch:  dispatch,
@@ -101,7 +101,7 @@ func TestGenerateOpenAIAPIKeyLeavesLargeResponsesBodyUncompressed(t *testing.T) 
 	transport.Client = newRewritingHTTPClient(t, server)
 	sessionID, dispatch := compressionDispatch(t, CodexRequestKindTurn)
 
-	if _, err := transport.Generate(context.Background(), ResponsesRequest{
+	if _, err := transport.Generate(context.Background(), Request{
 		Model:          "gpt-6-sol",
 		SessionID:      sessionID,
 		CodexDispatch:  dispatch,
@@ -127,7 +127,7 @@ func TestGenerateExplicitLocalOAuthCompatibleEndpointLeavesResponsesBodyUncompre
 
 	transport.Client = newRewritingHTTPClient(t, server)
 	sessionID, dispatch := compressionDispatch(t, CodexRequestKindTurn)
-	if _, err := transport.Generate(context.Background(), ResponsesRequest{
+	if _, err := transport.Generate(context.Background(), Request{
 		Model:          "gpt-5.6-sol",
 		SessionID:      sessionID,
 		CodexDispatch:  dispatch,
@@ -157,7 +157,7 @@ func TestGenerateChatGPTCodexUsesUncompressedWebsocketCreate(t *testing.T) {
 
 	transport.Client = newRewritingHTTPClient(t, server)
 	sessionID, dispatch := compressionDispatch(t, CodexRequestKindTurn)
-	_, err := transport.Generate(context.Background(), ResponsesRequest{
+	_, err := transport.Generate(context.Background(), Request{
 		Model:          "gpt-5.6-sol",
 		SessionID:      sessionID,
 		CodexDispatch:  dispatch,
@@ -190,7 +190,7 @@ func TestCompactChatGPTCodexCompressesResponsesBody(t *testing.T) {
 
 	transport.Client = newRewritingHTTPClient(t, server)
 	sessionID, dispatch := compressionDispatch(t, CodexRequestKindCompaction)
-	response, err := transport.Compact(context.Background(), ResponsesRequest{
+	response, err := transport.Compact(context.Background(), Request{
 		Model:          "gpt-5.6-sol",
 		SessionID:      sessionID,
 		CodexDispatch:  dispatch,
@@ -232,7 +232,7 @@ func TestCompactLogicalRetrySendsCompressedSemanticEquivalents(t *testing.T) {
 
 	transport.Client = newRewritingHTTPClient(t, server)
 	sessionID, dispatch := compressionDispatch(t, CodexRequestKindCompaction)
-	request := ResponsesRequest{
+	request := Request{
 		Model:          "gpt-5.6-sol",
 		SessionID:      sessionID,
 		CodexDispatch:  dispatch,

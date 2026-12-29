@@ -13,7 +13,7 @@ func (e *Engine) validateWorkflowInstructions() error {
 	if !e.isWorkflowAgent() {
 		return nil
 	}
-	for _, item := range e.transcriptRuntimeState().metaContextSource().all {
+	for _, item := range e.transcriptRuntimeState().SnapshotItems() {
 		if item.Type == llm.ResponseItemTypeMessage &&
 			item.MessageType != nil &&
 			*item.MessageType == llm.MessageTypeWorkflowMode {

@@ -3,10 +3,10 @@ package client
 import (
 	"fmt"
 
-	projectpb "core/shared/protoapi/gen/kent/api/project"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/serverapi"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -14,24 +14,13 @@ func workflowMethod(service, method protoreflect.Name) protoreflect.MethodDescri
 	return bootstrapMethod(pb.File_kent_api_workflow_definition_workflow_definition_proto, service, method)
 }
 
-type workflowEntityFailure interface {
-	GetCode() string
-	GetWorkflowNotFound() *pb.WorkflowNotFoundDetails
-}
-
-func workflowEntityGeneratedError[Failure workflowEntityFailure](failure Failure) error {
-	if missing := failure.GetWorkflowNotFound(); missing != nil {
-		return fmt.Errorf("%w: %q", serverapi.ErrWorkflowNotFound, missing.WorkflowId)
+func workflowGeneratedError(code string, detail proto.Message) error {
+	switch typed := detail.(type) {
+	case *pb.WorkflowNotFoundDetails:
+		return fmt.Errorf("%w: %q", serverapi.ErrWorkflowNotFound, typed.WorkflowId)
+	case *pb.ReplacementDefaultInvalidDetails:
+		return fmt.Errorf("replacement default workflow link is invalid for link %q", typed.LinkId)
+	default:
+		return projectGeneratedError(code, detail)
 	}
-	return operationCodeError(failure)
-}
-
-func workflowProjectLinkGeneratedError[Failure interface {
-	workflowEntityFailure
-	GetProjectNotFound() *projectpb.ProjectNotFoundDetails
-}](failure Failure) error {
-	if missing := failure.GetProjectNotFound(); missing != nil {
-		return projectNotFoundError(missing)
-	}
-	return workflowEntityGeneratedError(failure)
 }

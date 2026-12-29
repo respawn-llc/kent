@@ -21,6 +21,7 @@ import (
 
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/requestfixture"
+	"core/internal/testharness/sessionfixture"
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
 	"core/prompts"
@@ -39,7 +40,6 @@ import (
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
-	askquestion "core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowruntime"
@@ -318,7 +318,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 		WorkspaceConfig:    chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, loadOptions, connectionResolver.LoadWorkspace),
 		RuntimeAuthority:   fixture.authority,
 		TaskDependencies:   dependencyCounter,
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			fixture.mu.Lock()
 			fixture.clientRequests = append(fixture.clientRequests, request)
 			err := fixture.clientErr
@@ -327,7 +327,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 				return nil, err
 			}
 			return fixture.client, nil
-		}),
+		},
 	})
 	if err != nil {
 		t.Fatalf("new starter: %v", err)
@@ -439,7 +439,7 @@ func (f *currentNodeRunnerFixture) startTask(t *testing.T, task workflowstore.Ta
 	t.Helper()
 	return f.startTaskWithExecutionTarget(t, task, &workflowstore.ExecutionTargetCandidate{
 		Snapshot: workflowstore.ExecutionTargetSnapshot{
-			Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
+			Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		},
 		Root: workflowstore.ExecutionRoot{SourceWorkspaceID: f.workspaceID, SourceWorkspaceRoot: f.workspace},
 	})
@@ -469,7 +469,7 @@ func (f *currentNodeRunnerFixture) commitTaskStart(ctx context.Context, taskID w
 	var candidate *workflowstore.ExecutionTargetCandidate
 	if target.Task.ExecutionTarget == nil {
 		candidate = &workflowstore.ExecutionTargetCandidate{
-			Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+			Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 			Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: f.workspaceID, SourceWorkspaceRoot: f.workspace},
 		}
 	}
@@ -477,28 +477,7 @@ func (f *currentNodeRunnerFixture) commitTaskStart(ctx context.Context, taskID w
 	if err != nil {
 		return workflowstore.StartTaskResult{}, err
 	}
-	var bindings []workflowstore.PlannedCurrentNodeSession
-	var assignments []workflowexecution.CurrentNodeAssignment
-	for _, input := range plan.StartContexts() {
-		prepared, err := f.starter.PrepareCurrentNode(ctx, input, workflowruntime.TaskPromptDeliveryAssignment)
-		if err != nil {
-			return workflowstore.StartTaskResult{}, err
-		}
-		if prepared.Session != nil {
-			bindings = append(bindings, *prepared.Session)
-			assignments = append(assignments, prepared.Assignment)
-		}
-	}
-	started, err := f.store.CommitTaskStart(ctx, plan, bindings)
-	if err != nil {
-		return started, err
-	}
-	for _, assignment := range assignments {
-		if _, err := assignment(ctx); err != nil {
-			return started, err
-		}
-	}
-	return started, nil
+	return commitRunnerPlan(ctx, f, plan, f.store.CommitTaskStart)
 }
 
 func (f *currentNodeRunnerFixture) commitCurrentNode(ctx context.Context, req workflowstore.CurrentNodeCompletionRequest) (workflowstore.CurrentNodeCompletionOutcome, error) {
@@ -506,19 +485,29 @@ func (f *currentNodeRunnerFixture) commitCurrentNode(ctx context.Context, req wo
 	if err != nil {
 		return workflowstore.CurrentNodeCompletionOutcome{}, err
 	}
+	return commitRunnerPlan(ctx, f, plan, f.store.CommitCurrentNodeCompletion)
+}
+
+func commitRunnerPlan[P interface {
+	StartContexts() []workflowstore.CurrentNodeStartContext
+}, R any](
+	ctx context.Context, f *currentNodeRunnerFixture, plan P,
+	commit func(context.Context, P, []workflowstore.PlannedCurrentNodeSession) (R, error),
+) (R, error) {
 	var sessions []workflowstore.PlannedCurrentNodeSession
 	var assignments []workflowexecution.CurrentNodeAssignment
 	for _, input := range plan.StartContexts() {
 		prepared, err := f.starter.PrepareCurrentNode(ctx, input, workflowruntime.TaskPromptDeliveryAssignment)
 		if err != nil {
-			return workflowstore.CurrentNodeCompletionOutcome{}, err
+			var zero R
+			return zero, err
 		}
 		if prepared.Session != nil {
 			sessions = append(sessions, *prepared.Session)
 			assignments = append(assignments, prepared.Assignment)
 		}
 	}
-	result, err := f.store.CommitCurrentNodeCompletion(ctx, plan, sessions)
+	result, err := commit(ctx, plan, sessions)
 	if err != nil {
 		return result, err
 	}
@@ -565,7 +554,7 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 		WorkspaceConfig:  chatcontext.NewFixedRootWorkspaceResolver(f.metadata, f.cfg.WorkspaceRoot, config.LoadOptions{}, connectionResolver.LoadWorkspace),
 		RuntimeAuthority: f.authority,
 		TaskDependencies: dependencyCounter,
-		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
+		RuntimeClientFactory: func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			f.mu.Lock()
 			f.clientRequests = append(f.clientRequests, request)
 			clientErr := f.clientErr
@@ -574,7 +563,7 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 				return nil, clientErr
 			}
 			return f.client, nil
-		}),
+		},
 	})
 	if err != nil {
 		t.Fatalf("new restarted Workflow starter: %v", err)
@@ -751,30 +740,19 @@ func (f *currentNodeRunnerFixture) openRetainedRuntime(
 	if prepared == nil {
 		t.Fatalf("runtime client was never prepared for Session %s", sessionID)
 	}
-	filesystemContext, err := runtimewire.NewFilesystemContext(f.workspace, f.workspace, f.projectID)
-	if err != nil {
-		t.Fatalf("create retained runtime filesystem context: %v", err)
-	}
-	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		RuntimeInputs: runtimewire.RuntimeInputs{
-			MainWorkspaceRoot:     f.workspace,
-			Settings:              prepared.ActiveSettings,
-			EnabledTools:          prepared.EnabledTools,
-			FilesystemContext:     askquestion.FilesystemContext{Access: filesystemContext.Access},
-			Sources:               prepared.Sources,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Client:                f.client,
-		},
-	})
-	if err != nil {
-		t.Fatalf("build retained runtime plan: %v", err)
-	}
-	attachment, err := f.authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
-		SessionID: sessionID,
+	return f.openPreparedRuntime(t, context.Background(), sessionID, f.workspace, *prepared)
+}
 
-		Runtime: &plan,
+func (f *currentNodeRunnerFixture) openPreparedRuntime(t *testing.T, ctx context.Context, sessionID runtimeids.SessionID, root string, prepared runtimewire.RuntimeClientRequest) runtimeids.SessionResourceRef {
+	t.Helper()
+	options := sessionfixture.WorkspaceOptions(t, root, f.projectID, f.client, launch.RuntimeSettings{
+		ActiveSettings: prepared.ActiveSettings, EnabledTools: prepared.EnabledTools,
+		Source:           config.SourceReport{Sources: prepared.Sources},
+		QuestionsEnabled: true, AutoCompactionEnabled: true,
 	})
+	options.MainWorkspaceRoot = f.workspace
+	plan := sessionfixture.Plan(t, options)
+	attachment, err := f.authority.OpenRuntime(ctx, sessionruntime.RuntimeOpenRequest{SessionID: sessionID, Runtime: &plan})
 	if err != nil {
 		t.Fatalf("open retained runtime: %v", err)
 	}
@@ -1063,7 +1041,8 @@ func (f *currentNodeRunnerFixture) runHeadlessOrdinaryContinuation(
 	liveRunObserver := runtimecontrol.NewService(f.authority, f.metadata).
 		WithLiveWatchPromptSources(f.runtimes, f.runtimes)
 	headless := runprompt.NewInProcessRunPromptClient(runprompt.HeadlessBootstrap{
-		Metadata: f.metadata,
+		Operations: sessionfixture.Operations(t),
+		Metadata:   f.metadata,
 		SessionLaunch: sessionlaunch.NewService(launch.Planner{
 			Config:            f.cfg,
 			ContainerDir:      filepath.Join(f.cfg.PersistenceRoot, "projects", f.projectID, "sessions"),
@@ -1692,7 +1671,20 @@ func TestContinueSessionRetainsInitialCompletionModeAcrossNodeOverride(t *testin
 	task := f.createTask(t, workflowID)
 	f.startTask(t, task)
 
-	requests := f.waitForModelRequests(t, 2)
+	f.waitForTaskQuiescence(t, task.ID)
+	requests := f.client.Requests()
+	if len(requests) != 2 {
+		nodes, err := f.store.ListCurrentNodes(t.Context(), task.ID)
+		if err != nil {
+			t.Fatalf("list Current Nodes after %d model requests: %v", len(requests), err)
+		}
+		for _, node := range nodes {
+			if node.Scheduling != nil && node.Scheduling.Interruption != nil {
+				t.Logf("Current Node %v interrupted: %+v", node.Reference, *node.Scheduling.Interruption)
+			}
+		}
+		t.Fatalf("model requests = %d, want 2; Current Nodes: %+v", len(requests), nodes)
+	}
 	requireToolCompletionRequests(t, requests)
 	sourceAssignments := workflowAssignments(requests[0])
 	targetAssignments := workflowAssignments(requests[1])
@@ -1849,14 +1841,14 @@ func TestManualMoveToRetainedTargetAssignsBeforeResumingLockedSession(t *testing
 			t.Fatal("Audit Script Node not found")
 		}
 		reworkGroupID := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
-		request.TransitionGroups = append(request.TransitionGroups, workflowstore.TransitionGroupRecord{
+		request.TransitionGroups = append(request.TransitionGroups, workflow.TransitionGroup{
 			ID:           reworkGroupID,
 			WorkflowID:   workflowID,
 			SourceNodeID: auditNodeID,
 			TransitionID: "rework",
 			DisplayName:  "Rework",
 		})
-		request.Edges = append(request.Edges, workflowstore.EdgeRecord{
+		request.Edges = append(request.Edges, workflow.Edge{
 			ID:                workflow.EdgeID(runtimeids.NewGraphEntityID()),
 			WorkflowID:        workflowID,
 			TransitionGroupID: reworkGroupID,
@@ -2728,10 +2720,10 @@ func TestCompletedReplacementSynchronizesRetainedResidentSessionTools(t *testing
 			workflowfixture.SaveStoreGraph(t, ctx, f.store, workflowID, func(definition workflow.Definition, request *workflowstore.WorkflowGraphSaveRequest) {
 				agentID := workflow.NodeIDOf(nodeByKindRunnerTest(t, definition, workflow.NodeKindAgent))
 				groupID := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
-				request.TransitionGroups = append(request.TransitionGroups, workflowstore.TransitionGroupRecord{
+				request.TransitionGroups = append(request.TransitionGroups, workflow.TransitionGroup{
 					ID: groupID, WorkflowID: workflowID, SourceNodeID: agentID, TransitionID: "reopen", DisplayName: "Reopen",
 				})
-				request.Edges = append(request.Edges, workflowstore.EdgeRecord{
+				request.Edges = append(request.Edges, workflow.Edge{
 					ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: workflowID,
 					TransitionGroupID: groupID, Key: "reopen", TargetNodeID: agentID,
 					AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
@@ -2755,39 +2747,14 @@ func TestCompletedReplacementSynchronizesRetainedResidentSessionTools(t *testing
 			if _, err := f.commitCurrentNode(ctx, workflowstore.CurrentNodeCompletionRequest{Source: source, TransitionID: "done"}); err != nil {
 				t.Fatal(err)
 			}
-			filesystem, err := runtimewire.NewFilesystemContext(original.Root, original.Root, f.projectID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			first := f.runtimeRequests()[0]
-			plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-				RuntimeInputs: runtimewire.RuntimeInputs{
-					MainWorkspaceRoot:     f.workspace,
-					Settings:              first.ActiveSettings,
-					EnabledTools:          first.EnabledTools,
-					FilesystemContext:     filesystem,
-					Sources:               first.Sources,
-					QuestionsEnabled:      textutil.Value(true),
-					AutoCompactionEnabled: textutil.Value(true),
-					Client:                f.client,
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
 			sessionID, err := runtimeids.ParseSessionID(meta.SessionID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			attachment, err := f.authority.OpenRuntime(ctx, sessionruntime.RuntimeOpenRequest{
-				SessionID: sessionID, Runtime: &plan,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			attachment := f.openPreparedRuntime(t, ctx, sessionID, original.Root, f.runtimeRequests()[0])
 
 			replacement := &workflowstore.ExecutionTargetCandidate{
-				Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+				Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 				Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: f.workspaceID, SourceWorkspaceRoot: f.workspace},
 			}
 			if managed {
@@ -2903,33 +2870,7 @@ func TestResumeRetainsEstablishedSessionContractAndAttachedRuntime(t *testing.T)
 		if _, err := f.metadata.AttachWorkspaceToProject(context.Background(), f.projectID, canonicalSiblingWorkspace); err != nil {
 			t.Fatalf("AttachWorkspaceToProject sibling: %v", err)
 		}
-		interactiveFilesystemContext, err := runtimewire.NewFilesystemContext(f.workspace, f.workspace, f.projectID)
-		if err != nil {
-			t.Fatalf("NewFilesystemContext: %v", err)
-		}
-		interactivePlan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-			RuntimeInputs: runtimewire.RuntimeInputs{
-				MainWorkspaceRoot:     f.workspace,
-				Settings:              initialRuntime.ActiveSettings,
-				EnabledTools:          initialRuntime.EnabledTools,
-				FilesystemContext:     interactiveFilesystemContext,
-				Sources:               initialRuntime.Sources,
-				QuestionsEnabled:      textutil.Value(true),
-				AutoCompactionEnabled: textutil.Value(true),
-				Client:                f.client,
-			},
-		})
-		if err != nil {
-			t.Fatalf("build attached Session runtime: %v", err)
-		}
-		_, err = f.authority.OpenRuntime(context.Background(), sessionruntime.RuntimeOpenRequest{
-			SessionID: sessionID,
-
-			Runtime: &interactivePlan,
-		})
-		if err != nil {
-			t.Fatalf("attach Session runtime: %v", err)
-		}
+		f.openPreparedRuntime(t, context.Background(), sessionID, f.workspace, initialRuntime)
 
 		subscription, err := f.runtimes.SubscribeSessionTranscript(
 			context.Background(),
@@ -3943,7 +3884,7 @@ func TestCurrentNodeRuntimePreparationFailureLeavesTaskUnstarted(t *testing.T) {
 		context.Background(),
 		task.ID,
 		&workflowstore.ExecutionTargetCandidate{
-			Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+			Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflowcontract.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
 			Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: f.workspaceID, SourceWorkspaceRoot: f.workspace},
 		},
 	)
@@ -4063,10 +4004,10 @@ func TestFanoutContinuationFreshBranchSettingsAndOriginalSourceResume(t *testing
 				edge.PromptTemplate = "Resume the original source."
 			}
 		}
-		request.TransitionGroups = append(request.TransitionGroups, workflowstore.TransitionGroupRecord{
+		request.TransitionGroups = append(request.TransitionGroups, workflow.TransitionGroup{
 			ID: resumeGroup, WorkflowID: workflowID, SourceNodeID: resumeID, TransitionID: "finish_source", DisplayName: "Done",
 		})
-		request.Edges = append(request.Edges, workflowstore.EdgeRecord{
+		request.Edges = append(request.Edges, workflow.Edge{
 			ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: workflowID,
 			TransitionGroupID: resumeGroup, Key: "done", TargetNodeID: done,
 			ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured,
@@ -4633,17 +4574,23 @@ func TestCurrentNodeContinuationWithActiveTranscriptSubscriberDoesNotBlockLaterA
 		t.Fatalf("subscribe source transcript: %v", err)
 	}
 	t.Cleanup(func() { _ = transcript.Close() })
+	hydrationCtx, cancelHydration := context.WithTimeout(t.Context(), currentNodeRunnerWait)
+	_, err = transcript.Next(hydrationCtx)
+	cancelHydration()
+	if err != nil {
+		t.Fatalf("hydrate source transcript: %v", err)
+	}
 
 	releaseSource.Do(func() { close(sourceResponseRelease) })
-	successorNodes := f.waitForCurrentNode(t, continuedTask.ID, func(nodes []workflow.CurrentNode) bool {
-		return len(nodes) == 1 && !nodes[0].Reference.Equal(source)
-	})
-	successor := successorNodes[0].Reference
 	select {
 	case <-successorResponseStarted:
 	case <-time.After(currentNodeRunnerWait):
 		t.Fatal("continued Session successor did not reach its model turn")
 	}
+	successorNodes := f.waitForCurrentNode(t, continuedTask.ID, func(nodes []workflow.CurrentNode) bool {
+		return len(nodes) == 1 && !nodes[0].Reference.Equal(source)
+	})
+	successor := successorNodes[0].Reference
 	owned, err := f.workflowExecutionOwned(successor)
 	if err != nil || !owned {
 		t.Fatalf("successor Current Node Workflow execution authority = %t, %v", owned, err)
@@ -4833,10 +4780,10 @@ func createCurrentNodeApprovalLoopWorkflow(
 			},
 		)
 		request.TransitionGroups = append(request.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: startGroup, WorkflowID: created.ID, SourceNodeID: startID, TransitionID: "start", DisplayName: "Start"},
-			workflowstore.TransitionGroupRecord{ID: reviewGroup, WorkflowID: created.ID, SourceNodeID: implementationID, TransitionID: "review", DisplayName: "Review"},
-			workflowstore.TransitionGroupRecord{ID: doneGroup, WorkflowID: created.ID, SourceNodeID: implementationID, TransitionID: "done", DisplayName: "Done"},
-			workflowstore.TransitionGroupRecord{ID: reworkGroup, WorkflowID: created.ID, SourceNodeID: reviewID, TransitionID: "rework", DisplayName: "Rework"},
+			workflow.TransitionGroup{ID: startGroup, WorkflowID: created.ID, SourceNodeID: startID, TransitionID: "start", DisplayName: "Start"},
+			workflow.TransitionGroup{ID: reviewGroup, WorkflowID: created.ID, SourceNodeID: implementationID, TransitionID: "review", DisplayName: "Review"},
+			workflow.TransitionGroup{ID: doneGroup, WorkflowID: created.ID, SourceNodeID: implementationID, TransitionID: "done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: reworkGroup, WorkflowID: created.ID, SourceNodeID: reviewID, TransitionID: "rework", DisplayName: "Rework"},
 		)
 		reviewMode := workflow.ContextModeContinueSession
 		reviewSource := workflow.ContextSource{Kind: workflow.ContextSourceImmediateSource}
@@ -4844,22 +4791,22 @@ func createCurrentNodeApprovalLoopWorkflow(
 			reviewSource = workflow.ContextSource{Kind: workflow.ContextSourcePreviousTargetOrNew}
 		}
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID,
 				TransitionGroupID: startGroup, Key: "start", TargetNodeID: implementationID,
 				ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Implement the task.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
 			},
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID,
 				TransitionGroupID: reviewGroup, Key: "review", TargetNodeID: reviewID,
 				ContextMode: reviewMode, ContextSource: reviewSource, PromptTemplate: "Review the implementation.", AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
 			},
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID,
 				TransitionGroupID: doneGroup, Key: "done", TargetNodeID: doneID,
 				ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
 			},
-			workflowstore.EdgeRecord{
+			workflow.Edge{
 				ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID,
 				TransitionGroupID: reworkGroup, Key: "rework", TargetNodeID: implementationID,
 				RequiresApproval: true,
@@ -4954,31 +4901,31 @@ func createCurrentNodeFanoutWorkflowWithStart(
 			workflowstore.NodeRecord{ID: joinID, WorkflowID: created.ID, Key: "join", Kind: workflow.NodeKindJoin, DisplayName: "Join"},
 		)
 		request.TransitionGroups = append(request.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: startGroup, WorkflowID: created.ID, SourceNodeID: startID, TransitionID: "start", DisplayName: "Start"},
+			workflow.TransitionGroup{ID: startGroup, WorkflowID: created.ID, SourceNodeID: startID, TransitionID: "start", DisplayName: "Start"},
 		)
 		if !directStart {
 			request.TransitionGroups = append(request.TransitionGroups,
-				workflowstore.TransitionGroupRecord{ID: splitGroup, WorkflowID: created.ID, SourceNodeID: sourceID, TransitionID: "split", DisplayName: "Split"},
+				workflow.TransitionGroup{ID: splitGroup, WorkflowID: created.ID, SourceNodeID: sourceID, TransitionID: "split", DisplayName: "Split"},
 			)
 		} else {
 			splitGroup = startGroup
 		}
 		request.TransitionGroups = append(request.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: branchAGroup, WorkflowID: created.ID, SourceNodeID: branchNodeIDs["branch_a"], TransitionID: "join_a", DisplayName: "Join"},
-			workflowstore.TransitionGroupRecord{ID: branchBGroup, WorkflowID: created.ID, SourceNodeID: branchNodeIDs["branch_b"], TransitionID: "join_b", DisplayName: "Join"},
-			workflowstore.TransitionGroupRecord{ID: doneGroup, WorkflowID: created.ID, SourceNodeID: joinID, TransitionID: "done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: branchAGroup, WorkflowID: created.ID, SourceNodeID: branchNodeIDs["branch_a"], TransitionID: "join_a", DisplayName: "Join"},
+			workflow.TransitionGroup{ID: branchBGroup, WorkflowID: created.ID, SourceNodeID: branchNodeIDs["branch_b"], TransitionID: "join_b", DisplayName: "Join"},
+			workflow.TransitionGroup{ID: doneGroup, WorkflowID: created.ID, SourceNodeID: joinID, TransitionID: "done", DisplayName: "Done"},
 		)
 		if !directStart {
 			request.Edges = append(request.Edges,
-				workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: startGroup, Key: "start", TargetNodeID: sourceID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Source."},
+				workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: startGroup, Key: "start", TargetNodeID: sourceID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Source."},
 			)
 		}
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: splitGroup, Key: "branch_a", TargetNodeID: branchNodeIDs["branch_a"], AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: contextMode, RequiresApproval: requiresApproval, PromptTemplate: "Branch A."},
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: splitGroup, Key: "branch_b", TargetNodeID: branchNodeIDs["branch_b"], AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: contextMode, RequiresApproval: requiresApproval, PromptTemplate: "Branch B."},
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: branchAGroup, Key: "join_a", TargetNodeID: joinID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: branchBGroup, Key: "join_b", TargetNodeID: joinID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: doneGroup, Key: "done", TargetNodeID: doneID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: splitGroup, Key: "branch_a", TargetNodeID: branchNodeIDs["branch_a"], AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: contextMode, RequiresApproval: requiresApproval, PromptTemplate: "Branch A."},
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: splitGroup, Key: "branch_b", TargetNodeID: branchNodeIDs["branch_b"], AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: contextMode, RequiresApproval: requiresApproval, PromptTemplate: "Branch B."},
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: branchAGroup, Key: "join_a", TargetNodeID: joinID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: branchBGroup, Key: "join_b", TargetNodeID: joinID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: doneGroup, Key: "done", TargetNodeID: doneID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
 		)
 	})
 	return created.ID, branchNodeIDs
@@ -5137,18 +5084,18 @@ func createCurrentNodeLinearWorkflow(
 				transitionID = "done"
 				displayName = "Done"
 			}
-			request.TransitionGroups = append(request.TransitionGroups, workflowstore.TransitionGroupRecord{
+			request.TransitionGroups = append(request.TransitionGroups, workflow.TransitionGroup{
 				ID: groupID, WorkflowID: created.ID, SourceNodeID: sourceID,
 				TransitionID: workflow.TransitionID(transitionID), DisplayName: displayName,
 			})
 		}
-		request.Edges = append(request.Edges, workflowstore.EdgeRecord{
+		request.Edges = append(request.Edges, workflow.Edge{
 			ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID,
 			TransitionGroupID: groupIDs[0], Key: "start", TargetNodeID: nodeIDs[0],
 			ContextMode: workflow.ContextModeNewSession, PromptTemplate: steps[0].prompt, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
 		})
 		for index, transition := range transitions {
-			request.Edges = append(request.Edges, workflowstore.EdgeRecord{
+			request.Edges = append(request.Edges, workflow.Edge{
 				ID:         workflow.EdgeID(runtimeids.NewGraphEntityID()),
 				WorkflowID: created.ID, TransitionGroupID: groupIDs[index+1],
 				Key: workflow.ModelKey(transition.id), TargetNodeID: nodeIDs[index+1],
@@ -5156,7 +5103,7 @@ func createCurrentNodeLinearWorkflow(
 				ContextSource: transition.contextSource, PromptTemplate: steps[index+1].prompt, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
 			})
 		}
-		request.Edges = append(request.Edges, workflowstore.EdgeRecord{
+		request.Edges = append(request.Edges, workflow.Edge{
 			ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID,
 			TransitionGroupID: groupIDs[len(groupIDs)-1], Key: "done",
 			TargetNodeID: doneID, ContextMode: workflow.ContextModeNewSession, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured,
@@ -5183,17 +5130,17 @@ func createCurrentNodeWorkflow(t *testing.T, store *workflowstore.Store, kind wo
 			SubagentRole: role, ScriptPath: scriptPath, CompletionMode: completionMode,
 		})
 		request.TransitionGroups = append(request.TransitionGroups,
-			workflowstore.TransitionGroupRecord{ID: startGroup, WorkflowID: created.ID, SourceNodeID: startID, TransitionID: "start", DisplayName: "Start"},
-			workflowstore.TransitionGroupRecord{ID: doneGroup, WorkflowID: created.ID, SourceNodeID: nodeID, TransitionID: "done", DisplayName: "Done"},
+			workflow.TransitionGroup{ID: startGroup, WorkflowID: created.ID, SourceNodeID: startID, TransitionID: "start", DisplayName: "Start"},
+			workflow.TransitionGroup{ID: doneGroup, WorkflowID: created.ID, SourceNodeID: nodeID, TransitionID: "done", DisplayName: "Done"},
 		)
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: startGroup, Key: "start", TargetNodeID: nodeID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: func() string {
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: startGroup, Key: "start", TargetNodeID: nodeID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: func() string {
 				if kind == workflow.NodeKindAgent {
 					return "Do the work."
 				}
 				return ""
 			}()},
-			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: doneGroup, Key: "done", TargetNodeID: doneID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
+			workflow.Edge{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: doneGroup, Key: "done", TargetNodeID: doneID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
 		)
 	})
 	return created.ID

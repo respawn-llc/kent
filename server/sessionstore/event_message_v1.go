@@ -92,6 +92,29 @@ type NativeResponseBody struct {
 	AssistantPresentation []NativeAssistantPresentation `json:"assistant_presentation,omitempty"`
 }
 
+func (body NativeResponseBody) Clone() NativeResponseBody {
+	body.ReasoningType = textutil.Pointer(body.ReasoningType)
+	body.Items = slices.Clone(body.Items)
+	for i, raw := range body.Items {
+		body.Items[i] = slices.Clone(raw)
+	}
+	body.AssistantPresentation = slices.Clone(body.AssistantPresentation)
+	for i, fact := range body.AssistantPresentation {
+		body.AssistantPresentation[i].TrailingWhitespace = slices.Clone(fact.TrailingWhitespace)
+	}
+	body.ReasoningPresentation = CloneNativeReasoningPresentation(body.ReasoningPresentation)
+	return body
+}
+
+func CloneNativeReasoningPresentation(source []NativeReasoningPresentation) []NativeReasoningPresentation {
+	presentation := slices.Clone(source)
+	for i, fact := range presentation {
+		presentation[i].DurationMs = textutil.Pointer(fact.DurationMs)
+		presentation[i].KentTraceID = textutil.Pointer(fact.KentTraceID)
+	}
+	return presentation
+}
+
 type NativeAssistantPresentation struct {
 	OutputIndex        int64  `json:"output_index"`
 	LeadingBytes       int    `json:"leading_bytes"`
@@ -103,30 +126,6 @@ type NativeReasoningPresentation struct {
 	PartIndex   int64                        `json:"part_index"`
 	DurationMs  *int64                       `json:"duration_ms,omitempty"`
 	KentTraceID *runtimeids.ReasoningTraceID `json:"kent_trace_id,omitempty"`
-}
-
-func CloneNativeReasoningPresentation(source []NativeReasoningPresentation) []NativeReasoningPresentation {
-	presentation := slices.Clone(source)
-	for i := range presentation {
-		presentation[i].DurationMs = textutil.Pointer(presentation[i].DurationMs)
-		presentation[i].KentTraceID = textutil.Pointer(presentation[i].KentTraceID)
-	}
-	return presentation
-}
-
-func (body NativeResponseBody) Clone() *NativeResponseBody {
-	cloned := body
-	cloned.ReasoningType = textutil.Pointer(body.ReasoningType)
-	cloned.ReasoningPresentation = CloneNativeReasoningPresentation(body.ReasoningPresentation)
-	cloned.AssistantPresentation = slices.Clone(body.AssistantPresentation)
-	for i := range cloned.AssistantPresentation {
-		cloned.AssistantPresentation[i].TrailingWhitespace = slices.Clone(body.AssistantPresentation[i].TrailingWhitespace)
-	}
-	cloned.Items = make([][]byte, len(body.Items))
-	for i, raw := range body.Items {
-		cloned.Items[i] = slices.Clone(raw)
-	}
-	return &cloned
 }
 
 type MessageRecord struct {
@@ -152,9 +151,8 @@ func (MessageRecord) eventKind() EventKind {
 	return EventKindMessage
 }
 
-func (m MessageRecord) validate() error {
-	_, err := normalizeMessageRecord(m)
-	return err
+func (m MessageRecord) normalized() (EventRecordPayload, error) {
+	return normalizeMessageRecord(m)
 }
 
 func normalizeMessageRecord(message MessageRecord) (MessageRecord, error) {
@@ -200,11 +198,12 @@ func normalizeMessageRecord(message MessageRecord) (MessageRecord, error) {
 				return MessageRecord{}, fmt.Errorf("native response item %d is invalid JSON", i)
 			}
 		}
-		message.NativeResponse = body.Clone()
+		message.NativeResponse = textutil.Value(body.Clone())
 	}
 	if len(message.QueueItemIDs) > 0 && message.Role != MessageRoleUser {
 		return MessageRecord{}, fmt.Errorf("source queue items require a user message")
 	}
+	message.QueueItemIDs = slices.Clone(message.QueueItemIDs)
 	seenIDs := make(map[string]struct{}, len(message.QueueItemIDs))
 	for _, id := range message.QueueItemIDs {
 		if _, err := runtimeids.ParseCanonicalUUIDv4(id, "queue_item_id"); err != nil {
@@ -215,7 +214,6 @@ func normalizeMessageRecord(message MessageRecord) (MessageRecord, error) {
 		}
 		seenIDs[id] = struct{}{}
 	}
-	message.QueueItemIDs = slices.Clone(message.QueueItemIDs)
 	if err := validateMessageRole(message.Role); err != nil {
 		return MessageRecord{}, err
 	}

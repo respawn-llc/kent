@@ -46,7 +46,7 @@ func TestCyberAccessIsSentOnEverySocketTurn(t *testing.T) {
 	defer transport.Close()
 	transport.CyberAccess = true
 	for range 2 {
-		_, err := transport.Generate(t.Context(), ResponsesRequest{
+		_, err := transport.Generate(t.Context(), Request{
 			Model: "gpt-6-sol", ReasoningEffort: "low", ToolChoiceMode: ToolChoiceModeAutomatic,
 			SessionID: textutil.Value("session-1"), CodexDispatch: newTestCodexDispatch(t),
 		}, StreamCallbacks{})
@@ -67,9 +67,9 @@ func TestCyberAccessRequestSelection(t *testing.T) {
 				Auth:         providerTestAuth{}, Model: "gpt-6-sol", CyberAccess: enabled,
 			})
 			transport := httpTransportFromResponsesClient(t, client)
-			payload, err := transport.buildDispatchPayload(
-				ResponsesRequest{Model: "gpt-6-sol", ReasoningEffort: "low", ToolChoiceMode: ToolChoiceModeAutomatic},
-				OpenAIAuthMode{}, transport.registration.Variant.Capabilities, nil,
+			payload, err := transport.buildPayload(
+				Request{Model: "gpt-6-sol", ReasoningEffort: "low", ToolChoiceMode: ToolChoiceModeAutomatic},
+				OpenAIAuthMode{}, transport.registration.Variant.Capabilities,
 			)
 			if err != nil {
 				t.Fatal(err)

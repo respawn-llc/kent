@@ -116,10 +116,6 @@ func (p prepared) JSON() []byte {
 	return bytes.Clone(p.document)
 }
 
-func (p prepared) sameDocument(other prepared) bool {
-	return p.Prepared() == other.Prepared() && p.strict == other.strict && bytes.Equal(p.document, other.document)
-}
-
 func (p prepared) Strict() bool {
 	return p.strict
 }
@@ -138,18 +134,12 @@ func (p prepared) Validate(raw []byte) error {
 }
 
 func (p prepared) ValidateValue(raw []byte) (Value, error) {
-	value, err := DecodeValue(raw)
+	value, err := validator.UnmarshalJSON(bytes.NewReader(raw))
 	if err != nil {
 		return Value{}, err
 	}
-	if err := p.ValidateDecoded(value); err != nil {
+	if err := p.schema.Validate(value); err != nil {
 		return Value{}, err
 	}
-	return value, nil
-}
-
-// ValidateDecoded checks a decoded or projected JSON value against this
-// contract without serializing and parsing it again.
-func (p prepared) ValidateDecoded(value Value) error {
-	return p.schema.Validate(value.value)
+	return Value{value: value}, nil
 }

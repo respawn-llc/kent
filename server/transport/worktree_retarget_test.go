@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"core/internal/testharness/httpclient"
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
@@ -42,7 +43,7 @@ func TestWorktreeEnterRetainsWorkflowRejection(t *testing.T) {
 	}
 	server := httptest.NewServer(gateway.Handler())
 	t.Cleanup(server.Close)
-	remote, err := remoteclient.DialRemoteURLForProject(t.Context(), "ws"+server.URL[len("http"):], appCore.ProjectID())
+	remote, err := remoteclient.DialRemoteForProject(t.Context(), remoteclient.WebSocketTarget(httpclient.WebSocketURL(t, server.URL)), appCore.ProjectID())
 	if err != nil {
 		t.Fatal(err)
 	}

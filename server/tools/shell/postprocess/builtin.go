@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"core/server/tools"
 	"core/shared/toolspec"
@@ -137,54 +136,19 @@ func goTestRequiresDetailedOutput(args []string) bool {
 	return false
 }
 
-func keepOutputRune(r rune) bool {
-	return r == '\n' || r == '\t' || !unicode.IsControl(r)
-}
-
-func printableASCII(r rune) bool {
-	return r >= ' ' && r < unicode.MaxASCII
-}
-
-func needsOutputParser(r rune) bool {
-	return r == utf8.RuneError || (r != '\r' && !keepOutputRune(r))
-}
-
-// ANSI sequences require control characters. Keep invalid UTF-8 on the
-// normal parser path as it can contain single-byte terminal controls.
-func plainOutput(s string) bool {
-	for _, r := range s {
-		// Printable ASCII excludes DEL and needs no Unicode classification.
-		if printableASCII(r) {
-			continue
-		}
-		if needsOutputParser(r) {
-			return false
-		}
-	}
-	return true
-}
-
-func normalizeLineEndings(s string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
-}
-
 func SanitizeOutput(s string) string {
-	if plainOutput(s) {
-		return normalizeLineEndings(s)
+	if s == "" {
+		return s
 	}
-	return cleanStrippedOutput(xansi.Strip(s))
-}
 
-func cleanStrippedOutput(s string) string {
-	normalized := normalizeLineEndings(s)
-	if plainOutput(normalized) {
-		return normalized
-	}
+	stripped := xansi.Strip(s)
+	normalized := strings.ReplaceAll(stripped, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 
 	var b strings.Builder
 	b.Grow(len(normalized))
 	for _, r := range normalized {
-		if keepOutputRune(r) {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
 			b.WriteRune(r)
 		}
 	}

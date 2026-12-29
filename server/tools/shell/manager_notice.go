@@ -5,13 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"core/server/tools/shell/postprocess"
+	xansi "github.com/charmbracelet/x/ansi"
 )
 
 const noOutputText = "No output"
@@ -45,7 +44,7 @@ func (o visibleShellOutput) Content() string {
 }
 
 func (o visibleShellOutput) HasVisibleContent() bool {
-	return o.warning != nil || o.HasCommandContent()
+	return strings.TrimSpace(o.Content()) != ""
 }
 
 func (o visibleShellOutput) HasCommandContent() bool {
@@ -219,42 +218,37 @@ func projectBackgroundNoticeOutput(evt Event, maxChars int, mode BackgroundOutpu
 		previewRemoved: completion.removed,
 	}
 	path := strings.TrimSpace(evt.Snapshot.LogPath)
-	requested := logPreviewOptions{maxChars: maxChars, mode: mode, raw: evt.Snapshot.RawOutput}
-	fromLog := completion.preview.matches(requested, path)
-	if !fromLog && completion.source == completionOutputFallback && path != "" && mode != BackgroundOutputConcise {
-		preview, truncated, err := requested.read(fileOutputReader(path))
+	if completion.source == completionOutputFallback && path != "" && mode != BackgroundOutputConcise {
+		preview, truncated, err := readBackgroundSummaryFromFile(path, maxChars, mode, !evt.Snapshot.RawOutput)
 		if err != nil {
-			warning, warningErr := mergePreviewReadWarning(output.visible.warning, err)
+			warning, warningErr := postprocess.NewWarning(fmt.Sprintf("failed to read output preview: %v", err))
 			if warningErr != nil {
 				return backgroundNoticeOutput{}, warningErr
 			}
-			output.visible.warning = warning
+			output.visible.warning = postprocess.MergeWarnings(output.visible.warning, warning)
 		} else {
-			// This read applied the requested limit to the complete log. A
-			// different initial limit must not affect its banner or metadata.
-			fromLog = true
-			output.visible.command = preview
-			output.truncated = truncated
-			output.previewRemoved = 0
+			output.visible.command = limitModelVisibleFallbackOutput(preview, evt.Snapshot.RawOutput)
+			output.truncated = output.truncated || truncated
+			if truncated && output.previewRemoved == 0 {
+				output.previewRemoved = 1
+			}
 		}
-	}
-	command := strings.TrimSpace(output.visible.command)
-	if command == "" {
-		output.truncated = false
-		output.previewRemoved = 0
-		return output, nil
 	}
 	if mode == BackgroundOutputConcise {
-		output.truncated = true
-	} else {
-		if !fromLog && mode != BackgroundOutputVerbose {
-			preview, truncated, _ := truncateWithTemplate(command, maxChars, truncationBannerTemplate)
-			command = preview
-			output.truncated = output.truncated || truncated
-		}
-		output.inlinePreview = &backgroundInlinePreview{text: command}
+		return output, nil
 	}
-	if output.truncated && output.previewRemoved == 0 {
+	command := output.visible.command
+	if strings.TrimSpace(command) == "" {
+		return output, nil
+	}
+	if mode == BackgroundOutputVerbose {
+		output.inlinePreview = &backgroundInlinePreview{text: strings.TrimSpace(command)}
+		return output, nil
+	}
+	preview, truncated, _ := truncateWithTemplate(strings.TrimSpace(command), maxChars, truncationBannerTemplate)
+	output.inlinePreview = &backgroundInlinePreview{text: preview}
+	output.truncated = output.truncated || truncated
+	if truncated && output.previewRemoved == 0 {
 		output.previewRemoved = 1
 	}
 	return output, nil
@@ -283,44 +277,8 @@ func InvariantFailureBackgroundNotice(evt Event, cause error) BackgroundNoticeSu
 	}
 }
 
-type logPreviewOptions struct {
-	maxChars int
-	mode     BackgroundOutputMode
-	raw      bool
-	file     os.FileInfo
-}
-
-func defaultLogPreview(raw bool) logPreviewOptions {
-	return logPreviewOptions{maxChars: defaultLimit, mode: BackgroundOutputDefault, raw: raw}
-}
-
-func (s processSnapshot) logPreview() logPreviewOptions {
-	opts := defaultLogPreview(s.RawOutput)
-	if s.filePath != nil {
-		opts.file, _ = os.Stat(*s.filePath)
-	}
-	return opts
-}
-
-func (opts *logPreviewOptions) matches(requested logPreviewOptions, path string) bool {
-	if opts == nil || opts.file == nil || path == "" || opts.maxChars != requested.maxChars ||
-		opts.mode != requested.mode || opts.raw != requested.raw {
-		return false
-	}
-	// A pending completion can be delivered later. Reopen the log on
-	// change or failure so the notice reflects its content or read error.
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && os.SameFile(opts.file, info) &&
-		opts.file.Size() == info.Size() && opts.file.ModTime().Equal(info.ModTime()) && opts.file.Mode() == info.Mode()
-}
-
-func (opts logPreviewOptions) read(open outputReader) (string, bool, error) {
-	preview, truncated, err := readCapturedBackgroundSummary(open, opts.maxChars, opts.mode, !opts.raw)
-	return limitModelVisibleFallbackOutput(preview, opts.raw), truncated, err
-}
-
-func mergePreviewReadWarning(existing postprocess.Warning, cause error) (postprocess.Warning, error) {
-	return mergeOperationalWarning(existing, fmt.Sprintf("failed to read output preview: %v", logWarningCause(cause)))
+func readBackgroundSummaryFromFile(path string, maxChars int, mode BackgroundOutputMode, sanitize bool) (string, bool, error) {
+	return readCapturedBackgroundSummary(fileOutputReader(path), maxChars, mode, sanitize)
 }
 
 func readCapturedBackgroundSummary(open outputReader, maxChars int, mode BackgroundOutputMode, sanitize bool) (string, bool, error) {
@@ -347,110 +305,173 @@ func readCapturedBackgroundSummary(open outputReader, maxChars int, mode Backgro
 	}
 }
 
-type outputPreviewBuilder struct {
+type backgroundPreviewBuilder struct {
 	maxChars          int
 	mode              BackgroundOutputMode
 	sanitize          bool
-	sanitizer         postprocess.OutputStreamSanitizer
+	carry             []byte
+	prevCR            bool
 	totalBytes        int
 	hasVisibleContent bool
-	partialSpace      []byte
+	fullMode          bool
 	full              []byte
+	head              []byte
 	tail              []byte
 }
 
-func newBackgroundPreviewBuilder(maxChars int, mode BackgroundOutputMode, sanitize bool) *outputPreviewBuilder {
+func newBackgroundPreviewBuilder(maxChars int, mode BackgroundOutputMode, sanitize bool) *backgroundPreviewBuilder {
 	if maxChars <= 0 {
 		maxChars = defaultOutputTokenCap * 4
 	}
 	mode = NormalizeBackgroundOutputMode(string(mode))
-	return &outputPreviewBuilder{
+	return &backgroundPreviewBuilder{
 		maxChars: maxChars,
 		mode:     mode,
 		sanitize: sanitize,
+		fullMode: mode == BackgroundOutputVerbose,
 		full:     make([]byte, 0, min(maxChars, 4096)),
+		head:     make([]byte, 0, headTailSize),
+		tail:     make([]byte, 0, headTailSize),
 	}
 }
 
-func (b *outputPreviewBuilder) WriteRaw(chunk []byte) {
-	if len(chunk) == 0 || b.mode == BackgroundOutputConcise {
+func (b *backgroundPreviewBuilder) WriteRaw(chunk []byte) {
+	if len(chunk) == 0 {
 		return
 	}
-	if b.sanitize {
-		chunk = b.sanitizer.Chunk(chunk)
+	if !b.sanitize {
+		b.emitBytes(chunk)
+		return
 	}
-	b.emitBytes(chunk)
+	data := append(append([]byte(nil), b.carry...), chunk...)
+	processUpTo := len(data)
+	if start, ok := trailingIncompleteANSIStart(data); ok {
+		processUpTo = start
+		b.carry = append(b.carry[:0], data[start:]...)
+	} else {
+		b.carry = b.carry[:0]
+	}
+	if processUpTo == 0 {
+		return
+	}
+	b.writeSanitized(xansi.Strip(string(data[:processUpTo])))
 }
 
-func (b *outputPreviewBuilder) Finish() {
-	if b.sanitize {
-		b.emitBytes(b.sanitizer.Finish())
+func (b *backgroundPreviewBuilder) Finish() {
+	if len(b.carry) == 0 {
+		return
+	}
+	if !b.sanitize {
+		b.emitBytes(b.carry)
+		b.carry = b.carry[:0]
+		return
+	}
+	b.writeSanitized(xansi.Strip(string(b.carry)))
+	b.carry = b.carry[:0]
+}
+
+func (b *backgroundPreviewBuilder) writeSanitized(text string) {
+	if text == "" {
+		return
+	}
+	for _, r := range text {
+		switch {
+		case r == '\r':
+			b.emitBytes([]byte{'\n'})
+			b.prevCR = true
+		case r == '\n':
+			if b.prevCR {
+				b.prevCR = false
+				continue
+			}
+			b.emitBytes([]byte{'\n'})
+		case r == '\t' || !unicode.IsControl(r):
+			b.prevCR = false
+			var buf [4]byte
+			n := utf8EncodeRune(buf[:], r)
+			b.emitBytes(buf[:n])
+		default:
+			b.prevCR = false
+		}
 	}
 }
 
-// A raw read can split a Unicode space. Decide visibility on complete
-// runes only, leaving the original bytes intact for both preview windows.
-func (b *outputPreviewBuilder) checkVisible(data []byte) {
-	if len(b.partialSpace) != 0 {
-		for len(data) > 0 && !utf8.FullRune(b.partialSpace) {
-			b.partialSpace = append(b.partialSpace, data[0])
-			data = data[1:]
-		}
-		if !utf8.FullRune(b.partialSpace) {
-			return
-		}
-		r, _ := utf8.DecodeRune(b.partialSpace)
-		b.partialSpace = b.partialSpace[:0]
-		if !unicode.IsSpace(r) {
-			b.hasVisibleContent = true
-			return
-		}
-	}
-	if rest := bytes.TrimLeftFunc(data, unicode.IsSpace); len(rest) > 0 {
-		if utf8.FullRune(rest) {
-			b.hasVisibleContent = true
-		} else {
-			b.partialSpace = append(b.partialSpace[:0], rest...)
-		}
-	}
-}
-
-func (b *outputPreviewBuilder) emitBytes(data []byte) {
+func (b *backgroundPreviewBuilder) emitBytes(data []byte) {
 	if len(data) == 0 {
 		return
 	}
-	if !b.hasVisibleContent {
-		b.checkVisible(data)
+	if !b.hasVisibleContent && strings.TrimSpace(string(data)) != "" {
+		b.hasVisibleContent = true
 	}
 	b.totalBytes += len(data)
-	if b.mode == BackgroundOutputVerbose {
+	if b.fullMode {
 		b.full = append(b.full, data...)
-		return
+	} else if len(b.full) < b.maxChars {
+		remaining := b.maxChars - len(b.full)
+		if remaining > len(data) {
+			remaining = len(data)
+		}
+		b.full = append(b.full, data[:remaining]...)
 	}
-	// Even a tiny limit needs enough lookahead at the midpoint to
-	// distinguish an incomplete character from invalid raw output.
-	remaining := min(max(b.maxChars, 2*utf8.UTFMax)-len(b.full), len(data))
-	b.full = append(b.full, data[:remaining]...)
-	b.tail, _ = appendOutputTail(b.tail, data, previewEdgeBytes)
+	if len(b.head) < headTailSize {
+		remaining := headTailSize - len(b.head)
+		if remaining > len(data) {
+			remaining = len(data)
+		}
+		b.head = append(b.head, data[:remaining]...)
+	}
+	b.tail = append(b.tail, data...)
+	if len(b.tail) > headTailSize {
+		b.tail = append([]byte(nil), b.tail[len(b.tail)-headTailSize:]...)
+	}
 }
 
-func (b *outputPreviewBuilder) Preview() string {
+func (b *backgroundPreviewBuilder) Preview() string {
 	if b.mode == BackgroundOutputConcise {
 		return ""
 	}
-	if !b.hasVisibleContent && len(b.partialSpace) == 0 {
+	if !b.hasVisibleContent {
 		return ""
 	}
-	if !b.Truncated() {
+	if b.fullMode {
 		return string(b.full)
 	}
-	prefix := string(b.full[:min(len(b.full), previewEdgeBytes)])
-	preview, _ := truncatedOutput(prefix, string(b.tail), b.totalBytes, b.maxChars, truncationBannerTemplate)
-	return preview
+	if b.totalBytes <= b.maxChars {
+		return string(b.full)
+	}
+	headLen, tailLen := truncationSegmentLengths(b.totalBytes, b.maxChars)
+	removed := b.totalBytes - headLen - tailLen
+	head := string(b.head[:headLen])
+	tail := string(b.tail[len(b.tail)-tailLen:])
+	return fmt.Sprintf("%s%s%s", head, fmt.Sprintf(truncationBannerTemplate, removed), tail)
 }
 
-func (b *outputPreviewBuilder) Truncated() bool {
-	return b.mode == BackgroundOutputDefault && b.totalBytes > b.maxChars
+func (b *backgroundPreviewBuilder) Truncated() bool {
+	if b.mode == BackgroundOutputConcise || b.fullMode {
+		return false
+	}
+	return b.totalBytes > b.maxChars
+}
+
+func trailingIncompleteANSIStart(data []byte) (int, bool) {
+	lastESC := bytes.LastIndexByte(data, 0x1b)
+	if lastESC < 0 {
+		return 0, false
+	}
+	for i := lastESC + 1; i < len(data); i++ {
+		if data[i] == 0x07 || data[i] >= 0x40 && data[i] <= 0x7e {
+			return 0, false
+		}
+	}
+	return lastESC, true
+}
+
+func utf8EncodeRune(dst []byte, r rune) int {
+	if r < 0x80 {
+		dst[0] = byte(r)
+		return 1
+	}
+	return copy(dst, []byte(string(r)))
 }
 
 func formatExecResponse(result ExecResult) string {
@@ -463,24 +484,29 @@ type completedShellRenderOptions struct {
 }
 
 func renderCompletedShellResult(presentation execPresentation, opts completedShellRenderOptions) string {
+	output := presentation.output.Content()
+	if opts.hideCommandOutput {
+		output = ""
+		if warning := presentation.output.Warning(); warning != nil {
+			output = warning.Text()
+		}
+	}
+	hasOutput := presentation.output.HasVisibleContent()
+	if opts.hideCommandOutput && presentation.output.HasCommandContent() {
+		hasOutput = true
+	}
+	showOutputPath := presentation.truncated && hasOutput
+	if opts.hideCommandOutput && presentation.output.HasCommandContent() {
+		showOutputPath = true
+	}
+
 	sections := make([]string, 0, 3)
 	if opts.includePollMetadata {
 		sections = appendPollMetadata(sections, presentation)
 	}
-	if !presentation.output.HasVisibleContent() {
+	if !hasOutput {
 		sections = append(sections, fmt.Sprintf("Shell %s exited with code %d and no output", presentation.sessionID, presentation.exitCode))
 		return strings.Join(sections, "\n")
-	}
-
-	showOutputPath := presentation.truncated
-	var output string
-	if opts.hideCommandOutput {
-		showOutputPath = showOutputPath || presentation.output.HasCommandContent()
-		if warning := presentation.output.Warning(); warning != nil {
-			output = warning.Text()
-		}
-	} else {
-		output = presentation.output.Content()
 	}
 
 	switch presentation.kind {
@@ -524,6 +550,7 @@ func appendPollMetadata(sections []string, presentation execPresentation) []stri
 }
 
 func renderExecPresentation(presentation execPresentation) string {
+	output := presentation.output.Content()
 	switch presentation.kind {
 	case execPresentationRunning:
 		sections := make([]string, 0, 2)
@@ -543,7 +570,7 @@ func renderExecPresentation(presentation execPresentation) string {
 		if presentation.sessionID != "" {
 			sections = append(sections, fmt.Sprintf("Process running with session ID %s", presentation.sessionID))
 		}
-		if output := presentation.output.Content(); output == "" {
+		if output == "" {
 			sections = append(sections, noOutputText)
 		} else {
 			sections = append(sections, output)

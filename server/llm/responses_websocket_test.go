@@ -64,7 +64,7 @@ func TestAssistantMessageSourceCompletesBeforeResponseAcceptance(t *testing.T) {
 	defer transport.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	_, err := transport.Generate(ctx, ResponsesRequest{
+	_, err := transport.Generate(ctx, Request{
 		Model: "gpt-6-sol", ReasoningEffort: "high", ToolChoiceMode: ToolChoiceModeAutomatic,
 		SessionID: textutil.Value("session-1"), CodexDispatch: newTestCodexDispatch(t),
 	}, StreamCallbacks{OnAssistantSourceComplete: func(source AssistantSource) { completed <- source }})
@@ -107,7 +107,7 @@ func TestResponsesSocketTurnCompletion(t *testing.T) {
 			registration.Variant.BaseURL = textutil.Value(server.URL + "/v1")
 			transport := newTestHTTPTransport(t, staticAuthHeader{}, registration)
 			defer transport.Close()
-			result, err := transport.Generate(t.Context(), ResponsesRequest{
+			result, err := transport.Generate(t.Context(), Request{
 				Model: "gpt-6-sol", SessionID: textutil.Value("session"),
 				ReasoningEffort: "high", ToolChoiceMode: ToolChoiceModeAutomatic,
 			}, StreamCallbacks{})
@@ -166,17 +166,9 @@ func TestResponsesSocketContinuesExactNativePrefixWithOnlyNewInput(t *testing.T)
 				})
 			}))
 			defer server.Close()
-			connection := config.ProviderConnection{Protocol: protocol}
-			if protocol == config.ConnectionResponses {
-				connection.Endpoint = textutil.Value(defaultOpenAIBaseURL)
-			} else if protocol == config.ConnectionGrokAPIKey {
-				connection.EnvironmentVariable = textutil.Value("KENT_TEST_GROK_KEY")
-			}
-			registration := testConnectionRegistration(t, connection)
-			registration.Variant.BaseURL = textutil.Value(server.URL + "/v1")
-			transport := newTestHTTPTransport(t, staticAuthHeader{}, registration)
+			transport := newPublicSocketTestTransport(t, server, protocol)
 			defer transport.Close()
-			request := ResponsesRequest{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic,
+			request := Request{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic,
 				SystemPrompt: "initial instructions",
 				Items:        []ResponseItem{{Raw: json.RawMessage(`{"type":"message","role":"user","content":[{"type":"input_text","text":"first"}]}`)}},
 			}
@@ -250,7 +242,7 @@ func TestResponsesSocketExpiryReusesGenerationRetryOnFreshConnection(t *testing.
 	defer server.Close()
 	transport := newCanonicalOAuthTestTransport(t, server)
 	defer func() { _ = transport.Close() }()
-	request := ResponsesRequest{
+	request := Request{
 		Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session-1"),
 		CodexDispatch: newTestCodexDispatch(t), ToolChoiceMode: ToolChoiceModeAutomatic,
 		Items: []ResponseItem{user},
@@ -334,7 +326,7 @@ func TestResponsesSocketPongTimeoutRetriesWhileGenerationIsLive(t *testing.T) {
 		}
 		return response, err
 	})
-	request := ResponsesRequest{
+	request := Request{
 		Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session-1"),
 		CodexDispatch: newTestCodexDispatch(t), ToolChoiceMode: ToolChoiceModeAutomatic,
 		Items: []ResponseItem{{Raw: json.RawMessage(`{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}`)}},
@@ -384,7 +376,7 @@ func TestResponsesSocketContinuesWithRequiredEmptyInput(t *testing.T) {
 			}))
 			defer server.Close()
 			transport := newCanonicalOAuthTestTransport(t, server)
-			request := ResponsesRequest{
+			request := Request{
 				Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session-1"),
 				CodexDispatch: newTestCodexDispatch(t), ToolChoiceMode: ToolChoiceModeAutomatic,
 			}
@@ -441,7 +433,7 @@ func TestResponsesCompactionReplacesContextWithoutReplacingSocket(t *testing.T) 
 	registration := testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)})
 	registration.Variant.BaseURL = textutil.Value(server.URL + "/v1")
 	transport := newTestHTTPTransport(t, staticAuthHeader{}, registration)
-	request := ResponsesRequest{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic,
+	request := Request{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic,
 		Items: []ResponseItem{{Raw: json.RawMessage(`{"type":"message","role":"user","content":[{"type":"input_text","text":"first"}]}`)}}}
 	if _, err := transport.Generate(t.Context(), request, StreamCallbacks{}); err != nil {
 		t.Fatal(err)
@@ -483,7 +475,7 @@ func TestGrokSocketBareExhaustionKeepsStructuredClassification(t *testing.T) {
 			registration := testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionGrokOAuthAPI})
 			registration.Variant.BaseURL = textutil.Value(server.URL + "/v1")
 			transport := newTestHTTPTransport(t, oauthStaticAuth{}, registration)
-			_, err := transport.Generate(t.Context(), ResponsesRequest{Model: "grok-4.7", SessionID: textutil.Value("session"), ReasoningEffort: "high", ToolChoiceMode: ToolChoiceModeAutomatic}, StreamCallbacks{})
+			_, err := transport.Generate(t.Context(), Request{Model: "grok-4.7", SessionID: textutil.Value("session"), ReasoningEffort: "high", ToolChoiceMode: ToolChoiceModeAutomatic}, StreamCallbacks{})
 			var providerErr *ProviderAPIError
 			if !errors.As(err, &providerErr) || IsUsageExhaustionError(err) != test.exhausted {
 				t.Fatalf("structured exhaustion lost: %T %v", err, err)
@@ -520,7 +512,7 @@ func TestResponsesSocketErrorsRetainProviderFactsWithoutHandshakeStatus(t *testi
 			registration := testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)})
 			registration.Variant.BaseURL = textutil.Value(server.URL + "/v1")
 			transport := newTestHTTPTransport(t, staticAuthHeader{}, registration)
-			_, err := transport.Generate(t.Context(), ResponsesRequest{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic}, StreamCallbacks{})
+			_, err := transport.Generate(t.Context(), Request{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic}, StreamCallbacks{})
 			var failure *ProviderAPIError
 			if !errors.As(err, &failure) || failure.Code != test.code || failure.ProviderCode != test.providerCode || IsNonRetriableModelError(err) != test.nonRetriable {
 				t.Fatalf("provider classification=%+v", err)
@@ -551,7 +543,7 @@ func TestResponsesSocketRejectsInvalidFramesBeforeTerminal(t *testing.T) {
 			defer transport.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
-			_, err := transport.Generate(ctx, ResponsesRequest{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic}, StreamCallbacks{})
+			_, err := transport.Generate(ctx, Request{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic}, StreamCallbacks{})
 			if err == nil || errors.Is(err, context.DeadlineExceeded) || IsUsageExhaustionError(err) {
 				t.Fatalf("invalid frame did not fail promptly as a protocol failure: %v", err)
 			}
@@ -784,7 +776,7 @@ func TestResponsesSocketFailsWhenItsReceiveQueueExceeds1600Events(t *testing.T) 
 	done := make(chan error, 1)
 	var first sync.Once
 	go func() {
-		_, err := transport.Generate(ctx, ResponsesRequest{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic}, StreamCallbacks{
+		_, err := transport.Generate(ctx, Request{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic}, StreamCallbacks{
 			OnStreamActivity: func() { first.Do(func() { close(blocked); <-release }) },
 		})
 		done <- err
@@ -812,7 +804,7 @@ func TestResponsesSocketRetainsOpeningCredentialsAcrossCompletedCalls(t *testing
 	registration := testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)})
 	registration.Variant.BaseURL = textutil.Value(server.URL + "/v1")
 	transport := newTestHTTPTransport(t, auth, registration)
-	request := ResponsesRequest{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic}
+	request := Request{Model: "gpt-6-sol", ReasoningEffort: "high", SessionID: textutil.Value("session"), ToolChoiceMode: ToolChoiceModeAutomatic}
 	for range 2 {
 		ctx, cancel := context.WithCancel(t.Context())
 		if _, err := transport.Generate(ctx, request, StreamCallbacks{}); err != nil {
@@ -990,6 +982,14 @@ func TestResponsesSocketKeepsFinalizedArrivalOrderAcrossReload(t *testing.T) {
 	if len(response.OutputItems) != 3 || response.OutputItems[0].OutputIndex != 1 || response.OutputItems[1].OutputIndex != 0 {
 		t.Fatalf("finalized arrival order or stream coordinates changed: %+v", response.OutputItems)
 	}
+	entries := response.NativeResponse.ReasoningEntries()
+	if len(entries) != 1 || entries[0].SourceCoordinate == nil {
+		t.Fatalf("native reasoning entries = %+v", entries)
+	}
+	*entries[0].SourceCoordinate.OutputIndex = 99
+	if *response.NativeResponse.ReasoningEntries()[0].SourceCoordinate.OutputIndex != 0 {
+		t.Fatal("reading reasoning exposed the saved source coordinate to mutation")
+	}
 	native, err := response.NativeResponse.WithReasoningPresentation([]session.NativeReasoningPresentation{{OutputIndex: 0, PartIndex: 0, DurationMs: textutil.Value(int64(123))}})
 	if err != nil {
 		t.Fatal(err)
@@ -1010,8 +1010,8 @@ func TestResponsesSocketKeepsFinalizedArrivalOrderAcrossReload(t *testing.T) {
 	if restored.NativeResponse.PresentationItems()[0].Content == nil || *restored.NativeResponse.PresentationItems()[0].Content != *native.PresentationItems()[0].Content {
 		t.Fatal("assistant presentation changed after reload")
 	}
-	facts := restored.NativeResponse.ReasoningPresentation()
-	if len(facts) != 1 || facts[0].OutputIndex != 1 || facts[0].DurationMs == nil || *facts[0].DurationMs != 123 {
+	facts := restored.NativeResponse.PresentationItems()[1].ReasoningSummary
+	if len(facts) != 1 || facts[0].DurationMs == nil || *facts[0].DurationMs != 123 {
 		t.Fatalf("reasoning presentation moved after reload: %+v", facts)
 	}
 	request.Items = PrepareResponsesInputItems(ItemsFromMessages([]Message{restored}))

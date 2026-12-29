@@ -9,51 +9,91 @@ import (
 
 	"core/server/sessionstore"
 	"core/shared/modelcontract"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 
 	"github.com/openai/openai-go/v3/responses"
 )
 
-// NativeResponse owns immutable accepted output. Presentation is derived once;
-// its prepared items retain the original bytes, independent of local phase/UI.
+// NativeResponse owns immutable accepted output in finalization order.
 type NativeResponse struct {
-	body         session.NativeResponseBody
-	items        []ResponseItem
-	displayItems []ResponseItem
+	body      session.NativeResponseBody
+	items     []ResponseItem
+	summaries map[int][]ReasoningEntry
 }
 
 func (n *NativeResponse) Record() *session.NativeResponseBody {
 	if n == nil {
 		return nil
 	}
-	return n.body.Clone()
+	return textutil.Value(n.body.Clone())
 }
 
-// PresentationItems changes only local display text, never prepared native input.
-func (n *NativeResponse) PresentationItems() []ResponseItem {
-	return CloneResponseItems(n.displayItems)
+type PresentationItem struct {
+	Type             ResponseItemType
+	OutputIndex      int64
+	Phase            *MessagePhase
+	Content          *string
+	CallID           *string
+	ReasoningSummary []PresentedReasoning
 }
 
-// Takes ownership of body. Parsed items can share arguments with tool calls
-// returned to the caller, so freeze them before deriving either view.
-func newNativeResponse(body session.NativeResponseBody, items []ResponseItem, policy responsesPolicy) (*NativeResponse, error) {
-	n := &NativeResponse{body: body, items: CloneResponseItems(items)}
-	display := slices.Clone(n.items)
-	for i := range display {
-		if display[i].Type == ResponseItemTypeReasoning {
-			display[i].ReasoningSummary = policy.reasoningEntries(display[i].ReasoningSummary)
+type PresentedReasoning struct {
+	Text         string
+	ItemIdentity *ReasoningItemIdentity
+	KentTraceID  *runtimeids.ReasoningTraceID
+	DurationMs   *int64
+}
+
+func (n *NativeResponse) PresentationItems() []PresentationItem {
+	facts := make(map[reasoningCoordinate]session.NativeReasoningPresentation, len(n.body.ReasoningPresentation))
+	for _, fact := range n.body.ReasoningPresentation {
+		facts[reasoningCoordinate{output: fact.OutputIndex, part: fact.PartIndex}] = fact
+	}
+	display := make([]PresentationItem, len(n.items))
+	for i, item := range n.items {
+		view := &display[i]
+		view.Type, view.OutputIndex = item.Type, item.OutputIndex
+		switch item.Type {
+		case ResponseItemTypeReasoning:
+			for _, entry := range n.summaries[i] {
+				fact := facts[reasoningCoordinate{output: int64(i), part: *entry.SourceCoordinate.PartIndex}]
+				view.ReasoningSummary = append(view.ReasoningSummary, PresentedReasoning{
+					Text:         entry.Text,
+					ItemIdentity: CloneReasoningItemIdentity(entry.ItemIdentity),
+					KentTraceID:  textutil.Pointer(fact.KentTraceID),
+					DurationMs:   textutil.Pointer(fact.DurationMs),
+				})
+			}
+		case ResponseItemTypeMessage:
+			view.Phase = textutil.Pointer(item.Phase)
+			view.Content = textutil.Pointer(item.Content)
+		default:
+			id := item.CallID
+			if id == nil {
+				id = item.ID
+			}
+			view.CallID = textutil.Pointer(id)
 		}
 	}
-	seen := make(map[int64]struct{}, len(n.body.AssistantPresentation))
 	for _, fact := range n.body.AssistantPresentation {
+		source := &display[fact.OutputIndex]
+		source.Content = textutil.Value((*source.Content)[fact.LeadingBytes:] + string(fact.TrailingWhitespace))
+	}
+	return display
+}
+
+func newNativeResponse(body session.NativeResponseBody, items []ResponseItem, policy responsesPolicy) (*NativeResponse, error) {
+	seen := make(map[int64]struct{}, len(body.AssistantPresentation))
+	for _, fact := range body.AssistantPresentation {
 		if _, duplicate := seen[fact.OutputIndex]; duplicate {
 			return nil, fmt.Errorf("duplicate native assistant presentation coordinate")
 		}
 		seen[fact.OutputIndex] = struct{}{}
-		if fact.OutputIndex < 0 || fact.OutputIndex >= int64(len(display)) {
-			return nil, fmt.Errorf("invalid native assistant presentation source")
+		if fact.OutputIndex < 0 || fact.OutputIndex >= int64(len(items)) {
+			return nil, fmt.Errorf("invalid native assistant presentation coordinate")
 		}
-		source := &display[fact.OutputIndex]
+		source := &items[fact.OutputIndex]
 		if source.Type != ResponseItemTypeMessage || source.Content == nil || fact.LeadingBytes < 0 || fact.LeadingBytes > len(*source.Content) ||
 			(fact.LeadingBytes == 0 && len(fact.TrailingWhitespace) == 0) || strings.TrimSpace(string(fact.TrailingWhitespace)) != "" {
 			return nil, fmt.Errorf("invalid native assistant presentation source")
@@ -62,10 +102,13 @@ func newNativeResponse(body session.NativeResponseBody, items []ResponseItem, po
 		if fact.LeadingBytes > 0 && len(text)-len(strings.TrimLeftFunc(text, unicode.IsSpace)) != fact.LeadingBytes {
 			return nil, fmt.Errorf("invalid native assistant whitespace offset")
 		}
-		source.Content = textutil.Value(text[fact.LeadingBytes:] + string(fact.TrailingWhitespace))
 	}
-	n.displayItems = display
-	n.applyReasoningType()
+	n := &NativeResponse{body: body, items: items, summaries: make(map[int][]ReasoningEntry)}
+	for i, item := range items {
+		if len(item.ReasoningSummary) > 0 {
+			n.summaries[i] = policy.reasoningEntries(item.ReasoningSummary)
+		}
+	}
 	return n, nil
 }
 
@@ -91,38 +134,30 @@ func (n *NativeResponse) WithReasoningPresentation(presentation []session.Native
 	return &cloned, nil
 }
 
-func (n *NativeResponse) ReasoningPresentation() []session.NativeReasoningPresentation {
-	presentation := session.CloneNativeReasoningPresentation(n.body.ReasoningPresentation)
-	for index := range presentation {
-		presentation[index].OutputIndex = n.items[presentation[index].OutputIndex].OutputIndex
+func (n *NativeResponse) ReasoningEntries() []ReasoningEntry {
+	var entries []ReasoningEntry
+	for _, item := range n.items {
+		entries = appendReasoningEntries(entries, item.ReasoningSummary)
 	}
-	return presentation
+	return entries
 }
 
 func (n *NativeResponse) WithReasoningType(typ *modelcontract.ReasoningType) *NativeResponse {
-	cloned := *n
-	if textutil.EqualOptional(n.body.ReasoningType, typ) {
-		return &cloned
-	}
-	cloned.body.ReasoningType = textutil.Pointer(typ)
+	copy := *n
+	cloned := &copy
 	cloned.items = slices.Clone(n.items)
-	cloned.applyReasoningType()
-	return &cloned
-}
-
-// Only replace the top-level attribution. Nested values are shared by
-// immutable versions of the same accepted response.
-func (n *NativeResponse) applyReasoningType() {
-	for i := range n.items {
-		item := &n.items[i]
+	cloned.body.ReasoningType = textutil.Pointer(typ)
+	for i := range cloned.items {
+		item := &cloned.items[i]
 		if item.Type == ResponseItemTypeReasoning || item.Type == ResponseItemTypeCompaction {
-			itemType := n.body.ReasoningType
+			itemType := textutil.Pointer(typ)
 			if item.EncryptedContent == nil {
 				itemType = textutil.Value(modelcontract.ReasoningTypeUnencrypted)
 			}
 			item.Attribution = &modelcontract.ReasoningAttribution{Type: itemType}
 		}
 	}
+	return cloned
 }
 
 func MessageFromNativeResponse(body session.NativeResponseBody) (Message, error) {
@@ -141,12 +176,12 @@ func MessageFromNativeResponse(body session.NativeResponseBody) (Message, error)
 			return Message{}, fmt.Errorf("decode native response item %d: %w", i, err)
 		}
 	}
-	items, text, _, phase, calls, _, reasoning, err := parseOutputItems(output, policy)
+	parsed, err := parseOutputItems(output, policy)
 	if err != nil {
 		return Message{}, err
 	}
 	coordinates := make(map[[2]int64]struct{})
-	for _, item := range items {
+	for _, item := range parsed.CanonicalItems {
 		for _, summary := range item.ReasoningSummary {
 			coordinates[[2]int64{item.OutputIndex, *summary.SourceCoordinate.PartIndex}] = struct{}{}
 		}
@@ -158,17 +193,19 @@ func MessageFromNativeResponse(body session.NativeResponseBody) (Message, error)
 		}
 		delete(coordinates, key)
 	}
+	assistant := resolveAssistantOutput(parsed.AssistantSegments)
 	projected, err := responseFromResponses(ResponsesResponse{
-		AssistantText: text, ProviderPhase: phase, ToolCalls: calls, ReasoningItems: reasoning,
+		AssistantText: assistant.Content, ProviderPhase: assistant.ProviderPhase, ToolCalls: parsed.ToolCalls, ReasoningItems: parsed.ReasoningItems,
 	})
 	if err != nil {
 		return Message{}, err
 	}
-	native, err := newNativeResponse(*body.Clone(), items, policy)
+	native, err := newNativeResponse(body, parsed.CanonicalItems, policy)
 	if err != nil {
 		return Message{}, err
 	}
-	projected.Assistant.NativeResponse = native
+	native.body = body.Clone()
+	projected.Assistant.NativeResponse = native.WithReasoningType(body.ReasoningType)
 	for i := range projected.Assistant.ReasoningItems {
 		projected.Assistant.ReasoningItems[i].Attribution = &modelcontract.ReasoningAttribution{Type: textutil.Pointer(body.ReasoningType)}
 	}

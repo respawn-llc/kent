@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/httpclient"
 	"core/shared/rpcwire"
 )
 
@@ -25,7 +26,7 @@ func TestInitialBranchClientStopsAtOldServerHandshake(t *testing.T) {
 	}))
 	defer server.Close()
 
-	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	remote, err := DialRemote(context.Background(), WebSocketTarget(httpclient.WebSocketURL(t, server.URL)))
 	if remote != nil {
 		_ = remote.Close()
 		t.Fatal("old server handshake returned a usable remote client")

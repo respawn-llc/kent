@@ -237,7 +237,7 @@ func TestBuildReviewerTranscriptMessagesSkipsSkillsContextEntries(t *testing.T) 
 		{Role: llm.RoleUser, Content: textutil.Value("request")},
 	}
 
-	transcript := buildReviewerTranscriptMessages(messages)
+	_, _, transcript := reviewerInput(llm.ItemsFromMessages(messages))
 	if len(transcript) != 1 {
 		t.Fatalf("expected one transcript entry, got %d", len(transcript))
 	}

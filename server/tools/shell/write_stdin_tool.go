@@ -17,7 +17,7 @@ import (
 type writeStdinInput struct {
 	SessionID   int    `json:"session_id" jsonschema_description:"Identifier of the running exec_command session."`
 	Chars       string `json:"chars,omitempty" jsonschema_description:"Bytes to write to stdin. May be empty to poll for output."`
-	YieldTimeMS *int   `json:"yield_time_ms,omitempty" jsonschema:"nullable" jsonschema_description:"How long to wait in milliseconds for output before yielding."`
+	YieldTimeMS *int   `json:"yield_time_ms,omitempty" jsonschema_description:"How long to wait in milliseconds for output before yielding."`
 }
 
 func WriteStdinStaticContractSource() tools.StaticContractSource {

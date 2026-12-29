@@ -35,7 +35,7 @@ type FileApplyRequest struct {
 	WorkspaceID  *string
 	ReadRoles    func(*string) (workflow.RoleResolver, error)
 	SavedEdit    *workflowfile.SavedEdit
-	Confirmation *WorkflowGraphSaveImpact
+	Confirmation *GraphImpactCounts
 }
 
 type revisionDisposition struct{ outcome ApplyOutcome }
@@ -132,15 +132,7 @@ func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest) (req W
 	}
 	req = NewWorkflowGraphSaveRequest(def, record.Version)
 	req.Metadata = &WorkflowGraphSaveMetadata{Name: d.Name, Description: d.Description, ExecutionTargetPolicy: &def.ExecutionTargetPolicy}
-	if c := f.Confirmation; c != nil {
-		req.Confirmed = true
-		req.ExpectedRemovedNodeGroupCount = c.RemovedNodeGroupCount
-		req.ExpectedRemovedNodeCount = c.RemovedNodeCount
-		req.ExpectedRemovedTransitionGroupCount = c.RemovedTransitionGroupCount
-		req.ExpectedRemovedEdgeCount = c.RemovedEdgeCount
-		req.ExpectedNodeTaskReferenceCount = c.NodeTaskReferenceCount
-		req.ExpectedEdgeTaskReferenceCount = c.EdgeTaskReferenceCount
-	}
+	req.Confirmation = f.Confirmation
 	var opts workflow.ValidationOptions
 	if f.ReadRoles != nil {
 		opts.RoleResolver, err = f.ReadRoles(source.ValidationRoot)
