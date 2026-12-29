@@ -34,6 +34,7 @@
 - When establishing a source from a Project, Kent must record the containing attached workspace and relative file path. If no attached workspace contains the file, Kent must record the absolute server-side path.
 - On first Apply without a Project, Kent must record the nearest known containing workspace and relative file path when only one Workspace uses that root. If no known workspace contains the file or multiple Workspaces use the nearest root, Kent must record the absolute server-side path.
 - Attaching a Workflow through an equivalent path must keep its existing source location. If that location is absolute, moving a linked Project's workspace must not retarget it.
+- Kent must compare Workflow source locations case-insensitively on every filesystem, including Workspace roots and relative paths.
 - Changing a Project's default workspace must not retarget existing links.
 - If an attached workspace's root changes, its relative Workflow links must follow that workspace.
 - If the Workspace a source follows is detached or its Project is deleted, Kent must keep the source at its last absolute server-side path without requiring Locate or blocking the removal.
@@ -46,12 +47,13 @@
 - The Workflow file must own its name, description, Execution Target Policy, and applicable custom Git ref.
 - The Workflow file must own its complete authored Nodes, Node Groups, Transitions, Transition Branches, prompts, Parameters, Assignee names, thinking-selection rules, Approval settings, continuation settings, Join settings, and Script paths.
 - Schema version 1 must use YAML maps keyed by readable graph keys for `nodes`, `groups`, and `transitions`. Each Transition must contain its keyed `branches` map. Collections whose order matters, including Parameters, must use YAML lists.
-- A Parameter with a missing, null, or empty key must open for repair. Saving an unrelated edit must preserve the authored form. All three forms block Apply with the same invalid-key diagnostic.
+- Kent must open a Workflow with a missing, null, or empty Parameter key for repair without rewriting the file. All Parameter keys must be valid before Save, Save copy, or Apply, even if the operator edits something else. Missing, null, and empty keys must produce the same invalid-key diagnostic.
 - Kent must derive Transition input bindings and output requirements from the authored Workflow. The file schema must not define fields for those computed lists.
 - Project links and defaults, remembered file locations, Recent files, Tasks, Sessions, pending answers and Approvals, worktree locations, and local activity dates must belong to local Kent state.
 - Role definitions, role system prompts, Provider Connections, credentials, and executable scripts must be external to the Workflow file.
 - Kent must accept unknown extra fields, ignore them during execution, and keep them on Save without warnings.
 - Workflow files may use YAML anchors and aliases to share values. The YAML library determines how repeated anchor names and merge inheritance are interpreted.
+- Kent must edit typed Workflow values through the YAML library. The library owns parsing, field selection, alias resolution, serialization, and validation of generated YAML. Kent must reuse the loaded document throughout a file operation and reuse the validated result when immediate Apply reads identical bytes.
 - Known values and supported behavior types must undergo ordinary validation.
 - Kent must use the schema default when a field that has one is absent. Save may omit a default-valued field or write its value explicitly.
 - The default values of `assignee_selection` and `thinking_selection` must be named `default`.
@@ -111,6 +113,7 @@
 - Project-originated creation must default to the default workspace's `.kent/workflows` directory.
 - Global Library creation must default to the active Kent persistence root's `workflows` directory.
 - Users must be able to choose another location.
+- New Workflow creation must reject a path that still belongs to an existing Workflow before writing a file, even if that file is missing. Kent must keep the creation form open so the operator can choose another path.
 - Project-originated creation must save and attach the file. It must make the Workflow the Project default only when that Project has no default.
 - Save copy must create a new Workflow UUID at definition revision 1 and leave existing links unchanged.
 - Save copy must open the system location picker with a prefilled location and filename.
@@ -119,18 +122,22 @@
 ## Deletion
 
 - Workflow deletion confirmation must offer Cancel, Delete tasks only, and Delete tasks and the file.
-- A missing Workflow file must not delete its Tasks.
+- A missing Workflow file must not delete its Tasks on its own. If the operator confirms Delete tasks and the file when the file is already missing, Kent must delete this Project's Tasks and unlink the Workflow without reporting a file-removal failure.
 - Deletion from a Project board must delete only that Project's Tasks for the selected attachment.
 - Delete tasks only must leave the file and Project link available.
 - Delete tasks and the file must warn about other Projects attached to that file and leave their Tasks untouched.
 - Delete tasks and the file must unlink the Workflow from the current Project.
-- Other linked Projects must keep their applied execution and use the ordinary missing-source warning.
+- If a different Workflow occupies the selected source path, the same confirmation must explicitly warn that the replacement file will be kept and let the operator delete this Project's Tasks and unlink the Workflow without deleting the replacement file.
+- If a file exists at the selected source path but Kent cannot verify its Workflow identity, the confirmation must warn that the file's identity could not be verified and let the operator delete it along with this Project's Tasks and link.
+- Other linked Projects must keep their applied execution. If the file is gone, Kent must show them the ordinary missing-source warning.
 - Workflow deletion must be available only in Project context. The global Library must offer Remove from Recent, not Workflow deletion.
 - If Task deletion succeeds but file deletion fails, Kent must report the partial completion through an error Toast without rolling back Task deletion.
 
 ## Listing and opening
 
 - Recent files queries must use remembered metadata without accessing the files.
+- A successful editor open, Create, or Save copy must put the file at the top of Recent files. An editor open counts even when the file opens for repair.
+- Failed opens, passive checks, and background use must not change Recent files. Linking, applying, or locating a file must not change Recent files unless the action opens the file in the editor.
 - Project attachment lists must use remembered metadata without accessing Workflow files.
 - Global and workspace discovery must enumerate only the selected Workflow directory and show filenames and paths without parsing each file.
 - Discovery may use a remembered display name when available.
@@ -219,7 +226,8 @@
 - If a Task has saved Parameters under the destination Transition key but none under the old key, Apply must allow the rename and keep those Parameters available under the destination key, unless that destination Transition is also being renamed. In a chain of renames, saved Parameters follow their original Transition to its new key.
 - Apply must block a GUI Fan-Out Transition Branch key rename if it would leave a saved or running reference without an unambiguous match, except for ambiguous Session associations on completed Tasks. Kent must explain the affected reference without changing the applied definition.
 - Apply must leave ambiguous Session associations on completed Tasks unchanged.
-- The immediate GUI Save and Apply must use its explicit key-rename information to update those references.
+- The immediate GUI Save and Apply must derive key renames from each existing Draft entity's original and final keys. If an entity returns to its original key before Save, Kent must not treat it as renamed.
+- The immediate GUI Save and Apply must use those renames to update saved references only if the file it reads matches the saved file exactly. If the file differs, Kent must use ordinary external-file validation.
 - If a later Apply lacks that rename information, it must use ordinary external-file validation and may block on references to old keys.
 - Kent must not persist rename information for retry or reconcile lost rename information.
 - GUI key renames must not rewrite sent Session conversation content.

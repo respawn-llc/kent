@@ -379,7 +379,7 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 		ID:    "call-1",
 		Name:  string(toolspec.ToolExecCommand),
 		Input: json.RawMessage(`{"cmd":"pwd"}`),
-	}})
+	}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

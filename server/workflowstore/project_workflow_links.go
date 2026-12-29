@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
 	"core/shared/runtimeids"
@@ -189,7 +190,7 @@ func (s *Store) SetDefaultProjectWorkflowLink(ctx context.Context, projectID str
 func (s *Store) UnlinkProjectWorkflow(ctx context.Context, linkID string, replacementDefaultLinkID string) (ProjectWorkflowUnlinkResult, error) {
 	now := s.now().UnixMilli()
 	linkID = strings.TrimSpace(linkID)
-	replacementDefaultLinkID = strings.TrimSpace(replacementDefaultLinkID)
+	replacement := metadata.OptionalString(nullableString(replacementDefaultLinkID))
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ProjectWorkflowUnlinkResult{}, err
@@ -201,7 +202,7 @@ func (s *Store) UnlinkProjectWorkflow(ctx context.Context, linkID string, replac
 		return ProjectWorkflowUnlinkResult{}, err
 	}
 	result := ProjectWorkflowUnlinkResult{LinkID: link.ID, ProjectID: link.ProjectID, WorkflowID: link.WorkflowID}
-	if replacementDefaultLinkID != "" && replacementDefaultLinkID == link.ID {
+	if replacement != nil && *replacement == link.ID {
 		return ProjectWorkflowUnlinkResult{}, ErrReplacementDefaultInvalid
 	}
 	taskRefs, err := q.CountTasksByProjectWorkflowLink(ctx, link.ID)
@@ -225,46 +226,54 @@ func (s *Store) UnlinkProjectWorkflow(ctx context.Context, linkID string, replac
 		})
 		return result, nil
 	}
-	if replacementDefaultLinkID != "" {
-		replacementCount, err := q.CountProjectWorkflowLinksByIDAndProject(ctx, sqlitegen.CountProjectWorkflowLinksByIDAndProjectParams{ProjectWorkflowLinkID: replacementDefaultLinkID, ProjectID: link.ProjectID})
-		if err != nil {
-			return ProjectWorkflowUnlinkResult{}, err
-		}
-		if replacementCount != 1 {
-			return ProjectWorkflowUnlinkResult{}, ErrReplacementDefaultInvalid
-		}
-		if _, err := q.DeleteProjectWorkflowLink(ctx, link.ID); err != nil {
-			return ProjectWorkflowUnlinkResult{}, err
-		}
-		if err := setProjectDefaultWorkflowLink(ctx, q, now, link.ProjectID, replacementDefaultLinkID); err != nil {
-			return ProjectWorkflowUnlinkResult{}, err
-		}
-	} else {
-		deletedCount, err := q.DeleteProjectWorkflowLinkUnlessDefaultNeedsReplacement(ctx, link.ID)
-		if err != nil {
-			return ProjectWorkflowUnlinkResult{}, err
-		}
-		if deletedCount != 1 {
-			state, err := q.GetProjectWorkflowUnlinkState(ctx, link.ProjectID)
-			if err != nil {
-				return ProjectWorkflowUnlinkResult{}, err
-			}
-			if state.DefaultProjectWorkflowLinkID.Valid && state.DefaultProjectWorkflowLinkID.String == link.ID && state.ActiveLinkCount > 1 {
-				result.Blockers = append(result.Blockers, ProjectWorkflowUnlinkBlocker{
-					Code:    "default_replacement_required",
-					Message: "Default workflow link requires a replacement before unlinking because this project has other linked workflows.",
-					Count:   int(state.ActiveLinkCount - 1),
-				})
-				return result, nil
-			}
-			return ProjectWorkflowUnlinkResult{}, fmt.Errorf("project workflow link is invalid")
-		}
+	blocker, err := unlinkUnreferencedWorkflow(ctx, q, now, link.ProjectID, link.ID, replacement)
+	if err != nil {
+		return ProjectWorkflowUnlinkResult{}, err
+	}
+	if blocker != nil {
+		result.Blockers = append(result.Blockers, *blocker)
+		return result, nil
 	}
 	if err := tx.Commit(); err != nil {
 		return ProjectWorkflowUnlinkResult{}, err
 	}
 	result.Unlinked = true
 	return result, nil
+}
+
+func unlinkUnreferencedWorkflow(ctx context.Context, q *sqlitegen.Queries, now int64, projectID, linkID string, replacement *string) (*ProjectWorkflowUnlinkBlocker, error) {
+	if replacement != nil {
+		if *replacement == linkID {
+			return nil, ErrReplacementDefaultInvalid
+		}
+		replacementCount, err := q.CountProjectWorkflowLinksByIDAndProject(ctx, sqlitegen.CountProjectWorkflowLinksByIDAndProjectParams{ProjectWorkflowLinkID: *replacement, ProjectID: projectID})
+		if err != nil {
+			return nil, err
+		}
+		if replacementCount != 1 {
+			return nil, ErrReplacementDefaultInvalid
+		}
+		if _, err := q.DeleteProjectWorkflowLink(ctx, linkID); err != nil {
+			return nil, err
+		}
+		return nil, setProjectDefaultWorkflowLink(ctx, q, now, projectID, *replacement)
+	}
+	deletedCount, err := q.DeleteProjectWorkflowLinkUnlessDefaultNeedsReplacement(ctx, linkID)
+	if err != nil || deletedCount == 1 {
+		return nil, err
+	}
+	state, err := q.GetProjectWorkflowUnlinkState(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if state.DefaultProjectWorkflowLinkID.Valid && state.DefaultProjectWorkflowLinkID.String == linkID && state.ActiveLinkCount > 1 {
+		return &ProjectWorkflowUnlinkBlocker{
+			Code:    "default_replacement_required",
+			Message: "Default workflow link requires a replacement before unlinking because this project has other linked workflows.",
+			Count:   int(state.ActiveLinkCount - 1),
+		}, nil
+	}
+	return nil, fmt.Errorf("project workflow link is invalid")
 }
 
 func resolveTaskWorkflowLinkWithQueries(ctx context.Context, q *sqlitegen.Queries, projectID string, workflowID *runtimeids.WorkflowID) (sqlitegen.ProjectWorkflowLinkRecord, error) {

@@ -28,6 +28,23 @@ func TestWebSearchIsPresentationOnly(t *testing.T) {
 	}
 }
 
+func TestToolPresentationRoundTripsExactShellInput(t *testing.T) {
+	input := " \tfirst line\nsecond line  "
+	message := &transcriptpb.ToolPresentation{
+		Presentation:   transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_SHELL,
+		RenderBehavior: transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_SHELL,
+		ShellInput:     proto.String(input),
+	}
+	if err := protoapi.Validate(message); err != nil {
+		t.Fatal(err)
+	}
+
+	adapted := protoapi.ToolPresentationFromProto("write_stdin", message)
+	if adapted.ShellInput == nil || *adapted.ShellInput != input {
+		t.Fatalf("adapted Shell input = %v, want %q", adapted.ShellInput, input)
+	}
+}
+
 func TestToolPresentationPreservesServerPatchCounts(t *testing.T) {
 	message := &transcriptpb.ToolPresentation{
 		Presentation:   transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_DEFAULT,

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -122,7 +123,9 @@ type WorkflowRecord struct {
 }
 
 type WorkflowListProjectLink struct {
-	Default bool
+	ID         string
+	Default    bool
+	SourcePath *string
 }
 
 type NodeRecord struct {
@@ -346,14 +349,6 @@ func insertWorkflow(ctx context.Context, q *sqlitegen.Queries, now int64, req Cr
 	name := strings.TrimSpace(req.Name)
 	description := strings.TrimSpace(req.Description)
 	workflowID := runtimeids.NewWorkflowID()
-	startID, err := runtimeids.GraphEntityIDBlob(runtimeids.NewGraphEntityID())
-	if err != nil {
-		return WorkflowRecord{}, err
-	}
-	doneID, err := runtimeids.GraphEntityIDBlob(runtimeids.NewGraphEntityID())
-	if err != nil {
-		return WorkflowRecord{}, err
-	}
 	policy := workflow.DefaultExecutionTargetPolicy()
 	if inserted, err := q.InsertWorkflow(ctx, sqlitegen.InsertWorkflowParams{
 		ID:                    workflowID,
@@ -368,11 +363,14 @@ func insertWorkflow(ctx context.Context, q *sqlitegen.Queries, now int64, req Cr
 	} else if inserted != 1 {
 		return WorkflowRecord{}, fmt.Errorf("workflow ID %s already exists", workflowID)
 	}
-	if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: startID, WorkflowID: workflowID, NodeKey: "backlog", Kind: string(workflow.NodeKindStart), DisplayName: "Backlog", SortOrder: 0}); err != nil {
-		return WorkflowRecord{}, fmt.Errorf("insert backlog node: %w", err)
-	}
-	if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: doneID, WorkflowID: workflowID, NodeKey: "done", Kind: string(workflow.NodeKindTerminal), DisplayName: "Done", SortOrder: 1000}); err != nil {
-		return WorkflowRecord{}, fmt.Errorf("insert done node: %w", err)
+	for order, node := range workflow.StarterNodes() {
+		id, err := runtimeids.GraphEntityIDBlob(runtimeids.NewGraphEntityID())
+		if err != nil {
+			return WorkflowRecord{}, err
+		}
+		if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: id, WorkflowID: workflowID, NodeKey: string(node.Key), Kind: string(node.Kind), DisplayName: node.Name, SortOrder: int64(order) * 1000}); err != nil {
+			return WorkflowRecord{}, fmt.Errorf("insert %s node: %w", node.Key, err)
+		}
 	}
 	return WorkflowRecord{ID: workflowID, Name: name, Description: description, Version: 1, ExecutionTargetPolicy: policy}, nil
 }
@@ -403,31 +401,29 @@ func (s *Store) ListWorkflows(ctx context.Context, req ListWorkflowsRequest) (Li
 	if err != nil {
 		return ListWorkflowsResult{}, err
 	}
-	rowsOut := make([]workflowRecordRow, 0, req.Limit+1)
+	var nextOffset *int
+	if len(rows) > req.Limit {
+		rows = rows[:req.Limit]
+		nextOffset = new(req.Offset + len(rows))
+	}
+	out := make([]WorkflowRecord, 0, len(rows))
 	for _, row := range rows {
-		rowsOut = append(rowsOut, workflowRecordRow{
+		record := workflowRecordFromGetWorkflow(sqlitegen.Workflow{
 			ID:                       row.ID,
 			Name:                     row.Name,
 			Description:              row.Description,
 			Version:                  row.Version,
 			ExecutionTargetPolicy:    row.ExecutionTargetPolicy,
 			ExecutionTargetCustomRef: row.ExecutionTargetCustomRef,
-			CreatedAtUnixMs:          row.CreatedAtUnixMs,
-			UpdatedAtUnixMs:          row.UpdatedAtUnixMs,
-			ActivityAtUnixMs:         workflowListActivityAtUnixMs(projectID, row.GlobalActivityAtUnixMs, row.ProjectActivityAtUnixMs),
-			ProjectLinkDefault:       row.ProjectLinkDefault,
-			ProjectNameOrderKey:      row.ProjectNameOrderKey,
 		})
-	}
-	var nextOffset *int
-	if len(rowsOut) > req.Limit {
-		rowsOut = rowsOut[:req.Limit]
-		value := req.Offset + len(rowsOut)
-		nextOffset = &value
-	}
-	out := make([]WorkflowRecord, 0, len(rowsOut))
-	for _, row := range rowsOut {
-		out = append(out, workflowRecordFromRow(row))
+		if row.ProjectLinkDefault.Valid {
+			path := metadata.OptionalString(row.SourcePath)
+			if path != nil && row.SourceRoot.Valid {
+				path = new(filepath.Join(row.SourceRoot.String, *path))
+			}
+			record.ProjectLink = &WorkflowListProjectLink{ID: row.ProjectLinkID.String, Default: row.ProjectLinkDefault.Int64 != 0, SourcePath: path}
+		}
+		out = append(out, record)
 	}
 	var responseProjectID *string
 	if projectID != nil {
@@ -523,42 +519,7 @@ func workflowDefinitionFromQueries(ctx context.Context, q *sqlitegen.Queries, wo
 }
 
 func workflowRecordFromGetWorkflow(row sqlitegen.Workflow) WorkflowRecord {
-	return workflowRecordFromRow(workflowRecordRow{
-		ID:                       row.ID,
-		Name:                     row.Name,
-		Description:              row.Description,
-		Version:                  row.Version,
-		ExecutionTargetPolicy:    row.ExecutionTargetPolicy,
-		ExecutionTargetCustomRef: row.ExecutionTargetCustomRef,
-		CreatedAtUnixMs:          row.CreatedAtUnixMs,
-		UpdatedAtUnixMs:          row.UpdatedAtUnixMs,
-	})
-}
-
-type workflowRecordRow struct {
-	ID                       runtimeids.WorkflowID
-	Name                     string
-	Description              string
-	Version                  int64
-	ExecutionTargetPolicy    string
-	ExecutionTargetCustomRef sql.NullString
-	CreatedAtUnixMs          int64
-	UpdatedAtUnixMs          int64
-	ActivityAtUnixMs         *int64
-	ProjectLinkDefault       sql.NullInt64
-	ProjectNameOrderKey      string
-}
-
-func workflowListActivityAtUnixMs(projectID *string, globalActivity int64, projectActivity sql.NullInt64) *int64 {
-	if projectID != nil {
-		return metadata.OptionalInt64(projectActivity)
-	}
-	value := globalActivity
-	return &value
-}
-
-func workflowRecordFromRow(row workflowRecordRow) WorkflowRecord {
-	record := WorkflowRecord{
+	return WorkflowRecord{
 		ID:          row.ID,
 		Name:        row.Name,
 		Description: row.Description,
@@ -568,10 +529,6 @@ func workflowRecordFromRow(row workflowRecordRow) WorkflowRecord {
 			CustomRef: metadata.OptionalString(row.ExecutionTargetCustomRef),
 		}.Canonical(),
 	}
-	if row.ProjectLinkDefault.Valid {
-		record.ProjectLink = &WorkflowListProjectLink{Default: row.ProjectLinkDefault.Int64 != 0}
-	}
-	return record
 }
 
 func sqliteLowerASCII(value string) string {

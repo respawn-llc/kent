@@ -56,6 +56,7 @@ export type {
   NativeFileSelection,
   NativeFileTarget,
   NativeOutputFile,
+  NativeSaveFilePickerOptions,
 } from "./fileSystem";
 export type {
   DesktopSelfUpdate,
@@ -157,6 +158,8 @@ export type NativeMainNavigationRequest =
   | Readonly<{ kind: "taskDetail"; taskID: string }>;
 export type NativeMainNavigation =
   NativeMainNavigationRequest | Readonly<{ kind: "sessionLink"; url: string }>;
+export type NativeMainNavigationEvent =
+  NativeMainNavigation | Readonly<{ kind: "workflowFile"; path: string }>;
 
 const mainNavigationEvent = "app://main-navigation";
 
@@ -318,8 +321,8 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
       },
       mainNavigationRequests: (reportOverflow) =>
         nativeObservation(async (handler) => {
-          const unlisten = await listen<NativeMainNavigation>(mainNavigationEvent, (event) => {
-            handler(event.payload);
+          const unlisten = await listen<NativeMainNavigationEvent>(mainNavigationEvent, (event) => {
+            if (event.payload.kind !== "workflowFile") handler(event.payload);
           });
           try {
             await invoke("main_window_ready", { channel: "navigation" });
