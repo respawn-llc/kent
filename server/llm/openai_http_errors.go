@@ -77,7 +77,12 @@ func responseRetryAfter(header http.Header) *time.Duration {
 	if err != nil {
 		return nil
 	}
-	delay := time.Until(when)
+	// Use the provider's clock for absolute dates when available.
+	base := time.Now()
+	if date, err := http.ParseTime(header.Get("Date")); err == nil {
+		base = date
+	}
+	delay := when.Sub(base)
 	if delay < 0 {
 		delay = 0
 	}
