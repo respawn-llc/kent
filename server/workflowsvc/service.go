@@ -263,7 +263,7 @@ func (s *Service) UpdateWorkflow(ctx context.Context, req *pb.UpdateRequest) (*p
 	return s.GetWorkflow(ctx, &pb.GetRequest{WorkflowId: workflowID.String()})
 }
 
-func (s *Service) ListWorkflows(ctx context.Context, req *pb.ListRequest) (*pb.ListSuccess, error) {
+func (s *Service) listWorkflowRecords(ctx context.Context, req *pb.ListRequest) (workflowstore.ListWorkflowsResult, error) {
 	limit := serverapi.OffsetPaginationMaxLimit
 	if req.Limit != nil {
 		limit = int(*req.Limit)
@@ -272,17 +272,21 @@ func (s *Service) ListWorkflows(ctx context.Context, req *pb.ListRequest) (*pb.L
 	if req.WorkflowId != nil {
 		id, err := runtimeids.WorkflowIDFromProto(*req.WorkflowId)
 		if err != nil {
-			return nil, err
+			return workflowstore.ListWorkflowsResult{}, err
 		}
 		workflowID = &id
 	}
-	rows, err := s.store.ListWorkflows(ctx, workflowstore.ListWorkflowsRequest{
+	return s.store.ListWorkflows(ctx, workflowstore.ListWorkflowsRequest{
 		Offset:     int(req.GetOffset()),
 		Limit:      limit,
 		Query:      req.Query,
 		ProjectID:  req.ProjectId,
 		WorkflowID: workflowID,
 	})
+}
+
+func (s *Service) ListWorkflows(ctx context.Context, req *pb.ListRequest) (*pb.ListSuccess, error) {
+	rows, err := s.listWorkflowRecords(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -2381,16 +2385,7 @@ func workflowGraphStoreSaveRequest(workflowID runtimeids.WorkflowID, expectedVer
 			req.Metadata.ExecutionTargetPolicy = &policy
 		}
 	}
-	if confirmation != nil {
-		req.Confirmation = &workflowstore.GraphImpactCounts{
-			RemovedNodeGroupCount:       confirmation.ExpectedRemovedNodeGroupCount,
-			RemovedNodeCount:            confirmation.ExpectedRemovedNodeCount,
-			RemovedTransitionGroupCount: confirmation.ExpectedRemovedTransitionGroupCount,
-			RemovedEdgeCount:            confirmation.ExpectedRemovedEdgeCount,
-			NodeTaskReferenceCount:      confirmation.ExpectedNodeTaskReferenceCount,
-			EdgeTaskReferenceCount:      confirmation.ExpectedEdgeTaskReferenceCount,
-		}
-	}
+	req.Confirmation = workflowFileConfirmation(confirmation)
 	return req, nil
 }
 

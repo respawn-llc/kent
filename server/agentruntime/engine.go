@@ -1146,6 +1146,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 		normalized, normalizeErr := normalizeToolCallForTranscriptChecked(
 			hosted.Call,
 			e.transcriptWorkingDir(),
+			nil,
 		)
 		if normalizeErr != nil {
 			return abortBeforeLocalExecution(fmt.Errorf(

@@ -30,7 +30,7 @@ func TestQuestionCandidateFinishesEvenWhenResultReportFails(t *testing.T) {
 	defer release()
 	calls, err := prepareExecutorToolCalls(engine, []llm.ToolCall{
 		{ID: "candidate", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.
 	prepared, err := prepareExecutorToolCalls(engine, []llm.ToolCall{
 		{ID: "ask-1", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"First?"}`)},
 		{ID: "ask-2", Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Second?"}`)},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("prepareExecutorToolCalls: %v", err)
 	}

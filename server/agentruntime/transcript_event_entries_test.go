@@ -26,13 +26,16 @@ func TestToolStartProjectsShellCommandWithoutPresentation(t *testing.T) {
 
 func TestNormalizeToolCallForTranscriptRepairsMalformedPresentation(t *testing.T) {
 	t.Parallel()
-	normalized := normalizeToolCallForTranscript(llm.ToolCall{
+	normalized, err := normalizeToolCallForTranscriptChecked(llm.ToolCall{
 		ID:           "call-1",
 		Name:         string(toolspec.ToolExecCommand),
 		Presentation: json.RawMessage(`{"broken":`),
 		Input:        json.RawMessage(`{"command":"pwd"}`),
-	}, "/tmp")
-	meta := decodeToolCallMeta(normalized)
+	}, "/tmp", nil)
+	if err != nil {
+		t.Fatalf("normalize malformed tool presentation: %v", err)
+	}
+	meta := transcript.DecodeAcceptedToolCallMeta(normalized.Presentation).Meta
 	if meta == nil {
 		t.Fatal("expected rebuilt tool presentation metadata")
 	}
