@@ -354,6 +354,79 @@ it.each(["successor and predecessor", "predecessor", "no message"] as const)(
   },
 );
 
+it.each([
+  "a later message",
+  "no later message",
+  "a later message after Retry",
+  "a later message after scrolling",
+] as const)("revisits a provisional predecessor when evicted history contains %s", async (ending) => {
+  reduceMotion();
+  const user = userEvent.setup({ delay: null });
+  const predecessor = "Check monthly balances";
+  const successor = "The balances match";
+  const tools = (start: number) =>
+    Array.from({ length: 12 }, (_, i) =>
+      tool(start + i, `Inspect balance ${String(start + i)}`, "Balance checked"),
+    );
+  const hasSuccessor = ending !== "no later message";
+  const tail = boundedPage(300, null, hasSuccessor ? [assistant(80, successor), row(81)] : tools(80));
+  // With a single row taller than the viewport, the two positions cannot both be visible.
+  const fixture = mountPagedHistory(tail, 150, 260);
+  await fixture.hydrate();
+  const list = screen.getByRole("list");
+  const beforeTail = boundedPage(200, 300, tools(60));
+  await olderEdge(list);
+  await fixture.deliverPage({ direction: "older", value: 300 }, beforeTail);
+  await olderEdge(list);
+  await fixture.deliverPage({ direction: "older", value: 200 }, boundedPage(100, 200, tools(40)));
+  await olderEdge(list);
+  await fixture.deliverPage(
+    { direction: "older", value: 100 },
+    boundedPage(null, 100, [userRow(10, predecessor), ...tools(20)]),
+  );
+  await olderEdge(list);
+  await fixture.stable();
+  scroll(list, rowStart(list, "Inspect balance 20"), "newer");
+  await settleLayout();
+  expectOnScreen(list, "Inspect balance 20");
+  expectAboveScreen(list, predecessor);
+  expect(history().queryByText(successor)).not.toBeInTheDocument();
+
+  await setCompact(user, true);
+  await fixture.deliverPage({ direction: "newer", value: 200 }, beforeTail);
+  const boundary = { direction: "newer", value: 300 } as const;
+  if (ending === "a later message after Retry") {
+    const blocked = await fixture.take(boundary);
+    await act(async () => {
+      blocked.reject(new Error("Fixture: unavailable balance page"));
+    });
+    const retry = await retryButton();
+    expectOnScreen(list, predecessor);
+    await user.click(retry);
+  }
+  const read = await fixture.take(boundary);
+  expectOnScreen(list, predecessor);
+  if (ending === "a later message after scrolling") {
+    scroll(list, 50, "newer");
+    await settleLayout();
+    expect(rowTop(list, predecessor)).toBe(-50);
+  }
+  await act(async () => {
+    read.resolve(tail);
+  });
+  await fixture.stable();
+  if (ending === "a later message after scrolling") {
+    expect(rowTop(list, predecessor)).toBe(-50);
+    return;
+  }
+  const expected = hasSuccessor ? successor : predecessor;
+  expectOnScreen(list, expected);
+
+  await fixture.send({ kind: "committed_row", sequence: 2, payload: assistant(100, "A new answer") });
+  await fixture.stable();
+  expectOnScreen(list, expected);
+});
+
 it.each(["reading the middle", "following the tail"] as const)(
   "restores the same part of a tool-only history after showing an empty conversation while %s",
   async (position) => {

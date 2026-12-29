@@ -254,6 +254,7 @@ function readingSelection(
     : {
         revision: selection,
         following,
+        hasNewer: snapshot?.newer.cursor != null,
         isReadable: (item: ViewItem) =>
           item.kind !== "status" &&
           item.kind !== "failure" &&
@@ -275,7 +276,8 @@ function captureReadingAnchor(visible: readonly VisibleReadingItem<ViewItem>[]) 
   }));
   if (captured.length === 0) return null;
   const locator = visible.flatMap(({ item }) => visibleCommittedRows(item))[0]?.locator;
-  return (current: readonly ViewItem[]) => resolveReadingAnchor(captured, locator, current);
+  return (current: readonly ViewItem[], hasNewer: boolean) =>
+    resolveReadingAnchor(captured, locator, current, hasNewer);
 }
 
 function resolveReadingAnchor(
@@ -287,6 +289,7 @@ function resolveReadingAnchor(
   }>[],
   locator: ReturnType<typeof visibleCommittedRows>[number]["locator"] | undefined,
   current: readonly ViewItem[],
+  hasNewer: boolean,
 ) {
   const keys = new Map(current.map((item) => [presentationKey(item), item] as const));
   const survivors = captured.flatMap(({ key, top, message, memberKeys }) => {
@@ -311,7 +314,10 @@ function resolveReadingAnchor(
     }
     predecessor = item;
   }
-  return predecessor === undefined ? null : { key: presentationKey(predecessor), top: 0 };
+  // A later message on a page still to be read takes precedence over this row.
+  return predecessor === undefined
+    ? null
+    : { key: presentationKey(predecessor), top: 0, provisional: hasNewer };
 }
 
 function useArrivals(

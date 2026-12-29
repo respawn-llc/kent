@@ -5,8 +5,8 @@ import type { VirtualizedEndAnchoring } from "./virtualizedEndAnchoring";
 type ListVirtualizer = Virtualizer<HTMLDivElement, Element>;
 
 export type VisibleReadingItem<T> = Readonly<{ item: T; top: number }>;
-export type ReadingAnchor = Readonly<{ key: string; top: number }>;
-type ReadingAnchorResolver<T> = (current: readonly T[]) => ReadingAnchor | null;
+export type ReadingAnchor = Readonly<{ key: string; top: number; provisional?: boolean }>;
+type ReadingAnchorResolver<T> = (current: readonly T[], hasNewer: boolean) => ReadingAnchor | null;
 type ReadingOrigin<T> = Readonly<{
   resolve: ReadingAnchorResolver<T>;
   anchor: ReadingAnchor | null;
@@ -14,6 +14,7 @@ type ReadingOrigin<T> = Readonly<{
 export type ReadingAnchorSelection<T> = Readonly<{
   revision: object;
   following: boolean;
+  hasNewer: boolean;
   isReadable: (item: T) => boolean;
   capture: (visible: readonly VisibleReadingItem<T>[]) => ReadingAnchorResolver<T> | null;
   onScrollIntent: () => void;
@@ -22,13 +23,20 @@ export type ReadingAnchorSelection<T> = Readonly<{
 function resolveReadingOrigin<T>(
   origin: ReadingOrigin<T> | null,
   items: readonly T[],
+  hasNewer: boolean,
   getItemKey: (item: T) => string,
 ): ReadingOrigin<T> | null {
   if (origin === null) return null;
   const { anchor: pinned, resolve } = origin;
-  if (pinned !== null && items.some((item) => getItemKey(item) === pinned.key)) return origin;
-  const anchor = resolve(items);
-  return anchor === pinned ? origin : { resolve, anchor };
+  if (pinned !== null && !pinned.provisional && items.some((item) => getItemKey(item) === pinned.key)) {
+    return origin;
+  }
+  const anchor = resolve(items, hasNewer);
+  return sameAnchor(pinned, anchor) ? origin : { resolve, anchor };
+}
+
+function sameAnchor(left: ReadingAnchor | null, right: ReadingAnchor | null) {
+  return left?.key === right?.key && left?.top === right?.top && left?.provisional === right?.provisional;
 }
 
 export function useReadingAnchor<T>(
@@ -40,11 +48,12 @@ export function useReadingAnchor<T>(
   const visible = useRef<ReadingAnchorResolver<T> | null>(null);
   const [origin, setOrigin] = useState<ReadingOrigin<T> | null>(null);
   const revision = selection?.revision;
+  const hasNewer = selection?.hasNewer === true;
   const committed = useRef({ revision, request });
   const following = selection?.following === true;
   const readable = selection === undefined ? items : items.filter(selection.isReadable);
   const emptyProjection = selection !== undefined && readable.length === 0;
-  const resolvedOrigin = following ? null : resolveReadingOrigin(origin, readable, getItemKey);
+  const resolvedOrigin = following ? null : resolveReadingOrigin(origin, readable, hasNewer, getItemKey);
   const anchor = resolvedOrigin?.anchor ?? null;
 
   const update = () => {
@@ -61,11 +70,11 @@ export function useReadingAnchor<T>(
       // Measure against the preceding committed layout. A second layout pass
       // pins the resolved row before it can be scrolled into the visible range.
       const resolve = visible.current ?? origin?.resolve;
-      setOrigin(resolve === undefined ? null : { resolve, anchor: resolve(readable) });
+      setOrigin(resolve === undefined ? null : { resolve, anchor: resolve(readable, hasNewer) });
       return true;
     }
-    // A history read can supply the first matching row after a selection change.
-    // Once chosen, keep that row when later messages arrive.
+    // A history read can replace a provisional row. Once the search is complete,
+    // a live append must not move the reader to a different message.
     if (resolvedOrigin !== origin) setOrigin(resolvedOrigin);
     return false;
   };
